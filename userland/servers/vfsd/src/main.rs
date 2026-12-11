@@ -151,6 +151,8 @@ mod program {
         pinned_roots: alloc::collections::BTreeMap<u32, crate::pinned::ProviderRoot>,
         /// Deterministic qtest barrier for the final-binding race.
         barrier: Option<crate::pinned::Barrier>,
+        /// Proxy whose OPEN was released after a barrier hold; the client may already be gone.
+        held_proxy: Option<u64>,
     }
 
     impl VfsHandler {
@@ -169,6 +171,7 @@ mod program {
                 pending_closes: Vec::new(),
                 pinned_roots: alloc::collections::BTreeMap::new(),
                 barrier,
+                held_proxy: None,
             }
         }
 
@@ -1506,6 +1509,20 @@ mod program {
                     let _ = Client::new().close(open.target);
                     return Err(Errno::EMFILE.into());
                 }
+                let mut held = false;
+                if let Some(barrier) = &self.barrier
+                    && barrier.path == pinned_path.as_bytes()
+                    && barrier
+                        .remaining
+                        .load(core::sync::atomic::Ordering::Acquire)
+                        > 0
+                {
+                    barrier
+                        .remaining
+                        .fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+                    crate::pinned::barrier_wait(barrier)?;
+                    held = true;
+                }
                 let id = self.opens.insert(
                     Proxy {
                         target: open.target,
@@ -1522,6 +1539,10 @@ mod program {
                     flags,
                 )?;
                 self.table.acquire_lease(open.mount);
+                if held {
+                    self.held_proxy = Some(id);
+                    println!("vfsd: held-open file={id}");
+                }
                 println!(
                     "vfsd: pinned path={} children={} final=1",
                     path, open.children
@@ -1853,6 +1874,10 @@ mod program {
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
             if let Some(proxy) = self.opens.close(file)? {
+                if self.held_proxy == Some(file) {
+                    self.held_proxy = None;
+                    println!("vfsd: cancelled-open file={file}");
+                }
                 self.table.release_lease(proxy.mount);
                 self.snapshots.release(proxy.snapshot_len);
                 let target = proxy.target;

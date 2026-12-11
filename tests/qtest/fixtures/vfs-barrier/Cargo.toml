@@ -19,6 +19,16 @@ name = "vfs-barrier-init"
 path = "src/bin/init.rs"
 test = false
 
+[[bin]]
+name = "vfs-cancel-init"
+path = "src/bin/cancel.rs"
+test = false
+
+[[bin]]
+name = "vfs-cancel-client"
+path = "src/bin/cancel_client.rs"
+test = false
+
 [dependencies]
 raven-abi = { path = "../../../../crates/raven-abi" }
 raven-initfs = { path = "../../../../crates/raven-initfs" }

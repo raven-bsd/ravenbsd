@@ -1306,7 +1306,7 @@ fn resolve_target(
     }
 }
 
-fn barrier_wait(barrier: &Barrier) -> Result<(), Errno> {
+pub(crate) fn barrier_wait(barrier: &Barrier) -> Result<(), Errno> {
     let client = Client::new();
     println!("vfsd: barrier ready path_len={}", barrier.path.len());
     let ready = client.open(&barrier.ready, 2 | 4 | 16)?;

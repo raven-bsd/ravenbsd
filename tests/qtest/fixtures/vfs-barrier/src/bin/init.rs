@@ -103,16 +103,16 @@ fn run() -> Result<(), String> {
 
     fs::mkdir("/tmp/race", 0o755)
         .map_err(|error| format!("mkdir race: {}", error.description()))?;
-    let mut target = fs::open("file:/tmp/race/target", raven_proto_fs::O_WRONLY | raven_proto_fs::O_CREAT | raven_proto_fs::O_TRUNC)
-        .map_err(|error| format!("create target: {}", error.description()))?;
-    target
-        .write(b"old")
-        .map_err(|error| format!("write target: {}", error.description()))?;
-    target
-        .close()
-        .map_err(|error| format!("close target: {}", error.description()))?;
-
+    // Create the target directly on ramfs: the barrier is already armed for this path and must
+    // only catch the raced chmod, not this setup open.
     let client = Client::new();
+    let target = client
+        .open("ramfs:/race/target", WRITE | CREATE | TRUNC)
+        .map_err(|error| format!("create target: {}", error.description()))?;
+    client
+        .write(target, 0, b"old")
+        .map_err(|error| format!("write target: {}", error.description()))?;
+    let _ = client.close(target);
     let ready = client
         .open("ramfs:/race/ready", READ | WRITE | CREATE)
         .map_err(|error| format!("ready open: {}", error.description()))?;

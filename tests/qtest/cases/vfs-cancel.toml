@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# R05 target process-death cancellation: a child blocks in a held OPEN, the controller kills
+# and waits for it, releases vfsd, and the cancelled reply must close the provisional
+# description before the next request completes.
+name = "vfs-cancel"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/vfs-barrier/build.sh"]
+initfs = "build/fixtures/vfs-barrier/initfs-cancel.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfsd: barrier ready path_len=18$'
+
+[[expect]]
+regex = '^vfsd: held-open file=[0-9]+$'
+
+[[expect]]
+regex = '^vfsd: cancelled-open file=[0-9]+$'
+
+[[expect]]
+regex = '^vfs-cancel: baseline ok$'
+
+[[expect]]
+regex = '^vfs-cancel: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfs-cancel: fail|vfs-cancel-client: opened'

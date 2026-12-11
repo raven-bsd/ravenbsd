@@ -590,6 +590,20 @@ pub fn proc_terminate(process: Handle, code: i32) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// Block until `process` exits and return its raw exit code; requires a process handle.
+pub fn proc_wait(process: Handle) -> Result<i32, Errno> {
+    let mut code = 0i32;
+    // SAFETY: PROC_WAIT takes a process handle and a writable i32 owned by the caller.
+    checked(unsafe {
+        syscall2(
+            Syscall::PROC_WAIT as usize,
+            process.0 as usize,
+            &mut code as *mut i32 as usize,
+        )
+    })?;
+    Ok(code)
+}
+
 /// Duplicate a handle with an intersected rights mask.
 pub fn handle_dup(handle: Handle, rights: Rights) -> Result<Handle, Errno> {
     // SAFETY: HANDLE_DUP takes a scalar handle and rights mask.

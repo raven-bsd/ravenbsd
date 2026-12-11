@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the final-binding barrier fixture and pack build/fixtures/vfs-barrier/initfs.img.
+# Build the final-binding barrier and cancellation fixtures.
 
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)
@@ -38,7 +38,7 @@ RUSTFLAGS="$rustflags" \
 RUSTFLAGS="$rustflags" \
     CARGO_TARGET_DIR="$root/build/qtest/vfs-barrier-target" \
     cargo build --manifest-path tests/qtest/fixtures/vfs-barrier/Cargo.toml \
-        --bin vfs-barrier-init --target "$target" --release
+        --bins --target "$target" --release
 
 for pair in "initfs:count-1" "initfs-eagain:count-2"; do
     image=${pair%%:*}
@@ -53,3 +53,13 @@ for pair in "initfs:count-1" "initfs-eagain:count-2"; do
         "/etc/barrier-count=$out/$count:0644" \
         "/tmp/.keep=$out/keep:0644"
 done
+
+cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+    "$out/initfs-cancel.img" \
+    "/init=$root/build/qtest/vfs-barrier-target/$target/release/vfs-cancel-init:0755" \
+    "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
+    "/sbin/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
+    "/sbin/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
+    "/sbin/vfs-cancel-client=$root/build/qtest/vfs-barrier-target/$target/release/vfs-cancel-client:0755" \
+    "/etc/mounts=$out/mounts:0644" \
+    "/tmp/.keep=$out/keep:0644"
