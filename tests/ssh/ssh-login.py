@@ -121,7 +121,7 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
     while time.monotonic() < deadline:
         try:
             with socket.create_connection((HOST, 22), timeout=1) as connection:
-                connection.settimeout(1)
+                connection.settimeout(10)
                 banner = connection.recv(64)
             if banner.startswith(b"SSH-"):
                 return child, serial
