@@ -11,3 +11,6 @@ provides = ["scheme:file"]
 readiness = "scheme"
 ready_timeout_ms = 60_000
 restart = "on-failure"
+
+[env]
+VFSD_TRACE = "1"
