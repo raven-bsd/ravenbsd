@@ -41,4 +41,5 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     /init="$root/$target_dir/$target/release/raven-s891-init" \
     /server="$root/$target_dir/$target/release/raven-s891-server" \
     /fault-client="$root/$target_dir/$target/release/raven-s891-fault-client" \
+    /readonly-client="$root/$target_dir/$target/release/raven-s891-readonly-client" \
     /probe="$root/$target_dir/$target/release/raven-s891-probe"

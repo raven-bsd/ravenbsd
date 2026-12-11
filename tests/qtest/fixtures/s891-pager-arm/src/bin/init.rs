@@ -77,6 +77,7 @@ fn main(_args: raven_rt::Args) -> i32 {
         fail("object close");
     }
     probe(&initfs);
+    readonly_fault(&initfs);
     let failing = match open_retry("pager:failing") {
         Ok(handle) => handle,
         Err(_) => fail("failing open"),
@@ -124,6 +125,23 @@ fn probe(initfs: &Initfs<'_>) {
     if proc_wait(child) != Ok(0) {
         fail("probe exit");
     }
+}
+
+/// VF-14: a read fault on a read-only private pager mapping must queue PageIn, not be treated
+/// as a write against the VMA.
+fn readonly_fault(initfs: &Initfs<'_>) {
+    let child = match spawn_child(
+        initfs,
+        "/readonly-client",
+        &["/readonly-client", "pager:readonly"],
+    ) {
+        Ok(child) => child,
+        Err(_) => fail("readonly spawn"),
+    };
+    if proc_wait(child) != Ok(0) {
+        fail("readonly exit");
+    }
+    println!("s891: readonly fault ok");
 }
 
 /// R03/R05: a store after a completed writeback is seen by the next sync, and a store during a

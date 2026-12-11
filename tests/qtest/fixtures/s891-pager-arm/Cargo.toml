@@ -34,6 +34,10 @@ name = "raven-s891-fault-client"
 path = "src/bin/fault-client.rs"
 
 [[bin]]
+name = "raven-s891-readonly-client"
+path = "src/bin/readonly-client.rs"
+
+[[bin]]
 name = "raven-s891-probe"
 path = "src/bin/probe.rs"
 

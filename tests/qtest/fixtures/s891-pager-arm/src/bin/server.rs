@@ -39,6 +39,7 @@ enum Kind {
 
 struct Objects {
     normal: Handle,
+    readonly: Handle,
     fail: Handle,
     slow: Handle,
     dieout: Handle,
@@ -66,6 +67,10 @@ fn main(_args: raven_rt::Args) -> i32 {
         Ok(object) => object,
         Err(_) => return 2,
     };
+    let readonly = match memobj_create(PAGE, memobj::PAGER) {
+        Ok(object) => object,
+        Err(_) => return 3,
+    };
     let fail = match memobj_create(PAGE, memobj::PAGER) {
         Ok(object) => object,
         Err(_) => return 3,
@@ -84,6 +89,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     };
     let objects = Objects {
         normal,
+        readonly,
         fail,
         slow,
         dieout,
@@ -126,6 +132,7 @@ fn main(_args: raven_rt::Args) -> i32 {
 fn handle_open(reply: &mut SchemePacket, objects: &Objects) {
     match reply.path_bytes() {
         b"object" => attach(reply, objects.normal),
+        b"readonly" => attach(reply, objects.readonly),
         b"failing" => attach(reply, objects.fail),
         b"slow" => attach(reply, objects.slow),
         b"dieout" => attach(reply, objects.dieout),
@@ -145,7 +152,7 @@ fn attach(reply: &mut SchemePacket, object: Handle) {
 }
 
 fn kind_of(objects: &Objects, key: u32) -> Option<Kind> {
-    if key == objects.normal.0 {
+    if key == objects.normal.0 || key == objects.readonly.0 {
         Some(Kind::Normal)
     } else if key == objects.fail.0 {
         Some(Kind::Fail)
@@ -255,6 +262,8 @@ fn page_out(reply: &mut SchemePacket, objects: &Objects, stats: &mut Stats, pack
 fn object_for(reply: &mut SchemePacket, objects: &Objects, packet: &PagerPacket) -> Option<Handle> {
     let object = if packet.object == objects.normal.0 {
         objects.normal
+    } else if packet.object == objects.readonly.0 {
+        objects.readonly
     } else if packet.object == objects.fail.0 {
         objects.fail
     } else if packet.object == objects.slow.0 {

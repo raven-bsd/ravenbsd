@@ -45,6 +45,9 @@ regex = '^s891: clean second sync$'
 regex = '^s891: clean store observed pageout=2 word=0x5555666677778888 ok$'
 
 [[expect]]
+regex = '^s891: readonly fault ok$'
+
+[[expect]]
 regex = '^s891: writeback retry pageout=2 ok=1 ok$'
 
 [[expect]]
