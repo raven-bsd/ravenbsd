@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# R05 double final-binding replacement: both the first attempt and the one broker retry see a
+# stale binding, so the client gets EAGAIN and neither current inode is changed.
+name = "vfs-barrier-eagain"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/vfs-barrier/build.sh"]
+initfs = "build/fixtures/vfs-barrier/initfs-eagain.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfs-barrier: replaced 0$'
+
+[[expect]]
+regex = '^vfs-barrier: replaced 1$'
+
+[[expect]]
+regex = '^vfsd: barrier released$'
+
+[[expect]]
+regex = '^vfs-barrier: eagain ok$'
+
+[[expect]]
+regex = '^vfs-barrier: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfs-barrier: fail'

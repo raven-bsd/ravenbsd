@@ -28,6 +28,8 @@ mod chunk;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 // caller is target-only; host tests the pager identity table
 mod pager;
+#[cfg(target_os = "none")]
+mod pinned;
 mod pivot;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 // caller is target-only; host tests the routing helpers
@@ -35,8 +37,6 @@ mod route;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 // caller is target-only; host tests the walker
 mod walk;
-#[cfg(target_os = "none")]
-mod pinned;
 
 #[cfg(target_os = "none")]
 mod program {
@@ -51,8 +51,7 @@ mod program {
     use raven_proto_fs::{
         ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
         Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, MAX_PATH, OpenFlags, S_IFDIR,
-        S_IFLNK, S_IFMT, Stat, StatFs,
-        WIRE_OPEN_DIRECTORY,
+        S_IFLNK, S_IFMT, Stat, StatFs, WIRE_OPEN_DIRECTORY,
     };
     use raven_rt::entry;
     use raven_rt::println;
@@ -155,11 +154,7 @@ mod program {
     }
 
     impl VfsHandler {
-        fn new(
-            table: MountTable,
-            trace: bool,
-            barrier: Option<crate::pinned::Barrier>,
-        ) -> Self {
+        fn new(table: MountTable, trace: bool, barrier: Option<crate::pinned::Barrier>) -> Self {
             Self {
                 table,
                 opens: OpenTable::new(),
@@ -199,14 +194,10 @@ mod program {
                     entry.file.path_bytes.clone(),
                 )
             };
-            let (base_ref, base_mount) = if ctx.base_proxy != 0
-                && ctx.base_proxy != ctx.root_proxy
+            let (base_ref, base_mount) = if ctx.base_proxy != 0 && ctx.base_proxy != ctx.root_proxy
             {
                 let entry = self.opens.get(ctx.base_proxy).ok_or(Errno::EBADF)?;
-                (
-                    entry.file.node_ref.ok_or(Errno::ENOSYS)?,
-                    entry.file.mount,
-                )
+                (entry.file.node_ref.ok_or(Errno::ENOSYS)?, entry.file.mount)
             } else {
                 (root_ref, root_mount)
             };
@@ -308,20 +299,10 @@ mod program {
             mode: u32,
         ) -> HandlerResult<Opened> {
             let (mount, suffix) = mount_suffix(&self.table, path)?;
-            let scheme = self
-                .table
-                .get(mount)
-                .ok_or(Errno::ENOENT)?
-                .scheme
-                .clone();
+            let scheme = self.table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
             let client = Client::new();
             let root = client.open(&scheme, READ)?;
-            let target = match client.open_bytes(
-                root,
-                &suffix,
-                u32::from(flags.to_wire()),
-                mode,
-            ) {
+            let target = match client.open_bytes(root, &suffix, u32::from(flags.to_wire()), mode) {
                 Ok(target) => target,
                 Err(error) => {
                     let _ = client.close(root);
@@ -410,7 +391,6 @@ mod program {
             );
             Ok(Opened::File(id))
         }
-
 
         fn note_diag(
             &mut self,
@@ -962,7 +942,9 @@ mod program {
                     | Call::Utimens { .. }
                     | Call::Chmod { .. }
             );
-            if (creating || metadata) && let Some(handle) = request_handle {
+            if (creating || metadata)
+                && let Some(handle) = request_handle
+            {
                 // Immediately before the forwarded create/metadata call, so its packet carries
                 // the authenticated client rather than vfsd.
                 raven_scheme::server::delegate(handle)?;
@@ -1188,40 +1170,41 @@ mod program {
     /// through a stack buffer owned by `vfsd` instead.  `offset` selects a
     /// positional read; `None` advances the target's cursor.
     /// Prefetch a read-only file range into an anonymous memory object.
-///
-/// The object is mapped into vfsd only long enough to copy the file bytes; the client then maps
-/// the object itself, so no per-page pager request is needed for this range.
-#[allow(dead_code)]
-fn fill_cache_object(
-    object: Handle,
-    target: Handle,
-    key: &PagerKey,
-    len: usize,
-) -> Result<(), Errno> {
-    let address = raven_rt::sys::map_object(object, 0, len, prot::READ | prot::WRITE, true)?;
-    let result = (|| -> Result<(), Errno> {
-        let mut chunk = vec![0u8; 64 * 1024];
-        let mut filled = 0usize;
-        while filled < len {
-            let want = (len - filled).min(chunk.len());
-            let read = Client::new().pread(
-                target,
-                key.offset.saturating_add(u64::try_from(filled).unwrap_or(0)),
-                &mut chunk[..want],
-            )?;
-            if read == 0 {
-                break;
+    ///
+    /// The object is mapped into vfsd only long enough to copy the file bytes; the client then maps
+    /// the object itself, so no per-page pager request is needed for this range.
+    #[allow(dead_code)]
+    fn fill_cache_object(
+        object: Handle,
+        target: Handle,
+        key: &PagerKey,
+        len: usize,
+    ) -> Result<(), Errno> {
+        let address = raven_rt::sys::map_object(object, 0, len, prot::READ | prot::WRITE, true)?;
+        let result = (|| -> Result<(), Errno> {
+            let mut chunk = vec![0u8; 64 * 1024];
+            let mut filled = 0usize;
+            while filled < len {
+                let want = (len - filled).min(chunk.len());
+                let read = Client::new().pread(
+                    target,
+                    key.offset
+                        .saturating_add(u64::try_from(filled).unwrap_or(0)),
+                    &mut chunk[..want],
+                )?;
+                if read == 0 {
+                    break;
+                }
+                raven_rt::sys::copy_to_mapping(address.saturating_add(filled), &chunk[..read]);
+                filled = filled.saturating_add(read);
             }
-            raven_rt::sys::copy_to_mapping(address.saturating_add(filled), &chunk[..read]);
-            filled = filled.saturating_add(read);
-        }
-        Ok(())
-    })();
-    let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, len);
-    result
-}
+            Ok(())
+        })();
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, len);
+        result
+    }
 
-fn copy_read(
+    fn copy_read(
         client: &Client,
         target: Handle,
         offset: Option<u64>,
@@ -1917,15 +1900,14 @@ fn copy_read(
             {
                 return self.mmap_call(file, offset, len, shared);
             }
-            let written =
-                self.call_checked(
-                    file,
-                    request,
-                    response,
-                    &ctx.credentials,
-                    Some(ctx.request),
-                    ctx.root_proxy,
-                )?;
+            let written = self.call_checked(
+                file,
+                request,
+                response,
+                &ctx.credentials,
+                Some(ctx.request),
+                ctx.root_proxy,
+            )?;
             Ok(CallReply::new(written))
         }
     }
@@ -2232,7 +2214,8 @@ fn copy_read(
                             path_root,
                             false,
                             false,
-                            self.barrier.as_ref())? {
+                            self.barrier.as_ref(),
+                        )? {
                             Some(written) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2281,7 +2264,8 @@ fn copy_read(
                             true,
                             path_root,
                             false,
-                            true) {
+                            true,
+                        ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", path.len());
                                 return Ok(written);
@@ -2323,7 +2307,8 @@ fn copy_read(
                             false,
                             path_root,
                             false,
-                            false) {
+                            false,
+                        ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", from.len());
                                 return Ok(written);
@@ -2363,7 +2348,8 @@ fn copy_read(
                             path_root,
                             false,
                             true,
-                            self.barrier.as_ref()) {
+                            self.barrier.as_ref(),
+                        ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", path.len());
                                 return Ok(written);
@@ -2412,7 +2398,8 @@ fn copy_read(
                             path_root,
                             false,
                             false,
-                            self.barrier.as_ref()) {
+                            self.barrier.as_ref(),
+                        ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2467,7 +2454,8 @@ fn copy_read(
                             path_root,
                             false,
                             follow,
-                            self.barrier.as_ref()) {
+                            self.barrier.as_ref(),
+                        ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2530,7 +2518,8 @@ fn copy_read(
                                     | Call::Mknod { .. }
                             ),
                             false,
-                            self.barrier.as_ref()) {
+                            self.barrier.as_ref(),
+                        ) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2564,8 +2553,7 @@ fn copy_read(
                     let mut resolved_under_root = false;
                     if root_proxy != 0 {
                         let (root_mount, root_ref, root_path) = {
-                            let entry =
-                                self.opens.get(root_proxy).ok_or(Errno::EBADF)?;
+                            let entry = self.opens.get(root_proxy).ok_or(Errno::EBADF)?;
                             (
                                 entry.file.mount,
                                 entry.file.node_ref,
@@ -2576,8 +2564,7 @@ fn copy_read(
                             if mount != root_mount {
                                 return Err(HandlerError::Errno(Errno::EACCES));
                             }
-                            let (Some(dir_ref), Some(handle)) = (node_ref, request_handle)
-                            else {
+                            let (Some(dir_ref), Some(handle)) = (node_ref, request_handle) else {
                                 return Err(HandlerError::Errno(Errno::EACCES));
                             };
                             match crate::pinned::reverse_path_under(
@@ -2589,10 +2576,7 @@ fn copy_read(
                                 dir_ref,
                             ) {
                                 Ok(Some(relative)) => {
-                                    println!(
-                                        "vfsd: getcwd reverse-root len={}",
-                                        relative.len()
-                                    );
+                                    println!("vfsd: getcwd reverse-root len={}", relative.len());
                                     path = relative;
                                     resolved_under_root = true;
                                 }
@@ -2715,12 +2699,18 @@ fn copy_read(
             args.env_get("VFSD_BARRIER_READY"),
             args.env_get("VFSD_BARRIER_GO"),
         ) {
-            (Some(path), Some(ready), Some(go)) => Some(crate::pinned::Barrier {
-                path: path.as_bytes().to_vec(),
-                ready: ready.to_string(),
-                go: go.to_string(),
-                used: core::sync::atomic::AtomicBool::new(false),
-            }),
+            (Some(path), Some(ready), Some(go)) => {
+                let count = args
+                    .env_get("VFSD_BARRIER_COUNT")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(1);
+                Some(crate::pinned::Barrier {
+                    path: path.as_bytes().to_vec(),
+                    ready: ready.to_string(),
+                    go: go.to_string(),
+                    remaining: core::sync::atomic::AtomicUsize::new(count),
+                })
+            }
             _ => None,
         };
         let mut handler = VfsHandler::new(table, trace, barrier);

@@ -10,7 +10,7 @@
 //! restricted root are left to the legacy walker until the corresponding pinned expansion is
 //! implemented.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -61,8 +61,8 @@ pub(crate) struct Barrier {
     pub ready: String,
     /// Provider path of the release flag written by the peer.
     pub go: String,
-    /// The barrier arms once; later calls on the path proceed normally.
-    pub used: AtomicBool,
+    /// Number of times the barrier arms; each trigger decrements it.
+    pub remaining: core::sync::atomic::AtomicUsize,
 }
 
 /// Open `path` through the pinned provider operations, or return `None` for the legacy walker.
@@ -157,7 +157,7 @@ fn open_inner(
             let root = match client.open(&scheme, READ) {
                 Ok(root) => root,
                 Err(error) => {
-                        return Err(error);
+                    return Err(error);
                 }
             };
             let (control, _) = match client.mount_ctl_create(root) {
@@ -210,16 +210,12 @@ fn open_inner(
         if name == b".." {
             if let Some(parent_name) = resolved.pop() {
                 let _ = parent_name;
-                let (parent_reply, _) = match reply(
-                    &client,
-                    parent,
-                    root,
-                    &FsNode::Parent { dir_ref: dir },
-                ) {
-                    Ok(reply) => reply,
-                    Err(Errno::ENOSYS) => return Ok(None),
-                    Err(error) => return Err(error),
-                };
+                let (parent_reply, _) =
+                    match reply(&client, parent, root, &FsNode::Parent { dir_ref: dir }) {
+                        Ok(reply) => reply,
+                        Err(Errno::ENOSYS) => return Ok(None),
+                        Err(error) => return Err(error),
+                    };
                 children += 1;
                 if parent_reply.kind != u16::from(DT_DIR) {
                     return Err(Errno::ENOTDIR);
@@ -519,16 +515,12 @@ pub(crate) fn open_under(
                 return Ok(None);
             }
             if dir != root_ref {
-                let (parent_reply, _) = match reply(
-                    &client,
-                    parent,
-                    root,
-                    &FsNode::Parent { dir_ref: dir },
-                ) {
-                    Ok(reply) => reply,
-                    Err(Errno::ENOSYS) => return Ok(None),
-                    Err(error) => return Err(error),
-                };
+                let (parent_reply, _) =
+                    match reply(&client, parent, root, &FsNode::Parent { dir_ref: dir }) {
+                        Ok(reply) => reply,
+                        Err(Errno::ENOSYS) => return Ok(None),
+                        Err(error) => return Err(error),
+                    };
                 children += 1;
                 if parent_reply.kind != u16::from(DT_DIR) {
                     return Err(Errno::ENOTDIR);
@@ -643,31 +635,42 @@ pub(crate) fn path_final_from_base(
         return Ok(None);
     };
     let clamp = if root_ref != 0 { root_ref } else { mount_root };
-    let Some(target) = resolve_base_target(
-        &client,
-        parent,
-        root,
-        clamp,
-        base_ref,
-        path,
-        allow_missing,
-        follow,
-        root_ref,
-    )?
-    else {
-        return Ok(None);
-    };
-    let record = FsNode::PathFinal {
-        parent: target.parent,
-        expected: target.reference,
-        second: EXPECT_MISSING,
-        second_parent: 0,
-        root: root_ref,
-        name: &target.name,
-        second_name: b"",
-        request,
-    };
-    send_path_final(&client, parent, root, &record, response)
+    let mut retried = false;
+    loop {
+        let Some(target) = resolve_base_target(
+            &client,
+            parent,
+            root,
+            clamp,
+            base_ref,
+            path,
+            allow_missing,
+            follow,
+            root_ref,
+        )?
+        else {
+            return Ok(None);
+        };
+        let record = FsNode::PathFinal {
+            parent: target.parent,
+            expected: target.reference,
+            second: EXPECT_MISSING,
+            second_parent: 0,
+            root: root_ref,
+            name: &target.name,
+            second_name: b"",
+            request,
+        };
+        match send_path_final(&client, parent, root, &record, response) {
+            Ok(result) => return Ok(result),
+            Err(Errno::ESTALE) if !retried => {
+                retried = true;
+                continue;
+            }
+            Err(Errno::ESTALE) => return Err(Errno::EAGAIN),
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Resolve both operands of a rename/link from the opened directory's provider reference.
@@ -694,61 +697,72 @@ pub(crate) fn path_final_pair_from_base(
         return Ok(None);
     };
     let clamp = if root_ref != 0 { root_ref } else { mount_root };
-    let first_missing = second_is_target;
-    let Some(first) = resolve_base_target(
-        &client,
-        parent,
-        root,
-        clamp,
-        base_ref,
-        first_path,
-        first_missing,
-        false,
-        root_ref,
-    )?
-    else {
-        return Ok(None);
-    };
-    let second_missing = !second_is_target;
-    let second_follow = second_is_target;
-    let Some(second) = resolve_base_target(
-        &client,
-        parent,
-        root,
-        clamp,
-        base_ref,
-        second_path,
-        second_missing,
-        second_follow,
-        root_ref,
-    )?
-    else {
-        return Ok(None);
-    };
-    let record = if second_is_target {
-        FsNode::PathFinal {
-            parent: first.parent,
-            expected: first.reference,
-            second: second.reference,
-            second_parent: 0,
-            root: root_ref,
-            name: &first.name,
-            second_name: b"",
-            request,
+    let mut retried = false;
+    loop {
+        let first_missing = second_is_target;
+        let Some(first) = resolve_base_target(
+            &client,
+            parent,
+            root,
+            clamp,
+            base_ref,
+            first_path,
+            first_missing,
+            false,
+            root_ref,
+        )?
+        else {
+            return Ok(None);
+        };
+        let second_missing = !second_is_target;
+        let second_follow = second_is_target;
+        let Some(second) = resolve_base_target(
+            &client,
+            parent,
+            root,
+            clamp,
+            base_ref,
+            second_path,
+            second_missing,
+            second_follow,
+            root_ref,
+        )?
+        else {
+            return Ok(None);
+        };
+        let record = if second_is_target {
+            FsNode::PathFinal {
+                parent: first.parent,
+                expected: first.reference,
+                second: second.reference,
+                second_parent: 0,
+                root: root_ref,
+                name: &first.name,
+                second_name: b"",
+                request,
+            }
+        } else {
+            FsNode::PathFinal {
+                parent: first.parent,
+                expected: first.reference,
+                second: second.reference,
+                second_parent: second.parent,
+                root: root_ref,
+                name: &first.name,
+                second_name: &second.name,
+                request,
+            }
+        };
+        match send_path_final(&client, parent, root, &record, response) {
+            Ok(result) => return Ok(result),
+            Err(Errno::ESTALE) if !retried => {
+                retried = true;
+                continue;
+            }
+            Err(Errno::ESTALE) => return Err(Errno::EAGAIN),
+            Err(error) => return Err(error),
         }
-    } else {
-        FsNode::PathFinal {
-            parent: first.parent,
-            expected: first.reference,
-            second: second.reference,
-            second_parent: second.parent,
-            root: root_ref,
-            name: &first.name,
-            second_name: &second.name,
-            request,
-        }
-    };
-    send_path_final(&client, parent, root, &record, response)
+    }
 }
 
 /// One resolved base-relative operand.
@@ -825,16 +839,12 @@ fn resolve_base_target(
                 }
                 return Ok(None);
             }
-            let (parent_reply, _) = match reply(
-                client,
-                parent,
-                root,
-                &FsNode::Parent { dir_ref: dir },
-            ) {
-                Ok(reply) => reply,
-                Err(Errno::ENOSYS) => return Ok(None),
-                Err(error) => return Err(error),
-            };
+            let (parent_reply, _) =
+                match reply(client, parent, root, &FsNode::Parent { dir_ref: dir }) {
+                    Ok(reply) => reply,
+                    Err(Errno::ENOSYS) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
             dir = parent_reply.reference;
             queue.remove(0);
             continue;
@@ -963,16 +973,12 @@ pub(crate) fn reverse_path_under(
         if guard > 4096 {
             return Err(Errno::ELOOP);
         }
-        let (parent_reply, _) = match reply(
-            &client,
-            parent,
-            root,
-            &FsNode::Parent { dir_ref: current },
-        ) {
-            Ok(reply) => reply,
-            Err(Errno::ENOSYS) => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        let (parent_reply, _) =
+            match reply(&client, parent, root, &FsNode::Parent { dir_ref: current }) {
+                Ok(reply) => reply,
+                Err(Errno::ENOSYS) => return Ok(None),
+                Err(error) => return Err(error),
+            };
         if parent_reply.reference == current {
             // Reached the provider root without the restricted root: the cwd is outside it.
             return Err(Errno::EACCES);
@@ -1015,37 +1021,49 @@ pub(crate) fn path_final(
     barrier: Option<&Barrier>,
 ) -> Result<Option<usize>, Errno> {
     let client = Client::new();
-    let Some(first) = resolve_target(
-        &client,
-        parent,
-        table,
-        roots,
-        path,
-        allow_missing,
-        true,
-        follow,
-        root_ref,
-    )?
-    else {
-        return Ok(None);
-    };
-    if let Some(barrier) = barrier
-        && barrier.path == path
-        && !barrier.used.swap(true, Ordering::AcqRel)
-    {
-        barrier_wait(barrier)?;
+    let mut retried = false;
+    loop {
+        let Some(first) = resolve_target(
+            &client,
+            parent,
+            table,
+            roots,
+            path,
+            allow_missing,
+            true,
+            follow,
+            root_ref,
+        )?
+        else {
+            return Ok(None);
+        };
+        if let Some(barrier) = barrier
+            && barrier.path == path
+            && barrier.remaining.load(Ordering::Acquire) > 0
+        {
+            barrier.remaining.fetch_sub(1, Ordering::AcqRel);
+            barrier_wait(barrier)?;
+        }
+        let record = FsNode::PathFinal {
+            parent: first.parent,
+            expected: first.reference,
+            second: EXPECT_MISSING,
+            second_parent: 0,
+            root: root_ref,
+            name: &first.name,
+            second_name: b"",
+            request,
+        };
+        match send_path_final(&client, parent, first.root, &record, response) {
+            Ok(result) => return Ok(result),
+            Err(Errno::ESTALE) if !retried => {
+                retried = true;
+                continue;
+            }
+            Err(Errno::ESTALE) => return Err(Errno::EAGAIN),
+            Err(error) => return Err(error),
+        }
     }
-    let record = FsNode::PathFinal {
-        parent: first.parent,
-        expected: first.reference,
-        second: EXPECT_MISSING,
-        second_parent: 0,
-        root: root_ref,
-        name: &first.name,
-        second_name: b"",
-        request,
-    };
-    send_path_final(&client, parent, first.root, &record, response)
 }
 
 /// Send one `PATH_FINAL` for a two-operand operation (rename/link).
@@ -1069,61 +1087,72 @@ pub(crate) fn path_final_pair(
     second_follow: bool,
 ) -> Result<Option<usize>, Errno> {
     let client = Client::new();
-    let Some(first) = resolve_target(
-        &client,
-        parent,
-        table,
-        roots,
-        first_path,
-        second_is_target,
-        true,
-        first_follow,
-        root_ref,
-    )?
-    else {
-        return Ok(None);
-    };
-    let Some(second) = resolve_target(
-        &client,
-        parent,
-        table,
-        roots,
-        second_path,
-        !second_is_target,
-        true,
-        second_follow,
-        root_ref,
-    )?
-    else {
-        return Ok(None);
-    };
-    if first.mount != second.mount {
-        return Err(Errno::EXDEV);
+    let mut retried = false;
+    loop {
+        let Some(first) = resolve_target(
+            &client,
+            parent,
+            table,
+            roots,
+            first_path,
+            second_is_target,
+            true,
+            first_follow,
+            root_ref,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(second) = resolve_target(
+            &client,
+            parent,
+            table,
+            roots,
+            second_path,
+            !second_is_target,
+            true,
+            second_follow,
+            root_ref,
+        )?
+        else {
+            return Ok(None);
+        };
+        if first.mount != second.mount {
+            return Err(Errno::EXDEV);
+        }
+        let record = if second_is_target {
+            FsNode::PathFinal {
+                parent: first.parent,
+                expected: first.reference,
+                second: second.reference,
+                second_parent: 0,
+                root: root_ref,
+                name: &first.name,
+                second_name: b"",
+                request,
+            }
+        } else {
+            FsNode::PathFinal {
+                parent: first.parent,
+                expected: first.reference,
+                second: second.reference,
+                second_parent: second.parent,
+                root: root_ref,
+                name: &first.name,
+                second_name: &second.name,
+                request,
+            }
+        };
+        match send_path_final(&client, parent, first.root, &record, response) {
+            Ok(result) => return Ok(result),
+            Err(Errno::ESTALE) if !retried => {
+                retried = true;
+                continue;
+            }
+            Err(Errno::ESTALE) => return Err(Errno::EAGAIN),
+            Err(error) => return Err(error),
+        }
     }
-    let record = if second_is_target {
-        FsNode::PathFinal {
-            parent: first.parent,
-            expected: first.reference,
-            second: second.reference,
-            second_parent: 0,
-            root: root_ref,
-            name: &first.name,
-            second_name: b"",
-            request,
-        }
-    } else {
-        FsNode::PathFinal {
-            parent: first.parent,
-            expected: first.reference,
-            second: second.reference,
-            second_parent: second.parent,
-            root: root_ref,
-            name: &first.name,
-            second_name: &second.name,
-            request,
-        }
-    };
-    send_path_final(&client, parent, first.root, &record, response)
 }
 
 /// One resolved `PATH_FINAL` operand.
@@ -1283,19 +1312,47 @@ fn barrier_wait(barrier: &Barrier) -> Result<(), Errno> {
     let ready = client.open(&barrier.ready, 2 | 4 | 16)?;
     client.write(ready, 0, b"1")?;
     client.close(ready)?;
+    let mut released = false;
     for _ in 0..4000 {
         if let Ok(go) = client.open(&barrier.go, 1) {
             let mut flag = [0u8; 1];
             let read = client.pread(go, 0, &mut flag).unwrap_or(0);
             let _ = client.close(go);
             if read == 1 && flag[0] == b'1' {
-                println!("vfsd: barrier released");
-                return Ok(());
+                released = true;
+                break;
             }
         }
         let _ = raven_rt::nanosleep(1_000_000);
     }
-    Err(Errno::EIO)
+    if !released {
+        println!("vfsd: barrier go timeout");
+        return Err(Errno::EIO);
+    }
+    // The peer clears ready after writing go; wait for that reset so the next round cannot
+    // lose vfsd's new ready write.
+    let mut reset = false;
+    for _ in 0..4000 {
+        if let Ok(handle) = client.open(&barrier.ready, 1) {
+            let mut flag = [0u8; 1];
+            let read = client.pread(handle, 0, &mut flag).unwrap_or(0);
+            let _ = client.close(handle);
+            if read == 0 || (read == 1 && flag[0] == b'0') {
+                reset = true;
+                break;
+            }
+        }
+        let _ = raven_rt::nanosleep(1_000_000);
+    }
+    if !reset {
+        println!("vfsd: barrier reset timeout");
+        return Err(Errno::EIO);
+    }
+    let go = client.open(&barrier.go, 2 | 4 | 16)?;
+    client.pwrite(go, 0, b"0")?;
+    client.close(go)?;
+    println!("vfsd: barrier released");
+    Ok(())
 }
 
 fn send_path_final(
@@ -1408,23 +1465,17 @@ pub(crate) fn reverse_path(
         if guard > 4096 {
             return Err(Errno::ELOOP);
         }
-        let (parent_reply, _) = match reply(
-            &client,
-            parent,
-            root,
-            &FsNode::Parent { dir_ref: current },
-        ) {
-            Ok(reply) => reply,
-            Err(Errno::ENOSYS) => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        let (parent_reply, _) =
+            match reply(&client, parent, root, &FsNode::Parent { dir_ref: current }) {
+                Ok(reply) => reply,
+                Err(Errno::ENOSYS) => return Ok(None),
+                Err(error) => return Err(error),
+            };
         if parent_reply.reference == current {
             // A provider-reported root that is not the mount root: do not invent a path.
             return Ok(None);
         }
-        let Some(name) =
-            child_name(&client, parent, root, parent_reply.reference, current)?
-        else {
+        let Some(name) = child_name(&client, parent, root, parent_reply.reference, current)? else {
             return Err(Errno::ENOENT);
         };
         names.push(name);

@@ -20,13 +20,13 @@ expect_exit = "success"
 regex = '^vfsd: barrier ready path_len=16$'
 
 [[expect]]
-regex = '^vfs-barrier: replaced$'
+regex = '^vfs-barrier: replaced 0$'
 
 [[expect]]
 regex = '^vfsd: barrier released$'
 
 [[expect]]
-regex = '^vfs-barrier: estale ok$'
+regex = '^vfs-barrier: recovery ok$'
 
 [[expect]]
 regex = '^vfs-barrier: ok$'

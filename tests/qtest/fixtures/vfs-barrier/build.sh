@@ -29,6 +29,8 @@ target_dir=${CARGO_TARGET_DIR:-target}
 mkdir -p "$out" "$root/build/qtest/vfs-barrier-target"
 printf '/ initfs:\n/tmp ramfs:\n' > "$out/mounts"
 printf '' > "$out/keep"
+printf '1' > "$out/count-1"
+printf '2' > "$out/count-2"
 
 RUSTFLAGS="$rustflags" \
     cargo build -p raven-initfsd -p raven-ramfsd -p raven-vfsd --target "$target" --release
@@ -38,11 +40,16 @@ RUSTFLAGS="$rustflags" \
     cargo build --manifest-path tests/qtest/fixtures/vfs-barrier/Cargo.toml \
         --bin vfs-barrier-init --target "$target" --release
 
-cargo run -q -p raven-initfs --features std --example mkinitfs -- \
-    "$out/initfs.img" \
-    "/init=$root/build/qtest/vfs-barrier-target/$target/release/vfs-barrier-init:0755" \
-    "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
-    "/sbin/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
-    "/sbin/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
-    "/etc/mounts=$out/mounts:0644" \
-    "/tmp/.keep=$out/keep:0644"
+for pair in "initfs:count-1" "initfs-eagain:count-2"; do
+    image=${pair%%:*}
+    count=${pair##*:}
+    cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+        "$out/$image.img" \
+        "/init=$root/build/qtest/vfs-barrier-target/$target/release/vfs-barrier-init:0755" \
+        "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
+        "/sbin/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
+        "/sbin/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
+        "/etc/mounts=$out/mounts:0644" \
+        "/etc/barrier-count=$out/$count:0644" \
+        "/tmp/.keep=$out/keep:0644"
+done
