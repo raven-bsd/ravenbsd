@@ -406,6 +406,7 @@ struct Checker<'a, D: BlockIo> {
     dotdots: Vec<Ino>,
     dotdot_offsets: Vec<u64>,
     refs: Vec<u32>,
+    own_dot: Vec<bool>,
     owners: Vec<u16>,
     reserved: Vec<u8>,
     findings: Vec<Finding>,
@@ -445,6 +446,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
             dotdots: vec![0; inodes],
             dotdot_offsets: vec![0; inodes],
             refs: vec![0; inodes],
+            own_dot: vec![false; inodes],
             owners: vec![0; frags],
             reserved: vec![0; frags.div_ceil(8)],
             findings: Vec::new(),
@@ -462,6 +464,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         self.scan_inodes()?;
         self.scan_directories()?;
         self.fix_dotdots()?;
+        self.retire_zero_link_inodes()?;
         self.reconnect_orphans()?;
         self.fix_links_and_clear()?;
         self.rebuild_metadata()?;
@@ -1287,6 +1290,9 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                             if let Some(slot) = self.refs.get_mut(target as usize) {
                                 *slot = slot.saturating_add(1);
                             }
+                            if entry.name == b"." && target == ino {
+                                self.own_dot[ino as usize] = true;
+                            }
                         }
                     }
                     if !keep && self.repair {
@@ -1312,6 +1318,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                     if let Some(slot) = self.refs.get_mut(ino as usize) {
                         *slot = slot.saturating_add(1);
                     }
+                    self.own_dot[ino as usize] = true;
                     self.mark_fixed(&finding);
                 }
             }
@@ -1379,6 +1386,118 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                 self.dotdots[ino as usize] = expected;
                 self.mark_fixed(&finding);
             }
+        }
+        Ok(())
+    }
+
+    /// The hidden in-filesystem WAPBL journal inode has no directory entry by design.
+    fn journal_inode(&self) -> Option<u64> {
+        if self.fs.has_journal() && self.fs.journal_location == UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM {
+            Some(self.fs.journals[3])
+        } else {
+            None
+        }
+    }
+
+    /// Directory references to `ino` from outside its own `.` entry.
+    fn incoming_refs(&self, ino: Ino) -> u32 {
+        self.refs[ino as usize].saturating_sub(u32::from(self.own_dot[ino as usize]))
+    }
+
+    /// Whether an allocated directory still names any child besides `.` and `..`.
+    ///
+    /// A successful rmdir leaves the directory empty before the link count drops, so a
+    /// non-empty zero-link directory is not an `inactive` remnant and is reconnected instead.
+    fn directory_has_entries(&mut self, inode: &RawInode) -> Result<bool, UfsError> {
+        let bsize = u64::from(self.fs.bsize);
+        let mut offset = 0u64;
+        while offset < inode.size {
+            let lbn = offset / bsize;
+            let Some(frag) = self.inode_bmap(inode, lbn)? else {
+                return Ok(true);
+            };
+            let cover = self.block_cover(inode, lbn)?;
+            let data = self.read_extent(frag, cover)?;
+            let block_start = (offset % bsize) as usize;
+            if block_start + UFS_DIRBLKSIZ > data.len() {
+                return Ok(true);
+            }
+            let mut within = 0usize;
+            while within < UFS_DIRBLKSIZ {
+                let start = block_start + within;
+                let Some(entry) = dir::parse(&data[start..], UFS_DIRBLKSIZ - within)? else {
+                    break;
+                };
+                if entry.ino != 0 && entry.name != b"." && entry.name != b".." {
+                    return Ok(true);
+                }
+                let next = within
+                    .checked_add(entry.next)
+                    .ok_or(UfsError::Corrupt("directory offset"))?;
+                if next > UFS_DIRBLKSIZ {
+                    return Ok(true);
+                }
+                within = next;
+            }
+            offset += UFS_DIRBLKSIZ as u64;
+        }
+        Ok(false)
+    }
+
+    /// Remove the `.` and `..` references a reclaimed directory contributed to the scan.
+    fn drop_directory_refs(&mut self, ino: Ino) {
+        if self.own_dot[ino as usize] {
+            self.refs[ino as usize] = self.refs[ino as usize].saturating_sub(1);
+            self.own_dot[ino as usize] = false;
+        }
+        let parent = self.dotdots[ino as usize];
+        if parent != 0 && parent < self.maxino {
+            self.refs[parent as usize] = self.refs[parent as usize].saturating_sub(1);
+        }
+        self.dotdots[ino as usize] = 0;
+    }
+
+    /// Reclaim allocated zero-link inodes with no incoming live directory reference.
+    ///
+    /// NetBSD `ufs_inactive` leaves a zero-link inode allocated until the last vnode goes away;
+    /// a crash can therefore persist one. The checker must reclaim it before lost+found
+    /// reconnect and before any allocatable bit is exposed. A zero-link inode that still has a
+    /// live directory reference is not reclaimed here: the normal link-count repair owns it.
+    fn retire_zero_link_inodes(&mut self) -> Result<(), UfsError> {
+        let journal_ino = self.journal_inode();
+        for ino in 2..self.maxino {
+            let state = self.states[ino as usize];
+            if state.state == InoState::Free || state.state == InoState::Clear {
+                continue;
+            }
+            if journal_ino == Some(u64::from(ino)) {
+                continue;
+            }
+            if state.nlink != 0 || self.incoming_refs(ino) != 0 {
+                continue;
+            }
+            let inode = self.read_inode(ino)?;
+            // A valid rmdir leaves only `.` and `..`; an image with a non-empty zero-link
+            // directory is not an inactive remnant and must go through reconnect repair.
+            if state.kind == FileType::Directory
+                && inode.size > 0
+                && self.directory_has_entries(&inode)?
+            {
+                continue;
+            }
+            let finding = self.finding(4, Problem::UnreferencedInode, Some(ino), None);
+            if state.kind == FileType::Directory {
+                self.drop_directory_refs(ino);
+            }
+            if !self.repair {
+                // Keep the finding but stop the later reconnect pass from resurrecting it.
+                self.states[ino as usize] = InodeState::free();
+                continue;
+            }
+            self.release_inode_blocks(ino, &inode)?;
+            self.clear_inode_raw(ino)?;
+            self.states[ino as usize] = InodeState::free();
+            self.mark_fixed(&finding);
         }
         Ok(())
     }
@@ -1588,20 +1707,15 @@ impl<'a, D: BlockIo> Checker<'a, D> {
     fn fix_links_and_clear(&mut self) -> Result<(), UfsError> {
         // NetBSD `sbin/fsck_ffs/wapbl.c:is_journal_inode` skips the hidden in-filesystem WAPBL
         // journal inode in the unreferenced-inode pass; it has no directory entry by design.
-        let journal_ino = if self.fs.has_journal()
-            && self.fs.journal_location == UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM
-        {
-            Some(self.fs.journals[3])
-        } else {
-            None
-        };
+        let journal_ino = self.journal_inode();
         // Any inode that will be reconnected needs `lost+found` to exist before the link-count
         // pass, otherwise the root directory's nlink is fixed before the new `..` entry is added.
         if self.repair
             && (UFS_ROOTINO..self.maxino).any(|ino| {
                 let state = self.states[ino as usize];
                 (state.state == InoState::File || state.state == InoState::Dir)
-                    && self.refs[ino as usize] == 0
+                    && state.nlink > 0
+                    && self.incoming_refs(ino) == 0
                     && journal_ino != Some(u64::from(ino))
             })
         {
@@ -1615,7 +1729,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
             if journal_ino == Some(u64::from(ino)) {
                 continue;
             }
-            if self.refs[ino as usize] == 0 {
+            if self.incoming_refs(ino) == 0 {
                 let finding = self.finding(4, Problem::UnreferencedInode, Some(ino), None);
                 if !self.repair {
                     continue;
@@ -2512,113 +2626,5 @@ fn write_u64_at(data: &mut [u8], off: usize, value: u64) -> Result<(), UfsError>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inode_round_trip_ufs1() {
-        let mut raw = [0u8; 128];
-        let inode = RawInode {
-            mode: 0o100644,
-            nlink: 2,
-            uid: 1000,
-            gid: 100,
-            size: 1234,
-            blocks: 8,
-            flags: 0x10,
-            db: [42; UFS_NDADDR],
-            ib: [7; UFS_NIADDR],
-        };
-        encode_inode(false, &mut raw, &inode).expect("encode");
-        let decoded = decode_inode(false, &raw).expect("decode");
-        assert_eq!(decoded.mode, inode.mode);
-        assert_eq!(decoded.nlink, 2);
-        assert_eq!(decoded.size, 1234);
-        assert_eq!(decoded.blocks, 8);
-        assert_eq!(decoded.db[0], 42);
-        assert_eq!(decoded.ib[2], 7);
-    }
-
-    #[test]
-    fn inode_round_trip_ufs2() {
-        let mut raw = [0u8; 256];
-        let inode = RawInode {
-            mode: 0o040755,
-            nlink: 3,
-            uid: 0,
-            gid: 0,
-            size: 4096,
-            blocks: 8,
-            flags: 0,
-            db: [99; UFS_NDADDR],
-            ib: [5; UFS_NIADDR],
-        };
-        encode_inode(true, &mut raw, &inode).expect("encode");
-        let decoded = decode_inode(true, &raw).expect("decode");
-        assert_eq!(decoded.mode, 0o040755);
-        assert_eq!(decoded.nlink, 3);
-        assert_eq!(decoded.size, 4096);
-        assert_eq!(decoded.db[11], 99);
-        assert_eq!(decoded.ib[0], 5);
-    }
-
-    #[test]
-    fn empty_inode_is_recognised() {
-        assert!(decode_inode(true, &[0u8; 256]).expect("decode").is_empty());
-        let mut raw = [0u8; 128];
-        raw[40] = 1;
-        assert!(!decode_inode(false, &raw).expect("decode").is_empty());
-    }
-
-    #[test]
-    fn short_inode_is_rejected() {
-        assert!(decode_inode(false, &[0u8; 64]).is_err());
-        assert!(decode_inode(true, &[0u8; 64]).is_err());
-    }
-
-    #[test]
-    fn record_insertion_splits_a_free_record() {
-        let mut data = [0u8; UFS_DIRBLKSIZ];
-        write_entry_at(&mut data, 0, 2, 4, b".", 12).expect("dot");
-        write_entry_at(&mut data, 12, 2, 4, b"..", 500).expect("dotdot");
-        assert!(insert_into_block(&mut data, 0, b"hello", 7, 8, dirsiz(5)).expect("insert"));
-        let dotdot = dir::parse(&data[12..], 500).expect("parse").expect("entry");
-        assert_eq!(dotdot.name, b"..");
-        let inserted = dir::parse(&data[24..], 500 - 12)
-            .expect("parse")
-            .expect("entry");
-        assert_eq!(inserted.ino, 7);
-        assert_eq!(inserted.name, b"hello");
-    }
-
-    #[test]
-    fn missing_dot_entries_are_built() {
-        let dots = crate::dirwrite::dot_entries(2, 2).expect("dots");
-        let dot = dir::parse(&dots, UFS_DIRBLKSIZ)
-            .expect("parse")
-            .expect("dot");
-        assert_eq!(dot.name, b".");
-        assert_eq!(dot.ino, 2);
-        let dotdot = dir::parse(&dots[12..], UFS_DIRBLKSIZ - 12)
-            .expect("parse")
-            .expect("dotdot");
-        assert_eq!(dotdot.name, b"..");
-    }
-
-    #[test]
-    fn pointer_round_trip() {
-        let mut data = vec![0u8; 32];
-        write_pointer_to(&mut data, 2, 0x1234, 8).expect("write");
-        assert_eq!(read_pointer_from(&data, 2, 8).expect("read"), 0x1234);
-        write_pointer_to(&mut data, 3, 0x55, 4).expect("write");
-        assert_eq!(read_pointer_from(&data, 3, 4).expect("read"), 0x55);
-    }
-
-    #[test]
-    fn roundup_behaves() {
-        assert_eq!(roundup(0, 512), 0);
-        assert_eq!(roundup(1, 512), 512);
-        assert_eq!(roundup(512, 512), 512);
-        assert_eq!(roundup_usize(13, 4), 16);
-    }
-}
+#[path = "check_ut.rs"]
+mod tests;

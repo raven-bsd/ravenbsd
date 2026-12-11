@@ -374,29 +374,49 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
             .map_err(|error| self.note_error(error))
     }
 
-    fn unlink(&mut self, path: &[u8]) -> Result<(), Errno> {
+    fn unlink(&mut self, path: &[u8]) -> Result<u32, Errno> {
         self.ensure_writable()?;
+        let ino = self.resolve_nofollow(path)?;
         let (parent, name) = self.parent_and_name(path)?;
         self.ufs
             .unlink(parent, &name)
-            .map_err(|error| self.note_error(error))
+            .map_err(|error| self.note_error(error))?;
+        Ok(ino)
     }
 
-    fn rmdir(&mut self, path: &[u8]) -> Result<(), Errno> {
+    fn rmdir(&mut self, path: &[u8]) -> Result<u32, Errno> {
         self.ensure_writable()?;
+        let ino = self.resolve_nofollow(path)?;
         let (parent, name) = self.parent_and_name(path)?;
         self.ufs
             .rmdir(parent, &name)
-            .map_err(|error| self.note_error(error))
+            .map_err(|error| self.note_error(error))?;
+        Ok(ino)
     }
 
-    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<Option<u32>, Errno> {
         self.ensure_writable()?;
         let (old_dir, old_name) = self.parent_and_name(from)?;
+        let replaced = self.resolve_nofollow(to).ok();
         let (new_dir, new_name) = self.parent_and_name(to)?;
         self.ufs
             .rename(old_dir, &old_name, new_dir, &new_name)
+            .map_err(|error| self.note_error(error))?;
+        match replaced {
+            Some(ino) if self.ufs.is_unlinked(ino).map_err(errno)? => Ok(Some(ino)),
+            _ => Ok(None),
+        }
+    }
+
+    fn inactive(&mut self, ino: u32) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .inactive(ino)
             .map_err(|error| self.note_error(error))
+    }
+
+    fn is_unlinked(&mut self, ino: u32) -> Result<bool, Errno> {
+        self.ufs.is_unlinked(ino).map_err(errno)
     }
 
     fn symlink(&mut self, path: &[u8], target: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {

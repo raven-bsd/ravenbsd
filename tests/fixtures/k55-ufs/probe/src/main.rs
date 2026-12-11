@@ -58,6 +58,8 @@ mod program {
         raven_rt::println!("fsd-ufs-rw: probe mount ok");
 
         create_write_truncate()?;
+        eof_transition()?;
+        pinned_unlink()?;
         namespace()?;
         posix_operations()?;
         sparse_file()?;
@@ -127,6 +129,110 @@ mod program {
             CallResponse::Status(status) => Err(format!("truncate status {status}")),
             other => Err(format!("truncate returned {other:?}")),
         }
+    }
+
+    /// Shrink a three-page file to `P+17`, reopen it, and grow it again. The surviving prefix
+    /// must keep its bytes, the tail past the new EOF must read as zero, and the regrown hole
+    /// must not expose the old page data.
+    fn eof_transition() -> Result<(), String> {
+        let path = "file:/ufs/eof.txt";
+        let vfs_path = "/ufs/eof.txt";
+        let payload = alloc::vec![b'A'; 3 * 4096];
+        let mut file = fs::open(path, O_RDWR | O_CREAT)
+            .map_err(|error| format!("eof create: {}", error.description()))?;
+        file.write(&payload)
+            .map_err(|error| format!("eof write: {}", error.description()))?;
+        file.close()
+            .map_err(|error| format!("eof close: {}", error.description()))?;
+
+        let keep = 4096 + 17;
+        truncate_file(path, keep)?;
+        let stat = fs::stat(path).map_err(|error| format!("eof stat: {}", error.description()))?;
+        if stat.size != keep {
+            return Err(format!("eof shrink size={}", stat.size));
+        }
+        let data =
+            fs::read_to_vec(path).map_err(|error| format!("eof read: {}", error.description()))?;
+        if data.len() != keep as usize || data.iter().any(|byte| *byte != b'A') {
+            return Err(format!("eof shrink left {} bytes", data.len()));
+        }
+
+        truncate_file(path, 2 * 4096)?;
+        let data =
+            fs::read_to_vec(path).map_err(|error| format!("eof grow: {}", error.description()))?;
+        if data.len() != 2 * 4096 {
+            return Err(format!("eof grow left {} bytes", data.len()));
+        }
+        if data[..keep as usize].iter().any(|byte| *byte != b'A') {
+            return Err("eof grow lost the surviving prefix".to_string());
+        }
+        if data[keep as usize..].iter().any(|byte| *byte != 0) {
+            return Err("eof grow exposed stale bytes".to_string());
+        }
+        fs::unlink(vfs_path).map_err(|error| format!("eof unlink: {}", error.description()))?;
+        raven_rt::println!("fsd-ufs-rw: probe eof-transition ok");
+        Ok(())
+    }
+
+    /// Keep a file open across its last unlink: the held description must still read the old
+    /// bytes, a fresh pathname open must fail, and the allocator must not hand the inode to a
+    /// second file while the description is held.
+    fn pinned_unlink() -> Result<(), String> {
+        let path = "file:/ufs/pinned.txt";
+        let vfs_path = "/ufs/pinned.txt";
+        let mut writer = fs::open(path, O_RDWR | O_CREAT)
+            .map_err(|error| format!("pinned create: {}", error.description()))?;
+        writer
+            .write(b"pinned bytes")
+            .map_err(|error| format!("pinned write: {}", error.description()))?;
+        let mut reader = fs::open(path, O_RDONLY)
+            .map_err(|error| format!("pinned read open: {}", error.description()))?;
+        let pinned = writer
+            .fstat()
+            .map_err(|error| format!("pinned stat: {}", error.description()))?
+            .ino;
+
+        fs::unlink(vfs_path).map_err(|error| format!("pinned unlink: {}", error.description()))?;
+        match fs::open(path, O_RDONLY) {
+            Err(Errno::ENOENT) => {}
+            Err(error) => return Err(format!("pinned reopen: {}", error.description())),
+            Ok(_) => return Err("unlinked file still opens".to_string()),
+        }
+        let data = reader
+            .read_to_vec()
+            .map_err(|error| format!("pinned read: {}", error.description()))?;
+        if data.as_slice() != b"pinned bytes" {
+            return Err(format!("pinned read returned {} bytes", data.len()));
+        }
+
+        let reused = fs::open("file:/ufs/after-unlink", O_RDWR | O_CREAT)
+            .map_err(|error| format!("pinned reuse create: {}", error.description()))?;
+        let new_ino = reused
+            .fstat()
+            .map_err(|error| format!("pinned reuse stat: {}", error.description()))?
+            .ino;
+        if new_ino == pinned {
+            return Err(format!("allocator reused live inode {pinned}"));
+        }
+        reused
+            .close()
+            .map_err(|error| format!("pinned reuse close: {}", error.description()))?;
+        fs::unlink("/ufs/after-unlink")
+            .map_err(|error| format!("pinned reuse unlink: {}", error.description()))?;
+
+        writer
+            .close()
+            .map_err(|error| format!("pinned writer close: {}", error.description()))?;
+        reader
+            .close()
+            .map_err(|error| format!("pinned reader close: {}", error.description()))?;
+        match fs::open(path, O_RDONLY) {
+            Err(Errno::ENOENT) => {}
+            Err(error) => return Err(format!("pinned retired open: {}", error.description())),
+            Ok(_) => return Err("retired file opens after the last close".to_string()),
+        }
+        raven_rt::println!("fsd-ufs-rw: probe pinned-unlink ok");
+        Ok(())
     }
 
     fn namespace() -> Result<(), String> {

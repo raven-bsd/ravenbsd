@@ -45,6 +45,13 @@ fn simple_image(size: u64, version: u8) -> VecDisk {
     ufs.unmount().expect("unmount")
 }
 
+fn image_with_empty_directory(size: u64, version: u8) -> VecDisk {
+    let mut ufs = formatted(size, version);
+    ufs.mkdir(ufs.root(), b"empty", 0o755, 0, 0).expect("mkdir");
+    ufs.sync().expect("sync");
+    ufs.unmount().expect("unmount")
+}
+
 fn read_u16(data: &[u8], off: usize) -> u16 {
     u16::from_le_bytes(data[off..off + 2].try_into().expect("u16"))
 }
@@ -520,6 +527,106 @@ fn detects_a_leaked_inode_and_clears_it() {
     );
     let repair = check(&mut disk, Mode::Repair).expect("repair");
     assert!(repair.clean_after, "{:?}", repair.findings);
+}
+
+#[test]
+fn reclaims_a_zero_link_directory_instead_of_reconnecting_it() {
+    let mut disk = image_with_empty_directory(16 * MIB, 2);
+    let geometry = Geometry::read(&disk.data, 8192);
+    let root_db = geometry.read_ino_db(&disk.data, 2, 0);
+    let base = (root_db * u64::from(geometry.fsize)) as usize;
+    let mut off = base;
+    let mut dir_ino = None;
+    while off < base + 512 {
+        let reclen = read_u16(&disk.data, off + 4) as usize;
+        let namlen = disk.data[off + 7] as usize;
+        let name = &disk.data[off + 8..off + 8 + namlen];
+        if name == b"empty" {
+            dir_ino = Some(read_u32(&disk.data, off));
+            write_u32(&mut disk.data, off, 0);
+            break;
+        }
+        if reclen == 0 {
+            break;
+        }
+        off += reclen;
+    }
+    let dir_ino = dir_ino.expect("empty entry");
+    geometry.write_nlink(&mut disk.data, dir_ino, 0);
+    // rmdir already dropped the parent's child-link contribution before the crash window.
+    geometry.write_nlink(&mut disk.data, 2, 2);
+
+    let report = check(&mut disk, Mode::ReadOnly).expect("check");
+    assert!(
+        has(&report, Problem::UnreferencedInode),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        !has(&report, Problem::OrphanedDirectory),
+        "zero-link directory must not be reconnected: {:?}",
+        report.findings
+    );
+
+    let repair = check(&mut disk, Mode::Repair).expect("repair");
+    assert!(repair.clean_after, "{:?}", repair.findings);
+    let mut ufs = Ufs::mount(disk, MountOptions { read_only: true }).expect("mount");
+    assert!(ufs.getattr(dir_ino).is_err());
+    let mut reconnected = false;
+    if let Ok(lf) = ufs.lookup(ufs.root(), b"lost+found") {
+        let name = format!("#{dir_ino}");
+        ufs.readdir(lf, 0, &mut |entry, _| {
+            if entry.name == name.as_bytes() {
+                reconnected = true;
+            }
+            true
+        })
+        .expect("readdir lost+found");
+    }
+    assert!(
+        !reconnected,
+        "zero-link directory was reconnected: {:?}",
+        repair.findings
+    );
+}
+
+#[test]
+fn repairs_a_referenced_zero_link_inode_without_freeing_it() {
+    let mut disk = simple_image(16 * MIB, 2);
+    let geometry = Geometry::read(&disk.data, 8192);
+    let root_db = geometry.read_ino_db(&disk.data, 2, 0);
+    let base = (root_db * u64::from(geometry.fsize)) as usize;
+    let mut off = base;
+    let mut big_ino = None;
+    while off < base + 512 {
+        let reclen = read_u16(&disk.data, off + 4) as usize;
+        let namlen = disk.data[off + 7] as usize;
+        let name = &disk.data[off + 8..off + 8 + namlen];
+        if name == b"big" {
+            big_ino = Some(read_u32(&disk.data, off));
+            break;
+        }
+        if reclen == 0 {
+            break;
+        }
+        off += reclen;
+    }
+    let big_ino = big_ino.expect("big entry");
+    geometry.write_nlink(&mut disk.data, big_ino, 0);
+
+    let report = check(&mut disk, Mode::ReadOnly).expect("check");
+    assert!(has(&report, Problem::BadLinkCount), "{:?}", report.findings);
+    assert!(
+        !has(&report, Problem::UnreferencedInode),
+        "{:?}",
+        report.findings
+    );
+
+    let repair = check(&mut disk, Mode::Repair).expect("repair");
+    assert!(repair.clean_after, "{:?}", repair.findings);
+    let mut ufs = Ufs::mount(disk, MountOptions { read_only: true }).expect("mount");
+    assert_eq!(ufs.lookup(ufs.root(), b"big"), Ok(big_ino));
+    assert_eq!(ufs.getattr(big_ino).expect("attr").nlink, 1);
 }
 
 #[test]

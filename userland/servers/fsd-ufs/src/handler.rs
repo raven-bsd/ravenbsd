@@ -7,6 +7,7 @@
 //! a [`FileSystem`].  It is independent of UFS and of the target, so the
 //! directory-cursor and error rules are covered by host tests.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_proto_fs::{
@@ -70,22 +71,37 @@ pub trait FileSystem {
         Err(Errno::EROFS)
     }
 
-    /// Remove one non-directory entry.
-    fn unlink(&mut self, path: &[u8]) -> Result<(), Errno> {
+    /// Remove one non-directory entry and return its inode.
+    ///
+    /// The inode is only unlinked; the server calls [`FileSystem::inactive`] when the last
+    /// open description closes.
+    fn unlink(&mut self, path: &[u8]) -> Result<u32, Errno> {
         let _ = path;
         Err(Errno::EROFS)
     }
 
-    /// Remove one empty directory.
-    fn rmdir(&mut self, path: &[u8]) -> Result<(), Errno> {
+    /// Remove one empty directory and return its inode.
+    fn rmdir(&mut self, path: &[u8]) -> Result<u32, Errno> {
         let _ = path;
         Err(Errno::EROFS)
     }
 
-    /// Rename one entry.
-    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<(), Errno> {
+    /// Rename one entry; a replaced zero-link target is returned for deferred retirement.
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<Option<u32>, Errno> {
         let _ = (from, to);
         Err(Errno::EROFS)
+    }
+
+    /// Free a zero-link inode after the last open description closes.
+    fn inactive(&mut self, ino: u32) -> Result<(), Errno> {
+        let _ = ino;
+        Ok(())
+    }
+
+    /// Whether `ino` has no directory links left.
+    fn is_unlinked(&mut self, ino: u32) -> Result<bool, Errno> {
+        let _ = ino;
+        Ok(false)
     }
 
     /// Create a symbolic link owned by `uid`/`gid`.
@@ -179,6 +195,7 @@ struct OpenState {
 pub struct FsHandler<F: FileSystem> {
     fs: F,
     opens: OpenTable<OpenState>,
+    refs: BTreeMap<u32, u32>,
     pending: Option<(u64, Vec<u8>)>,
     now: fn() -> i64,
 }
@@ -194,6 +211,7 @@ impl<F: FileSystem> FsHandler<F> {
         Self {
             fs,
             opens: OpenTable::new(),
+            refs: BTreeMap::new(),
             pending: None,
             now,
         }
@@ -201,6 +219,36 @@ impl<F: FileSystem> FsHandler<F> {
 
     fn clock(&self) -> i64 {
         (self.now)()
+    }
+
+    fn reference(&mut self, ino: u32) -> Result<(), Errno> {
+        let count = self.refs.entry(ino).or_insert(0);
+        *count = count.checked_add(1).ok_or(Errno::EMFILE)?;
+        Ok(())
+    }
+
+    /// Drop one open-description reference; the last one retires a zero-link inode.
+    fn dereference(&mut self, ino: u32) {
+        let Some(count) = self.refs.get_mut(&ino) else {
+            return;
+        };
+        if *count > 1 {
+            *count -= 1;
+            return;
+        }
+        self.refs.remove(&ino);
+        if self.fs.is_unlinked(ino).unwrap_or(false) {
+            let _ = self.fs.inactive(ino);
+        }
+    }
+
+    /// Free a namespace-removed inode when no open description still references it.
+    fn release_if_unreferenced(&mut self, ino: u32) {
+        if self.refs.get(&ino).copied().unwrap_or(0) == 0
+            && self.fs.is_unlinked(ino).unwrap_or(false)
+        {
+            let _ = self.fs.inactive(ino);
+        }
     }
 
     /// Record the kernel file id and path of the next `OPEN`.
@@ -356,7 +404,8 @@ impl<F: FileSystem> Handler for FsHandler<F> {
             return Err(Errno::EACCES.into());
         }
         let cursor = if flags.append() { stat.size } else { 0 };
-        self.opens.insert_with_id(
+        self.reference(ino)?;
+        if let Err(error) = self.opens.insert_with_id(
             file_id,
             OpenState {
                 ino,
@@ -364,7 +413,10 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 credentials: ctx.credentials,
             },
             flags,
-        )?;
+        ) {
+            self.dereference(ino);
+            return Err(error.into());
+        }
         if let Some(open) = self.opens.get_mut(file_id) {
             open.set_cursor(cursor);
         }
@@ -496,7 +548,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
     }
 
     fn close(&mut self, file: u64) -> HandlerResult<()> {
-        self.opens.close(file)?;
+        if let Some(state) = self.opens.close(file)? {
+            self.dereference(state.ino);
+        }
         Ok(())
     }
 
@@ -570,18 +624,29 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     .mkdir(path, mode, credentials.euid, credentials.egid);
                 self.result(response, result)
             }
-            Call::Unlink { path } => {
-                let result = self.fs.unlink(path);
-                self.result(response, result)
-            }
-            Call::Rmdir { path } => {
-                let result = self.fs.rmdir(path);
-                self.result(response, result)
-            }
-            Call::Rename { from, to } => {
-                let result = self.fs.rename(from, to);
-                self.result(response, result)
-            }
+            Call::Unlink { path } => match self.fs.unlink(path) {
+                Ok(ino) => {
+                    self.release_if_unreferenced(ino);
+                    self.status(response, 0)
+                }
+                Err(error) => self.status(response, -i32::from(error.0)),
+            },
+            Call::Rmdir { path } => match self.fs.rmdir(path) {
+                Ok(ino) => {
+                    self.release_if_unreferenced(ino);
+                    self.status(response, 0)
+                }
+                Err(error) => self.status(response, -i32::from(error.0)),
+            },
+            Call::Rename { from, to } => match self.fs.rename(from, to) {
+                Ok(retired) => {
+                    if let Some(ino) = retired {
+                        self.release_if_unreferenced(ino);
+                    }
+                    self.status(response, 0)
+                }
+                Err(error) => self.status(response, -i32::from(error.0)),
+            },
             Call::Truncate { size } => {
                 let (ino, flags) = {
                     let open = self.opens.get(file).ok_or(Errno::EBADF)?;

@@ -89,6 +89,9 @@ impl<D: BlockIo> Ufs<D> {
     ///
     /// Replacement follows FFS: the target entry is rewritten to the source inode before
     /// the source entry is removed, so a crash never leaves a dangling directory entry.
+    ///
+    /// A replaced target whose link count reaches zero stays allocated until the provider
+    /// calls [`Ufs::inactive`] after the last open description closes.
     pub fn rename(
         &mut self,
         old_dir: Ino,
@@ -183,8 +186,6 @@ impl<D: BlockIo> Ufs<D> {
                 }
                 target_inode.nlink = 0;
                 self.store_inode(target_ino, &target_inode)?;
-                self.truncate_inode(target_ino, &mut target_inode, 0)?;
-                self.free_inode(target_ino, target_inode.mode)?;
                 if old_dir == new_dir {
                     self.store_inode(new_dir, &new_parent)?;
                 }
@@ -194,16 +195,7 @@ impl<D: BlockIo> Ufs<D> {
                     .checked_sub(1)
                     .ok_or(UfsError::Corrupt("link count"))?;
                 self.rename_ctime(&mut target_inode);
-                if target_inode.nlink == 0 {
-                    let target_kind = target_inode.file_type()?;
-                    self.store_inode(target_ino, &target_inode)?;
-                    if matches!(target_kind, FileType::Regular | FileType::Symlink) {
-                        self.truncate(target_ino, 0)?;
-                    }
-                    self.free_inode(target_ino, target_inode.mode)?;
-                } else {
-                    self.store_inode(target_ino, &target_inode)?;
-                }
+                self.store_inode(target_ino, &target_inode)?;
             }
         } else {
             self.dir_insert(new_dir, &mut new_parent, new_name, source_ino, source_type)?;

@@ -117,3 +117,35 @@ fn fallocate_rejects_a_directory_and_a_zero_length() {
     let ino = create_file(&mut fs);
     assert_eq!(fs.fallocate(ino, 0, 0), Err(UfsError::Invalid));
 }
+
+#[test]
+fn shrink_leaves_a_zero_tail_that_a_later_grow_does_not_reveal() {
+    let mut fs = filesystem(4 * 1024 * 1024);
+    let ino = create_file(&mut fs);
+    let payload = vec![0x41u8; 3 * 4096];
+    fs.write(ino, 0, &payload).expect("write");
+
+    let keep = 4096 + 17;
+    fs.truncate(ino, keep as u64).expect("shrink");
+    assert_eq!(fs.getattr(ino).expect("attr").size, keep as u64);
+    let mut data = vec![0u8; keep];
+    fs.read(ino, 0, &mut data).expect("read shrink");
+    assert!(data.iter().all(|byte| *byte == 0x41));
+
+    fs.truncate(ino, 4300)
+        .expect("grow inside the retained fragment");
+    let mut data = vec![0u8; 4300];
+    fs.read(ino, 0, &mut data).expect("read grown fragment");
+    assert!(data[..keep].iter().all(|byte| *byte == 0x41));
+    assert!(
+        data[keep..].iter().all(|byte| *byte == 0),
+        "the shrink left stale bytes past the new EOF"
+    );
+
+    fs.write(ino, 4200, b"Z")
+        .expect("write into retained fragment");
+    let mut data = vec![0u8; 4201];
+    fs.read(ino, 0, &mut data).expect("read retained fragment");
+    assert!(data[..keep].iter().all(|byte| *byte == 0x41));
+    assert_eq!(data[4200], b'Z');
+}
