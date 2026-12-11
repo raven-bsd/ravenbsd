@@ -13,7 +13,7 @@ use raven_abi::types::clock;
 use raven_abi::types::{Handle, Rights};
 use raven_initfs::Initfs;
 use raven_proto_svc::State;
-use raven_proto_fs::{O_RDWR, OpenFlags};
+use raven_proto_fs::{O_CREAT, O_RDWR, O_TRUNC, O_WRONLY, OpenFlags};
 use raven_rt::spawn::{
     HandleTransfer, RtSys, SpawnAttributes, SpawnError, SpawnOptions, Sys,
 };
@@ -1176,7 +1176,9 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
     };
     // A service has no controlling terminal. Give its shell and children `/dev/null` on fds
     // 0..2; an empty fd map leaves them with no standard descriptors, which breaks utilities
-    // that read or write them (ssh-keygen, sshd). The null handle is transferred to the child.
+    // that read or write them (ssh-keygen, sshd). A service that declares a readiness file gets
+    // its stderr transferred to that file, so the daemon's own log line is also the readiness
+    // signal and a startup error is not discarded.
     let null = raven_scheme::Client::new()
         .open(
             "file:/dev/null",
@@ -1187,9 +1189,22 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
             ),
         )
         .ok();
-    let fdmap: alloc::vec::Vec<(i32, u32)> = null
-        .map(|handle| alloc::vec![(0, handle.0), (1, handle.0), (2, handle.0)])
-        .unwrap_or_default();
+    let log_path = manifest.ready_file.trim();
+    let log = if log_path.is_empty() {
+        None
+    } else {
+        OpenFlags::from_linux(O_WRONLY | O_CREAT | O_TRUNC)
+            .ok()
+            .and_then(|flags| {
+                raven_scheme::Client::new()
+                    .open(
+                        &alloc::format!("file:{}", log_path),
+                        u32::from(flags.to_wire()),
+                    )
+                    .ok()
+            })
+    };
+    let fdmap = crate::service::service_fdmap(null.map(|handle| handle.0), log.map(|handle| handle.0));
     let zero = [0u8; 128];
     let attributes = SpawnAttributes {
         fdmap: &fdmap,
@@ -1206,6 +1221,9 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
     )
     .map_err(describe_spawn);
     if let Some(handle) = null {
+        let _ = raven_scheme::Client::new().close(handle);
+    }
+    if let Some(handle) = log {
         let _ = raven_scheme::Client::new().close(handle);
     }
     spawned
@@ -1414,3 +1432,4 @@ pub(crate) fn describe_graph_error(error: &GraphError) -> String {
 #[cfg(test)]
 #[path = "boot_order_ut.rs"]
 mod boot_order_tests;
+
