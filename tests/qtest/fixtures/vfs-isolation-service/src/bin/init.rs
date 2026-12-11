@@ -49,6 +49,8 @@ static SAT_ENTERED: AtomicU32 = AtomicU32::new(0);
 static SAT_DONE: AtomicU32 = AtomicU32::new(0);
 static SAT_EAGAIN: AtomicU32 = AtomicU32::new(0);
 static SAT_OTHER: AtomicU32 = AtomicU32::new(0);
+static UNRELATED_DONE: AtomicU32 = AtomicU32::new(0);
+static UNRELATED_ERROR: AtomicU32 = AtomicU32::new(0);
 
 fn main(args: raven_rt::Args) -> i32 {
     if args.get(1) == Some("victim") {
@@ -103,19 +105,13 @@ fn run() -> Result<(), &'static str> {
         return Err("a same-provider request completed before the barrier");
     }
 
-    fs::stat("file:/etc/mounts").map_err(|_| "initfs stat while slow")?;
-    let unrelated = fs::read_to_vec("file:/tmp/unrelated").map_err(|_| "ramfs read while slow")?;
-    if unrelated != b"unrelated" {
-        return Err("ramfs bytes while slow");
+    let unrelated = thread::spawn(unrelated_thread, 0, THREAD_STACK).map_err(|_| "unrelated thread")?;
+    wait_count_ms(&UNRELATED_DONE, 1, 5_000).map_err(|_| "unrelated mounts blocked")?;
+    unrelated.join().map_err(|_| "unrelated join")?;
+    let error = UNRELATED_ERROR.load(Ordering::Acquire);
+    if error != 0 {
+        return Err("unrelated mounts failed");
     }
-    let mounts = fs::read_to_vec("file:/etc/mounts").map_err(|_| "mount table while slow")?;
-    if !mounts
-        .windows(b"/slow slow:".len())
-        .any(|window| window == b"/slow slow:")
-    {
-        return Err("mount table missing /slow");
-    }
-    fs::statfs("file:/tmp").map_err(|_| "ramfs statfs while slow")?;
     println!("vf08-isolation: unrelated mounts ok");
 
     let victim = spawn_child(&initfs, "/init", &["/init", "victim"]).map_err(|_| "victim spawn")?;
@@ -191,6 +187,28 @@ fn fault_thread(_: usize) {
     FAULT_DONE.store(1, Ordering::Release);
 }
 
+fn unrelated_thread(_: usize) {
+    let result = (|| -> Result<(), Errno> {
+        fs::stat("file:/etc/mounts")?;
+        if fs::read_to_vec("file:/tmp/unrelated")? != b"unrelated" {
+            return Err(Errno::EIO);
+        }
+        let mounts = fs::read_to_vec("file:/etc/mounts")?;
+        if !mounts
+            .windows(b"/slow slow:".len())
+            .any(|window| window == b"/slow slow:")
+        {
+            return Err(Errno::EIO);
+        }
+        fs::statfs("file:/tmp")?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        UNRELATED_ERROR.store(u32::from(error.0), Ordering::Release);
+    }
+    UNRELATED_DONE.store(1, Ordering::Release);
+}
+
 fn slow_thread(_: usize) {
     SLOW_ENTERED.store(1, Ordering::Release);
     match fs::stat("file:/slow/other") {
@@ -240,7 +258,11 @@ fn wait_marker(path: &str) -> Result<(), ()> {
 }
 
 fn wait_count(value: &AtomicU32, target: u32) -> Result<(), ()> {
-    for _ in 0..RETRIES {
+    wait_count_ms(value, target, RETRIES as u64)
+}
+
+fn wait_count_ms(value: &AtomicU32, target: u32, millis: u64) -> Result<(), ()> {
+    for _ in 0..millis {
         if value.load(Ordering::Acquire) >= target {
             return Ok(());
         }
