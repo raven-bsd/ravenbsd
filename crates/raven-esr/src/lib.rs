@@ -87,6 +87,20 @@ pub struct DataAbort {
     pub far_valid: bool,
 }
 
+impl DataAbort {
+    /// Whether this abort is a translation, access-flag or permission fault with a valid FAR.
+    ///
+    /// Only these classes may enter the VM page-in/COW path. Alignment faults, external aborts
+    /// and an invalid FAR are delivered to the signal path without pager I/O.
+    pub const fn page_resolvable(&self) -> bool {
+        self.far_valid
+            && matches!(
+                self.dfsc,
+                0x04..=0x07 | 0x09..=0x0b | 0x0d..=0x0f
+            )
+    }
+}
+
 /// Decode the instruction specific syndrome of a data abort.
 pub const fn data_abort(iss: u32) -> DataAbort {
     DataAbort {
@@ -406,5 +420,33 @@ mod tests {
     fn slot_index_out_of_range_is_unknown() {
         assert_eq!(slot_name(16), "unknown");
         assert_eq!(slot_name(usize::MAX), "unknown");
+    }
+
+    #[test]
+    fn a_read_translation_fault_is_page_resolvable() {
+        let abort = data_abort(0x04);
+        assert!(!abort.write);
+        assert!(abort.page_resolvable());
+    }
+
+    #[test]
+    fn a_write_permission_fault_keeps_its_write_bit() {
+        let abort = data_abort((1 << 6) | 0x0f);
+        assert!(abort.write);
+        assert!(abort.page_resolvable());
+    }
+
+    #[test]
+    fn alignment_and_invalid_far_never_enter_the_pager() {
+        assert!(!data_abort(0x21).page_resolvable());
+        let invalid_far = data_abort(0x04 | (1 << 10));
+        assert!(!invalid_far.far_valid);
+        assert!(!invalid_far.page_resolvable());
+    }
+
+    #[test]
+    fn an_external_abort_never_enters_the_pager() {
+        assert!(!data_abort(0x10).page_resolvable());
+        assert!(!data_abort(0x14).page_resolvable());
     }
 }

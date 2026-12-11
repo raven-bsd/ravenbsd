@@ -315,10 +315,16 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
         8 => match ec {
             EC_SVC64 => crate::syscall::svc_dispatch(frame),
             EC_DABT_LOWER => {
-                let kind = abort_kind(data_abort(esr.iss()).dfsc);
-                // Translation and permission faults may be COW/pager-resolvable; an
-                // alignment fault must go straight to the signal/default path.
-                if kind != signal::FAULT_MISALIGN && crate::process::handle_page_fault(frame.far) {
+                let syndrome = data_abort(esr.iss());
+                let kind = abort_kind(syndrome.dfsc);
+                // VF-14: the data abort's WnR bit decides read versus write. Passing a
+                // hard-coded write turned every read from a read-only paged VMA into a
+                // protection fault, long before the pager could supply the page. Only
+                // translation/access/permission faults with a valid FAR are resolvable;
+                // alignment and external aborts go straight to the signal path.
+                if syndrome.page_resolvable()
+                    && crate::process::handle_page_fault_access(frame.far, syndrome.write)
+                {
                     return;
                 }
                 if deliver_fault(frame, kind, frame.far) {

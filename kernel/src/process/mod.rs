@@ -5086,9 +5086,10 @@ pub fn handle_page_fault(cr2: u64) -> bool {
 
 /// Resolve a user page fault with the faulting access kind.
 ///
-/// The address-space lock is released before a pager PageIn wait (C18); the pager service
-/// re-acquires it after the supply to map the page.
-#[cfg(target_arch = "x86_64")]
+/// x86-64 passes the page-fault W/R bit; AArch64 passes `ESR_EL1.ISS.WnR` after
+/// [`raven_esr::DataAbort::page_resolvable`] has accepted the fault class. The address-space
+/// lock is released before a pager PageIn wait (C18); the pager service re-acquires it after the
+/// supply to map the page.
 pub fn handle_page_fault_access(cr2: u64, write: bool) -> bool {
     resolve_page_fault(cr2, write, true)
 }
