@@ -125,6 +125,14 @@ fn fsnode_forwards_the_parent_target_and_request_bytes() {
 }
 
 #[test]
+fn set_cwd_pins_the_exact_handle() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    client.set_cwd(Handle(23)).unwrap();
+    assert_eq!(kernel.set_cwd_calls(), vec![Handle(23)]);
+}
+
+#[test]
 fn call_typed_encodes_a_k60_request() {
     let kernel = FakeKernel::new();
     kernel.set_call_response(b"ok");

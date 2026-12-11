@@ -115,6 +115,28 @@ mod program {
             _ => return Err("unmounted path still resolves".to_string()),
         }
 
+        // VF-12 names/mount: a pinned cwd anchor holds the directory OFD and therefore the mount
+        // lease; moving the anchor releases it.
+        raven_rt::fs::mkdir("/tmp/anchor", 0o755)
+            .map_err(|error| alloc::format!("mkdir anchor: {}", error.description()))?;
+        raven_rt::fs::mount("/tmp/anchor", "ramfs:")
+            .map_err(|error| alloc::format!("mount anchor: {}", error.description()))?;
+        let anchored = open(&client, "file:/tmp/anchor", READ)?;
+        client
+            .set_cwd(anchored)
+            .map_err(|error| alloc::format!("set cwd: {}", error.description()))?;
+        match raven_rt::fs::umount("/tmp/anchor") {
+            Err(Errno::EBUSY) => {}
+            _ => return Err("umount with a pinned cwd did not return EBUSY".to_string()),
+        }
+        let root_dir = open(&client, "file:/", READ)?;
+        client
+            .set_cwd(root_dir)
+            .map_err(|error| alloc::format!("reset cwd: {}", error.description()))?;
+        raven_rt::fs::umount("/tmp/anchor")
+            .map_err(|error| alloc::format!("anchor umount: {}", error.description()))?;
+        raven_rt::println!("vfsd: cwd-busy ok");
+
         // VF-12: an open description is a live mount lease; unmount must stay EBUSY until the
         // last close.
         let leaser = open(&client, "file:/tmp/lease", WRITE | CREATE)?;

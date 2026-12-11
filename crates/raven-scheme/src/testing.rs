@@ -29,6 +29,7 @@ struct State {
     call_response: Vec<u8>,
     fsnode_calls: Vec<(Handle, Handle, Vec<u8>)>,
     fsnode_response: Vec<u8>,
+    set_cwd_calls: Vec<Handle>,
     fstat_data: [u8; 64],
     sent_attachments: Vec<(Handle, Vec<u8>, Vec<Attachment>)>,
     transfers: Vec<(Handle, Handle, u32)>,
@@ -48,6 +49,7 @@ impl Default for State {
             call_response: Vec::new(),
             fsnode_calls: Vec::new(),
             fsnode_response: Vec::new(),
+            set_cwd_calls: Vec::new(),
             fstat_data: [0u8; 64],
             sent_attachments: Vec::new(),
             transfers: Vec::new(),
@@ -146,6 +148,11 @@ impl FakeKernel {
         self.state.lock().fsnode_response = data.to_vec();
     }
 
+    /// Handles recorded by `SET_CWD`.
+    pub fn set_cwd_calls(&self) -> Vec<Handle> {
+        self.state.lock().set_cwd_calls.clone()
+    }
+
     /// `(parent, target, request)` triples recorded by `FSNODE`.
     pub fn fsnode_calls(&self) -> Vec<(Handle, Handle, Vec<u8>)> {
         self.state.lock().fsnode_calls.clone()
@@ -205,6 +212,11 @@ impl Kernel for FakeKernel {
         let length = state.call_response.len().min(response.len());
         response[..length].copy_from_slice(&state.call_response[..length]);
         Ok(length)
+    }
+
+    fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
+        self.state.lock().set_cwd_calls.push(dir);
+        Ok(())
     }
 
     fn fsnode(

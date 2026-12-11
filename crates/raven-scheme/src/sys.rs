@@ -296,6 +296,23 @@ pub(crate) fn fsnode(
     ))
 }
 
+/// Pin `dir` as this process's cwd anchor through `VFS_PATH_CTL/SET_CWD`.
+pub(crate) fn set_cwd(dir: Handle) -> Result<(), Errno> {
+    let record = PathCtl::SetCwd { dir: dir.0 };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        raven_proto_fs::path_ctl::OP_SET_CWD as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))
+    .map(|_| ())
+}
+
 pub(crate) fn recv(packet: &mut [u8]) -> Result<Handle, Errno> {
     let value = checked(syscall6(
         Syscall::RECV as usize,

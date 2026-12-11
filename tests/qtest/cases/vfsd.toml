@@ -19,6 +19,9 @@ regex = '^vfsd: mounted / on initfs:$'
 regex = '^vfsd: mounted /tmp on tmpfs:$'
 
 [[expect]]
+regex = '^(raven# )?vfsd: cwd-busy ok$'
+
+[[expect]]
 regex = '^(raven# )?vfsd: umount-busy ok$'
 
 [[expect]]

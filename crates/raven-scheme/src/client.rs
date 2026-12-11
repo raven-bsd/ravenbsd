@@ -113,6 +113,14 @@ impl<K: Kernel> Client<K> {
         self.kernel.fsnode(parent, target, request, response)
     }
 
+    /// Pin `dir` as this process's cwd anchor through `VFS_PATH_CTL/SET_CWD`.
+    ///
+    /// The kernel keeps the handle alive and closes the previous anchor; a forked child inherits
+    /// the anchors and process teardown releases them.
+    pub fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
+        self.kernel.set_cwd(dir)
+    }
+
     /// Install a reduced duplicate of `source` in the scheme server behind `file`.
     ///
     /// The returned handle is valid in the server's table, not the caller's.

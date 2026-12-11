@@ -85,6 +85,12 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Pin `dir` as this process's cwd anchor (`VFS_PATH_CTL/SET_CWD`).
+    fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
+        let _ = dir;
+        Err(Errno::ENOSYS)
+    }
+
     /// Send one provider-facing `FsNode` request under the live parent request's stamp.
     ///
     /// The kernel validates that the parent is a writable request this process serves and that
@@ -218,6 +224,10 @@ impl Kernel for RtKernel {
         response: &mut [u8],
     ) -> Result<usize, Errno> {
         sys::fsnode(parent, target, request, response)
+    }
+
+    fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
+        sys::set_cwd(dir)
     }
 
     fn transfer_to_server(
