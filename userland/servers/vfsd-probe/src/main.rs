@@ -59,7 +59,7 @@ mod program {
 
         let mounts = read_file(&client, "file:/etc/mounts")?;
         let mounts = String::from_utf8(mounts).map_err(|_| "mounts is not UTF-8".to_string())?;
-        if !mounts.contains("/tmp ramfs:") {
+        if !mounts.contains("/tmp tmpfs:") {
             return Err("etc/mounts does not list /tmp".to_string());
         }
 
