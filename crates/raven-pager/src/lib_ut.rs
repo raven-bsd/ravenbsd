@@ -485,3 +485,43 @@ fn counts_track_states() {
     };
     assert_eq!(object.in_flight(), 1);
 }
+
+#[test]
+fn a_private_completion_never_replaces_a_newer_cow_frame() {
+    assert_eq!(
+        completion_action(false, 7, 7, 3, 3, Some(0x3000), 0x2000),
+        CompletionAction::KeepPrivate
+    );
+}
+
+#[test]
+fn a_shared_completion_replaces_the_same_page_frame() {
+    assert_eq!(
+        completion_action(true, 7, 7, 3, 3, Some(0x3000), 0x2000),
+        CompletionAction::Install
+    );
+}
+
+#[test]
+fn a_completion_for_a_replaced_mapping_is_stale() {
+    assert_eq!(
+        completion_action(false, 7, 8, 3, 3, None, 0x2000),
+        CompletionAction::Stale
+    );
+    assert_eq!(
+        completion_action(false, 7, 7, 3, 4, None, 0x2000),
+        CompletionAction::Stale
+    );
+}
+
+#[test]
+fn an_absent_or_same_frame_completion_installs_or_protects() {
+    assert_eq!(
+        completion_action(false, 7, 7, 3, 3, None, 0x2000),
+        CompletionAction::Install
+    );
+    assert_eq!(
+        completion_action(false, 7, 7, 3, 3, Some(0x2000), 0x2000),
+        CompletionAction::Install
+    );
+}

@@ -182,6 +182,8 @@ pub struct PagerFault {
     pub page: u64,
     /// Faulting user address.
     pub cr2: u64,
+    /// The faulting access was a write (`ESR_EL1.ISS.WnR`/x86 W bit).
+    pub write: bool,
 }
 
 /// One device-window mapping: the physical pages belong to hardware and are never freed.
@@ -1910,7 +1912,7 @@ impl UserAddressSpace {
                     // writable.
                     if !write || mapping.shared {
                         return self
-                            .map_pager_page(cr2)
+                            .map_pager_page(cr2, write, mapping.object.id(), object_page)
                             .map(|range| (range, true))
                             .map_err(FaultError::Errno);
                     }
@@ -1936,6 +1938,7 @@ impl UserAddressSpace {
                         object: Arc::clone(&mapping.object),
                         page: object_page,
                         cr2,
+                        write,
                     }));
                 }
             }
@@ -2034,7 +2037,13 @@ impl UserAddressSpace {
     ///
     /// Returns the range whose remote shootdown must be issued after the address-space lock is
     /// released.
-    pub fn map_pager_page(&mut self, cr2: u64) -> Result<Option<(u64, u64)>, Errno> {
+    pub fn map_pager_page(
+        &mut self,
+        cr2: u64,
+        _write: bool,
+        expected_object: u64,
+        expected_page: u64,
+    ) -> Result<Option<(u64, u64)>, Errno> {
         let mapping = self
             .objects
             .iter()
@@ -2052,6 +2061,23 @@ impl UserAddressSpace {
         let virt = VirtAddr::new(cr2 & !(PAGE_SIZE - 1)).ok_or(Errno::EFAULT)?;
         let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         let previous = mapper.translate(virt);
+        // VF-13: a delayed completion may only edit the mapping that issued the fault. A newer
+        // private frame at the VA is the COW copy of a store that completed while the pager
+        // request was in flight; replacing it would discard that store. A different mapping at
+        // the VA makes the completion stale, so the next fault classifies the current view.
+        match raven_pager::completion_action(
+            mapping.shared,
+            expected_object,
+            mapping.object.id(),
+            expected_page,
+            object_page,
+            previous.map(|(frame, _, _)| frame.0),
+            physical,
+        ) {
+            raven_pager::CompletionAction::Install => {}
+            raven_pager::CompletionAction::KeepPrivate
+            | raven_pager::CompletionAction::Stale => return Ok(None),
+        }
         let was_writable = previous.is_some_and(|(_, flags, _)| flags.is_writable());
         match previous {
             Some((current, _, _)) if current.0 == physical => {

@@ -678,6 +678,40 @@ impl PagerPacket {
     }
 }
 
+/// What a completed PageIn may do to the faulting virtual page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionAction {
+    /// Install the supplied frame, or protect the PTE that already maps it.
+    Install,
+    /// A newer private frame owns the page; leave it untouched and let the fault retry.
+    KeepPrivate,
+    /// The mapping at the virtual page is no longer the one that faulted; reclassify.
+    Stale,
+}
+
+/// Decide the PTE action for a completed PageIn (VF-13).
+///
+/// The completion may only edit the mapping that issued the fault. A private mapping that has
+/// since received a different frame keeps that frame: it is the newer COW copy, and replacing it
+/// would discard a store that completed while the pager request was in flight.
+pub fn completion_action(
+    shared: bool,
+    expected_object: u64,
+    current_object: u64,
+    expected_page: u64,
+    current_page: u64,
+    previous_frame: Option<u64>,
+    source_frame: u64,
+) -> CompletionAction {
+    if expected_object != current_object || expected_page != current_page {
+        return CompletionAction::Stale;
+    }
+    match previous_frame {
+        Some(frame) if frame != source_frame && !shared => CompletionAction::KeepPrivate,
+        _ => CompletionAction::Install,
+    }
+}
+
 #[cfg(test)]
 #[path = "lib_ut.rs"]
 mod tests;
