@@ -31,3 +31,4 @@ mode = 0o644
 src = "build/brush"
 path = "/bin/sh"
 mode = 0o755
+generated = true
