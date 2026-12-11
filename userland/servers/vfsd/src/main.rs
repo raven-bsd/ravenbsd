@@ -58,8 +58,8 @@ mod program {
         CallReply, Client, Ctx, Handler, HandlerError, HandlerResult, OpenTable, Opened, Server,
     };
     use raven_vfs_core::{
-        DEFAULT_MOUNTS, MountListing, MountTable, dirent_boundary, merge_dir_listing, normalized,
-        parse_mounts,
+        DEFAULT_MOUNTS, MountListing, MountTable, SnapshotBudget, dirent_boundary,
+        merge_dir_listing, normalized, parse_mounts,
     };
 
     use crate::pager::{PageCache, PagerKey, PagerRegion, PagerTable};
@@ -111,6 +111,8 @@ mod program {
         root: String,
         root_listing: bool,
         merged: Option<Vec<u8>>,
+        /// Bytes this snapshot holds in the broker aggregate budget.
+        snapshot_len: usize,
         /// Direct mount rows visible when this root descriptor was opened.
         mounts: Vec<MountListing>,
     }
@@ -130,6 +132,8 @@ mod program {
         opens: OpenTable<Proxy>,
         pagers: PagerTable,
         cache: PageCache,
+        /// Aggregate budget for immutable merged-directory snapshots.
+        snapshots: SnapshotBudget,
         mount_generation: u32,
         probe: crate::trace::Probe,
         trace: bool,
@@ -147,6 +151,7 @@ mod program {
                 opens: OpenTable::new(),
                 pagers: PagerTable::new(),
                 cache: PageCache::new(),
+                snapshots: SnapshotBudget::new(),
                 mount_generation: 1,
                 probe: crate::trace::Probe::server(),
                 trace,
@@ -538,7 +543,9 @@ mod program {
                     entry.file.mounts.clone()
                 };
                 let packed = self.build_root_listing(target, &mounts)?;
+                self.snapshots.try_reserve(packed.len())?;
                 let entry = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
+                entry.file.snapshot_len = packed.len();
                 entry.file.merged = Some(packed);
                 entry.set_cursor(0);
             }
@@ -1232,6 +1239,7 @@ fn copy_read(
                     path,
                     root,
                     merged: None,
+                    snapshot_len: 0,
                     mounts,
                 },
                 flags,
@@ -1451,6 +1459,7 @@ fn copy_read(
         fn close(&mut self, file: u64) -> HandlerResult<()> {
             if let Some(proxy) = self.opens.close(file)? {
                 self.table.release_lease(proxy.mount);
+                self.snapshots.release(proxy.snapshot_len);
                 let target = proxy.target;
                 let _ = Client::new().close(target);
                 // FreeBSD `vn_mmap`: the mapping owns the vnode reference and vm_object, so the

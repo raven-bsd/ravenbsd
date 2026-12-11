@@ -423,3 +423,43 @@ pub fn parse_mounts(text: &str) -> Result<Vec<(String, String)>, Errno> {
 #[cfg(test)]
 #[path = "lib_ut.rs"]
 mod tests;
+
+/// Aggregate budget for immutable merged-directory snapshots.
+pub const SNAPSHOT_BUDGET: usize = 8 * 1024 * 1024;
+
+/// Allocated snapshot bytes shared by every root snapshot in one broker.
+#[derive(Clone, Debug, Default)]
+pub struct SnapshotBudget {
+    used: usize,
+}
+
+impl SnapshotBudget {
+    /// An empty budget.
+    pub const fn new() -> Self {
+        Self { used: 0 }
+    }
+
+    /// Bytes currently reserved.
+    pub const fn used(&self) -> usize {
+        self.used
+    }
+
+    /// Reserve `len` bytes, or fail without changing the budget.
+    pub fn try_reserve(&mut self, len: usize) -> Result<(), Errno> {
+        let next = self.used.checked_add(len).ok_or(Errno::ENOMEM)?;
+        if next > SNAPSHOT_BUDGET {
+            return Err(Errno::E2BIG);
+        }
+        self.used = next;
+        Ok(())
+    }
+
+    /// Return a snapshot's bytes.
+    pub fn release(&mut self, len: usize) {
+        self.used = self.used.saturating_sub(len);
+    }
+}
+
+#[cfg(test)]
+#[path = "snapshot_ut.rs"]
+mod snapshot_tests;
