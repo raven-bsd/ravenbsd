@@ -265,6 +265,7 @@ pub fn open_bytes(
     path_len: u64,
     flags: u32,
     mode: u32,
+    base_proxy: u64,
 ) -> Result<Handle, Errno> {
     if flags & !WIRE_OPEN_MASK != 0 {
         return Err(Errno::EINVAL);
@@ -306,6 +307,8 @@ pub fn open_bytes(
     packet.flags = flags as u16;
     packet.mode = mode & raven_abi::types::umask::ALLPERMS;
     packet.buffer_len = path_len;
+    // The broker's proxy id for a relative `OPEN_AT`; zero means absolute/cwd-less.
+    packet.offset = base_proxy;
     let request = PendingRequest::new(
         Arc::clone(caller),
         server,

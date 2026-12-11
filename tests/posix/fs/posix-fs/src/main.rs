@@ -58,6 +58,7 @@ fn run() -> Result<(), String> {
     setup()?;
     path_ctl()?;
     open_at_byte_path()?;
+    dirfd_cwd()?;
     fsnode_forward()?;
     open_final()?;
     mkdir_rmdir()?;
@@ -126,6 +127,57 @@ fn path_ctl() -> Result<(), String> {
     Ok(())
 }
 
+/// R05 dirfd/cwd: a relative OPEN_AT resolves against the pinned directory OFD or cwd.
+fn dirfd_cwd() -> Result<(), String> {
+    write_file("/tmp/fs/byte", b"byte-path")?;
+    let client = Client::new();
+    let dir = client
+        .open("file:/tmp/fs", READ_ONLY)
+        .map_err(|error| format!("dirfd open: {}", error.description()))?;
+    let file = client
+        .open_at(dir, READ_ONLY, 0, b"byte")
+        .map_err(|error| format!("dirfd open_at: {}", error.description()))?;
+    let mut buffer = [0u8; 16];
+    let length = client
+        .read(file, 0, &mut buffer)
+        .map_err(|error| format!("dirfd read: {}", error.description()))?;
+    if &buffer[..length] != b"byte-path" {
+        return Err("dirfd read bytes".to_string());
+    }
+    let _ = client.close(file);
+
+    client
+        .set_cwd(dir)
+        .map_err(|error| format!("dirfd set_cwd: {}", error.description()))?;
+    let cwd_file = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"byte")
+        .map_err(|error| format!("cwd open_at: {}", error.description()))?;
+    let length = client
+        .read(cwd_file, 0, &mut buffer)
+        .map_err(|error| format!("cwd read: {}", error.description()))?;
+    if &buffer[..length] != b"byte-path" {
+        return Err("cwd read bytes".to_string());
+    }
+    let _ = client.close(cwd_file);
+    let root = client
+        .open("file:/", READ_ONLY)
+        .map_err(|error| format!("cwd reset open: {}", error.description()))?;
+    client
+        .set_cwd(root)
+        .map_err(|error| format!("cwd reset: {}", error.description()))?;
+
+    let regular = client
+        .open("file:/tmp/fs/byte", READ_ONLY)
+        .map_err(|error| format!("dirfd file open: {}", error.description()))?;
+    if client.open_at(regular, READ_ONLY, 0, b"x") != Err(Errno::ENOTDIR) {
+        return Err("file dirfd was not ENOTDIR".to_string());
+    }
+    let _ = client.close(regular);
+    let _ = client.close(dir);
+    println!("posix-fs: dirfd-cwd ok");
+    Ok(())
+}
+
 /// R05 byte-path OPEN_AT: the path suffix travels as a captured buffer, not the 256-byte inline
 /// field. The relative/dirfd walk is still staged and must be refused.
 fn open_at_byte_path() -> Result<(), String> {
@@ -143,8 +195,8 @@ fn open_at_byte_path() -> Result<(), String> {
         return Err("open-at read bytes".to_string());
     }
     let _ = client.close(handle);
-    if client.open_at(Handle(1), READ_ONLY, 0, BYTE_PATH) != Err(Errno::ENOSYS) {
-        return Err("open-at dirfd accepted".to_string());
+    if client.open_at(Handle(1), READ_ONLY, 0, b"byte") != Err(Errno::EBADF) {
+        return Err("relative open-at with a non-file base accepted".to_string());
     }
     if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/tmp/fs/a\0b") != Err(Errno::EINVAL) {
         return Err("open-at NUL accepted".to_string());

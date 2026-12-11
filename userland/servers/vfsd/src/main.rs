@@ -109,6 +109,8 @@ mod program {
         /// Mount id this description was opened under; released on the last close.
         mount: u32,
         path: String,
+        /// Exact opened path bytes; the base for a relative byte CALL and `OPEN_AT`.
+        path_bytes: Vec<u8>,
         /// The caller's process root captured at open time; path CALLs must stay under it.
         root: String,
         root_listing: bool,
@@ -172,6 +174,63 @@ mod program {
                 let _ = raven_rt::handle_close(handle);
             }
         }
+
+        fn open_byte_path(
+            &mut self,
+            path: &[u8],
+            flags: OpenFlags,
+            mode: u32,
+            ctx: &Ctx,
+        ) -> HandlerResult<Opened> {
+            let requires_dir = path.ends_with(b"/") || flags.directory();
+            let mut end = path.len();
+            while end > 1 && path[end - 1] == b'/' {
+                end -= 1;
+            }
+            let trimmed = &path[..end];
+            if trimmed.is_empty() || !trimmed.starts_with(b"/") {
+                return Err(Errno::EINVAL.into());
+            }
+            let Some(open) = crate::pinned::open(
+                &self.table,
+                &mut self.pinned_roots,
+                ctx.request,
+                trimmed,
+                flags,
+                mode,
+                requires_dir,
+            )?
+            else {
+                return Err(Errno::EINVAL.into());
+            };
+            if self.opens.len() >= MAX_OPEN_FILES {
+                let _ = Client::new().close(open.target);
+                return Err(Errno::EMFILE.into());
+            }
+            let text = String::from_utf8_lossy(trimmed).to_string();
+            let id = self.opens.insert(
+                Proxy {
+                    target: open.target,
+                    mount: open.mount,
+                    path: text,
+                    path_bytes: trimmed.to_vec(),
+                    root_listing: false,
+                    root: String::from("/"),
+                    merged: None,
+                    snapshot_len: 0,
+                    mounts: Vec::new(),
+                },
+                flags,
+            )?;
+            self.table.acquire_lease(open.mount);
+            println!(
+                "vfsd: pinned-bytes len={} children={} final=1",
+                trimmed.len(),
+                open.children
+            );
+            Ok(Opened::File(id))
+        }
+
 
         fn note_diag(
             &mut self,
@@ -618,8 +677,8 @@ mod program {
         /// The walk is component by component so a symlink keeps the unprocessed suffix pending.
         fn call_path(
             &self,
-            root: &str,
-            base: &str,
+            root: &[u8],
+            base: &[u8],
             path: &[u8],
             follow: bool,
             creds: &Credentials,
@@ -628,21 +687,14 @@ mod program {
                 table: &self.table,
                 creds,
             };
-            crate::walk::resolve(
-                &mut resolver,
-                root.as_bytes(),
-                base.as_bytes(),
-                path,
-                follow,
-                MAX_PATH,
-            )
+            crate::walk::resolve(&mut resolver, root, base, path, follow, MAX_PATH)
         }
 
         fn forward_one(
             &self,
             call: Call<'_>,
-            base: &str,
-            root: &str,
+            base: &[u8],
+            root: &[u8],
             response: &mut [u8],
             creds: &Credentials,
             request_handle: Option<Handle>,
@@ -1136,6 +1188,41 @@ fn copy_read(
     }
 
     impl Handler for VfsHandler {
+        fn open_bytes(
+            &mut self,
+            path: &[u8],
+            flags: OpenFlags,
+            mode: u32,
+            ctx: &Ctx,
+        ) -> HandlerResult<Opened> {
+            let target = if ctx.base_proxy != 0 {
+                let (base_target, base_bytes) = {
+                    let entry = self.opens.get(ctx.base_proxy).ok_or(Errno::EBADF)?;
+                    (entry.file.target, entry.file.path_bytes.clone())
+                };
+                let stat = Client::new().fstat(base_target)?;
+                if stat.mode & S_IFMT != S_IFDIR {
+                    return Err(Errno::ENOTDIR.into());
+                }
+                let mut combined = if path.starts_with(b"/") {
+                    Vec::new()
+                } else {
+                    base_bytes
+                };
+                if !path.starts_with(b"/") && !combined.ends_with(b"/") {
+                    combined.push(b'/');
+                }
+                combined.extend_from_slice(path);
+                combined
+            } else {
+                path.to_vec()
+            };
+            if let Ok(text) = core::str::from_utf8(&target) {
+                return self.open_with(text, flags, mode, ctx);
+            }
+            self.open_byte_path(&target, flags, mode, ctx)
+        }
+
         fn open_with(
             &mut self,
             path: &str,
@@ -1172,6 +1259,7 @@ fn copy_read(
                         mount: open.mount,
                         root_listing: false,
                         path: path.to_string(),
+                        path_bytes: path.as_bytes().to_vec(),
                         root: String::from("/"),
                         merged: None,
                         snapshot_len: 0,
@@ -1287,6 +1375,7 @@ fn copy_read(
                     target,
                     mount: mount_id,
                     root_listing,
+                    path_bytes: path.as_bytes().to_vec(),
                     path,
                     root,
                     merged: None,
@@ -1594,7 +1683,7 @@ fn copy_read(
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
-                    entry.file.path.clone(),
+                    entry.file.path_bytes.clone(),
                     entry.file.root.clone(),
                 )
             };
@@ -1719,18 +1808,18 @@ fn copy_read(
                 }
                 Call::Statvfs => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
                 Call::Link { path, target } => {
-                    let path = self.call_path(&root, &base, path, false, creds)?;
+                    let path = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     // FreeBSD `sys_link` passes AT_SYMLINK_FOLLOW for the source name.
-                    let target = self.call_path(&root, &base, target, true, creds)?;
+                    let target = self.call_path(root.as_bytes(), &base, target, true, creds)?;
                     Ok(self.forward_link(&path, &target, response, creds)?)
                 }
                 Call::Rename { from, to } => {
-                    let from = self.call_path(&root, &base, from, false, creds)?;
-                    let to = self.call_path(&root, &base, to, false, creds)?;
+                    let from = self.call_path(root.as_bytes(), &base, from, false, creds)?;
+                    let to = self.call_path(root.as_bytes(), &base, to, false, creds)?;
                     Ok(self.forward_rename(&from, &to, response, creds)?)
                 }
                 Call::Access { mode, path } => {
-                    let path = self.call_path(&root, &base, path, true, creds)?;
+                    let path = self.call_path(root.as_bytes(), &base, path, true, creds)?;
                     let (mount_id, suffix) = mount_suffix(&self.table, &path)?;
                     self.check_traverse(mount_id, &suffix, creds)?;
                     let stat = stat_in(&self.table, mount_id, &suffix)?;
@@ -1756,7 +1845,7 @@ fn copy_read(
                 | Call::Lstat { .. } => Ok(self.forward_one(
                     decoded.call,
                     &base,
-                    &root,
+                    root.as_bytes(),
                     response,
                     creds,
                     request_handle,

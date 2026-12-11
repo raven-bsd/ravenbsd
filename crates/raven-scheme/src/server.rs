@@ -155,6 +155,8 @@ pub struct Ctx {
     pub credentials: Credentials,
     /// Length of the per-process root prefix in the `Open` path; zero means unrooted (K224).
     pub root_len: u32,
+    /// Broker proxy id of the directory base for a relative `OPEN_AT` (`0` when none).
+    pub base_proxy: u64,
     /// Trace id stamped on the request by the kernel; zero means "not traced" (`R-OBS-6`).
     pub trace_id: u64,
 }
@@ -564,6 +566,7 @@ impl<K: Kernel> Server<K> {
                 packet.packet.umask,
             ),
             root_len: packet.packet.root_len,
+            base_proxy: packet.packet.offset,
             trace_id: packet.packet.trace_id,
         };
         match self.handle(packet.packet, handler, &ctx) {

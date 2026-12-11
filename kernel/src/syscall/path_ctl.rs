@@ -156,9 +156,6 @@ fn open_at(
     len: u32,
     path: u64,
 ) -> Result<usize, Errno> {
-    if dir != Handle::NONE.0 {
-        return Err(Errno::ENOSYS);
-    }
     let length = usize::try_from(len).map_err(|_| Errno::EINVAL)?;
     if length == 0 || length > 4095 {
         return Err(Errno::EINVAL);
@@ -198,22 +195,49 @@ fn open_at(
         return Err(Errno::EINVAL);
     }
     let suffix = &bytes[suffix_offset..];
-    if matches!(scheme, "file" | "vfs") && !suffix.starts_with(b"/") {
-        // A relative path needs the pinned cwd walk.
-        return Err(Errno::ENOSYS);
-    }
+    let absolute = suffix.starts_with(b"/");
     let root = caller.root.lock().clone();
     if root != "/" {
         // A restricted root needs the pinned-root walk; do not resolve a byte path against a
         // string prefix.
         return Err(Errno::ENOSYS);
     }
+    let base_proxy = if absolute {
+        0
+    } else if matches!(scheme, "file" | "vfs") {
+        let file = if dir != Handle::NONE.0 {
+            file_from_handle(caller, Handle(dir), Rights::NONE)?
+        } else {
+            let Some(cwd) = anchors::get(caller.id).cwd else {
+                return Err(Errno::ENOENT);
+            };
+            file_from_handle(caller, cwd, Rights::NONE)?
+        };
+        // The base must belong to the same registered file broker; the broker validates that
+        // the proxy id names an open directory.
+        let broker = registry::lookup(caller, "file")?;
+        if file.server.id != broker.id {
+            return Err(Errno::EINVAL);
+        }
+        file.server_id()
+    } else {
+        // Non-file schemes have no broker-relative base in this cut.
+        return Err(Errno::ENOSYS);
+    };
     let server = registry::lookup(caller, scheme)?;
     let suffix_address = path
         .checked_add(u64::try_from(suffix_offset).map_err(|_| Errno::EINVAL)?)
         .ok_or(Errno::EINVAL)?;
     let suffix_len = u64::try_from(length - suffix_offset).map_err(|_| Errno::EINVAL)?;
-    let handle = router::open_bytes(caller, server, suffix_address, suffix_len, flags, mode)?;
+    let handle = router::open_bytes(
+        caller,
+        server,
+        suffix_address,
+        suffix_len,
+        flags,
+        mode,
+        base_proxy,
+    )?;
     Ok(handle.0 as usize)
 }
 
