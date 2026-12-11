@@ -26,6 +26,8 @@ struct FakeFs {
     writable: bool,
     created: Vec<Vec<u8>>,
     created_files: Vec<Vec<u8>>,
+    unlinked: Vec<Vec<u8>>,
+    rmdirs: Vec<Vec<u8>>,
     created_file: Option<(u16, u32, u32)>,
     reserved: Vec<(u32, u64, u64)>,
 }
@@ -37,6 +39,8 @@ impl FakeFs {
             writable: false,
             created: Vec::new(),
             created_files: Vec::new(),
+            unlinked: Vec::new(),
+            rmdirs: Vec::new(),
             created_file: None,
             reserved: Vec::new(),
         }
@@ -130,6 +134,16 @@ impl FileSystem for FakeFs {
     fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
         let _ = ino;
         Ok(ROOT)
+    }
+
+    fn unlink_at(&mut self, _parent: u32, name: &[u8]) -> Result<(), Errno> {
+        self.unlinked.push(name.to_vec());
+        Ok(())
+    }
+
+    fn rmdir_at(&mut self, _parent: u32, name: &[u8]) -> Result<(), Errno> {
+        self.rmdirs.push(name.to_vec());
+        Ok(())
     }
 
     fn root(&self) -> u32 {
@@ -798,4 +812,49 @@ fn path_final_lstat_uses_the_pinned_parent_and_expected_binding() {
         }
         other => panic!("unexpected response: {other:?}"),
     }
+}
+
+#[test]
+fn path_final_unlink_and_rmdir_use_the_pinned_binding() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.mint = fake_mint;
+    let unlink = CallRequest::new(Call::Unlink { path: b"file" });
+    let mut encoded = [0u8; 640];
+    let length = unlink.encode(&mut encoded).expect("encode unlink");
+    let (_, body, _) = fsnode(
+        &mut handler,
+        FsNode::PathFinal {
+            parent: u64::from(ROOT),
+            expected: u64::from(FILE),
+            second: EXPECT_MISSING,
+            name: b"file",
+            request: &encoded[..length],
+        },
+    )
+    .expect("unlink path final");
+    match CallResponse::decode(unlink.op(), &body).expect("unlink response") {
+        CallResponse::Status(0) => {}
+        other => panic!("unexpected unlink response: {other:?}"),
+    }
+    assert_eq!(handler.fs.unlinked, vec![b"file".to_vec()]);
+
+    let rmdir = CallRequest::new(Call::Rmdir { path: b"dir" });
+    let mut encoded = [0u8; 640];
+    let length = rmdir.encode(&mut encoded).expect("encode rmdir");
+    let (_, body, _) = fsnode(
+        &mut handler,
+        FsNode::PathFinal {
+            parent: u64::from(ROOT),
+            expected: u64::from(DIR),
+            second: EXPECT_MISSING,
+            name: b"dir",
+            request: &encoded[..length],
+        },
+    )
+    .expect("rmdir path final");
+    match CallResponse::decode(rmdir.op(), &body).expect("rmdir response") {
+        CallResponse::Status(0) => {}
+        other => panic!("unexpected rmdir response: {other:?}"),
+    }
+    assert_eq!(handler.fs.rmdirs, vec![b"dir".to_vec()]);
 }

@@ -45,7 +45,19 @@ pub trait FileSystem {
     fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
         let _ = ino;
         Err(Errno::ENOSYS)
+    }    /// Remove one non-directory entry under `parent` with the exact byte name.
+    fn unlink_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
+        let _ = (parent, name);
+        Err(Errno::EROFS)
     }
+
+    /// Remove one empty directory under `parent` with the exact byte name.
+    fn rmdir_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
+        let _ = (parent, name);
+        Err(Errno::EROFS)
+    }
+
+
 
     /// Create a regular file under `parent` with the exact byte name.
     fn create_file_at(
@@ -668,10 +680,33 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     return Err(Errno::ESTALE.into());
                 }
                 let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
+                let stat = self.fs.stat(ino)?;
+                let kind = dt(stat.mode);
                 let reply = match decoded.call {
-                    Call::Lstat { .. } => {
-                        let stat = self.fs.stat(ino)?;
-                        CallResponse::Stat { status: 0, stat }
+                    Call::Lstat { .. } => CallResponse::Stat { status: 0, stat },
+                    Call::Unlink { .. } | Call::Rmdir { .. } => {
+                        let parent_stat = self.fs.stat(parent)?;
+                        if !ctx.credentials.permitted(
+                            (parent_stat.mode & 0o7777) as u16,
+                            parent_stat.uid,
+                            parent_stat.gid,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        ) {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let is_dir = stat.mode & S_IFMT == S_IFDIR;
+                        if matches!(decoded.call, Call::Unlink { .. }) && is_dir {
+                            return Err(Errno::EPERM.into());
+                        }
+                        if matches!(decoded.call, Call::Rmdir { .. }) && !is_dir {
+                            return Err(Errno::ENOTDIR.into());
+                        }
+                        match decoded.call {
+                            Call::Unlink { .. } => self.fs.unlink_at(parent, name)?,
+                            Call::Rmdir { .. } => self.fs.rmdir_at(parent, name)?,
+                            _ => unreachable!(),
+                        }
+                        CallResponse::Status(0)
                     }
                     _ => return Err(Errno::ENOSYS.into()),
                 };
@@ -679,7 +714,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     .encode(&mut response[HEADER..])
                     .map_err(|_| Errno::EPROTO)?;
                 let header = FsNodeReply {
-                    kind: dt(self.fs.stat(ino)?.mode),
+                    kind,
                     flags: 0,
                     reference: u64::from(ino),
                     cookie: 0,

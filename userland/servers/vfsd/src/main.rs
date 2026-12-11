@@ -754,9 +754,8 @@ mod program {
         ) -> Result<usize, Errno> {
             let raw = single_path(&call).ok_or(Errno::EINVAL)?;
             let follow = match &call {
+                Call::Unlink { .. } | Call::Rmdir { .. } => false,
                 Call::Mkdir { .. }
-                | Call::Unlink { .. }
-                | Call::Rmdir { .. }
                 | Call::Symlink { .. }
                 | Call::Readlink { .. }
                 | Call::Lchown { .. }
@@ -1908,9 +1907,35 @@ fn copy_read(
                     );
                     status(response, if allowed { Ok(()) } else { Err(Errno::EACCES) })
                 }
+                Call::Unlink { path } | Call::Rmdir { path } => {
+                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &resolved,
+                            request,
+                            response,
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", resolved.len());
+                                return Ok(written);
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    Ok(self.forward_one(
+                        decoded.call,
+                        &base,
+                        root.as_bytes(),
+                        response,
+                        creds,
+                        request_handle,
+                    )?)
+                }
                 Call::Mkdir { .. }
-                | Call::Unlink { .. }
-                | Call::Rmdir { .. }
                 | Call::Symlink { .. }
                 | Call::Readlink { .. }
                 | Call::Chmod { .. }
