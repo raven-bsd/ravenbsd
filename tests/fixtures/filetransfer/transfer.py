@@ -217,6 +217,39 @@ def prove(serial, port, known_hosts, env, work, out):
         "exit": int(brush_exec_match.group(1)) if brush_exec_match else -1,
         "output": (serial.before or "")[-200:],
     }
+    copy_key = work / "s870-copy-id"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(copy_key)],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    copy_argv = [
+        "ssh-copy-id", "-f", "-i", f"{copy_key}.pub", "-p", str(port),
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", f"UserKnownHostsFile={known_hosts}",
+        "-o", "PreferredAuthentications=password",
+        "-o", "PubkeyAuthentication=no",
+        "root@127.0.0.1",
+    ]
+    result = run_host(copy_argv, out / "ssh-copy-id.log", env)
+    if result.returncode != 0:
+        raise ProofFailure(f"ssh-copy-id failed (exit {result.returncode})")
+    key_argv = [
+        "ssh", "-i", str(copy_key),
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", f"UserKnownHostsFile={known_hosts}",
+        "-o", "PreferredAuthentications=publickey",
+        "-o", "PubkeyAuthentication=yes",
+        "-o", "PasswordAuthentication=no",
+        "-o", "BatchMode=yes",
+        "-p", str(port), "root@127.0.0.1", "echo S870-KEY-LOGIN",
+    ]
+    result = run_host(key_argv, out / "ssh-key-login.log", env)
+    if result.returncode != 0 or "S870-KEY-LOGIN" not in result.stdout:
+        raise ProofFailure(f"key login after ssh-copy-id failed (exit {result.returncode})")
+    results["ssh_copy_id"] = {"exit": 0}
+    results["key_login"] = {"exit": 0}
     serial_send(
         serial,
         "echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY test' | "

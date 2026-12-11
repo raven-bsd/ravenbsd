@@ -44,11 +44,6 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             return Ok(ExecutionResult::success());
         }
 
-        eprintln!(
-            "EXEC-DEBUG entry subshell={} args={:?}",
-            context.shell.is_subshell(),
-            self.args
-        );
         if self.empty_environment || self.exec_as_login || self.name_for_argv0.is_some() {
             return brush_core::error::unimp("exec with options is not supported");
         }
