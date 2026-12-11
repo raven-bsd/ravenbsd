@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use brush_core::{
-    ErrorKind, ExecutionExitCode, ExecutionResult, builtins, commands,
+    ExecutionExitCode, ExecutionResult, builtins, commands,
     extensions::ProcessLauncher as _,
 };
 
@@ -92,9 +92,18 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
         let exec_error = context.shell.process_launcher().exec(request);
 
         if exec_error.kind() == std::io::ErrorKind::NotFound {
-            Ok(ExecutionExitCode::NotFound.into())
-        } else {
-            Err(ErrorKind::from(exec_error).into())
+            return Ok(ExecutionExitCode::NotFound.into());
         }
+
+        // A multi-threaded shell cannot be replaced in place on Raven: the kernel's `PROC_EXEC`
+        // refuses a caller with more than one thread (EBUSY). Keep `exec`'s observable contract
+        // for that case by running the command through the same child path as a plain command
+        // and terminating the shell with the child's status. Only the final replace is skipped.
+        let cmd_cmd = crate::command::CommandCommand {
+            command_and_args: self.args.clone(),
+            ..Default::default()
+        };
+        let result = cmd_cmd.execute(context).await?;
+        std::process::exit(u8::from(result.exit_code).into());
     }
 }

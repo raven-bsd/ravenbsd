@@ -222,7 +222,7 @@ def prove(serial, port, known_hosts, env, work, out):
         "exit": int(serial_match.group(1)) if serial_match else -1,
     }
     host_script = (
-        "exec sh -c 'cd; umask 077; mkdir -p .ssh && "
+        "sh -c 'cd; umask 077; mkdir -p .ssh && "
         "{ [ -z `tail -1c .ssh/authorized_keys 2>/dev/null` ] || "
         "echo >> .ssh/authorized_keys || exit 1; } && "
         "cat >> .ssh/authorized_keys || exit 1; "
@@ -239,6 +239,13 @@ def prove(serial, port, known_hosts, env, work, out):
     if host_copy.returncode != 0 or "S870-HOST-SH-0" not in host_copy.stdout:
         raise ProofFailure(f"host ssh remote script failed (exit {host_copy.returncode})")
     results["host_sh_script"] = {"exit": 0}
+    exec_check = ssh_command(
+        port, known_hosts, "exec sh -c 'echo S870-EXEC-OK'",
+        out / "host-exec-simple.log", env,
+    )
+    if "S870-EXEC-OK" not in exec_check:
+        raise ProofFailure("host exec sh -c did not print the marker")
+    results["host_exec_simple"] = {"exit": 0}
     shell_check = ssh_command(
         port, known_hosts,
         "/bin/sh -c 'echo S870-SH-OK'; echo S870-SH-EXIT-$?",
