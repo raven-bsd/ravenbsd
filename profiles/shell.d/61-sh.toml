@@ -5,6 +5,7 @@
 # execute `sh -c` (ssh-copy-id and the rc.d helpers) need the standard name.
 
 [[initfs.files]]
-src = "etc/sh"
+src = "build/brush"
 path = "/bin/sh"
 mode = 0o755
+generated = true

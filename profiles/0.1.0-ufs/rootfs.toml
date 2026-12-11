@@ -28,6 +28,6 @@ path = "/etc/mounts"
 mode = 0o644
 
 [[files]]
-src = "etc/sh"
+src = "build/brush"
 path = "/bin/sh"
 mode = 0o755
