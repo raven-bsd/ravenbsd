@@ -99,6 +99,7 @@ pub struct LaneSet {
     next_id: u32,
     control: usize,
     retire: usize,
+    reserved: usize,
     next_operation: u64,
     pages: BTreeMap<PageKey, u64>,
     waiting: BTreeMap<u32, QueueDepth>,
@@ -125,6 +126,7 @@ impl LaneSet {
             next_id: 1,
             control: 0,
             retire: 0,
+            reserved: 0,
             next_operation: 1,
             pages: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -176,10 +178,11 @@ impl LaneSet {
             .ok_or(LaneError::NoLanes)?;
         match kind {
             LaneKind::Control => {
-                if self.control >= CONTROL_SLOTS {
+                if self.reserved >= CONTROL_SLOTS {
                     return Err(LaneError::Full);
                 }
                 self.control += 1;
+                self.reserved += 1;
                 Ok(Slot {
                     lane: None,
                     kind,
@@ -188,12 +191,13 @@ impl LaneSet {
                 })
             }
             LaneKind::Retire => {
-                if self.retire >= CONTROL_SLOTS {
+                if self.reserved >= CONTROL_SLOTS {
                     return Err(LaneError::Full);
                 }
                 let depth = self.waiting.get_mut(&lane).ok_or(LaneError::Unknown)?;
                 depth.retire += 1;
                 self.retire += 1;
+                self.reserved += 1;
                 Ok(Slot {
                     lane: Some(lane),
                     kind,
@@ -246,21 +250,23 @@ impl LaneSet {
     pub fn finish(&mut self, slot: Slot) -> Result<(), LaneError> {
         match slot.kind {
             LaneKind::Control => {
-                if self.control == 0 {
+                if self.control == 0 || self.reserved == 0 {
                     return Err(LaneError::Unknown);
                 }
                 self.control -= 1;
+                self.reserved -= 1;
             }
             LaneKind::Retire => {
                 let depth = self
                     .waiting
                     .get_mut(&slot.lane.ok_or(LaneError::Unknown)?)
                     .ok_or(LaneError::Unknown)?;
-                if depth.retire == 0 || self.retire == 0 {
+                if depth.retire == 0 || self.retire == 0 || self.reserved == 0 {
                     return Err(LaneError::Unknown);
                 }
                 depth.retire -= 1;
                 self.retire -= 1;
+                self.reserved -= 1;
             }
             LaneKind::Ordinary | LaneKind::Page => {
                 let depth = self
@@ -317,6 +323,11 @@ impl LaneSet {
     /// Waiting retire operations across the server.
     pub const fn retire_total(&self) -> usize {
         self.retire
+    }
+
+    /// Reserved control and retire operations sharing the eight slots.
+    pub const fn reserved_waiting(&self) -> usize {
+        self.reserved
     }
 }
 

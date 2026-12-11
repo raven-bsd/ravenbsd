@@ -1223,8 +1223,7 @@ mod program {
             }
             if path == "__lanes__" || path == "/__lanes__" {
                 let lanes = self.shared.lanes.lock();
-                let waiting = lanes.control_waiting()
-                    + lanes.retire_total()
+                let waiting = lanes.reserved_waiting()
                     + (1..=raven_vfs_core::lanes::MAX_PROVIDER_LANES as u32)
                         .map(|id| lanes.ordinary_waiting(id) + lanes.page_waiting(id))
                         .sum::<usize>();

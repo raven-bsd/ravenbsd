@@ -86,6 +86,23 @@ fn retire_slots_survive_a_saturated_read_queue() {
 }
 
 #[test]
+fn control_and_retire_share_one_reserved_pool() {
+    let (mut set, lane) = registered();
+    let mut slots = alloc::vec::Vec::new();
+    for _ in 0..CONTROL_SLOTS / 2 {
+        slots.push(set.admit(lane, LaneKind::Control).unwrap());
+        slots.push(set.admit(lane, LaneKind::Retire).unwrap());
+    }
+    assert_eq!(set.reserved_waiting(), CONTROL_SLOTS);
+    assert_eq!(set.admit(lane, LaneKind::Control), Err(LaneError::Full));
+    assert_eq!(set.admit(lane, LaneKind::Retire), Err(LaneError::Full));
+    for slot in slots {
+        set.finish(slot).unwrap();
+    }
+    assert_eq!(set.reserved_waiting(), 0);
+}
+
+#[test]
 fn identical_page_in_requests_coalesce() {
     let (mut set, lane) = registered();
     let key = PageKey {
