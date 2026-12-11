@@ -78,5 +78,8 @@ fn pivot_preserves_non_root_mount_ids_and_allocates_a_new_root() {
         .map(|mount| mount.id)
         .expect("root");
     assert_ne!(new_root, old_root, "the root receives a fresh mount id");
-    assert_eq!(before.get(old_root).map(|mount| mount.scheme.as_str()), Some("initfs:"));
+    assert_eq!(
+        before.get(old_root).map(|mount| mount.scheme.as_str()),
+        Some("initfs:")
+    );
 }

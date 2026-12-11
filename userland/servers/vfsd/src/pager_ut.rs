@@ -116,7 +116,6 @@ fn truncating_the_backing_object_retires_only_that_identity() {
     );
 }
 
-
 #[test]
 fn read_only_ranges_are_shared_by_key_and_retired_by_inode() {
     let mut cache = PageCache::new();
