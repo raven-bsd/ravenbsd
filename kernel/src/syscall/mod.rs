@@ -31,6 +31,7 @@ pub mod memory_ctl;
 pub mod pipe;
 pub mod priority;
 pub mod process_ctl;
+mod path_ctl;
 pub mod record_lock;
 pub mod sysinfo;
 pub mod thread;
@@ -124,6 +125,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     if number == raven_abi::syscall::PROC_CHROOT {
         return process_ctl::chroot(frame);
+    }
+    if number == raven_abi::syscall::VFS_PATH_CTL {
+        return path_ctl::dispatch(frame);
     }
     if number == ipc::PREAD {
         return ipc::pread(frame);

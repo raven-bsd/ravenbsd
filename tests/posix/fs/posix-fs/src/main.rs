@@ -9,6 +9,7 @@
 
 #![no_std]
 #![no_main]
+#![allow(unsafe_code)] // the path-control fixture issues one raw syscall
 
 extern crate alloc;
 
@@ -17,11 +18,12 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
+use raven_abi::syscall::VFS_PATH_CTL;
 use raven_abi::types::{Handle, prot};
 use raven_initfs::Initfs;
 use raven_proto_fs::{
-    Call, CallRequest, CallResponse, DT_CHR, DT_FIFO, O_CREAT, O_RDONLY, O_WRONLY, S_IFCHR,
-    S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
+    Call, CallRequest, CallResponse, DT_CHR, DT_FIFO, O_CREAT, O_RDONLY, O_WRONLY, OP_REQUEST_ANCHORS,
+    OP_SET_CWD, PathCtl, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
 };
 use raven_rt::entry;
 use raven_rt::fs;
@@ -53,6 +55,7 @@ fn main(_args: raven_rt::Args) -> i32 {
 fn run() -> Result<(), String> {
     start_services()?;
     setup()?;
+    path_ctl()?;
     mkdir_rmdir()?;
     directory()?;
     path_resolution()?;
@@ -66,6 +69,56 @@ fn run() -> Result<(), String> {
     special_file()?;
     statvfs()?;
     mmap_file()?;
+    Ok(())
+}
+
+/// R03: pin a directory through VFS_PATH_CTL and read the anchor back.
+fn path_ctl() -> Result<(), String> {
+    let client = Client::new();
+    let dir = client
+        .open("file:/tmp", READ_ONLY)
+        .map_err(|error| format!("path-ctl open: {}", error.description()))?;
+    let mut buffer = [0u8; 64];
+    let set = PathCtl::SetCwd { dir: dir.0 };
+    let len = set
+        .encode(&mut buffer)
+        .map_err(|_| "path-ctl set encode".to_string())?;
+    let result = unsafe {
+        raven_rt::sys::syscall3(
+            VFS_PATH_CTL,
+            OP_SET_CWD as usize,
+            buffer.as_ptr() as usize,
+            len,
+        )
+    };
+    if result != 0 {
+        return Err(format!("path-ctl set: {result}"));
+    }
+    let mut anchors = [0u8; 8];
+    let request = PathCtl::RequestAnchors {
+        request: Handle::NONE.0,
+        out: anchors.as_mut_ptr() as u64,
+    };
+    let len = request
+        .encode(&mut buffer)
+        .map_err(|_| "path-ctl anchors encode".to_string())?;
+    let result = unsafe {
+        raven_rt::sys::syscall3(
+            VFS_PATH_CTL,
+            OP_REQUEST_ANCHORS as usize,
+            buffer.as_ptr() as usize,
+            len,
+        )
+    };
+    if result != 0 {
+        return Err(format!("path-ctl anchors: {result}"));
+    }
+    let cwd = u32::from_le_bytes(anchors[4..8].try_into().map_err(|_| "path-ctl bytes")?);
+    if cwd != dir.0 {
+        return Err(format!("path-ctl cwd={cwd} expected={}", dir.0));
+    }
+    let _ = client.close(dir);
+    println!("posix-fs: path-ctl ok");
     Ok(())
 }
 

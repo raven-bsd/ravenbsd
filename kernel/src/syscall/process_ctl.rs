@@ -108,7 +108,12 @@ pub fn chroot(frame: &SyscallFrame) -> Result<usize, Errno> {
         WIRE_OPEN_READ | WIRE_OPEN_DIRECTORY,
         0,
     )?;
-    router::close(&caller, handle)?;
+    let previous = crate::process::anchors::set_root(caller.id, handle);
+    if let Some(previous) = previous
+        && previous.0 != handle.0
+    {
+        let _ = router::close(&caller, previous);
+    }
     *caller.root.lock() = target;
     Ok(0)
 }

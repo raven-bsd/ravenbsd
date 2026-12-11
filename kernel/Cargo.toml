@@ -37,6 +37,7 @@ raven-proto-linux = { path = "../crates/raven-proto-linux" }
 raven-rmm = { path = "../crates/raven-rmm" }
 raven-sched-core = { path = "../crates/raven-sched-core" }
 raven-usercopy = { path = "../crates/raven-usercopy" }
+raven-proto-fs = { path = "../crates/raven-proto-fs" }
 raven-vma = { path = "../crates/raven-vma" }
 raven-vmem = { path = "../crates/raven-vmem" }
 spin = { version = "0.9", default-features = false, features = ["spin_mutex"] }

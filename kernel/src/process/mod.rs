@@ -13,6 +13,7 @@ pub mod pipe;
 pub mod priority;
 pub mod robust;
 pub mod session;
+pub mod anchors;
 pub mod status;
 pub mod thread;
 pub mod tty;
@@ -484,6 +485,7 @@ fn print_leaked_process_holders() {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        anchors::release(self.id);
         LIVE_PROCESSES.fetch_sub(1, Ordering::AcqRel);
         let authority = self.exec_authority.load(Ordering::Acquire);
         if !authority.is_null() {
@@ -2256,7 +2258,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
     let limits = *source.limits.lock();
     let root = source.root.lock().clone();
     note_process_created();
-    Arc::new(Process {
+    let child = Arc::new(Process {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ids: Mutex::new(ids),
         umask: AtomicU32::new(source.umask()),
@@ -2317,7 +2319,9 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         maxrss_bytes: AtomicU64::new(0),
         child_maxrss_bytes: AtomicU64::new(0),
         usage: alloc::boxed::Box::new(UsageCounters::new()),
-    })
+    });
+    anchors::inherit(source.id, child.id);
+    child
 }
 
 /// Create an unstarted child whose address space is a COW clone of `source`.
