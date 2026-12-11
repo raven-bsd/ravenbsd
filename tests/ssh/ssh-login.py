@@ -114,15 +114,19 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
     if not wait_serial(serial, f"netd: interface eth0 {HOST}/24".encode(), 30):
         kill(child)
         raise RuntimeError(f"netd never published {HOST}; serial {serial}")
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         try:
-            with socket.create_connection((HOST, 22), timeout=1):
+            with socket.create_connection((HOST, 22), timeout=1) as connection:
+                connection.settimeout(1)
+                banner = connection.recv(64)
+            if banner.startswith(b"SSH-"):
                 return child, serial
         except OSError:
-            time.sleep(0.5)
+            pass
+        time.sleep(0.5)
     kill(child)
-    raise RuntimeError(f"guest TCP 22 never listened on {HOST}; serial {serial}")
+    raise RuntimeError(f"guest SSH banner never appeared on {HOST}; serial {serial}")
 
 
 def kill(child: subprocess.Popen) -> None:
