@@ -28,6 +28,9 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
         page,
         cr2,
         write,
+        space,
+        mapping,
+        access,
     } = fault;
     let object_id = object.id();
     match object.begin_page_in(page) {
@@ -35,7 +38,7 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             // The page became present before this caller owned a PageIn: the fault needed no
             // object I/O, so it is a minor fault (NetBSD `uvm_fault_lower` present-page path).
             process.usage.minflt.fetch_add(1, Ordering::AcqRel);
-            map(process, cr2, write, object_id, page)
+            map(process, cr2, write, object_id, page, space, mapping, access)
         }
         // Every remaining outcome attempts or waits on pager I/O; NetBSD `uvm_fault_lower_io`
         // increments `ru_majflt` at that point, before the object get.
@@ -47,13 +50,13 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             // A failed page is terminal: the wait predicate only accepts an in-flight PageIn,
             // so a fault that arrives after the failure wake returns EIO instead of enqueuing.
-            object.wait_page_in(page).is_ok() && map(process, cr2, write, object_id, page)
+            object.wait_page_in(page).is_ok() && map(process, cr2, write, object_id, page, space, mapping, access)
         }
         PageIn::Send => {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             let result = crate::ipc::router::pager_call(process, &object, page, PAGE_IN);
             match result {
-                Ok(0) if object.page_ready(page) => map(process, cr2, write, object_id, page),
+                Ok(0) if object.page_ready(page) => map(process, cr2, write, object_id, page, space, mapping, access),
                 _ => {
                     object.fail_page(page);
                     false
@@ -64,12 +67,22 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
 }
 
 /// Re-acquire the address space and map the supplied page.
-fn map(process: &Arc<Process>, cr2: u64, write: bool, object_id: u64, page: u64) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn map(
+    process: &Arc<Process>,
+    cr2: u64,
+    write: bool,
+    object_id: u64,
+    page: u64,
+    space: u64,
+    mapping: u64,
+    access: raven_pager::FaultAccess,
+) -> bool {
     let mut guard = process.address_space.lock();
     let Some(address_space) = guard.as_mut() else {
         return false;
     };
-    let result = address_space.map_pager_page(cr2, write, object_id, page);
+    let result = address_space.map_pager_page(cr2, write, object_id, page, space, mapping, access);
     drop(guard);
     match result {
         Ok(Some((start, len))) => {

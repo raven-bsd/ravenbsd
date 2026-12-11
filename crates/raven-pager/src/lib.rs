@@ -687,6 +687,78 @@ pub enum CompletionAction {
     KeepPrivate,
     /// The mapping at the virtual page is no longer the one that faulted; reclassify.
     Stale,
+    /// The live VMA no longer permits the access the original fault requested.
+    PermissionDenied,
+}
+
+/// Fault access requested by the original exception.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultAccess {
+    /// Load.
+    Read,
+    /// Store.
+    Write,
+    /// Instruction fetch.
+    Execute,
+}
+
+/// The identity captured when a pager fault was prepared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaultToken {
+    /// Address-space identity.
+    pub space: u64,
+    /// Mapping identity inside that address space.
+    pub mapping: u64,
+    /// Page index inside the mapped object.
+    pub page: u64,
+    /// Access the faulting instruction requested.
+    pub access: FaultAccess,
+}
+
+/// The live mapping state sampled when a completion tries to install a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MappingView {
+    /// Address-space identity now covering the address.
+    pub space: u64,
+    /// Mapping identity now covering the address.
+    pub mapping: u64,
+    /// Page index the live mapping would use for the address.
+    pub page: u64,
+    /// The live VMA still allows read.
+    pub readable: bool,
+    /// The live VMA still allows write.
+    pub writable: bool,
+    /// The live VMA still allows execute.
+    pub executable: bool,
+}
+
+/// Decide the PTE action for a completed PageIn against the original fault token.
+///
+/// A completion whose space, mapping or page no longer matches is stale and must not edit the
+/// current view. If the live VMA no longer permits the access the original fault requested,
+/// the completion is a permission failure; it must not install a leaf with wider rights.
+pub fn token_action(
+    token: FaultToken,
+    view: MappingView,
+    shared: bool,
+    previous_frame: Option<u64>,
+    source_frame: u64,
+) -> CompletionAction {
+    if token.space != view.space || token.mapping != view.mapping || token.page != view.page {
+        return CompletionAction::Stale;
+    }
+    let permitted = match token.access {
+        FaultAccess::Read => view.readable,
+        FaultAccess::Write => view.writable,
+        FaultAccess::Execute => view.executable,
+    };
+    if !permitted {
+        return CompletionAction::PermissionDenied;
+    }
+    match previous_frame {
+        Some(frame) if frame != source_frame && !shared => CompletionAction::KeepPrivate,
+        _ => CompletionAction::Install,
+    }
 }
 
 /// Decide the PTE action for a completed PageIn (VF-13).
