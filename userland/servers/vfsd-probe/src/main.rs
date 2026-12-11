@@ -143,6 +143,19 @@ mod program {
         }
         raven_rt::println!("vfsd: open-node-denied ok");
 
+        // R05: a simple absolute initfs path is resolved by pinned ROOT/CHILD/OPEN_FINAL, and
+        // vfsd keeps the provider OFD as the proxy target.
+        let init = open(&client, "file:/sbin/initfsd", READ)?;
+        let mut magic = [0u8; 4];
+        let length = client
+            .read(init, 0, &mut magic)
+            .map_err(|error| alloc::format!("pinned read: {}", error.description()))?;
+        let _ = client.close(init);
+        if &magic[..length] != b"\x7fELF" {
+            return Err("pinned open did not read the initfs ELF".to_string());
+        }
+        raven_rt::println!("vfsd: pinned-open ok");
+
         // VF-12: an open description is a live mount lease; unmount must stay EBUSY until the
         // last close.
         let leaser = open(&client, "file:/tmp/lease", WRITE | CREATE)?;

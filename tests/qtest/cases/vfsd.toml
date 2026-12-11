@@ -25,6 +25,12 @@ regex = '^(raven# )?vfsd: cwd-busy ok$'
 regex = '^(raven# )?vfsd: open-node-denied ok$'
 
 [[expect]]
+regex = '^vfsd: pinned path=/sbin/initfsd children=2 final=1$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pinned-open ok$'
+
+[[expect]]
 regex = '^(raven# )?vfsd: umount-busy ok$'
 
 [[expect]]

@@ -35,6 +35,8 @@ mod route;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 // caller is target-only; host tests the walker
 mod walk;
+#[cfg(target_os = "none")]
+mod pinned;
 
 #[cfg(target_os = "none")]
 mod program {
@@ -142,6 +144,8 @@ mod program {
         /// FIFO attachments are cloned into the client by `SEND`; the source handle is closed
         /// after that reply has gone out.
         pending_closes: Vec<Handle>,
+        /// Cached provider root and mount control per mount id for the pinned walker.
+        pinned_roots: alloc::collections::BTreeMap<u32, crate::pinned::ProviderRoot>,
     }
 
     impl VfsHandler {
@@ -158,6 +162,7 @@ mod program {
                 diag: [None; 16],
                 diag_len: 0,
                 pending_closes: Vec::new(),
+                pinned_roots: alloc::collections::BTreeMap::new(),
             }
         }
 
@@ -1127,7 +1132,7 @@ fn copy_read(
             &mut self,
             path: &str,
             flags: OpenFlags,
-            _mode: u32,
+            mode: u32,
             ctx: &Ctx,
         ) -> HandlerResult<Opened> {
             if path == "__diag__" || path == "/__diag__" {
@@ -1135,6 +1140,44 @@ fn copy_read(
                 return Err(Errno::EINVAL.into());
             }
             self.probe.record(ctx.trace_id, OPEN_OPCODE);
+            let requires_dir = path.ends_with('/') || flags.directory();
+            if ctx.root_len == 0
+                && path.starts_with('/')
+                && !path.ends_with('/')
+                && let Some(open) = crate::pinned::open(
+                    &self.table,
+                    &mut self.pinned_roots,
+                    ctx.request,
+                    path.as_bytes(),
+                    flags,
+                    mode,
+                    requires_dir,
+                )?
+            {
+                if self.opens.len() >= MAX_OPEN_FILES {
+                    let _ = Client::new().close(open.target);
+                    return Err(Errno::EMFILE.into());
+                }
+                let id = self.opens.insert(
+                    Proxy {
+                        target: open.target,
+                        mount: open.mount,
+                        root_listing: false,
+                        path: path.to_string(),
+                        root: String::from("/"),
+                        merged: None,
+                        snapshot_len: 0,
+                        mounts: Vec::new(),
+                    },
+                    flags,
+                )?;
+                self.table.acquire_lease(open.mount);
+                println!(
+                    "vfsd: pinned path={} children={} final=1",
+                    path, open.children
+                );
+                return Ok(Opened::File(id));
+            }
             let (path, requires_dir) = self.normalize_request_path(path)?;
             let directory = requires_dir || flags.directory();
             let target_flags = OpenFlags::from_wire(flags.to_wire() & !WIRE_OPEN_DIRECTORY)
