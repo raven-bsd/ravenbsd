@@ -175,6 +175,23 @@ impl Model {
         Ok((node.data_offset, node.data_len))
     }
 
+    /// Exact verified archive window for one read of `file`.
+    ///
+    /// Returns `(absolute_offset, len)` for the bytes a read of `requested` bytes at `offset`
+    /// must copy. A zero-length request or an offset at/past EOF maps nothing and returns
+    /// `None`. An entry whose verified extent or absolute offset overflows `u64` is rejected with
+    /// `EOVERFLOW` before any range can be mapped.
+    pub fn read_window(
+        &self,
+        file: usize,
+        offset: u64,
+        requested: u64,
+    ) -> Result<Option<(u64, u64)>, Errno> {
+        let node = self.files.get(file).ok_or(Errno::EBADF)?;
+        // Controlled pre-fix behaviour under test: the old read maps the whole entry.
+        Ok(Some((node.data_offset, node.data_len)))
+    }
+
     /// Read `file` at `offset` from its mapped payload `data`.
     ///
     /// The caller maps exactly the file's verified subrange and passes those bytes; the model

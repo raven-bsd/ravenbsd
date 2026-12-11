@@ -213,6 +213,88 @@ fn file_range_reports_the_archive_slice() {
     assert_eq!(model.file_range(99), Err(Errno::EBADF));
 }
 
+const WINDOW_PAGE: u64 = 4096;
+const WINDOW_LEN: u64 = 6 * 1024 * 1024;
+const WINDOW_DATA_OFFSET: u64 = 4096;
+
+fn window_model(data_offset: u64, data_len: u64) -> Model {
+    Model::new(&[FileEntry {
+        path: "/big.bin",
+        mode: 0o644,
+        mtime: 1_700_000_000,
+        data_offset,
+        data_len,
+    }])
+    .unwrap()
+}
+
+#[test]
+fn read_window_aligned_page_returns_one_page() {
+    let model = window_model(WINDOW_DATA_OFFSET, WINDOW_LEN);
+    assert_eq!(
+        model.read_window(0, 0, WINDOW_PAGE),
+        Ok(Some((WINDOW_DATA_OFFSET, WINDOW_PAGE)))
+    );
+}
+
+#[test]
+fn read_window_unaligned_page_keeps_the_exact_displacement() {
+    let model = window_model(WINDOW_DATA_OFFSET, WINDOW_LEN);
+    assert_eq!(
+        model.read_window(0, 1, WINDOW_PAGE),
+        Ok(Some((WINDOW_DATA_OFFSET + 1, WINDOW_PAGE)))
+    );
+}
+
+#[test]
+fn read_window_short_final_byte_returns_one_byte() {
+    let model = window_model(WINDOW_DATA_OFFSET, WINDOW_LEN);
+    assert_eq!(
+        model.read_window(0, WINDOW_LEN - 1, WINDOW_PAGE),
+        Ok(Some((WINDOW_DATA_OFFSET + WINDOW_LEN - 1, 1)))
+    );
+}
+
+#[test]
+fn read_window_stops_at_the_entry_end() {
+    let model = window_model(WINDOW_DATA_OFFSET, WINDOW_LEN);
+    assert_eq!(
+        model.read_window(0, WINDOW_LEN - 10, WINDOW_PAGE),
+        Ok(Some((WINDOW_DATA_OFFSET + WINDOW_LEN - 10, 10)))
+    );
+}
+
+#[test]
+fn read_window_zero_request_maps_nothing() {
+    let model = window_model(WINDOW_DATA_OFFSET, WINDOW_LEN);
+    assert_eq!(model.read_window(0, 0, 0), Ok(None));
+}
+
+#[test]
+fn read_window_at_eof_maps_nothing() {
+    let model = window_model(WINDOW_DATA_OFFSET, WINDOW_LEN);
+    assert_eq!(model.read_window(0, WINDOW_LEN, WINDOW_PAGE), Ok(None));
+    assert_eq!(model.read_window(0, WINDOW_LEN + 1, WINDOW_PAGE), Ok(None));
+}
+
+#[test]
+fn read_window_of_a_zero_length_entry_maps_nothing() {
+    let model = window_model(WINDOW_DATA_OFFSET, 0);
+    assert_eq!(model.read_window(0, 0, WINDOW_PAGE), Ok(None));
+}
+
+#[test]
+fn read_window_rejects_an_entry_extent_that_overflows() {
+    let model = window_model(u64::MAX - 3, 10);
+    assert_eq!(model.read_window(0, 0, WINDOW_PAGE), Err(Errno::EOVERFLOW));
+}
+
+#[test]
+fn read_window_rejects_an_unknown_file() {
+    let model = window_model(WINDOW_DATA_OFFSET, WINDOW_LEN);
+    assert_eq!(model.read_window(9, 0, WINDOW_PAGE), Err(Errno::EBADF));
+}
+
 #[test]
 fn stat_file() {
     let model = model();
