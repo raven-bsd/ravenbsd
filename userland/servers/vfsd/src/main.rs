@@ -1495,14 +1495,18 @@ fn copy_read(
             }
             self.probe.record(ctx.trace_id, OPEN_OPCODE);
             let requires_dir = path.ends_with('/') || flags.directory();
+            let pinned_path = if path.len() > 1 {
+                path.trim_end_matches('/')
+            } else {
+                path
+            };
             if ctx.root_len == 0
                 && path.starts_with('/')
-                && !path.ends_with('/')
                 && let Some(open) = crate::pinned::open(
                     &self.table,
                     &mut self.pinned_roots,
                     ctx.request,
-                    path.as_bytes(),
+                    pinned_path.as_bytes(),
                     flags,
                     mode,
                     requires_dir,
@@ -2220,7 +2224,7 @@ fn copy_read(
                             response,
                             path_root,
                             false,
-                        )? {
+                            false)? {
                             Some(written) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2268,7 +2272,8 @@ fn copy_read(
                             response,
                             true,
                             path_root,
-                        ) {
+                            false,
+                            true) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", path.len());
                                 return Ok(written);
@@ -2309,7 +2314,8 @@ fn copy_read(
                             response,
                             false,
                             path_root,
-                        ) {
+                            false,
+                            false) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", from.len());
                                 return Ok(written);
@@ -2348,7 +2354,7 @@ fn copy_read(
                             response,
                             path_root,
                             false,
-                        ) {
+                            true) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", path.len());
                                 return Ok(written);
@@ -2396,7 +2402,7 @@ fn copy_read(
                             response,
                             path_root,
                             false,
-                        ) {
+                            false) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2450,7 +2456,7 @@ fn copy_read(
                             response,
                             path_root,
                             false,
-                        ) {
+                            follow) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2512,7 +2518,7 @@ fn copy_read(
                                     | Call::Mkfifo { .. }
                                     | Call::Mknod { .. }
                             ),
-                        ) {
+                            false) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);

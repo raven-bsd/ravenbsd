@@ -116,6 +116,26 @@ impl Credentials {
         self.class_bits(mode, owner, group) & want == want
     }
 
+    /// True when the caller may perform `want` using the **real** ids.
+    ///
+    /// POSIX `access` and `faccessat` without `AT_EACCESS` check the real uid/gid and the
+    /// supplementary groups, not the effective ids. A set-user-ID process therefore does not
+    /// gain its effective identity through `access`.
+    #[must_use]
+    pub fn permitted_real(&self, mode: u16, owner: u32, group: u32, want: u16) -> bool {
+        if self.uid == 0 {
+            return want & ACCESS_EXEC == 0 || mode & 0o111 != 0;
+        }
+        let bits = if self.uid == owner {
+            (mode >> 6) & 0o7
+        } else if self.gid == group || self.group_list().contains(&group) {
+            (mode >> 3) & 0o7
+        } else {
+            mode & 0o7
+        };
+        bits & want == want
+    }
+
     /// True when the caller may execute a file with this mode.
     #[must_use]
     pub fn can_exec(&self, mode: u16, owner: u32, group: u32) -> bool {

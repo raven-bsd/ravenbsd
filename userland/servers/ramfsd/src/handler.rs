@@ -783,7 +783,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         CallResponse::Status(0)
                     }
                     Call::Access { mode, .. } => {
-                        let allowed = ctx.credentials.permitted(
+                        let allowed = ctx.credentials.permitted_real(
                             (stat.mode & 0o7777) as u16,
                             stat.uid,
                             stat.gid,
@@ -1588,8 +1588,12 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 let path = text(path)?;
                 let ino = self.fs.lookup_at_checked(dir_ino, path, creds)?;
                 let stat = self.fs.stat(ino)?;
-                let allowed =
-                    creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, mode as u16);
+                let allowed = creds.permitted_real(
+                    (stat.mode & 0o7777) as u16,
+                    stat.uid,
+                    stat.gid,
+                    mode as u16,
+                );
                 Self::status(response, if allowed { Ok(()) } else { Err(Errno::EACCES) })
             }
             Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } | Call::GetCwd => {

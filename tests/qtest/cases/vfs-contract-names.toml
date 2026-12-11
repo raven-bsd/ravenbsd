@@ -22,6 +22,9 @@ regex = '^vfsd: names/resolve ok$'
 regex = '^vfsd: names/flags ok$'
 
 [[expect]]
+regex = '^vfsd: restricted-root ok$'
+
+[[expect]]
 regex = '^vfsd: names/credentials ok$'
 
 [[expect]]

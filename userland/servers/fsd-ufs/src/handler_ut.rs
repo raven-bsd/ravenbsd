@@ -559,7 +559,7 @@ fn readlink_call_returns_the_target() {
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; MAX_PATH + 8];
     let length = handler
-        .call(7, &encoded[..length], &mut response)
+        .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
         .expect("call");
     match CallResponse::decode(request.op(), &response[..length]).expect("response") {
         CallResponse::Readlink { status: 0, target } => assert_eq!(target, b"target"),
@@ -576,7 +576,7 @@ fn readlink_does_not_follow_the_final_symlink() {
         let length = request.encode(&mut encoded).expect("encode");
         let mut response = [0u8; MAX_PATH + 8];
         let length = handler
-            .call(7, &encoded[..length], &mut response)
+            .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
             .expect("call");
         match CallResponse::decode(request.op(), &response[..length]).expect("response") {
             CallResponse::Readlink { status: 0, target } => assert_eq!(target, b"target"),
@@ -614,7 +614,7 @@ fn write_calls_return_erofs_and_sync_is_a_noop() {
         let request = CallRequest::new(call);
         let length = request.encode(&mut encoded).expect("encode");
         let length = handler
-            .call(7, &encoded[..length], &mut response)
+            .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
             .expect("call");
         match CallResponse::decode(request.op(), &response[..length]).expect("response") {
             CallResponse::Status(status) => {
@@ -627,7 +627,7 @@ fn write_calls_return_erofs_and_sync_is_a_noop() {
     let request = CallRequest::new(Call::Truncate { size: 0 });
     let length = request.encode(&mut encoded).expect("encode");
     let length = handler
-        .call(7, &encoded[..length], &mut response)
+        .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
         .expect("call");
     assert_eq!(
         CallResponse::decode(request.op(), &response[..length]).expect("response"),
@@ -637,7 +637,7 @@ fn write_calls_return_erofs_and_sync_is_a_noop() {
     let request = CallRequest::new(Call::Sync);
     let length = request.encode(&mut encoded).expect("encode");
     let length = handler
-        .call(7, &encoded[..length], &mut response)
+        .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
         .expect("call");
     assert_eq!(
         CallResponse::decode(request.op(), &response[..length]).expect("response"),
@@ -653,7 +653,7 @@ fn statfs_call_returns_the_record() {
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 64];
     let length = handler
-        .call(7, &encoded[..length], &mut response)
+        .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
         .expect("call");
     match CallResponse::decode(request.op(), &response[..length]).expect("response") {
         CallResponse::StatFs { status: 0, statfs } => {
@@ -678,7 +678,7 @@ fn a_non_utf8_name_reaches_the_filesystem_unchanged() {
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 64];
     let length = handler
-        .call(7, &encoded[..length], &mut response)
+        .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
         .expect("call");
     assert_eq!(
         CallResponse::decode(request.op(), &response[..length]).expect("response"),
@@ -696,7 +696,7 @@ fn calls_need_an_open_file() {
     let mut response = [0u8; 32];
     assert_eq!(
         handler
-            .call(7, &encoded[..length], &mut response)
+            .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
             .expect_err("not open"),
         HandlerError::Errno(Errno::EBADF)
     );
@@ -717,7 +717,7 @@ fn fallocate_reserves_the_whole_range_on_a_writable_file() {
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 64];
     let length = handler
-        .call(7, &encoded[..length], &mut response)
+        .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
         .expect("call");
     assert_eq!(
         CallResponse::decode(request.op(), &response[..length]).expect("response"),
@@ -737,7 +737,7 @@ fn fallocate_requires_a_writable_descriptor() {
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 64];
     let length = handler
-        .call(7, &encoded[..length], &mut response)
+        .call_with_credentials(7, &encoded[..length], &mut response, &ctx().credentials)
         .expect("call");
     assert_eq!(
         CallResponse::decode(request.op(), &response[..length]).expect("response"),
@@ -1068,7 +1068,7 @@ fn legacy_chmod_checks_owner_authority() {
     let length = request.encode(&mut encoded).expect("encode chmod");
     let mut response = [0u8; 64];
     let written = handler
-        .call(1, &encoded[..length], &mut response)
+        .call_with_credentials(1, &encoded[..length], &mut response, &other.credentials)
         .expect("chmod call");
     match CallResponse::decode(request.op(), &response[..written]).expect("decode") {
         CallResponse::Status(status) => assert_eq!(status, -i32::from(Errno::EPERM.0)),

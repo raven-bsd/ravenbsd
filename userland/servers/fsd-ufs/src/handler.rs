@@ -16,7 +16,7 @@ use raven_proto_fs::{
     FSNODE_FLAG_OFD, FsNode, FsNodeReply, MAX_PATH, OpenFlags, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO,
     S_IFLNK, S_IFMT, S_IFSOCK, SetTime, Stat, StatFs, StatVfs,
 };
-use raven_scheme::{Ctx, FsNodeOut, Handler, HandlerResult, OpenTable, Opened};
+use raven_scheme::{CallReply, Ctx, FsNodeOut, Handler, HandlerResult, OpenTable, Opened};
 
 /// Aggregate open-file-description budget.
 pub const MAX_OPEN_FILES: usize = 256;
@@ -328,7 +328,6 @@ pub trait FileSystem {
 struct OpenState {
     ino: u32,
     dir_cookie: u64,
-    credentials: Credentials,
 }
 
 /// Mint the exact client-visible OFD for a provider node (`OPEN_NODE`).
@@ -436,7 +435,6 @@ impl<F: FileSystem> FsHandler<F> {
             OpenState {
                 ino,
                 dir_cookie: 0,
-                credentials: ctx.credentials,
             },
             flags,
         )?;
@@ -654,7 +652,7 @@ impl<F: FileSystem> FsHandler<F> {
         let kind = dt(stat.mode);
         let file_id = self
             .opens
-            .insert(OpenState { ino: ino32, dir_cookie: 0, credentials: *creds }, flags)?;
+            .insert(OpenState { ino: ino32, dir_cookie: 0 }, flags)?;
         let access = (if flags.readable() { 1 } else { 0 })
             | (if flags.writable() { 2 } else { 0 });
         let attach = match (self.mint)(file_id, access) {
@@ -665,6 +663,279 @@ impl<F: FileSystem> FsHandler<F> {
             }
         };
         Ok((ino, kind, attach))
+    }
+}
+
+impl<F: FileSystem> FsHandler<F> {
+    fn call_with_credentials(
+        &mut self,
+        file: u64,
+        request: &[u8],
+        response: &mut [u8],
+        credentials: &Credentials,
+    ) -> HandlerResult<usize> {
+        self.opens.get(file).ok_or(Errno::EBADF)?;
+        let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
+        match decoded.call {
+            Call::Readlink { path } => {
+                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let ino = match self.fs.resolve_nofollow(path) {
+                    Ok(ino) => ino,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let mut target = [0u8; MAX_PATH + 1];
+                let length = match self.fs.readlink(ino, &mut target) {
+                    Ok(length) => length,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                if length == 0 || length > MAX_PATH {
+                    return self.status(response, -i32::from(Errno::ENAMETOOLONG.0));
+                }
+                CallResponse::Readlink {
+                    status: 0,
+                    target: &target[..length],
+                }
+                .encode(response)
+                .map_err(|_| Errno::EPROTO.into())
+            }
+            Call::Statfs => CallResponse::StatFs {
+                status: 0,
+                statfs: self.fs.statfs(),
+            }
+            .encode(response)
+            .map_err(|_| Errno::EPROTO.into()),
+            Call::Lstat { path } => {
+                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let ino = match self.fs.resolve_nofollow(path) {
+                    Ok(ino) => ino,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let stat = match self.fs.stat(ino) {
+                    Ok(stat) => stat,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                CallResponse::Stat { status: 0, stat }
+                    .encode(response)
+                    .map_err(|_| Errno::EPROTO.into())
+            }
+            Call::Sync => {
+                let result = self.fs.sync();
+                self.result(response, result)
+            }
+            Call::Mkdir { mode, path } => {
+                let mode = u16::try_from((mode & 0o7777) & !credentials.umask)
+                    .map_err(|_| Errno::EINVAL)?;
+                let result = self
+                    .fs
+                    .mkdir(path, mode, credentials.euid, credentials.egid);
+                self.result(response, result)
+            }
+            Call::Unlink { path } => {
+                let result = self.fs.unlink(path);
+                self.result(response, result)
+            }
+            Call::Rmdir { path } => {
+                let result = self.fs.rmdir(path);
+                self.result(response, result)
+            }
+            Call::Rename { from, to } => {
+                let result = self.fs.rename(from, to);
+                self.result(response, result)
+            }
+            Call::Truncate { size } => {
+                let (ino, flags) = {
+                    let open = self.opens.get(file).ok_or(Errno::EBADF)?;
+                    (open.file.ino, open.flags)
+                };
+                if !flags.writable() {
+                    return self.status(response, -i32::from(Errno::EBADF.0));
+                }
+                let result = self.fs.truncate(ino, size);
+                if result.is_ok()
+                    && let Some(open) = self.opens.get_mut(file)
+                    && open.cursor() > size
+                {
+                    open.set_cursor(size);
+                }
+                self.result(response, result)
+            }
+            Call::Fallocate { offset, len } => {
+                let (ino, flags) = {
+                    let open = self.opens.get(file).ok_or(Errno::EBADF)?;
+                    (open.file.ino, open.flags)
+                };
+                if !flags.writable() {
+                    return self.status(response, -i32::from(Errno::EBADF.0));
+                }
+                let result = self.fs.fallocate(ino, offset, len);
+                self.result(response, result)
+            }
+            Call::Symlink { path, target } => {
+                let result = self
+                    .fs
+                    .symlink(path, target, credentials.euid, credentials.egid);
+                self.result(response, result)
+            }
+            Call::Chmod { mode, path } => {
+                let mode = u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?;
+                let ino = match self.fs.resolve(path) {
+                    Ok(ino) => ino,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let stat = match self.fs.stat(ino) {
+                    Ok(stat) => stat,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                if !credentials.is_root() && credentials.euid != stat.uid {
+                    return self.status(response, -i32::from(Errno::EPERM.0));
+                }
+                let result = self.fs.chmod_ino(ino, mode);
+                self.result(response, result)
+            }
+            Call::Link { path, target } => {
+                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let result = self.fs.link(path, target);
+                self.result(response, result)
+            }
+            Call::Chown { uid, gid, path } | Call::Lchown { uid, gid, path } => {
+                let follow = matches!(decoded.call, Call::Chown { .. });
+                if let Err(error) = self.check_traverse(path, &credentials) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let ino = match if follow {
+                    self.fs.resolve(path)
+                } else {
+                    self.fs.resolve_nofollow(path)
+                } {
+                    Ok(ino) => ino,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let stat = match self.fs.stat(ino) {
+                    Ok(stat) => stat,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                if let Err(error) = check_chown(&credentials, &stat, uid, gid) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let result = self.fs.chown(path, uid, gid, follow);
+                self.result(response, result)
+            }
+            Call::Fchown { uid, gid } => {
+                let ino = self.opens.get(file).ok_or(Errno::EBADF)?.file.ino;
+                let stat = match self.fs.stat(ino) {
+                    Ok(stat) => stat,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                if let Err(error) = check_chown(&credentials, &stat, uid, gid) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let result = self.fs.fchown(ino, uid, gid);
+                self.result(response, result)
+            }
+            Call::Mkfifo { mode, path } => {
+                let mode = u16::try_from((mode & 0o7777) & !credentials.umask)
+                    .map_err(|_| Errno::EINVAL)?;
+                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let result = self
+                    .fs
+                    .mkfifo(path, mode, credentials.euid, credentials.egid);
+                self.result(response, result)
+            }
+            Call::Mknod { mode, dev, path } => {
+                let mode = u16::try_from((mode & (0o170000 | 0o7777)) & !credentials.umask)
+                    .map_err(|_| Errno::EINVAL)?;
+                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let result = self
+                    .fs
+                    .mknod(path, mode, dev, credentials.euid, credentials.egid);
+                self.result(response, result)
+            }
+            Call::Utimens {
+                path,
+                atime,
+                mtime,
+                follow,
+            } => {
+                if let Err(error) = self.check_traverse(path, &credentials) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let ino = match if follow {
+                    self.fs.resolve(path)
+                } else {
+                    self.fs.resolve_nofollow(path)
+                } {
+                    Ok(ino) => ino,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let stat = match self.fs.stat(ino) {
+                    Ok(stat) => stat,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let explicit = matches!(atime, SetTime::Set(_)) || matches!(mtime, SetTime::Set(_));
+                if let Err(error) = check_utimens(&credentials, &stat, explicit) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let clock = self.clock();
+                let atime = match atime {
+                    SetTime::Set(seconds) => Some(seconds),
+                    SetTime::Now => Some(clock),
+                    SetTime::Omit => None,
+                };
+                let mtime = match mtime {
+                    SetTime::Set(seconds) => Some(seconds),
+                    SetTime::Now => Some(clock),
+                    SetTime::Omit => None,
+                };
+                let result = self.fs.utimens(path, atime, mtime, follow);
+                self.result(response, result)
+            }
+            Call::Statvfs => {
+                let statvfs: StatVfs = self.fs.statfs().into();
+                CallResponse::StatVfs { status: 0, statvfs }
+                    .encode(response)
+                    .map_err(|_| Errno::EPROTO.into())
+            }
+            Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } | Call::GetCwd => {
+                self.status(response, -i32::from(Errno::EINVAL.0))
+            }
+            Call::Access { mode, path } => {
+                if let Err(error) = self.check_traverse(path, &credentials) {
+                    return self.status(response, -i32::from(error.0));
+                }
+                let ino = match self.fs.resolve(path) {
+                    Ok(ino) => ino,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let stat = match self.fs.stat(ino) {
+                    Ok(stat) => stat,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let allowed = credentials.permitted_real(
+                    (stat.mode & 0o7777) as u16,
+                    stat.uid,
+                    stat.gid,
+                    mode as u16,
+                );
+                self.status(
+                    response,
+                    if allowed {
+                        0
+                    } else {
+                        -i32::from(Errno::EACCES.0)
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -1023,7 +1294,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                         CallResponse::Status(0)
                     }
                     Call::Access { mode, .. } => {
-                        let allowed = ctx.credentials.permitted(
+                        let allowed = ctx.credentials.permitted_real(
                             (stat.mode & 0o7777) as u16,
                             stat.uid,
                             stat.gid,
@@ -1290,269 +1561,23 @@ impl<F: FileSystem> Handler for FsHandler<F> {
         Ok(self.fs.stat(ino)?)
     }
 
+    /// Context-free CALL is not a valid path entry point: the broker submits `call_with`, which
+    /// carries the authenticated caller stamp. Keeping this ENOSYS prevents an opener identity
+    /// from becoming the mutation authority.
     fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
-        let credentials = self.opens.get(file).ok_or(Errno::EBADF)?.file.credentials;
-        let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
-        match decoded.call {
-            Call::Readlink { path } => {
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let ino = match self.fs.resolve_nofollow(path) {
-                    Ok(ino) => ino,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                let mut target = [0u8; MAX_PATH + 1];
-                let length = match self.fs.readlink(ino, &mut target) {
-                    Ok(length) => length,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                if length == 0 || length > MAX_PATH {
-                    return self.status(response, -i32::from(Errno::ENAMETOOLONG.0));
-                }
-                CallResponse::Readlink {
-                    status: 0,
-                    target: &target[..length],
-                }
-                .encode(response)
-                .map_err(|_| Errno::EPROTO.into())
-            }
-            Call::Statfs => CallResponse::StatFs {
-                status: 0,
-                statfs: self.fs.statfs(),
-            }
-            .encode(response)
-            .map_err(|_| Errno::EPROTO.into()),
-            Call::Lstat { path } => {
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let ino = match self.fs.resolve_nofollow(path) {
-                    Ok(ino) => ino,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                let stat = match self.fs.stat(ino) {
-                    Ok(stat) => stat,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                CallResponse::Stat { status: 0, stat }
-                    .encode(response)
-                    .map_err(|_| Errno::EPROTO.into())
-            }
-            Call::Sync => {
-                let result = self.fs.sync();
-                self.result(response, result)
-            }
-            Call::Mkdir { mode, path } => {
-                let mode = u16::try_from((mode & 0o7777) & !credentials.umask)
-                    .map_err(|_| Errno::EINVAL)?;
-                let result = self
-                    .fs
-                    .mkdir(path, mode, credentials.euid, credentials.egid);
-                self.result(response, result)
-            }
-            Call::Unlink { path } => {
-                let result = self.fs.unlink(path);
-                self.result(response, result)
-            }
-            Call::Rmdir { path } => {
-                let result = self.fs.rmdir(path);
-                self.result(response, result)
-            }
-            Call::Rename { from, to } => {
-                let result = self.fs.rename(from, to);
-                self.result(response, result)
-            }
-            Call::Truncate { size } => {
-                let (ino, flags) = {
-                    let open = self.opens.get(file).ok_or(Errno::EBADF)?;
-                    (open.file.ino, open.flags)
-                };
-                if !flags.writable() {
-                    return self.status(response, -i32::from(Errno::EBADF.0));
-                }
-                let result = self.fs.truncate(ino, size);
-                if result.is_ok()
-                    && let Some(open) = self.opens.get_mut(file)
-                    && open.cursor() > size
-                {
-                    open.set_cursor(size);
-                }
-                self.result(response, result)
-            }
-            Call::Fallocate { offset, len } => {
-                let (ino, flags) = {
-                    let open = self.opens.get(file).ok_or(Errno::EBADF)?;
-                    (open.file.ino, open.flags)
-                };
-                if !flags.writable() {
-                    return self.status(response, -i32::from(Errno::EBADF.0));
-                }
-                let result = self.fs.fallocate(ino, offset, len);
-                self.result(response, result)
-            }
-            Call::Symlink { path, target } => {
-                let result = self
-                    .fs
-                    .symlink(path, target, credentials.euid, credentials.egid);
-                self.result(response, result)
-            }
-            Call::Chmod { mode, path } => {
-                let mode = u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?;
-                let ino = match self.fs.resolve(path) {
-                    Ok(ino) => ino,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                let stat = match self.fs.stat(ino) {
-                    Ok(stat) => stat,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                if !credentials.is_root() && credentials.euid != stat.uid {
-                    return self.status(response, -i32::from(Errno::EPERM.0));
-                }
-                let result = self.fs.chmod_ino(ino, mode);
-                self.result(response, result)
-            }
-            Call::Link { path, target } => {
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let result = self.fs.link(path, target);
-                self.result(response, result)
-            }
-            Call::Chown { uid, gid, path } | Call::Lchown { uid, gid, path } => {
-                let follow = matches!(decoded.call, Call::Chown { .. });
-                if let Err(error) = self.check_traverse(path, &credentials) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let ino = match if follow {
-                    self.fs.resolve(path)
-                } else {
-                    self.fs.resolve_nofollow(path)
-                } {
-                    Ok(ino) => ino,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                let stat = match self.fs.stat(ino) {
-                    Ok(stat) => stat,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                if let Err(error) = check_chown(&credentials, &stat, uid, gid) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let result = self.fs.chown(path, uid, gid, follow);
-                self.result(response, result)
-            }
-            Call::Fchown { uid, gid } => {
-                let ino = self.opens.get(file).ok_or(Errno::EBADF)?.file.ino;
-                let stat = match self.fs.stat(ino) {
-                    Ok(stat) => stat,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                if let Err(error) = check_chown(&credentials, &stat, uid, gid) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let result = self.fs.fchown(ino, uid, gid);
-                self.result(response, result)
-            }
-            Call::Mkfifo { mode, path } => {
-                let mode = u16::try_from((mode & 0o7777) & !credentials.umask)
-                    .map_err(|_| Errno::EINVAL)?;
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let result = self
-                    .fs
-                    .mkfifo(path, mode, credentials.euid, credentials.egid);
-                self.result(response, result)
-            }
-            Call::Mknod { mode, dev, path } => {
-                let mode = u16::try_from((mode & (0o170000 | 0o7777)) & !credentials.umask)
-                    .map_err(|_| Errno::EINVAL)?;
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let result = self
-                    .fs
-                    .mknod(path, mode, dev, credentials.euid, credentials.egid);
-                self.result(response, result)
-            }
-            Call::Utimens {
-                path,
-                atime,
-                mtime,
-                follow,
-            } => {
-                if let Err(error) = self.check_traverse(path, &credentials) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let ino = match if follow {
-                    self.fs.resolve(path)
-                } else {
-                    self.fs.resolve_nofollow(path)
-                } {
-                    Ok(ino) => ino,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                let stat = match self.fs.stat(ino) {
-                    Ok(stat) => stat,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                let explicit = matches!(atime, SetTime::Set(_)) || matches!(mtime, SetTime::Set(_));
-                if let Err(error) = check_utimens(&credentials, &stat, explicit) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let clock = self.clock();
-                let atime = match atime {
-                    SetTime::Set(seconds) => Some(seconds),
-                    SetTime::Now => Some(clock),
-                    SetTime::Omit => None,
-                };
-                let mtime = match mtime {
-                    SetTime::Set(seconds) => Some(seconds),
-                    SetTime::Now => Some(clock),
-                    SetTime::Omit => None,
-                };
-                let result = self.fs.utimens(path, atime, mtime, follow);
-                self.result(response, result)
-            }
-            Call::Statvfs => {
-                let statvfs: StatVfs = self.fs.statfs().into();
-                CallResponse::StatVfs { status: 0, statvfs }
-                    .encode(response)
-                    .map_err(|_| Errno::EPROTO.into())
-            }
-            Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } | Call::GetCwd => {
-                self.status(response, -i32::from(Errno::EINVAL.0))
-            }
-            Call::Access { mode, path } => {
-                if let Err(error) = self.check_traverse(path, &credentials) {
-                    return self.status(response, -i32::from(error.0));
-                }
-                let ino = match self.fs.resolve(path) {
-                    Ok(ino) => ino,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                let stat = match self.fs.stat(ino) {
-                    Ok(stat) => stat,
-                    Err(error) => return self.status(response, -i32::from(error.0)),
-                };
-                let allowed = credentials.permitted(
-                    (stat.mode & 0o7777) as u16,
-                    stat.uid,
-                    stat.gid,
-                    mode as u16,
-                );
-                self.status(
-                    response,
-                    if allowed {
-                        0
-                    } else {
-                        -i32::from(Errno::EACCES.0)
-                    },
-                )
-            }
-        }
+        let _ = (file, request, response);
+        Err(Errno::ENOSYS.into())
+    }
+
+    fn call_with(
+        &mut self,
+        file: u64,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<CallReply> {
+        let written = self.call_with_credentials(file, request, response, &ctx.credentials)?;
+        Ok(CallReply::new(written))
     }
 }
 

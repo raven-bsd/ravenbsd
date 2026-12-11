@@ -18,7 +18,7 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, DirEntryIter, SetTime,
+        Call, CallRequest, CallResponse, DirEntryIter, SetTime, Stat,
     };
     use raven_rt::entry;
     use raven_scheme::Client;
@@ -29,6 +29,7 @@ mod program {
     const WRITE: u32 = 2;
     const CREATE: u32 = 4;
     const EXCL: u32 = 8;
+    const TRUNC: u32 = 16;
     const DIRECTORY: u32 = 64;
     const NOFOLLOW: u32 = 128;
 
@@ -256,6 +257,121 @@ mod program {
         if client.open("file:/tmp/l0", READ) != Err(Errno::ELOOP) {
             return Err("33-link chain was not ELOOP".to_string());
         }
+        // R05 names/resolve: 4096-byte path, invalid UTF-8, `/link/../x`, a cross-mount
+        // absolute link, a removed dirfd, and a dirfd/cwd held across a rename.
+        let mut huge = b"file:/".to_vec();
+        for _ in 0..2045 {
+            huge.extend_from_slice(b"a/");
+        }
+        if huge.len() != 4096 {
+            return Err(alloc::format!("huge path length {}", huge.len()));
+        }
+        match client.open_at(Handle::NONE, READ, 0, &huge) {
+            Err(Errno::EINVAL) | Err(Errno::ENAMETOOLONG) => {}
+            other => return Err(alloc::format!("4096-byte path result {other:?}")),
+        }
+
+        raven_rt::fs::mkdir("/tmp/bytes", 0o755)
+            .map_err(|error| alloc::format!("mkdir bytes: {}", error.description()))?;
+        const BAD: &[u8] = b"file:/tmp/bytes/bad-\xff";
+        let bad = client
+            .open_at(Handle::NONE, WRITE | CREATE, 0o644, BAD)
+            .map_err(|error| alloc::format!("byte create: {}", error.description()))?;
+        client
+            .write(bad, 0, b"byte")
+            .map_err(|error| alloc::format!("byte write: {}", error.description()))?;
+        let _ = client.close(bad);
+        let entries = raven_rt::fs::read_dir_bytes("file:/tmp/bytes")
+            .map_err(|error| alloc::format!("byte readdir: {}", error.description()))?;
+        if !entries.iter().any(|entry| entry.name == b"bad-\xff") {
+            return Err("invalid UTF-8 name missing from read_dir_bytes".to_string());
+        }
+        if read_file_bytes(&client, BAD)? != b"byte" {
+            return Err("invalid UTF-8 name did not read back".to_string());
+        }
+        let tmp_dir = open(&client, "file:/tmp/bytes", READ)?;
+        call_status(
+            &client,
+            tmp_dir,
+            Call::Unlink {
+                path: b"bad-\xff",
+            },
+        )
+        .map_err(|error| alloc::format!("byte unlink: {}", error.description()))?;
+        let _ = client.close(tmp_dir);
+
+        raven_rt::fs::mkdir("/tmp/rd", 0o755)
+            .map_err(|error| alloc::format!("mkdir rd: {}", error.description()))?;
+        raven_rt::fs::mkdir("/tmp/rd/sub", 0o755)
+            .map_err(|error| alloc::format!("mkdir rd/sub: {}", error.description()))?;
+        write_file(&client, "file:/tmp/rd/x", b"top")?;
+        write_file(&client, "file:/tmp/rd/sub/x", b"sub")?;
+        raven_rt::fs::symlink("/tmp/rd/link", "sub")
+            .map_err(|error| alloc::format!("symlink rd: {}", error.description()))?;
+        if read_file(&client, "file:/tmp/rd/link/../x")? != b"top" {
+            return Err("link/../x did not resolve lexically".to_string());
+        }
+        raven_rt::fs::symlink("/tmp/rd/cross", "/etc/mounts")
+            .map_err(|error| alloc::format!("symlink cross: {}", error.description()))?;
+        let mounts_via_link = read_file(&client, "file:/tmp/rd/cross")?;
+        if !mounts_via_link.windows(6).any(|window| window == b"tmpfs:") {
+            return Err("cross-mount link did not read initfs".to_string());
+        }
+        raven_rt::fs::mkdir("/tmp/gone", 0o755)
+            .map_err(|error| alloc::format!("mkdir gone: {}", error.description()))?;
+        let gone = open(&client, "file:/tmp/gone", READ)?;
+        raven_rt::fs::rmdir("/tmp/gone")
+            .map_err(|error| alloc::format!("rmdir gone: {}", error.description()))?;
+        if client.open_at(gone, READ, 0, b"x") != Err(Errno::ENOENT) {
+            return Err("removed dirfd still resolves".to_string());
+        }
+        let _ = client.close(gone);
+
+        raven_rt::fs::mkdir("/tmp/ren-a", 0o755)
+            .map_err(|error| alloc::format!("mkdir ren-a: {}", error.description()))?;
+        raven_rt::fs::mkdir("/tmp/ren-a/child", 0o755)
+            .map_err(|error| alloc::format!("mkdir ren-a/child: {}", error.description()))?;
+        write_file(&client, "file:/tmp/ren-a/child/f", b"ren")?;
+        let ren = open(&client, "file:/tmp/ren-a", READ)?;
+        raven_rt::fs::rename("/tmp/ren-a", "/tmp/ren-b")
+            .map_err(|error| alloc::format!("rename ren: {}", error.description()))?;
+        let child = client
+            .open_at(ren, READ, 0, b"child/f")
+            .map_err(|error| alloc::format!("ren dirfd: {}", error.description()))?;
+        let mut ren_data = [0u8; 8];
+        let ren_len = client
+            .read(child, 0, &mut ren_data)
+            .map_err(|error| alloc::format!("ren read: {}", error.description()))?;
+        let _ = client.close(child);
+        if &ren_data[..ren_len] != b"ren" {
+            return Err("renamed dirfd bytes".to_string());
+        }
+        client
+            .set_cwd(ren)
+            .map_err(|error| alloc::format!("ren set cwd: {}", error.description()))?;
+        let via_cwd = client
+            .open_at(Handle::NONE, READ, 0, b"child/f")
+            .map_err(|error| alloc::format!("ren cwd: {}", error.description()))?;
+        let ren_len = client
+            .read(via_cwd, 0, &mut ren_data)
+            .map_err(|error| alloc::format!("ren cwd read: {}", error.description()))?;
+        let _ = client.close(via_cwd);
+        if &ren_data[..ren_len] != b"ren" {
+            return Err("renamed cwd bytes".to_string());
+        }
+        let mut cwd_buf = [0u8; 64];
+        let cwd_len = client
+            .get_cwd(&mut cwd_buf)
+            .map_err(|error| alloc::format!("ren getcwd: {}", error.description()))?;
+        if &cwd_buf[..cwd_len] != b"/tmp/ren-b" {
+            return Err(alloc::format!("ren getcwd {:?}", &cwd_buf[..cwd_len]));
+        }
+        let reset = open(&client, "file:/", READ)?;
+        client
+            .set_cwd(reset)
+            .map_err(|error| alloc::format!("ren reset cwd: {}", error.description()))?;
+        let _ = client.close(ren);
+
         raven_rt::println!("vfsd: names/resolve ok");
 
         // names/flags: exclusive create, nofollow, and requires-dir on a regular file.
@@ -271,6 +387,23 @@ mod program {
         }
         if client.open("file:/tmp/flag", READ | DIRECTORY) != Err(Errno::ENOTDIR) {
             return Err("directory flag on file did not return ENOTDIR".to_string());
+        }
+        // R05 names/flags: a dangling link with O_CREAT|O_EXCL is EEXIST and creates nothing;
+        // a trailing-slash regular file with O_TRUNC is ENOTDIR before truncation.
+        raven_rt::fs::symlink("/tmp/dangle", "/tmp/absent")
+            .map_err(|error| alloc::format!("symlink dangle: {}", error.description()))?;
+        if client.open("file:/tmp/dangle", WRITE | CREATE | EXCL) != Err(Errno::EEXIST) {
+            return Err("dangling exclusive create was not EEXIST".to_string());
+        }
+        if client.open("file:/tmp/absent", READ) != Err(Errno::ENOENT) {
+            return Err("dangling exclusive create created its target".to_string());
+        }
+        write_file(&client, "file:/tmp/trunc", b"keep")?;
+        if client.open("file:/tmp/trunc/", WRITE | TRUNC) != Err(Errno::ENOTDIR) {
+            return Err("regular/ + TRUNC was not ENOTDIR".to_string());
+        }
+        if read_file(&client, "file:/tmp/trunc")? != b"keep" {
+            return Err("regular/ + TRUNC changed the bytes".to_string());
         }
         raven_rt::println!("vfsd: names/flags ok");
 
@@ -288,83 +421,474 @@ mod program {
         raven_rt::fs::umount("/tmp")
             .map_err(|error| alloc::format!("lease umount: {}", error.description()))?;
         raven_rt::println!("vfsd: umount-busy ok");
-        // VF-10: a non-root client cannot chown a root-owned file through the broker. The
-        // Fchown request must carry this process's authenticated IDs, not vfsd's. Re-mount a
-        // fresh tmpfs after the lease test, then drop uid; no root operation follows.
+        // R05 names/mount + restricted root: remount /tmp, build a jail, chroot, and prove the
+        // pinned root clamps `..` and dirfd escapes.
         raven_rt::fs::mount("/tmp", "tmpfs:")
             .map_err(|error| alloc::format!("cred mount: {}", error.description()))?;
-        write_file(&client, "file:/tmp/cred-root", b"root")?;
-        raven_rt::proc::setresuid(1000)
-            .map_err(|error| alloc::format!("setresuid: {}", error.description()))?;
-        write_file(&client, "file:/tmp/cred-user", b"user")?;
-        let root_file = open(&client, "file:/tmp/cred-root", READ)?;
-        let denied = call_status(
-            &client,
-            root_file,
-            Call::Fchown {
-                uid: 1000,
-                gid: u32::MAX,
-            },
-        );
-        let _ = client.close(root_file);
-        if !matches!(denied, Err(Errno::EPERM) | Err(Errno::EACCES)) {
-            return Err(alloc::format!("non-root chown result: {denied:?}"));
+        raven_rt::fs::mkdir("/tmp/jail", 0o755)
+            .map_err(|error| alloc::format!("mkdir jail: {}", error.description()))?;
+        write_file(&client, "file:/tmp/jail/inside", b"inside")?;
+        raven_rt::fs::mkdir("/tmp/jail/sub", 0o755)
+            .map_err(|error| alloc::format!("mkdir sub: {}", error.description()))?;
+        write_file(&client, "file:/tmp/jail/sub/f", b"sub")?;
+        raven_rt::proc::chroot("/tmp/jail")
+            .map_err(|error| alloc::format!("chroot: {}", error.description()))?;
+        let mut cwd_buf = [0u8; 16];
+        let cwd_len = client
+            .get_cwd(&mut cwd_buf)
+            .map_err(|error| alloc::format!("jail getcwd: {}", error.description()))?;
+        if &cwd_buf[..cwd_len] != b"/" {
+            return Err(alloc::format!("jail getcwd {:?}", &cwd_buf[..cwd_len]));
         }
-        let user_file = open(&client, "file:/tmp/cred-user", READ | WRITE)?;
+        if read_file(&client, "file:/inside")? != b"inside" {
+            return Err("jail absolute open failed".to_string());
+        }
+        if read_file(&client, "file:/../inside")? != b"inside" {
+            return Err("jail dotdot clamp failed".to_string());
+        }
+        if client.open("file:/../../etc/mounts", READ) != Err(Errno::ENOENT) {
+            return Err("jail absolute escape was not ENOENT".to_string());
+        }
+        let sub = open(&client, "file:/sub", READ)?;
+        let via_sub = client
+            .open_at(sub, READ, 0, b"../inside")
+            .map_err(|error| alloc::format!("jail dirfd clamp: {}", error.description()))?;
+        let mut clamp_data = [0u8; 8];
+        let clamp_len = client
+            .read(via_sub, 0, &mut clamp_data)
+            .map_err(|error| alloc::format!("jail dirfd read: {}", error.description()))?;
+        let _ = client.close(via_sub);
+        if &clamp_data[..clamp_len] != b"inside" {
+            return Err("jail dirfd `..` did not clamp".to_string());
+        }
+        if client.open_at(sub, READ, 0, b"../../etc/mounts") != Err(Errno::ENOENT) {
+            return Err("jail dirfd escape was not ENOENT".to_string());
+        }
+        let _ = client.close(sub);
+        raven_rt::println!("vfsd: restricted-root ok");
+
+        // Credential fixture, created as root inside the jail.
+        write_file(&client, "file:/cred-root", b"root")?;
+        write_file(&client, "file:/cred-own", b"own")?;
+        write_file(&client, "file:/cred-target", b"target")?;
+        write_file(&client, "file:/cred-g200", b"g200")?;
+        write_file(&client, "file:/cred-g300", b"g300")?;
+        write_file(&client, "file:/cred-g400", b"g400")?;
+        write_file(&client, "file:/ro", b"readonly")?;
+        write_file(&client, "file:/real", b"real")?;
+        write_file(&client, "file:/real-group", b"rg")?;
+        raven_rt::fs::symlink("/cred-link", "cred-target")
+            .map_err(|error| alloc::format!("cred link: {}", error.description()))?;
+        raven_rt::fs::symlink("/dangle", "/absent")
+            .map_err(|error| alloc::format!("cred dangle: {}", error.description()))?;
+        let root = open(&client, "file:/", READ)?;
+        set_path_mode(&client, root, b"/cred-root", 0o600)?;
+        set_path_mode(&client, root, b"/ro", 0o444)?;
+        set_path_owner(&client, root, b"/cred-own", 1000, 100)?;
+        set_path_mode(&client, root, b"/cred-own", 0o600)?;
+        set_path_owner(&client, root, b"/cred-target", 1000, 100)?;
+        set_path_mode(&client, root, b"/cred-target", 0o600)?;
+        set_path_owner(&client, root, b"/cred-g200", 2000, 200)?;
+        set_path_mode(&client, root, b"/cred-g200", 0o640)?;
+        set_path_owner(&client, root, b"/cred-g300", 2000, 300)?;
+        set_path_mode(&client, root, b"/cred-g300", 0o640)?;
+        set_path_owner(&client, root, b"/cred-g400", 2000, 400)?;
+        set_path_mode(&client, root, b"/cred-g400", 0o640)?;
+        set_path_mode(&client, root, b"/real", 0o600)?;
+        set_path_owner(&client, root, b"/real-group", 0, 500)?;
+        set_path_mode(&client, root, b"/real-group", 0o640)?;
+
+        // access(2) uses the real ids: a process with real uid 1000 and effective uid 0 is
+        // denied on a root-only file, while chmod (an effective-id operation) succeeds.
+        raven_rt::proc::setresuid_ex(1000, 0, 0)
+            .map_err(|error| alloc::format!("setresuid_ex: {}", error.description()))?;
+        if !matches!(
+            call_status(
+                &client,
+                root,
+                Call::Access {
+                    mode: 4,
+                    path: b"/real",
+                },
+            ),
+            Err(Errno::EACCES)
+        ) {
+            return Err("access used effective uid instead of real uid".to_string());
+        }
         call_status(
             &client,
-            user_file,
+            root,
+            Call::Chmod {
+                mode: 0o600,
+                path: b"/real",
+            },
+        )
+        .map_err(|error| alloc::format!("effective-root chmod: {}", error.description()))?;
+        raven_rt::proc::setresuid_ex(0, 0, 0)
+            .map_err(|error| alloc::format!("restore uid: {}", error.description()))?;
+
+        // Real gid, supplementary groups and effective gid are distinct for access and open.
+        // Keep the real uid non-root so the real-id access matrix applies.
+        raven_rt::proc::setresuid_ex(1000, 0, 0)
+            .map_err(|error| alloc::format!("gid-test uid: {}", error.description()))?;
+        raven_rt::proc::setgroups(&[200])
+            .map_err(|error| alloc::format!("setgroups: {}", error.description()))?;
+        raven_rt::proc::setresgid_ex(1000, 0, 0)
+            .map_err(|error| alloc::format!("setresgid_ex: {}", error.description()))?;
+        if !matches!(
+            call_status(
+                &client,
+                root,
+                Call::Access {
+                    mode: 4,
+                    path: b"/real-group",
+                },
+            ),
+            Err(Errno::EACCES)
+        ) {
+            return Err("access used effective gid instead of real gid".to_string());
+        }
+        call_status(
+            &client,
+            root,
+            Call::Access {
+                mode: 4,
+                path: b"/cred-g200",
+            },
+        )
+        .map_err(|error| alloc::format!("supplementary access: {}", error.description()))?;
+        if !matches!(
+            call_status(
+                &client,
+                root,
+                Call::Access {
+                    mode: 4,
+                    path: b"/cred-g300",
+                },
+            ),
+            Err(Errno::EACCES)
+        ) {
+            return Err("access ignored the supplementary group set".to_string());
+        }
+        raven_rt::proc::setresgid_ex(0, 0, 0)
+            .map_err(|error| alloc::format!("restore gid: {}", error.description()))?;
+        raven_rt::proc::setresuid_ex(0, 0, 0)
+            .map_err(|error| alloc::format!("restore gid-test uid: {}", error.description()))?;
+
+        raven_rt::proc::setgroups(&[200, 300])
+            .map_err(|error| alloc::format!("setgroups two: {}", error.description()))?;
+        raven_rt::proc::setresgid(1000)
+            .map_err(|error| alloc::format!("setresgid: {}", error.description()))?;
+        raven_rt::proc::setresuid(1000)
+            .map_err(|error| alloc::format!("setresuid: {}", error.description()))?;
+
+        // Denied: root-owned mode 0600, root-only bytes.
+        if !matches!(
+            call_status(
+                &client,
+                root,
+                Call::Access {
+                    mode: 4,
+                    path: b"/cred-root",
+                },
+            ),
+            Err(Errno::EACCES)
+        ) {
+            return Err("non-root access to a root-only file succeeded".to_string());
+        }
+        if client.open("file:/cred-root", WRITE) != Err(Errno::EACCES) {
+            return Err("non-root write-only open succeeded".to_string());
+        }
+        if read_file(&client, "file:/ro")? != b"readonly" {
+            return Err("read-only file changed".to_string());
+        }
+        if client.open("file:/ro", WRITE) != Err(Errno::EACCES) {
+            return Err("write-only open of a 0444 file succeeded".to_string());
+        }
+        // Group bits: both supplementary groups read, a non-member group does not.
+        for (path, expected) in [("/cred-g200", true), ("/cred-g300", true), ("/cred-g400", false)] {
+            let allowed = call_status(
+                &client,
+                root,
+                Call::Access {
+                    mode: 4,
+                    path: path.as_bytes(),
+                },
+            )
+            .is_ok();
+            if allowed != expected {
+                return Err(alloc::format!("group access {path} -> {allowed}"));
+            }
+        }
+        let g200 = open(&client, "file:/cred-g200", READ)?;
+        let _ = client.close(g200);
+
+        // Owner operations and the explicit/NOW/OMIT timestamp split.
+        let own = open(&client, "file:/cred-own", READ | WRITE)?;
+        call_status(
+            &client,
+            own,
             Call::Fchown {
                 uid: u32::MAX,
                 gid: u32::MAX,
             },
         )
-        .map_err(|error| alloc::format!("user fchown: {}", error.description()))?;
-        let _ = client.close(user_file);
-
-        // Path metadata uses the same delegation: explicit utimens/chmod on a root-owned file is
-        // denied to the non-root client, while the owned file accepts a NOW update.
-        let root_file = open(&client, "file:/tmp/cred-root", READ)?;
-        let denied_time = call_status(
-            &client,
-            root_file,
-            Call::Utimens {
-                path: b"/tmp/cred-root",
-                atime: SetTime::Now,
-                mtime: SetTime::Now,
-                follow: true,
-            },
-        );
-        if !matches!(denied_time, Err(Errno::EPERM) | Err(Errno::EACCES)) {
-            return Err(alloc::format!("non-root utimens result: {denied_time:?}"));
+        .map_err(|error| alloc::format!("owner fchown: {}", error.description()))?;
+        if !matches!(
+            call_status(
+                &client,
+                own,
+                Call::Fchown {
+                    uid: 0,
+                    gid: u32::MAX,
+                },
+            ),
+            Err(Errno::EPERM)
+        ) {
+            return Err("owner chown to root was not EPERM".to_string());
         }
-        let denied_chmod = call_status(
-            &client,
-            root_file,
-            Call::Chmod {
-                mode: 0o600,
-                path: b"/tmp/cred-root",
-            },
-        );
-        if !matches!(denied_chmod, Err(Errno::EPERM) | Err(Errno::EACCES)) {
-            return Err(alloc::format!("non-root chmod result: {denied_chmod:?}"));
+        if !matches!(
+            call_status(
+                &client,
+                own,
+                Call::Fchown {
+                    uid: u32::MAX,
+                    gid: 400,
+                },
+            ),
+            Err(Errno::EPERM)
+        ) {
+            return Err("owner chown to a foreign group was not EPERM".to_string());
         }
-        let _ = client.close(root_file);
-        let owner_file = open(&client, "file:/tmp/cred-user", READ | WRITE)?;
         call_status(
             &client,
-            owner_file,
+            own,
+            Call::Fchown {
+                uid: u32::MAX,
+                gid: 200,
+            },
+        )
+        .map_err(|error| alloc::format!("owner group chown: {}", error.description()))?;
+        set_path_mode(&client, root, b"/cred-own", 0o640)?;
+        let stat = call_lstat(&client, root, b"/cred-own")?;
+        if stat.mode & 0o777 != 0o640 || stat.gid != 200 {
+            return Err(alloc::format!(
+                "owner metadata mode={:o} gid={}",
+                stat.mode & 0o777,
+                stat.gid
+            ));
+        }
+        call_status(
+            &client,
+            root,
             Call::Utimens {
-                path: b"/tmp/cred-user",
+                path: b"/cred-own",
+                atime: SetTime::Set(1000),
+                mtime: SetTime::Set(2000),
+                follow: true,
+            },
+        )
+        .map_err(|error| alloc::format!("explicit utimens: {}", error.description()))?;
+        let stat = call_lstat(&client, root, b"/cred-own")?;
+        if (stat.atime, stat.mtime) != (1000, 2000) {
+            return Err(alloc::format!("explicit times {} {}", stat.atime, stat.mtime));
+        }
+        call_status(
+            &client,
+            root,
+            Call::Utimens {
+                path: b"/cred-own",
                 atime: SetTime::Now,
                 mtime: SetTime::Now,
                 follow: true,
             },
         )
-        .map_err(|error| alloc::format!("owner utimens: {}", error.description()))?;
-        let _ = client.close(owner_file);
+        .map_err(|error| alloc::format!("now utimens: {}", error.description()))?;
+        let stat = call_lstat(&client, root, b"/cred-own")?;
+        if stat.atime <= 2000 || stat.mtime <= 2000 {
+            return Err(alloc::format!("now times {} {}", stat.atime, stat.mtime));
+        }
+        let now_atime = stat.atime;
+        call_status(
+            &client,
+            root,
+            Call::Utimens {
+                path: b"/cred-own",
+                atime: SetTime::Omit,
+                mtime: SetTime::Set(3000),
+                follow: true,
+            },
+        )
+        .map_err(|error| alloc::format!("omit utimens: {}", error.description()))?;
+        let stat = call_lstat(&client, root, b"/cred-own")?;
+        if stat.atime != now_atime || stat.mtime != 3000 {
+            return Err(alloc::format!("omit times {} {}", stat.atime, stat.mtime));
+        }
+
+        // Denied ownership/time changes on a root-owned file leave it untouched.
+        let before = call_lstat(&client, root, b"/cred-root")?;
+        for call in [
+            Call::Chown {
+                uid: 1000,
+                gid: u32::MAX,
+                path: b"/cred-root",
+            },
+            Call::Chmod {
+                mode: 0o666,
+                path: b"/cred-root",
+            },
+            Call::Utimens {
+                path: b"/cred-root",
+                atime: SetTime::Set(1),
+                mtime: SetTime::Set(2),
+                follow: true,
+            },
+        ] {
+            let denied = call_status(&client, root, call);
+            if !matches!(denied, Err(Errno::EPERM) | Err(Errno::EACCES)) {
+                return Err(alloc::format!("root-owned mutation: {denied:?}"));
+            }
+        }
+        if !matches!(
+            call_status(
+                &client,
+                root,
+                Call::Utimens {
+                    path: b"/cred-root",
+                    atime: SetTime::Now,
+                    mtime: SetTime::Now,
+                    follow: true,
+                },
+            ),
+            Err(Errno::EACCES)
+        ) {
+            return Err("now-utimens on a root-only file was not EACCES".to_string());
+        }
+        let after = call_lstat(&client, root, b"/cred-root")?;
+        if (before.uid, before.gid, before.mode, before.atime, before.mtime)
+            != (after.uid, after.gid, after.mode, after.atime, after.mtime)
+        {
+            return Err("denied mutation changed the root-owned file".to_string());
+        }
+
+        // lchown changes the link; chown follows it to the target.
+        let link_before = call_lstat(&client, root, b"/cred-link")?;
+        if link_before.uid != 0 {
+            return Err(alloc::format!("link uid {}", link_before.uid));
+        }
+        if !matches!(
+            call_status(
+                &client,
+                root,
+                Call::Lchown {
+                    uid: 1000,
+                    gid: u32::MAX,
+                    path: b"cred-link",
+                },
+            ),
+            Err(Errno::EPERM)
+        ) {
+            return Err("non-owner lchown was not EPERM".to_string());
+        }
+        call_status(
+            &client,
+            root,
+            Call::Chown {
+                uid: 1000,
+                gid: u32::MAX,
+                path: b"cred-link",
+            },
+        )
+        .map_err(|error| alloc::format!("follow chown link: {}", error.description()))?;
+        let link_after = call_lstat(&client, root, b"/cred-link")?;
+        let target_after = call_lstat(&client, root, b"/cred-target")?;
+        if link_after.uid != 0 || target_after.uid != 1000 {
+            return Err(alloc::format!(
+                "lchown/chown link uid={} target uid={}",
+                link_after.uid,
+                target_after.uid
+            ));
+        }
+
+        // A failed forwarding attempt must not taint the next request's stamp.
+        if !matches!(
+            call_status(
+                &client,
+                Handle(1_000_000),
+                Call::Fchown {
+                    uid: u32::MAX,
+                    gid: u32::MAX,
+                },
+            ),
+            Err(Errno::EBADF)
+        ) {
+            return Err("invalid handle did not return EBADF".to_string());
+        }
+        call_status(
+            &client,
+            own,
+            Call::Utimens {
+                path: b"/cred-own",
+                atime: SetTime::Now,
+                mtime: SetTime::Now,
+                follow: true,
+            },
+        )
+        .map_err(|error| alloc::format!("post-failure owner utimens: {}", error.description()))?;
+        if !matches!(
+            call_status(
+                &client,
+                root,
+                Call::Utimens {
+                    path: b"/cred-root",
+                    atime: SetTime::Now,
+                    mtime: SetTime::Now,
+                    follow: true,
+                },
+            ),
+            Err(Errno::EACCES)
+        ) {
+            return Err("post-failure root utimens was not denied".to_string());
+        }
+        let _ = client.close(own);
+        let _ = client.close(root);
         raven_rt::println!("vfsd: names/credentials ok");
         Ok(())
+    }
+
+    fn call_lstat(
+        client: &Client,
+        file: Handle,
+        path: &[u8],
+    ) -> Result<Stat, String> {
+        let request = CallRequest::new(Call::Lstat { path });
+        let mut response = [0u8; 512];
+        let length = client
+            .call_typed(file, &request, &mut response)
+            .map_err(|error| alloc::format!("lstat {:?}: {}", path, error.description()))?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "lstat response".to_string())?
+        {
+            CallResponse::Stat { status: 0, stat } => Ok(stat),
+            CallResponse::Stat { status, .. } => Err(alloc::format!("lstat {:?}: {status}", path)),
+            _ => Err("unexpected lstat response".to_string()),
+        }
+    }
+
+    fn set_path_mode(client: &Client, file: Handle, path: &[u8], mode: u32) -> Result<(), String> {
+        call_status(client, file, Call::Chmod { mode, path })
+            .map_err(|error| alloc::format!("chmod {:?}: {}", path, error.description()))
+    }
+
+    fn set_path_owner(
+        client: &Client,
+        file: Handle,
+        path: &[u8],
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), String> {
+        call_status(client, file, Call::Chown { uid, gid, path })
+            .map_err(|error| alloc::format!("chown {:?}: {}", path, error.description()))
     }
 
     fn call_status(
@@ -423,6 +947,25 @@ mod program {
             let length = client
                 .read(handle, 0, &mut buffer)
                 .map_err(|error| alloc::format!("read {path}: {}", error.description()))?;
+            if length == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..length]);
+        }
+        let _ = client.close(handle);
+        Ok(data)
+    }
+
+    fn read_file_bytes(client: &Client, path: &[u8]) -> Result<Vec<u8>, String> {
+        let handle = client
+            .open_at(Handle::NONE, READ, 0, path)
+            .map_err(|error| alloc::format!("open bytes: {}", error.description()))?;
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            let length = client
+                .read(handle, 0, &mut buffer)
+                .map_err(|error| alloc::format!("read bytes: {}", error.description()))?;
             if length == 0 {
                 break;
             }

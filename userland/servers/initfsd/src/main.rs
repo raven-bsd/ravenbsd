@@ -152,7 +152,7 @@ mod program {
                         return Ok(FsNodeOut::plain(written + nested));
                     }
                     Call::Access { mode, .. } => {
-                        let allowed = ctx.credentials.permitted(
+                        let allowed = ctx.credentials.permitted_real(
                             (stat.mode & 0o7777) as u16,
                             stat.uid,
                             stat.gid,

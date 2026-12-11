@@ -202,6 +202,45 @@ pub fn setresuid(_uid: u32) -> Result<(), Errno> {
     Err(Errno::ENOSYS)
 }
 
+/// Set the caller's real, effective and saved user id independently.
+///
+/// Only a privileged process may change the ids to values it does not already own; the kernel
+/// enforces the POSIX rules.
+///
+/// # Errors
+/// [`Errno`] from `PROC_SETCRED_EX`; `ENOSYS` on the host.
+#[cfg(target_os = "none")]
+pub fn setresuid_ex(real: u32, effective: u32, saved: u32) -> Result<(), Errno> {
+    setcred(4, real, effective, saved, &[])
+}
+
+/// Set the caller's real, effective and saved user id independently.
+///
+/// # Errors
+/// [`Errno::ENOSYS`] on the host.
+#[cfg(not(target_os = "none"))]
+pub fn setresuid_ex(_real: u32, _effective: u32, _saved: u32) -> Result<(), Errno> {
+    Err(Errno::ENOSYS)
+}
+
+/// Set the caller's real, effective and saved group id independently.
+///
+/// # Errors
+/// [`Errno`] from `PROC_SETCRED_EX`; `ENOSYS` on the host.
+#[cfg(target_os = "none")]
+pub fn setresgid_ex(real: u32, effective: u32, saved: u32) -> Result<(), Errno> {
+    setcred(8, real, effective, saved, &[])
+}
+
+/// Set the caller's real, effective and saved group id independently.
+///
+/// # Errors
+/// [`Errno::ENOSYS`] on the host.
+#[cfg(not(target_os = "none"))]
+pub fn setresgid_ex(_real: u32, _effective: u32, _saved: u32) -> Result<(), Errno> {
+    Err(Errno::ENOSYS)
+}
+
 /// Set the caller's real, effective and saved group id.
 ///
 /// # Errors

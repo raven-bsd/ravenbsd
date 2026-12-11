@@ -68,6 +68,7 @@ mod program {
         refusal()?;
         journal()?;
         restricted_root()?;
+        credentials()?;
         Ok(())
     }
 
@@ -417,7 +418,9 @@ mod program {
             | CallResponse::Readlink { status, .. }
             | CallResponse::StatFs { status, .. }
             | CallResponse::StatVfs { status, .. }
-            | CallResponse::Stat { status, .. } => Err(format!("root status {status}")),
+            | CallResponse::Stat { status, .. } => {
+                Err(format!("root status {status} op={}", request.op()))
+            }
         }
     }
 
@@ -723,7 +726,8 @@ mod program {
         let mut response = [0u8; 512];
         let result = client.call_typed(root, &request, &mut response);
         let _ = client.close(root);
-        let length = result.map_err(|error| format!("root call: {}", error.description()))?;
+        let length = result
+            .map_err(|error| format!("root code op={} err={}", request.op(), error.description()))?;
         match CallResponse::decode(request.op(), &response[..length])
             .map_err(|_| "root response decode".to_string())?
         {
@@ -747,6 +751,365 @@ mod program {
         {
             CallResponse::Readlink { status: 0, target } => Ok(target.to_vec()),
             other => Err(format!("unexpected root readlink: {other:?}")),
+        }
+    }
+
+    /// R05 names/credentials on the mounted UFS: actor authority, real-ID access, group
+    /// ordering, lchown-vs-chown and explicit/NOW/OMIT, all through the `file:` broker.
+    fn credentials() -> Result<(), String> {
+        for (path, data) in [
+            ("/cred-root", b"root".as_slice()),
+            ("/cred-own", b"own".as_slice()),
+            ("/cred-target", b"target".as_slice()),
+            ("/cred-g200", b"g200".as_slice()),
+            ("/cred-g300", b"g300".as_slice()),
+            ("/cred-g400", b"g400".as_slice()),
+            ("/ro", b"readonly".as_slice()),
+            ("/real", b"real".as_slice()),
+            ("/real-group", b"rg".as_slice()),
+        ] {
+            let mut file = fs::open(&format!("file:{path}"), O_RDWR | O_CREAT)
+                .map_err(|error| format!("cred create {path}: {}", error.description()))?;
+            file.write(data)
+                .map_err(|error| format!("cred write {path}: {}", error.description()))?;
+            file.close()
+                .map_err(|error| format!("cred close {path}: {}", error.description()))?;
+        }
+        fs::symlink("/cred-link", "cred-target")
+            .map_err(|error| format!("cred link: {}", error.description()))?;
+        call_root(Call::Chmod {
+            mode: 0o600,
+            path: b"/cred-root",
+        })?;
+        call_root(Call::Chmod {
+            mode: 0o444,
+            path: b"/ro",
+        })?;
+        for (path, uid, gid, mode) in [
+            (b"/cred-own".as_slice(), 1000, 100, 0o600),
+            (b"/cred-target".as_slice(), 1000, 100, 0o600),
+            (b"/cred-g200".as_slice(), 2000, 200, 0o640),
+            (b"/cred-g300".as_slice(), 2000, 300, 0o640),
+            (b"/cred-g400".as_slice(), 2000, 400, 0o640),
+            (b"/real".as_slice(), 0, 0, 0o600),
+            (b"/real-group".as_slice(), 0, 500, 0o640),
+        ] {
+            call_root(Call::Chown { uid, gid, path })?;
+            call_root(Call::Chmod { mode, path })?;
+        }
+        // Open the root-owned file as the opener identity; the fchown below must use the
+        // authenticated caller, not this opener.
+        let client = Client::new();
+        let inside = client
+            .open("file:/inside", 1)
+            .map_err(|error| format!("cred inside: {}", error.description()))?;
+
+        // access(2) uses the real ids; the effective root may still chmod.
+        raven_rt::proc::setresuid_ex(1000, 0, 0)
+            .map_err(|error| format!("cred setresuid_ex: {}", error.description()))?;
+        if call_root_code(Call::Access {
+            mode: 4,
+            path: b"/real",
+        })? != -i32::from(Errno::EACCES.0)
+        {
+            return Err("ufs access used effective uid".to_string());
+        }
+        call_root(Call::Chmod {
+            mode: 0o600,
+            path: b"/real",
+        })?;
+        raven_rt::proc::setresuid_ex(0, 0, 0)
+            .map_err(|error| format!("cred restore uid: {}", error.description()))?;
+
+        raven_rt::proc::setresuid_ex(1000, 0, 0)
+            .map_err(|error| format!("cred gid uid: {}", error.description()))?;
+        raven_rt::proc::setgroups(&[200])
+            .map_err(|error| format!("cred setgroups: {}", error.description()))?;
+        raven_rt::proc::setresgid_ex(1000, 0, 0)
+            .map_err(|error| format!("cred setresgid_ex: {}", error.description()))?;
+        if call_root_code(Call::Access {
+            mode: 4,
+            path: b"/real-group",
+        })? != -i32::from(Errno::EACCES.0)
+        {
+            return Err("ufs access used effective gid".to_string());
+        }
+        if call_root_code(Call::Access {
+            mode: 4,
+            path: b"/cred-g200",
+        })? != 0
+        {
+            return Err("ufs supplementary group access denied".to_string());
+        }
+        if call_root_code(Call::Access {
+            mode: 4,
+            path: b"/cred-g300",
+        })? != -i32::from(Errno::EACCES.0)
+        {
+            return Err("ufs access ignored the group set".to_string());
+        }
+        raven_rt::proc::setresgid_ex(0, 0, 0)
+            .map_err(|error| format!("cred restore gid: {}", error.description()))?;
+        raven_rt::proc::setresuid_ex(0, 0, 0)
+            .map_err(|error| format!("cred restore gid uid: {}", error.description()))?;
+
+        raven_rt::proc::setgroups(&[200, 300])
+            .map_err(|error| format!("cred setgroups two: {}", error.description()))?;
+        raven_rt::proc::setresgid(1000)
+            .map_err(|error| format!("cred setresgid: {}", error.description()))?;
+        raven_rt::proc::setresuid(1000)
+            .map_err(|error| format!("cred setresuid: {}", error.description()))?;
+
+        // The pre-opened root-owned OFD must not lend root authority to the caller.
+        let opener_denied = call_handle_code(
+            &client,
+            inside,
+            Call::Fchown {
+                uid: 1000,
+                gid: u32::MAX,
+            },
+        );
+        if !denied(opener_denied) {
+            return Err("ufs opener fchown was not denied".to_string());
+        }
+        if !denied(call_root_code(Call::Chown {
+            uid: 1000,
+            gid: u32::MAX,
+            path: b"/inside",
+        })) {
+            return Err("ufs non-owner chown was not denied".to_string());
+        }
+        let before = call_root_stat(Call::Lstat { path: b"/inside" })?;
+        if !denied(call_root_code(Call::Chmod {
+            mode: 0o666,
+            path: b"/inside",
+        })) {
+            return Err("ufs non-owner chmod was not denied".to_string());
+        }
+        let after = call_root_stat(Call::Lstat { path: b"/inside" })?;
+        if (before.uid, before.gid, before.mode) != (after.uid, after.gid, after.mode) {
+            return Err("ufs denied chmod changed the file".to_string());
+        }
+
+        match fs::open("file:/cred-root", O_WRONLY).map(|_| ()) {
+            Err(Errno::EACCES) => {}
+            Err(error) => return Err(format!("ufs non-root write-only open: {}", error.description())),
+            Ok(()) => return Err("ufs non-root write-only open succeeded".to_string()),
+        }
+        let mut ro = fs::open("file:/ro", O_RDONLY)
+            .map_err(|error| format!("ufs ro open: {}", error.description()))?;
+        let mut ro_data = [0u8; 16];
+        let ro_len = ro
+            .read(&mut ro_data)
+            .map_err(|error| format!("ufs ro read: {}", error.description()))?;
+        ro.close()
+            .map_err(|error| format!("ufs ro close: {}", error.description()))?;
+        if &ro_data[..ro_len] != b"readonly" {
+            return Err("ufs ro bytes".to_string());
+        }
+        match fs::open("file:/ro", O_WRONLY).map(|_| ()) {
+            Err(Errno::EACCES) => {}
+            Err(error) => return Err(format!("ufs 0444 write-only open: {}", error.description())),
+            Ok(()) => return Err("ufs 0444 write-only open succeeded".to_string()),
+        }
+        for (path, expected) in [("/cred-g200", 0), ("/cred-g300", 0), ("/cred-g400", -13)] {
+            let code = call_root_code(Call::Access {
+                mode: 4,
+                path: path.as_bytes(),
+            })?;
+            if code != expected {
+                return Err(format!("ufs group access {path} -> {code}"));
+            }
+        }
+
+        let own = fs::open("file:/cred-own", O_RDWR)
+            .map_err(|error| format!("ufs own open: {}", error.description()))?;
+        call_root(Call::Chown {
+            uid: 1000,
+            gid: u32::MAX,
+            path: b"/cred-own",
+        })?;
+        if !denied(call_root_code(Call::Chown {
+            uid: 0,
+            gid: u32::MAX,
+            path: b"/cred-own",
+        })) {
+            return Err("ufs owner chown to root was not denied".to_string());
+        }
+        if !denied(call_root_code(Call::Chown {
+            uid: u32::MAX,
+            gid: 400,
+            path: b"/cred-own",
+        })) {
+            return Err("ufs owner chown to foreign group was not denied".to_string());
+        }
+        call_root(Call::Chown {
+            uid: u32::MAX,
+            gid: 200,
+            path: b"/cred-own",
+        })?;
+        call_root(Call::Chmod {
+            mode: 0o640,
+            path: b"/cred-own",
+        })?;
+        let stat = call_root_stat(Call::Lstat {
+            path: b"/cred-own",
+        })?;
+        if stat.mode & 0o777 != 0o640 || stat.gid != 200 {
+            return Err(format!(
+                "ufs owner mode={:o} gid={}",
+                stat.mode & 0o777,
+                stat.gid
+            ));
+        }
+        call_root(Call::Utimens {
+            path: b"/cred-own",
+            atime: SetTime::Set(1000),
+            mtime: SetTime::Set(2000),
+            follow: true,
+        })?;
+        let stat = call_root_stat(Call::Lstat {
+            path: b"/cred-own",
+        })?;
+        if (stat.atime, stat.mtime) != (1000, 2000) {
+            return Err(format!("ufs explicit times {} {}", stat.atime, stat.mtime));
+        }
+        call_root(Call::Utimens {
+            path: b"/cred-own",
+            atime: SetTime::Now,
+            mtime: SetTime::Now,
+            follow: true,
+        })?;
+        let stat = call_root_stat(Call::Lstat {
+            path: b"/cred-own",
+        })?;
+        if stat.atime <= 2000 || stat.mtime <= 2000 {
+            return Err(format!("ufs now times {} {}", stat.atime, stat.mtime));
+        }
+        let now_atime = stat.atime;
+        call_root(Call::Utimens {
+            path: b"/cred-own",
+            atime: SetTime::Omit,
+            mtime: SetTime::Set(3000),
+            follow: true,
+        })?;
+        let stat = call_root_stat(Call::Lstat {
+            path: b"/cred-own",
+        })?;
+        if stat.atime != now_atime || stat.mtime != 3000 {
+            return Err(format!("ufs omit times {} {}", stat.atime, stat.mtime));
+        }
+        own.close()
+            .map_err(|error| format!("ufs own close: {}", error.description()))?;
+
+        // lchown acts on the link; chown follows it to the target.
+        let link_before = call_root_stat(Call::Lstat {
+            path: b"/cred-link",
+        })?;
+        if link_before.uid != 0 {
+            return Err(format!("ufs link uid {}", link_before.uid));
+        }
+        if !denied(call_root_code(Call::Lchown {
+            uid: 1000,
+            gid: u32::MAX,
+            path: b"/cred-link",
+        })) {
+            return Err("ufs non-owner lchown was not denied".to_string());
+        }
+        call_root(Call::Chown {
+            uid: 1000,
+            gid: u32::MAX,
+            path: b"/cred-link",
+        })?;
+        let link_after = call_root_stat(Call::Lstat {
+            path: b"/cred-link",
+        })?;
+        let target_after = call_root_stat(Call::Lstat {
+            path: b"/cred-target",
+        })?;
+        if link_after.uid != 0 || target_after.uid != 1000 {
+            return Err(format!(
+                "ufs lchown/chown link uid={} target uid={}",
+                link_after.uid, target_after.uid
+            ));
+        }
+
+        // A failed forwarding attempt must not taint the next request.
+        let bad = call_handle_code(
+            &client,
+            Handle(1_000_000),
+            Call::Fchown {
+                uid: u32::MAX,
+                gid: u32::MAX,
+            },
+        );
+        if !matches!(bad, Err(_)) {
+            return Err("ufs invalid handle did not fail".to_string());
+        }
+        call_root(Call::Utimens {
+            path: b"/cred-own",
+            atime: SetTime::Now,
+            mtime: SetTime::Now,
+            follow: true,
+        })?;
+        if !denied(call_root_code(Call::Utimens {
+            path: b"/cred-root",
+            atime: SetTime::Now,
+            mtime: SetTime::Now,
+            follow: true,
+        })) {
+            return Err("ufs post-failure root utimens was not denied".to_string());
+        }
+        let _ = client.close(inside);
+        raven_rt::println!("fsd-ufs-rw: probe credentials ok");
+        Ok(())
+    }
+
+    fn call_handle_code(
+        client: &Client,
+        handle: Handle,
+        call: Call<'_>,
+    ) -> Result<i32, String> {
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 128];
+        let length = client
+            .call_typed(handle, &request, &mut response)
+            .map_err(|error| format!("handle call: {}", error.description()))?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "handle response decode".to_string())?
+        {
+            CallResponse::Status(status) => Ok(status),
+            other => Err(format!("unexpected handle response: {other:?}")),
+        }
+    }
+
+    fn denied(result: Result<i32, String>) -> bool {
+        match result {
+            Ok(code) => {
+                code == -i32::from(Errno::EPERM.0) || code == -i32::from(Errno::EACCES.0)
+            }
+            Err(message) => {
+                message.contains("operation not permitted") || message.contains("permission denied")
+            }
+        }
+    }
+
+    fn call_root_stat(call: Call<'_>) -> Result<raven_proto_fs::Stat, String> {
+        let client = Client::new();
+        let root = client
+            .open("file:/", 1)
+            .map_err(|error| format!("root open: {}", error.description()))?;
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 512];
+        let result = client.call_typed(root, &request, &mut response);
+        let _ = client.close(root);
+        let length = result
+            .map_err(|error| format!("root stat call op={}: {}", request.op(), error.description()))?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "root response decode".to_string())?
+        {
+            CallResponse::Stat { status: 0, stat } => Ok(stat),
+            other => Err(format!("unexpected root stat: {other:?}")),
         }
     }
 

@@ -273,6 +273,11 @@ fn open_inner(
             }
         };
         children += 1;
+        // `O_CREAT|O_EXCL` on any existing final entry is EEXIST before following a link or
+        // admitting a create; a dangling link counts as existing.
+        if final_leg && flags.create() && flags.exclusive() {
+            return Err(Errno::EEXIST);
+        }
         if child.kind == u16::from(DT_LNK) {
             if flags.nofollow() && final_leg {
                 return Err(Errno::ELOOP);
@@ -987,6 +992,7 @@ pub(crate) fn path_final(
     response: &mut [u8],
     root_ref: u64,
     allow_missing: bool,
+    follow: bool,
 ) -> Result<Option<usize>, Errno> {
     let client = Client::new();
     let Some(first) = resolve_target(
@@ -997,6 +1003,8 @@ pub(crate) fn path_final(
         path,
         allow_missing,
         true,
+        follow,
+        root_ref,
     )?
     else {
         return Ok(None);
@@ -1031,6 +1039,8 @@ pub(crate) fn path_final_pair(
     response: &mut [u8],
     second_is_target: bool,
     root_ref: u64,
+    first_follow: bool,
+    second_follow: bool,
 ) -> Result<Option<usize>, Errno> {
     let client = Client::new();
     let Some(first) = resolve_target(
@@ -1041,6 +1051,8 @@ pub(crate) fn path_final_pair(
         first_path,
         second_is_target,
         true,
+        first_follow,
+        root_ref,
     )?
     else {
         return Ok(None);
@@ -1053,6 +1065,8 @@ pub(crate) fn path_final_pair(
         second_path,
         !second_is_target,
         true,
+        second_follow,
+        root_ref,
     )?
     else {
         return Ok(None);
@@ -1108,6 +1122,8 @@ fn resolve_target(
     path: &[u8],
     allow_missing: bool,
     allow_final_link: bool,
+    follow_final: bool,
+    root_ref: u64,
 ) -> Result<Option<PinnedTarget>, Errno> {
     let (mount, suffix) = mount_suffix(table, path)?;
     if suffix.is_empty() {
@@ -1151,16 +1167,22 @@ fn resolve_target(
         Err(error) => return Err(error),
     };
     let mut dir = root_reply.reference;
-    for (index, name) in components.iter().enumerate() {
-        let last = index + 1 == components.len();
-        let (child, _) = match reply(
+    let mut expansions = 0usize;
+    let mut queue: Vec<Vec<u8>> = components.iter().map(|name| name.to_vec()).collect();
+    loop {
+        let Some(name) = queue.first().cloned() else {
+            return Ok(None);
+        };
+        let last = queue.len() == 1;
+        queue.remove(0);
+        let (child, link) = match reply(
             client,
             parent,
             root,
             &FsNode::Child {
                 dir_ref: dir,
                 need_link: true,
-                name,
+                name: &name,
             },
         ) {
             Ok(reply) => reply,
@@ -1177,7 +1199,7 @@ fn resolve_target(
             Err(error) => return Err(error),
         };
         if child.kind == u16::from(DT_LNK) {
-            if last && allow_final_link {
+            if last && allow_final_link && !follow_final {
                 return Ok(Some(PinnedTarget {
                     mount,
                     root,
@@ -1186,7 +1208,31 @@ fn resolve_target(
                     reference: child.reference,
                 }));
             }
-            // Intermediate/expanded symlinks belong to the full pinned walker.
+            if last && follow_final {
+                // Expand a final symlink for operations with follow semantics. An absolute
+                // target restarts at the restricted root; an unrooted absolute link may cross a
+                // mount, which the legacy walker owns.
+                expansions += 1;
+                if expansions > 32 || link.is_empty() {
+                    return Err(Errno::ELOOP);
+                }
+                let mut next: Vec<Vec<u8>> = Vec::new();
+                for component in link.split(|byte| *byte == b'/') {
+                    if component.is_empty() || component == b"." {
+                        continue;
+                    }
+                    next.push(component.to_vec());
+                }
+                if link.starts_with(b"/") {
+                    if root_ref == 0 {
+                        return Ok(None);
+                    }
+                    dir = root_ref;
+                }
+                queue = next;
+                continue;
+            }
+            // Intermediate symlinks belong to the full pinned walker.
             return Ok(None);
         }
         if last {
@@ -1203,7 +1249,6 @@ fn resolve_target(
         }
         dir = child.reference;
     }
-    Ok(None)
 }
 
 fn send_path_final(
