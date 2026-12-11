@@ -252,6 +252,7 @@ mod program {
                 flags,
                 mode,
                 requires_dir,
+                true,
             )?
             else {
                 return Err(Errno::EACCES.into());
@@ -1378,6 +1379,80 @@ fn copy_read(
                     return Err(Errno::ENOSYS.into());
                 }
                 // A chroot to the global root keeps the ordinary, already-confined path logic.
+            }
+            // A relative open from a pinned directory OFD starts at its provider reference, so a
+            // rename after the base was opened does not make the child path stale.
+            if ctx.base_proxy != 0 && !path.starts_with(b"/") {
+                let (base_mount, base_ref, base_bytes, base_target, base_root) = {
+                    let entry = self.opens.get(ctx.base_proxy).ok_or(Errno::EBADF)?;
+                    (
+                        entry.file.mount,
+                        entry.file.node_ref,
+                        entry.file.path_bytes.clone(),
+                        entry.file.target,
+                        entry.file.root.clone(),
+                    )
+                };
+                let stat = Client::new().fstat(base_target)?;
+                if stat.mode & S_IFMT != S_IFDIR {
+                    return Err(Errno::ENOTDIR.into());
+                }
+                if let Some(base_ref) = base_ref {
+                    let root_ref = self
+                        .pinned_roots
+                        .get(&base_mount)
+                        .map(|root| root.root_ref)
+                        .unwrap_or(0);
+                    if root_ref != 0 {
+                        let requires_dir = path.ends_with(b"/") || flags.directory();
+                        if let Some(open) = crate::pinned::open_under(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            ctx.request,
+                            base_mount,
+                            root_ref,
+                            base_ref,
+                            path,
+                            flags,
+                            mode,
+                            requires_dir,
+                            false,
+                        )? {
+                            if self.opens.len() >= MAX_OPEN_FILES {
+                                let _ = Client::new().close(open.target);
+                                return Err(Errno::EMFILE.into());
+                            }
+                            let mut global = base_bytes;
+                            if !global.ends_with(b"/") {
+                                global.push(b'/');
+                            }
+                            global.extend_from_slice(path);
+                            let text = String::from_utf8_lossy(&global).to_string();
+                            let id = self.opens.insert(
+                                Proxy {
+                                    target: open.target,
+                                    mount: open.mount,
+                                    path: text,
+                                    path_bytes: global,
+                                    node_ref: Some(open.reference),
+                                    root_listing: false,
+                                    root: base_root,
+                                    merged: None,
+                                    snapshot_len: 0,
+                                    mounts: Vec::new(),
+                                },
+                                flags,
+                            )?;
+                            self.table.acquire_lease(open.mount);
+                            println!(
+                                "vfsd: pinned-dirfd path_len={} children={} final=1",
+                                path.len(),
+                                open.children
+                            );
+                            return Ok(Opened::File(id));
+                        }
+                    }
+                }
             }
             let target = if ctx.base_proxy != 0 {
                 let (base_target, base_bytes) = {

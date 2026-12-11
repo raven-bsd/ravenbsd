@@ -75,6 +75,7 @@ fn run() -> Result<(), String> {
     special_file()?;
     statvfs()?;
     mmap_file()?;
+    rename_stable_dirfd()?;
     restricted_root()?;
     Ok(())
 }
@@ -177,6 +178,67 @@ fn dirfd_cwd() -> Result<(), String> {
     let _ = client.close(regular);
     let _ = client.close(dir);
     println!("posix-fs: dirfd-cwd ok");
+    Ok(())
+}
+
+/// R05 rename-stable directory base: a relative open from a dirfd/cwd uses the provider
+/// directory reference, so renaming the directory after it was opened does not break the child.
+fn rename_stable_dirfd() -> Result<(), String> {
+    for path in ["/tmp/ren-a", "/tmp/ren-a/child"] {
+        match fs::mkdir(path, 0o755) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(format!("ren mkdir {path}: {}", error.description())),
+        }
+    }
+    write_file("/tmp/ren-a/child/file", b"renamed")?;
+    let client = Client::new();
+    let dir = client
+        .open("file:/tmp/ren-a", READ_ONLY)
+        .map_err(|error| format!("ren open: {}", error.description()))?;
+    fs::rename("/tmp/ren-a", "/tmp/ren-b")
+        .map_err(|error| format!("ren rename: {}", error.description()))?;
+
+    let child = client
+        .open_at(dir, READ_ONLY, 0, b"child/file")
+        .map_err(|error| format!("ren dirfd open: {}", error.description()))?;
+    let mut data = [0u8; 16];
+    let length = client
+        .read(child, 0, &mut data)
+        .map_err(|error| format!("ren dirfd read: {}", error.description()))?;
+    let _ = client.close(child);
+    if &data[..length] != b"renamed" {
+        return Err("ren dirfd bytes".to_string());
+    }
+
+    client
+        .set_cwd(dir)
+        .map_err(|error| format!("ren cwd: {}", error.description()))?;
+    let via_cwd = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"child/file")
+        .map_err(|error| format!("ren cwd open: {}", error.description()))?;
+    let length = client
+        .read(via_cwd, 0, &mut data)
+        .map_err(|error| format!("ren cwd read: {}", error.description()))?;
+    let _ = client.close(via_cwd);
+    if &data[..length] != b"renamed" {
+        return Err("ren cwd bytes".to_string());
+    }
+
+    let mut buffer = [0u8; 64];
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("ren getcwd: {}", error.description()))?;
+    if &buffer[..length] != b"/tmp/ren-b" {
+        return Err(format!("ren getcwd {:?}", &buffer[..length]));
+    }
+    let root = client
+        .open("file:/", READ_ONLY)
+        .map_err(|error| format!("ren root open: {}", error.description()))?;
+    client
+        .set_cwd(root)
+        .map_err(|error| format!("ren root cwd: {}", error.description()))?;
+    let _ = client.close(dir);
+    println!("posix-fs: rename-dirfd ok");
     Ok(())
 }
 

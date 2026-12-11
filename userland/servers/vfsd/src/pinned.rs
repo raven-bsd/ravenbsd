@@ -28,6 +28,8 @@ const READ: u32 = 1;
 pub(crate) struct ProviderRoot {
     root: Handle,
     control: Handle,
+    /// Provider reference of the mount root (zero when the provider has no FsNode surface).
+    pub(crate) root_ref: u64,
 }
 
 /// A successful pinned final open.
@@ -146,11 +148,17 @@ fn open_inner(
                     return Err(error);
                 }
             };
+            let _ = client.bind_ofd(parent, control, root, 0);
+            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+                Ok((reply, _)) => reply.reference,
+                Err(_) => 0,
+            };
             roots.insert(
                 mount,
                 ProviderRoot {
                     root,
                     control,
+                    root_ref,
                 },
             );
             (root, control)
@@ -423,6 +431,7 @@ pub(crate) fn open_under(
     flags: OpenFlags,
     mode: u32,
     requires_dir: bool,
+    clamp_root: bool,
 ) -> Result<Option<PinnedOpen>, Errno> {
     let suffix = path.strip_prefix(b"/").unwrap_or(path);
     let Some(components) = components(suffix, flags.create()) else {
@@ -444,7 +453,19 @@ pub(crate) fn open_under(
                     return Err(error);
                 }
             };
-            roots.insert(mount, ProviderRoot { root, control });
+            let _ = client.bind_ofd(parent, control, root, 0);
+            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+                Ok((reply, _)) => reply.reference,
+                Err(_) => 0,
+            };
+            roots.insert(
+                mount,
+                ProviderRoot {
+                    root,
+                    control,
+                    root_ref,
+                },
+            );
             (root, control)
         }
     };
@@ -468,6 +489,11 @@ pub(crate) fn open_under(
             continue;
         }
         if name == b".." {
+            if dir == root_ref && !clamp_root {
+                // A `..` above the mount root crosses into the covered mount; the legacy
+                // resolver handles that case.
+                return Ok(None);
+            }
             if dir != root_ref {
                 let (parent_reply, _) = match reply(
                     &client,
@@ -595,7 +621,19 @@ pub(crate) fn reverse_path_under(
                     return Err(error);
                 }
             };
-            roots.insert(mount, ProviderRoot { root, control });
+            let _ = client.bind_ofd(parent, control, root, 0);
+            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+                Ok((reply, _)) => reply.reference,
+                Err(_) => 0,
+            };
+            roots.insert(
+                mount,
+                ProviderRoot {
+                    root,
+                    control,
+                    root_ref,
+                },
+            );
             (root, control)
         }
     };
@@ -802,7 +840,19 @@ fn resolve_target(
                     return Err(error);
                 }
             };
-            roots.insert(mount, ProviderRoot { root, control });
+            let _ = client.bind_ofd(parent, control, root, 0);
+            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+                Ok((reply, _)) => reply.reference,
+                Err(_) => 0,
+            };
+            roots.insert(
+                mount,
+                ProviderRoot {
+                    root,
+                    control,
+                    root_ref,
+                },
+            );
             (root, control)
         }
     };
@@ -939,7 +989,19 @@ pub(crate) fn reverse_path(
                     return Err(error);
                 }
             };
-            roots.insert(mount, ProviderRoot { root, control });
+            let _ = client.bind_ofd(parent, control, root, 0);
+            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+                Ok((reply, _)) => reply.reference,
+                Err(_) => 0,
+            };
+            roots.insert(
+                mount,
+                ProviderRoot {
+                    root,
+                    control,
+                    root_ref,
+                },
+            );
             (root, control)
         }
     };
