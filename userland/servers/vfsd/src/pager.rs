@@ -50,6 +50,8 @@ pub(crate) struct PagerRegion {
     pub object: u32,
     /// The vfsd-owned duplicate of the backing file description.
     pub target: u32,
+    /// Provider worker lane that owns page reads and writeback.
+    pub lane: u32,
     /// The backing range this object serves.
     pub key: PagerKey,
     /// Whether `target` carries `WRITE` for a shared writable view.

@@ -19,6 +19,7 @@ fn region(object: u32, target: u32, key: PagerKey) -> PagerRegion {
     PagerRegion {
         object,
         target,
+        lane: 0,
         key,
         writable: false,
     }

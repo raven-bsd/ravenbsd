@@ -38,11 +38,13 @@ mod walk;
 
 #[cfg(target_os = "none")]
 mod program {
-    use alloc::collections::BTreeMap;
+    use alloc::collections::{BTreeMap, VecDeque};
     use alloc::format;
     use alloc::string::{String, ToString};
+    use alloc::sync::Arc;
     use alloc::vec;
     use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, Rights, prot};
@@ -55,9 +57,13 @@ mod program {
     };
     use raven_rt::entry;
     use raven_rt::println;
+    use raven_rt::sync::Mutex;
+    use raven_rt::thread::{self, Thread};
     use raven_scheme::{
-        CallReply, Client, Ctx, Handler, HandlerError, HandlerResult, OpenTable, Opened, Server,
+        CallReply, Client, Ctx, Dispatcher, Handler, HandlerError, HandlerResult, OpenTable,
+        Opened, Packet, Server,
     };
+    use raven_vfs_core::lanes::{LaneError, LaneKind, LaneSet, PageAdmit, PageKey, Slot};
     use raven_vfs_core::{DEFAULT_MOUNTS, MountTable, normalized, parse_mounts};
 
     use crate::pager::{PagerKey, PagerRegion, PagerTable};
@@ -90,6 +96,12 @@ mod program {
     const OPEN_OPCODE: u16 = 1;
     /// S11 `Opcode::Read` wire value.
     const READ_OPCODE: u16 = 2;
+    const WRITE_OPCODE: u16 = 3;
+    const CLOSE_OPCODE: u16 = 4;
+    const DUP_OPCODE: u16 = 5;
+    const FSTAT_OPCODE: u16 = 6;
+    const CALL_OPCODE: u16 = 7;
+    const SEEK_OPCODE: u16 = 8;
 
     fn head(bytes: &[u8]) -> [u8; 8] {
         let mut prefix = [0u8; 8];
@@ -98,11 +110,44 @@ mod program {
         prefix
     }
 
+    fn normalize_request_path(path: &str) -> Result<(String, bool), Errno> {
+        if path.as_bytes().contains(&0) {
+            return Err(Errno::EINVAL);
+        }
+        let last = path.rsplit('/').next().unwrap_or("");
+        let requires_dir = path.ends_with('/') || last == "." || last == "..";
+        let absolute = if path.is_empty() {
+            String::from("/")
+        } else if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/{path}")
+        };
+        Ok((absolute, requires_dir))
+    }
+
+    fn lane_errno(error: LaneError) -> Errno {
+        match error {
+            LaneError::Cyclic => Errno::EDEADLK,
+            LaneError::Full => Errno::EAGAIN,
+            LaneError::NoLanes => Errno::ENOSPC,
+            LaneError::Unknown => Errno::ENOENT,
+        }
+    }
+
+    /// Stack for one provider worker; the worker only calls the provider and touches the
+    /// bounded request/response staging buffers.
+    const LANE_STACK: usize = 128 * 1024;
+    /// Id of the control/retire lane. Provider lanes start at 1.
+    const CONTROL_LANE: u32 = 0;
+
     struct Proxy {
         target: Handle,
         path: String,
         /// The caller's process root captured at open time; path CALLs must stay under it.
         root: String,
+        /// Stable provider lane for the target scheme.
+        lane: u32,
         root_listing: bool,
         merged: Option<Vec<u8>>,
         mount_generation: u32,
@@ -118,33 +163,125 @@ mod program {
         accepted: bool,
     }
 
+    struct DiagLog {
+        entries: [Option<DiagEntry>; 16],
+        len: usize,
+    }
+
+    impl DiagLog {
+        const fn new() -> Self {
+            Self {
+                entries: [None; 16],
+                len: 0,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Counters {
+        submit: AtomicU64,
+        admit: AtomicU64,
+        complete: AtomicU64,
+        reject: AtomicU64,
+        page_in: AtomicU64,
+        page_out: AtomicU64,
+        join: AtomicU64,
+    }
+
+    /// State shared by the receive loop and every provider worker.
+    ///
+    /// Every lock is held for one table operation only.  Provider IPC, page reads
+    /// and file copies happen after the guard is dropped, so a slow provider
+    /// never holds a broker lock while another lane runs.
+    struct Shared {
+        table: Mutex<MountTable>,
+        opens: Mutex<OpenTable<Proxy>>,
+        pagers: Mutex<PagerTable>,
+        generation: AtomicU32,
+        lanes: Mutex<LaneSet>,
+        page_joiners: Mutex<BTreeMap<PageKey, Vec<Packet>>>,
+        diag: Mutex<DiagLog>,
+        counters: Counters,
+    }
+
+    impl Shared {
+        fn new(table: MountTable) -> Self {
+            Self {
+                table: Mutex::new(table),
+                opens: Mutex::new(OpenTable::new()),
+                pagers: Mutex::new(PagerTable::new()),
+                generation: AtomicU32::new(1),
+                lanes: Mutex::new(LaneSet::new()),
+                page_joiners: Mutex::new(BTreeMap::new()),
+                diag: Mutex::new(DiagLog::new()),
+                counters: Counters::default(),
+            }
+        }
+
+        fn mount_generation(&self) -> u32 {
+            self.generation.load(Ordering::Acquire)
+        }
+
+        fn bump_mounts(&self) {
+            let next = self
+                .generation
+                .load(Ordering::Acquire)
+                .wrapping_add(1)
+                .max(1);
+            self.generation.store(next, Ordering::Release);
+        }
+    }
+
+    /// One queued operation for a provider lane.
+    #[derive(Clone, Copy)]
+    struct Job {
+        packet: Packet,
+        slot: Slot,
+        page: Option<PageKey>,
+    }
+
+    /// The FIFO queue and wake pipe for one provider lane.
+    struct LaneRuntime {
+        queue: Mutex<VecDeque<Job>>,
+        wake_read: Handle,
+        wake_write: Handle,
+    }
+
+    /// The immutable worker context published once at startup.
+    struct WorkerContext {
+        shared: Arc<Shared>,
+        dispatcher: Dispatcher,
+        trace: bool,
+        lanes: BTreeMap<u32, Arc<LaneRuntime>>,
+    }
+
+    static CONTEXT: Mutex<Option<WorkerContext>> = Mutex::new(None);
+
     struct VfsHandler {
-        table: MountTable,
-        opens: OpenTable<Proxy>,
-        pagers: PagerTable,
-        mount_generation: u32,
+        shared: Arc<Shared>,
         probe: crate::trace::Probe,
         trace: bool,
-        diag: [Option<DiagEntry>; 16],
-        diag_len: usize,
         /// FIFO attachments are cloned into the client by `SEND`; the source handle is closed
         /// after that reply has gone out.
         pending_closes: Vec<Handle>,
+        /// A deferred OPEN whose typed attachment is sent by the worker after dispatch.
+        pending_open: Option<(u64, Handle)>,
     }
 
     impl VfsHandler {
-        fn new(table: MountTable, trace: bool) -> Self {
+        fn new(shared: Arc<Shared>, trace: bool) -> Self {
             Self {
-                table,
-                opens: OpenTable::new(),
-                pagers: PagerTable::new(),
-                mount_generation: 1,
+                shared,
                 probe: crate::trace::Probe::server(),
                 trace,
-                diag: [None; 16],
-                diag_len: 0,
                 pending_closes: Vec::new(),
+                pending_open: None,
             }
+        }
+
+        /// Take a deferred FIFO OPEN for typed completion.
+        fn take_pending_open(&mut self) -> Option<(u64, Handle)> {
+            self.pending_open.take()
         }
 
         /// Close the server-side source of a FIFO attachment after its reply was sent.
@@ -163,25 +300,25 @@ mod program {
             request: u32,
             accepted: bool,
         ) {
-            let index = self.diag_len % 16;
-            if let Some(slot) = self.diag.get_mut(index) {
-                *slot = Some(DiagEntry {
-                    op,
-                    file,
-                    offset,
-                    len,
-                    request,
-                    accepted,
-                });
-                self.diag_len = self.diag_len.saturating_add(1);
-            }
+            let mut diag = self.shared.diag.lock();
+            let index = diag.len % 16;
+            diag.entries[index] = Some(DiagEntry {
+                op,
+                file,
+                offset,
+                len,
+                request,
+                accepted,
+            });
+            diag.len = diag.len.saturating_add(1);
         }
 
         fn dump_diag(&self) {
-            println!("vfsd-diag: begin entries={}", self.diag_len.min(16));
-            let start = self.diag_len.saturating_sub(16);
-            for index in start..self.diag_len {
-                if let Some(entry) = self.diag.get(index % 16).copied().flatten() {
+            let diag = self.shared.diag.lock();
+            println!("vfsd-diag: begin entries={}", diag.len.min(16));
+            let start = diag.len.saturating_sub(16);
+            for index in start..diag.len {
+                if let Some(entry) = diag.entries[index % 16] {
                     println!(
                         "vfsd-diag: op={} file={} off={} len={} req={} accepted={}",
                         entry.op,
@@ -197,23 +334,17 @@ mod program {
         }
 
         fn bump_mounts(&mut self) {
-            self.mount_generation = self.mount_generation.wrapping_add(1).max(1);
+            self.shared.bump_mounts();
         }
 
-        fn normalize_request_path(&self, path: &str) -> Result<(String, bool), Errno> {
-            if path.as_bytes().contains(&0) {
-                return Err(Errno::EINVAL);
-            }
-            let last = path.rsplit('/').next().unwrap_or("");
-            let requires_dir = path.ends_with('/') || last == "." || last == "..";
-            let absolute = if path.is_empty() {
-                String::from("/")
-            } else if path.starts_with('/') {
-                path.to_string()
-            } else {
-                format!("/{path}")
-            };
-            Ok((absolute, requires_dir))
+        fn mount_of(&self, path: &[u8]) -> Result<(u32, Vec<u8>), Errno> {
+            let table = self.shared.table.lock();
+            mount_suffix(&table, path)
+        }
+
+        fn scheme_of(&self, mount: u32) -> Result<String, Errno> {
+            let table = self.shared.table.lock();
+            Ok(table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone())
         }
 
         fn check_traverse(
@@ -223,7 +354,7 @@ mod program {
             creds: &Credentials,
         ) -> Result<(), Errno> {
             for prefix in component_prefixes(suffix) {
-                let stat = stat_in(&self.table, mount, prefix)?;
+                let stat = stat_in(&self.shared, mount, prefix)?;
                 if stat.mode & S_IFMT == S_IFDIR
                     && !creds.permitted(
                         (stat.mode & 0o7777) as u16,
@@ -246,7 +377,7 @@ mod program {
         ) -> Result<(), Errno> {
             let parent = parent_bytes(suffix);
             self.check_traverse(mount, parent, creds)?;
-            let stat = stat_in(&self.table, mount, parent)?;
+            let stat = stat_in(&self.shared, mount, parent)?;
             if stat.mode & S_IFMT != S_IFDIR {
                 return Err(Errno::ENOTDIR);
             }
@@ -273,7 +404,7 @@ mod program {
                 // parent lives outside the mounted scheme. `open("/dev/null", O_CREAT)` must
                 // treat the existing device as the target instead of testing `null:` as a
                 // directory.
-                match stat_in(&self.table, mount, suffix) {
+                match stat_in(&self.shared, mount, suffix) {
                     Ok(stat) => {
                         check_stat_access(creds, stat, flags)?;
                         return Ok(Some(stat));
@@ -286,7 +417,7 @@ mod program {
                 }
             }
             self.check_traverse(mount, suffix, creds)?;
-            let stat = stat_in(&self.table, mount, suffix)?;
+            let stat = stat_in(&self.shared, mount, suffix)?;
             check_stat_access(creds, stat, flags)?;
             Ok(Some(stat))
         }
@@ -300,9 +431,9 @@ mod program {
         ) -> HandlerResult<CallReply> {
             self.note_diag(4, file, offset, len, 0, true);
             if self.trace {
+                let open = self.shared.opens.lock().get(file).is_some();
                 println!(
-                    "vfsd-trace: mmap file={file} offset={offset} len={len} shared={shared} open={}",
-                    self.opens.get(file).is_some()
+                    "vfsd-trace: mmap file={file} offset={offset} len={len} shared={shared} open={open}"
                 );
             }
             let result = self.mmap_call_inner(file, offset, len, shared);
@@ -328,12 +459,14 @@ mod program {
             len: u64,
             shared: bool,
         ) -> HandlerResult<CallReply> {
-            let (target, root, writable) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+            let (target, root, writable, lane) = {
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
                     entry.file.root_listing,
                     entry.flags.writable(),
+                    entry.file.lane,
                 )
             };
             if root {
@@ -351,23 +484,27 @@ mod program {
                 offset,
                 len,
             };
-            if shared && let Some(object) = self.pagers.shared(&key) {
+            let existing = {
+                let pagers = self.shared.pagers.lock();
+                pagers.shared(&key).map(|object| {
+                    (
+                        object,
+                        pagers.get(object).is_some_and(|region| !region.writable),
+                    )
+                })
+            };
+            if shared && let Some((object, needs_upgrade)) = existing {
                 // A pager first created from a read-only open has a read-only backing. A later
                 // writable open authorizes writeback, so its target replaces that duplicate
                 // before the shared writable view is admitted.
-                let previous = if writable
-                    && self
-                        .pagers
-                        .get(object)
-                        .is_some_and(|region| !region.writable)
-                {
+                let previous = if writable && needs_upgrade {
                     let rights = Rights::READ
                         .union(Rights::WRITE)
                         .union(Rights::DUP)
                         .union(Rights::MAP)
                         .union(Rights::TRANSFER);
                     let backing = Client::new().dup(target, rights.bits())?;
-                    self.pagers.upgrade_shared(object, backing.0)
+                    self.shared.pagers.lock().upgrade_shared(object, backing.0)
                 } else {
                     None
                 };
@@ -396,10 +533,11 @@ mod program {
                     return Err(error.into());
                 }
             };
-            self.pagers.insert(
+            self.shared.pagers.lock().insert(
                 PagerRegion {
                     object: object.0,
                     target: backing.0,
+                    lane,
                     key,
                     writable,
                 },
@@ -411,7 +549,8 @@ mod program {
         }
 
         fn pager_call(&mut self, packet: PagerPacket) -> HandlerResult<CallReply> {
-            let Some(region) = self.pagers.get(packet.object) else {
+            let region = self.shared.pagers.lock().get(packet.object);
+            let Some(region) = region else {
                 return Err(Errno::EIO.into());
             };
             let target = Handle(region.target);
@@ -482,8 +621,16 @@ mod program {
                         .or_insert((entry.header.ino, entry.header.kind));
                 }
             }
-            for mount in self.table.mounts_below("/") {
-                let name = mount.path.strip_prefix('/').unwrap_or(&mount.path);
+            let below = {
+                let table = self.shared.table.lock();
+                table
+                    .mounts_below("/")
+                    .into_iter()
+                    .map(|mount| mount.path.clone())
+                    .collect::<Vec<_>>()
+            };
+            for path in below {
+                let name = path.strip_prefix('/').unwrap_or(&path);
                 entries.entry(name.to_string()).or_insert((0, DT_DIR));
             }
             let mut packed = Vec::new();
@@ -508,9 +655,10 @@ mod program {
         }
 
         fn ensure_root(&mut self, file: u64) -> Result<(), Errno> {
-            let current_generation = self.mount_generation;
+            let current_generation = self.shared.mount_generation();
             let (target, needs_build) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
                     entry.file.merged.is_none()
@@ -519,7 +667,8 @@ mod program {
             };
             if needs_build {
                 let packed = self.build_root_listing(target)?;
-                let entry = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
+                let mut opens = self.shared.opens.lock();
+                let entry = opens.get_mut(file).ok_or(Errno::EBADF)?;
                 entry.file.merged = Some(packed);
                 entry.file.mount_generation = current_generation;
                 entry.set_cursor(0);
@@ -534,7 +683,8 @@ mod program {
             buffer: &mut [u8],
         ) -> Result<usize, Errno> {
             self.ensure_root(file)?;
-            let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+            let opens = self.shared.opens.lock();
+            let entry = opens.get(file).ok_or(Errno::EBADF)?;
             let packed = entry.file.merged.as_ref().ok_or(Errno::EIO)?;
             let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
             let available = packed.get(start..).unwrap_or(&[]);
@@ -548,8 +698,9 @@ mod program {
 
         fn read_root(&mut self, file: u64, buffer: &mut [u8]) -> Result<usize, Errno> {
             self.ensure_root(file)?;
+            let mut opens = self.shared.opens.lock();
             let (written, next) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 let packed = entry.file.merged.as_ref().ok_or(Errno::EIO)?;
                 let mut index = usize::try_from(entry.cursor()).map_err(|_| Errno::EOVERFLOW)?;
                 let mut written = 0usize;
@@ -571,7 +722,7 @@ mod program {
                 }
                 (written, index)
             };
-            self.opens
+            opens
                 .get_mut(file)
                 .ok_or(Errno::EBADF)?
                 .set_cursor(next as u64);
@@ -592,7 +743,7 @@ mod program {
             creds: &Credentials,
         ) -> Result<Vec<u8>, Errno> {
             let mut resolver = RootResolver {
-                table: &self.table,
+                shared: &self.shared,
                 creds,
             };
             crate::walk::resolve(
@@ -629,7 +780,7 @@ mod program {
                 _ => true,
             };
             let path = self.call_path(root, base, raw, follow, creds)?;
-            let (mount_id, suffix) = mount_suffix(&self.table, &path)?;
+            let (mount_id, suffix) = self.mount_of(&path)?;
             let mut creating = false;
             match call {
                 Call::Mkdir { .. } => {
@@ -638,7 +789,7 @@ mod program {
                     // `CREATE|FAILIFEXISTS` before `VOP_MKDIR`, so an existing final
                     // component is EEXIST before the backing filesystem's read-only
                     // check. Forward only a genuinely new name.
-                    if stat_in(&self.table, mount_id, &suffix).is_ok() {
+                    if stat_in(&self.shared, mount_id, &suffix).is_ok() {
                         return Err(Errno::EEXIST);
                     }
                     // Creation carries the original caller's credentials and mask to the
@@ -659,11 +810,11 @@ mod program {
                         return Err(Errno::EBUSY);
                     }
                     self.check_parent(mount_id, &suffix, creds)?;
-                    let target = stat_in(&self.table, mount_id, &suffix)?;
+                    let target = stat_in(&self.shared, mount_id, &suffix)?;
                     if matches!(call, Call::Unlink { .. }) && target.mode & S_IFMT == S_IFDIR {
                         return Err(Errno::EPERM);
                     }
-                    let parent = stat_in(&self.table, mount_id, parent_bytes(&suffix))?;
+                    let parent = stat_in(&self.shared, mount_id, parent_bytes(&suffix))?;
                     if !creds.sticky_delete_allowed((parent.mode & 0o7777) as u16, target.uid) {
                         return Err(Errno::EPERM);
                     }
@@ -673,7 +824,7 @@ mod program {
                 }
                 Call::Chmod { .. } => {
                     self.check_traverse(mount_id, parent_bytes(&suffix), creds)?;
-                    let target = stat_in(&self.table, mount_id, &suffix)?;
+                    let target = stat_in(&self.shared, mount_id, &suffix)?;
                     if !creds.is_root() && creds.euid != target.uid {
                         return Err(Errno::EPERM);
                     }
@@ -683,12 +834,7 @@ mod program {
                 }
                 _ => {}
             }
-            let scheme = self
-                .table
-                .get(mount_id)
-                .ok_or(Errno::ENOENT)?
-                .scheme
-                .clone();
+            let scheme = self.scheme_of(mount_id)?;
             let client = Client::new();
             let root = client.open(&scheme, READ)?;
             if creating && let Some(handle) = request_handle {
@@ -708,12 +854,12 @@ mod program {
             response: &mut [u8],
             creds: &Credentials,
         ) -> Result<usize, Errno> {
-            let (mount_id, suffix) = mount_suffix(&self.table, path)?;
-            let (target_mount, target_suffix) = mount_suffix(&self.table, target)?;
+            let (mount_id, suffix) = self.mount_of(path)?;
+            let (target_mount, target_suffix) = self.mount_of(target)?;
             // FreeBSD `kern_linkat_vp` rejects a directory target with EPERM before it resolves
             // the new name; the read-only destination mount must not turn that into EROFS.
             self.check_traverse(target_mount, parent_bytes(&target_suffix), creds)?;
-            let target_stat = stat_in(&self.table, target_mount, &target_suffix)?;
+            let target_stat = stat_in(&self.shared, target_mount, &target_suffix)?;
             if target_stat.mode & S_IFMT == S_IFDIR {
                 return Err(Errno::EPERM);
             }
@@ -724,12 +870,7 @@ mod program {
                 return Err(Errno::EINVAL);
             }
             self.check_parent(mount_id, &suffix, creds)?;
-            let scheme = self
-                .table
-                .get(mount_id)
-                .ok_or(Errno::ENOENT)?
-                .scheme
-                .clone();
+            let scheme = self.scheme_of(mount_id)?;
             let client = Client::new();
             let root = client.open(&scheme, READ)?;
             let request = CallRequest::new(Call::Link {
@@ -748,30 +889,25 @@ mod program {
             response: &mut [u8],
             creds: &Credentials,
         ) -> Result<usize, Errno> {
-            let (mount_id, suffix) = mount_suffix(&self.table, from)?;
-            let (to_mount, to_suffix) = mount_suffix(&self.table, to)?;
+            let (mount_id, suffix) = self.mount_of(from)?;
+            let (to_mount, to_suffix) = self.mount_of(to)?;
             if mount_id != to_mount {
                 return Err(Errno::EXDEV);
             }
             self.check_parent(mount_id, &suffix, creds)?;
             self.check_parent(mount_id, &to_suffix, creds)?;
-            let source = stat_in(&self.table, mount_id, &suffix)?;
-            let source_parent = stat_in(&self.table, mount_id, parent_bytes(&suffix))?;
+            let source = stat_in(&self.shared, mount_id, &suffix)?;
+            let source_parent = stat_in(&self.shared, mount_id, parent_bytes(&suffix))?;
             if !creds.sticky_delete_allowed((source_parent.mode & 0o7777) as u16, source.uid) {
                 return Err(Errno::EPERM);
             }
-            if let Ok(dest) = stat_in(&self.table, mount_id, &to_suffix) {
-                let dest_parent = stat_in(&self.table, mount_id, parent_bytes(&to_suffix))?;
+            if let Ok(dest) = stat_in(&self.shared, mount_id, &to_suffix) {
+                let dest_parent = stat_in(&self.shared, mount_id, parent_bytes(&to_suffix))?;
                 if !creds.sticky_delete_allowed((dest_parent.mode & 0o7777) as u16, dest.uid) {
                     return Err(Errno::EPERM);
                 }
             }
-            let scheme = self
-                .table
-                .get(mount_id)
-                .ok_or(Errno::ENOENT)?
-                .scheme
-                .clone();
+            let scheme = self.scheme_of(mount_id)?;
             let client = Client::new();
             let root = client.open(&scheme, READ)?;
             let request = CallRequest::new(Call::Rename {
@@ -785,8 +921,11 @@ mod program {
     }
 
     /// Stat a path inside a mount without following a final symlink.
-    fn stat_in(table: &MountTable, mount: u32, suffix: &[u8]) -> Result<Stat, Errno> {
-        let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    fn stat_in(shared: &Shared, mount: u32, suffix: &[u8]) -> Result<Stat, Errno> {
+        let scheme = {
+            let table = shared.table.lock();
+            table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone()
+        };
         let client = Client::new();
         let root = client.open(&scheme, READ)?;
         let result = if suffix.is_empty() {
@@ -812,8 +951,11 @@ mod program {
     }
 
     /// Readlink a path inside a mount.
-    fn readlink_in(table: &MountTable, mount: u32, suffix: &[u8]) -> Result<Vec<u8>, Errno> {
-        let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    fn readlink_in(shared: &Shared, mount: u32, suffix: &[u8]) -> Result<Vec<u8>, Errno> {
+        let scheme = {
+            let table = shared.table.lock();
+            table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone()
+        };
         let client = Client::new();
         let root = client.open(&scheme, READ)?;
         let request = CallRequest::new(Call::Readlink { path: suffix });
@@ -834,14 +976,21 @@ mod program {
 
     /// The namespace `vfsd` walks: mount routing plus the caller's credentials.
     struct RootResolver<'a> {
-        table: &'a MountTable,
+        shared: &'a Shared,
         creds: &'a Credentials,
+    }
+
+    impl RootResolver<'_> {
+        fn route(&self, path: &[u8]) -> Result<(u32, Vec<u8>), Errno> {
+            let table = self.shared.table.lock();
+            mount_suffix(&table, path)
+        }
     }
 
     impl crate::walk::Namespace for RootResolver<'_> {
         fn lstat(&mut self, path: &[u8]) -> Result<crate::walk::Kind, Errno> {
-            let (mount, suffix) = mount_suffix(self.table, path)?;
-            let stat = stat_in(self.table, mount, &suffix)?;
+            let (mount, suffix) = self.route(path)?;
+            let stat = stat_in(self.shared, mount, &suffix)?;
             let kind = match stat.mode & S_IFMT {
                 S_IFLNK => crate::walk::Kind::Symlink,
                 S_IFDIR => crate::walk::Kind::Directory,
@@ -861,8 +1010,8 @@ mod program {
         }
 
         fn readlink(&mut self, path: &[u8]) -> Result<Vec<u8>, Errno> {
-            let (mount, suffix) = mount_suffix(self.table, path)?;
-            readlink_in(self.table, mount, &suffix)
+            let (mount, suffix) = self.route(path)?;
+            readlink_in(self.shared, mount, &suffix)
         }
     }
 
@@ -1072,8 +1221,29 @@ mod program {
                 self.dump_diag();
                 return Err(Errno::EINVAL.into());
             }
+            if path == "__lanes__" || path == "/__lanes__" {
+                let lanes = self.shared.lanes.lock();
+                let waiting = lanes.control_waiting()
+                    + lanes.retire_total()
+                    + (1..=raven_vfs_core::lanes::MAX_PROVIDER_LANES as u32)
+                        .map(|id| lanes.ordinary_waiting(id) + lanes.page_waiting(id))
+                        .sum::<usize>();
+                let counters = &self.shared.counters;
+                println!(
+                    "vf08-vfsd: lanes submit={} admit={} complete={} reject={} pagein={} pageout={} joins={} waiting={}",
+                    counters.submit.load(Ordering::Acquire),
+                    counters.admit.load(Ordering::Acquire),
+                    counters.complete.load(Ordering::Acquire),
+                    counters.reject.load(Ordering::Acquire),
+                    counters.page_in.load(Ordering::Acquire),
+                    counters.page_out.load(Ordering::Acquire),
+                    counters.join.load(Ordering::Acquire),
+                    waiting,
+                );
+                return Err(Errno::EINVAL.into());
+            }
             self.probe.record(ctx.trace_id, OPEN_OPCODE);
-            let (path, requires_dir) = self.normalize_request_path(path)?;
+            let (path, requires_dir) = normalize_request_path(path)?;
             let directory = requires_dir || flags.directory();
             let target_flags = OpenFlags::from_wire(flags.to_wire() & !WIRE_OPEN_DIRECTORY)
                 .map_err(|_| Errno::EINVAL)?;
@@ -1087,7 +1257,7 @@ mod program {
             let open_path = relative_to_root(&root, &path)?;
             let resolved = {
                 let mut resolver = RootResolver {
-                    table: &self.table,
+                    shared: &self.shared,
                     creds: &ctx.credentials,
                 };
                 crate::walk::resolve(
@@ -1102,13 +1272,14 @@ mod program {
             path = core::str::from_utf8(&resolved)
                 .map_err(|_| Errno::EINVAL)?
                 .to_string();
-            let (mount_id, suffix) = mount_suffix(&self.table, path.as_bytes())?;
-            let scheme = self
-                .table
-                .get(mount_id)
-                .ok_or(Errno::ENOENT)?
-                .scheme
-                .clone();
+            let (mount_id, suffix) = self.mount_of(path.as_bytes())?;
+            let scheme = self.scheme_of(mount_id)?;
+            let lane = self
+                .shared
+                .lanes
+                .lock()
+                .register(&scheme)
+                .map_err(lane_errno)?;
             let suffix = core::str::from_utf8(&suffix).map_err(|_| Errno::EINVAL)?;
             let target_path = format!("{scheme}{suffix}");
             let open_stat =
@@ -1121,13 +1292,12 @@ mod program {
             }
             let target = client.open_flags(&target_path, target_flags)?;
             if open_stat.is_some_and(is_fifo) {
-                // A FIFO opens as a kernel pipe end. Return the backing server's attachment
-                // directly; the kernel replaces the provisional vfsd description with it, so
-                // the caller's read/write reach the pipe (and vfsd never blocks behind it).
-                // The kernel clones the source into the client; drop vfsd's reference after the
-                // reply is sent so the pipe's end count measures client opens only.
-                self.pending_closes.push(target);
-                return Ok(Opened::Attach(target));
+                // A FIFO opens as a kernel pipe end. Defer the typed attachment so the worker
+                // sends it through `Completer::complete_opened` and releases the source handle
+                // after SEND; the kernel clones the source, so the pipe's end count measures
+                // client opens only.
+                self.pending_open = Some((ctx.token, target));
+                return Err(HandlerError::Defer(ctx.token));
             }
             if directory || path == "/" {
                 let stat = match client.fstat(target) {
@@ -1142,27 +1312,33 @@ mod program {
                     return Err(Errno::ENOTDIR.into());
                 }
             }
-            if self.opens.len() >= MAX_OPEN_FILES {
-                let _ = client.close(target);
-                return Err(Errno::EMFILE.into());
-            }
             let target_handle = target.0;
             let path_for_trace = if self.trace {
                 path.clone()
             } else {
                 String::new()
             };
-            let id = self.opens.insert(
-                Proxy {
-                    target,
-                    root_listing: path == "/",
-                    path,
-                    root,
-                    merged: None,
-                    mount_generation: self.mount_generation,
-                },
-                flags,
-            )?;
+            let generation = self.shared.mount_generation();
+            let id = {
+                let mut opens = self.shared.opens.lock();
+                if opens.len() >= MAX_OPEN_FILES {
+                    drop(opens);
+                    let _ = client.close(target);
+                    return Err(Errno::EMFILE.into());
+                }
+                opens.insert(
+                    Proxy {
+                        target,
+                        root_listing: path == "/",
+                        path,
+                        root,
+                        lane,
+                        merged: None,
+                        mount_generation: generation,
+                    },
+                    flags,
+                )?
+            };
             if self.trace {
                 println!(
                     "vfsd-trace: open id={id} path={} target={} trace={} req={}",
@@ -1178,7 +1354,8 @@ mod program {
                 return Err(Errno::EINVAL.into());
             }
             let (target, root) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (entry.file.target, entry.file.root_listing)
             };
             if root {
@@ -1207,7 +1384,10 @@ mod program {
             if !self.trace {
                 return self.read(file, offset, buffer);
             }
-            let target = self.opens.get(file).map_or(0, |entry| entry.file.target.0);
+            let target = {
+                let opens = self.shared.opens.lock();
+                opens.get(file).map_or(0, |entry| entry.file.target.0)
+            };
             println!(
                 "vfsd-trace: read file={file} target={target} off={offset} len={} ptr={:p} head={:?} trace={} req={}",
                 buffer.len(),
@@ -1237,7 +1417,14 @@ mod program {
             if offset != 0 {
                 return Err(Errno::EINVAL.into());
             }
-            let target = self.opens.get(file).ok_or(Errno::EBADF)?.file.target;
+            let target = self
+                .shared
+                .opens
+                .lock()
+                .get(file)
+                .ok_or(Errno::EBADF)?
+                .file
+                .target;
             Ok(copy_write(&Client::new(), target, None, buffer)?)
         }
 
@@ -1259,7 +1446,10 @@ mod program {
             if !self.trace {
                 return self.write(file, offset, buffer);
             }
-            let target = self.opens.get(file).map_or(0, |entry| entry.file.target.0);
+            let target = {
+                let opens = self.shared.opens.lock();
+                opens.get(file).map_or(0, |entry| entry.file.target.0)
+            };
             println!(
                 "vfsd-trace: write file={file} target={target} off={offset} len={} ptr={:p} head={:?} trace={} req={}",
                 buffer.len(),
@@ -1287,7 +1477,8 @@ mod program {
 
         fn pread(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
             let (target, root) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (entry.file.target, entry.file.root_listing)
             };
             if root {
@@ -1310,7 +1501,8 @@ mod program {
 
         fn pwrite(&mut self, file: u64, offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
             let (target, root) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (entry.file.target, entry.file.root_listing)
             };
             if root {
@@ -1321,15 +1513,17 @@ mod program {
 
         fn seek(&mut self, file: u64, offset: i64, whence: u32) -> HandlerResult<u64> {
             let (target, root) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (entry.file.target, entry.file.root_listing)
             };
             if !root {
                 return Ok(Client::new().seek(target, offset, whence)?);
             }
             self.ensure_root(file)?;
+            let mut opens = self.shared.opens.lock();
             let (cursor, size) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.cursor(),
                     entry
@@ -1352,7 +1546,7 @@ mod program {
                 return Err(Errno::EINVAL.into());
             }
             let new_offset = target as u64;
-            self.opens
+            opens
                 .get_mut(file)
                 .ok_or(Errno::EBADF)?
                 .set_cursor(new_offset);
@@ -1360,13 +1554,15 @@ mod program {
         }
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
-            if let Some(proxy) = self.opens.close(file)? {
+            let proxy = self.shared.opens.lock().close(file)?;
+            if let Some(proxy) = proxy {
                 let target = proxy.target;
                 let _ = Client::new().close(target);
                 // FreeBSD `vn_mmap`: the mapping owns the vnode reference and vm_object, so the
                 // source descriptor close retires no pager. The hook still releases anything a
                 // future retirement rule returns for this source.
-                for region in self.pagers.source_closed(file, target.0) {
+                let retired = self.shared.pagers.lock().source_closed(file, target.0);
+                for region in retired {
                     let _ = Client::new().close(Handle(region.target));
                     let _ = raven_rt::sys::handle_close(Handle(region.object));
                 }
@@ -1375,11 +1571,18 @@ mod program {
         }
 
         fn dup(&mut self, file: u64) -> HandlerResult<u64> {
-            Ok(self.opens.dup(file)?)
+            Ok(self.shared.opens.lock().dup(file)?)
         }
 
         fn fstat(&mut self, file: u64) -> HandlerResult<Stat> {
-            let target = self.opens.get(file).ok_or(Errno::EBADF)?.file.target;
+            let target = self
+                .shared
+                .opens
+                .lock()
+                .get(file)
+                .ok_or(Errno::EBADF)?
+                .file
+                .target;
             Ok(Client::new().fstat(target)?)
         }
 
@@ -1418,7 +1621,8 @@ mod program {
         /// A shrink invalidates the pages past the new length. Only this identity's pager keys
         /// are dropped; the client's existing mappings keep the object alive until they unmap it.
         fn retire_pagers(&mut self, ino: u64) {
-            for region in self.pagers.retire_identity(ino) {
+            let retired = self.shared.pagers.lock().retire_identity(ino);
+            for region in retired {
                 let _ = Client::new().close(Handle(region.target));
                 let _ = raven_rt::sys::handle_close(Handle(region.object));
             }
@@ -1433,7 +1637,8 @@ mod program {
             request_handle: Option<Handle>,
         ) -> HandlerResult<usize> {
             let (target, base, root) = {
-                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
                     entry.file.path.clone(),
@@ -1449,22 +1654,31 @@ mod program {
                     let path = bytes_to_string(path)?;
                     let path = normalized(&path)?;
                     let scheme = bytes_to_string(scheme)?;
-                    let before = self.mount_generation;
-                    if path == "/" {
-                        // K176: a mount at `/` is the live root pivot. Open files keep their
-                        // targets; the replacement table keeps /dev, /tmp and every other
-                        // non-root mount.
-                        let replacement = crate::pivot::pivot_root(&self.table, &scheme)?;
-                        self.table = replacement;
-                    } else {
-                        self.table.mount(&path, &scheme)?;
+                    if scheme == "file:" || scheme == "vfs:" {
+                        return Err(Errno::EDEADLK.into());
+                    }
+                    let before = self.shared.mount_generation();
+                    {
+                        let mut table = self.shared.table.lock();
+                        if path == "/" {
+                            // K176: a mount at `/` is the live root pivot. Open files keep their
+                            // targets; the replacement table keeps /dev, /tmp and every other
+                            // non-root mount.
+                            let replacement = crate::pivot::pivot_root(&table, &scheme)?;
+                            *table = replacement;
+                        } else {
+                            table.mount(&path, &scheme)?;
+                        }
                     }
                     self.bump_mounts();
                     if self.trace {
                         println!(
                             "vfsd-trace: mount path={path} scheme={scheme} gen={before} result=true"
                         );
-                        println!("vfsd-trace: mount-bump gen={}", self.mount_generation);
+                        println!(
+                            "vfsd-trace: mount-bump gen={}",
+                            self.shared.mount_generation()
+                        );
                     }
                     status(response, Ok(()))
                 }
@@ -1474,8 +1688,8 @@ mod program {
                     }
                     let path = bytes_to_string(path)?;
                     let path = normalized(&path)?;
-                    let before = self.mount_generation;
-                    let result = self.table.umount(&path, 0);
+                    let before = self.shared.mount_generation();
+                    let result = { self.shared.table.lock().umount(&path, 0) };
                     if self.trace {
                         println!(
                             "vfsd-trace: umount path={path} gen={before} result={}",
@@ -1485,14 +1699,24 @@ mod program {
                     result?;
                     self.bump_mounts();
                     if self.trace {
-                        println!("vfsd-trace: umount-bump gen={}", self.mount_generation);
+                        println!(
+                            "vfsd-trace: umount-bump gen={}",
+                            self.shared.mount_generation()
+                        );
                     }
                     status(response, Ok(()))
                 }
                 Call::Sync => {
+                    let schemes = {
+                        let table = self.shared.table.lock();
+                        table
+                            .mounts()
+                            .map(|mount| mount.scheme.clone())
+                            .collect::<Vec<_>>()
+                    };
                     let client = Client::new();
-                    for mount in self.table.mounts() {
-                        if let Ok(root) = client.open(&mount.scheme, READ) {
+                    for scheme in schemes {
+                        if let Ok(root) = client.open(&scheme, READ) {
                             let mut scratch = [0u8; 64];
                             match call_typed_big(
                                 &client,
@@ -1567,9 +1791,9 @@ mod program {
                 }
                 Call::Access { mode, path } => {
                     let path = self.call_path(&root, &base, path, true, creds)?;
-                    let (mount_id, suffix) = mount_suffix(&self.table, &path)?;
+                    let (mount_id, suffix) = self.mount_of(&path)?;
                     self.check_traverse(mount_id, &suffix, creds)?;
-                    let stat = stat_in(&self.table, mount_id, &suffix)?;
+                    let stat = stat_in(&self.shared, mount_id, &suffix)?;
                     let allowed = creds.permitted(
                         (stat.mode & 0o7777) as u16,
                         stat.uid,
@@ -1635,6 +1859,247 @@ mod program {
         }
     }
 
+    /// One classified request destination.
+    struct Route {
+        lane: u32,
+        kind: LaneKind,
+        page: Option<PageKey>,
+    }
+
+    fn ensure_runtime(id: u32, threads: &mut Vec<Thread>) -> Result<Arc<LaneRuntime>, Errno> {
+        let mut context = CONTEXT.lock();
+        let Some(context) = context.as_mut() else {
+            return Err(Errno::EIO);
+        };
+        if let Some(lane) = context.lanes.get(&id) {
+            return Ok(Arc::clone(lane));
+        }
+        let (wake_read, wake_write) = raven_rt::pipe::pipe()?;
+        let lane = Arc::new(LaneRuntime {
+            queue: Mutex::new(VecDeque::new()),
+            wake_read,
+            wake_write,
+        });
+        context.lanes.insert(id, Arc::clone(&lane));
+        let thread = thread::spawn(lane_worker, id as usize, LANE_STACK)?;
+        threads.push(thread);
+        Ok(lane)
+    }
+
+    fn ensure_lane(
+        shared: &Arc<Shared>,
+        scheme: &str,
+        threads: &mut Vec<Thread>,
+    ) -> Result<Arc<LaneRuntime>, Errno> {
+        let id = shared.lanes.lock().register(scheme).map_err(lane_errno)?;
+        ensure_runtime(id, threads)
+    }
+
+    fn lane_by_id(id: u32, threads: &mut Vec<Thread>) -> Result<Arc<LaneRuntime>, Errno> {
+        ensure_runtime(id, threads)
+    }
+
+    fn route_file(shared: &Arc<Shared>, file: u64, kind: LaneKind) -> Result<Route, Errno> {
+        let lane = {
+            let opens = shared.opens.lock();
+            let entry = opens.get(file).ok_or(Errno::EBADF)?;
+            entry.file.lane
+        };
+        Ok(Route {
+            lane,
+            kind,
+            page: None,
+        })
+    }
+
+    fn classify(shared: &Arc<Shared>, packet: &Packet) -> Result<Route, Errno> {
+        match packet.packet.opcode {
+            OPEN_OPCODE => {
+                let path =
+                    core::str::from_utf8(packet.packet.path_bytes()).map_err(|_| Errno::EINVAL)?;
+                let (path, _) = normalize_request_path(path)?;
+                let scheme = {
+                    let table = shared.table.lock();
+                    let (mount, _) = table.resolve(&path)?;
+                    table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone()
+                };
+                let lane = shared.lanes.lock().register(&scheme).map_err(lane_errno)?;
+                Ok(Route {
+                    lane,
+                    kind: LaneKind::Ordinary,
+                    page: None,
+                })
+            }
+            CLOSE_OPCODE => route_file(shared, packet.packet.file_id, LaneKind::Retire),
+            READ_OPCODE | WRITE_OPCODE | SEEK_OPCODE | FSTAT_OPCODE | DUP_OPCODE => {
+                route_file(shared, packet.packet.file_id, LaneKind::Ordinary)
+            }
+            CALL_OPCODE => {
+                let bytes = packet.request_bytes()?;
+                if let Ok(pager) = PagerPacket::decode(bytes) {
+                    let lane = shared
+                        .pagers
+                        .lock()
+                        .get(pager.object)
+                        .map(|region| region.lane)
+                        .ok_or(Errno::EIO)?;
+                    return Ok(Route {
+                        lane,
+                        kind: LaneKind::Page,
+                        page: Some(PageKey {
+                            object: pager.object,
+                            offset: pager.offset,
+                            kind: pager.kind,
+                        }),
+                    });
+                }
+                let decoded = CallRequest::decode(bytes).map_err(|_| Errno::EPROTO)?;
+                if matches!(
+                    decoded.call,
+                    Call::Mount { .. } | Call::Umount { .. } | Call::Sync
+                ) {
+                    return Ok(Route {
+                        lane: CONTROL_LANE,
+                        kind: LaneKind::Control,
+                        page: None,
+                    });
+                }
+                route_file(shared, packet.packet.file_id, LaneKind::Ordinary)
+            }
+            _ => Err(Errno::EPROTO),
+        }
+    }
+
+    fn submit(
+        shared: &Arc<Shared>,
+        packet: Packet,
+        threads: &mut Vec<Thread>,
+    ) -> Result<(), Errno> {
+        let route = classify(shared, &packet)?;
+        shared.counters.submit.fetch_add(1, Ordering::AcqRel);
+        let slot = if route.kind == LaneKind::Page {
+            let key = route.page.ok_or(Errno::EIO)?;
+            match shared.lanes.lock().admit_page(route.lane, key) {
+                Ok(PageAdmit::Join(_)) => {
+                    shared.counters.join.fetch_add(1, Ordering::AcqRel);
+                    shared
+                        .page_joiners
+                        .lock()
+                        .entry(key)
+                        .or_default()
+                        .push(packet);
+                    return Ok(());
+                }
+                Ok(PageAdmit::Leader(slot)) => {
+                    shared.counters.admit.fetch_add(1, Ordering::AcqRel);
+                    slot
+                }
+                Err(error) => {
+                    shared.counters.reject.fetch_add(1, Ordering::AcqRel);
+                    return Err(lane_errno(error));
+                }
+            }
+        } else {
+            match shared.lanes.lock().admit(route.lane, route.kind) {
+                Ok(slot) => {
+                    shared.counters.admit.fetch_add(1, Ordering::AcqRel);
+                    slot
+                }
+                Err(error) => {
+                    shared.counters.reject.fetch_add(1, Ordering::AcqRel);
+                    return Err(lane_errno(error));
+                }
+            }
+        };
+        let lane = lane_by_id(route.lane, threads)?;
+        lane.queue.lock().push_back(Job {
+            packet,
+            slot,
+            page: route.page,
+        });
+        raven_rt::sys::write(lane.wake_write, &[1])?;
+        Ok(())
+    }
+
+    fn run_job(shared: &Arc<Shared>, dispatcher: &Dispatcher, handler: &mut VfsHandler, job: Job) {
+        if let Some(key) = job.page {
+            if key.kind == PAGE_IN {
+                shared.counters.page_in.fetch_add(1, Ordering::AcqRel);
+            } else if key.kind == PAGE_OUT {
+                shared.counters.page_out.fetch_add(1, Ordering::AcqRel);
+            }
+            let pager = job
+                .packet
+                .request_bytes()
+                .and_then(|bytes| PagerPacket::decode(bytes).map_err(|_| Errno::EPROTO));
+            let result = match pager {
+                Ok(pager) => match handler.pager_call(pager) {
+                    Ok(reply) => Ok(reply.written),
+                    Err(HandlerError::Errno(error)) => Err(error),
+                    Err(HandlerError::Defer(_)) => Err(Errno::EAGAIN),
+                },
+                Err(error) => Err(error),
+            };
+            let _ = dispatcher.complete(job.packet, result);
+            let joiners = shared.page_joiners.lock().remove(&key).unwrap_or_default();
+            for joiner in joiners {
+                let _ = dispatcher.complete(joiner, result);
+            }
+            let _ = shared.lanes.lock().finish(job.slot);
+            let joiners = shared.page_joiners.lock().remove(&key).unwrap_or_default();
+            for joiner in joiners {
+                let _ = dispatcher.complete(joiner, result);
+            }
+            shared.counters.complete.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        let _ = dispatcher.dispatch(job.packet, handler);
+        if let Some((token, target)) = handler.take_pending_open() {
+            let _ =
+                dispatcher
+                    .completer()
+                    .complete_opened(token, Opened::Attach(target), &[target]);
+        }
+        shared.counters.complete.fetch_add(1, Ordering::AcqRel);
+        let _ = shared.lanes.lock().finish(job.slot);
+    }
+
+    fn lane_worker(arg: usize) {
+        let Ok(id) = u32::try_from(arg) else {
+            return;
+        };
+        let (shared, dispatcher, trace, lane) = {
+            let context = CONTEXT.lock();
+            let Some(context) = context.as_ref() else {
+                return;
+            };
+            let Some(lane) = context.lanes.get(&id).cloned() else {
+                return;
+            };
+            (
+                Arc::clone(&context.shared),
+                context.dispatcher.clone(),
+                context.trace,
+                lane,
+            )
+        };
+        let mut handler = VfsHandler::new(shared.clone(), trace);
+        loop {
+            let mut wake = [0u8; 1];
+            if raven_rt::sys::read(lane.wake_read, &mut wake).is_err() {
+                continue;
+            }
+            loop {
+                let job = lane.queue.lock().pop_front();
+                let Some(job) = job else {
+                    break;
+                };
+                run_job(&shared, &dispatcher, &mut handler, job);
+                handler.close_pending();
+            }
+        }
+    }
+
     fn main(args: raven_rt::Args) -> i32 {
         let trace = args.env_get("VFSD_TRACE").is_some();
         let mounts = match load_mounts() {
@@ -1670,13 +2135,39 @@ mod program {
                 return 4;
             }
         };
-        let mut handler = VfsHandler::new(table, trace);
+        let shared = Arc::new(Shared::new(table));
+        let dispatcher = server.dispatcher();
+        *CONTEXT.lock() = Some(WorkerContext {
+            shared: Arc::clone(&shared),
+            dispatcher: dispatcher.clone(),
+            trace,
+            lanes: BTreeMap::new(),
+        });
+        let mut threads = Vec::new();
+        if let Err(error) = ensure_runtime(CONTROL_LANE, &mut threads) {
+            println!("vfsd: control lane: {}", error.description());
+            return 5;
+        }
+        let schemes = {
+            let table = shared.table.lock();
+            table
+                .mounts()
+                .map(|mount| mount.scheme.clone())
+                .collect::<Vec<_>>()
+        };
+        for scheme in schemes {
+            if let Err(error) = ensure_lane(&shared, &scheme, &mut threads) {
+                println!("vfsd: lane {scheme}: {}", error.description());
+                return 5;
+            }
+        }
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;
             };
-            let _ = server.dispatch(packet, &mut handler);
-            handler.close_pending();
+            if let Err(error) = submit(&shared, packet, &mut threads) {
+                let _ = dispatcher.reject(packet, error);
+            }
         }
     }
 }
