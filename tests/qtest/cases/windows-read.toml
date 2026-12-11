@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# R01 `windows/read`: a 6 MiB initfs entry with a distinct byte on every 4 KiB boundary is read
+# through initfsd. The fixture prints a marker before each read, then the kernel prints the
+# measured outer page interval, so each leaf count is anchored to that exact read: aligned
+# 4 KiB = 1, unaligned 4 KiB = 2, final byte = 1, zero/EOF = no mapping, and two interleaved
+# OFDs never move each other's cursor.
+name = "windows-read"
+arch = "x86_64"
+profile = "base"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/windows-read/build.sh"]
+initfs = "build/fixtures/windows-read/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 loglevel=debug"
+expect_exit = "success"
+
+[[expect]]
+regex = '^windows: aligned-read$'
+
+[[expect]]
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^windows: aligned ok$'
+
+[[expect]]
+regex = '^windows: unaligned-read$'
+
+[[expect]]
+regex = '^initfs-map: offset=[0-9]+ len=8192 leaves=2 batches=1$'
+
+[[expect]]
+regex = '^windows: unaligned ok$'
+
+[[expect]]
+regex = '^windows: tail-read$'
+
+[[expect]]
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^windows: tail ok$'
+
+[[expect]]
+regex = '^windows: zero-eof-read$'
+
+[[expect]]
+regex = '^windows: zero-eof ok$'
+
+[[expect]]
+regex = '^windows: two-ofd-read$'
+
+[[expect]]
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
+
+[[expect]]
+regex = '^windows: two-ofd ok$'
+
+[[expect]]
+regex = '^windows: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|windows: fail|initfs scheme timeout'
