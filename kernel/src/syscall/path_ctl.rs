@@ -1,25 +1,36 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! `VFS_PATH_CTL` (0x102): typed root/cwd anchors and staged path control.
+//! `VFS_PATH_CTL` (0x102): typed root/cwd anchors and stamped nested forwarding.
 //!
-//! R03 wires the anchor half only. `SET_CWD` pins a directory handle in the per-process anchor
-//! table; `REQUEST_ANCHORS` with `request = Handle::NONE` returns the caller's own anchors; the
-//! provider-facing `OPEN_AT`/`FORWARD`, the broker-only `MOUNT_CTL`/`BIND_OFD` and `GET_CWD`
-//! remain `ENOSYS` until the R05 cut. The legacy path producers are unchanged.
+//! R03 wires the anchor half and the broker's `FORWARD`: `SET_CWD` pins a directory handle,
+//! `REQUEST_ANCHORS` returns the caller's own anchors, and `FORWARD` submits one provider-facing
+//! `FsNode` request carrying the live parent request's authenticated stamp. `OPEN_AT`,
+//! `GET_CWD`, `MOUNT_CTL` and `BIND_OFD` remain `ENOSYS` until the R05 cut; the legacy path
+//! producers are unchanged.
+
+use core::sync::atomic::Ordering;
+
+use alloc::sync::Arc;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
+use raven_proto_fs::fsnode::{MAX_FSNODE_INPUT, OP_FSNODE};
 use raven_proto_fs::path_ctl::PathCtl;
 use raven_usercopy::UserSlice;
 
-use crate::ipc::router;
-use crate::process::{self, anchors};
+use crate::ipc::{file_from_handle, protocol::Opcode, router};
+use crate::process::handle::Object;
+use crate::process::{self, anchors, Process};
 use crate::syscall::SyscallFrame;
 use crate::usercopy::{copy_from_user, copy_to_user};
 
 /// Largest record this dispatcher copies from user space (the `FORWARD` record is 48 bytes).
 const MAX_RECORD: usize = 64;
+/// Largest provider response a nested `FsNode` call may capture (`DIR_READ` records included).
+const MAX_FSNODE_RESPONSE: usize = 4096;
+/// Smallest response that can hold one `FsNodeReply`.
+const MIN_FSNODE_RESPONSE: usize = 36;
 
 /// Dispatch one `VFS_PATH_CTL(op, record_ptr, record_len)` call.
 pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -70,10 +81,89 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             )?;
             Ok(0)
         }
+        PathCtl::Forward {
+            parent_request,
+            target,
+            operation,
+            len,
+            input,
+            out_len,
+            output,
+            ..
+        } => forward(
+            &caller,
+            parent_request,
+            target,
+            operation,
+            len,
+            input,
+            out_len,
+            output,
+        ),
         PathCtl::GetCwd { .. }
         | PathCtl::OpenAt { .. }
-        | PathCtl::Forward { .. }
         | PathCtl::MountCtl { .. }
         | PathCtl::BindOfd { .. } => Err(Errno::ENOSYS),
     }
+}
+
+/// Submit one provider-facing `FsNode` request authorized by a live parent request.
+///
+/// The parent must be a writable request this broker is serving, still live, and admitted from
+/// `OPEN`/`CALL`; the child operation is `FsNode` only in this cut. The child admission copies
+/// the parent's authenticated `CreationStamp` directly in [`router::fsnode`], so no thread-local
+/// delegation slot is involved and a failed child cannot taint the next request.
+fn forward(
+    caller: &Arc<Process>,
+    parent_request: u32,
+    target: u32,
+    operation: u16,
+    len: u32,
+    input: u64,
+    out_len: u32,
+    output: u64,
+) -> Result<usize, Errno> {
+    if operation != OP_FSNODE {
+        return Err(Errno::ENOSYS);
+    }
+    let input_len = usize::try_from(len).map_err(|_| Errno::EINVAL)?;
+    let output_len = usize::try_from(out_len).map_err(|_| Errno::EINVAL)?;
+    if input_len == 0
+        || input_len > MAX_FSNODE_INPUT
+        || output_len < MIN_FSNODE_RESPONSE
+        || output_len > MAX_FSNODE_RESPONSE
+    {
+        return Err(Errno::EINVAL);
+    }
+    let parent_handle = Handle(parent_request);
+    let object = caller
+        .handles
+        .lock()
+        .get(parent_handle, Rights::NONE)
+        .cloned()?;
+    let Object::SchemeRequest(parent) = object else {
+        return Err(Errno::EINVAL);
+    };
+    if caller.handles.lock().get(parent_handle, Rights::WRITE).is_err() {
+        return Err(Errno::EPERM);
+    }
+    if parent.server.id != caller.id {
+        return Err(Errno::EPERM);
+    }
+    if (parent.opcode != Opcode::Open && parent.opcode != Opcode::Call)
+        || parent.done.load(Ordering::Acquire)
+        || parent.cancelled.load(Ordering::Acquire)
+    {
+        return Err(Errno::EINVAL);
+    }
+    let file = file_from_handle(caller, Handle(target), Rights::NONE)?;
+    router::fsnode(
+        caller,
+        &file,
+        &parent,
+        input,
+        u64::from(len),
+        output,
+        u64::from(out_len),
+    )
 }

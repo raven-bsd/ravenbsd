@@ -27,6 +27,8 @@ struct State {
     read_data: Vec<u8>,
     write_data: Vec<u8>,
     call_response: Vec<u8>,
+    fsnode_calls: Vec<(Handle, Handle, Vec<u8>)>,
+    fsnode_response: Vec<u8>,
     fstat_data: [u8; 64],
     sent_attachments: Vec<(Handle, Vec<u8>, Vec<Attachment>)>,
     transfers: Vec<(Handle, Handle, u32)>,
@@ -44,6 +46,8 @@ impl Default for State {
             read_data: Vec::new(),
             write_data: Vec::new(),
             call_response: Vec::new(),
+            fsnode_calls: Vec::new(),
+            fsnode_response: Vec::new(),
             fstat_data: [0u8; 64],
             sent_attachments: Vec::new(),
             transfers: Vec::new(),
@@ -137,6 +141,16 @@ impl FakeKernel {
         self.state.lock().call_response = data.to_vec();
     }
 
+    /// Script the data returned by `FSNODE`.
+    pub fn set_fsnode_response(&self, data: &[u8]) {
+        self.state.lock().fsnode_response = data.to_vec();
+    }
+
+    /// `(parent, target, request)` triples recorded by `FSNODE`.
+    pub fn fsnode_calls(&self) -> Vec<(Handle, Handle, Vec<u8>)> {
+        self.state.lock().fsnode_calls.clone()
+    }
+
     /// Script the `FSTAT` record.
     pub fn set_fstat(&self, data: [u8; 64]) {
         self.state.lock().fstat_data = data;
@@ -190,6 +204,20 @@ impl Kernel for FakeKernel {
         let state = self.state.lock();
         let length = state.call_response.len().min(response.len());
         response[..length].copy_from_slice(&state.call_response[..length]);
+        Ok(length)
+    }
+
+    fn fsnode(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let mut state = self.state.lock();
+        state.fsnode_calls.push((parent, target, request.to_vec()));
+        let length = state.fsnode_response.len().min(response.len());
+        response[..length].copy_from_slice(&state.fsnode_response[..length]);
         Ok(length)
     }
 

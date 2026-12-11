@@ -106,6 +106,25 @@ fn call_returns_scripted_bytes() {
 }
 
 #[test]
+fn fsnode_forwards_the_parent_target_and_request_bytes() {
+    let kernel = FakeKernel::new();
+    kernel.set_fsnode_response(b"node-reply");
+    let client = Client::with_kernel(kernel.clone());
+    let mut response = [0u8; 16];
+    assert_eq!(
+        client
+            .fsnode(Handle(7), Handle(9), b"node-request", &mut response)
+            .unwrap(),
+        10
+    );
+    assert_eq!(&response[..10], b"node-reply");
+    assert_eq!(
+        kernel.fsnode_calls(),
+        vec![(Handle(7), Handle(9), b"node-request".to_vec())]
+    );
+}
+
+#[test]
 fn call_typed_encodes_a_k60_request() {
     let kernel = FakeKernel::new();
     kernel.set_call_response(b"ok");

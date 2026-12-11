@@ -85,6 +85,22 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Send one provider-facing `FsNode` request under the live parent request's stamp.
+    ///
+    /// The kernel validates that the parent is a writable request this process serves and that
+    /// it is still live, then submits opcode 12 to `target` with the parent's authenticated
+    /// caller context. A kernel without the extension returns `ENOSYS`.
+    fn fsnode(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let _ = (parent, target, request, response);
+        Err(Errno::ENOSYS)
+    }
+
     /// Install a reduced duplicate of `source` in the scheme server behind `file`.
     ///
     /// Returns the destination-valid handle the server can use in a later request
@@ -192,6 +208,16 @@ impl Kernel for RtKernel {
 
     fn call(&self, file: Handle, request: &[u8], response: &mut [u8]) -> Result<usize, Errno> {
         sys::call(file, request, response)
+    }
+
+    fn fsnode(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        sys::fsnode(parent, target, request, response)
     }
 
     fn transfer_to_server(

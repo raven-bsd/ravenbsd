@@ -10,6 +10,7 @@
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, Rights};
+use raven_proto_fs::path_ctl::{OP_FORWARD, PathCtl};
 
 /// Raw `pread(handle, buffer, len, offset)` number (PG-22; the ABI crate owns the enum value).
 const PREAD: usize = 0x6b;
@@ -257,6 +258,40 @@ pub(crate) fn call(handle: Handle, request: &[u8], response: &mut [u8]) -> Resul
         request.len(),
         response.as_mut_ptr() as usize,
         response.len(),
+        0,
+    ))
+}
+
+/// Submit one provider-facing `FsNode` request authorized by a live parent request.
+///
+/// The kernel validates the parent, copies its authenticated caller stamp into the child
+/// admission and submits opcode 12 to `target`. The request and response are bounded captured
+/// buffers; the provider decodes the typed record.
+pub(crate) fn fsnode(
+    parent: Handle,
+    target: Handle,
+    request: &[u8],
+    response: &mut [u8],
+) -> Result<usize, Errno> {
+    let record = PathCtl::Forward {
+        parent_request: parent.0,
+        target: target.0,
+        operation: raven_proto_fs::fsnode::OP_FSNODE,
+        flags: 0,
+        len: u32::try_from(request.len()).map_err(|_| Errno::EINVAL)?,
+        input: request.as_ptr() as u64,
+        out_len: u32::try_from(response.len()).map_err(|_| Errno::EINVAL)?,
+        output: response.as_mut_ptr() as u64,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_FORWARD as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
         0,
     ))
 }

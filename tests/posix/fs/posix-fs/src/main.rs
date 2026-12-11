@@ -22,14 +22,15 @@ use raven_abi::syscall::VFS_PATH_CTL;
 use raven_abi::types::{Handle, prot};
 use raven_initfs::Initfs;
 use raven_proto_fs::{
-    Call, CallRequest, CallResponse, DT_CHR, DT_FIFO, O_CREAT, O_RDONLY, O_WRONLY, OP_REQUEST_ANCHORS,
-    OP_SET_CWD, PathCtl, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
+    Call, CallRequest, CallResponse, DT_CHR, DT_DIR, DT_FIFO, FsNode, FsNodeReply, O_CREAT,
+    O_RDONLY, O_WRONLY, OP_REQUEST_ANCHORS, OP_SET_CWD, PathCtl, S_IFCHR, S_IFDIR, S_IFIFO,
+    S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
 };
 use raven_rt::entry;
 use raven_rt::fs;
 use raven_rt::println;
 use raven_rt::spawn::{SpawnOptions, spawn};
-use raven_scheme::Client;
+use raven_scheme::{CallReply, Client, Ctx, Handler, HandlerResult, Opened, Server};
 
 entry!(main);
 
@@ -56,6 +57,7 @@ fn run() -> Result<(), String> {
     start_services()?;
     setup()?;
     path_ctl()?;
+    fsnode_forward()?;
     mkdir_rmdir()?;
     directory()?;
     path_resolution()?;
@@ -119,6 +121,140 @@ fn path_ctl() -> Result<(), String> {
     }
     let _ = client.close(dir);
     println!("posix-fs: path-ctl ok");
+    Ok(())
+}
+
+/// Fixture-side scheme server: forwards a live request's `FsNode` record to initfsd.
+///
+/// This is a real broker hop: the request handle is the kernel-installed server-side request,
+/// the kernel validates it and copies its authenticated stamp into the child admission.
+struct NodeForwarder {
+    client: Client,
+    target: Option<Handle>,
+}
+
+impl Handler for NodeForwarder {
+    fn open_with(
+        &mut self,
+        _path: &str,
+        flags: raven_proto_fs::OpenFlags,
+        _mode: u32,
+        _ctx: &Ctx,
+    ) -> HandlerResult<Opened> {
+        if flags.writable() {
+            return Err(Errno::EROFS.into());
+        }
+        Ok(Opened::File(0))
+    }
+
+    fn call_with(
+        &mut self,
+        _file: u64,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<CallReply> {
+        if self.target.is_none() {
+            self.target = Some(self.client.open("initfs:/", READ_ONLY)?);
+        }
+        let target = self.target.expect("target opened above");
+        let written = self.client.fsnode(ctx.request, target, request, response)?;
+        Ok(CallReply::new(written))
+    }
+}
+
+fn node_server(_arg: usize) {
+    let mut handler = NodeForwarder {
+        client: Client::new(),
+        target: None,
+    };
+    let Ok(mut server) = Server::register("fsnode") else {
+        return;
+    };
+    server.run(&mut handler);
+}
+
+fn send_node(client: &Client, node: Handle, value: &FsNode<'_>) -> Result<FsNodeReply, String> {
+    let mut request = [0u8; 256];
+    let length = value
+        .encode(&mut request)
+        .map_err(|_| "fsnode encode".to_string())?;
+    let mut response = [0u8; 64];
+    let written = client
+        .call(node, &request[..length], &mut response)
+        .map_err(|error| format!("fsnode call: {}", error.description()))?;
+    FsNodeReply::decode(&response[..written]).map_err(|_| {
+        format!(
+            "fsnode reply written={written} bytes={:?}",
+            &response[..written.min(response.len())]
+        )
+    })
+}
+
+/// R03: a live parent request forwards `ROOT`/`CHILD`/`PARENT`/`DIR_READ` to initfsd.
+fn fsnode_forward() -> Result<(), String> {
+    raven_rt::thread::spawn(node_server, 0, 64 * 1024)
+        .map_err(|error| format!("fsnode thread: {}", error.description()))?;
+    wait_scheme("fsnode:")?;
+    let client = Client::new();
+    let node = client
+        .open("fsnode:/", READ_ONLY)
+        .map_err(|error| format!("fsnode open: {}", error.description()))?;
+
+    let root = send_node(&client, node, &FsNode::Root { flags: 0 })?;
+    if root.kind != u16::from(DT_DIR) {
+        return Err(format!("fsnode root kind {}", root.kind));
+    }
+    let child = send_node(
+        &client,
+        node,
+        &FsNode::Child {
+            dir_ref: root.reference,
+            need_link: false,
+            name: b"sbin",
+        },
+    )?;
+    if child.kind != u16::from(DT_DIR) {
+        return Err(format!("fsnode child kind {}", child.kind));
+    }
+    let parent = send_node(
+        &client,
+        node,
+        &FsNode::Parent {
+            dir_ref: child.reference,
+        },
+    )?;
+    if parent.reference != root.reference {
+        return Err(format!(
+            "fsnode parent {} expected {}",
+            parent.reference, root.reference
+        ));
+    }
+
+    let mut request = [0u8; 64];
+    let record = FsNode::DirRead {
+        dir_ref: root.reference,
+        cookie: 0,
+        cap: 256,
+    };
+    let length = record
+        .encode(&mut request)
+        .map_err(|_| "fsnode dir-read encode".to_string())?;
+    let mut response = [0u8; 512];
+    let written = client
+        .call(node, &request[..length], &mut response)
+        .map_err(|error| format!("fsnode dir-read: {}", error.description()))?;
+    let reply =
+        FsNodeReply::decode(&response[..36]).map_err(|_| "fsnode dir-read reply".to_string())?;
+    if reply.length == 0 || reply.cookie == 0 || written != 36 + reply.length as usize {
+        return Err(format!(
+            "fsnode dir-read length={} cookie={} written={written}",
+            reply.length, reply.cookie
+        ));
+    }
+
+    let _ = client.close(node);
+    println!("posix-fs: fsnode ok");
     Ok(())
 }
 

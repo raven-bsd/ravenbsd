@@ -99,6 +99,20 @@ impl<K: Kernel> Client<K> {
         self.kernel.call(file, request, response)
     }
 
+    /// Send one provider-facing `FsNode` request under the live parent request's stamp.
+    ///
+    /// `parent` is the server-side request this process is serving; `target` is its authorized
+    /// provider. The kernel rejects a stale, foreign or non-writable parent before submission.
+    pub fn fsnode(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        self.kernel.fsnode(parent, target, request, response)
+    }
+
     /// Install a reduced duplicate of `source` in the scheme server behind `file`.
     ///
     /// The returned handle is valid in the server's table, not the caller's.

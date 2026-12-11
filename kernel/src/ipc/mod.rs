@@ -241,6 +241,23 @@ impl PendingRequest {
         packet: SchemePacket,
         buffers: RequestBuffers,
     ) -> Arc<Self> {
+        Self::new_with_stamp(client, server, file, opcode, packet, buffers, None)
+    }
+
+    /// Create a request with an explicit caller stamp.
+    ///
+    /// `Some(stamp)` is used by the broker's `FORWARD`: the authenticated stamp of the live
+    /// parent request is copied directly into the child admission, never through the
+    /// thread-local delegation slot, so a failed child cannot taint the next request.
+    pub fn new_with_stamp(
+        client: Arc<Process>,
+        server: Arc<Process>,
+        file: Option<Arc<SchemeFile>>,
+        opcode: Opcode,
+        packet: SchemePacket,
+        buffers: RequestBuffers,
+        stamp: Option<CreationStamp>,
+    ) -> Arc<Self> {
         // Register the submitting thread's base priority now; a later delivery opens the call
         // edge from this client to the receiving server thread (L6).
         let client_tid = crate::sched::current_thread().map_or(0, |thread| {
@@ -248,19 +265,21 @@ impl PendingRequest {
             thread.tid
         });
         LIVE_REQUESTS.fetch_add(1, Ordering::Relaxed);
-        let stamp = router::take_delegation(client_tid).unwrap_or_else(|| {
-            let ids = client.ids.lock();
-            CreationStamp {
-                uid: ids.uid,
-                euid: ids.euid,
-                gid: ids.gid,
-                egid: ids.egid,
-                group_count: ids.group_count.min(MAX_GROUPS as u32),
-                groups: ids.groups,
-                umask: client.umask(),
-                mode: packet.mode,
-            }
-        });
+        let stamp = stamp
+            .or_else(|| router::take_delegation(client_tid))
+            .unwrap_or_else(|| {
+                let ids = client.ids.lock();
+                CreationStamp {
+                    uid: ids.uid,
+                    euid: ids.euid,
+                    gid: ids.gid,
+                    egid: ids.egid,
+                    group_count: ids.group_count.min(MAX_GROUPS as u32),
+                    groups: ids.groups,
+                    umask: client.umask(),
+                    mode: packet.mode,
+                }
+            });
         Arc::new(Self {
             id: packet.request_id,
             client,

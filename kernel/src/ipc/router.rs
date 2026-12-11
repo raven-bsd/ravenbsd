@@ -580,6 +580,55 @@ pub fn call(
     response_address: u64,
     response_len: u64,
 ) -> Result<usize, Errno> {
+    typed_call(
+        caller,
+        file,
+        Opcode::Call,
+        request_address,
+        request_len,
+        response_address,
+        response_len,
+        None,
+    )
+}
+
+/// Submit one provider-facing `FsNode` request with the live parent's caller stamp.
+///
+/// The caller must have already validated that `parent` is a live, writable request it serves;
+/// this function only builds the child admission. The stamp is copied directly, so no
+/// thread-local delegation state is involved and a failed admission cannot affect a later request.
+pub fn fsnode(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    parent: &Arc<PendingRequest>,
+    request_address: u64,
+    request_len: u64,
+    response_address: u64,
+    response_len: u64,
+) -> Result<usize, Errno> {
+    let stamp = *parent.stamp.lock();
+    typed_call(
+        caller,
+        file,
+        Opcode::FsNode,
+        request_address,
+        request_len,
+        response_address,
+        response_len,
+        Some(stamp),
+    )
+}
+
+fn typed_call(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    opcode: Opcode,
+    request_address: u64,
+    request_len: u64,
+    response_address: u64,
+    response_len: u64,
+    stamp: Option<super::CreationStamp>,
+) -> Result<usize, Errno> {
     let trace = super::trace_k147() && K147_RT.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     ensure_server(&file.server)?;
@@ -606,7 +655,7 @@ pub fn call(
         None
     };
     let trace_capture = if trace { crate::time::now_ns() } else { 0 };
-    let mut packet = SchemePacket::request(Opcode::Call, next_request_id(), file.server_id());
+    let mut packet = SchemePacket::request(opcode, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
     packet.buffer_len = request_len;
     packet.response_len = response_len;
@@ -631,16 +680,17 @@ pub fn call(
             stats.peak
         );
     }
-    let request = PendingRequest::new(
+    let request = PendingRequest::new_with_stamp(
         Arc::clone(caller),
         Arc::clone(&file.server),
         Some(Arc::clone(file)),
-        Opcode::Call,
+        opcode,
         packet,
         RequestBuffers {
             buffer: request_capture,
             response: response_capture,
         },
+        stamp,
     );
     let trace_new = if trace { crate::time::now_ns() } else { 0 };
     submit(&request)?;

@@ -345,11 +345,11 @@ pub enum ReplyBoundError {
 
 /// The result length a reply reports for `opcode`.
 ///
-/// `Read`, `Write` and `Call` report their `buffer_len`; every other opcode reports inline
-/// `data_len`. This is the value the client's syscall returns on success.
+/// `Read`, `Write`, `Call` and `FsNode` report their captured `buffer_len`; every other opcode
+/// reports inline `data_len`. This is the value the client's syscall returns on success.
 pub const fn reported_result(opcode: Opcode, packet: &SchemePacket) -> u64 {
     match opcode {
-        Opcode::Read | Opcode::Write | Opcode::Call => packet.buffer_len,
+        Opcode::Read | Opcode::Write | Opcode::Call | Opcode::FsNode => packet.buffer_len,
         _ => packet.data_len as u64,
     }
 }
@@ -391,11 +391,12 @@ pub fn reply_result(
             request_response_len
         }
         Opcode::FsNode => {
-            // One 64-byte typed node record travels in the inline data.
-            if u64::from(packet.data_len) > 64 {
+            // The typed reply and any directory records are written into the captured response;
+            // the server reports their exact total as `buffer_len`.
+            if u64::from(packet.data_len) > request_response_len {
                 return Err(ReplyBoundError::ExceedsCapacity);
             }
-            return Ok(0);
+            request_response_len
         }
         Opcode::Open | Opcode::Close | Opcode::Dup | Opcode::Seek => return Ok(result),
     };
