@@ -355,7 +355,17 @@ fn bind_ofd(
         return Err(Errno::EPERM);
     }
     let target = Handle(target_file);
-    let file = file_from_handle(caller, target, Rights::READ)?;
+    // A final OFD may be write-only; binding only records identity, so it must not require
+    // READ. The provider root binding still needs a readable root.
+    let file = file_from_handle(
+        caller,
+        target,
+        if node_type == 0 {
+            Rights::READ
+        } else {
+            Rights::NONE
+        },
+    )?;
     if node_type == 0 {
         if !Arc::ptr_eq(&file, &control.target) {
             return Err(Errno::EPERM);

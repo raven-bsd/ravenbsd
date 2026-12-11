@@ -133,7 +133,9 @@ fn open_inner(
         None => {
             let root = match client.open(&scheme, READ) {
                 Ok(root) => root,
-                Err(error) => return Err(error),
+                Err(error) => {
+                        return Err(error);
+                }
             };
             let (control, _) = match client.mount_ctl_create(root) {
                 Ok(control) => control,
@@ -152,11 +154,17 @@ fn open_inner(
             (root, control)
         }
     };
-    client.bind_ofd(parent, control, root, 0)?;
+    if let Err(error) = client.bind_ofd(parent, control, root, 0) {
+        return Err(error);
+    }
     let root_reply = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(reply) => reply,
-        Err(Errno::ENOSYS) => return Ok(None),
-        Err(error) => return Err(error),
+        Err(Errno::ENOSYS) => {
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(error);
+        }
     };
     let mut dir = root_reply.0.reference;
     let mut children = 0usize;
@@ -230,7 +238,9 @@ fn open_inner(
             },
         ) {
             Ok(reply) => reply,
-            Err(Errno::ENOSYS) => return Ok(None),
+            Err(Errno::ENOSYS) => {
+                return Ok(None);
+            }
             Err(Errno::ENOENT) if final_leg && flags.create() => {
                 return open_final(
                     &client,
@@ -248,7 +258,9 @@ fn open_inner(
                     children + 1,
                 );
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                return Err(error);
+            }
         };
         children += 1;
         if child.kind == u16::from(DT_LNK) {

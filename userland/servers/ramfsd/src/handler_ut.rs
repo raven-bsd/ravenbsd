@@ -8,7 +8,10 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use raven_abi::types::{Handle, Rights};
 use raven_ipc::protocol::{Opcode, SchemePacket};
-use raven_proto_fs::{DT_FIFO, DirEntryIter};
+use raven_proto_fs::{
+    DT_DIR, DT_FIFO, DT_LNK, DT_REG, EXPECT_MISSING, FSNODE_FLAG_LINK, FSNODE_FLAG_OFD, FsNode,
+    FsNodeReply, DirEntryIter,
+};
 use raven_scheme::testing::FakeKernel;
 use raven_scheme::{HandlerError, Packet, Server};
 
@@ -945,5 +948,169 @@ fn fifo_open_attaches_a_pipe_and_enxio_without_a_reader() {
     assert_eq!(
         handler.open_with("pipe", write, 0, &ctx()),
         Err(HandlerError::Errno(Errno::ENXIO))
+    );
+}
+
+fn fake_mint(cookie: u64, _flags: u32) -> Result<Handle, Errno> {
+    Ok(Handle(100 + u32::try_from(cookie).unwrap_or(0)))
+}
+
+fn node(
+    handler: &mut RamfsHandler,
+    request: FsNode<'_>,
+) -> Result<(FsNodeReply, Vec<u8>, Option<Handle>), Errno> {
+    let mut encoded = [0u8; 256];
+    let length = request.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+    let mut response = [0u8; 512];
+    let out = handler
+        .fsnode_out(&encoded[..length], &mut response, &ctx())
+        .map_err(handler_error)?;
+    let reply = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
+    let link_len = usize::try_from(reply.length).unwrap_or(0);
+    let link = response[36..36 + link_len].to_vec();
+    Ok((reply, link, out.attach))
+}
+
+#[test]
+fn fsnode_walks_root_child_parent_and_opens_the_final_ofd() {
+    let mut handler = RamfsHandler::new(|| 1);
+    handler.mint = fake_mint;
+    let file = open(&mut handler, 1, "/f", flags(O_CREAT | O_RDWR)).unwrap();
+    write(&mut handler, file, b"hello").unwrap();
+
+    let (root, _, attach) = node(&mut handler, FsNode::Root { flags: 0 }).unwrap();
+    assert_eq!(root.kind, u16::from(DT_DIR));
+    assert_eq!(root.reference, ROOT_INO);
+    assert!(attach.is_none());
+
+    let (child, _, _) = node(
+        &mut handler,
+        FsNode::Child {
+            dir_ref: ROOT_INO,
+            need_link: false,
+            name: b"f",
+        },
+    )
+    .unwrap();
+    assert_eq!(child.kind, u16::from(DT_REG));
+    let (parent, _, _) = node(
+        &mut handler,
+        FsNode::Parent {
+            dir_ref: child.reference,
+        },
+    )
+    .unwrap();
+    assert_eq!(parent.reference, ROOT_INO);
+
+    let (reply, link, attach) = node(
+        &mut handler,
+        FsNode::OpenFinal {
+            parent: ROOT_INO,
+            expected: child.reference,
+            wire_flags: OpenFlags::READ.to_wire(),
+            mode: 0,
+            requires_dir: false,
+            name: b"f",
+        },
+    )
+    .unwrap();
+    assert_eq!(reply.kind, u16::from(DT_REG));
+    assert_eq!(reply.flags & FSNODE_FLAG_OFD, FSNODE_FLAG_OFD);
+    assert!(link.is_empty());
+    let attach = attach.expect("ofd attachment");
+    let cookie = u64::from(attach.0 - 100);
+    let mut buffer = [0u8; 5];
+    assert_eq!(handler.pread(cookie, 0, &mut buffer).unwrap(), 5);
+    assert_eq!(&buffer, b"hello");
+
+    assert_eq!(
+        node(
+            &mut handler,
+            FsNode::OpenFinal {
+                parent: ROOT_INO,
+                expected: child.reference ^ 1,
+                wire_flags: OpenFlags::READ.to_wire(),
+                mode: 0,
+                requires_dir: false,
+                name: b"f",
+            },
+        )
+        .unwrap_err(),
+        Errno::ESTALE
+    );
+    assert_eq!(
+        node(
+            &mut handler,
+            FsNode::OpenFinal {
+                parent: ROOT_INO,
+                expected: child.reference,
+                wire_flags: OpenFlags::from_linux(O_CREAT | O_EXCL | O_RDWR)
+                    .unwrap()
+                    .to_wire(),
+                mode: 0o644,
+                requires_dir: false,
+                name: b"f",
+            },
+        )
+        .unwrap_err(),
+        Errno::EEXIST
+    );
+}
+
+#[test]
+fn fsnode_child_returns_link_bytes_and_open_final_create_attaches() {
+    let mut handler = RamfsHandler::new(|| 1);
+    handler.mint = fake_mint;
+    handler.fs.symlink_at(ROOT_INO, "/l", b"target", 1).unwrap();
+
+    let (link, bytes, _) = node(
+        &mut handler,
+        FsNode::Child {
+            dir_ref: ROOT_INO,
+            need_link: true,
+            name: b"l",
+        },
+    )
+    .unwrap();
+    assert_eq!(link.kind, u16::from(DT_LNK));
+    assert_eq!(link.flags & FSNODE_FLAG_LINK, FSNODE_FLAG_LINK);
+    assert_eq!(bytes, b"target");
+
+    let (created, _, attach) = node(
+        &mut handler,
+        FsNode::OpenFinal {
+            parent: ROOT_INO,
+            expected: EXPECT_MISSING,
+            wire_flags: OpenFlags::from_linux(O_CREAT | O_RDWR)
+                .unwrap()
+                .to_wire(),
+            mode: 0o644,
+            requires_dir: false,
+            name: b"new",
+        },
+    )
+    .unwrap();
+    assert_eq!(created.kind, u16::from(DT_REG));
+    let attach = attach.expect("created OFD");
+    assert!(attach.0 >= 100);
+    let cookie = u64::from(attach.0 - 100);
+    assert_eq!(handler.fstat(cookie).unwrap().size, 0);
+
+    assert_eq!(
+        node(
+            &mut handler,
+            FsNode::OpenFinal {
+                parent: ROOT_INO,
+                expected: link.reference,
+                wire_flags: OpenFlags::from_linux(O_NOFOLLOW | O_RDONLY)
+                    .unwrap()
+                    .to_wire(),
+                mode: 0,
+                requires_dir: false,
+                name: b"l",
+            },
+        )
+        .unwrap_err(),
+        Errno::ELOOP
     );
 }

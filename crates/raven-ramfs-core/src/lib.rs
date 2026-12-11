@@ -177,6 +177,21 @@ impl Ramfs {
     }
 
     /// True when `ino` exists with `nlink == 0`.
+    /// Parent directory of `ino`; the root is its own parent. Directories have one parent.
+    pub fn parent_of(&self, ino: u64) -> Result<u64, Errno> {
+        if ino == ROOT_INO {
+            return Ok(ROOT_INO);
+        }
+        for (parent_ino, node) in &self.nodes {
+            if let NodeKind::Dir(entries) = &node.kind
+                && entries.values().any(|child| *child == ino)
+            {
+                return Ok(*parent_ino);
+            }
+        }
+        Err(Errno::ENOENT)
+    }
+
     pub fn is_unlinked(&self, ino: u64) -> bool {
         self.nodes.get(&ino).is_some_and(|node| node.nlink == 0)
     }
