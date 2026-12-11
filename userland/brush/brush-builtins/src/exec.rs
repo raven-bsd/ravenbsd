@@ -58,13 +58,15 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
                 return brush_core::error::unimp("exec with options in subshell not yet supported");
             }
 
-            let cmd_cmd = crate::command::CommandCommand {
-                use_default_path: true,
-                command_and_args: self.args.clone(),
-                ..Default::default()
-            };
-
-            return cmd_cmd.execute(context).await;
+            let cmd = commands::SimpleCommand::new(
+                commands::ShellForCommand::ParentShell(context.shell),
+                context.params,
+                self.args[0].clone(),
+                self.args.iter().map(brush_core::CommandArg::from),
+            );
+            let spawned = cmd.execute().await?;
+            let waited = spawned.wait().await?;
+            return Ok(waited.into());
         }
 
         let mut argv0 = Cow::Borrowed(self.name_for_argv0.as_ref().unwrap_or(&self.args[0]));
@@ -100,12 +102,15 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
         // refuses a caller with more than one thread (EBUSY). Keep `exec`'s observable contract
         // for that case by running the command through the same child path as a plain command
         // and terminating the shell with the child's status. Only the final replace is skipped.
-        let cmd_cmd = crate::command::CommandCommand {
-            use_default_path: true,
-            command_and_args: self.args.clone(),
-            ..Default::default()
-        };
-        let result = cmd_cmd.execute(context).await?;
+        let cmd = commands::SimpleCommand::new(
+            commands::ShellForCommand::ParentShell(context.shell),
+            context.params,
+            self.args[0].clone(),
+            self.args.iter().map(brush_core::CommandArg::from),
+        );
+        let spawned = cmd.execute().await?;
+        let waited = spawned.wait().await?;
+        let result: ExecutionResult = waited.into();
         std::process::exit(u8::from(result.exit_code).into());
     }
 }
