@@ -18,7 +18,7 @@
 
 name = "sshd"
 exec = "/sbin/sshd"
-args = ["/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config"]
+args = ["/sbin/sshd", "-d", "-f", "/etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]
 # Diagnostic: log to stderr and mark the service running at spawn. This isolates the
 # `-E` log-file path from the listener.
