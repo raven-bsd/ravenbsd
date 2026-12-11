@@ -74,11 +74,13 @@ impl PageCache {
     }
 
     /// The prefetched object for one range, if present.
+    #[allow(dead_code)]
     pub(crate) fn get(&self, key: &PagerKey) -> Option<u32> {
         self.objects.get(key).copied()
     }
 
     /// Install one prefetched object, returning any previous object for the same range.
+    #[allow(dead_code)]
     pub(crate) fn insert(&mut self, key: PagerKey, object: u32) -> Option<u32> {
         self.objects.insert(key, object)
     }

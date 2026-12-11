@@ -65,6 +65,9 @@ mod program {
 
     entry!(main);
 
+    /// The read-only memobj cache is disabled until its object mapping is proven by the
+    /// login gate; the pager remains the default. Keep the implementation and host tests.
+    const READ_ONLY_CACHE_ENABLED: bool = false;
     const READ: u32 = 1;
     const RETRIES: usize = 500;
     const RETRY_NS: u64 = 10_000_000;
@@ -353,7 +356,7 @@ mod program {
                 offset,
                 len,
             };
-            if !writable {
+            if READ_ONLY_CACHE_ENABLED && !writable {
                 let rights = crate::pager::mmap_object_rights(false);
                 if let Some(object) = self.cache.get(&key) {
                     let duplicate = raven_rt::sys::handle_dup(Handle(object), rights)?;
@@ -949,6 +952,7 @@ mod program {
 ///
 /// The object is mapped into vfsd only long enough to copy the file bytes; the client then maps
 /// the object itself, so no per-page pager request is needed for this range.
+#[allow(dead_code)]
 fn fill_cache_object(
     object: Handle,
     target: Handle,
