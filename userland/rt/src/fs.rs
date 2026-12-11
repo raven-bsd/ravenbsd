@@ -14,7 +14,8 @@ use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
 use raven_proto_fs::{
     Call, CallRequest, CallResponse, DirEntry as ProtoDirEntry, DirEntryIter, MAX_PATH,
-    O_DIRECTORY, O_RDONLY, O_WRONLY, OP_READLINK, OpenFlags, Stat, StatFs, normalize_absolute,
+    O_DIRECTORY, O_RDONLY, O_WRONLY, OP_READLINK, OpenFlags, S_IFLNK, S_IFMT, Stat, StatFs,
+    normalize_absolute,
 };
 
 /// One owned directory entry.
@@ -226,8 +227,48 @@ pub fn decode_dir_entries(buffer: &[u8]) -> Result<Vec<DirEntry>, Errno> {
 }
 
 /// Stat a path.
+fn stat_opens_path(path: &str) -> bool {
+    let suffix = path.strip_prefix("file:").unwrap_or(path);
+    suffix == "/" || !suffix.starts_with('/') || suffix.ends_with('/')
+}
+
 pub fn stat(path: &str) -> Result<Stat, Errno> {
-    open(path, O_RDONLY)?.fstat()
+    // A path stat must not open the target: opening a FIFO attaches a pipe endpoint whose
+    // `fstat` is not the filesystem metadata. The root OFD itself has no name for `Lstat`, so
+    // it keeps the fstat path; every other path uses `Lstat`, and only a real symlink is
+    // followed with open/fstat to preserve dangling-link ENOENT and loop ELOOP.
+    let suffix = path.strip_prefix("file:").unwrap_or(path);
+    if stat_opens_path(path) {
+        // The root OFD has no name for `Lstat`, a relative path keeps its PWD semantics, and a
+        // trailing slash must be checked as a directory open (a file gives ENOTDIR).
+        return open(path, O_RDONLY)?.fstat();
+    }
+    let stat = match root_stat(Call::Lstat {
+        path: suffix.as_bytes(),
+    }) {
+        Ok(stat) => stat,
+        // A mount root is a covered directory, not a provider name; the open/fstat view is the
+        // only one the root proxy can serve for that entry.
+        Err(Errno::EINVAL) => return open(path, O_RDONLY)?.fstat(),
+        Err(error) => return Err(error),
+    };
+    if stat.mode & S_IFMT == S_IFLNK {
+        return open(path, O_RDONLY)?.fstat();
+    }
+    Ok(stat)
+}
+
+fn root_stat(call: Call<'_>) -> Result<Stat, Errno> {
+    let root = open("file:/", O_RDONLY)?;
+    let request = CallRequest::new(call);
+    let mut response = [0u8; 128];
+    let length =
+        raven_scheme::Client::new().call_typed(root.raw_handle()?, &request, &mut response)?;
+    match CallResponse::decode(request.op(), &response[..length]).map_err(|_| Errno::EPROTO)? {
+        CallResponse::Stat { status: 0, stat } => Ok(stat),
+        CallResponse::Stat { status, .. } => Err(errno_from_status(status)),
+        _ => Err(Errno::EPROTO),
+    }
 }
 
 /// Read a whole file into a vector.
