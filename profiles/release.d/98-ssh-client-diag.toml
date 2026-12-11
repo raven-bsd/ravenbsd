@@ -1,9 +1,0 @@
-# SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-#
-# Diagnostic: one-shot loopback SSH client service.
-
-[[initfs.files]]
-src = "profiles/ssh-client-diag.d/ssh-client-probe.service.manifest"
-path = "/etc/services.d/ssh-client-probe.toml"
-mode = 0o644

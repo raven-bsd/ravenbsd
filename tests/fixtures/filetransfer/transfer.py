@@ -205,6 +205,22 @@ def wait_shell(serial, timeout=240):
 
 def prove(serial, port, known_hosts, env, work, out):
     results = {}
+    serial_send(
+        serial,
+        "echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY test' | "
+        "/bin/sh -c 'cd; umask 077; mkdir -p .ssh && "
+        "{ [ -z `tail -1c .ssh/authorized_keys 2>/dev/null` ] || "
+        "echo >> .ssh/authorized_keys || exit 1; } && "
+        "cat >> .ssh/authorized_keys || exit 1; "
+        "if type restorecon >/dev/null 2>&1; then "
+        "restorecon -F .ssh .ssh/authorized_keys; fi; "
+        "echo S870-SH-FULL-$?'",
+    )
+    serial.expect(r"(?m)^S870-SH-FULL-[0-9]+\r*$", 30)
+    serial_match = re.search(r"S870-SH-FULL-([0-9]+)", serial.after or "")
+    results["serial_copy_script"] = {
+        "exit": int(serial_match.group(1)) if serial_match else -1,
+    }
     shell_check = ssh_command(
         port, known_hosts,
         "/bin/sh -c 'echo S870-SH-OK'; echo S870-SH-EXIT-$?",
