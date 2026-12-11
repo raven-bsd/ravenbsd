@@ -28,6 +28,9 @@ struct FakeFs {
     created_files: Vec<Vec<u8>>,
     unlinked: Vec<Vec<u8>>,
     rmdirs: Vec<Vec<u8>>,
+    chmods: Vec<(u32, u16)>,
+    chowns: Vec<(u32, u32, u32)>,
+    utimens: Vec<(u32, Option<i64>, Option<i64>)>,
     created_file: Option<(u16, u32, u32)>,
     reserved: Vec<(u32, u64, u64)>,
 }
@@ -41,6 +44,9 @@ impl FakeFs {
             created_files: Vec::new(),
             unlinked: Vec::new(),
             rmdirs: Vec::new(),
+            chmods: Vec::new(),
+            chowns: Vec::new(),
+            utimens: Vec::new(),
             created_file: None,
             reserved: Vec::new(),
         }
@@ -134,6 +140,35 @@ impl FileSystem for FakeFs {
     fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
         let _ = ino;
         Ok(ROOT)
+    }
+
+    fn chmod_ino(&mut self, ino: u32, mode: u16) -> Result<(), Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.chmods.push((ino, mode));
+        Ok(())
+    }
+
+    fn chown_ino(&mut self, ino: u32, uid: u32, gid: u32) -> Result<(), Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.chowns.push((ino, uid, gid));
+        Ok(())
+    }
+
+    fn utimens_ino(
+        &mut self,
+        ino: u32,
+        atime: Option<i64>,
+        mtime: Option<i64>,
+    ) -> Result<(), Errno> {
+        if !self.writable {
+            return Err(Errno::EROFS);
+        }
+        self.utimens.push((ino, atime, mtime));
+        Ok(())
     }
 
     fn unlink_at(&mut self, _parent: u32, name: &[u8]) -> Result<(), Errno> {
@@ -704,11 +739,19 @@ fn fsnode(
     handler: &mut FsHandler<FakeFs>,
     request: FsNode<'_>,
 ) -> Result<(FsNodeReply, Vec<u8>, Option<Handle>), Errno> {
+    fsnode_with(handler, request, ctx())
+}
+
+fn fsnode_with(
+    handler: &mut FsHandler<FakeFs>,
+    request: FsNode<'_>,
+    ctx: Ctx,
+) -> Result<(FsNodeReply, Vec<u8>, Option<Handle>), Errno> {
     let mut encoded = [0u8; 256];
     let length = request.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
     let mut response = [0u8; 512];
     let out = handler
-        .fsnode_out(&encoded[..length], &mut response, &ctx())
+        .fsnode_out(&encoded[..length], &mut response, &ctx)
         .map_err(handler_error)?;
     let reply = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
     let link_len = usize::try_from(reply.length).unwrap_or(0);
@@ -857,4 +900,136 @@ fn path_final_unlink_and_rmdir_use_the_pinned_binding() {
         other => panic!("unexpected rmdir response: {other:?}"),
     }
     assert_eq!(handler.fs.rmdirs, vec![b"dir".to_vec()]);
+}
+
+fn path_final_status(
+    handler: &mut FsHandler<FakeFs>,
+    call: Call<'_>,
+    expected: u64,
+    name: &[u8],
+    ctx: Ctx,
+) -> Result<i32, Errno> {
+    let request = CallRequest::new(call);
+    let op = request.op();
+    let mut encoded = [0u8; 640];
+    let length = request.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+    let record = FsNode::PathFinal {
+        parent: u64::from(ROOT),
+        expected,
+        second: EXPECT_MISSING,
+        name,
+        request: &encoded[..length],
+    };
+    let (_, body, _) = fsnode_with(handler, record, ctx)?;
+    match CallResponse::decode(op, &body).map_err(|_| Errno::EPROTO)? {
+        CallResponse::Status(status) => Ok(status),
+        _ => Err(Errno::EPROTO),
+    }
+}
+
+#[test]
+fn path_final_metadata_checks_owner_authority() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.mint = fake_mint;
+
+    // The file is owned by uid 1000. The owner may chmod/chown(no-op)/utimens.
+    let mut owner = ctx();
+    owner.credentials.euid = 1000;
+    owner.credentials.gid = 100;
+    owner.credentials.egid = 100;
+
+    assert_eq!(
+        path_final_status(
+            &mut handler,
+            Call::Chmod {
+                mode: 0o600,
+                path: b"file",
+            },
+            u64::from(FILE),
+            b"file",
+            owner,
+        ),
+        Ok(0)
+    );
+    assert_eq!(handler.fs.chmods, vec![(FILE, 0o600)]);
+
+    assert_eq!(
+        path_final_status(
+            &mut handler,
+            Call::Chown {
+                uid: u32::MAX,
+                gid: u32::MAX,
+                path: b"file",
+            },
+            u64::from(FILE),
+            b"file",
+            owner,
+        ),
+        Ok(0)
+    );
+    assert_eq!(handler.fs.chowns, vec![(FILE, u32::MAX, u32::MAX)]);
+
+    assert_eq!(
+        path_final_status(
+            &mut handler,
+            Call::Utimens {
+                path: b"file",
+                atime: SetTime::Set(111),
+                mtime: SetTime::Set(222),
+                follow: true,
+            },
+            u64::from(FILE),
+            b"file",
+            owner,
+        ),
+        Ok(0)
+    );
+    assert_eq!(handler.fs.utimens, vec![(FILE, Some(111), Some(222))]);
+
+    // A different non-root uid is denied before any mutation.
+    let mut other = ctx();
+    other.credentials.euid = 2000;
+    other.credentials.egid = 100;
+    assert_eq!(
+        path_final_status(
+            &mut handler,
+            Call::Chmod {
+                mode: 0o777,
+                path: b"file",
+            },
+            u64::from(FILE),
+            b"file",
+            other,
+        ),
+        Err(Errno::EPERM)
+    );
+    assert_eq!(handler.fs.chmods.len(), 1);
+}
+
+#[test]
+fn legacy_chmod_checks_owner_authority() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    let mut other = ctx();
+    other.credentials.euid = 2000;
+    other.credentials.egid = 100;
+    handler.expect_open(1, b"/file");
+    match handler.open_with("/file", OpenFlags::READ, 0, &other) {
+        Ok(Opened::File(1)) => {}
+        other => panic!("open: {other:?}"),
+    }
+    let request = CallRequest::new(Call::Chmod {
+        mode: 0o777,
+        path: b"/file",
+    });
+    let mut encoded = [0u8; 640];
+    let length = request.encode(&mut encoded).expect("encode chmod");
+    let mut response = [0u8; 64];
+    let written = handler
+        .call(1, &encoded[..length], &mut response)
+        .expect("chmod call");
+    match CallResponse::decode(request.op(), &response[..written]).expect("decode") {
+        CallResponse::Status(status) => assert_eq!(status, -i32::from(Errno::EPERM.0)),
+        other => panic!("unexpected chmod response: {other:?}"),
+    }
+    assert!(handler.fs.chmods.is_empty());
 }

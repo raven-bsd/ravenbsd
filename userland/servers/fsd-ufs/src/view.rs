@@ -279,6 +279,41 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
 
     fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
         self.ufs.parent_of(ino).map_err(errno)
+    }    fn chmod_ino(&mut self, ino: u32, mode: u16) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .setattr(
+                ino,
+                SetAttr {
+                    mode: Some(mode),
+                    ..SetAttr::default()
+                },
+            )
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn chown_ino(&mut self, ino: u32, uid: u32, gid: u32) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.set_owner(ino, uid, gid)
+    }
+
+    fn utimens_ino(
+        &mut self,
+        ino: u32,
+        atime: Option<i64>,
+        mtime: Option<i64>,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .setattr(
+                ino,
+                SetAttr {
+                    atime: atime.map(|sec| Timespec { sec, nsec: 0 }),
+                    mtime: mtime.map(|sec| Timespec { sec, nsec: 0 }),
+                    ..SetAttr::default()
+                },
+            )
+            .map_err(|error| self.note_error(error))
     }    fn unlink_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
         self.ensure_writable()?;
         self.ufs

@@ -30,7 +30,9 @@ pub trait FileSystem {
     fn resolve(&mut self, path: &[u8]) -> Result<u32, Errno>;
 
     /// Resolve a path without following a final symbolic link.
-    fn resolve_nofollow(&mut self, path: &[u8]) -> Result<u32, Errno>;    /// The provider's root inode.
+    fn resolve_nofollow(&mut self, path: &[u8]) -> Result<u32, Errno>;
+
+    /// The provider's root inode.
     fn root(&self) -> u32 {
         2
     }
@@ -45,7 +47,32 @@ pub trait FileSystem {
     fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
         let _ = ino;
         Err(Errno::ENOSYS)
-    }    /// Remove one non-directory entry under `parent` with the exact byte name.
+    }
+
+    /// Set the mode of an already-resolved inode.
+    fn chmod_ino(&mut self, ino: u32, mode: u16) -> Result<(), Errno> {
+        let _ = (ino, mode);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Change the owner of an already-resolved inode.
+    fn chown_ino(&mut self, ino: u32, uid: u32, gid: u32) -> Result<(), Errno> {
+        let _ = (ino, uid, gid);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Set the timestamps of an already-resolved inode.
+    fn utimens_ino(
+        &mut self,
+        ino: u32,
+        atime: Option<i64>,
+        mtime: Option<i64>,
+    ) -> Result<(), Errno> {
+        let _ = (ino, atime, mtime);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Remove one non-directory entry under `parent` with the exact byte name.
     fn unlink_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
         let _ = (parent, name);
         Err(Errno::EROFS)
@@ -684,6 +711,47 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 let kind = dt(stat.mode);
                 let reply = match decoded.call {
                     Call::Lstat { .. } => CallResponse::Stat { status: 0, stat },
+                    Call::Chmod { mode, .. } => {
+                        if !ctx.credentials.is_root() && ctx.credentials.euid != stat.uid {
+                            return Err(Errno::EPERM.into());
+                        }
+                        self.fs.chmod_ino(
+                            u32::try_from(ino).map_err(|_| Errno::EBADF)?,
+                            u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?,
+                        )?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Chown { uid, gid, .. } | Call::Lchown { uid, gid, .. } => {
+                        check_chown(&ctx.credentials, &stat, uid, gid)?;
+                        self.fs.chown_ino(
+                            u32::try_from(ino).map_err(|_| Errno::EBADF)?,
+                            uid,
+                            gid,
+                        )?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Utimens { atime, mtime, .. } => {
+                        let explicit =
+                            matches!(atime, SetTime::Set(_)) || matches!(mtime, SetTime::Set(_));
+                        check_utimens(&ctx.credentials, &stat, explicit)?;
+                        let clock = self.clock();
+                        let atime = match atime {
+                            SetTime::Set(seconds) => Some(seconds),
+                            SetTime::Now => Some(clock),
+                            SetTime::Omit => None,
+                        };
+                        let mtime = match mtime {
+                            SetTime::Set(seconds) => Some(seconds),
+                            SetTime::Now => Some(clock),
+                            SetTime::Omit => None,
+                        };
+                        self.fs.utimens_ino(
+                            u32::try_from(ino).map_err(|_| Errno::EBADF)?,
+                            atime,
+                            mtime,
+                        )?;
+                        CallResponse::Status(0)
+                    }
                     Call::Unlink { .. } | Call::Rmdir { .. } => {
                         let parent_stat = self.fs.stat(parent)?;
                         if !ctx.credentials.permitted(
@@ -1007,7 +1075,18 @@ impl<F: FileSystem> Handler for FsHandler<F> {
             }
             Call::Chmod { mode, path } => {
                 let mode = u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?;
-                let result = self.fs.chmod(path, mode);
+                let ino = match self.fs.resolve(path) {
+                    Ok(ino) => ino,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                let stat = match self.fs.stat(ino) {
+                    Ok(stat) => stat,
+                    Err(error) => return self.status(response, -i32::from(error.0)),
+                };
+                if !credentials.is_root() && credentials.euid != stat.uid {
+                    return self.status(response, -i32::from(Errno::EPERM.0));
+                }
+                let result = self.fs.chmod_ino(ino, mode);
                 self.result(response, result)
             }
             Call::Link { path, target } => {

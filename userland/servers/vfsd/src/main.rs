@@ -1935,15 +1935,47 @@ fn copy_read(
                         request_handle,
                     )?)
                 }
+                Call::Chmod { path, .. }
+                | Call::Chown { path, .. }
+                | Call::Lchown { path, .. }
+                | Call::Utimens { path, .. } => {
+                    let follow = match decoded.call {
+                        Call::Lchown { .. } => false,
+                        Call::Utimens { follow, .. } => follow,
+                        _ => true,
+                    };
+                    let resolved = self.call_path(root.as_bytes(), &base, path, follow, creds)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &resolved,
+                            request,
+                            response,
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", resolved.len());
+                                return Ok(written);
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    Ok(self.forward_one(
+                        decoded.call,
+                        &base,
+                        root.as_bytes(),
+                        response,
+                        creds,
+                        request_handle,
+                    )?)
+                }
                 Call::Mkdir { .. }
                 | Call::Symlink { .. }
                 | Call::Readlink { .. }
-                | Call::Chmod { .. }
-                | Call::Chown { .. }
-                | Call::Lchown { .. }
                 | Call::Mkfifo { .. }
-                | Call::Mknod { .. }
-                | Call::Utimens { .. } => Ok(self.forward_one(
+                | Call::Mknod { .. } => Ok(self.forward_one(
                     decoded.call,
                     &base,
                     root.as_bytes(),
