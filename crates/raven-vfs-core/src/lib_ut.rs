@@ -388,3 +388,114 @@ fn same_mount_uses_the_longest_prefix() {
     assert!(table.same_mount("/etc", "/etc/mounts").expect("root pair"));
     assert_eq!(table.same_mount("relative", "/"), Err(Errno::EINVAL));
 }
+
+#[test]
+fn a_mount_name_is_published_once_with_directory_type() {
+    let mut provider = Vec::new();
+    for (ino, kind, name) in [
+        (7u64, raven_proto_fs::DT_REG, b"a".as_slice()),
+        (8, DT_DIR, b"b"),
+    ] {
+        let entry = DirEntry {
+            header: DirEntryHeader {
+                ino,
+                kind,
+                name_len: u8::try_from(name.len()).expect("name length"),
+                pad: [0; 6],
+            },
+            name,
+        };
+        let offset = provider.len();
+        provider.resize(offset + entry.encoded_len(), 0);
+        entry.encode(&mut provider[offset..]).expect("encode");
+    }
+    let mounts = [
+        MountListing {
+            name: "a".to_string(),
+            kind: DT_DIR,
+        },
+        MountListing {
+            name: "m".to_string(),
+            kind: DT_DIR,
+        },
+    ];
+    let merged = merge_dir_listing(&provider, &mounts).expect("merge");
+    let entries: Vec<(String, u64, u8)> = DirEntryIter::new(&merged)
+        .map(|entry| {
+            let entry = entry.expect("merged entry");
+            (
+                core::str::from_utf8(entry.name).expect("utf8").to_string(),
+                entry.header.ino,
+                entry.header.kind,
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("a".to_string(), 7, DT_DIR),
+            ("b".to_string(), 8, DT_DIR),
+            ("m".to_string(), 0, DT_DIR),
+        ],
+        "the mount wins the type, keeps the provider inode and appears once"
+    );
+}
+
+#[test]
+fn directory_cookies_are_record_starts_or_the_end() {
+    let provider = Vec::new();
+    let mounts = [
+        MountListing {
+            name: "tmp".to_string(),
+            kind: DT_DIR,
+        },
+        MountListing {
+            name: "a-longer-mount-name".to_string(),
+            kind: DT_DIR,
+        },
+    ];
+    let packed = merge_dir_listing(&provider, &mounts).expect("merge");
+    let mut starts = Vec::new();
+    let mut index = 0usize;
+    while index < packed.len() {
+        starts.push(index);
+        let header =
+            DirEntryHeader::decode(&packed[index..index + DIRENT_HEADER_LEN]).expect("header");
+        let name_len = usize::from(header.name_len);
+        index += (DIRENT_HEADER_LEN + name_len + DIRENT_ALIGN - 1) & !(DIRENT_ALIGN - 1);
+    }
+    starts.push(packed.len());
+    for start in &starts {
+        assert!(dirent_boundary(&packed, *start), "boundary at {start}");
+    }
+    for start in starts.iter().take(starts.len() - 1) {
+        assert!(
+            !dirent_boundary(&packed, start + 1),
+            "inside the record at {}",
+            start + 1
+        );
+    }
+    assert!(!dirent_boundary(&packed, packed.len() + 1));
+}
+
+#[test]
+fn replacing_the_root_keeps_the_other_mount_ids() {
+    let mut table = MountTable::new();
+    let root = table.mount("/", "initfs:").expect("root");
+    let tmp = table.mount("/tmp", "ramfs:").expect("tmp");
+    let old = table.clone();
+    let new_root = table.replace_root("ufs:").expect("pivot");
+    assert_ne!(new_root, root, "a pivot allocates a fresh root id");
+    assert_eq!(
+        table.get(tmp).expect("tmp survives").scheme,
+        "ramfs:",
+        "the non-root id and row are unchanged"
+    );
+    assert_eq!(table.get(new_root).expect("new root").scheme, "ufs:");
+    assert_eq!(old.get(root).expect("old root").scheme, "initfs:");
+    assert_eq!(
+        old.get(tmp).expect("old tmp").scheme,
+        "ramfs:",
+        "the published table is not mutated"
+    );
+}

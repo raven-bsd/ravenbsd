@@ -22,7 +22,10 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
-use raven_proto_fs::{MAX_PATH, normalize_absolute};
+use raven_proto_fs::{
+    DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, DirEntry, DirEntryHeader, DirEntryIter, MAX_PATH,
+    normalize_absolute,
+};
 
 /// Maximum number of simultaneous mounts.
 pub const MAX_MOUNTS: usize = 32;
@@ -103,6 +106,35 @@ impl MountTable {
             self.mount(path, scheme)?;
         }
         Ok(DEFAULT_MOUNTS.len())
+    }
+
+    /// Replace the root mount, keeping every non-root mount and its id.
+    ///
+    /// A pivot is a routing change, not a new table: held descriptors keep the mount id they
+    /// resolved under, and only a new mount of `/` receives a fresh id. The caller publishes the
+    /// replacement table atomically; the table it was cloned from is left untouched.
+    pub fn replace_root(&mut self, scheme: &str) -> Result<u32, Errno> {
+        if !valid_scheme(scheme) {
+            return Err(Errno::EINVAL);
+        }
+        let previous = self
+            .mounts
+            .iter()
+            .find_map(|(id, mount)| (mount.path == "/").then_some(*id));
+        if let Some(id) = previous {
+            self.mounts.remove(&id);
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).ok_or(Errno::ENFILE)?;
+        self.mounts.insert(
+            id,
+            Mount {
+                id,
+                path: "/".to_string(),
+                scheme: scheme.to_string(),
+            },
+        );
+        Ok(id)
     }
 
     /// Unmount `path`.
@@ -247,6 +279,87 @@ pub fn valid_scheme(scheme: &str) -> bool {
         && !name.contains('/')
         && !name.contains('\0')
         && !name.contains(':')
+}
+
+/// One synthetic mount row merged into a directory listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountListing {
+    /// Component name of the mount point inside the listed directory.
+    pub name: String,
+    /// Directory entry type, always [`DT_DIR`] for a mount point.
+    pub kind: u8,
+}
+
+/// Merge a provider directory stream with the synthetic mount rows visible at open.
+///
+/// The provider supplies the packed `dirent` records; the broker adds the mount points that
+/// covered the directory when the stream snapshot was taken. A provider entry keeps its inode
+/// number, but a name that is also a mount point is published exactly once with directory type,
+/// so a consumer cannot route the name to the covered file while believing it is a directory.
+pub fn merge_dir_listing(provider: &[u8], mounts: &[MountListing]) -> Result<Vec<u8>, Errno> {
+    let mut entries: BTreeMap<String, (u64, u8)> = BTreeMap::new();
+    for entry in DirEntryIter::new(provider) {
+        let entry = entry.map_err(|_| Errno::EPROTO)?;
+        let name = core::str::from_utf8(entry.name)
+            .map_err(|_| Errno::EINVAL)?
+            .to_string();
+        entries
+            .entry(name)
+            .or_insert((entry.header.ino, entry.header.kind));
+    }
+    for mount in mounts {
+        let entry = entries.entry(mount.name.clone()).or_insert((0, mount.kind));
+        entry.1 = DT_DIR;
+    }
+    let mut packed = Vec::new();
+    for (name, (ino, kind)) in entries {
+        let name_len = u8::try_from(name.len()).map_err(|_| Errno::ENAMETOOLONG)?;
+        let entry = DirEntry {
+            header: DirEntryHeader {
+                ino,
+                kind,
+                name_len,
+                pad: [0; 6],
+            },
+            name: name.as_bytes(),
+        };
+        let offset = packed.len();
+        packed.resize(offset + entry.encoded_len(), 0);
+        entry
+            .encode(&mut packed[offset..])
+            .map_err(|_| Errno::EPROTO)?;
+    }
+    Ok(packed)
+}
+
+/// Whether `offset` is a record start or the end of a packed directory listing.
+///
+/// Directory cookies are byte offsets into the immutable listing snapshot. A seek or positional
+/// read may only land on a record boundary; anything inside a record is `EINVAL`, so a consumer
+/// cannot resume in the middle of a name.
+pub fn dirent_boundary(packed: &[u8], offset: usize) -> bool {
+    if offset == packed.len() {
+        return true;
+    }
+    if offset > packed.len() {
+        return false;
+    }
+    let mut index = 0usize;
+    while index < packed.len() {
+        if index == offset {
+            return true;
+        }
+        let Some(header) = packed.get(index..index + DIRENT_HEADER_LEN) else {
+            return false;
+        };
+        let name_len = usize::from(header[9]);
+        let length = (DIRENT_HEADER_LEN + name_len + DIRENT_ALIGN - 1) & !(DIRENT_ALIGN - 1);
+        index = match index.checked_add(length) {
+            Some(next) if next <= packed.len() => next,
+            _ => return false,
+        };
+    }
+    false
 }
 
 /// Parse `/etc/mounts` contents: one `<absolute-path> <scheme>` pair per line.

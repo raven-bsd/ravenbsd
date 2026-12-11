@@ -50,3 +50,33 @@ fn an_invalid_scheme_is_rejected_without_a_table() {
     let before = table();
     assert!(pivot_root(&before, "ufs").is_err());
 }
+
+#[test]
+fn pivot_preserves_non_root_mount_ids_and_allocates_a_new_root() {
+    let before = table();
+    let before_ids: Vec<(String, u32)> = before
+        .mounts()
+        .filter(|mount| mount.path != "/")
+        .map(|mount| (mount.path.clone(), mount.id))
+        .collect();
+    let old_root = before
+        .mounts()
+        .find(|mount| mount.path == "/")
+        .map(|mount| mount.id)
+        .expect("root");
+    let after = pivot_root(&before, "ufs:").expect("pivot");
+    for (path, id) in &before_ids {
+        assert_eq!(
+            after.get(*id).map(|mount| mount.path.as_str()),
+            Some(path.as_str()),
+            "{path} kept its mount id"
+        );
+    }
+    let new_root = after
+        .mounts()
+        .find(|mount| mount.path == "/")
+        .map(|mount| mount.id)
+        .expect("root");
+    assert_ne!(new_root, old_root, "the root receives a fresh mount id");
+    assert_eq!(before.get(old_root).map(|mount| mount.scheme.as_str()), Some("initfs:"));
+}

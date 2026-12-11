@@ -38,7 +38,6 @@ mod walk;
 
 #[cfg(target_os = "none")]
 mod program {
-    use alloc::collections::BTreeMap;
     use alloc::format;
     use alloc::string::{String, ToString};
     use alloc::vec;
@@ -49,8 +48,8 @@ mod program {
     use raven_pager::{PAGE_IN, PAGE_OUT, PagerPacket};
     use raven_proto_fs::{
         ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
-        Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, DirEntry, DirEntryHeader,
-        DirEntryIter, MAX_PATH, OpenFlags, S_IFDIR, S_IFLNK, S_IFMT, Stat, StatFs,
+        Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, MAX_PATH, OpenFlags, S_IFDIR,
+        S_IFLNK, S_IFMT, Stat, StatFs,
         WIRE_OPEN_DIRECTORY,
     };
     use raven_rt::entry;
@@ -58,7 +57,10 @@ mod program {
     use raven_scheme::{
         CallReply, Client, Ctx, Handler, HandlerError, HandlerResult, OpenTable, Opened, Server,
     };
-    use raven_vfs_core::{DEFAULT_MOUNTS, MountTable, normalized, parse_mounts};
+    use raven_vfs_core::{
+        DEFAULT_MOUNTS, MountListing, MountTable, dirent_boundary, merge_dir_listing, normalized,
+        parse_mounts,
+    };
 
     use crate::pager::{PageCache, PagerKey, PagerRegion, PagerTable};
     use crate::route::{component_prefixes, is_fifo, mount_suffix, parent_bytes, relative_to_root};
@@ -72,7 +74,6 @@ mod program {
     const RETRIES: usize = 500;
     const RETRY_NS: u64 = 10_000_000;
     /// Directory-page staging buffer; directory entries are small and stay at one page.
-    const DIR_BUFFER: usize = 4096;
     /// Proxy read/write chunk. The client read size is the upper bound; a 64 KiB chunk removes
     /// the 4 KiB nested-call storm for large file reads without a 64 KiB stack array.
     const PROXY_CHUNK: usize = 64 * 1024;
@@ -108,7 +109,8 @@ mod program {
         root: String,
         root_listing: bool,
         merged: Option<Vec<u8>>,
-        mount_generation: u32,
+        /// Direct mount rows visible when this root descriptor was opened.
+        mounts: Vec<MountListing>,
     }
 
     #[derive(Clone, Copy)]
@@ -498,63 +500,44 @@ mod program {
             }
         }
 
-        fn build_root_listing(&self, target: Handle) -> Result<Vec<u8>, Errno> {
+        fn build_root_listing(
+            &self,
+            target: Handle,
+            mounts: &[MountListing],
+        ) -> Result<Vec<u8>, Errno> {
             let client = Client::new();
-            let mut entries: BTreeMap<String, (u64, u8)> = BTreeMap::new();
-            let mut buffer = [0u8; DIR_BUFFER];
+            let mut provider = Vec::new();
+            let mut position = 0u64;
             loop {
-                let length = client.read(target, 0, &mut buffer)?;
+                let mut buffer = [0u8; 4096];
+                let length = client.pread(target, position, &mut buffer)?;
                 if length == 0 {
                     break;
                 }
-                for entry in DirEntryIter::new(&buffer[..length]) {
-                    let entry = entry.map_err(|_| Errno::EPROTO)?;
-                    let name = String::from_utf8(entry.name.to_vec()).map_err(|_| Errno::EINVAL)?;
-                    entries
-                        .entry(name)
-                        .or_insert((entry.header.ino, entry.header.kind));
+                if provider.len().saturating_add(length) > 8 * 1024 * 1024 {
+                    return Err(Errno::E2BIG);
                 }
+                provider.extend_from_slice(&buffer[..length]);
+                position = position
+                    .checked_add(u64::try_from(length).map_err(|_| Errno::EOVERFLOW)?)
+                    .ok_or(Errno::EOVERFLOW)?;
             }
-            for mount in self.table.mounts_below("/") {
-                let name = mount.path.strip_prefix('/').unwrap_or(&mount.path);
-                entries.entry(name.to_string()).or_insert((0, DT_DIR));
-            }
-            let mut packed = Vec::new();
-            for (name, (ino, kind)) in entries {
-                let entry = DirEntry {
-                    header: DirEntryHeader {
-                        ino,
-                        kind,
-                        name_len: u8::try_from(name.len()).map_err(|_| Errno::ENAMETOOLONG)?,
-                        pad: [0; 6],
-                    },
-                    name: name.as_bytes(),
-                };
-                let length = entry.encoded_len();
-                let offset = packed.len();
-                packed.resize(offset + length, 0);
-                entry
-                    .encode(&mut packed[offset..])
-                    .map_err(|_| Errno::EPROTO)?;
-            }
-            Ok(packed)
+            merge_dir_listing(&provider, mounts)
         }
 
         fn ensure_root(&mut self, file: u64) -> Result<(), Errno> {
-            let current_generation = self.mount_generation;
             let (target, needs_build) = {
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
-                (
-                    entry.file.target,
-                    entry.file.merged.is_none()
-                        || entry.file.mount_generation != current_generation,
-                )
+                (entry.file.target, entry.file.merged.is_none())
             };
             if needs_build {
-                let packed = self.build_root_listing(target)?;
+                let mounts = {
+                    let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                    entry.file.mounts.clone()
+                };
+                let packed = self.build_root_listing(target, &mounts)?;
                 let entry = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
                 entry.file.merged = Some(packed);
-                entry.file.mount_generation = current_generation;
                 entry.set_cursor(0);
             }
             Ok(())
@@ -570,6 +553,9 @@ mod program {
             let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
             let packed = entry.file.merged.as_ref().ok_or(Errno::EIO)?;
             let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
+            if !dirent_boundary(packed, start) {
+                return Err(Errno::EINVAL);
+            }
             let available = packed.get(start..).unwrap_or(&[]);
             let length = available.len().min(buffer.len());
             buffer
@@ -1219,14 +1205,31 @@ fn copy_read(
             } else {
                 String::new()
             };
+            let root_listing = path == "/";
+            let mounts = if root_listing {
+                self.table
+                    .mounts_below("/")
+                    .into_iter()
+                    .map(|mount| MountListing {
+                        name: mount
+                            .path
+                            .strip_prefix('/')
+                            .unwrap_or(&mount.path)
+                            .to_string(),
+                        kind: DT_DIR,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let id = self.opens.insert(
                 Proxy {
                     target,
-                    root_listing: path == "/",
+                    root_listing,
                     path,
                     root,
                     merged: None,
-                    mount_generation: self.mount_generation,
+                    mounts,
                 },
                 flags,
             )?;
@@ -1422,6 +1425,18 @@ fn copy_read(
                 return Err(Errno::EINVAL.into());
             }
             let new_offset = target as u64;
+            if root {
+                let boundary = {
+                    let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                    let packed = entry.file.merged.as_ref().ok_or(Errno::EIO)?;
+                    usize::try_from(new_offset)
+                        .map(|offset| dirent_boundary(packed, offset))
+                        .unwrap_or(false)
+                };
+                if !boundary {
+                    return Err(Errno::EINVAL.into());
+                }
+            }
             self.opens
                 .get_mut(file)
                 .ok_or(Errno::EBADF)?
