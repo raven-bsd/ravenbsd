@@ -121,6 +121,21 @@ impl<K: Kernel> Client<K> {
         self.kernel.set_cwd(dir)
     }
 
+    /// Open a byte path through `VFS_PATH_CTL/OPEN_AT`.
+    ///
+    /// `dir` is `Handle::NONE` for an absolute path in this cut. The path bytes may contain
+    /// components longer than the 256-byte inline OPEN field; the kernel delivers them as a
+    /// captured request buffer.
+    pub fn open_at(
+        &self,
+        dir: Handle,
+        flags: u32,
+        mode: u32,
+        path: &[u8],
+    ) -> Result<Handle, Errno> {
+        self.kernel.open_at(dir, flags, mode, path)
+    }
+
     /// Create an owner-only mount control for `target`; returns its handle and boot-unique id.
     pub fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
         self.kernel.mount_ctl_create(target)

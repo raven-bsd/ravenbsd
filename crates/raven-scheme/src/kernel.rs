@@ -91,6 +91,21 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Open a byte path with `VFS_PATH_CTL/OPEN_AT`.
+    ///
+    /// `dir` is `Handle::NONE` for an absolute path in this cut; the directory-relative walk is
+    /// staged. The kernel validates the bytes and captures the scheme suffix for the server.
+    fn open_at(
+        &self,
+        dir: Handle,
+        flags: u32,
+        mode: u32,
+        path: &[u8],
+    ) -> Result<Handle, Errno> {
+        let _ = (dir, flags, mode, path);
+        Err(Errno::ENOSYS)
+    }
+
     /// Create an owner-only mount control for `target`; returns its handle and boot-unique id.
     fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
         let _ = target;
@@ -258,6 +273,16 @@ impl Kernel for RtKernel {
 
     fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
         sys::set_cwd(dir)
+    }
+
+    fn open_at(
+        &self,
+        dir: Handle,
+        flags: u32,
+        mode: u32,
+        path: &[u8],
+    ) -> Result<Handle, Errno> {
+        sys::open_at(dir, flags, mode, path)
     }
 
     fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {

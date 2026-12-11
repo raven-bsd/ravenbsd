@@ -188,6 +188,28 @@ fn fsnode_dispatch_returns_the_typed_inline_reply() {
 }
 
 #[test]
+fn captured_open_path_is_used_instead_of_the_inline_field() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "echo").unwrap();
+    let mut handler = TestHandler::default();
+    let path = b"/tmp/bytes";
+    let mut packet = open_packet("inline");
+    packet.buffer_addr = path.as_ptr() as u64;
+    packet.buffer_len = path.len() as u64;
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(10),
+                packet,
+            },
+            &mut handler,
+        )
+        .unwrap();
+    assert_eq!(decode_sent(&kernel)[0].status, 0);
+    assert_eq!(handler.calls, vec!["open /tmp/bytes 1"]);
+}
+
+#[test]
 fn open_file_returns_a_server_cookie() {
     let kernel = FakeKernel::new();
     let mut server = Server::register_with(kernel.clone(), "echo").unwrap();

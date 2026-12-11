@@ -10,7 +10,7 @@
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, Rights};
-use raven_proto_fs::path_ctl::{OP_BIND_OFD, OP_FORWARD, OP_MOUNT_CTL, PathCtl};
+use raven_proto_fs::path_ctl::{OP_BIND_OFD, OP_FORWARD, OP_MOUNT_CTL, OP_OPEN_AT, PathCtl};
 
 /// Raw `pread(handle, buffer, len, offset)` number (PG-22; the ABI crate owns the enum value).
 const PREAD: usize = 0x6b;
@@ -393,6 +393,29 @@ pub(crate) fn bind_ofd(
         0,
     ))
     .map(|_| ())
+}
+
+/// Open a byte path through `VFS_PATH_CTL/OPEN_AT`.
+pub(crate) fn open_at(dir: Handle, flags: u32, mode: u32, path: &[u8]) -> Result<Handle, Errno> {
+    let record = PathCtl::OpenAt {
+        dir: dir.0,
+        flags,
+        mode,
+        len: u32::try_from(path.len()).map_err(|_| Errno::EINVAL)?,
+        path: path.as_ptr() as u64,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    let value = checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_OPEN_AT as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))?;
+    u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
 }
 
 pub(crate) fn recv(packet: &mut [u8]) -> Result<Handle, Errno> {

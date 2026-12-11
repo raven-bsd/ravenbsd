@@ -57,6 +57,7 @@ fn run() -> Result<(), String> {
     start_services()?;
     setup()?;
     path_ctl()?;
+    open_at_byte_path()?;
     fsnode_forward()?;
     mkdir_rmdir()?;
     directory()?;
@@ -121,6 +122,40 @@ fn path_ctl() -> Result<(), String> {
     }
     let _ = client.close(dir);
     println!("posix-fs: path-ctl ok");
+    Ok(())
+}
+
+/// R05 byte-path OPEN_AT: the path suffix travels as a captured buffer, not the 256-byte inline
+/// field. The relative/dirfd walk is still staged and must be refused.
+fn open_at_byte_path() -> Result<(), String> {
+    const BYTE_PATH: &[u8] = b"file:/tmp/fs/byte";
+    write_file("/tmp/fs/byte", b"byte-path")?;
+    let client = Client::new();
+    let handle = client
+        .open_at(Handle::NONE, READ_ONLY, 0, BYTE_PATH)
+        .map_err(|error| format!("open-at: {}", error.description()))?;
+    let mut buffer = [0u8; 16];
+    let length = client
+        .read(handle, 0, &mut buffer)
+        .map_err(|error| format!("open-at read: {}", error.description()))?;
+    if &buffer[..length] != b"byte-path" {
+        return Err("open-at read bytes".to_string());
+    }
+    let _ = client.close(handle);
+    if client.open_at(Handle(1), READ_ONLY, 0, BYTE_PATH) != Err(Errno::ENOSYS) {
+        return Err("open-at dirfd accepted".to_string());
+    }
+    if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/tmp/fs/a\0b") != Err(Errno::EINVAL) {
+        return Err("open-at NUL accepted".to_string());
+    }
+    if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/tmp//fs/byte") != Err(Errno::EINVAL) {
+        return Err("open-at empty component accepted".to_string());
+    }
+    let long = alloc::vec![b'a'; 4096];
+    if client.open_at(Handle::NONE, READ_ONLY, 0, &long) != Err(Errno::EINVAL) {
+        return Err("open-at overlong accepted".to_string());
+    }
+    println!("posix-fs: open-at ok");
     Ok(())
 }
 

@@ -21,7 +21,7 @@ use raven_usercopy::UserSlice;
 
 use crate::ipc::mount::MountControl;
 use crate::ipc::{
-    file_from_handle, protocol::Opcode, router, PendingRequest, RequestBinding,
+    file_from_handle, model, protocol::Opcode, registry, router, PendingRequest, RequestBinding,
 };
 use crate::process::handle::Object;
 use crate::process::{self, anchors, Process};
@@ -128,8 +128,90 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             out_len,
             output,
         ),
-        PathCtl::GetCwd { .. } | PathCtl::OpenAt { .. } => Err(Errno::ENOSYS),
+        PathCtl::OpenAt {
+            dir,
+            flags,
+            mode,
+            len,
+            path,
+        } => open_at(&caller, dir, flags, mode, len, path),
+        PathCtl::GetCwd { .. } => Err(Errno::ENOSYS),
     }
+}
+
+/// `OPEN_AT`: open an absolute byte path through a captured request buffer.
+///
+/// `dir` must be `Handle::NONE` in this cut and the path absolute; the directory-relative walk
+/// is the R05 cut. The kernel copies and validates the bytes (scheme split, no NUL, no empty
+/// component, component <= 255, path <= 4095), then captures the caller's buffer for the server.
+/// A restricted chroot is refused until the walk can resolve against the pinned root.
+fn open_at(
+    caller: &Arc<Process>,
+    dir: u32,
+    flags: u32,
+    mode: u32,
+    len: u32,
+    path: u64,
+) -> Result<usize, Errno> {
+    if dir != Handle::NONE.0 {
+        return Err(Errno::ENOSYS);
+    }
+    let length = usize::try_from(len).map_err(|_| Errno::EINVAL)?;
+    if length == 0 || length > 4095 {
+        return Err(Errno::EINVAL);
+    }
+    let mut bytes = alloc::vec![0u8; length];
+    copy_from_user(
+        &mut bytes,
+        UserSlice::new(path, u64::try_from(length).map_err(|_| Errno::EINVAL)?)?,
+    )?;
+    if bytes.contains(&0) || bytes.windows(2).any(|pair| pair == b"//") {
+        return Err(Errno::EINVAL);
+    }
+    let mut component = 0usize;
+    for byte in &bytes {
+        if *byte == b'/' {
+            component = 0;
+        } else {
+            component += 1;
+            if component > 255 {
+                return Err(Errno::ENAMETOOLONG);
+            }
+        }
+    }
+    let slash = bytes.iter().position(|byte| *byte == b'/');
+    let colon = bytes.iter().position(|byte| *byte == b':');
+    let (scheme, suffix_offset) = match colon {
+        Some(colon) if slash.is_none_or(|slash| colon < slash) => {
+            (&bytes[..colon], colon + 1)
+        }
+        _ => (b"file".as_slice(), 0),
+    };
+    if scheme.is_empty() || !scheme.is_ascii() {
+        return Err(Errno::EINVAL);
+    }
+    let scheme = core::str::from_utf8(scheme).map_err(|_| Errno::EINVAL)?;
+    if !model::valid_scheme_name(scheme) {
+        return Err(Errno::EINVAL);
+    }
+    let suffix = &bytes[suffix_offset..];
+    if matches!(scheme, "file" | "vfs") && !suffix.starts_with(b"/") {
+        // A relative path needs the pinned cwd walk.
+        return Err(Errno::ENOSYS);
+    }
+    let root = caller.root.lock().clone();
+    if root != "/" {
+        // A restricted root needs the pinned-root walk; do not resolve a byte path against a
+        // string prefix.
+        return Err(Errno::ENOSYS);
+    }
+    let server = registry::lookup(caller, scheme)?;
+    let suffix_address = path
+        .checked_add(u64::try_from(suffix_offset).map_err(|_| Errno::EINVAL)?)
+        .ok_or(Errno::EINVAL)?;
+    let suffix_len = u64::try_from(length - suffix_offset).map_err(|_| Errno::EINVAL)?;
+    let handle = router::open_bytes(caller, server, suffix_address, suffix_len, flags, mode)?;
+    Ok(handle.0 as usize)
 }
 
 /// Validate a live, writable parent request served by `caller`.

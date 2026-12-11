@@ -200,6 +200,21 @@ pub trait Handler {
         Err(Errno::ENOSYS.into())
     }
 
+    /// Open a byte path; the default requires UTF-8 and defers to [`Handler::open_with`].
+    ///
+    /// The R05 broker overrides this to resolve non-UTF-8 components. A captured OPEN carries
+    /// the exact bytes in the request buffer; the inline path is used only for legacy callers.
+    fn open_bytes(
+        &mut self,
+        path: &[u8],
+        flags: OpenFlags,
+        mode: u32,
+        ctx: &Ctx,
+    ) -> HandlerResult<Opened> {
+        let path = core::str::from_utf8(path).map_err(|_| Errno::EINVAL)?;
+        self.open_with(path, flags, mode, ctx)
+    }
+
     /// Open `path` with validated K66 open flags and the create mode.
     ///
     /// `mode` is the requested creation mode from the `Open` packet when
@@ -543,12 +558,15 @@ impl<K: Kernel> Server<K> {
             Opcode::from_u16(request.opcode).ok_or_else(|| HandlerError::from(Errno::EPROTO))?;
         match opcode {
             Opcode::Open => {
-                let path = core::str::from_utf8(request.path_bytes())
-                    .map_err(|_| HandlerError::from(Errno::EINVAL))?;
                 let flags = OpenFlags::from_wire(request.flags)
                     .map_err(|_| HandlerError::from(Errno::EINVAL))?;
                 let mode = request.mode;
-                match handler.open_with(path, flags, mode, ctx)? {
+                let path_bytes = if request.buffer_len > 0 {
+                    request_buffer(&request)?
+                } else {
+                    request.path_bytes()
+                };
+                match handler.open_bytes(path_bytes, flags, mode, ctx)? {
                     Opened::File(id) => self
                         .send_response(ctx.request, request, Reply::ok().cookie(id))
                         .map_err(HandlerError::from),

@@ -30,6 +30,7 @@ struct State {
     fsnode_calls: Vec<(Handle, Handle, Vec<u8>)>,
     fsnode_response: Vec<u8>,
     set_cwd_calls: Vec<Handle>,
+    open_at_calls: Vec<(Handle, u32, u32, Vec<u8>)>,
     mount_controls: Vec<(Handle, u64)>,
     bind_calls: Vec<(Handle, Handle, Handle, u32)>,
     mount_closed: Vec<Handle>,
@@ -54,6 +55,7 @@ impl Default for State {
             fsnode_calls: Vec::new(),
             fsnode_response: Vec::new(),
             set_cwd_calls: Vec::new(),
+            open_at_calls: Vec::new(),
             mount_controls: Vec::new(),
             bind_calls: Vec::new(),
             mount_closed: Vec::new(),
@@ -156,6 +158,11 @@ impl FakeKernel {
         self.state.lock().fsnode_response = data.to_vec();
     }
 
+    /// `(dir, flags, mode, path)` records from `OPEN_AT`.
+    pub fn open_at_calls(&self) -> Vec<(Handle, u32, u32, Vec<u8>)> {
+        self.state.lock().open_at_calls.clone()
+    }
+
     /// `(handle, id)` pairs returned by `MOUNT_CTL` kind 1.
     pub fn mount_controls(&self) -> Vec<(Handle, u64)> {
         self.state.lock().mount_controls.clone()
@@ -240,6 +247,20 @@ impl Kernel for FakeKernel {
         let length = state.call_response.len().min(response.len());
         response[..length].copy_from_slice(&state.call_response[..length]);
         Ok(length)
+    }
+
+    fn open_at(
+        &self,
+        dir: Handle,
+        flags: u32,
+        mode: u32,
+        path: &[u8],
+    ) -> Result<Handle, Errno> {
+        self.state
+            .lock()
+            .open_at_calls
+            .push((dir, flags, mode, path.to_vec()));
+        Ok(Handle(200))
     }
 
     fn mount_ctl_create(&self, _target: Handle) -> Result<(Handle, u64), Errno> {

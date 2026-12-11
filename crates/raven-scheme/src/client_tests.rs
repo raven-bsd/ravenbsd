@@ -125,6 +125,21 @@ fn fsnode_forwards_the_parent_target_and_request_bytes() {
 }
 
 #[test]
+fn open_at_passes_the_exact_bytes_and_flags() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    let path = b"file:/tmp/non-utf8-\xff";
+    assert_eq!(
+        client.open_at(Handle::NONE, 1, 0, path).unwrap(),
+        Handle(200)
+    );
+    assert_eq!(
+        kernel.open_at_calls(),
+        vec![(Handle::NONE, 1, 0, path.to_vec())]
+    );
+}
+
+#[test]
 fn mount_control_and_bind_round_trip_the_exact_handles() {
     let kernel = FakeKernel::new();
     let client = Client::with_kernel(kernel.clone());

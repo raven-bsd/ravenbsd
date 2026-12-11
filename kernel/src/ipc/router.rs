@@ -23,7 +23,8 @@ use crate::usercopy::{copy_from_user, copy_to_user};
 use super::capture::{self, Direction};
 use super::model;
 use super::protocol::{
-    self, OFFSET_EXPLICIT, Opcode, PACKET_SIZE, REPLY_HANDLE, SchemePacket, attachment_rights,
+    self, MAX_TRANSFER, OFFSET_EXPLICIT, Opcode, PACKET_SIZE, REPLY_HANDLE, SchemePacket,
+    attachment_rights,
 };
 use super::{PendingRequest, RequestBuffers, SchemeFile};
 use super::{next_file_id, next_request_id, registry};
@@ -244,6 +245,96 @@ pub fn open(
         Err(error) => {
             // The OPEN may have reached the server before the wait failed; send one CLOSE so a
             // description the client cannot see is not leaked. An unknown id is harmless.
+            let _ = crate::event::close_handle(caller, handle);
+            Err(error)
+        }
+    }
+}
+
+/// Open a byte path delivered as a captured request buffer.
+///
+/// The kernel validates the bytes and captures them into the server exactly like a `READ`
+/// buffer; `Opcode::Open` with a nonzero `buffer_len` tells the server to read the path from the
+/// capture instead of the 256-byte inline field. This is the R05 byte-path transport; the
+/// directory-relative walk is still staged.
+pub fn open_bytes(
+    caller: &Arc<Process>,
+    server: Arc<Process>,
+    path_address: u64,
+    path_len: u64,
+    flags: u32,
+    mode: u32,
+) -> Result<Handle, Errno> {
+    if flags & !WIRE_OPEN_MASK != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if path_len == 0 || path_len > MAX_TRANSFER {
+        return Err(Errno::EINVAL);
+    }
+    let rights = model::open_rights(flags & WIRE_OPEN_ACCESS)
+        .ok_or(Errno::EINVAL)?
+        .union(Rights::TRANSFER);
+    let file = Arc::new(SchemeFile {
+        id: next_file_id(),
+        server: Arc::clone(&server),
+        server_cookie: AtomicU64::new(0),
+        server_refs: AtomicU32::new(1),
+        has_flock: AtomicBool::new(false),
+    });
+    let handle = caller
+        .handles
+        .lock()
+        .insert(Object::SchemeFile(Arc::clone(&file)), rights)?;
+    let capture = match capture::create(
+        caller,
+        &server,
+        path_address,
+        path_len,
+        Direction::Input,
+    ) {
+        Ok(capture) => capture,
+        Err(error) => {
+            file.server_refs.store(0, Ordering::Release);
+            let _ = crate::event::close_handle(caller, handle);
+            return Err(error);
+        }
+    };
+    let mut packet = SchemePacket::request(Opcode::Open, next_request_id(), file.id);
+    packet.trace_id = current_trace_id();
+    packet.flags = flags as u16;
+    packet.mode = mode & raven_abi::types::umask::ALLPERMS;
+    packet.buffer_len = path_len;
+    let request = PendingRequest::new(
+        Arc::clone(caller),
+        server,
+        Some(Arc::clone(&file)),
+        Opcode::Open,
+        packet,
+        RequestBuffers {
+            buffer: Some(capture),
+            response: None,
+        },
+    );
+    let result = submit(&request).and_then(|_| wait(caller, &request));
+    match result {
+        Ok((0, _)) => {
+            let response = *request.response.lock();
+            if response.flags & REPLY_HANDLE != 0 && response.attach_count == 1 {
+                let attached = Handle(response.attach[0].handle);
+                file.server_refs.store(0, Ordering::Release);
+                let _ = crate::event::close_handle(caller, handle);
+                return Ok(attached);
+            }
+            file.server_cookie
+                .store(response.server_cookie, Ordering::Release);
+            Ok(handle)
+        }
+        Ok((status, _)) => {
+            file.server_refs.store(0, Ordering::Release);
+            let _ = crate::event::close_handle(caller, handle);
+            Err(status_errno(status))
+        }
+        Err(error) => {
             let _ = crate::event::close_handle(caller, handle);
             Err(error)
         }
