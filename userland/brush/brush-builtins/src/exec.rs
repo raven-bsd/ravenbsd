@@ -49,6 +49,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             return Ok(ExecutionResult::success());
         }
 
+        eprintln!(
+            "EXEC-DEBUG entry subshell={} args={:?}",
+            context.shell.is_subshell(),
+            self.args
+        );
         // If we know we're already running in a subshell, then `exec`ing is actually
         // unsafe, since it would also replace the *parent* shell instance. We instead
         // delegate to the `command` builtin to perform the execution, with an expectation
@@ -64,6 +69,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
                 self.args[0].clone(),
                 self.args.iter().map(brush_core::CommandArg::from),
             );
+            eprintln!("EXEC-DEBUG child-subshell args={:?}", self.args);
             let spawned = cmd.execute().await?;
             let waited = spawned.wait().await?;
             return Ok(waited.into());
@@ -94,6 +100,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
 
         let exec_error = context.shell.process_launcher().exec(request);
 
+        eprintln!(
+            "EXEC-DEBUG direct-failed kind={:?} raw={:?}",
+            exec_error.kind(),
+            exec_error.raw_os_error()
+        );
         if exec_error.kind() == std::io::ErrorKind::NotFound {
             return Ok(ExecutionExitCode::NotFound.into());
         }
@@ -108,6 +119,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             self.args[0].clone(),
             self.args.iter().map(brush_core::CommandArg::from),
         );
+        eprintln!("EXEC-DEBUG child-fallback args={:?}", self.args);
         let spawned = cmd.execute().await?;
         let waited = spawned.wait().await?;
         let result: ExecutionResult = waited.into();
