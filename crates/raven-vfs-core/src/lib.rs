@@ -17,6 +17,8 @@
 
 extern crate alloc;
 
+pub mod lanes;
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

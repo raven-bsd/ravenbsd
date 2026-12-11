@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF08: one provider lane is held in a page read while unrelated initfs/ramfs
+# traffic and a second request on the blocked provider queue independently.
+# `-cpu max` supplies a qualified RDRAND entropy source for child spawns.
+
+name = "service-isolation"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/vfs-isolation-service/build.sh"]
+initfs = "build/fixtures/vfs-isolation-service/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vf08-isolation: services ready$'
+
+[[expect]]
+regex = '^vf08-isolation: pagein held$'
+
+[[expect]]
+regex = '^vf08-isolation: unrelated mounts ok$'
+
+[[expect]]
+regex = '^vf08-isolation: owner death queued$'
+
+[[expect]]
+regex = '^vf08-isolation: saturation eagain=[1-9][0-9]* done=[0-8] slow=1 other=0$'
+
+[[expect]]
+regex = '^vf08-vfsd: lanes submit=[0-9]+ admit=[0-9]+ complete=[0-9]+ reject=[0-9]+ pagein=[0-9]+ pageout=[0-9]+ joins=[0-9]+ waiting=1$'
+
+[[expect]]
+regex = '^vf08-isolation: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vf08-isolation: fail'

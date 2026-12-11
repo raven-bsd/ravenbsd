@@ -93,8 +93,10 @@ fn component_prefixes_keep_non_utf8_bytes() {
 
 #[test]
 fn fifo_stat_is_detected() {
-    let mut stat = Stat::default();
-    stat.mode = S_IFIFO | 0o600;
+    let mut stat = Stat {
+        mode: S_IFIFO | 0o600,
+        ..Stat::default()
+    };
     assert!(is_fifo(stat));
     stat.mode = raven_proto_fs::S_IFREG | 0o600;
     assert!(!is_fifo(stat));
