@@ -129,8 +129,7 @@ impl<D: BlockIo> Ufs<D> {
             FileType::Regular | FileType::Symlink => self.truncate(ino, 0)?,
             _ => {}
         }
-        let _ = inode.mode;
-        Ok(())
+        self.free_inode(ino, inode.mode)
     }
 
     /// Whether `ino` is an allocated inode with no directory links left.
@@ -145,9 +144,6 @@ impl<D: BlockIo> Ufs<D> {
         inode: &mut Inode,
         size: u64,
     ) -> Result<(), UfsError> {
-        if size != inode.size {
-            return Ok(());
-        }
         let now = self.next_time();
         inode.mtime = Timespec { sec: now, nsec: 0 };
         inode.ctime = inode.mtime;
@@ -185,7 +181,10 @@ impl<D: BlockIo> Ufs<D> {
             {
                 // Zero the bytes between the new EOF and the retained fragment end so a
                 // later grow cannot expose stale data.
-                let buffer = self.read_frags(addr, new_alloc)?;
+                let mut buffer = self.read_frags(addr, new_alloc)?;
+                for byte in &mut buffer[new_off as usize..] {
+                    *byte = 0;
+                }
                 self.write_frags(addr, &buffer)?;
                 if new_alloc < old_alloc {
                     tail_free = Some((
