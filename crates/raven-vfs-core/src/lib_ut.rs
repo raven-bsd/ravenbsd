@@ -499,3 +499,29 @@ fn replacing_the_root_keeps_the_other_mount_ids() {
         "the published table is not mutated"
     );
 }
+
+#[test]
+fn an_open_lease_blocks_unmount_until_the_last_release() {
+    let mut table = MountTable::new();
+    table.mount("/", "initfs:").expect("root");
+    let tmp = table.mount("/tmp", "ramfs:").expect("tmp");
+    table.acquire_lease(tmp);
+    table.acquire_lease(tmp);
+    assert_eq!(table.lease_count(tmp), 2);
+    assert_eq!(table.umount("/tmp", 0), Err(Errno::EBUSY));
+    table.release_lease(tmp);
+    assert_eq!(table.umount("/tmp", 0), Err(Errno::EBUSY));
+    table.release_lease(tmp);
+    assert_eq!(table.lease_count(tmp), 0);
+    assert_eq!(table.umount("/tmp", 0), Ok(()));
+}
+
+#[test]
+fn a_pivot_transfers_the_root_lease_count() {
+    let mut table = MountTable::new();
+    let root = table.mount("/", "initfs:").expect("root");
+    table.acquire_lease(root);
+    let new_root = table.replace_root("ufs:").expect("pivot");
+    assert_eq!(table.lease_count(new_root), 1);
+    assert_eq!(table.lease_count(root), 0);
+}

@@ -104,6 +104,8 @@ mod program {
 
     struct Proxy {
         target: Handle,
+        /// Mount id this description was opened under; released on the last close.
+        mount: u32,
         path: String,
         /// The caller's process root captured at open time; path CALLs must stay under it.
         root: String,
@@ -1225,6 +1227,7 @@ fn copy_read(
             let id = self.opens.insert(
                 Proxy {
                     target,
+                    mount: mount_id,
                     root_listing,
                     path,
                     root,
@@ -1233,6 +1236,7 @@ fn copy_read(
                 },
                 flags,
             )?;
+            self.table.acquire_lease(mount_id);
             if self.trace {
                 println!(
                     "vfsd-trace: open id={id} path={} target={} trace={} req={}",
@@ -1446,6 +1450,7 @@ fn copy_read(
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
             if let Some(proxy) = self.opens.close(file)? {
+                self.table.release_lease(proxy.mount);
                 let target = proxy.target;
                 let _ = Client::new().close(target);
                 // FreeBSD `vn_mmap`: the mapping owns the vnode reference and vm_object, so the

@@ -54,6 +54,8 @@ pub struct Mount {
 #[derive(Clone, Debug)]
 pub struct MountTable {
     mounts: BTreeMap<u32, Mount>,
+    /// Live OFD/anchor leases per mount id.
+    leases: BTreeMap<u32, u32>,
     next_id: u32,
 }
 
@@ -68,6 +70,7 @@ impl MountTable {
     pub const fn new() -> Self {
         Self {
             mounts: BTreeMap::new(),
+            leases: BTreeMap::new(),
             next_id: 1,
         }
     }
@@ -108,6 +111,27 @@ impl MountTable {
         Ok(DEFAULT_MOUNTS.len())
     }
 
+    /// Acquire one lease on `id` (an OFD or a pinned anchor).
+    pub fn acquire_lease(&mut self, id: u32) {
+        let count = self.leases.entry(id).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
+    /// Release one lease on `id`.
+    pub fn release_lease(&mut self, id: u32) {
+        if let Some(count) = self.leases.get_mut(&id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.leases.remove(&id);
+            }
+        }
+    }
+
+    /// Live leases on `id`.
+    pub fn lease_count(&self, id: u32) -> u32 {
+        self.leases.get(&id).copied().unwrap_or(0)
+    }
+
     /// Replace the root mount, keeping every non-root mount and its id.
     ///
     /// A pivot is a routing change, not a new table: held descriptors keep the mount id they
@@ -121,6 +145,9 @@ impl MountTable {
             .mounts
             .iter()
             .find_map(|(id, mount)| (mount.path == "/").then_some(*id));
+        let previous_leases = previous
+            .and_then(|id| self.leases.remove(&id))
+            .unwrap_or(0);
         if let Some(id) = previous {
             self.mounts.remove(&id);
         }
@@ -134,6 +161,9 @@ impl MountTable {
                 scheme: scheme.to_string(),
             },
         );
+        if previous_leases != 0 {
+            self.leases.insert(id, previous_leases);
+        }
         Ok(id)
     }
 
@@ -154,10 +184,11 @@ impl MountTable {
         if path == "/" && self.mounts.len() > 1 {
             return Err(Errno::EBUSY);
         }
-        if open_files != 0 {
+        if open_files != 0 || self.lease_count(id) != 0 {
             return Err(Errno::EBUSY);
         }
         self.mounts.remove(&id);
+        self.leases.remove(&id);
         Ok(())
     }
 

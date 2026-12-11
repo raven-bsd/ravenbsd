@@ -114,6 +114,21 @@ mod program {
             Err(Errno::ENOENT) => {}
             _ => return Err("unmounted path still resolves".to_string()),
         }
+
+        // VF-12: an open description is a live mount lease; unmount must stay EBUSY until the
+        // last close.
+        let leaser = open(&client, "file:/tmp/lease", WRITE | CREATE)?;
+        client
+            .write(leaser, 0, b"lease")
+            .map_err(|error| alloc::format!("lease write: {}", error.description()))?;
+        match raven_rt::fs::umount("/tmp") {
+            Err(Errno::EBUSY) => {}
+            _ => return Err("umount with an open lease did not return EBUSY".to_string()),
+        }
+        let _ = client.close(leaser);
+        raven_rt::fs::umount("/tmp")
+            .map_err(|error| alloc::format!("lease umount: {}", error.description()))?;
+        raven_rt::println!("vfsd: umount-busy ok");
         Ok(())
     }
 
