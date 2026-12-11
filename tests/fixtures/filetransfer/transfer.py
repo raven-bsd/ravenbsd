@@ -207,6 +207,17 @@ def prove(serial, port, known_hosts, env, work, out):
     results = {}
     serial_send(
         serial,
+        "( /bin/brush -c \"exec sh -c 'echo BRUSH-EXEC-OK'\"; "
+        "echo BRUSH-EXEC-RC-$? )",
+    )
+    serial.expect(r"(?m)^BRUSH-EXEC-RC-[0-9]+\r*$", 30)
+    brush_exec_match = re.search(r"BRUSH-EXEC-RC-([0-9]+)", serial.after or "")
+    results["brush_exec_serial"] = {
+        "exit": int(brush_exec_match.group(1)) if brush_exec_match else -1,
+        "output": (serial.before or "")[-200:],
+    }
+    serial_send(
+        serial,
         "echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY test' | "
         "/bin/sh -c 'cd; umask 077; mkdir -p .ssh && "
         "{ [ -z `tail -1c .ssh/authorized_keys 2>/dev/null` ] || "
