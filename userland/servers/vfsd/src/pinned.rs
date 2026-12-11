@@ -10,7 +10,10 @@
 //! restricted root are left to the legacy walker until the corresponding pinned expansion is
 //! implemented.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use raven_abi::types::Handle;
@@ -44,6 +47,22 @@ pub(crate) struct PinnedOpen {
     pub children: usize,
     /// Provider reference of the final node (for the cwd reverse walk).
     pub reference: u64,
+}
+
+/// Deterministic test barrier for the final-binding race.
+///
+/// `path` is the vfsd-visible path whose `PATH_FINAL` pauses after the final `CHILD`. `ready` and
+/// `go` are provider scheme paths (`ramfs:/...`) that both sides open directly, so the handshake
+/// never goes back through vfsd while it is paused.
+pub(crate) struct Barrier {
+    /// vfsd path that triggers the barrier.
+    pub path: Vec<u8>,
+    /// Provider path of the ready flag written by vfsd.
+    pub ready: String,
+    /// Provider path of the release flag written by the peer.
+    pub go: String,
+    /// The barrier arms once; later calls on the path proceed normally.
+    pub used: AtomicBool,
 }
 
 /// Open `path` through the pinned provider operations, or return `None` for the legacy walker.
@@ -993,6 +1012,7 @@ pub(crate) fn path_final(
     root_ref: u64,
     allow_missing: bool,
     follow: bool,
+    barrier: Option<&Barrier>,
 ) -> Result<Option<usize>, Errno> {
     let client = Client::new();
     let Some(first) = resolve_target(
@@ -1009,6 +1029,12 @@ pub(crate) fn path_final(
     else {
         return Ok(None);
     };
+    if let Some(barrier) = barrier
+        && barrier.path == path
+        && !barrier.used.swap(true, Ordering::AcqRel)
+    {
+        barrier_wait(barrier)?;
+    }
     let record = FsNode::PathFinal {
         parent: first.parent,
         expected: first.reference,
@@ -1249,6 +1275,27 @@ fn resolve_target(
         }
         dir = child.reference;
     }
+}
+
+fn barrier_wait(barrier: &Barrier) -> Result<(), Errno> {
+    let client = Client::new();
+    println!("vfsd: barrier ready path_len={}", barrier.path.len());
+    let ready = client.open(&barrier.ready, 2 | 4 | 16)?;
+    client.write(ready, 0, b"1")?;
+    client.close(ready)?;
+    for _ in 0..4000 {
+        if let Ok(go) = client.open(&barrier.go, 1) {
+            let mut flag = [0u8; 1];
+            let read = client.pread(go, 0, &mut flag).unwrap_or(0);
+            let _ = client.close(go);
+            if read == 1 && flag[0] == b'1' {
+                println!("vfsd: barrier released");
+                return Ok(());
+            }
+        }
+        let _ = raven_rt::nanosleep(1_000_000);
+    }
+    Err(Errno::EIO)
 }
 
 fn send_path_final(

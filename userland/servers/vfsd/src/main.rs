@@ -150,10 +150,16 @@ mod program {
         pending_closes: Vec<Handle>,
         /// Cached provider root and mount control per mount id for the pinned walker.
         pinned_roots: alloc::collections::BTreeMap<u32, crate::pinned::ProviderRoot>,
+        /// Deterministic qtest barrier for the final-binding race.
+        barrier: Option<crate::pinned::Barrier>,
     }
 
     impl VfsHandler {
-        fn new(table: MountTable, trace: bool) -> Self {
+        fn new(
+            table: MountTable,
+            trace: bool,
+            barrier: Option<crate::pinned::Barrier>,
+        ) -> Self {
             Self {
                 table,
                 opens: OpenTable::new(),
@@ -167,6 +173,7 @@ mod program {
                 diag_len: 0,
                 pending_closes: Vec::new(),
                 pinned_roots: alloc::collections::BTreeMap::new(),
+                barrier,
             }
         }
 
@@ -2224,7 +2231,8 @@ fn copy_read(
                             response,
                             path_root,
                             false,
-                            false)? {
+                            false,
+                            self.barrier.as_ref())? {
                             Some(written) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2354,7 +2362,8 @@ fn copy_read(
                             response,
                             path_root,
                             false,
-                            true) {
+                            true,
+                            self.barrier.as_ref()) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", path.len());
                                 return Ok(written);
@@ -2402,7 +2411,8 @@ fn copy_read(
                             response,
                             path_root,
                             false,
-                            false) {
+                            false,
+                            self.barrier.as_ref()) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2456,7 +2466,8 @@ fn copy_read(
                             response,
                             path_root,
                             false,
-                            follow) {
+                            follow,
+                            self.barrier.as_ref()) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2518,7 +2529,8 @@ fn copy_read(
                                     | Call::Mkfifo { .. }
                                     | Call::Mknod { .. }
                             ),
-                            false) {
+                            false,
+                            self.barrier.as_ref()) {
                             Ok(Some(written)) => {
                                 println!("vfsd: path-final path_len={}", resolved.len());
                                 return Ok(written);
@@ -2698,7 +2710,20 @@ fn copy_read(
                 return 4;
             }
         };
-        let mut handler = VfsHandler::new(table, trace);
+        let barrier = match (
+            args.env_get("VFSD_BARRIER_PATH"),
+            args.env_get("VFSD_BARRIER_READY"),
+            args.env_get("VFSD_BARRIER_GO"),
+        ) {
+            (Some(path), Some(ready), Some(go)) => Some(crate::pinned::Barrier {
+                path: path.as_bytes().to_vec(),
+                ready: ready.to_string(),
+                go: go.to_string(),
+                used: core::sync::atomic::AtomicBool::new(false),
+            }),
+            _ => None,
+        };
+        let mut handler = VfsHandler::new(table, trace, barrier);
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;
