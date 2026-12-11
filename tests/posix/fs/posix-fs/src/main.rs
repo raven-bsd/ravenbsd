@@ -167,6 +167,7 @@ struct NodeForwarder {
     client: Client,
     target: Option<Handle>,
     mount: Option<(Handle, u64)>,
+    forward_call_checked: bool,
 }
 
 impl Handler for NodeForwarder {
@@ -234,6 +235,23 @@ impl Handler for NodeForwarder {
         }
         self.client.bind_ofd(ctx.request, mount, target, 0)?;
         let written = self.client.fsnode(ctx.request, target, request, response)?;
+        if !self.forward_call_checked {
+            self.forward_call_checked = true;
+            let statfs = CallRequest::new(Call::Statfs);
+            let mut encoded = [0u8; 64];
+            let length = statfs
+                .encode(&mut encoded)
+                .map_err(|_| Errno::EPROTO)?;
+            let mut reply = [0u8; 64];
+            let reply_len =
+                self.client
+                    .forward_call(ctx.request, target, &encoded[..length], &mut reply)?;
+            match CallResponse::decode(statfs.op(), &reply[..reply_len]) {
+                Ok(CallResponse::StatFs { status: 0, .. }) => {}
+                _ => return Err(Errno::EPROTO.into()),
+            }
+            println!("posix-fs: forward-call ok");
+        }
         // Negative check: the live binding keeps close-if-idle busy.
         if self.client.mount_ctl_close(mount) != Err(Errno::EBUSY) {
             raven_rt::println!("fsnode: negative close-busy");
@@ -248,6 +266,7 @@ fn node_server(_arg: usize) {
         client: Client::new(),
         target: None,
         mount: None,
+        forward_call_checked: false,
     };
     let Ok(mut server) = Server::register("fsnode") else {
         return;

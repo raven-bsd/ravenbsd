@@ -273,10 +273,36 @@ pub(crate) fn fsnode(
     request: &[u8],
     response: &mut [u8],
 ) -> Result<usize, Errno> {
+    forward(parent, target, raven_proto_fs::fsnode::OP_FSNODE, request, response)
+}
+
+/// Submit one ordinary `CALL` under the live parent's caller stamp.
+pub(crate) fn forward_call(
+    parent: Handle,
+    target: Handle,
+    request: &[u8],
+    response: &mut [u8],
+) -> Result<usize, Errno> {
+    forward(
+        parent,
+        target,
+        raven_ipc::protocol::Opcode::Call as u16,
+        request,
+        response,
+    )
+}
+
+fn forward(
+    parent: Handle,
+    target: Handle,
+    operation: u16,
+    request: &[u8],
+    response: &mut [u8],
+) -> Result<usize, Errno> {
     let record = PathCtl::Forward {
         parent_request: parent.0,
         target: target.0,
-        operation: raven_proto_fs::fsnode::OP_FSNODE,
+        operation,
         flags: 0,
         len: u32::try_from(request.len()).map_err(|_| Errno::EINVAL)?,
         input: request.as_ptr() as u64,

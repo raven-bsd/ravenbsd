@@ -21,7 +21,8 @@ use raven_usercopy::UserSlice;
 
 use crate::ipc::mount::MountControl;
 use crate::ipc::{
-    file_from_handle, model, protocol::Opcode, registry, router, PendingRequest, RequestBinding,
+    file_from_handle, model, protocol::{MAX_TRANSFER, Opcode}, registry, router, PendingRequest,
+    RequestBinding,
 };
 use crate::process::handle::Object;
 use crate::process::{self, anchors, Process};
@@ -380,17 +381,27 @@ fn forward(
     out_len: u32,
     output: u64,
 ) -> Result<usize, Errno> {
-    if operation != OP_FSNODE {
-        return Err(Errno::ENOSYS);
-    }
     let input_len = usize::try_from(len).map_err(|_| Errno::EINVAL)?;
     let output_len = usize::try_from(out_len).map_err(|_| Errno::EINVAL)?;
-    if input_len == 0
-        || input_len > MAX_FSNODE_INPUT
-        || output_len < MIN_FSNODE_RESPONSE
-        || output_len > MAX_FSNODE_RESPONSE
-    {
-        return Err(Errno::EINVAL);
+    match operation {
+        OP_FSNODE => {
+            if input_len == 0
+                || input_len > MAX_FSNODE_INPUT
+                || output_len < MIN_FSNODE_RESPONSE
+                || output_len > MAX_FSNODE_RESPONSE
+            {
+                return Err(Errno::EINVAL);
+            }
+        }
+        value if value == Opcode::Call as u16 => {
+            if input_len == 0
+                || u64::from(len) > MAX_TRANSFER
+                || u64::from(out_len) > MAX_TRANSFER
+            {
+                return Err(Errno::EINVAL);
+            }
+        }
+        _ => return Err(Errno::ENOSYS),
     }
     let parent = live_parent(caller, parent_request)?;
     let file = file_from_handle(caller, Handle(target), Rights::NONE)?;
@@ -403,13 +414,25 @@ fn forward(
             return Err(Errno::EPERM);
         }
     }
-    router::fsnode(
-        caller,
-        &file,
-        &parent,
-        input,
-        u64::from(len),
-        output,
-        u64::from(out_len),
-    )
+    if operation == OP_FSNODE {
+        router::fsnode(
+            caller,
+            &file,
+            &parent,
+            input,
+            u64::from(len),
+            output,
+            u64::from(out_len),
+        )
+    } else {
+        router::forward_call(
+            caller,
+            &file,
+            &parent,
+            input,
+            u64::from(len),
+            output,
+            u64::from(out_len),
+        )
+    }
 }

@@ -28,6 +28,7 @@ struct State {
     write_data: Vec<u8>,
     call_response: Vec<u8>,
     fsnode_calls: Vec<(Handle, Handle, Vec<u8>)>,
+    forward_calls: Vec<(Handle, Handle, Vec<u8>)>,
     fsnode_response: Vec<u8>,
     set_cwd_calls: Vec<Handle>,
     open_at_calls: Vec<(Handle, u32, u32, Vec<u8>)>,
@@ -53,6 +54,7 @@ impl Default for State {
             write_data: Vec::new(),
             call_response: Vec::new(),
             fsnode_calls: Vec::new(),
+            forward_calls: Vec::new(),
             fsnode_response: Vec::new(),
             set_cwd_calls: Vec::new(),
             open_at_calls: Vec::new(),
@@ -183,6 +185,11 @@ impl FakeKernel {
         self.state.lock().mount_detached.clone()
     }
 
+    /// `(parent, target, request)` triples recorded by `FORWARD_CALL`.
+    pub fn forward_calls(&self) -> Vec<(Handle, Handle, Vec<u8>)> {
+        self.state.lock().forward_calls.clone()
+    }
+
     /// Handles recorded by `SET_CWD`.
     pub fn set_cwd_calls(&self) -> Vec<Handle> {
         self.state.lock().set_cwd_calls.clone()
@@ -244,6 +251,20 @@ impl Kernel for FakeKernel {
 
     fn call(&self, _file: Handle, _request: &[u8], response: &mut [u8]) -> Result<usize, Errno> {
         let state = self.state.lock();
+        let length = state.call_response.len().min(response.len());
+        response[..length].copy_from_slice(&state.call_response[..length]);
+        Ok(length)
+    }
+
+    fn forward_call(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let mut state = self.state.lock();
+        state.forward_calls.push((parent, target, request.to_vec()));
         let length = state.call_response.len().min(response.len());
         response[..length].copy_from_slice(&state.call_response[..length]);
         Ok(length)

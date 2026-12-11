@@ -121,6 +121,17 @@ impl<K: Kernel> Client<K> {
         self.kernel.set_cwd(dir)
     }
 
+    /// Send one ordinary `CALL` under the live parent request's stamp.
+    pub fn forward_call(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        self.kernel.forward_call(parent, target, request, response)
+    }
+
     /// Open a byte path through `VFS_PATH_CTL/OPEN_AT`.
     ///
     /// `dir` is `Handle::NONE` for an absolute path in this cut. The path bytes may contain

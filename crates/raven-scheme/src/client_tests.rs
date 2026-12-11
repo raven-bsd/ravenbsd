@@ -125,6 +125,25 @@ fn fsnode_forwards_the_parent_target_and_request_bytes() {
 }
 
 #[test]
+fn forward_call_carries_the_parent_and_request() {
+    let kernel = FakeKernel::new();
+    kernel.set_call_response(b"fchown-ok");
+    let client = Client::with_kernel(kernel.clone());
+    let mut response = [0u8; 16];
+    assert_eq!(
+        client
+            .forward_call(Handle(7), Handle(9), b"fchown", &mut response)
+            .unwrap(),
+        9
+    );
+    assert_eq!(&response[..9], b"fchown-ok");
+    assert_eq!(
+        kernel.forward_calls(),
+        vec![(Handle(7), Handle(9), b"fchown".to_vec())]
+    );
+}
+
+#[test]
 fn open_at_passes_the_exact_bytes_and_flags() {
     let kernel = FakeKernel::new();
     let client = Client::with_kernel(kernel.clone());

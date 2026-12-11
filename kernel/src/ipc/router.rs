@@ -710,6 +710,33 @@ pub fn fsnode(
     )
 }
 
+/// Submit one ordinary `CALL` under the live parent's caller stamp.
+///
+/// This is the VF-10 broker hop for metadata calls such as `Fchown`/`Futimens`: the child packet
+/// carries the authenticated parent stamp, and the caller has already validated the exact
+/// provider binding.
+pub fn forward_call(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    parent: &Arc<PendingRequest>,
+    request_address: u64,
+    request_len: u64,
+    response_address: u64,
+    response_len: u64,
+) -> Result<usize, Errno> {
+    let stamp = *parent.stamp.lock();
+    typed_call(
+        caller,
+        file,
+        Opcode::Call,
+        request_address,
+        request_len,
+        response_address,
+        response_len,
+        Some(stamp),
+    )
+}
+
 fn typed_call(
     caller: &Arc<Process>,
     file: &Arc<SchemeFile>,

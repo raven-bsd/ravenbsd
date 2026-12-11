@@ -91,6 +91,18 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Send one ordinary `CALL` under the live parent request's stamp.
+    fn forward_call(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let _ = (parent, target, request, response);
+        Err(Errno::ENOSYS)
+    }
+
     /// Open a byte path with `VFS_PATH_CTL/OPEN_AT`.
     ///
     /// `dir` is `Handle::NONE` for an absolute path in this cut; the directory-relative walk is
@@ -283,6 +295,16 @@ impl Kernel for RtKernel {
         path: &[u8],
     ) -> Result<Handle, Errno> {
         sys::open_at(dir, flags, mode, path)
+    }
+
+    fn forward_call(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        sys::forward_call(parent, target, request, response)
     }
 
     fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
