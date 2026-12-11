@@ -31,7 +31,7 @@ mod program {
 
     const TOOL: &str = "ps";
     const PROC_PID_INFO: usize = 0x3A;
-    const INFO_WORDS: usize = 41;
+    const INFO_WORDS: usize = 61;
 
     struct Console;
 
@@ -105,26 +105,46 @@ mod program {
         }
     }
 
-    fn posix_table() -> i32 {
+    fn posix_table(diag: bool) -> i32 {
         let mut rows = Vec::new();
         for pid in 1..=4096 {
             let Ok(words) = pid_info(pid) else {
                 continue;
             };
-            rows.push(ProcessRow {
-                pid: i32::try_from(words[0]).unwrap_or(pid),
-                ppid: i32::try_from(words[1]).unwrap_or(0),
-                uid: u32::try_from(words[4]).unwrap_or(0),
-                gid: u32::try_from(words[6]).unwrap_or(0),
-                cmd: command_name(&words),
-            });
+            rows.push(words);
+        }
+        if diag {
+            raven_rt::println!("PID PPID PGID SID STATE SYS PC WAIT INSYS CMD");
+            for words in &rows {
+                raven_rt::println!(
+                    "{} {} {} {} {} {:#x} {:#x} {:#x} {} {}",
+                    words[0],
+                    words[1],
+                    words[2],
+                    words[3],
+                    words[41],
+                    words[43],
+                    words[44],
+                    words[45],
+                    words[46],
+                    command_name(words)
+                );
+            }
+            return 0;
         }
         let mut console = Console;
         if format_posix_header(&mut console).is_err() {
             return 1;
         }
-        for row in &rows {
-            if format_posix_row(row, &mut console).is_err() {
+        for words in &rows {
+            let row = ProcessRow {
+                pid: i32::try_from(words[0]).unwrap_or(1),
+                ppid: i32::try_from(words[1]).unwrap_or(0),
+                uid: u32::try_from(words[4]).unwrap_or(0),
+                gid: u32::try_from(words[6]).unwrap_or(0),
+                cmd: command_name(words),
+            };
+            if format_posix_row(&row, &mut console).is_err() {
                 return 1;
             }
         }
@@ -210,7 +230,8 @@ mod program {
         match parse_args(args.iter().skip(1)) {
             Ok(Action::List) => list(false),
             Ok(Action::ListJson) => list(true),
-            Ok(Action::Posix) => posix_table(),
+            Ok(Action::Posix) => posix_table(false),
+            Ok(Action::PosixDiag) => posix_table(true),
             Ok(Action::Selftest) => selftest(),
             Err(error) => {
                 raven_rt::eprintln!("{error}");

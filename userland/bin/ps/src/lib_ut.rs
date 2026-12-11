@@ -165,3 +165,19 @@ fn posix_rows_format_as_space_separated_fields() {
     format_posix_header(&mut header).unwrap();
     assert_eq!(header, "PID PPID UID GID CMD\n");
 }
+
+#[test]
+fn diag_selects_the_diagnostic_table() {
+    assert_eq!(
+        parse_args(["--diag"].into_iter()),
+        Ok(Action::PosixDiag)
+    );
+    assert_eq!(
+        parse_args(["-e", "--diag"].into_iter()),
+        Ok(Action::PosixDiag)
+    );
+    assert_eq!(
+        parse_args(["--diag", "--json"].into_iter()),
+        Err(UsageError)
+    );
+}
