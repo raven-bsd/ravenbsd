@@ -145,6 +145,9 @@ impl<D: BlockIo> Ufs<D> {
         inode: &mut Inode,
         size: u64,
     ) -> Result<(), UfsError> {
+        if size != inode.size {
+            return Ok(());
+        }
         let now = self.next_time();
         inode.mtime = Timespec { sec: now, nsec: 0 };
         inode.ctime = inode.mtime;
