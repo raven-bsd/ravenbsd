@@ -1690,7 +1690,13 @@ fn copy_read(
                     }
                     Ok(result)
                 }
-                Call::Fchown { .. } => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
+                Call::Fchown { .. } => {
+                    // VF-10: the provider must see the client's authenticated IDs, not vfsd's.
+                    if let Some(handle) = request_handle {
+                        raven_scheme::server::delegate(handle)?;
+                    }
+                    Ok(proxy_call(&Client::new(), target, &decoded, response)?)
+                }
                 Call::Fallocate { .. } => {
                     let stat = Client::new().fstat(target)?;
                     if !creds.permitted(

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# R05 names contract: the vfsd probe resolves byte paths with pinned ROOT/CHILD/OPEN_FINAL,
+# 255-byte components and >256-byte paths, relative/absolute links, mount-root `..`, 32/33-link
+# bounds, exclusive create, nofollow, requires-dir, and non-root Fchown/Utimens authority.
+name = "vfs-contract-names"
+arch = "x86_64"
+profile = "vfsd-test"
+timeout_secs = 240
+pre = ["sh userland/servers/vfsd-probe/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfsd: names/resolve ok$'
+
+[[expect]]
+regex = '^vfsd: names/flags ok$'
+
+[[expect]]
+regex = '^vfsd: names/credentials ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: probe ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfsd: fail'

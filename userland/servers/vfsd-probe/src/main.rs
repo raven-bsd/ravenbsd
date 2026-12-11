@@ -16,7 +16,10 @@ mod program {
     use alloc::vec::Vec;
 
     use raven_abi::errno::Errno;
-    use raven_proto_fs::DirEntryIter;
+    use raven_abi::types::Handle;
+    use raven_proto_fs::{
+        Call, CallRequest, CallResponse, DirEntryIter,
+    };
     use raven_rt::entry;
     use raven_scheme::Client;
 
@@ -25,6 +28,9 @@ mod program {
     const READ: u32 = 1;
     const WRITE: u32 = 2;
     const CREATE: u32 = 4;
+    const EXCL: u32 = 8;
+    const DIRECTORY: u32 = 64;
+    const NOFOLLOW: u32 = 128;
 
     fn main(_args: raven_rt::Args) -> i32 {
         match run() {
@@ -198,6 +204,76 @@ mod program {
         }
         raven_rt::println!("vfsd: pinned-dotdot ok");
 
+        // names/resolve: 255-byte component / >256-byte path through the captured OPEN_AT,
+        // 256-byte component refused by the kernel, and 32/33-link expansion bounds.
+        let long = alloc::vec![b'a'; 255];
+        let mut long_path = b"file:/tmp/".to_vec();
+        long_path.extend_from_slice(&long);
+        let long_file = client
+            .open_at(Handle::NONE, WRITE | CREATE, 0o644, &long_path)
+            .map_err(|error| alloc::format!("long path open: {}", error.description()))?;
+        client
+            .write(long_file, 0, b"long")
+            .map_err(|error| alloc::format!("long path write: {}", error.description()))?;
+        let _ = client.close(long_file);
+        let too_long = alloc::vec![b'b'; 256];
+        let mut bad_path = b"file:/tmp/".to_vec();
+        bad_path.extend_from_slice(&too_long);
+        if client.open_at(Handle::NONE, WRITE | CREATE, 0o644, &bad_path)
+            != Err(Errno::ENAMETOOLONG)
+        {
+            return Err("256-byte component accepted".to_string());
+        }
+        for index in 0..32 {
+            let name = alloc::format!("/tmp/m{index}");
+            let target = if index == 31 {
+                String::from("/sbin/initfsd")
+            } else {
+                alloc::format!("m{}", index + 1)
+            };
+            raven_rt::fs::symlink(&name, &target)
+                .map_err(|error| alloc::format!("link m{index}: {}", error.description()))?;
+        }
+        let chained = open(&client, "file:/tmp/m0", READ)?;
+        let mut chain_magic = [0u8; 4];
+        let chain_len = client
+            .read(chained, 0, &mut chain_magic)
+            .map_err(|error| alloc::format!("chain read: {}", error.description()))?;
+        let _ = client.close(chained);
+        if &chain_magic[..chain_len] != b"\x7fELF" {
+            return Err("32-link chain did not resolve".to_string());
+        }
+        for index in 0..33 {
+            let name = alloc::format!("/tmp/l{index}");
+            let target = if index == 32 {
+                String::from("/sbin/initfsd")
+            } else {
+                alloc::format!("l{}", index + 1)
+            };
+            raven_rt::fs::symlink(&name, &target)
+                .map_err(|error| alloc::format!("link l{index}: {}", error.description()))?;
+        }
+        if client.open("file:/tmp/l0", READ) != Err(Errno::ELOOP) {
+            return Err("33-link chain was not ELOOP".to_string());
+        }
+        raven_rt::println!("vfsd: names/resolve ok");
+
+        // names/flags: exclusive create, nofollow, and requires-dir on a regular file.
+        let flag = open(&client, "file:/tmp/flag", WRITE | CREATE | EXCL)?;
+        let _ = client.close(flag);
+        if client.open("file:/tmp/flag", WRITE | CREATE | EXCL) != Err(Errno::EEXIST) {
+            return Err("exclusive create did not return EEXIST".to_string());
+        }
+        raven_rt::fs::symlink("/tmp/flag-link", "flag")
+            .map_err(|error| alloc::format!("flag link: {}", error.description()))?;
+        if client.open("file:/tmp/flag-link", READ | NOFOLLOW) != Err(Errno::ELOOP) {
+            return Err("nofollow link did not return ELOOP".to_string());
+        }
+        if client.open("file:/tmp/flag", READ | DIRECTORY) != Err(Errno::ENOTDIR) {
+            return Err("directory flag on file did not return ENOTDIR".to_string());
+        }
+        raven_rt::println!("vfsd: names/flags ok");
+
         // VF-12: an open description is a live mount lease; unmount must stay EBUSY until the
         // last close.
         let leaser = open(&client, "file:/tmp/lease", WRITE | CREATE)?;
@@ -212,7 +288,60 @@ mod program {
         raven_rt::fs::umount("/tmp")
             .map_err(|error| alloc::format!("lease umount: {}", error.description()))?;
         raven_rt::println!("vfsd: umount-busy ok");
+        // VF-10: a non-root client cannot chown a root-owned file through the broker. The
+        // Fchown request must carry this process's authenticated IDs, not vfsd's. Re-mount a
+        // fresh tmpfs after the lease test, then drop uid; no root operation follows.
+        raven_rt::fs::mount("/tmp", "tmpfs:")
+            .map_err(|error| alloc::format!("cred mount: {}", error.description()))?;
+        write_file(&client, "file:/tmp/cred-root", b"root")?;
+        raven_rt::proc::setresuid(1000)
+            .map_err(|error| alloc::format!("setresuid: {}", error.description()))?;
+        write_file(&client, "file:/tmp/cred-user", b"user")?;
+        let root_file = open(&client, "file:/tmp/cred-root", READ)?;
+        let denied = call_status(
+            &client,
+            root_file,
+            Call::Fchown {
+                uid: 1000,
+                gid: u32::MAX,
+            },
+        );
+        let _ = client.close(root_file);
+        if !matches!(denied, Err(Errno::EPERM) | Err(Errno::EACCES)) {
+            return Err(alloc::format!("non-root chown result: {denied:?}"));
+        }
+        let user_file = open(&client, "file:/tmp/cred-user", READ | WRITE)?;
+        call_status(
+            &client,
+            user_file,
+            Call::Fchown {
+                uid: u32::MAX,
+                gid: u32::MAX,
+            },
+        )
+        .map_err(|error| alloc::format!("user fchown: {}", error.description()))?;
+        let _ = client.close(user_file);
+        raven_rt::println!("vfsd: names/credentials ok");
         Ok(())
+    }
+
+    fn call_status(
+        client: &Client,
+        file: raven_abi::types::Handle,
+        call: Call<'_>,
+    ) -> Result<(), Errno> {
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 64];
+        let length = client
+            .call_typed(file, &request, &mut response)
+            .map_err(|error| error)?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| Errno::EPROTO)?
+        {
+            CallResponse::Status(0) => Ok(()),
+            CallResponse::Status(status) => Err(Errno(u16::try_from(status.unsigned_abs()).map_err(|_| Errno::EPROTO)?)),
+            _ => Err(Errno::EPROTO),
+        }
     }
 
     fn open(client: &Client, path: &str, flags: u32) -> Result<raven_abi::types::Handle, String> {

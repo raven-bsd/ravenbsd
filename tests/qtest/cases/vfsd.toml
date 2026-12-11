@@ -61,7 +61,16 @@ regex = '^vfsd: pinned path=/tmp/pinned-mnt/../../sbin/initfsd children=2 final=
 regex = '^(raven# )?vfsd: pinned-dotdot ok$'
 
 [[expect]]
+regex = '^vfsd: names/resolve ok$'
+
+[[expect]]
+regex = '^vfsd: names/flags ok$'
+
+[[expect]]
 regex = '^(raven# )?vfsd: umount-busy ok$'
+
+[[expect]]
+regex = '^vfsd: names/credentials ok$'
 
 [[expect]]
 regex = '^(raven# )?vfsd: probe ok$'

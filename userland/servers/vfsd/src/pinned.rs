@@ -264,6 +264,9 @@ fn open_inner(
         };
         children += 1;
         if child.kind == u16::from(DT_LNK) {
+            if flags.nofollow() && final_leg {
+                return Err(Errno::ELOOP);
+            }
             expansions += 1;
             if expansions > 32 || link.is_empty() {
                 return Err(Errno::ELOOP);
@@ -369,7 +372,7 @@ fn open_final(
         requires_dir,
         name,
     };
-    let mut encoded = [0u8; 128];
+    let mut encoded = [0u8; 512];
     let length = request.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
     let mut response = [0u8; 64];
     let (_, attach) = match client.fsnode_out(parent, root, &encoded[..length], &mut response) {
@@ -404,7 +407,7 @@ fn reply(
     target: Handle,
     node: &FsNode<'_>,
 ) -> Result<(FsNodeReply, Vec<u8>), Errno> {
-    let mut request = [0u8; 128];
+    let mut request = [0u8; 512];
     let length = node.encode(&mut request).map_err(|_| Errno::EINVAL)?;
     let mut response = [0u8; 256];
     let (_, _) = client.fsnode_out(parent, target, &request[..length], &mut response)?;
