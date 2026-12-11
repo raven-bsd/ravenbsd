@@ -26,3 +26,8 @@ mode = 0o644
 src = "profiles/qemu-ufs.d/mounts"
 path = "/etc/mounts"
 mode = 0o644
+
+[[files]]
+src = "etc/sh"
+path = "/bin/sh"
+mode = 0o755

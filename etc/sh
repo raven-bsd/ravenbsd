@@ -1,0 +1,2 @@
+#!/bin/brush
+exec /bin/brush "$@"
