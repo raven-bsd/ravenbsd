@@ -30,7 +30,7 @@ fn one_file_roundtrip() {
     let initfs = Initfs::parse(&image).unwrap();
     assert_eq!(initfs.len(), 1);
     let entry = initfs.get("/init").unwrap();
-    assert_eq!(entry.path, "/init");
+    assert_eq!(entry.path, b"/init");
     assert_eq!(entry.data, b"hello");
     assert_eq!(entry.mode, 0o755);
     assert_eq!(entry.data_offset, 4096);
@@ -181,8 +181,8 @@ fn data_offsets_are_page_aligned_and_ordered() {
     let initfs = Initfs::parse(&image).unwrap();
     let mut previous = 0u64;
     for entry in initfs.entries() {
-        assert_eq!(entry.data_offset % 4096, 0, "{}", entry.path);
-        assert!(entry.data_offset >= previous, "{}", entry.path);
+        assert_eq!(entry.data_offset % 4096, 0, "{}", core::str::from_utf8(&entry.path).unwrap());
+        assert!(entry.data_offset >= previous, "{}", core::str::from_utf8(&entry.path).unwrap());
         previous = entry.data_offset;
     }
 }
@@ -212,8 +212,8 @@ fn entries_are_sorted_by_name() {
         ("/m", b"m", 0o644),
     ]);
     let initfs = Initfs::parse(&image).unwrap();
-    let paths: Vec<&str> = initfs.entries().map(|entry| entry.path).collect();
-    assert_eq!(paths, vec!["/a", "/m", "/z"]);
+    let paths: Vec<&[u8]> = initfs.entries().map(|entry| entry.path).collect();
+    assert_eq!(paths, vec![b"/a".as_slice(), b"/m".as_slice(), b"/z".as_slice()]);
 }
 
 #[test]

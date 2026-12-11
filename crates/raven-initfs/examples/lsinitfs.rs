@@ -37,7 +37,7 @@ fn run() -> Result<(), String> {
     for entry in initfs.entries() {
         println!(
             "{} {} {:04o} {:08x}",
-            entry.path,
+            String::from_utf8_lossy(entry.path),
             entry.data.len(),
             entry.mode,
             crc32(entry.data)

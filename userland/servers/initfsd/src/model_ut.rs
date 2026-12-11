@@ -8,7 +8,7 @@ use raven_proto_fs::DirEntryIter;
 
 fn entry(path: &'static str, data: &'static [u8]) -> FileEntry<'static> {
     FileEntry {
-        path,
+        path: path.as_bytes(),
         mode: 0o644,
         mtime: 1_700_000_000,
         data_offset: 0,
@@ -134,7 +134,7 @@ fn long_name_is_enametoolong() {
     let name = "x".repeat(256);
     let path = alloc::format!("/{name}");
     let entry = FileEntry {
-        path: &path,
+        path: path.as_bytes(),
         mode: 0o644,
         mtime: 1_700_000_000,
         data_offset: 0,
@@ -202,7 +202,7 @@ fn read_file_rejects_a_payload_of_the_wrong_length() {
 #[test]
 fn file_range_reports_the_archive_slice() {
     let entry = FileEntry {
-        path: "/x",
+        path: b"/x",
         mode: 0o644,
         mtime: 1_700_000_000,
         data_offset: 8192,
@@ -313,7 +313,7 @@ fn readdir_300_entries_across_reads() {
     let names: Vec<String> = (0..300).map(|index| format!("/f{index:03}")).collect();
     for name in &names {
         entries.push(FileEntry {
-            path: name,
+            path: name.as_bytes(),
             mode: 0o644,
             mtime: 1_700_000_000,
             data_offset: 0,
@@ -346,7 +346,7 @@ fn readdir_name_at_255_bytes() {
     let name = "z".repeat(255);
     let path = format!("/{name}");
     let entry = FileEntry {
-        path: &path,
+        path: path.as_bytes(),
         mode: 0o644,
         mtime: 1_700_000_000,
         data_offset: 0,
@@ -398,14 +398,14 @@ fn file_and_directory_counts() {
 #[test]
 fn name_reports_the_final_component() {
     let model = model();
-    assert_eq!(model.name(NodeRef::File(0)), "a");
-    assert_eq!(model.name(NodeRef::Dir(1)), "dir");
+    assert_eq!(model.name(NodeRef::File(0)), b"a");
+    assert_eq!(model.name(NodeRef::Dir(1)), b"dir");
 }
 
 #[test]
 fn modes_are_preserved_on_files() {
     let entry = FileEntry {
-        path: "/x",
+        path: b"/x",
         mode: 0o600,
         mtime: 1_700_000_000,
         data_offset: 0,
@@ -424,7 +424,7 @@ fn empty_directory_reads_zero() {
 
 fn window_model() -> Model {
     Model::new(&[FileEntry {
-        path: "/w",
+        path: b"/w",
         mode: 0o644,
         mtime: 1,
         data_offset: 4096,
@@ -448,7 +448,7 @@ fn a_window_at_the_start_maps_only_the_requested_page() {
 #[test]
 fn an_unaligned_window_covers_only_its_two_boundary_pages() {
     let model = Model::new(&[FileEntry {
-        path: "/w",
+        path: b"/w",
         mode: 0o644,
         mtime: 1,
         data_offset: 100,
@@ -466,7 +466,7 @@ fn an_unaligned_window_covers_only_its_two_boundary_pages() {
 #[test]
 fn a_short_final_window_stops_at_the_last_byte() {
     let model = Model::new(&[FileEntry {
-        path: "/w",
+        path: b"/w",
         mode: 0o644,
         mtime: 1,
         data_offset: 0,
@@ -490,7 +490,7 @@ fn eof_and_zero_length_requests_map_nothing() {
 #[test]
 fn a_window_whose_archive_extent_overflows_is_rejected() {
     let model = Model::new(&[FileEntry {
-        path: "/w",
+        path: b"/w",
         mode: 0o644,
         mtime: 1,
         data_offset: u64::MAX - 1,

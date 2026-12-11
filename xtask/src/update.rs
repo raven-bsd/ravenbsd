@@ -993,10 +993,10 @@ fn inject_health(initfs: &[u8], slot: Slot, token: u32) -> Result<Vec<u8>> {
     let parsed = Initfs::parse(initfs).context("trial initfs is not a valid initfs image")?;
     let mut builder = InitfsBuilder::new();
     for entry in parsed.entries() {
-        if entry.path == "/etc/boot-health" {
+        if entry.path == b"/etc/boot-health" {
             continue;
         }
-        builder.add_file(entry.path, entry.data, entry.mode)?;
+        builder.add_file_bytes(entry.path, entry.data, entry.mode)?;
     }
     let text = format!(
         "slot = \"{}\"\ntoken = \"{token:08x}\"\nlba = \"{}\"\n",

@@ -45,4 +45,5 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
     "/sbin/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
     "/sbin/ro=$out/ro:0444" \
+    "/hex:2f7362696e2f6261642dff=$out/ro:0444" \
     "/sbin/link=$out/link:0120777"

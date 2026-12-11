@@ -38,24 +38,53 @@ fn run() -> Result<(), String> {
         let (path, host, mode) = parse_spec(spec)?;
         let data = fs::read(&host).map_err(|error| format!("{}: {error}", host.display()))?;
         builder
-            .add_file(&path, &data, mode)
-            .map_err(|error| format!("{path}: {error}"))?;
+            .add_file_bytes(&path, &data, mode)
+            .map_err(|error| format!("{:?}: {error}", path))?;
     }
 
     fs::write(&output, builder.build()).map_err(|error| format!("{output}: {error}"))
 }
 
 fn usage() -> String {
-    String::from("usage: mkinitfs <out.img> <path-in-image>=<host-file>[:<octal-mode>]...")
+    String::from(
+        "usage: mkinitfs <out.img> <path-in-image>=<host-file>[:<octal-mode>]...\n\
+         path-in-image may be hex:<hex-bytes> for a non-UTF-8 name",
+    )
 }
 
-fn parse_spec(spec: &str) -> Result<(String, PathBuf, u32), String> {
+fn parse_spec(spec: &str) -> Result<(Vec<u8>, PathBuf, u32), String> {
     let (path, rest) = spec.split_once('=').ok_or_else(|| {
         format!("bad file spec '{spec}': expected <path-in-image>=<host-file>[:<mode>]")
     })?;
     let (host, mode) = split_mode(rest);
     let mode = mode.unwrap_or_else(|| default_mode(path));
-    Ok((String::from(path), PathBuf::from(host), mode))
+    let bytes = match path
+        .strip_prefix("/hex:")
+        .or_else(|| path.strip_prefix("hex:"))
+    {
+        Some(hex) => decode_hex(hex)?,
+        None => path.as_bytes().to_vec(),
+    };
+    Ok((bytes, PathBuf::from(host), mode))
+}
+
+fn decode_hex(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) {
+        return Err(String::from("hex: path must have an even number of digits"));
+    }
+    let mut bytes = Vec::new();
+    for pair in text.as_bytes().chunks(2) {
+        let value = |byte: &u8| -> Result<u8, String> {
+            match byte {
+                b'0'..=b'9' => Ok(byte - b'0'),
+                b'a'..=b'f' => Ok(byte - b'a' + 10),
+                b'A'..=b'F' => Ok(byte - b'A' + 10),
+                _ => Err(String::from("hex: path has a non-hex digit")),
+            }
+        };
+        bytes.push((value(&pair[0])? << 4) | value(&pair[1])?);
+    }
+    Ok(bytes)
 }
 
 /// Split an optional trailing `:<octal-mode>`; anything that is not a valid mode is part of the

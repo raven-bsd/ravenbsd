@@ -141,13 +141,17 @@ pub fn run() -> i32 {
         }
         manifest_files += 1;
         let Ok(text) = core::str::from_utf8(entry.data) else {
-            raven_rt::println!("svcd: {}: not UTF-8", entry.path);
+            raven_rt::println!("svcd: {}: not UTF-8", display_path(entry.path));
             continue;
         };
         match Manifest::parse(text) {
             Ok(manifest) => services.push(manifest),
             Err(error) => {
-                raven_rt::println!("svcd: {}: {}", entry.path, describe_parse_error(&error))
+                raven_rt::println!(
+                    "svcd: {}: {}",
+                    display_path(entry.path),
+                    describe_parse_error(&error)
+                )
             }
         }
     }
@@ -1381,8 +1385,13 @@ fn read_config(initfs: &Initfs<'_>) -> Config {
     config
 }
 
-fn is_manifest_path(path: &str) -> bool {
-    path.starts_with("/etc/services.d/") && path.ends_with(".toml")
+fn is_manifest_path(path: &[u8]) -> bool {
+    path.starts_with(b"/etc/services.d/") && path.ends_with(b".toml")
+}
+
+/// Render an archive path for a diagnostic; a non-UTF-8 name is shown as a placeholder.
+fn display_path(path: &[u8]) -> &str {
+    core::str::from_utf8(path).unwrap_or("<non-UTF-8>")
 }
 
 fn describe_spawn(error: SpawnError) -> String {

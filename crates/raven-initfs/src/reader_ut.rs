@@ -142,13 +142,16 @@ fn parse_rejects_bad_name_offset() {
 }
 
 #[test]
-fn parse_rejects_invalid_utf8_name() {
+fn parse_accepts_invalid_utf8_name() {
     let image = image(&[File {
         path: b"/\xFF",
-        data: b"",
+        data: b"x",
         mode: 0,
     }]);
-    assert_eq!(Initfs::parse(&image).unwrap_err(), InitfsError::BadEntry(0));
+    let parsed = Initfs::parse(&image).expect("byte-name image");
+    let entry = parsed.get_bytes(b"/\xFF").expect("byte-name entry");
+    assert_eq!(entry.path, b"/\xFF");
+    assert_eq!(entry.data, b"x");
 }
 
 #[test]
@@ -330,10 +333,10 @@ fn entries_expose_all_fields_in_order() {
     let initfs = Initfs::parse(&image).unwrap();
     let entries: Vec<Entry<'_>> = initfs.entries().collect();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].path, "/a");
+    assert_eq!(entries[0].path, b"/a");
     assert_eq!(entries[0].data, b"alpha");
     assert_eq!(entries[0].mode, 0o644);
-    assert_eq!(entries[1].path, "/b");
+    assert_eq!(entries[1].path, b"/b");
     assert_eq!(entries[1].data, b"bravo!");
     assert_eq!(entries[1].mode, 0o755);
 }
@@ -378,7 +381,7 @@ fn every_metadata_bit_flip_does_not_panic() {
         if let Ok(parsed) = Initfs::parse(&mutated) {
             assert_eq!(parsed.entries().count(), parsed.len());
             for entry in parsed.entries() {
-                assert!(parsed.get(entry.path).is_some());
+                assert!(parsed.get_bytes(entry.path).is_some());
             }
         }
     }
@@ -427,7 +430,7 @@ fn random_mutations_never_panic() {
         if let Ok(parsed) = Initfs::parse(&mutated) {
             assert_eq!(parsed.entries().count(), parsed.len(), "case {case}");
             for entry in parsed.entries() {
-                assert!(parsed.get(entry.path).is_some(), "case {case}");
+                assert!(parsed.get_bytes(entry.path).is_some(), "case {case}");
             }
         }
         if let Ok(unchecked) = Initfs::parse_unchecked(&mutated) {
@@ -669,8 +672,8 @@ fn metadata_view_parses_only_the_header_region() {
     );
     assert_eq!(view.entries().count(), 0);
 
-    let names: Vec<&str> = view.entries_metadata().map(|entry| entry.path).collect();
-    assert_eq!(names, ["/a", "/b"]);
+    let names: Vec<&[u8]> = view.entries_metadata().map(|entry| entry.path).collect();
+    assert_eq!(names, [b"/a".as_slice(), b"/b".as_slice()]);
 
     let strict = Initfs::parse(&image[..metadata_len]);
     assert_eq!(strict.err(), Some(InitfsError::BadHeader));

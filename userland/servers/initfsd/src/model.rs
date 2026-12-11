@@ -24,7 +24,7 @@ use raven_proto_fs::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileEntry<'a> {
     /// Absolute initfs path starting with `/`.
-    pub path: &'a str,
+    pub path: &'a [u8],
     /// Permission bits from the initfs header.
     pub mode: u32,
     /// Modification time in seconds since the Unix epoch.
@@ -45,14 +45,14 @@ pub enum NodeRef {
 }
 
 struct DirNode {
-    name: String,
+    name: Vec<u8>,
     ino: u64,
     mtime: u64,
-    entries: BTreeMap<String, NodeRef>,
+    entries: BTreeMap<Vec<u8>, NodeRef>,
 }
 
 struct FileNode {
-    name: String,
+    name: Vec<u8>,
     ino: u64,
     mode: u32,
     mtime: u64,
@@ -96,14 +96,14 @@ impl Model {
         let dir_mtime = entries.first().map_or(0, |entry| entry.mtime);
         let mut dirs = Vec::new();
         dirs.push(DirNode {
-            name: "/".to_string(),
+            name: b"/".to_vec(),
             ino: root_ino,
             mtime: dir_mtime,
             entries: BTreeMap::new(),
         });
         let mut files = Vec::new();
         for (index, entry) in entries.iter().enumerate() {
-            if !entry.path.starts_with('/') {
+            if entry.path.first() != Some(&b'/') {
                 return Err(Errno::EINVAL);
             }
             let components = components(entry.path)?;
@@ -120,14 +120,14 @@ impl Model {
                             .map_err(|_| Errno::ENOMEM)?;
                         let dir = dirs.len();
                         dirs.push(DirNode {
-                            name: (*name).to_string(),
+                            name: name.to_vec(),
                             ino,
                             mtime: dir_mtime,
                             entries: BTreeMap::new(),
                         });
                         dirs[current]
                             .entries
-                            .insert((*name).to_string(), NodeRef::Dir(dir));
+                            .insert(name.to_vec(), NodeRef::Dir(dir));
                         current = dir;
                     }
                 }
@@ -138,7 +138,7 @@ impl Model {
             }
             let ino = u64::try_from(index + 1).map_err(|_| Errno::ENOMEM)?;
             files.push(FileNode {
-                name: (*name).to_string(),
+                name: name.to_vec(),
                 ino,
                 mode: entry.mode & (S_IFMT | 0o7777),
                 mtime: entry.mtime,
@@ -147,7 +147,7 @@ impl Model {
             });
             dirs[current]
                 .entries
-                .insert((*name).to_string(), NodeRef::File(index));
+                .insert(name.to_vec(), NodeRef::File(index));
         }
         let file_count = files.len();
         Ok(Self {
@@ -172,6 +172,11 @@ impl Model {
     /// An empty path or `/` returns the root directory. A file used as an intermediate
     /// component is `ENOTDIR`; a missing component is `ENOENT`.
     pub fn lookup(&self, path: &str) -> Result<NodeRef, Errno> {
+        self.lookup_bytes(path.as_bytes())
+    }
+
+    /// Look up an absolute or relative byte path.
+    pub fn lookup_bytes(&self, path: &[u8]) -> Result<NodeRef, Errno> {
         let components = components(path)?;
         let mut current = NodeRef::Dir(0);
         for name in components {
@@ -298,7 +303,6 @@ impl Model {
         let NodeRef::Dir(dir) = Self::node_from_reference(dir_ref)? else {
             return Err(Errno::ENOTDIR);
         };
-        let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
         let child = *self
             .dirs
             .get(dir)
@@ -322,7 +326,6 @@ impl Model {
         let NodeRef::Dir(dir) = Self::node_from_reference(parent_ref)? else {
             return Err(Errno::ENOTDIR);
         };
-        let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
         let Some(child) = self
             .dirs
             .get(dir)
@@ -430,7 +433,7 @@ impl Model {
                     name_len: u8::try_from(name.len()).map_err(|_| Errno::ENAMETOOLONG)?,
                     pad: [0; 6],
                 },
-                name: name.as_bytes(),
+                name: name.as_slice(),
             };
             let length = entry.encoded_len();
             let start = offset;
@@ -510,21 +513,21 @@ impl Model {
     }
 
     /// File name for a node (used by tests).
-    pub fn name(&self, node: NodeRef) -> &str {
+    pub fn name(&self, node: NodeRef) -> &[u8] {
         match node {
-            NodeRef::File(index) => self.files.get(index).map_or("", |file| file.name.as_str()),
-            NodeRef::Dir(index) => self.dirs.get(index).map_or("", |dir| dir.name.as_str()),
+            NodeRef::File(index) => self.files.get(index).map_or(&[][..], |file| &file.name),
+            NodeRef::Dir(index) => self.dirs.get(index).map_or(&[][..], |dir| &dir.name),
         }
     }
 }
 
-fn components(path: &str) -> Result<Vec<&str>, Errno> {
-    if path.contains('\0') {
+fn components(path: &[u8]) -> Result<Vec<&[u8]>, Errno> {
+    if path.contains(&0) {
         return Err(Errno::EINVAL);
     }
     let mut result = Vec::new();
-    for component in path.split('/').filter(|component| !component.is_empty()) {
-        if component == "." || component == ".." {
+    for component in path.split(|byte| *byte == b'/').filter(|component| !component.is_empty()) {
+        if component == b"." || component == b".." {
             return Err(Errno::EINVAL);
         }
         if component.len() > 255 {

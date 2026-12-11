@@ -3,7 +3,6 @@
 
 //! Deterministic initfs builder (feature `std`).
 
-use std::string::String;
 use std::vec::Vec;
 
 use crate::crc::crc32;
@@ -101,7 +100,7 @@ fn layout(entry_count: usize, names_len: usize, data_bytes: usize) -> Result<Lay
 
 #[derive(Clone, Debug)]
 struct BuildFile {
-    path: String,
+    path: Vec<u8>,
     data: Vec<u8>,
     mode: u32,
     mtime: u64,
@@ -151,13 +150,34 @@ impl InitfsBuilder {
         data: &[u8],
         mode: u32,
     ) -> Result<&mut Self, BuildError> {
-        self.add_file_with_mtime(path, data, mode, 0)
+        self.add_file_bytes(path.as_bytes(), data, mode)
     }
 
     /// Add a file with an explicit modification time; zero inherits the image epoch.
     pub fn add_file_with_mtime(
         &mut self,
         path: &str,
+        data: &[u8],
+        mode: u32,
+        mtime: u64,
+    ) -> Result<&mut Self, BuildError> {
+        self.add_file_bytes_with_mtime(path.as_bytes(), data, mode, mtime)
+    }
+
+    /// Add a file with an exact byte path. Names are opaque bytes; only `/` and NUL are special.
+    pub fn add_file_bytes(
+        &mut self,
+        path: &[u8],
+        data: &[u8],
+        mode: u32,
+    ) -> Result<&mut Self, BuildError> {
+        self.add_file_bytes_with_mtime(path, data, mode, 0)
+    }
+
+    /// Add a byte-path file with an explicit modification time.
+    pub fn add_file_bytes_with_mtime(
+        &mut self,
+        path: &[u8],
         data: &[u8],
         mode: u32,
         mtime: u64,
@@ -199,7 +219,7 @@ impl InitfsBuilder {
     /// Build the image. The output is deterministic for a given set of files.
     pub fn build(mut self) -> Vec<u8> {
         self.files
-            .sort_by(|left, right| left.path.as_bytes().cmp(right.path.as_bytes()));
+            .sort_by(|left, right| left.path.cmp(&right.path));
 
         let layout = self.layout;
         let mut image = vec![0u8; layout.total];
@@ -267,7 +287,7 @@ impl InitfsBuilder {
             put_u32(&mut image, base + ENTRY_CRC_OFFSET, crc32(&file.data));
             put_u64(&mut image, base + ENTRY_MTIME_OFFSET, file.mtime);
 
-            put_bytes(&mut image, name_cursor, file.path.as_bytes());
+            put_bytes(&mut image, name_cursor, &file.path);
             put_bytes(&mut image, data_cursor, &file.data);
 
             name_cursor = name_cursor.saturating_add(file.path.len());

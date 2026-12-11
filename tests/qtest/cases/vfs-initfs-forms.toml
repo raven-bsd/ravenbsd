@@ -16,6 +16,9 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
+regex = '^vfs-initfs: byte-name ok$'
+
+[[expect]]
 regex = '^vfs-initfs: ok$'
 
 [[expect]]

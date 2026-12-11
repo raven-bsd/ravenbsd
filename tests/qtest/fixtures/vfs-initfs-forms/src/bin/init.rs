@@ -92,6 +92,42 @@ fn run() -> Result<(), String> {
     if client.open("file:/../init", READ) != Err(Errno::ENOENT) {
         return Err("dotdot path outside the jail was not ENOENT".to_string());
     }
+
+    // A non-UTF-8 initfs name is a normal byte name through the pinned forms.
+    let bad = client
+        .open_at(raven_abi::types::Handle::NONE, READ, 0, b"file:/bad-\xff")
+        .map_err(|error| format!("byte open: {}", error.description()))?;
+    let mut data = [0u8; 16];
+    let length = client
+        .read(bad, 0, &mut data)
+        .map_err(|error| format!("byte read: {}", error.description()))?;
+    let _ = client.close(bad);
+    if &data[..length] != b"read-only" {
+        return Err("byte-name read bytes".to_string());
+    }
+    let entries = raven_rt::fs::read_dir_bytes("file:/")
+        .map_err(|error| format!("byte readdir: {}", error.description()))?;
+    if !entries.iter().any(|entry| entry.name == b"bad-\xff") {
+        return Err("byte name missing from initfs read_dir_bytes".to_string());
+    }
+    let root = client
+        .open("file:/", READ)
+        .map_err(|error| format!("byte root: {}", error.description()))?;
+    let request = CallRequest::new(Call::Lstat {
+        path: b"bad-\xff",
+    });
+    let mut response = [0u8; 256];
+    let length = client
+        .call_typed(root, &request, &mut response)
+        .map_err(|error| format!("byte lstat: {}", error.description()))?;
+    let _ = client.close(root);
+    match CallResponse::decode(request.op(), &response[..length])
+        .map_err(|_| "byte lstat response".to_string())?
+    {
+        CallResponse::Stat { status: 0, stat } if stat.mode & S_IFMT == S_IFREG => {}
+        other => return Err(format!("unexpected byte lstat: {other:?}")),
+    }
+    println!("vfs-initfs: byte-name ok");
     Ok(())
 }
 
