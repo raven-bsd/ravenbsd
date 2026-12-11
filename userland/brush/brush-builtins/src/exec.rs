@@ -59,6 +59,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
             }
 
             let cmd_cmd = crate::command::CommandCommand {
+                use_default_path: true,
                 command_and_args: self.args.clone(),
                 ..Default::default()
             };
@@ -100,6 +101,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for ExecCommand {
         // for that case by running the command through the same child path as a plain command
         // and terminating the shell with the child's status. Only the final replace is skipped.
         let cmd_cmd = crate::command::CommandCommand {
+            use_default_path: true,
             command_and_args: self.args.clone(),
             ..Default::default()
         };
