@@ -117,3 +117,26 @@ fn fallocate_rejects_a_directory_and_a_zero_length() {
     let ino = create_file(&mut fs);
     assert_eq!(fs.fallocate(ino, 0, 0), Err(UfsError::Invalid));
 }
+
+#[test]
+fn shrink_leaves_a_zero_tail_that_a_later_grow_does_not_reveal() {
+    let mut fs = filesystem(4 * 1024 * 1024);
+    let ino = create_file(&mut fs);
+    let payload = vec![0x41u8; 3 * 4096];
+    fs.write(ino, 0, &payload).expect("write");
+
+    let keep = 4096 + 17;
+    fs.truncate(ino, keep as u64).expect("shrink");
+    let mut data = vec![0u8; keep];
+    fs.read(ino, 0, &mut data).expect("read shrink");
+    assert!(data.iter().all(|byte| *byte == 0x41));
+
+    fs.truncate(ino, 8192).expect("grow");
+    let mut data = vec![0u8; 8192];
+    fs.read(ino, 0, &mut data).expect("read grow");
+    assert!(data[..keep].iter().all(|byte| *byte == 0x41));
+    assert!(
+        data[keep..].iter().all(|byte| *byte == 0),
+        "grow exposed stale tail bytes"
+    );
+}
