@@ -230,6 +230,10 @@ pub struct Ufs<D: BlockIo> {
     pub(crate) undo: BTreeMap<u64, Vec<u8>>,
     /// True while one resize owns the undo list. Nested transactions are refused.
     pub(crate) undo_active: bool,
+    /// A WAPBL transaction committed but its checkpoint/reset did not complete.
+    pub(crate) postcommit: bool,
+    /// Sticky write failure: no new mutation may start until recovery.
+    pub(crate) write_failed: bool,
 }
 
 impl<D: BlockIo> Ufs<D> {
@@ -262,6 +266,8 @@ impl<D: BlockIo> Ufs<D> {
                 sync_staging: false,
                 undo: BTreeMap::new(),
                 undo_active: false,
+                postcommit: false,
+                write_failed: false,
             });
         }
         if !fs.ufs2 && fs.old_flags & crate::fs::FS_FLAGS_UPDATED == 0 {
@@ -299,6 +305,8 @@ impl<D: BlockIo> Ufs<D> {
             sync_staging: false,
             undo: BTreeMap::new(),
             undo_active: false,
+            postcommit: false,
+            write_failed: false,
         };
         let mut cleaned = false;
         for (ino, mode) in replay_inodes {
@@ -488,6 +496,7 @@ impl<D: BlockIo> Ufs<D> {
             return Err(UfsError::Unsupported("nested UFS transaction"));
         }
         self.undo.clear();
+        self.postcommit = false;
         self.undo_active = true;
         Ok(())
     }
@@ -600,7 +609,12 @@ impl<D: BlockIo> Ufs<D> {
         for offset in backups {
             let _ = active.stage(offset, &raw);
         }
-        active.commit(disk)
+        let result = active.commit(disk);
+        if matches!(result, Err(UfsError::PostCommit)) {
+            self.postcommit = true;
+            self.write_failed = true;
+        }
+        result
     }
 
     fn invalidate_blocks(&mut self, offset: u64, len: u64) -> Result<(), UfsError> {

@@ -429,6 +429,9 @@ fn ino_to_cg(fs: &Superblock, ino: Ino) -> u32 {
 
 impl<D: BlockIo> Ufs<D> {
     pub(crate) fn ensure_writable(&self) -> Result<(), UfsError> {
+        if self.write_failed {
+            return Err(UfsError::PostCommit);
+        }
         if self.read_only {
             Err(UfsError::ReadOnly)
         } else {

@@ -110,6 +110,11 @@ impl<D: BlockIo> Ufs<D> {
                 Ok(())
             }
             Err(error) => {
+                if self.postcommit {
+                    self.undo.clear();
+                    self.undo_active = false;
+                    return Err(error);
+                }
                 self.rollback_transaction()?;
                 Err(error)
             }
@@ -257,6 +262,25 @@ impl<D: BlockIo> Ufs<D> {
     /// failure returns before the size is changed.
     pub fn fallocate(&mut self, ino: Ino, offset: u64, len: u64) -> Result<(), UfsError> {
         self.ensure_writable()?;
+        self.begin_transaction()?;
+        match self.fallocate_inner(ino, offset, len) {
+            Ok(()) => {
+                self.commit_transaction();
+                Ok(())
+            }
+            Err(error) => {
+                if self.postcommit {
+                    self.undo.clear();
+                    self.undo_active = false;
+                    return Err(error);
+                }
+                self.rollback_transaction()?;
+                Err(error)
+            }
+        }
+    }
+
+    fn fallocate_inner(&mut self, ino: Ino, offset: u64, len: u64) -> Result<(), UfsError> {
         if len == 0 {
             return Err(UfsError::Invalid);
         }
