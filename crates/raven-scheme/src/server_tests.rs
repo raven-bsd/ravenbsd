@@ -109,6 +109,11 @@ impl Handler for TestHandler {
 
     fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
         self.calls.push(format!("call {file} {}", request.len()));
+        if self.defer {
+            let token = self.token.unwrap_or(88);
+            self.token = Some(token);
+            return Err(HandlerError::Defer(token));
+        }
         if let Some(error) = self.error {
             return Err(error.into());
         }
@@ -563,6 +568,130 @@ fn completer_is_cloneable() {
     let second = first.clone();
     second.complete(token, Ok(2)).unwrap();
     assert_eq!(decode_sent(&kernel)[0].buffer_len, 2);
+}
+
+#[test]
+fn deferred_open_attachment_closes_the_source_after_the_reply() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "file").unwrap();
+    let mut handler = TestHandler {
+        defer: true,
+        ..TestHandler::default()
+    };
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(9),
+                packet: open_packet("fifo"),
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let token = handler.token.unwrap();
+    server
+        .completer()
+        .complete_opened(token, Opened::Attach(Handle(0x44)), &[Handle(0x55)])
+        .unwrap();
+    let sent = kernel.sent_attachments();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].2,
+        vec![Attachment {
+            handle: 0x44,
+            rights_mask: 0,
+        }]
+    );
+    assert_eq!(kernel.closed(), vec![Handle(0x55)]);
+}
+
+#[test]
+fn deferred_open_file_completion_returns_the_cookie() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "file").unwrap();
+    let mut handler = TestHandler {
+        defer: true,
+        ..TestHandler::default()
+    };
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(9),
+                packet: open_packet("file"),
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let token = handler.token.unwrap();
+    server
+        .completer()
+        .complete_opened(token, Opened::File(0x1234), &[])
+        .unwrap();
+    let sent = decode_sent(&kernel);
+    assert_eq!(sent[0].status, 0);
+    assert_eq!(sent[0].server_cookie, 0x1234);
+}
+
+#[test]
+fn deferred_typed_call_reply_carries_attachments() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "file").unwrap();
+    let mut handler = TestHandler {
+        defer: true,
+        ..TestHandler::default()
+    };
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(9),
+                packet: request(Opcode::Call),
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let token = handler.token.unwrap();
+    let mut reply = CallReply::new(0);
+    reply.attach(Handle(0x66), 0).unwrap();
+    server.completer().complete_reply(token, &reply).unwrap();
+    let sent = kernel.sent_attachments();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].2,
+        vec![Attachment {
+            handle: 0x66,
+            rights_mask: 0,
+        }]
+    );
+}
+
+#[test]
+fn cancelled_deferred_request_never_replies_and_releases_cleanup() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "file").unwrap();
+    let mut handler = TestHandler {
+        defer: true,
+        ..TestHandler::default()
+    };
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(9),
+                packet: open_packet("fifo"),
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let token = handler.token.unwrap();
+    server
+        .completer()
+        .cancel_with_cleanup(token, &[Handle(0x77)])
+        .unwrap();
+    assert!(kernel.sent().is_empty());
+    assert!(kernel.sent_attachments().is_empty());
+    assert_eq!(kernel.closed(), vec![Handle(0x77)]);
+    assert_eq!(
+        server.completer().complete(token, Ok(0)),
+        Err(Errno::EINVAL)
+    );
 }
 
 #[test]

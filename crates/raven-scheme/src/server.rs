@@ -5,6 +5,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
 use raven_abi::errno::Errno;
@@ -109,6 +110,20 @@ pub struct Packet {
     pub handle: Handle,
     /// Decoded S11 packet.
     pub packet: SchemePacket,
+}
+
+impl Packet {
+    /// The request's inline or captured bytes.
+    ///
+    /// A router uses this before dispatch to classify a `CALL`; the capture is
+    /// valid in the server's address space for the request lifetime.
+    pub fn request_bytes(&self) -> Result<&[u8], Errno> {
+        if self.packet.buffer_len == 0 {
+            Ok(self.packet.data_bytes())
+        } else {
+            request_buffer(&self.packet)
+        }
+    }
 }
 
 /// The result of [`Handler::open`].
@@ -421,11 +436,32 @@ impl<'a> Reply<'a> {
     }
 }
 
+struct ServerShared<K: Kernel> {
+    kernel: K,
+    deferred: SpinLock<Vec<Deferred>>,
+    next_token: AtomicU64,
+}
+
 /// A running scheme server.
 pub struct Server<K: Kernel = RtKernel> {
-    kernel: K,
-    deferred: Arc<SpinLock<Vec<Deferred>>>,
-    next_token: u64,
+    shared: Arc<ServerShared<K>>,
+}
+
+/// A cloneable dispatcher for one server.
+///
+/// The receive loop may hand packets to worker threads; every worker uses this
+/// handle so the server-side request table, deferred replies and token
+/// sequence stay shared without sharing a mutable `Server`.
+pub struct Dispatcher<K: Kernel = RtKernel> {
+    shared: Arc<ServerShared<K>>,
+}
+
+impl<K: Kernel> Clone for Dispatcher<K> {
+    fn clone(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
+    }
 }
 
 impl Server<RtKernel> {
@@ -440,17 +476,25 @@ impl<K: Kernel> Server<K> {
     pub fn register_with(kernel: K, name: &str) -> Result<Self, Errno> {
         kernel.scheme_register(name)?;
         Ok(Self {
-            kernel,
-            deferred: Arc::new(SpinLock::new(Vec::new())),
-            next_token: 1,
+            shared: Arc::new(ServerShared {
+                kernel,
+                deferred: SpinLock::new(Vec::new()),
+                next_token: AtomicU64::new(1),
+            }),
         })
     }
 
     /// A cloneable handle for completing deferred replies.
     pub fn completer(&self) -> Completer<K> {
         Completer {
-            kernel: self.kernel.clone(),
-            deferred: Arc::clone(&self.deferred),
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// A cloneable dispatcher for worker threads.
+    pub fn dispatcher(&self) -> Dispatcher<K> {
+        Dispatcher {
+            shared: Arc::clone(&self.shared),
         }
     }
 
@@ -464,6 +508,7 @@ impl<K: Kernel> Server<K> {
             .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
             .unwrap_or(u64::MAX);
         let handle = self
+            .shared
             .kernel
             .recv_timeout(&mut bytes, millis)
             .ok()
@@ -486,8 +531,21 @@ impl<K: Kernel> Server<K> {
 
     /// Dispatch one request and send its response.
     pub fn dispatch(&mut self, packet: Packet, handler: &mut dyn Handler) -> Result<(), Errno> {
-        let token = self.next_token;
-        self.next_token = self.next_token.wrapping_add(1);
+        self.dispatcher().dispatch(packet, handler)
+    }
+}
+
+impl<K: Kernel> Dispatcher<K> {
+    /// A completer for requests this worker deferred.
+    pub fn completer(&self) -> Completer<K> {
+        Completer {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Dispatch one request from any worker thread and send its response.
+    pub fn dispatch(&self, packet: Packet, handler: &mut dyn Handler) -> Result<(), Errno> {
+        let token = self.shared.next_token.fetch_add(1, Ordering::Relaxed);
         let ctx = Ctx {
             request: packet.handle,
             token,
@@ -505,20 +563,39 @@ impl<K: Kernel> Server<K> {
             root_len: packet.packet.root_len,
             trace_id: packet.packet.trace_id,
         };
-        match self.handle(packet.packet, handler, &ctx) {
+        match self.shared.handle(packet.packet, handler, &ctx) {
             Ok(()) => Ok(()),
             Err(HandlerError::Defer(token)) => {
-                self.deferred.lock().push(Deferred {
+                self.shared.deferred.lock().push(Deferred {
                     token,
                     request: packet.handle,
                     packet: packet.packet,
                 });
                 Ok(())
             }
-            Err(HandlerError::Errno(error)) => self.send_error(packet.handle, packet.packet, error),
+            Err(HandlerError::Errno(error)) => {
+                self.shared.send_error(packet.handle, packet.packet, error)
+            }
         }
     }
 
+    /// Refuse one request with `error` without invoking a handler.
+    pub fn reject(&self, packet: Packet, error: Errno) -> Result<(), Errno> {
+        self.shared.send_error(packet.handle, packet.packet, error)
+    }
+
+    /// Complete one request that was handled outside [`Dispatcher::dispatch`].
+    pub fn complete(&self, packet: Packet, result: Result<usize, Errno>) -> Result<(), Errno> {
+        let reply = match result {
+            Ok(length) => Reply::ok().len(length),
+            Err(error) => Reply::error(error),
+        };
+        self.shared
+            .send_response(packet.handle, packet.packet, reply)
+    }
+}
+
+impl<K: Kernel> ServerShared<K> {
     fn handle(
         &self,
         request: SchemePacket,
@@ -627,23 +704,11 @@ impl<K: Kernel> Server<K> {
                 };
                 let reply =
                     handler.call_with(request.file_id, request_bytes, response_bytes, ctx)?;
-                let attach_count =
-                    usize::try_from(reply.attach_count).map_err(|_| Errno::EPROTO)?;
-                if attach_count > MAX_ATTACHMENTS
-                    || usize::try_from(reply.data_len).unwrap_or(usize::MAX) > MAX_DATA
-                {
+                if reply.written > response_bytes.len() {
                     return Err(Errno::EPROTO.into());
                 }
-                if attach_count == 0 {
-                    if reply.written > response_bytes.len() {
-                        return Err(Errno::EPROTO.into());
-                    }
-                    self.send_response(ctx.request, request, Reply::ok().len(reply.written))
-                        .map_err(HandlerError::from)
-                } else {
-                    self.send_attached_call(ctx.request, request, &reply)
-                        .map_err(HandlerError::from)
-                }
+                self.send_call_reply(ctx.request, request, &reply)
+                    .map_err(HandlerError::from)
             }
         }
     }
@@ -720,34 +785,59 @@ impl<K: Kernel> Server<K> {
         self.kernel
             .send_attach(request_handle, &bytes, &reply.attachments[..count])
     }
+
+    fn send_call_reply(
+        &self,
+        request_handle: Handle,
+        request: SchemePacket,
+        reply: &CallReply,
+    ) -> Result<(), Errno> {
+        let count = usize::try_from(reply.attach_count).map_err(|_| Errno::EPROTO)?;
+        if count > MAX_ATTACHMENTS
+            || usize::try_from(reply.data_len).unwrap_or(usize::MAX) > MAX_DATA
+        {
+            return Err(Errno::EPROTO);
+        }
+        if count == 0 {
+            self.send_response(request_handle, request, Reply::ok().len(reply.written))
+        } else {
+            self.send_attached_call(request_handle, request, reply)
+        }
+    }
 }
 
 /// A cloneable completion handle for deferred requests.
 pub struct Completer<K: Kernel = RtKernel> {
-    kernel: K,
-    deferred: Arc<SpinLock<Vec<Deferred>>>,
+    shared: Arc<ServerShared<K>>,
 }
 
 impl<K: Kernel> Clone for Completer<K> {
     fn clone(&self) -> Self {
         Self {
-            kernel: self.kernel.clone(),
-            deferred: Arc::clone(&self.deferred),
+            shared: Arc::clone(&self.shared),
         }
     }
 }
 
 impl<K: Kernel> Completer<K> {
+    fn take(&self, token: u64) -> Result<Deferred, Errno> {
+        let mut table = self.shared.deferred.lock();
+        let index = table
+            .iter()
+            .position(|item| item.token == token)
+            .ok_or(Errno::EINVAL)?;
+        Ok(table.remove(index))
+    }
+
+    fn close_cleanup(&self, cleanup: &[Handle]) {
+        for handle in cleanup {
+            let _ = self.shared.kernel.close(*handle);
+        }
+    }
+
     /// Complete a deferred request with a result length or an error.
     pub fn complete(&self, token: u64, result: Result<usize, Errno>) -> Result<(), Errno> {
-        let deferred = {
-            let mut table = self.deferred.lock();
-            let index = table
-                .iter()
-                .position(|item| item.token == token)
-                .ok_or(Errno::EINVAL)?;
-            table.remove(index)
-        };
+        let deferred = self.take(token)?;
         let mut response = deferred.packet;
         response.buffer_len = 0;
         response.data_len = 0;
@@ -760,7 +850,70 @@ impl<K: Kernel> Completer<K> {
         }
         let mut bytes = [0u8; PACKET_SIZE];
         protocol::encode(&response, &mut bytes).map_err(|_| Errno::EPROTO)?;
-        self.kernel.send(deferred.request, &bytes)
+        self.shared.kernel.send(deferred.request, &bytes)
+    }
+
+    /// Complete a deferred request with a typed [`CallReply`].
+    pub fn complete_reply(&self, token: u64, reply: &CallReply) -> Result<(), Errno> {
+        let deferred = self.take(token)?;
+        self.shared
+            .send_call_reply(deferred.request, deferred.packet, reply)
+    }
+
+    /// Complete a deferred open and release the source handles after the reply.
+    ///
+    /// The cleanup list is closed whether the reply is sent or the send fails.
+    pub fn complete_opened(
+        &self,
+        token: u64,
+        opened: Opened,
+        cleanup: &[Handle],
+    ) -> Result<(), Errno> {
+        let deferred = self.take(token)?;
+        let result = match opened {
+            Opened::File(id) => {
+                self.shared
+                    .send_response(deferred.request, deferred.packet, Reply::ok().cookie(id))
+            }
+            Opened::Attach(handle) => {
+                let attachments = [Attachment {
+                    handle: handle.0,
+                    rights_mask: 0,
+                }];
+                self.shared.send_response(
+                    deferred.request,
+                    deferred.packet,
+                    Reply::ok().attach(&attachments),
+                )
+            }
+        };
+        self.close_cleanup(cleanup);
+        result
+    }
+
+    /// Complete a deferred request and release its source handles on every path.
+    pub fn complete_with_cleanup(
+        &self,
+        token: u64,
+        result: Result<usize, Errno>,
+        cleanup: &[Handle],
+    ) -> Result<(), Errno> {
+        let completed = self.complete(token, result);
+        self.close_cleanup(cleanup);
+        completed
+    }
+
+    /// Discard a deferred request without replying.
+    pub fn cancel(&self, token: u64) -> Result<(), Errno> {
+        let _ = self.take(token)?;
+        Ok(())
+    }
+
+    /// Discard a deferred request and release its source handles.
+    pub fn cancel_with_cleanup(&self, token: u64, cleanup: &[Handle]) -> Result<(), Errno> {
+        let cancelled = self.cancel(token);
+        self.close_cleanup(cleanup);
+        cancelled
     }
 }
 
