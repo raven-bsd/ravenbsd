@@ -15,7 +15,8 @@ use ufs_core::{BlockIo, IoError, MountOptions, Ufs};
 struct CutSharedDisk {
     data: Rc<RefCell<Vec<u8>>>,
     writes: Rc<Cell<usize>>,
-    limit: Rc<Cell<usize>>,
+    /// Fail exactly the write at this ordinal, once; later writes (the rollback) succeed.
+    fail_at: Rc<Cell<Option<usize>>>,
 }
 
 impl CutSharedDisk {
@@ -23,7 +24,7 @@ impl CutSharedDisk {
         Self {
             data,
             writes: Rc::new(Cell::new(0)),
-            limit: Rc::new(Cell::new(usize::MAX)),
+            fail_at: Rc::new(Cell::new(None)),
         }
     }
 }
@@ -43,7 +44,8 @@ impl BlockIo for CutSharedDisk {
     }
 
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<(), IoError> {
-        if self.writes.get() >= self.limit.get() {
+        if self.fail_at.get() == Some(self.writes.get()) {
+            self.fail_at.set(None);
             return Err(IoError);
         }
         let mut data = self.data.borrow_mut();
@@ -82,7 +84,7 @@ fn a_failed_shrink_keeps_the_old_eof_and_bytes() {
         let data = Rc::new(RefCell::new(image));
         let disk = CutSharedDisk::new(Rc::clone(&data));
         let writes = Rc::clone(&disk.writes);
-        let limit = Rc::clone(&disk.limit);
+        let fail_at = Rc::clone(&disk.fail_at);
         let mut ufs = Ufs::mount(disk, MountOptions { read_only: false }).expect("mount");
         let bsize = ufs.statfs().block_size as usize;
         let old_size = 2 * bsize;
@@ -91,7 +93,7 @@ fn a_failed_shrink_keeps_the_old_eof_and_bytes() {
         ufs.write(ino, 0, &bytes).expect("write");
         ufs.sync().expect("sync");
         let before = writes.get();
-        limit.set(before.saturating_add(cut));
+        fail_at.set(Some(before.saturating_add(cut)));
         let result = ufs.truncate(ino, (bsize + 100) as u64);
         let expected_size = (bsize + 100) as u64;
         if result.is_err() {

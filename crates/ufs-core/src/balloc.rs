@@ -64,6 +64,7 @@ impl<D: BlockIo> Ufs<D> {
         }
         self.validate_extent(addr, data.len() as u32)?;
         let offset = self.fs.frag_offset(addr)?;
+        self.record_undo(offset, data.len())?;
         self.disk.write_at(offset, data).map_err(|_| UfsError::Io)?;
         self.blocks.retain(|entry| entry.frag != addr);
         Ok(())

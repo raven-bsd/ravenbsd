@@ -65,6 +65,7 @@
 
 //! Mounted filesystem, caches and the public read-only operations.
 
+use alloc_crate::collections::BTreeMap;
 use alloc_crate::vec;
 use alloc_crate::vec::Vec;
 
@@ -225,6 +226,10 @@ pub struct Ufs<D: BlockIo> {
     pub(crate) directory_records: u64,
     pub(crate) journal: Option<Journal>,
     pub(crate) sync_staging: bool,
+    /// First preimages of the sectors a resize writes, for `rollback_transaction`.
+    pub(crate) undo: BTreeMap<u64, Vec<u8>>,
+    /// True while one resize owns the undo list. Nested transactions are refused.
+    pub(crate) undo_active: bool,
 }
 
 impl<D: BlockIo> Ufs<D> {
@@ -255,6 +260,8 @@ impl<D: BlockIo> Ufs<D> {
                 directory_records: 0,
                 journal: None,
                 sync_staging: false,
+                undo: BTreeMap::new(),
+                undo_active: false,
             });
         }
         if !fs.ufs2 && fs.old_flags & crate::fs::FS_FLAGS_UPDATED == 0 {
@@ -290,6 +297,8 @@ impl<D: BlockIo> Ufs<D> {
             directory_records: 0,
             journal: None,
             sync_staging: false,
+            undo: BTreeMap::new(),
+            undo_active: false,
         };
         let mut cleaned = false;
         for (ino, mode) in replay_inodes {
@@ -473,8 +482,62 @@ impl<D: BlockIo> Ufs<D> {
         }
     }
 
+    /// Begin one undo-logged resize. Nested transactions are refused.
+    pub(crate) fn begin_transaction(&mut self) -> Result<(), UfsError> {
+        if self.undo_active {
+            return Err(UfsError::Unsupported("nested UFS transaction"));
+        }
+        self.undo.clear();
+        self.undo_active = true;
+        Ok(())
+    }
+
+    /// Record the first preimage of a byte range before it is overwritten.
+    ///
+    /// Metadata and the single retained-tail fragment are the only ranges a resize writes, so the
+    /// undo list is bounded by the touched inode, cylinder-group, summary and indirect sectors,
+    /// not by the file length.
+    pub(crate) fn record_undo(&mut self, offset: u64, len: usize) -> Result<(), UfsError> {
+        if !self.undo_active || len == 0 || self.undo.contains_key(&offset) {
+            return Ok(());
+        }
+        let mut original = vec![0u8; len];
+        self.disk
+            .read_at(offset, &mut original)
+            .map_err(|_| UfsError::Io)?;
+        self.undo.insert(offset, original);
+        Ok(())
+    }
+
+    /// Publish the resize; the undo log is no longer needed.
+    pub(crate) fn commit_transaction(&mut self) {
+        self.undo.clear();
+        self.undo_active = false;
+    }
+
+    /// Restore every sector the failed resize overwrote, then invalidate the caches.
+    ///
+    /// The caller reports the original operation error only after this succeeds; a rollback that
+    /// cannot write back its preimages returns the I/O error and leaves the instance failed.
+    pub(crate) fn rollback_transaction(&mut self) -> Result<(), UfsError> {
+        self.undo_active = false;
+        for (offset, original) in core::mem::take(&mut self.undo) {
+            self.disk
+                .write_at(offset, &original)
+                .map_err(|_| UfsError::Io)?;
+        }
+        self.disk.flush().map_err(|_| UfsError::Io)?;
+        self.fs = ffs_vfsops::probe(&mut self.disk)?;
+        self.cs = ffs_vfsops::load_summaries(&mut self.disk, &self.fs)?;
+        self.blocks = BlockCache::default();
+        self.inodes = InodeCache::default();
+        self.dirty_cgs.clear();
+        Ok(())
+    }
+
     /// Write a metadata block through the journal, or directly when it is off.
     pub(crate) fn write_metadata(&mut self, offset: u64, data: &[u8]) -> Result<(), UfsError> {
+        self.record_undo(offset, data.len())?;
         self.invalidate_blocks(offset, data.len() as u64)?;
         let staging = self.sync_staging;
         if let Some(active) = self.journal.as_ref() {

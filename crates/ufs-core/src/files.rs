@@ -103,6 +103,20 @@ impl<D: BlockIo> Ufs<D> {
     /// Shrinking clears pointers and frees data and indirect blocks; growing creates a sparse hole.
     pub fn truncate(&mut self, ino: Ino, size: u64) -> Result<(), UfsError> {
         self.ensure_writable()?;
+        self.begin_transaction()?;
+        match self.truncate_inner(ino, size) {
+            Ok(()) => {
+                self.commit_transaction();
+                Ok(())
+            }
+            Err(error) => {
+                self.rollback_transaction()?;
+                Err(error)
+            }
+        }
+    }
+
+    fn truncate_inner(&mut self, ino: Ino, size: u64) -> Result<(), UfsError> {
         let mut inode = self.load_inode(ino)?;
         match inode.file_type()? {
             FileType::Regular => self.truncate_inode(ino, &mut inode, size),

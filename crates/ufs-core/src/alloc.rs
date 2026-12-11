@@ -453,6 +453,13 @@ impl<D: BlockIo> Ufs<D> {
 
     fn store_cg(&mut self, cg: u32, group: &mut CylinderGroup) -> Result<(), UfsError> {
         if self.journal.is_none() {
+            let offset = self
+                .fs
+                .cgstart(cg)?
+                .checked_add(self.fs.cblkno as u64)
+                .and_then(|frag| frag.checked_mul(u64::from(self.fs.fsize)))
+                .ok_or(UfsError::Corrupt("cylinder group offset"))?;
+            self.record_undo(offset, self.fs.cgsize as usize)?;
             group.write(&mut self.disk, &self.fs)?;
         } else {
             group.encode()?;
