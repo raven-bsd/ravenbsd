@@ -211,6 +211,76 @@ impl<F: FileSystem> FsHandler<F> {
         self.pending = Some((file_id, path.to_vec()));
     }
 
+    /// Resolve/open one path with already-captured bytes.
+    fn open_path(
+        &mut self,
+        file_id: u64,
+        path: &[u8],
+        flags: OpenFlags,
+        mode: u32,
+        ctx: &Ctx,
+    ) -> HandlerResult<Opened> {
+        let mutating = flags.writable() || flags.create() || flags.truncate() || flags.append();
+        if mutating && self.fs.is_read_only() {
+            return Err(Errno::EROFS.into());
+        }
+        if self.opens.len() >= MAX_OPEN_FILES {
+            return Err(Errno::EMFILE.into());
+        }
+        let ino = if flags.create() {
+            let mode = raven_abi::types::umask::open_create_mode(mode, ctx.credentials.umask);
+            let mode = u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?;
+            self.fs.create_file(
+                path,
+                mode,
+                ctx.credentials.euid,
+                ctx.credentials.egid,
+                flags.exclusive(),
+            )?
+        } else {
+            self.check_traverse(path, &ctx.credentials)?;
+            self.fs.resolve(path)?
+        };
+        if flags.truncate() {
+            self.fs.truncate(ino, 0)?;
+        }
+        let stat = self.fs.stat(ino)?;
+        if flags.directory() && stat.mode & S_IFMT != S_IFDIR {
+            return Err(Errno::ENOTDIR.into());
+        }
+        let mut want = 0;
+        if flags.readable() {
+            want |= ACCESS_READ;
+        }
+        if flags.writable() || flags.truncate() {
+            want |= ACCESS_WRITE;
+        }
+        if stat.mode & S_IFMT == S_IFDIR && flags.readable() {
+            want |= ACCESS_EXEC;
+        }
+        if !ctx
+            .credentials
+            .permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want)
+        {
+            return Err(Errno::EACCES.into());
+        }
+        let cursor = if flags.append() { stat.size } else { 0 };
+        self.opens.insert_with_id(
+            file_id,
+            OpenState {
+                ino,
+                dir_cookie: 0,
+                credentials: ctx.credentials,
+            },
+            flags,
+        )?;
+        if let Some(open) = self.opens.get_mut(file_id) {
+            open.set_cursor(cursor);
+        }
+        Ok(Opened::File(file_id))
+    }
+
+
     fn status(&self, response: &mut [u8], status: i32) -> HandlerResult<usize> {
         CallResponse::Status(status)
             .encode(response)
@@ -307,68 +377,28 @@ impl<F: FileSystem> Handler for FsHandler<F> {
         let Some((file_id, expected)) = self.pending.take() else {
             return Err(Errno::EINVAL.into());
         };
-        let path = path.as_bytes();
-        if expected.as_slice() != path {
+        if expected.as_slice() != path.as_bytes() {
             return Err(Errno::EINVAL.into());
         }
-        let mutating = flags.writable() || flags.create() || flags.truncate() || flags.append();
-        if mutating && self.fs.is_read_only() {
-            return Err(Errno::EROFS.into());
-        }
-        if self.opens.len() >= MAX_OPEN_FILES {
-            return Err(Errno::EMFILE.into());
-        }
-        let ino = if flags.create() {
-            let mode = raven_abi::types::umask::open_create_mode(mode, ctx.credentials.umask);
-            let mode = u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?;
-            self.fs.create_file(
-                path,
-                mode,
-                ctx.credentials.euid,
-                ctx.credentials.egid,
-                flags.exclusive(),
-            )?
-        } else {
-            self.check_traverse(path, &ctx.credentials)?;
-            self.fs.resolve(path)?
+        self.open_path(file_id, path.as_bytes(), flags, mode, ctx)
+    }
+
+    fn open_bytes(
+        &mut self,
+        path: &[u8],
+        flags: OpenFlags,
+        mode: u32,
+        ctx: &Ctx,
+    ) -> HandlerResult<Opened> {
+        let Some((file_id, expected)) = self.pending.take() else {
+            return Err(Errno::EINVAL.into());
         };
-        if flags.truncate() {
-            self.fs.truncate(ino, 0)?;
+        // The server loop records the inline path (empty for a captured OPEN_AT). A non-empty
+        // expectation must still match the exact bytes.
+        if !expected.is_empty() && expected.as_slice() != path {
+            return Err(Errno::EINVAL.into());
         }
-        let stat = self.fs.stat(ino)?;
-        if flags.directory() && stat.mode & S_IFMT != S_IFDIR {
-            return Err(Errno::ENOTDIR.into());
-        }
-        let mut want = 0;
-        if flags.readable() {
-            want |= ACCESS_READ;
-        }
-        if flags.writable() || flags.truncate() {
-            want |= ACCESS_WRITE;
-        }
-        if stat.mode & S_IFMT == S_IFDIR && flags.readable() {
-            want |= ACCESS_EXEC;
-        }
-        if !ctx
-            .credentials
-            .permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want)
-        {
-            return Err(Errno::EACCES.into());
-        }
-        let cursor = if flags.append() { stat.size } else { 0 };
-        self.opens.insert_with_id(
-            file_id,
-            OpenState {
-                ino,
-                dir_cookie: 0,
-                credentials: ctx.credentials,
-            },
-            flags,
-        )?;
-        if let Some(open) = self.opens.get_mut(file_id) {
-            open.set_cursor(cursor);
-        }
-        Ok(Opened::File(file_id))
+        self.open_path(file_id, path, flags, mode, ctx)
     }
 
     fn read(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use raven_abi::types::Handle;
 use raven_proto_fs::{
     Call, CallRequest, CallResponse, Credentials, DT_REG, DirEntry, DirEntryHeader, MAX_PATH,
-    S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
+    O_CREAT, O_RDWR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
 };
 use raven_scheme::HandlerError;
 
@@ -24,6 +24,7 @@ struct FakeFs {
     data: Vec<u8>,
     writable: bool,
     created: Vec<Vec<u8>>,
+    created_files: Vec<Vec<u8>>,
     created_file: Option<(u16, u32, u32)>,
     reserved: Vec<(u32, u64, u64)>,
 }
@@ -34,6 +35,7 @@ impl FakeFs {
             data: b"hello\n".to_vec(),
             writable: false,
             created: Vec::new(),
+            created_files: Vec::new(),
             created_file: None,
             reserved: Vec::new(),
         }
@@ -194,7 +196,7 @@ impl FileSystem for FakeFs {
 
     fn create_file(
         &mut self,
-        _path: &[u8],
+        path: &[u8],
         mode: u16,
         uid: u32,
         gid: u32,
@@ -203,6 +205,7 @@ impl FileSystem for FakeFs {
         if !self.writable {
             return Err(Errno::EROFS);
         }
+        self.created_files.push(path.to_vec());
         self.created_file = Some((mode, uid, gid));
         Ok(FILE)
     }
@@ -585,4 +588,16 @@ fn fallocate_requires_a_writable_descriptor() {
         CallResponse::decode(request.op(), &response[..length]).expect("response"),
         CallResponse::Status(-i32::from(Errno::EBADF.0))
     );
+}
+
+#[test]
+fn open_bytes_accepts_an_invalid_utf8_name() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.expect_open(7, b"");
+    let flags = OpenFlags::from_linux(O_CREAT | O_RDWR).expect("flags");
+    let opened = handler
+        .open_bytes(b"/\xff", flags, 0o644, &ctx())
+        .expect("byte open");
+    assert!(matches!(opened, Opened::File(7)));
+    assert_eq!(handler.fs.created_files, vec![b"/\xff".to_vec()]);
 }
