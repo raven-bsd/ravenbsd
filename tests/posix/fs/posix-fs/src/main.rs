@@ -191,6 +191,7 @@ fn rename_stable_dirfd() -> Result<(), String> {
         }
     }
     write_file("/tmp/ren-a/child/file", b"renamed")?;
+    write_file("/tmp/ren-a/child/two", b"two")?;
     let client = Client::new();
     let dir = client
         .open("file:/tmp/ren-a", READ_ONLY)
@@ -267,6 +268,44 @@ fn rename_stable_dirfd() -> Result<(), String> {
     }
     if client.open_at(dir, READ_ONLY, 0, b"child/file") != Err(Errno::ENOENT) {
         return Err("ren unlinked child still opens".to_string());
+    }
+
+    // Rename/link second operands also resolve from the pinned base.
+    let rename = handle_status_code(
+        &client,
+        dir,
+        Call::Rename {
+            from: b"child/two",
+            to: b"child/three",
+        },
+    )?;
+    if rename != 0 {
+        return Err(format!("ren pair rename status {rename}"));
+    }
+    let link = handle_status_code(
+        &client,
+        dir,
+        Call::Link {
+            path: b"child/four",
+            target: b"child/three",
+        },
+    )?;
+    if link != 0 {
+        return Err(format!("ren pair link status {link}"));
+    }
+    let linked = client
+        .open_at(dir, READ_ONLY, 0, b"child/four")
+        .map_err(|error| format!("ren pair open: {}", error.description()))?;
+    let mut pair_data = [0u8; 8];
+    let pair_len = client
+        .read(linked, 0, &mut pair_data)
+        .map_err(|error| format!("ren pair read: {}", error.description()))?;
+    let _ = client.close(linked);
+    if &pair_data[..pair_len] != b"two" {
+        return Err("ren pair bytes".to_string());
+    }
+    if client.open_at(dir, READ_ONLY, 0, b"child/two") != Err(Errno::ENOENT) {
+        return Err("ren pair old name still opens".to_string());
     }
 
     let mut buffer = [0u8; 64];

@@ -614,6 +614,166 @@ pub(crate) fn path_final_from_base(
     allow_missing: bool,
     follow: bool,
 ) -> Result<Option<usize>, Errno> {
+    let client = Client::new();
+    let Some((root, mount_root)) = base_root(table, roots, parent, mount)? else {
+        return Ok(None);
+    };
+    let clamp = if root_ref != 0 { root_ref } else { mount_root };
+    let Some(target) = resolve_base_target(
+        &client,
+        parent,
+        root,
+        clamp,
+        base_ref,
+        path,
+        allow_missing,
+        follow,
+        root_ref,
+    )?
+    else {
+        return Ok(None);
+    };
+    let record = FsNode::PathFinal {
+        parent: target.parent,
+        expected: target.reference,
+        second: EXPECT_MISSING,
+        second_parent: 0,
+        root: root_ref,
+        name: &target.name,
+        second_name: b"",
+        request,
+    };
+    send_path_final(&client, parent, root, &record, response)
+}
+
+/// Resolve both operands of a rename/link from the opened directory's provider reference.
+///
+/// `second_is_target` is true for `link`: the first operand is the new name (missing allowed),
+/// the second is the existing target inode. For `rename`, both operands are parent/name pairs
+/// and the destination may be missing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn path_final_pair_from_base(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    mount: u32,
+    base_ref: u64,
+    first_path: &[u8],
+    second_path: &[u8],
+    request: &[u8],
+    response: &mut [u8],
+    root_ref: u64,
+    second_is_target: bool,
+) -> Result<Option<usize>, Errno> {
+    let client = Client::new();
+    let Some((root, mount_root)) = base_root(table, roots, parent, mount)? else {
+        return Ok(None);
+    };
+    let clamp = if root_ref != 0 { root_ref } else { mount_root };
+    let first_missing = second_is_target;
+    let Some(first) = resolve_base_target(
+        &client,
+        parent,
+        root,
+        clamp,
+        base_ref,
+        first_path,
+        first_missing,
+        false,
+        root_ref,
+    )?
+    else {
+        return Ok(None);
+    };
+    let second_missing = !second_is_target;
+    let second_follow = second_is_target;
+    let Some(second) = resolve_base_target(
+        &client,
+        parent,
+        root,
+        clamp,
+        base_ref,
+        second_path,
+        second_missing,
+        second_follow,
+        root_ref,
+    )?
+    else {
+        return Ok(None);
+    };
+    let record = if second_is_target {
+        FsNode::PathFinal {
+            parent: first.parent,
+            expected: first.reference,
+            second: second.reference,
+            second_parent: 0,
+            root: root_ref,
+            name: &first.name,
+            second_name: b"",
+            request,
+        }
+    } else {
+        FsNode::PathFinal {
+            parent: first.parent,
+            expected: first.reference,
+            second: second.reference,
+            second_parent: second.parent,
+            root: root_ref,
+            name: &first.name,
+            second_name: &second.name,
+            request,
+        }
+    };
+    send_path_final(&client, parent, root, &record, response)
+}
+
+/// One resolved base-relative operand.
+struct BaseTarget {
+    parent: u64,
+    name: Vec<u8>,
+    reference: u64,
+}
+
+/// Ensure the mount root is cached and bound for `parent`; returns the provider root and the
+/// mount root reference.
+fn base_root(
+    table: &MountTable,
+    roots: &mut BTreeMap<u32, ProviderRoot>,
+    parent: Handle,
+    mount: u32,
+) -> Result<Option<(Handle, u64)>, Errno> {
+    let _ = table;
+    let Some(entry) = roots.get(&mount) else {
+        return Ok(None);
+    };
+    if entry.root_ref == 0 {
+        return Ok(None);
+    }
+    let root = entry.root;
+    let control = entry.control;
+    let mount_root = entry.root_ref;
+    let client = Client::new();
+    client.bind_ofd(parent, control, root, 0)?;
+    match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
+        Ok(_) => {}
+        Err(Errno::ENOSYS) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    Ok(Some((root, mount_root)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_base_target(
+    client: &Client,
+    parent: Handle,
+    root: Handle,
+    clamp: u64,
+    base_ref: u64,
+    path: &[u8],
+    allow_missing: bool,
+    follow: bool,
+    root_ref: u64,
+) -> Result<Option<BaseTarget>, Errno> {
     let suffix = path.strip_prefix(b"/").unwrap_or(path);
     let Some(components) = components(suffix, false) else {
         return Ok(None);
@@ -621,22 +781,6 @@ pub(crate) fn path_final_from_base(
     if components.is_empty() {
         return Ok(None);
     }
-    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
-    let client = Client::new();
-    let (root, control, mount_root) = match roots.get(&mount) {
-        Some(entry) => (entry.root, entry.control, entry.root_ref),
-        None => return Ok(None),
-    };
-    if mount_root == 0 {
-        return Ok(None);
-    }
-    client.bind_ofd(parent, control, root, 0)?;
-    match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-        Ok(_) => {}
-        Err(Errno::ENOSYS) => return Ok(None),
-        Err(error) => return Err(error),
-    }
-    let clamp = if root_ref != 0 { root_ref } else { mount_root };
     let mut dir = base_ref;
     let mut expansions = 0usize;
     let mut queue: Vec<Vec<u8>> = components.iter().map(|name| name.to_vec()).collect();
@@ -652,15 +796,13 @@ pub(crate) fn path_final_from_base(
         if name == b".." {
             if dir == clamp {
                 if root_ref != 0 {
-                    // A chroot clamps `..` at its root.
                     queue.remove(0);
                     continue;
                 }
-                // Cross-mount traversal belongs to the legacy resolver.
                 return Ok(None);
             }
             let (parent_reply, _) = match reply(
-                &client,
+                client,
                 parent,
                 root,
                 &FsNode::Parent { dir_ref: dir },
@@ -674,7 +816,7 @@ pub(crate) fn path_final_from_base(
             continue;
         }
         let (child, link) = match reply(
-            &client,
+            client,
             parent,
             root,
             &FsNode::Child {
@@ -686,34 +828,22 @@ pub(crate) fn path_final_from_base(
             Ok(reply) => reply,
             Err(Errno::ENOSYS) => return Ok(None),
             Err(Errno::ENOENT) if final_leg && allow_missing => {
-                let record = FsNode::PathFinal {
+                return Ok(Some(BaseTarget {
                     parent: dir,
-                    expected: EXPECT_MISSING,
-                    second: EXPECT_MISSING,
-                    second_parent: 0,
-                    root: root_ref,
-                    name: &name,
-                    second_name: b"",
-                    request,
-                };
-                return send_path_final(&client, parent, root, &record, response);
+                    name,
+                    reference: EXPECT_MISSING,
+                }));
             }
             Err(error) => return Err(error),
         };
         if child.kind == u16::from(DT_LNK) {
             let terminal = final_leg && !follow;
             if terminal {
-                let record = FsNode::PathFinal {
+                return Ok(Some(BaseTarget {
                     parent: dir,
-                    expected: child.reference,
-                    second: EXPECT_MISSING,
-                    second_parent: 0,
-                    root: root_ref,
-                    name: &name,
-                    second_name: b"",
-                    request,
-                };
-                return send_path_final(&client, parent, root, &record, response);
+                    name,
+                    reference: child.reference,
+                }));
             }
             expansions += 1;
             if expansions > 32 || link.is_empty() {
@@ -729,7 +859,6 @@ pub(crate) fn path_final_from_base(
             next.extend(queue.into_iter().skip(1));
             if link.starts_with(b"/") {
                 if root_ref == 0 {
-                    // An absolute link restarts at the process root, which may cross mounts.
                     return Ok(None);
                 }
                 dir = root_ref;
@@ -738,17 +867,11 @@ pub(crate) fn path_final_from_base(
             continue;
         }
         if final_leg {
-            let record = FsNode::PathFinal {
+            return Ok(Some(BaseTarget {
                 parent: dir,
-                expected: child.reference,
-                second: EXPECT_MISSING,
-                second_parent: 0,
-                root: root_ref,
-                name: &name,
-                second_name: b"",
-                request,
-            };
-            return send_path_final(&client, parent, root, &record, response);
+                name,
+                reference: child.reference,
+            }));
         }
         if child.kind != u16::from(DT_DIR) {
             return Err(Errno::ENOTDIR);
@@ -758,7 +881,7 @@ pub(crate) fn path_final_from_base(
     }
 }
 
-/// Reverse-walk a directory reference to a path relative to `root_ref`.
+/// Reverse-walk a directory reference to a path relative to `root_ref`./// Reverse-walk a directory reference to a path relative to `root_ref`.
 ///
 /// `None` means the provider cannot expose parent links; a walk that reaches the provider root
 /// before `root_ref` is `EACCES` (the cwd escaped the restricted root).

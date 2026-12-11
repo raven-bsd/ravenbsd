@@ -1993,6 +1993,60 @@ fn copy_read(
             }
         }
 
+        /// Try a rename/link from the opened directory's provider reference.
+        #[allow(clippy::too_many_arguments)]
+        fn try_base_pinned_pair(
+            &mut self,
+            base_proxy: u64,
+            first: &[u8],
+            second: &[u8],
+            root_proxy: u64,
+            request_handle: Option<Handle>,
+            request: &[u8],
+            response: &mut [u8],
+            second_is_target: bool,
+        ) -> HandlerResult<Option<usize>> {
+            if base_proxy == 0 || first.starts_with(b"/") || second.starts_with(b"/") {
+                return Ok(None);
+            }
+            let (mount, base_ref) = {
+                let entry = self.opens.get(base_proxy).ok_or(Errno::EBADF)?;
+                (entry.file.mount, entry.file.node_ref)
+            };
+            let Some(base_ref) = base_ref else {
+                return Ok(None);
+            };
+            let Some(handle) = request_handle else {
+                return Ok(None);
+            };
+            let path_root = self.path_root(root_proxy)?;
+            match crate::pinned::path_final_pair_from_base(
+                &self.table,
+                &mut self.pinned_roots,
+                handle,
+                mount,
+                base_ref,
+                first,
+                second,
+                request,
+                response,
+                path_root,
+                second_is_target,
+            ) {
+                Ok(Some(written)) => {
+                    println!(
+                        "vfsd: path-final-base pair first={} second={}",
+                        first.len(),
+                        second.len()
+                    );
+                    Ok(Some(written))
+                }
+                Ok(None) => Ok(None),
+                Err(Errno::ENOSYS) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        }
+
         /// Provider reference of the restricted root, or `0` for an unrooted process.
         fn path_root(&self, root_proxy: u64) -> Result<u64, Errno> {
             if root_proxy == 0 {
@@ -2187,6 +2241,18 @@ fn copy_read(
                     )?)
                 }
                 Call::Link { path, target } => {
+                    if let Some(written) = self.try_base_pinned_pair(
+                        file,
+                        path,
+                        target,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        true,
+                    )? {
+                        return Ok(written);
+                    }
                     let path = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     // FreeBSD `sys_link` passes AT_SYMLINK_FOLLOW for the source name.
                     let target = self.call_path(root.as_bytes(), &base, target, true, creds)?;
@@ -2217,6 +2283,18 @@ fn copy_read(
                     Ok(self.forward_link(&path, &target, response, creds)?)
                 }
                 Call::Rename { from, to } => {
+                    if let Some(written) = self.try_base_pinned_pair(
+                        file,
+                        from,
+                        to,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                    )? {
+                        return Ok(written);
+                    }
                     let from = self.call_path(root.as_bytes(), &base, from, false, creds)?;
                     let to = self.call_path(root.as_bytes(), &base, to, false, creds)?;
                     let path_root = self.path_root(root_proxy)?;
