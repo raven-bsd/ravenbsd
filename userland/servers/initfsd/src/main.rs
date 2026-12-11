@@ -19,7 +19,8 @@ mod program {
     use raven_abi::types::prot;
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, FsNode, OpenFlags, S_IFDIR, S_IFMT, Stat, StatFs,
+        Call, CallRequest, CallResponse, FsNode, FsNodeReply, OpenFlags, S_IFDIR, S_IFMT, Stat,
+        StatFs,
     };
     use raven_rt::entry;
     use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened, Server};
@@ -42,19 +43,57 @@ mod program {
     }
 
     impl Handler for InitfsHandler {
-        fn fsnode(&mut self, request: &[u8], _ctx: &Ctx) -> HandlerResult<[u8; 64]> {
+        fn fsnode(
+            &mut self,
+            request: &[u8],
+            response: &mut [u8],
+            _ctx: &Ctx,
+        ) -> HandlerResult<usize> {
+            const HEADER: usize = 36;
+            if response.len() < HEADER {
+                return Err(Errno::EINVAL.into());
+            }
             let node = FsNode::decode(request).map_err(|_| Errno::EPROTO)?;
-            let reply = match node {
-                FsNode::Root { .. } => self.model.fsnode_root(),
-                FsNode::Child { dir_ref, name, .. } => self.model.fsnode_child(dir_ref, name)?,
-                FsNode::Parent { dir_ref } => self.model.fsnode_parent(dir_ref)?,
-                FsNode::DirRead { .. }
-                | FsNode::OpenFinal { .. }
-                | FsNode::PathFinal { .. } => return Err(Errno::ENOSYS.into()),
+            let (reply, records) = match node {
+                FsNode::Root { .. } => (self.model.fsnode_root(), 0),
+                FsNode::Child { dir_ref, name, .. } => {
+                    (self.model.fsnode_child(dir_ref, name)?, 0)
+                }
+                FsNode::Parent { dir_ref } => (self.model.fsnode_parent(dir_ref)?, 0),
+                FsNode::DirRead {
+                    dir_ref,
+                    cookie,
+                    cap,
+                } => {
+                    let capacity = usize::try_from(cap).map_err(|_| Errno::EINVAL)?;
+                    let capacity = capacity.min(response.len() - HEADER);
+                    let (written, next) = self.model.fsnode_dir_read(
+                        dir_ref,
+                        cookie,
+                        &mut response[HEADER..HEADER + capacity],
+                    )?;
+                    (
+                        FsNodeReply {
+                            kind: u16::from(raven_proto_fs::DT_DIR),
+                            flags: 0,
+                            reference: self.model.fsnode_root().reference,
+                            cookie: next,
+                            length: u32::try_from(written).map_err(|_| Errno::EOVERFLOW)?,
+                        },
+                        written,
+                    )
+                }
+                FsNode::OpenFinal { .. } | FsNode::PathFinal { .. } => {
+                    return Err(Errno::ENOSYS.into());
+                }
             };
-            let mut out = [0u8; 64];
-            reply.encode(&mut out).map_err(|_| Errno::EPROTO)?;
-            Ok(out)
+            let mut header = [0u8; 64];
+            let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
+            if response.len() < length + records {
+                return Err(Errno::EINVAL.into());
+            }
+            response[..length].copy_from_slice(&header[..length]);
+            Ok(length + records)
         }
 
         fn open_with(

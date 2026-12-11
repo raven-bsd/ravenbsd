@@ -27,11 +27,18 @@ struct TestHandler {
 }
 
 impl Handler for TestHandler {
-    fn fsnode(&mut self, request: &[u8], _ctx: &Ctx) -> HandlerResult<[u8; 64]> {
+    fn fsnode(
+        &mut self,
+        request: &[u8],
+        response: &mut [u8],
+        _ctx: &Ctx,
+    ) -> HandlerResult<usize> {
         self.calls.push(format!("fsnode {}", request.len()));
-        let mut reply = [0u8; 64];
-        reply[..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-        Ok(reply)
+        if response.len() < 4 {
+            return Err(Errno::EINVAL.into());
+        }
+        response[..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        Ok(4)
     }
 
     fn open(&mut self, path: &str, flags: u32, _mode: u32, ctx: &Ctx) -> HandlerResult<Opened> {
@@ -157,10 +164,13 @@ fn fsnode_dispatch_returns_the_typed_inline_reply() {
     let kernel = FakeKernel::new();
     let mut server = Server::register_with(kernel.clone(), "node").unwrap();
     let mut handler = TestHandler::default();
+    let mut reply = [0u8; 64];
     let mut packet = request(Opcode::FsNode);
     packet.data[0] = 1;
     packet.data[1] = 0;
     packet.data_len = 2;
+    packet.response_addr = reply.as_mut_ptr() as u64;
+    packet.response_len = u64::try_from(reply.len()).unwrap();
     server
         .dispatch(
             Packet {
@@ -172,7 +182,8 @@ fn fsnode_dispatch_returns_the_typed_inline_reply() {
         .unwrap();
     let sent = decode_sent(&kernel);
     assert_eq!(sent[0].status, 0);
-    assert_eq!(&sent[0].data_bytes()[..4], &0x1234_5678u32.to_le_bytes());
+    assert_eq!(sent[0].buffer_len, 4);
+    assert_eq!(&reply[..4], &0x1234_5678u32.to_le_bytes());
     assert_eq!(handler.calls, vec!["fsnode 2"]);
 }
 

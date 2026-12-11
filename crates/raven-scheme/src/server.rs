@@ -179,8 +179,13 @@ pub trait Handler {
     ///
     /// The request is the `raven-proto-fs::fsnode` record carried in the packet's inline data;
     /// the reply is one 64-byte inline record. The default is `ENOSYS` until a provider opts in.
-    fn fsnode(&mut self, request: &[u8], ctx: &Ctx) -> HandlerResult<[u8; 64]> {
-        let _ = (request, ctx);
+    fn fsnode(
+        &mut self,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<usize> {
+        let _ = (request, response, ctx);
         Err(Errno::ENOSYS.into())
     }
 
@@ -621,8 +626,22 @@ impl<K: Kernel> Server<K> {
                     .map_err(HandlerError::from)
             }
             Opcode::FsNode => {
-                let reply = handler.fsnode(request.data_bytes(), ctx)?;
-                self.send_response(ctx.request, request, Reply::ok().data(reply))
+                let request_bytes = if request.buffer_len == 0 {
+                    request.data_bytes()
+                } else {
+                    request_buffer(&request)?
+                };
+                let mut empty = [];
+                let response_bytes = if request.response_len == 0 {
+                    &mut empty[..]
+                } else {
+                    response_buffer_mut(&request)?
+                };
+                let written = handler.fsnode(request_bytes, response_bytes, ctx)?;
+                if written > response_bytes.len() {
+                    return Err(Errno::EPROTO.into());
+                }
+                self.send_response(ctx.request, request, Reply::ok().len(written))
                     .map_err(HandlerError::from)
             }
             Opcode::Call => {
