@@ -211,6 +211,46 @@ pub fn read_dir(path: &str) -> Result<Vec<DirEntry>, Errno> {
     Ok(entries)
 }
 
+/// A directory entry with its exact byte name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntryBytes {
+    /// Inode number.
+    pub ino: u64,
+    /// `DT_*` type.
+    pub kind: u8,
+    /// Entry name bytes.
+    pub name: Vec<u8>,
+}
+
+/// Read the entries of a directory path without requiring UTF-8 names.
+pub fn read_dir_bytes(path: &str) -> Result<Vec<DirEntryBytes>, Errno> {
+    let mut file = open(path, O_RDONLY | O_DIRECTORY)?;
+    let mut entries = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        entries.extend(decode_dir_entries_bytes(&buffer[..read])?);
+    }
+    Ok(entries)
+}
+
+/// Decode one packed K60 directory buffer into byte-named entries.
+pub fn decode_dir_entries_bytes(buffer: &[u8]) -> Result<Vec<DirEntryBytes>, Errno> {
+    let mut entries = Vec::new();
+    for entry in DirEntryIter::new(buffer) {
+        let entry: ProtoDirEntry<'_> = entry.map_err(|_| Errno::EPROTO)?;
+        entries.push(DirEntryBytes {
+            ino: entry.header.ino,
+            kind: entry.header.kind,
+            name: entry.name.to_vec(),
+        });
+    }
+    Ok(entries)
+}
+
 /// Decode one packed K60 directory buffer into owned entries.
 pub fn decode_dir_entries(buffer: &[u8]) -> Result<Vec<DirEntry>, Errno> {
     let mut entries = Vec::new();

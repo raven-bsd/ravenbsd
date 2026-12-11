@@ -55,6 +55,9 @@ regex = '^posix-fs: mkdir-rmdir ok$'
 regex = '^posix-fs: directory ok$'
 
 [[expect]]
+regex = '^posix-fs: byte-names ok$'
+
+[[expect]]
 regex = '^posix-fs: path-resolution ok$'
 
 [[expect]]

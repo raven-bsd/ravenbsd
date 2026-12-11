@@ -86,7 +86,7 @@ pub enum NodeKind {
     /// A regular file with its bytes.
     File(Vec<u8>),
     /// A directory mapping names to inode numbers.
-    Dir(BTreeMap<String, u64>),
+    Dir(BTreeMap<Vec<u8>, u64>),
     /// A symbolic link target.
     Symlink(Vec<u8>),
     /// A FIFO, device or socket node.
@@ -226,6 +226,34 @@ impl Ramfs {
         creds: &Credentials,
     ) -> Result<u64, Errno> {
         self.resolve(base, path, false, Some(creds))
+    }
+
+    /// Look up one exact byte name under a pinned parent, checking search permission.
+    pub fn lookup_no_follow_at_checked_bytes(
+        &self,
+        base: u64,
+        name: &[u8],
+        creds: &Credentials,
+    ) -> Result<u64, Errno> {
+        self.validate_name_bytes(name)?;
+        let parent = self.nodes.get(&base).ok_or(Errno::EBADF)?;
+        if !creds.permitted(
+            parent.mode,
+            parent.uid,
+            parent.gid,
+            raven_proto_fs::ACCESS_EXEC,
+        ) {
+            return Err(Errno::EACCES);
+        }
+        self.lookup_named_in(base, name)
+    }
+
+    fn lookup_named_in(&self, parent: u64, name: &[u8]) -> Result<u64, Errno> {
+        let node = self.nodes.get(&parent).ok_or(Errno::EBADF)?;
+        let NodeKind::Dir(entries) = &node.kind else {
+            return Err(Errno::ENOTDIR);
+        };
+        entries.get(name).copied().ok_or(Errno::ENOENT)
     }
 
     /// Look up `path` from the root, following a final symlink.
@@ -368,6 +396,115 @@ impl Ramfs {
         self.create_at(
             base,
             path,
+            NodeKind::Special(kind),
+            mode & 0o7777,
+            uid,
+            gid,
+            now,
+        )
+    }
+
+    /// Create a regular file with an exact byte name under a pinned parent.
+    pub fn create_file_at_owned_bytes(
+        &mut self,
+        parent: u64,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        now: i64,
+    ) -> Result<u64, Errno> {
+        self.create_named(
+            parent,
+            name,
+            NodeKind::File(Vec::new()),
+            mode & 0o7777,
+            uid,
+            gid,
+            now,
+        )
+    }
+
+    /// Create a directory with an exact byte name under a pinned parent.
+    pub fn mkdir_at_owned_bytes(
+        &mut self,
+        parent: u64,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        now: i64,
+    ) -> Result<u64, Errno> {
+        self.create_named(
+            parent,
+            name,
+            NodeKind::Dir(BTreeMap::new()),
+            mode & 0o7777,
+            uid,
+            gid,
+            now,
+        )
+    }
+
+    /// Create a symbolic link with an exact byte name and byte target.
+    pub fn symlink_at_owned_bytes(
+        &mut self,
+        parent: u64,
+        name: &[u8],
+        target: &[u8],
+        uid: u32,
+        gid: u32,
+        now: i64,
+    ) -> Result<u64, Errno> {
+        if target.is_empty() || target.len() > self.limits.max_name || target.contains(&0) {
+            return Err(Errno::EINVAL);
+        }
+        self.create_named(
+            parent,
+            name,
+            NodeKind::Symlink(target.to_vec()),
+            0o777,
+            uid,
+            gid,
+            now,
+        )
+    }
+
+    /// Create a FIFO with an exact byte name under a pinned parent.
+    pub fn mkfifo_at_owned_bytes(
+        &mut self,
+        parent: u64,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        now: i64,
+    ) -> Result<u64, Errno> {
+        self.create_named(
+            parent,
+            name,
+            NodeKind::Special(SpecialKind::Fifo),
+            mode & 0o7777,
+            uid,
+            gid,
+            now,
+        )
+    }
+
+    /// Create a special node with an exact byte name under a pinned parent.
+    pub fn mknod_at_owned_bytes(
+        &mut self,
+        parent: u64,
+        name: &[u8],
+        kind: SpecialKind,
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        now: i64,
+    ) -> Result<u64, Errno> {
+        self.create_named(
+            parent,
+            name,
             NodeKind::Special(kind),
             mode & 0o7777,
             uid,
@@ -531,6 +668,11 @@ impl Ramfs {
     /// Change permission bits of `path` relative to `base`.
     pub fn chmod_at(&mut self, base: u64, path: &str, mode: u16, now: i64) -> Result<(), Errno> {
         let ino = self.resolve(base, path, true, None)?;
+        self.chmod_ino(ino, mode, now)
+    }
+
+    /// Change permission bits of an open inode.
+    pub fn chmod_ino(&mut self, ino: u64, mode: u16, now: i64) -> Result<(), Errno> {
         let node = self.nodes.get_mut(&ino).ok_or(Errno::EBADF)?;
         node.mode = mode & 0o7777;
         node.ctime = now;
@@ -587,6 +729,17 @@ impl Ramfs {
         now: i64,
     ) -> Result<(), Errno> {
         let ino = self.resolve(base, path, follow, None)?;
+        self.utimens_ino(ino, atime, mtime, now)
+    }
+
+    /// Set access and modification times of an open inode.
+    pub fn utimens_ino(
+        &mut self,
+        ino: u64,
+        atime: Option<i64>,
+        mtime: Option<i64>,
+        now: i64,
+    ) -> Result<(), Errno> {
         let node = self.nodes.get_mut(&ino).ok_or(Errno::EBADF)?;
         if let Some(atime) = atime {
             node.atime = atime;
@@ -601,12 +754,22 @@ impl Ramfs {
     /// Remove a file or symlink `path` relative to `base`; returns the unlinked inode.
     pub fn unlink_at(&mut self, base: u64, path: &str, now: i64) -> Result<u64, Errno> {
         let (parent_ino, name) = self.parent_and_name(base, path)?;
+        self.unlink_named(parent_ino, name.as_bytes(), now)
+    }
+
+    /// Remove one non-directory entry with an exact byte name under a pinned parent.
+    pub fn unlink_named(
+        &mut self,
+        parent_ino: u64,
+        name: &[u8],
+        now: i64,
+    ) -> Result<u64, Errno> {
         let ino = {
             let parent = self.nodes.get(&parent_ino).ok_or(Errno::EBADF)?;
             let NodeKind::Dir(entries) = &parent.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            *entries.get(&name).ok_or(Errno::ENOENT)?
+            *entries.get(name).ok_or(Errno::ENOENT)?
         };
         if matches!(
             self.nodes.get(&ino).ok_or(Errno::EBADF)?.kind,
@@ -619,7 +782,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &mut parent.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            entries.remove(&name);
+            entries.remove(name);
             parent.mtime = now;
             parent.ctime = now;
         }
@@ -632,12 +795,22 @@ impl Ramfs {
     /// Remove an empty directory `path` relative to `base`; returns the unlinked inode.
     pub fn rmdir_at(&mut self, base: u64, path: &str, now: i64) -> Result<u64, Errno> {
         let (parent_ino, name) = self.parent_and_name(base, path)?;
+        self.rmdir_named(parent_ino, name.as_bytes(), now)
+    }
+
+    /// Remove one empty directory with an exact byte name under a pinned parent.
+    pub fn rmdir_named(
+        &mut self,
+        parent_ino: u64,
+        name: &[u8],
+        now: i64,
+    ) -> Result<u64, Errno> {
         let ino = {
             let parent = self.nodes.get(&parent_ino).ok_or(Errno::EBADF)?;
             let NodeKind::Dir(entries) = &parent.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            *entries.get(&name).ok_or(Errno::ENOENT)?
+            *entries.get(name).ok_or(Errno::ENOENT)?
         };
         let Some(node) = self.nodes.get(&ino) else {
             return Err(Errno::EBADF);
@@ -653,7 +826,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &mut parent.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            entries.remove(&name);
+            entries.remove(name);
             parent.nlink = parent.nlink.saturating_sub(1);
             parent.mtime = now;
             parent.ctime = now;
@@ -677,16 +850,16 @@ impl Ramfs {
     ) -> Result<Option<u64>, Errno> {
         let (source_parent, source_name) = self.parent_and_name(base, from)?;
         let (dest_parent, dest_name) = self.parent_and_name(base, to)?;
-        self.rename_between(source_parent, &source_name, dest_parent, &dest_name, now)
+        self.rename_between(source_parent, source_name.as_bytes(), dest_parent, dest_name.as_bytes(), now)
     }
 
     /// Rename one entry between two pinned parents.
     pub fn rename_between(
         &mut self,
         source_parent: u64,
-        source_name: &str,
+        source_name: &[u8],
         dest_parent: u64,
-        dest_name: &str,
+        dest_name: &[u8],
         now: i64,
     ) -> Result<Option<u64>, Errno> {
         let source_ino = {
@@ -763,7 +936,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &mut node.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            entries.insert(dest_name.to_string(), source_ino);
+            entries.insert(dest_name.to_vec(), source_ino);
             node.mtime = now;
             node.ctime = now;
             if source_is_dir {
@@ -779,12 +952,23 @@ impl Ramfs {
     /// Read a symlink target relative to `base`.
     pub fn readlink_at(&self, base: u64, path: &str) -> Result<Vec<u8>, Errno> {
         let ino = self.resolve(base, path, false, None)?;
+        self.readlink_ino(ino)
+    }
+
+    /// Read a symlink target from an open inode.
+    pub fn readlink_ino(&self, ino: u64) -> Result<Vec<u8>, Errno> {
         let node = self.nodes.get(&ino).ok_or(Errno::EBADF)?;
         match &node.kind {
             NodeKind::Symlink(target) => Ok(target.clone()),
             NodeKind::Dir(_) => Err(Errno::EISDIR),
             NodeKind::File(_) | NodeKind::Special(_) => Err(Errno::EINVAL),
         }
+    }
+
+    /// Read a symlink target with an exact byte name under a pinned parent.
+    pub fn readlink_named(&self, parent: u64, name: &[u8]) -> Result<Vec<u8>, Errno> {
+        let ino = self.lookup_named_in(parent, name)?;
+        self.readlink_ino(ino)
     }
 
     /// Read packed K60 directory entries starting at byte `cookie`.
@@ -821,7 +1005,7 @@ impl Ramfs {
                     name_len: u8::try_from(name.len()).map_err(|_| Errno::ENAMETOOLONG)?,
                     pad: [0; 6],
                 },
-                name: name.as_bytes(),
+                name: name.as_slice(),
             };
             let length = entry.encoded_len();
             let start = offset;
@@ -874,14 +1058,14 @@ impl Ramfs {
     pub fn link_at(&mut self, base: u64, path: &str, target: &str, now: i64) -> Result<(), Errno> {
         let (parent_ino, name) = self.parent_and_name(base, path)?;
         let target_ino = self.resolve(base, target, false, None)?;
-        self.link_ino(parent_ino, &name, target_ino, now)
+        self.link_ino(parent_ino, name.as_bytes(), target_ino, now)
     }
 
     /// Create a hard link to the pinned `target_ino` under `parent_ino`.
     pub fn link_ino(
         &mut self,
         parent_ino: u64,
-        name: &str,
+        name: &[u8],
         target_ino: u64,
         now: i64,
     ) -> Result<(), Errno> {
@@ -915,7 +1099,7 @@ impl Ramfs {
             }
             return Err(Errno::ENOTDIR);
         };
-        entries.insert(name.to_string(), target_ino);
+        entries.insert(name.to_vec(), target_ino);
         parent.mtime = now;
         parent.ctime = now;
         Ok(())
@@ -1010,6 +1194,34 @@ impl Ramfs {
         now: i64,
     ) -> Result<u64, Errno> {
         let (parent_ino, name) = self.parent_and_name(base, path)?;
+        self.create_in(parent_ino, name.into_bytes(), kind, mode, uid, gid, now)
+    }
+
+    /// Create a node with an exact byte name under a pinned parent.
+    pub fn create_named(
+        &mut self,
+        parent: u64,
+        name: &[u8],
+        kind: NodeKind,
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        now: i64,
+    ) -> Result<u64, Errno> {
+        self.validate_name_bytes(name)?;
+        self.create_in(parent, name.to_vec(), kind, mode, uid, gid, now)
+    }
+
+    fn create_in(
+        &mut self,
+        parent_ino: u64,
+        name: Vec<u8>,
+        kind: NodeKind,
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        now: i64,
+    ) -> Result<u64, Errno> {
         if self.nodes.len() >= self.limits.max_inodes {
             return Err(Errno::ENOSPC);
         }
@@ -1020,7 +1232,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &mut parent.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            if entries.contains_key(&name) {
+            if entries.contains_key(name.as_slice()) {
                 return Err(Errno::EEXIST);
             }
             entries.insert(name, ino);
@@ -1110,6 +1322,21 @@ impl Ramfs {
         Ok((parent, name.to_string()))
     }
 
+    fn validate_name_bytes(&self, name: &[u8]) -> Result<(), Errno> {
+        if name.is_empty()
+            || name == b"."
+            || name == b".."
+            || name.contains(&b'/')
+            || name.contains(&0)
+        {
+            return Err(Errno::EINVAL);
+        }
+        if name.len() > self.limits.max_name {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        Ok(())
+    }
+
     fn validate_name(&self, name: &str) -> Result<(), Errno> {
         if name.is_empty() || name == "." || name == ".." || name.contains('/') {
             return Err(Errno::EINVAL);
@@ -1170,7 +1397,7 @@ impl Ramfs {
             let NodeKind::Dir(entries) = &node.kind else {
                 return Err(Errno::ENOTDIR);
             };
-            let ino = *entries.get(&name).ok_or(Errno::ENOENT)?;
+            let ino = *entries.get(name.as_bytes()).ok_or(Errno::ENOENT)?;
             let child = self.nodes.get(&ino).ok_or(Errno::EBADF)?;
             if let NodeKind::Symlink(target) = &child.kind {
                 let is_last = queue.is_empty();

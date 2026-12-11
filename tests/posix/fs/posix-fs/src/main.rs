@@ -37,6 +37,8 @@ entry!(main);
 const START: &str = "/tmp/fs";
 const READ_WRITE: u32 = 3;
 const READ_ONLY: u32 = 1;
+const WRITE_ONLY: u32 = 2;
+const CREATE: u32 = 4;
 const PAGE: usize = 4096;
 const MS_SYNC: usize = 4;
 
@@ -64,6 +66,7 @@ fn run() -> Result<(), String> {
     open_final()?;
     mkdir_rmdir()?;
     directory()?;
+    byte_names()?;
     path_resolution()?;
     stat_family()?;
     symlink()?;
@@ -178,6 +181,44 @@ fn dirfd_cwd() -> Result<(), String> {
     let _ = client.close(regular);
     let _ = client.close(dir);
     println!("posix-fs: dirfd-cwd ok");
+    Ok(())
+}
+
+/// R05 byte-keyed names: a non-UTF-8 name is created, listed, lstat'd and unlinked through the
+/// pinned byte walker on the writable ramfs.
+fn byte_names() -> Result<(), String> {
+    const BAD: &[u8] = b"bad-\xff";
+    let client = Client::new();
+    let file = client
+        .open_at(Handle::NONE, WRITE_ONLY | CREATE, 0o644, b"file:/tmp/fs/bad-\xff")
+        .map_err(|error| format!("bytes create: {}", error.description()))?;
+    client
+        .write(file, 0, b"byte-name")
+        .map_err(|error| format!("bytes write: {}", error.description()))?;
+    let _ = client.close(file);
+
+    let entries = fs::read_dir_bytes("file:/tmp/fs")
+        .map_err(|error| format!("bytes readdir: {}", error.description()))?;
+    if !entries.iter().any(|entry| entry.name == BAD) {
+        return Err("byte name missing from read_dir_bytes".to_string());
+    }
+
+    let dir = client
+        .open("file:/tmp/fs", READ_ONLY)
+        .map_err(|error| format!("bytes dir open: {}", error.description()))?;
+    let stat = handle_lstat(&client, dir, BAD)?;
+    if stat.mode & S_IFMT != S_IFREG {
+        return Err(format!("byte name mode={:o}", stat.mode));
+    }
+    let unlink = handle_status_code(&client, dir, Call::Unlink { path: BAD })?;
+    if unlink != 0 {
+        return Err(format!("byte name unlink status {unlink}"));
+    }
+    if client.open_at(dir, READ_ONLY, 0, BAD) != Err(Errno::ENOENT) {
+        return Err("byte name still opens after unlink".to_string());
+    }
+    let _ = client.close(dir);
+    println!("posix-fs: byte-names ok");
     Ok(())
 }
 

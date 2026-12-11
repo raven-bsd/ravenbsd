@@ -318,14 +318,13 @@ impl<B: FifoBackend> RamfsHandler<B> {
         name: &[u8],
         creds: &Credentials,
     ) -> Result<(u64, u16, Handle), Errno> {
-        let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
         if self.opens.len() >= MAX_OPEN_FILES {
             return Err(Errno::EMFILE);
         }
         let now = self.clock();
         let existing = self
             .fs
-            .lookup_no_follow_at_checked(parent, name, creds);
+            .lookup_no_follow_at_checked_bytes(parent, name, creds);
         let (ino, created) = match existing {
             Ok(ino) => {
                 if expected != EXPECT_MISSING && expected != ino {
@@ -397,7 +396,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
                     raven_abi::types::umask::open_create_mode(mode, creds.umask) & 0o7777,
                 )
                 .map_err(|_| Errno::EINVAL)?;
-                let ino = self.fs.create_file_at_owned(
+                let ino = self.fs.create_file_at_owned_bytes(
                     parent,
                     name,
                     mode,
@@ -424,7 +423,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             Err(error) => {
                 let _ = self.opens.close(file_id);
                 if created {
-                    let _ = self.fs.unlink_at(parent, name, now);
+                    let _ = self.fs.unlink_named(parent, name, now);
                 }
                 return Err(error);
             }
@@ -492,8 +491,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                 need_link,
                 name,
             } => {
-                let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
-                let ino = self.fs.lookup_no_follow_at_checked(
+                let ino = self.fs.lookup_no_follow_at_checked_bytes(
                     dir_ref,
                     name,
                     &ctx.credentials,
@@ -509,7 +507,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                 };
                 let mut written = Self::node_header(response, reply)?;
                 if need_link && kind == u16::from(DT_LNK) {
-                    let target = self.fs.readlink_at(dir_ref, name)?;
+                    let target = self.fs.readlink_named(dir_ref, name)?;
                     let capacity = response.len().saturating_sub(HEADER);
                     let length = target.len().min(capacity);
                     response[HEADER..HEADER + length].copy_from_slice(&target[..length]);
@@ -604,7 +602,6 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                     return Err(Errno::EACCES.into());
                 }
                 let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
-                let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
                 let create = matches!(
                     decoded.call,
                     Call::Link { .. }
@@ -616,7 +613,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                 let (ino, stat) = if create {
                     (0u64, Stat::default())
                 } else {
-                    let ino = self.fs.lookup_no_follow_at_checked(
+                    let ino = self.fs.lookup_no_follow_at_checked_bytes(
                         parent,
                         name,
                         &ctx.credentials,
@@ -641,10 +638,10 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         }
                         match decoded.call {
                             Call::Unlink { .. } => {
-                                self.fs.unlink_at(parent, name, now)?;
+                                self.fs.unlink_named(parent, name, now)?;
                             }
                             Call::Rmdir { .. } => {
-                                self.fs.rmdir_at(parent, name, now)?;
+                                self.fs.rmdir_named(parent, name, now)?;
                             }
                             _ => unreachable!(),
                         }
@@ -666,7 +663,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                             (mode & 0o7777) & !ctx.credentials.umask,
                         )
                         .map_err(|_| Errno::EINVAL)?;
-                        self.fs.mkdir_at_owned(
+                        self.fs.mkdir_at_owned_bytes(
                             parent,
                             name,
                             mode,
@@ -690,7 +687,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         )? {
                             return Err(Errno::EACCES.into());
                         }
-                        self.fs.symlink_at_owned(
+                        self.fs.symlink_at_owned_bytes(
                             parent,
                             name,
                             target,
@@ -704,7 +701,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         CallResponse::Status(0)
                     }
                     Call::Readlink { .. } => {
-                        let target = self.fs.readlink_at(parent, name)?;
+                        let target = self.fs.readlink_ino(ino)?;
                         let length = CallResponse::Readlink {
                             status: 0,
                             target: &target,
@@ -737,7 +734,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                             (mode & 0o7777) & !ctx.credentials.umask,
                         )
                         .map_err(|_| Errno::EINVAL)?;
-                        self.fs.mkfifo_at_owned(
+                        self.fs.mkfifo_at_owned_bytes(
                             parent,
                             name,
                             mode,
@@ -771,7 +768,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         };
                         let mode = u16::try_from((mode & (S_IFMT | 0o7777)) & !ctx.credentials.umask)
                             .map_err(|_| Errno::EINVAL)?;
-                        self.fs.mknod_at_owned(
+                        self.fs.mknod_at_owned_bytes(
                             parent,
                             name,
                             special,
@@ -802,9 +799,8 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         if !ctx.credentials.is_root() && ctx.credentials.euid != stat.uid {
                             return Err(Errno::EPERM.into());
                         }
-                        self.fs.chmod_at(
-                            parent,
-                            name,
+                        self.fs.chmod_ino(
+                            ino,
                             u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?,
                             now,
                         )?;
@@ -812,9 +808,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                     }
                     Call::Chown { uid, gid, .. } | Call::Lchown { uid, gid, .. } => {
                         check_chown(&ctx.credentials, &stat, uid, gid)?;
-                        let follow = matches!(decoded.call, Call::Chown { .. });
-                        self.fs
-                            .chown_at(parent, name, uid, gid, follow, now)?;
+                        self.fs.chown_ino(ino, uid, gid, now)?;
                         CallResponse::Status(0)
                     }
                     Call::Utimens {
@@ -836,8 +830,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                             SetTime::Now => Some(now),
                             SetTime::Omit => None,
                         };
-                        self.fs
-                            .utimens_at(parent, name, atime, mtime, follow, now)?;
+                        self.fs.utimens_ino(ino, atime, mtime, now)?;
                         CallResponse::Status(0)
                     }
                     Call::Rename { .. } => {
@@ -847,11 +840,9 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         if root != 0 && !self.under_root(root, second_parent)? {
                             return Err(Errno::EACCES.into());
                         }
-                        let to_name =
-                            core::str::from_utf8(second_name).map_err(|_| Errno::EINVAL)?;
-                        let dest = self.fs.lookup_no_follow_at_checked(
+                        let dest = self.fs.lookup_no_follow_at_checked_bytes(
                             second_parent,
-                            to_name,
+                            second_name,
                             &ctx.credentials,
                         );
                         let dest_ino = match dest {
@@ -892,7 +883,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                                 return Err(Errno::EPERM.into());
                             }
                         }
-                        self.fs.rename_between(parent, name, second_parent, to_name, now)?;
+                        self.fs.rename_between(parent, name, second_parent, second_name, now)?;
                         self.bump_dir(parent);
                         self.bump_dir(second_parent);
                         CallResponse::Status(0)
