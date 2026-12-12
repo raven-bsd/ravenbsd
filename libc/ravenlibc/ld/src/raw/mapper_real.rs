@@ -46,9 +46,46 @@ const FILE_MAP_REQUEST_LEN: usize = 32;
 /// The loader's file mappings are private writable copy-on-write views.
 const FILE_MAP_PROT: u32 = 0x3;
 /// Page size used by the mapping protocol.
+const PAGE: usize = 4096;
+/// Page size used by the mapping protocol.
 
 /// The real platform.
 pub struct RealPlatform;
+
+/// Round a byte count up to a page boundary.
+fn page_round_up(value: usize) -> Result<usize, MapErrKind> {
+    value
+        .checked_add(PAGE - 1)
+        .map(|rounded| rounded & !(PAGE - 1))
+        .ok_or(MapErrKind::Inval)
+}
+
+/// The file-backed pages, the zero tail inside the last file page and the anonymous BSS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FilePieces {
+    file_len: usize,
+    tail: usize,
+    bss: usize,
+}
+
+/// Split a segment into pager-backed pages, the `p_filesz` tail and the BSS pages.
+fn file_pieces(len: usize, copy: u64) -> Result<FilePieces, MapErrKind> {
+    if !len.is_multiple_of(PAGE) {
+        return Err(MapErrKind::Inval);
+    }
+    let copy = usize::try_from(copy).map_err(|_| MapErrKind::Inval)?;
+    if copy > len {
+        return Err(MapErrKind::Inval);
+    }
+    let file_len = page_round_up(copy)?.min(len);
+    let tail = file_len.checked_sub(copy).ok_or(MapErrKind::Inval)?;
+    let bss = len.checked_sub(file_len).ok_or(MapErrKind::Inval)?;
+    Ok(FilePieces {
+        file_len,
+        tail,
+        bss,
+    })
+}
 
 fn map_err(errno: isize) -> MapErrKind {
     match -errno {
@@ -350,11 +387,10 @@ impl RealPlatform {
     ///
     /// This is FreeBSD `map_object.c`'s `mmap(MAP_PRIVATE)` segment overlay: the file page is
     /// shared until a write needs a private copy. The file server's attached object carries no
-    /// `EXEC` right, so executable segments never take this path. The page tail past `copy`
-    /// (the donor's `memset` from `p_filesz`) is cleared through the private copy-on-write page.
-    /// The mapping is demand-only: the kernel's grant lease owns the backing independently of
-    /// the scheme file, so `load_object` may close the source descriptor without retiring the
-    /// pages. The caller touches a page only when the image or its BSS needs it.
+    /// `EXEC` right, so executable segments never take this path. Only `round_up(copy)` bytes are
+    /// file-backed; the tail past the exact `p_filesz` is cleared through the private
+    /// copy-on-write page, and the remaining BSS is anonymous. The mapping is demand-only; the
+    /// kernel grant lease owns the backing after the source descriptor closes.
     fn map_file(
         &mut self,
         file: u32,
@@ -364,31 +400,46 @@ impl RealPlatform {
         copy: u64,
         prot: Prot,
     ) -> Result<(), MapErrKind> {
-        let copy = usize::try_from(copy).map_err(|_| MapErrKind::Inval)?;
-        if copy > len {
-            return Err(MapErrKind::Inval);
-        }
-        let object = file_object(file, offset, len)?;
+        let pieces = file_pieces(len, copy)?;
         let writable = (prot_bits(prot) & !PROT_EXEC) | PROT_WRITE;
-        // The object page index is the absolute file page; map the exact file window.
         let object_offset = usize::try_from(offset).map_err(|_| MapErrKind::Inval)?;
+        if pieces.file_len == 0 {
+            let result = map_self(NONE, 0, addr, len, prot_bits(prot) | MAP_FIXED);
+            return if result < 0 {
+                Err(map_err(result))
+            } else {
+                Ok(())
+            };
+        }
+        let object = file_object(file, offset, pieces.file_len)?;
         let result = map_self(
             object as usize,
             object_offset,
             addr,
-            len,
+            pieces.file_len,
             writable | MAP_FIXED,
         );
         if result < 0 {
             close_handle(object);
             return Err(map_err(result));
         }
-        if copy < len {
-            let start = addr.checked_add(copy).ok_or(MapErrKind::Inval)?;
+        if pieces.tail != 0 {
+            let start = addr
+                .checked_add(pieces.file_len - pieces.tail)
+                .ok_or(MapErrKind::Inval)?;
             // SAFETY: the range is the writable part of the just-mapped private object; the
             // kernel gives this process a private copy of the pager page on the first write.
             unsafe {
-                core::ptr::write_bytes(start as *mut u8, 0, len - copy);
+                core::ptr::write_bytes(start as *mut u8, 0, pieces.tail);
+            }
+        }
+        if pieces.bss != 0 {
+            let start = addr.checked_add(pieces.file_len).ok_or(MapErrKind::Inval)?;
+            let result = map_self(NONE, 0, start, pieces.bss, prot_bits(prot) | MAP_FIXED);
+            if result < 0 {
+                let _ = unmap_self(addr, pieces.file_len);
+                close_handle(object);
+                return Err(map_err(result));
             }
         }
         if prot_bits(prot) != writable {
