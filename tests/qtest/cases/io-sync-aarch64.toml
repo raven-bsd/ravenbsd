@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# VF18: pinned AArch64 variant of the VF11 truthful sync case. A descriptor sync stays on its
+# provider; a global sync preserves the first in-band failure while still visiting later
+# providers; synced bytes survive a remount.
+
+name = "io-sync-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 420
+pre = ["sh tests/fixtures/k55-ufs/build.sh", "sh tests/qtest/fixtures/io-sync/build.sh"]
+initfs = "build/qtest/fixtures/io-sync/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^io-sync: services ok$'
+
+[[expect]]
+regex = '^io-sync: descriptor scope ok$'
+
+[[expect]]
+regex = '^io-sync: global first failure and continuation ok$'
+
+[[expect]]
+regex = '^io-sync: global retry ok$'
+
+[[expect]]
+regex = '^io-sync: remount persistence ok$'
+
+[[expect]]
+regex = '^io-sync: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|io-sync: fail'
