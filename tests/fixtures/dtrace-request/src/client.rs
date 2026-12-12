@@ -31,6 +31,25 @@ fn remove_mapping(address: usize) {
     }
 }
 
+fn join_fault(address: usize) {
+    // SAFETY: main mapped this retained page before spawning; all barrier accesses are atomic.
+    let gate = unsafe {
+        &*(raven_dtrace_request_fixture::GATE_VA as *const [core::sync::atomic::AtomicU32; 4])
+    };
+    for _ in 0..10000 {
+        if gate[1].load(Ordering::Acquire) == 1 {
+            gate[3].store(3, Ordering::Release);
+            // SAFETY: main retains the read-only mapping until this worker has exited.
+            if unsafe { (address as *const u8).read_volatile() } == b'0' {
+                gate[3].store(4, Ordering::Release);
+                println!("dtrace-request-client: joined fault verified");
+            }
+            return;
+        }
+        let _ = raven_rt::sys::nanosleep(1_000_000);
+    }
+}
+
 fn main(_: raven_rt::Args) -> i32 {
     let Ok(gate) = map_gate(Handle(3)) else {
         return 1;
@@ -67,9 +86,21 @@ fn main(_: raven_rt::Args) -> i32 {
         .ok()
         .and_then(|image| raven_initfs::Initfs::parse(image).ok())
         .is_some_and(|image| image.get("/pager-fail-mode").is_some());
-    let _remover = if fail_mapping {
+    let join_mapping = raven_rt::map_initfs()
+        .ok()
+        .and_then(|image| raven_initfs::Initfs::parse(image).ok())
+        .is_some_and(|image| image.get("/pager-join-mode").is_some());
+    let helper = if fail_mapping || join_mapping {
         let Some((_, address)) = mapped else { return 9 };
-        match raven_rt::thread::spawn(remove_mapping, address, 64 * 1024) {
+        match raven_rt::thread::spawn(
+            if fail_mapping {
+                remove_mapping
+            } else {
+                join_fault
+            },
+            address,
+            64 * 1024,
+        ) {
             Ok(thread) => Some(thread),
             Err(_) => return 10,
         }
@@ -95,6 +126,14 @@ fn main(_: raven_rt::Args) -> i32 {
         }
         if bytes != *b"0123456789" {
             return 8;
+        }
+        if let Some(helper) = helper {
+            if helper.join().is_err() {
+                return 11;
+            }
+            if join_mapping && gate[3].load(Ordering::Acquire) != 4 {
+                return 12;
+            }
         }
         let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, 4096);
         let _ = raven_rt::sys::handle_close(object);
