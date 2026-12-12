@@ -354,6 +354,88 @@ impl MemObject {
         Ok(valid)
     }
 
+    /// Merge committed provider bytes into resident pages.
+    ///
+    /// Absent pages stay absent; a later fault reads the provider's committed bytes. This is the
+    /// exact-prefix merge of assessment §5.2, not a page fill from older storage.
+    pub fn write_resident(&self, offset: u64, data: &[u8]) -> Result<(), Errno> {
+        let mut done = 0usize;
+        while done < data.len() {
+            let pos = offset
+                .checked_add(u64::try_from(done).map_err(|_| Errno::EOVERFLOW)?)
+                .ok_or(Errno::EOVERFLOW)?;
+            let page = pos / frame::PAGE_SIZE;
+            let inside = usize::try_from(pos % frame::PAGE_SIZE).map_err(|_| Errno::EINVAL)?;
+            let chunk = (frame::PAGE_SIZE as usize)
+                .saturating_sub(inside)
+                .min(data.len().saturating_sub(done));
+            if let Some(physical) = self.frame_at(page) {
+                let destination = frame::phys_to_virt(frame::PhysAddr(physical));
+                if destination.is_null() {
+                    return Err(Errno::EFAULT);
+                }
+                // SAFETY: the destination is the live frame of `page`, `inside + chunk` stays
+                // in the page, and `done + chunk` stays in `data`.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        data.as_ptr().add(done),
+                        destination.add(inside),
+                        chunk,
+                    );
+                }
+            }
+            done = done.saturating_add(chunk);
+        }
+        Ok(())
+    }
+
+    /// Copy the resident prefix of a backing range.
+    ///
+    /// Returns `(copied, next)`; `next` is the first byte not copied because its page is not
+    /// resident. The provider can continue with a raw read from that boundary.
+    pub fn read_resident(&self, offset: u64, out: &mut [u8]) -> Result<(usize, u64), Errno> {
+        let size = self.content_size();
+        let mut done = 0usize;
+        while done < out.len() {
+            let pos = offset
+                .checked_add(u64::try_from(done).map_err(|_| Errno::EOVERFLOW)?)
+                .ok_or(Errno::EOVERFLOW)?;
+            if pos >= size {
+                return Ok((done, pos));
+            }
+            let page = pos / frame::PAGE_SIZE;
+            let inside = usize::try_from(pos % frame::PAGE_SIZE).map_err(|_| Errno::EINVAL)?;
+            let valid = usize::try_from(size.saturating_sub(pos))
+                .unwrap_or(usize::MAX)
+                .min((frame::PAGE_SIZE as usize).saturating_sub(inside))
+                .min(out.len().saturating_sub(done));
+            let Some(physical) = self.frame_at(page) else {
+                return Ok((done, page.saturating_mul(frame::PAGE_SIZE)));
+            };
+            if !matches!(
+                self.page_state(page),
+                Some(raven_pager::PageState::Present | raven_pager::PageState::Dirty)
+            ) {
+                return Ok((done, page.saturating_mul(frame::PAGE_SIZE)));
+            }
+            let source = frame::phys_to_virt(frame::PhysAddr(physical));
+            if source.is_null() {
+                return Err(Errno::EFAULT);
+            }
+            // SAFETY: the source is the live frame of `page`, `inside + valid` stays in the
+            // page, and `done + valid` stays in `out`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.add(inside),
+                    out.as_mut_ptr().add(done),
+                    valid,
+                );
+            }
+            done = done.saturating_add(valid);
+        }
+        Ok((done, offset.saturating_add(done as u64)))
+    }
+
     /// Set the pager key (the handle value the pager received from `MEMOBJ_CREATE`).
     pub fn set_pager_handle(&self, handle: u32) {
         self.pager_handle

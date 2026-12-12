@@ -201,6 +201,18 @@ pub fn revoke(ctl: Handle, errno: u32) -> Result<(), Errno> {
 pub const MODE_PRIVATE: u32 = GRANT_PRIVATE;
 /// Exact `GRANT` shared mode.
 pub const MODE_SHARED: u32 = GRANT_SHARED;
+/// `BEGIN` write transaction.
+pub const TX_WRITE: u32 = BEGIN_WRITE;
+/// `BEGIN` resize transaction.
+pub const TX_RESIZE: u32 = BEGIN_RESIZE;
+/// `BEGIN` flush transaction.
+pub const TX_FLUSH: u32 = BEGIN_FLUSH;
+/// Abort a transaction.
+pub const TX_ABORT: u32 = FINISH_ABORT;
+/// Commit a transaction.
+pub const TX_COMMIT: u32 = FINISH_COMMIT;
+/// Poison the backing.
+pub const TX_POISON: u32 = FINISH_POISON;
 
 const _: () = {
     assert!(CTL_REGISTER == 1);

@@ -372,6 +372,8 @@ pub struct FsHandler<F: FileSystem> {
     mint: NodeMint,
     /// Live managed backings mapped to their pinned inode.
     backings: BTreeMap<u64, u32>,
+    /// Current backing id and published sequence for each live inode.
+    lease: BTreeMap<u32, (u64, u64)>,
     /// Owner-only provider control from `FILE_BACKING_CTL REGISTER`; `NONE` in host tests.
     ctl: Handle,
 }
@@ -394,6 +396,7 @@ impl<F: FileSystem> FsHandler<F> {
             next_incarnation: 1,
             mint: sys_node_mint,
             backings: BTreeMap::new(),
+            lease: BTreeMap::new(),
             ctl: Handle::NONE,
         }
     }
@@ -501,7 +504,7 @@ impl<F: FileSystem> FsHandler<F> {
             self.fs.resolve(path)?
         };
         if flags.truncate() {
-            self.fs.truncate(ino, 0)?;
+            self.truncate_with_backing(ino, 0)?;
         }
         let stat = self.fs.stat(ino)?;
         if flags.directory() && stat.mode & S_IFMT != S_IFDIR {
@@ -869,7 +872,7 @@ impl<F: FileSystem> FsHandler<F> {
                 if !flags.writable() {
                     return self.status(response, -i32::from(Errno::EBADF.0));
                 }
-                let result = self.fs.truncate(ino, size);
+                let result = self.truncate_with_backing(ino, size);
                 if result.is_ok()
                     && let Some(open) = self.opens.get_mut(file)
                     && open.cursor() > size
@@ -886,7 +889,7 @@ impl<F: FileSystem> FsHandler<F> {
                 if !flags.writable() {
                     return self.status(response, -i32::from(Errno::EBADF.0));
                 }
-                let result = self.fs.fallocate(ino, offset, len);
+                let result = self.fallocate_with_backing(ino, offset, len);
                 self.result(response, result)
             }
             Call::Symlink { path, target } => {
@@ -1049,6 +1052,93 @@ impl<F: FileSystem> FsHandler<F> {
                         -i32::from(Errno::EACCES.0)
                     },
                 )
+            }
+        }
+    }
+}
+
+impl<F: FileSystem> FsHandler<F> {
+    /// Route an ordinary write through the live backing transaction when one exists.
+    fn write_with_backing(&mut self, ino: u32, offset: u64, buffer: &[u8]) -> Result<usize, Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.write(ino, offset, buffer);
+        };
+        let end = offset
+            .checked_add(u64::try_from(buffer.len()).map_err(|_| Errno::EOVERFLOW)?)
+            .ok_or(Errno::EOVERFLOW)?;
+        let token = provider::begin(
+            self.ctl,
+            provider::TX_WRITE,
+            backing,
+            seq,
+            offset,
+            end,
+            buffer,
+        )?;
+        match self.fs.write(ino, offset, buffer) {
+            Ok(written) => {
+                let size = self.fs.stat(ino)?.size;
+                let seq = provider::finish(
+                    self.ctl,
+                    provider::TX_COMMIT,
+                    token,
+                    size,
+                    u64::try_from(written).unwrap_or(0),
+                )?;
+                self.lease.insert(ino, (backing, seq));
+                Ok(written)
+            }
+            Err(error) => {
+                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                Err(error)
+            }
+        }
+    }
+
+    /// Route a truncate through the live backing resize transaction when one exists.
+    fn truncate_with_backing(&mut self, ino: u32, size: u64) -> Result<(), Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.truncate(ino, size);
+        };
+        let token = provider::begin(self.ctl, provider::TX_RESIZE, backing, seq, 0, size, &[])?;
+        match self.fs.truncate(ino, size) {
+            Ok(()) => {
+                let seq = provider::finish(self.ctl, provider::TX_COMMIT, token, size, 0)?;
+                self.lease.insert(ino, (backing, seq));
+                Ok(())
+            }
+            Err(error) => {
+                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                Err(error)
+            }
+        }
+    }
+
+    /// Route a fallocate through the live backing resize transaction when one exists.
+    fn fallocate_with_backing(&mut self, ino: u32, offset: u64, len: u64) -> Result<(), Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.fallocate(ino, offset, len);
+        };
+        let end = offset.checked_add(len).ok_or(Errno::EOVERFLOW)?;
+        let token = provider::begin(
+            self.ctl,
+            provider::TX_RESIZE,
+            backing,
+            seq,
+            offset,
+            end,
+            &[],
+        )?;
+        match self.fs.fallocate(ino, offset, len) {
+            Ok(()) => {
+                let size = self.fs.stat(ino)?.size;
+                let seq = provider::finish(self.ctl, provider::TX_COMMIT, token, size, 0)?;
+                self.lease.insert(ino, (backing, seq));
+                Ok(())
+            }
+            Err(error) => {
+                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                Err(error)
             }
         }
     }
@@ -1603,7 +1693,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
         } else {
             cursor
         };
-        let written = self.fs.write(ino, start, buffer)?;
+        let written = self.write_with_backing(ino, start, buffer)?;
         let open = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
         let cursor = start.checked_add(written as u64).ok_or(Errno::EFBIG)?;
         open.set_cursor(cursor);
@@ -1640,7 +1730,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
         if stat.mode & S_IFMT == S_IFDIR {
             return Err(Errno::EISDIR.into());
         }
-        Ok(self.fs.write(ino, offset, buffer)?)
+        Ok(self.write_with_backing(ino, offset, buffer)?)
     }
 
     fn seek(&mut self, file: u64, offset: i64, whence: u32) -> HandlerResult<u64> {
@@ -1782,6 +1872,7 @@ impl<F: FileSystem> FsHandler<F> {
             self.reference(ino)?;
             self.backings.insert(lease.backing, ino);
         }
+        self.lease.insert(ino, (lease.backing, lease.seq));
         let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
         if shared && flags.writable() {
             rights = rights.union(Rights::WRITE);
@@ -1836,6 +1927,7 @@ impl<F: FileSystem> FsHandler<F> {
             }
             FILE_RELEASE => {
                 if let Some(ino) = self.backings.remove(&packet.backing) {
+                    self.lease.remove(&ino);
                     self.dereference(ino);
                 }
                 Ok(CallReply::new(0))

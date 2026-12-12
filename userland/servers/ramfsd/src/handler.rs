@@ -67,6 +67,8 @@ pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     refs: BTreeMap<u64, u32>,
     /// Live managed backings mapped to their pinned inode.
     backings: BTreeMap<u64, u64>,
+    /// Current backing id and published sequence for each live inode.
+    lease: BTreeMap<u64, (u64, u64)>,
     dir_generations: BTreeMap<u64, u32>,
     pending: Option<(u64, String)>,
     /// FIFO pipe handles attached to clients; the server's copy is closed after the reply.
@@ -114,6 +116,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             opens: OpenTable::new(),
             refs: BTreeMap::new(),
             backings: BTreeMap::new(),
+            lease: BTreeMap::new(),
             dir_generations: BTreeMap::new(),
             pending: None,
             pending_closes: Vec::new(),
@@ -269,7 +272,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             if is_dir {
                 return Err(Errno::EISDIR);
             }
-            self.fs.truncate(ino, 0, now)?;
+            self.truncate_with_backing(ino, 0, now)?;
         }
         Ok((ino, created))
     }
@@ -381,7 +384,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
                     if file_type == S_IFDIR {
                         return Err(Errno::EISDIR);
                     }
-                    self.fs.truncate(ino, 0, now)?;
+                    self.truncate_with_backing(ino, 0, now)?;
                 }
                 (ino, false)
             }
@@ -463,6 +466,64 @@ impl<B: FifoBackend> RamfsHandler<B> {
     fn parent_perm(&mut self, parent: u64, creds: &Credentials, want: u16) -> Result<bool, Errno> {
         let stat = self.fs.stat(parent)?;
         Ok(creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want))
+    }
+}
+
+impl<B: FifoBackend> RamfsHandler<B> {
+    /// Route an ordinary write through the live backing transaction when one exists.
+    fn write_with_backing(&mut self, ino: u64, offset: u64, buffer: &[u8]) -> Result<usize, Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.write(ino, offset, buffer, self.clock());
+        };
+        let end = offset
+            .checked_add(u64::try_from(buffer.len()).map_err(|_| Errno::EOVERFLOW)?)
+            .ok_or(Errno::EOVERFLOW)?;
+        let token = provider::begin(
+            self.ctl,
+            provider::TX_WRITE,
+            backing,
+            seq,
+            offset,
+            end,
+            buffer,
+        )?;
+        match self.fs.write(ino, offset, buffer, self.clock()) {
+            Ok(written) => {
+                let size = self.fs.stat(ino)?.size;
+                let seq = provider::finish(
+                    self.ctl,
+                    provider::TX_COMMIT,
+                    token,
+                    size,
+                    u64::try_from(written).unwrap_or(0),
+                )?;
+                self.lease.insert(ino, (backing, seq));
+                Ok(written)
+            }
+            Err(error) => {
+                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                Err(error)
+            }
+        }
+    }
+
+    /// Route a truncate through the live backing resize transaction when one exists.
+    fn truncate_with_backing(&mut self, ino: u64, size: u64, now: i64) -> Result<(), Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.truncate(ino, size, now);
+        };
+        let token = provider::begin(self.ctl, provider::TX_RESIZE, backing, seq, 0, size, &[])?;
+        match self.fs.truncate(ino, size, now) {
+            Ok(()) => {
+                let seq = provider::finish(self.ctl, provider::TX_COMMIT, token, size, 0)?;
+                self.lease.insert(ino, (backing, seq));
+                Ok(())
+            }
+            Err(error) => {
+                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -1069,7 +1130,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
             return Err(Errno::EISDIR.into());
         }
         let start = if flags.append() { stat.size } else { cursor };
-        let written = self.fs.write(ino, start, buffer, self.clock())?;
+        let written = self.write_with_backing(ino, start, buffer)?;
         self.opens
             .get_mut(file)
             .ok_or(Errno::EBADF)?
@@ -1138,7 +1199,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
         if stat.mode & S_IFMT == S_IFDIR {
             return Err(Errno::EISDIR.into());
         }
-        Ok(self.fs.write(ino, offset, buffer, self.clock())?)
+        Ok(self.write_with_backing(ino, offset, buffer)?)
     }
 
     fn seek(&mut self, file: u64, offset: i64, whence: u32) -> HandlerResult<u64> {
@@ -1272,6 +1333,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             self.reference(ino)?;
             self.backings.insert(lease.backing, ino);
         }
+        self.lease.insert(ino, (lease.backing, lease.seq));
         let mut reply = CallReply::new(0);
         reply.attach(grant, rights.bits())?;
         Ok(reply)
@@ -1321,6 +1383,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             FILE_FLUSH => Ok(CallReply::new(0)),
             FILE_RELEASE => {
                 if let Some(ino) = self.backings.remove(&packet.backing) {
+                    self.lease.remove(&ino);
                     self.dereference(ino);
                 }
                 Ok(CallReply::new(0))
@@ -1475,7 +1538,10 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 ) {
                     return Self::status(response, Err(Errno::EACCES));
                 }
-                Self::status(response, self.fs.truncate(open.file.ino, size, now))
+                Self::status(
+                    response,
+                    self.truncate_with_backing(open.file.ino, size, self.clock()),
+                )
             }
             Call::Fallocate { offset, len } => {
                 let open = self.opens.get(file).ok_or(Errno::EBADF)?;
@@ -1496,7 +1562,10 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 if end <= stat.size {
                     return Self::status(response, Ok(()));
                 }
-                Self::status(response, self.fs.truncate(open.file.ino, end, now))
+                Self::status(
+                    response,
+                    self.truncate_with_backing(open.file.ino, end, self.clock()),
+                )
             }
             Call::Symlink { path, target } => {
                 let path = text(path)?;

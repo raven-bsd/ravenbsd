@@ -1093,6 +1093,18 @@ mod program {
         .map_err(|error| alloc::format!("admit late shared WRITE: {}", error.description()))?;
         raven_rt::sys::copy_to_mapping(shared + PAGE, &[0x77]);
         expect_byte(second_map, 0x77, "late shared WRITE visibility")?;
+        // An ordinary provider write is a committed prefix merged into the resident shared
+        // frame by the kernel; the mapped alias sees it without another PageIn.
+        let direct = open(client, "file:/tmp/admit-shared", READ | WRITE)?;
+        client
+            .pwrite(direct, PAGE as u64, &[0x88; 8])
+            .map_err(|error| alloc::format!("admit ordinary pwrite: {}", error.description()))?;
+        expect_byte(
+            second_map,
+            0x88,
+            "ordinary write visible through shared map",
+        )?;
+        let _ = client.close(direct);
         let _ = raven_rt::sys::unmap(Handle::SELF_PROC, second_map, PAGE);
         let _ = raven_rt::sys::handle_close(second_object);
         let _ = client.close(second);

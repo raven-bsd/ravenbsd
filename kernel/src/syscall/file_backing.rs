@@ -23,8 +23,8 @@ use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
 use raven_pager::backing::{FileKey, LeaseToken, ProviderId};
 use raven_pager::file_backing_ctl::{
-    BackingCtl, CTL_GRANT, CTL_PAGE_BYTES, CTL_REGISTER, CtlError, CtlRecord, GRANT_PRIVATE,
-    GRANT_SHARED, PAGE_BYTES_LEN,
+    BEGIN_RESIZE, BEGIN_WRITE, BackingCtl, CTL_GRANT, CTL_PAGE_BYTES, CTL_REGISTER, CtlError,
+    CtlRecord, FINISH_COMMIT, GRANT_PRIVATE, GRANT_SHARED, PAGE_BYTES_LEN,
 };
 use raven_usercopy::UserSlice;
 
@@ -36,6 +36,17 @@ use crate::usercopy::{copy_from_user, copy_to_user};
 
 /// `FILE_BACKING_CTL` native selector.
 pub const FILE_BACKING_CTL: usize = 0x101;
+
+/// Largest candidate write captured by one `BEGIN`.
+const MAX_TRANSFER: u64 = 4 * 1024 * 1024;
+
+/// One provider transaction awaiting `FINISH`.
+struct PendingTransaction {
+    backing: u64,
+    kind: u32,
+    first: u64,
+    bytes: alloc::vec::Vec<u8>,
+}
 
 /// One provider instance registered by its scheme publisher.
 ///
@@ -52,6 +63,8 @@ pub struct ProviderCtl {
     table: Mutex<BackingCtl>,
     /// Weak live backing objects by backing id; the grants and mappings own the strong refs.
     backings: Mutex<BTreeMap<u64, Weak<FileBacking>>>,
+    /// Input bytes captured by an open `BEGIN_WRITE`, keyed by token.
+    transactions: Mutex<BTreeMap<u64, PendingTransaction>>,
 }
 
 impl ProviderCtl {
@@ -82,6 +95,7 @@ impl ProviderCtl {
     fn revoke(&self) {
         self.table.lock().revoke();
         self.backings.lock().clear();
+        self.transactions.lock().clear();
     }
 }
 
@@ -125,6 +139,13 @@ impl FileBacking {
     /// The lease token.
     pub fn lease(&self) -> LeaseToken {
         self.lease
+    }
+
+    /// Publish a committed size/sequence and update the VM content bound.
+    pub fn publish(&self, size: u64, seq: u64) {
+        self.size.store(size, Ordering::Release);
+        self.seq.store(seq, Ordering::Release);
+        self.object.set_content_size(size);
     }
 }
 
@@ -225,9 +246,53 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             max_prot,
             lease_out,
         ),
-        CtlRecord::Begin { .. } | CtlRecord::Finish { .. } | CtlRecord::ReadResident { .. } => {
-            Err(CtlError::Invalid)
-        }
+        CtlRecord::Begin {
+            ctl,
+            kind,
+            backing,
+            expected_seq,
+            first,
+            end,
+            in_ptr,
+            in_len,
+        } => begin(
+            &caller,
+            Handle(ctl),
+            kind,
+            backing,
+            expected_seq,
+            first,
+            end,
+            in_ptr,
+            in_len,
+        ),
+        CtlRecord::Finish {
+            ctl,
+            outcome,
+            token,
+            size,
+            count,
+        } => finish(&caller, Handle(ctl), outcome, token, size, count),
+        CtlRecord::ReadResident {
+            ctl,
+            mode,
+            id,
+            seq,
+            offset,
+            len,
+            dst,
+            next_out,
+        } => read_resident(
+            &caller,
+            Handle(ctl),
+            mode,
+            id,
+            seq,
+            offset,
+            len,
+            dst,
+            next_out,
+        ),
         CtlRecord::PageBytes {
             request,
             reserved: _,
@@ -278,6 +343,7 @@ fn register(caller: &Arc<Process>, scheme_server: u32, flags: u32) -> Result<usi
         read_only: flags & 1 != 0,
         table: Mutex::new(table),
         backings: Mutex::new(BTreeMap::new()),
+        transactions: Mutex::new(BTreeMap::new()),
     });
     let rights = Rights::READ.union(Rights::WRITE).union(Rights::DUP);
     caller
@@ -408,6 +474,138 @@ fn grant(
         .insert(Object::FileMapGrant(grant), rights)
         .map(|handle| handle.0 as usize)
         .map_err(|_| CtlError::Busy)
+}
+
+/// Resolve an owner-only provider control handle.
+fn ctl_for(caller: &Arc<Process>, handle: Handle) -> Result<Arc<ProviderCtl>, CtlError> {
+    let ctl = {
+        let handles = caller.handles.lock();
+        match handles.get(handle, Rights::WRITE) {
+            Ok(Object::ProviderCtl(ctl)) => Arc::clone(ctl),
+            _ => return Err(CtlError::Invalid),
+        }
+    };
+    if !ctl.is_owner(caller) {
+        return Err(CtlError::WrongLease);
+    }
+    Ok(ctl)
+}
+
+/// `BEGIN`: reserve a provider write/resize/flush transaction.
+#[allow(clippy::too_many_arguments)]
+fn begin(
+    caller: &Arc<Process>,
+    handle: Handle,
+    kind: u32,
+    backing: u64,
+    expected_seq: u64,
+    first: u64,
+    end: u64,
+    in_ptr: u64,
+    in_len: u64,
+) -> Result<usize, CtlError> {
+    let ctl = ctl_for(caller, handle)?;
+    if in_len > MAX_TRANSFER {
+        return Err(CtlError::Invalid);
+    }
+    let mut bytes = vec![0u8; usize::try_from(in_len).map_err(|_| CtlError::Invalid)?];
+    if in_len != 0 {
+        copy_from_user(
+            &mut bytes,
+            UserSlice::new(in_ptr, in_len).map_err(|_| CtlError::Invalid)?,
+        )
+        .map_err(|_| CtlError::Invalid)?;
+    }
+    let token = ctl
+        .table
+        .lock()
+        .begin(backing, kind, expected_seq, first, end, in_len)?;
+    ctl.transactions.lock().insert(
+        token,
+        PendingTransaction {
+            backing,
+            kind,
+            first,
+            bytes,
+        },
+    );
+    usize::try_from(token).map_err(|_| CtlError::Overflow)
+}
+
+/// `FINISH`: commit or abort a prepared provider transaction exactly once.
+fn finish(
+    caller: &Arc<Process>,
+    handle: Handle,
+    outcome: u32,
+    token: u64,
+    size: u64,
+    count: u64,
+) -> Result<usize, CtlError> {
+    let ctl = ctl_for(caller, handle)?;
+    let pending = ctl.transactions.lock().remove(&token);
+    let seq = ctl.table.lock().finish(token, outcome, size, count)?;
+    if outcome == FINISH_COMMIT
+        && let Some(pending) = pending
+        && let Some(backing) = ctl.backing(pending.backing)
+    {
+        match pending.kind {
+            BEGIN_WRITE => {
+                let n = usize::try_from(count.min(pending.bytes.len() as u64))
+                    .map_err(|_| CtlError::Invalid)?;
+                let bytes = pending.bytes.get(..n).ok_or(CtlError::Invalid)?;
+                backing
+                    .object
+                    .write_resident(pending.first, bytes)
+                    .map_err(|_| CtlError::Busy)?;
+                backing.publish(size, seq);
+            }
+            BEGIN_RESIZE => {
+                backing.publish(size, seq);
+            }
+            _ => {}
+        }
+    }
+    usize::try_from(seq).map_err(|_| CtlError::Overflow)
+}
+
+/// `READ_RESIDENT`: copy the resident prefix of a backing range.
+#[allow(clippy::too_many_arguments)]
+fn read_resident(
+    caller: &Arc<Process>,
+    handle: Handle,
+    mode: u32,
+    id: u64,
+    seq: u64,
+    offset: u64,
+    len: u64,
+    dst: u64,
+    next_out: u64,
+) -> Result<usize, CtlError> {
+    if mode != 0 || len > MAX_TRANSFER {
+        return Err(CtlError::Invalid);
+    }
+    let ctl = ctl_for(caller, handle)?;
+    let backing = ctl.backing(id).ok_or(CtlError::Stale)?;
+    if backing.seq() != seq {
+        return Err(CtlError::Stale);
+    }
+    let mut out = vec![0u8; usize::try_from(len).map_err(|_| CtlError::Invalid)?];
+    let (copied, next) = backing
+        .object
+        .read_resident(offset, &mut out)
+        .map_err(|_| CtlError::Busy)?;
+    let copied_bytes = out.get(..copied).ok_or(CtlError::Invalid)?;
+    copy_to_user(
+        UserSlice::new(dst, copied as u64).map_err(|_| CtlError::Invalid)?,
+        copied_bytes,
+    )
+    .map_err(|_| CtlError::Invalid)?;
+    copy_to_user(
+        UserSlice::new(next_out, 8).map_err(|_| CtlError::Invalid)?,
+        &next.to_le_bytes(),
+    )
+    .map_err(|_| CtlError::Invalid)?;
+    Ok(copied)
 }
 
 fn revoke(caller: &Arc<Process>, handle: Handle, errno: u32) -> Result<usize, CtlError> {
