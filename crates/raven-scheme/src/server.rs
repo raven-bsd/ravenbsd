@@ -489,6 +489,22 @@ pub struct Server<K: Kernel = RtKernel> {
     next_token: u64,
 }
 
+/// Same-thread diagnostic request binding. Does not borrow or retain a `Server`.
+pub struct RequestTraceScope<K: Kernel> {
+    kernel: K,
+    cookie: u64,
+    // A worker scope may never be transferred or shared across threads.
+    not_send: core::marker::PhantomData<alloc::rc::Rc<()>>,
+}
+
+impl<K: Kernel> Drop for RequestTraceScope<K> {
+    fn drop(&mut self) {
+        if self.cookie != 0 {
+            let _ = self.kernel.trace_unbind(self.cookie);
+        }
+    }
+}
+
 impl Server<RtKernel> {
     /// Register `name` using the real syscall implementation.
     pub fn register(name: &str) -> Result<Self, Errno> {
@@ -497,6 +513,21 @@ impl Server<RtKernel> {
 }
 
 impl<K: Kernel> Server<K> {
+    /// Bind on the actual handling thread, not in the receive/dequeue path.
+    /// Diagnostic errors are deliberately independent of the application's result.
+    pub fn request_trace_scope(&self, packet: &Packet) -> RequestTraceScope<K> {
+        let cookie = if packet.packet.trace_id != 0 {
+            self.kernel.trace_bind(packet.handle).unwrap_or(0)
+        } else {
+            0
+        };
+        RequestTraceScope {
+            kernel: self.kernel.clone(),
+            cookie,
+            not_send: core::marker::PhantomData,
+        }
+    }
+
     /// Register `name` with a caller-provided kernel implementation.
     pub fn register_with(kernel: K, name: &str) -> Result<Self, Errno> {
         let provider = kernel.scheme_register_handle(name)?;
@@ -553,6 +584,7 @@ impl<K: Kernel> Server<K> {
 
     /// Dispatch one request and send its response.
     pub fn dispatch(&mut self, packet: Packet, handler: &mut dyn Handler) -> Result<(), Errno> {
+        let _scope = self.request_trace_scope(&packet);
         let token = self.next_token;
         self.next_token = self.next_token.wrapping_add(1);
         let ctx = Ctx {

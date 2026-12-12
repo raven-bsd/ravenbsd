@@ -1,0 +1,33 @@
+BdsDxe: failed to load Boot0001 "UEFI Misc Device" from VenHw(93E34C7E-B50E-11DF-9223-2443DFD72085,00): Not Found
+BdsDxe: loading Boot0002 "UEFI Misc Device 2" from PciRoot(0x0)/Pci(0x2,0x0)
+BdsDxe: starting Boot0002 "UEFI Misc Device 2" from PciRoot(0x0)/Pci(0x2,0x0)
+loader: RavenBSD loader 0.1 (aarch64)
+loader: RavenBSD loader 0.1 (aarch64)
+loader: memory map: 17 regions
+platform: gicd=0x8000000 gicc=0x8010000 timer=30 uart=0x9000000 gic=fallback uart=fallback
+frames: base=262144 count=131072 free=111113 reserved=19959
+paging: kernel tables active (HHDM 576 MiB, reclaimed 51 MiB)
+heap: 4096 KiB
+heap-batch: mapped=4194304 high-water=4194304 calls=16 frames=1024 lock-wait=1301 lock-hold=74316 fresh=11369 single=1 protect=0 remove=0 page-flush=1 range-flush=37
+driver: dma class=unprotected offset=0x0 max=0xffffffffffffffff
+pcie: acpi blob 1611 bytes rsdp=0x58430018
+sched: user SMP on (smp_user=off disables)
+console: PL011 rx irq 33 (level)
+cyclic: ok fired=3 order=5ms,10ms,15ms
+cyclic: percpu ok cpu0=1 cpu1=1
+entropy: source=rndr
+aarch64-smp: idle cpu=1
+aarch64-smp: idle cpu=2
+aarch64-smp: idle cpu=3
+smp: 4 cpus online
+time: generic timer 62 MHz
+timer: 1000 Hz
+RavenBSD kernel 0.1 (aarch64) de1f81931-dirty 2026-12-12
+mem: 434 MiB usable in 6 regions
+cmdline: console=ttyAMA0 test-exit=1 smp_user=on
+process: starting /init
+process: /init entry=0x401918 sp=0x7fffff987e40
+sched: running (4 cpus, slice 10 ms)
+dtrace-request: events=4095 full=7908 attempts=12004
+dtrace-request-control: ok
+init exited (0)

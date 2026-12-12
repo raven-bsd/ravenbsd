@@ -1,0 +1,46 @@
+# DTrace 0.1.0 implementation evidence — in progress
+
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Authorized base: `de1f81931e1687009f70737c96946256d7584690` (`reviewer/R06`).
+Single serial implementation session; no parallel implementation workers.
+
+This is **not acceptance, publication or DONE**. Release-image paired boots, all matrix
+cells, negative mutations, independent acceptance and integration remain required.
+
+## Observed checks
+
+* Targeted host suite: 226 passed, zero skipped.
+* First full `make check`: 14,284 host tests passed, three skipped; failed lint/provenance
+  jobs were corrected (bounded arithmetic, indexing, document header and host `no_std`).
+  Full rerun passed every job: guard, formatting, host/kernel/user/loader Clippy,
+  host/doc tests, profiles, provenance, frozen writes and docs. The rerun again passed
+  14,284 host tests with three skipped.
+* Four-CPU native control fixtures on x86-64/AArch64 passed, including ownership,
+  non-root denial, stale generation, bounded reads, overflow and copyout-loss accounting.
+* All five existing x86-64 DTrace cases passed: ring, user CLI, K658 entry, K659 thread
+  filter and K660 return/overflow.
+* Real RAM-block held and completed UFS/VFS reads passed.
+* Real disk held/completed reads passed through production PCI/devd/virtio-blk, blockd,
+  VFS and fixture UFS. Completed trace proves receive/handler TID handoff and matching
+  client return; held trace ends with positive park evidence before release.
+* Managed provider pager mapped real UFS bytes after reply. Removing the held client VMA
+  before supply produced successful IPC then failed map, with no fabricated errno.
+* Host verifier checks the actual CLI reports and rejects event removal and missing-footer
+  derivatives as lossy/incomplete rather than clean outstanding waits.
+
+Raw serial logs, decoded reports and SHA-256 manifest accompany this file. These are
+development-run observations, not an assertion that later commits have identical evidence.
+
+## Build dependency notes
+
+The clone initially lacked staged uutils binaries. Its unchanged uutils source refused
+the toolchain's `--locked` build. No source/lockfile workaround was applied. Qualified,
+unchanged staged uutils (and missing AArch64 brush) were copied from the clean authorized
+R06 checkout `/tmp/opencode/vf03`; existing different candidate artifacts were retained.
+`qualified-staging.sha256` records this explicitly. Candidate-native services and kernel
+are built from this branch, not copied from the integration checkout.
+
+The first release gate correctly rejected the dirty development tree. Re-run it only on
+a clean committed candidate; never disable the clean-tree check.

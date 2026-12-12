@@ -1,0 +1,131 @@
+capture=1 health=clean cut_ns=4048097468 full=0 unsupported=0 copy=0 coverage=0 discard=0
+transcript_missing=Some(0) malformed=0 clipped=0
+  seq=72 ns=1129122792 process:exit other pid=9 tid=0 id=0 parent=0:0 op=0 status=0
+root=1
+  seq=1 ns=1051571885 syscall:entry other pid=9 tid=13 id=1 parent=0:0 op=5 status=0
+  seq=2 ns=1054363991 syscall:return other pid=9 tid=13 id=1 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=1
+root=2
+  seq=3 ns=1054510950 syscall:entry other pid=9 tid=13 id=2 parent=0:0 op=5 status=0
+  seq=4 ns=1056204961 syscall:return other pid=9 tid=13 id=2 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=2
+root=3
+  seq=5 ns=1056345764 syscall:entry other pid=9 tid=13 id=3 parent=0:0 op=5 status=0
+  seq=6 ns=1058211079 syscall:return other pid=9 tid=13 id=3 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=3
+root=4
+  seq=7 ns=1058348991 syscall:entry other pid=9 tid=13 id=4 parent=0:0 op=5 status=0
+  seq=8 ns=1060207315 syscall:return other pid=9 tid=13 id=4 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=4
+root=5
+  seq=9 ns=1060356007 syscall:entry other pid=9 tid=13 id=5 parent=0:0 op=5 status=0
+  seq=10 ns=1062223430 syscall:return other pid=9 tid=13 id=5 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=5
+root=6
+  seq=11 ns=1062360756 syscall:entry other pid=9 tid=13 id=6 parent=0:0 op=5 status=0
+  seq=12 ns=1064224376 syscall:return other pid=9 tid=13 id=6 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=6
+root=7
+  seq=13 ns=1064364050 syscall:entry other pid=9 tid=13 id=7 parent=0:0 op=5 status=0
+  seq=14 ns=1066246002 syscall:return other pid=9 tid=13 id=7 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=7
+root=8
+  seq=15 ns=1066389833 syscall:entry other pid=9 tid=13 id=8 parent=0:0 op=5 status=0
+  seq=16 ns=1068254112 syscall:return other pid=9 tid=13 id=8 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=8
+root=9
+  seq=17 ns=1068398083 syscall:entry other pid=9 tid=13 id=9 parent=0:0 op=5 status=0
+  seq=18 ns=1070253037 syscall:return other pid=9 tid=13 id=9 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=9
+root=10
+  seq=19 ns=1070388808 syscall:entry other pid=9 tid=13 id=10 parent=0:0 op=5 status=0
+  seq=20 ns=1072255957 syscall:return other pid=9 tid=13 id=10 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=10
+root=11
+  seq=21 ns=1072391541 syscall:entry other pid=9 tid=13 id=11 parent=0:0 op=5 status=0
+  seq=22 ns=1074276993 syscall:return other pid=9 tid=13 id=11 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=11
+root=12
+  seq=23 ns=1074413486 syscall:entry other pid=9 tid=13 id=12 parent=0:0 op=5 status=0
+  seq=24 ns=1076293613 syscall:return other pid=9 tid=13 id=12 parent=0:0 op=5 status=0
+  completed status=0
+  last boundary: syscall:return id=12
+root=13
+  seq=25 ns=1077769884 pager:begin other pid=9 tid=13 id=13 parent=0:0 op=1 status=0
+  seq=26 ns=1078524123 pager:branch other pid=9 tid=13 id=13 parent=0:0 op=1 status=0 aux=3
+  seq=27 ns=1080189785 ipc:queue other pid=9 tid=13 id=89 parent=3:13 op=7 status=0 peer=ufs pid=7 tid=0
+  seq=28 ns=1080726883 wait:park other pid=9 tid=13 id=14 parent=2:89 op=1 status=0
+  seq=29 ns=1080781688 ipc:receive other pid=9 tid=13 id=89 parent=3:13 op=7 status=0 peer=ufs pid=7 tid=11
+  seq=30 ns=1087685245 ipc:handler other pid=9 tid=13 id=89 parent=3:13 op=7 status=0 peer=ufs pid=7 tid=15
+  seq=31 ns=1088232794 syscall:entry ufs pid=7 tid=15 id=16 parent=2:89 op=64 status=0
+  seq=32 ns=1088432478 syscall:return ufs pid=7 tid=15 id=16 parent=2:89 op=64 status=0
+  seq=33 ns=1088567031 syscall:entry ufs pid=7 tid=15 id=17 parent=2:89 op=103 status=0
+  seq=34 ns=1089146509 ipc:queue ufs pid=7 tid=15 id=90 parent=1:17 op=7 status=0 peer=block pid=6 tid=0
+  seq=35 ns=1089341573 wait:park ufs pid=7 tid=15 id=18 parent=2:90 op=1 status=0
+  seq=36 ns=1090162928 ipc:receive ufs pid=7 tid=15 id=90 parent=1:17 op=7 status=0 peer=block pid=6 tid=10
+  seq=37 ns=1090585090 ipc:handler ufs pid=7 tid=15 id=90 parent=1:17 op=7 status=0 peer=block pid=6 tid=10
+  seq=38 ns=1091361933 block:start ufs pid=7 tid=15 id=90 parent=1:17 op=1 status=0 peer=block pid=6 tid=10
+  seq=39 ns=1091705211 syscall:entry block pid=6 tid=10 id=20 parent=2:90 op=103 status=0
+  seq=40 ns=1092671201 ipc:queue block pid=6 tid=10 id=91 parent=1:20 op=7 status=0 peer=disk pid=4 tid=0
+  seq=41 ns=1092936913 wait:park block pid=6 tid=10 id=21 parent=2:91 op=1 status=0
+  seq=42 ns=1093561806 ipc:receive block pid=6 tid=10 id=91 parent=1:20 op=7 status=0 peer=disk pid=4 tid=8
+  seq=43 ns=1094143953 ipc:handler block pid=6 tid=10 id=91 parent=1:20 op=7 status=0 peer=disk pid=4 tid=8
+  seq=44 ns=1094495076 syscall:entry disk pid=4 tid=8 id=23 parent=2:91 op=5 status=0
+  seq=45 ns=1095904585 syscall:return disk pid=4 tid=8 id=23 parent=2:91 op=5 status=0
+  seq=46 ns=1098232826 ipc:complete block pid=6 tid=10 id=91 parent=1:20 op=7 status=0 peer=disk pid=4 tid=8 aux=1
+  seq=47 ns=1098670721 wait:ready block pid=6 tid=10 id=21 parent=2:91 op=1 status=0
+  seq=48 ns=1098886107 wait:resume block pid=6 tid=10 id=21 parent=2:91 op=1 status=0
+  seq=49 ns=1099334973 syscall:return block pid=6 tid=10 id=20 parent=2:90 op=103 status=0
+  seq=50 ns=1099712939 block:end ufs pid=7 tid=15 id=90 parent=1:17 op=1 status=0 peer=block pid=6 tid=10
+  seq=51 ns=1102068772 ipc:complete ufs pid=7 tid=15 id=90 parent=1:17 op=7 status=0 peer=block pid=6 tid=10 aux=1
+  seq=52 ns=1102327760 wait:ready ufs pid=7 tid=15 id=18 parent=2:90 op=1 status=0
+  seq=53 ns=1102586510 wait:resume ufs pid=7 tid=15 id=18 parent=2:90 op=1 status=0
+  seq=54 ns=1102791826 syscall:return ufs pid=7 tid=15 id=17 parent=2:89 op=103 status=0
+  seq=55 ns=1103307704 syscall:entry ufs pid=7 tid=15 id=24 parent=2:89 op=257 status=0
+  seq=56 ns=1104894290 syscall:return ufs pid=7 tid=15 id=24 parent=2:89 op=257 status=0
+  seq=57 ns=1106034935 ipc:complete other pid=9 tid=13 id=89 parent=3:13 op=7 status=0 peer=ufs pid=7 tid=15 aux=1
+  seq=58 ns=1106183870 wait:ready other pid=9 tid=13 id=14 parent=2:89 op=1 status=0
+  seq=59 ns=1106404315 wait:resume other pid=9 tid=13 id=14 parent=2:89 op=1 status=0
+  seq=60 ns=1108034738 pager:end other pid=9 tid=13 id=13 parent=0:0 op=1 status=0 aux=1
+  completed status=0
+  last boundary: pager:end id=13
+root=25
+  seq=61 ns=1108366764 syscall:entry other pid=9 tid=13 id=25 parent=0:0 op=65 status=0
+  seq=62 ns=1110618699 syscall:return other pid=9 tid=13 id=25 parent=0:0 op=65 status=0
+  completed status=0
+  last boundary: syscall:return id=25
+root=26
+  seq=63 ns=1110774056 syscall:entry other pid=9 tid=13 id=26 parent=0:0 op=80 status=0
+  seq=64 ns=1114389035 syscall:return other pid=9 tid=13 id=26 parent=0:0 op=80 status=0
+  completed status=0
+  last boundary: syscall:return id=26
+root=27
+  seq=65 ns=1114594484 syscall:entry other pid=9 tid=13 id=27 parent=0:0 op=3 status=0
+  seq=66 ns=1114720429 syscall:return other pid=9 tid=13 id=27 parent=0:0 op=3 status=0
+  completed status=0
+  last boundary: syscall:return id=27
+root=28
+  seq=67 ns=1114839803 syscall:entry other pid=9 tid=13 id=28 parent=0:0 op=100 status=0
+  seq=68 ns=1115166477 syscall:return other pid=9 tid=13 id=28 parent=0:0 op=100 status=0
+  completed status=0
+  last boundary: syscall:return id=28
+root=29
+  seq=69 ns=1115334204 syscall:entry other pid=9 tid=13 id=29 parent=0:0 op=3 status=0
+  seq=70 ns=1115412771 syscall:return other pid=9 tid=13 id=29 parent=0:0 op=3 status=0
+  completed status=0
+  last boundary: syscall:return id=29
+root=30
+  seq=71 ns=1115545238 syscall:entry other pid=9 tid=13 id=30 parent=0:0 op=1 status=0
+  process-exited status=0
+  last boundary: process:exit id=0

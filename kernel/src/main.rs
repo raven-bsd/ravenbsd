@@ -128,6 +128,7 @@ pub extern "C" fn kmain(boot: *const raven_bootinfo::BootInfo) -> ! {
             cmdline: memory::paging::cmdline(),
         };
         boot::print_banner(&printable);
+        syscall::dtrace::boot_capture();
         if let Err(error) = process::start_init(&cmdline) {
             kprintln!("kernel: error: {error}");
             boot::exit_qemu(0x11);

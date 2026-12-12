@@ -1648,6 +1648,8 @@ fn update_wait_probe(pid: u64, update: impl FnOnce(&mut WaitProbe)) {
 }
 
 pub struct Process {
+    /// Canonical trace role label (zero for ordinary or multi-role processes).
+    pub dtrace_role: core::sync::atomic::AtomicU8,
     /// Process id (PID 1 for the first process).
     pub id: u64,
     /// Parent, group, session and credentials.
@@ -2080,6 +2082,7 @@ pub fn group_in_session(pgid: u64, sid: u64) -> bool {
 pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
     note_process_created();
     Ok(Arc::new(Process {
+        dtrace_role: core::sync::atomic::AtomicU8::new(0),
         id: 0,
         ids: Mutex::new(ProcessIds::kernel()),
         umask: AtomicU32::new(raven_abi::types::umask::CMASK),
@@ -2179,6 +2182,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     install_sigcode(&mut user_address_space).map_err(|_| Errno::ENOMEM)?;
     let process = Arc::new(Process {
+        dtrace_role: core::sync::atomic::AtomicU8::new(0),
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ids: Mutex::new(ids),
         umask: AtomicU32::new(umask),
@@ -2259,6 +2263,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
     let root = source.root.lock().clone();
     note_process_created();
     let child = Arc::new(Process {
+        dtrace_role: core::sync::atomic::AtomicU8::new(0),
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ids: Mutex::new(ids),
         umask: AtomicU32::new(source.umask()),
@@ -3328,6 +3333,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
 
     note_process_created();
     let process = Arc::new(Process {
+        dtrace_role: core::sync::atomic::AtomicU8::new(0),
         id,
         ids: Mutex::new(ids),
         umask: AtomicU32::new(raven_abi::types::umask::CMASK),
@@ -4986,6 +4992,7 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     *state = ProcessState::Exited;
     process.exit_code.store(code, Ordering::Release);
     process.exiting.store(true, Ordering::Release);
+    crate::syscall::dtrace::context::exiting(process, code);
     crate::memory::uspace::forget_mem_aliases(process.id);
     process.stop_signal.store(0, Ordering::Release);
     process.continued.store(false, Ordering::Release);

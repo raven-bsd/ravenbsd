@@ -134,6 +134,35 @@ mod program {
 
     fn main(args: raven_rt::Args) -> i32 {
         let raw: alloc::vec::Vec<&'static str> = args.iter().skip(1).collect();
+        if raw
+            .first()
+            .is_some_and(|arg| matches!(*arg, "capture" | "report"))
+        {
+            use raven_dtrace_user::{
+                capture_args::{self, Command},
+                capture_live::{self, Outcome},
+            };
+            return match capture_args::parse(&raw) {
+                Ok(Command::Capture(target, seconds)) => {
+                    let mut kernel = raven_dtrace_user::capture_sys::CaptureKernel;
+                    match capture_live::capture(&mut kernel, &mut Sink::Console, target, seconds) {
+                        Ok(Outcome::Clean) => 0,
+                        Ok(Outcome::Lossy) => 3,
+                        Err(error) => {
+                            raven_rt::eprintln!("dtrace: capture: {error:?}");
+                            1
+                        }
+                    }
+                }
+                Ok(Command::Help) => {
+                    raven_rt::println!(
+                        "usage: dtrace capture (--pid PID [--follow] | --service SCHEME) [--seconds 1..60] [--serial]\nSCHEME: file ufs block disk initfs; default 10 seconds; serial only"
+                    );
+                    0
+                }
+                _ => 2,
+            };
+        }
         let (output, filtered) = match split_output(&raw) {
             Ok(parts) => parts,
             Err(_) => {
@@ -393,7 +422,12 @@ mod program {
 }
 
 #[cfg(not(target_os = "none"))]
-fn main() {}
+mod host;
+
+#[cfg(not(target_os = "none"))]
+fn main() {
+    std::process::exit(host::main());
+}
 
 #[cfg(test)]
 #[path = "main_ut.rs"]

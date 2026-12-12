@@ -15,6 +15,7 @@ default = []
 testing = []
 
 [dependencies]
+raven-dtrace-core = { path = "../raven-dtrace-core" }
 raven-abi = { path = "../raven-abi" }
 raven-ipc = { path = "../raven-ipc" }
 raven-pager = { path = "../raven-pager" }

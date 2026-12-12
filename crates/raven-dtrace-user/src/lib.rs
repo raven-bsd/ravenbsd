@@ -11,8 +11,15 @@
 
 #![cfg_attr(target_os = "none", no_std)]
 
+extern crate alloc;
+
 pub mod abi;
 pub mod args;
+pub mod capture_args;
+pub mod capture_live;
+pub mod capture_report;
+#[cfg(target_os = "none")]
+pub mod capture_sys;
 pub mod consumer;
 pub mod usdt;
 

@@ -1189,7 +1189,12 @@ pub fn send(
     // The reply is part of the same trace as its request: carry the request's trace id back so
     // the id survives the full call/reply cycle.
     packet.trace_id = request.packet.lock().trace_id;
-    request.complete(status, result, Some(packet));
+    request.complete_at(
+        status,
+        result,
+        Some(packet),
+        sched::current_thread().map_or(0, |thread| thread.tid),
+    );
     retire(caller, &request, request_handle);
     // SEND finished: clear the inherited trace id so the server's later requests are untraced
     // unless they adopt their own caller.
@@ -1429,7 +1434,10 @@ fn deliver(
     // Adopt the caller's trace id for the duration of this call: a nested call the server makes
     // while serving it inherits the caller's trace. Cleared when SEND finishes.
     if let Some(thread) = sched::current_thread() {
-        thread.trace_id.store(packet.trace_id, Ordering::Release);
+        // The V1 hint is not an application TRACE_SET identity.
+        thread
+            .trace_id
+            .store(request.packet.lock().trace_id, Ordering::Release);
         // L6: the receiving server thread runs with the blocked client's priority until the
         // reply (or cancellation/death) removes this call edge.
         request.begin_donation(&thread);
@@ -1464,6 +1472,13 @@ fn deliver(
         }
     };
     caller.active_requests.lock().push(Arc::clone(&request));
+    crate::syscall::dtrace::context::request_event(
+        request.dtrace,
+        4,
+        sched::current_thread().map_or(0, |thread| thread.tid),
+        0,
+        0,
+    );
     if trace {
         crate::kprintln!(
             "k147 deliver id={} total={}",
@@ -1490,6 +1505,13 @@ fn submit_checked(request: &Arc<PendingRequest>, bounded: bool) -> Result<(), Er
     // server's queue after the drain.
     let state = request.server.state.lock();
     if *state != process::ProcessState::Running {
+        crate::syscall::dtrace::context::request_event(
+            request.dtrace,
+            8,
+            0,
+            i32::from(Errno::EIO.0),
+            0,
+        );
         return Err(Errno::EIO);
     }
     // Bound the client's outstanding list independently of the delivery queue. A client that
@@ -1497,15 +1519,22 @@ fn submit_checked(request: &Arc<PendingRequest>, bounded: bool) -> Result<(), Er
     {
         let mut client_requests = request.client.client_requests.lock();
         if bounded && client_requests.len() >= MAX_CLIENT_REQUESTS {
+            crate::syscall::dtrace::context::request_event(
+                request.dtrace,
+                8,
+                0,
+                i32::from(Errno::EAGAIN.0),
+                0,
+            );
             return Err(Errno::EAGAIN);
         }
         client_requests.push(Arc::clone(request));
     }
-    request
-        .server
-        .scheme_queue
-        .lock()
-        .push_back(Arc::clone(request));
+    {
+        let mut queue = request.server.scheme_queue.lock();
+        queue.push_back(Arc::clone(request));
+        crate::syscall::dtrace::context::request_event(request.dtrace, 3, 0, 0, 0);
+    }
     request
         .client
         .last_submit_id
@@ -1542,7 +1571,12 @@ fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(i32, u6
             .waiters
             .enqueue_if(request.id, 0, || Ok(!request.done.load(Ordering::Acquire)))?;
         if queued {
+            let saved = crate::syscall::dtrace::context::wait_for(
+                crate::syscall::dtrace::context::request_tag(request.dtrace),
+                1,
+            );
             let _ = sched::block_current();
+            crate::syscall::dtrace::context::wait_restore(saved);
         }
         sched::end_block(token);
     }

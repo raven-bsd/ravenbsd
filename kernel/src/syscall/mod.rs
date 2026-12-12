@@ -565,6 +565,7 @@ pub extern "C" fn syscall_dispatch(frame: &mut crate::arch::x86_64::trapframe::T
     // signal frame or a fresh exec image is installed, so no handler frame is abandoned.
     exit_if_terminal();
     if let Some(context) = process::exec::take_pending() {
+        dtrace::context::exec_clear();
         apply_exec_context(frame, context);
     } else {
         crate::arch::x86_64::syscall::deliver_signal(frame);
@@ -610,6 +611,7 @@ pub fn svc_dispatch(frame: &mut crate::arch::aarch64::vectors::TrapFrame) {
     // unwound and released its process references (S778).
     exit_if_terminal();
     if let Some(context) = process::exec::take_pending() {
+        dtrace::context::exec_clear();
         apply_exec_context(frame, context);
     } else {
         crate::arch::aarch64::vectors::deliver_signal(frame);

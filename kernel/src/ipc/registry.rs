@@ -128,6 +128,7 @@ pub fn register(process: &Arc<Process>, name: &str) -> Result<Arc<SchemeServer>,
     process.schemes.lock().push(Arc::clone(&server));
     process.namespace.lock().add(name);
     registry.insert(name.to_string(), Arc::clone(&server));
+    crate::syscall::dtrace::context::register(process, name, euid == 0);
     Ok(server)
 }
 

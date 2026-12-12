@@ -3,6 +3,9 @@
 SPDX-License-Identifier: BSD-3-Clause
 Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
+For the native kernel request-capture CLI and offline reports, see
+[Native request capture](dtrace-capture.md). The older span model below is a separate API.
+
 Status: OBSERVED (implements the pure core of `architecture/kernel-next/06-observability.md`
 R-OBS-6..7 and R-OBS-11). This file describes `crates/raven-trace-core`; stamping `trace_id` on a
 wire header and the kernel propagation are Q3.

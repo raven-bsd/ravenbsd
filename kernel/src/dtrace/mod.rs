@@ -10,7 +10,12 @@
 //! return probe pair follows the Illumos `syscall` provider and the NetBSD `trace_enter`/
 //! `trace_exit` record pair; no donor code was copied.
 
+pub(crate) mod boot;
+pub(crate) mod capture;
+pub(crate) mod context;
 #[path = "../../../crates/raven-dtrace-core/src/model.rs"]
+#[allow(dead_code)]
+// Shared host codec exposes decoders and variants unused by this kernel adapter.
 pub(crate) mod model;
 
 use alloc::sync::Arc;
@@ -72,6 +77,7 @@ pub fn probe_syscall(frame: &SyscallFrame) {
     if is_control(number) {
         return;
     }
+    let expected = capture::GATE.token();
     let cpu = crate::sched::smp::percpu::this_cpu();
     if cpu >= MAX_DTRACE_CPUS {
         return;
@@ -100,7 +106,7 @@ pub fn probe_syscall(frame: &SyscallFrame) {
         ..model::Record::default()
     };
     decode_path(frame, &mut record);
-    publish(cpu, record);
+    publish(expected, record);
 }
 
 /// Fire the syscall-return probe for a native syscall.
@@ -118,6 +124,7 @@ pub fn probe_syscall_return(frame: &SyscallFrame, result: &Result<usize, Errno>)
     if is_control(number) {
         return;
     }
+    let expected = capture::GATE.token();
     let cpu = crate::sched::smp::percpu::this_cpu();
     if cpu >= MAX_DTRACE_CPUS {
         return;
@@ -147,7 +154,7 @@ pub fn probe_syscall_return(frame: &SyscallFrame, result: &Result<usize, Errno>)
         ppid,
         ..model::Record::default()
     };
-    publish(cpu, record);
+    publish(expected, record);
 }
 
 /// The current process's parent id, or zero when the lock is contended.
@@ -301,12 +308,21 @@ fn read_word(bytes: &[u8], offset: usize) -> Option<u64> {
 }
 
 /// Push a record into the CPU's ring and wake the consumer on an empty-to-non-empty transition.
-fn publish(cpu: usize, record: model::Record) {
+fn publish(expected: u64, mut record: model::Record) {
+    let _critical = crate::sync::critical();
+    let cpu = crate::sched::smp::percpu::this_cpu();
+    let Some(writer) = capture::GATE.admit(cpu, expected) else {
+        return;
+    };
     let Some(ring) = RINGS.get(cpu) else {
         return;
     };
+    record.cpu = cpu as u16;
     let empty = ring.is_empty();
-    if ring.push(record) && empty {
+    let notify = ring.push(record) && empty;
+    drop(writer);
+    drop(_critical);
+    if notify && capture::GATE.token() == expected {
         wake_consumer();
     }
 }
@@ -331,6 +347,12 @@ pub fn enable(id: u32, event: Option<Arc<UserEvent>>) -> Result<(), Errno> {
     if let Some(event) = event {
         *WAKE_EVENT.lock() = Some(event);
     }
+    if ENABLED.load(Ordering::Acquire) == 0 {
+        capture::quiesce()?;
+        if !capture::GATE.open(capture::fresh_gate()?) {
+            return Err(Errno::EAGAIN);
+        }
+    }
     ENABLED.fetch_or(bit, Ordering::AcqRel);
     Ok(())
 }
@@ -344,6 +366,7 @@ pub fn disable(id: u32) -> Result<(), Errno> {
         .ok_or(Errno::EINVAL)?;
     ENABLED.fetch_and(!bit, Ordering::AcqRel);
     if ENABLED.load(Ordering::Acquire) == 0 {
+        capture::quiesce()?;
         *WAKE_EVENT.lock() = None;
     }
     Ok(())
@@ -393,6 +416,7 @@ pub fn clear() -> Result<(), Errno> {
         return Err(Errno::EBUSY);
     }
     let _guard = CONSUMER.lock();
+    capture::quiesce()?;
     for ring in &RINGS {
         ring.reset();
     }

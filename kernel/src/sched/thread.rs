@@ -528,6 +528,8 @@ pub struct Thread {
     pub resend: AtomicBool,
     /// Current cross-process trace id (`R-OBS-6`); zero means "not traced".
     pub trace_id: AtomicU64,
+    /// Private native DTrace scalars; never inherited or authority for process operations.
+    pub dtrace: spin::Mutex<crate::syscall::dtrace::ThreadTrace>,
     /// Kernel-wide thread-bound reservation (K527); released when the thread object drops.
     _thread_slot: ThreadSlot,
 }
@@ -706,6 +708,7 @@ impl Thread {
             sig_on_altstack: AtomicBool::new(false),
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
+            dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
             _thread_slot: slot,
         });
         Ok(thread)
@@ -832,6 +835,7 @@ impl Thread {
             sig_on_altstack: AtomicBool::new(false),
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
+            dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
             _thread_slot: ThreadSlot::idle(),
         });
         remember_thread(&thread);
@@ -900,6 +904,7 @@ impl Thread {
             sig_on_altstack: AtomicBool::new(false),
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
+            dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
             _thread_slot: ThreadSlot::idle(),
         });
         remember_thread(&thread);

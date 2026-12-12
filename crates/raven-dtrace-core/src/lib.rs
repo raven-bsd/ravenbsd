@@ -8,9 +8,15 @@
 //! The ring is a single-producer/single-consumer lock-free queue: each CPU owns one ring and the
 //! consumer serialises its drains.
 
-#![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod capture;
+pub mod capture_abi;
+pub mod capture_boot;
+pub mod capture_gate;
+pub mod capture_serial;
+pub mod capture_session;
 pub mod probe;
 pub mod ring;
 pub mod syscall;

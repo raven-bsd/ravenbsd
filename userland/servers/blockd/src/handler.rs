@@ -18,7 +18,7 @@ use raven_proto_block::{
     SECTOR_SIZE, encode_partition_list, encode_reply, write_reply_header,
 };
 use raven_proto_fs::OpenFlags;
-use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened};
+use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, OpenTable, Opened};
 
 use crate::device::Device;
 
@@ -55,6 +55,7 @@ pub struct BlockHandler<D: Device> {
     partitions: Vec<PartitionRecord>,
     opens: OpenTable<()>,
     pending: Option<(u64, String)>,
+    trace_context: Option<Ctx>,
 }
 
 impl<D: Device> BlockHandler<D> {
@@ -68,6 +69,7 @@ impl<D: Device> BlockHandler<D> {
             partitions,
             opens: OpenTable::new(),
             pending: None,
+            trace_context: None,
         })
     }
 
@@ -86,6 +88,21 @@ impl<D: Device> BlockHandler<D> {
     fn reply_error(&self, response: &mut [u8], error: Errno) -> HandlerResult<usize> {
         encode_reply(response, -i32::from(error.0), &[]).map_err(|_| Errno::EPROTO.into())
     }
+
+    fn trace_device(&self, phase: u8, op: u32, result: &Result<(), Errno>) {
+        #[cfg(target_os = "none")]
+        if let Some(ctx) = self.trace_context.filter(|ctx| ctx.trace_id != 0) {
+            use raven_scheme::Kernel;
+            let _ = raven_scheme::RtKernel.trace_block(
+                ctx.request,
+                phase,
+                op,
+                result.as_ref().err().map_or(0, |error| error.0),
+            );
+        }
+        #[cfg(not(target_os = "none"))]
+        let _ = (phase, op, result);
+    }
 }
 
 fn checked_bytes(info: BlockInfo, sector: u64, count: u32) -> Result<usize, Errno> {
@@ -103,6 +120,19 @@ fn checked_bytes(info: BlockInfo, sector: u64, count: u32) -> Result<usize, Errn
 }
 
 impl<D: Device> Handler for BlockHandler<D> {
+    fn call_with(
+        &mut self,
+        file: u64,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<CallReply> {
+        let previous = self.trace_context.replace(*ctx);
+        let result = self.call(file, request, response);
+        self.trace_context = previous;
+        result.map(CallReply::new)
+    }
+
     fn open_with(
         &mut self,
         path: &str,
@@ -163,10 +193,12 @@ impl<D: Device> Handler for BlockHandler<D> {
                 if response.len() < total {
                     return self.reply_error(response, Errno::EINVAL);
                 }
-                if let Err(error) = self
+                self.trace_device(1, 1, &Ok(()));
+                let result = self
                     .device
-                    .read_sectors(decoded.sector, &mut response[REPLY_HEADER_LEN..total])
-                {
+                    .read_sectors(decoded.sector, &mut response[REPLY_HEADER_LEN..total]);
+                self.trace_device(2, 1, &result);
+                if let Err(error) = result {
                     return self.reply_error(response, error);
                 }
                 write_reply_header(response, 0, bytes).map_err(|_| Errno::EPROTO)?;
@@ -179,13 +211,19 @@ impl<D: Device> Handler for BlockHandler<D> {
                 if let Err(error) = checked_bytes(info, decoded.sector, decoded.count) {
                     return self.reply_error(response, error);
                 }
-                if let Err(error) = self.device.write_sectors(decoded.sector, decoded.data) {
+                self.trace_device(1, 2, &Ok(()));
+                let result = self.device.write_sectors(decoded.sector, decoded.data);
+                self.trace_device(2, 2, &result);
+                if let Err(error) = result {
                     return self.reply_error(response, error);
                 }
                 self.reply_ok(response)
             }
             Op::Flush => {
-                if let Err(error) = self.device.flush() {
+                self.trace_device(1, 3, &Ok(()));
+                let result = self.device.flush();
+                self.trace_device(2, 3, &result);
+                if let Err(error) = result {
                     return self.reply_error(response, error);
                 }
                 self.reply_ok(response)

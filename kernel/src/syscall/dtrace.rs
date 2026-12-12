@@ -9,6 +9,10 @@
 
 #[path = "../dtrace/mod.rs"]
 mod provider;
+pub(crate) use provider::boot::start as boot_capture;
+pub(crate) use provider::context::{RequestTrace, ThreadTrace};
+use provider::model::capture_abi;
+pub(crate) use provider::{capture, context};
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -47,18 +51,22 @@ const MAX_READ_RECORDS: usize = 1024;
 pub fn is_control(number: usize) -> bool {
     matches!(
         number,
-        PROBE_LIST | ENABLE | DISABLE | READ | STATS | CLEAR | TARGET
+        PROBE_LIST | ENABLE | DISABLE | READ | STATS | CLEAR | TARGET | capture_abi::CAPTURE
     )
 }
 
 /// Fire the syscall-entry probe. Called by the native dispatcher before decoding the call.
 pub fn syscall_probe(frame: &SyscallFrame) {
     provider::probe_syscall(frame);
+    context::syscall_enter(frame.rax as usize);
 }
 
 /// Fire the syscall-return probe with the result the caller will receive.
 pub fn syscall_return_probe(frame: &SyscallFrame, result: &Result<usize, Errno>) {
     provider::probe_syscall_return(frame, result);
+    if !is_control(frame.rax as usize) {
+        context::syscall_return(frame.rax as usize, result);
+    }
 }
 
 /// Dispatch one `DTRACE_*` control syscall.
@@ -68,9 +76,17 @@ pub fn syscall_return_probe(frame: &SyscallFrame, result: &Result<usize, Errno>)
 /// read-only `PROBE_LIST` stays available: it returns static probe ids/providers/names and never
 /// a cross-process record. This mirrors the Illumos `dtrace_ioctl` `PRIV_DTRACE_*` gate.
 pub fn dispatch(number: usize, frame: &SyscallFrame) -> Result<usize, Errno> {
+    if number == capture_abi::CAPTURE {
+        return dispatch_capture(frame);
+    }
     if number != PROBE_LIST {
         super::basic::require_root()?;
     }
+    let _capture_guard = if number != PROBE_LIST {
+        Some(capture::legacy_guard()?)
+    } else {
+        None
+    };
     match number {
         PROBE_LIST => probe_list(frame),
         ENABLE => enable(frame),
@@ -80,6 +96,110 @@ pub fn dispatch(number: usize, frame: &SyscallFrame) -> Result<usize, Errno> {
         CLEAR => clear(),
         TARGET => target(frame),
         _ => Err(Errno::ENOSYS),
+    }
+}
+
+fn dispatch_capture(frame: &SyscallFrame) -> Result<usize, Errno> {
+    use provider::model::{
+        capture::{INFO_BYTES, RECORD_BYTES},
+        capture_session::{Owner, Target},
+    };
+    let op = frame.rdi as usize;
+    if op > capture_abi::BLOCK_MARK {
+        return Err(Errno::EINVAL);
+    }
+    if op >= capture_abi::BIND {
+        return context::dispatch_annotation(op, frame);
+    }
+    super::basic::require_root()?;
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let id = frame.rsi;
+    if op == capture_abi::BEGIN {
+        if frame.rsi != 1 || frame.r9 & !1 != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let target = match frame.rdx {
+            1 => {
+                let process = process::lookup_pid(frame.r10).ok_or(Errno::ESRCH)?;
+                if process.exiting.load(core::sync::atomic::Ordering::Acquire) {
+                    return Err(Errno::ESRCH);
+                }
+                Target::Pid(process.id, frame.r9 != 0)
+            }
+            2 if frame.r9 == 0 => {
+                let name = match frame.r10 {
+                    1 => "file",
+                    2 => "ufs",
+                    3 => "block",
+                    4 => "disk",
+                    5 => "initfs",
+                    _ => return Err(Errno::EINVAL),
+                };
+                let server = crate::ipc::registry::lookup(&caller, name)?;
+                if server.ids.lock().euid != 0 {
+                    return Err(Errno::EPERM);
+                }
+                Target::Service(frame.r10 as u8, server.id)
+            }
+            _ => return Err(Errno::EINVAL),
+        };
+        return capture::begin(Owner::Process(caller.id), target, frame.r8).map(|id| id as usize);
+    }
+    capture::authorize(caller.id, id)?;
+    match op {
+        capture_abi::INFO => {
+            if frame.r10 != INFO_BYTES as u64 || frame.r8 != 0 || frame.r9 != 0 {
+                return Err(Errno::EINVAL);
+            }
+            let destination = UserSlice::new(frame.rdx, INFO_BYTES as u64)?;
+            let info = capture::info(id)?;
+            copy_to_user(destination, &info.encode())?;
+            Ok(0)
+        }
+        capture_abi::READ => {
+            let count = usize::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+            if count > 64 || frame.r8 != RECORD_BYTES as u64 || frame.r9 != 0 {
+                return Err(Errno::EINVAL);
+            }
+            if count == 0 {
+                return Ok(0);
+            }
+            let length = count.checked_mul(RECORD_BYTES).ok_or(Errno::EINVAL)?;
+            let destination = UserSlice::new(frame.rdx, length as u64)?;
+            let mut records = Vec::new();
+            records
+                .try_reserve_exact(count)
+                .map_err(|_| Errno::ENOMEM)?;
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(length).map_err(|_| Errno::ENOMEM)?;
+            capture::read(id, count, &mut records)?;
+            for record in &records {
+                bytes.extend_from_slice(&record.encode());
+            }
+            let result = if bytes.is_empty() {
+                Ok(())
+            } else {
+                copy_to_user(
+                    UserSlice::new(destination.address(), bytes.len() as u64)?,
+                    &bytes,
+                )
+            };
+            capture::finish_read(id, if result.is_err() { records.len() } else { 0 });
+            result?;
+            Ok(records.len())
+        }
+        capture_abi::SEAL | capture_abi::END => {
+            if frame.rdx | frame.r10 | frame.r8 | frame.r9 != 0 {
+                return Err(Errno::EINVAL);
+            }
+            if op == capture_abi::SEAL {
+                capture::seal(id)?
+            } else {
+                capture::end(id)?
+            }
+            Ok(0)
+        }
+        _ => Err(Errno::EINVAL),
     }
 }
 
