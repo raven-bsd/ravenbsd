@@ -19,7 +19,7 @@ def report(path):
     return result.stdout
 
 
-def verify(path, completed, disk, pager=False, failed=False):
+def verify(path, completed, disk, pager=False, failed=False, joined=False):
     text = report(path)
     assert "health=clean" in text, text
     assert "transcript_missing=Some(0) malformed=0 clipped=0" in text, text
@@ -28,6 +28,17 @@ def verify(path, completed, disk, pager=False, failed=False):
         root for root in roots[1:]
         if ("pager:begin other" in root if pager else "syscall:entry other" in root and "op=107 " in root)
     ]
+    if joined:
+        assert pager and completed and len(reads) == 2, text
+        joiners = [root for root in reads if re.search(r"pager:branch .*aux=2", root)]
+        owners = [root for root in reads if re.search(r"pager:branch .*aux=3", root)]
+        assert len(joiners) == len(owners) == 1, text
+        joiner = joiners[0]
+        assert "wait:park other" in joiner and "parent=3:" in joiner, joiner
+        assert re.search(r"pager:end .*status=0 aux=1", joiner), joiner
+        assert "ipc:queue" not in joiner, "joiner issued a second owner call"
+        assert "completed status=0" in joiner, joiner
+        reads = owners
     assert len(reads) == 1, text
     read = reads[0]
     assert "ipc:queue other" in read, read
@@ -91,5 +102,6 @@ if __name__ == "__main__":
     parser.add_argument("--disk", action="store_true")
     parser.add_argument("--pager", action="store_true")
     parser.add_argument("--failed", action="store_true")
+    parser.add_argument("--joined", action="store_true")
     args = parser.parse_args()
-    verify(args.log, args.completed, args.disk, args.pager, args.failed)
+    verify(args.log, args.completed, args.disk, args.pager, args.failed, args.joined)

@@ -27,6 +27,8 @@ cells, negative mutations, independent acceptance and integration remain require
   client return; held trace ends with positive park evidence before release.
 * Managed provider pager mapped real UFS bytes after reply. Removing the held client VMA
   before supply produced successful IPC then failed map, with no fabricated errno.
+* Joined managed fault passed: two real pager nodes, one owner CALL, join branch and
+  positive joiner park; both threads independently verified the bytes after release.
 * Host verifier checks the actual CLI reports and rejects event removal and missing-footer
   derivatives as lossy/incomplete rather than clean outstanding waits.
 
@@ -46,6 +48,15 @@ artifacts were retained. `qualified-staging.sha256` records that temporary reuse
 the uutils/brush staging from the candidate before final release qualification.
 Candidate-native services and kernel are built from this branch, not copied from the
 integration checkout.
+
+The x86-64 uutils rebuild subsequently passed with the reconciled lockfile. Regression
+passes include `maps-admit`, `maps-lifetime`, `pager-join-generation`, `pager-sync-batch`,
+`s890-pager-contract`, `mmap-rights`, `mmap-atomic`, AArch64 `maps-identity-arm` and the
+legacy AArch64 DTrace ring. `pager-write-revoke` failed once at its post-exit registry
+assertion and passed an unchanged repeat; do not hide that intermittent result.
+The unchanged `pager-lifetime` case first lacked its externally staged disk, then timed
+out because its default CPU provides no qualified entropy (`svcd: ... unavailable`).
+`maps-lifetime` passed the adopted R06 lifetime route; the old case is not claimed green.
 
 The first release gate correctly rejected the dirty development tree. Re-run it only on
 a clean committed candidate; never disable the clean-tree check.

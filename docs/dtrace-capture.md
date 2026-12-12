@@ -90,6 +90,9 @@ python3 tests/fixtures/dtrace-request/verify.py \
 cargo xtask qtest --case dtrace-request-pager-failed --arch x86_64
 python3 tests/fixtures/dtrace-request/verify.py \
   build/qtest/dtrace-request-pager-failed.log --completed --disk --pager --failed
+cargo xtask qtest --case dtrace-request-pager-joined --arch x86_64
+python3 tests/fixtures/dtrace-request/verify.py \
+  build/qtest/dtrace-request-pager-joined.log --completed --disk --pager --joined
 ```
 
 The verifier also removes a real event and removes the footer in disposable logs, requiring

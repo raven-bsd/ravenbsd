@@ -55,6 +55,7 @@ fn run() -> Result<(), &'static str> {
     let gate = map_gate(gate_handle).map_err(|_| "gate map")?;
     let disk = initfs.get("/pcid").is_some();
     let fail_mapping = initfs.get("/pager-fail-mode").is_some();
+    let join_mapping = initfs.get("/pager-join-mode").is_some();
     if disk {
         for program in ["/pcid", "/devd"] {
             let staged = stage(&initfs, program).map_err(|_| "stage device service")?;
@@ -162,6 +163,20 @@ fn run() -> Result<(), &'static str> {
     }
     println!("dtrace-request-storage: held before cutoff");
     if completed {
+        if join_mapping {
+            for _ in 0..5000 {
+                if gate[3].load(Ordering::Acquire) == 3 {
+                    break;
+                }
+                let _ = sys::nanosleep(1_000_000);
+            }
+            if gate[3].load(Ordering::Acquire) != 3 {
+                return Err("joiner not started");
+            }
+            // The marker establishes the held request. This grace period only lets the
+            // already-started sibling reach the real join; the trace must prove that edge.
+            let _ = sys::nanosleep(20_000_000);
+        }
         if fail_mapping {
             for _ in 0..5000 {
                 if gate[3].load(Ordering::Acquire) == 2 {

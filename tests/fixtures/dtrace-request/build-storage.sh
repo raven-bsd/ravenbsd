@@ -26,6 +26,9 @@ fi
 if [ "${RAVEN_DTRACE_PAGER_FAIL:-0}" = 1 ]; then
     out=build/fixtures/dtrace-request-pager-failed-$arch
 fi
+if [ "${RAVEN_DTRACE_PAGER_JOIN:-0}" = 1 ]; then
+    out=build/fixtures/dtrace-request-pager-joined-$arch
+fi
 mkdir -p "$out"
 target_dir=${CARGO_TARGET_DIR:-target}
 RUSTFLAGS="$flags" cargo build --manifest-path tests/fixtures/dtrace-request/Cargo.toml \
@@ -50,6 +53,9 @@ if [ "${RAVEN_DTRACE_PAGER:-0}" = 1 ]; then
 fi
 if [ "${RAVEN_DTRACE_PAGER_FAIL:-0}" = 1 ]; then
     set -- "$@" "/pager-fail-mode=$out/mounts:0644"
+fi
+if [ "${RAVEN_DTRACE_PAGER_JOIN:-0}" = 1 ]; then
+    set -- "$@" "/pager-join-mode=$out/mounts:0644"
 fi
 if [ "${RAVEN_DTRACE_DISK:-0}" = 1 ]; then
     set -- "$@" \
