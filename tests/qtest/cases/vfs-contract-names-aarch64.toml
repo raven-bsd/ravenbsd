@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# R05 names contract on AArch64: the same live `vfsd-probe` rows as the x86_64 case through
+# the pinned ROOT/CHILD/OPEN_FINAL walker and the R06 base: byte paths, link/mount resolve,
+# flags, restricted root and credential authority. This is the VF09/VF10 closeout target row;
+# it runs the existing fixture, not a second implementation.
+name = "vfs-contract-names-aarch64"
+arch = "aarch64"
+profile = "vfsd-test"
+timeout_secs = 600
+pre = ["sh userland/servers/vfsd-probe/build.sh"]
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfsd: pinned path=/tmp/deep/a/b/c/f children=5 final=1$'
+
+[[expect]]
+regex = '^vfsd: names/resolve ok$'
+
+[[expect]]
+regex = '^vfsd: names/flags ok$'
+
+[[expect]]
+regex = '^vfsd: restricted-root ok$'
+
+[[expect]]
+regex = '^vfsd: names/credentials ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: probe ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfsd: fail'
