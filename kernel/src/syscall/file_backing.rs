@@ -128,11 +128,6 @@ impl FileBacking {
 
 impl Drop for FileBacking {
     fn drop(&mut self) {
-        crate::kprintln!(
-            "file-backing: drop id={} refs={}",
-            self.id,
-            self.object.client_refs()
-        );
         self.ctl.backings.lock().remove(&self.id);
         if self.ctl.table.lock().close(self.id).is_ok() {
             let _ = self.ctl.table.lock().release(self.id, self.lease);
