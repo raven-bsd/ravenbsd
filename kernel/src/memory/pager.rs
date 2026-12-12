@@ -16,6 +16,9 @@ use alloc::sync::Arc;
 
 use raven_abi::errno::Errno;
 use raven_pager::{PAGE_IN, PageIn, PageOut};
+use raven_usercopy::UserSlice;
+
+use crate::kprintln;
 
 use crate::memory::uspace::PagerFault;
 use crate::process::Process;
@@ -50,8 +53,17 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             // A failed page is terminal: the wait predicate only accepts an in-flight PageIn,
             // so a fault that arrives after the failure wake returns EIO instead of enqueuing.
-            object.wait_page_in(page).is_ok()
-                && map(process, cr2, write, object_id, page, space, mapping, access)
+            object.wait_page_in(page).is_ok() && {
+                if cr2 == VF13_FAULT_VA
+                    && access == raven_pager::FaultAccess::Read
+                    && crate::memory::paging::cmdline()
+                        .split_ascii_whitespace()
+                        .any(|token| token == "s17-vf13-token")
+                {
+                    vf13_wait();
+                }
+                map(process, cr2, write, object_id, page, space, mapping, access)
+            }
         }
         PageIn::Send => {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
@@ -95,6 +107,30 @@ fn map(
         }
         Ok(None) => true,
         Err(_) => false,
+    }
+}
+
+const VF13_FAULT_VA: u64 = 0x5000_0000;
+const VF13_FLAG_VA: u64 = 0x6000_0000;
+
+/// Hold a read completion until the fixture's writer publishes the COW flag.
+///
+/// The guest maps the flag page before it faults, so the copy is a present anonymous page and
+/// cannot recurse into the pager. The bound keeps a broken fixture from hanging QEMU; the case
+/// then fails on the missing value rather than on the kernel.
+fn vf13_wait() {
+    kprintln!("vf13: read completion held");
+    for _ in 0..100_000_000u64 {
+        let Ok(source) = UserSlice::new(VF13_FLAG_VA, 4) else {
+            return;
+        };
+        let mut word = [0u8; 4];
+        if crate::usercopy::copy_from_user(&mut word, source).is_ok()
+            && u32::from_le_bytes(word) != 0
+        {
+            return;
+        }
+        core::hint::spin_loop();
     }
 }
 

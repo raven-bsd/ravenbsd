@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF-13 vm/fault-token: a reader faults a private pager page, a writer COWs the same VA and
+# publishes a flag. The test-only kernel hold on the read completion must leave the private COW
+# frame intact; the reader then observes the sentinel instead of the zero source page.
+#
+# The fixed VAs are the fixture contract: 0x5000_0000 is the paged page and 0x6000_0000 is the
+# anonymous flag page read by the kernel hold. `-cpu max` supplies RDRAND/RNDR for child spawns.
+
+name = "vfs-fault-token"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/vfs-fault-token/build.sh"]
+initfs = "build/fixtures/vfs-fault-token/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s17-vf13-token"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vf13: read completion held$'
+
+[[expect]]
+regex = '^vfs-fault-token: cow ok value=0xfeedfacedeadbeef$'
+
+[[expect]]
+regex = '^vfs-fault-token: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfs-fault-token: fail|s891: fail'

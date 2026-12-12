@@ -41,6 +41,10 @@ path = "src/bin/readonly-client.rs"
 name = "raven-s891-probe"
 path = "src/bin/probe.rs"
 
+[[bin]]
+name = "raven-s891-fault-token"
+path = "src/bin/fault-token.rs"
+
 [dependencies]
 raven-abi = { path = "../../../../crates/raven-abi" }
 raven-ipc = { path = "../../../../crates/raven-ipc" }
