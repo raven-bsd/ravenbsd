@@ -58,9 +58,17 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             // A failed page is terminal: the wait predicate only accepts an in-flight PageIn,
             // so a fault that arrives after the failure wake returns EIO instead of enqueuing.
-            if object.wait_page_in(page).is_ok()
-                && map(process, cr2, write, object_id, page, space, mapping, access)
-            {
+            if object.wait_page_in(page).is_ok() && {
+                if cr2 == VF13_FAULT_VA
+                    && access == raven_pager::FaultAccess::Read
+                    && crate::memory::paging::cmdline()
+                        .split_ascii_whitespace()
+                        .any(|token| token == "s17-vf13-token")
+                {
+                    vf13_wait();
+                }
+                map(process, cr2, write, object_id, page, space, mapping, access)
+            } {
                 true
             } else if object.page_state(page) == Some(raven_pager::PageState::Absent) {
                 // The initiating client died and abandoned its request; retry this fault so
