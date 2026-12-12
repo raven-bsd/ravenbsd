@@ -58,5 +58,11 @@ The unchanged `pager-lifetime` case first lacked its externally staged disk, the
 out because its default CPU provides no qualified entropy (`svcd: ... unavailable`).
 `maps-lifetime` passed the adopted R06 lifetime route; the old case is not claimed green.
 
+Final dependency refinement: `raven-scheme` includes the shared scalar `capture_abi.rs`
+directly, as the kernel already does for shared policy. It no longer links
+`raven-dtrace-core`. The temporary new core entries in brush/uutils lockfiles were removed;
+the existing missing uutils pager dependency remains reconciled. This avoids unnecessary
+standalone-workspace lockfile churn. Targeted host tests still pass all 226 cases.
+
 The first release gate correctly rejected the dirty development tree. Re-run it only on
 a clean committed candidate; never disable the clean-tree check.
