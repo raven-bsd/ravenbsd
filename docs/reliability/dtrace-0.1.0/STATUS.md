@@ -37,7 +37,9 @@ development-run observations, not an assertion that later commits have identical
 
 The clone initially lacked staged uutils binaries. Investigation of the `--locked` failure
 identified the new transitive `raven-scheme` → `raven-dtrace-core` dependency. The uutils and
-brush lockfiles now record exactly that dependency; no unrelated packages were updated.
+brush lockfiles now record that dependency. Offline resolution also restored the missing
+existing `raven-scheme` → `raven-pager` entry in uutils' lockfile; no registry versions
+were updated.
 Before identifying it, qualified unchanged staging (and missing AArch64 brush) was copied
 from the clean authorized R06 checkout `/tmp/opencode/vf03`; existing different candidate
 artifacts were retained. `qualified-staging.sha256` records that temporary reuse. Rebuild

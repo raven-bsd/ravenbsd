@@ -2417,6 +2417,10 @@ name = "raven-output"
 version = "0.1.0"
 
 [[package]]
+name = "raven-pager"
+version = "0.1.0"
+
+[[package]]
 name = "raven-proto-fs"
 version = "0.1.0"
 dependencies = [
@@ -2430,6 +2434,7 @@ dependencies = [
  "raven-abi",
  "raven-dtrace-core",
  "raven-ipc",
+ "raven-pager",
  "raven-proto-fs",
 ]
 
