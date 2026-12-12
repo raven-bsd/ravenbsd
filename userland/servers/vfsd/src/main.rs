@@ -51,8 +51,9 @@ mod program {
     use raven_pager::{PAGE_IN, PAGE_OUT, PagerPacket};
     use raven_proto_fs::{
         ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
-        Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, MAX_PATH, OpenFlags, S_IFDIR,
-        S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs, WIRE_OPEN_DIRECTORY,
+        Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, FILE_MAP_LEN, FileMapRequest,
+        MAX_PATH, OpenFlags, PROT_EXEC, PROT_MASK, PROT_WRITE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
+        Stat, StatFs, WIRE_OPEN_DIRECTORY,
     };
     use raven_rt::entry;
     use raven_rt::println;
@@ -607,15 +608,16 @@ mod program {
             offset: u64,
             len: u64,
             shared: bool,
+            prot: u32,
         ) -> HandlerResult<CallReply> {
             self.note_diag(4, file, offset, len, 0, true);
             if self.trace {
                 println!(
-                    "vfsd-trace: mmap file={file} offset={offset} len={len} shared={shared} open={}",
+                    "vfsd-trace: mmap file={file} offset={offset} len={len} shared={shared} prot={prot} open={}",
                     self.opens.get(file).is_some()
                 );
             }
-            let result = self.mmap_call_inner(file, offset, len, shared);
+            let result = self.mmap_call_inner(file, offset, len, shared, prot);
             if self.trace {
                 match &result {
                     Ok(_) => println!("vfsd-trace: mmap-reply file={file} ok"),
@@ -637,6 +639,7 @@ mod program {
             offset: u64,
             len: u64,
             shared: bool,
+            prot: u32,
         ) -> HandlerResult<CallReply> {
             let (target, root, writable, readable, node_ref) = {
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
@@ -655,6 +658,18 @@ mod program {
             }
             if root {
                 return Err(Errno::ENODEV.into());
+            }
+            if prot & !PROT_MASK != 0 {
+                return Err(Errno::EINVAL.into());
+            }
+            // An executable file mapping is not admitted through the managed file lane.
+            if prot & PROT_EXEC != 0 {
+                return Err(Errno::EACCES.into());
+            }
+            // A shared writable request needs a writable backing open; a private writable view
+            // is copy-on-write and needs no write access on the descriptor.
+            if shared && prot & PROT_WRITE != 0 && !writable {
+                return Err(Errno::EACCES.into());
             }
             if len == 0 || !offset.is_multiple_of(PAGE as u64) || !len.is_multiple_of(PAGE as u64) {
                 return Err(Errno::EINVAL.into());
@@ -2011,6 +2026,11 @@ mod program {
                 }
                 return Err(Errno::EBADF.into());
             }
+            if request.len() == FILE_MAP_LEN
+                && let Ok(map) = FileMapRequest::decode(request)
+            {
+                return self.mmap_call(file, map.offset, map.len, map.shared(), map.prot);
+            }
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
             if let Call::Mmap {
                 offset,
@@ -2018,7 +2038,7 @@ mod program {
                 shared,
             } = decoded.call
             {
-                return self.mmap_call(file, offset, len, shared);
+                return self.mmap_call(file, offset, len, shared, 0x1);
             }
             let written = self.call_checked(
                 file,

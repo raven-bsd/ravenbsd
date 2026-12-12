@@ -34,6 +34,7 @@
 pub mod call;
 pub mod cred;
 pub mod dirent;
+pub mod filemap;
 pub mod flags;
 pub mod fsnode;
 pub mod open;
@@ -55,6 +56,10 @@ pub use call::{
 pub use cred::{ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Credentials, MAX_GROUPS};
 pub use dirent::{
     DIRENT_ALIGN, DIRENT_HEADER_LEN, DirCookie, DirEntry, DirEntryHeader, DirEntryIter, MAX_NAME,
+};
+pub use filemap::{
+    FILE_MAP_LEN, FILE_MAP_VERSION, FileMapRequest, MMAP_FLAGS_MASK, OP_FILE_MAP, PROT_EXEC,
+    PROT_MASK, PROT_READ, PROT_WRITE,
 };
 pub use flags::{
     DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, DT_UNKNOWN, O_ACCMODE, O_APPEND,

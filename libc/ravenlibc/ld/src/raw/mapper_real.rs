@@ -39,10 +39,12 @@ const CALL: usize = 0x67;
 const HANDLE_CLOSE: usize = 0x50;
 /// The file protocol version (`raven-proto-fs::VERSION`).
 const FILE_PROTO_VERSION: u16 = 1;
-/// `OP_MMAP`: ask the file server for a pager-backed memory object.
-const FILE_OP_MMAP: u16 = 23;
-/// Version, operation, flags, offset and length, then the `MMAP` flag word.
-const MMAP_REQUEST_LEN: usize = 28;
+/// `OP_FILE_MAP`: ask the file server for a managed pager-backed memory object.
+const FILE_OP_FILE_MAP: u16 = 25;
+/// Exact 32-byte request: version, op, reserved, offset, length, flags, protection.
+const FILE_MAP_REQUEST_LEN: usize = 32;
+/// The loader's file mappings are private writable copy-on-write views.
+const FILE_MAP_PROT: u32 = 0x3;
 /// Page size used by the mapping protocol.
 const PAGE: usize = 4096;
 
@@ -80,9 +82,9 @@ fn close_handle(handle: u32) {
     let _ = unsafe { sys::syscall1(HANDLE_CLOSE, handle as usize) };
 }
 
-/// Encode the `Call::Mmap` request (`raven-proto-fs` version 1, private mapping).
-fn encode_mmap_request(offset: u64, len: usize) -> Result<[u8; MMAP_REQUEST_LEN], MapErrKind> {
-    let mut request = [0u8; MMAP_REQUEST_LEN];
+/// Encode the exact `OP_FILE_MAP` request (version 1, private writable window).
+fn encode_mmap_request(offset: u64, len: usize) -> Result<[u8; FILE_MAP_REQUEST_LEN], MapErrKind> {
+    let mut request = [0u8; FILE_MAP_REQUEST_LEN];
     request
         .get_mut(..2)
         .ok_or(MapErrKind::Inval)?
@@ -90,29 +92,35 @@ fn encode_mmap_request(offset: u64, len: usize) -> Result<[u8; MMAP_REQUEST_LEN]
     request
         .get_mut(2..4)
         .ok_or(MapErrKind::Inval)?
-        .copy_from_slice(&FILE_OP_MMAP.to_le_bytes());
-    let low = u32::try_from(offset & 0xffff_ffff).map_err(|_| MapErrKind::Inval)?;
-    let high = u32::try_from(offset >> 32).map_err(|_| MapErrKind::Inval)?;
+        .copy_from_slice(&FILE_OP_FILE_MAP.to_le_bytes());
     request
-        .get_mut(8..12)
+        .get_mut(4..8)
         .ok_or(MapErrKind::Inval)?
-        .copy_from_slice(&low.to_le_bytes());
+        .copy_from_slice(&0u32.to_le_bytes());
     request
-        .get_mut(12..16)
+        .get_mut(8..16)
         .ok_or(MapErrKind::Inval)?
-        .copy_from_slice(&high.to_le_bytes());
+        .copy_from_slice(&offset.to_le_bytes());
     let length = u64::try_from(len).map_err(|_| MapErrKind::Inval)?;
     request
         .get_mut(16..24)
         .ok_or(MapErrKind::Inval)?
         .copy_from_slice(&length.to_le_bytes());
+    request
+        .get_mut(24..28)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&0u32.to_le_bytes());
+    request
+        .get_mut(28..32)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&FILE_MAP_PROT.to_le_bytes());
     Ok(request)
 }
 
 /// Ask the file server for a pager-backed object covering `len` bytes at `offset`.
 ///
-/// This is the `OP_MMAP` call from `raven-proto-fs`; the reply attaches the memory object as a
-/// handle in the first four response bytes (the same wire shape the libc `mmap` glue uses).
+/// This is the `OP_FILE_MAP` call from `raven-proto-fs`; the reply attaches the memory object as
+/// a handle in the first four response bytes (the same wire shape the libc `mmap` glue uses).
 fn file_object(file: u32, offset: u64, len: usize) -> Result<u32, MapErrKind> {
     let request = encode_mmap_request(offset, len)?;
     let mut response = [0u8; 8];
@@ -123,7 +131,7 @@ fn file_object(file: u32, offset: u64, len: usize) -> Result<u32, MapErrKind> {
             CALL,
             file as usize,
             request.as_ptr() as usize,
-            MMAP_REQUEST_LEN,
+            FILE_MAP_REQUEST_LEN,
             response.as_mut_ptr() as usize,
             response.len(),
             0,
@@ -133,7 +141,7 @@ fn file_object(file: u32, offset: u64, len: usize) -> Result<u32, MapErrKind> {
         return Err(map_err(result));
     }
     let count = usize::try_from(result).map_err(|_| MapErrKind::Inval)?;
-    if count < 4 {
+    if count < 8 {
         return Err(MapErrKind::Inval);
     }
     let bytes: [u8; 4] = response

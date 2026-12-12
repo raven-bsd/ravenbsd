@@ -19,7 +19,10 @@ mod program {
     use raven_abi::types::{Handle, Rights, prot};
     use raven_initfs::Initfs;
     use raven_pager::PagerPacket;
-    use raven_proto_fs::{Call, CallRequest, CallResponse, DirEntryIter, SetTime, Stat};
+    use raven_proto_fs::{
+        Call, CallRequest, CallResponse, DirEntryIter, FileMapRequest, PROT_EXEC, PROT_READ,
+        SetTime, Stat,
+    };
     use raven_rt::entry;
     use raven_rt::spawn::{SpawnOptions, spawn};
     use raven_scheme::Client;
@@ -1019,6 +1022,16 @@ mod program {
         if raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::WRITE, true).is_ok() {
             return Err("read-only object allowed a shared writable map".to_string());
         }
+        let exec_request = FileMapRequest::new(0, PAGE as u64, false, PROT_READ | PROT_EXEC);
+        let mut exec_encoded = [0u8; raven_proto_fs::FILE_MAP_LEN];
+        exec_request
+            .encode(&mut exec_encoded)
+            .map_err(|_| "exec grant encode".to_string())?;
+        let mut exec_reply = [0u8; 8];
+        match client.call(read_only, &exec_encoded, &mut exec_reply) {
+            Err(Errno::EACCES) => {}
+            _ => return Err("executable grant was admitted".to_string()),
+        }
         if raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::EXEC, false).is_ok() {
             return Err("executable file map was admitted".to_string());
         }
@@ -1634,14 +1647,14 @@ mod program {
         len: u64,
         shared: bool,
     ) -> Result<(Handle, u32), String> {
-        let request = CallRequest::new(Call::Mmap {
-            offset,
-            len,
-            shared,
-        });
+        let request = FileMapRequest::new(offset, len, shared, PROT_READ);
+        let mut encoded = [0u8; raven_proto_fs::FILE_MAP_LEN];
+        request
+            .encode(&mut encoded)
+            .map_err(|_| "mmap encode".to_string())?;
         let mut response = [0u8; 16];
         let length = client
-            .call_typed(file, &request, &mut response)
+            .call(file, &encoded, &mut response)
             .map_err(|error| alloc::format!("mmap call: {}", error.description()))?;
         if length != 8 {
             return Err(alloc::format!("mmap reply length={length}"));

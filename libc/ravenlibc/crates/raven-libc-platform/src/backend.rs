@@ -1105,6 +1105,28 @@ impl SysBackend for FakeSys {
                 return Ok(copied);
             }
         }
+        if let Ok(map) = raven_proto_fs::FileMapRequest::decode(req) {
+            drop(world);
+            let object_len = usize::try_from(map.offset)
+                .ok()
+                .and_then(|offset| offset.checked_add(usize::try_from(map.len).ok()?))
+                .ok_or(Errno::EINVAL)?;
+            let object = self.memobj_create(object_len, 0)?;
+            let mut bytes = [0u8; 8];
+            bytes[..4].copy_from_slice(&object.0.to_le_bytes());
+            bytes[4..].copy_from_slice(
+                &Rights::READ
+                    .union(Rights::WRITE)
+                    .union(Rights::MAP)
+                    .bits()
+                    .to_le_bytes(),
+            );
+            let copied = bytes.len().min(resp.len());
+            resp.get_mut(..copied)
+                .ok_or(Errno::EINVAL)?
+                .copy_from_slice(&bytes[..copied]);
+            return Ok(copied);
+        }
         let request = raven_proto_fs::CallRequest::decode(req).map_err(|error| error.errno())?;
         if let raven_proto_fs::Call::Mmap { offset, len, .. } = request.call {
             drop(world);
