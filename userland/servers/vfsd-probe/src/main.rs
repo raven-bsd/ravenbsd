@@ -954,6 +954,14 @@ mod program {
         Ok(())
     }
 
+    /// Inherited-mapping child: read the page after the parent has unmapped its own view.
+    extern "C" fn lifetime_fork_child(address: usize) -> ! {
+        let mut word = [0u8; 8];
+        raven_rt::sys::copy_from_mapping(address, &mut word);
+        let code = if &word == b"lifetime" { 0 } else { 1 };
+        raven_rt::sys::exit(code)
+    }
+
     /// VF04 `maps/lifetime`: the pager lease survives the source close and every surviving
     /// mapping, then retires exactly once at the last client reference.
     ///
@@ -982,6 +990,14 @@ mod program {
             let _ = raven_rt::sys::handle_close(object);
             cycle = cycle.saturating_add(1);
         }
+
+        // A rejected grant must not create a backing or lease. The vfsd rejects a non-page
+        // length before `PagerTable::insert`; the final pager baseline proves nothing leaked.
+        let rejected = open(client, path, READ)?;
+        if mmap_attach(client, rejected, PAGE.saturating_add(1) as u64, false).is_ok() {
+            return Err("failed grant was accepted".to_string());
+        }
+        let _ = client.close(rejected);
 
         // Late fault and split: close the source fd before the first fault, keep page 1 mapped
         // while page 0 is unmapped, and fault page 1 again from the surviving mapping.
@@ -1021,11 +1037,52 @@ mod program {
         let _ = raven_rt::sys::handle_close(object);
 
         // The refs call is processed after every queued release; its line is the exact
+        // Fork survivor: the child inherits the client handle and mapping. The parent drops its
+        // own handle and unmaps its view before the child thread faults the inherited page, so
+        // an early release would turn the child's read into EIO.
+        let file = open(client, path, READ)?;
+        let (object, _rights) = mmap_attach(client, file, PAGE as u64, false)?;
+        let _ = client.close(file);
+        let address = raven_rt::sys::map_object(object, 0, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("fork map: {}", error.description()))?;
+        // Allocate the child stack before fork: the child gets a COW copy of these pages, so a
+        // post-fork allocation is not mapped in the child and THREAD_CREATE would report EFAULT.
+        let mut stack = alloc::vec![0u8; 64usize.saturating_mul(1024)];
+        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len());
+        let child = raven_rt::sys::proc_fork(Handle::SELF_PROC)
+            .map_err(|error| alloc::format!("fork: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(object);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
+        let thread = raven_rt::sys::thread_create(
+            child,
+            lifetime_fork_child as *const () as usize,
+            top,
+            address,
+        )
+        .map_err(|error| alloc::format!("fork thread: {}", error.description()))?;
+        let code = raven_rt::sys::proc_wait(child)
+            .map_err(|error| alloc::format!("fork wait: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(thread);
+        let _ = raven_rt::sys::handle_close(child);
+        drop(stack);
+        if code != 0 {
+            return Err(alloc::format!("fork survivor exit={code}"));
+        }
+
+        // The refs call is processed after every queued release; its line is the exact
         // provider baseline the qtest checks. The jail root is readable by the current user.
+        // The child's release is queued before its parent notification, but the provider may
+        // still be between receives; let the service drain it before taking the baseline.
+        let _ = raven_rt::sys::nanosleep(100_000_000);
         let refs_root = open(client, "file:/", READ)?;
+        // The first refs call can sit in front of the release request already queued by the
+        // child's exit; the second one is the post-release baseline.
+        let _ = call_lstat(client, refs_root, b"__refs__");
         let _ = call_lstat(client, refs_root, b"__refs__");
         let _ = client.close(refs_root);
-        raven_rt::println!("vfsd: maps/lifetime cycles={CYCLES} late=1 split=1 ok");
+        raven_rt::println!(
+            "vfsd: maps/lifetime cycles={CYCLES} late=1 split=1 fork=1 failed-grant=1 ok"
+        );
         Ok(())
     }
 

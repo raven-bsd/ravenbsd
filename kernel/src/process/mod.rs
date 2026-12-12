@@ -2397,6 +2397,16 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
                 let _ = child_table.close(Handle(entry.handle));
             }
         }
+        // The child keeps its own copies of pager client handles. Count them after the nofork
+        // removals so the child's close/teardown balances exactly the handles it still owns.
+        child_table.for_each_live(|_, object, _, _| {
+            if let Object::Memory(memory) = object
+                && memory.has_release()
+                && !memory.is_pager(&child)
+            {
+                memory.add_client_ref();
+            }
+        });
     }
     *child.namespace.lock() = source.namespace.lock().clone();
     child.inherit_exec_authority(source);

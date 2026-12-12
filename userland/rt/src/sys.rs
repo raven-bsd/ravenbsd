@@ -590,6 +590,17 @@ pub fn proc_terminate(process: Handle, code: i32) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// Raw `proc_fork(src, flags) -> child handle` selector.
+///
+/// The child has no thread until `THREAD_CREATE`; the caller receives a process handle.
+pub const PROC_FORK: usize = 0x39;
+
+/// Clone `source` into a child process and return its handle.
+pub fn proc_fork(source: Handle) -> Result<Handle, Errno> {
+    // SAFETY: PROC_FORK takes scalar arguments only; v1 accepts zero flags.
+    handle_from_ret(unsafe { syscall2(PROC_FORK, source.0 as usize, 0) })
+}
+
 /// Block until `process` exits and return its raw exit code; requires a process handle.
 pub fn proc_wait(process: Handle) -> Result<i32, Errno> {
     let mut code = 0i32;
