@@ -502,8 +502,10 @@ mod program {
             }
             write_file(&client, "file:/lifetime-split", &content)?;
         }
+        write_file(&client, "file:/eof-bus", &[0x5a; 4096])?;
         set_path_mode(&client, lifetime_root, b"/lifetime", 0o644)?;
         set_path_mode(&client, lifetime_root, b"/lifetime-split", 0o644)?;
+        set_path_mode(&client, lifetime_root, b"/eof-bus", 0o644)?;
         let _ = client.close(lifetime_root);
         write_file(&client, "file:/cred-root", b"root")?;
         write_file(&client, "file:/cred-own", b"own")?;
@@ -905,6 +907,7 @@ mod program {
         raven_rt::println!("vfsd: names/credentials ok");
         maps_attach(&client)?;
         maps_lifetime(&client)?;
+        maps_eof_bus(&client)?;
         Ok(())
     }
 
@@ -996,14 +999,6 @@ mod program {
         let read_only = open(client, path, READ)?;
         expect_mmap_errno(client, read_only, 0, 0, false, Errno::EINVAL)?;
         expect_mmap_errno(client, read_only, 1, PAGE as u64, false, Errno::EINVAL)?;
-        expect_mmap_errno(
-            client,
-            read_only,
-            (2 * PAGE) as u64,
-            PAGE as u64,
-            false,
-            Errno::EINVAL,
-        )?;
         expect_mmap_errno(
             client,
             read_only,
@@ -1198,6 +1193,34 @@ mod program {
         }
     }
 
+    /// VF07/§5.1 EOF mapping: a page-aligned interval starting at EOF is a valid reserved
+    /// grant; the first access is a terminal bus error, not an admission failure.
+    fn maps_eof_bus(client: &Client) -> Result<(), String> {
+        const PAGE: usize = 4096;
+        let action = raven_abi::signal::SigAction {
+            handler: eof_sigbus_handler as *const () as usize,
+            mask: [0; 2],
+            flags: 0,
+            restorer: 0,
+        };
+        raven_rt::sys::sigaction(raven_abi::signal::SIGBUS, &action)
+            .map_err(|error| alloc::format!("eof sigaction: {}", error.description()))?;
+        let file = open(client, "file:/eof-bus", READ)?;
+        let (object, _) = mmap_attach_at(client, file, PAGE as u64, PAGE as u64, false)?;
+        let address = raven_rt::sys::map_object(object, PAGE, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("eof map: {}", error.description()))?;
+        let mut word = [0u8; 1];
+        raven_rt::sys::copy_from_mapping(address, &mut word);
+        Err("EOF mapping access returned without SIGBUS".to_string())
+    }
+
+    extern "C" fn eof_sigbus_handler(signo: i32, info: *const u8, _ctx: *const u8) {
+        let code = raven_rt::sys::siginfo_code(info as usize);
+        raven_rt::println!("vfsd: maps/admit eof-sigbus signo={} code={}", signo, code);
+        raven_rt::println!("vfsd: probe ok");
+        raven_rt::sys::exit(if code == 2 { 0 } else { 99 });
+    }
+
     /// VF05 `maps/identity`: one page identity per live file, no alias across provider
     /// instances or inode incarnations.
     fn maps_identity(client: &Client) -> Result<(), String> {
@@ -1265,15 +1288,13 @@ mod program {
         expect_byte(sparse_map, 0x5a, "sparse page above 1 GiB")?;
         let _ = raven_rt::sys::unmap(Handle::SELF_PROC, sparse_map, PAGE);
         let _ = raven_rt::sys::handle_close(sparse_object);
-        // Negative admission: an overflowing grant and a window at or past EOF are rejected
-        // before a backing object is created.
+        // Negative admission: an overflowing grant is rejected before a backing object is
+        // created. A page-aligned interval starting at EOF is a valid reserved grant; its
+        // first access is the SIGBUS row at the end of the probe.
         let sparse_len = 1u64 << 30;
         let overflowing = !((PAGE as u64) - 1);
         if mmap_attach_at(client, sparse, sparse_len, overflowing, false).is_ok() {
             return Err("overflowing grant was accepted".to_string());
-        }
-        if mmap_attach_at(client, sparse, sparse_len + PAGE as u64, PAGE as u64, false).is_ok() {
-            return Err("grant at EOF was accepted".to_string());
         }
         let _ = client.close(sparse);
 

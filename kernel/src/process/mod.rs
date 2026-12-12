@@ -5216,6 +5216,14 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
     }
 }
 
+/// Take the current thread's terminal pager fault kind; zero when the fault was not terminal.
+pub fn take_fault_kind() -> u32 {
+    use core::sync::atomic::Ordering;
+    crate::sched::current_thread()
+        .map(|thread| thread.fault_kind.swap(0, Ordering::AcqRel))
+        .unwrap_or(0)
+}
+
 /// Terminate the current process because of a user page fault.
 pub fn page_fault(cr2: u64, rip: u64) -> ! {
     let (path, command, pid, ppid, sig_entry, last_syscall, last_pc, user_entry, user_stack) =

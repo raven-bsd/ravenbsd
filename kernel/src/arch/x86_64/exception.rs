@@ -201,6 +201,13 @@ pub extern "C" fn exception_dispatch(frame: &mut TrapFrame) {
             if crate::process::handle_page_fault_access(cr2, frame.error_code & 2 != 0) {
                 return;
             }
+            let pager_kind = crate::process::take_fault_kind();
+            if pager_kind != 0 {
+                if deliver_fault(frame, pager_kind, cr2) {
+                    return;
+                }
+                terminate_fault(pager_kind);
+            }
             let kind = if frame.error_code & 1 == 0 {
                 signal::FAULT_PAGE_NOMAP
             } else {

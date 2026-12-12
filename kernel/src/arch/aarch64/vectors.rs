@@ -327,6 +327,13 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
                 {
                     return;
                 }
+                let pager_kind = crate::process::take_fault_kind();
+                if pager_kind != 0 {
+                    if deliver_fault(frame, pager_kind, frame.far) {
+                        return;
+                    }
+                    terminate_fault(pager_kind);
+                }
                 if deliver_fault(frame, kind, frame.far) {
                     return;
                 }
@@ -334,6 +341,13 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
             }
             EC_IABT_LOWER => {
                 let kind = abort_kind(data_abort(esr.iss()).dfsc);
+                let pager_kind = crate::process::take_fault_kind();
+                if pager_kind != 0 {
+                    if deliver_fault(frame, pager_kind, frame.far) {
+                        return;
+                    }
+                    terminate_fault(pager_kind);
+                }
                 if deliver_fault(frame, kind, frame.far) {
                     return;
                 }
@@ -784,6 +798,10 @@ const FPE_INTDIV: u32 = 2;
 const ILL_ILLOPC: u32 = 1;
 /// `BUS_ADRALN`: invalid address alignment.
 const BUS_ADRALN: u32 = 1;
+/// `BUS_ADRERR`: non-existent physical address or a file page past EOF.
+const BUS_ADRERR: u32 = 2;
+/// `BUS_OBJERR`: object-specific hardware or provider error.
+const BUS_OBJERR: u32 = 3;
 /// `TRAP_BRKPT`: process breakpoint.
 const TRAP_BRKPT: u32 = 1;
 
@@ -799,6 +817,8 @@ fn fault_signal(kind: u32) -> Option<(u32, u32)> {
         signal::FAULT_ILLEGAL => Some((crate::process::status::SIGILL, ILL_ILLOPC)),
         signal::FAULT_MISALIGN => Some((crate::process::status::SIGBUS, BUS_ADRALN)),
         signal::FAULT_BREAKPOINT => Some((crate::process::status::SIGTRAP, TRAP_BRKPT)),
+        signal::FAULT_PAGE_BUS_ADDR => Some((crate::process::status::SIGBUS, BUS_ADRERR)),
+        signal::FAULT_PAGE_BUS_OBJ => Some((crate::process::status::SIGBUS, BUS_OBJERR)),
         _ => None,
     }
 }
@@ -848,6 +868,7 @@ pub fn terminate_fault(kind: u32) -> ! {
         signal::FAULT_ILLEGAL => -4,
         signal::FAULT_MISALIGN => -7,
         signal::FAULT_BREAKPOINT => -5,
+        signal::FAULT_PAGE_BUS_ADDR | signal::FAULT_PAGE_BUS_OBJ => -10,
         _ => -11,
     };
     kprintln!("process: user fault kind={kind} status={status}");

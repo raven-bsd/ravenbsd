@@ -44,6 +44,9 @@ regex = '^vfsd: maps/lifetime held=1 joiner=1 fail=1 ok$'
 regex = '^vfsd: pagers live=0 shared=0$'
 
 [[expect]]
+regex = '^vfsd: maps/admit eof-sigbus signo=10 code=2$'
+
+[[expect]]
 regex = '^vfsd: probe ok$'
 
 [[expect]]

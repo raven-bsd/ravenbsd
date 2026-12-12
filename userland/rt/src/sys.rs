@@ -1159,6 +1159,32 @@ pub fn map_object(
     })
 }
 
+/// Install a signal disposition through the C19 raw `SIGACTION` request.
+pub fn sigaction(signo: u32, action: &raven_abi::signal::SigAction) -> Result<(), Errno> {
+    // SAFETY: SIGACTION copies exactly the 40-byte request behind the valid reference.
+    checked(unsafe {
+        syscall3(
+            raven_abi::syscall::SIGACTION,
+            signo as usize,
+            action as *const raven_abi::signal::SigAction as usize,
+            0,
+        )
+    })
+    .map(|_| ())
+}
+
+/// Read `si_code` from the C19 `siginfo_t` address a signal handler receives.
+///
+/// The address is the second handler argument. Zero returns zero; a non-zero address is the
+/// kernel's live siginfo record, whose `si_code` is the little-endian i32 at byte offset 8.
+pub fn siginfo_code(info: usize) -> i32 {
+    if info == 0 {
+        return 0;
+    }
+    // SAFETY: the kernel passes the live C19 siginfo record as the handler's second argument.
+    unsafe { core::ptr::read_unaligned((info.saturating_add(8)) as *const i32) }
+}
+
 /// Change the protection of a mapping the caller owns.
 pub fn protect(
     process: Handle,

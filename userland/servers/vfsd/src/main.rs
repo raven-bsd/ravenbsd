@@ -680,9 +680,6 @@ mod program {
             if stat.mode & S_IFMT != S_IFREG {
                 return Err(Errno::ENODEV.into());
             }
-            if offset >= stat.size {
-                return Err(Errno::EINVAL.into());
-            }
             let provider = raven_rt::sys::scheme_info(target)?;
             let Some(provider_id) = ProviderId::new(provider) else {
                 return Err(Errno::EINVAL.into());
@@ -818,7 +815,7 @@ mod program {
                             "vfsd: pager-eof object={} offset={} size={}",
                             packet.object, file_offset, stat.size
                         );
-                        return Err(Errno::EIO.into());
+                        return Err(Errno::ENXIO.into());
                     }
                     let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
                         .map_err(|_| Errno::EINVAL)?;

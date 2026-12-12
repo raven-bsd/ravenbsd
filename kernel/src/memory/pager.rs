@@ -15,6 +15,7 @@ use core::sync::atomic::Ordering;
 use alloc::sync::Arc;
 
 use raven_abi::errno::Errno;
+use raven_abi::signal::{FAULT_PAGE_BUS_ADDR, FAULT_PAGE_BUS_OBJ};
 use raven_pager::{PAGE_IN, PageIn, PageOut};
 
 use crate::memory::uspace::PagerFault;
@@ -47,14 +48,21 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
         // increments `ru_majflt` at that point, before the object get.
         PageIn::Failed => {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
+            note_fault_kind(FAULT_PAGE_BUS_OBJ);
             false
         }
         PageIn::Wait => {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             // A failed page is terminal: the wait predicate only accepts an in-flight PageIn,
             // so a fault that arrives after the failure wake returns EIO instead of enqueuing.
-            object.wait_page_in(page).is_ok()
+            if object.wait_page_in(page).is_ok()
                 && map(process, cr2, write, object_id, page, space, mapping, access)
+            {
+                true
+            } else {
+                note_fault_kind(FAULT_PAGE_BUS_OBJ);
+                false
+            }
         }
         PageIn::Send => {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
@@ -73,12 +81,29 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
                 Ok(0) if object.page_ready(page) => {
                     map(process, cr2, write, object_id, page, space, mapping, access)
                 }
-                _ => {
+                Ok(status) => {
+                    note_fault_kind(if status == i32::from(raven_abi::errno::Errno::ENXIO.0) {
+                        FAULT_PAGE_BUS_ADDR
+                    } else {
+                        FAULT_PAGE_BUS_OBJ
+                    });
+                    object.fail_page(page);
+                    false
+                }
+                Err(_) => {
+                    note_fault_kind(FAULT_PAGE_BUS_OBJ);
                     object.fail_page(page);
                     false
                 }
             }
         }
+    }
+}
+
+/// Publish the terminal pager fault kind for the arch fault handler to deliver.
+fn note_fault_kind(kind: u32) {
+    if let Some(thread) = crate::sched::current_thread() {
+        thread.fault_kind.store(kind, Ordering::Release);
     }
 }
 

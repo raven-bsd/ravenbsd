@@ -32,6 +32,34 @@ pub const SIGRETURN: usize = 0x82;
 /// [`SIG_SETUP`].
 pub const SIGRESEND: usize = 0x84;
 
+/// SIGBUS: access to an invalid physical address, or a file mapping past EOF.
+pub const SIGBUS: u32 = 10;
+/// SIGSEGV: invalid memory reference.
+pub const SIGSEGV: u32 = 11;
+
+/// The C19 raw `SIGACTION` request (40 bytes, S160).
+///
+/// The kernel copies exactly this layout: handler at 0, two mask words at 8, `flags` at 24,
+/// reserved restorer at 32. The C-visible 152-byte `struct sigaction` stays in libc.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SigAction {
+    /// Handler address, `SIG_DFL` or `SIG_IGN`.
+    pub handler: usize,
+    /// Signals blocked while the handler runs (128 bits).
+    pub mask: [u64; 2],
+    /// `SA_*` flags.
+    pub flags: u32,
+    /// Reserved restorer field; zero on Raven.
+    pub restorer: usize,
+}
+
+const _: () = assert!(core::mem::size_of::<SigAction>() == 40);
+const _: () = assert!(core::mem::offset_of!(SigAction, handler) == 0);
+const _: () = assert!(core::mem::offset_of!(SigAction, mask) == 8);
+const _: () = assert!(core::mem::offset_of!(SigAction, flags) == 24);
+const _: () = assert!(core::mem::offset_of!(SigAction, restorer) == 32);
+
 /// `SIG_SETUP` flag: enter with the interrupted `sp` instead of a fresh `sp - 128` frame.
 pub const ENTRY_SP: u32 = 1;
 /// `SIG_SETUP` flag: the second argument is an absolute user context address, not a TLS-relative
@@ -65,6 +93,10 @@ pub const FAULT_ILLEGAL: u32 = 4;
 pub const FAULT_MISALIGN: u32 = 5;
 /// Fault kind: breakpoint (`SIGTRAP`/`TRAP_BRKPT`).
 pub const FAULT_BREAKPOINT: u32 = 6;
+/// Fault kind: a file mapping whose page is past EOF (`SIGBUS`/`BUS_ADRERR`).
+pub const FAULT_PAGE_BUS_ADDR: u32 = 7;
+/// Fault kind: the backing provider failed the page (`SIGBUS`/`BUS_OBJERR`).
+pub const FAULT_PAGE_BUS_OBJ: u32 = 8;
 
 /// The synchronous fault record passed to the signal entry (C58 4.4/4.6.2).
 ///

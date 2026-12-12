@@ -503,6 +503,8 @@ pub struct Thread {
     pub signal_mask: AtomicU64,
     /// Per-thread blocked mask for the kernel sigaction model (signal 1 is bit 0).
     pub sig_blocked: AtomicU64,
+    /// Terminal pager fault kind for the current fault (0 means none).
+    pub fault_kind: AtomicU32,
     /// Alternate signal stack base (`ss_sp`); zero while disabled.
     pub sig_alt_sp: AtomicU64,
     /// Alternate signal stack size (`ss_size`).
@@ -686,6 +688,7 @@ impl Thread {
             interruptible: AtomicBool::new(false),
             exec_retire: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
+            fault_kind: AtomicU32::new(0),
             signal_ctx_offset: AtomicU64::new(0),
             signal_ctx_abs: AtomicU64::new(0),
             signal_flags: AtomicU32::new(0),
@@ -811,6 +814,7 @@ impl Thread {
             interruptible: AtomicBool::new(false),
             exec_retire: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
+            fault_kind: AtomicU32::new(0),
             signal_ctx_offset: AtomicU64::new(0),
             signal_ctx_abs: AtomicU64::new(0),
             signal_flags: AtomicU32::new(0),
@@ -878,6 +882,7 @@ impl Thread {
             interruptible: AtomicBool::new(false),
             exec_retire: AtomicBool::new(false),
             signal_entry: AtomicU64::new(0),
+            fault_kind: AtomicU32::new(0),
             signal_ctx_offset: AtomicU64::new(0),
             signal_ctx_abs: AtomicU64::new(0),
             signal_flags: AtomicU32::new(0),
