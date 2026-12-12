@@ -26,6 +26,9 @@ regex = '^vfsd: pager-io kind=in object=[0-9]+ offset=4096 len=13$'
 regex = '^vfsd: pager-eof object=[0-9]+ offset=8192 size=4109$'
 
 [[expect]]
+regex = '^vfsd: maps/admit provider-error ok$'
+
+[[expect]]
 regex = '^vfsd: maps/admit ok$'
 
 [[expect]]

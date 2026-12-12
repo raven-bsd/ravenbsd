@@ -249,3 +249,27 @@ fn truncating_one_incarnation_keeps_a_reused_inode_backing() {
         "a shrink of the retired incarnation must not retire the reused inode"
     );
 }
+
+#[test]
+fn a_stale_lease_never_retires_a_live_region() {
+    let mut pagers = PagerTable::new();
+    let key = key(42, 0);
+    let live = insert(&mut pagers, 7, 100, key);
+    let stale = LeaseToken::new(live.get().saturating_add(100)).expect("nonzero stale lease");
+
+    assert_eq!(
+        pagers.release_lease(stale),
+        None,
+        "an unknown token must not match a live lease"
+    );
+    assert_eq!(pagers.live(), 1, "the live region is unchanged");
+    assert_eq!(
+        pagers.get(7).expect("region").file,
+        key.file,
+        "stale provenance must not mutate the backing"
+    );
+    let (region, released) = pagers.release_lease(live).expect("live lease");
+    assert_eq!(region.object, 7);
+    assert_eq!(released, live);
+    assert_eq!(pagers.live(), 0);
+}

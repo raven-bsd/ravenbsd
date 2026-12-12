@@ -442,7 +442,7 @@ mod program {
             .map_err(|error| alloc::format!("mkdir slow: {}", error.description()))?;
         raven_rt::fs::mount("/tmp/slow", "slowfs:")
             .map_err(|error| alloc::format!("mount slowfs: {}", error.description()))?;
-        maps_admit(&client)?;
+        maps_admit(&client, &initfs)?;
         maps_identity(&client)?;
         maps_lifetime_slow(&client, &initfs)?;
         raven_rt::fs::mkdir("/tmp/jail", 0o755)
@@ -969,7 +969,7 @@ mod program {
     }
 
     /// VF07 `maps/admit`: exact grant admission before a lease and a kernel-only pager route.
-    fn maps_admit(client: &Client) -> Result<(), String> {
+    fn maps_admit(client: &Client, initfs: &Initfs<'_>) -> Result<(), String> {
         const PAGE: usize = 4096;
         let path = "file:/tmp/admit";
         write_file(client, path, &[0x41; 2 * PAGE])?;
@@ -1018,6 +1018,9 @@ mod program {
         }
         if raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::WRITE, true).is_ok() {
             return Err("read-only object allowed a shared writable map".to_string());
+        }
+        if raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::EXEC, false).is_ok() {
+            return Err("executable file map was admitted".to_string());
         }
         let cow = raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::WRITE, false)
             .map_err(|error| alloc::format!("admit private COW: {}", error.description()))?;
@@ -1109,6 +1112,19 @@ mod program {
         if code == 0 {
             return Err("a page past EOF was served".to_string());
         }
+
+        // A provider read error is terminal for the faulting client and must not be served as a
+        // page. The child exits nonzero; the backing retires after the last reference.
+        let failed = spawn_slow(initfs, "fail", false)?;
+        let code = raven_rt::sys::proc_wait(failed).map_err(|error| {
+            alloc::format!("admit provider-error wait: {}", error.description())
+        })?;
+        let _ = raven_rt::sys::handle_close(failed);
+        let _ = raven_rt::sys::nanosleep(300_000_000);
+        if code == 0 {
+            return Err("a provider read error was served".to_string());
+        }
+        raven_rt::println!("vfsd: maps/admit provider-error ok");
 
         raven_rt::println!("vfsd: maps/admit ok");
         Ok(())
