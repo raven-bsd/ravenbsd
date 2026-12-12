@@ -11,9 +11,15 @@ use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, Rights};
 
+// Share only the scalar ABI, without making every runtime/standalone tool link
+// the host tracing model. This adapter intentionally uses only annotation subops.
+#[path = "../../raven-dtrace-core/src/capture_abi.rs"]
+#[allow(dead_code)]
+pub(crate) mod capture_abi;
+
 pub(crate) fn capture_annotation(op: usize, args: [usize; 5]) -> Result<usize, Errno> {
     checked(syscall6(
-        raven_dtrace_core::capture_abi::CAPTURE,
+        capture_abi::CAPTURE,
         op,
         args[0],
         args[1],

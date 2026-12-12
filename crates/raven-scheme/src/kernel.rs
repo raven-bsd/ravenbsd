@@ -283,22 +283,15 @@ pub struct RtKernel;
 
 impl Kernel for RtKernel {
     fn trace_bind(&self, request: Handle) -> Result<u64, Errno> {
-        sys::capture_annotation(
-            raven_dtrace_core::capture_abi::BIND,
-            [request.0 as usize, 0, 0, 0, 0],
-        )
-        .map(|cookie| cookie as u64)
+        sys::capture_annotation(sys::capture_abi::BIND, [request.0 as usize, 0, 0, 0, 0])
+            .map(|cookie| cookie as u64)
     }
     fn trace_unbind(&self, cookie: u64) -> Result<(), Errno> {
-        sys::capture_annotation(
-            raven_dtrace_core::capture_abi::UNBIND,
-            [cookie as usize, 0, 0, 0, 0],
-        )
-        .map(|_| ())
+        sys::capture_annotation(sys::capture_abi::UNBIND, [cookie as usize, 0, 0, 0, 0]).map(|_| ())
     }
     fn trace_block(&self, request: Handle, phase: u8, op: u32, errno: u16) -> Result<(), Errno> {
         sys::capture_annotation(
-            raven_dtrace_core::capture_abi::BLOCK_MARK,
+            sys::capture_abi::BLOCK_MARK,
             [
                 request.0 as usize,
                 usize::from(phase),
