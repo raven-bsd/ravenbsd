@@ -1685,6 +1685,8 @@ pub struct Process {
     pub exiting: AtomicBool,
     /// True once the one-shot teardown has released the address space and handle table.
     pub torn_down: AtomicBool,
+    /// Exit status becomes waitable only after VM, descriptors and session accounting retire.
+    pub exit_ready: AtomicBool,
     /// Number of timer objects created by this process and still alive.
     pub timer_count: Arc<AtomicU32>,
     /// Bytes of DMA buffers created by this process and still alive.
@@ -2095,6 +2097,7 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         threads_live: Mutex::new(Vec::new()),
         exiting: AtomicBool::new(false),
         torn_down: AtomicBool::new(false),
+        exit_ready: AtomicBool::new(false),
         timer_count: Arc::new(AtomicU32::new(0)),
         dma_bytes: Arc::new(AtomicU64::new(0)),
         state: Mutex::new(ProcessState::Running),
@@ -2194,6 +2197,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         threads_live: Mutex::new(Vec::new()),
         exiting: AtomicBool::new(false),
         torn_down: AtomicBool::new(false),
+        exit_ready: AtomicBool::new(false),
         timer_count: Arc::new(AtomicU32::new(0)),
         dma_bytes: Arc::new(AtomicU64::new(0)),
         state: Mutex::new(ProcessState::Created),
@@ -2274,6 +2278,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         threads_live: Mutex::new(Vec::new()),
         exiting: AtomicBool::new(false),
         torn_down: AtomicBool::new(false),
+        exit_ready: AtomicBool::new(false),
         timer_count: Arc::new(AtomicU32::new(0)),
         dma_bytes: Arc::new(AtomicU64::new(0)),
         state: Mutex::new(ProcessState::Created),
@@ -3343,6 +3348,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         threads_live: Mutex::new(Vec::new()),
         exiting: AtomicBool::new(false),
         torn_down: AtomicBool::new(false),
+        exit_ready: AtomicBool::new(false),
         timer_count: Arc::new(AtomicU32::new(0)),
         dma_bytes: Arc::new(AtomicU64::new(0)),
         state: Mutex::new(ProcessState::Running),
@@ -5022,7 +5028,6 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     if s194_trace() {
         kprintln!("s194: after-wake-waiters pid={}", process.id);
     }
-    let _ = process.waiters.wake_all();
     if s194_trace() {
         kprintln!("s194: after-proc-waiters pid={}", process.id);
     }
@@ -5040,6 +5045,15 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     let release_examined = crate::process::session::release(sid, process.id);
     process.note_release_examined(u32::try_from(release_examined).unwrap_or(u32::MAX));
     wait_evidence(process);
+    // Exited/exiting stops execution and IPC admission; it is not proof of resource retirement.
+    // Publish waitability under the same lock PROC_WAIT uses to check and enqueue, so there is
+    // no missed wake. NetBSD exit1 closes descriptors and vmspace before publishing SZOMB.
+    {
+        let _irq = crate::sync::critical();
+        let _state = process.state.lock();
+        process.exit_ready.store(true, Ordering::Release);
+    }
+    let _ = process.waiters.wake_all();
     // FreeBSD `exit1` notifies the parent only after `vmspace_exit` and the descriptor release.
     // Publishing the exit first would let the parent start its own teardown while this process
     // is still releasing its address space and handle table, and the two teardowns would contend

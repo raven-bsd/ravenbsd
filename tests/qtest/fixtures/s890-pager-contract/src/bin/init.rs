@@ -48,6 +48,10 @@ const DURING_WORD: u64 = 0xabcd_ef01_0000_0002;
 
 /// Set by the helper thread after its sync returns: 1 success, 2 error.
 static SYNC_DONE: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "exit-order")]
+static EXIT_WAIT_ENTER: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "exit-order")]
+static EXIT_WAIT_DONE: AtomicU32 = AtomicU32::new(0);
 
 fn main(_args: raven_rt::Args) -> i32 {
     let image = match map_initfs_image() {
@@ -362,12 +366,32 @@ fn exit_order(initfs: &Initfs<'_>) {
     if ready != 0 {
         fail("wait exposed exit before pager retirement");
     }
+    let waiter = thread::spawn(exit_waiter, child.0 as usize, THREAD_STACK)
+        .unwrap_or_else(|_| fail("exit-order waiter"));
+    while EXIT_WAIT_ENTER.load(Ordering::Acquire) == 0 {
+        raven_rt::yield_now();
+    }
+    // Give the admitted waiter the same held terminal state. An ungated legacy PROC_WAIT
+    // returns immediately; the corrected one stays asleep until retirement is released.
+    for _ in 0..1000 {
+        if EXIT_WAIT_DONE.load(Ordering::Acquire) != 0 {
+            fail("legacy wait exposed exit before pager retirement");
+        }
+        raven_rt::yield_now();
+    }
     println!("s890: exit wait withheld before retirement ok");
     unsafe { core::ptr::write_volatile(0x6600_0004 as *mut u32, 1) };
-    if proc_wait(child) != Ok(0) {
+    if waiter.join().is_err() || EXIT_WAIT_DONE.load(Ordering::Acquire) != 1 {
         fail("exit-order wait");
     }
     println!("s890: exit wait completed after retirement ok");
+}
+
+#[cfg(feature = "exit-order")]
+fn exit_waiter(child: usize) {
+    EXIT_WAIT_ENTER.store(1, Ordering::Release);
+    let result = proc_wait(Handle(child as u32));
+    EXIT_WAIT_DONE.store(if result == Ok(0) { 1 } else { 2 }, Ordering::Release);
 }
 
 fn spawn_fault(initfs: &Initfs<'_>, path: &str) -> i32 {

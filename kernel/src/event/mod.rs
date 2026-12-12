@@ -206,7 +206,7 @@ pub(crate) fn readiness_locked(table: &Table, handle: Handle) -> u32 {
         Ok(Object::Timer(timer)) if timer.peek(time::now_ns()) => SIGNALED,
         Ok(Object::UserEvent(event)) if event.ready() => SIGNALED,
         Ok(Object::Irq(irq)) if irq.pending() != 0 => SIGNALED,
-        Ok(Object::Process(target)) if *target.state.lock() == ProcessState::Exited => SIGNALED,
+        Ok(Object::Process(target)) if target.exit_ready.load(Ordering::Acquire) => SIGNALED,
         Ok(Object::Duplex(end)) => end.readiness(),
         Ok(Object::SchemeServer(server)) if !server.is_live() => HUP,
         Ok(Object::SchemeServer(server)) => server.owner.upgrade().map_or(HUP, |owner| {

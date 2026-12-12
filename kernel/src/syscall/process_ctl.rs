@@ -1450,7 +1450,7 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
     let mut interrupted = false;
     loop {
         let state = target.state.lock();
-        if *state == ProcessState::Exited {
+        if *state == ProcessState::Exited && target.exit_ready.load(Ordering::Acquire) {
             let code = target.exit_code.load(Ordering::Acquire);
             drop(state);
             copy_to_user(destination, &code.to_le_bytes())?;
@@ -1564,7 +1564,10 @@ fn children_for(caller: &Arc<Process>, idtype: u32, id: i32) -> Result<Vec<Arc<P
 
 /// Non-destructive child-event probe for one child.
 fn peek_event(child: &Process, options: u32) -> Option<WaitEvent> {
-    if *child.state.lock() == ProcessState::Exited && !child.reaped.load(Ordering::Acquire) {
+    if *child.state.lock() == ProcessState::Exited
+        && child.exit_ready.load(Ordering::Acquire)
+        && !child.reaped.load(Ordering::Acquire)
+    {
         return Some(WaitEvent::Exited(child.exit_code.load(Ordering::Acquire)));
     }
     if options & WUNTRACED != 0 {
