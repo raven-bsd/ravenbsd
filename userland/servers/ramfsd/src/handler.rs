@@ -470,6 +470,52 @@ impl<B: FifoBackend> RamfsHandler<B> {
 }
 
 impl<B: FifoBackend> RamfsHandler<B> {
+    /// Copy resident backing bytes first, then raw-read the uncovered gaps.
+    fn read_with_resident(
+        &mut self,
+        ino: u64,
+        offset: u64,
+        buffer: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.read(ino, offset, buffer, self.clock());
+        };
+        let end = offset.saturating_add(buffer.len() as u64);
+        let mut done = 0usize;
+        let mut pos = offset;
+        while done < buffer.len() {
+            let mut next = 0u64;
+            let target = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
+            let copied =
+                provider::read_resident(self.ctl, false, backing, seq, pos, target, &mut next)?;
+            done = done.saturating_add(copied);
+            if done >= buffer.len() {
+                break;
+            }
+            pos = pos.saturating_add(copied as u64);
+            let boundary = next.clamp(pos, end);
+            if boundary > pos {
+                let want =
+                    usize::try_from(boundary.saturating_sub(pos)).map_err(|_| Errno::EINVAL)?;
+                let slice = buffer
+                    .get_mut(done..done.saturating_add(want))
+                    .ok_or(Errno::EINVAL)?;
+                let read = self.fs.read(ino, pos, slice, self.clock())?;
+                done = done.saturating_add(read);
+                pos = pos.saturating_add(read as u64);
+                if read < want {
+                    break;
+                }
+            } else {
+                let slice = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
+                let read = self.fs.read(ino, pos, slice, self.clock())?;
+                done = done.saturating_add(read);
+                break;
+            }
+        }
+        Ok(done)
+    }
+
     /// Route an ordinary write through the live backing transaction when one exists.
     fn write_with_backing(&mut self, ino: u64, offset: u64, buffer: &[u8]) -> Result<usize, Errno> {
         let Some((backing, seq)) = self.lease.get(&ino).copied() else {
@@ -1071,7 +1117,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
             }
             self.fs.readdir(ino, cursor, buffer, self.clock())?
         } else {
-            self.fs.read(ino, cursor, buffer, self.clock())?
+            self.read_with_resident(ino, cursor, buffer)?
         };
         self.opens
             .get_mut(file)
@@ -1184,7 +1230,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
         if stat.mode & S_IFMT == S_IFDIR {
             return Err(Errno::EISDIR.into());
         }
-        Ok(self.fs.read(ino, offset, buffer, self.clock())?)
+        Ok(self.read_with_resident(ino, offset, buffer)?)
     }
 
     fn pwrite(&mut self, file: u64, offset: u64, buffer: &[u8]) -> HandlerResult<usize> {

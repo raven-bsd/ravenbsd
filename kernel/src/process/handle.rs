@@ -422,15 +422,51 @@ impl MemObject {
                 .unwrap_or(usize::MAX)
                 .min((frame::PAGE_SIZE as usize).saturating_sub(inside))
                 .min(out.len().saturating_sub(done));
-            let Some(physical) = self.frame_at(page) else {
-                return Ok((done, page.saturating_mul(frame::PAGE_SIZE)));
+            let physical = {
+                let state = self.state.lock();
+                let Some(physical) = state
+                    .frames
+                    .get(usize::try_from(page).map_err(|_| Errno::EINVAL)?)
+                else {
+                    let next = state
+                        .pages
+                        .as_ref()
+                        .and_then(|pages| {
+                            pages.next_resident(usize::try_from(page).unwrap_or(usize::MAX))
+                        })
+                        .map(|next| {
+                            u64::try_from(next)
+                                .unwrap_or(u64::MAX)
+                                .saturating_mul(frame::PAGE_SIZE)
+                        })
+                        .unwrap_or_else(|| offset.saturating_add(out.len() as u64));
+                    return Ok((done, next.max(pos)));
+                };
+                if !matches!(
+                    state
+                        .pages
+                        .as_ref()
+                        .map(|pages| pages.state(usize::try_from(page).unwrap_or(usize::MAX))),
+                    Some(Some(
+                        raven_pager::PageState::Present | raven_pager::PageState::Dirty
+                    ))
+                ) {
+                    let next = state
+                        .pages
+                        .as_ref()
+                        .and_then(|pages| {
+                            pages.next_resident(usize::try_from(page).unwrap_or(usize::MAX))
+                        })
+                        .map(|next| {
+                            u64::try_from(next)
+                                .unwrap_or(u64::MAX)
+                                .saturating_mul(frame::PAGE_SIZE)
+                        })
+                        .unwrap_or_else(|| offset.saturating_add(out.len() as u64));
+                    return Ok((done, next.max(pos)));
+                }
+                physical
             };
-            if !matches!(
-                self.page_state(page),
-                Some(raven_pager::PageState::Present | raven_pager::PageState::Dirty)
-            ) {
-                return Ok((done, page.saturating_mul(frame::PAGE_SIZE)));
-            }
             let source = frame::phys_to_virt(frame::PhysAddr(physical));
             if source.is_null() {
                 return Err(Errno::EFAULT);

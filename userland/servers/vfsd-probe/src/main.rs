@@ -1093,6 +1093,17 @@ mod program {
         .map_err(|error| alloc::format!("admit late shared WRITE: {}", error.description()))?;
         raven_rt::sys::copy_to_mapping(shared + PAGE, &[0x77]);
         expect_byte(second_map, 0x77, "late shared WRITE visibility")?;
+        // A provider read must copy the dirty resident shared page before raw storage.
+        let mut resident = [0u8; 1];
+        client
+            .pread(second, PAGE as u64, &mut resident)
+            .map_err(|error| alloc::format!("admit resident read: {}", error.description()))?;
+        if resident[0] != 0x77 {
+            return Err(alloc::format!(
+                "resident-first read returned {:#x}",
+                resident[0]
+            ));
+        }
         // An ordinary provider write is a committed prefix merged into the resident shared
         // frame by the kernel; the mapped alias sees it without another PageIn.
         let direct = open(client, "file:/tmp/admit-shared", READ | WRITE)?;

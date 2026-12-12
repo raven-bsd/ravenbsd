@@ -1058,6 +1058,52 @@ impl<F: FileSystem> FsHandler<F> {
 }
 
 impl<F: FileSystem> FsHandler<F> {
+    /// Copy resident backing bytes first, then raw-read the uncovered gaps.
+    fn read_with_resident(
+        &mut self,
+        ino: u32,
+        offset: u64,
+        buffer: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.read(ino, offset, buffer);
+        };
+        let end = offset.saturating_add(buffer.len() as u64);
+        let mut done = 0usize;
+        let mut pos = offset;
+        while done < buffer.len() {
+            let mut next = 0u64;
+            let target = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
+            let copied =
+                provider::read_resident(self.ctl, false, backing, seq, pos, target, &mut next)?;
+            done = done.saturating_add(copied);
+            if done >= buffer.len() {
+                break;
+            }
+            pos = pos.saturating_add(copied as u64);
+            let boundary = next.clamp(pos, end);
+            if boundary > pos {
+                let want =
+                    usize::try_from(boundary.saturating_sub(pos)).map_err(|_| Errno::EINVAL)?;
+                let slice = buffer
+                    .get_mut(done..done.saturating_add(want))
+                    .ok_or(Errno::EINVAL)?;
+                let read = self.fs.read(ino, pos, slice)?;
+                done = done.saturating_add(read);
+                pos = pos.saturating_add(read as u64);
+                if read < want {
+                    break;
+                }
+            } else {
+                let slice = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
+                let read = self.fs.read(ino, pos, slice)?;
+                done = done.saturating_add(read);
+                break;
+            }
+        }
+        Ok(done)
+    }
+
     /// Route an ordinary write through the live backing transaction when one exists.
     fn write_with_backing(&mut self, ino: u32, offset: u64, buffer: &[u8]) -> Result<usize, Errno> {
         let Some((backing, seq)) = self.lease.get(&ino).copied() else {
@@ -1662,7 +1708,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
             open.file.dir_cookie = next;
             Ok(read)
         } else {
-            let read = self.fs.read(ino, cursor, buffer)?;
+            let read = self.read_with_resident(ino, cursor, buffer)?;
             let open = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
             let cursor = open.cursor().checked_add(read as u64).ok_or(Errno::EFBIG)?;
             open.set_cursor(cursor);
@@ -1712,7 +1758,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
         if stat.mode & S_IFMT == S_IFDIR {
             return Err(Errno::EISDIR.into());
         }
-        Ok(self.fs.read(ino, offset, buffer)?)
+        Ok(self.read_with_resident(ino, offset, buffer)?)
     }
 
     fn pwrite(&mut self, file: u64, offset: u64, buffer: &[u8]) -> HandlerResult<usize> {

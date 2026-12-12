@@ -405,6 +405,16 @@ impl PagerObject {
         Ok(())
     }
 
+    /// First resident page after `page`, if any.
+    pub fn next_resident(&self, page: usize) -> Option<usize> {
+        self.records
+            .iter()
+            .find(|(index, record)| {
+                *index > page && matches!(record.state, PageState::Present | PageState::Dirty)
+            })
+            .map(|(index, _)| *index)
+    }
+
     /// Drop resident records at or above `first` after a committed shrink.
     ///
     /// The object length is unchanged: a later grow may fault these pages again and the provider
