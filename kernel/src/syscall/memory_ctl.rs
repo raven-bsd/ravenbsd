@@ -6,6 +6,8 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
 use raven_abi::errno::Errno;
 #[cfg(target_arch = "aarch64")]
 use raven_abi::layout::aarch64::{USER_END, USER_MIN};
@@ -16,9 +18,7 @@ use raven_usercopy::UserSlice;
 use raven_vma::PAGE_SIZE;
 
 use crate::driver::DmaBuffer;
-use crate::memory::uspace::{
-    InheritIdentity, MapInherit, PAGER_CLEAN_BATCH, trace_s930,
-};
+use crate::memory::uspace::{InheritIdentity, MapInherit, PAGER_CLEAN_BATCH, trace_s930};
 use crate::process::handle::MmioRegion;
 use crate::process::status;
 use crate::process::{self, Process, handle::MemObject, handle::Object};
@@ -33,6 +33,51 @@ const MS_ASYNC: usize = 1;
 const MS_INVALIDATE: usize = 2;
 /// POSIX `MS_SYNC`.
 const MS_SYNC: usize = 4;
+
+/// VF-16 fixture replacement VA for the two one-shot failure boundaries.
+const VF16_FAIL_VA: u64 = 0x6300_1000;
+
+/// The preparation/install boundary a VF-16 fault injection selects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileReplaceFault {
+    /// Fail before the old mapping is touched.
+    Prepare,
+    /// Fail after the old mapping was removed, so the restore path must run.
+    Install,
+}
+
+/// Select the VF-16 one-shot replacement failure for the fixture VA.
+///
+/// The boot flag is off by default. When `s18-vf16-fail` is present, the first occupied
+/// replacement at [`VF16_FAIL_VA`] fails at the preparation boundary and the second fails after
+/// the destructive preparation; later replacements run normally. This is a controlled test hook,
+/// not a product behaviour.
+fn file_replace_fault(addr: u64) -> Option<FileReplaceFault> {
+    if addr != VF16_FAIL_VA || !vf16_fail_armed() {
+        return None;
+    }
+    static STEP: AtomicU64 = AtomicU64::new(0);
+    match STEP.fetch_add(1, Ordering::AcqRel) {
+        0 => Some(FileReplaceFault::Prepare),
+        1 => Some(FileReplaceFault::Install),
+        _ => None,
+    }
+}
+
+fn vf16_fail_armed() -> bool {
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => {
+            let armed = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "s18-vf16-fail");
+            STATE.store(if armed { 2 } else { 1 }, Ordering::Release);
+            armed
+        }
+    }
+}
 
 enum MappedObject {
     Anonymous,
@@ -153,7 +198,11 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     let flags = usize::try_from(frame.r9).map_err(|_| Errno::EINVAL)?;
 
     let allowed = prot::MASK
-        | ((map::FIXED | map::REPLACE | map::FILE_REPLACE | map::SHARED | map::NOFORK
+        | ((map::FIXED
+            | map::REPLACE
+            | map::FILE_REPLACE
+            | map::SHARED
+            | map::NOFORK
             | map::ZERO_ON_FORK)
             << map::SHIFT);
     if flags & !allowed != 0 {
@@ -256,24 +305,31 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         } else {
             len
         };
-        if !status::address_space_admits(
-            address_space_limit,
-            mapped.saturating_sub(existing),
-            len,
-        ) {
+        if !status::address_space_admits(address_space_limit, mapped.saturating_sub(existing), len)
+        {
             return Err(Errno::ENOMEM);
         }
     } else if !status::address_space_admits(address_space_limit, mapped, len) {
         return Err(Errno::ENOMEM);
     }
-    target.authorize_map(protection, replace || file_replace, !Arc::ptr_eq(&caller, &target))?;
+    target.authorize_map(
+        protection,
+        replace || file_replace,
+        !Arc::ptr_eq(&caller, &target),
+    )?;
     let mut deferred = Vec::new();
     let mut saved_file = Vec::new();
+    let mut injected_install = false;
     let vaddr = if file_replace {
         if address_space.vmas().is_free(addr, len) {
             // Nothing to replace; the common map below installs the first file view.
             addr
         } else {
+            match file_replace_fault(addr) {
+                Some(FileReplaceFault::Prepare) => return Err(Errno::ENOMEM),
+                Some(FileReplaceFault::Install) => injected_install = true,
+                None => {}
+            }
             // Snapshot and unmap the old paged file segments under this lock; the new mapping
             // is installed below in the same lock hold, so no competing mapping can take the
             // range.
@@ -304,32 +360,37 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             .ok_or(Errno::ENOMEM)?
     };
 
-    let mapped = match object {
-        MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
-        MappedObject::Initfs => address_space.map_initfs(vaddr, len, offset, protection, max_prot),
-        MappedObject::MemObject(object) => {
-            address_space.map_memobj(vaddr, len, offset, protection, max_prot, object, shared)
-        }
-        MappedObject::Mmio(region) => match region.phys().checked_add(offset) {
-            Some(physical) => {
-                let writable = protection & (prot::WRITE as u8) != 0;
-                address_space.map_mmio(vaddr, len, physical, writable)
+    let mapped =
+        if injected_install {
+            Err(Errno::ENOMEM)
+        } else {
+            match object {
+                MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
+                MappedObject::Initfs => {
+                    address_space.map_initfs(vaddr, len, offset, protection, max_prot)
+                }
+                MappedObject::MemObject(object) => address_space
+                    .map_memobj(vaddr, len, offset, protection, max_prot, object, shared),
+                MappedObject::Mmio(region) => match region.phys().checked_add(offset) {
+                    Some(physical) => {
+                        let writable = protection & (prot::WRITE as u8) != 0;
+                        address_space.map_mmio(vaddr, len, physical, writable)
+                    }
+                    None => Err(Errno::EINVAL),
+                },
+                MappedObject::BootBlob(object) => address_space
+                    .map_memobj(vaddr, len, offset, protection, max_prot, object, false),
+                MappedObject::Dma(buffer) => {
+                    let non_cacheable = buffer.flags() & crate::driver::DMA_FLAG_NON_CACHEABLE != 0;
+                    let writable = protection & (prot::WRITE as u8) != 0;
+                    address_space.map_dma(vaddr, len, offset, writable, non_cacheable, buffer)
+                }
             }
-            None => Err(Errno::EINVAL),
-        },
-        MappedObject::BootBlob(object) => {
-            address_space.map_memobj(vaddr, len, offset, protection, max_prot, object, false)
-        }
-        MappedObject::Dma(buffer) => {
-            let non_cacheable = buffer.flags() & crate::driver::DMA_FLAG_NON_CACHEABLE != 0;
-            let writable = protection & (prot::WRITE as u8) != 0;
-            address_space.map_dma(vaddr, len, offset, writable, non_cacheable, buffer)
-        }
-    };
+        };
     if let Err(error) = mapped {
         if file_replace {
             // The new install failed and rolled its own partial VMA back; put the old file
-            // segments back before the lock is released.
+            // segments and their private copy-on-write leaves back before the lock is released.
             address_space.restore_file_mappings(&saved_file);
         } else if replace {
             // The old reservation was removed under the lock; put an equivalent PROT_NONE
@@ -345,8 +406,16 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
         drop(guard);
         drop(probe);
-        for work in deferred {
-            let _ = work.finish();
+        if file_replace {
+            // The restored leaves own the frames in these completions; flush the range but do
+            // not recycle them.
+            for work in deferred {
+                let _ = work.flush_without_release();
+            }
+        } else {
+            for work in deferred {
+                let _ = work.finish();
+            }
         }
         return Err(error);
     }
