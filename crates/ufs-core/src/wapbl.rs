@@ -217,6 +217,15 @@ impl Journal {
         self.inodes.remove(&ino);
     }
 
+    /// Drop uncommitted staged metadata after a failed transaction.
+    ///
+    /// Nothing has reached the home locations before the commit header, so discarding the overlay
+    /// restores the last durable state without any disk write.
+    pub(crate) fn discard(&mut self) {
+        self.pending.clear();
+        self.inodes.clear();
+    }
+
     /// Read a metadata block, preferring a staged copy.
     pub(crate) fn read<D: BlockIo>(
         &self,
@@ -268,20 +277,22 @@ impl Journal {
         self.write_header(disk, &commit)?;
         disk.flush().map_err(|_| UfsError::Io)?;
 
-        // Checkpoint every staged metadata block.
+        // The commit header is durable. A checkpoint or log-reset failure from here on is
+        // postcommit: the journal will replay the transaction, so the caller must not undo it.
         for (offset, data) in core::mem::take(&mut self.pending) {
-            disk.write_at(offset, &data).map_err(|_| UfsError::Io)?;
+            disk.write_at(offset, &data)
+                .map_err(|_| UfsError::PostCommit)?;
         }
-        disk.flush().map_err(|_| UfsError::Io)?;
+        disk.flush().map_err(|_| UfsError::PostCommit)?;
 
-        // All logged blocks are now in place; mark the log empty.
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
             self.generation = 1;
         }
         let empty = self.make_header(0, 0);
-        self.write_header(disk, &empty)?;
-        disk.flush().map_err(|_| UfsError::Io)?;
+        self.write_header(disk, &empty)
+            .map_err(|_| UfsError::PostCommit)?;
+        disk.flush().map_err(|_| UfsError::PostCommit)?;
         self.head = 0;
         self.tail = 0;
         self.inodes.clear();

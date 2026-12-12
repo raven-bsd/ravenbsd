@@ -351,6 +351,20 @@ fn sparse_extension_keeps_block_accounting_small() {
 }
 
 #[test]
+fn root_sync_flushes_the_summary_and_superblock() {
+    let mut view = rw_view();
+    let root = view.resolve(b"/").expect("root");
+    let ino = view
+        .create_file(b"/synced", 0o644, 0, 0, true)
+        .expect("create");
+    view.write(ino, 0, b"summary\n").expect("write");
+    view.fsync(root).expect("root fsync");
+    let mut disk = view.ufs.into_inner();
+    let report = check(&mut disk, Mode::ReadOnly).expect("check");
+    assert!(report.clean_after, "{:?}", report.findings);
+}
+
+#[test]
 fn mkfifo_and_mknod_create_special_inodes() {
     let mut view = rw_view();
     view.mkfifo(b"/pipe", 0o640, 0, 0).expect("mkfifo");

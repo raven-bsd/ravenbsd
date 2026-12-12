@@ -20,6 +20,10 @@ pub struct IoError;
 pub enum UfsError {
     /// The block device reported a read or write error.
     Io,
+    /// The WAPBL commit header reached the device, but the checkpoint or log reset did not.
+    /// The transaction is committed in the journal; the instance must not roll it back and
+    /// must refuse new writes until recovery.
+    PostCommit,
     /// The superblock is missing or internally inconsistent.
     BadSuperblock(&'static str),
     /// A valid but unsupported on-disk format was found.
@@ -50,6 +54,7 @@ impl fmt::Display for UfsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io => f.write_str("block device I/O error"),
+            Self::PostCommit => f.write_str("committed transaction is unclean"),
             Self::BadSuperblock(reason) => write!(f, "bad superblock: {reason}"),
             Self::Unsupported(reason) => write!(f, "unsupported: {reason}"),
             Self::Corrupt(reason) => write!(f, "corrupt filesystem: {reason}"),
