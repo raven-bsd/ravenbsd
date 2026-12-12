@@ -1032,6 +1032,16 @@ mod program {
         expect_byte(sparse_map, 0x5a, "sparse page above 1 GiB")?;
         let _ = raven_rt::sys::unmap(Handle::SELF_PROC, sparse_map, PAGE);
         let _ = raven_rt::sys::handle_close(sparse_object);
+        // Negative admission: an overflowing grant and a window at or past EOF are rejected
+        // before a backing object is created.
+        let sparse_len = 1u64 << 30;
+        let overflowing = !((PAGE as u64) - 1);
+        if mmap_attach_at(client, sparse, sparse_len, overflowing, false).is_ok() {
+            return Err("overflowing grant was accepted".to_string());
+        }
+        if mmap_attach_at(client, sparse, sparse_len + PAGE as u64, PAGE as u64, false).is_ok() {
+            return Err("grant at EOF was accepted".to_string());
+        }
         let _ = client.close(sparse);
 
         // The same inode under a new incarnation is a new backing. `reuse-a` and `reuse-b`
