@@ -10,8 +10,8 @@
 
 use alloc::collections::BTreeMap;
 
-use crate::sync::Mutex;
 use raven_abi::types::Handle;
+use spin::Mutex;
 
 /// The two anchors of one process.
 #[derive(Clone, Copy, Debug, Default)]
