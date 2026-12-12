@@ -4,6 +4,7 @@
 //! Host tests for the root pivot.
 
 use super::*;
+use raven_vfs_core::MountId;
 
 fn table() -> MountTable {
     let mut table = MountTable::new();
@@ -12,15 +13,20 @@ fn table() -> MountTable {
     table
 }
 
+fn mount_id(table: &MountTable, path: &str) -> MountId {
+    table.resolve(path).expect("resolve").0
+}
+
 #[test]
 fn pivot_replaces_the_root_and_keeps_every_other_mount() {
     let before = table();
+    let old_root = mount_id(&before, "/");
+    let tmp = mount_id(&before, "/tmp");
     let after = pivot_root(&before, "ufs:").unwrap();
+    let new_root = mount_id(&after, "/");
+    assert_ne!(old_root, new_root);
     assert_eq!(
-        after
-            .mounts()
-            .find(|mount| mount.path == "/")
-            .map(|mount| mount.scheme.as_str()),
+        after.get(new_root).map(|mount| mount.scheme.as_str()),
         Some("ufs:")
     );
     for path in ["/tmp", "/dev/null", "/dev/zero", "/dev/random", "/root"] {
@@ -30,6 +36,7 @@ fn pivot_replaces_the_root_and_keeps_every_other_mount() {
         );
     }
     assert_eq!(after.mounts().count(), before.mounts().count());
+    assert_eq!(mount_id(&after, "/tmp"), tmp);
 }
 
 #[test]
@@ -43,6 +50,21 @@ fn pivoting_to_the_current_root_is_allowed() {
             .map(|mount| mount.scheme.as_str()),
         Some("initfs:")
     );
+}
+
+#[test]
+fn a_held_old_root_is_detached_then_dropped_after_the_last_lease() {
+    let mut before = table();
+    let old_root = mount_id(&before, "/");
+    let lease = before.acquire_lease(old_root).unwrap();
+    let mut after = pivot_root(&before, "ufs:").unwrap();
+    let new_root = mount_id(&after, "/");
+    assert_ne!(old_root, new_root);
+    assert_eq!(after.get(old_root).expect("detached").scheme, "initfs:");
+    assert_eq!(after.lease_count(old_root), 1);
+    assert_eq!(after.acquire_lease(old_root), Err(Errno::ENOENT));
+    after.release_lease(lease).unwrap();
+    assert_eq!(after.get(old_root), None);
 }
 
 #[test]

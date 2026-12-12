@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF12 acceptance alias: the names/mount target rows are exercised by the vfsd
+# probe under the vfsd-test profile. The probe holds an OFD across unmount,
+# pins a root stream, and pivots the root while the old stream and its byte
+# cookies stay immutable.
+
+name = "names-mount"
+arch = "x86_64"
+profile = "vfsd-test"
+timeout_secs = 240
+pre = ["sh userland/servers/vfsd-probe/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfsd: mounted / on initfs:$'
+
+[[expect]]
+regex = '^vfsd: mounted /tmp on tmpfs:$'
+
+[[expect]]
+regex = '^vfsd: refs opens=0 leases=0 acquired=[0-9]+ released=[0-9]+ lease_acquired=[0-9]+ lease_released=[0-9]+ live=0$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: refs-baseline$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: renamed-cwd ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: stream-change ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: concurrent-open ok open=[1-9][0-9]* unmount=[0-9]+$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: walk-race ok completed=[0-9]+ rounds=16$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: umount-busy ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: root-stream ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pivot-stream ok$'
+
+[[expect]]
+regex = '^vfsd: refs opens=0 leases=0 acquired=[0-9]+ released=[0-9]+ lease_acquired=[0-9]+ lease_released=[0-9]+ live=0$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: refs-final$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: probe ok$'
+
+[[expect]]
+regex = '^svcd: settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
