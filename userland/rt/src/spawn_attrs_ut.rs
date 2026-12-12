@@ -141,11 +141,8 @@ fn augmenting_a_stack_preserves_at_execfn() {
     push_word(&mut image, 0);
     image.extend_from_slice(b"/bin/ssh-keygen\0");
 
-    let (rewritten, _shift) = augment_stack(
-        &image,
-        &[(AT_RAVEN_FDMAP, 0x3000), (AT_RAVEN_FDMAP_N, 1)],
-    )
-    .expect("rewrite");
+    let (rewritten, _shift) =
+        augment_stack(&image, &[(AT_RAVEN_FDMAP, 0x3000), (AT_RAVEN_FDMAP_N, 1)]).expect("rewrite");
     let argc = read_word(&rewritten, 0);
     let auxv = word * (1 + argc + 1 + 1);
     let mut offset = auxv;
@@ -246,12 +243,8 @@ fn grants_claim_root_device_before_the_stdio_fdmap() {
         next_slot: 3,
         root_slot: None,
     };
-    let transferred = transfer_fds(
-        &mut sys,
-        Handle(0x2000),
-        &[(0, 0x30), (1, 0x30), (2, 0x30)],
-    )
-    .expect("transfer");
+    let transferred = transfer_fds(&mut sys, Handle(0x2000), &[(0, 0x30), (1, 0x30), (2, 0x30)])
+        .expect("transfer");
 
     assert_eq!(sys.calls, ["grants", "fdmap", "fdmap", "fdmap"]);
     assert_eq!(sys.root_slot, Some(Handle::ROOT_DEVICE.0));

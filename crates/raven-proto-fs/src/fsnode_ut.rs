@@ -8,7 +8,12 @@ use super::*;
 fn roundtrip(value: FsNode<'_>, expected_len: usize) {
     let mut buffer = [0u8; 4096];
     let length = value.encode(&mut buffer).expect("encode");
-    assert_eq!(length, expected_len, "record length for kind {}", value.kind());
+    assert_eq!(
+        length,
+        expected_len,
+        "record length for kind {}",
+        value.kind()
+    );
     assert_eq!(FsNode::decode(&buffer[..length]).expect("decode"), value);
 }
 
@@ -74,25 +79,45 @@ fn every_node_record_round_trips_at_its_exact_length() {
 #[test]
 fn a_wrong_version_or_reserved_bit_is_rejected() {
     let mut buffer = [0u8; 64];
-    let length = FsNode::Root { flags: 0 }.encode(&mut buffer).expect("encode");
+    let length = FsNode::Root { flags: 0 }
+        .encode(&mut buffer)
+        .expect("encode");
     buffer[0..2].copy_from_slice(&2u16.to_le_bytes());
-    assert_eq!(FsNode::decode(&buffer[..length]), Err(ProtoError::UnsupportedVersion));
+    assert_eq!(
+        FsNode::decode(&buffer[..length]),
+        Err(ProtoError::UnsupportedVersion)
+    );
     let mut buffer = [0u8; 64];
-    let length = FsNode::Root { flags: 0 }.encode(&mut buffer).expect("encode");
+    let length = FsNode::Root { flags: 0 }
+        .encode(&mut buffer)
+        .expect("encode");
     buffer[14..16].copy_from_slice(&1u16.to_le_bytes());
-    assert_eq!(FsNode::decode(&buffer[..length]), Err(ProtoError::Malformed));
+    assert_eq!(
+        FsNode::decode(&buffer[..length]),
+        Err(ProtoError::Malformed)
+    );
 }
 
 #[test]
 fn unknown_kinds_and_bad_input_counts_are_rejected() {
     let mut buffer = [0u8; 64];
-    let length = FsNode::Root { flags: 0 }.encode(&mut buffer).expect("encode");
+    let length = FsNode::Root { flags: 0 }
+        .encode(&mut buffer)
+        .expect("encode");
     buffer[8..10].copy_from_slice(&99u16.to_le_bytes());
-    assert_eq!(FsNode::decode(&buffer[..length]), Err(ProtoError::UnknownOp(99)));
+    assert_eq!(
+        FsNode::decode(&buffer[..length]),
+        Err(ProtoError::UnknownOp(99))
+    );
     let mut buffer = [0u8; 64];
-    let length = FsNode::Root { flags: 0 }.encode(&mut buffer).expect("encode");
+    let length = FsNode::Root { flags: 0 }
+        .encode(&mut buffer)
+        .expect("encode");
     buffer[12..16].copy_from_slice(&1u32.to_le_bytes());
-    assert_eq!(FsNode::decode(&buffer[..length]), Err(ProtoError::Malformed));
+    assert_eq!(
+        FsNode::decode(&buffer[..length]),
+        Err(ProtoError::Malformed)
+    );
 }
 
 #[test]

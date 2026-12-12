@@ -98,9 +98,7 @@ mod program {
         let root = client
             .open("file:/", 1)
             .map_err(|error| format!("invalid root: {}", error.description()))?;
-        let request = CallRequest::new(Call::Unlink {
-            path: b"/ufs/\xff",
-        });
+        let request = CallRequest::new(Call::Unlink { path: b"/ufs/\xff" });
         let mut response = [0u8; 64];
         let length = client
             .call_typed(root, &request, &mut response)
@@ -727,8 +725,9 @@ mod program {
         let mut response = [0u8; 512];
         let result = client.call_typed(root, &request, &mut response);
         let _ = client.close(root);
-        let length = result
-            .map_err(|error| format!("root code op={} err={}", request.op(), error.description()))?;
+        let length = result.map_err(|error| {
+            format!("root code op={} err={}", request.op(), error.description())
+        })?;
         match CallResponse::decode(request.op(), &response[..length])
             .map_err(|_| "root response decode".to_string())?
         {
@@ -894,7 +893,12 @@ mod program {
 
         match fs::open("file:/cred-root", O_WRONLY).map(|_| ()) {
             Err(Errno::EACCES) => {}
-            Err(error) => return Err(format!("ufs non-root write-only open: {}", error.description())),
+            Err(error) => {
+                return Err(format!(
+                    "ufs non-root write-only open: {}",
+                    error.description()
+                ));
+            }
             Ok(()) => return Err("ufs non-root write-only open succeeded".to_string()),
         }
         let mut ro = fs::open("file:/ro", O_RDONLY)
@@ -953,9 +957,7 @@ mod program {
             mode: 0o640,
             path: b"/cred-own",
         })?;
-        let stat = call_root_stat(Call::Lstat {
-            path: b"/cred-own",
-        })?;
+        let stat = call_root_stat(Call::Lstat { path: b"/cred-own" })?;
         if stat.mode & 0o777 != 0o640 || stat.gid != 200 {
             return Err(format!(
                 "ufs owner mode={:o} gid={}",
@@ -969,9 +971,7 @@ mod program {
             mtime: SetTime::Set(2000),
             follow: true,
         })?;
-        let stat = call_root_stat(Call::Lstat {
-            path: b"/cred-own",
-        })?;
+        let stat = call_root_stat(Call::Lstat { path: b"/cred-own" })?;
         if (stat.atime, stat.mtime) != (1000, 2000) {
             return Err(format!("ufs explicit times {} {}", stat.atime, stat.mtime));
         }
@@ -981,9 +981,7 @@ mod program {
             mtime: SetTime::Now,
             follow: true,
         })?;
-        let stat = call_root_stat(Call::Lstat {
-            path: b"/cred-own",
-        })?;
+        let stat = call_root_stat(Call::Lstat { path: b"/cred-own" })?;
         if stat.atime <= 2000 || stat.mtime <= 2000 {
             return Err(format!("ufs now times {} {}", stat.atime, stat.mtime));
         }
@@ -994,9 +992,7 @@ mod program {
             mtime: SetTime::Set(3000),
             follow: true,
         })?;
-        let stat = call_root_stat(Call::Lstat {
-            path: b"/cred-own",
-        })?;
+        let stat = call_root_stat(Call::Lstat { path: b"/cred-own" })?;
         if stat.atime != now_atime || stat.mtime != 3000 {
             return Err(format!("ufs omit times {} {}", stat.atime, stat.mtime));
         }
@@ -1099,11 +1095,7 @@ mod program {
         Ok(())
     }
 
-    fn call_handle_code(
-        client: &Client,
-        handle: Handle,
-        call: Call<'_>,
-    ) -> Result<i32, String> {
+    fn call_handle_code(client: &Client, handle: Handle, call: Call<'_>) -> Result<i32, String> {
         let request = CallRequest::new(call);
         let mut response = [0u8; 128];
         let length = client
@@ -1130,8 +1122,13 @@ mod program {
         let mut response = [0u8; 512];
         let result = client.call_typed(root, &request, &mut response);
         let _ = client.close(root);
-        let length = result
-            .map_err(|error| format!("root stat call op={}: {}", request.op(), error.description()))?;
+        let length = result.map_err(|error| {
+            format!(
+                "root stat call op={}: {}",
+                request.op(),
+                error.description()
+            )
+        })?;
         match CallResponse::decode(request.op(), &response[..length])
             .map_err(|_| "root response decode".to_string())?
         {

@@ -300,7 +300,11 @@ impl<'a> FsNode<'a> {
                 if reader.get_u32()? != 0 {
                     return Err(ProtoError::Malformed);
                 }
-                Self::DirRead { dir_ref, cookie, cap }
+                Self::DirRead {
+                    dir_ref,
+                    cookie,
+                    cap,
+                }
             }
             other => return Err(ProtoError::UnknownOp(other)),
         };
@@ -404,7 +408,9 @@ impl FsNodeReply {
 
 /// Validate a single component name for a node record.
 pub fn valid_component(name: &[u8]) -> bool {
-    !name.is_empty() && name.len() <= MAX_NAME && name.iter().all(|byte| *byte != b'/' && *byte != 0)
+    !name.is_empty()
+        && name.len() <= MAX_NAME
+        && name.iter().all(|byte| *byte != b'/' && *byte != 0)
 }
 
 #[cfg(test)]

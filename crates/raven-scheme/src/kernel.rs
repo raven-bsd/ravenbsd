@@ -113,13 +113,7 @@ pub trait Kernel: Clone {
     ///
     /// `dir` is `Handle::NONE` for an absolute path in this cut; the directory-relative walk is
     /// staged. The kernel validates the bytes and captures the scheme suffix for the server.
-    fn open_at(
-        &self,
-        dir: Handle,
-        flags: u32,
-        mode: u32,
-        path: &[u8],
-    ) -> Result<Handle, Errno> {
+    fn open_at(&self, dir: Handle, flags: u32, mode: u32, path: &[u8]) -> Result<Handle, Errno> {
         let _ = (dir, flags, mode, path);
         Err(Errno::ENOSYS)
     }
@@ -311,13 +305,7 @@ impl Kernel for RtKernel {
         sys::set_cwd(dir)
     }
 
-    fn open_at(
-        &self,
-        dir: Handle,
-        flags: u32,
-        mode: u32,
-        path: &[u8],
-    ) -> Result<Handle, Errno> {
+    fn open_at(&self, dir: Handle, flags: u32, mode: u32, path: &[u8]) -> Result<Handle, Errno> {
         sys::open_at(dir, flags, mode, path)
     }
 
@@ -441,10 +429,7 @@ pub(crate) fn apply_attachments(
             .map_err(|_| Errno::E2BIG)?
             .checked_mul(8)
             .ok_or(Errno::E2BIG)?;
-        decoded.buffer_len = decoded
-            .buffer_len
-            .checked_add(pairs)
-            .ok_or(Errno::E2BIG)?;
+        decoded.buffer_len = decoded.buffer_len.checked_add(pairs).ok_or(Errno::E2BIG)?;
     } else {
         return Err(Errno::E2BIG);
     }

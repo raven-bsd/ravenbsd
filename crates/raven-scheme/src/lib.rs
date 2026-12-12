@@ -48,7 +48,7 @@ pub use kernel::{Kernel, RtKernel};
 pub use ofd::{OpenFile, OpenTable};
 pub use raven_ipc::protocol::Attachment;
 pub use server::{
-    FsNodeOut,
-    CallReply, Completer, Ctx, Handler, HandlerError, HandlerResult, Opened, Packet, Server,
+    CallReply, Completer, Ctx, FsNodeOut, Handler, HandlerError, HandlerResult, Opened, Packet,
+    Server,
 };
 pub use sync::{SpinGuard, SpinLock};

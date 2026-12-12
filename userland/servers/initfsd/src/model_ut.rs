@@ -515,15 +515,24 @@ fn fsnode_root_child_parent_and_dir_read_follow_the_model_tree() {
     let parent = model.fsnode_parent(a.reference).expect("parent of a");
     assert_eq!(parent.reference, root.reference);
     assert_eq!(
-        model.fsnode_parent(dir.reference).expect("parent of dir").reference,
+        model
+            .fsnode_parent(dir.reference)
+            .expect("parent of dir")
+            .reference,
         root.reference
     );
     assert_eq!(
-        model.fsnode_parent(root.reference).expect("root parent").reference,
+        model
+            .fsnode_parent(root.reference)
+            .expect("root parent")
+            .reference,
         root.reference
     );
 
-    assert_eq!(model.fsnode_child(root.reference, b"missing"), Err(Errno::ENOENT));
+    assert_eq!(
+        model.fsnode_child(root.reference, b"missing"),
+        Err(Errno::ENOENT)
+    );
     assert_eq!(model.fsnode_child(a.reference, b"x"), Err(Errno::ENOTDIR));
     assert_eq!(model.fsnode_parent(0xfffe), Err(Errno::ENOENT));
 

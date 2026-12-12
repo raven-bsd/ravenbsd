@@ -6,6 +6,7 @@
 //! S08 has one thread per process. The process owns its address space and handle table; the
 //! single thread owns the kernel stack used by syscall and trap entry.
 
+pub mod anchors;
 pub mod duplex;
 pub mod exec;
 pub mod handle;
@@ -13,7 +14,6 @@ pub mod pipe;
 pub mod priority;
 pub mod robust;
 pub mod session;
-pub mod anchors;
 pub mod status;
 pub mod thread;
 pub mod tty;

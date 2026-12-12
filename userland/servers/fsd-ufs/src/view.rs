@@ -269,7 +269,8 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
 
     fn resolve_nofollow(&mut self, path: &[u8]) -> Result<u32, Errno> {
         self.resolve_inner(path, false)
-    }    fn root(&self) -> u32 {
+    }
+    fn root(&self) -> u32 {
         self.ufs.root()
     }
 
@@ -279,7 +280,8 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
 
     fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
         self.ufs.parent_of(ino).map_err(errno)
-    }    fn chmod_ino(&mut self, ino: u32, mode: u16) -> Result<(), Errno> {
+    }
+    fn chmod_ino(&mut self, ino: u32, mode: u16) -> Result<(), Errno> {
         self.ensure_writable()?;
         self.ufs
             .setattr(
@@ -314,7 +316,8 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
                 },
             )
             .map_err(|error| self.note_error(error))
-    }    fn unlink_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
+    }
+    fn unlink_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
         self.ensure_writable()?;
         self.ufs
             .unlink(parent, name)
@@ -326,7 +329,8 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         self.ufs
             .rmdir(parent, name)
             .map_err(|error| self.note_error(error))
-    }    fn rename_at(
+    }
+    fn rename_at(
         &mut self,
         from_parent: u32,
         from_name: &[u8],
@@ -344,7 +348,8 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         self.ufs
             .link(parent, name, target)
             .map_err(|error| self.note_error(error))
-    }    fn mkdir_at(
+    }
+    fn mkdir_at(
         &mut self,
         parent: u32,
         name: &[u8],
@@ -421,9 +426,10 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         self.ensure_writable()?;
         match self.ufs.create(parent, name, mode, uid, gid) {
             Ok(ino) => Ok(ino),
-            Err(UfsError::Exists) if !exclusive => {
-                self.ufs.lookup(parent, name).map_err(|error| self.note_error(error))
-            }
+            Err(UfsError::Exists) if !exclusive => self
+                .ufs
+                .lookup(parent, name)
+                .map_err(|error| self.note_error(error)),
             Err(error) => Err(self.note_error(error)),
         }
     }

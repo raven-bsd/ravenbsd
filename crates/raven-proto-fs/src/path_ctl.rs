@@ -8,8 +8,8 @@
 //! Reserved bits, unknown ops, a wrong version and trailing bytes are rejected. This module is
 //! the R03 transport; no producer uses it until R05 switches the namespace.
 
-use crate::wire::{Reader, Writer};
 use crate::ProtoError;
+use crate::wire::{Reader, Writer};
 
 /// Native ABI selector for the path-control operation.
 pub const VFS_PATH_CTL: usize = 0x102;

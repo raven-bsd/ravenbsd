@@ -218,8 +218,7 @@ impl InitfsBuilder {
 
     /// Build the image. The output is deterministic for a given set of files.
     pub fn build(mut self) -> Vec<u8> {
-        self.files
-            .sort_by(|left, right| left.path.cmp(&right.path));
+        self.files.sort_by(|left, right| left.path.cmp(&right.path));
 
         let layout = self.layout;
         let mut image = vec![0u8; layout.total];

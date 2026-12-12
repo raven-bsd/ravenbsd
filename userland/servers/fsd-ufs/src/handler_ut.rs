@@ -80,11 +80,7 @@ impl FakeFs {
     }
 
     fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
-        if ino == ROOT {
-            Ok(ROOT)
-        } else {
-            Ok(ROOT)
-        }
+        if ino == ROOT { Ok(ROOT) } else { Ok(ROOT) }
     }
 
     fn create_file_at(
@@ -187,12 +183,8 @@ impl FileSystem for FakeFs {
         to_parent: u32,
         to_name: &[u8],
     ) -> Result<(), Errno> {
-        self.renames.push((
-            from_parent,
-            from_name.to_vec(),
-            to_parent,
-            to_name.to_vec(),
-        ));
+        self.renames
+            .push((from_parent, from_name.to_vec(), to_parent, to_name.to_vec()));
         Ok(())
     }
 

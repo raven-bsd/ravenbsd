@@ -344,10 +344,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 if file_type == S_IFDIR && flags.writable() {
                     return Err(Errno::EISDIR);
                 }
-                if matches!(
-                    file_type,
-                    S_IFIFO | S_IFCHR | S_IFBLK | S_IFSOCK
-                ) {
+                if matches!(file_type, S_IFIFO | S_IFCHR | S_IFBLK | S_IFSOCK) {
                     // FIFO/device attachments keep the legacy open path.
                     return Err(Errno::ENOSYS);
                 }
@@ -359,12 +356,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
                     want |= ACCESS_WRITE;
                 }
                 if want != 0
-                    && !creds.permitted(
-                        (stat.mode & 0o7777) as u16,
-                        stat.uid,
-                        stat.gid,
-                        want,
-                    )
+                    && !creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want)
                 {
                     return Err(Errno::EACCES);
                 }
@@ -396,14 +388,9 @@ impl<B: FifoBackend> RamfsHandler<B> {
                     raven_abi::types::umask::open_create_mode(mode, creds.umask) & 0o7777,
                 )
                 .map_err(|_| Errno::EINVAL)?;
-                let ino = self.fs.create_file_at_owned_bytes(
-                    parent,
-                    name,
-                    mode,
-                    creds.euid,
-                    creds.egid,
-                    now,
-                )?;
+                let ino = self
+                    .fs
+                    .create_file_at_owned_bytes(parent, name, mode, creds.euid, creds.egid, now)?;
                 (ino, true)
             }
             Err(error) => {
@@ -415,9 +402,15 @@ impl<B: FifoBackend> RamfsHandler<B> {
         }
         let stat = self.fs.stat(ino)?;
         let kind = dt(stat.mode);
-        let file_id = self.opens.insert(OpenState { ino, dir_generation: None }, flags)?;
-        let access = (if flags.readable() { 1 } else { 0 })
-            | (if flags.writable() { 2 } else { 0 });
+        let file_id = self.opens.insert(
+            OpenState {
+                ino,
+                dir_generation: None,
+            },
+            flags,
+        )?;
+        let access =
+            (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
         let attach = match (self.mint)(file_id, access) {
             Ok(handle) => handle,
             Err(error) => {
@@ -452,12 +445,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
     /// Whether the caller has `want` on the pinned parent directory.
     fn parent_perm(&mut self, parent: u64, creds: &Credentials, want: u16) -> Result<bool, Errno> {
         let stat = self.fs.stat(parent)?;
-        Ok(creds.permitted(
-            (stat.mode & 0o7777) as u16,
-            stat.uid,
-            stat.gid,
-            want,
-        ))
+        Ok(creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want))
     }
 }
 
@@ -491,11 +479,9 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                 need_link,
                 name,
             } => {
-                let ino = self.fs.lookup_no_follow_at_checked_bytes(
-                    dir_ref,
-                    name,
-                    &ctx.credentials,
-                )?;
+                let ino =
+                    self.fs
+                        .lookup_no_follow_at_checked_bytes(dir_ref, name, &ctx.credentials)?;
                 let stat = self.fs.stat(ino)?;
                 let kind = dt(stat.mode);
                 let mut reply = FsNodeReply {
@@ -515,9 +501,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                     reply.length = u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?;
                     written = Self::node_header(response, reply)?;
                 }
-                Ok(FsNodeOut::plain(
-                    written + reply.length as usize,
-                ))
+                Ok(FsNodeOut::plain(written + reply.length as usize))
             }
             FsNode::Parent { dir_ref } => {
                 let ino = self.fs.parent_of(dir_ref)?;
@@ -659,10 +643,8 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         )? {
                             return Err(Errno::EACCES.into());
                         }
-                        let mode = u16::try_from(
-                            (mode & 0o7777) & !ctx.credentials.umask,
-                        )
-                        .map_err(|_| Errno::EINVAL)?;
+                        let mode = u16::try_from((mode & 0o7777) & !ctx.credentials.umask)
+                            .map_err(|_| Errno::EINVAL)?;
                         self.fs.mkdir_at_owned_bytes(
                             parent,
                             name,
@@ -713,8 +695,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                             flags: 0,
                             reference,
                             cookie: 0,
-                            length: u32::try_from(length)
-                                .map_err(|_| Errno::EOVERFLOW)?,
+                            length: u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?,
                         };
                         let written = Self::node_header(response, header)?;
                         return Ok(FsNodeOut::plain(written + length));
@@ -730,10 +711,8 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         )? {
                             return Err(Errno::EACCES.into());
                         }
-                        let mode = u16::try_from(
-                            (mode & 0o7777) & !ctx.credentials.umask,
-                        )
-                        .map_err(|_| Errno::EINVAL)?;
+                        let mode = u16::try_from((mode & 0o7777) & !ctx.credentials.umask)
+                            .map_err(|_| Errno::EINVAL)?;
                         self.fs.mkfifo_at_owned_bytes(
                             parent,
                             name,
@@ -766,8 +745,9 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                             S_IFSOCK => SpecialKind::Socket,
                             _ => return Err(Errno::EINVAL.into()),
                         };
-                        let mode = u16::try_from((mode & (S_IFMT | 0o7777)) & !ctx.credentials.umask)
-                            .map_err(|_| Errno::EINVAL)?;
+                        let mode =
+                            u16::try_from((mode & (S_IFMT | 0o7777)) & !ctx.credentials.umask)
+                                .map_err(|_| Errno::EINVAL)?;
                         self.fs.mknod_at_owned_bytes(
                             parent,
                             name,
@@ -883,7 +863,8 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                                 return Err(Errno::EPERM.into());
                             }
                         }
-                        self.fs.rename_between(parent, name, second_parent, second_name, now)?;
+                        self.fs
+                            .rename_between(parent, name, second_parent, second_name, now)?;
                         self.bump_dir(parent);
                         self.bump_dir(second_parent);
                         CallResponse::Status(0)

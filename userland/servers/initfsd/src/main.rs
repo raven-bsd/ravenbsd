@@ -124,8 +124,7 @@ mod program {
                 }
                 let child_node = Model::node_from_reference(child.reference)?;
                 let stat = self.model.stat(child_node)?;
-                let decoded =
-                    CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
+                let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
                 let nested = match decoded.call {
                     Call::Lstat { .. } => CallResponse::Stat { status: 0, stat },
                     Call::Readlink { .. } => {
@@ -145,8 +144,7 @@ mod program {
                             flags: 0,
                             reference: child.reference,
                             cookie: 0,
-                            length: u32::try_from(nested)
-                                .map_err(|_| Errno::EOVERFLOW)?,
+                            length: u32::try_from(nested).map_err(|_| Errno::EOVERFLOW)?,
                         };
                         let written = Self::node_header(response, header)?;
                         return Ok(FsNodeOut::plain(written + nested));
@@ -195,26 +193,21 @@ mod program {
                 return Err(Errno::EINVAL.into());
             }
             let flags = OpenFlags::from_wire(wire_flags).map_err(|_| Errno::EINVAL)?;
-            let (child, mut reply) = self.model.fsnode_open_final(
-                parent,
-                expected,
-                flags,
-                requires_dir,
-                name,
-            )?;
+            let (child, mut reply) =
+                self.model
+                    .fsnode_open_final(parent, expected, flags, requires_dir, name)?;
             if self.opens.len() >= MAX_OPEN_FILES {
                 return Err(Errno::EMFILE.into());
             }
             let file_id = self.opens.insert(OpenState { node: child }, flags)?;
-            let attach = match raven_scheme::Client::new()
-                .open_node(file_id, u32::from(wire_flags) & 3)
-            {
-                Ok(handle) => handle,
-                Err(error) => {
-                    let _ = self.opens.close(file_id);
-                    return Err(error.into());
-                }
-            };
+            let attach =
+                match raven_scheme::Client::new().open_node(file_id, u32::from(wire_flags) & 3) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        let _ = self.opens.close(file_id);
+                        return Err(error.into());
+                    }
+                };
             reply.flags = FSNODE_FLAG_OFD;
             let mut header = [0u8; 64];
             let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
@@ -243,9 +236,7 @@ mod program {
             let node = FsNode::decode(request).map_err(|_| Errno::EPROTO)?;
             let (reply, records) = match node {
                 FsNode::Root { .. } => (self.model.fsnode_root(), 0),
-                FsNode::Child { dir_ref, name, .. } => {
-                    (self.model.fsnode_child(dir_ref, name)?, 0)
-                }
+                FsNode::Child { dir_ref, name, .. } => (self.model.fsnode_child(dir_ref, name)?, 0),
                 FsNode::Parent { dir_ref } => (self.model.fsnode_parent(dir_ref)?, 0),
                 FsNode::DirRead {
                     dir_ref,

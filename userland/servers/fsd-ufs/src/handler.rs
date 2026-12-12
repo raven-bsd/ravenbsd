@@ -98,7 +98,8 @@ pub trait FileSystem {
     fn rmdir_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
         let _ = (parent, name);
         Err(Errno::EROFS)
-    }    /// Rename one entry between two pinned parents with exact byte names.
+    }
+    /// Rename one entry between two pinned parents with exact byte names.
     fn rename_at(
         &mut self,
         from_parent: u32,
@@ -114,7 +115,8 @@ pub trait FileSystem {
     fn link_at(&mut self, parent: u32, name: &[u8], target: u32) -> Result<(), Errno> {
         let _ = (parent, name, target);
         Err(Errno::ENOSYS)
-    }    /// Create a directory `name` under `parent`.
+    }
+    /// Create a directory `name` under `parent`.
     fn mkdir_at(
         &mut self,
         parent: u32,
@@ -167,8 +169,6 @@ pub trait FileSystem {
         Err(Errno::ENOSYS)
     }
 
-
-
     /// Create a regular file under `parent` with the exact byte name.
     fn create_file_at(
         &mut self,
@@ -182,8 +182,6 @@ pub trait FileSystem {
         let _ = (parent, name, mode, uid, gid, exclusive);
         Err(Errno::EROFS)
     }
-
-
 
     /// Read inode attributes.
     fn stat(&mut self, ino: u32) -> Result<Stat, Errno>;
@@ -430,20 +428,13 @@ impl<F: FileSystem> FsHandler<F> {
             return Err(Errno::EACCES.into());
         }
         let cursor = if flags.append() { stat.size } else { 0 };
-        self.opens.insert_with_id(
-            file_id,
-            OpenState {
-                ino,
-                dir_cookie: 0,
-            },
-            flags,
-        )?;
+        self.opens
+            .insert_with_id(file_id, OpenState { ino, dir_cookie: 0 }, flags)?;
         if let Some(open) = self.opens.get_mut(file_id) {
             open.set_cursor(cursor);
         }
         Ok(Opened::File(file_id))
     }
-
 
     fn status(&self, response: &mut [u8], status: i32) -> HandlerResult<usize> {
         CallResponse::Status(status)
@@ -597,12 +588,7 @@ impl<F: FileSystem> FsHandler<F> {
                     want |= ACCESS_WRITE;
                 }
                 if want != 0
-                    && !creds.permitted(
-                        (stat.mode & 0o7777) as u16,
-                        stat.uid,
-                        stat.gid,
-                        want,
-                    )
+                    && !creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want)
                 {
                     return Err(Errno::EACCES);
                 }
@@ -650,11 +636,15 @@ impl<F: FileSystem> FsHandler<F> {
         let ino32 = u32::try_from(ino).map_err(|_| Errno::EOVERFLOW)?;
         let stat = self.fs.stat(ino32)?;
         let kind = dt(stat.mode);
-        let file_id = self
-            .opens
-            .insert(OpenState { ino: ino32, dir_cookie: 0 }, flags)?;
-        let access = (if flags.readable() { 1 } else { 0 })
-            | (if flags.writable() { 2 } else { 0 });
+        let file_id = self.opens.insert(
+            OpenState {
+                ino: ino32,
+                dir_cookie: 0,
+            },
+            flags,
+        )?;
+        let access =
+            (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
         let attach = match (self.mint)(file_id, access) {
             Ok(handle) => handle,
             Err(error) => {
@@ -964,7 +954,11 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 };
                 Ok(FsNodeOut::plain(Self::node_header(response, reply)?))
             }
-            FsNode::Child { dir_ref, need_link, name } => {
+            FsNode::Child {
+                dir_ref,
+                need_link,
+                name,
+            } => {
                 let dir = u32::try_from(dir_ref).map_err(|_| Errno::EBADF)?;
                 let dir_stat = self.fs.stat(dir)?;
                 if !ctx.credentials.permitted(
@@ -995,7 +989,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 Ok(FsNodeOut::plain(written + reply.length as usize))
             }
             FsNode::Parent { dir_ref } => {
-                let ino = self.fs.parent_of(u32::try_from(dir_ref).map_err(|_| Errno::EBADF)?)?;
+                let ino = self
+                    .fs
+                    .parent_of(u32::try_from(dir_ref).map_err(|_| Errno::EBADF)?)?;
                 let stat = self.fs.stat(ino)?;
                 let reply = FsNodeReply {
                     kind: dt(stat.mode),
@@ -1006,13 +1002,18 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 };
                 Ok(FsNodeOut::plain(Self::node_header(response, reply)?))
             }
-            FsNode::DirRead { dir_ref, cookie, cap } => {
+            FsNode::DirRead {
+                dir_ref,
+                cookie,
+                cap,
+            } => {
                 let dir = u32::try_from(dir_ref).map_err(|_| Errno::EBADF)?;
                 let capacity = usize::try_from(cap)
                     .map_err(|_| Errno::EINVAL)?
                     .min(response.len().saturating_sub(HEADER));
                 let (written, next) =
-                    self.fs.readdir(dir, cookie, &mut response[HEADER..HEADER + capacity])?;
+                    self.fs
+                        .readdir(dir, cookie, &mut response[HEADER..HEADER + capacity])?;
                 let reply = FsNodeReply {
                     kind: u16::from(DT_DIR),
                     flags: 0,
@@ -1023,7 +1024,14 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                 let header = Self::node_header(response, reply)?;
                 Ok(FsNodeOut::plain(header + written))
             }
-            FsNode::OpenFinal { parent, expected, wire_flags, mode, requires_dir, name } => {
+            FsNode::OpenFinal {
+                parent,
+                expected,
+                wire_flags,
+                mode,
+                requires_dir,
+                name,
+            } => {
                 let parent = u32::try_from(parent).map_err(|_| Errno::EBADF)?;
                 let flags = OpenFlags::from_wire(wire_flags).map_err(|_| Errno::EINVAL)?;
                 let (ino, kind, attach) = self.open_final_node(
@@ -1043,7 +1051,10 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     length: 0,
                 };
                 let written = Self::node_header(response, reply)?;
-                Ok(FsNodeOut { written, attach: Some(attach) })
+                Ok(FsNodeOut {
+                    written,
+                    attach: Some(attach),
+                })
             }
             FsNode::PathFinal {
                 parent,
@@ -1089,17 +1100,14 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                         if second_parent == 0 || second_name.is_empty() {
                             return Err(Errno::ENOSYS.into());
                         }
-                        let to_parent =
-                            u32::try_from(second_parent).map_err(|_| Errno::EBADF)?;
+                        let to_parent = u32::try_from(second_parent).map_err(|_| Errno::EBADF)?;
                         if root != 0 && !self.fs.under_root(root_ref, to_parent)? {
                             return Err(Errno::EACCES.into());
                         }
                         let dest = self.fs.lookup_child(to_parent, second_name);
                         let dest_ino = match dest {
                             Ok(dest_ino) => {
-                                if second == EXPECT_MISSING
-                                    || second != u64::from(dest_ino)
-                                {
+                                if second == EXPECT_MISSING || second != u64::from(dest_ino) {
                                     return Err(Errno::ESTALE.into());
                                 }
                                 Some(dest_ino)
@@ -1180,10 +1188,8 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                         ) {
                             return Err(Errno::EACCES.into());
                         }
-                        let mode = u16::try_from(
-                            (mode & 0o7777) & !ctx.credentials.umask,
-                        )
-                        .map_err(|_| Errno::EINVAL)?;
+                        let mode = u16::try_from((mode & 0o7777) & !ctx.credentials.umask)
+                            .map_err(|_| Errno::EINVAL)?;
                         self.fs.mkdir_at(
                             parent,
                             name,
@@ -1219,10 +1225,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     }
                     Call::Readlink { .. } => {
                         let mut target = [0u8; 4096];
-                        let length = self.fs.readlink(
-                            u32::try_from(ino).map_err(|_| Errno::EBADF)?,
-                            &mut target,
-                        )?;
+                        let length = self
+                            .fs
+                            .readlink(u32::try_from(ino).map_err(|_| Errno::EBADF)?, &mut target)?;
                         let nested = CallResponse::Readlink {
                             status: 0,
                             target: &target[..length],
@@ -1234,8 +1239,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                             flags: 0,
                             reference,
                             cookie: 0,
-                            length: u32::try_from(nested)
-                                .map_err(|_| Errno::EOVERFLOW)?,
+                            length: u32::try_from(nested).map_err(|_| Errno::EOVERFLOW)?,
                         };
                         let written = Self::node_header(response, header)?;
                         return Ok(FsNodeOut::plain(written + nested));
@@ -1253,10 +1257,8 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                         ) {
                             return Err(Errno::EACCES.into());
                         }
-                        let mode = u16::try_from(
-                            (mode & 0o7777) & !ctx.credentials.umask,
-                        )
-                        .map_err(|_| Errno::EINVAL)?;
+                        let mode = u16::try_from((mode & 0o7777) & !ctx.credentials.umask)
+                            .map_err(|_| Errno::EINVAL)?;
                         self.fs.mkfifo_at(
                             parent,
                             name,
@@ -1280,8 +1282,8 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                         ) {
                             return Err(Errno::EACCES.into());
                         }
-                        let mode = u16::try_from(mode & (S_IFMT | 0o7777))
-                            .map_err(|_| Errno::EINVAL)?;
+                        let mode =
+                            u16::try_from(mode & (S_IFMT | 0o7777)).map_err(|_| Errno::EINVAL)?;
                         self.fs.mknod_at(
                             parent,
                             name,

@@ -975,16 +975,7 @@ pub fn spawn_file_image_with_exec<S: Sys>(
 ) -> Result<Handle, SpawnError> {
     let client = Client::new();
     let file = open_image_file(&client, path)?;
-    let result = spawn_open_image_with(
-        &client,
-        file,
-        exec_path,
-        options,
-        b"/",
-        &[],
-        None,
-        sys,
-    );
+    let result = spawn_open_image_with(&client, file, exec_path, options, b"/", &[], None, sys);
     let _ = client.close(file);
     result
 }

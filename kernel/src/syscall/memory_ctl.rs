@@ -16,9 +16,7 @@ use raven_usercopy::UserSlice;
 use raven_vma::PAGE_SIZE;
 
 use crate::driver::DmaBuffer;
-use crate::memory::uspace::{
-    InheritIdentity, MapInherit, PAGER_CLEAN_BATCH, trace_s930,
-};
+use crate::memory::uspace::{InheritIdentity, MapInherit, PAGER_CLEAN_BATCH, trace_s930};
 use crate::process::handle::MmioRegion;
 use crate::process::status;
 use crate::process::{self, Process, handle::MemObject, handle::Object};
@@ -153,7 +151,11 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     let flags = usize::try_from(frame.r9).map_err(|_| Errno::EINVAL)?;
 
     let allowed = prot::MASK
-        | ((map::FIXED | map::REPLACE | map::FILE_REPLACE | map::SHARED | map::NOFORK
+        | ((map::FIXED
+            | map::REPLACE
+            | map::FILE_REPLACE
+            | map::SHARED
+            | map::NOFORK
             | map::ZERO_ON_FORK)
             << map::SHIFT);
     if flags & !allowed != 0 {
@@ -256,17 +258,18 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         } else {
             len
         };
-        if !status::address_space_admits(
-            address_space_limit,
-            mapped.saturating_sub(existing),
-            len,
-        ) {
+        if !status::address_space_admits(address_space_limit, mapped.saturating_sub(existing), len)
+        {
             return Err(Errno::ENOMEM);
         }
     } else if !status::address_space_admits(address_space_limit, mapped, len) {
         return Err(Errno::ENOMEM);
     }
-    target.authorize_map(protection, replace || file_replace, !Arc::ptr_eq(&caller, &target))?;
+    target.authorize_map(
+        protection,
+        replace || file_replace,
+        !Arc::ptr_eq(&caller, &target),
+    )?;
     let mut deferred = Vec::new();
     let mut saved_file = Vec::new();
     let vaddr = if file_replace {

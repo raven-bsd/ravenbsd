@@ -168,10 +168,7 @@ fn posix_rows_format_as_space_separated_fields() {
 
 #[test]
 fn diag_selects_the_diagnostic_table() {
-    assert_eq!(
-        parse_args(["--diag"].into_iter()),
-        Ok(Action::PosixDiag)
-    );
+    assert_eq!(parse_args(["--diag"].into_iter()), Ok(Action::PosixDiag));
     assert_eq!(
         parse_args(["-e", "--diag"].into_iter()),
         Ok(Action::PosixDiag)

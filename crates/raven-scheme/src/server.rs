@@ -202,12 +202,7 @@ pub trait Handler {
     ///
     /// The request is the `raven-proto-fs::fsnode` record carried in the packet's inline data;
     /// the reply is one 64-byte inline record. The default is `ENOSYS` until a provider opts in.
-    fn fsnode(
-        &mut self,
-        request: &[u8],
-        response: &mut [u8],
-        ctx: &Ctx,
-    ) -> HandlerResult<usize> {
+    fn fsnode(&mut self, request: &[u8], response: &mut [u8], ctx: &Ctx) -> HandlerResult<usize> {
         let _ = (request, response, ctx);
         Err(Errno::ENOSYS.into())
     }

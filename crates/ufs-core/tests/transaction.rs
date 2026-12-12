@@ -268,7 +268,8 @@ fn resize_failure_matrix_preserves_old_state_or_commits_postcommit() {
                         Outcome::Old => old_size,
                     };
                     assert_eq!(
-                        size, expected,
+                        size,
+                        expected,
                         "v{version} journal={journaled} grow={grow} cut={cut} total={total} writes={} detail={detail}: on-disk EOF",
                         writes.get().saturating_sub(before)
                     );
@@ -291,7 +292,10 @@ fn resize_failure_matrix_preserves_old_state_or_commits_postcommit() {
             }
         }
     }
-    assert!(saw_precommit > 0, "the matrix never forced a precommit failure");
+    assert!(
+        saw_precommit > 0,
+        "the matrix never forced a precommit failure"
+    );
     assert!(
         saw_postcommit > 0,
         "the journaled matrix never forced a postcommit failure"

@@ -28,10 +28,10 @@ pub mod klog;
 /// Linux-personality trap routing to the per-process userspace handler (S41).
 pub mod linux;
 pub mod memory_ctl;
+mod path_ctl;
 pub mod pipe;
 pub mod priority;
 pub mod process_ctl;
-mod path_ctl;
 pub mod record_lock;
 pub mod sysinfo;
 pub mod thread;

@@ -289,13 +289,7 @@ pub fn open_bytes(
         .handles
         .lock()
         .insert(Object::SchemeFile(Arc::clone(&file)), rights)?;
-    let capture = match capture::create(
-        caller,
-        &server,
-        path_address,
-        path_len,
-        Direction::Input,
-    ) {
+    let capture = match capture::create(caller, &server, path_address, path_len, Direction::Input) {
         Ok(capture) => capture,
         Err(error) => {
             file.server_refs.store(0, Ordering::Release);
@@ -1271,9 +1265,7 @@ fn write_reply_buffer(request: &Arc<PendingRequest>, packet: &SchemePacket) -> R
             Opcode::FsNode => {
                 // `buffer_len` covers the typed header plus the installed pairs; the pair bytes
                 // begin immediately after the header.
-                let pairs = u64::try_from(count)
-                    .unwrap_or(0)
-                    .saturating_mul(8);
+                let pairs = u64::try_from(count).unwrap_or(0).saturating_mul(8);
                 (
                     buffers.response.as_ref().map(capture::Capture::address),
                     u64::from(packet.buffer_len).saturating_sub(pairs),

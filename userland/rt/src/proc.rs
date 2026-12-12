@@ -169,9 +169,7 @@ pub fn groups(_out: &mut [u32]) -> Result<usize, Errno> {
 /// [`Errno`] from `PROC_CHROOT`; `ENOSYS` on the host.
 #[cfg(target_os = "none")]
 pub fn chroot(path: &str) -> Result<(), Errno> {
-    let result = unsafe {
-        crate::sys::syscall2(PROC_CHROOT, path.as_ptr() as usize, path.len())
-    };
+    let result = unsafe { crate::sys::syscall2(PROC_CHROOT, path.as_ptr() as usize, path.len()) };
     Errno::from_ret(result).map(|_| ())
 }
 

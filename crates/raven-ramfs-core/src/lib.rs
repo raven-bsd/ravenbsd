@@ -758,12 +758,7 @@ impl Ramfs {
     }
 
     /// Remove one non-directory entry with an exact byte name under a pinned parent.
-    pub fn unlink_named(
-        &mut self,
-        parent_ino: u64,
-        name: &[u8],
-        now: i64,
-    ) -> Result<u64, Errno> {
+    pub fn unlink_named(&mut self, parent_ino: u64, name: &[u8], now: i64) -> Result<u64, Errno> {
         let ino = {
             let parent = self.nodes.get(&parent_ino).ok_or(Errno::EBADF)?;
             let NodeKind::Dir(entries) = &parent.kind else {
@@ -799,12 +794,7 @@ impl Ramfs {
     }
 
     /// Remove one empty directory with an exact byte name under a pinned parent.
-    pub fn rmdir_named(
-        &mut self,
-        parent_ino: u64,
-        name: &[u8],
-        now: i64,
-    ) -> Result<u64, Errno> {
+    pub fn rmdir_named(&mut self, parent_ino: u64, name: &[u8], now: i64) -> Result<u64, Errno> {
         let ino = {
             let parent = self.nodes.get(&parent_ino).ok_or(Errno::EBADF)?;
             let NodeKind::Dir(entries) = &parent.kind else {
@@ -850,7 +840,13 @@ impl Ramfs {
     ) -> Result<Option<u64>, Errno> {
         let (source_parent, source_name) = self.parent_and_name(base, from)?;
         let (dest_parent, dest_name) = self.parent_and_name(base, to)?;
-        self.rename_between(source_parent, source_name.as_bytes(), dest_parent, dest_name.as_bytes(), now)
+        self.rename_between(
+            source_parent,
+            source_name.as_bytes(),
+            dest_parent,
+            dest_name.as_bytes(),
+            now,
+        )
     }
 
     /// Rename one entry between two pinned parents.

@@ -1532,8 +1532,7 @@ impl UserAddressSpace {
                         && segment_start < mapping.start.saturating_add(mapping.len)
                 })
                 .ok_or(Errno::EINVAL)?;
-            if segment_end > mapping.start.saturating_add(mapping.len)
-                || !mapping.object.is_paged()
+            if segment_end > mapping.start.saturating_add(mapping.len) || !mapping.object.is_paged()
             {
                 return Err(Errno::EINVAL);
             }
@@ -1542,10 +1541,9 @@ impl UserAddressSpace {
                 .iter()
                 .rev()
                 .find(|range| range.contains(segment_start))
-                .map_or(
-                    (MapInherit::Inherit, InheritIdentity::default()),
-                    |range| (range.mode, range.identity),
-                );
+                .map_or((MapInherit::Inherit, InheritIdentity::default()), |range| {
+                    (range.mode, range.identity)
+                });
             let offset = mapping
                 .offset
                 .checked_add(segment_start - mapping.start)
@@ -1608,7 +1606,12 @@ impl UserAddressSpace {
                 segment.shared,
             );
             if restored.is_ok() {
-                self.set_inherit(segment.start, segment.len, segment.inherit, segment.identity);
+                self.set_inherit(
+                    segment.start,
+                    segment.len,
+                    segment.inherit,
+                    segment.identity,
+                );
             } else {
                 crate::kprintln!(
                     "file-replace: restore failed start={:#x} len={:#x}",
@@ -2142,8 +2145,9 @@ impl UserAddressSpace {
             physical,
         ) {
             raven_pager::CompletionAction::Install => {}
-            raven_pager::CompletionAction::KeepPrivate
-            | raven_pager::CompletionAction::Stale => return Ok(None),
+            raven_pager::CompletionAction::KeepPrivate | raven_pager::CompletionAction::Stale => {
+                return Ok(None);
+            }
             raven_pager::CompletionAction::PermissionDenied => return Err(Errno::EFAULT),
         }
         let was_writable = previous.is_some_and(|(_, flags, _)| flags.is_writable());

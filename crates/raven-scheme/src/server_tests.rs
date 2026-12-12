@@ -41,12 +41,7 @@ impl Handler for TestHandler {
         })
     }
 
-    fn fsnode(
-        &mut self,
-        request: &[u8],
-        response: &mut [u8],
-        _ctx: &Ctx,
-    ) -> HandlerResult<usize> {
+    fn fsnode(&mut self, request: &[u8], response: &mut [u8], _ctx: &Ctx) -> HandlerResult<usize> {
         self.calls.push(format!("fsnode {}", request.len()));
         if response.len() < 4 {
             return Err(Errno::EINVAL.into());

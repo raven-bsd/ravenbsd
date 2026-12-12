@@ -275,7 +275,13 @@ pub(crate) fn fsnode(
     request: &[u8],
     response: &mut [u8],
 ) -> Result<usize, Errno> {
-    forward(parent, target, raven_proto_fs::fsnode::OP_FSNODE, request, response)
+    forward(
+        parent,
+        target,
+        raven_proto_fs::fsnode::OP_FSNODE,
+        request,
+        response,
+    )
 }
 
 /// Submit one ordinary `CALL` under the live parent's caller stamp.

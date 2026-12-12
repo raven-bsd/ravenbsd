@@ -317,13 +317,7 @@ impl Kernel for FakeKernel {
         Ok(length)
     }
 
-    fn open_at(
-        &self,
-        dir: Handle,
-        flags: u32,
-        mode: u32,
-        path: &[u8],
-    ) -> Result<Handle, Errno> {
+    fn open_at(&self, dir: Handle, flags: u32, mode: u32, path: &[u8]) -> Result<Handle, Errno> {
         self.state
             .lock()
             .open_at_calls

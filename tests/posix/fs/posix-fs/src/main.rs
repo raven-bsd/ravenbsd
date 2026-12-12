@@ -22,9 +22,9 @@ use raven_abi::syscall::VFS_PATH_CTL;
 use raven_abi::types::{Handle, prot};
 use raven_initfs::Initfs;
 use raven_proto_fs::{
-    Call, CallRequest, CallResponse, DT_CHR, DT_DIR, DT_FIFO, FsNode, FsNodeReply, O_CREAT,
-    O_RDONLY, O_WRONLY, OP_FORWARD, OP_REQUEST_ANCHORS, OP_SET_CWD, PathCtl, DT_REG,
-    EXPECT_MISSING, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
+    Call, CallRequest, CallResponse, DT_CHR, DT_DIR, DT_FIFO, DT_REG, EXPECT_MISSING, FsNode,
+    FsNodeReply, O_CREAT, O_RDONLY, O_WRONLY, OP_FORWARD, OP_REQUEST_ANCHORS, OP_SET_CWD, PathCtl,
+    S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
 };
 use raven_rt::entry;
 use raven_rt::fs;
@@ -190,7 +190,12 @@ fn byte_names() -> Result<(), String> {
     const BAD: &[u8] = b"bad-\xff";
     let client = Client::new();
     let file = client
-        .open_at(Handle::NONE, WRITE_ONLY | CREATE, 0o644, b"file:/tmp/fs/bad-\xff")
+        .open_at(
+            Handle::NONE,
+            WRITE_ONLY | CREATE,
+            0o644,
+            b"file:/tmp/fs/bad-\xff",
+        )
         .map_err(|error| format!("bytes create: {}", error.description()))?;
     client
         .write(file, 0, b"byte-name")
@@ -740,9 +745,7 @@ impl Handler for NodeForwarder {
             name: b"initfsd",
         };
         let mut request = [0u8; 64];
-        let length = open
-            .encode(&mut request)
-            .map_err(|_| Errno::EINVAL)?;
+        let length = open.encode(&mut request).map_err(|_| Errno::EINVAL)?;
         let mut response = [0u8; 64];
         let (_, attach) =
             self.client
@@ -808,9 +811,7 @@ impl Handler for NodeForwarder {
             self.forward_call_checked = true;
             let statfs = CallRequest::new(Call::Statfs);
             let mut encoded = [0u8; 64];
-            let length = statfs
-                .encode(&mut encoded)
-                .map_err(|_| Errno::EPROTO)?;
+            let length = statfs.encode(&mut encoded).map_err(|_| Errno::EPROTO)?;
             let mut reply = [0u8; 64];
             let reply_len =
                 self.client

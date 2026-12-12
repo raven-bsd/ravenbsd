@@ -145,9 +145,7 @@ impl MountTable {
             .mounts
             .iter()
             .find_map(|(id, mount)| (mount.path == "/").then_some(*id));
-        let previous_leases = previous
-            .and_then(|id| self.leases.remove(&id))
-            .unwrap_or(0);
+        let previous_leases = previous.and_then(|id| self.leases.remove(&id)).unwrap_or(0);
         if let Some(id) = previous {
             self.mounts.remove(&id);
         }

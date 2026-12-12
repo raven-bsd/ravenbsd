@@ -15,20 +15,19 @@ use alloc::sync::Arc;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
-use raven_proto_fs::fsnode::{
-    FSNODE_FLAG_OFD, FsNodeReply, MAX_FSNODE_INPUT, OP_FSNODE,
-};
-use raven_proto_fs::{Call, CallRequest};
+use raven_proto_fs::fsnode::{FSNODE_FLAG_OFD, FsNodeReply, MAX_FSNODE_INPUT, OP_FSNODE};
 use raven_proto_fs::path_ctl::PathCtl;
+use raven_proto_fs::{Call, CallRequest};
 use raven_usercopy::UserSlice;
 
 use crate::ipc::mount::MountControl;
 use crate::ipc::{
-    file_from_handle, model, protocol::{MAX_TRANSFER, Opcode}, registry, router, PendingRequest,
-    RequestBinding,
+    PendingRequest, RequestBinding, file_from_handle, model,
+    protocol::{MAX_TRANSFER, Opcode},
+    registry, router,
 };
 use crate::process::handle::Object;
-use crate::process::{self, anchors, Process};
+use crate::process::{self, Process, anchors};
 use crate::syscall::SyscallFrame;
 use crate::usercopy::{copy_from_user, copy_to_user};
 
@@ -106,13 +105,7 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             mount_ctl,
             target_file,
             node_type,
-        } => bind_ofd(
-            &caller,
-            active_request,
-            mount_ctl,
-            target_file,
-            node_type,
-        ),
+        } => bind_ofd(&caller, active_request, mount_ctl, target_file, node_type),
         PathCtl::Forward {
             parent_request,
             target,
@@ -183,9 +176,7 @@ pub(crate) fn open_at(
     let slash = bytes.iter().position(|byte| *byte == b'/');
     let colon = bytes.iter().position(|byte| *byte == b':');
     let (scheme, suffix_offset) = match colon {
-        Some(colon) if slash.is_none_or(|slash| colon < slash) => {
-            (&bytes[..colon], colon + 1)
-        }
+        Some(colon) if slash.is_none_or(|slash| colon < slash) => (&bytes[..colon], colon + 1),
         _ => (b"file".as_slice(), 0),
     };
     if scheme.is_empty() || !scheme.is_ascii() {
@@ -290,11 +281,7 @@ fn get_cwd(caller: &Arc<Process>, cap: u32, dst: u64) -> Result<usize, Errno> {
 /// Validate a live, writable parent request served by `caller`.
 fn live_parent(caller: &Arc<Process>, raw: u32) -> Result<Arc<PendingRequest>, Errno> {
     let handle = Handle(raw);
-    let object = caller
-        .handles
-        .lock()
-        .get(handle, Rights::NONE)
-        .cloned()?;
+    let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
     let Object::SchemeRequest(parent) = object else {
         return Err(Errno::EINVAL);
     };
@@ -314,15 +301,8 @@ fn live_parent(caller: &Arc<Process>, raw: u32) -> Result<Arc<PendingRequest>, E
 }
 
 /// Resolve one owner-only mount-control handle.
-fn mount_control(
-    caller: &Arc<Process>,
-    handle: Handle,
-) -> Result<Arc<MountControl>, Errno> {
-    let object = caller
-        .handles
-        .lock()
-        .get(handle, Rights::READ)
-        .cloned()?;
+fn mount_control(caller: &Arc<Process>, handle: Handle) -> Result<Arc<MountControl>, Errno> {
+    let object = caller.handles.lock().get(handle, Rights::READ).cloned()?;
     let Object::MountControl(control) = object else {
         return Err(Errno::EINVAL);
     };
@@ -339,22 +319,14 @@ fn mount_control(
 /// receives the u64 mount id.
 fn mount_create(caller: &Arc<Process>, target: u32, out: u64) -> Result<usize, Errno> {
     let handle = Handle(target);
-    let object = caller
-        .handles
-        .lock()
-        .get(handle, Rights::NONE)
-        .cloned()?;
+    let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
     let Object::SchemeFile(file) = object else {
         return Err(Errno::EINVAL);
     };
     if caller.handles.lock().get(handle, Rights::READ).is_err() {
         return Err(Errno::EACCES);
     }
-    let owns_scheme = caller
-        .schemes
-        .lock()
-        .iter()
-        .any(|server| server.is_live());
+    let owns_scheme = caller.schemes.lock().iter().any(|server| server.is_live());
     if !owns_scheme {
         return Err(Errno::EPERM);
     }
@@ -365,10 +337,7 @@ fn mount_create(caller: &Arc<Process>, target: u32, out: u64) -> Result<usize, E
         .handles
         .lock()
         .insert(Object::MountControl(control), rights)?;
-    copy_to_user(
-        UserSlice::new(out, 8)?,
-        &id.to_le_bytes(),
-    )?;
+    copy_to_user(UserSlice::new(out, 8)?, &id.to_le_bytes())?;
     Ok(handle.0 as usize)
 }
 
@@ -377,22 +346,19 @@ fn mount_close(caller: &Arc<Process>, mount: u64) -> Result<usize, Errno> {
     let handle = Handle(u32::try_from(mount).map_err(|_| Errno::EINVAL)?);
     let control = mount_control(caller, handle)?;
     let mut busy = false;
-    caller
-        .handles
-        .lock()
-        .for_each_live(|_, object, _, _| {
-            let Object::SchemeRequest(request) = object else {
-                return;
-            };
-            if request.done.load(Ordering::Acquire) || request.cancelled.load(Ordering::Acquire) {
-                return;
-            }
-            if let Some(binding) = request.binding.lock().as_ref()
-                && binding.mount == control.id
-            {
-                busy = true;
-            }
-        });
+    caller.handles.lock().for_each_live(|_, object, _, _| {
+        let Object::SchemeRequest(request) = object else {
+            return;
+        };
+        if request.done.load(Ordering::Acquire) || request.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(binding) = request.binding.lock().as_ref()
+            && binding.mount == control.id
+        {
+            busy = true;
+        }
+    });
     if busy {
         return Err(Errno::EBUSY);
     }
@@ -500,9 +466,7 @@ fn forward(
             }
         }
         value if value == Opcode::Call as u16 => {
-            if input_len == 0
-                || u64::from(len) > MAX_TRANSFER
-                || u64::from(out_len) > MAX_TRANSFER
+            if input_len == 0 || u64::from(len) > MAX_TRANSFER || u64::from(out_len) > MAX_TRANSFER
             {
                 return Err(Errno::EINVAL);
             }
@@ -541,13 +505,8 @@ fn forward(
             {
                 let mut pair = [0u8; 8];
                 let offset = u64::try_from(written - 8).map_err(|_| Errno::EINVAL)?;
-                copy_from_user(
-                    &mut pair,
-                    UserSlice::new(output + offset, 8)?,
-                )?;
-                let handle = u32::from_le_bytes(
-                    pair[..4].try_into().map_err(|_| Errno::EINVAL)?,
-                );
+                copy_from_user(&mut pair, UserSlice::new(output + offset, 8)?)?;
+                let handle = u32::from_le_bytes(pair[..4].try_into().map_err(|_| Errno::EINVAL)?);
                 *parent.fsnode_attach.lock() = Some(Handle(handle));
             }
         }

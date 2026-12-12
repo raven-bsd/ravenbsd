@@ -12,8 +12,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_proto_fs::{
-    DT_DIR, DT_LNK, DT_REG, DirEntry, DirEntryHeader, Errno, EXPECT_MISSING, FsNodeReply, OpenFlags,
-    S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
+    DT_DIR, DT_LNK, DT_REG, DirEntry, DirEntryHeader, EXPECT_MISSING, Errno, FsNodeReply,
+    OpenFlags, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
 };
 
 /// One read-only initfs file record.
@@ -215,7 +215,10 @@ impl Model {
         }
         let requested = u64::try_from(requested).map_err(|_| Errno::EINVAL)?;
         let len = (node.data_len - offset).min(requested);
-        let offset = node.data_offset.checked_add(offset).ok_or(Errno::EOVERFLOW)?;
+        let offset = node
+            .data_offset
+            .checked_add(offset)
+            .ok_or(Errno::EOVERFLOW)?;
         if offset.checked_add(len).is_none() {
             return Err(Errno::EOVERFLOW);
         }
@@ -334,7 +337,11 @@ impl Model {
             .get(name)
             .copied()
         else {
-            return Err(if flags.create() { Errno::EROFS } else { Errno::ENOENT });
+            return Err(if flags.create() {
+                Errno::EROFS
+            } else {
+                Errno::ENOENT
+            });
         };
         let reference = Self::node_reference(child);
         if expected != EXPECT_MISSING && expected != reference {
@@ -526,7 +533,10 @@ fn components(path: &[u8]) -> Result<Vec<&[u8]>, Errno> {
         return Err(Errno::EINVAL);
     }
     let mut result = Vec::new();
-    for component in path.split(|byte| *byte == b'/').filter(|component| !component.is_empty()) {
+    for component in path
+        .split(|byte| *byte == b'/')
+        .filter(|component| !component.is_empty())
+    {
         if component == b"." || component == b".." {
             return Err(Errno::EINVAL);
         }

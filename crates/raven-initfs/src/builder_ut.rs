@@ -181,8 +181,17 @@ fn data_offsets_are_page_aligned_and_ordered() {
     let initfs = Initfs::parse(&image).unwrap();
     let mut previous = 0u64;
     for entry in initfs.entries() {
-        assert_eq!(entry.data_offset % 4096, 0, "{}", core::str::from_utf8(&entry.path).unwrap());
-        assert!(entry.data_offset >= previous, "{}", core::str::from_utf8(&entry.path).unwrap());
+        assert_eq!(
+            entry.data_offset % 4096,
+            0,
+            "{}",
+            core::str::from_utf8(&entry.path).unwrap()
+        );
+        assert!(
+            entry.data_offset >= previous,
+            "{}",
+            core::str::from_utf8(&entry.path).unwrap()
+        );
         previous = entry.data_offset;
     }
 }
@@ -213,7 +222,10 @@ fn entries_are_sorted_by_name() {
     ]);
     let initfs = Initfs::parse(&image).unwrap();
     let paths: Vec<&[u8]> = initfs.entries().map(|entry| entry.path).collect();
-    assert_eq!(paths, vec![b"/a".as_slice(), b"/m".as_slice(), b"/z".as_slice()]);
+    assert_eq!(
+        paths,
+        vec![b"/a".as_slice(), b"/m".as_slice(), b"/z".as_slice()]
+    );
 }
 
 #[test]

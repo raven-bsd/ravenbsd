@@ -50,13 +50,16 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             // A failed page is terminal: the wait predicate only accepts an in-flight PageIn,
             // so a fault that arrives after the failure wake returns EIO instead of enqueuing.
-            object.wait_page_in(page).is_ok() && map(process, cr2, write, object_id, page, space, mapping, access)
+            object.wait_page_in(page).is_ok()
+                && map(process, cr2, write, object_id, page, space, mapping, access)
         }
         PageIn::Send => {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             let result = crate::ipc::router::pager_call(process, &object, page, PAGE_IN);
             match result {
-                Ok(0) if object.page_ready(page) => map(process, cr2, write, object_id, page, space, mapping, access),
+                Ok(0) if object.page_ready(page) => {
+                    map(process, cr2, write, object_id, page, space, mapping, access)
+                }
                 _ => {
                     object.fail_page(page);
                     false

@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use raven_abi::types::{Handle, Rights};
 use raven_ipc::protocol::{Opcode, SchemePacket};
 use raven_proto_fs::{
-    DT_DIR, DT_FIFO, DT_LNK, DT_REG, EXPECT_MISSING, FSNODE_FLAG_LINK, FSNODE_FLAG_OFD, FsNode,
-    FsNodeReply, DirEntryIter,
+    DT_DIR, DT_FIFO, DT_LNK, DT_REG, DirEntryIter, EXPECT_MISSING, FSNODE_FLAG_LINK,
+    FSNODE_FLAG_OFD, FsNode, FsNodeReply,
 };
 use raven_scheme::testing::FakeKernel;
 use raven_scheme::{HandlerError, Packet, Server};
@@ -1083,9 +1083,7 @@ fn fsnode_child_returns_link_bytes_and_open_final_create_attaches() {
         FsNode::OpenFinal {
             parent: ROOT_INO,
             expected: EXPECT_MISSING,
-            wire_flags: OpenFlags::from_linux(O_CREAT | O_RDWR)
-                .unwrap()
-                .to_wire(),
+            wire_flags: OpenFlags::from_linux(O_CREAT | O_RDWR).unwrap().to_wire(),
             mode: 0o644,
             requires_dir: false,
             name: b"new",

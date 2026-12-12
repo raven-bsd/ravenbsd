@@ -12,11 +12,9 @@ use raven_abi::errno::Errno;
 use raven_abi::types::clock;
 use raven_abi::types::{Handle, Rights};
 use raven_initfs::Initfs;
-use raven_proto_svc::State;
 use raven_proto_fs::{O_CREAT, O_RDWR, O_TRUNC, O_WRONLY, OpenFlags};
-use raven_rt::spawn::{
-    HandleTransfer, RtSys, SpawnAttributes, SpawnError, SpawnOptions, Sys,
-};
+use raven_proto_svc::State;
+use raven_rt::spawn::{HandleTransfer, RtSys, SpawnAttributes, SpawnError, SpawnOptions, Sys};
 use raven_rt::sync::Mutex;
 use raven_scheme::Server;
 use raven_svc_manifest::{
@@ -1154,12 +1152,8 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
             prefixes: prefixes.clone(),
             grants_sent: false,
         };
-        match raven_rt::spawn::spawn_file_image_with_exec(
-            &path,
-            &manifest.exec,
-            &options,
-            &mut sys,
-        ) {
+        match raven_rt::spawn::spawn_file_image_with_exec(&path, &manifest.exec, &options, &mut sys)
+        {
             Ok(child) => return Ok(child),
             Err(SpawnError::FileNotFound) => {
                 raven_rt::println!(
@@ -1208,7 +1202,8 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
                     .ok()
             })
     };
-    let fdmap = crate::service::service_fdmap(null.map(|handle| handle.0), log.map(|handle| handle.0));
+    let fdmap =
+        crate::service::service_fdmap(null.map(|handle| handle.0), log.map(|handle| handle.0));
     let zero = [0u8; 128];
     let attributes = SpawnAttributes {
         fdmap: &fdmap,
@@ -1441,4 +1436,3 @@ pub(crate) fn describe_graph_error(error: &GraphError) -> String {
 #[cfg(test)]
 #[path = "boot_order_ut.rs"]
 mod boot_order_tests;
-
