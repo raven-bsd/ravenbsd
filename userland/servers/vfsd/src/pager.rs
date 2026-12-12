@@ -23,6 +23,8 @@ use raven_pager::backing::LeaseToken;
 /// section 3.12), so the inode is the object identity the libc named-semaphore seam keys on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PagerKey {
+    /// Registered provider instance.
+    pub provider: u64,
     /// Backing inode number.
     pub ino: u64,
     /// Byte offset of the mapped window inside the file.

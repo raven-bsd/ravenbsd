@@ -9,6 +9,7 @@ use super::*;
 
 fn key(ino: u64, offset: u64) -> PagerKey {
     PagerKey {
+        provider: 1,
         ino,
         offset,
         len: 4096,

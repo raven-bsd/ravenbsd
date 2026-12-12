@@ -924,6 +924,13 @@ pub fn dup(handle: Handle, rights: u32) -> Result<Handle, Errno> {
     handle_from_ret(unsafe { syscall2(Syscall::DUP as usize, handle.0 as usize, rights as usize) })
 }
 
+/// The kernel-assigned provider instance for a scheme file or server handle.
+pub fn scheme_info(handle: Handle) -> Result<u64, Errno> {
+    // SAFETY: SCHEME_INFO takes the scalar handle and no pointer.
+    checked(unsafe { syscall2(Syscall::SCHEME_INFO as usize, handle.0 as usize, 0) })
+        .map(|value| value as u64)
+}
+
 /// Read the 64-byte `FSTAT` record into `out`.
 pub fn fstat(handle: Handle, out: &mut [u8; 64]) -> Result<(), Errno> {
     // SAFETY: FSTAT writes at most 64 bytes into the valid output record.

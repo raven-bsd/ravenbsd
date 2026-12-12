@@ -44,10 +44,21 @@ pub fn dispatch(call: raven_abi::syscall::Syscall, frame: &SyscallFrame) -> Resu
         raven_abi::syscall::Syscall::CLOSE => close(&caller, frame),
         raven_abi::syscall::Syscall::DUP => dup(&caller, frame),
         raven_abi::syscall::Syscall::FSTAT => fstat(&caller, frame),
+        raven_abi::syscall::Syscall::SCHEME_INFO => scheme_info(&caller, frame),
         raven_abi::syscall::Syscall::CALL => call_scheme(&caller, frame),
         raven_abi::syscall::Syscall::RECV => recv(&caller, frame),
         raven_abi::syscall::Syscall::SEND => send(&caller, frame),
         _ => Err(Errno::ENOSYS),
+    }
+}
+
+fn scheme_info(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
+    match object {
+        Object::SchemeFile(file) => Ok(file.provider as usize),
+        Object::SchemeServer(server) => Ok(server.provider_id() as usize),
+        _ => Err(Errno::EBADF),
     }
 }
 
@@ -114,7 +125,16 @@ fn open(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
         String::from(suffix)
     };
     let server = registry::lookup(caller, scheme)?;
-    let handle = router::open(caller, server, &effective, root.as_deref(), flags, mode)?;
+    let provider = registry::provider(caller, scheme)?;
+    let handle = router::open(
+        caller,
+        server,
+        provider,
+        &effective,
+        root.as_deref(),
+        flags,
+        mode,
+    )?;
     Ok(handle.0 as usize)
 }
 
@@ -306,12 +326,20 @@ fn open_node(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno
     if !caller.schemes.lock().iter().any(|server| server.is_live()) {
         return Err(Errno::EPERM);
     }
+    let provider = caller
+        .schemes
+        .lock()
+        .iter()
+        .find(|server| server.is_live())
+        .map(|server| server.provider_id())
+        .ok_or(Errno::EPERM)?;
     let rights = model::open_rights(flags)
         .ok_or(Errno::EINVAL)?
         .union(Rights::TRANSFER)
         .union(Rights::DUP);
     let file = Arc::new(crate::ipc::SchemeFile {
         id: crate::ipc::next_file_id(),
+        provider,
         server: Arc::clone(caller),
         server_cookie: AtomicU64::new(cookie),
         server_refs: AtomicU32::new(1),
@@ -342,6 +370,7 @@ pub fn open_bytes_syscall(frame: &SyscallFrame) -> Result<usize, Errno> {
     let handle = router::open_bytes(
         &caller,
         Arc::clone(&file.server),
+        file.provider,
         frame.rsi,
         u64::try_from(length).map_err(|_| Errno::EINVAL)?,
         flags,

@@ -426,6 +426,7 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
             | Syscall::CLOSE
             | Syscall::DUP
             | Syscall::FSTAT
+            | Syscall::SCHEME_INFO
             | Syscall::CALL
             | Syscall::RECV
             | Syscall::SEND),

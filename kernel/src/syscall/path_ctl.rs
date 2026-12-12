@@ -234,6 +234,7 @@ pub(crate) fn open_at(
         return Err(Errno::ENOSYS);
     };
     let server = registry::lookup(caller, scheme)?;
+    let provider = registry::provider(caller, scheme)?;
     let suffix_address = path
         .checked_add(u64::try_from(suffix_offset).map_err(|_| Errno::EINVAL)?)
         .ok_or(Errno::EINVAL)?;
@@ -242,6 +243,7 @@ pub(crate) fn open_at(
     let handle = router::open_bytes(
         caller,
         server,
+        provider,
         suffix_address,
         suffix_len,
         flags,

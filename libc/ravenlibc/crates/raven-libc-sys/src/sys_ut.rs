@@ -61,6 +61,7 @@ fn the_variant_list_matches_the_pinned_abi() {
         Syscall::CLOSE,
         Syscall::DUP,
         Syscall::FSTAT,
+        Syscall::SCHEME_INFO,
         Syscall::CALL,
         Syscall::RECV,
         Syscall::SEND,

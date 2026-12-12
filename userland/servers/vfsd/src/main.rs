@@ -637,7 +637,9 @@ mod program {
             if offset >= stat.size {
                 return Err(Errno::EINVAL.into());
             }
+            let provider = raven_rt::sys::scheme_info(target)?;
             let key = PagerKey {
+                provider,
                 ino: stat.ino,
                 offset,
                 len,

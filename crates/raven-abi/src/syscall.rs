@@ -161,6 +161,9 @@ syscalls! {
     DUP = 0x65;
     /// `fstat(h: Handle, buf: &mut Stat) -> 0`.
     FSTAT = 0x66;
+    /// `scheme_info(h: Handle) -> provider_id`; the registered provider instance for a scheme file
+    /// or server handle.
+    SCHEME_INFO = 0x7F;
     /// `call(h: Handle, request: &[u8]) -> (u32, response buffer)`; typed RPC escape hatch.
     CALL = 0x67;
     /// Server side: `recv() -> (Handle, packet)`; receive the next scheme packet.

@@ -164,6 +164,7 @@ const MAX_CLOSE_QUEUE: usize = 16;
 pub fn open(
     caller: &Arc<Process>,
     server: Arc<Process>,
+    provider: u64,
     path: &str,
     root: Option<&str>,
     flags: u32,
@@ -181,6 +182,7 @@ pub fn open(
         .union(Rights::TRANSFER);
     let file = Arc::new(SchemeFile {
         id: next_file_id(),
+        provider,
         server: Arc::clone(&server),
         server_cookie: AtomicU64::new(0),
         server_refs: AtomicU32::new(1),
@@ -262,6 +264,7 @@ pub fn open(
 pub fn open_bytes(
     caller: &Arc<Process>,
     server: Arc<Process>,
+    provider: u64,
     path_address: u64,
     path_len: u64,
     flags: u32,
@@ -280,6 +283,7 @@ pub fn open_bytes(
         .union(Rights::TRANSFER);
     let file = Arc::new(SchemeFile {
         id: next_file_id(),
+        provider,
         server: Arc::clone(&server),
         server_cookie: AtomicU64::new(0),
         server_refs: AtomicU32::new(1),

@@ -15,6 +15,13 @@ use crate::process::{Process, ProcessState};
 
 use super::SchemeServer;
 
+/// Monotonic provider-instance identity. A restart gets a new value.
+static NEXT_PROVIDER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
+fn next_provider() -> u64 {
+    NEXT_PROVIDER.fetch_add(1, core::sync::atomic::Ordering::AcqRel)
+}
+
 static REGISTRY: Mutex<BTreeMap<String, Arc<SchemeServer>>> = Mutex::new(BTreeMap::new());
 
 /// Boot-service names that may not be published by an unprivileged process.
@@ -76,6 +83,22 @@ pub fn authorize(process: &Arc<Process>, name: &str) -> Result<(), Errno> {
     }
 }
 
+/// The provider-instance identity of a live registration.
+pub fn provider(process: &Arc<Process>, name: &str) -> Result<u64, Errno> {
+    let mut registry = REGISTRY.lock();
+    let Some(server) = registry.get(name).cloned() else {
+        return Err(Errno::ENOENT);
+    };
+    if !process.namespace.lock().allows(name) {
+        return Err(Errno::EACCES);
+    }
+    if !server.is_live() {
+        registry.remove(name);
+        return Err(Errno::EIO);
+    }
+    Ok(server.provider_id())
+}
+
 /// Register `name` for `process`.
 pub fn register(process: &Arc<Process>, name: &str) -> Result<Arc<SchemeServer>, Errno> {
     let euid = process.ids.lock().euid;
@@ -99,6 +122,7 @@ pub fn register(process: &Arc<Process>, name: &str) -> Result<Arc<SchemeServer>,
     let server = Arc::new(SchemeServer {
         name: name.to_string(),
         owner: Arc::downgrade(process),
+        provider: next_provider(),
         dead: core::sync::atomic::AtomicBool::new(false),
     });
     process.schemes.lock().push(Arc::clone(&server));

@@ -67,11 +67,18 @@ pub struct SchemeServer {
     pub name: String,
     /// Owning process (weak; the process owns the strong server object).
     pub owner: Weak<Process>,
+    /// Kernel-assigned provider instance identity; a restart gets a new value.
+    pub provider: u64,
     /// Set when the owner exits.
     pub dead: AtomicBool,
 }
 
 impl SchemeServer {
+    /// The provider instance identity issued at registration.
+    pub fn provider_id(&self) -> u64 {
+        self.provider
+    }
+
     /// True while the owner exists and has not exited.
     pub fn is_live(&self) -> bool {
         if self.dead.load(Ordering::Acquire) {
@@ -88,6 +95,8 @@ impl SchemeServer {
 pub struct SchemeFile {
     /// Kernel-assigned file id (also the `file_id` of the `OPEN` packet).
     pub id: u64,
+    /// Provider instance identity of the serving registration.
+    pub provider: u64,
     /// Owning server process.
     pub server: Arc<Process>,
     /// Server file id returned by the server's `Open` response.

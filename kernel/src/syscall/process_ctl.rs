@@ -118,10 +118,12 @@ pub fn chroot(frame: &SyscallFrame) -> Result<usize, Errno> {
         Handle(u32::try_from(raw).map_err(|_| Errno::EINVAL)?)
     } else {
         let server = registry::lookup(&caller, scheme)?;
+        let provider = registry::provider(&caller, scheme)?;
         let context = (root != "/").then_some(root.as_str());
         router::open(
             &caller,
             server,
+            provider,
             &target,
             context,
             WIRE_OPEN_READ | WIRE_OPEN_DIRECTORY,

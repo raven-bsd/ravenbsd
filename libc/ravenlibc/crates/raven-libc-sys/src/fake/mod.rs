@@ -526,6 +526,7 @@ impl Kernel {
                 Ok(handle.0 as usize)
             }
             Syscall::FSTAT => self.sys_fstat(args),
+            Syscall::SCHEME_INFO => Err(Errno::ENOSYS),
             Syscall::CALL => self.sys_call(args),
             Syscall::RECV | Syscall::SEND => Err(Errno::ENOSYS),
             // kernel/src/driver/mod.rs:571-772
