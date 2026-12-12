@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF-16 vm/fixed on aarch64: the same private file replacement, failure boundaries, COW
+# preservation and concurrent-reader barrier as `mmap-rights`, through the real exception/syscall
+# entry and the aarch64 libc archive. The fixed VAs and `s18-vf16-fail` are the fixture contract.
+
+name = "mmap-rights-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/mmap-rights/build.sh"]
+initfs = "build/fixtures/mmap-rights/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1 s18-vf16-fail"
+qemu_extra = [
+    "-smp", "2",
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^mmap-rights: services ok$'
+
+[[expect]]
+regex = '^mmap-rights: shared-write-readonly-denied ok$'
+
+[[expect]]
+regex = '^mmap-rights: private-write-readonly-allowed ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-prepare-preserved ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-install-preserved ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-replace ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-reader ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-invalid-denied ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-limit-denied ok$'
+
+[[expect]]
+regex = '^mmap-rights: shared-readonly-protect-denied ok$'
+
+[[expect]]
+regex = '^mmap-rights: shared-write-writable-open-allowed ok$'
+
+[[expect]]
+regex = '^mmap-rights: shared-readonly-protect-allowed ok$'
+
+[[expect]]
+regex = '^mmap-rights: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|mmap-rights: fail|killed by page fault'

@@ -53,6 +53,38 @@ pub struct ObjectMapping {
     pub shared: bool,
 }
 
+/// One present leaf of a file mapping saved before an atomic `FILE_REPLACE` commit.
+///
+/// A private file view may already carry copy-on-write frames. Those frames are process-owned and
+/// are not described by the object grant, so a failed install has to put the exact frame and leaf
+/// flags back instead of remapping the object page.
+#[derive(Clone, Copy)]
+struct SavedFilePage {
+    offset: u64,
+    physical: u64,
+    flags: PageFlags,
+}
+
+/// A file mapping saved before an atomic `FILE_REPLACE` commit.
+///
+/// The snapshot is taken under the address-space lock, the segments are unmapped, and the new
+/// mapping is installed in the same lock hold. A failed install restores each saved segment,
+/// including its private copy-on-write leaves, so the old file view and bytes stay mapped.
+#[derive(Clone)]
+pub(crate) struct SavedFileMapping {
+    id: u64,
+    start: u64,
+    len: u64,
+    offset: u64,
+    prot: u8,
+    max_prot: u8,
+    object: Arc<MemObject>,
+    shared: bool,
+    inherit: MapInherit,
+    identity: InheritIdentity,
+    pages: Vec<SavedFilePage>,
+}
+
 /// How a mapping is inherited by `PROC_FORK`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapInherit {
@@ -331,6 +363,15 @@ impl UnmapDeferred {
             }
         }
         completed
+    }
+
+    /// Flush the replaced range without recycling the frames.
+    ///
+    /// A failed `FILE_REPLACE` puts the saved leaves back, so the frames in this completion are
+    /// live again. Only the invalidation is required here; releasing them would free the private
+    /// copy-on-write pages the restore just remapped.
+    pub fn flush_without_release(self) -> bool {
+        crate::sched::smp::shootdown::flush_range_for_root(self.root, self.start, self.len)
     }
 }
 
@@ -1474,7 +1515,233 @@ impl UserAddressSpace {
         Ok(())
     }
 
-    /// Remove a fully mapped range, splitting VMAs and releasing object references.
+    /// Snapshot and unmap the paged file mappings covering a replacement range.
+    ///
+    /// This is the destructive half of `map::FILE_REPLACE`, called with the address-space lock
+    /// held. Every byte of the range must be a paged file mapping; a hole, an anonymous page, an
+    /// initfs slice or an unbacked device segment is refused before anything is touched. The old
+    /// segments, including their private copy-on-write leaves, are returned so a failed install
+    /// can restore them. The TLB completions are returned to be finished after the lock is
+    /// released.
+    pub(crate) fn begin_file_replace(
+        &mut self,
+        start: u64,
+        len: u64,
+    ) -> Result<(Vec<SavedFileMapping>, Vec<UnmapDeferred>), Errno> {
+        let end = start.checked_add(len).ok_or(Errno::EINVAL)?;
+        if len == 0
+            || !start.is_multiple_of(PAGE_SIZE)
+            || !len.is_multiple_of(PAGE_SIZE)
+            || !(USER_MIN..USER_END).contains(&start)
+            || end > USER_END
+        {
+            return Err(Errno::EINVAL);
+        }
+        let mut saved = Vec::new();
+        // Reserve every preparation vector before the destructive step. An allocator failure
+        // here leaves the old mapping untouched.
+        saved
+            .try_reserve(self.vmas.len())
+            .map_err(|_| Errno::ENOMEM)?;
+        for vma in self.vmas.iter() {
+            if vma.end() <= start || vma.start() >= end {
+                continue;
+            }
+            let segment_start = vma.start().max(start);
+            let segment_end = vma.end().min(end);
+            if vma.backing() != Backing::Anonymous {
+                return Err(Errno::EINVAL);
+            }
+            let mapping = self
+                .objects
+                .iter()
+                .find(|mapping| {
+                    mapping.start <= segment_start
+                        && segment_start < mapping.start.saturating_add(mapping.len)
+                })
+                .ok_or(Errno::EINVAL)?;
+            if segment_end > mapping.start.saturating_add(mapping.len)
+                || !mapping.object.is_paged()
+                || mapping.shared
+            {
+                return Err(Errno::EINVAL);
+            }
+            let (inherit, identity) = self
+                .inherit
+                .iter()
+                .rev()
+                .find(|range| range.contains(segment_start))
+                .map_or((MapInherit::Inherit, InheritIdentity::default()), |range| {
+                    (range.mode, range.identity)
+                });
+            let relative = segment_start
+                .checked_sub(mapping.start)
+                .ok_or(Errno::EINVAL)?;
+            let offset = mapping
+                .offset
+                .checked_add(relative)
+                .ok_or(Errno::EOVERFLOW)?;
+            let segment_len = segment_end
+                .checked_sub(segment_start)
+                .ok_or(Errno::EINVAL)?;
+            saved.push(SavedFileMapping {
+                id: mapping.id,
+                start: segment_start,
+                len: segment_len,
+                offset,
+                prot: vma.prot(),
+                max_prot: vma.max_prot(),
+                object: Arc::clone(&mapping.object),
+                shared: mapping.shared,
+                inherit,
+                identity,
+                pages: Vec::new(),
+            });
+        }
+        if saved.is_empty() {
+            return Err(Errno::EINVAL);
+        }
+        let mut cursor = start;
+        for segment in &saved {
+            if segment.start != cursor {
+                return Err(Errno::EINVAL);
+            }
+            cursor = cursor.checked_add(segment.len).ok_or(Errno::EOVERFLOW)?;
+        }
+        if cursor != end {
+            return Err(Errno::EINVAL);
+        }
+        let mut deferred = Vec::new();
+        deferred
+            .try_reserve(saved.len())
+            .map_err(|_| Errno::ENOMEM)?;
+        for segment in &mut saved {
+            segment.pages = self.snapshot_file_pages(segment.start, segment.len)?;
+        }
+        for (index, segment) in saved.iter().enumerate() {
+            match self.unmap(segment.start, segment.len) {
+                Ok(work) => deferred.push(work),
+                Err(error) => {
+                    self.restore_file_mappings(saved.get(..index).unwrap_or(&[]));
+                    for work in deferred {
+                        let _ = work.flush_without_release();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok((saved, deferred))
+    }
+
+    /// Snapshot the present leaves of one file segment before it is unmapped.
+    ///
+    /// Private copy-on-write pages are not represented by the object grant, so the physical frame
+    /// and the exact leaf flags are the only way a failed install can put the old view back.
+    fn snapshot_file_pages(&mut self, start: u64, len: u64) -> Result<Vec<SavedFilePage>, Errno> {
+        let pages = pages_in(len)?;
+        let count = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
+        let mut saved = Vec::new();
+        saved.try_reserve(count).map_err(|_| Errno::ENOMEM)?;
+        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
+        let mut page = 0u64;
+        while page < pages {
+            let offset = page.saturating_mul(PAGE_SIZE);
+            let address = start.checked_add(offset).ok_or(Errno::EINVAL)?;
+            let virt = VirtAddr::new(address).ok_or(Errno::EINVAL)?;
+            if let Some((physical, flags, _)) = mapper.translate(virt) {
+                saved.push(SavedFilePage {
+                    offset,
+                    physical: physical.0,
+                    flags,
+                });
+            }
+            page = page.saturating_add(1);
+        }
+        Ok(saved)
+    }
+
+    /// Restore the file mappings saved by [`Self::begin_file_replace`].
+    ///
+    /// Called only after the new install failed and its own partial VMA was rolled back. The
+    /// original object side record and every present leaf are recreated, so private copy-on-write
+    /// bytes are not replaced by the object page. A restore that cannot allocate leaves an
+    /// explicit kernel error; it is not reported as a successful replacement.
+    pub(crate) fn restore_file_mappings(&mut self, saved: &[SavedFileMapping]) {
+        if self.objects.try_reserve(saved.len()).is_err() {
+            crate::kprintln!("file-replace: restore object reservation failed");
+            return;
+        }
+        for segment in saved {
+            if self
+                .vmas
+                .insert_with_max(
+                    segment.start,
+                    segment.len,
+                    segment.prot,
+                    segment.max_prot,
+                    Backing::Anonymous,
+                )
+                .is_err()
+            {
+                crate::kprintln!(
+                    "file-replace: restore vma failed start={:#x} len={:#x}",
+                    segment.start,
+                    segment.len
+                );
+                continue;
+            }
+            self.objects.push(ObjectMapping {
+                id: segment.id,
+                start: segment.start,
+                len: segment.len,
+                offset: segment.offset,
+                object: Arc::clone(&segment.object),
+                shared: segment.shared,
+            });
+            match self.aspace.mapper() {
+                Ok(mut mapper) => {
+                    for page in &segment.pages {
+                        let Some(virt) = VirtAddr::new(segment.start.saturating_add(page.offset))
+                        else {
+                            crate::kprintln!(
+                                "file-replace: restore leaf address start={:#x} offset={:#x}",
+                                segment.start,
+                                page.offset
+                            );
+                            continue;
+                        };
+                        if map_user_page(
+                            &mut mapper,
+                            virt,
+                            PhysAddr(page.physical),
+                            segment.prot,
+                            page.flags,
+                        )
+                        .is_err()
+                        {
+                            crate::kprintln!(
+                                "file-replace: restore leaf failed start={:#x} offset={:#x}",
+                                segment.start,
+                                page.offset
+                            );
+                        }
+                    }
+                }
+                Err(_) => crate::kprintln!(
+                    "file-replace: restore mapper unavailable start={:#x}",
+                    segment.start
+                ),
+            }
+            self.set_inherit(
+                segment.start,
+                segment.len,
+                segment.inherit,
+                segment.identity,
+            );
+        }
+        self.bump_generation();
+    }
+
     pub fn unmap(&mut self, start: u64, len: u64) -> Result<UnmapDeferred, Errno> {
         if len == 0 || !start.is_multiple_of(PAGE_SIZE) || !len.is_multiple_of(PAGE_SIZE) {
             return Err(Errno::EINVAL);

@@ -612,6 +612,11 @@ impl FakeSys {
         self.world.borrow().debug_output.clone()
     }
 
+    /// The syscall trace recorded by the fake backend.
+    pub fn trace(&self) -> Vec<u64> {
+        self.world.borrow().trace.clone()
+    }
+
     /// The record-lock replies to return from `GETLK`.
     pub fn set_record_lock_reply(&self, reply: RecordLock) -> &Self {
         self.world.borrow_mut().record_lock_reply = reply;
@@ -1381,6 +1386,10 @@ impl SysBackend for FakeSys {
         } else {
             world.next_map
         };
+        if flags & raven_abi::types::map::FILE_REPLACE as u32 != 0 {
+            // The real kernel replaces the range in one commit; the fake mirrors that.
+            world.maps.remove(&address);
+        }
         if world.maps.contains_key(&address) {
             return Err(Errno::ENOMEM);
         }

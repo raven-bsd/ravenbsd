@@ -13,16 +13,21 @@
 #![allow(unsafe_code)] // libc C entry points and fixture buffers; every call follows the C contract.
 
 use core::ffi::{c_char, c_int, c_void};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
+use raven_abi::types::{Handle, map, memobj, prot};
 use raven_initfs::Initfs;
 use raven_libc_abi::fcntl::{O_CREAT, O_RDONLY, O_RDWR, O_TRUNC};
 use raven_libc_abi::mman;
+use raven_libc_abi::resource::RLIMIT_AS;
 use raven_libc_sys::sys;
 use raven_proto_fs::OpenFlags;
 use raven_rt::entry;
 use raven_rt::println;
 use raven_rt::spawn::{SpawnOptions, spawn};
+use raven_rt::sys::syscall3;
+use raven_rt::thread;
 
 entry!(main);
 
@@ -54,14 +59,18 @@ fn errno() -> i32 {
     unsafe { *__errno_location() }
 }
 
-fn open_file(flags: i32) -> Result<c_int, &'static str> {
-    // SAFETY: the path is NUL-terminated and the flags are the public libc values.
-    let fd = unsafe { open(PATH.as_ptr().cast(), flags, 0o644 as c_int) };
+fn open_path(path: &[u8], flags: i32) -> Result<c_int, &'static str> {
+    // SAFETY: every path is NUL-terminated and the flags are the public libc values.
+    let fd = unsafe { open(path.as_ptr().cast(), flags, 0o644 as c_int) };
     if fd < 0 {
         Err("open")
     } else {
         Ok(fd)
     }
+}
+
+fn open_file(flags: i32) -> Result<c_int, &'static str> {
+    open_path(PATH, flags)
 }
 
 fn close_file(fd: c_int) {
@@ -131,6 +140,8 @@ fn run() -> Result<(), &'static str> {
     unmap(private, PAGE)?;
     println!("mmap-rights: private-write-readonly-allowed ok");
 
+    fixed_file_rows()?;
+
     let shared_read = map(PAGE, mman::PROT_READ, mman::MAP_SHARED, read_only)?;
     // SAFETY: the range was mapped shared read-only by this fixture.
     if unsafe { mprotect(shared_read, PAGE, mman::PROT_READ | mman::PROT_WRITE) } == 0 {
@@ -171,6 +182,271 @@ fn run() -> Result<(), &'static str> {
     unmap(shared_read, PAGE)?;
     close_file(writable);
     println!("mmap-rights: shared-readonly-protect-allowed ok");
+    Ok(())
+}
+
+const FIXED_OLD_PATH: &[u8] = b"/tmp/mmap-fixed-old.dat\0";
+const FIXED_NEW_PATH: &[u8] = b"/tmp/mmap-fixed-new.dat\0";
+/// VF-16 fixture base; the kernel `s18-vf16-fail` hook watches `FIXED_BASE + PAGE`.
+const FIXED_BASE: usize = 0x6300_0000;
+const FIXED_PAGES: usize = 4;
+const FIXED_LEN: usize = FIXED_PAGES * PAGE;
+const REPLACE_OFFSET: usize = PAGE;
+const REPLACE_LEN: usize = 2 * PAGE;
+const INVALID_BASE: usize = 0x6400_0000;
+const GROW_BASE: usize = 0x6500_0000;
+const GROW_LEN: usize = 512 * 1024 * 1024;
+const AS_LIMIT: u64 = 256 * 1024 * 1024;
+const RLIM_INFINITY: u64 = u64::MAX;
+const PROC_SETRLIMIT: usize = 0x4F;
+
+static READER_BASE: AtomicUsize = AtomicUsize::new(0);
+static READER_STOP: AtomicBool = AtomicBool::new(false);
+static READER_SAMPLES: AtomicU64 = AtomicU64::new(0);
+static READER_BAD: AtomicU8 = AtomicU8::new(0);
+
+fn checked(raw: isize) -> Result<usize, Errno> {
+    Errno::from_ret(raw)
+}
+
+fn setrlimit(resource: i32, soft: u64, hard: u64) -> Result<(), Errno> {
+    // SAFETY: both limit values are scalar words; the kernel validates the pair.
+    checked(unsafe {
+        syscall3(
+            PROC_SETRLIMIT,
+            resource as usize,
+            soft as usize,
+            hard as usize,
+        )
+    })
+    .map(|_| ())
+}
+
+fn read_byte(address: usize) -> u8 {
+    // SAFETY: every caller passes a present byte in a mapping this fixture owns.
+    unsafe { core::ptr::read_volatile(address as *const u8) }
+}
+
+fn write_byte(address: usize, value: u8) {
+    // SAFETY: every caller passes a writable private byte in a mapping this fixture owns.
+    unsafe { core::ptr::write_volatile(address as *mut u8, value) }
+}
+
+fn create_pattern_file(path: &[u8], values: [u8; FIXED_PAGES]) -> Result<(), &'static str> {
+    let fd = open_path(path, (O_RDWR | O_CREAT | O_TRUNC) as i32)?;
+    for value in values {
+        let buffer = [value; PAGE];
+        // SAFETY: the buffer is one page and the descriptor was opened for writing.
+        if unsafe { write(fd, buffer.as_ptr().cast(), PAGE) } != PAGE as isize {
+            close_file(fd);
+            return Err("write pattern file");
+        }
+    }
+    close_file(fd);
+    Ok(())
+}
+
+fn map_fixed_at(
+    address: usize,
+    len: usize,
+    protection: i32,
+    fd: c_int,
+    offset: i64,
+) -> Result<usize, &'static str> {
+    // SAFETY: the kernel validates the descriptor, range, offset and flags.
+    let result = unsafe {
+        mmap(
+            address as *mut c_void,
+            len,
+            protection,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            fd,
+            offset,
+        )
+    };
+    if result == MAP_FAILED {
+        Err("mmap fixed")
+    } else if result as usize != address {
+        Err("mmap fixed address")
+    } else {
+        Ok(address)
+    }
+}
+
+fn check_old_view() -> Result<(), &'static str> {
+    if read_byte(FIXED_BASE) != 0x10 || read_byte(FIXED_BASE + 3 * PAGE) != 0x13 {
+        return Err("old neighbours lost");
+    }
+    if read_byte(FIXED_BASE + PAGE) != 0xAB || read_byte(FIXED_BASE + 2 * PAGE) != 0xCD {
+        return Err("old private COW bytes lost");
+    }
+    Ok(())
+}
+
+/// Observe the replaced middle pages while the kernel commits the successful replacement.
+///
+/// The reader must see only the old private sentinels, the old file bytes or the new file bytes.
+/// A missing VMA would fault the process; any other value means an intermediate free range.
+fn reader_thread(_: usize) {
+    let base = READER_BASE.load(Ordering::Acquire);
+    while !READER_STOP.load(Ordering::Acquire) {
+        let first = read_byte(base + PAGE);
+        let second = read_byte(base + 2 * PAGE);
+        if !matches!(first, 0x11 | 0xAB | 0x21) || !matches!(second, 0x12 | 0xCD | 0x22) {
+            READER_BAD.store(1, Ordering::Release);
+        }
+        READER_SAMPLES.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn fixed_file_rows() -> Result<(), &'static str> {
+    create_pattern_file(FIXED_OLD_PATH, [0x10, 0x11, 0x12, 0x13])?;
+    create_pattern_file(FIXED_NEW_PATH, [0x20, 0x21, 0x22, 0x23])?;
+    let old = open_path(FIXED_OLD_PATH, O_RDONLY as i32)?;
+    let new = open_path(FIXED_NEW_PATH, O_RDONLY as i32)?;
+    setrlimit(RLIMIT_AS, AS_LIMIT, AS_LIMIT).map_err(|_| "set RLIMIT_AS")?;
+
+    map_fixed_at(
+        FIXED_BASE,
+        FIXED_LEN,
+        mman::PROT_READ | mman::PROT_WRITE,
+        old,
+        0,
+    )?;
+    write_byte(FIXED_BASE + PAGE, 0xAB);
+    write_byte(FIXED_BASE + 2 * PAGE, 0xCD);
+    check_old_view()?;
+
+    // Boundary 1: fail before the old mapping is touched.
+    let result = unsafe {
+        mmap(
+            (FIXED_BASE + REPLACE_OFFSET) as *mut c_void,
+            REPLACE_LEN,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            new,
+            REPLACE_OFFSET as i64,
+        )
+    };
+    if result != MAP_FAILED {
+        return Err("prepare replacement succeeded");
+    }
+    if errno() != i32::from(Errno::ENOMEM.0) {
+        return Err("prepare errno");
+    }
+    check_old_view()?;
+    println!("mmap-rights: fixed-file-prepare-preserved ok");
+
+    // Boundary 2: fail after the destructive preparation; restore the old view and COW bytes.
+    let result = unsafe {
+        mmap(
+            (FIXED_BASE + REPLACE_OFFSET) as *mut c_void,
+            REPLACE_LEN,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            new,
+            REPLACE_OFFSET as i64,
+        )
+    };
+    if result != MAP_FAILED {
+        return Err("install replacement succeeded");
+    }
+    if errno() != i32::from(Errno::ENOMEM.0) {
+        return Err("install errno");
+    }
+    check_old_view()?;
+    println!("mmap-rights: fixed-file-install-preserved ok");
+
+    // The successful replacement runs under a finite RLIMIT_AS and a concurrent reader.
+    READER_BASE.store(FIXED_BASE, Ordering::Release);
+    READER_STOP.store(false, Ordering::Release);
+    READER_SAMPLES.store(0, Ordering::Release);
+    READER_BAD.store(0, Ordering::Release);
+    let reader = thread::spawn(reader_thread, 0, 64 * 1024).map_err(|_| "reader spawn")?;
+    let _ = raven_rt::nanosleep(1_000_000);
+    let replaced = map_fixed_at(
+        FIXED_BASE + REPLACE_OFFSET,
+        REPLACE_LEN,
+        mman::PROT_READ | mman::PROT_WRITE,
+        new,
+        REPLACE_OFFSET as i64,
+    );
+    READER_STOP.store(true, Ordering::Release);
+    let joined = reader.join();
+    replaced?;
+    joined.map_err(|_| "reader join")?;
+    if READER_BAD.load(Ordering::Acquire) != 0
+        || READER_SAMPLES.load(Ordering::Acquire) == 0
+    {
+        return Err("reader observed an intermediate range");
+    }
+    if read_byte(FIXED_BASE) != 0x10 || read_byte(FIXED_BASE + 3 * PAGE) != 0x13 {
+        return Err("replacement changed a neighbour");
+    }
+    if read_byte(FIXED_BASE + PAGE) != 0x21 || read_byte(FIXED_BASE + 2 * PAGE) != 0x22 {
+        return Err("replacement offset wrong");
+    }
+    println!("mmap-rights: fixed-file-replace ok");
+    println!("mmap-rights: fixed-file-reader ok");
+    unmap(FIXED_BASE as *mut c_void, FIXED_LEN)?;
+
+    // Invalid backing: an anonymous range is refused before the old bytes change.
+    let anonymous = unsafe {
+        mmap(
+            INVALID_BASE as *mut c_void,
+            PAGE,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::MAP_PRIVATE | mman::MAP_ANONYMOUS | mman::MAP_FIXED,
+            -1,
+            0,
+        )
+    };
+    if anonymous != INVALID_BASE as *mut c_void {
+        return Err("invalid anonymous map");
+    }
+    write_byte(INVALID_BASE, 0x5A);
+    let result = unsafe {
+        mmap(
+            INVALID_BASE as *mut c_void,
+            PAGE,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::MAP_PRIVATE | mman::MAP_FIXED,
+            old,
+            0,
+        )
+    };
+    if result != MAP_FAILED || errno() != i32::from(Errno::EINVAL.0) {
+        return Err("invalid replacement not denied");
+    }
+    if read_byte(INVALID_BASE) != 0x5A {
+        return Err("invalid replacement changed old bytes");
+    }
+    unmap(INVALID_BASE as *mut c_void, PAGE)?;
+    println!("mmap-rights: fixed-file-invalid-denied ok");
+
+    // A free-range FILE_REPLACE is growth under RLIMIT_AS, unlike an equal-size replacement.
+    let object = sys::memobj_create(GROW_LEN, memobj::PAGER).map_err(|_| "limit memobj")?;
+    let grown = sys::map(
+        Handle::SELF_PROC,
+        object,
+        0,
+        GROW_BASE,
+        GROW_LEN,
+        (prot::READ | prot::WRITE) as u32,
+        (map::FIXED | map::FILE_REPLACE) as u32,
+    );
+    let _ = sys::handle_close(object);
+    if grown.is_ok() {
+        return Err("net-limit replacement succeeded");
+    }
+    if grown != Err(Errno::ENOMEM) {
+        return Err("net-limit errno");
+    }
+    println!("mmap-rights: fixed-file-limit-denied ok");
+
+    setrlimit(RLIMIT_AS, RLIM_INFINITY, RLIM_INFINITY).map_err(|_| "restore RLIMIT_AS")?;
+    close_file(old);
+    close_file(new);
     Ok(())
 }
 
