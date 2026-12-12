@@ -28,6 +28,12 @@ regex = '^vfs-fault-token: cow ok value=0xfeedfacedeadbeef$'
 regex = '^vfs-fault-token: replace ok value=0x1111222233334444$'
 
 [[expect]]
+regex = '^vfs-fault-token: mprotect ok exit=-11$'
+
+[[expect]]
+regex = '^vfs-fault-token: unmap ok exit=-11$'
+
+[[expect]]
 regex = '^vfs-fault-token: ok$'
 
 [[expect]]

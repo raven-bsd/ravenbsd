@@ -112,6 +112,7 @@ fn map(
 
 const VF13_FAULT_VA: u64 = 0x5000_0000;
 const VF13_FLAG_VA: u64 = 0x6000_0000;
+const VF13_HELD_VA: u64 = 0x6000_1000;
 
 /// Hold a read completion until the fixture's writer publishes the COW flag.
 ///
@@ -120,6 +121,11 @@ const VF13_FLAG_VA: u64 = 0x6000_0000;
 /// then fails on the missing value rather than on the kernel.
 fn vf13_wait() {
     kprintln!("vf13: read completion held");
+    // Publish the held state for the child scenarios before waiting for the release flag, so the
+    // child downgrades or unmaps the VMA only while this completion is genuinely held.
+    if let Ok(held) = UserSlice::new(VF13_HELD_VA, 4) {
+        let _ = crate::usercopy::copy_to_user(held, &1u32.to_le_bytes());
+    }
     for _ in 0..100_000_000u64 {
         let Ok(source) = UserSlice::new(VF13_FLAG_VA, 4) else {
             return;

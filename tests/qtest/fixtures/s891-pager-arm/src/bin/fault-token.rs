@@ -20,7 +20,8 @@ use raven_rt::spawn::{SpawnOptions, spawn};
 use raven_rt::sys::{syscall3, syscall6};
 use raven_rt::thread;
 use raven_s891_pager::{
-    O_RDWR, PAGE, call, fail, memobj_create, nanosleep, open, read_word, result, unmap, write_word,
+    O_RDWR, PAGE, call, exit, fail, memobj_create, nanosleep, open, proc_wait, read_word, result,
+    unmap, write_word,
 };
 
 entry!(main);
@@ -28,6 +29,7 @@ entry!(main);
 const INITFS_BASE: usize = 0x1000_0000;
 const PAGER_VA: usize = 0x5000_0000;
 const FLAG_VA: usize = 0x6000_0000;
+const HELD_VA: usize = 0x6000_1000;
 const THREAD_STACK: usize = 64 * 1024;
 const SENTINEL: u64 = 0xfeed_face_dead_beef;
 const REPLACE_SENTINEL: u64 = 0x1111_2222_3333_4444;
@@ -40,7 +42,10 @@ static OWNER_VALUE: AtomicU64 = AtomicU64::new(0);
 static WAITER_VALUE: AtomicU64 = AtomicU64::new(0);
 static WRITE_DONE: AtomicU64 = AtomicU64::new(0);
 
-fn main(_args: raven_rt::Args) -> i32 {
+fn main(args: raven_rt::Args) -> i32 {
+    if let Some(mode @ ("mprotect" | "unmap")) = args.get(1) {
+        child_scenario(mode);
+    }
     let image = match map_initfs_image() {
         Ok(image) => image,
         Err(_) => fail("initfs map"),
@@ -127,8 +132,118 @@ fn main(_args: raven_rt::Args) -> i32 {
         Err(_) => fail("replace slow open"),
     };
     replacement_row(slow);
+    child_row(&initfs, "mprotect");
+    child_row(&initfs, "unmap");
     println!("vfs-fault-token: ok");
     0
+}
+
+/// Run a child that downgrades or removes the VMA while the joined read completion is held. The
+/// held completion must be denied and the child must terminate with SIGSEGV (`-11`), never
+/// install the source page.
+fn child_row(initfs: &Initfs<'_>, mode: &str) {
+    let child = match spawn_child(initfs, "/init", &["/init", mode]) {
+        Ok(child) => child,
+        Err(_) => fail("token child spawn"),
+    };
+    match proc_wait(child) {
+        Ok(-11) => println!("vfs-fault-token: {mode} ok exit=-11"),
+        _ => fail("token child exit"),
+    }
+}
+
+fn child_scenario(mode: &str) -> ! {
+    let path = if mode == "mprotect" {
+        "pager:mprotect"
+    } else {
+        "pager:unmap"
+    };
+    let object = match open_retry(path) {
+        Ok(handle) => handle,
+        Err(error) => {
+            println!("vfs-fault-token: {mode} open error={error:?}");
+            exit(3)
+        }
+    };
+    if map_fixed(object, PAGER_VA, PAGE, prot::READ | prot::WRITE).is_err() {
+        child_exit(mode, 4);
+    }
+    let flag = match memobj_create(PAGE, 0) {
+        Ok(handle) => handle,
+        Err(_) => child_exit(mode, 5),
+    };
+    if map_fixed(flag, FLAG_VA, PAGE, prot::READ | prot::WRITE).is_err() {
+        child_exit(mode, 6);
+    }
+    let held = match memobj_create(PAGE, 0) {
+        Ok(handle) => handle,
+        Err(_) => child_exit(mode, 7),
+    };
+    if map_fixed(held, HELD_VA, PAGE, prot::READ | prot::WRITE).is_err() {
+        child_exit(mode, 8);
+    }
+    // SAFETY: both pages are present private anonymous pages in this process.
+    unsafe {
+        write_word(FLAG_VA, 0);
+        write_word(HELD_VA, 0);
+    }
+    let owner = match thread::spawn(owner_read_thread, PAGER_VA, THREAD_STACK) {
+        Ok(thread) => thread,
+        Err(_) => child_exit(mode, 9),
+    };
+    let waiter = match thread::spawn(waiter_read_thread, PAGER_VA, THREAD_STACK) {
+        Ok(thread) => thread,
+        Err(_) => child_exit(mode, 10),
+    };
+    if !wait_held() {
+        child_exit(mode, 11);
+    }
+    if mode == "mprotect" {
+        if protect(PAGER_VA, PAGE, 0).is_err() {
+            child_exit(mode, 12);
+        }
+    } else if unmap(PAGER_VA, PAGE).is_err() {
+        child_exit(mode, 13);
+    }
+    // Release the held completion; the downgraded/removed VMA must deny it and kill this
+    // process through the page-fault path. Reaching the joins is a green completion.
+    // SAFETY: the flag page is a present private anonymous page.
+    unsafe { write_word(FLAG_VA, 1) };
+    let _ = owner.join();
+    let _ = waiter.join();
+    println!("vfs-fault-token: {mode} child survived");
+    exit(1)
+}
+
+fn wait_held() -> bool {
+    for _ in 0..RETRIES {
+        // SAFETY: the held page is a present private anonymous page.
+        if unsafe { read_word(HELD_VA) } & 0xffff_ffff != 0 {
+            return true;
+        }
+        let _ = nanosleep(1_000_000);
+    }
+    false
+}
+
+fn child_exit(mode: &str, code: i32) -> ! {
+    println!("vfs-fault-token: {mode} child setup exit={code}");
+    exit(code)
+}
+
+fn protect(address: usize, len: usize, protection: u8) -> Result<(), raven_abi::errno::Errno> {
+    result(unsafe {
+        syscall6(
+            Syscall::PROTECT as usize,
+            Handle::SELF_PROC.0 as usize,
+            address,
+            len,
+            usize::from(protection),
+            0,
+            0,
+        )
+    })
+    .map(|_| ())
 }
 
 fn replacement_row(slow: Handle) {

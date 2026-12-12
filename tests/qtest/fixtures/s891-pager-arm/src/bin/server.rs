@@ -44,6 +44,8 @@ struct Objects {
     slow: Handle,
     dieout: Handle,
     fault: Handle,
+    mprotect: Handle,
+    unmap: Handle,
 }
 
 #[derive(Default)]
@@ -87,6 +89,14 @@ fn main(_args: raven_rt::Args) -> i32 {
         Ok(object) => object,
         Err(_) => return 6,
     };
+    let mprotect = match memobj_create(PAGE, memobj::PAGER) {
+        Ok(object) => object,
+        Err(_) => return 10,
+    };
+    let unmap = match memobj_create(PAGE, memobj::PAGER) {
+        Ok(object) => object,
+        Err(_) => return 11,
+    };
     let objects = Objects {
         normal,
         readonly,
@@ -94,6 +104,8 @@ fn main(_args: raven_rt::Args) -> i32 {
         slow,
         dieout,
         fault,
+        mprotect,
+        unmap,
     };
     let mut stats = Stats::default();
     println!("s891: server ready");
@@ -124,7 +136,9 @@ fn main(_args: raven_rt::Args) -> i32 {
             Err(_) => return 8,
         };
         if send(request, &response).is_err() {
-            return 9;
+            // A VF-13 child dies at the held completion while its PageIn reply is in flight;
+            // the dead client must not take the pager server down with it.
+            continue;
         }
     }
 }
@@ -137,6 +151,8 @@ fn handle_open(reply: &mut SchemePacket, objects: &Objects) {
         b"slow" => attach(reply, objects.slow),
         b"dieout" => attach(reply, objects.dieout),
         b"fault" => attach(reply, objects.fault),
+        b"mprotect" => attach(reply, objects.mprotect),
+        b"unmap" => attach(reply, objects.unmap),
         b"stats" => reply.server_cookie = STATS_COOKIE,
         _ => reply.status = i32::from(Errno::ENOENT.0),
     }
@@ -152,7 +168,11 @@ fn attach(reply: &mut SchemePacket, object: Handle) {
 }
 
 fn kind_of(objects: &Objects, key: u32) -> Option<Kind> {
-    if key == objects.normal.0 || key == objects.readonly.0 {
+    if key == objects.normal.0
+        || key == objects.readonly.0
+        || key == objects.mprotect.0
+        || key == objects.unmap.0
+    {
         Some(Kind::Normal)
     } else if key == objects.fail.0 {
         Some(Kind::Fail)
@@ -278,6 +298,10 @@ fn object_for(reply: &mut SchemePacket, objects: &Objects, packet: &PagerPacket)
         objects.dieout
     } else if packet.object == objects.fault.0 {
         objects.fault
+    } else if packet.object == objects.mprotect.0 {
+        objects.mprotect
+    } else if packet.object == objects.unmap.0 {
+        objects.unmap
     } else {
         reply.status = i32::from(Errno::EPROTO.0);
         return None;
