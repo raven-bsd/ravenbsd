@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Exercise the real address-space fault path with a resident pager page and no
+# leaf in a second private window, then verify private bytes and frame balance.
+name = "pager-private-window"
+arch = "x86_64"
+profile = "vfsd-test"
+timeout_secs = 300
+boot_cmdline = "console=ttyS0 test-exit=1 aspace-selftest=1"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^selftest: private-pager-window ok absent=installed cow=private source=kept ro=denied read=source shared=source stale=kept$'
+
+[[expect]]
+regex = '^selftest: uspace ok .*futex=absolute'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|selftest: uspace failed|selftest: uspace frame balance'
