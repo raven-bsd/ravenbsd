@@ -3510,6 +3510,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-pager"
+version = "0.1.0"
+
+[[package]]
 name = "raven-proto-fs"
 version = "0.1.0"
 dependencies = [
@@ -3522,6 +3526,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-ipc",
+ "raven-pager",
  "raven-proto-fs",
 ]
 
