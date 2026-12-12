@@ -20,6 +20,7 @@
 extern crate alloc;
 
 pub mod backing;
+pub mod managed;
 
 use alloc::vec::Vec;
 
