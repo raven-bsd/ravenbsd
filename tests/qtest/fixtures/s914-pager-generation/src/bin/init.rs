@@ -130,6 +130,9 @@ fn main(_args: raven_rt::Args) -> i32 {
     if waiter_code != 0 {
         fail("waiter result");
     }
+    // Let the child's teardown unwind the kernel stack that may still hold the last pager
+    // object reference before this process reports the global S17 baseline.
+    let _ = nanosleep(200_000_000);
     if OWNER.load(Ordering::Acquire) != 2 {
         fail("owner result");
     }
@@ -165,6 +168,9 @@ fn main(_args: raven_rt::Args) -> i32 {
         fail("handle close");
     }
     let _ = proc_wait(server);
+    // The provider's own teardown may still hold the pager object on its kernel stack; the
+    // S17 line is the final global baseline and must observe the completed unwind.
+    let _ = nanosleep(200_000_000);
     println!("s914: ok");
     0
 }
