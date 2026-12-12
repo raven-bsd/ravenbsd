@@ -73,9 +73,7 @@ struct SvcHandler {
 
 impl SvcHandler {
     fn directory(&self) -> HandlerResult<Vec<u8>> {
-        let Some(guard) = self.core.try_lock() else {
-            return Err(Errno::EAGAIN.into());
-        };
+        let guard = self.core.lock();
         let mut data = Vec::new();
         for (index, name) in guard.supervisor.names().enumerate() {
             let entry = DirEntry {
@@ -97,9 +95,7 @@ impl SvcHandler {
     }
 
     fn service(&self, name: &str, generation: bool) -> HandlerResult<OpenFile> {
-        let Some(guard) = self.core.try_lock() else {
-            return Err(Errno::EAGAIN.into());
-        };
+        let guard = self.core.lock();
         let index = guard.supervisor.find(name).ok_or(Errno::ENOENT)?;
         if generation {
             let generation = guard
