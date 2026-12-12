@@ -34,9 +34,12 @@
 pub mod call;
 pub mod cred;
 pub mod dirent;
+pub mod filemap;
 pub mod flags;
+pub mod fsnode;
 pub mod open;
 pub mod path;
+pub mod path_ctl;
 pub mod stat;
 pub mod wire;
 
@@ -44,20 +47,29 @@ use core::fmt;
 
 pub use call::{
     CALL_HEADER_LEN, Call, CallRequest, CallResponse, ID_NO_CHANGE, MAX_CALL_PATHS, MMAP_SHARED,
-    OP_ACCESS, OP_CHMOD, OP_CHOWN, OP_FALLOCATE, OP_FCHOWN, OP_LCHOWN, OP_LINK, OP_LSTAT, OP_MKDIR,
-    OP_MKFIFO, OP_MKNOD, OP_MMAP, OP_MOUNT, OP_READLINK, OP_RENAME, OP_RMDIR, OP_STATFS,
-    OP_STATVFS, OP_SYMLINK, OP_SYNC, OP_TRUNCATE, OP_UMOUNT, OP_UNLINK, OP_UTIMENS, STATFS_LEN,
-    STATVFS_LEN, SetTime, StatFs, StatVfs, UTIME_MTIME_NOW, UTIME_MTIME_OMIT, UTIME_NOFOLLOW,
-    UTIME_NOW, UTIME_OMIT,
+    OP_ACCESS, OP_CHMOD, OP_CHOWN, OP_FALLOCATE, OP_FCHOWN, OP_GETCWD, OP_LCHOWN, OP_LINK,
+    OP_LSTAT, OP_MKDIR, OP_MKFIFO, OP_MKNOD, OP_MMAP, OP_MOUNT, OP_READLINK, OP_RENAME, OP_RMDIR,
+    OP_STATFS, OP_STATVFS, OP_SYMLINK, OP_SYNC, OP_TRUNCATE, OP_UMOUNT, OP_UNLINK, OP_UTIMENS,
+    STATFS_LEN, STATVFS_LEN, SetTime, StatFs, StatVfs, UTIME_MTIME_NOW, UTIME_MTIME_OMIT,
+    UTIME_NOFOLLOW, UTIME_NOW, UTIME_OMIT,
 };
 pub use cred::{ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Credentials, MAX_GROUPS};
 pub use dirent::{
     DIRENT_ALIGN, DIRENT_HEADER_LEN, DirCookie, DirEntry, DirEntryHeader, DirEntryIter, MAX_NAME,
 };
+pub use filemap::{
+    FILE_MAP_LEN, FILE_MAP_VERSION, FileMapRequest, MMAP_FLAGS_MASK, OP_FILE_MAP, PROT_EXEC,
+    PROT_MASK, PROT_READ, PROT_WRITE,
+};
 pub use flags::{
     DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, DT_UNKNOWN, O_ACCMODE, O_APPEND,
     O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, OPEN_FLAGS_MASK,
     S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK, dirent_kind,
+};
+pub use fsnode::{
+    EXPECT_MISSING, FSNODE_CHILD, FSNODE_DIR_READ, FSNODE_FLAG_LINK, FSNODE_FLAG_OFD,
+    FSNODE_HEADER_LEN, FSNODE_OPEN_FINAL, FSNODE_PARENT, FSNODE_PATH_FINAL, FSNODE_ROOT,
+    FSNODE_VERSION, FsNode, FsNodeReply, MAX_FSNODE_INPUT, OP_FSNODE, valid_component,
 };
 pub use open::{
     CREATE_FILE_MODE, DEFAULT_UMASK, OpenFlags, WIRE_OPEN_APPEND, WIRE_OPEN_CREATE,
@@ -67,6 +79,10 @@ pub use open::{
 pub use path::{
     MAX_COMPONENT, MAX_PATH, NormalizedPath, PATH_MAX, PathError, normalize_absolute,
     normalize_request, split_first_component,
+};
+pub use path_ctl::{
+    OP_BIND_OFD, OP_FORWARD, OP_GET_CWD, OP_MOUNT_CTL, OP_OPEN_AT, OP_REQUEST_ANCHORS, OP_SET_CWD,
+    PATH_CTL_HEADER_LEN, PATH_CTL_VERSION, PathCtl, VFS_PATH_CTL,
 };
 pub use raven_abi::errno::Errno;
 pub use stat::{STAT_LEN, Stat};

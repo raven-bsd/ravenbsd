@@ -23,10 +23,33 @@ struct TestHandler {
     defer: bool,
     error: Option<Errno>,
     attach: Option<Handle>,
+    fsnode_attach: Option<Handle>,
     token: Option<u64>,
 }
 
 impl Handler for TestHandler {
+    fn fsnode_out(
+        &mut self,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<crate::FsNodeOut> {
+        let written = self.fsnode(request, response, ctx)?;
+        Ok(crate::FsNodeOut {
+            written,
+            attach: self.fsnode_attach,
+        })
+    }
+
+    fn fsnode(&mut self, request: &[u8], response: &mut [u8], _ctx: &Ctx) -> HandlerResult<usize> {
+        self.calls.push(format!("fsnode {}", request.len()));
+        if response.len() < 4 {
+            return Err(Errno::EINVAL.into());
+        }
+        response[..4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+        Ok(4)
+    }
+
     fn open(&mut self, path: &str, flags: u32, _mode: u32, ctx: &Ctx) -> HandlerResult<Opened> {
         self.calls.push(format!("open {path} {flags}"));
         if self.defer {
@@ -148,6 +171,88 @@ fn register_records_the_name() {
     let kernel = FakeKernel::new();
     let _server = Server::register_with(kernel.clone(), "echo").unwrap();
     assert_eq!(kernel.registered(), vec!["echo".to_string()]);
+}
+
+#[test]
+fn fsnode_dispatch_returns_the_typed_inline_reply() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "node").unwrap();
+    let mut handler = TestHandler::default();
+    let mut reply = [0u8; 64];
+    let mut packet = request(Opcode::FsNode);
+    packet.data[0] = 1;
+    packet.data[1] = 0;
+    packet.data_len = 2;
+    packet.response_addr = reply.as_mut_ptr() as u64;
+    packet.response_len = u64::try_from(reply.len()).unwrap();
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(11),
+                packet,
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let sent = decode_sent(&kernel);
+    assert_eq!(sent[0].status, 0);
+    assert_eq!(sent[0].buffer_len, 4);
+    assert_eq!(&reply[..4], &0x1234_5678u32.to_le_bytes());
+    assert_eq!(handler.calls, vec!["fsnode 2"]);
+}
+
+#[test]
+fn captured_open_path_is_used_instead_of_the_inline_field() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "echo").unwrap();
+    let mut handler = TestHandler::default();
+    let path = b"/tmp/bytes";
+    let mut packet = open_packet("inline");
+    packet.buffer_addr = path.as_ptr() as u64;
+    packet.buffer_len = path.len() as u64;
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(10),
+                packet,
+            },
+            &mut handler,
+        )
+        .unwrap();
+    assert_eq!(decode_sent(&kernel)[0].status, 0);
+    assert_eq!(handler.calls, vec!["open /tmp/bytes 1"]);
+}
+
+#[test]
+fn fsnode_attachment_is_sent_with_the_typed_reply() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "node").unwrap();
+    let mut handler = TestHandler {
+        fsnode_attach: Some(Handle(0x77)),
+        ..Default::default()
+    };
+    let mut reply = [0u8; 64];
+    let mut packet = request(Opcode::FsNode);
+    packet.data[0] = 1;
+    packet.data_len = 1;
+    packet.response_addr = reply.as_mut_ptr() as u64;
+    packet.response_len = u64::try_from(reply.len()).unwrap();
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(12),
+                packet,
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let sent = kernel.sent_attachments();
+    assert_eq!(sent.len(), 1);
+    let packet = protocol::decode(&sent[0].1).unwrap();
+    assert_eq!(packet.status, 0);
+    assert_eq!(packet.buffer_len, 12);
+    assert_eq!(packet.attach_count, 1);
+    assert_eq!(packet.attach[0].handle, 0x77);
 }
 
 #[test]
@@ -1152,4 +1257,111 @@ fn seek_error_is_reported_as_status() {
     let sent = decode_sent(&kernel);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].status, i32::from(Errno::EINVAL.0));
+}
+
+#[test]
+fn cancelled_open_send_closes_the_provisional_description() {
+    let kernel = FakeKernel::new();
+    kernel.set_send_failure(true);
+    let mut server = Server::register_with(kernel.clone(), "echo").unwrap();
+    let mut handler = TestHandler::default();
+    let result = server.dispatch(
+        Packet {
+            handle: Handle(9),
+            packet: open_packet("/cancelled"),
+        },
+        &mut handler,
+    );
+    assert!(result.is_err());
+    assert!(
+        handler.calls.iter().any(|call| call == "close 4660"),
+        "provisional description was not closed: {:?}",
+        handler.calls
+    );
+}
+
+#[test]
+fn cancelled_attached_open_consumes_the_source_handle() {
+    let kernel = FakeKernel::new();
+    kernel.set_send_failure(true);
+    let mut server = Server::register_with(kernel.clone(), "echo").unwrap();
+    let mut handler = TestHandler {
+        attach: Some(Handle(0x55)),
+        ..TestHandler::default()
+    };
+    let result = server.dispatch(
+        Packet {
+            handle: Handle(9),
+            packet: open_packet("/cancelled"),
+        },
+        &mut handler,
+    );
+    assert!(result.is_err());
+    assert_eq!(kernel.closed(), vec![Handle(0x55)]);
+}
+
+#[test]
+fn cancelled_fsnode_attachment_is_consumed() {
+    let kernel = FakeKernel::new();
+    kernel.set_send_failure(true);
+    let mut server = Server::register_with(kernel.clone(), "node").unwrap();
+    let mut handler = TestHandler {
+        fsnode_attach: Some(Handle(0x77)),
+        ..TestHandler::default()
+    };
+    let mut reply = [0u8; 64];
+    let mut packet = request(Opcode::FsNode);
+    packet.data[0] = 1;
+    packet.data_len = 1;
+    packet.response_addr = reply.as_mut_ptr() as u64;
+    packet.response_len = u64::try_from(reply.len()).unwrap();
+    let result = server.dispatch(
+        Packet {
+            handle: Handle(11),
+            packet,
+        },
+        &mut handler,
+    );
+    assert!(result.is_err());
+    assert_eq!(kernel.closed(), vec![Handle(0x77)]);
+}
+
+#[test]
+fn cancelled_call_attachments_are_consumed() {
+    struct AttachCallHandler;
+
+    impl Handler for AttachCallHandler {
+        fn call_attach(
+            &mut self,
+            _file: u64,
+            _request: &[u8],
+            _response: &mut [u8],
+        ) -> HandlerResult<CallReply> {
+            let mut reply = CallReply::with_data(b"ok")?;
+            reply.attach(Handle(0x51), 0)?;
+            reply.attach(Handle(0x52), 0)?;
+            Ok(reply)
+        }
+    }
+
+    let kernel = FakeKernel::new();
+    kernel.set_send_failure(true);
+    let mut server = Server::register_with(kernel.clone(), "echo").unwrap();
+    let mut handler = AttachCallHandler;
+    let request_bytes = b"attach";
+    let mut response_bytes = [0u8; 128];
+    let mut packet = request(Opcode::Call);
+    packet.buffer_addr = request_bytes.as_ptr() as u64;
+    packet.buffer_len = request_bytes.len() as u64;
+    packet.response_addr = response_bytes.as_mut_ptr() as u64;
+    packet.response_len = response_bytes.len() as u64;
+    let result = server.dispatch(
+        Packet {
+            handle: Handle(9),
+            packet,
+        },
+        &mut handler,
+    );
+    assert!(result.is_err());
+    assert_eq!(kernel.closed(), vec![Handle(0x51), Handle(0x52)]);
 }

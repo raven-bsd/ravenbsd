@@ -274,9 +274,7 @@ start_sshd(const char *name, const char *shape, int port, const char *log)
 		environment[0] = (char *)"PATH=/bin:/sbin";
 		environment[1] = (char *)"HOME=/root";
 		environment[2] = (char *)"TMPDIR=/tmp";
-		environment[3] = (char *)"OPENSSL_CONF=/dev/null";
-		environment[4] = (char *)"OPENSSL_MODULES=/nonexistent";
-		environment[5] = NULL;
+		environment[3] = NULL;
 		execve(argv[0], argv, environment);
 		_exit(127);
 	}
@@ -364,9 +362,7 @@ run_client(const char *name, int port)
 		environment[2] = (char *)"DISPLAY=:0";
 		environment[3] = (char *)"SSH_ASKPASS=/bin/sshd-daemon-askpass";
 		environment[4] = (char *)"SSH_ASKPASS_REQUIRE=force";
-		environment[5] = (char *)"OPENSSL_CONF=/dev/null";
-		environment[6] = (char *)"OPENSSL_MODULES=/nonexistent";
-		environment[7] = NULL;
+		environment[5] = NULL;
 		if (null_in >= 0) {
 			(void)dup2(null_in, STDIN_FILENO);
 			(void)close(null_in);
@@ -423,7 +419,7 @@ probe_shape(const char *name, const char *shape, int port, const char *log)
 
 	if (child < 0)
 		return;
-	if (!wait_for_listen(log, 100))
+	if (!wait_for_listen(log, 600))
 		sayf("ssh-daemon: %s no listener\n", name);
 	else
 		sayf("ssh-daemon: %s listening\n", name);

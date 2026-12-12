@@ -90,19 +90,19 @@ pub(crate) enum PathError {
 }
 
 /// Check the path rules shared by the reader and the builder.
-pub(crate) fn validate_path(path: &str) -> Result<(), PathError> {
-    if !path.starts_with('/') {
+pub(crate) fn validate_path(path: &[u8]) -> Result<(), PathError> {
+    if path.first() != Some(&b'/') {
         return Err(PathError::NotAbsolute);
     }
     if path.len() > NAME_MAX {
         return Err(PathError::TooLong);
     }
-    if path.as_bytes().contains(&0) {
+    if path.contains(&0) {
         return Err(PathError::Nul);
     }
 
-    let mut components = path.split('/');
-    if components.next() != Some("") {
+    let mut components = path.split(|byte| *byte == b'/');
+    if components.next() != Some(b"".as_slice()) {
         return Err(PathError::NotAbsolute);
     }
     let mut saw_component = false;
@@ -110,7 +110,7 @@ pub(crate) fn validate_path(path: &str) -> Result<(), PathError> {
         if component.is_empty() {
             return Err(PathError::EmptyComponent);
         }
-        if component == "." || component == ".." {
+        if component == b"." || component == b".." {
             return Err(PathError::InvalidComponent);
         }
         saw_component = true;

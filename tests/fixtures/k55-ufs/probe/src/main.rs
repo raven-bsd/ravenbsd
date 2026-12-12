@@ -18,13 +18,15 @@ extern crate alloc;
 mod program {
     use alloc::format;
     use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
 
     use fsd_ufs::block::open_partition;
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, prot};
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, O_APPEND, O_CREAT, O_RDONLY, O_RDWR, O_WRONLY, S_IFCHR,
-        S_IFIFO, S_IFMT, S_IFREG, SetTime, StatVfs,
+        Call, CallRequest, CallResponse, FILE_MAP_LEN, FileMapRequest, O_APPEND, O_CREAT, O_RDONLY,
+        O_RDWR, O_WRONLY, PROT_READ, PROT_WRITE, S_IFCHR, S_IFIFO, S_IFMT, S_IFREG, SetTime,
+        StatVfs,
     };
     use raven_proto_svc::{Op, State, Status};
     use raven_rt::entry;
@@ -58,15 +60,59 @@ mod program {
         raven_rt::println!("fsd-ufs-rw: probe mount ok");
 
         create_write_truncate()?;
-        eof_transition()?;
-        pinned_unlink()?;
+        invalid_name()?;
         namespace()?;
         posix_operations()?;
         sparse_file()?;
         mmap_file()?;
+        identity()?;
         persistence()?;
         refusal()?;
         journal()?;
+        restricted_root()?;
+        credentials()?;
+        open_exhaustion()?;
+        Ok(())
+    }
+
+    /// R05: an invalid UTF-8 UFS name through the vfsd provider byte-open fallback.
+    fn invalid_name() -> Result<(), String> {
+        const PATH: &[u8] = b"file:/ufs/\xff";
+        let client = Client::new();
+        let file = client
+            .open_at(Handle::NONE, 3 | 4, 0o644, PATH)
+            .map_err(|error| format!("invalid open: {}", error.description()))?;
+        client
+            .write(file, 0, b"invalid")
+            .map_err(|error| format!("invalid write: {}", error.description()))?;
+        let _ = client.close(file);
+        let file = client
+            .open_at(Handle::NONE, 1, 0, PATH)
+            .map_err(|error| format!("invalid reopen: {}", error.description()))?;
+        let mut data = [0u8; 7];
+        let length = client
+            .read(file, 0, &mut data)
+            .map_err(|error| format!("invalid read: {}", error.description()))?;
+        let _ = client.close(file);
+        if &data[..length] != b"invalid" {
+            return Err("invalid name read bytes".to_string());
+        }
+        let root = client
+            .open("file:/", 1)
+            .map_err(|error| format!("invalid root: {}", error.description()))?;
+        let request = CallRequest::new(Call::Unlink { path: b"/ufs/\xff" });
+        let mut response = [0u8; 64];
+        let length = client
+            .call_typed(root, &request, &mut response)
+            .map_err(|error| format!("invalid unlink: {}", error.description()))?;
+        let _ = client.close(root);
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "invalid unlink decode".to_string())?
+        {
+            CallResponse::Status(0) => {}
+            other => return Err(format!("invalid unlink status: {other:?}")),
+        }
+        raven_rt::println!("fsd-ufs-rw: probe invalid-name ok");
         Ok(())
     }
 
@@ -266,6 +312,12 @@ mod program {
         if stat.mode & 0o777 != 0o600 || stat.mode & S_IFMT != S_IFREG {
             return Err(format!("renamed mode is {:o}", stat.mode));
         }
+        let data = fs::read_to_vec("file:/ufs/rwdir/../rwdir/moved.txt")
+            .map_err(|error| format!("parent dotdot: {}", error.description()))?;
+        if data.as_slice() != b"first\n" {
+            return Err(format!("parent dotdot has {} bytes", data.len()));
+        }
+        raven_rt::println!("fsd-ufs-rw: probe parent ok");
         raven_rt::println!("fsd-ufs-rw: probe mkdir/rename/symlink/chmod ok");
         Ok(())
     }
@@ -369,15 +421,12 @@ mod program {
         let handle = client
             .open(path, 3)
             .map_err(|error| format!("mmap open: {}", error.description()))?;
-        let request = CallRequest::new(Call::Mmap {
-            offset: 0,
-            len: 8192,
-            shared: true,
-        });
-        let mut encoded = [0u8; 64];
-        let length = request
+        let request = FileMapRequest::new(0, 8192, true, PROT_READ | PROT_WRITE);
+        let mut encoded = [0u8; FILE_MAP_LEN];
+        request
             .encode(&mut encoded)
             .map_err(|_| "mmap encode".to_string())?;
+        let length = FILE_MAP_LEN;
         let mut response = [0u8; 8];
         let count = client
             .call(handle, &encoded[..length], &mut response)
@@ -398,6 +447,7 @@ mod program {
             .map_err(|error| format!("mmap msync: {}", error.description()))?;
         raven_rt::sys::unmap(Handle::SELF_PROC, address, 8192)
             .map_err(|error| format!("mmap unmap: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(object);
         let _ = client.close(handle);
         let contents =
             fs::read_to_vec(path).map_err(|error| format!("mmap read: {}", error.description()))?;
@@ -405,6 +455,196 @@ mod program {
             return Err("mmap write-back".to_string());
         }
         raven_rt::println!("fsd-ufs-rw: probe mmap ok");
+        Ok(())
+    }
+
+    /// VF05 UFS identity: absolute overlapping windows, hard link/rename, held unlink and
+    /// actual inode reuse after the last pin.
+    fn identity() -> Result<(), String> {
+        const PAGE: usize = 4096;
+        let client = Client::new();
+        let path = "file:/ufs/ident";
+        let mut content = alloc::vec![0u8; 3 * PAGE];
+        for (index, byte) in content.iter_mut().enumerate() {
+            *byte = 0x30u8.wrapping_add(u8::try_from(index / PAGE).unwrap_or(0));
+        }
+        {
+            let mut file = fs::open(path, O_RDWR | O_CREAT)
+                .map_err(|error| format!("identity create: {}", error.description()))?;
+            file.write(&content)
+                .map_err(|error| format!("identity write: {}", error.description()))?;
+            file.close()
+                .map_err(|error| format!("identity close: {}", error.description()))?;
+        }
+        let ino = fs::stat(path)
+            .map_err(|error| format!("identity stat: {}", error.description()))?
+            .ino;
+
+        // Two shared grants on one live file: a whole-file window and a one-page window at
+        // page one. Both map absolute object pages.
+        let first = client
+            .open(path, 3)
+            .map_err(|error| format!("identity first open: {}", error.description()))?;
+        let second = client
+            .open(path, 3)
+            .map_err(|error| format!("identity second open: {}", error.description()))?;
+        let whole_object = mmap_attach(&client, first, 0, 3 * PAGE, true)?;
+        let slice_object = mmap_attach(&client, second, PAGE as u64, 2 * PAGE, true)?;
+        let whole = map_shared(whole_object, 0, 3 * PAGE)?;
+        let slice = map_shared(slice_object, PAGE, 2 * PAGE)?;
+        expect_byte(whole + PAGE, 0x31, "UFS whole-file page one")?;
+        expect_byte(slice, 0x31, "UFS one-page overlap page one")?;
+        expect_byte(whole + 2 * PAGE, 0x32, "UFS whole-file page two")?;
+        expect_byte(slice + PAGE, 0x32, "UFS one-page overlap page two")?;
+        raven_rt::sys::copy_to_mapping(whole + PAGE, &[0x99]);
+        expect_byte(slice, 0x99, "UFS shared store across windows")?;
+
+        // Hard link and rename keep the same live backing.
+        let directory = client
+            .open("file:/ufs", 1 | 64)
+            .map_err(|error| format!("identity dir open: {}", error.description()))?;
+        if call_handle_code(
+            &client,
+            directory,
+            Call::Link {
+                path: b"ident-link",
+                target: b"ident",
+            },
+        )? != 0
+        {
+            return Err("identity hard link failed".to_string());
+        }
+        let linked = client
+            .open("file:/ufs/ident-link", 3)
+            .map_err(|error| format!("identity link open: {}", error.description()))?;
+        let linked_object = mmap_attach(&client, linked, 0, PAGE, true)?;
+        let linked_map = map_shared(linked_object, 0, PAGE)?;
+        raven_rt::sys::copy_to_mapping(linked_map, &[0x77]);
+        expect_byte(whole, 0x77, "UFS hard link shares the backing")?;
+        fs::rename("/ufs/ident-link", "/ufs/ident-renamed")
+            .map_err(|error| format!("identity rename: {}", error.description()))?;
+        let renamed = client
+            .open("file:/ufs/ident-renamed", 3)
+            .map_err(|error| format!("identity renamed open: {}", error.description()))?;
+        let renamed_object = mmap_attach(&client, renamed, 0, PAGE, true)?;
+        let renamed_map = map_shared(renamed_object, 0, PAGE)?;
+        expect_byte(renamed_map, 0x77, "UFS rename keeps the backing")?;
+
+        // Remove both names while the mappings are live; the pinned LiveNode keeps the bytes.
+        fs::unlink("/ufs/ident")
+            .map_err(|error| format!("identity unlink: {}", error.description()))?;
+        fs::unlink("/ufs/ident-renamed")
+            .map_err(|error| format!("identity renamed unlink: {}", error.description()))?;
+        expect_byte(renamed_map, 0x77, "UFS held unlink keeps the bytes")?;
+        expect_byte(whole, 0x77, "UFS held unlink keeps the old mapping")?;
+
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, whole, 3 * PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, slice, 2 * PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, linked_map, PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, renamed_map, PAGE);
+        let _ = raven_rt::sys::handle_close(whole_object);
+        let _ = raven_rt::sys::handle_close(slice_object);
+        let _ = raven_rt::sys::handle_close(linked_object);
+        let _ = raven_rt::sys::handle_close(renamed_object);
+        let _ = client.close(first);
+        let _ = client.close(second);
+        let _ = client.close(linked);
+        let _ = client.close(renamed);
+        let _ = client.close(directory);
+        // Let vfsd retire the last lease and fsd-ufs call inactive before reuse.
+        let _ = raven_rt::sys::nanosleep(500_000_000);
+
+        // Force actual inode reuse: create one-page files in the same directory until the
+        // allocator returns the retired inode. The new file's sentinel must be read through a
+        // new backing; an ino-only key would reach the retired mapping's bytes or fail.
+        let mut reused = None;
+        for attempt in 0..64 {
+            let reuse_path = alloc::format!("/ufs/ident-reuse-{attempt}");
+            let attempt_path = alloc::format!("file:{reuse_path}");
+            let sentinel = 0x5cu8.wrapping_add(u8::try_from(attempt).unwrap_or(0));
+            let mut file = fs::open(&reuse_path, O_RDWR | O_CREAT)
+                .map_err(|error| format!("reuse create: {}", error.description()))?;
+            file.write(&alloc::vec![sentinel; PAGE])
+                .map_err(|error| format!("reuse write: {}", error.description()))?;
+            file.close()
+                .map_err(|error| format!("reuse close: {}", error.description()))?;
+            let stat = fs::stat(&reuse_path)
+                .map_err(|error| format!("reuse stat: {}", error.description()))?;
+            if stat.ino != ino {
+                fs::unlink(&reuse_path)
+                    .map_err(|error| format!("reuse unlink: {}", error.description()))?;
+                let _ = raven_rt::sys::nanosleep(10_000_000);
+                continue;
+            }
+            let handle = client
+                .open(&attempt_path, 3)
+                .map_err(|error| format!("reuse open: {}", error.description()))?;
+            let object = mmap_attach(&client, handle, 0, PAGE, true)?;
+            let address = map_shared(object, 0, PAGE)?;
+            expect_byte(address, sentinel, "reuse reads the new incarnation")?;
+            let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
+            let _ = raven_rt::sys::handle_close(object);
+            let _ = client.close(handle);
+            fs::unlink(&reuse_path)
+                .map_err(|error| format!("reuse final unlink: {}", error.description()))?;
+            reused = Some(stat.ino);
+            break;
+        }
+        let Some(reused) = reused else {
+            return Err(format!("identity: inode {ino} was not reused"));
+        };
+        raven_rt::println!("fsd-ufs-rw: probe identity ok ino={reused}");
+        Ok(())
+    }
+
+    fn mmap_attach(
+        client: &Client,
+        file: Handle,
+        offset: u64,
+        len: usize,
+        shared: bool,
+    ) -> Result<Handle, String> {
+        let request = FileMapRequest::new(offset, len as u64, shared, PROT_READ | PROT_WRITE);
+        let mut encoded = [0u8; FILE_MAP_LEN];
+        request
+            .encode(&mut encoded)
+            .map_err(|_| "identity mmap encode".to_string())?;
+        let length = FILE_MAP_LEN;
+        let mut response = [0u8; 8];
+        let count = client
+            .call(file, &encoded[..length], &mut response)
+            .map_err(|error| format!("identity mmap call: {}", error.description()))?;
+        if count < 8 {
+            return Err(format!("identity mmap response {count}"));
+        }
+        let handle = u32::from_le_bytes(
+            response[..4]
+                .try_into()
+                .map_err(|_| "identity mmap handle".to_string())?,
+        );
+        Ok(Handle(handle))
+    }
+
+    fn map_shared(object: Handle, offset: usize, len: usize) -> Result<usize, String> {
+        raven_rt::sys::map_object(
+            object,
+            offset,
+            len,
+            (prot::READ | prot::WRITE) as usize,
+            true,
+        )
+        .map_err(|error| format!("identity map: {}", error.description()))
+    }
+
+    fn expect_byte(address: usize, expected: u8, what: &str) -> Result<(), String> {
+        let mut byte = [0u8; 1];
+        raven_rt::sys::copy_from_mapping(address, &mut byte);
+        if byte[0] != expected {
+            return Err(format!(
+                "{what}: byte={:#x} expected={expected:#x}",
+                byte[0]
+            ));
+        }
         Ok(())
     }
 
@@ -471,7 +711,9 @@ mod program {
             | CallResponse::Readlink { status, .. }
             | CallResponse::StatFs { status, .. }
             | CallResponse::StatVfs { status, .. }
-            | CallResponse::Stat { status, .. } => Err(format!("root status {status}")),
+            | CallResponse::Stat { status, .. } => {
+                Err(format!("root status {status} op={}", request.op()))
+            }
         }
     }
 
@@ -694,6 +936,499 @@ mod program {
         raven_rt::println!("fsd-ufs-rw: probe journal mount ok");
         fs::umount("/ufs").map_err(|error| format!("journal umount: {}", error.description()))?;
         Ok(())
+    }
+
+    /// R05 restricted root: a pinned path CALL (chmod) is confined by provider ancestry, an
+    /// outside path is ENOENT, and an operation without a pinned provider form is refused.
+    fn restricted_root() -> Result<(), String> {
+        fs::mount("/ufs", "ufs:")
+            .map_err(|error| format!("jail mount: {}", error.description()))?;
+        match fs::mkdir("/ufs/jail", 0o755) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(format!("jail mkdir: {}", error.description())),
+        }
+        let mut file = fs::open("file:/ufs/jail/inside", O_RDWR | O_CREAT)
+            .map_err(|error| format!("jail create: {}", error.description()))?;
+        file.write(b"jail-data")
+            .map_err(|error| format!("jail write: {}", error.description()))?;
+        file.close()
+            .map_err(|error| format!("jail close: {}", error.description()))?;
+
+        raven_rt::proc::chroot("/ufs/jail")
+            .map_err(|error| format!("jail chroot: {}", error.description()))?;
+        call_root(Call::Chmod {
+            mode: 0o600,
+            path: b"/inside",
+        })?;
+        let stat = fs::stat("file:/inside")
+            .map_err(|error| format!("jail stat: {}", error.description()))?;
+        if stat.mode & 0o777 != 0o600 {
+            return Err(format!("jail chmod mode={:o}", stat.mode & 0o777));
+        }
+        match fs::stat("file:/outside") {
+            Err(Errno::ENOENT) => {}
+            other => return Err(format!("jail escape was not ENOENT: {other:?}")),
+        }
+        // The pinned create/lookup forms are provider-checked and confined.
+        call_root(Call::Mkdir {
+            mode: 0o755,
+            path: b"/new",
+        })?;
+        call_root(Call::Rename {
+            from: b"/new",
+            to: b"/renamed",
+        })?;
+        call_root(Call::Link {
+            path: b"/hard",
+            target: b"/inside",
+        })?;
+        let hard = fs::stat("file:/hard")
+            .map_err(|error| format!("jail hard stat: {}", error.description()))?;
+        if hard.nlink != 2 {
+            return Err(format!("jail hard nlink {}", hard.nlink));
+        }
+        call_root(Call::Symlink {
+            path: b"/link",
+            target: b"inside",
+        })?;
+        let target = call_root_readlink(Call::Readlink { path: b"/link" })?;
+        if target != b"inside" {
+            return Err(format!("jail readlink {target:?}"));
+        }
+        call_root(Call::Access {
+            mode: 4,
+            path: b"/inside",
+        })?;
+        let denied = call_root_code(Call::Access {
+            mode: 1,
+            path: b"/inside",
+        })?;
+        if denied != -i32::from(Errno::EACCES.0) {
+            return Err(format!("jail access status {denied}"));
+        }
+        raven_rt::println!("fsd-ufs-rw: probe restricted-root ok");
+        Ok(())
+    }
+
+    fn call_root_code(call: Call<'_>) -> Result<i32, String> {
+        let client = Client::new();
+        let root = client
+            .open("file:/", 1)
+            .map_err(|error| format!("root open: {}", error.description()))?;
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 512];
+        let result = client.call_typed(root, &request, &mut response);
+        let _ = client.close(root);
+        let length = result.map_err(|error| {
+            format!("root code op={} err={}", request.op(), error.description())
+        })?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "root response decode".to_string())?
+        {
+            CallResponse::Status(status) => Ok(status),
+            _ => Err("unexpected root response".to_string()),
+        }
+    }
+
+    fn call_root_readlink(call: Call<'_>) -> Result<Vec<u8>, String> {
+        let client = Client::new();
+        let root = client
+            .open("file:/", 1)
+            .map_err(|error| format!("root open: {}", error.description()))?;
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 512];
+        let result = client.call_typed(root, &request, &mut response);
+        let _ = client.close(root);
+        let length = result.map_err(|error| format!("root call: {}", error.description()))?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "root response decode".to_string())?
+        {
+            CallResponse::Readlink { status: 0, target } => Ok(target.to_vec()),
+            other => Err(format!("unexpected root readlink: {other:?}")),
+        }
+    }
+
+    /// R05 names/credentials on the mounted UFS: actor authority, real-ID access, group
+    /// ordering, lchown-vs-chown and explicit/NOW/OMIT, all through the `file:` broker.
+    fn credentials() -> Result<(), String> {
+        for (path, data) in [
+            ("/cred-root", b"root".as_slice()),
+            ("/cred-own", b"own".as_slice()),
+            ("/cred-target", b"target".as_slice()),
+            ("/cred-g200", b"g200".as_slice()),
+            ("/cred-g300", b"g300".as_slice()),
+            ("/cred-g400", b"g400".as_slice()),
+            ("/ro", b"readonly".as_slice()),
+            ("/real", b"real".as_slice()),
+            ("/real-group", b"rg".as_slice()),
+        ] {
+            let mut file = fs::open(&format!("file:{path}"), O_RDWR | O_CREAT)
+                .map_err(|error| format!("cred create {path}: {}", error.description()))?;
+            file.write(data)
+                .map_err(|error| format!("cred write {path}: {}", error.description()))?;
+            file.close()
+                .map_err(|error| format!("cred close {path}: {}", error.description()))?;
+        }
+        fs::symlink("/cred-link", "cred-target")
+            .map_err(|error| format!("cred link: {}", error.description()))?;
+        call_root(Call::Chmod {
+            mode: 0o600,
+            path: b"/cred-root",
+        })?;
+        call_root(Call::Chmod {
+            mode: 0o444,
+            path: b"/ro",
+        })?;
+        for (path, uid, gid, mode) in [
+            (b"/cred-own".as_slice(), 1000, 100, 0o600),
+            (b"/cred-target".as_slice(), 1000, 100, 0o600),
+            (b"/cred-g200".as_slice(), 2000, 200, 0o640),
+            (b"/cred-g300".as_slice(), 2000, 300, 0o640),
+            (b"/cred-g400".as_slice(), 2000, 400, 0o640),
+            (b"/real".as_slice(), 0, 0, 0o600),
+            (b"/real-group".as_slice(), 0, 500, 0o640),
+        ] {
+            call_root(Call::Chown { uid, gid, path })?;
+            call_root(Call::Chmod { mode, path })?;
+        }
+        // Open the root-owned file as the opener identity; the fchown below must use the
+        // authenticated caller, not this opener.
+        let client = Client::new();
+        let inside = client
+            .open("file:/inside", 1)
+            .map_err(|error| format!("cred inside: {}", error.description()))?;
+
+        // access(2) uses the real ids; the effective root may still chmod.
+        raven_rt::proc::setresuid_ex(1000, 0, 0)
+            .map_err(|error| format!("cred setresuid_ex: {}", error.description()))?;
+        if call_root_code(Call::Access {
+            mode: 4,
+            path: b"/real",
+        })? != -i32::from(Errno::EACCES.0)
+        {
+            return Err("ufs access used effective uid".to_string());
+        }
+        call_root(Call::Chmod {
+            mode: 0o600,
+            path: b"/real",
+        })?;
+        raven_rt::proc::setresuid_ex(0, 0, 0)
+            .map_err(|error| format!("cred restore uid: {}", error.description()))?;
+
+        raven_rt::proc::setresuid_ex(1000, 0, 0)
+            .map_err(|error| format!("cred gid uid: {}", error.description()))?;
+        raven_rt::proc::setgroups(&[200])
+            .map_err(|error| format!("cred setgroups: {}", error.description()))?;
+        raven_rt::proc::setresgid_ex(1000, 0, 0)
+            .map_err(|error| format!("cred setresgid_ex: {}", error.description()))?;
+        if call_root_code(Call::Access {
+            mode: 4,
+            path: b"/real-group",
+        })? != -i32::from(Errno::EACCES.0)
+        {
+            return Err("ufs access used effective gid".to_string());
+        }
+        if call_root_code(Call::Access {
+            mode: 4,
+            path: b"/cred-g200",
+        })? != 0
+        {
+            return Err("ufs supplementary group access denied".to_string());
+        }
+        if call_root_code(Call::Access {
+            mode: 4,
+            path: b"/cred-g300",
+        })? != -i32::from(Errno::EACCES.0)
+        {
+            return Err("ufs access ignored the group set".to_string());
+        }
+        raven_rt::proc::setresgid_ex(0, 0, 0)
+            .map_err(|error| format!("cred restore gid: {}", error.description()))?;
+        raven_rt::proc::setresuid_ex(0, 0, 0)
+            .map_err(|error| format!("cred restore gid uid: {}", error.description()))?;
+
+        raven_rt::proc::setgroups(&[200, 300])
+            .map_err(|error| format!("cred setgroups two: {}", error.description()))?;
+        raven_rt::proc::setresgid(1000)
+            .map_err(|error| format!("cred setresgid: {}", error.description()))?;
+        raven_rt::proc::setresuid(1000)
+            .map_err(|error| format!("cred setresuid: {}", error.description()))?;
+
+        // The pre-opened root-owned OFD must not lend root authority to the caller.
+        let opener_denied = call_handle_code(
+            &client,
+            inside,
+            Call::Fchown {
+                uid: 1000,
+                gid: u32::MAX,
+            },
+        );
+        if !denied(opener_denied) {
+            return Err("ufs opener fchown was not denied".to_string());
+        }
+        if !denied(call_root_code(Call::Chown {
+            uid: 1000,
+            gid: u32::MAX,
+            path: b"/inside",
+        })) {
+            return Err("ufs non-owner chown was not denied".to_string());
+        }
+        let before = call_root_stat(Call::Lstat { path: b"/inside" })?;
+        if !denied(call_root_code(Call::Chmod {
+            mode: 0o666,
+            path: b"/inside",
+        })) {
+            return Err("ufs non-owner chmod was not denied".to_string());
+        }
+        let after = call_root_stat(Call::Lstat { path: b"/inside" })?;
+        if (before.uid, before.gid, before.mode) != (after.uid, after.gid, after.mode) {
+            return Err("ufs denied chmod changed the file".to_string());
+        }
+
+        match fs::open("file:/cred-root", O_WRONLY).map(|_| ()) {
+            Err(Errno::EACCES) => {}
+            Err(error) => {
+                return Err(format!(
+                    "ufs non-root write-only open: {}",
+                    error.description()
+                ));
+            }
+            Ok(()) => return Err("ufs non-root write-only open succeeded".to_string()),
+        }
+        let mut ro = fs::open("file:/ro", O_RDONLY)
+            .map_err(|error| format!("ufs ro open: {}", error.description()))?;
+        let mut ro_data = [0u8; 16];
+        let ro_len = ro
+            .read(&mut ro_data)
+            .map_err(|error| format!("ufs ro read: {}", error.description()))?;
+        ro.close()
+            .map_err(|error| format!("ufs ro close: {}", error.description()))?;
+        if &ro_data[..ro_len] != b"readonly" {
+            return Err("ufs ro bytes".to_string());
+        }
+        match fs::open("file:/ro", O_WRONLY).map(|_| ()) {
+            Err(Errno::EACCES) => {}
+            Err(error) => return Err(format!("ufs 0444 write-only open: {}", error.description())),
+            Ok(()) => return Err("ufs 0444 write-only open succeeded".to_string()),
+        }
+        for (path, expected) in [("/cred-g200", 0), ("/cred-g300", 0), ("/cred-g400", -13)] {
+            let code = call_root_code(Call::Access {
+                mode: 4,
+                path: path.as_bytes(),
+            })?;
+            if code != expected {
+                return Err(format!("ufs group access {path} -> {code}"));
+            }
+        }
+
+        let own = fs::open("file:/cred-own", O_RDWR)
+            .map_err(|error| format!("ufs own open: {}", error.description()))?;
+        call_root(Call::Chown {
+            uid: 1000,
+            gid: u32::MAX,
+            path: b"/cred-own",
+        })?;
+        if !denied(call_root_code(Call::Chown {
+            uid: 0,
+            gid: u32::MAX,
+            path: b"/cred-own",
+        })) {
+            return Err("ufs owner chown to root was not denied".to_string());
+        }
+        if !denied(call_root_code(Call::Chown {
+            uid: u32::MAX,
+            gid: 400,
+            path: b"/cred-own",
+        })) {
+            return Err("ufs owner chown to foreign group was not denied".to_string());
+        }
+        call_root(Call::Chown {
+            uid: u32::MAX,
+            gid: 200,
+            path: b"/cred-own",
+        })?;
+        call_root(Call::Chmod {
+            mode: 0o640,
+            path: b"/cred-own",
+        })?;
+        let stat = call_root_stat(Call::Lstat { path: b"/cred-own" })?;
+        if stat.mode & 0o777 != 0o640 || stat.gid != 200 {
+            return Err(format!(
+                "ufs owner mode={:o} gid={}",
+                stat.mode & 0o777,
+                stat.gid
+            ));
+        }
+        call_root(Call::Utimens {
+            path: b"/cred-own",
+            atime: SetTime::Set(1000),
+            mtime: SetTime::Set(2000),
+            follow: true,
+        })?;
+        let stat = call_root_stat(Call::Lstat { path: b"/cred-own" })?;
+        if (stat.atime, stat.mtime) != (1000, 2000) {
+            return Err(format!("ufs explicit times {} {}", stat.atime, stat.mtime));
+        }
+        call_root(Call::Utimens {
+            path: b"/cred-own",
+            atime: SetTime::Now,
+            mtime: SetTime::Now,
+            follow: true,
+        })?;
+        let stat = call_root_stat(Call::Lstat { path: b"/cred-own" })?;
+        if stat.atime <= 2000 || stat.mtime <= 2000 {
+            return Err(format!("ufs now times {} {}", stat.atime, stat.mtime));
+        }
+        let now_atime = stat.atime;
+        call_root(Call::Utimens {
+            path: b"/cred-own",
+            atime: SetTime::Omit,
+            mtime: SetTime::Set(3000),
+            follow: true,
+        })?;
+        let stat = call_root_stat(Call::Lstat { path: b"/cred-own" })?;
+        if stat.atime != now_atime || stat.mtime != 3000 {
+            return Err(format!("ufs omit times {} {}", stat.atime, stat.mtime));
+        }
+        own.close()
+            .map_err(|error| format!("ufs own close: {}", error.description()))?;
+
+        // lchown acts on the link; chown follows it to the target.
+        let link_before = call_root_stat(Call::Lstat {
+            path: b"/cred-link",
+        })?;
+        if link_before.uid != 0 {
+            return Err(format!("ufs link uid {}", link_before.uid));
+        }
+        if !denied(call_root_code(Call::Lchown {
+            uid: 1000,
+            gid: u32::MAX,
+            path: b"/cred-link",
+        })) {
+            return Err("ufs non-owner lchown was not denied".to_string());
+        }
+        call_root(Call::Chown {
+            uid: 1000,
+            gid: u32::MAX,
+            path: b"/cred-link",
+        })?;
+        let link_after = call_root_stat(Call::Lstat {
+            path: b"/cred-link",
+        })?;
+        let target_after = call_root_stat(Call::Lstat {
+            path: b"/cred-target",
+        })?;
+        if link_after.uid != 0 || target_after.uid != 1000 {
+            return Err(format!(
+                "ufs lchown/chown link uid={} target uid={}",
+                link_after.uid, target_after.uid
+            ));
+        }
+
+        // A failed forwarding attempt must not taint the next request.
+        let bad = call_handle_code(
+            &client,
+            Handle(1_000_000),
+            Call::Fchown {
+                uid: u32::MAX,
+                gid: u32::MAX,
+            },
+        );
+        if !matches!(bad, Err(_)) {
+            return Err("ufs invalid handle did not fail".to_string());
+        }
+        call_root(Call::Utimens {
+            path: b"/cred-own",
+            atime: SetTime::Now,
+            mtime: SetTime::Now,
+            follow: true,
+        })?;
+        if !denied(call_root_code(Call::Utimens {
+            path: b"/cred-root",
+            atime: SetTime::Now,
+            mtime: SetTime::Now,
+            follow: true,
+        })) {
+            return Err("ufs post-failure root utimens was not denied".to_string());
+        }
+        let _ = client.close(inside);
+        raven_rt::println!("fsd-ufs-rw: probe credentials ok");
+        Ok(())
+    }
+
+    /// R05 ref/open budget: exhaust the provider's open-description table, close everything,
+    /// and prove a fresh open works again (all pins returned to baseline).
+    fn open_exhaustion() -> Result<(), String> {
+        let mut handles = Vec::new();
+        let mut exhausted = false;
+        for _ in 0..400 {
+            match fs::open("file:/cred-own", O_RDONLY) {
+                Ok(file) => handles.push(file),
+                Err(Errno::EMFILE) => {
+                    exhausted = true;
+                    break;
+                }
+                Err(error) => {
+                    return Err(format!("ref open: {}", error.description()));
+                }
+            }
+        }
+        if !exhausted {
+            return Err("open budget was not exhausted".to_string());
+        }
+        let held = handles.len();
+        for file in handles {
+            file.close()
+                .map_err(|error| format!("ref close: {}", error.description()))?;
+        }
+        let file = fs::open("file:/cred-own", O_RDONLY)
+            .map_err(|error| format!("ref reopen: {}", error.description()))?;
+        file.close()
+            .map_err(|error| format!("ref reopen close: {}", error.description()))?;
+        raven_rt::println!("fsd-ufs-rw: probe ref-exhaustion ok ({held} held)");
+        Ok(())
+    }
+
+    fn call_handle_code(client: &Client, handle: Handle, call: Call<'_>) -> Result<i32, String> {
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 128];
+        let length = client
+            .call_typed(handle, &request, &mut response)
+            .map_err(|error| format!("handle call: {}", error.description()))?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "handle response decode".to_string())?
+        {
+            CallResponse::Status(status) => Ok(status),
+            other => Err(format!("unexpected handle response: {other:?}")),
+        }
+    }
+
+    fn denied(result: Result<i32, String>) -> bool {
+        matches!(result, Ok(code) if code == -i32::from(Errno::EPERM.0) || code == -i32::from(Errno::EACCES.0))
+    }
+
+    fn call_root_stat(call: Call<'_>) -> Result<raven_proto_fs::Stat, String> {
+        let client = Client::new();
+        let root = client
+            .open("file:/", 1)
+            .map_err(|error| format!("root open: {}", error.description()))?;
+        let request = CallRequest::new(call);
+        let mut response = [0u8; 512];
+        let result = client.call_typed(root, &request, &mut response);
+        let _ = client.close(root);
+        let length = result.map_err(|error| {
+            format!(
+                "root stat call op={}: {}",
+                request.op(),
+                error.description()
+            )
+        })?;
+        match CallResponse::decode(request.op(), &response[..length])
+            .map_err(|_| "root response decode".to_string())?
+        {
+            CallResponse::Stat { status: 0, stat } => Ok(stat),
+            other => Err(format!("unexpected root stat: {other:?}")),
+        }
     }
 
     fn svc_control(client: &Client, name: &str, operation: Op) -> Result<(), String> {

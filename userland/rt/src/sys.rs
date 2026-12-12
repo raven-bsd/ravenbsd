@@ -590,6 +590,31 @@ pub fn proc_terminate(process: Handle, code: i32) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// Raw `proc_fork(src, flags) -> child handle` selector.
+///
+/// The child has no thread until `THREAD_CREATE`; the caller receives a process handle.
+pub const PROC_FORK: usize = 0x39;
+
+/// Clone `source` into a child process and return its handle.
+pub fn proc_fork(source: Handle) -> Result<Handle, Errno> {
+    // SAFETY: PROC_FORK takes scalar arguments only; v1 accepts zero flags.
+    handle_from_ret(unsafe { syscall2(PROC_FORK, source.0 as usize, 0) })
+}
+
+/// Block until `process` exits and return its raw exit code; requires a process handle.
+pub fn proc_wait(process: Handle) -> Result<i32, Errno> {
+    let mut code = 0i32;
+    // SAFETY: PROC_WAIT takes a process handle and a writable i32 owned by the caller.
+    checked(unsafe {
+        syscall2(
+            Syscall::PROC_WAIT as usize,
+            process.0 as usize,
+            &mut code as *mut i32 as usize,
+        )
+    })?;
+    Ok(code)
+}
+
 /// Duplicate a handle with an intersected rights mask.
 pub fn handle_dup(handle: Handle, rights: Rights) -> Result<Handle, Errno> {
     // SAFETY: HANDLE_DUP takes a scalar handle and rights mask.
@@ -910,6 +935,13 @@ pub fn dup(handle: Handle, rights: u32) -> Result<Handle, Errno> {
     handle_from_ret(unsafe { syscall2(Syscall::DUP as usize, handle.0 as usize, rights as usize) })
 }
 
+/// The kernel-assigned provider instance for a scheme file or server handle.
+pub fn scheme_info(handle: Handle) -> Result<u64, Errno> {
+    // SAFETY: SCHEME_INFO takes the scalar handle and no pointer.
+    checked(unsafe { syscall2(Syscall::SCHEME_INFO as usize, handle.0 as usize, 0) })
+        .map(|value| value as u64)
+}
+
 /// Read the 64-byte `FSTAT` record into `out`.
 pub fn fstat(handle: Handle, out: &mut [u8; 64]) -> Result<(), Errno> {
     // SAFETY: FSTAT writes at most 64 bytes into the valid output record.
@@ -1041,10 +1073,53 @@ pub fn thread_exit(code: i32) -> ! {
     }
 }
 
+/// Create an anonymous memory object.
+pub fn memobj_create(len: usize) -> Result<Handle, Errno> {
+    // SAFETY: MEMOBJ_CREATE takes scalar arguments only; zero flags request a plain object.
+    handle_from_ret(unsafe { syscall2(Syscall::MEMOBJ_CREATE as usize, len, 0) })
+}
+
 /// Create a pager-backed memory object; the caller becomes its pager.
 pub fn memobj_create_pager(len: usize) -> Result<Handle, Errno> {
     // SAFETY: MEMOBJ_CREATE takes scalar arguments only.
     handle_from_ret(unsafe { syscall2(Syscall::MEMOBJ_CREATE as usize, len, memobj::PAGER) })
+}
+
+/// Raw pager release-descriptor selector (reserved `0x100..` pager range).
+///
+/// This is not a `raven-abi` `Syscall` variant; the kernel dispatches it before the enum.
+pub const PAGER_DESCRIBE: usize = 0x103;
+
+/// The exact provider lease the kernel releases at a pager object's last client reference.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagerRelease {
+    /// Registered provider instance.
+    pub provider: u64,
+    /// Provider-local inode.
+    pub ino: u64,
+    /// Nonzero incarnation.
+    pub incarnation: u64,
+    /// Live backing identity.
+    pub backing: u64,
+    /// Published content sequence.
+    pub seq: u64,
+    /// Exact lease token.
+    pub token: u64,
+}
+
+/// Attach the release descriptor to a pager object owned by the caller.
+pub fn pager_describe(object: Handle, release: &PagerRelease) -> Result<(), Errno> {
+    // SAFETY: the kernel copies exactly `size_of::<PagerRelease>()` bytes from the live record.
+    checked(unsafe {
+        syscall3(
+            PAGER_DESCRIBE,
+            object.0 as usize,
+            release as *const PagerRelease as usize,
+            core::mem::size_of::<PagerRelease>(),
+        )
+    })
+    .map(|_| ())
 }
 
 /// Supply one page to a pager-backed object owned by the caller.
@@ -1082,6 +1157,52 @@ pub fn map_object(
             map::pack(protection, if shared { map::SHARED } else { 0 }),
         )
     })
+}
+
+/// Install a signal disposition through the C19 raw `SIGACTION` request.
+pub fn sigaction(signo: u32, action: &raven_abi::signal::SigAction) -> Result<(), Errno> {
+    // SAFETY: SIGACTION copies exactly the 40-byte request behind the valid reference.
+    checked(unsafe {
+        syscall3(
+            raven_abi::syscall::SIGACTION,
+            signo as usize,
+            action as *const raven_abi::signal::SigAction as usize,
+            0,
+        )
+    })
+    .map(|_| ())
+}
+
+/// Read `si_code` from the C19 `siginfo_t` address a signal handler receives.
+///
+/// The address is the second handler argument. Zero returns zero; a non-zero address is the
+/// kernel's live siginfo record, whose `si_code` is the little-endian i32 at byte offset 8.
+pub fn siginfo_code(info: usize) -> i32 {
+    if info == 0 {
+        return 0;
+    }
+    // SAFETY: the kernel passes the live C19 siginfo record as the handler's second argument.
+    unsafe { core::ptr::read_unaligned((info.saturating_add(8)) as *const i32) }
+}
+
+/// Change the protection of a mapping the caller owns.
+pub fn protect(
+    process: Handle,
+    address: usize,
+    len: usize,
+    protection: usize,
+) -> Result<(), Errno> {
+    // SAFETY: PROTECT takes scalar arguments only; the kernel validates the range and ceiling.
+    checked(unsafe {
+        syscall4(
+            Syscall::PROTECT as usize,
+            process.0 as usize,
+            address,
+            len,
+            protection,
+        )
+    })
+    .map(|_| ())
 }
 
 /// Copy bytes out of a mapping the caller owns.

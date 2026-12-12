@@ -54,11 +54,13 @@ fn fault_kinds_decode_and_reject() {
         (4, FaultKind::Illegal),
         (5, FaultKind::Misalign),
         (6, FaultKind::Breakpoint),
+        (7, FaultKind::PageBusAddr),
+        (8, FaultKind::PageBusObj),
     ] {
         assert_eq!(FaultKind::from_u32(value), Some(kind));
     }
     assert_eq!(FaultKind::from_u32(0), None);
-    assert_eq!(FaultKind::from_u32(7), None);
+    assert_eq!(FaultKind::from_u32(9), None);
 }
 
 #[test]

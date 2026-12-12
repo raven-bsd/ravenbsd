@@ -19,6 +19,7 @@ pub mod dtrace;
 pub mod duplex;
 pub mod event;
 pub mod exec;
+pub mod file_backing;
 pub mod futex;
 pub mod handle_xfer;
 /// Scheme IPC (`0x60..0x69`) is shared by x86-64 and aarch64.
@@ -28,6 +29,7 @@ pub mod klog;
 /// Linux-personality trap routing to the per-process userspace handler (S41).
 pub mod linux;
 pub mod memory_ctl;
+mod path_ctl;
 pub mod pipe;
 pub mod priority;
 pub mod process_ctl;
@@ -125,6 +127,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::syscall::PROC_CHROOT {
         return process_ctl::chroot(frame);
     }
+    if number == raven_abi::syscall::VFS_PATH_CTL {
+        return path_ctl::dispatch(frame);
+    }
     if number == ipc::PREAD {
         return ipc::pread(frame);
     }
@@ -133,6 +138,12 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     if number == ipc::SEEK {
         return ipc::seek(frame);
+    }
+    if number == ipc::OPEN_NODE {
+        return ipc::open_node_syscall(frame);
+    }
+    if number == ipc::OPEN_BYTES {
+        return ipc::open_bytes_syscall(frame);
     }
     if number == raven_abi::syscall::MSYNC {
         return memory_ctl::msync(frame);
@@ -368,6 +379,14 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::syscall::DMA_SYNC {
         return crate::driver::dma_sync(frame);
     }
+    // R06: raw 0x101 provider-owned file backing control (reserved `0x100..` pager range).
+    if number == file_backing::FILE_BACKING_CTL {
+        return file_backing::dispatch(frame);
+    }
+    // R06: raw 0x100 pager release descriptor (reserved `0x100..` pager range).
+    if number == memory_ctl::PAGER_DESCRIBE {
+        return memory_ctl::pager_describe(frame);
+    }
     match Syscall::from_usize(number) {
         // EXIT is process-wide: every thread of the process terminates.
         Some(Syscall::EXIT) => {
@@ -416,6 +435,7 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
             | Syscall::CLOSE
             | Syscall::DUP
             | Syscall::FSTAT
+            | Syscall::SCHEME_INFO
             | Syscall::CALL
             | Syscall::RECV
             | Syscall::SEND),

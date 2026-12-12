@@ -23,6 +23,8 @@ pub enum Action {
     ListJson,
     /// List POSIX process fields from the kernel registry.
     Posix,
+    /// List the POSIX process fields plus the kernel diagnostic words.
+    PosixDiag,
     /// Check the `svc:` server against the kernel.
     Selftest,
 }
@@ -33,7 +35,7 @@ pub struct UsageError;
 
 impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("usage: ps [--json] | ps --selftest")
+        formatter.write_str("usage: ps [--json] | ps -e [--diag] | ps --selftest")
     }
 }
 
@@ -64,6 +66,7 @@ pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, Usa
     let mut json = false;
     let mut selftest = false;
     let mut posix = false;
+    let mut diag = false;
     let mut services = false;
     let mut ended = false;
     for argument in args {
@@ -72,16 +75,19 @@ pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, Usa
         }
         match argument {
             "--" => ended = true,
-            "--json" if !json && !selftest && !posix && !services => json = true,
-            "--selftest" if !selftest && !json && !posix && !services => selftest = true,
-            "-e" | "--all" | "--posix" if !posix && !json && !selftest && !services => {
+            "--json" if !json && !selftest && !posix && !diag && !services => json = true,
+            "--selftest" if !selftest && !json && !posix && !diag && !services => selftest = true,
+            "-e" | "--all" | "--posix" if !posix && !diag && !json && !selftest && !services => {
                 posix = true;
             }
-            "--services" if !services && !json && !selftest && !posix => services = true,
+            "--diag" if !diag && !json && !selftest && !services => diag = true,
+            "--services" if !services && !json && !selftest && !posix && !diag => services = true,
             _ => return Err(UsageError),
         }
     }
-    Ok(if posix {
+    Ok(if diag {
+        Action::PosixDiag
+    } else if posix {
         Action::Posix
     } else if json {
         Action::ListJson

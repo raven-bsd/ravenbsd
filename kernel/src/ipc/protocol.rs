@@ -69,6 +69,10 @@ pub enum ObjectKind {
     MemObjectInitfs,
     /// An anonymous memory object.
     MemObject,
+    /// Owner-only provider control from `FILE_BACKING_CTL REGISTER`.
+    ProviderCtl,
+    /// One exact file-range grant from `FILE_BACKING_CTL GRANT`.
+    FileMapGrant,
     /// A namespace handle.
     Namespace,
     /// A thread handle.
@@ -95,6 +99,8 @@ pub enum ObjectKind {
     SchemeServer,
     /// A server-side request handle.
     SchemeRequest,
+    /// An owner-only mount control.
+    MountControl,
     /// One end of an in-kernel pipe.
     Pipe,
     /// One end of a kernel duplex endpoint pair.
@@ -104,10 +110,12 @@ pub enum ObjectKind {
 impl ObjectKind {
     /// Every kind, for the conformance table.
     #[cfg(test)]
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 21] = [
         Self::Process,
         Self::MemObjectInitfs,
         Self::MemObject,
+        Self::ProviderCtl,
+        Self::FileMapGrant,
         Self::Namespace,
         Self::Thread,
         Self::EventQueue,
@@ -121,6 +129,7 @@ impl ObjectKind {
         Self::SchemeFile,
         Self::SchemeServer,
         Self::SchemeRequest,
+        Self::MountControl,
         Self::Pipe,
         Self::Duplex,
     ];
@@ -132,6 +141,7 @@ pub const fn transferable(kind: ObjectKind) -> bool {
         kind,
         ObjectKind::MemObject
             | ObjectKind::MemObjectInitfs
+            | ObjectKind::FileMapGrant
             | ObjectKind::SchemeFile
             | ObjectKind::SchemeServer
             | ObjectKind::RootDevice
@@ -174,6 +184,8 @@ pub enum Opcode {
     Call = 7,
     /// Move the server-side file cursor (PG-22).
     Seek = 8,
+    /// Provider-facing typed node operation (R03/R05).
+    FsNode = 12,
 }
 
 /// `Read`/`Write` flag: `packet.offset` is an explicit positional offset.
@@ -199,6 +211,7 @@ impl Opcode {
             6 => Self::Fstat,
             7 => Self::Call,
             8 => Self::Seek,
+            12 => Self::FsNode,
             _ => return None,
         })
     }
@@ -265,6 +278,9 @@ pub struct SchemePacket {
     pub mode: u32,
     /// The request's authenticated file-creation mask at submit time (S731).
     pub umask: u32,
+    /// Broker proxy id of the pinned root anchor for a restricted `OPEN_AT`/`CALL`; zero means
+    /// unrooted.
+    pub root_proxy: u64,
 }
 
 impl Default for SchemePacket {
@@ -297,6 +313,7 @@ impl Default for SchemePacket {
             trace_id: 0,
             mode: 0,
             umask: 0,
+            root_proxy: 0,
         }
     }
 }
@@ -305,7 +322,7 @@ impl Default for SchemePacket {
 pub const PACKET_SIZE: usize = size_of::<SchemePacket>();
 
 const _: () = {
-    assert!(PACKET_SIZE == 544);
+    assert!(PACKET_SIZE == 552);
     assert!(offset_of!(SchemePacket, version) == 0);
     assert!(offset_of!(SchemePacket, opcode) == 4);
     assert!(offset_of!(SchemePacket, flags) == 6);
@@ -331,6 +348,7 @@ const _: () = {
     assert!(offset_of!(SchemePacket, groups) == 456);
     assert!(offset_of!(SchemePacket, root_len) == 520);
     assert!(offset_of!(SchemePacket, trace_id) == 528);
+    assert!(offset_of!(SchemePacket, root_proxy) == 544);
 };
 
 /// Why a reply's reported result length is not acceptable.
@@ -342,11 +360,11 @@ pub enum ReplyBoundError {
 
 /// The result length a reply reports for `opcode`.
 ///
-/// `Read`, `Write` and `Call` report their `buffer_len`; every other opcode reports inline
-/// `data_len`. This is the value the client's syscall returns on success.
+/// `Read`, `Write`, `Call` and `FsNode` report their captured `buffer_len`; every other opcode
+/// reports inline `data_len`. This is the value the client's syscall returns on success.
 pub const fn reported_result(opcode: Opcode, packet: &SchemePacket) -> u64 {
     match opcode {
-        Opcode::Read | Opcode::Write | Opcode::Call => packet.buffer_len,
+        Opcode::Read | Opcode::Write | Opcode::Call | Opcode::FsNode => packet.buffer_len,
         _ => packet.data_len as u64,
     }
 }
@@ -384,6 +402,14 @@ pub fn reply_result(
                     return Err(ReplyBoundError::ExceedsCapacity);
                 }
                 return Ok(0);
+            }
+            request_response_len
+        }
+        Opcode::FsNode => {
+            // The typed reply and any directory records are written into the captured response;
+            // the server reports their exact total as `buffer_len`.
+            if u64::from(packet.data_len) > request_response_len {
+                return Err(ReplyBoundError::ExceedsCapacity);
             }
             request_response_len
         }
@@ -479,6 +505,7 @@ pub fn encode(packet: &SchemePacket, out: &mut [u8]) -> Result<(), PacketError> 
     put_u64(out, offset_of!(SchemePacket, trace_id), packet.trace_id);
     put_u32(out, offset_of!(SchemePacket, mode), packet.mode);
     put_u32(out, offset_of!(SchemePacket, umask), packet.umask);
+    put_u64(out, offset_of!(SchemePacket, root_proxy), packet.root_proxy);
     Ok(())
 }
 
@@ -545,6 +572,7 @@ pub fn decode(input: &[u8]) -> Result<SchemePacket, PacketError> {
         trace_id: get_u64(input, offset_of!(SchemePacket, trace_id))?,
         mode: get_u32(input, offset_of!(SchemePacket, mode))?,
         umask: get_u32(input, offset_of!(SchemePacket, umask))?,
+        root_proxy: get_u64(input, offset_of!(SchemePacket, root_proxy))?,
     })
 }
 

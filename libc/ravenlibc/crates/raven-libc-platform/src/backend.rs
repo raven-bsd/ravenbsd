@@ -1105,10 +1105,38 @@ impl SysBackend for FakeSys {
                 return Ok(copied);
             }
         }
-        let request = raven_proto_fs::CallRequest::decode(req).map_err(|error| error.errno())?;
-        if let raven_proto_fs::Call::Mmap { len, .. } = request.call {
+        if let Ok(map) = raven_proto_fs::FileMapRequest::decode(req) {
             drop(world);
-            let object = self.memobj_create(len as usize, 0)?;
+            let object_len = usize::try_from(map.offset)
+                .ok()
+                .and_then(|offset| offset.checked_add(usize::try_from(map.len).ok()?))
+                .ok_or(Errno::EINVAL)?;
+            let object = self.memobj_create(object_len, 0)?;
+            let mut bytes = [0u8; 8];
+            bytes[..4].copy_from_slice(&object.0.to_le_bytes());
+            bytes[4..].copy_from_slice(
+                &Rights::READ
+                    .union(Rights::WRITE)
+                    .union(Rights::MAP)
+                    .bits()
+                    .to_le_bytes(),
+            );
+            let copied = bytes.len().min(resp.len());
+            resp.get_mut(..copied)
+                .ok_or(Errno::EINVAL)?
+                .copy_from_slice(&bytes[..copied]);
+            return Ok(copied);
+        }
+        let request = raven_proto_fs::CallRequest::decode(req).map_err(|error| error.errno())?;
+        if let raven_proto_fs::Call::Mmap { offset, len, .. } = request.call {
+            drop(world);
+            // The fake provider returns one object for the whole file window; like the managed
+            // pager, the client maps it at the absolute file offset.
+            let object_len = usize::try_from(offset)
+                .ok()
+                .and_then(|offset| offset.checked_add(len as usize))
+                .ok_or(Errno::EINVAL)?;
+            let object = self.memobj_create(object_len, 0)?;
             let mut bytes = [0u8; 8];
             bytes[..4].copy_from_slice(&object.0.to_le_bytes());
             bytes[4..].copy_from_slice(
@@ -1249,6 +1277,7 @@ impl SysBackend for FakeSys {
             | raven_proto_fs::Call::Mknod { .. }
             | raven_proto_fs::Call::Utimens { .. }
             | raven_proto_fs::Call::Mmap { .. } => raven_proto_fs::CallResponse::Status(0),
+            raven_proto_fs::Call::GetCwd => raven_proto_fs::CallResponse::Status(0),
             raven_proto_fs::Call::Fallocate { offset, len } => {
                 let end = offset
                     .checked_add(len)
@@ -1365,21 +1394,22 @@ impl SysBackend for FakeSys {
     ) -> Result<usize, Errno> {
         self.take_fault(Fault::Map)?;
         self.record(0x4D41_5020);
-        if len == 0 || offset != 0 {
+        if len == 0 {
             return Err(Errno::EINVAL);
         }
         let mut world = self.world.borrow_mut();
         let base = if memobj == Handle::NONE {
+            if offset != 0 {
+                return Err(Errno::EINVAL);
+            }
             vec![0u8; len]
         } else {
             let object = world.objects.get(&memobj.0).cloned().ok_or(Errno::EBADF)?;
-            let mut bytes = vec![0u8; len];
-            let copy = object.len().min(len);
-            bytes
-                .get_mut(..copy)
-                .ok_or(Errno::EIO)?
-                .copy_from_slice(object.get(..copy).unwrap_or(&[]));
-            bytes
+            let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
+            if end > object.len() {
+                return Err(Errno::EINVAL);
+            }
+            object.get(offset..end).ok_or(Errno::EIO)?.to_vec()
         };
         let address = if flags & raven_abi::types::map::FIXED as u32 != 0 || addr != 0 {
             addr

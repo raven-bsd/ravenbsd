@@ -1131,7 +1131,7 @@ fn close_handle_inner(
     handle: raven_abi::types::Handle,
 ) -> Result<(), Errno> {
     note_close_lock();
-    let (irq, request) = {
+    let (irq, request, memory) = {
         let mut table = process.handles.lock();
         #[cfg(target_arch = "x86_64")]
         let irq = match table.get(handle, raven_abi::types::Rights::NONE) {
@@ -1144,8 +1144,16 @@ fn close_handle_inner(
             Ok(crate::process::handle::Object::SchemeRequest(request)) => Some(Arc::clone(request)),
             _ => None,
         };
+        let memory = match table.get(handle, raven_abi::types::Rights::NONE) {
+            Ok(crate::process::handle::Object::Memory(memory))
+                if memory.has_release() && !memory.is_pager(process) =>
+            {
+                Some(Arc::clone(memory))
+            }
+            _ => None,
+        };
         table.close(handle)?;
-        (irq, request)
+        (irq, request, memory)
     };
     if let Some(request) = request {
         // A server that closes the request capability cannot send the reply. Fail the client,
@@ -1166,6 +1174,9 @@ fn close_handle_inner(
     #[cfg(not(target_arch = "x86_64"))]
     let _ = irq;
     deregister(process, handle);
+    if let Some(memory) = memory {
+        memory.remove_client_ref();
+    }
     Ok(())
 }
 

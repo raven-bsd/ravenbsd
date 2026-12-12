@@ -12,6 +12,7 @@ rust-version.workspace = true
 
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
+raven-pager = { path = "../../../crates/raven-pager" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-ramfs-core = { path = "../../../crates/raven-ramfs-core" }
 raven-scheme = { path = "../../../crates/raven-scheme" }

@@ -128,6 +128,37 @@ fn augmenting_a_stack_inserts_pairs_before_at_null() {
 }
 
 #[test]
+fn augmenting_a_stack_preserves_at_execfn() {
+    let word = core::mem::size_of::<usize>();
+    let mut image = Vec::new();
+    push_word(&mut image, 1); // argc
+    push_word(&mut image, 0x1000); // argv[0]
+    push_word(&mut image, 0); // argv null
+    push_word(&mut image, 0); // env null
+    push_word(&mut image, 31); // AT_EXECFN
+    push_word(&mut image, 0x2000);
+    push_word(&mut image, 0); // AT_NULL
+    push_word(&mut image, 0);
+    image.extend_from_slice(b"/bin/ssh-keygen\0");
+
+    let (rewritten, _shift) =
+        augment_stack(&image, &[(AT_RAVEN_FDMAP, 0x3000), (AT_RAVEN_FDMAP_N, 1)]).expect("rewrite");
+    let argc = read_word(&rewritten, 0);
+    let auxv = word * (1 + argc + 1 + 1);
+    let mut offset = auxv;
+    loop {
+        let key = read_word(&rewritten, offset);
+        let value = read_word(&rewritten, offset + word);
+        if key == 31 {
+            assert_eq!(value, 0x2000);
+            break;
+        }
+        assert_ne!(key, 0, "AT_EXECFN missing");
+        offset += 2 * word;
+    }
+}
+
+#[test]
 fn an_unterminated_stack_is_rejected() {
     let mut image = stack_image();
     image.truncate(4 * core::mem::size_of::<usize>());
@@ -135,4 +166,87 @@ fn an_unterminated_stack_is_rejected() {
         augment_stack(&image, &[(AT_RAVEN_FDMAP, 1)]),
         Err(SpawnError::TooLarge)
     );
+}
+
+/// A fake that models the kernel's first-free handle allocation: a fresh child has 0..=2
+/// occupied, so the first transfer installs at 3 (`Handle::ROOT_DEVICE`).
+struct Ordering {
+    calls: Vec<&'static str>,
+    next_slot: u32,
+    root_slot: Option<u32>,
+}
+
+impl HandleTransfer for Ordering {
+    fn prepare_child(&mut self, _child: Handle) -> Result<(), Errno> {
+        self.calls.push("grants");
+        if self.root_slot.is_none() {
+            self.root_slot = Some(self.next_slot);
+            self.next_slot += 1;
+        }
+        Ok(())
+    }
+
+    fn transfer_to(&mut self, _destination: Handle, _source: Handle) -> Result<Handle, Errno> {
+        self.calls.push("fdmap");
+        let installed = Handle(self.next_slot);
+        self.next_slot += 1;
+        Ok(installed)
+    }
+}
+
+impl raven_spawn::Sys for Ordering {
+    fn proc_create(&mut self) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn memobj_create(&mut self, _len: usize) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn map(
+        &mut self,
+        _proc: Handle,
+        _memobj: Handle,
+        _offset: usize,
+        _addr: usize,
+        _len: usize,
+        _flags: usize,
+    ) -> Result<usize, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn unmap(&mut self, _proc: Handle, _addr: usize, _len: usize) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn thread_create(
+        &mut self,
+        _proc: Handle,
+        _entry: usize,
+        _stack_top: usize,
+        _arg: usize,
+    ) -> Result<Handle, Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn handle_close(&mut self, _handle: Handle) -> Result<(), Errno> {
+        Err(Errno::ENOSYS)
+    }
+
+    fn write_parent_mem(&mut self, _addr: usize, _bytes: &[u8]) {}
+}
+
+#[test]
+fn grants_claim_root_device_before_the_stdio_fdmap() {
+    let mut sys = Ordering {
+        calls: Vec::new(),
+        next_slot: 3,
+        root_slot: None,
+    };
+    let transferred = transfer_fds(&mut sys, Handle(0x2000), &[(0, 0x30), (1, 0x30), (2, 0x30)])
+        .expect("transfer");
+
+    assert_eq!(sys.calls, ["grants", "fdmap", "fdmap", "fdmap"]);
+    assert_eq!(sys.root_slot, Some(Handle::ROOT_DEVICE.0));
+    assert_eq!(transferred, [(0, 4), (1, 5), (2, 6)]);
 }

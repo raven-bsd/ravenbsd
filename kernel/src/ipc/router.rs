@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
 use raven_pager::PagerPacket;
+use raven_pager::managed::{MANAGED_SIZE, ManagedPacket};
 use raven_usercopy::UserSlice;
 use spin::Mutex;
 
@@ -23,7 +24,8 @@ use crate::usercopy::{copy_from_user, copy_to_user};
 use super::capture::{self, Direction};
 use super::model;
 use super::protocol::{
-    self, OFFSET_EXPLICIT, Opcode, PACKET_SIZE, REPLY_HANDLE, SchemePacket, attachment_rights,
+    self, MAX_TRANSFER, OFFSET_EXPLICIT, Opcode, PACKET_SIZE, REPLY_HANDLE, SchemePacket,
+    attachment_rights,
 };
 use super::{PendingRequest, RequestBuffers, SchemeFile};
 use super::{next_file_id, next_request_id, registry};
@@ -152,6 +154,13 @@ struct ServerCloseNotices {
 /// keeps the owning `Arc<Process>` so a notice outlives the client but never the server.
 static CLOSE_NOTICES: Mutex<BTreeMap<u64, ServerCloseNotices>> = Mutex::new(BTreeMap::new());
 
+/// Deferred managed `FileRelease` packets owned by one provider, in creation order.
+///
+/// A pager object drops its last client handle or mapping in unmap/close/process-teardown
+/// context, including a retiring thread. The release is queued here and delivered to the
+/// provider by its next `RECV`, so the drop never builds a request or waits for the provider.
+static PAGER_RELEASES: Mutex<BTreeMap<u64, VecDeque<ManagedPacket>>> = Mutex::new(BTreeMap::new());
+
 /// Close requests one `RECV` may add to its own server queue.
 ///
 /// The server processes one request per `RECV`, so a larger batch would only grow the queue and
@@ -163,6 +172,7 @@ const MAX_CLOSE_QUEUE: usize = 16;
 pub fn open(
     caller: &Arc<Process>,
     server: Arc<Process>,
+    provider: u64,
     path: &str,
     root: Option<&str>,
     flags: u32,
@@ -180,10 +190,12 @@ pub fn open(
         .union(Rights::TRANSFER);
     let file = Arc::new(SchemeFile {
         id: next_file_id(),
+        provider,
         server: Arc::clone(&server),
         server_cookie: AtomicU64::new(0),
         server_refs: AtomicU32::new(1),
         has_flock: AtomicBool::new(false),
+        node_type: AtomicU32::new(0),
     });
     let handle = caller
         .handles
@@ -244,6 +256,100 @@ pub fn open(
         Err(error) => {
             // The OPEN may have reached the server before the wait failed; send one CLOSE so a
             // description the client cannot see is not leaked. An unknown id is harmless.
+            let _ = crate::event::close_handle(caller, handle);
+            Err(error)
+        }
+    }
+}
+
+/// Open a byte path delivered as a captured request buffer.
+///
+/// The kernel validates the bytes and captures them into the server exactly like a `READ`
+/// buffer; `Opcode::Open` with a nonzero `buffer_len` tells the server to read the path from the
+/// capture instead of the 256-byte inline field. This is the R05 byte-path transport; the
+/// directory-relative walk is still staged.
+#[allow(clippy::too_many_arguments)] // The captured byte path needs its own address/length pair.
+pub fn open_bytes(
+    caller: &Arc<Process>,
+    server: Arc<Process>,
+    provider: u64,
+    path_address: u64,
+    path_len: u64,
+    flags: u32,
+    mode: u32,
+    base_proxy: u64,
+    root_proxy: u64,
+) -> Result<Handle, Errno> {
+    if flags & !WIRE_OPEN_MASK != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if path_len == 0 || path_len > MAX_TRANSFER {
+        return Err(Errno::EINVAL);
+    }
+    let rights = model::open_rights(flags & WIRE_OPEN_ACCESS)
+        .ok_or(Errno::EINVAL)?
+        .union(Rights::TRANSFER);
+    let file = Arc::new(SchemeFile {
+        id: next_file_id(),
+        provider,
+        server: Arc::clone(&server),
+        server_cookie: AtomicU64::new(0),
+        server_refs: AtomicU32::new(1),
+        has_flock: AtomicBool::new(false),
+        node_type: AtomicU32::new(0),
+    });
+    let handle = caller
+        .handles
+        .lock()
+        .insert(Object::SchemeFile(Arc::clone(&file)), rights)?;
+    let capture = match capture::create(caller, &server, path_address, path_len, Direction::Input) {
+        Ok(capture) => capture,
+        Err(error) => {
+            file.server_refs.store(0, Ordering::Release);
+            let _ = crate::event::close_handle(caller, handle);
+            return Err(error);
+        }
+    };
+    let mut packet = SchemePacket::request(Opcode::Open, next_request_id(), file.id);
+    packet.trace_id = current_trace_id();
+    packet.flags = flags as u16;
+    packet.mode = mode & raven_abi::types::umask::ALLPERMS;
+    packet.buffer_len = path_len;
+    // The broker's proxy id for a relative `OPEN_AT`; zero means absolute/cwd-less.
+    packet.offset = base_proxy;
+    // The pinned root anchor for a restricted process; zero means unrooted.
+    packet.root_proxy = root_proxy;
+    let request = PendingRequest::new(
+        Arc::clone(caller),
+        server,
+        Some(Arc::clone(&file)),
+        Opcode::Open,
+        packet,
+        RequestBuffers {
+            buffer: Some(capture),
+            response: None,
+        },
+    );
+    let result = submit(&request).and_then(|_| wait(caller, &request));
+    match result {
+        Ok((0, _)) => {
+            let response = *request.response.lock();
+            if response.flags & REPLY_HANDLE != 0 && response.attach_count == 1 {
+                let attached = Handle(response.attach[0].handle);
+                file.server_refs.store(0, Ordering::Release);
+                let _ = crate::event::close_handle(caller, handle);
+                return Ok(attached);
+            }
+            file.server_cookie
+                .store(response.server_cookie, Ordering::Release);
+            Ok(handle)
+        }
+        Ok((status, _)) => {
+            file.server_refs.store(0, Ordering::Release);
+            let _ = crate::event::close_handle(caller, handle);
+            Err(status_errno(status))
+        }
+        Err(error) => {
             let _ = crate::event::close_handle(caller, handle);
             Err(error)
         }
@@ -580,10 +686,134 @@ pub fn call(
     response_address: u64,
     response_len: u64,
 ) -> Result<usize, Errno> {
+    // A path CALL from a restricted process carries its pinned root proxy; the broker uses it
+    // to confine the provider final operation. OFD-scoped calls ignore it.
+    let root_proxy = {
+        let state = crate::process::anchors::get(caller.id);
+        match state.root {
+            Some(root) => match caller.handles.lock().get(root, Rights::NONE) {
+                Ok(Object::SchemeFile(file)) => file.server_id(),
+                _ => 0,
+            },
+            None => 0,
+        }
+    };
+    typed_call(
+        caller,
+        file,
+        Opcode::Call,
+        request_address,
+        request_len,
+        response_address,
+        response_len,
+        None,
+        None,
+        root_proxy,
+    )
+}
+
+/// Submit one `CALL` whose request bytes are built in the kernel.
+///
+/// The request travels in the scheme packet's inline data (bounded by `MAX_DATA`), so the caller
+/// does not have to reserve or clobber a user buffer for it. The response is still captured from
+/// the caller's user range. The kernel `GET_CWD` uses this to ask the broker for the cwd path.
+pub fn call_inline(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    data: &[u8],
+    response_address: u64,
+    response_len: u64,
+    root_proxy: u64,
+) -> Result<usize, Errno> {
+    typed_call(
+        caller,
+        file,
+        Opcode::Call,
+        0,
+        0,
+        response_address,
+        response_len,
+        None,
+        Some(data),
+        root_proxy,
+    )
+}
+
+/// Submit one provider-facing `FsNode` request with the live parent's caller stamp.
+///
+/// The caller must have already validated that `parent` is a live, writable request it serves;
+/// this function only builds the child admission. The stamp is copied directly, so no
+/// thread-local delegation state is involved and a failed admission cannot affect a later request.
+pub fn fsnode(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    parent: &Arc<PendingRequest>,
+    request_address: u64,
+    request_len: u64,
+    response_address: u64,
+    response_len: u64,
+) -> Result<usize, Errno> {
+    let stamp = *parent.stamp.lock();
+    typed_call(
+        caller,
+        file,
+        Opcode::FsNode,
+        request_address,
+        request_len,
+        response_address,
+        response_len,
+        Some(stamp),
+        None,
+        0,
+    )
+}
+
+/// Submit one ordinary `CALL` under the live parent's caller stamp.
+///
+/// This is the VF-10 broker hop for metadata calls such as `Fchown`/`Futimens`: the child packet
+/// carries the authenticated parent stamp, and the caller has already validated the exact
+/// provider binding.
+pub fn forward_call(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    parent: &Arc<PendingRequest>,
+    request_address: u64,
+    request_len: u64,
+    response_address: u64,
+    response_len: u64,
+) -> Result<usize, Errno> {
+    let stamp = *parent.stamp.lock();
+    typed_call(
+        caller,
+        file,
+        Opcode::Call,
+        request_address,
+        request_len,
+        response_address,
+        response_len,
+        Some(stamp),
+        None,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // The typed CALL carries two request and two response fields.
+fn typed_call(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    opcode: Opcode,
+    request_address: u64,
+    request_len: u64,
+    response_address: u64,
+    response_len: u64,
+    stamp: Option<super::CreationStamp>,
+    inline_request: Option<&[u8]>,
+    root_proxy: u64,
+) -> Result<usize, Errno> {
     let trace = super::trace_k147() && K147_RT.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     ensure_server(&file.server)?;
-    let request_capture = if request_len > 0 {
+    let request_capture = if inline_request.is_none() && request_len > 0 {
         Some(capture::create(
             caller,
             &file.server,
@@ -606,10 +836,26 @@ pub fn call(
         None
     };
     let trace_capture = if trace { crate::time::now_ns() } else { 0 };
-    let mut packet = SchemePacket::request(Opcode::Call, next_request_id(), file.server_id());
+    let mut packet = SchemePacket::request(opcode, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
-    packet.buffer_len = request_len;
+    packet.root_proxy = root_proxy;
+    packet.buffer_len = if inline_request.is_some() {
+        0
+    } else {
+        request_len
+    };
     packet.response_len = response_len;
+    if let Some(data) = inline_request {
+        if data.len() > protocol::MAX_DATA {
+            return Err(Errno::E2BIG);
+        }
+        packet
+            .data
+            .get_mut(..data.len())
+            .ok_or(Errno::E2BIG)?
+            .copy_from_slice(data);
+        packet.data_len = u32::try_from(data.len()).map_err(|_| Errno::E2BIG)?;
+    }
     packet.server_cookie = file.server_cookie.load(Ordering::Acquire);
     let request_slot = request_capture.as_ref().and_then(|item| item.slot_index());
     let reply_slot = response_capture.as_ref().and_then(|item| item.slot_index());
@@ -631,16 +877,17 @@ pub fn call(
             stats.peak
         );
     }
-    let request = PendingRequest::new(
+    let request = PendingRequest::new_with_stamp(
         Arc::clone(caller),
         Arc::clone(&file.server),
         Some(Arc::clone(file)),
-        Opcode::Call,
+        opcode,
         packet,
         RequestBuffers {
             buffer: request_capture,
             response: response_capture,
         },
+        stamp,
     );
     let trace_new = if trace { crate::time::now_ns() } else { 0 };
     submit(&request)?;
@@ -694,8 +941,19 @@ pub fn pager_call(
     kind: u16,
 ) -> Result<i32, Errno> {
     let server = object.pager_process().ok_or(Errno::EIO)?;
-    let offset = page.saturating_mul(raven_pager::PAGE_SIZE as u64);
     let key = object.pager_handle();
+    pager_call_key(client, server, key, page, kind)
+}
+
+/// Send one pager request by provider/key without holding the `MemObject` across the wait.
+pub fn pager_call_key(
+    client: &Arc<Process>,
+    server: Arc<Process>,
+    key: u32,
+    page: u64,
+    kind: u16,
+) -> Result<i32, Errno> {
+    let offset = page.saturating_mul(raven_pager::PAGE_SIZE as u64);
     let packet = if kind == raven_pager::PAGE_IN {
         PagerPacket::page_in(key, offset)
     } else {
@@ -724,6 +982,48 @@ pub fn pager_call(
     Ok(status)
 }
 
+/// Send one kernel managed page request to the provider and wait for the reply.
+///
+/// The provider is the page owner registered by `FILE_BACKING_CTL`; the packet carries the exact
+/// `{provider, ino, incarnation, backing, seq, page, token}` identity. The request is tagged with
+/// the backing object and page so `FILE_BACKING_CTL/PAGE_BYTES` can stage the exact body under the
+/// live request, and a failure or cancellation discards it.
+pub fn managed_call_key(
+    client: &Arc<Process>,
+    server: Arc<Process>,
+    packet: raven_pager::managed::ManagedPacket,
+    object: Arc<MemObject>,
+    page: u64,
+    size: u64,
+) -> Result<i32, Errno> {
+    let mut bytes = [0u8; raven_pager::managed::MANAGED_SIZE];
+    let length = packet.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), 0);
+    scheme.trace_id = current_trace_id();
+    scheme.data_len = u32::try_from(length).map_err(|_| Errno::EINVAL)?;
+    let target = scheme.data.get_mut(..length).ok_or(Errno::EINVAL)?;
+    let source = bytes.get(..length).ok_or(Errno::EINVAL)?;
+    target.copy_from_slice(source);
+    let request = PendingRequest::new(
+        Arc::clone(client),
+        server,
+        None,
+        Opcode::Call,
+        scheme,
+        RequestBuffers::default(),
+    );
+    *request.managed.lock() = Some(crate::syscall::file_backing::ManagedPageRequest {
+        object,
+        page,
+        token: packet.token,
+        op: packet.op,
+        size,
+    });
+    submit(&request)?;
+    let (status, _) = wait(client, &request)?;
+    Ok(status)
+}
+
 /// Receive the next request packet; returns a server-side request handle.
 pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result<Handle, Errno> {
     if capacity < PACKET_SIZE as u64 {
@@ -733,9 +1033,11 @@ pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result
         return Err(Errno::EINVAL);
     }
     loop {
-        // Last-close notifications can be produced by a drop in the deep SEND path; submit them
-        // here, where the stack is shallow, before looking for the next request.
+        // Last-close and pager-release notifications can be produced by a drop in the deep SEND
+        // or unmap path; submit them here, where the stack is shallow, before looking for the
+        // next request.
         drain_close_notices(caller);
+        drain_pager_releases(caller);
         let request = {
             let mut queue = caller.scheme_queue.lock();
             queue.pop_front()
@@ -948,6 +1250,15 @@ fn install_attachments(
                 failure = Some(Errno::EPROTO);
                 break;
             };
+            let tracked = match &object {
+                Object::Memory(memory)
+                    if memory.has_release() && !memory.is_pager(&request.client) =>
+                {
+                    memory.add_client_ref();
+                    Some(Arc::clone(memory))
+                }
+                _ => None,
+            };
             match client.insert_derived(
                 object,
                 attachment_rights(rights, attachment.rights_mask),
@@ -965,6 +1276,9 @@ fn install_attachments(
                     }
                 }
                 Err(error) => {
+                    if let Some(memory) = tracked {
+                        memory.remove_client_ref();
+                    }
                     failure = Some(error);
                     break;
                 }
@@ -1029,6 +1343,17 @@ fn write_reply_buffer(request: &Arc<PendingRequest>, packet: &SchemePacket) -> R
                 request_packet.response_len,
                 true,
             ),
+            Opcode::FsNode => {
+                // `buffer_len` covers the typed header plus the installed pairs; the pair bytes
+                // begin immediately after the header.
+                let pairs = u64::try_from(count).unwrap_or(0).saturating_mul(8);
+                (
+                    buffers.response.as_ref().map(capture::Capture::address),
+                    packet.buffer_len.saturating_sub(pairs),
+                    request_packet.response_len,
+                    false,
+                )
+            }
             Opcode::Write | Opcode::Close | Opcode::Dup | Opcode::Seek => {
                 if count == 0 {
                     return Ok(());
@@ -1275,6 +1600,67 @@ pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u3
     crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
 }
 
+/// Queue one managed `FileRelease` for `server`.
+///
+/// The kernel pager object calls this at its last client handle/mapping. A drop can run inside
+/// unmap, close or process teardown, so the packet is queued and the provider submits it from
+/// `recv` on a shallow stack.
+pub(crate) fn defer_pager_release(server: &Arc<Process>, packet: ManagedPacket) {
+    if !registry::owner_running(server) {
+        return;
+    }
+    {
+        let mut queues = PAGER_RELEASES.lock();
+        queues.entry(server.id).or_default().push_back(packet);
+    }
+    server.scheme_waiters.wake_all();
+    crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
+}
+
+/// Submit queued managed releases for the receiving provider, bounded by its queue room.
+fn drain_pager_releases(server: &Arc<Process>) {
+    let room = MAX_CLOSE_QUEUE.saturating_sub(server.scheme_queue.lock().len());
+    let mut submitted = 0usize;
+    while submitted < room {
+        let packet = {
+            let mut queues = PAGER_RELEASES.lock();
+            let Some(queue) = queues.get_mut(&server.id) else {
+                break;
+            };
+            let packet = queue.pop_front();
+            if queue.is_empty() {
+                queues.remove(&server.id);
+            }
+            packet
+        };
+        let Some(packet) = packet else {
+            break;
+        };
+        let mut bytes = [0u8; MANAGED_SIZE];
+        if packet.encode(&mut bytes).is_err() {
+            continue;
+        }
+        let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), 0);
+        scheme.data_len = MANAGED_SIZE as u32;
+        scheme.data[..MANAGED_SIZE].copy_from_slice(&bytes);
+        let request = PendingRequest::new(
+            Arc::clone(server),
+            Arc::clone(server),
+            None,
+            Opcode::Call,
+            scheme,
+            RequestBuffers::default(),
+        );
+        if submit_close(&request).is_err() {
+            // A transient refusal must not lose the release; put it back at the front.
+            let mut queues = PAGER_RELEASES.lock();
+            queues.entry(server.id).or_default().push_front(packet);
+            break;
+        }
+        submitted = submitted.saturating_add(1);
+    }
+}
+
 /// Withdraw an undelivered DUP notification from the server queue (client exit).
 ///
 /// Returns true when the notification was still queued and was removed. A delivered DUP stays
@@ -1363,6 +1749,7 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
     }
     queues.remove(&process.id);
     drop(queues);
+    PAGER_RELEASES.lock().remove(&process.id);
     if trace && dropped > 0 {
         let (queued, dead_clients, dead_servers) = close_notice_stats();
         crate::kprintln!(

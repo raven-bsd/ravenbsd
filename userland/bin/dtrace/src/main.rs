@@ -77,7 +77,7 @@ mod program {
 
     use raven_dtrace_user::abi::{SYSCALL_ENTRY_ID, SYSCALL_RETURN_ID, name, provider};
     use raven_dtrace_user::sys::SyscallKernel;
-    use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, Target, parse_args};
+    use raven_dtrace_user::{Consumer, CpuStats, ProbeInfo, Target, TraceTally, parse_args};
     use raven_proto_fs::{O_CREAT, O_RDWR};
     use raven_rt::entry;
 
@@ -282,7 +282,24 @@ mod program {
             // enabled (the kernel mask is idempotent).
             let _ = consumer.enable(SYSCALL_ENTRY_ID);
             let _ = consumer.enable(SYSCALL_RETURN_ID);
-            consumer.trace_strace_live(count, target, sink)
+            let mut total = TraceTally::default();
+            while total.shown < count {
+                let part = match consumer.trace_strace_live(count - total.shown, target, sink) {
+                    Ok(part) => part,
+                    Err(error) => {
+                        say(sink, format_args!("dtrace: {}\n", error.description()));
+                        return 1;
+                    }
+                };
+                total.read = total.read.saturating_add(part.read);
+                total.shown = total.shown.saturating_add(part.shown);
+                if part.shown == 0 {
+                    // A quiet system has no record yet: wait for the next syscall instead of
+                    // ending the trace before the service we are debugging starts.
+                    let _ = raven_rt::nanosleep(1_000_000);
+                }
+            }
+            Ok(total)
         } else {
             consumer.trace(count, None, sink)
         };

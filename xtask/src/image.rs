@@ -491,10 +491,10 @@ fn replace_initfs_file(
         .map_err(|error| anyhow::anyhow!("cannot parse initfs: {error:?}"))?;
     let mut builder = raven_initfs::InitfsBuilder::new().with_image_epoch(epoch);
     for entry in parsed.entries() {
-        if entry.path == path {
+        if entry.path == path.as_bytes() {
             builder.add_file(path, data, mode)?;
         } else {
-            builder.add_file(entry.path, entry.data, entry.mode)?;
+            builder.add_file_bytes(entry.path, entry.data, entry.mode)?;
         }
     }
     Ok(builder.build())

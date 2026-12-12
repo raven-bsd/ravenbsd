@@ -8,7 +8,7 @@
 //! root) plus the memory-object mappings that keep shared or private object frames alive.
 
 use alloc::collections::BTreeMap;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -37,7 +37,6 @@ use crate::process::handle::MemObject;
 use spin::Mutex;
 
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
-#[derive(Clone)]
 pub struct ObjectMapping {
     /// Mapping identity inside this address space; survives splits, replaced on a new map.
     pub id: u64,
@@ -49,6 +48,8 @@ pub struct ObjectMapping {
     pub offset: u64,
     /// The object whose frames back this mapping.
     pub object: Arc<MemObject>,
+    /// The exact file grant this mapping was installed from, when managed.
+    pub grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     /// True for a shared mapping; false for a private copy-on-write mapping.
     pub shared: bool,
 }
@@ -137,6 +138,41 @@ pub enum FaultError {
     Pager(PagerFault),
 }
 
+/// Managed-file alias ranges per process: `(object id, VA start, length)`.
+///
+/// The map is keyed by process id so `Process` keeps its measured 1552-byte bound; the shrink
+/// path only needs the candidate process set, then validates the live `ObjectMapping` table.
+type MemAliasMap = BTreeMap<u64, Vec<(u64, u64, u64)>>;
+static MEM_ALIASES: Mutex<MemAliasMap> = Mutex::new(BTreeMap::new());
+
+/// Record one managed-file mapping for a process.
+pub fn note_mem_alias(process_id: u64, object_id: u64, start: u64, len: u64) {
+    MEM_ALIASES
+        .lock()
+        .entry(process_id)
+        .or_default()
+        .push((object_id, start, len));
+}
+
+/// Copy the parent's alias ranges to a forked child.
+pub fn copy_mem_aliases(parent: u64, child: u64) {
+    let ranges = MEM_ALIASES.lock().get(&parent).cloned().unwrap_or_default();
+    MEM_ALIASES.lock().insert(child, ranges);
+}
+
+/// Drop a process's alias ranges after exit.
+pub fn forget_mem_aliases(process_id: u64) {
+    MEM_ALIASES.lock().remove(&process_id);
+}
+
+/// True when `process_id` published a mapping of `object_id`.
+fn has_mem_alias(process_id: u64, object_id: u64) -> bool {
+    MEM_ALIASES
+        .lock()
+        .get(&process_id)
+        .is_some_and(|ranges| ranges.iter().any(|(id, _, _)| *id == object_id))
+}
+
 /// One writable pager alias made read-only while its cross-CPU invalidation is unconfirmed.
 ///
 /// The entry lives in the owning address space until a successful flush covers it; a confirmed
@@ -192,8 +228,8 @@ pub(crate) const PAGER_CLEAN_BATCH: usize = 64;
 /// The token `process::handle_page_fault` consumes after releasing the address-space lock.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub struct PagerFault {
-    /// The pager-backed object.
-    pub object: Arc<MemObject>,
+    /// The pager-backed object; the mapping or the provider keeps it alive across the wait.
+    pub object: Weak<MemObject>,
     /// Page index inside the object.
     pub page: u64,
     /// Faulting user address.
@@ -895,6 +931,7 @@ impl UserAddressSpace {
         max_prot: u8,
         object: Arc<MemObject>,
         shared: bool,
+        grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     ) -> Result<(), Errno> {
         let object_len = object.len();
         let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
@@ -964,12 +1001,14 @@ impl UserAddressSpace {
             let _ = self.vmas.remove(vaddr, len);
             return Err(error);
         }
+        object.add_client_ref();
         self.objects.push(ObjectMapping {
             id: next_mapping_id(),
             start: vaddr,
             len,
             offset,
             object,
+            grant,
             shared,
         });
         self.bump_generation();
@@ -1025,12 +1064,14 @@ impl UserAddressSpace {
             }
         }
         self.remove_object_range(start, len);
+        object.add_client_ref();
         self.objects.push(ObjectMapping {
             id: next_mapping_id(),
             start,
             len,
             offset: 0,
             object,
+            grant: None,
             shared: false,
         });
         self.bump_generation();
@@ -1696,8 +1737,10 @@ impl UserAddressSpace {
                 len: segment.len,
                 offset: segment.offset,
                 object: Arc::clone(&segment.object),
+                grant: None,
                 shared: segment.shared,
             });
+            segment.object.add_client_ref();
             match self.aspace.mapper() {
                 Ok(mut mapper) => {
                     for page in &segment.pages {
@@ -2093,10 +2136,11 @@ impl UserAddressSpace {
                     }
                     // A write to a private pager page must COW the present frame below.
                 }
-                Some(PageState::Failed) => return Err(FaultError::Errno(Errno::EIO)),
-                Some(PageState::Absent | PageState::InFlight) | None => {
+                Some(PageState::Failed | PageState::Absent | PageState::InFlight) | None => {
+                    // A terminal pager failure re-enters the pager service so the arch fault
+                    // handler publishes BUS_OBJ instead of a generic protection fault.
                     return Err(FaultError::Pager(PagerFault {
-                        object: Arc::clone(&mapping.object),
+                        object: Arc::downgrade(&mapping.object),
                         page: object_page,
                         cr2,
                         write,
@@ -2735,6 +2779,87 @@ impl UserAddressSpace {
         }
     }
 
+    /// Revoke the PTEs of one managed backing at and beyond `new_size`.
+    ///
+    /// Full pages past the new EOF lose their leaf; the VMA and grant stay so a later fault
+    /// classifies the current EOF and the provider returns the terminal bus error. The partial
+    /// page keeps its prefix and its private copy-on-write tail is zeroed. Returns the virtual
+    /// range whose remote TLB entries must be retired after the address-space lock is released.
+    pub fn revoke_object_beyond(&mut self, object_id: u64, new_size: u64) -> Option<(u64, u64)> {
+        let first = new_size.div_ceil(PAGE_SIZE);
+        let tail = new_size % PAGE_SIZE;
+        let mut range_start = u64::MAX;
+        let mut range_end = 0u64;
+        let mut private_tails: Vec<(u64, usize)> = Vec::new();
+        let Ok(mut mapper) = self.aspace.mapper() else {
+            return None;
+        };
+        for mapping in self
+            .objects
+            .iter()
+            .filter(|mapping| mapping.object.id() == object_id)
+        {
+            let map_end = mapping.offset.saturating_add(mapping.len);
+            let map_first = mapping.offset / PAGE_SIZE;
+            let map_last = map_end.div_ceil(PAGE_SIZE);
+            let mut page = map_first.max(first);
+            while page < map_last {
+                let Some(offset) = page
+                    .checked_mul(PAGE_SIZE)
+                    .and_then(|page_start| page_start.checked_sub(mapping.offset))
+                else {
+                    break;
+                };
+                let Some(address) = mapping.start.checked_add(offset) else {
+                    break;
+                };
+                if let Some(virt) = VirtAddr::new(address) {
+                    let _ = mapper.unmap(virt);
+                    range_start = range_start.min(address);
+                    range_end = range_end.max(address.saturating_add(PAGE_SIZE));
+                }
+                page = page.saturating_add(1);
+            }
+            if tail != 0 && first != 0 {
+                let page = first.saturating_sub(1);
+                if page >= map_first && page < map_last {
+                    let Some(offset) = page
+                        .checked_mul(PAGE_SIZE)
+                        .and_then(|page_start| page_start.checked_sub(mapping.offset))
+                    else {
+                        continue;
+                    };
+                    let Some(address) = mapping.start.checked_add(offset) else {
+                        continue;
+                    };
+                    if let Some(virt) = VirtAddr::new(address)
+                        && let Some((physical, _, _)) = mapper.translate(virt)
+                        && mapping.object.frame_at(page) != Some(physical.0)
+                    {
+                        private_tails
+                            .push((physical.0, usize::try_from(tail).unwrap_or(usize::MAX)));
+                    }
+                }
+            }
+        }
+        for (physical, tail) in private_tails {
+            let destination = frame::phys_to_virt(frame::PhysAddr(physical));
+            if destination.is_null() || tail >= PAGE_SIZE as usize {
+                continue;
+            }
+            // SAFETY: the destination is the live private page; the tail is inside it and the
+            // bytes at and beyond the new EOF must read as zero.
+            unsafe {
+                core::ptr::write_bytes(
+                    destination.add(tail),
+                    0,
+                    (PAGE_SIZE as usize).saturating_sub(tail),
+                );
+            }
+        }
+        (range_start != u64::MAX).then_some((range_start, range_end))
+    }
+
     /// Clip the object side table to the range. Returns true when the table intersecting the
     /// range was edited; a table with no intersection is left untouched and not rebuilt.
     fn remove_object_range(&mut self, start: u64, len: u64) -> bool {
@@ -2756,22 +2881,23 @@ impl UserAddressSpace {
         ) else {
             return false;
         };
-        let left = (first_mapping.start < start).then(|| ObjectMapping {
-            len: start.saturating_sub(first_mapping.start),
-            ..first_mapping.clone()
+        let left = (first_mapping.start < start).then(|| {
+            let mut left = first_mapping.clone();
+            left.len = start.saturating_sub(first_mapping.start);
+            left
         });
-        let right =
-            (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| ObjectMapping {
-                start: end,
-                len: last_mapping
-                    .start
-                    .saturating_add(last_mapping.len)
-                    .saturating_sub(end),
-                offset: last_mapping
-                    .offset
-                    .saturating_add(end.saturating_sub(last_mapping.start)),
-                ..last_mapping.clone()
-            });
+        let right = (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| {
+            let mut right = last_mapping.clone();
+            right.start = end;
+            right.len = last_mapping
+                .start
+                .saturating_add(last_mapping.len)
+                .saturating_sub(end);
+            right.offset = last_mapping
+                .offset
+                .saturating_add(end.saturating_sub(last_mapping.start));
+            right
+        });
         self.objects
             .splice(first..last, [left, right].into_iter().flatten());
         true
@@ -2917,6 +3043,56 @@ impl Drop for UserAddressSpace {
 impl ObjectMapping {
     fn contains(&self, address: u64) -> bool {
         address >= self.start && address < self.start.saturating_add(self.len)
+    }
+}
+
+impl Clone for ObjectMapping {
+    fn clone(&self) -> Self {
+        self.object.add_client_ref();
+        Self {
+            id: self.id,
+            start: self.start,
+            len: self.len,
+            offset: self.offset,
+            object: Arc::clone(&self.object),
+            grant: self.grant.clone(),
+            shared: self.shared,
+        }
+    }
+}
+
+impl Drop for ObjectMapping {
+    fn drop(&mut self) {
+        self.object.remove_client_ref();
+    }
+}
+
+/// Revoke every live alias of `object` at or beyond `new_size` across all processes.
+///
+/// The provider calls this from `FILE_BACKING_CTL FINISH` after committing a shrink. One
+/// address space is edited at a time; the lock is dropped before the root-scoped shootdown.
+pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) {
+    for process in crate::process::processes() {
+        if !has_mem_alias(process.id, object.id()) {
+            continue;
+        }
+        let (range, root) = {
+            let mut guard = process.address_space.lock();
+            let Some(space) = guard.as_mut() else {
+                continue;
+            };
+            (
+                space.revoke_object_beyond(object.id(), new_size),
+                space.root().0,
+            )
+        };
+        if let Some((start, end)) = range {
+            let _ = crate::sched::smp::shootdown::flush_range_for_root(
+                root,
+                start,
+                end.saturating_sub(start),
+            );
+        }
     }
 }
 

@@ -9,6 +9,9 @@
 name = "posix-fs"
 arch = "x86_64"
 profile = "base"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
 timeout_secs = 180
 pre = ["sh tests/posix/fs/posix-fs/build.sh"]
 initfs = "build/fixtures/posix-fs/initfs.img"
@@ -22,10 +25,37 @@ regex = '^posix-fs: services ok$'
 regex = '^posix-fs: mount ok$'
 
 [[expect]]
+regex = '^posix-fs: path-ctl ok$'
+
+[[expect]]
+regex = '^posix-fs: open-at ok$'
+
+[[expect]]
+regex = '^posix-fs: dirfd-cwd ok$'
+
+[[expect]]
+regex = '^posix-fs: get-cwd ok$'
+
+[[expect]]
+regex = '^posix-fs: forward-call ok$'
+
+[[expect]]
+regex = '^posix-fs: fsnode-mount ok$'
+
+[[expect]]
+regex = '^posix-fs: fsnode ok$'
+
+[[expect]]
+regex = '^posix-fs: open-final ok$'
+
+[[expect]]
 regex = '^posix-fs: mkdir-rmdir ok$'
 
 [[expect]]
 regex = '^posix-fs: directory ok$'
+
+[[expect]]
+regex = '^posix-fs: byte-names ok$'
 
 [[expect]]
 regex = '^posix-fs: path-resolution ok$'
@@ -59,6 +89,12 @@ regex = '^posix-fs: statvfs ok$'
 
 [[expect]]
 regex = '^posix-fs: mmap-file ok$'
+
+[[expect]]
+regex = '^posix-fs: rename-dirfd ok$'
+
+[[expect]]
+regex = '^posix-fs: restricted-root ok$'
 
 [[expect]]
 regex = '^posix-fs: ok$'

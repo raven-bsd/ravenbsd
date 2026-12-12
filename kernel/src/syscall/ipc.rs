@@ -3,6 +3,8 @@
 
 //! Scheme IPC syscalls (`0x60..0x69`).
 
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+
 use alloc::string::String;
 use alloc::sync::Arc;
 
@@ -26,6 +28,10 @@ pub const PREAD: usize = 0x6b;
 pub const PWRITE: usize = 0x6c;
 /// Raw `seek(handle, offset, whence) -> new_offset` number.
 pub const SEEK: usize = 0x6d;
+/// Raw `open_node(server_cookie, flags) -> handle` number (reviewer decision 2026-12-11).
+pub const OPEN_NODE: usize = raven_abi::syscall::OPEN_NODE;
+/// Raw `open_bytes(target, path, len, flags, mode) -> handle` number.
+pub const OPEN_BYTES: usize = raven_abi::syscall::OPEN_BYTES;
 
 /// Dispatch one scheme IPC syscall.
 pub fn dispatch(call: raven_abi::syscall::Syscall, frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -38,10 +44,21 @@ pub fn dispatch(call: raven_abi::syscall::Syscall, frame: &SyscallFrame) -> Resu
         raven_abi::syscall::Syscall::CLOSE => close(&caller, frame),
         raven_abi::syscall::Syscall::DUP => dup(&caller, frame),
         raven_abi::syscall::Syscall::FSTAT => fstat(&caller, frame),
+        raven_abi::syscall::Syscall::SCHEME_INFO => scheme_info(&caller, frame),
         raven_abi::syscall::Syscall::CALL => call_scheme(&caller, frame),
         raven_abi::syscall::Syscall::RECV => recv(&caller, frame),
         raven_abi::syscall::Syscall::SEND => send(&caller, frame),
         _ => Err(Errno::ENOSYS),
+    }
+}
+
+fn scheme_info(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
+    match object {
+        Object::SchemeFile(file) => Ok(file.provider as usize),
+        Object::SchemeServer(server) => Ok(server.provider_id() as usize),
+        _ => Err(Errno::EBADF),
     }
 }
 
@@ -72,10 +89,26 @@ fn register(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno>
 }
 
 fn open(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
-    let path = router::user_string(frame.rdi, frame.rsi, PATH_MAX)?;
-    let (scheme, suffix) = model::split_path(&path).map_err(|_| Errno::EINVAL)?;
     let flags = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
     let mode = u32::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+    // A restricted process opens through the pinned root anchor so the broker resolves the
+    // byte suffix against the chroot directory, not a stored root string.
+    if crate::process::anchors::get(caller.id).root.is_some() {
+        let length = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+        if length == 0 || length > PATH_MAX {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        return crate::syscall::path_ctl::open_at(
+            caller,
+            Handle::NONE.0,
+            flags,
+            mode,
+            u32::try_from(length).map_err(|_| Errno::EINVAL)?,
+            frame.rdi,
+        );
+    }
+    let path = router::user_string(frame.rdi, frame.rsi, PATH_MAX)?;
+    let (scheme, suffix) = model::split_path(&path).map_err(|_| Errno::EINVAL)?;
     // A per-process root only affects the file namespace. Lexical `.`/`..` resolution clamps at
     // the root before the request leaves the process boundary; symlink resolution remains a
     // vfsd responsibility (K224).
@@ -92,7 +125,16 @@ fn open(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
         String::from(suffix)
     };
     let server = registry::lookup(caller, scheme)?;
-    let handle = router::open(caller, server, &effective, root.as_deref(), flags, mode)?;
+    let provider = registry::provider(caller, scheme)?;
+    let handle = router::open(
+        caller,
+        server,
+        provider,
+        &effective,
+        root.as_deref(),
+        flags,
+        mode,
+    )?;
     Ok(handle.0 as usize)
 }
 
@@ -262,6 +304,82 @@ fn call_scheme(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Err
     // gate it. A non-SchemeFile handle is still `EBADF` in `file_from_handle`.
     let file = ipc::file_from_handle(caller, handle, Rights::NONE)?;
     router::call(caller, &file, frame.rsi, frame.rdx, frame.r10, frame.r8)
+}
+
+/// Dispatch entry for the raw `OPEN_NODE` selector.
+pub fn open_node_syscall(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    open_node(&caller, frame)
+}
+
+/// `open_node(server_cookie: u64, flags: u32) -> Handle`.
+///
+/// A provider mints the exact client-visible OFD for a node it already opened and will attach it
+/// through `SEND`. Server-only: the caller must own a live scheme registration. No OPEN, DUP or
+/// request packet is sent; the kernel creates the `SchemeFile` locally with one server reference,
+/// so the final `CLOSE` retires the provider's `OpenState`.
+fn open_node(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
+    let cookie = frame.rdi;
+    let flags = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+    if cookie == 0 || flags & !(1 | 2) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if !caller.schemes.lock().iter().any(|server| server.is_live()) {
+        return Err(Errno::EPERM);
+    }
+    let provider = caller
+        .schemes
+        .lock()
+        .iter()
+        .find(|server| server.is_live())
+        .map(|server| server.provider_id())
+        .ok_or(Errno::EPERM)?;
+    let rights = model::open_rights(flags)
+        .ok_or(Errno::EINVAL)?
+        .union(Rights::TRANSFER)
+        .union(Rights::DUP);
+    let file = Arc::new(crate::ipc::SchemeFile {
+        id: crate::ipc::next_file_id(),
+        provider,
+        server: Arc::clone(caller),
+        server_cookie: AtomicU64::new(cookie),
+        server_refs: AtomicU32::new(1),
+        has_flock: AtomicBool::new(false),
+        node_type: AtomicU32::new(0),
+    });
+    let handle = caller
+        .handles
+        .lock()
+        .insert(Object::SchemeFile(file), rights)?;
+    Ok(handle.0 as usize)
+}
+
+/// `open_bytes(target, path, len, flags, mode) -> Handle`.
+///
+/// Open one captured byte path on the provider behind `target`'s server. Used by the broker for
+/// names that cannot be represented as UTF-8; the provider's `open_bytes` sees the exact bytes.
+pub fn open_bytes_syscall(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let target = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let file = crate::ipc::file_from_handle(&caller, target, Rights::NONE)?;
+    let length = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if length == 0 || length > 4095 {
+        return Err(Errno::EINVAL);
+    }
+    let flags = u32::try_from(frame.r10).map_err(|_| Errno::EINVAL)?;
+    let mode = u32::try_from(frame.r8).map_err(|_| Errno::EINVAL)?;
+    let handle = router::open_bytes(
+        &caller,
+        Arc::clone(&file.server),
+        file.provider,
+        frame.rsi,
+        u64::try_from(length).map_err(|_| Errno::EINVAL)?,
+        flags,
+        mode,
+        0,
+        0,
+    )?;
+    Ok(handle.0 as usize)
 }
 
 fn recv(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {

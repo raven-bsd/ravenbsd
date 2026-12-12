@@ -417,6 +417,7 @@ name = "fsd-ufs"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-pager",
  "raven-proto-block",
  "raven-proto-fs",
  "raven-rt",
@@ -1953,6 +1954,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-initfs",
+ "raven-pager",
  "raven-proto-fs",
  "raven-rt",
  "raven-scheme",
@@ -2158,6 +2160,7 @@ dependencies = [
  "raven-mem",
  "raven-pager",
  "raven-pci",
+ "raven-proto-fs",
  "raven-proto-linux",
  "raven-rmm",
  "raven-sched-core",
@@ -3357,6 +3360,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-ipc",
+ "raven-pager",
  "raven-proto-fs",
  "raven-ramfs-core",
  "raven-rt",
@@ -3882,6 +3886,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-ipc",
+ "raven-pager",
  "raven-proto-fs",
 ]
 
@@ -4452,9 +4457,12 @@ name = "raven-vfsd-probe"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-initfs",
+ "raven-pager",
  "raven-proto-fs",
  "raven-rt",
  "raven-scheme",
+ "raven-spawn",
 ]
 
 [[package]]

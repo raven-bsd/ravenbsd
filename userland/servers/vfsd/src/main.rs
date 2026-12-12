@@ -25,9 +25,8 @@ extern crate alloc;
 mod trace;
 
 mod chunk;
-#[cfg_attr(not(target_os = "none"), allow(dead_code))]
-// caller is target-only; host tests the pager identity table
-mod pager;
+#[cfg(target_os = "none")]
+mod pinned;
 mod pivot;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 // caller is target-only; host tests the routing helpers
@@ -38,7 +37,6 @@ mod walk;
 
 #[cfg(target_os = "none")]
 mod program {
-    use alloc::collections::{BTreeMap, VecDeque};
     use alloc::format;
     use alloc::string::{String, ToString};
     use alloc::sync::Arc;
@@ -47,12 +45,12 @@ mod program {
     use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
     use raven_abi::errno::Errno;
-    use raven_abi::types::{Handle, Rights, prot};
-    use raven_pager::{PAGE_IN, PAGE_OUT, PagerPacket};
+    use raven_abi::types::{Handle, Rights};
     use raven_proto_fs::{
         ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
-        Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, MAX_PATH, OpenFlags, S_IFDIR,
-        S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs, WIRE_OPEN_DIRECTORY,
+        Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, FILE_MAP_LEN, FileMapRequest,
+        MAX_PATH, OpenFlags, PROT_EXEC, PROT_MASK, PROT_WRITE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
+        Stat, StatFs, WIRE_OPEN_DIRECTORY,
     };
     use raven_rt::entry;
     use raven_rt::println;
@@ -67,8 +65,11 @@ mod program {
         DEFAULT_MOUNTS, MountId, MountLease, MountListing, MountTable, SnapshotBudget,
         dirent_boundary, merge_dir_listing, normalized, parse_mounts,
     };
+    use raven_vfs_core::{
+        DEFAULT_MOUNTS, MountListing, MountTable, SnapshotBudget, dirent_boundary,
+        merge_dir_listing, normalized, parse_mounts,
+    };
 
-    use crate::pager::{PagerKey, PagerRegion, PagerTable};
     use crate::route::{component_prefixes, is_fifo, mount_suffix, parent_bytes, relative_to_root};
 
     entry!(main);
@@ -77,7 +78,6 @@ mod program {
     const RETRIES: usize = 500;
     const RETRY_NS: u64 = 10_000_000;
     /// Directory-page staging buffer; directory entries are small and stay at one page.
-    const DIR_BUFFER: usize = 4096;
     /// Proxy read/write chunk. The client read size is the upper bound; a 64 KiB chunk removes
     /// the 4 KiB nested-call storm for large file reads without a 64 KiB stack array.
     const PROXY_CHUNK: usize = 64 * 1024;
@@ -149,9 +149,14 @@ mod program {
 
     struct Proxy {
         target: Handle,
-        /// Lease that pins the mount row until the last close.
-        lease: MountLease,
+        /// Mount id this description was opened under; released on the last close.
+        mount: u32,
+        #[allow(dead_code)] // Kept for the open description's path identity.
         path: String,
+        /// Exact opened path bytes; the base for a relative byte CALL and `OPEN_AT`.
+        path_bytes: Vec<u8>,
+        /// Provider reference of the opened directory when the pinned walker produced it.
+        node_ref: Option<u64>,
         /// The caller's process root captured at open time; path CALLs must stay under it.
         root: String,
         /// Stable provider lane for the target scheme.
@@ -162,7 +167,7 @@ mod program {
         /// Provider path used to reopen the pinned directory at cookie zero after a failed snapshot.
         target_path: String,
         merged: Option<Vec<u8>>,
-        /// Bytes this immutable listing holds in the aggregate snapshot budget.
+        /// Bytes this snapshot holds in the broker aggregate budget.
         snapshot_len: usize,
         /// Direct mount rows visible when this root descriptor was opened.
         mounts: Vec<MountListing>,
@@ -280,27 +285,48 @@ mod program {
     static CONTEXT: Mutex<Option<WorkerContext>> = Mutex::new(None);
 
     struct VfsHandler {
-        shared: Arc<Shared>,
-        /// Pinned mount-root handles used by global sync, one per provider scheme.
-        sync_roots: BTreeMap<String, Handle>,
+        table: MountTable,
+        opens: OpenTable<Proxy>,
+        /// Aggregate budget for immutable merged-directory snapshots.
+        snapshots: SnapshotBudget,
+        mount_generation: u32,
         probe: crate::trace::Probe,
         trace: bool,
         /// FIFO attachments are cloned into the client by `SEND`; the source handle is closed
         /// after that reply has gone out.
         pending_closes: Vec<Handle>,
-        /// A deferred OPEN whose typed attachment is sent by the worker after dispatch.
-        pending_open: Option<(u64, Handle)>,
+        /// Cached provider root and mount control per mount id for the pinned walker.
+        pinned_roots: alloc::collections::BTreeMap<u32, crate::pinned::ProviderRoot>,
+        /// Deterministic qtest barrier for the final-binding race.
+        barrier: Option<crate::pinned::Barrier>,
+        /// Proxy whose OPEN was released after a barrier hold; the client may already be gone.
+        held_proxy: Option<u64>,
+        /// Completed OPEN proxies and mount leases, for the ref baseline.
+        refs_acquired: u64,
+        refs_released: u64,
+        lease_acquired: u64,
+        lease_released: u64,
+        refs_seq: u32,
     }
 
     impl VfsHandler {
-        fn new(shared: Arc<Shared>, trace: bool) -> Self {
+        fn new(table: MountTable, trace: bool, barrier: Option<crate::pinned::Barrier>) -> Self {
             Self {
-                shared,
-                sync_roots: BTreeMap::new(),
+                table,
+                opens: OpenTable::new(),
+                snapshots: SnapshotBudget::new(),
+                mount_generation: 1,
                 probe: crate::trace::Probe::server(),
                 trace,
                 pending_closes: Vec::new(),
-                pending_open: None,
+                pinned_roots: alloc::collections::BTreeMap::new(),
+                barrier,
+                held_proxy: None,
+                refs_acquired: 0,
+                refs_released: 0,
+                lease_acquired: 0,
+                lease_released: 0,
+                refs_seq: 0,
             }
         }
 
@@ -322,6 +348,261 @@ mod program {
             for handle in self.pending_closes.drain(..) {
                 let _ = raven_rt::handle_close(handle);
             }
+        }
+        /// Insert one proxy and count the OFD reference.
+        fn track_open(&mut self, proxy: Proxy, flags: OpenFlags) -> Result<u64, Errno> {
+            let id = self.opens.insert(proxy, flags)?;
+            self.refs_acquired = self.refs_acquired.saturating_add(1);
+            Ok(id)
+        }
+
+        /// Acquire one mount lease and count it.
+        fn track_lease(&mut self, mount: u32) {
+            self.table.acquire_lease(mount);
+            self.lease_acquired = self.lease_acquired.saturating_add(1);
+        }
+
+        /// Release one mount lease and count it.
+        fn track_unlease(&mut self, mount: u32) {
+            self.table.release_lease(mount);
+            self.lease_released = self.lease_released.saturating_add(1);
+        }
+
+        /// Print the live OFD/lease/pin baseline.
+        fn dump_refs(&mut self) {
+            let leases: u32 = self
+                .table
+                .mounts()
+                .map(|mount| self.table.lease_count(mount.id))
+                .sum();
+            self.refs_seq = self.refs_seq.wrapping_add(1);
+            println!(
+                "vfsd: refs seq={} opens={} leases={} roots={} held={} acquired={} released={} lease_acquired={} lease_released={} live={}",
+                self.refs_seq,
+                self.opens.len(),
+                leases,
+                self.pinned_roots.len(),
+                u8::from(self.held_proxy.is_some()),
+                self.refs_acquired,
+                self.refs_released,
+                self.lease_acquired,
+                self.lease_released,
+                self.refs_acquired.saturating_sub(self.refs_released)
+            );
+        }
+
+        /// Open a path under the process's pinned root anchor.
+        fn open_under_root(
+            &mut self,
+            path: &[u8],
+            flags: OpenFlags,
+            mode: u32,
+            ctx: &Ctx,
+        ) -> HandlerResult<Opened> {
+            let (root_mount, root_ref, root_path) = {
+                let entry = self.opens.get(ctx.root_proxy).ok_or(Errno::EBADF)?;
+                (
+                    entry.file.mount,
+                    entry.file.node_ref.ok_or(Errno::ENOSYS)?,
+                    entry.file.path_bytes.clone(),
+                )
+            };
+            let (base_ref, base_mount) = if ctx.base_proxy != 0 && ctx.base_proxy != ctx.root_proxy
+            {
+                let entry = self.opens.get(ctx.base_proxy).ok_or(Errno::EBADF)?;
+                (entry.file.node_ref.ok_or(Errno::ENOSYS)?, entry.file.mount)
+            } else {
+                (root_ref, root_mount)
+            };
+            if base_mount != root_mount {
+                return Err(Errno::EXDEV.into());
+            }
+            let relative = path.strip_prefix(b"/").unwrap_or(path);
+            if relative.is_empty() || relative == b"." || relative == b"./" {
+                // Opening the restricted root itself: duplicate the already-open provider OFD
+                // into a fresh description instead of walking to a parent/name pair.
+                if self.opens.len() >= MAX_OPEN_FILES {
+                    return Err(Errno::EMFILE.into());
+                }
+                let target = self
+                    .opens
+                    .get(ctx.root_proxy)
+                    .ok_or(Errno::EBADF)?
+                    .file
+                    .target;
+                let dup = raven_rt::handle_dup(target, Rights::READ)?;
+                let text = String::from_utf8_lossy(&root_path).to_string();
+                let id = self.track_open(
+                    Proxy {
+                        target: dup,
+                        mount: root_mount,
+                        path: text.clone(),
+                        path_bytes: root_path.clone(),
+                        node_ref: Some(root_ref),
+                        root_listing: false,
+                        root: text,
+                        merged: None,
+                        snapshot_len: 0,
+                        mounts: Vec::new(),
+                    },
+                    flags,
+                )?;
+                self.track_lease(root_mount);
+                println!("vfsd: pinned-root-open path_len={}", root_path.len());
+                return Ok(Opened::File(id));
+            }
+            let requires_dir = path.ends_with(b"/") || flags.directory();
+            let Some(open) = crate::pinned::open_under(
+                &self.table,
+                &mut self.pinned_roots,
+                ctx.request,
+                root_mount,
+                root_ref,
+                base_ref,
+                path,
+                flags,
+                mode,
+                requires_dir,
+                true,
+            )?
+            else {
+                return Err(Errno::EACCES.into());
+            };
+            if self.opens.len() >= MAX_OPEN_FILES {
+                let _ = Client::new().close(open.target);
+                return Err(Errno::EMFILE.into());
+            }
+            let relative = path.strip_prefix(b"/").unwrap_or(path);
+            let mut global = root_path.clone();
+            if !global.ends_with(b"/") {
+                global.push(b'/');
+            }
+            global.extend_from_slice(relative);
+            let text = String::from_utf8_lossy(&global).to_string();
+            let root_text = String::from_utf8_lossy(&root_path).to_string();
+            let id = self.track_open(
+                Proxy {
+                    target: open.target,
+                    mount: open.mount,
+                    path: text,
+                    path_bytes: global,
+                    node_ref: Some(open.reference),
+                    root_listing: false,
+                    root: root_text,
+                    merged: None,
+                    snapshot_len: 0,
+                    mounts: Vec::new(),
+                },
+                flags,
+            )?;
+            self.track_lease(open.mount);
+            println!(
+                "vfsd: pinned-root path_len={} children={} final=1",
+                relative.len(),
+                open.children
+            );
+            Ok(Opened::File(id))
+        }
+
+        /// Provider byte-open fallback for a broker whose provider has no FsNode surface.
+        fn open_byte_provider(
+            &mut self,
+            path: &[u8],
+            flags: OpenFlags,
+            mode: u32,
+        ) -> HandlerResult<Opened> {
+            let (mount, suffix) = mount_suffix(&self.table, path)?;
+            let scheme = self.table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+            let client = Client::new();
+            let root = client.open(&scheme, READ)?;
+            let target = match client.open_bytes(root, &suffix, u32::from(flags.to_wire()), mode) {
+                Ok(target) => target,
+                Err(error) => {
+                    let _ = client.close(root);
+                    return Err(error.into());
+                }
+            };
+            let _ = client.close(root);
+            if self.opens.len() >= MAX_OPEN_FILES {
+                let _ = client.close(target);
+                return Err(Errno::EMFILE.into());
+            }
+            let text = String::from_utf8_lossy(path).to_string();
+            let id = self.track_open(
+                Proxy {
+                    target,
+                    mount,
+                    path: text,
+                    path_bytes: path.to_vec(),
+                    node_ref: None,
+                    root_listing: false,
+                    root: String::from("/"),
+                    merged: None,
+                    snapshot_len: 0,
+                    mounts: Vec::new(),
+                },
+                flags,
+            )?;
+            self.track_lease(mount);
+            println!("vfsd: byte-open path_len={} scheme={scheme}", path.len());
+            Ok(Opened::File(id))
+        }
+
+        fn open_byte_path(
+            &mut self,
+            path: &[u8],
+            flags: OpenFlags,
+            mode: u32,
+            ctx: &Ctx,
+        ) -> HandlerResult<Opened> {
+            let requires_dir = path.ends_with(b"/") || flags.directory();
+            let mut end = path.len();
+            while end > 1 && path[end - 1] == b'/' {
+                end -= 1;
+            }
+            let trimmed = &path[..end];
+            if trimmed.is_empty() || !trimmed.starts_with(b"/") {
+                return Err(Errno::EINVAL.into());
+            }
+            let Some(open) = crate::pinned::open(
+                &self.table,
+                &mut self.pinned_roots,
+                ctx.request,
+                trimmed,
+                flags,
+                mode,
+                requires_dir,
+            )?
+            else {
+                return self.open_byte_provider(trimmed, flags, mode);
+            };
+            if self.opens.len() >= MAX_OPEN_FILES {
+                let _ = Client::new().close(open.target);
+                return Err(Errno::EMFILE.into());
+            }
+            let text = String::from_utf8_lossy(trimmed).to_string();
+            let id = self.track_open(
+                Proxy {
+                    target: open.target,
+                    mount: open.mount,
+                    path: text,
+                    path_bytes: trimmed.to_vec(),
+                    node_ref: Some(open.reference),
+                    root_listing: false,
+                    root: String::from("/"),
+                    merged: None,
+                    snapshot_len: 0,
+                    mounts: Vec::new(),
+                },
+                flags,
+            )?;
+            self.track_lease(open.mount);
+            println!(
+                "vfsd: pinned-bytes len={} children={} final=1",
+                trimmed.len(),
+                open.children
+            );
+            Ok(Opened::File(id))
         }
 
         fn note_diag(
@@ -462,15 +743,17 @@ mod program {
             offset: u64,
             len: u64,
             shared: bool,
+            prot: u32,
         ) -> HandlerResult<CallReply> {
             self.note_diag(4, file, offset, len, 0, true);
             if self.trace {
                 let open = self.shared.opens.lock().get(file).is_some();
                 println!(
-                    "vfsd-trace: mmap file={file} offset={offset} len={len} shared={shared} open={open}"
+                    "vfsd-trace: mmap file={file} offset={offset} len={len} shared={shared} prot={prot} open={}",
+                    self.opens.get(file).is_some()
                 );
             }
-            let result = self.mmap_call_inner(file, offset, len, shared);
+            let result = self.mmap_call_inner(file, offset, len, shared, prot);
             if self.trace {
                 match &result {
                     Ok(_) => println!("vfsd-trace: mmap-reply file={file} ok"),
@@ -492,150 +775,76 @@ mod program {
             offset: u64,
             len: u64,
             shared: bool,
+            prot: u32,
         ) -> HandlerResult<CallReply> {
-            let (target, root, writable, lane) = {
-                let opens = self.shared.opens.lock();
-                let entry = opens.get(file).ok_or(Errno::EBADF)?;
+            let (target, root, writable, readable, _node_ref) = {
+                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
                     entry.file.root_listing,
                     entry.flags.writable(),
-                    entry.file.lane,
+                    entry.flags.readable(),
+                    entry.file.node_ref,
                 )
             };
+            // A file mapping is a read capability on the backing, even for a private COW
+            // view. A write-only or revoked description is EBADF before any lease.
+            if !readable {
+                return Err(Errno::EBADF.into());
+            }
             if root {
-                return Err(Errno::EISDIR.into());
+                return Err(Errno::ENODEV.into());
+            }
+            if prot & !PROT_MASK != 0 {
+                return Err(Errno::EINVAL.into());
+            }
+            // An executable file mapping is not admitted through the managed file lane.
+            if prot & PROT_EXEC != 0 {
+                return Err(Errno::EACCES.into());
+            }
+            // A shared writable request needs a writable backing open; a private writable view
+            // is copy-on-write and needs no write access on the descriptor.
+            if shared && prot & PROT_WRITE != 0 && !writable {
+                return Err(Errno::EACCES.into());
             }
             if len == 0 || !offset.is_multiple_of(PAGE as u64) || !len.is_multiple_of(PAGE as u64) {
                 return Err(Errno::EINVAL.into());
             }
+            offset.checked_add(len).ok_or(Errno::EOVERFLOW)?;
             let stat = Client::new().fstat(target)?;
-            if offset >= stat.size {
-                return Err(Errno::EINVAL.into());
+            // Only a regular file has pager-backed bytes. A directory, FIFO, socket or device
+            // is not mappable through the managed file path.
+            if stat.mode & S_IFMT != S_IFREG {
+                return Err(Errno::ENODEV.into());
             }
-            let key = PagerKey {
-                ino: stat.ino,
-                offset,
-                len,
-            };
-            let existing = {
-                let pagers = self.shared.pagers.lock();
-                pagers.shared(&key).map(|object| {
-                    (
-                        object,
-                        pagers.get(object).is_some_and(|region| !region.writable),
-                    )
-                })
-            };
-            if shared && let Some((object, needs_upgrade)) = existing {
-                // A pager first created from a read-only open has a read-only backing. A later
-                // writable open authorizes writeback, so its target replaces that duplicate
-                // before the shared writable view is admitted.
-                let previous = if writable && needs_upgrade {
-                    let rights = Rights::READ
-                        .union(Rights::WRITE)
-                        .union(Rights::DUP)
-                        .union(Rights::MAP)
-                        .union(Rights::TRANSFER);
-                    let backing = Client::new().dup(target, rights.bits())?;
-                    self.shared.pagers.lock().upgrade_shared(object, backing.0)
-                } else {
-                    None
-                };
-                let mut reply = CallReply::new(0);
-                reply.attach(
-                    Handle(object),
-                    crate::pager::mmap_object_rights(writable).bits(),
-                )?;
-                if let Some(previous) = previous {
-                    let _ = raven_rt::sys::handle_close(Handle(previous));
-                }
-                return Ok(reply);
+            // R06: the provider owns the pages. vfsd relays the exact OP_FILE_MAP request to the
+            // provider OFD; the provider returns one transferable grant on its live file backing.
+            // The final reply installs only that grant in the client, never a broker pager.
+            let map = FileMapRequest::new(offset, len, shared, prot);
+            let mut encoded = [0u8; FILE_MAP_LEN];
+            map.encode(&mut encoded).map_err(|_| Errno::EPROTO)?;
+            let mut response = [0u8; 8];
+            let written = Client::new().call(target, &encoded, &mut response)?;
+            if written < 8 {
+                return Err(Errno::EPROTO.into());
             }
-            let object = raven_rt::sys::memobj_create_pager(
-                usize::try_from(len).map_err(|_| Errno::ENOMEM)?,
-            )?;
-            let rights = Rights::READ
-                .union(Rights::WRITE)
-                .union(Rights::DUP)
-                .union(Rights::MAP)
-                .union(Rights::TRANSFER);
-            let backing = match Client::new().dup(target, rights.bits()) {
-                Ok(backing) => backing,
-                Err(error) => {
-                    let _ = raven_rt::sys::handle_close(object);
-                    return Err(error.into());
-                }
-            };
-            self.shared.pagers.lock().insert(
-                PagerRegion {
-                    object: object.0,
-                    target: backing.0,
-                    lane,
-                    key,
-                    writable,
-                },
-                shared,
+            let grant = u32::from_le_bytes(
+                response
+                    .get(..4)
+                    .ok_or(Errno::EPROTO)?
+                    .try_into()
+                    .map_err(|_| Errno::EPROTO)?,
+            );
+            let mask = u32::from_le_bytes(
+                response
+                    .get(4..8)
+                    .ok_or(Errno::EPROTO)?
+                    .try_into()
+                    .map_err(|_| Errno::EPROTO)?,
             );
             let mut reply = CallReply::new(0);
-            reply.attach(object, crate::pager::mmap_object_rights(writable).bits())?;
+            reply.attach(Handle(grant), mask & !Rights::TRANSFER.bits())?;
             Ok(reply)
-        }
-
-        fn pager_call(&mut self, packet: PagerPacket) -> HandlerResult<CallReply> {
-            let region = self.shared.pagers.lock().get(packet.object);
-            let Some(region) = region else {
-                return Err(Errno::EIO.into());
-            };
-            let target = Handle(region.target);
-            if packet.len != PAGE as u64 {
-                return Err(Errno::EINVAL.into());
-            }
-            let page_offset = usize::try_from(packet.offset).map_err(|_| Errno::EINVAL)?;
-            let file_offset = region
-                .key
-                .offset
-                .checked_add(packet.offset)
-                .ok_or(Errno::EINVAL)?;
-            let stat = Client::new().fstat(target)?;
-            match packet.kind {
-                PAGE_IN => {
-                    if file_offset >= stat.size {
-                        return Err(Errno::EIO.into());
-                    }
-                    let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
-                        .map_err(|_| Errno::EINVAL)?;
-                    let mut page = [0u8; PAGE];
-                    let read = Client::new().pread(target, file_offset, &mut page[..want])?;
-                    if read < want {
-                        return Err(Errno::EIO.into());
-                    }
-                    raven_rt::sys::pager_supply(Handle(packet.object), page_offset, &page[..want])?;
-                    Ok(CallReply::new(0))
-                }
-                PAGE_OUT => {
-                    let address = raven_rt::sys::map_object(
-                        Handle(packet.object),
-                        page_offset,
-                        PAGE,
-                        prot::READ,
-                        true,
-                    )?;
-                    let mut page = [0u8; PAGE];
-                    raven_rt::sys::copy_from_mapping(address, &mut page);
-                    let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
-                    if file_offset < stat.size {
-                        let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
-                            .map_err(|_| Errno::EINVAL)?;
-                        let written = Client::new().pwrite(target, file_offset, &page[..want])?;
-                        if written < want {
-                            return Err(Errno::EIO.into());
-                        }
-                    }
-                    Ok(CallReply::new(0))
-                }
-                _ => Err(Errno::EINVAL.into()),
-            }
         }
 
         fn build_root_listing(
@@ -644,49 +853,38 @@ mod program {
             mounts: &[MountListing],
         ) -> Result<Vec<u8>, Errno> {
             let client = Client::new();
-            // Each attempt starts at cookie zero on the pinned directory description.
-            client.seek(target, 0, 0)?;
             let mut provider = Vec::new();
-            let mut buffer = [0u8; DIR_BUFFER];
+            let mut position = 0u64;
             loop {
-                let length = client.read(target, 0, &mut buffer)?;
+                let mut buffer = [0u8; 4096];
+                let length = client.pread(target, position, &mut buffer)?;
                 if length == 0 {
                     break;
                 }
-                let total = provider.len().checked_add(length).ok_or(Errno::EOVERFLOW)?;
-                if total > raven_vfs_core::SNAPSHOT_BUDGET {
+                if provider.len().saturating_add(length) > 8 * 1024 * 1024 {
                     return Err(Errno::E2BIG);
                 }
                 provider.extend_from_slice(&buffer[..length]);
+                position = position
+                    .checked_add(u64::try_from(length).map_err(|_| Errno::EOVERFLOW)?)
+                    .ok_or(Errno::EOVERFLOW)?;
             }
             merge_dir_listing(&provider, mounts)
         }
 
         fn ensure_root(&mut self, file: u64) -> Result<(), Errno> {
-            let (target, mounts, needs_build) = {
-                let opens = self.shared.opens.lock();
-                let entry = opens.get(file).ok_or(Errno::EBADF)?;
-                (
-                    entry.file.target,
-                    entry.file.mounts.clone(),
-                    entry.file.merged.is_none(),
-                )
+            let (target, needs_build) = {
+                let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                (entry.file.target, entry.file.merged.is_none())
             };
             if needs_build {
-                let packed = match self.build_root_listing(target, &mounts) {
-                    Ok(packed) => packed,
-                    Err(error) => {
-                        let _ = self.rewind_root(file);
-                        return Err(error);
-                    }
+                let mounts = {
+                    let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                    entry.file.mounts.clone()
                 };
-                let reserved = self.shared.snapshots.lock().try_reserve(packed.len());
-                if let Err(error) = reserved {
-                    let _ = self.rewind_root(file);
-                    return Err(error);
-                }
-                let mut opens = self.shared.opens.lock();
-                let entry = opens.get_mut(file).ok_or(Errno::EBADF)?;
+                let packed = self.build_root_listing(target, &mounts)?;
+                self.snapshots.try_reserve(packed.len())?;
+                let entry = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
                 entry.file.snapshot_len = packed.len();
                 entry.file.merged = Some(packed);
                 entry.set_cursor(0);
@@ -783,8 +981,8 @@ mod program {
         /// The walk is component by component so a symlink keeps the unprocessed suffix pending.
         fn call_path(
             &self,
-            root: &str,
-            base: &str,
+            root: &[u8],
+            base: &[u8],
             path: &[u8],
             follow: bool,
             creds: &Credentials,
@@ -793,30 +991,22 @@ mod program {
                 shared: &self.shared,
                 creds,
             };
-            crate::walk::resolve(
-                &mut resolver,
-                root.as_bytes(),
-                base.as_bytes(),
-                path,
-                follow,
-                MAX_PATH,
-            )
+            crate::walk::resolve(&mut resolver, root, base, path, follow, MAX_PATH)
         }
 
         fn forward_one(
             &self,
             call: Call<'_>,
-            base: &str,
-            root: &str,
+            base: &[u8],
+            root: &[u8],
             response: &mut [u8],
             creds: &Credentials,
             request_handle: Option<Handle>,
         ) -> Result<usize, Errno> {
             let raw = single_path(&call).ok_or(Errno::EINVAL)?;
             let follow = match &call {
+                Call::Unlink { .. } | Call::Rmdir { .. } => false,
                 Call::Mkdir { .. }
-                | Call::Unlink { .. }
-                | Call::Rmdir { .. }
                 | Call::Symlink { .. }
                 | Call::Readlink { .. }
                 | Call::Lchown { .. }
@@ -884,8 +1074,18 @@ mod program {
             let scheme = self.scheme_of(mount_id)?;
             let client = Client::new();
             let root = client.open(&scheme, READ)?;
-            if creating && let Some(handle) = request_handle {
-                // Immediately before the forwarded create, so its packet carries the client.
+            let metadata = matches!(
+                &call,
+                Call::Chown { .. }
+                    | Call::Lchown { .. }
+                    | Call::Utimens { .. }
+                    | Call::Chmod { .. }
+            );
+            if (creating || metadata)
+                && let Some(handle) = request_handle
+            {
+                // Immediately before the forwarded create/metadata call, so its packet carries
+                // the authenticated client rather than vfsd.
                 raven_scheme::server::delegate(handle)?;
             }
             let request = CallRequest::new(rebuild_single(&call, &suffix)?);
@@ -1111,6 +1311,11 @@ mod program {
     /// looks the source up in the VMA tree and returns `EFAULT`.  Stage the data
     /// through a stack buffer owned by `vfsd` instead.  `offset` selects a
     /// positional read; `None` advances the target's cursor.
+    /// Prefetch a read-only file range into an anonymous memory object.
+    ///
+    /// The object is mapped into vfsd only long enough to copy the file bytes; the client then maps
+    /// the object itself, so no per-page pager request is needed for this range.
+    #[allow(dead_code)]
     fn copy_read(
         client: &Client,
         target: Handle,
@@ -1301,11 +1506,133 @@ mod program {
     }
 
     impl Handler for VfsHandler {
+        fn open_bytes(
+            &mut self,
+            path: &[u8],
+            flags: OpenFlags,
+            mode: u32,
+            ctx: &Ctx,
+        ) -> HandlerResult<Opened> {
+            if ctx.root_proxy != 0 {
+                let (root_ref, root_path) = {
+                    let entry = self.opens.get(ctx.root_proxy).ok_or(Errno::EBADF)?;
+                    (entry.file.node_ref, entry.file.path_bytes.clone())
+                };
+                if root_ref.is_some() {
+                    return self.open_under_root(path, flags, mode, ctx);
+                }
+                if root_path != b"/" {
+                    return Err(Errno::ENOSYS.into());
+                }
+                // A chroot to the global root keeps the ordinary, already-confined path logic.
+            }
+            // A relative open from a pinned directory OFD starts at its provider reference, so a
+            // rename after the base was opened does not make the child path stale.
+            if ctx.base_proxy != 0 && !path.starts_with(b"/") {
+                let (base_mount, base_ref, base_bytes, base_target, base_root) = {
+                    let entry = self.opens.get(ctx.base_proxy).ok_or(Errno::EBADF)?;
+                    (
+                        entry.file.mount,
+                        entry.file.node_ref,
+                        entry.file.path_bytes.clone(),
+                        entry.file.target,
+                        entry.file.root.clone(),
+                    )
+                };
+                let stat = Client::new().fstat(base_target)?;
+                if stat.mode & S_IFMT != S_IFDIR {
+                    return Err(Errno::ENOTDIR.into());
+                }
+                if let Some(base_ref) = base_ref {
+                    let root_ref = self
+                        .pinned_roots
+                        .get(&base_mount)
+                        .map(|root| root.root_ref)
+                        .unwrap_or(0);
+                    if root_ref != 0 {
+                        let requires_dir = path.ends_with(b"/") || flags.directory();
+                        if let Some(open) = crate::pinned::open_under(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            ctx.request,
+                            base_mount,
+                            root_ref,
+                            base_ref,
+                            path,
+                            flags,
+                            mode,
+                            requires_dir,
+                            false,
+                        )? {
+                            if self.opens.len() >= MAX_OPEN_FILES {
+                                let _ = Client::new().close(open.target);
+                                return Err(Errno::EMFILE.into());
+                            }
+                            let mut global = base_bytes;
+                            if !global.ends_with(b"/") {
+                                global.push(b'/');
+                            }
+                            global.extend_from_slice(path);
+                            let text = String::from_utf8_lossy(&global).to_string();
+                            let id = self.track_open(
+                                Proxy {
+                                    target: open.target,
+                                    mount: open.mount,
+                                    path: text,
+                                    path_bytes: global,
+                                    node_ref: Some(open.reference),
+                                    root_listing: false,
+                                    root: base_root,
+                                    merged: None,
+                                    snapshot_len: 0,
+                                    mounts: Vec::new(),
+                                },
+                                flags,
+                            )?;
+                            self.track_lease(open.mount);
+                            println!(
+                                "vfsd: pinned-dirfd path_len={} children={} final=1",
+                                path.len(),
+                                open.children
+                            );
+                            return Ok(Opened::File(id));
+                        }
+                    }
+                }
+            }
+            let target = if ctx.base_proxy != 0 {
+                let (base_target, base_bytes) = {
+                    let entry = self.opens.get(ctx.base_proxy).ok_or(Errno::EBADF)?;
+                    (entry.file.target, entry.file.path_bytes.clone())
+                };
+                let stat = Client::new().fstat(base_target)?;
+                if stat.mode & S_IFMT != S_IFDIR {
+                    return Err(Errno::ENOTDIR.into());
+                }
+                let mut combined = if path.starts_with(b"/") {
+                    Vec::new()
+                } else {
+                    base_bytes
+                };
+                if !path.starts_with(b"/") && !combined.ends_with(b"/") {
+                    combined.push(b'/');
+                }
+                combined.extend_from_slice(path);
+                combined
+            } else {
+                path.to_vec()
+            };
+            if let Ok(text) = core::str::from_utf8(&target) {
+                return self.open_with(text, flags, mode, ctx);
+            }
+            self.open_byte_path(&target, flags, mode, ctx)
+        }
+
         fn open_with(
             &mut self,
             path: &str,
             flags: OpenFlags,
-            _mode: u32,
+            mode: u32,
             ctx: &Ctx,
         ) -> HandlerResult<Opened> {
             if path == "__diag__" || path == "/__diag__" {
@@ -1313,41 +1640,73 @@ mod program {
                 return Err(Errno::EINVAL.into());
             }
             if path == "__refs__" || path == "/__refs__" {
-                let opens = self.shared.opens.lock().len();
-                let leases = self.shared.table.lock().lease_total();
-                let counters = &self.shared.counters;
-                let acquired = counters.ofd_acquired.load(Ordering::Acquire);
-                let released = counters.ofd_released.load(Ordering::Acquire);
-                let lease_acquired = counters.lease_acquired.load(Ordering::Acquire);
-                let lease_released = counters.lease_released.load(Ordering::Acquire);
-                println!(
-                    "vfsd: refs opens={opens} leases={leases} acquired={acquired} released={released} lease_acquired={lease_acquired} lease_released={lease_released} live={}",
-                    acquired.saturating_sub(released)
-                );
-                return Err(Errno::EINVAL.into());
-            }
-            if path == "__lanes__" || path == "/__lanes__" {
-                let lanes = self.shared.lanes.lock();
-                let waiting = lanes.reserved_waiting()
-                    + (1..=raven_vfs_core::lanes::MAX_PROVIDER_LANES as u32)
-                        .map(|id| lanes.ordinary_waiting(id) + lanes.page_waiting(id))
-                        .sum::<usize>();
-                let counters = &self.shared.counters;
-                println!(
-                    "vf08-vfsd: lanes submit={} admit={} complete={} reject={} pagein={} pageout={} joins={} waiting={}",
-                    counters.submit.load(Ordering::Acquire),
-                    counters.admit.load(Ordering::Acquire),
-                    counters.complete.load(Ordering::Acquire),
-                    counters.reject.load(Ordering::Acquire),
-                    counters.page_in.load(Ordering::Acquire),
-                    counters.page_out.load(Ordering::Acquire),
-                    counters.join.load(Ordering::Acquire),
-                    waiting,
-                );
+                self.dump_refs();
                 return Err(Errno::EINVAL.into());
             }
             self.probe.record(ctx.trace_id, OPEN_OPCODE);
-            let (path, requires_dir) = normalize_request_path(path)?;
+            let requires_dir = path.ends_with('/') || flags.directory();
+            let pinned_path = if path.len() > 1 {
+                path.trim_end_matches('/')
+            } else {
+                path
+            };
+            if ctx.root_len == 0
+                && path.starts_with('/')
+                && let Some(open) = crate::pinned::open(
+                    &self.table,
+                    &mut self.pinned_roots,
+                    ctx.request,
+                    pinned_path.as_bytes(),
+                    flags,
+                    mode,
+                    requires_dir,
+                )?
+            {
+                if self.opens.len() >= MAX_OPEN_FILES {
+                    let _ = Client::new().close(open.target);
+                    return Err(Errno::EMFILE.into());
+                }
+                let mut held = false;
+                if let Some(barrier) = &self.barrier
+                    && barrier.path == pinned_path.as_bytes()
+                    && barrier
+                        .remaining
+                        .load(core::sync::atomic::Ordering::Acquire)
+                        > 0
+                {
+                    barrier
+                        .remaining
+                        .fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+                    crate::pinned::barrier_wait(barrier)?;
+                    held = true;
+                }
+                let id = self.track_open(
+                    Proxy {
+                        target: open.target,
+                        mount: open.mount,
+                        root_listing: false,
+                        path: path.to_string(),
+                        path_bytes: path.as_bytes().to_vec(),
+                        node_ref: Some(open.reference),
+                        root: String::from("/"),
+                        merged: None,
+                        snapshot_len: 0,
+                        mounts: Vec::new(),
+                    },
+                    flags,
+                )?;
+                self.track_lease(open.mount);
+                if held {
+                    self.held_proxy = Some(id);
+                    println!("vfsd: held-open file={id}");
+                }
+                println!(
+                    "vfsd: pinned path={} children={} final=1",
+                    path, open.children
+                );
+                return Ok(Opened::File(id));
+            }
+            let (path, requires_dir) = self.normalize_request_path(path)?;
             let directory = requires_dir || flags.directory();
             let target_flags = OpenFlags::from_wire(flags.to_wire() & !WIRE_OPEN_DIRECTORY)
                 .map_err(|_| Errno::EINVAL)?;
@@ -1425,9 +1784,7 @@ mod program {
             };
             let root_listing = path == "/";
             let mounts = if root_listing {
-                self.shared
-                    .table
-                    .lock()
+                self.table
                     .mounts_below("/")
                     .into_iter()
                     .map(|mount| MountListing {
@@ -1442,54 +1799,22 @@ mod program {
             } else {
                 Vec::new()
             };
-            let lease = match self.shared.table.lock().acquire_lease(mount_id) {
-                Ok(lease) => lease,
-                Err(error) => {
-                    let _ = client.close(target);
-                    return Err(error.into());
-                }
-            };
-            let id = {
-                let mut opens = self.shared.opens.lock();
-                if opens.len() >= MAX_OPEN_FILES {
-                    drop(opens);
-                    let _ = self.shared.table.lock().release_lease(lease);
-                    let _ = client.close(target);
-                    return Err(Errno::EMFILE.into());
-                }
-                match opens.insert(
-                    Proxy {
-                        target,
-                        lease,
-                        root_listing,
-                        regular,
-                        target_path,
-                        path,
-                        root,
-                        lane,
-                        merged: None,
-                        snapshot_len: 0,
-                        mounts,
-                    },
-                    flags,
-                ) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        drop(opens);
-                        let _ = self.shared.table.lock().release_lease(lease);
-                        let _ = client.close(target);
-                        return Err(error.into());
-                    }
-                }
-            };
-            self.shared
-                .counters
-                .ofd_acquired
-                .fetch_add(1, Ordering::AcqRel);
-            self.shared
-                .counters
-                .lease_acquired
-                .fetch_add(1, Ordering::AcqRel);
+            let id = self.track_open(
+                Proxy {
+                    target,
+                    mount: mount_id,
+                    root_listing,
+                    path_bytes: path.as_bytes().to_vec(),
+                    node_ref: None,
+                    path,
+                    root,
+                    merged: None,
+                    snapshot_len: 0,
+                    mounts,
+                },
+                flags,
+            )?;
+            self.track_lease(mount_id);
             if self.trace {
                 println!(
                     "vfsd-trace: open id={id} path={} target={} trace={} req={}",
@@ -1720,7 +2045,7 @@ mod program {
             let new_offset = target as u64;
             if root {
                 let boundary = {
-                    let entry = opens.get(file).ok_or(Errno::EBADF)?;
+                    let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
                     let packed = entry.file.merged.as_ref().ok_or(Errno::EIO)?;
                     usize::try_from(new_offset)
                         .map(|offset| dirent_boundary(packed, offset))
@@ -1730,7 +2055,7 @@ mod program {
                     return Err(Errno::EINVAL.into());
                 }
             }
-            opens
+            self.opens
                 .get_mut(file)
                 .ok_or(Errno::EBADF)?
                 .set_cursor(new_offset);
@@ -1738,28 +2063,16 @@ mod program {
         }
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
-            let proxy = self.shared.opens.lock().close(file)?;
-            if let Some(proxy) = proxy {
-                let _ = self.shared.table.lock().release_lease(proxy.lease);
-                self.shared.snapshots.lock().release(proxy.snapshot_len);
-                self.shared
-                    .counters
-                    .ofd_released
-                    .fetch_add(1, Ordering::AcqRel);
-                self.shared
-                    .counters
-                    .lease_released
-                    .fetch_add(1, Ordering::AcqRel);
+            if let Some(proxy) = self.opens.close(file)? {
+                self.refs_released = self.refs_released.saturating_add(1);
+                if self.held_proxy == Some(file) {
+                    self.held_proxy = None;
+                    println!("vfsd: cancelled-open file={file}");
+                }
+                self.track_unlease(proxy.mount);
+                self.snapshots.release(proxy.snapshot_len);
                 let target = proxy.target;
                 let _ = Client::new().close(target);
-                // FreeBSD `vn_mmap`: the mapping owns the vnode reference and vm_object, so the
-                // source descriptor close retires no pager. The hook still releases anything a
-                // future retirement rule returns for this source.
-                let retired = self.shared.pagers.lock().source_closed(file, target.0);
-                for region in retired {
-                    let _ = Client::new().close(Handle(region.target));
-                    let _ = raven_rt::sys::handle_close(Handle(region.object));
-                }
             }
             Ok(())
         }
@@ -1781,7 +2094,7 @@ mod program {
         }
 
         fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
-            self.call_checked(file, request, response, &Credentials::ROOT, None)
+            self.call_checked(file, request, response, &Credentials::ROOT, None, 0)
         }
 
         fn call_with(
@@ -1791,40 +2104,151 @@ mod program {
             response: &mut [u8],
             ctx: &Ctx,
         ) -> HandlerResult<CallReply> {
-            if raw_append_op(request).is_some() {
-                return Ok(CallReply::new(
-                    self.forward_raw_file_op(file, request, response)?,
-                ));
+            if file == 0 {
+                // The provider owns the page lane; the broker has no pager route at file id zero.
+                return Err(Errno::EBADF.into());
             }
-            if let Ok(packet) = PagerPacket::decode(request) {
-                return self.pager_call(packet);
+            if request.len() == FILE_MAP_LEN
+                && let Ok(map) = FileMapRequest::decode(request)
+            {
+                return self.mmap_call(file, map.offset, map.len, map.shared(), map.prot);
             }
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
-            if let Call::Mmap {
-                offset,
-                len,
-                shared,
-            } = decoded.call
-            {
-                return self.mmap_call(file, offset, len, shared);
+            if let Call::Mmap { .. } = decoded.call {
+                // Legacy opcode 23 is retired on the managed lane; native mmap/rtld use the
+                // exact OP_FILE_MAP request. A previous raw caller receives ENOSYS.
+                return Err(Errno::ENOSYS.into());
             }
-            let written =
-                self.call_checked(file, request, response, &ctx.credentials, Some(ctx.request))?;
+            let written = self.call_checked(
+                file,
+                request,
+                response,
+                &ctx.credentials,
+                Some(ctx.request),
+                ctx.root_proxy,
+            )?;
             Ok(CallReply::new(written))
         }
     }
 
     impl VfsHandler {
-        /// Retire the pager keys for one backing object after a shrinking truncate.
+        /// Try a path CALL from the opened directory's provider reference.
         ///
-        /// A shrink invalidates the pages past the new length. Only this identity's pager keys
-        /// are dropped; the client's existing mappings keep the object alive until they unmap it.
-        fn retire_pagers(&mut self, ino: u64) {
-            let retired = self.shared.pagers.lock().retire_identity(ino);
-            for region in retired {
-                let _ = Client::new().close(Handle(region.target));
-                let _ = raven_rt::sys::handle_close(Handle(region.object));
+        /// `base_proxy` is the directory description the CALL was sent to; a relative path is
+        /// resolved from its provider reference, so a rename after it was opened does not make
+        /// the call path stale. `Ok(None)` falls back to the legacy path resolution.
+        #[allow(clippy::too_many_arguments)]
+        fn try_base_pinned(
+            &mut self,
+            base_proxy: u64,
+            path: &[u8],
+            root_proxy: u64,
+            request_handle: Option<Handle>,
+            request: &[u8],
+            response: &mut [u8],
+            allow_missing: bool,
+            follow: bool,
+        ) -> HandlerResult<Option<usize>> {
+            if base_proxy == 0 || path.starts_with(b"/") {
+                return Ok(None);
             }
+            let (mount, base_ref) = {
+                let entry = self.opens.get(base_proxy).ok_or(Errno::EBADF)?;
+                (entry.file.mount, entry.file.node_ref)
+            };
+            let Some(base_ref) = base_ref else {
+                return Ok(None);
+            };
+            let Some(handle) = request_handle else {
+                return Ok(None);
+            };
+            let path_root = self.path_root(root_proxy)?;
+            match crate::pinned::path_final_from_base(
+                &self.table,
+                &mut self.pinned_roots,
+                handle,
+                mount,
+                base_ref,
+                path,
+                request,
+                response,
+                path_root,
+                allow_missing,
+                follow,
+            ) {
+                Ok(Some(written)) => {
+                    println!("vfsd: path-final-base path_len={}", path.len());
+                    Ok(Some(written))
+                }
+                Ok(None) => Ok(None),
+                Err(Errno::ENOSYS) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        }
+
+        /// Try a rename/link from the opened directory's provider reference.
+        #[allow(clippy::too_many_arguments)]
+        fn try_base_pinned_pair(
+            &mut self,
+            base_proxy: u64,
+            first: &[u8],
+            second: &[u8],
+            root_proxy: u64,
+            request_handle: Option<Handle>,
+            request: &[u8],
+            response: &mut [u8],
+            second_is_target: bool,
+        ) -> HandlerResult<Option<usize>> {
+            if base_proxy == 0 || first.starts_with(b"/") || second.starts_with(b"/") {
+                return Ok(None);
+            }
+            let (mount, base_ref) = {
+                let entry = self.opens.get(base_proxy).ok_or(Errno::EBADF)?;
+                (entry.file.mount, entry.file.node_ref)
+            };
+            let Some(base_ref) = base_ref else {
+                return Ok(None);
+            };
+            let Some(handle) = request_handle else {
+                return Ok(None);
+            };
+            let path_root = self.path_root(root_proxy)?;
+            match crate::pinned::path_final_pair_from_base(
+                &self.table,
+                &mut self.pinned_roots,
+                handle,
+                mount,
+                base_ref,
+                first,
+                second,
+                request,
+                response,
+                path_root,
+                second_is_target,
+            ) {
+                Ok(Some(written)) => {
+                    println!(
+                        "vfsd: path-final-base pair first={} second={}",
+                        first.len(),
+                        second.len()
+                    );
+                    Ok(Some(written))
+                }
+                Ok(None) => Ok(None),
+                Err(Errno::ENOSYS) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        }
+
+        /// Provider reference of the restricted root, or `0` for an unrooted process.
+        fn path_root(&self, root_proxy: u64) -> Result<u64, Errno> {
+            if root_proxy == 0 {
+                return Ok(0);
+            }
+            self.opens
+                .get(root_proxy)
+                .and_then(|entry| entry.file.node_ref)
+                .ok_or(Errno::EACCES)
         }
 
         /// Forward one raw fd-status operation to a regular-file provider.
@@ -1927,13 +2351,14 @@ mod program {
             response: &mut [u8],
             creds: &Credentials,
             request_handle: Option<Handle>,
+            root_proxy: u64,
         ) -> HandlerResult<usize> {
             let (target, base, root) = {
                 let opens = self.shared.opens.lock();
                 let entry = opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
-                    entry.file.path.clone(),
+                    entry.file.path_bytes.clone(),
                     entry.file.root.clone(),
                 )
             };
@@ -1942,6 +2367,10 @@ mod program {
             }
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
             match decoded.call {
+                Call::Lstat { path } if path == b"__refs__" || path == b"/__refs__" => {
+                    self.dump_refs();
+                    Err(Errno::EINVAL.into())
+                }
                 Call::Mount { path, scheme } => {
                     if !creds.is_root() {
                         return Err(Errno::EPERM.into());
@@ -2026,7 +2455,7 @@ mod program {
                     }
                     Err(error) => Err(error.into()),
                 },
-                Call::Truncate { size } => {
+                Call::Truncate { .. } => {
                     let stat = Client::new().fstat(target)?;
                     if !creds.permitted(
                         (stat.mode & 0o7777) as u16,
@@ -2037,15 +2466,15 @@ mod program {
                         return Err(Errno::EACCES.into());
                     }
                     let result = proxy_call(&Client::new(), target, &decoded, response)?;
-                    // A shrink invalidates the pages past the new length. Retire the pager keys
-                    // created from this open; the client's mappings keep the object alive until
-                    // it unmaps/closes it. A grow or same-size truncate keeps the keys.
-                    if size < stat.size {
-                        self.retire_pagers(stat.ino);
-                    }
                     Ok(result)
                 }
-                Call::Fchown { .. } => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
+                Call::Fchown { .. } => {
+                    // VF-10: the provider must see the client's authenticated IDs, not vfsd's.
+                    if let Some(handle) = request_handle {
+                        raven_scheme::server::delegate(handle)?;
+                    }
+                    Ok(proxy_call(&Client::new(), target, &decoded, response)?)
+                }
                 Call::Fallocate { .. } => {
                     let stat = Client::new().fstat(target)?;
                     if !creds.permitted(
@@ -2059,20 +2488,180 @@ mod program {
                     Ok(proxy_call(&Client::new(), target, &decoded, response)?)
                 }
                 Call::Statvfs => Ok(proxy_call(&Client::new(), target, &decoded, response)?),
+                Call::Lstat { path } => {
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                        false,
+                    )? {
+                        return Ok(written);
+                    }
+                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &resolved,
+                            request,
+                            response,
+                            path_root,
+                            false,
+                            false,
+                            self.barrier.as_ref(),
+                        )? {
+                            Some(written) => {
+                                println!("vfsd: path-final path_len={}", resolved.len());
+                                return Ok(written);
+                            }
+                            None if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            None => {}
+                        }
+                    }
+                    Ok(self.forward_one(
+                        decoded.call,
+                        &base,
+                        root.as_bytes(),
+                        response,
+                        creds,
+                        request_handle,
+                    )?)
+                }
                 Call::Link { path, target } => {
-                    let path = self.call_path(&root, &base, path, false, creds)?;
+                    if let Some(written) = self.try_base_pinned_pair(
+                        file,
+                        path,
+                        target,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        true,
+                    )? {
+                        return Ok(written);
+                    }
+                    let path = self.call_path(root.as_bytes(), &base, path, false, creds)?;
                     // FreeBSD `sys_link` passes AT_SYMLINK_FOLLOW for the source name.
-                    let target = self.call_path(&root, &base, target, true, creds)?;
+                    let target = self.call_path(root.as_bytes(), &base, target, true, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final_pair(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &path,
+                            &target,
+                            request,
+                            response,
+                            true,
+                            path_root,
+                            false,
+                            true,
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", path.len());
+                                return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
                     Ok(self.forward_link(&path, &target, response, creds)?)
                 }
                 Call::Rename { from, to } => {
-                    let from = self.call_path(&root, &base, from, false, creds)?;
-                    let to = self.call_path(&root, &base, to, false, creds)?;
+                    if let Some(written) = self.try_base_pinned_pair(
+                        file,
+                        from,
+                        to,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                    )? {
+                        return Ok(written);
+                    }
+                    let from = self.call_path(root.as_bytes(), &base, from, false, creds)?;
+                    let to = self.call_path(root.as_bytes(), &base, to, false, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final_pair(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &from,
+                            &to,
+                            request,
+                            response,
+                            false,
+                            path_root,
+                            false,
+                            false,
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", from.len());
+                                return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
                     Ok(self.forward_rename(&from, &to, response, creds)?)
                 }
                 Call::Access { mode, path } => {
-                    let path = self.call_path(&root, &base, path, true, creds)?;
-                    let (mount_id, suffix) = self.mount_of(&path)?;
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                        true,
+                    )? {
+                        return Ok(written);
+                    }
+                    let path = self.call_path(root.as_bytes(), &base, path, true, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &path,
+                            request,
+                            response,
+                            path_root,
+                            false,
+                            true,
+                            self.barrier.as_ref(),
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", path.len());
+                                return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    let (mount_id, suffix) = mount_suffix(&self.table, &path)?;
                     self.check_traverse(mount_id, &suffix, creds)?;
                     let stat = stat_in(&self.shared, mount_id, &suffix)?;
                     let allowed = creds.permitted(
@@ -2083,25 +2672,255 @@ mod program {
                     );
                     status(response, if allowed { Ok(()) } else { Err(Errno::EACCES) })
                 }
-                Call::Mkdir { .. }
-                | Call::Unlink { .. }
-                | Call::Rmdir { .. }
-                | Call::Symlink { .. }
-                | Call::Readlink { .. }
-                | Call::Chmod { .. }
-                | Call::Chown { .. }
-                | Call::Lchown { .. }
-                | Call::Mkfifo { .. }
-                | Call::Mknod { .. }
-                | Call::Utimens { .. }
-                | Call::Lstat { .. } => Ok(self.forward_one(
-                    decoded.call,
-                    &base,
-                    &root,
-                    response,
-                    creds,
-                    request_handle,
-                )?),
+                Call::Unlink { path } | Call::Rmdir { path } => {
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                        false,
+                    )? {
+                        return Ok(written);
+                    }
+                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &resolved,
+                            request,
+                            response,
+                            path_root,
+                            false,
+                            false,
+                            self.barrier.as_ref(),
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", resolved.len());
+                                return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    Ok(self.forward_one(
+                        decoded.call,
+                        &base,
+                        root.as_bytes(),
+                        response,
+                        creds,
+                        request_handle,
+                    )?)
+                }
+                Call::Chmod { path, .. }
+                | Call::Chown { path, .. }
+                | Call::Lchown { path, .. }
+                | Call::Utimens { path, .. } => {
+                    let follow = match decoded.call {
+                        Call::Lchown { .. } => false,
+                        Call::Utimens { follow, .. } => follow,
+                        _ => true,
+                    };
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        false,
+                        follow,
+                    )? {
+                        return Ok(written);
+                    }
+                    let resolved = self.call_path(root.as_bytes(), &base, path, follow, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &resolved,
+                            request,
+                            response,
+                            path_root,
+                            false,
+                            follow,
+                            self.barrier.as_ref(),
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", resolved.len());
+                                return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    Ok(self.forward_one(
+                        decoded.call,
+                        &base,
+                        root.as_bytes(),
+                        response,
+                        creds,
+                        request_handle,
+                    )?)
+                }
+                Call::Mkdir { path, .. }
+                | Call::Symlink { path, .. }
+                | Call::Readlink { path }
+                | Call::Mkfifo { path, .. }
+                | Call::Mknod { path, .. } => {
+                    if let Some(written) = self.try_base_pinned(
+                        file,
+                        path,
+                        root_proxy,
+                        request_handle,
+                        request,
+                        response,
+                        matches!(
+                            decoded.call,
+                            Call::Mkdir { .. }
+                                | Call::Symlink { .. }
+                                | Call::Mkfifo { .. }
+                                | Call::Mknod { .. }
+                        ),
+                        false,
+                    )? {
+                        return Ok(written);
+                    }
+                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let path_root = self.path_root(root_proxy)?;
+                    if let Some(handle) = request_handle {
+                        match crate::pinned::path_final(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            &resolved,
+                            request,
+                            response,
+                            path_root,
+                            matches!(
+                                decoded.call,
+                                Call::Mkdir { .. }
+                                    | Call::Symlink { .. }
+                                    | Call::Mkfifo { .. }
+                                    | Call::Mknod { .. }
+                            ),
+                            false,
+                            self.barrier.as_ref(),
+                        ) {
+                            Ok(Some(written)) => {
+                                println!("vfsd: path-final path_len={}", resolved.len());
+                                return Ok(written);
+                            }
+                            Ok(None) if path_root != 0 => {
+                                return status(response, Err(Errno::EACCES));
+                            }
+                            Ok(None) => {}
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    Ok(self.forward_one(
+                        decoded.call,
+                        &base,
+                        root.as_bytes(),
+                        response,
+                        creds,
+                        request_handle,
+                    )?)
+                }
+                Call::GetCwd => {
+                    let (mount, node_ref, stored) = {
+                        let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
+                        (
+                            entry.file.mount,
+                            entry.file.node_ref,
+                            entry.file.path_bytes.clone(),
+                        )
+                    };
+                    let mut path = stored;
+                    let mut resolved_under_root = false;
+                    if root_proxy != 0 {
+                        let (root_mount, root_ref, root_path) = {
+                            let entry = self.opens.get(root_proxy).ok_or(Errno::EBADF)?;
+                            (
+                                entry.file.mount,
+                                entry.file.node_ref,
+                                entry.file.path_bytes.clone(),
+                            )
+                        };
+                        if let Some(root_ref) = root_ref {
+                            if mount != root_mount {
+                                return Err(HandlerError::Errno(Errno::EACCES));
+                            }
+                            let (Some(dir_ref), Some(handle)) = (node_ref, request_handle) else {
+                                return Err(HandlerError::Errno(Errno::EACCES));
+                            };
+                            match crate::pinned::reverse_path_under(
+                                &self.table,
+                                &mut self.pinned_roots,
+                                handle,
+                                mount,
+                                root_ref,
+                                dir_ref,
+                            ) {
+                                Ok(Some(relative)) => {
+                                    println!("vfsd: getcwd reverse-root len={}", relative.len());
+                                    path = relative;
+                                    resolved_under_root = true;
+                                }
+                                Ok(None) => {
+                                    return Err(HandlerError::Errno(Errno::EACCES));
+                                }
+                                Err(Errno::ENOENT) => {
+                                    return Err(HandlerError::Errno(Errno::ENOENT));
+                                }
+                                Err(_) => {
+                                    return Err(HandlerError::Errno(Errno::EACCES));
+                                }
+                            }
+                        } else if root_path != b"/" {
+                            return Err(HandlerError::Errno(Errno::EACCES));
+                        }
+                    }
+                    if !resolved_under_root
+                        && let (Some(dir_ref), Some(handle)) = (node_ref, request_handle)
+                    {
+                        match crate::pinned::reverse_path(
+                            &self.table,
+                            &mut self.pinned_roots,
+                            handle,
+                            mount,
+                            dir_ref,
+                        ) {
+                            Ok(Some(recomputed)) => {
+                                println!("vfsd: getcwd reverse len={}", recomputed.len());
+                                path = recomputed;
+                            }
+                            Ok(None) => {}
+                            Err(Errno::ENOENT) => {
+                                return Err(HandlerError::Errno(Errno::ENOENT));
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    if path.len() > response.len() {
+                        return Err(HandlerError::Errno(Errno::ERANGE));
+                    }
+                    response[..path.len()].copy_from_slice(&path);
+                    Ok(path.len())
+                }
                 Call::Mmap { .. } => status(response, Err(Errno::EINVAL)),
             }
         }
@@ -2416,32 +3235,26 @@ mod program {
                 return 4;
             }
         };
-        let shared = Arc::new(Shared::new(table));
-        let dispatcher = server.dispatcher();
-        *CONTEXT.lock() = Some(WorkerContext {
-            shared: Arc::clone(&shared),
-            dispatcher: dispatcher.clone(),
-            trace,
-            lanes: BTreeMap::new(),
-        });
-        let mut threads = Vec::new();
-        if let Err(error) = ensure_runtime(CONTROL_LANE, &mut threads) {
-            println!("vfsd: control lane: {}", error.description());
-            return 5;
-        }
-        let schemes = {
-            let table = shared.table.lock();
-            table
-                .mounts()
-                .map(|mount| mount.scheme.clone())
-                .collect::<Vec<_>>()
-        };
-        for scheme in schemes {
-            if let Err(error) = ensure_lane(&shared, &scheme, &mut threads) {
-                println!("vfsd: lane {scheme}: {}", error.description());
-                return 5;
+        let barrier = match (
+            args.env_get("VFSD_BARRIER_PATH"),
+            args.env_get("VFSD_BARRIER_READY"),
+            args.env_get("VFSD_BARRIER_GO"),
+        ) {
+            (Some(path), Some(ready), Some(go)) => {
+                let count = args
+                    .env_get("VFSD_BARRIER_COUNT")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(1);
+                Some(crate::pinned::Barrier {
+                    path: path.as_bytes().to_vec(),
+                    ready: ready.to_string(),
+                    go: go.to_string(),
+                    remaining: core::sync::atomic::AtomicUsize::new(count),
+                })
             }
-        }
+            _ => None,
+        };
+        let mut handler = VfsHandler::new(table, trace, barrier);
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;

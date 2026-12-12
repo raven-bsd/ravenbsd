@@ -158,7 +158,7 @@ mod tests {
             .expect("strict parse")
             .entries()
             .any(|entry| {
-                entry.path.starts_with("/etc/services.d/") && entry.path.ends_with(".toml")
+                entry.path.starts_with(b"/etc/services.d/") && entry.path.ends_with(b".toml")
             });
         assert_eq!(initfs_has_manifest(&image), Some(strict));
         assert!(strict);

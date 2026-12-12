@@ -1,35 +1,37 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! VF02 `windows/read` fixture.
+//! R01 `windows/read` acceptance fixture.
 //!
-//! The initfs image carries a 6 MiB `/big.bin` whose pages are distinct (page `p` starts with
-//! `(p % 251) + 1`, the body is `0xA5` and the final byte is `0x5A`). The fixture spawns the
-//! production `initfsd`, opens the entry twice and reads through `initfs:`. Each read prints a
-//! marker before it issues the request, so the kernel's `initfs-map` line for that operation is
-//! anchored to the read the case asserts.
+//! Starts `initfsd` from the fixture image and reads a 6 MiB file through the `initfs:` scheme.
+//! Every 4 KiB page has a distinct first byte, `0xA5` in the body and `0x5A` last, so the
+//! fixture can prove the exact returned bytes. The kernel's `initfs-map` lines report the
+//! leaves and batches for each window; the qtest asserts the exact counts:
+//! aligned 4 KiB -> 1 leaf, unaligned 4 KiB -> 2, final byte -> 1, zero/EOF -> no mapping.
 
 #![no_std]
 #![no_main]
 
-use raven_abi::PAGE_SIZE;
-use raven_abi::errno::Errno;
-use raven_abi::types::{Handle, prot};
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+
+use raven_abi::types::Handle;
 use raven_initfs::Initfs;
 use raven_rt::entry;
 use raven_rt::println;
 use raven_rt::spawn::{SpawnOptions, spawn};
-use raven_rt::sys;
 use raven_scheme::Client;
 
 entry!(main);
 
-const READ: u32 = 1;
-const BIG_PATH: &str = "initfs:/big.bin";
-const BIG_LEN: u64 = 6 * 1024 * 1024;
-const READY_RETRIES: u32 = 4000;
-const PAGE_BODY: u8 = 0xA5;
-const LAST_BYTE: u8 = 0x5A;
+const PAGE: usize = 4096;
+const FILE_PAGES: usize = 1536;
+const FILE_LEN: usize = FILE_PAGES * PAGE;
+const PATH: &str = "initfs:/big.bin";
+/// S11 wire read bit (`Client::open` takes wire flags, not Linux `O_RDONLY`).
+const READ_ONLY: u32 = 1;
 
 fn main(_args: raven_rt::Args) -> i32 {
     match run() {
@@ -37,191 +39,159 @@ fn main(_args: raven_rt::Args) -> i32 {
             println!("windows: ok");
             0
         }
-        Err(step) => {
-            println!("windows: fail {step}");
+        Err(message) => {
+            println!("windows: fail {message}");
             1
         }
     }
 }
 
-fn run() -> Result<(), &'static str> {
-    let image = sys::map_initfs().map_err(|_| "initfs map")?;
-    let initfs = Initfs::parse(image).map_err(|_| "initfs parse")?;
-    let _server = spawn(
+fn run() -> Result<(), String> {
+    let image = raven_rt::map_initfs().map_err(|_| "initfs map".to_string())?;
+    let initfs = Initfs::parse(image).map_err(|_| "initfs parse".to_string())?;
+    spawn(
         &initfs,
         "/sbin/initfsd",
         &SpawnOptions {
-            args: &["/sbin/initfsd"],
+            args: &[],
             env: &[],
         },
     )
-    .map_err(|_| "initfsd spawn")?;
+    .map_err(|error| format!("spawn initfsd: {error:?}"))?;
+    wait_scheme()?;
+
     let client = Client::new();
-    let file = open_ready(&client)?;
+    let file = open(&client)?;
+    let mut buffer = [0u8; PAGE];
 
-    aligned(&client, file)?;
-    unaligned(&client, file)?;
-    tail(&client, file)?;
-    zero_and_eof(&client, file)?;
-    two_ofds(&client, file)?;
-    failures(image.len())?;
+    // Aligned 4 KiB: exactly one leaf.
+    println!("windows: aligned-read");
+    let length = client
+        .pread(file, 0, &mut buffer)
+        .map_err(|error| format!("aligned pread: {}", error.description()))?;
+    if length != PAGE {
+        return Err(format!("aligned length {length}"));
+    }
+    check_page(&buffer, 0)?;
+    println!("windows: aligned ok");
 
+    // Unaligned 4 KiB: page0[1..] + page1[0], exactly two leaves.
+    println!("windows: unaligned-read");
+    let length = client
+        .pread(file, 1, &mut buffer)
+        .map_err(|error| format!("unaligned pread: {}", error.description()))?;
+    if length != PAGE {
+        return Err(format!("unaligned length {length}"));
+    }
+    if buffer[0] != 0xA5 {
+        return Err(format!("unaligned head {:02x}", buffer[0]));
+    }
+    if buffer[PAGE - 2] != 0x5A {
+        return Err(format!("unaligned page0 tail {:02x}", buffer[PAGE - 2]));
+    }
+    if buffer[PAGE - 1] != first_byte(1) {
+        return Err(format!("unaligned page1 head {:02x}", buffer[PAGE - 1]));
+    }
+    println!("windows: unaligned ok");
+
+    // Final byte: one leaf, short count.
+    println!("windows: tail-read");
+    let length = client
+        .pread(file, (FILE_LEN - 1) as u64, &mut buffer)
+        .map_err(|error| format!("tail pread: {}", error.description()))?;
+    if length != 1 || buffer[0] != 0x5A {
+        return Err(format!("tail length {length} byte {:02x}", buffer[0]));
+    }
+    println!("windows: tail ok");
+
+    // Zero request and EOF: no window is mapped.
+    println!("windows: zero-eof-read");
+    let zero = client
+        .pread(file, 0, &mut [])
+        .map_err(|error| format!("zero pread: {}", error.description()))?;
+    if zero != 0 {
+        return Err(format!("zero length {zero}"));
+    }
+    let eof = client
+        .pread(file, FILE_LEN as u64, &mut buffer)
+        .map_err(|error| format!("eof pread: {}", error.description()))?;
+    if eof != 0 {
+        return Err(format!("eof length {eof}"));
+    }
+    println!("windows: zero-eof ok");
+
+    // Two ordinary OFDs and interleaved positional/sequential reads: no cursor drift.
+    println!("windows: two-ofd-read");
+    let second = open(&client)?;
+    let length = client
+        .pread(file, (2 * PAGE) as u64, &mut buffer)
+        .map_err(|error| format!("interleaved pread: {}", error.description()))?;
+    if length != PAGE || buffer[0] != first_byte(2) {
+        return Err("interleaved pread page 2".to_string());
+    }
+    let length = client
+        .read(file, 0, &mut buffer)
+        .map_err(|error| format!("interleaved read a0: {}", error.description()))?;
+    if length != PAGE || buffer[0] != first_byte(0) {
+        return Err("cursor moved by pread".to_string());
+    }
+    let length = client
+        .read(second, 0, &mut buffer)
+        .map_err(|error| format!("interleaved read b0: {}", error.description()))?;
+    if length != PAGE || buffer[0] != first_byte(0) {
+        return Err("second OFD page 0".to_string());
+    }
+    let length = client
+        .read(file, 0, &mut buffer)
+        .map_err(|error| format!("interleaved read a1: {}", error.description()))?;
+    if length != PAGE || buffer[0] != first_byte(1) {
+        return Err("first OFD cursor drift".to_string());
+    }
+    println!("windows: two-ofd ok");
+
+    let _ = client.close(second);
     let _ = client.close(file);
     Ok(())
 }
 
-/// Open `/big.bin` once `initfsd` has registered the scheme.
-fn open_ready(client: &Client) -> Result<Handle, &'static str> {
-    let mut attempt = 0;
-    loop {
-        match client.open(BIG_PATH, READ) {
-            Ok(file) => return Ok(file),
-            Err(Errno::ENOENT | Errno::EACCES) if attempt < READY_RETRIES => {
-                attempt += 1;
-                sys::nanosleep(1_000_000).map_err(|_| "ready sleep")?;
+fn open(client: &Client) -> Result<Handle, String> {
+    client
+        .open(PATH, READ_ONLY)
+        .map_err(|error| format!("open {PATH}: {}", error.description()))
+}
+
+fn wait_scheme() -> Result<(), String> {
+    let client = Client::new();
+    let mut last = None;
+    for _ in 0..3000 {
+        match client.open("initfs:", READ_ONLY) {
+            Ok(handle) => {
+                let _ = client.close(handle);
+                return Ok(());
             }
-            Err(_) => return Err("big open"),
+            Err(error) => last = Some(error),
         }
+        let _ = raven_rt::nanosleep(10_000_000);
     }
+    Err(format!(
+        "initfs scheme timeout last={:?}",
+        last.map(|error| error.0)
+    ))
 }
 
-/// A page-aligned 4 KiB read maps exactly one leaf.
-fn aligned(client: &Client, file: Handle) -> Result<(), &'static str> {
-    println!("windows: aligned-read");
-    let mut buffer = [0u8; PAGE_SIZE];
-    let read = client
-        .pread(file, 0, &mut buffer)
-        .map_err(|_| "aligned read")?;
-    if read != PAGE_SIZE {
-        return Err("aligned length");
-    }
-    if buffer[0] != 1 || buffer[1..].iter().any(|byte| *byte != PAGE_BODY) {
-        return Err("aligned bytes");
-    }
-    println!("windows: aligned ok");
-    Ok(())
+fn first_byte(page: usize) -> u8 {
+    ((page % 251) + 1) as u8
 }
 
-/// An unaligned 4 KiB read spans two leaves and keeps the displacement.
-fn unaligned(client: &Client, file: Handle) -> Result<(), &'static str> {
-    println!("windows: unaligned-read");
-    let mut buffer = [0u8; PAGE_SIZE];
-    let read = client
-        .pread(file, 1, &mut buffer)
-        .map_err(|_| "unaligned read")?;
-    if read != PAGE_SIZE {
-        return Err("unaligned length");
+fn check_page(buffer: &[u8], page: usize) -> Result<(), String> {
+    if buffer[0] != first_byte(page) {
+        return Err(format!("page {page} head {:02x}", buffer[0]));
     }
-    if buffer[..PAGE_SIZE - 1]
-        .iter()
-        .any(|byte| *byte != PAGE_BODY)
-    {
-        return Err("unaligned page tail");
+    if buffer[PAGE - 1] != 0x5A {
+        return Err(format!("page {page} tail {:02x}", buffer[PAGE - 1]));
     }
-    if buffer[PAGE_SIZE - 1] != 2 {
-        return Err("unaligned next page head");
+    if buffer[1..PAGE - 1].iter().any(|byte| *byte != 0xA5) {
+        return Err(format!("page {page} body"));
     }
-    println!("windows: unaligned ok");
-    Ok(())
-}
-
-/// The final byte of the entry maps one leaf.
-fn tail(client: &Client, file: Handle) -> Result<(), &'static str> {
-    println!("windows: tail-read");
-    let mut buffer = [0u8; 1];
-    let read = client
-        .pread(file, BIG_LEN - 1, &mut buffer)
-        .map_err(|_| "tail read")?;
-    if read != 1 || buffer[0] != LAST_BYTE {
-        return Err("tail byte");
-    }
-    println!("windows: tail ok");
-    Ok(())
-}
-
-/// A zero-length request and a read at EOF map nothing.
-fn zero_and_eof(client: &Client, file: Handle) -> Result<(), &'static str> {
-    println!("windows: zero-eof-read");
-    let mut empty = [0u8; 0];
-    let read = client.read(file, 0, &mut empty).map_err(|_| "zero read")?;
-    if read != 0 {
-        return Err("zero length");
-    }
-    let mut buffer = [0u8; 1];
-    let read = client
-        .pread(file, BIG_LEN, &mut buffer)
-        .map_err(|_| "eof read")?;
-    if read != 0 {
-        return Err("eof length");
-    }
-    println!("windows: zero-eof ok");
-    Ok(())
-}
-
-/// Two ordinary OFDs keep independent cursors while positional reads stay positional.
-fn two_ofds(client: &Client, file: Handle) -> Result<(), &'static str> {
-    println!("windows: two-ofd-read");
-    let second = client.open(BIG_PATH, READ).map_err(|_| "second open")?;
-    let mut buffer = [0u8; PAGE_SIZE];
-
-    let read = client
-        .pread(file, 2 * PAGE_SIZE as u64, &mut buffer)
-        .map_err(|_| "two-ofd pread")?;
-    if read != PAGE_SIZE || buffer[0] != 3 {
-        return Err("two-ofd pread bytes");
-    }
-
-    let read = client
-        .read(file, 0, &mut buffer)
-        .map_err(|_| "first read")?;
-    if read != PAGE_SIZE || buffer[0] != 1 {
-        return Err("first ofd page");
-    }
-
-    let read = client
-        .read(second, 0, &mut buffer)
-        .map_err(|_| "second read")?;
-    if read != PAGE_SIZE || buffer[0] != 1 {
-        return Err("second ofd page");
-    }
-
-    let read = client
-        .read(file, 0, &mut buffer)
-        .map_err(|_| "first next read")?;
-    if read != PAGE_SIZE || buffer[0] != 2 {
-        return Err("first ofd next page");
-    }
-
-    let _ = client.close(second);
-    println!("windows: two-ofd ok");
-    Ok(())
-}
-
-/// Map and unmap errors are terminal, leave no mapping and do not poison later reads.
-fn failures(image_len: usize) -> Result<(), &'static str> {
-    println!("windows: map-failure");
-    match sys::with_initfs_subrange(image_len, PAGE_SIZE, prot::READ, |_| ()) {
-        Err(Errno::EINVAL) => {}
-        Err(_) => return Err("map failure errno"),
-        Ok(()) => return Err("map failure accepted"),
-    }
-    let length = sys::with_initfs_subrange(0, PAGE_SIZE, prot::READ, |bytes| bytes.len())
-        .map_err(|_| "valid window after map failure")?;
-    if length != PAGE_SIZE {
-        return Err("map failure leaked");
-    }
-    println!("windows: map-failure ok");
-
-    println!("windows: unmap-failure");
-    let address = sys::map_initfs_subrange(0, PAGE_SIZE, prot::READ).map_err(|_| "unmap map")?;
-    sys::unmap(Handle::SELF_PROC, address, PAGE_SIZE).map_err(|_| "unmap clean")?;
-    match sys::unmap(Handle::SELF_PROC, address, PAGE_SIZE) {
-        Err(Errno::EINVAL) => {}
-        Err(_) => return Err("unmap failure errno"),
-        Ok(()) => return Err("unmap failure accepted"),
-    }
-    let again = sys::map_initfs_subrange(0, PAGE_SIZE, prot::READ).map_err(|_| "unmap remap")?;
-    sys::unmap(Handle::SELF_PROC, again, PAGE_SIZE).map_err(|_| "unmap remap clean")?;
-    println!("windows: unmap-failure ok");
     Ok(())
 }

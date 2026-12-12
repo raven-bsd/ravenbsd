@@ -17,3 +17,13 @@ fn bare_paths_use_the_file_scheme() {
     );
     assert_eq!(file_scheme_path("tty:console".to_string()), "tty:console");
 }
+
+#[test]
+fn stat_uses_open_only_for_root_relative_and_trailing_slash_paths() {
+    assert!(stat_opens_path("/"));
+    assert!(stat_opens_path("file:/"));
+    assert!(stat_opens_path("relative"));
+    assert!(stat_opens_path("file:/tmp/dir/"));
+    assert!(!stat_opens_path("file:/tmp/fifo"));
+    assert!(!stat_opens_path("/tmp/fifo"));
+}

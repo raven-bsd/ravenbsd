@@ -956,9 +956,26 @@ pub fn spawn_file_image_with<S: Sys>(
     options: &SpawnOptions<'_>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
+    spawn_file_image_with_exec(path, path, options, sys)
+}
+
+/// Spawn a file image, separating the image-source path from the child executable path.
+///
+/// The image is opened at `path` (for example `file:/root/bin/ssh-keygen`), while the loader
+/// receives `exec_path` (`/bin/ssh-keygen`) as `AT_EXECFN`. The two differ on a root-prefixed
+/// service launch: the image is read from the host/root mount, but the child's root makes the
+/// executable path relative to `/`. Conflating them made the loader open an empty or
+/// unreachable name.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn spawn_file_image_with_exec<S: Sys>(
+    path: &str,
+    exec_path: &str,
+    options: &SpawnOptions<'_>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
     let client = Client::new();
     let file = open_image_file(&client, path)?;
-    let result = spawn_open_image_with(&client, file, path, options, b"/", &[], None, sys);
+    let result = spawn_open_image_with(&client, file, exec_path, options, b"/", &[], None, sys);
     let _ = client.close(file);
     result
 }
@@ -996,7 +1013,7 @@ pub fn spawn_file_image_with_fdmap_cwd<S: Sys>(
 fn spawn_open_image_with<S: Sys>(
     client: &Client,
     file: Handle,
-    path: &str,
+    exec_path: &str,
     options: &SpawnOptions<'_>,
     cwd: &[u8],
     fdmap: &[SpawnFd],
@@ -1014,7 +1031,7 @@ fn spawn_open_image_with<S: Sys>(
             Ok(read)
         },
         read_file_image,
-        path,
+        exec_path,
         options,
         cwd,
         fdmap,
@@ -2566,6 +2583,12 @@ fn build_stack(
             .and_then(|value| value.checked_add(1))
             .ok_or(SpawnError::TooLarge)?;
     }
+    // `AT_EXECFN` is the resolved image path, not `argv[0]`: a shell passes the command word
+    // (`ssh-keygen`) while the dynamic loader must open the resolved path (`/bin/ssh-keygen`).
+    strings_len = strings_len
+        .checked_add(path.len())
+        .and_then(|value| value.checked_add(1))
+        .ok_or(SpawnError::TooLarge)?;
     strings_len = strings_len
         .checked_add(platform.len())
         .and_then(|value| value.checked_add(1))
@@ -2628,7 +2651,6 @@ fn build_stack(
 
     let mut cursor =
         usize::try_from(strings_start - stack_base).map_err(|_| SpawnError::TooLarge)?;
-    let mut argv_zero = 0usize;
     for index in 0..argc {
         let text = if args.is_empty() {
             path
@@ -2636,9 +2658,6 @@ fn build_stack(
             args.get(index).copied().ok_or(SpawnError::TooLarge)?
         };
         let pointer = write_string(buffer, &mut cursor, text, stack_base)?;
-        if index == 0 {
-            argv_zero = pointer;
-        }
         write_word(
             buffer,
             argv_offset
@@ -2673,6 +2692,14 @@ fn build_stack(
         0,
     )?;
 
+    let execfn_address = {
+        let start = stack_base
+            .checked_add(u64::try_from(cursor).map_err(|_| SpawnError::TooLarge)?)
+            .ok_or(SpawnError::TooLarge)?;
+        let _ = write_string(buffer, &mut cursor, path, stack_base)?;
+        start
+    };
+
     let platform_address = {
         let start = stack_base
             .checked_add(u64::try_from(cursor).map_err(|_| SpawnError::TooLarge)?)
@@ -2704,7 +2731,7 @@ fn build_stack(
         } else if *key == AT_PLATFORM {
             usize::try_from(platform_address).map_err(|_| SpawnError::TooLarge)?
         } else if *key == AT_EXECFN {
-            argv_zero
+            usize::try_from(execfn_address).map_err(|_| SpawnError::TooLarge)?
         } else if *key == AT_RAVEN_CWD {
             usize::try_from(cwd_address).map_err(|_| SpawnError::TooLarge)?
         } else {

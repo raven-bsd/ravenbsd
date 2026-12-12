@@ -19,6 +19,10 @@
 
 extern crate alloc;
 
+pub mod backing;
+pub mod file_backing_ctl;
+pub mod managed;
+
 use alloc::vec::Vec;
 
 /// Page size used by the model.
@@ -399,6 +403,39 @@ impl PagerObject {
         };
         record.state = PageState::Present;
         Ok(())
+    }
+
+    /// First resident page after `page`, if any.
+    pub fn next_resident(&self, page: usize) -> Option<usize> {
+        self.records
+            .iter()
+            .find(|(index, record)| {
+                *index > page && matches!(record.state, PageState::Present | PageState::Dirty)
+            })
+            .map(|(index, _)| *index)
+    }
+
+    /// Drop resident records at or above `first` after a committed shrink.
+    ///
+    /// The object length is unchanged: a later grow may fault these pages again and the provider
+    /// decides EOF at that time. Only the stale resident state is removed.
+    pub fn truncate_from(&mut self, first: usize) {
+        self.records.retain(|(page, _)| *page < first);
+    }
+
+    /// Abandon an in-flight PageIn after the initiating client died.
+    ///
+    /// The page is needed by other waiters; clearing the in-flight state lets them issue a new
+    /// request instead of observing a terminal failure. Returns true when a request was abandoned.
+    pub fn abandon_page_in(&mut self, page: usize) -> bool {
+        let Some(record) = self.record_mut(page) else {
+            return false;
+        };
+        if record.state != PageState::InFlight {
+            return false;
+        }
+        record.state = PageState::Absent;
+        true
     }
 
     /// Fail a page; every waiter will observe `Failed` and report `EIO`.

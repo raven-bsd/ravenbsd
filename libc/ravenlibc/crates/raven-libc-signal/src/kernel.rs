@@ -34,6 +34,10 @@ pub enum FaultKind {
     Misalign = 5,
     /// Breakpoint.
     Breakpoint = 6,
+    /// File mapping page past EOF.
+    PageBusAddr = 7,
+    /// Backing provider object error.
+    PageBusObj = 8,
 }
 
 impl FaultKind {
@@ -47,6 +51,8 @@ impl FaultKind {
             4 => Some(Self::Illegal),
             5 => Some(Self::Misalign),
             6 => Some(Self::Breakpoint),
+            7 => Some(Self::PageBusAddr),
+            8 => Some(Self::PageBusObj),
             _ => None,
         }
     }

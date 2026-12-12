@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the VF02 windows/read fixture: the /init reader, the production initfsd and a 6 MiB
-# page-patterned /big.bin, packed as build/fixtures/windows-read/initfs.img.
+# Build the R01 windows/read fixture and pack build/fixtures/windows-read/initfs.img.
 
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../../.." && pwd)
@@ -26,33 +25,34 @@ case "$arch" in
 esac
 
 out=build/fixtures/windows-read
-target_dir=build/qtest/windows-read-target
-mkdir -p "$out" "$root/$target_dir"
+target_dir=${CARGO_TARGET_DIR:-target}
+mkdir -p "$out" "$root/build/qtest/windows-read-target"
 
-# Page p starts with (p % 251) + 1, the body is 0xA5 and the entry ends with 0x5A.
+# 6 MiB with a known byte on every 4 KiB boundary: first byte `(page % 251) + 1`, body 0xA5,
+# last byte 0x5A. The fixture checks every returned window against this pattern.
 python3 - "$out/big.bin" <<'PY'
 import sys
 
 page = 4096
-size = 6 * 1024 * 1024
-image = bytearray([0xA5]) * size
-for index in range(size // page):
-    image[index * page] = (index % 251) + 1
-image[-1] = 0x5A
+pages = 1536
+body = b"\xa5" * (page - 2)
 with open(sys.argv[1], "wb") as handle:
-    handle.write(image)
+    for index in range(pages):
+        handle.write(bytes([(index % 251) + 1]))
+        handle.write(body)
+        handle.write(b"\x5a")
 PY
 
 RUSTFLAGS="$rustflags" \
-    CARGO_TARGET_DIR="$root/$target_dir" \
-    cargo build -q --manifest-path tests/qtest/fixtures/windows-read/Cargo.toml \
-        --bin windows-read-init --target "$target" --release
+    cargo build -p raven-initfsd --target "$target" --release
+
 RUSTFLAGS="$rustflags" \
-    CARGO_TARGET_DIR="$root/$target_dir" \
-    cargo build -q -p raven-initfsd --target "$target" --release
+    CARGO_TARGET_DIR="$root/build/qtest/windows-read-target" \
+    cargo build --manifest-path tests/qtest/fixtures/windows-read/Cargo.toml \
+        --bin windows-read-init --target "$target" --release
 
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
-    "/init=$root/$target_dir/$target/release/windows-read-init:0755" \
+    "/init=$root/build/qtest/windows-read-target/$target/release/windows-read-init:0755" \
     "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
     "/big.bin=$out/big.bin:0644"

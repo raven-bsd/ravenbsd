@@ -93,9 +93,13 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
     shutil.copyfile(OVMF_VARS, vars_path)
     serial = RUN / f"serial-{index}.log"
     serial.write_bytes(b"")
+    kvm = os.environ.get("RAVEN_SSH_KVM") == "1"
+    accel = ["-enable-kvm"] if kvm else []
+    cpu_model = os.environ.get("RAVEN_SSH_CPU", "qemu64,+rdrand")
+    cpu = ["-cpu", "host"] if kvm else ["-cpu", cpu_model]
     argv = [
         "qemu-system-x86_64", "-machine", "q35", "-m", "512M", "-smp", "4",
-        "-cpu", "qemu64,+rdrand",
+        *accel, *cpu,
         "-serial", f"file:{serial}", "-display", "none", "-monitor", "none",
         "-no-reboot",
         "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
@@ -114,15 +118,19 @@ def qemu_boot(index: int) -> tuple[subprocess.Popen, Path]:
     if not wait_serial(serial, f"netd: interface eth0 {HOST}/24".encode(), 30):
         kill(child)
         raise RuntimeError(f"netd never published {HOST}; serial {serial}")
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         try:
-            with socket.create_connection((HOST, 22), timeout=1):
+            with socket.create_connection((HOST, 22), timeout=1) as connection:
+                connection.settimeout(10)
+                banner = connection.recv(64)
+            if banner.startswith(b"SSH-"):
                 return child, serial
         except OSError:
-            time.sleep(0.5)
+            pass
+        time.sleep(0.5)
     kill(child)
-    raise RuntimeError(f"guest TCP 22 never listened on {HOST}; serial {serial}")
+    raise RuntimeError(f"guest SSH banner never appeared on {HOST}; serial {serial}")
 
 
 def kill(child: subprocess.Popen) -> None:

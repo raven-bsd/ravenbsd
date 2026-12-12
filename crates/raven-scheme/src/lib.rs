@@ -29,6 +29,7 @@ pub mod client;
 pub mod kernel;
 pub mod namespace;
 pub mod ofd;
+pub mod provider;
 pub mod server;
 pub mod service;
 pub mod sync;
@@ -48,7 +49,7 @@ pub use kernel::{Kernel, RtKernel};
 pub use ofd::{OpenFile, OpenTable};
 pub use raven_ipc::protocol::Attachment;
 pub use server::{
-    CallReply, Completer, Ctx, Dispatcher, Handler, HandlerError, HandlerResult, Opened, Packet,
-    Server,
+    CallReply, Completer, Ctx, Dispatcher, FsNodeOut, Handler, HandlerError, HandlerResult, Opened,
+    Packet, Server,
 };
 pub use sync::{SpinGuard, SpinLock};

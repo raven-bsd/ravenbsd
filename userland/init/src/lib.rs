@@ -18,6 +18,7 @@ pub mod bootscreen;
 pub mod config;
 pub mod grants;
 pub mod health;
+pub mod service;
 pub mod state;
 
 #[cfg(test)]

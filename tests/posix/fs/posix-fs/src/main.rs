@@ -9,6 +9,7 @@
 
 #![no_std]
 #![no_main]
+#![allow(unsafe_code)] // the path-control fixture issues one raw syscall
 
 extern crate alloc;
 
@@ -17,23 +18,28 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
+use raven_abi::syscall::VFS_PATH_CTL;
 use raven_abi::types::{Handle, prot};
 use raven_initfs::Initfs;
 use raven_proto_fs::{
-    Call, CallRequest, CallResponse, DT_CHR, DT_FIFO, O_CREAT, O_RDONLY, O_WRONLY, S_IFCHR,
-    S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
+    Call, CallRequest, CallResponse, DT_CHR, DT_DIR, DT_FIFO, DT_REG, EXPECT_MISSING, FILE_MAP_LEN,
+    FileMapRequest, FsNode, FsNodeReply, O_CREAT, O_RDONLY, O_WRONLY, OP_FORWARD,
+    OP_REQUEST_ANCHORS, OP_SET_CWD, PROT_READ, PROT_WRITE, PathCtl, S_IFCHR, S_IFDIR, S_IFIFO,
+    S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
 };
 use raven_rt::entry;
 use raven_rt::fs;
 use raven_rt::println;
 use raven_rt::spawn::{SpawnOptions, spawn};
-use raven_scheme::Client;
+use raven_scheme::{CallReply, Client, Ctx, Handler, HandlerResult, Opened, Server};
 
 entry!(main);
 
 const START: &str = "/tmp/fs";
 const READ_WRITE: u32 = 3;
 const READ_ONLY: u32 = 1;
+const WRITE_ONLY: u32 = 2;
+const CREATE: u32 = 4;
 const PAGE: usize = 4096;
 const MS_SYNC: usize = 4;
 
@@ -53,8 +59,15 @@ fn main(_args: raven_rt::Args) -> i32 {
 fn run() -> Result<(), String> {
     start_services()?;
     setup()?;
+    path_ctl()?;
+    open_at_byte_path()?;
+    dirfd_cwd()?;
+    get_cwd_round_trip()?;
+    fsnode_forward()?;
+    open_final()?;
     mkdir_rmdir()?;
     directory()?;
+    byte_names()?;
     path_resolution()?;
     stat_family()?;
     symlink()?;
@@ -66,6 +79,902 @@ fn run() -> Result<(), String> {
     special_file()?;
     statvfs()?;
     mmap_file()?;
+    rename_stable_dirfd()?;
+    restricted_root()?;
+    Ok(())
+}
+
+/// R03: pin a directory through VFS_PATH_CTL and read the anchor back.
+fn path_ctl() -> Result<(), String> {
+    let client = Client::new();
+    let dir = client
+        .open("file:/tmp", READ_ONLY)
+        .map_err(|error| format!("path-ctl open: {}", error.description()))?;
+    let mut buffer = [0u8; 64];
+    let set = PathCtl::SetCwd { dir: dir.0 };
+    let len = set
+        .encode(&mut buffer)
+        .map_err(|_| "path-ctl set encode".to_string())?;
+    let result = unsafe {
+        raven_rt::sys::syscall3(
+            VFS_PATH_CTL,
+            OP_SET_CWD as usize,
+            buffer.as_ptr() as usize,
+            len,
+        )
+    };
+    if result != 0 {
+        return Err(format!("path-ctl set: {result}"));
+    }
+    let mut anchors = [0u8; 8];
+    let request = PathCtl::RequestAnchors {
+        request: Handle::NONE.0,
+        out: anchors.as_mut_ptr() as u64,
+    };
+    let len = request
+        .encode(&mut buffer)
+        .map_err(|_| "path-ctl anchors encode".to_string())?;
+    let result = unsafe {
+        raven_rt::sys::syscall3(
+            VFS_PATH_CTL,
+            OP_REQUEST_ANCHORS as usize,
+            buffer.as_ptr() as usize,
+            len,
+        )
+    };
+    if result != 0 {
+        return Err(format!("path-ctl anchors: {result}"));
+    }
+    let cwd = u32::from_le_bytes(anchors[4..8].try_into().map_err(|_| "path-ctl bytes")?);
+    if cwd != dir.0 {
+        return Err(format!("path-ctl cwd={cwd} expected={}", dir.0));
+    }
+    let _ = client.close(dir);
+    println!("posix-fs: path-ctl ok");
+    Ok(())
+}
+
+/// R05 dirfd/cwd: a relative OPEN_AT resolves against the pinned directory OFD or cwd.
+fn dirfd_cwd() -> Result<(), String> {
+    write_file("/tmp/fs/byte", b"byte-path")?;
+    let client = Client::new();
+    let dir = client
+        .open("file:/tmp/fs", READ_ONLY)
+        .map_err(|error| format!("dirfd open: {}", error.description()))?;
+    let file = client
+        .open_at(dir, READ_ONLY, 0, b"byte")
+        .map_err(|error| format!("dirfd open_at: {}", error.description()))?;
+    let mut buffer = [0u8; 16];
+    let length = client
+        .read(file, 0, &mut buffer)
+        .map_err(|error| format!("dirfd read: {}", error.description()))?;
+    if &buffer[..length] != b"byte-path" {
+        return Err("dirfd read bytes".to_string());
+    }
+    let _ = client.close(file);
+
+    client
+        .set_cwd(dir)
+        .map_err(|error| format!("dirfd set_cwd: {}", error.description()))?;
+    let cwd_file = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"byte")
+        .map_err(|error| format!("cwd open_at: {}", error.description()))?;
+    let length = client
+        .read(cwd_file, 0, &mut buffer)
+        .map_err(|error| format!("cwd read: {}", error.description()))?;
+    if &buffer[..length] != b"byte-path" {
+        return Err("cwd read bytes".to_string());
+    }
+    let _ = client.close(cwd_file);
+    let root = client
+        .open("file:/", READ_ONLY)
+        .map_err(|error| format!("cwd reset open: {}", error.description()))?;
+    client
+        .set_cwd(root)
+        .map_err(|error| format!("cwd reset: {}", error.description()))?;
+
+    let regular = client
+        .open("file:/tmp/fs/byte", READ_ONLY)
+        .map_err(|error| format!("dirfd file open: {}", error.description()))?;
+    if client.open_at(regular, READ_ONLY, 0, b"x") != Err(Errno::ENOTDIR) {
+        return Err("file dirfd was not ENOTDIR".to_string());
+    }
+    let _ = client.close(regular);
+    let _ = client.close(dir);
+    println!("posix-fs: dirfd-cwd ok");
+    Ok(())
+}
+
+/// R05 byte-keyed names: a non-UTF-8 name is created, listed, lstat'd and unlinked through the
+/// pinned byte walker on the writable ramfs.
+fn byte_names() -> Result<(), String> {
+    const BAD: &[u8] = b"bad-\xff";
+    let client = Client::new();
+    let file = client
+        .open_at(
+            Handle::NONE,
+            WRITE_ONLY | CREATE,
+            0o644,
+            b"file:/tmp/fs/bad-\xff",
+        )
+        .map_err(|error| format!("bytes create: {}", error.description()))?;
+    client
+        .write(file, 0, b"byte-name")
+        .map_err(|error| format!("bytes write: {}", error.description()))?;
+    let _ = client.close(file);
+
+    let entries = fs::read_dir_bytes("file:/tmp/fs")
+        .map_err(|error| format!("bytes readdir: {}", error.description()))?;
+    if !entries.iter().any(|entry| entry.name == BAD) {
+        return Err("byte name missing from read_dir_bytes".to_string());
+    }
+
+    let dir = client
+        .open("file:/tmp/fs", READ_ONLY)
+        .map_err(|error| format!("bytes dir open: {}", error.description()))?;
+    let stat = handle_lstat(&client, dir, BAD)?;
+    if stat.mode & S_IFMT != S_IFREG {
+        return Err(format!("byte name mode={:o}", stat.mode));
+    }
+    let unlink = handle_status_code(&client, dir, Call::Unlink { path: BAD })?;
+    if unlink != 0 {
+        return Err(format!("byte name unlink status {unlink}"));
+    }
+    if client.open_at(dir, READ_ONLY, 0, BAD) != Err(Errno::ENOENT) {
+        return Err("byte name still opens after unlink".to_string());
+    }
+    let _ = client.close(dir);
+    println!("posix-fs: byte-names ok");
+    Ok(())
+}
+
+/// R05 rename-stable directory base: a relative open from a dirfd/cwd uses the provider
+/// directory reference, so renaming the directory after it was opened does not break the child.
+fn rename_stable_dirfd() -> Result<(), String> {
+    for path in ["/tmp/ren-a", "/tmp/ren-a/child"] {
+        match fs::mkdir(path, 0o755) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(format!("ren mkdir {path}: {}", error.description())),
+        }
+    }
+    write_file("/tmp/ren-a/child/file", b"renamed")?;
+    write_file("/tmp/ren-a/child/two", b"two")?;
+    let client = Client::new();
+    let dir = client
+        .open("file:/tmp/ren-a", READ_ONLY)
+        .map_err(|error| format!("ren open: {}", error.description()))?;
+    fs::rename("/tmp/ren-a", "/tmp/ren-b")
+        .map_err(|error| format!("ren rename: {}", error.description()))?;
+
+    let child = client
+        .open_at(dir, READ_ONLY, 0, b"child/file")
+        .map_err(|error| format!("ren dirfd open: {}", error.description()))?;
+    let mut data = [0u8; 16];
+    let length = client
+        .read(child, 0, &mut data)
+        .map_err(|error| format!("ren dirfd read: {}", error.description()))?;
+    let _ = client.close(child);
+    if &data[..length] != b"renamed" {
+        return Err("ren dirfd bytes".to_string());
+    }
+
+    client
+        .set_cwd(dir)
+        .map_err(|error| format!("ren cwd: {}", error.description()))?;
+    let via_cwd = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"child/file")
+        .map_err(|error| format!("ren cwd open: {}", error.description()))?;
+    let length = client
+        .read(via_cwd, 0, &mut data)
+        .map_err(|error| format!("ren cwd read: {}", error.description()))?;
+    let _ = client.close(via_cwd);
+    if &data[..length] != b"renamed" {
+        return Err("ren cwd bytes".to_string());
+    }
+
+    // Path CALLs through the opened (renamed) directory use its provider reference.
+    let stat = handle_lstat(&client, dir, b"child/file")?;
+    if stat.mode & S_IFMT != S_IFREG {
+        return Err(format!("ren lstat mode={:o}", stat.mode));
+    }
+    let chmod = handle_status_code(
+        &client,
+        dir,
+        Call::Chmod {
+            mode: 0o640,
+            path: b"child/file",
+        },
+    )?;
+    if chmod != 0 {
+        return Err(format!("ren chmod status {chmod}"));
+    }
+    let stat = handle_lstat(&client, dir, b"child/file")?;
+    if stat.mode & 0o777 != 0o640 {
+        return Err(format!("ren chmod mode={:o}", stat.mode & 0o777));
+    }
+    let access = handle_status_code(
+        &client,
+        dir,
+        Call::Access {
+            mode: 4,
+            path: b"child/file",
+        },
+    )?;
+    if access != 0 {
+        return Err(format!("ren access status {access}"));
+    }
+    let unlink = handle_status_code(
+        &client,
+        dir,
+        Call::Unlink {
+            path: b"child/file",
+        },
+    )?;
+    if unlink != 0 {
+        return Err(format!("ren unlink status {unlink}"));
+    }
+    if client.open_at(dir, READ_ONLY, 0, b"child/file") != Err(Errno::ENOENT) {
+        return Err("ren unlinked child still opens".to_string());
+    }
+
+    // Rename/link second operands also resolve from the pinned base.
+    let rename = handle_status_code(
+        &client,
+        dir,
+        Call::Rename {
+            from: b"child/two",
+            to: b"child/three",
+        },
+    )?;
+    if rename != 0 {
+        return Err(format!("ren pair rename status {rename}"));
+    }
+    let link = handle_status_code(
+        &client,
+        dir,
+        Call::Link {
+            path: b"child/four",
+            target: b"child/three",
+        },
+    )?;
+    if link != 0 {
+        return Err(format!("ren pair link status {link}"));
+    }
+    let linked = client
+        .open_at(dir, READ_ONLY, 0, b"child/four")
+        .map_err(|error| format!("ren pair open: {}", error.description()))?;
+    let mut pair_data = [0u8; 8];
+    let pair_len = client
+        .read(linked, 0, &mut pair_data)
+        .map_err(|error| format!("ren pair read: {}", error.description()))?;
+    let _ = client.close(linked);
+    if &pair_data[..pair_len] != b"two" {
+        return Err("ren pair bytes".to_string());
+    }
+    if client.open_at(dir, READ_ONLY, 0, b"child/two") != Err(Errno::ENOENT) {
+        return Err("ren pair old name still opens".to_string());
+    }
+
+    let mut buffer = [0u8; 64];
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("ren getcwd: {}", error.description()))?;
+    if &buffer[..length] != b"/tmp/ren-b" {
+        return Err(format!("ren getcwd {:?}", &buffer[..length]));
+    }
+    let root = client
+        .open("file:/", READ_ONLY)
+        .map_err(|error| format!("ren root open: {}", error.description()))?;
+    client
+        .set_cwd(root)
+        .map_err(|error| format!("ren root cwd: {}", error.description()))?;
+    let _ = client.close(dir);
+    println!("posix-fs: rename-dirfd ok");
+    Ok(())
+}
+
+/// R05 restricted root: O(1) chroot confinement through the pinned root anchor.
+///
+/// After chroot the cwd is the new root, an absolute path is resolved inside it, `..` clamps at
+/// the root instead of escaping, and a dirfd above the root cannot be reached.
+fn restricted_root() -> Result<(), String> {
+    for path in ["/tmp/jail", "/tmp/jail/in"] {
+        match fs::mkdir(path, 0o755) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(format!("jail mkdir {path}: {}", error.description())),
+        }
+    }
+    write_file("/tmp/jail/in/file", b"inside")?;
+    write_file("/tmp/outside", b"outside")?;
+    raven_rt::proc::chroot("/tmp/jail")
+        .map_err(|error| format!("chroot: {}", error.description()))?;
+
+    let client = Client::new();
+    let mut buffer = [0u8; 64];
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("jail getcwd: {}", error.description()))?;
+    if &buffer[..length] != b"/" {
+        return Err(format!("jail getcwd {:?}", &buffer[..length]));
+    }
+
+    let inside = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/in/file")
+        .map_err(|error| format!("jail open: {}", error.description()))?;
+    let mut data = [0u8; 16];
+    let read = client
+        .read(inside, 0, &mut data)
+        .map_err(|error| format!("jail read: {}", error.description()))?;
+    let _ = client.close(inside);
+    if &data[..read] != b"inside" {
+        return Err("jail read bytes".to_string());
+    }
+
+    if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/outside") != Err(Errno::ENOENT) {
+        return Err("jail absolute escape was not ENOENT".to_string());
+    }
+    if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/../outside") != Err(Errno::ENOENT) {
+        return Err("jail dotdot escape was not ENOENT".to_string());
+    }
+
+    let relative = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"in/file")
+        .map_err(|error| format!("jail relative open: {}", error.description()))?;
+    let read = client
+        .read(relative, 0, &mut data)
+        .map_err(|error| format!("jail relative read: {}", error.description()))?;
+    let _ = client.close(relative);
+    if &data[..read] != b"inside" {
+        return Err("jail relative read bytes".to_string());
+    }
+
+    let dir = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/in")
+        .map_err(|error| format!("jail dir open: {}", error.description()))?;
+    let via_dirfd = client
+        .open_at(dir, READ_ONLY, 0, b"../in/file")
+        .map_err(|error| format!("jail dirfd open: {}", error.description()))?;
+    let read = client
+        .read(via_dirfd, 0, &mut data)
+        .map_err(|error| format!("jail dirfd read: {}", error.description()))?;
+    let _ = client.close(via_dirfd);
+    if &data[..read] != b"inside" {
+        return Err("jail dirfd read bytes".to_string());
+    }
+    if client.open_at(dir, READ_ONLY, 0, b"../../outside") != Err(Errno::ENOENT) {
+        return Err("jail dirfd escape was not ENOENT".to_string());
+    }
+    let _ = client.close(dir);
+
+    // OPEN_AT of the root itself returns a fresh directory description.
+    let root = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/")
+        .map_err(|error| format!("jail root open: {}", error.description()))?;
+    let stat = client
+        .fstat(root)
+        .map_err(|error| format!("jail root stat: {}", error.description()))?;
+    let _ = client.close(root);
+    if stat.mode & S_IFMT != S_IFDIR {
+        return Err("jail root is not a directory".to_string());
+    }
+    // A provider without PATH_FINAL cannot serve a restricted-root path CALL; the broker must
+    // refuse instead of falling back to the string-confined legacy call.
+    // Raw OPEN under the chroot goes through the pinned root too.
+    let raw = client
+        .open("file:/in/file", READ_ONLY)
+        .map_err(|error| format!("jail raw open: {}", error.description()))?;
+    let mut raw_data = [0u8; 16];
+    let raw_read = client
+        .read(raw, 0, &mut raw_data)
+        .map_err(|error| format!("jail raw read: {}", error.description()))?;
+    let _ = client.close(raw);
+    if &raw_data[..raw_read] != b"inside" {
+        return Err("jail raw read bytes".to_string());
+    }
+    if client.open("file:/outside", READ_ONLY) != Err(Errno::ENOENT) {
+        return Err("jail raw absolute escape was not ENOENT".to_string());
+    }
+    if client.open("file:/../outside", READ_ONLY) != Err(Errno::ENOENT) {
+        return Err("jail raw dotdot escape was not ENOENT".to_string());
+    }
+
+    // The pinned metadata form is provider-checked.
+    call_status(Call::Chmod {
+        mode: 0o600,
+        path: b"/in/file",
+    })?;
+    call_status(Call::Chown {
+        uid: 0,
+        gid: 0,
+        path: b"/in/file",
+    })?;
+    call_status(Call::Utimens {
+        path: b"/in/file",
+        atime: SetTime::Set(123),
+        mtime: SetTime::Set(456),
+        follow: true,
+    })?;
+    let stat = fs::stat("file:/in/file")
+        .map_err(|error| format!("jail metadata stat: {}", error.description()))?;
+    if stat.mode & 0o777 != 0o600 || (stat.atime, stat.mtime) != (123, 456) {
+        return Err(format!(
+            "jail metadata mode={:o} atime={} mtime={}",
+            stat.mode & 0o777,
+            stat.atime,
+            stat.mtime
+        ));
+    }
+    // The pinned forms of mkdir/symlink/readlink/access are provider-checked.
+    call_status(Call::Mkdir {
+        mode: 0o755,
+        path: b"/new",
+    })?;
+    call_status(Call::Rename {
+        from: b"/new",
+        to: b"/renamed",
+    })?;
+    call_status(Call::Link {
+        path: b"/hard",
+        target: b"/in/file",
+    })?;
+    let hard = fs::stat("file:/hard")
+        .map_err(|error| format!("jail hard stat: {}", error.description()))?;
+    if hard.nlink != 2 {
+        return Err(format!("jail hard nlink {}", hard.nlink));
+    }
+    call_status(Call::Symlink {
+        path: b"/link",
+        target: b"in/file",
+    })?;
+    let target = call_readlink(Call::Readlink { path: b"/link" })?;
+    if target != b"in/file" {
+        return Err(format!("jail readlink {target:?}"));
+    }
+    call_status(Call::Access {
+        mode: 4,
+        path: b"/renamed",
+    })?;
+    let access = call_status_code(Call::Access {
+        mode: 1,
+        path: b"/in/file",
+    })?;
+    if access != -i32::from(Errno::EACCES.0) {
+        return Err(format!("jail access status {access}"));
+    }
+    let new_dir = client
+        .open_at(Handle::NONE, READ_ONLY, 0, b"file:/renamed")
+        .map_err(|error| format!("jail new open: {}", error.description()))?;
+    let stat = client
+        .fstat(new_dir)
+        .map_err(|error| format!("jail new stat: {}", error.description()))?;
+    let _ = client.close(new_dir);
+    if stat.mode & S_IFMT != S_IFDIR {
+        return Err("jail new is not a directory".to_string());
+    }
+    println!("posix-fs: restricted-root ok");
+    Ok(())
+}
+
+/// R05 GET_CWD: the cwd path is reverse-walked from the pinned directory, so a rename of an
+/// ancestor is reflected and an unlinked cwd is ENOENT.
+fn get_cwd_round_trip() -> Result<(), String> {
+    for path in ["/tmp/cwd-a", "/tmp/cwd-a/b"] {
+        match fs::mkdir(path, 0o755) {
+            Ok(()) | Err(Errno::EEXIST) => {}
+            Err(error) => return Err(format!("getcwd mkdir {path}: {}", error.description())),
+        }
+    }
+    let client = Client::new();
+    let dir = client
+        .open("file:/tmp/cwd-a/b", READ_ONLY)
+        .map_err(|error| format!("getcwd open: {}", error.description()))?;
+    client
+        .set_cwd(dir)
+        .map_err(|error| format!("getcwd set: {}", error.description()))?;
+    let mut buffer = [0u8; 256];
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("getcwd: {}", error.description()))?;
+    if &buffer[..length] != b"/tmp/cwd-a/b" {
+        return Err(format!("getcwd path {:?}", &buffer[..length]));
+    }
+    fs::rename("/tmp/cwd-a", "/tmp/cwd-b")
+        .map_err(|error| format!("getcwd rename: {}", error.description()))?;
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("getcwd renamed: {}", error.description()))?;
+    if &buffer[..length] != b"/tmp/cwd-b/b" {
+        return Err(format!("getcwd renamed {:?}", &buffer[..length]));
+    }
+    if client.get_cwd(&mut [0u8; 2]) != Err(Errno::ERANGE) {
+        return Err("getcwd small buffer was not ERANGE".to_string());
+    }
+    let root = client
+        .open("file:/", READ_ONLY)
+        .map_err(|error| format!("getcwd root open: {}", error.description()))?;
+    client
+        .set_cwd(root)
+        .map_err(|error| format!("getcwd root set: {}", error.description()))?;
+    let length = client
+        .get_cwd(&mut buffer)
+        .map_err(|error| format!("getcwd root: {}", error.description()))?;
+    if &buffer[..length] != b"/" {
+        return Err(format!("getcwd root {:?}", &buffer[..length]));
+    }
+    fs::mkdir("/tmp/cwd-gone", 0o755)
+        .map_err(|error| format!("getcwd gone mkdir: {}", error.description()))?;
+    let gone = client
+        .open("file:/tmp/cwd-gone", READ_ONLY)
+        .map_err(|error| format!("getcwd gone open: {}", error.description()))?;
+    client
+        .set_cwd(gone)
+        .map_err(|error| format!("getcwd gone set: {}", error.description()))?;
+    fs::rmdir("/tmp/cwd-gone")
+        .map_err(|error| format!("getcwd gone rmdir: {}", error.description()))?;
+    if client.get_cwd(&mut buffer) != Err(Errno::ENOENT) {
+        return Err("getcwd unlinked directory was not ENOENT".to_string());
+    }
+    let root = client
+        .open("file:/", READ_ONLY)
+        .map_err(|error| format!("getcwd reset open: {}", error.description()))?;
+    client
+        .set_cwd(root)
+        .map_err(|error| format!("getcwd reset: {}", error.description()))?;
+    println!("posix-fs: get-cwd ok");
+    Ok(())
+}
+
+/// R05 byte-path OPEN_AT: the path suffix travels as a captured buffer, not the 256-byte inline
+/// field. The relative/dirfd walk is still staged and must be refused.
+fn open_at_byte_path() -> Result<(), String> {
+    const BYTE_PATH: &[u8] = b"file:/tmp/fs/byte";
+    write_file("/tmp/fs/byte", b"byte-path")?;
+    let client = Client::new();
+    let handle = client
+        .open_at(Handle::NONE, READ_ONLY, 0, BYTE_PATH)
+        .map_err(|error| format!("open-at: {}", error.description()))?;
+    let mut buffer = [0u8; 16];
+    let length = client
+        .read(handle, 0, &mut buffer)
+        .map_err(|error| format!("open-at read: {}", error.description()))?;
+    if &buffer[..length] != b"byte-path" {
+        return Err("open-at read bytes".to_string());
+    }
+    let _ = client.close(handle);
+    if client.open_at(Handle(1), READ_ONLY, 0, b"byte") != Err(Errno::EBADF) {
+        return Err("relative open-at with a non-file base accepted".to_string());
+    }
+    if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/tmp/fs/a\0b") != Err(Errno::EINVAL) {
+        return Err("open-at NUL accepted".to_string());
+    }
+    if client.open_at(Handle::NONE, READ_ONLY, 0, b"file:/tmp//fs/byte") != Err(Errno::EINVAL) {
+        return Err("open-at empty component accepted".to_string());
+    }
+    let long = alloc::vec![b'a'; 4096];
+    if client.open_at(Handle::NONE, READ_ONLY, 0, &long) != Err(Errno::EINVAL) {
+        return Err("open-at overlong accepted".to_string());
+    }
+    println!("posix-fs: open-at ok");
+    Ok(())
+}
+
+/// R05 `OPEN_FINAL`: walk Root -> Child -> final under pinned refs, bind the attached provider
+/// OFD, and read `/sbin/initfsd` directly from the provider.
+fn open_final() -> Result<(), String> {
+    let client = Client::new();
+    let handle = client
+        .open("fsnode:/openfinal", READ_ONLY)
+        .map_err(|error| format!("open-final: {}", error.description()))?;
+    let mut magic = [0u8; 4];
+    let length = client
+        .read(handle, 0, &mut magic)
+        .map_err(|error| format!("open-final read: {}", error.description()))?;
+    if &magic[..length] != b"\x7fELF" {
+        return Err("open-final is not the provider ELF".to_string());
+    }
+    let _ = client.close(handle);
+    println!("posix-fs: open-final ok");
+    Ok(())
+}
+
+/// Fixture-side scheme server: forwards a live request's `FsNode` record to initfsd.
+///
+/// This is a real broker hop: the request handle is the kernel-installed server-side request,
+/// the kernel validates it and copies its authenticated stamp into the child admission.
+struct NodeForwarder {
+    client: Client,
+    target: Option<Handle>,
+    mount: Option<(Handle, u64)>,
+    forward_call_checked: bool,
+}
+
+impl Handler for NodeForwarder {
+    fn open_with(
+        &mut self,
+        path: &str,
+        flags: raven_proto_fs::OpenFlags,
+        _mode: u32,
+        ctx: &Ctx,
+    ) -> HandlerResult<Opened> {
+        if flags.writable() {
+            return Err(Errno::EROFS.into());
+        }
+        if path != "/openfinal" {
+            return Ok(Opened::File(0));
+        }
+        if self.client.open_node(0, 1) != Err(Errno::EINVAL) {
+            return Err(Errno::EPROTO.into());
+        }
+        if self.client.open_node(1, 4) != Err(Errno::EINVAL) {
+            return Err(Errno::EPROTO.into());
+        }
+        if self.target.is_none() {
+            self.target = Some(self.client.open("initfs:/", READ_ONLY)?);
+        }
+        let target = self.target.expect("target opened above");
+        let (mount, _) = match self.mount {
+            Some(control) => control,
+            None => {
+                let control = self.client.mount_ctl_create(target)?;
+                self.mount = Some(control);
+                control
+            }
+        };
+        self.client.bind_ofd(ctx.request, mount, target, 0)?;
+        let root = node_reply(
+            &self.client,
+            ctx.request,
+            target,
+            &FsNode::Root { flags: 0 },
+        )?;
+        let dir = node_reply(
+            &self.client,
+            ctx.request,
+            target,
+            &FsNode::Child {
+                dir_ref: root.reference,
+                need_link: false,
+                name: b"sbin",
+            },
+        )?;
+        let open = FsNode::OpenFinal {
+            parent: dir.reference,
+            expected: EXPECT_MISSING,
+            wire_flags: 1,
+            mode: 0,
+            requires_dir: false,
+            name: b"initfsd",
+        };
+        let mut request = [0u8; 64];
+        let length = open.encode(&mut request).map_err(|_| Errno::EINVAL)?;
+        let mut response = [0u8; 64];
+        let (_, attach) =
+            self.client
+                .fsnode_out(ctx.request, target, &request[..length], &mut response)?;
+        let attach = attach.ok_or(Errno::EPROTO)?;
+        self.client
+            .bind_ofd(ctx.request, mount, attach, u32::from(DT_REG))?;
+        Ok(Opened::Attach(attach))
+    }
+
+    fn call_with(
+        &mut self,
+        _file: u64,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<CallReply> {
+        if request == b"close" {
+            if let Some((mount, _)) = self.mount.take()
+                && self.client.mount_ctl_close(mount).is_err()
+            {
+                return Err(Errno::EPROTO.into());
+            }
+            response[0] = 0;
+            return Ok(CallReply::new(1));
+        }
+        if self.target.is_none() {
+            self.target = Some(self.client.open("initfs:/", READ_ONLY)?);
+        }
+        let target = self.target.expect("target opened above");
+        let (mount, _) = match self.mount {
+            Some(control) => control,
+            None => {
+                // Negative check: a request handle is not a provider OFD.
+                if self.client.mount_ctl_create(ctx.request) != Err(Errno::EINVAL) {
+                    raven_rt::println!("fsnode: negative mount-target");
+                    return Err(Errno::EPROTO.into());
+                }
+                let control = self.client.mount_ctl_create(target)?;
+                self.mount = Some(control);
+                control
+            }
+        };
+        // Negative check: a provider file handle is not a live parent request.
+        let mut probe = [0u8; 64];
+        if self.client.fsnode(target, target, request, &mut probe) != Err(Errno::EINVAL) {
+            raven_rt::println!("fsnode: negative parent-object");
+            return Err(Errno::EPROTO.into());
+        }
+        // Negative check: an unbound live request may not forward to a provider OFD.
+        if self.client.fsnode(ctx.request, target, request, response) != Err(Errno::EPERM) {
+            raven_rt::println!("fsnode: negative unbound");
+            return Err(Errno::EPROTO.into());
+        }
+        // Negative check: a non-request handle cannot be bound.
+        if self.client.bind_ofd(target, mount, target, 0) != Err(Errno::EINVAL) {
+            raven_rt::println!("fsnode: negative bind-parent");
+            return Err(Errno::EPROTO.into());
+        }
+        self.client.bind_ofd(ctx.request, mount, target, 0)?;
+        let written = self.client.fsnode(ctx.request, target, request, response)?;
+        if !self.forward_call_checked {
+            self.forward_call_checked = true;
+            let statfs = CallRequest::new(Call::Statfs);
+            let mut encoded = [0u8; 64];
+            let length = statfs.encode(&mut encoded).map_err(|_| Errno::EPROTO)?;
+            let mut reply = [0u8; 64];
+            let reply_len =
+                self.client
+                    .forward_call(ctx.request, target, &encoded[..length], &mut reply)?;
+            match CallResponse::decode(statfs.op(), &reply[..reply_len]) {
+                Ok(CallResponse::StatFs { status: 0, .. }) => {}
+                _ => return Err(Errno::EPROTO.into()),
+            }
+            println!("posix-fs: forward-call ok");
+        }
+        // Negative check: the live binding keeps close-if-idle busy.
+        if self.client.mount_ctl_close(mount) != Err(Errno::EBUSY) {
+            raven_rt::println!("fsnode: negative close-busy");
+            return Err(Errno::EPROTO.into());
+        }
+        Ok(CallReply::new(written))
+    }
+}
+
+fn node_reply(
+    client: &Client,
+    parent: Handle,
+    target: Handle,
+    node: &FsNode<'_>,
+) -> HandlerResult<FsNodeReply> {
+    let mut request = [0u8; 64];
+    let length = node.encode(&mut request).map_err(|_| Errno::EINVAL)?;
+    let mut response = [0u8; 64];
+    let (written, _) = client.fsnode_out(parent, target, &request[..length], &mut response)?;
+    FsNodeReply::decode(&response[..written]).map_err(|_| Errno::EPROTO.into())
+}
+
+fn node_server(_arg: usize) {
+    let mut handler = NodeForwarder {
+        client: Client::new(),
+        target: None,
+        mount: None,
+        forward_call_checked: false,
+    };
+    let Ok(mut server) = Server::register("fsnode") else {
+        return;
+    };
+    server.run(&mut handler);
+}
+
+fn send_node(client: &Client, node: Handle, value: &FsNode<'_>) -> Result<FsNodeReply, String> {
+    let mut request = [0u8; 256];
+    let length = value
+        .encode(&mut request)
+        .map_err(|_| "fsnode encode".to_string())?;
+    let mut response = [0u8; 64];
+    let written = client
+        .call(node, &request[..length], &mut response)
+        .map_err(|error| format!("fsnode call: {}", error.description()))?;
+    FsNodeReply::decode(&response[..written]).map_err(|_| {
+        format!(
+            "fsnode reply written={written} bytes={:?}",
+            &response[..written.min(response.len())]
+        )
+    })
+}
+
+/// R03: a live parent request forwards `ROOT`/`CHILD`/`PARENT`/`DIR_READ` to initfsd.
+fn fsnode_forward() -> Result<(), String> {
+    raven_rt::thread::spawn(node_server, 0, 64 * 1024)
+        .map_err(|error| format!("fsnode thread: {}", error.description()))?;
+    wait_scheme("fsnode:")?;
+    let client = Client::new();
+    let node = client
+        .open("fsnode:/", READ_ONLY)
+        .map_err(|error| format!("fsnode open: {}", error.description()))?;
+
+    // Negative check: only an `FsNode` child operation is admitted.
+    let mut probe = [0u8; 8];
+    let bogus = PathCtl::Forward {
+        parent_request: node.0,
+        target: node.0,
+        operation: 99,
+        flags: 0,
+        len: 1,
+        input: probe.as_ptr() as u64,
+        out_len: 8,
+        output: probe.as_mut_ptr() as u64,
+    };
+    let mut record = [0u8; 64];
+    let length = bogus
+        .encode(&mut record)
+        .map_err(|_| "fsnode opcode encode".to_string())?;
+    let result = unsafe {
+        raven_rt::sys::syscall3(
+            VFS_PATH_CTL,
+            OP_FORWARD as usize,
+            record.as_ptr() as usize,
+            length,
+        )
+    };
+    if result != -(Errno::ENOSYS.0 as isize) {
+        return Err(format!("fsnode opcode accepted: {result}"));
+    }
+
+    let root = send_node(&client, node, &FsNode::Root { flags: 0 })?;
+    if root.kind != u16::from(DT_DIR) {
+        return Err(format!("fsnode root kind {}", root.kind));
+    }
+    let child = send_node(
+        &client,
+        node,
+        &FsNode::Child {
+            dir_ref: root.reference,
+            need_link: false,
+            name: b"sbin",
+        },
+    )?;
+    if child.kind != u16::from(DT_DIR) {
+        return Err(format!("fsnode child kind {}", child.kind));
+    }
+    let parent = send_node(
+        &client,
+        node,
+        &FsNode::Parent {
+            dir_ref: child.reference,
+        },
+    )?;
+    if parent.reference != root.reference {
+        return Err(format!(
+            "fsnode parent {} expected {}",
+            parent.reference, root.reference
+        ));
+    }
+
+    let mut request = [0u8; 64];
+    let record = FsNode::DirRead {
+        dir_ref: root.reference,
+        cookie: 0,
+        cap: 256,
+    };
+    let length = record
+        .encode(&mut request)
+        .map_err(|_| "fsnode dir-read encode".to_string())?;
+    let mut response = [0u8; 512];
+    let written = client
+        .call(node, &request[..length], &mut response)
+        .map_err(|error| format!("fsnode dir-read: {}", error.description()))?;
+    let reply =
+        FsNodeReply::decode(&response[..36]).map_err(|_| "fsnode dir-read reply".to_string())?;
+    if reply.length == 0 || reply.cookie == 0 || written != 36 + reply.length as usize {
+        return Err(format!(
+            "fsnode dir-read length={} cookie={} written={written}",
+            reply.length, reply.cookie
+        ));
+    }
+
+    let mut status = [0u8; 4];
+    let written = client
+        .call(node, b"close", &mut status)
+        .map_err(|error| format!("fsnode mount close: {}", error.description()))?;
+    if written != 1 || status[0] != 0 {
+        return Err("fsnode mount close status".to_string());
+    }
+    println!("posix-fs: fsnode-mount ok");
+    let _ = client.close(node);
+    println!("posix-fs: fsnode ok");
     Ok(())
 }
 
@@ -525,15 +1434,12 @@ fn mmap_file() -> Result<(), String> {
 fn attach_mmap(path: &str, offset: u64, len: u64, shared: bool) -> Result<Handle, Errno> {
     let client = Client::new();
     let handle = client.open(&format!("file:{path}"), READ_WRITE)?;
-    let request = CallRequest::new(Call::Mmap {
-        offset,
-        len,
-        shared,
-    });
-    let mut encoded = [0u8; 64];
-    let encoded_len = request
+    let request = FileMapRequest::new(offset, len, shared, PROT_READ | PROT_WRITE);
+    let mut encoded = [0u8; FILE_MAP_LEN];
+    request
         .encode(&mut encoded)
         .map_err(|error| error.errno())?;
+    let encoded_len = FILE_MAP_LEN;
     let mut response = [0u8; 8];
     let result = client.call(handle, &encoded[..encoded_len], &mut response);
     let count = result?;
@@ -628,6 +1534,59 @@ fn call(call: Call<'_>) -> Result<(u16, Vec<u8>), String> {
 fn call_status(request: Call<'_>) -> Result<(), String> {
     let (op, bytes) = call(request)?;
     status_response(op, &bytes)
+}
+
+fn call_status_code(request: Call<'_>) -> Result<i32, String> {
+    let (op, bytes) = call(request)?;
+    match CallResponse::decode(op, &bytes).map_err(|_| "response decode".to_string())? {
+        CallResponse::Status(status) => Ok(status),
+        _ => Err("unexpected response".to_string()),
+    }
+}
+
+fn handle_status_code(
+    client: &Client,
+    handle: raven_abi::types::Handle,
+    request: Call<'_>,
+) -> Result<i32, String> {
+    let request = CallRequest::new(request);
+    let mut response = [0u8; 512];
+    let length = client
+        .call_typed(handle, &request, &mut response)
+        .map_err(|error| format!("handle call: {}", error.description()))?;
+    match CallResponse::decode(request.op(), &response[..length])
+        .map_err(|_| "handle response decode".to_string())?
+    {
+        CallResponse::Status(status) => Ok(status),
+        other => Err(format!("unexpected handle response {other:?}")),
+    }
+}
+
+fn handle_lstat(
+    client: &Client,
+    handle: raven_abi::types::Handle,
+    path: &[u8],
+) -> Result<Stat, String> {
+    let request = CallRequest::new(Call::Lstat { path });
+    let mut response = [0u8; 512];
+    let length = client
+        .call_typed(handle, &request, &mut response)
+        .map_err(|error| format!("lstat call: {}", error.description()))?;
+    match CallResponse::decode(request.op(), &response[..length])
+        .map_err(|_| "lstat response decode".to_string())?
+    {
+        CallResponse::Stat { status: 0, stat } => Ok(stat),
+        other => Err(format!("unexpected lstat response {other:?}")),
+    }
+}
+
+fn call_readlink(request: Call<'_>) -> Result<Vec<u8>, String> {
+    let (op, bytes) = call(request)?;
+    match CallResponse::decode(op, &bytes).map_err(|_| "response decode".to_string())? {
+        CallResponse::Readlink { status: 0, target } => Ok(target.to_vec()),
+        CallResponse::Readlink { status, .. } => Err(format!("readlink status {status}")),
+        other => Err(format!("unexpected readlink response {other:?} op={op}")),
+    }
 }
 
 fn status_response(op: u16, bytes: &[u8]) -> Result<(), String> {

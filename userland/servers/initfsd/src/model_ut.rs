@@ -8,7 +8,7 @@ use raven_proto_fs::DirEntryIter;
 
 fn entry(path: &'static str, data: &'static [u8]) -> FileEntry<'static> {
     FileEntry {
-        path,
+        path: path.as_bytes(),
         mode: 0o644,
         mtime: 1_700_000_000,
         data_offset: 0,
@@ -134,7 +134,7 @@ fn long_name_is_enametoolong() {
     let name = "x".repeat(256);
     let path = alloc::format!("/{name}");
     let entry = FileEntry {
-        path: &path,
+        path: path.as_bytes(),
         mode: 0o644,
         mtime: 1_700_000_000,
         data_offset: 0,
@@ -202,7 +202,7 @@ fn read_file_rejects_a_payload_of_the_wrong_length() {
 #[test]
 fn file_range_reports_the_archive_slice() {
     let entry = FileEntry {
-        path: "/x",
+        path: b"/x",
         mode: 0o644,
         mtime: 1_700_000_000,
         data_offset: 8192,
@@ -395,7 +395,7 @@ fn readdir_300_entries_across_reads() {
     let names: Vec<String> = (0..300).map(|index| format!("/f{index:03}")).collect();
     for name in &names {
         entries.push(FileEntry {
-            path: name,
+            path: name.as_bytes(),
             mode: 0o644,
             mtime: 1_700_000_000,
             data_offset: 0,
@@ -428,7 +428,7 @@ fn readdir_name_at_255_bytes() {
     let name = "z".repeat(255);
     let path = format!("/{name}");
     let entry = FileEntry {
-        path: &path,
+        path: path.as_bytes(),
         mode: 0o644,
         mtime: 1_700_000_000,
         data_offset: 0,
@@ -480,14 +480,14 @@ fn file_and_directory_counts() {
 #[test]
 fn name_reports_the_final_component() {
     let model = model();
-    assert_eq!(model.name(NodeRef::File(0)), "a");
-    assert_eq!(model.name(NodeRef::Dir(1)), "dir");
+    assert_eq!(model.name(NodeRef::File(0)), b"a");
+    assert_eq!(model.name(NodeRef::Dir(1)), b"dir");
 }
 
 #[test]
 fn modes_are_preserved_on_files() {
     let entry = FileEntry {
-        path: "/x",
+        path: b"/x",
         mode: 0o600,
         mtime: 1_700_000_000,
         data_offset: 0,
@@ -502,4 +502,178 @@ fn empty_directory_reads_zero() {
     let model = Model::new(&[]).unwrap();
     let mut buffer = [0u8; 32];
     assert_eq!(model.readdir(0, 0, &mut buffer), Ok(0));
+}
+
+fn window_model() -> Model {
+    Model::new(&[FileEntry {
+        path: b"/w",
+        mode: 0o644,
+        mtime: 1,
+        data_offset: 4096,
+        data_len: 10_000,
+    }])
+    .unwrap()
+}
+
+#[test]
+fn a_window_at_the_start_maps_only_the_requested_page() {
+    let model = window_model();
+    assert_eq!(
+        model.read_window(0, 0, 4096),
+        Ok(Some(ReadWindow {
+            offset: 4096,
+            len: 4096
+        }))
+    );
+}
+
+#[test]
+fn an_unaligned_window_covers_only_its_two_boundary_pages() {
+    let model = Model::new(&[FileEntry {
+        path: b"/w",
+        mode: 0o644,
+        mtime: 1,
+        data_offset: 100,
+        data_len: 10_000,
+    }])
+    .unwrap();
+    let window = model.read_window(0, 10, 4096).unwrap().expect("window");
+    assert_eq!(window.offset, 110);
+    assert_eq!(window.len, 4096);
+    let delta = window.offset % 4096;
+    let pages = (delta + window.len as u64).div_ceil(4096);
+    assert_eq!(pages, 2, "the unaligned request straddles two pages");
+}
+
+#[test]
+fn a_short_final_window_stops_at_the_last_byte() {
+    let model = Model::new(&[FileEntry {
+        path: b"/w",
+        mode: 0o644,
+        mtime: 1,
+        data_offset: 0,
+        data_len: 5,
+    }])
+    .unwrap();
+    assert_eq!(
+        model.read_window(0, 4, 8),
+        Ok(Some(ReadWindow { offset: 4, len: 1 }))
+    );
+}
+
+#[test]
+fn eof_and_zero_length_requests_map_nothing() {
+    let model = window_model();
+    assert_eq!(model.read_window(0, 0, 0), Ok(None));
+    assert_eq!(model.read_window(0, 10_000, 4096), Ok(None));
+    assert_eq!(model.read_window(0, 10_001, 4096), Ok(None));
+}
+
+#[test]
+fn a_window_whose_archive_extent_overflows_is_rejected() {
+    let model = Model::new(&[FileEntry {
+        path: b"/w",
+        mode: 0o644,
+        mtime: 1,
+        data_offset: u64::MAX - 1,
+        data_len: 10,
+    }])
+    .unwrap();
+    assert_eq!(model.read_window(0, 9, 1), Err(Errno::EOVERFLOW));
+}
+
+#[test]
+fn fsnode_root_child_parent_and_dir_read_follow_the_model_tree() {
+    let model = model();
+    let root = model.fsnode_root();
+    assert_eq!(root.kind, u16::from(DT_DIR));
+    assert_eq!(root.reference & 1, 1, "root is a directory reference");
+
+    let a = model.fsnode_child(root.reference, b"a").expect("file a");
+    assert_eq!(a.kind, u16::from(DT_REG));
+    let dir = model.fsnode_child(root.reference, b"dir").expect("dir");
+    assert_eq!(dir.kind, u16::from(DT_DIR));
+
+    let parent = model.fsnode_parent(a.reference).expect("parent of a");
+    assert_eq!(parent.reference, root.reference);
+    assert_eq!(
+        model
+            .fsnode_parent(dir.reference)
+            .expect("parent of dir")
+            .reference,
+        root.reference
+    );
+    assert_eq!(
+        model
+            .fsnode_parent(root.reference)
+            .expect("root parent")
+            .reference,
+        root.reference
+    );
+
+    assert_eq!(
+        model.fsnode_child(root.reference, b"missing"),
+        Err(Errno::ENOENT)
+    );
+    assert_eq!(model.fsnode_child(a.reference, b"x"), Err(Errno::ENOTDIR));
+    assert_eq!(model.fsnode_parent(0xfffe), Err(Errno::ENOENT));
+
+    let mut buffer = [0u8; 1024];
+    let (written, next) = model
+        .fsnode_dir_read(root.reference, 0, &mut buffer)
+        .expect("dir read");
+    assert!(written > 0);
+    assert!(next >= written as u64);
+    let (empty, end) = model
+        .fsnode_dir_read(root.reference, next, &mut buffer)
+        .expect("dir read at end");
+    assert_eq!(empty, 0);
+    assert_eq!(end, next);
+}
+
+#[test]
+fn fsnode_open_final_requires_the_exact_binding_and_read_only_flags() {
+    let model = model();
+    let root = model.fsnode_root();
+    let dir = model.fsnode_child(root.reference, b"dir").expect("dir");
+    let file = model.fsnode_child(dir.reference, b"b").expect("file b");
+    let read = OpenFlags::from_wire(1).expect("read flags");
+
+    let (node, reply) = model
+        .fsnode_open_final(dir.reference, file.reference, read, false, b"b")
+        .expect("open final");
+    assert_eq!(reply.reference, file.reference);
+    assert_eq!(reply.kind, u16::from(DT_REG));
+    assert_eq!(node, model.lookup("/dir/b").unwrap());
+
+    assert_eq!(
+        model.fsnode_open_final(dir.reference, file.reference ^ 1, read, false, b"b"),
+        Err(Errno::ESTALE)
+    );
+    assert_eq!(
+        model.fsnode_open_final(dir.reference, EXPECT_MISSING, read, true, b"b"),
+        Err(Errno::ENOTDIR)
+    );
+    assert_eq!(
+        model.fsnode_open_final(dir.reference, EXPECT_MISSING, read, false, b"missing"),
+        Err(Errno::ENOENT)
+    );
+    let write = OpenFlags::from_wire(2).expect("write flags");
+    assert_eq!(
+        model.fsnode_open_final(dir.reference, EXPECT_MISSING, write, false, b"b"),
+        Err(Errno::EROFS)
+    );
+}
+
+#[test]
+fn under_root_walks_the_parent_chain() {
+    let model = model();
+    let root = model.fsnode_root();
+    let dir = model.fsnode_child(root.reference, b"dir").expect("dir");
+    let sub = model.fsnode_child(dir.reference, b"sub").expect("sub");
+    assert!(model.under_root(root.reference, dir.reference).unwrap());
+    assert!(model.under_root(dir.reference, sub.reference).unwrap());
+    assert!(!model.under_root(sub.reference, dir.reference).unwrap());
+    assert!(model.under_root(root.reference, root.reference).unwrap());
+    assert!(!model.under_root(dir.reference, root.reference).unwrap());
 }

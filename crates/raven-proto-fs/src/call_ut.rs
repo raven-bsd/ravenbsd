@@ -220,6 +220,7 @@ fn every_call_roundtrips() {
         },
         Call::Umount { path: b"/tmp" },
         Call::Statfs,
+        Call::GetCwd,
         Call::Access {
             mode: 1,
             path: b"f",

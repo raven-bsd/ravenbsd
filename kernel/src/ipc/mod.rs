@@ -14,6 +14,7 @@
 
 pub mod capture;
 pub mod model;
+pub mod mount;
 pub mod protocol;
 pub mod registry;
 pub mod router;
@@ -50,7 +51,7 @@ use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 
 use raven_abi::errno::Errno;
-use raven_abi::types::Rights;
+use raven_abi::types::{Handle, Rights};
 use spin::Mutex;
 
 use crate::process::Process;
@@ -66,11 +67,18 @@ pub struct SchemeServer {
     pub name: String,
     /// Owning process (weak; the process owns the strong server object).
     pub owner: Weak<Process>,
+    /// Kernel-assigned provider instance identity; a restart gets a new value.
+    pub provider: u64,
     /// Set when the owner exits.
     pub dead: AtomicBool,
 }
 
 impl SchemeServer {
+    /// The provider instance identity issued at registration.
+    pub fn provider_id(&self) -> u64 {
+        self.provider
+    }
+
     /// True while the owner exists and has not exited.
     pub fn is_live(&self) -> bool {
         if self.dead.load(Ordering::Acquire) {
@@ -87,6 +95,8 @@ impl SchemeServer {
 pub struct SchemeFile {
     /// Kernel-assigned file id (also the `file_id` of the `OPEN` packet).
     pub id: u64,
+    /// Provider instance identity of the serving registration.
+    pub provider: u64,
     /// Owning server process.
     pub server: Arc<Process>,
     /// Server file id returned by the server's `Open` response.
@@ -97,6 +107,8 @@ pub struct SchemeFile {
     pub server_refs: AtomicU32,
     /// Set once this description takes a BSD `flock`; the last drop releases the OFD locks.
     pub has_flock: AtomicBool,
+    /// Final `DT_*` node type committed with this OFD (zero until an `OPEN_FINAL` commit).
+    pub node_type: AtomicU32,
 }
 
 impl SchemeFile {
@@ -188,6 +200,23 @@ pub struct CreationStamp {
     pub mode: u32,
 }
 
+/// Provider authority bound to one live request by `BIND_OFD`.
+///
+/// `file` is the exact provider OFD a nested `FORWARD` may reach; the mount id and node type are
+/// recorded for the R05 walk and for diagnostics.
+pub struct RequestBinding {
+    /// Mount control id that authorized the operation.
+    pub mount: u64,
+    /// The live control, so a later detach is visible to the nested call.
+    pub control: Arc<crate::ipc::mount::MountControl>,
+    /// Exact provider root OFD.
+    pub file: Arc<SchemeFile>,
+    /// Final node type reported by the broker.
+    pub node_type: u32,
+    /// Exact provider OFD committed by the final `BIND_OFD`, once the walk reaches the entry.
+    pub final_ofd: Option<Arc<SchemeFile>>,
+}
+
 /// One in-flight request.
 pub struct PendingRequest {
     /// Kernel request id echoed by the server.
@@ -215,6 +244,12 @@ pub struct PendingRequest {
     completion: Mutex<()>,
     /// Set when the client exited while the request was in flight.
     pub cancelled: AtomicBool,
+    /// Provider authority recorded by `BIND_OFD` for a nested `FORWARD`.
+    pub binding: Mutex<Option<RequestBinding>>,
+    /// Exact OFD installed by the last `OPEN_FINAL` reply for this request.
+    pub fsnode_attach: Mutex<Option<Handle>>,
+    /// Managed page stage for a kernel-issued provider page request.
+    pub managed: Mutex<Option<crate::syscall::file_backing::ManagedPageRequest>>,
     /// Response status (0 or positive errno).
     pub status: AtomicI32,
     /// Result length reported by the server.
@@ -241,6 +276,23 @@ impl PendingRequest {
         packet: SchemePacket,
         buffers: RequestBuffers,
     ) -> Arc<Self> {
+        Self::new_with_stamp(client, server, file, opcode, packet, buffers, None)
+    }
+
+    /// Create a request with an explicit caller stamp.
+    ///
+    /// `Some(stamp)` is used by the broker's `FORWARD`: the authenticated stamp of the live
+    /// parent request is copied directly into the child admission, never through the
+    /// thread-local delegation slot, so a failed child cannot taint the next request.
+    pub fn new_with_stamp(
+        client: Arc<Process>,
+        server: Arc<Process>,
+        file: Option<Arc<SchemeFile>>,
+        opcode: Opcode,
+        packet: SchemePacket,
+        buffers: RequestBuffers,
+        stamp: Option<CreationStamp>,
+    ) -> Arc<Self> {
         // Register the submitting thread's base priority now; a later delivery opens the call
         // edge from this client to the receiving server thread (L6).
         let client_tid = crate::sched::current_thread().map_or(0, |thread| {
@@ -248,19 +300,21 @@ impl PendingRequest {
             thread.tid
         });
         LIVE_REQUESTS.fetch_add(1, Ordering::Relaxed);
-        let stamp = router::take_delegation(client_tid).unwrap_or_else(|| {
-            let ids = client.ids.lock();
-            CreationStamp {
-                uid: ids.uid,
-                euid: ids.euid,
-                gid: ids.gid,
-                egid: ids.egid,
-                group_count: ids.group_count.min(MAX_GROUPS as u32),
-                groups: ids.groups,
-                umask: client.umask(),
-                mode: packet.mode,
-            }
-        });
+        let stamp = stamp
+            .or_else(|| router::take_delegation(client_tid))
+            .unwrap_or_else(|| {
+                let ids = client.ids.lock();
+                CreationStamp {
+                    uid: ids.uid,
+                    euid: ids.euid,
+                    gid: ids.gid,
+                    egid: ids.egid,
+                    group_count: ids.group_count.min(MAX_GROUPS as u32),
+                    groups: ids.groups,
+                    umask: client.umask(),
+                    mode: packet.mode,
+                }
+            });
         Arc::new(Self {
             id: packet.request_id,
             client,
@@ -274,6 +328,9 @@ impl PendingRequest {
             done: AtomicBool::new(false),
             completion: Mutex::new(()),
             cancelled: AtomicBool::new(false),
+            binding: Mutex::new(None),
+            fsnode_attach: Mutex::new(None),
+            managed: Mutex::new(None),
             status: AtomicI32::new(0),
             result_len: AtomicU64::new(0),
             client_tid,

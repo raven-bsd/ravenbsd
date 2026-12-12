@@ -25,8 +25,14 @@ use crate::process::{self, Process, handle::MemObject, handle::Object};
 use crate::syscall::SyscallFrame;
 use crate::usercopy::copy_from_user;
 
-/// Largest memory object accepted by `MEMOBJ_CREATE` (1 GiB).
+/// Largest eager memory object accepted by `MEMOBJ_CREATE` (1 GiB).
 const MAX_MEMOBJ_BYTES: u64 = 1 << 30;
+/// Largest paged memory object: absolute file pages through the signed 64-bit range.
+///
+/// The pager page table is sparse (no per-page metadata before first touch), so a managed file
+/// backing is bounded by the signed byte range, not the eager-object limit. The kernel still
+/// charges real user VA and frames at `MAP` and fault time.
+const MAX_PAGER_BYTES: u64 = i64::MAX as u64 + 1;
 /// POSIX `MS_ASYNC`.
 const MS_ASYNC: usize = 1;
 /// POSIX `MS_INVALIDATE`.
@@ -83,6 +89,7 @@ enum MappedObject {
     Anonymous,
     Initfs,
     MemObject(Arc<MemObject>),
+    Grant(Arc<crate::syscall::file_backing::FileMapGrant>),
     Mmio(Arc<MmioRegion>),
     BootBlob(Arc<MemObject>),
     Dma(Arc<DmaBuffer>),
@@ -104,19 +111,62 @@ impl Drop for AddressSpaceLockProbe {
     }
 }
 
+/// `pager_describe(object: Handle, record: *const PagerRelease, len: usize) -> 0` (raw 0x103).
+///
+/// The pager that created `object` attaches the exact provider lease the kernel must release at
+/// the object's last client handle or mapping. The record is six little-endian `u64` fields:
+/// `provider, ino, incarnation, backing, seq, token`. The selector is in the reserved `0x100..`
+/// pager range, after `PAGER_SUPPLY=0x100`, `FILE_BACKING_CTL=0x101` and `VFS_PATH_CTL=0x102`;
+/// it is not a `raven-abi` variant.
+pub const PAGER_DESCRIBE: usize = 0x103;
+/// Exact `pager_describe` record size.
+pub const PAGER_DESCRIBE_LEN: usize = 48;
+
+pub(crate) fn pager_describe(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let len = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if len != PAGER_DESCRIBE_LEN {
+        return Err(Errno::EINVAL);
+    }
+    let mut record = [0u8; PAGER_DESCRIBE_LEN];
+    copy_from_user(&mut record, UserSlice::new(frame.rsi, len as u64)?)?;
+    let mut fields = [0u64; 6];
+    for (field, chunk) in fields.iter_mut().zip(record.chunks_exact(8)) {
+        *field = u64::from_le_bytes(chunk.try_into().map_err(|_| Errno::EINVAL)?);
+    }
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let object = caller.handles.lock().get(handle, Rights::NONE)?.clone();
+    let Object::Memory(memory) = object else {
+        return Err(Errno::EBADF);
+    };
+    if !memory.is_pager(&caller) {
+        return Err(Errno::EPERM);
+    }
+    memory.set_release(crate::process::handle::PagerRelease {
+        provider: fields[0],
+        ino: fields[1],
+        incarnation: fields[2],
+        backing: fields[3],
+        seq: fields[4],
+        token: fields[5],
+    })?;
+    Ok(0)
+}
+
 /// `memobj_create(len, flags) -> Handle`.
 pub fn memobj_create(frame: &SyscallFrame) -> Result<usize, Errno> {
     let len = frame.rdi;
     let flags = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
-    if flags & !memobj::PAGER != 0
-        || len == 0
-        || !len.is_multiple_of(PAGE_SIZE)
-        || len > MAX_MEMOBJ_BYTES
-    {
+    let paged = flags & memobj::PAGER != 0;
+    let limit = if paged {
+        MAX_PAGER_BYTES
+    } else {
+        MAX_MEMOBJ_BYTES
+    };
+    if flags & !memobj::PAGER != 0 || len == 0 || !len.is_multiple_of(PAGE_SIZE) || len > limit {
         return Err(Errno::EINVAL);
     }
     let caller = process::current().ok_or(Errno::ESRCH)?;
-    let paged = flags & memobj::PAGER != 0;
     let trace = trace_s927();
     let heap_before = if trace {
         crate::memory::heap::stats().0
@@ -258,7 +308,11 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
 
     if file_replace
         && (!Arc::ptr_eq(&caller, &target)
-            || !matches!(&object, MappedObject::MemObject(object) if object.is_paged()))
+            || !match &object {
+                MappedObject::MemObject(object) => object.is_paged(),
+                MappedObject::Grant(_) => true,
+                _ => false,
+            })
     {
         // Only the caller's own paged file grant can be replaced atomically in this cut. An
         // arbitrary memobj, a boot blob, a device or another process's address space is not a
@@ -360,33 +414,49 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             .ok_or(Errno::ENOMEM)?
     };
 
-    let mapped =
-        if injected_install {
-            Err(Errno::ENOMEM)
-        } else {
-            match object {
-                MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
-                MappedObject::Initfs => {
-                    address_space.map_initfs(vaddr, len, offset, protection, max_prot)
-                }
-                MappedObject::MemObject(object) => address_space
-                    .map_memobj(vaddr, len, offset, protection, max_prot, object, shared),
-                MappedObject::Mmio(region) => match region.phys().checked_add(offset) {
-                    Some(physical) => {
-                        let writable = protection & (prot::WRITE as u8) != 0;
-                        address_space.map_mmio(vaddr, len, physical, writable)
-                    }
-                    None => Err(Errno::EINVAL),
-                },
-                MappedObject::BootBlob(object) => address_space
-                    .map_memobj(vaddr, len, offset, protection, max_prot, object, false),
-                MappedObject::Dma(buffer) => {
-                    let non_cacheable = buffer.flags() & crate::driver::DMA_FLAG_NON_CACHEABLE != 0;
-                    let writable = protection & (prot::WRITE as u8) != 0;
-                    address_space.map_dma(vaddr, len, offset, writable, non_cacheable, buffer)
-                }
+    let mapped_object = match &object {
+        MappedObject::MemObject(object) | MappedObject::BootBlob(object) => Some(object.id()),
+        MappedObject::Grant(grant) => Some(grant.backing.object().id()),
+        _ => None,
+    };
+    let mapped = if injected_install {
+        Err(Errno::ENOMEM)
+    } else {
+        match object {
+            MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
+            MappedObject::Initfs => {
+                address_space.map_initfs(vaddr, len, offset, protection, max_prot)
             }
-        };
+            MappedObject::MemObject(object) => address_space.map_memobj(
+                vaddr, len, offset, protection, max_prot, object, shared, None,
+            ),
+            MappedObject::Grant(grant) => address_space.map_memobj(
+                vaddr,
+                len,
+                offset,
+                protection,
+                max_prot,
+                Arc::clone(grant.backing.object()),
+                shared,
+                Some(grant),
+            ),
+            MappedObject::Mmio(region) => match region.phys().checked_add(offset) {
+                Some(physical) => {
+                    let writable = protection & (prot::WRITE as u8) != 0;
+                    address_space.map_mmio(vaddr, len, physical, writable)
+                }
+                None => Err(Errno::EINVAL),
+            },
+            MappedObject::BootBlob(object) => address_space.map_memobj(
+                vaddr, len, offset, protection, max_prot, object, false, None,
+            ),
+            MappedObject::Dma(buffer) => {
+                let non_cacheable = buffer.flags() & crate::driver::DMA_FLAG_NON_CACHEABLE != 0;
+                let writable = protection & (prot::WRITE as u8) != 0;
+                address_space.map_dma(vaddr, len, offset, writable, non_cacheable, buffer)
+            }
+        }
+    };
     if let Err(error) = mapped {
         if file_replace {
             // The new install failed and rolled its own partial VMA back; put the old file
@@ -418,6 +488,14 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             }
         }
         return Err(error);
+    }
+    if mapped.is_ok()
+        && let Some(id) = mapped_object
+    {
+        crate::memory::uspace::note_mem_alias(target.id, id, vaddr, len);
+    }
+    if let Some(id) = mapped_object {
+        crate::memory::uspace::note_mem_alias(target.id, id, vaddr, len);
     }
     address_space.set_inherit(vaddr, len, inherit, identity);
     drop(guard);
@@ -468,7 +546,21 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
         // PageOut requests below. Collection also revokes write access on every alias.
         let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
-        let deferred = address_space.unmap(addr, len)?;
+        // Hold one client reference across the deferred PageOut. The mapping's ObjectMapping
+        // drop otherwise queues the provider release before the writeback request reaches the
+        // pager, so the provider can retire the backing and reject the PageOut.
+        for (object, _) in &dirty {
+            object.add_client_ref();
+        }
+        let deferred = match address_space.unmap(addr, len) {
+            Ok(deferred) => deferred,
+            Err(error) => {
+                for (object, _) in &dirty {
+                    object.remove_client_ref();
+                }
+                return Err(error);
+            }
+        };
         (dirty, flush, covered, shared_range, deferred, root, end)
     };
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
@@ -518,8 +610,13 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     if let Some((object, start, end)) = shared_range {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
     }
-    // C18: the address-space lock is released before the pager IPC wait.
-    writeback_batches(&caller, &dirty, "unmap")?;
+    // C18: the address-space lock is released before the pager IPC wait. The extra client
+    // references keep the provider lease live until every PageOut of this unmap is terminal.
+    let writeback = writeback_batches(&caller, &dirty, "unmap");
+    for (object, _) in &dirty {
+        object.remove_client_ref();
+    }
+    writeback?;
     // The mapping is gone, but an unconfirmed revocation must not be reported as success.
     crate::memory::protect_complete::unmap_result(completed)?;
     if !alias_completed {
@@ -686,6 +783,7 @@ fn resolve_object(
         enum Kind {
             Initfs,
             Memory,
+            Grant,
             Mmio,
             Blob,
             Dma,
@@ -695,6 +793,7 @@ fn resolve_object(
             match handles.get(handle, Rights::NONE) {
                 Ok(Object::MemObjectInitfs) => Kind::Initfs,
                 Ok(Object::Memory(_)) => Kind::Memory,
+                Ok(Object::FileMapGrant(_)) => Kind::Grant,
                 Ok(Object::MmioRegion(_)) => Kind::Mmio,
                 Ok(Object::BootBlob(_)) => Kind::Blob,
                 Ok(Object::DmaBuffer(_)) => Kind::Dma,
@@ -703,6 +802,12 @@ fn resolve_object(
             }
         };
         match kind {
+            Kind::Grant => {
+                let grant = crate::syscall::file_backing::resolve_grant(
+                    caller, handle, offset, len, shared, protection,
+                )?;
+                Ok((MappedObject::Grant(grant.clone()), grant.max_prot as u8))
+            }
             Kind::Initfs => {
                 // A transferred initfs handle keeps the strict well-known-handle rules: the
                 // backing stays `Backing::Initfs`, so `protect` cannot make the physical pages

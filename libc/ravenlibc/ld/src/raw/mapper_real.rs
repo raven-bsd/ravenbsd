@@ -39,30 +39,18 @@ const CALL: usize = 0x67;
 const HANDLE_CLOSE: usize = 0x50;
 /// The file protocol version (`raven-proto-fs::VERSION`).
 const FILE_PROTO_VERSION: u16 = 1;
-/// `OP_MMAP`: ask the file server for a pager-backed memory object.
-const FILE_OP_MMAP: u16 = 23;
-/// Version, operation, flags, offset and length, then the `MMAP` flag word.
-const MMAP_REQUEST_LEN: usize = 28;
+/// `OP_FILE_MAP`: ask the file server for a managed pager-backed memory object.
+const FILE_OP_FILE_MAP: u16 = 25;
+/// Exact 32-byte request: version, op, reserved, offset, length, flags, protection.
+const FILE_MAP_REQUEST_LEN: usize = 32;
+/// The loader's file mappings are private writable copy-on-write views.
+const FILE_MAP_PROT: u32 = 0x3;
 /// Page size used by the mapping protocol.
 const PAGE: usize = 4096;
+/// Page size used by the mapping protocol.
 
 /// The real platform.
 pub struct RealPlatform;
-
-/// The file-backed and anonymous pieces of one private segment.
-///
-/// FreeBSD `map_object.c` overlays the file part with `mmap(MAP_PRIVATE)` and then maps the
-/// remaining BSS with an anonymous mapping. The file part ends at `round_up(p_filesz)`, not at
-/// the whole segment length: a page after the last file byte is anonymous.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FilePieces {
-    /// Bytes of the mapping backed by the file pager.
-    file_len: usize,
-    /// Zero bytes inside the last file page, after the exact `p_filesz` file content.
-    tail: usize,
-    /// Anonymous BSS bytes after the file-backed pages.
-    bss: usize,
-}
 
 /// Round a byte count up to a page boundary.
 fn page_round_up(value: usize) -> Result<usize, MapErrKind> {
@@ -72,7 +60,15 @@ fn page_round_up(value: usize) -> Result<usize, MapErrKind> {
         .ok_or(MapErrKind::Inval)
 }
 
-/// Split a segment into the pager-backed pages, the `p_filesz` tail and the BSS pages.
+/// The file-backed pages, the zero tail inside the last file page and the anonymous BSS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FilePieces {
+    file_len: usize,
+    tail: usize,
+    bss: usize,
+}
+
+/// Split a segment into pager-backed pages, the `p_filesz` tail and the BSS pages.
 fn file_pieces(len: usize, copy: u64) -> Result<FilePieces, MapErrKind> {
     if !len.is_multiple_of(PAGE) {
         return Err(MapErrKind::Inval);
@@ -89,44 +85,6 @@ fn file_pieces(len: usize, copy: u64) -> Result<FilePieces, MapErrKind> {
         tail,
         bss,
     })
-}
-
-/// Close the file server's pager object on every return path.
-struct ObjectGuard(u32);
-
-impl Drop for ObjectGuard {
-    fn drop(&mut self) {
-        close_handle(self.0);
-    }
-}
-
-/// Remove a partially installed fixed mapping unless the caller commits it.
-struct MappingGuard {
-    addr: usize,
-    len: usize,
-    armed: bool,
-}
-
-impl MappingGuard {
-    fn new(addr: usize, len: usize) -> Self {
-        Self {
-            addr,
-            len,
-            armed: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for MappingGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = unmap_self(self.addr, self.len);
-        }
-    }
 }
 
 fn map_err(errno: isize) -> MapErrKind {
@@ -160,9 +118,9 @@ fn close_handle(handle: u32) {
     let _ = unsafe { sys::syscall1(HANDLE_CLOSE, handle as usize) };
 }
 
-/// Encode the `Call::Mmap` request (`raven-proto-fs` version 1, private mapping).
-fn encode_mmap_request(offset: u64, len: usize) -> Result<[u8; MMAP_REQUEST_LEN], MapErrKind> {
-    let mut request = [0u8; MMAP_REQUEST_LEN];
+/// Encode the exact `OP_FILE_MAP` request (version 1, private writable window).
+fn encode_mmap_request(offset: u64, len: usize) -> Result<[u8; FILE_MAP_REQUEST_LEN], MapErrKind> {
+    let mut request = [0u8; FILE_MAP_REQUEST_LEN];
     request
         .get_mut(..2)
         .ok_or(MapErrKind::Inval)?
@@ -170,29 +128,35 @@ fn encode_mmap_request(offset: u64, len: usize) -> Result<[u8; MMAP_REQUEST_LEN]
     request
         .get_mut(2..4)
         .ok_or(MapErrKind::Inval)?
-        .copy_from_slice(&FILE_OP_MMAP.to_le_bytes());
-    let low = u32::try_from(offset & 0xffff_ffff).map_err(|_| MapErrKind::Inval)?;
-    let high = u32::try_from(offset >> 32).map_err(|_| MapErrKind::Inval)?;
+        .copy_from_slice(&FILE_OP_FILE_MAP.to_le_bytes());
     request
-        .get_mut(8..12)
+        .get_mut(4..8)
         .ok_or(MapErrKind::Inval)?
-        .copy_from_slice(&low.to_le_bytes());
+        .copy_from_slice(&0u32.to_le_bytes());
     request
-        .get_mut(12..16)
+        .get_mut(8..16)
         .ok_or(MapErrKind::Inval)?
-        .copy_from_slice(&high.to_le_bytes());
+        .copy_from_slice(&offset.to_le_bytes());
     let length = u64::try_from(len).map_err(|_| MapErrKind::Inval)?;
     request
         .get_mut(16..24)
         .ok_or(MapErrKind::Inval)?
         .copy_from_slice(&length.to_le_bytes());
+    request
+        .get_mut(24..28)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&0u32.to_le_bytes());
+    request
+        .get_mut(28..32)
+        .ok_or(MapErrKind::Inval)?
+        .copy_from_slice(&FILE_MAP_PROT.to_le_bytes());
     Ok(request)
 }
 
 /// Ask the file server for a pager-backed object covering `len` bytes at `offset`.
 ///
-/// This is the `OP_MMAP` call from `raven-proto-fs`; the reply attaches the memory object as a
-/// handle in the first four response bytes (the same wire shape the libc `mmap` glue uses).
+/// This is the `OP_FILE_MAP` call from `raven-proto-fs`; the reply attaches the memory object as
+/// a handle in the first four response bytes (the same wire shape the libc `mmap` glue uses).
 fn file_object(file: u32, offset: u64, len: usize) -> Result<u32, MapErrKind> {
     let request = encode_mmap_request(offset, len)?;
     let mut response = [0u8; 8];
@@ -203,7 +167,7 @@ fn file_object(file: u32, offset: u64, len: usize) -> Result<u32, MapErrKind> {
             CALL,
             file as usize,
             request.as_ptr() as usize,
-            MMAP_REQUEST_LEN,
+            FILE_MAP_REQUEST_LEN,
             response.as_mut_ptr() as usize,
             response.len(),
             0,
@@ -213,7 +177,7 @@ fn file_object(file: u32, offset: u64, len: usize) -> Result<u32, MapErrKind> {
         return Err(map_err(result));
     }
     let count = usize::try_from(result).map_err(|_| MapErrKind::Inval)?;
-    if count < 4 {
+    if count < 8 {
         return Err(MapErrKind::Inval);
     }
     let bytes: [u8; 4] = response
@@ -424,10 +388,9 @@ impl RealPlatform {
     /// This is FreeBSD `map_object.c`'s `mmap(MAP_PRIVATE)` segment overlay: the file page is
     /// shared until a write needs a private copy. The file server's attached object carries no
     /// `EXEC` right, so executable segments never take this path. Only `round_up(copy)` bytes are
-    /// backed by the file; the tail past the exact `p_filesz` is cleared through the private
-    /// copy-on-write page (the donor's `memset`), and the remaining BSS is anonymous. The pages
-    /// are not prefaulted: the mapping is demand-paged and a later fault after the loader closes
-    /// its scheme file still reads the provider (FreeBSD `vn_mmap` keeps the vnode reference).
+    /// file-backed; the tail past the exact `p_filesz` is cleared through the private
+    /// copy-on-write page, and the remaining BSS is anonymous. The mapping is demand-only; the
+    /// kernel grant lease owns the backing after the source descriptor closes.
     fn map_file(
         &mut self,
         file: u32,
@@ -438,17 +401,20 @@ impl RealPlatform {
         prot: Prot,
     ) -> Result<(), MapErrKind> {
         let pieces = file_pieces(len, copy)?;
-        if addr.checked_add(len).is_none() {
-            return Err(MapErrKind::Inval);
-        }
-        if pieces.file_len == 0 {
-            return self.map_copy(file, offset, addr, len, copy, prot);
-        }
         let writable = (prot_bits(prot) & !PROT_EXEC) | PROT_WRITE;
-        let object = ObjectGuard(file_object(file, offset, pieces.file_len)?);
+        let object_offset = usize::try_from(offset).map_err(|_| MapErrKind::Inval)?;
+        if pieces.file_len == 0 {
+            let result = map_self(NONE, 0, addr, len, prot_bits(prot) | MAP_FIXED);
+            return if result < 0 {
+                Err(map_err(result))
+            } else {
+                Ok(())
+            };
+        }
+        let object = file_object(file, offset, pieces.file_len)?;
         let result = map_self(
-            object.0 as usize,
-            0,
+            object as usize,
+            object_offset,
             addr,
             pieces.file_len,
             writable | MAP_FIXED,
@@ -456,11 +422,9 @@ impl RealPlatform {
         if result < 0 {
             return Err(map_err(result));
         }
-        let mut mapping = MappingGuard::new(addr, pieces.file_len);
         if pieces.tail != 0 {
             let start = addr
-                .checked_add(pieces.file_len)
-                .and_then(|end| end.checked_sub(pieces.tail))
+                .checked_add(pieces.file_len - pieces.tail)
                 .ok_or(MapErrKind::Inval)?;
             // SAFETY: the range is the writable part of the just-mapped private object; the
             // kernel gives this process a private copy of the pager page on the first write.
@@ -472,9 +436,10 @@ impl RealPlatform {
             let start = addr.checked_add(pieces.file_len).ok_or(MapErrKind::Inval)?;
             let result = map_self(NONE, 0, start, pieces.bss, prot_bits(prot) | MAP_FIXED);
             if result < 0 {
+                let _ = unmap_self(addr, pieces.file_len);
+                close_handle(object);
                 return Err(map_err(result));
             }
-            mapping.len = len;
         }
         if prot_bits(prot) != writable {
             let result = protect_self(addr, len, prot_bits(prot));

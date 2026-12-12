@@ -6,8 +6,9 @@
 use super::*;
 use crate::testing::FakeKernel;
 use alloc::vec;
+use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
-use raven_proto_fs::{Call, CallRequest, Stat};
+use raven_proto_fs::{Call, CallRequest, FSNODE_FLAG_OFD, FsNodeReply, Stat};
 
 #[test]
 fn open_records_path_and_flags() {
@@ -103,6 +104,137 @@ fn call_returns_scripted_bytes() {
         5
     );
     assert_eq!(&response[..5], b"reply");
+}
+
+#[test]
+fn fsnode_forwards_the_parent_target_and_request_bytes() {
+    let kernel = FakeKernel::new();
+    kernel.set_fsnode_response(b"node-reply");
+    let client = Client::with_kernel(kernel.clone());
+    let mut response = [0u8; 16];
+    assert_eq!(
+        client
+            .fsnode(Handle(7), Handle(9), b"node-request", &mut response)
+            .unwrap(),
+        10
+    );
+    assert_eq!(&response[..10], b"node-reply");
+    assert_eq!(
+        kernel.fsnode_calls(),
+        vec![(Handle(7), Handle(9), b"node-request".to_vec())]
+    );
+}
+
+#[test]
+fn open_bytes_passes_the_provider_target_and_exact_path() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    let path = b"/\xff";
+    assert_eq!(
+        client.open_bytes(Handle(9), path, 6, 0o644).unwrap(),
+        Handle(402)
+    );
+    assert_eq!(
+        kernel.open_bytes_calls(),
+        vec![(Handle(9), path.to_vec(), 6, 0o644)]
+    );
+}
+
+#[test]
+fn open_node_records_the_exact_cookie_and_flags() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    assert_eq!(client.open_node(42, 1).unwrap(), Handle(342));
+    assert_eq!(kernel.open_node_calls(), vec![(42, 1)]);
+}
+
+#[test]
+fn fsnode_out_reads_the_installed_attachment_pair() {
+    let kernel = FakeKernel::new();
+    let reply = FsNodeReply {
+        kind: 8,
+        flags: FSNODE_FLAG_OFD,
+        reference: 5,
+        cookie: 0,
+        length: 0,
+    };
+    let mut packet = [0u8; 64];
+    let length = reply.encode(&mut packet).unwrap();
+    packet[length..length + 4].copy_from_slice(&Handle(0x55).0.to_le_bytes());
+    kernel.set_fsnode_response(&packet[..length + 8]);
+    let client = Client::with_kernel(kernel);
+    let mut response = [0u8; 64];
+    let (written, attach) = client
+        .fsnode_out(Handle(7), Handle(9), b"node", &mut response)
+        .unwrap();
+    assert_eq!(written, length);
+    assert_eq!(attach, Some(Handle(0x55)));
+}
+
+#[test]
+fn forward_call_carries_the_parent_and_request() {
+    let kernel = FakeKernel::new();
+    kernel.set_call_response(b"fchown-ok");
+    let client = Client::with_kernel(kernel.clone());
+    let mut response = [0u8; 16];
+    assert_eq!(
+        client
+            .forward_call(Handle(7), Handle(9), b"fchown", &mut response)
+            .unwrap(),
+        9
+    );
+    assert_eq!(&response[..9], b"fchown-ok");
+    assert_eq!(
+        kernel.forward_calls(),
+        vec![(Handle(7), Handle(9), b"fchown".to_vec())]
+    );
+}
+
+#[test]
+fn get_cwd_returns_the_scripted_path_and_reports_erange() {
+    let kernel = FakeKernel::new();
+    kernel.set_cwd_path(b"/tmp/fs");
+    let client = Client::with_kernel(kernel);
+    let mut buffer = [0u8; 16];
+    assert_eq!(client.get_cwd(&mut buffer).unwrap(), 7);
+    assert_eq!(&buffer[..7], b"/tmp/fs");
+    assert_eq!(client.get_cwd(&mut [0u8; 4]), Err(Errno::ERANGE));
+}
+
+#[test]
+fn open_at_passes_the_exact_bytes_and_flags() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    let path = b"file:/tmp/non-utf8-\xff";
+    assert_eq!(
+        client.open_at(Handle::NONE, 1, 0, path).unwrap(),
+        Handle(200)
+    );
+    assert_eq!(
+        kernel.open_at_calls(),
+        vec![(Handle::NONE, 1, 0, path.to_vec())]
+    );
+}
+
+#[test]
+fn mount_control_and_bind_round_trip_the_exact_handles() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    let (mount, id) = client.mount_ctl_create(Handle(5)).unwrap();
+    assert_eq!(mount, Handle(100));
+    assert_eq!(id, 1);
+    client.bind_ofd(Handle(7), mount, Handle(5), 4).unwrap();
+    client.mount_ctl_detach(mount).unwrap();
+    assert_eq!(kernel.bind_calls(), vec![(Handle(7), mount, Handle(5), 4)]);
+    assert_eq!(kernel.mount_detached(), vec![mount]);
+}
+
+#[test]
+fn set_cwd_pins_the_exact_handle() {
+    let kernel = FakeKernel::new();
+    let client = Client::with_kernel(kernel.clone());
+    client.set_cwd(Handle(23)).unwrap();
+    assert_eq!(kernel.set_cwd_calls(), vec![Handle(23)]);
 }
 
 #[test]

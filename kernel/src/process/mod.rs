@@ -6,6 +6,7 @@
 //! S08 has one thread per process. The process owns its address space and handle table; the
 //! single thread owns the kernel stack used by syscall and trap entry.
 
+pub mod anchors;
 pub mod duplex;
 pub mod exec;
 pub mod handle;
@@ -484,6 +485,7 @@ fn print_leaked_process_holders() {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        anchors::release(self.id);
         LIVE_PROCESSES.fetch_sub(1, Ordering::AcqRel);
         let authority = self.exec_authority.load(Ordering::Acquire);
         if !authority.is_null() {
@@ -2256,7 +2258,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
     let limits = *source.limits.lock();
     let root = source.root.lock().clone();
     note_process_created();
-    Arc::new(Process {
+    let child = Arc::new(Process {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ids: Mutex::new(ids),
         umask: AtomicU32::new(source.umask()),
@@ -2317,7 +2319,9 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         maxrss_bytes: AtomicU64::new(0),
         child_maxrss_bytes: AtomicU64::new(0),
         usage: alloc::boxed::Box::new(UsageCounters::new()),
-    })
+    });
+    anchors::inherit(source.id, child.id);
+    child
 }
 
 /// Create an unstarted child whose address space is a COW clone of `source`.
@@ -2393,7 +2397,18 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
                 let _ = child_table.close(Handle(entry.handle));
             }
         }
+        // The child keeps its own copies of pager client handles. Count them after the nofork
+        // removals so the child's close/teardown balances exactly the handles it still owns.
+        child_table.for_each_live(|_, object, _, _| {
+            if let Object::Memory(memory) = object
+                && memory.has_release()
+                && !memory.is_pager(&child)
+            {
+                memory.add_client_ref();
+            }
+        });
     }
+    crate::memory::uspace::copy_mem_aliases(source.id, child.id);
     *child.namespace.lock() = source.namespace.lock().clone();
     child.inherit_exec_authority(source);
     register_pid(&child);
@@ -4367,10 +4382,27 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     // A dead process can no longer call syscalls: drop its handle table so DMA buffers and
     // every other object release their resources even while a last reference to the process
     // survives elsewhere (for example on the abandoned stack of its dead thread). Object drops
-    // can wake waiters and take the scheduler lock, so mask interrupts for this section.
+    // can wake waiters and take the scheduler lock, so mask interrupts for this section. Pager
+    // client handles still open at exit retire here, before the table is replaced.
+    let pager_handles = {
+        let table = process.handles.lock();
+        let mut handles = Vec::new();
+        table.for_each_live(|_, object, _, _| {
+            if let Object::Memory(memory) = object
+                && memory.has_release()
+                && !memory.is_pager(process)
+            {
+                handles.push(Arc::clone(memory));
+            }
+        });
+        handles
+    };
     {
         let _irq = crate::sync::critical();
         *process.handles.lock() = HandleTable::new();
+    }
+    for memory in pager_handles {
+        memory.remove_client_ref();
     }
     // S69 cleanup evidence: every kernel-owned resource count plus the process-local waiter and
     // request queues after the table was replaced.  The line is gated to fixture command names so
@@ -4954,6 +4986,7 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     *state = ProcessState::Exited;
     process.exit_code.store(code, Ordering::Release);
     process.exiting.store(true, Ordering::Release);
+    crate::memory::uspace::forget_mem_aliases(process.id);
     process.stop_signal.store(0, Ordering::Release);
     process.continued.store(false, Ordering::Release);
     // A user thread of this process may still be running on another CPU. Ask every other CPU to
@@ -5090,16 +5123,8 @@ pub fn handle_page_fault(cr2: u64) -> bool {
 /// [`raven_esr::DataAbort::page_resolvable`] has accepted the fault class. The address-space
 /// lock is released before a pager PageIn wait (C18); the pager service re-acquires it after the
 /// supply to map the page.
-pub fn handle_page_fault_access(cr2: u64, access: raven_pager::FaultAccess) -> bool {
-    resolve_page_fault(cr2, access, true)
-}
-
-/// Resolve a kernel prefault for a user buffer with the direction of the copy.
-///
-/// Unlike the user-fault entry this path may still hold kernel-side critical state, so it stays
-/// non-interruptible. The IPC read/source buffers use it before taking endpoint locks.
-pub fn handle_page_fault_access_kernel(cr2: u64, access: raven_pager::FaultAccess) -> bool {
-    resolve_page_fault(cr2, access, false)
+pub fn handle_page_fault_access(cr2: u64, write: bool) -> bool {
+    resolve_page_fault(cr2, write, true)
 }
 
 /// Page-fault handlers run through an interrupt gate, so the CPU clears IF on entry. The
@@ -5191,6 +5216,14 @@ fn resolve_page_fault(cr2: u64, access: raven_pager::FaultAccess, interruptible:
         }
         Err(crate::memory::uspace::FaultError::Errno(_)) => false,
     }
+}
+
+/// Take the current thread's terminal pager fault kind; zero when the fault was not terminal.
+pub fn take_fault_kind() -> u32 {
+    use core::sync::atomic::Ordering;
+    crate::sched::current_thread()
+        .map(|thread| thread.fault_kind.swap(0, Ordering::AcqRel))
+        .unwrap_or(0)
 }
 
 /// Terminate the current process because of a user page fault.

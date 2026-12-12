@@ -20,7 +20,7 @@ use crate::format::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Entry<'a> {
     /// Absolute path inside the archive, starting with `/`.
-    pub path: &'a str,
+    pub path: &'a [u8],
     /// The file contents, borrowed from the image.
     pub data: &'a [u8],
     /// Unix permission bits. Informational; the kernel does not enforce them.
@@ -47,7 +47,7 @@ pub struct Entry<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MetadataEntry<'a> {
     /// Absolute path inside the archive, starting with `/`.
-    pub path: &'a str,
+    pub path: &'a [u8],
     /// Unix permission bits from the entry header.
     pub mode: u32,
     /// Modification time in seconds since the Unix epoch.
@@ -379,8 +379,7 @@ impl<'a> Initfs<'a> {
             let name_bytes = image
                 .get(name_start..name_end)
                 .ok_or(InitfsError::BadEntry(entry_index))?;
-            let path =
-                core::str::from_utf8(name_bytes).map_err(|_| InitfsError::BadEntry(entry_index))?;
+            let path = name_bytes;
             validate_path(path).map_err(|_| InitfsError::BadEntry(entry_index))?;
 
             if let Some(previous) = previous_name
@@ -461,6 +460,11 @@ impl<'a> Initfs<'a> {
     /// image from [`Initfs::parse_unchecked`] hashes the selected entry each time. Callers that
     /// only need metadata can use [`Initfs::entries`]; this is the data-returning lookup.
     pub fn get(&self, path: &str) -> Option<Entry<'a>> {
+        self.get_bytes(path.as_bytes())
+    }
+
+    /// Look up an exact byte path.
+    pub fn get_bytes(&self, path: &[u8]) -> Option<Entry<'a>> {
         if self.partial {
             // A metadata view does not borrow the payload region; returning an empty slice would
             // be indistinguishable from a zero-length file.
@@ -477,14 +481,14 @@ impl<'a> Initfs<'a> {
     }
 
     /// Index of an exact path, or `None`.
-    fn find_index(&self, path: &str) -> Option<usize> {
-        let needle = path.as_bytes();
+    fn find_index(&self, path: &[u8]) -> Option<usize> {
+        let needle = path;
         let mut low = 0usize;
         let mut high = self.entry_count;
         while low < high {
             let mid = low + (high - low) / 2;
             let entry = self.metadata_at(mid)?;
-            match entry.path.as_bytes().cmp(needle) {
+            match entry.path.cmp(needle) {
                 Ordering::Less => low = mid.checked_add(1)?,
                 Ordering::Greater => high = mid,
                 Ordering::Equal => return Some(mid),
@@ -516,6 +520,11 @@ impl<'a> Initfs<'a> {
 
     /// Metadata of an exact path, or `None`.
     pub fn find_metadata(&self, path: &str) -> Option<MetadataEntry<'a>> {
+        self.find_metadata_bytes(path.as_bytes())
+    }
+
+    /// Metadata of an exact byte path, or `None`.
+    pub fn find_metadata_bytes(&self, path: &[u8]) -> Option<MetadataEntry<'a>> {
         let index = self.find_index(path)?;
         self.metadata_at(index)
     }
@@ -566,7 +575,7 @@ impl<'a> Initfs<'a> {
             .names_offset
             .checked_add(usize::try_from(name_off).ok()?)?;
         let name_end = name_start.checked_add(usize::try_from(name_len).ok()?)?;
-        let path = core::str::from_utf8(self.image.get(name_start..name_end)?).ok()?;
+        let path = self.image.get(name_start..name_end)?;
 
         let data_start = usize::try_from(data_off).ok()?;
         let data_end = usize::try_from(data_off.checked_add(data_len)?).ok()?;
@@ -608,7 +617,7 @@ impl<'a> Initfs<'a> {
             .names_offset
             .checked_add(usize::try_from(name_off).ok()?)?;
         let name_end = name_start.checked_add(usize::try_from(name_len).ok()?)?;
-        let path = core::str::from_utf8(self.image.get(name_start..name_end)?).ok()?;
+        let path = self.image.get(name_start..name_end)?;
 
         Some(MetadataEntry {
             path,

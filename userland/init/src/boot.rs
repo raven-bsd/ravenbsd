@@ -12,8 +12,9 @@ use raven_abi::errno::Errno;
 use raven_abi::types::clock;
 use raven_abi::types::{Handle, Rights};
 use raven_initfs::Initfs;
+use raven_proto_fs::{O_CREAT, O_RDWR, O_TRUNC, O_WRONLY, OpenFlags};
 use raven_proto_svc::State;
-use raven_rt::spawn::{RtSys, SpawnError, SpawnOptions, Sys};
+use raven_rt::spawn::{HandleTransfer, RtSys, SpawnAttributes, SpawnError, SpawnOptions, Sys};
 use raven_rt::sync::Mutex;
 use raven_scheme::Server;
 use raven_svc_manifest::{
@@ -138,13 +139,17 @@ pub fn run() -> i32 {
         }
         manifest_files += 1;
         let Ok(text) = core::str::from_utf8(entry.data) else {
-            raven_rt::println!("svcd: {}: not UTF-8", entry.path);
+            raven_rt::println!("svcd: {}: not UTF-8", display_path(entry.path));
             continue;
         };
         match Manifest::parse(text) {
             Ok(manifest) => services.push(manifest),
             Err(error) => {
-                raven_rt::println!("svcd: {}: {}", entry.path, describe_parse_error(&error))
+                raven_rt::println!(
+                    "svcd: {}: {}",
+                    display_path(entry.path),
+                    describe_parse_error(&error)
+                )
             }
         }
     }
@@ -1145,8 +1150,10 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         let mut sys = GrantSys {
             grants: grants.clone(),
             prefixes: prefixes.clone(),
+            grants_sent: false,
         };
-        match raven_rt::spawn::spawn_file_image_with(&path, &options, &mut sys) {
+        match raven_rt::spawn::spawn_file_image_with_exec(&path, &manifest.exec, &options, &mut sys)
+        {
             Ok(child) => return Ok(child),
             Err(SpawnError::FileNotFound) => {
                 raven_rt::println!(
@@ -1160,8 +1167,65 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         }
     }
 
-    let mut sys = GrantSys { grants, prefixes };
-    raven_rt::spawn::spawn_with(&initfs, &manifest.exec, &options, &mut sys).map_err(describe_spawn)
+    let mut sys = GrantSys {
+        grants,
+        prefixes,
+        grants_sent: false,
+    };
+    // A service has no controlling terminal. Give its shell and children `/dev/null` on fds
+    // 0..2; an empty fd map leaves them with no standard descriptors, which breaks utilities
+    // that read or write them (ssh-keygen, sshd). A service that declares a readiness file gets
+    // its stderr transferred to that file, so the daemon's own log line is also the readiness
+    // signal and a startup error is not discarded.
+    let null = raven_scheme::Client::new()
+        .open(
+            "file:/dev/null",
+            u32::from(
+                OpenFlags::from_linux(O_RDWR)
+                    .map_err(|_| "invalid null open flags".to_string())?
+                    .to_wire(),
+            ),
+        )
+        .ok();
+    let log_path = manifest.ready_file.trim();
+    let log = if log_path.is_empty() {
+        None
+    } else {
+        OpenFlags::from_linux(O_WRONLY | O_CREAT | O_TRUNC)
+            .ok()
+            .and_then(|flags| {
+                raven_scheme::Client::new()
+                    .open(
+                        &alloc::format!("file:{}", log_path),
+                        u32::from(flags.to_wire()),
+                    )
+                    .ok()
+            })
+    };
+    let fdmap =
+        crate::service::service_fdmap(null.map(|handle| handle.0), log.map(|handle| handle.0));
+    let zero = [0u8; 128];
+    let attributes = SpawnAttributes {
+        fdmap: &fdmap,
+        sigmask: &zero,
+        sigdefault: &zero,
+        ignored: &zero,
+    };
+    let spawned = raven_rt::spawn::spawn_with_attributes_with(
+        &initfs,
+        &manifest.exec,
+        &options,
+        &attributes,
+        &mut sys,
+    )
+    .map_err(describe_spawn);
+    if let Some(handle) = null {
+        let _ = raven_scheme::Client::new().close(handle);
+    }
+    if let Some(handle) = log {
+        let _ = raven_scheme::Client::new().close(handle);
+    }
+    spawned
 }
 
 /// Scheme prefixes to grant to the next child.
@@ -1209,6 +1273,24 @@ struct Grant {
 struct GrantSys {
     grants: Vec<Grant>,
     prefixes: Vec<String>,
+    grants_sent: bool,
+}
+
+impl GrantSys {
+    /// Transfer every manifest grant into `proc` once.
+    ///
+    /// The root grant must be installed while the child still has only handles 0..=2, so it
+    /// lands at `Handle::ROOT_DEVICE`; the stdio fdmap is transferred afterwards.
+    fn send_grants(&mut self, proc: Handle) -> Result<(), Errno> {
+        if self.grants_sent {
+            return Ok(());
+        }
+        for grant in &self.grants {
+            raven_rt::handle_transfer(proc, grant.handle, grant.rights)?;
+        }
+        self.grants_sent = true;
+        Ok(())
+    }
 }
 
 impl Sys for GrantSys {
@@ -1260,9 +1342,7 @@ impl Sys for GrantSys {
         stack_top: usize,
         arg: usize,
     ) -> Result<Handle, Errno> {
-        for grant in &self.grants {
-            raven_rt::handle_transfer(proc, grant.handle, grant.rights)?;
-        }
+        self.send_grants(proc)?;
         RtSys.thread_create(proc, entry, stack_top, arg)
     }
 
@@ -1272,6 +1352,16 @@ impl Sys for GrantSys {
 
     fn write_parent_mem(&mut self, addr: usize, bytes: &[u8]) {
         RtSys.write_parent_mem(addr, bytes);
+    }
+}
+
+impl HandleTransfer for GrantSys {
+    fn transfer_to(&mut self, destination: Handle, source: Handle) -> Result<Handle, Errno> {
+        raven_rt::handle_transfer(destination, source, Rights::ALL)
+    }
+
+    fn prepare_child(&mut self, child: Handle) -> Result<(), Errno> {
+        self.send_grants(child)
     }
 }
 
@@ -1290,8 +1380,13 @@ fn read_config(initfs: &Initfs<'_>) -> Config {
     config
 }
 
-fn is_manifest_path(path: &str) -> bool {
-    path.starts_with("/etc/services.d/") && path.ends_with(".toml")
+fn is_manifest_path(path: &[u8]) -> bool {
+    path.starts_with(b"/etc/services.d/") && path.ends_with(b".toml")
+}
+
+/// Render an archive path for a diagnostic; a non-UTF-8 name is shown as a placeholder.
+fn display_path(path: &[u8]) -> &str {
+    core::str::from_utf8(path).unwrap_or("<non-UTF-8>")
 }
 
 fn describe_spawn(error: SpawnError) -> String {

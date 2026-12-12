@@ -161,6 +161,9 @@ syscalls! {
     DUP = 0x65;
     /// `fstat(h: Handle, buf: &mut Stat) -> 0`.
     FSTAT = 0x66;
+    /// `scheme_info(h: Handle) -> provider_id`; the registered provider instance for a scheme file
+    /// or server handle.
+    SCHEME_INFO = 0x7F;
     /// `call(h: Handle, request: &[u8]) -> (u32, response buffer)`; typed RPC escape hatch.
     CALL = 0x67;
     /// Server side: `recv() -> (Handle, packet)`; receive the next scheme packet.
@@ -548,6 +551,30 @@ pub const HANDLE_COPY: usize = 0x54;
 /// transferable, and the destination rights are the source rights intersected
 /// with `rights_mask`. Raw constant; not a `Syscall` variant.
 pub const HANDLE_TRANSFER_FILE: usize = 0x55;
+
+/// Native selector for the typed root/byte-path control records (`VFS_PATH_CTL`).
+///
+/// The records are versioned (`raven-proto-fs::path_ctl`); the dispatcher is staged by R03 and
+/// the producer switch by R05. No process may use this selector until the R05 cut publishes the
+/// kernel handler and the reviewer-owned codec.
+pub const VFS_PATH_CTL: usize = 0x102;
+
+/// Native selector for a provider to mint the exact client-visible OFD for a node it opened.
+///
+/// `open_node(server_cookie: u64, flags: u32) -> Handle` is server-only: the caller must own a
+/// live scheme registration. It creates a `SchemeFile` for the caller's own
+/// `(server, server_cookie)` pair with one server reference and installs it in the caller's
+/// table. The provider attaches it through `SEND`; the broker relays it; the final `CLOSE`
+/// retires the provider's `OpenState`. It sends no OPEN/DUP packet and cannot be used by an
+/// ordinary client.
+pub const OPEN_NODE: usize = 0x6e;
+
+/// Native selector for opening one provider byte path from a provider root handle.
+///
+/// `open_bytes(target: Handle, path_ptr: *const u8, path_len: usize, flags: u32, mode: u32)`
+/// sends one captured `OPEN` to `target`'s server. It is used by the broker for a path that is
+/// not valid UTF-8; the provider's `open_bytes` receives the exact bytes.
+pub const OPEN_BYTES: usize = 0x6f;
 
 /// `thread_exit_ex(code: i32, clear_addr: usize, unmap_addr: usize, unmap_len: usize) -> !`.
 ///

@@ -75,3 +75,35 @@ fn execute_check_requires_the_execute_bit() {
     assert!(!Credentials::ROOT.can_exec(0o644, 1000, 1000));
     assert!(Credentials::ROOT.can_exec(0o755, 1000, 1000));
 }
+
+#[test]
+fn access_uses_real_ids_not_effective_ids() {
+    let setuid = Credentials::new(1000, 0, 1000, 0, [0; MAX_GROUPS], 0, 0);
+    // Effective root, real user: access() must use the real class (other bits, zero).
+    assert!(!setuid.permitted_real(0o600, 0, 0, ACCESS_READ));
+    assert!(setuid.permitted(0o600, 0, 0, ACCESS_READ));
+    let owner = Credentials::new(1000, 0, 1000, 0, [0; MAX_GROUPS], 0, 0);
+    assert!(owner.permitted_real(0o400, 1000, 0, ACCESS_READ));
+    assert!(!owner.permitted_real(0o400, 1000, 0, ACCESS_WRITE));
+}
+
+#[test]
+fn access_real_group_uses_supplementary_groups_and_never_effective_gid() {
+    let mut groups = [0u32; MAX_GROUPS];
+    groups[0] = 200;
+    let member = Credentials::new(1000, 1000, 1000, 1000, groups, 1, 0);
+    assert!(member.permitted_real(0o040, 5000, 200, ACCESS_READ));
+    assert!(!member.permitted_real(0o040, 5000, 300, ACCESS_READ));
+    // File operations use the effective group; access() uses the real group.
+    let egid_only = Credentials::new(1000, 1000, 1000, 300, [0; MAX_GROUPS], 0, 0);
+    assert!(egid_only.permitted(0o040, 5000, 300, ACCESS_READ));
+    assert!(!egid_only.permitted_real(0o040, 5000, 300, ACCESS_READ));
+}
+
+#[test]
+fn real_root_bypasses_read_write_but_not_exec() {
+    let root = Credentials::new(0, 1000, 0, 1000, [0; MAX_GROUPS], 0, 0);
+    assert!(root.permitted_real(0o000, 1000, 1000, ACCESS_READ));
+    assert!(!root.permitted_real(0o000, 1000, 1000, ACCESS_EXEC));
+    assert!(root.permitted_real(0o001, 1000, 1000, ACCESS_EXEC));
+}

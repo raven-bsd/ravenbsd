@@ -7,7 +7,9 @@ profile = "vfsd-test"
 timeout_secs = 240
 pre = ["sh userland/servers/vfsd-probe/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = ["-cpu", "max"]
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
 expect_exit = "success"
 
 [[expect]]
@@ -17,13 +19,58 @@ regex = '^vfsd: mounted / on initfs:$'
 regex = '^vfsd: mounted /tmp on tmpfs:$'
 
 [[expect]]
+regex = '^(raven# )?vfsd: cwd-busy ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: open-node-denied ok$'
+
+[[expect]]
+regex = '^vfsd: pinned path=/sbin/initfsd children=2 final=1$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pinned-open ok$'
+
+[[expect]]
+regex = '^vfsd: pinned-link-rel target=sbin/initfsd$'
+
+[[expect]]
+regex = '^vfsd: pinned path=/pinned-link children=3 final=1$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pinned-link ok$'
+
+[[expect]]
+regex = '^vfsd: pinned-link-abs target=/sbin/initfsd$'
+
+[[expect]]
+regex = '^vfsd: pinned path=/pinned-abs-link children=2 final=1$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pinned-abs-link ok$'
+
+[[expect]]
+regex = '^vfsd: pinned-dotdot path=/tmp$'
+
+[[expect]]
+regex = '^vfsd: pinned-dotdot path=/$'
+
+[[expect]]
+regex = '^vfsd: pinned path=/tmp/pinned-mnt/../../sbin/initfsd children=2 final=1$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pinned-dotdot ok$'
+
+[[expect]]
+regex = '^vfsd: names/resolve ok$'
+
+[[expect]]
+regex = '^vfsd: names/flags ok$'
+
+[[expect]]
 regex = '^(raven# )?vfsd: umount-busy ok$'
 
 [[expect]]
-regex = '^(raven# )?vfsd: root-stream ok$'
-
-[[expect]]
-regex = '^(raven# )?vfsd: pivot-stream ok$'
+regex = '^vfsd: names/credentials ok$'
 
 [[expect]]
 regex = '^(raven# )?vfsd: probe ok$'

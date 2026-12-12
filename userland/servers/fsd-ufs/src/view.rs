@@ -270,6 +270,180 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
     fn resolve_nofollow(&mut self, path: &[u8]) -> Result<u32, Errno> {
         self.resolve_inner(path, false)
     }
+    fn root(&self) -> u32 {
+        self.ufs.root()
+    }
+
+    fn lookup_child(&mut self, dir: u32, name: &[u8]) -> Result<u32, Errno> {
+        self.ufs.lookup(dir, name).map_err(errno)
+    }
+
+    fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
+        self.ufs.parent_of(ino).map_err(errno)
+    }
+    fn chmod_ino(&mut self, ino: u32, mode: u16) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .setattr(
+                ino,
+                SetAttr {
+                    mode: Some(mode),
+                    ..SetAttr::default()
+                },
+            )
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn chown_ino(&mut self, ino: u32, uid: u32, gid: u32) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.set_owner(ino, uid, gid)
+    }
+
+    fn utimens_ino(
+        &mut self,
+        ino: u32,
+        atime: Option<i64>,
+        mtime: Option<i64>,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .setattr(
+                ino,
+                SetAttr {
+                    atime: atime.map(|sec| Timespec { sec, nsec: 0 }),
+                    mtime: mtime.map(|sec| Timespec { sec, nsec: 0 }),
+                    ..SetAttr::default()
+                },
+            )
+            .map_err(|error| self.note_error(error))
+    }
+    fn unlink_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .unlink(parent, name)
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn rmdir_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .rmdir(parent, name)
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn inactive(&mut self, ino: u32) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .inactive(ino)
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn is_unlinked(&mut self, ino: u32) -> Result<bool, Errno> {
+        self.ufs.is_unlinked(ino).map_err(errno)
+    }
+    fn rename_at(
+        &mut self,
+        from_parent: u32,
+        from_name: &[u8],
+        to_parent: u32,
+        to_name: &[u8],
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .rename(from_parent, from_name, to_parent, to_name)
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn link_at(&mut self, parent: u32, name: &[u8], target: u32) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .link(parent, name, target)
+            .map_err(|error| self.note_error(error))
+    }
+    fn mkdir_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .mkdir(parent, name, mode, uid, gid)
+            .map(|_| ())
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn symlink_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        target: &[u8],
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .symlink(parent, name, target, uid, gid)
+            .map(|_| ())
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn mkfifo_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .mknod(parent, name, 0o010000 | (mode & 0o7777), 0, uid, gid)
+            .map(|_| ())
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn mknod_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        dev: u32,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        let kind = u32::from(mode) & 0o170000;
+        if !matches!(kind, 0o010000 | 0o020000 | 0o060000 | 0o140000) {
+            return Err(Errno::EINVAL);
+        }
+        self.ufs
+            .mknod(parent, name, mode, u64::from(dev), uid, gid)
+            .map(|_| ())
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn create_file_at(
+        &mut self,
+        parent: u32,
+        name: &[u8],
+        mode: u16,
+        uid: u32,
+        gid: u32,
+        exclusive: bool,
+    ) -> Result<u32, Errno> {
+        self.ensure_writable()?;
+        match self.ufs.create(parent, name, mode, uid, gid) {
+            Ok(ino) => Ok(ino),
+            Err(UfsError::Exists) if !exclusive => self
+                .ufs
+                .lookup(parent, name)
+                .map_err(|error| self.note_error(error)),
+            Err(error) => Err(self.note_error(error)),
+        }
+    }
 
     fn stat(&mut self, ino: u32) -> Result<Stat, Errno> {
         let attr = self.ufs.getattr(ino).map_err(errno)?;
@@ -407,17 +581,6 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
             Some(ino) if self.ufs.is_unlinked(ino).map_err(errno)? => Ok(Some(ino)),
             _ => Ok(None),
         }
-    }
-
-    fn inactive(&mut self, ino: u32) -> Result<(), Errno> {
-        self.ensure_writable()?;
-        self.ufs
-            .inactive(ino)
-            .map_err(|error| self.note_error(error))
-    }
-
-    fn is_unlinked(&mut self, ino: u32) -> Result<bool, Errno> {
-        self.ufs.is_unlinked(ino).map_err(errno)
     }
 
     fn symlink(&mut self, path: &[u8], target: &[u8], uid: u32, gid: u32) -> Result<(), Errno> {

@@ -159,7 +159,7 @@ pub fn inject_initfs_file(image: &[u8], path: &str, data: &[u8], mode: u32) -> R
     ensure!(parsed.get(path).is_none(), "initfs already contains {path}");
     let mut builder = raven_initfs::InitfsBuilder::new();
     for entry in parsed.entries() {
-        builder.add_file(entry.path, entry.data, entry.mode)?;
+        builder.add_file_bytes(entry.path, entry.data, entry.mode)?;
     }
     builder.add_file(path, data, mode)?;
     Ok(builder.build())

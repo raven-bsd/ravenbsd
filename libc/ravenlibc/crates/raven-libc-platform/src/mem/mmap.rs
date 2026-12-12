@@ -18,7 +18,6 @@ use raven_abi::types::{Handle, map, prot};
 pub const PAGE_SIZE: usize = raven_abi::PAGE_SIZE;
 use raven_libc_abi::fcntl;
 use raven_libc_abi::mman;
-use raven_proto_fs::{Call, CallRequest};
 
 use crate::backend::{PendingCall, SysBackend};
 use crate::lock::Lock;
@@ -113,21 +112,19 @@ pub fn mmap<B: SysBackend, L: Lock>(
         {
             return Err(Errno::EACCES);
         }
-        let request = CallRequest::new(Call::Mmap {
-            offset: offset as u64,
-            len: len as u64,
-            shared,
-        });
-        let mut encoded = [0u8; 64];
-        let encoded_len = request
+        // The managed lane uses the exact 32-byte OP_FILE_MAP request with the requested
+        // initial protection, so the provider can reject executable and over-ceiling maps
+        // before it creates a backing or lease.
+        let request =
+            raven_proto_fs::FileMapRequest::new(offset as u64, len as u64, shared, prot_bits);
+        let mut encoded = [0u8; raven_proto_fs::FILE_MAP_LEN];
+        request
             .encode(&mut encoded)
             .map_err(|error| error.errno())?;
         let mut response = [0u8; 16];
-        let count = platform.backend().call(
-            reference.handle(),
-            encoded.get(..encoded_len).ok_or(Errno::EPROTO)?,
-            &mut response,
-        )?;
+        let count = platform
+            .backend()
+            .call(reference.handle(), &encoded, &mut response)?;
         if count < 8 {
             return Err(Errno::EPROTO);
         }
@@ -151,9 +148,12 @@ pub fn mmap<B: SysBackend, L: Lock>(
         } else {
             0
         };
+    // The pager object is indexed by absolute file page: a nonzero file offset maps the same
+    // object page that another window of the same file faults.
+    let object_offset = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
     let mapped = platform
         .backend()
-        .map(object, 0, addr, len, prot_bits, commit);
+        .map(object, object_offset, addr, len, prot_bits, commit);
     if let Some(handle) = temporary {
         let _ = platform.backend().handle_close(handle);
     }

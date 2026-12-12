@@ -327,6 +327,8 @@ pub fn fault_to_signal(kind: FaultKind) -> (i32, i32) {
         FaultKind::Illegal => (signal::SIGILL, signal::ILL_ILLOPC),
         FaultKind::Misalign => (signal::SIGBUS, signal::BUS_ADRALN),
         FaultKind::Breakpoint => (signal::SIGTRAP, signal::TRAP_BRKPT),
+        FaultKind::PageBusAddr => (signal::SIGBUS, signal::BUS_ADRERR),
+        FaultKind::PageBusObj => (signal::SIGBUS, signal::BUS_OBJERR),
     }
 }
 

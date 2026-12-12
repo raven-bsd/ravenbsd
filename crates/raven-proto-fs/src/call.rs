@@ -67,6 +67,8 @@ pub const OP_LSTAT: u16 = 22;
 pub const OP_MMAP: u16 = 23;
 /// `FALLOCATE(offset, len)` on the open file; reserve the whole range without truncating.
 pub const OP_FALLOCATE: u16 = 24;
+/// `GETCWD`; no path, returns the broker's absolute byte path for the open directory.
+pub const OP_GETCWD: u16 = 25;
 
 /// `MMAP` flag: the mapping is shared with the file.
 pub const MMAP_SHARED: u32 = 1 << 0;
@@ -263,6 +265,8 @@ pub enum Call<'a> {
     },
     /// Read POSIX filesystem statistics for the open file's mount.
     Statvfs,
+    /// Return the absolute byte path of the open directory (kernel `GET_CWD` transport).
+    GetCwd,
     /// Read one path's metadata without following a final symlink.
     Lstat {
         /// Path relative to the directory handle.
@@ -305,6 +309,7 @@ impl Call<'_> {
             Self::Mknod { .. } => OP_MKNOD,
             Self::Utimens { .. } => OP_UTIMENS,
             Self::Statvfs => OP_STATVFS,
+            Self::GetCwd => OP_GETCWD,
             Self::Lstat { .. } => OP_LSTAT,
             Self::Mmap { .. } => OP_MMAP,
         }
@@ -373,6 +378,7 @@ impl Call<'_> {
             | Self::Statfs
             | Self::Fchown { .. }
             | Self::Statvfs
+            | Self::GetCwd
             | Self::Mmap { .. } => (None, None),
         }
     }
@@ -564,6 +570,7 @@ impl<'a> CallRequest<'a> {
                 }
             }
             OP_STATVFS => Call::Statvfs,
+            OP_GETCWD => Call::GetCwd,
             OP_LSTAT => Call::Lstat {
                 path: first.ok_or(ProtoError::Truncated)?,
             },
@@ -873,9 +880,8 @@ const fn path_count(op: u16) -> Option<usize> {
         OP_MKDIR | OP_UNLINK | OP_RMDIR | OP_READLINK | OP_CHMOD | OP_UMOUNT | OP_ACCESS
         | OP_CHOWN | OP_LCHOWN | OP_MKFIFO | OP_MKNOD | OP_UTIMENS | OP_LSTAT => Some(1),
         OP_RENAME | OP_SYMLINK | OP_MOUNT | OP_LINK => Some(2),
-        OP_TRUNCATE | OP_SYNC | OP_STATFS | OP_FCHOWN | OP_STATVFS | OP_MMAP | OP_FALLOCATE => {
-            Some(0)
-        }
+        OP_TRUNCATE | OP_SYNC | OP_STATFS | OP_FCHOWN | OP_STATVFS | OP_MMAP | OP_FALLOCATE
+        | OP_GETCWD => Some(0),
         _ => None,
     }
 }

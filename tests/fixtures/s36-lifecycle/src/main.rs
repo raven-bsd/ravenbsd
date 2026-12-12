@@ -37,7 +37,9 @@ use raven_abi::types::{Handle, Rights, map, prot};
 use raven_elf::{Elf, LoadMode, Machine, StepKind, plan_load};
 use raven_initfs::Initfs;
 use raven_proto_fs::open::{WIRE_OPEN_CREATE, WIRE_OPEN_READ, WIRE_OPEN_WRITE};
-use raven_proto_fs::{Call, CallRequest, OpenFlags};
+use raven_proto_fs::{
+    Call, CallRequest, FILE_MAP_LEN, FileMapRequest, OpenFlags, PROT_READ, PROT_WRITE,
+};
 use raven_rt::entry;
 use raven_rt::println;
 use raven_scheme::Client;
@@ -745,13 +747,10 @@ fn open_map_file(client: &Client) -> Result<Handle, Errno> {
 /// and synchronously drain the server's queued CLOSE before returning.
 fn map_batch(client: &Client) -> Result<(), &'static str> {
     let file = open_map_file(client).map_err(|_| "vfsd open")?;
-    let request = CallRequest::new(Call::Mmap {
-        offset: 0,
-        len: PAGE as u64,
-        shared: false,
-    });
-    let mut encoded = [0u8; 128];
-    let length = request.encode(&mut encoded).map_err(|_| "mmap encode")?;
+    let request = FileMapRequest::new(0, PAGE as u64, false, PROT_READ | PROT_WRITE);
+    let mut encoded = [0u8; FILE_MAP_LEN];
+    request.encode(&mut encoded).map_err(|_| "mmap encode")?;
+    let length = FILE_MAP_LEN;
     let flags = map::pack((prot::READ | prot::WRITE) as usize, map::FIXED);
     let mut cycle = 0usize;
     while cycle < MAP_CYCLES {
@@ -874,13 +873,10 @@ fn map_tmpfs_page(client: &Client, mount_path: &str) -> Result<(Handle, Handle),
             return Err("tmpfs open");
         }
     };
-    let request = CallRequest::new(Call::Mmap {
-        offset: 0,
-        len: PAGE as u64,
-        shared: false,
-    });
-    let mut encoded = [0u8; 128];
-    let length = request.encode(&mut encoded).map_err(|_| "mmap encode")?;
+    let request = FileMapRequest::new(0, PAGE as u64, false, PROT_READ | PROT_WRITE);
+    let mut encoded = [0u8; FILE_MAP_LEN];
+    request.encode(&mut encoded).map_err(|_| "mmap encode")?;
+    let length = FILE_MAP_LEN;
     let mut response = [0u8; 16];
     let count = match client.call(
         file,

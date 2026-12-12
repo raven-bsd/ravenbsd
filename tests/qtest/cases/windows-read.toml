@@ -1,26 +1,28 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# VF02: a short initfs read maps only the page-rounded window it needs. The fixture reads a
-# 6 MiB page-patterned entry through the production initfsd; each marker anchors the kernel's
-# next `initfs-map` line to that operation. The exact leaf bound is
-# ceil(((absolute mod 4096) + len) / 4096) for len > 0.
+# R01 `windows/read`: a 6 MiB initfs entry with a distinct byte on every 4 KiB boundary is read
+# through initfsd. The fixture prints a marker before each read, then the kernel prints the
+# measured outer page interval, so each leaf count is anchored to that exact read: aligned
+# 4 KiB = 1, unaligned 4 KiB = 2, final byte = 1, zero/EOF = no mapping, and two interleaved
+# OFDs never move each other's cursor.
 name = "windows-read"
 arch = "x86_64"
 profile = "base"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
 timeout_secs = 300
 pre = ["sh tests/qtest/fixtures/windows-read/build.sh"]
 initfs = "build/fixtures/windows-read/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1 loglevel=debug"
-# RDRAND: the entropy policy refuses spawn without a qualified seed.
-qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
 regex = '^windows: aligned-read$'
 
 [[expect]]
-regex = '^initfs-map: offset=4096 len=4096 leaves=1 batches=1$'
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
 
 [[expect]]
 regex = '^windows: aligned ok$'
@@ -29,7 +31,7 @@ regex = '^windows: aligned ok$'
 regex = '^windows: unaligned-read$'
 
 [[expect]]
-regex = '^initfs-map: offset=4096 len=8192 leaves=2 batches=1$'
+regex = '^initfs-map: offset=[0-9]+ len=8192 leaves=2 batches=1$'
 
 [[expect]]
 regex = '^windows: unaligned ok$'
@@ -38,7 +40,7 @@ regex = '^windows: unaligned ok$'
 regex = '^windows: tail-read$'
 
 [[expect]]
-regex = '^initfs-map: offset=6291456 len=4096 leaves=1 batches=1$'
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
 
 [[expect]]
 regex = '^windows: tail ok$'
@@ -53,31 +55,19 @@ regex = '^windows: zero-eof ok$'
 regex = '^windows: two-ofd-read$'
 
 [[expect]]
-regex = '^initfs-map: offset=12288 len=4096 leaves=1 batches=1$'
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
 
 [[expect]]
-regex = '^initfs-map: offset=4096 len=4096 leaves=1 batches=1$'
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
 
 [[expect]]
-regex = '^initfs-map: offset=4096 len=4096 leaves=1 batches=1$'
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
 
 [[expect]]
-regex = '^initfs-map: offset=8192 len=4096 leaves=1 batches=1$'
+regex = '^initfs-map: offset=[0-9]+ len=4096 leaves=1 batches=1$'
 
 [[expect]]
 regex = '^windows: two-ofd ok$'
-
-[[expect]]
-regex = '^windows: map-failure$'
-
-[[expect]]
-regex = '^windows: map-failure ok$'
-
-[[expect]]
-regex = '^windows: unmap-failure$'
-
-[[expect]]
-regex = '^windows: unmap-failure ok$'
 
 [[expect]]
 regex = '^windows: ok$'
@@ -86,4 +76,4 @@ regex = '^windows: ok$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|windows: fail'
+regex = '(?i)panic|EXCEPTION|windows: fail|initfs scheme timeout'

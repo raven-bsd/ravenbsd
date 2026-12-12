@@ -10,6 +10,9 @@
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, Rights};
+use raven_proto_fs::path_ctl::{
+    OP_BIND_OFD, OP_FORWARD, OP_GET_CWD, OP_MOUNT_CTL, OP_OPEN_AT, PathCtl,
+};
 
 /// Raw `pread(handle, buffer, len, offset)` number (PG-22; the ABI crate owns the enum value).
 const PREAD: usize = 0x6b;
@@ -99,7 +102,11 @@ fn checked(value: isize) -> Result<usize, Errno> {
 }
 
 pub(crate) fn scheme_register(name: &str) -> Result<(), Errno> {
-    checked(syscall6(
+    scheme_register_handle(name).map(|_| ())
+}
+
+pub(crate) fn scheme_register_handle(name: &str) -> Result<Handle, Errno> {
+    let value = checked(syscall6(
         Syscall::SCHEME_REGISTER as usize,
         name.as_ptr() as usize,
         name.len(),
@@ -107,8 +114,8 @@ pub(crate) fn scheme_register(name: &str) -> Result<(), Errno> {
         0,
         0,
         0,
-    ))
-    .map(|_| ())
+    ))?;
+    u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
 }
 
 /// The creation mode a mode-less caller supplies for a create.
@@ -205,6 +212,20 @@ pub(crate) fn close(handle: Handle) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// Drop one server-table handle without a scheme `CLOSE` round trip.
+pub(crate) fn handle_close(handle: Handle) -> Result<(), Errno> {
+    checked(syscall6(
+        Syscall::HANDLE_CLOSE as usize,
+        handle.0 as usize,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))
+    .map(|_| ())
+}
+
 pub(crate) fn dup(handle: Handle, rights: u32) -> Result<Handle, Errno> {
     let value = checked(syscall6(
         Syscall::DUP as usize,
@@ -257,6 +278,247 @@ pub(crate) fn call(handle: Handle, request: &[u8], response: &mut [u8]) -> Resul
         request.len(),
         response.as_mut_ptr() as usize,
         response.len(),
+        0,
+    ))
+}
+
+/// Submit one provider-facing `FsNode` request authorized by a live parent request.
+///
+/// The kernel validates the parent, copies its authenticated caller stamp into the child
+/// admission and submits opcode 12 to `target`. The request and response are bounded captured
+/// buffers; the provider decodes the typed record.
+pub(crate) fn fsnode(
+    parent: Handle,
+    target: Handle,
+    request: &[u8],
+    response: &mut [u8],
+) -> Result<usize, Errno> {
+    forward(
+        parent,
+        target,
+        raven_proto_fs::fsnode::OP_FSNODE,
+        request,
+        response,
+    )
+}
+
+/// Submit one ordinary `CALL` under the live parent's caller stamp.
+pub(crate) fn forward_call(
+    parent: Handle,
+    target: Handle,
+    request: &[u8],
+    response: &mut [u8],
+) -> Result<usize, Errno> {
+    forward(
+        parent,
+        target,
+        raven_ipc::protocol::Opcode::Call as u16,
+        request,
+        response,
+    )
+}
+
+fn forward(
+    parent: Handle,
+    target: Handle,
+    operation: u16,
+    request: &[u8],
+    response: &mut [u8],
+) -> Result<usize, Errno> {
+    let record = PathCtl::Forward {
+        parent_request: parent.0,
+        target: target.0,
+        operation,
+        flags: 0,
+        len: u32::try_from(request.len()).map_err(|_| Errno::EINVAL)?,
+        input: request.as_ptr() as u64,
+        out_len: u32::try_from(response.len()).map_err(|_| Errno::EINVAL)?,
+        output: response.as_mut_ptr() as u64,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_FORWARD as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))
+}
+
+/// Pin `dir` as this process's cwd anchor through `VFS_PATH_CTL/SET_CWD`.
+pub(crate) fn set_cwd(dir: Handle) -> Result<(), Errno> {
+    let record = PathCtl::SetCwd { dir: dir.0 };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        raven_proto_fs::path_ctl::OP_SET_CWD as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))
+    .map(|_| ())
+}
+
+/// Create an owner-only mount control for `target`; returns its handle and boot-unique id.
+pub(crate) fn mount_ctl_create(target: Handle) -> Result<(Handle, u64), Errno> {
+    let mut id = [0u8; 8];
+    let record = PathCtl::MountCtl {
+        kind: 1,
+        target: target.0,
+        mount: 0,
+        out: id.as_mut_ptr() as u64,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    let value = checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_MOUNT_CTL as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))?;
+    let handle = Handle(u32::try_from(value).map_err(|_| Errno::EINVAL)?);
+    Ok((handle, u64::from_le_bytes(id)))
+}
+
+/// Close a mount control if no live request is bound through it.
+pub(crate) fn mount_ctl_close(mount: Handle) -> Result<(), Errno> {
+    mount_ctl_op(2, mount)
+}
+
+/// Detach a mount control from fresh binds while held references continue.
+pub(crate) fn mount_ctl_detach(mount: Handle) -> Result<(), Errno> {
+    mount_ctl_op(3, mount)
+}
+
+fn mount_ctl_op(kind: u32, mount: Handle) -> Result<(), Errno> {
+    let record = PathCtl::MountCtl {
+        kind,
+        target: 0,
+        mount: u64::from(mount.0),
+        out: 0,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_MOUNT_CTL as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))
+    .map(|_| ())
+}
+
+/// Record the exact provider OFD and node type for a live parent request.
+pub(crate) fn bind_ofd(
+    active_request: Handle,
+    mount_ctl: Handle,
+    target_file: Handle,
+    node_type: u32,
+) -> Result<(), Errno> {
+    let record = PathCtl::BindOfd {
+        active_request: active_request.0,
+        mount_ctl: mount_ctl.0,
+        target_file: target_file.0,
+        node_type,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_BIND_OFD as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))
+    .map(|_| ())
+}
+
+/// Open a byte path through `VFS_PATH_CTL/OPEN_AT`.
+pub(crate) fn open_at(dir: Handle, flags: u32, mode: u32, path: &[u8]) -> Result<Handle, Errno> {
+    let record = PathCtl::OpenAt {
+        dir: dir.0,
+        flags,
+        mode,
+        len: u32::try_from(path.len()).map_err(|_| Errno::EINVAL)?,
+        path: path.as_ptr() as u64,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    let value = checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_OPEN_AT as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
+        0,
+    ))?;
+    u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
+}
+
+/// Mint the exact client-visible OFD for a node this provider opened.
+pub(crate) fn open_node(cookie: u64, flags: u32) -> Result<Handle, Errno> {
+    let value = checked(syscall6(
+        raven_abi::syscall::OPEN_NODE,
+        usize::try_from(cookie).map_err(|_| Errno::EINVAL)?,
+        flags as usize,
+        0,
+        0,
+        0,
+        0,
+    ))?;
+    u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
+}
+
+/// Open one captured provider byte path from a provider root handle.
+pub(crate) fn open_bytes(
+    target: Handle,
+    path: &[u8],
+    flags: u32,
+    mode: u32,
+) -> Result<Handle, Errno> {
+    let value = checked(syscall6(
+        raven_abi::syscall::OPEN_BYTES,
+        target.0 as usize,
+        path.as_ptr() as usize,
+        path.len(),
+        flags as usize,
+        mode as usize,
+        0,
+    ))?;
+    u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
+}
+
+/// Read the pinned cwd's absolute byte path into `buffer`; returns its length.
+pub(crate) fn get_cwd(buffer: &mut [u8]) -> Result<usize, Errno> {
+    let cap = u32::try_from(buffer.len()).map_err(|_| Errno::EINVAL)?;
+    let record = PathCtl::GetCwd {
+        cap,
+        dst: buffer.as_mut_ptr() as u64,
+    };
+    let mut bytes = [0u8; 64];
+    let length = record.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    checked(syscall6(
+        raven_abi::syscall::VFS_PATH_CTL,
+        OP_GET_CWD as usize,
+        bytes.as_ptr() as usize,
+        length,
+        0,
+        0,
         0,
     ))
 }

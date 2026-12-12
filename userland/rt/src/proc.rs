@@ -22,6 +22,9 @@ const PROC_SETCRED_EX: usize = 0x3B;
 /// Raw `proc_getgroups(out, size)`.
 #[cfg(target_os = "none")]
 const PROC_GETGROUPS: usize = 0x3D;
+/// Raw `proc_chroot(path, len)`.
+#[cfg(target_os = "none")]
+const PROC_CHROOT: usize = 0x0D;
 /// Raw `proc_set_command(proc, name, len)`.
 #[cfg(target_os = "none")]
 const PROC_SET_COMMAND: usize = 0x45;
@@ -160,6 +163,26 @@ pub fn groups(_out: &mut [u32]) -> Result<usize, Errno> {
     Err(Errno::ENOSYS)
 }
 
+/// Change the process root to `path` (must resolve to a directory).
+///
+/// # Errors
+/// [`Errno`] from `PROC_CHROOT`; `ENOSYS` on the host.
+#[cfg(target_os = "none")]
+pub fn chroot(path: &str) -> Result<(), Errno> {
+    // SAFETY: PROC_CHROOT takes the scalar path pointer and length; the kernel validates them.
+    let result = unsafe { crate::sys::syscall2(PROC_CHROOT, path.as_ptr() as usize, path.len()) };
+    Errno::from_ret(result).map(|_| ())
+}
+
+/// Change the process root to `path`; unsupported on the host.
+///
+/// # Errors
+/// [`Errno::ENOSYS`] on the host.
+#[cfg(not(target_os = "none"))]
+pub fn chroot(_path: &str) -> Result<(), Errno> {
+    Err(Errno::ENOSYS)
+}
+
 /// Set the caller's real, effective and saved user id.
 ///
 /// # Errors
@@ -175,6 +198,45 @@ pub fn setresuid(uid: u32) -> Result<(), Errno> {
 /// [`Errno::ENOSYS`] on the host.
 #[cfg(not(target_os = "none"))]
 pub fn setresuid(_uid: u32) -> Result<(), Errno> {
+    Err(Errno::ENOSYS)
+}
+
+/// Set the caller's real, effective and saved user id independently.
+///
+/// Only a privileged process may change the ids to values it does not already own; the kernel
+/// enforces the POSIX rules.
+///
+/// # Errors
+/// [`Errno`] from `PROC_SETCRED_EX`; `ENOSYS` on the host.
+#[cfg(target_os = "none")]
+pub fn setresuid_ex(real: u32, effective: u32, saved: u32) -> Result<(), Errno> {
+    setcred(4, real, effective, saved, &[])
+}
+
+/// Set the caller's real, effective and saved user id independently.
+///
+/// # Errors
+/// [`Errno::ENOSYS`] on the host.
+#[cfg(not(target_os = "none"))]
+pub fn setresuid_ex(_real: u32, _effective: u32, _saved: u32) -> Result<(), Errno> {
+    Err(Errno::ENOSYS)
+}
+
+/// Set the caller's real, effective and saved group id independently.
+///
+/// # Errors
+/// [`Errno`] from `PROC_SETCRED_EX`; `ENOSYS` on the host.
+#[cfg(target_os = "none")]
+pub fn setresgid_ex(real: u32, effective: u32, saved: u32) -> Result<(), Errno> {
+    setcred(8, real, effective, saved, &[])
+}
+
+/// Set the caller's real, effective and saved group id independently.
+///
+/// # Errors
+/// [`Errno::ENOSYS`] on the host.
+#[cfg(not(target_os = "none"))]
+pub fn setresgid_ex(_real: u32, _effective: u32, _saved: u32) -> Result<(), Errno> {
     Err(Errno::ENOSYS)
 }
 

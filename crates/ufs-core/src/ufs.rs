@@ -65,7 +65,7 @@
 
 //! Mounted filesystem, caches and the public read-only operations.
 
-use alloc_crate::collections::BTreeMap;
+use alloc_crate::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc_crate::vec;
 use alloc_crate::vec::Vec;
 
@@ -387,6 +387,47 @@ impl<D: BlockIo> Ufs<D> {
         f: &mut dyn FnMut(&DirEntry, u64) -> bool,
     ) -> Result<(), UfsError> {
         self.readdir_from(dir, cookie, f)
+    }
+
+    /// Parent directory of `ino`; the root is its own parent.
+    ///
+    /// UFS stores no parent pointer, so this scans directories breadth-first from the root. The
+    /// visited set keeps a corrupt directory cycle bounded.
+    pub fn parent_of(&mut self, ino: Ino) -> Result<Ino, UfsError> {
+        let root = self.root();
+        if ino == root {
+            return Ok(root);
+        }
+        let mut queue = VecDeque::new();
+        let mut visited = BTreeSet::new();
+        queue.push_back(root);
+        visited.insert(root);
+        while let Some(dir) = queue.pop_front() {
+            let mut found = None;
+            let mut children = Vec::new();
+            self.readdir(dir, 0, &mut |entry, _| {
+                if entry.name == b"." || entry.name == b".." {
+                    return true;
+                }
+                if entry.ino == ino {
+                    found = Some(dir);
+                    return false;
+                }
+                if entry.kind == FileType::Directory {
+                    children.push(entry.ino);
+                }
+                true
+            })?;
+            if let Some(parent) = found {
+                return Ok(parent);
+            }
+            for child in children {
+                if visited.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+        Err(UfsError::NotFound)
     }
 
     /// Read a symlink target into `buf`; truncation is not an error.

@@ -48,7 +48,7 @@ pub use raven_abi::syscall::DMA_SYNC_TO_DEVICE;
 ///
 /// Raw seams (`PROC_CHROOT`, `GETRANDOM`, `PIPE2`, `DMA_SYNC`, ...) are not `Syscall`
 /// variants and do not change this count.
-pub const WRAPPER_COUNT: usize = 47;
+pub const WRAPPER_COUNT: usize = 48;
 
 /// Raw `GETRANDOM` number assigned in `kernel/src/syscall/basic.rs` (S72).
 pub const GETRANDOM: usize = 0x08;
@@ -1252,6 +1252,7 @@ pub const fn wrapper_name(call: Syscall) -> &'static str {
         Syscall::CLOSE => "close",
         Syscall::DUP => "dup",
         Syscall::FSTAT => "fstat",
+        Syscall::SCHEME_INFO => "scheme_info",
         Syscall::CALL => "call",
         Syscall::RECV => "recv",
         Syscall::SEND => "send",
@@ -1266,7 +1267,7 @@ pub const fn wrapper_name(call: Syscall) -> &'static str {
 }
 
 const _: () = {
-    assert!(WRAPPER_COUNT == 47);
+    assert!(WRAPPER_COUNT == 48);
     assert!(prot::MASK == 7);
 };
 

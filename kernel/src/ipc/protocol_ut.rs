@@ -21,7 +21,7 @@ fn sample() -> SchemePacket {
 
 #[test]
 fn packet_size_and_offsets_are_stable() {
-    assert_eq!(PACKET_SIZE, 544);
+    assert_eq!(PACKET_SIZE, 552);
     assert_eq!(size_of::<Opcode>(), 2);
 }
 
@@ -288,6 +288,24 @@ fn read_result_is_bounded_by_the_captured_buffer() {
 }
 
 #[test]
+fn fsnode_result_is_the_captured_reply_length_and_bounded_by_capacity() {
+    let equal = reply(Opcode::FsNode, 0, 36, 0);
+    assert_eq!(reply_result(Opcode::FsNode, 0, 64, &equal), Ok(36));
+    let zero = reply(Opcode::FsNode, 0, 0, 0);
+    assert_eq!(reply_result(Opcode::FsNode, 0, 64, &zero), Ok(0));
+    let over = reply(Opcode::FsNode, 0, 65, 0);
+    assert_eq!(
+        reply_result(Opcode::FsNode, 0, 64, &over),
+        Err(ReplyBoundError::ExceedsCapacity)
+    );
+    let inline_over = reply(Opcode::FsNode, 0, 8, 65);
+    assert_eq!(
+        reply_result(Opcode::FsNode, 0, 64, &inline_over),
+        Err(ReplyBoundError::ExceedsCapacity)
+    );
+}
+
+#[test]
 fn call_result_is_bounded_by_the_response_capacity() {
     let equal = reply(Opcode::Call, 0, 16, 0);
     assert_eq!(reply_result(Opcode::Call, 0, 16, &equal), Ok(16));
@@ -369,6 +387,7 @@ fn c14_kinds_are_exactly_the_declared_transferable_set() {
             kind,
             ObjectKind::MemObject
                 | ObjectKind::MemObjectInitfs
+                | ObjectKind::FileMapGrant
                 | ObjectKind::SchemeFile
                 | ObjectKind::SchemeServer
                 | ObjectKind::RootDevice
@@ -389,6 +408,8 @@ fn c14_kinds_are_exactly_the_declared_transferable_set() {
         ObjectKind::Namespace,
         ObjectKind::Thread,
         ObjectKind::EventQueue,
+        ObjectKind::MountControl,
+        ObjectKind::ProviderCtl,
     ] {
         assert!(!transferable(kind), "{kind:?} must not be transferable");
     }

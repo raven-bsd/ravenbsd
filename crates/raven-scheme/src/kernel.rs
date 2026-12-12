@@ -25,6 +25,15 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Register a scheme name and return the owned `SchemeServer` handle.
+    ///
+    /// The default keeps fake kernels source-compatible; the real kernel returns the handle the
+    /// provider needs for `FILE_BACKING_CTL REGISTER`.
+    fn scheme_register_handle(&self, name: &str) -> Result<Handle, Errno> {
+        self.scheme_register(name)?;
+        Ok(Handle::NONE)
+    }
+
     /// Open a scheme path with S11 open flags.
     fn open(&self, path: &str, flags: u32) -> Result<Handle, Errno> {
         let _ = (path, flags);
@@ -67,6 +76,14 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Drop one server-table handle without a scheme `CLOSE` round trip.
+    ///
+    /// SEND attachment sources are generic objects (OFD, memobj or file grant); the default
+    /// keeps fake kernels source-compatible.
+    fn handle_close(&self, handle: Handle) -> Result<(), Errno> {
+        self.close(handle)
+    }
+
     /// Duplicate a scheme file with a rights mask.
     fn dup(&self, file: Handle, rights: u32) -> Result<Handle, Errno> {
         let _ = (file, rights);
@@ -82,6 +99,103 @@ pub trait Kernel: Clone {
     /// Send a typed `CALL` request and receive the response.
     fn call(&self, file: Handle, request: &[u8], response: &mut [u8]) -> Result<usize, Errno> {
         let _ = (file, request, response);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Pin `dir` as this process's cwd anchor (`VFS_PATH_CTL/SET_CWD`).
+    fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
+        let _ = dir;
+        Err(Errno::ENOSYS)
+    }
+
+    /// Send one ordinary `CALL` under the live parent request's stamp.
+    fn forward_call(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let _ = (parent, target, request, response);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Read the pinned cwd's absolute byte path into `buffer`; returns its length.
+    fn get_cwd(&self, buffer: &mut [u8]) -> Result<usize, Errno> {
+        let _ = buffer;
+        Err(Errno::ENOSYS)
+    }
+
+    /// Open a byte path with `VFS_PATH_CTL/OPEN_AT`.
+    ///
+    /// `dir` is `Handle::NONE` for an absolute path in this cut; the directory-relative walk is
+    /// staged. The kernel validates the bytes and captures the scheme suffix for the server.
+    fn open_at(&self, dir: Handle, flags: u32, mode: u32, path: &[u8]) -> Result<Handle, Errno> {
+        let _ = (dir, flags, mode, path);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Create an owner-only mount control for `target`; returns its handle and boot-unique id.
+    fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
+        let _ = target;
+        Err(Errno::ENOSYS)
+    }
+
+    /// Close a mount control if no live request is bound through it.
+    fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {
+        let _ = mount;
+        Err(Errno::ENOSYS)
+    }
+
+    /// Detach a mount control from fresh binds.
+    fn mount_ctl_detach(&self, mount: Handle) -> Result<(), Errno> {
+        let _ = mount;
+        Err(Errno::ENOSYS)
+    }
+
+    /// Record the exact provider OFD and node type for a live parent request.
+    fn bind_ofd(
+        &self,
+        active_request: Handle,
+        mount_ctl: Handle,
+        target_file: Handle,
+        node_type: u32,
+    ) -> Result<(), Errno> {
+        let _ = (active_request, mount_ctl, target_file, node_type);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Open one captured provider byte path from a provider root handle.
+    fn open_bytes(
+        &self,
+        target: Handle,
+        path: &[u8],
+        flags: u32,
+        mode: u32,
+    ) -> Result<Handle, Errno> {
+        let _ = (target, path, flags, mode);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Mint the exact client-visible OFD for a node this provider opened (`OPEN_NODE`).
+    fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {
+        let _ = (cookie, flags);
+        Err(Errno::ENOSYS)
+    }
+
+    /// Send one provider-facing `FsNode` request under the live parent request's stamp.
+    ///
+    /// The kernel validates that the parent is a writable request this process serves and that
+    /// it is still live, then submits opcode 12 to `target` with the parent's authenticated
+    /// caller context. A kernel without the extension returns `ENOSYS`.
+    fn fsnode(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let _ = (parent, target, request, response);
         Err(Errno::ENOSYS)
     }
 
@@ -154,6 +268,10 @@ impl Kernel for RtKernel {
         sys::scheme_register(name)
     }
 
+    fn scheme_register_handle(&self, name: &str) -> Result<Handle, Errno> {
+        sys::scheme_register_handle(name)
+    }
+
     fn open(&self, path: &str, flags: u32) -> Result<Handle, Errno> {
         sys::open(path, flags)
     }
@@ -182,6 +300,10 @@ impl Kernel for RtKernel {
         sys::close(file)
     }
 
+    fn handle_close(&self, handle: Handle) -> Result<(), Errno> {
+        sys::handle_close(handle)
+    }
+
     fn dup(&self, file: Handle, rights: u32) -> Result<Handle, Errno> {
         sys::dup(file, rights)
     }
@@ -192,6 +314,74 @@ impl Kernel for RtKernel {
 
     fn call(&self, file: Handle, request: &[u8], response: &mut [u8]) -> Result<usize, Errno> {
         sys::call(file, request, response)
+    }
+
+    fn fsnode(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        sys::fsnode(parent, target, request, response)
+    }
+
+    fn set_cwd(&self, dir: Handle) -> Result<(), Errno> {
+        sys::set_cwd(dir)
+    }
+
+    fn open_at(&self, dir: Handle, flags: u32, mode: u32, path: &[u8]) -> Result<Handle, Errno> {
+        sys::open_at(dir, flags, mode, path)
+    }
+
+    fn get_cwd(&self, buffer: &mut [u8]) -> Result<usize, Errno> {
+        sys::get_cwd(buffer)
+    }
+
+    fn open_node(&self, cookie: u64, flags: u32) -> Result<Handle, Errno> {
+        sys::open_node(cookie, flags)
+    }
+
+    fn open_bytes(
+        &self,
+        target: Handle,
+        path: &[u8],
+        flags: u32,
+        mode: u32,
+    ) -> Result<Handle, Errno> {
+        sys::open_bytes(target, path, flags, mode)
+    }
+
+    fn forward_call(
+        &self,
+        parent: Handle,
+        target: Handle,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        sys::forward_call(parent, target, request, response)
+    }
+
+    fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
+        sys::mount_ctl_create(target)
+    }
+
+    fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {
+        sys::mount_ctl_close(mount)
+    }
+
+    fn mount_ctl_detach(&self, mount: Handle) -> Result<(), Errno> {
+        sys::mount_ctl_detach(mount)
+    }
+
+    fn bind_ofd(
+        &self,
+        active_request: Handle,
+        mount_ctl: Handle,
+        target_file: Handle,
+        node_type: u32,
+    ) -> Result<(), Errno> {
+        sys::bind_ofd(active_request, mount_ctl, target_file, node_type)
     }
 
     fn transfer_to_server(
@@ -254,6 +444,17 @@ pub(crate) fn apply_attachments(
         decoded.buffer_len = u64::from(decoded.data_len)
             .checked_add(pairs)
             .ok_or(Errno::E2BIG)?;
+    } else if opcode == Opcode::FsNode {
+        // The reported length covers the typed header and the installed pair, so copy-back
+        // carries both; the kernel still places the pair after the header.
+        if attachments.len() != 1 {
+            return Err(Errno::E2BIG);
+        }
+        let pairs = u64::try_from(attachments.len())
+            .map_err(|_| Errno::E2BIG)?
+            .checked_mul(8)
+            .ok_or(Errno::E2BIG)?;
+        decoded.buffer_len = decoded.buffer_len.checked_add(pairs).ok_or(Errno::E2BIG)?;
     } else {
         return Err(Errno::E2BIG);
     }

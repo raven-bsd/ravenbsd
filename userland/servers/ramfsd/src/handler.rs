@@ -12,14 +12,19 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
-use raven_abi::types::Handle;
+use raven_abi::types::{Handle, Rights};
+use raven_pager::managed::{FILE_FLUSH, FILE_PAGE_IN, FILE_PAGE_OUT, FILE_RELEASE, ManagedPacket};
 use raven_proto_fs::{
-    ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials,
-    OpenFlags, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFSOCK, SetTime, Stat,
-    StatFs, StatVfs,
+    ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials, DT_BLK,
+    DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, EXPECT_MISSING, FILE_MAP_LEN,
+    FSNODE_FLAG_LINK, FSNODE_FLAG_OFD, FileMapRequest, FsNode, FsNodeReply, OpenFlags, PROT_EXEC,
+    PROT_MASK, PROT_READ, PROT_WRITE, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG,
+    S_IFSOCK, SetTime, Stat, StatFs, StatVfs,
 };
 use raven_ramfs_core::{Limits, ROOT_INO, Ramfs, SpecialKind};
-use raven_scheme::{CallReply, Ctx, Handler, HandlerError, HandlerResult, OpenTable, Opened};
+use raven_scheme::{
+    CallReply, Ctx, FsNodeOut, Handler, HandlerError, HandlerResult, OpenTable, Opened, provider,
+};
 
 use crate::fifo::{FifoBackend, Fifos, NoFifo};
 
@@ -31,6 +36,9 @@ use crate::fifo::{FifoBackend, Fifos, NoFifo};
 /// `maxfiles` and Linux `sysctl_nr_open`; the old 256 constant refused valid opens before the
 /// caller's limit.
 pub const MAX_OPEN_FILES: usize = 65_536;
+
+/// Managed page size.
+const PAGE: u64 = 4096;
 
 fn head(bytes: &[u8]) -> [u8; 8] {
     let mut prefix = [0u8; 8];
@@ -45,11 +53,22 @@ struct OpenState {
     dir_generation: Option<u32>,
 }
 
+/// Mint the exact client-visible OFD for a provider node (`OPEN_NODE`).
+pub type NodeMint = fn(u64, u32) -> Result<Handle, Errno>;
+
+fn sys_node_mint(cookie: u64, flags: u32) -> Result<Handle, Errno> {
+    raven_scheme::Client::new().open_node(cookie, flags)
+}
+
 /// The ramfs server handler.
 pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     fs: Ramfs,
     opens: OpenTable<OpenState>,
     refs: BTreeMap<u64, u32>,
+    /// Live managed backings mapped to their pinned inode.
+    backings: BTreeMap<u64, u64>,
+    /// Current backing id and published sequence for each live inode.
+    lease: BTreeMap<u64, (u64, u64)>,
     dir_generations: BTreeMap<u64, u32>,
     pending: Option<(u64, String)>,
     /// FIFO pipe handles attached to clients; the server's copy is closed after the reply.
@@ -57,6 +76,10 @@ pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     fifos: Fifos<B>,
     now: fn() -> i64,
     trace: bool,
+    /// `OPEN_NODE` binding; tests replace it with a fake.
+    mint: NodeMint,
+    /// Owner-only provider control from `FILE_BACKING_CTL REGISTER`; `NONE` in host tests.
+    ctl: Handle,
 }
 
 impl RamfsHandler<NoFifo> {
@@ -92,13 +115,22 @@ impl<B: FifoBackend> RamfsHandler<B> {
             fs: Ramfs::with_root_mode(Limits::default(), now(), root_mode),
             opens: OpenTable::new(),
             refs: BTreeMap::new(),
+            backings: BTreeMap::new(),
+            lease: BTreeMap::new(),
             dir_generations: BTreeMap::new(),
             pending: None,
             pending_closes: Vec::new(),
             fifos: Fifos::new(backend),
             now,
             trace,
+            mint: sys_node_mint,
+            ctl: Handle::NONE,
         }
+    }
+
+    /// Attach the provider control returned by `FILE_BACKING_CTL REGISTER`.
+    pub fn set_provider_ctl(&mut self, ctl: Handle) {
+        self.ctl = ctl;
     }
 
     /// Close the server's copies of FIFO handles whose attach replies have been sent.
@@ -240,7 +272,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             if is_dir {
                 return Err(Errno::EISDIR);
             }
-            self.fs.truncate(ino, 0, now)?;
+            self.truncate_with_backing(ino, 0, now)?;
         }
         Ok((ino, created))
     }
@@ -270,7 +302,737 @@ impl<B: FifoBackend> RamfsHandler<B> {
     }
 }
 
+fn dt(mode: u32) -> u16 {
+    match mode & S_IFMT {
+        S_IFDIR => u16::from(DT_DIR),
+        S_IFLNK => u16::from(DT_LNK),
+        S_IFIFO => u16::from(DT_FIFO),
+        S_IFCHR => u16::from(DT_CHR),
+        S_IFBLK => u16::from(DT_BLK),
+        S_IFSOCK => u16::from(DT_SOCK),
+        _ => u16::from(DT_REG),
+    }
+}
+
+impl<B: FifoBackend> RamfsHandler<B> {
+    /// Write one `FsNodeReply` header into the captured response.
+    fn node_header(response: &mut [u8], reply: FsNodeReply) -> HandlerResult<usize> {
+        let mut header = [0u8; 64];
+        let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
+        if response.len() < length {
+            return Err(Errno::EINVAL.into());
+        }
+        response[..length].copy_from_slice(&header[..length]);
+        Ok(length)
+    }
+
+    /// Resolve and admit the final entry of `OPEN_FINAL` under a pinned parent.
+    #[allow(clippy::too_many_arguments)] // The OPEN sidecar carries the parent, flags and mode.
+    fn open_final_node(
+        &mut self,
+        parent: u64,
+        expected: u64,
+        flags: OpenFlags,
+        mode: u32,
+        requires_dir: bool,
+        name: &[u8],
+        creds: &Credentials,
+    ) -> Result<(u64, u16, Handle), Errno> {
+        if self.opens.len() >= MAX_OPEN_FILES {
+            return Err(Errno::EMFILE);
+        }
+        let now = self.clock();
+        let existing = self
+            .fs
+            .lookup_no_follow_at_checked_bytes(parent, name, creds);
+        let (ino, created) = match existing {
+            Ok(ino) => {
+                if expected != EXPECT_MISSING && expected != ino {
+                    return Err(Errno::ESTALE);
+                }
+                if flags.create() && flags.exclusive() {
+                    return Err(Errno::EEXIST);
+                }
+                let stat = self.fs.stat(ino)?;
+                let file_type = stat.mode & S_IFMT;
+                if flags.nofollow() && file_type == S_IFLNK {
+                    return Err(Errno::ELOOP);
+                }
+                if requires_dir && file_type != S_IFDIR {
+                    return Err(Errno::ENOTDIR);
+                }
+                if file_type == S_IFDIR && flags.writable() {
+                    return Err(Errno::EISDIR);
+                }
+                if matches!(file_type, S_IFIFO | S_IFCHR | S_IFBLK | S_IFSOCK) {
+                    // FIFO/device attachments keep the legacy open path.
+                    return Err(Errno::ENOSYS);
+                }
+                let mut want = 0;
+                if flags.readable() {
+                    want |= ACCESS_READ;
+                }
+                if flags.writable() || flags.truncate() {
+                    want |= ACCESS_WRITE;
+                }
+                if want != 0
+                    && !creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want)
+                {
+                    return Err(Errno::EACCES);
+                }
+                if flags.truncate() {
+                    if file_type == S_IFDIR {
+                        return Err(Errno::EISDIR);
+                    }
+                    self.truncate_with_backing(ino, 0, now)?;
+                }
+                (ino, false)
+            }
+            Err(Errno::ENOENT) if flags.create() => {
+                if expected != EXPECT_MISSING {
+                    return Err(Errno::ESTALE);
+                }
+                let parent_stat = self.fs.stat(parent)?;
+                if parent_stat.mode & S_IFMT != S_IFDIR {
+                    return Err(Errno::ENOTDIR);
+                }
+                if !creds.permitted(
+                    (parent_stat.mode & 0o7777) as u16,
+                    parent_stat.uid,
+                    parent_stat.gid,
+                    ACCESS_WRITE | ACCESS_EXEC,
+                ) {
+                    return Err(Errno::EACCES);
+                }
+                let mode = u16::try_from(
+                    raven_abi::types::umask::open_create_mode(mode, creds.umask) & 0o7777,
+                )
+                .map_err(|_| Errno::EINVAL)?;
+                let ino = self
+                    .fs
+                    .create_file_at_owned_bytes(parent, name, mode, creds.euid, creds.egid, now)?;
+                (ino, true)
+            }
+            Err(error) => {
+                return Err(error);
+            }
+        };
+        if created {
+            self.bump_dir(parent);
+        }
+        let stat = self.fs.stat(ino)?;
+        let kind = dt(stat.mode);
+        let file_id = self.opens.insert(
+            OpenState {
+                ino,
+                dir_generation: None,
+            },
+            flags,
+        )?;
+        let access =
+            (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
+        let attach = match (self.mint)(file_id, access) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = self.opens.close(file_id);
+                if created {
+                    let _ = self.fs.unlink_named(parent, name, now);
+                }
+                return Err(error);
+            }
+        };
+        Ok((ino, kind, attach))
+    }
+}
+
+impl<B: FifoBackend> RamfsHandler<B> {
+    /// Whether `node` descends from `root` in the provider parent chain.
+    fn under_root(&mut self, root: u64, node: u64) -> Result<bool, Errno> {
+        let mut current = node;
+        for _ in 0..4096 {
+            if current == root {
+                return Ok(true);
+            }
+            let parent = self.fs.parent_of(current)?;
+            if parent == current {
+                return Ok(false);
+            }
+            current = parent;
+        }
+        Err(Errno::ELOOP)
+    }
+
+    /// Whether the caller has `want` on the pinned parent directory.
+    fn parent_perm(&mut self, parent: u64, creds: &Credentials, want: u16) -> Result<bool, Errno> {
+        let stat = self.fs.stat(parent)?;
+        Ok(creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want))
+    }
+}
+
+impl<B: FifoBackend> RamfsHandler<B> {
+    /// Copy resident backing bytes first, then raw-read the uncovered gaps.
+    fn read_with_resident(
+        &mut self,
+        ino: u64,
+        offset: u64,
+        buffer: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.read(ino, offset, buffer, self.clock());
+        };
+        let end = offset.saturating_add(buffer.len() as u64);
+        let mut done = 0usize;
+        let mut pos = offset;
+        while done < buffer.len() {
+            let mut next = 0u64;
+            let target = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
+            let copied =
+                provider::read_resident(self.ctl, false, backing, seq, pos, target, &mut next)?;
+            done = done.saturating_add(copied);
+            if done >= buffer.len() {
+                break;
+            }
+            pos = pos.saturating_add(copied as u64);
+            let boundary = next.clamp(pos, end);
+            if boundary > pos {
+                let want =
+                    usize::try_from(boundary.saturating_sub(pos)).map_err(|_| Errno::EINVAL)?;
+                let slice = buffer
+                    .get_mut(done..done.saturating_add(want))
+                    .ok_or(Errno::EINVAL)?;
+                let read = self.fs.read(ino, pos, slice, self.clock())?;
+                done = done.saturating_add(read);
+                pos = pos.saturating_add(read as u64);
+                if read < want {
+                    break;
+                }
+            } else {
+                let slice = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
+                let read = self.fs.read(ino, pos, slice, self.clock())?;
+                done = done.saturating_add(read);
+                break;
+            }
+        }
+        Ok(done)
+    }
+
+    /// Route an ordinary write through the live backing transaction when one exists.
+    fn write_with_backing(&mut self, ino: u64, offset: u64, buffer: &[u8]) -> Result<usize, Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.write(ino, offset, buffer, self.clock());
+        };
+        let end = offset
+            .checked_add(u64::try_from(buffer.len()).map_err(|_| Errno::EOVERFLOW)?)
+            .ok_or(Errno::EOVERFLOW)?;
+        let token = provider::begin(
+            self.ctl,
+            provider::TX_WRITE,
+            backing,
+            seq,
+            offset,
+            end,
+            buffer,
+        )?;
+        match self.fs.write(ino, offset, buffer, self.clock()) {
+            Ok(written) => {
+                let size = self.fs.stat(ino)?.size;
+                let seq = provider::finish(
+                    self.ctl,
+                    provider::TX_COMMIT,
+                    token,
+                    size,
+                    u64::try_from(written).unwrap_or(0),
+                )?;
+                self.lease.insert(ino, (backing, seq));
+                Ok(written)
+            }
+            Err(error) => {
+                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                Err(error)
+            }
+        }
+    }
+
+    /// Route a truncate through the live backing resize transaction when one exists.
+    fn truncate_with_backing(&mut self, ino: u64, size: u64, now: i64) -> Result<(), Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return self.fs.truncate(ino, size, now);
+        };
+        let token = provider::begin(self.ctl, provider::TX_RESIZE, backing, seq, 0, size, &[])?;
+        match self.fs.truncate(ino, size, now) {
+            Ok(()) => {
+                let seq = provider::finish(self.ctl, provider::TX_COMMIT, token, size, 0)?;
+                self.lease.insert(ino, (backing, seq));
+                Ok(())
+            }
+            Err(error) => {
+                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                Err(error)
+            }
+        }
+    }
+}
+
 impl<B: FifoBackend> Handler for RamfsHandler<B> {
+    fn fsnode_out(
+        &mut self,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<FsNodeOut> {
+        const HEADER: usize = 36;
+        if response.len() < HEADER {
+            return Err(Errno::EINVAL.into());
+        }
+        let node = FsNode::decode(request).map_err(|_| Errno::EPROTO)?;
+        match node {
+            FsNode::Root { .. } => {
+                let stat = self.fs.stat(ROOT_INO)?;
+                let reply = FsNodeReply {
+                    kind: dt(stat.mode),
+                    flags: 0,
+                    reference: ROOT_INO,
+                    cookie: 0,
+                    length: 0,
+                };
+                let written = Self::node_header(response, reply)?;
+                Ok(FsNodeOut::plain(written))
+            }
+            FsNode::Child {
+                dir_ref,
+                need_link,
+                name,
+            } => {
+                let ino =
+                    self.fs
+                        .lookup_no_follow_at_checked_bytes(dir_ref, name, &ctx.credentials)?;
+                let stat = self.fs.stat(ino)?;
+                let kind = dt(stat.mode);
+                let mut reply = FsNodeReply {
+                    kind,
+                    flags: 0,
+                    reference: ino,
+                    cookie: 0,
+                    length: 0,
+                };
+                let mut written = Self::node_header(response, reply)?;
+                if need_link && kind == u16::from(DT_LNK) {
+                    let target = self.fs.readlink_named(dir_ref, name)?;
+                    let capacity = response.len().saturating_sub(HEADER);
+                    let length = target.len().min(capacity);
+                    response[HEADER..HEADER + length].copy_from_slice(&target[..length]);
+                    reply.flags |= FSNODE_FLAG_LINK;
+                    reply.length = u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?;
+                    written = Self::node_header(response, reply)?;
+                }
+                Ok(FsNodeOut::plain(written + reply.length as usize))
+            }
+            FsNode::Parent { dir_ref } => {
+                let ino = self.fs.parent_of(dir_ref)?;
+                let stat = self.fs.stat(ino)?;
+                let reply = FsNodeReply {
+                    kind: dt(stat.mode),
+                    flags: 0,
+                    reference: ino,
+                    cookie: 0,
+                    length: 0,
+                };
+                let written = Self::node_header(response, reply)?;
+                Ok(FsNodeOut::plain(written))
+            }
+            FsNode::DirRead {
+                dir_ref,
+                cookie,
+                cap,
+            } => {
+                let now = self.clock();
+                let capacity = usize::try_from(cap).map_err(|_| Errno::EINVAL)?;
+                let capacity = capacity.min(response.len().saturating_sub(HEADER));
+                let written = self.fs.readdir(
+                    dir_ref,
+                    cookie,
+                    &mut response[HEADER..HEADER + capacity],
+                    now,
+                )?;
+                let next = cookie.saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
+                let reply = FsNodeReply {
+                    kind: u16::from(DT_DIR),
+                    flags: 0,
+                    reference: dir_ref,
+                    cookie: next,
+                    length: u32::try_from(written).map_err(|_| Errno::EOVERFLOW)?,
+                };
+                let header = Self::node_header(response, reply)?;
+                Ok(FsNodeOut::plain(header + written))
+            }
+            FsNode::OpenFinal {
+                parent,
+                expected,
+                wire_flags,
+                mode,
+                requires_dir,
+                name,
+            } => {
+                let flags = OpenFlags::from_wire(wire_flags).map_err(|_| Errno::EINVAL)?;
+                let (ino, kind, attach) = self.open_final_node(
+                    parent,
+                    expected,
+                    flags,
+                    mode,
+                    requires_dir,
+                    name,
+                    &ctx.credentials,
+                )?;
+                let reply = FsNodeReply {
+                    kind,
+                    flags: FSNODE_FLAG_OFD,
+                    reference: ino,
+                    cookie: 0,
+                    length: 0,
+                };
+                let written = Self::node_header(response, reply)?;
+                Ok(FsNodeOut {
+                    written,
+                    attach: Some(attach),
+                })
+            }
+            FsNode::PathFinal {
+                parent,
+                expected,
+                second,
+                second_parent,
+                root,
+                name,
+                second_name,
+                request,
+            } => {
+                if root != 0 && !self.under_root(root, parent)? {
+                    return Err(Errno::EACCES.into());
+                }
+                let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
+                let create = matches!(
+                    decoded.call,
+                    Call::Link { .. }
+                        | Call::Mkdir { .. }
+                        | Call::Symlink { .. }
+                        | Call::Mkfifo { .. }
+                        | Call::Mknod { .. }
+                );
+                let (ino, stat) = if create {
+                    (0u64, Stat::default())
+                } else {
+                    let ino = self.fs.lookup_no_follow_at_checked_bytes(
+                        parent,
+                        name,
+                        &ctx.credentials,
+                    )?;
+                    if expected != EXPECT_MISSING && expected != ino {
+                        return Err(Errno::ESTALE.into());
+                    }
+                    (ino, self.fs.stat(ino)?)
+                };
+                let now = self.clock();
+                let mut kind = dt(stat.mode);
+                let mut reference = ino;
+                let nested = match decoded.call {
+                    Call::Lstat { .. } => CallResponse::Stat { status: 0, stat },
+                    Call::Unlink { .. } | Call::Rmdir { .. } => {
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        match decoded.call {
+                            Call::Unlink { .. } => {
+                                self.fs.unlink_named(parent, name, now)?;
+                            }
+                            Call::Rmdir { .. } => {
+                                self.fs.rmdir_named(parent, name, now)?;
+                            }
+                            _ => unreachable!(),
+                        }
+                        self.bump_dir(parent);
+                        CallResponse::Status(0)
+                    }
+                    Call::Mkdir { mode, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let mode = u16::try_from((mode & 0o7777) & !ctx.credentials.umask)
+                            .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mkdir_at_owned_bytes(
+                            parent,
+                            name,
+                            mode,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                            now,
+                        )?;
+                        self.bump_dir(parent);
+                        kind = u16::from(DT_DIR);
+                        reference = parent;
+                        CallResponse::Status(0)
+                    }
+                    Call::Symlink { target, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        self.fs.symlink_at_owned_bytes(
+                            parent,
+                            name,
+                            target,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                            now,
+                        )?;
+                        self.bump_dir(parent);
+                        kind = u16::from(DT_LNK);
+                        reference = parent;
+                        CallResponse::Status(0)
+                    }
+                    Call::Readlink { .. } => {
+                        let target = self.fs.readlink_ino(ino)?;
+                        let length = CallResponse::Readlink {
+                            status: 0,
+                            target: &target,
+                        }
+                        .encode(&mut response[HEADER..])
+                        .map_err(|_| Errno::EPROTO)?;
+                        let header = FsNodeReply {
+                            kind,
+                            flags: 0,
+                            reference,
+                            cookie: 0,
+                            length: u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?,
+                        };
+                        let written = Self::node_header(response, header)?;
+                        return Ok(FsNodeOut::plain(written + length));
+                    }
+                    Call::Mkfifo { mode, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let mode = u16::try_from((mode & 0o7777) & !ctx.credentials.umask)
+                            .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mkfifo_at_owned_bytes(
+                            parent,
+                            name,
+                            mode,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                            now,
+                        )?;
+                        self.bump_dir(parent);
+                        kind = u16::from(DT_FIFO);
+                        reference = parent;
+                        CallResponse::Status(0)
+                    }
+                    Call::Mknod { mode, .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let kind_value = mode & S_IFMT;
+                        let special = match kind_value {
+                            S_IFIFO => SpecialKind::Fifo,
+                            S_IFCHR => SpecialKind::CharDevice,
+                            S_IFBLK => SpecialKind::BlockDevice,
+                            S_IFSOCK => SpecialKind::Socket,
+                            _ => return Err(Errno::EINVAL.into()),
+                        };
+                        let mode =
+                            u16::try_from((mode & (S_IFMT | 0o7777)) & !ctx.credentials.umask)
+                                .map_err(|_| Errno::EINVAL)?;
+                        self.fs.mknod_at_owned_bytes(
+                            parent,
+                            name,
+                            special,
+                            mode,
+                            ctx.credentials.euid,
+                            ctx.credentials.egid,
+                            now,
+                        )?;
+                        self.bump_dir(parent);
+                        kind = dt(u32::from(mode));
+                        reference = parent;
+                        CallResponse::Status(0)
+                    }
+                    Call::Access { mode, .. } => {
+                        let allowed = ctx.credentials.permitted_real(
+                            (stat.mode & 0o7777) as u16,
+                            stat.uid,
+                            stat.gid,
+                            mode as u16,
+                        );
+                        if allowed {
+                            CallResponse::Status(0)
+                        } else {
+                            CallResponse::Status(-i32::from(Errno::EACCES.0))
+                        }
+                    }
+                    Call::Chmod { mode, .. } => {
+                        if !ctx.credentials.is_root() && ctx.credentials.euid != stat.uid {
+                            return Err(Errno::EPERM.into());
+                        }
+                        self.fs.chmod_ino(
+                            ino,
+                            u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?,
+                            now,
+                        )?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Chown { uid, gid, .. } | Call::Lchown { uid, gid, .. } => {
+                        check_chown(&ctx.credentials, &stat, uid, gid)?;
+                        self.fs.chown_ino(ino, uid, gid, now)?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Utimens { atime, mtime, .. } => {
+                        let explicit =
+                            matches!(atime, SetTime::Set(_)) || matches!(mtime, SetTime::Set(_));
+                        check_utimens(&ctx.credentials, &stat, explicit)?;
+                        let atime = match atime {
+                            SetTime::Set(seconds) => Some(seconds),
+                            SetTime::Now => Some(now),
+                            SetTime::Omit => None,
+                        };
+                        let mtime = match mtime {
+                            SetTime::Set(seconds) => Some(seconds),
+                            SetTime::Now => Some(now),
+                            SetTime::Omit => None,
+                        };
+                        self.fs.utimens_ino(ino, atime, mtime, now)?;
+                        CallResponse::Status(0)
+                    }
+                    Call::Rename { .. } => {
+                        if second_parent == 0 || second_name.is_empty() {
+                            return Err(Errno::ENOSYS.into());
+                        }
+                        if root != 0 && !self.under_root(root, second_parent)? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let dest = self.fs.lookup_no_follow_at_checked_bytes(
+                            second_parent,
+                            second_name,
+                            &ctx.credentials,
+                        );
+                        let dest_ino = match dest {
+                            Ok(dest_ino) => {
+                                if second == EXPECT_MISSING || second != dest_ino {
+                                    return Err(Errno::ESTALE.into());
+                                }
+                                Some(dest_ino)
+                            }
+                            Err(Errno::ENOENT) if second == EXPECT_MISSING => None,
+                            Err(Errno::ENOENT) => return Err(Errno::ESTALE.into()),
+                            Err(error) => return Err(error.into()),
+                        };
+                        let source_parent_stat = self.fs.stat(parent)?;
+                        let dest_parent_stat = self.fs.stat(second_parent)?;
+                        for parent_stat in [&source_parent_stat, &dest_parent_stat] {
+                            if !ctx.credentials.permitted(
+                                (parent_stat.mode & 0o7777) as u16,
+                                parent_stat.uid,
+                                parent_stat.gid,
+                                ACCESS_WRITE | ACCESS_EXEC,
+                            ) {
+                                return Err(Errno::EACCES.into());
+                            }
+                        }
+                        if !ctx.credentials.sticky_delete_allowed(
+                            (source_parent_stat.mode & 0o7777) as u16,
+                            stat.uid,
+                        ) {
+                            return Err(Errno::EPERM.into());
+                        }
+                        if let Some(dest_ino) = dest_ino {
+                            let dest_stat = self.fs.stat(dest_ino)?;
+                            if !ctx.credentials.sticky_delete_allowed(
+                                (dest_parent_stat.mode & 0o7777) as u16,
+                                dest_stat.uid,
+                            ) {
+                                return Err(Errno::EPERM.into());
+                            }
+                        }
+                        self.fs
+                            .rename_between(parent, name, second_parent, second_name, now)?;
+                        self.bump_dir(parent);
+                        self.bump_dir(second_parent);
+                        CallResponse::Status(0)
+                    }
+                    Call::Link { .. } => {
+                        if expected != EXPECT_MISSING {
+                            return Err(Errno::EEXIST.into());
+                        }
+                        if second == EXPECT_MISSING {
+                            return Err(Errno::EINVAL.into());
+                        }
+                        if root != 0 && !self.under_root(root, second)? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        let target_stat = self.fs.stat(second)?;
+                        if target_stat.mode & S_IFMT == S_IFDIR {
+                            return Err(Errno::EPERM.into());
+                        }
+                        if !self.parent_perm(
+                            parent,
+                            &ctx.credentials,
+                            ACCESS_WRITE | ACCESS_EXEC,
+                        )? {
+                            return Err(Errno::EACCES.into());
+                        }
+                        self.fs.link_ino(parent, name, second, now)?;
+                        self.bump_dir(parent);
+                        kind = dt(target_stat.mode);
+                        reference = second;
+                        CallResponse::Status(0)
+                    }
+                    _ => return Err(Errno::ENOSYS.into()),
+                };
+                let length = nested
+                    .encode(&mut response[HEADER..])
+                    .map_err(|_| Errno::EPROTO)?;
+                let header = FsNodeReply {
+                    kind,
+                    flags: 0,
+                    reference,
+                    cookie: 0,
+                    length: u32::try_from(length).map_err(|_| Errno::EOVERFLOW)?,
+                };
+                let written = Self::node_header(response, header)?;
+                Ok(FsNodeOut::plain(written + length))
+            }
+        }
+    }
+
     fn open_with(
         &mut self,
         path: &str,
@@ -355,7 +1117,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
             }
             self.fs.readdir(ino, cursor, buffer, self.clock())?
         } else {
-            self.fs.read(ino, cursor, buffer, self.clock())?
+            self.read_with_resident(ino, cursor, buffer)?
         };
         self.opens
             .get_mut(file)
@@ -414,7 +1176,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
             return Err(Errno::EISDIR.into());
         }
         let start = if flags.append() { stat.size } else { cursor };
-        let written = self.fs.write(ino, start, buffer, self.clock())?;
+        let written = self.write_with_backing(ino, start, buffer)?;
         self.opens
             .get_mut(file)
             .ok_or(Errno::EBADF)?
@@ -468,7 +1230,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
         if stat.mode & S_IFMT == S_IFDIR {
             return Err(Errno::EISDIR.into());
         }
-        Ok(self.fs.read(ino, offset, buffer, self.clock())?)
+        Ok(self.read_with_resident(ino, offset, buffer)?)
     }
 
     fn pwrite(&mut self, file: u64, offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
@@ -483,7 +1245,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
         if stat.mode & S_IFMT == S_IFDIR {
             return Err(Errno::EISDIR.into());
         }
-        Ok(self.fs.write(ino, offset, buffer, self.clock())?)
+        Ok(self.write_with_backing(ino, offset, buffer)?)
     }
 
     fn seek(&mut self, file: u64, offset: i64, whence: u32) -> HandlerResult<u64> {
@@ -539,8 +1301,147 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
         response: &mut [u8],
         ctx: &Ctx,
     ) -> HandlerResult<CallReply> {
+        // The kernel mints managed page requests with scheme file id zero; a client OFD id
+        // starts at one, so a client call can never reach the provider page lane.
+        if file == 0 {
+            if let Ok(packet) = ManagedPacket::decode(request) {
+                return self.managed(packet, ctx);
+            }
+            return Err(Errno::EBADF.into());
+        }
+        if request.len() == FILE_MAP_LEN
+            && let Ok(map) = FileMapRequest::decode(request)
+        {
+            return self.map_grant(file, map);
+        }
         let written = self.call_checked(file, request, response, &ctx.credentials)?;
         Ok(CallReply::new(written))
+    }
+}
+
+impl<B: FifoBackend> RamfsHandler<B> {
+    /// Turn one client `OP_FILE_MAP` into a provider grant for the exact requested window.
+    fn map_grant(&mut self, file: u64, map: FileMapRequest) -> HandlerResult<CallReply> {
+        if self.ctl == Handle::NONE {
+            return Err(Errno::ENOSYS.into());
+        }
+        if map.flags & !raven_proto_fs::MMAP_FLAGS_MASK != 0
+            || map.prot == 0
+            || map.prot & !PROT_MASK != 0
+        {
+            return Err(Errno::EINVAL.into());
+        }
+        if map.prot & PROT_EXEC != 0 {
+            return Err(Errno::EACCES.into());
+        }
+        let (ino, flags) = {
+            let open = self.opens.get(file).ok_or(Errno::EBADF)?;
+            (open.file.ino, open.flags)
+        };
+        if !flags.readable() {
+            return Err(Errno::EBADF.into());
+        }
+        if map.len == 0
+            || !map.offset.is_multiple_of(PAGE)
+            || !map.len.is_multiple_of(PAGE)
+            || map.offset.checked_add(map.len).is_none()
+        {
+            return Err(Errno::EINVAL.into());
+        }
+        let stat = self.fs.stat(ino)?;
+        if stat.mode & S_IFMT != S_IFREG {
+            return Err(Errno::ENODEV.into());
+        }
+        let shared = map.shared();
+        if shared && map.prot & PROT_WRITE != 0 && !flags.writable() {
+            return Err(Errno::EACCES.into());
+        }
+        let max_prot = if shared && !flags.writable() {
+            PROT_READ
+        } else {
+            PROT_READ | PROT_WRITE
+        };
+        let (grant, lease) = provider::grant(
+            self.ctl,
+            shared,
+            ino,
+            ino.max(1),
+            stat.size,
+            map.offset,
+            map.len,
+            max_prot,
+        )?;
+        let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
+        if shared && flags.writable() {
+            rights = rights.union(Rights::WRITE);
+        }
+        if !self.backings.contains_key(&lease.backing) {
+            self.reference(ino)?;
+            self.backings.insert(lease.backing, ino);
+        }
+        self.lease.insert(ino, (lease.backing, lease.seq));
+        let mut reply = CallReply::new(0);
+        reply.attach(grant, rights.bits())?;
+        Ok(reply)
+    }
+
+    /// Service one provider-owned page operation.
+    fn managed(&mut self, packet: ManagedPacket, ctx: &Ctx) -> HandlerResult<CallReply> {
+        let Some(key) = packet.key() else {
+            return Err(Errno::EINVAL.into());
+        };
+        if key.ino == 0 {
+            return Err(Errno::EINVAL.into());
+        }
+        match packet.op {
+            FILE_PAGE_IN => {
+                let offset = packet.page.saturating_mul(PAGE);
+                let stat = self.fs.stat(key.ino)?;
+                if offset >= stat.size {
+                    return Err(Errno::ENXIO.into());
+                }
+                let valid =
+                    usize::try_from((stat.size - offset).min(PAGE)).map_err(|_| Errno::EIO)?;
+                let mut buffer = alloc::vec![0u8; valid];
+                let read = self.fs.read(key.ino, offset, &mut buffer, self.clock())?;
+                if read != valid {
+                    return Err(Errno::EIO.into());
+                }
+                provider::page_bytes_in(ctx.request, packet.token, &buffer)?;
+                Ok(CallReply::new(0))
+            }
+            FILE_PAGE_OUT => {
+                let offset = packet.page.saturating_mul(PAGE);
+                let stat = self.fs.stat(key.ino)?;
+                if offset >= stat.size {
+                    return Err(Errno::ENXIO.into());
+                }
+                let valid =
+                    usize::try_from((stat.size - offset).min(PAGE)).map_err(|_| Errno::EIO)?;
+                let mut buffer = alloc::vec![0u8; valid];
+                provider::page_bytes_out(ctx.request, packet.token, &mut buffer)?;
+                let written = self.fs.write(key.ino, offset, &buffer, self.clock())?;
+                if written != valid {
+                    return Err(Errno::EIO.into());
+                }
+                Ok(CallReply::new(0))
+            }
+            FILE_FLUSH => Ok(CallReply::new(0)),
+            FILE_RELEASE => {
+                if let Some(ino) = self.backings.remove(&packet.backing) {
+                    if self
+                        .lease
+                        .get(&ino)
+                        .is_some_and(|(backing, _)| *backing == packet.backing)
+                    {
+                        self.lease.remove(&ino);
+                    }
+                    self.dereference(ino);
+                }
+                Ok(CallReply::new(0))
+            }
+            _ => Err(Errno::EINVAL.into()),
+        }
     }
 }
 
@@ -689,7 +1590,10 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 ) {
                     return Self::status(response, Err(Errno::EACCES));
                 }
-                Self::status(response, self.fs.truncate(open.file.ino, size, now))
+                Self::status(
+                    response,
+                    self.truncate_with_backing(open.file.ino, size, self.clock()),
+                )
             }
             Call::Fallocate { offset, len } => {
                 let open = self.opens.get(file).ok_or(Errno::EBADF)?;
@@ -710,7 +1614,10 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 if end <= stat.size {
                     return Self::status(response, Ok(()));
                 }
-                Self::status(response, self.fs.truncate(open.file.ino, end, now))
+                Self::status(
+                    response,
+                    self.truncate_with_backing(open.file.ino, end, self.clock()),
+                )
             }
             Call::Symlink { path, target } => {
                 let path = text(path)?;
@@ -926,11 +1833,15 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 let path = text(path)?;
                 let ino = self.fs.lookup_at_checked(dir_ino, path, creds)?;
                 let stat = self.fs.stat(ino)?;
-                let allowed =
-                    creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, mode as u16);
+                let allowed = creds.permitted_real(
+                    (stat.mode & 0o7777) as u16,
+                    stat.uid,
+                    stat.gid,
+                    mode as u16,
+                );
                 Self::status(response, if allowed { Ok(()) } else { Err(Errno::EACCES) })
             }
-            Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } => {
+            Call::Mount { .. } | Call::Umount { .. } | Call::Mmap { .. } | Call::GetCwd => {
                 Self::status(response, Err(Errno::ENOSYS))
             }
             Call::Statfs => {

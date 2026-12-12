@@ -5,10 +5,13 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Rights;
 use raven_handles::{HandleTable, LineageNode};
+use raven_pager::backing::{FileKey, LeaseToken, ProviderId};
+use raven_pager::managed::ManagedPacket;
 use spin::Mutex;
 
 #[cfg(target_arch = "aarch64")]
@@ -43,6 +46,27 @@ pub struct PagerEndpoint {
 /// Plain frame storage of one memory object.
 ///
 /// An ordinary object is eager: every page owns a resident frame, so the store is a dense array.
+/// The exact provider lease a pager-backed object must release at its last client reference.
+///
+/// The kernel copies this descriptor from the pager after `MEMOBJ_CREATE(PAGER)`; it is the
+/// only authority for the deferred managed `FileRelease`. A zero provider, incarnation, backing
+/// or token is invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagerRelease {
+    /// Registered provider instance.
+    pub provider: u64,
+    /// Provider-local inode.
+    pub ino: u64,
+    /// Nonzero incarnation.
+    pub incarnation: u64,
+    /// Live backing identity.
+    pub backing: u64,
+    /// Published content sequence.
+    pub seq: u64,
+    /// Exact lease token.
+    pub token: u64,
+}
+
 /// A pager-backed object is lazy: only a page the pager has supplied has a frame, so the store
 /// holds just those pages. This is the resident-frame half of the NetBSD `uvm_pagelookup`
 /// seam (`sys/uvm/uvm_page.c`): a page the pager never populated has no entry.
@@ -99,6 +123,19 @@ impl FrameStore {
     /// An empty lazy frame store.
     fn sparse() -> Self {
         Self::Sparse(Vec::new())
+    }
+
+    /// Remove the resident frame of `page` and return it.
+    fn remove(&mut self, page: usize) -> Option<u64> {
+        match self {
+            Self::Resident(frames) => frames.get_mut(page).map(core::mem::take),
+            Self::Sparse(frames) => {
+                let position = frames
+                    .binary_search_by_key(&page, |(index, _)| *index)
+                    .ok()?;
+                Some(frames.remove(position).1)
+            }
+        }
     }
 
     /// Resident frame of `page`.
@@ -197,6 +234,27 @@ pub struct MemObject {
     waiters: crate::sched::wait::WaitQueue,
     pager: Option<PagerEndpoint>,
     pager_handle: core::sync::atomic::AtomicU32,
+    /// Provider lease released at the last client handle/mapping.
+    release: Mutex<Option<PagerRelease>>,
+    /// Managed provider backing, set by `FILE_BACKING_CTL GRANT`.
+    managed: Mutex<Option<ManagedBacking>>,
+    /// Published logical file size for managed page staging.
+    content_size: AtomicU64,
+    /// Live client handles plus mappings; the pager's own handle is not counted.
+    client_refs: AtomicU32,
+}
+
+/// Exact provider identity of one managed backing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManagedBacking {
+    /// Provider file identity.
+    pub key: FileKey,
+    /// Live backing id.
+    pub backing: u64,
+    /// Published content sequence at grant.
+    pub seq: u64,
+    /// Exact lease token.
+    pub lease: LeaseToken,
 }
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -216,6 +274,14 @@ impl MemObject {
             waiters: crate::sched::wait::WaitQueue::new(),
             pager: None,
             pager_handle: core::sync::atomic::AtomicU32::new(0),
+            release: Mutex::new(None),
+            managed: Mutex::new(None),
+            content_size: AtomicU64::new(
+                u64::try_from(pages)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(frame::PAGE_SIZE),
+            ),
+            client_refs: AtomicU32::new(0),
         }))
     }
 
@@ -236,7 +302,233 @@ impl MemObject {
                 process: Arc::downgrade(pager),
             }),
             pager_handle: core::sync::atomic::AtomicU32::new(0),
+            release: Mutex::new(None),
+            managed: Mutex::new(None),
+            content_size: AtomicU64::new(
+                u64::try_from(pages)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(frame::PAGE_SIZE),
+            ),
+            client_refs: AtomicU32::new(0),
         }))
+    }
+
+    /// Attach the managed provider identity used by the page service.
+    pub fn set_managed(&self, managed: ManagedBacking) {
+        *self.managed.lock() = Some(managed);
+    }
+
+    /// The managed backing, when this object is provider-owned.
+    pub fn managed(&self) -> Option<ManagedBacking> {
+        *self.managed.lock()
+    }
+
+    /// Publish the logical file size used to bound one staged page body.
+    pub fn set_content_size(&self, size: u64) {
+        self.content_size.store(size, Ordering::Release);
+    }
+
+    /// The published logical file size.
+    pub fn content_size(&self) -> u64 {
+        self.content_size.load(Ordering::Acquire)
+    }
+
+    /// Copy the valid prefix of one resident page into `out`.
+    ///
+    /// The caller supplies the exact length derived from the published size; a shorter or
+    /// longer request never exposes bytes outside the page or the file.
+    pub fn copy_page_out(&self, index: u64, out: &mut [u8]) -> Result<usize, Errno> {
+        let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
+        let valid = usize::try_from(
+            self.content_size().saturating_sub(
+                u64::try_from(index)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(frame::PAGE_SIZE),
+            ),
+        )
+        .unwrap_or(usize::MAX)
+        .min(frame::PAGE_SIZE as usize);
+        if out.len() != valid {
+            return Err(Errno::EINVAL);
+        }
+        let physical = {
+            let state = self.state.lock();
+            state.frames.get(index).ok_or(Errno::ENOENT)?
+        };
+        let source = frame::phys_to_virt(frame::PhysAddr(physical));
+        if source.is_null() {
+            return Err(Errno::EFAULT);
+        }
+        // SAFETY: `physical` is the live frame of `index`; `valid` stays inside the page and
+        // `out`, and the state lock was released before the read.
+        unsafe {
+            core::ptr::copy_nonoverlapping(source, out.as_mut_ptr(), valid);
+        }
+        Ok(valid)
+    }
+
+    /// Merge committed provider bytes into resident pages.
+    ///
+    /// Absent pages stay absent; a later fault reads the provider's committed bytes. This is the
+    /// exact-prefix merge of assessment §5.2, not a page fill from older storage.
+    pub fn write_resident(&self, offset: u64, data: &[u8]) -> Result<(), Errno> {
+        let mut done = 0usize;
+        while done < data.len() {
+            let pos = offset
+                .checked_add(u64::try_from(done).map_err(|_| Errno::EOVERFLOW)?)
+                .ok_or(Errno::EOVERFLOW)?;
+            let page = pos / frame::PAGE_SIZE;
+            let inside = usize::try_from(pos % frame::PAGE_SIZE).map_err(|_| Errno::EINVAL)?;
+            let chunk = (frame::PAGE_SIZE as usize)
+                .saturating_sub(inside)
+                .min(data.len().saturating_sub(done));
+            if let Some(physical) = self.frame_at(page) {
+                let destination = frame::phys_to_virt(frame::PhysAddr(physical));
+                if destination.is_null() {
+                    return Err(Errno::EFAULT);
+                }
+                // SAFETY: the destination is the live frame of `page`, `inside + chunk` stays
+                // in the page, and `done + chunk` stays in `data`.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        data.as_ptr().add(done),
+                        destination.add(inside),
+                        chunk,
+                    );
+                }
+            }
+            done = done.saturating_add(chunk);
+        }
+        Ok(())
+    }
+
+    /// Copy the resident prefix of a backing range.
+    ///
+    /// Returns `(copied, next)`; `next` is the first byte not copied because its page is not
+    /// resident. The provider can continue with a raw read from that boundary.
+    pub fn read_resident(&self, offset: u64, out: &mut [u8]) -> Result<(usize, u64), Errno> {
+        let size = self.content_size();
+        let mut done = 0usize;
+        while done < out.len() {
+            let pos = offset
+                .checked_add(u64::try_from(done).map_err(|_| Errno::EOVERFLOW)?)
+                .ok_or(Errno::EOVERFLOW)?;
+            if pos >= size {
+                return Ok((done, pos));
+            }
+            let page = pos / frame::PAGE_SIZE;
+            let inside = usize::try_from(pos % frame::PAGE_SIZE).map_err(|_| Errno::EINVAL)?;
+            let valid = usize::try_from(size.saturating_sub(pos))
+                .unwrap_or(usize::MAX)
+                .min((frame::PAGE_SIZE as usize).saturating_sub(inside))
+                .min(out.len().saturating_sub(done));
+            let physical = {
+                let state = self.state.lock();
+                let Some(physical) = state
+                    .frames
+                    .get(usize::try_from(page).map_err(|_| Errno::EINVAL)?)
+                else {
+                    let next = state
+                        .pages
+                        .as_ref()
+                        .and_then(|pages| {
+                            pages.next_resident(usize::try_from(page).unwrap_or(usize::MAX))
+                        })
+                        .map(|next| {
+                            u64::try_from(next)
+                                .unwrap_or(u64::MAX)
+                                .saturating_mul(frame::PAGE_SIZE)
+                        })
+                        .unwrap_or_else(|| offset.saturating_add(out.len() as u64));
+                    return Ok((done, next.max(pos)));
+                };
+                if !matches!(
+                    state
+                        .pages
+                        .as_ref()
+                        .map(|pages| pages.state(usize::try_from(page).unwrap_or(usize::MAX))),
+                    Some(Some(
+                        raven_pager::PageState::Present | raven_pager::PageState::Dirty
+                    ))
+                ) {
+                    let next = state
+                        .pages
+                        .as_ref()
+                        .and_then(|pages| {
+                            pages.next_resident(usize::try_from(page).unwrap_or(usize::MAX))
+                        })
+                        .map(|next| {
+                            u64::try_from(next)
+                                .unwrap_or(u64::MAX)
+                                .saturating_mul(frame::PAGE_SIZE)
+                        })
+                        .unwrap_or_else(|| offset.saturating_add(out.len() as u64));
+                    return Ok((done, next.max(pos)));
+                }
+                physical
+            };
+            let source = frame::phys_to_virt(frame::PhysAddr(physical));
+            if source.is_null() {
+                return Err(Errno::EFAULT);
+            }
+            // SAFETY: the source is the live frame of `page`, `inside + valid` stays in the
+            // page, and `done + valid` stays in `out`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    source.add(inside),
+                    out.as_mut_ptr().add(done),
+                    valid,
+                );
+            }
+            done = done.saturating_add(valid);
+        }
+        Ok((done, offset.saturating_add(done as u64)))
+    }
+
+    /// Drop resident state at or above `new_size` after a committed shrink.
+    ///
+    /// The partial page keeps its prefix up to the new EOF and its tail is zeroed; full pages
+    /// beyond the boundary lose their frames and page records. The object's maximum page count
+    /// is unchanged so a later grow can fault fresh zero-backed pages.
+    pub fn truncate_from(&self, new_size: u64) -> Result<(), Errno> {
+        self.set_content_size(new_size);
+        let partial = new_size % frame::PAGE_SIZE;
+        let partial_page = new_size / frame::PAGE_SIZE;
+        let first = new_size.div_ceil(frame::PAGE_SIZE);
+        let mut freed: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+        {
+            let mut state = self.state.lock();
+            if partial != 0 {
+                let index = usize::try_from(partial_page).map_err(|_| Errno::EINVAL)?;
+                if let Some(physical) = state.frames.get(index) {
+                    let destination = frame::phys_to_virt(frame::PhysAddr(physical));
+                    if !destination.is_null() {
+                        let tail = usize::try_from(partial).map_err(|_| Errno::EINVAL)?;
+                        // SAFETY: the destination is the live partial page; `tail..PAGE` is
+                        // inside it and is the portion beyond the new EOF.
+                        unsafe {
+                            core::ptr::write_bytes(
+                                destination.add(tail),
+                                0,
+                                (frame::PAGE_SIZE as usize).saturating_sub(tail),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(pages) = state.pages.as_mut() {
+                pages.truncate_from(usize::try_from(first).map_err(|_| Errno::EINVAL)?);
+            }
+            let mut page = usize::try_from(first).map_err(|_| Errno::EINVAL)?;
+            while let Some(physical) = state.frames.remove(page) {
+                freed.push(physical);
+                page = page.saturating_add(1);
+            }
+        }
+        for physical in freed {
+            let _ = frame::free_frame(frame::PhysAddr(physical));
+        }
+        Ok(())
     }
 
     /// Set the pager key (the handle value the pager received from `MEMOBJ_CREATE`).
@@ -267,6 +559,81 @@ impl MemObject {
     pub fn is_pager(&self, process: &Arc<Process>) -> bool {
         self.pager_process()
             .is_some_and(|pager| Arc::ptr_eq(&pager, process))
+    }
+
+    /// Attach the provider lease that must be released at the last client reference.
+    ///
+    /// The descriptor is single-use: a second attach is `EBUSY`, and a zero provider,
+    /// incarnation, backing or token is rejected before any state changes.
+    pub fn set_release(&self, release: PagerRelease) -> Result<(), Errno> {
+        if release.provider == 0
+            || release.incarnation == 0
+            || release.backing == 0
+            || release.token == 0
+        {
+            return Err(Errno::EINVAL);
+        }
+        let mut slot = self.release.lock();
+        if slot.is_some() {
+            return Err(Errno::EBUSY);
+        }
+        *slot = Some(release);
+        Ok(())
+    }
+
+    /// True once the pager attached a release descriptor.
+    pub fn has_release(&self) -> bool {
+        self.release.lock().is_some()
+    }
+
+    /// Account one live client handle or mapping.
+    ///
+    /// The pager's own handle is not a client reference and must not call this.
+    pub fn add_client_ref(&self) {
+        if self.has_release() {
+            self.client_refs.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Retire one client handle or mapping; the last one queues the exact `FileRelease`.
+    pub fn remove_client_ref(&self) {
+        if !self.has_release() {
+            return;
+        }
+        let previous = self.client_refs.fetch_sub(1, Ordering::AcqRel);
+        if previous == 0 {
+            // A teardown path that did not install a count must not wrap the counter.
+            self.client_refs.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        if previous == 1 {
+            self.queue_release();
+        }
+    }
+
+    /// Queue the managed release for the provider's receive loop.
+    ///
+    /// This runs in unmap, close and process-teardown contexts, including a retiring thread, so
+    /// it only builds the packet and queues it under the router's spin lock; it never waits for
+    /// the provider.
+    fn queue_release(&self) {
+        let Some(release) = *self.release.lock() else {
+            return;
+        };
+        let Some(server) = self.pager_process() else {
+            return;
+        };
+        let Some(provider) = ProviderId::new(release.provider) else {
+            return;
+        };
+        let Some(key) = FileKey::new(provider, release.ino, release.incarnation) else {
+            return;
+        };
+        let Some(lease) = LeaseToken::new(release.token) else {
+            return;
+        };
+        let packet = ManagedPacket::release(key, release.backing, lease);
+        crate::ipc::router::defer_pager_release(&server, packet);
     }
 
     /// Allocate page-rounded frames and copy `bytes` into them. Padding stays zeroed.
@@ -408,6 +775,24 @@ impl MemObject {
         drop(state);
         let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
         Ok(())
+    }
+
+    /// Abandon an in-flight PageIn after the initiating client died.
+    pub fn abandon_page_in(&self, index: u64) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let abandoned = {
+            let mut state = self.state.lock();
+            state
+                .pages
+                .as_mut()
+                .is_some_and(|pages| pages.abandon_page_in(index))
+        };
+        if abandoned {
+            let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
+        }
+        abandoned
     }
 
     /// Fail a page and wake every waiter with the failed state.
@@ -805,6 +1190,10 @@ pub enum Object {
     MemObjectInitfs,
     /// An anonymous memory object created by `MEMOBJ_CREATE`.
     Memory(Arc<MemObject>),
+    /// Owner-only provider control created by `FILE_BACKING_CTL REGISTER`.
+    ProviderCtl(Arc<crate::syscall::file_backing::ProviderCtl>),
+    /// One exact file-range grant created by `FILE_BACKING_CTL GRANT`.
+    FileMapGrant(Arc<crate::syscall::file_backing::FileMapGrant>),
     /// Root namespace placeholder (well-known handle 2).
     Namespace,
     /// A thread object (created by later tickets).
@@ -831,6 +1220,8 @@ pub enum Object {
     SchemeServer(Arc<SchemeServer>),
     /// A server-side request handle returned by `RECV`.
     SchemeRequest(Arc<PendingRequest>),
+    /// An owner-only mount control created by `MOUNT_CTL`.
+    MountControl(Arc<crate::ipc::mount::MountControl>),
     /// One end of an in-kernel pipe (`PIPE`/`PIPE2`).
     Pipe(Arc<crate::process::pipe::PipeEnd>),
     /// One end of a kernel duplex endpoint pair (`DUPLEX_PAIR`).

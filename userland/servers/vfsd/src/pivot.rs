@@ -9,8 +9,7 @@ use raven_vfs_core::MountTable;
 /// Replace the root mount with `scheme`, preserving every non-root mount id.
 ///
 /// The replacement is a clone with one changed row: every non-root mount keeps its id, and the
-/// new root receives a fresh id from the boot-unique allocator. A held root lease keeps the old
-/// row detached but reachable through the descriptor that owns it. The caller publishes the
+/// new root receives a fresh id from the table's monotonic allocator. The caller publishes the
 /// replacement atomically; the original table is untouched, so a held descriptor keeps the
 /// routing identity it resolved under.
 #[allow(dead_code)] // the mount handler is target-only; the host build omits it

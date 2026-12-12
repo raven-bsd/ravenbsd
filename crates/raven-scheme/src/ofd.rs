@@ -89,6 +89,9 @@ impl<F> OpenTable<F> {
         if id == 0 || self.entries.contains_key(&id) {
             return Err(Errno::EINVAL);
         }
+        if id >= self.next_id {
+            self.next_id = id.checked_add(1).ok_or(Errno::ENFILE)?;
+        }
         self.entries.insert(
             id,
             OpenFile {

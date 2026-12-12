@@ -12,7 +12,7 @@ use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_ipc::protocol::{
     self, Attachment, MAX_ATTACHMENTS, MAX_DATA, MAX_TRANSFER, OFFSET_EXPLICIT, Opcode,
-    PACKET_SIZE, SchemePacket,
+    PACKET_SIZE, REPLY_HANDLE, SchemePacket,
 };
 use raven_proto_fs::{Credentials, OpenFlags, Stat};
 
@@ -20,6 +20,25 @@ use crate::kernel::{Kernel, RtKernel};
 use crate::sync::SpinLock;
 
 const _: () = assert!(raven_proto_fs::MAX_GROUPS == protocol::MAX_GROUPS);
+
+/// One provider `FsNode` reply: the typed bytes plus an optional OFD attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FsNodeOut {
+    /// Bytes written into the captured response (the typed header plus any directory records).
+    pub written: usize,
+    /// An OFD to attach to the client; exactly one for a successful `OPEN_FINAL`.
+    pub attach: Option<Handle>,
+}
+
+impl FsNodeOut {
+    /// A reply with no attachment.
+    pub const fn plain(written: usize) -> Self {
+        Self {
+            written,
+            attach: None,
+        }
+    }
+}
 
 /// A handler failure or a deferred reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +170,10 @@ pub struct Ctx {
     pub credentials: Credentials,
     /// Length of the per-process root prefix in the `Open` path; zero means unrooted (K224).
     pub root_len: u32,
+    /// Broker proxy id of the directory base for a relative `OPEN_AT` (`0` when none).
+    pub base_proxy: u64,
+    /// Broker proxy id of the pinned root anchor (`0` when unrooted).
+    pub root_proxy: u64,
     /// Trace id stamped on the request by the kernel; zero means "not traced" (`R-OBS-6`).
     pub trace_id: u64,
 }
@@ -190,6 +213,28 @@ pub fn delegate(request: Handle) -> Result<(), Errno> {
 /// keep the request open; the same token is later passed to [`Completer::complete`]. Tokens must
 /// be unique among the requests currently deferred by one server.
 pub trait Handler {
+    /// Provider-facing typed node operation (opcode 12).
+    ///
+    /// The request is the `raven-proto-fs::fsnode` record carried in the packet's inline data;
+    /// the reply is one 64-byte inline record. The default is `ENOSYS` until a provider opts in.
+    fn fsnode(&mut self, request: &[u8], response: &mut [u8], ctx: &Ctx) -> HandlerResult<usize> {
+        let _ = (request, response, ctx);
+        Err(Errno::ENOSYS.into())
+    }
+
+    /// Provider `FsNode` reply with an optional OFD attachment.
+    ///
+    /// The default forwards to [`Handler::fsnode`] and attaches nothing. A provider implements
+    /// this for `OPEN_FINAL` when it has minted the exact OFD with `OPEN_NODE`.
+    fn fsnode_out(
+        &mut self,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<FsNodeOut> {
+        self.fsnode(request, response, ctx).map(FsNodeOut::plain)
+    }
+
     /// Open `path` (relative to the server root) with raw S11 wire flags.
     ///
     /// This is the pre-K66 entry point kept for servers that still interpret the
@@ -199,6 +244,21 @@ pub trait Handler {
     fn open(&mut self, path: &str, flags: u32, mode: u32, ctx: &Ctx) -> HandlerResult<Opened> {
         let _ = (path, flags, mode, ctx);
         Err(Errno::ENOSYS.into())
+    }
+
+    /// Open a byte path; the default requires UTF-8 and defers to [`Handler::open_with`].
+    ///
+    /// The R05 broker overrides this to resolve non-UTF-8 components. A captured OPEN carries
+    /// the exact bytes in the request buffer; the inline path is used only for legacy callers.
+    fn open_bytes(
+        &mut self,
+        path: &[u8],
+        flags: OpenFlags,
+        mode: u32,
+        ctx: &Ctx,
+    ) -> HandlerResult<Opened> {
+        let path = core::str::from_utf8(path).map_err(|_| Errno::EINVAL)?;
+        self.open_with(path, flags, mode, ctx)
     }
 
     /// Open `path` with validated K66 open flags and the create mode.
@@ -438,6 +498,7 @@ impl<'a> Reply<'a> {
 
 struct ServerShared<K: Kernel> {
     kernel: K,
+    provider: Handle,
     deferred: SpinLock<Vec<Deferred>>,
     next_token: AtomicU64,
 }
@@ -474,14 +535,20 @@ impl Server<RtKernel> {
 impl<K: Kernel> Server<K> {
     /// Register `name` with a caller-provided kernel implementation.
     pub fn register_with(kernel: K, name: &str) -> Result<Self, Errno> {
-        kernel.scheme_register(name)?;
+        let provider = kernel.scheme_register_handle(name)?;
         Ok(Self {
             shared: Arc::new(ServerShared {
                 kernel,
+                provider,
                 deferred: SpinLock::new(Vec::new()),
                 next_token: AtomicU64::new(1),
             }),
         })
+    }
+
+    /// The owned `SchemeServer` handle from registration.
+    pub fn provider_handle(&self) -> Handle {
+        self.shared.provider
     }
 
     /// A cloneable handle for completing deferred replies.
@@ -561,6 +628,8 @@ impl<K: Kernel> Dispatcher<K> {
                 packet.packet.umask,
             ),
             root_len: packet.packet.root_len,
+            base_proxy: packet.packet.offset,
+            root_proxy: packet.packet.root_proxy,
             trace_id: packet.packet.trace_id,
         };
         match self.shared.handle(packet.packet, handler, &ctx) {
@@ -606,22 +675,40 @@ impl<K: Kernel> ServerShared<K> {
             Opcode::from_u16(request.opcode).ok_or_else(|| HandlerError::from(Errno::EPROTO))?;
         match opcode {
             Opcode::Open => {
-                let path = core::str::from_utf8(request.path_bytes())
-                    .map_err(|_| HandlerError::from(Errno::EINVAL))?;
                 let flags = OpenFlags::from_wire(request.flags)
                     .map_err(|_| HandlerError::from(Errno::EINVAL))?;
                 let mode = request.mode;
-                match handler.open_with(path, flags, mode, ctx)? {
-                    Opened::File(id) => self
-                        .send_response(ctx.request, request, Reply::ok().cookie(id))
-                        .map_err(HandlerError::from),
+                let path_bytes = if request.buffer_len > 0 {
+                    request_buffer(&request)?
+                } else {
+                    request.path_bytes()
+                };
+                match handler.open_bytes(path_bytes, flags, mode, ctx)? {
+                    Opened::File(id) => {
+                        match self.send_response(ctx.request, request, Reply::ok().cookie(id)) {
+                            Ok(()) => Ok(()),
+                            Err(error) => {
+                                // The client died or the delivery was cancelled. Release the
+                                // provisional description; no client can close it.
+                                let _ = handler.close(id);
+                                Err(HandlerError::from(error))
+                            }
+                        }
+                    }
                     Opened::Attach(handle) => {
                         let attachments = [Attachment {
                             handle: handle.0,
                             rights_mask: 0,
                         }];
-                        self.send_response(ctx.request, request, Reply::ok().attach(&attachments))
-                            .map_err(HandlerError::from)
+                        let result = self.send_response(
+                            ctx.request,
+                            request,
+                            Reply::ok().attach(&attachments),
+                        );
+                        // SEND consumes the server's source handle whether it is delivered or
+                        // cancelled; a failed send must not leak the provider OFD.
+                        let _ = self.kernel.close(handle);
+                        result.map_err(HandlerError::from)
                     }
                 }
             }
@@ -688,6 +775,41 @@ impl<K: Kernel> ServerShared<K> {
                 self.send_response(ctx.request, request, Reply::ok().new_offset(offset))
                     .map_err(HandlerError::from)
             }
+            Opcode::FsNode => {
+                let request_bytes = if request.buffer_len == 0 {
+                    request.data_bytes()
+                } else {
+                    request_buffer(&request)?
+                };
+                let mut empty = [];
+                let response_bytes = if request.response_len == 0 {
+                    &mut empty[..]
+                } else {
+                    response_buffer_mut(&request)?
+                };
+                let out = handler.fsnode_out(request_bytes, response_bytes, ctx)?;
+                if out.written > response_bytes.len() {
+                    return Err(Errno::EPROTO.into());
+                }
+                if let Some(handle) = out.attach {
+                    let attachments = [Attachment {
+                        handle: handle.0,
+                        rights_mask: 0,
+                    }];
+                    let result = self.send_response(
+                        ctx.request,
+                        request,
+                        Reply::ok().len(out.written).attach(&attachments),
+                    );
+                    // SEND clones the attachment into the caller; the server's source handle
+                    // must be consumed whether the reply is delivered or cancelled.
+                    let _ = self.kernel.close(handle);
+                    result.map_err(HandlerError::from)
+                } else {
+                    self.send_response(ctx.request, request, Reply::ok().len(out.written))
+                        .map_err(HandlerError::from)
+                }
+            }
             Opcode::Call => {
                 // A kernel pager request carries its bounded `PagerPacket` in the inline data
                 // area and has no captured client buffer. Normal client CALLs use the capture.
@@ -751,6 +873,11 @@ impl<K: Kernel> ServerShared<K> {
                 response.status = i32::from(error.0);
             }
         }
+        if !reply.attachments.is_empty() && response.opcode == Opcode::Open.as_u16() {
+            // S25: an OPEN that carries an attached OFD marks the reply so the kernel replaces
+            // the provisional description with the installed handle.
+            response.flags |= REPLY_HANDLE;
+        }
         let mut bytes = [0u8; PACKET_SIZE];
         protocol::encode(&response, &mut bytes).map_err(|_| Errno::EPROTO)?;
         if reply.attachments.is_empty() {
@@ -801,7 +928,11 @@ impl<K: Kernel> ServerShared<K> {
         if count == 0 {
             self.send_response(request_handle, request, Reply::ok().len(reply.written))
         } else {
-            self.send_attached_call(request_handle, request, reply)
+            let result = self.send_attached_call(request_handle, request, reply);
+            for attachment in reply.attachments.iter().take(count) {
+                let _ = self.kernel.handle_close(Handle(attachment.handle));
+            }
+            result
         }
     }
 }

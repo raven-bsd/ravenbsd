@@ -40,8 +40,8 @@ fn run() -> Result<(), String> {
     let mut builder = InitfsBuilder::new();
     for entry in initfs.entries() {
         builder
-            .add_file(entry.path, entry.data, entry.mode)
-            .map_err(|error| format!("{}: {error}", entry.path))?;
+            .add_file_bytes(entry.path, entry.data, entry.mode)
+            .map_err(|error| format!("{}: {error}", String::from_utf8_lossy(entry.path)))?;
     }
     builder
         .add_file("/bin/http-fetch", &probe_data, 0o755)
