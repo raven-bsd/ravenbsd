@@ -10,8 +10,33 @@
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
-use raven_proto_fs::{S_IFIFO, S_IFMT, Stat};
+use raven_proto_fs::{Call, CallRequest, FileMapRequest, S_IFIFO, S_IFMT, Stat};
 use raven_vfs_core::{MountId, MountTable};
+
+/// Whether a CALL belongs to the serialized namespace control lane.
+pub(crate) fn is_control_call(bytes: &[u8]) -> Result<bool, Errno> {
+    if FileMapRequest::decode(bytes).is_ok() || raw_append_op(bytes).is_some() {
+        return Ok(false);
+    }
+    let decoded = CallRequest::decode(bytes).map_err(|_| Errno::EPROTO)?;
+    Ok(matches!(
+        decoded.call,
+        Call::Mount { .. } | Call::Umount { .. } | Call::Sync
+    ))
+}
+
+/// Exact V1 fd-status extension header, shared by admission and handler dispatch.
+pub(crate) fn raw_append_op(request: &[u8]) -> Option<u16> {
+    if request.len() != raven_proto_fs::CALL_HEADER_LEN {
+        return None;
+    }
+    let version = u16::from_le_bytes([request[0], request[1]]);
+    if version != raven_proto_fs::VERSION {
+        return None;
+    }
+    let op = u16::from_le_bytes([request[2], request[3]]);
+    matches!(op, 26 | 27).then_some(op)
+}
 
 /// A FIFO open is a kernel pipe end, not a vfsd proxy: the caller gets the attached handle.
 pub(crate) fn is_fifo(stat: Stat) -> bool {

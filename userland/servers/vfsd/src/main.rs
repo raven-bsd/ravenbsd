@@ -69,7 +69,9 @@ mod program {
         dirent_boundary, merge_dir_listing, normalized, parse_mounts,
     };
 
-    use crate::route::{component_prefixes, is_fifo, mount_suffix, parent_bytes, relative_to_root};
+    use crate::route::{
+        component_prefixes, is_fifo, mount_suffix, parent_bytes, raw_append_op, relative_to_root,
+    };
 
     entry!(main);
 
@@ -80,10 +82,6 @@ mod program {
     /// Proxy read/write chunk. The client read size is the upper bound; a 64 KiB chunk removes
     /// the 4 KiB nested-call storm for large file reads without a 64 KiB stack array.
     const PROXY_CHUNK: usize = 64 * 1024;
-    /// V1 FS control op: set the target OFD's append flag from the request flags bit 0.
-    const OP_SET_APPEND: u16 = 26;
-    /// V1 FS control op: report the target OFD's append flag (8-byte status + bool reply).
-    const OP_GET_APPEND: u16 = 27;
     const PAGE: usize = 4096;
     /// Request staging for one control message: the header, two `u16` path lengths and two
     /// maximum-length paths.
@@ -1536,23 +1534,6 @@ mod program {
         }
     }
 
-    /// The V1 FS opcode of a raw control request, when it is one of the fd-status extensions.
-    ///
-    /// The typed `CallRequest` decoder owns the shared opcode space; the two append operations
-    /// are carried as exact V1 headers so a regular-file provider can own `O_APPEND` without a
-    /// separate seek and write.
-    fn raw_append_op(request: &[u8]) -> Option<u16> {
-        if request.len() != CALL_HEADER_LEN {
-            return None;
-        }
-        let version = u16::from_le_bytes([request[0], request[1]]);
-        if version != raven_proto_fs::VERSION {
-            return None;
-        }
-        let op = u16::from_le_bytes([request[2], request[3]]);
-        matches!(op, OP_SET_APPEND | OP_GET_APPEND).then_some(op)
-    }
-
     fn status(response: &mut [u8], result: Result<(), Errno>) -> HandlerResult<usize> {
         let status = match result {
             Ok(()) => 0,
@@ -2195,6 +2176,11 @@ mod program {
                 && let Ok(map) = FileMapRequest::decode(request)
             {
                 return self.mmap_call(file, map.offset, map.len, map.shared(), map.prot);
+            }
+            if raw_append_op(request).is_some() {
+                return self
+                    .forward_raw_file_op(file, request, response)
+                    .map(CallReply::new);
             }
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
             if let Call::Mmap { .. } = decoded.call {
@@ -3062,14 +3048,18 @@ mod program {
         if let Some(lane) = context.lanes.get(&id) {
             return Ok(Arc::clone(lane));
         }
-        let (wake_read, wake_write) = raven_rt::pipe::pipe()?;
+        let (wake_read, wake_write) = raven_rt::pipe::pipe().inspect_err(|error| {
+            println!("vfsd: lane {id} wake pipe: {}", error.description());
+        })?;
         let lane = Arc::new(LaneRuntime {
             queue: Mutex::new(VecDeque::new()),
             wake_read,
             wake_write,
         });
         context.lanes.insert(id, Arc::clone(&lane));
-        let thread = thread::spawn(lane_worker, id as usize, LANE_STACK)?;
+        let thread = thread::spawn(lane_worker, id as usize, LANE_STACK).inspect_err(|error| {
+            println!("vfsd: lane {id} worker: {}", error.description());
+        })?;
         threads.push(thread);
         Ok(lane)
     }
@@ -3128,11 +3118,7 @@ mod program {
             }
             CALL_OPCODE => {
                 let bytes = packet.request_bytes()?;
-                let decoded = CallRequest::decode(bytes).map_err(|_| Errno::EPROTO)?;
-                if matches!(
-                    decoded.call,
-                    Call::Mount { .. } | Call::Umount { .. } | Call::Sync
-                ) {
+                if crate::route::is_control_call(bytes)? {
                     return Ok(Route {
                         lane: CONTROL_LANE,
                         kind: LaneKind::Control,

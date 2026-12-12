@@ -5,6 +5,30 @@
 
 use super::*;
 
+#[test]
+fn managed_map_and_fd_status_calls_reach_the_ofd_lane_not_the_legacy_decoder() {
+    let request = raven_proto_fs::FileMapRequest::new(0, 4096, false, raven_proto_fs::PROT_READ);
+    let mut bytes = [0u8; raven_proto_fs::FILE_MAP_LEN];
+    request.encode(&mut bytes).unwrap();
+    assert_eq!(is_control_call(&bytes), Ok(false));
+    for op in [26u16, 27] {
+        let mut bytes = [0u8; raven_proto_fs::CALL_HEADER_LEN];
+        bytes[..2].copy_from_slice(&raven_proto_fs::VERSION.to_le_bytes());
+        bytes[2..4].copy_from_slice(&op.to_le_bytes());
+        assert_eq!(is_control_call(&bytes), Ok(false));
+    }
+}
+
+#[test]
+fn namespace_controls_and_malformed_requests_keep_their_own_routing() {
+    for call in [Call::Sync, Call::Umount { path: b"/tmp/m" }] {
+        let mut bytes = [0u8; 64];
+        let len = CallRequest::new(call).encode(&mut bytes).unwrap();
+        assert_eq!(is_control_call(&bytes[..len]), Ok(true));
+    }
+    assert_eq!(is_control_call(b"bad"), Err(Errno::EPROTO));
+}
+
 fn table() -> MountTable {
     let mut table = MountTable::new();
     table.mount("/", "initfs:").unwrap();
