@@ -28,6 +28,9 @@ struct FakeFs {
     reserved: Vec<(u32, u64, u64)>,
     unlinked: Vec<u32>,
     inactive: Vec<u32>,
+    sync_calls: usize,
+    fsyncs: Vec<u32>,
+    sync_error: Option<Errno>,
 }
 
 impl FakeFs {
@@ -40,6 +43,9 @@ impl FakeFs {
             reserved: Vec::new(),
             unlinked: Vec::new(),
             inactive: Vec::new(),
+            sync_calls: 0,
+            fsyncs: Vec::new(),
+            sync_error: None,
         }
     }
 
@@ -186,6 +192,19 @@ impl FileSystem for FakeFs {
 
     fn is_read_only(&self) -> bool {
         !self.writable
+    }
+
+    fn sync(&mut self) -> Result<(), Errno> {
+        self.sync_calls += 1;
+        match self.sync_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn fsync(&mut self, ino: u32) -> Result<(), Errno> {
+        self.fsyncs.push(ino);
+        self.sync()
     }
 
     fn fallocate(&mut self, ino: u32, offset: u64, len: u64) -> Result<(), Errno> {
@@ -714,4 +733,95 @@ fn fallocate_requires_a_writable_descriptor() {
         CallResponse::decode(request.op(), &response[..length]).expect("response"),
         CallResponse::Status(-i32::from(Errno::EBADF.0))
     );
+}
+
+fn raw_request(op: u16, flags: u32) -> Vec<u8> {
+    let mut request = vec![0u8; raven_proto_fs::CALL_HEADER_LEN];
+    request[..2].copy_from_slice(&raven_proto_fs::VERSION.to_le_bytes());
+    request[2..4].copy_from_slice(&op.to_le_bytes());
+    request[4..8].copy_from_slice(&flags.to_le_bytes());
+    request
+}
+
+fn raw_call(handler: &mut FsHandler<FakeFs>, file: u64, op: u16, flags: u32) -> (usize, Vec<u8>) {
+    let request = raw_request(op, flags);
+    let mut response = [0u8; 8];
+    let length = handler
+        .call(file, &request, &mut response)
+        .expect("raw call");
+    (length, response[..length].to_vec())
+}
+
+#[test]
+fn append_flag_round_trips_and_owns_the_append_position() {
+    let mut fs = FakeFs::writable();
+    fs.data.clear();
+    let mut handler = FsHandler::new(fs);
+    open(&mut handler, 7, "/file", OpenFlags::WRITE);
+
+    let (length, response) = raw_call(&mut handler, 7, 26, 1);
+    assert_eq!(length, 4);
+    assert_eq!(
+        CallResponse::decode(raven_proto_fs::OP_SYNC, &response).expect("status"),
+        CallResponse::Status(0)
+    );
+    let (length, response) = raw_call(&mut handler, 7, 27, 0);
+    assert_eq!(length, 8);
+    assert_eq!(&response[..4], &0i32.to_le_bytes());
+    assert_eq!(&response[4..], &1u32.to_le_bytes());
+
+    assert_eq!(handler.write(7, 0, b"ab").expect("append write"), 2);
+    assert_eq!(handler.fs.data, b"ab");
+
+    let (_, response) = raw_call(&mut handler, 7, 26, 0);
+    assert_eq!(&response, &0i32.to_le_bytes());
+    let (_, response) = raw_call(&mut handler, 7, 27, 0);
+    assert_eq!(&response[4..], &0u32.to_le_bytes());
+    handler.seek(7, 0, 0).expect("rewind");
+    assert_eq!(handler.write(7, 0, b"c").expect("write"), 1);
+    assert_eq!(handler.fs.data, b"cb");
+}
+
+#[test]
+fn append_status_rejects_reserved_bits() {
+    let mut fs = FakeFs::writable();
+    fs.data.clear();
+    let mut handler = FsHandler::new(fs);
+    open(&mut handler, 7, "/file", OpenFlags::WRITE);
+    let (length, response) = raw_call(&mut handler, 7, 26, 2);
+    assert_eq!(length, 4);
+    assert_eq!(
+        i32::from_le_bytes(response[..4].try_into().expect("status")),
+        -i32::from(Errno::EINVAL.0)
+    );
+}
+
+#[test]
+fn call_sync_flushes_only_the_open_inode_and_reports_failure() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    open(&mut handler, 7, "/file", OpenFlags::WRITE);
+    let request = CallRequest::new(Call::Sync);
+    let mut encoded = [0u8; 32];
+    let encoded_len = request.encode(&mut encoded).expect("encode");
+    let mut response = [0u8; 8];
+    let length = handler
+        .call(7, &encoded[..encoded_len], &mut response)
+        .expect("sync");
+    assert_eq!(
+        CallResponse::decode(request.op(), &response[..length]).expect("status"),
+        CallResponse::Status(0)
+    );
+    assert_eq!(handler.fs.fsyncs, vec![FILE]);
+    assert_eq!(handler.fs.sync_calls, 1);
+
+    handler.fs.sync_error = Some(Errno::EIO);
+    let mut response = [0u8; 8];
+    let length = handler
+        .call(7, &encoded[..encoded_len], &mut response)
+        .expect("sync failure");
+    assert_eq!(
+        CallResponse::decode(request.op(), &response[..length]).expect("status"),
+        CallResponse::Status(-i32::from(Errno::EIO.0))
+    );
+    assert_eq!(handler.fs.fsyncs, vec![FILE, FILE]);
 }

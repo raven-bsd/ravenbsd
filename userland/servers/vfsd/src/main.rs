@@ -52,7 +52,7 @@ mod program {
     use raven_proto_fs::{
         ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
         Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, DirEntry, DirEntryHeader,
-        DirEntryIter, MAX_PATH, OpenFlags, S_IFDIR, S_IFLNK, S_IFMT, Stat, StatFs,
+        DirEntryIter, MAX_PATH, OpenFlags, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
         WIRE_OPEN_DIRECTORY,
     };
     use raven_rt::entry;
@@ -79,6 +79,10 @@ mod program {
     /// Proxy read/write chunk. The client read size is the upper bound; a 64 KiB chunk removes
     /// the 4 KiB nested-call storm for large file reads without a 64 KiB stack array.
     const PROXY_CHUNK: usize = 64 * 1024;
+    /// V1 FS control op: set the target OFD's append flag from the request flags bit 0.
+    const OP_SET_APPEND: u16 = 26;
+    /// V1 FS control op: report the target OFD's append flag (8-byte status + bool reply).
+    const OP_GET_APPEND: u16 = 27;
     const PAGE: usize = 4096;
     /// Request staging for one control message: the header, two `u16` path lengths and two
     /// maximum-length paths.
@@ -149,6 +153,8 @@ mod program {
         /// Stable provider lane for the target scheme.
         lane: u32,
         root_listing: bool,
+        /// The target node is a regular file, so the proxy may stage one requested-length window.
+        regular: bool,
         merged: Option<Vec<u8>>,
         mount_generation: u32,
     }
@@ -259,6 +265,8 @@ mod program {
 
     struct VfsHandler {
         shared: Arc<Shared>,
+        /// Pinned mount-root handles used by global sync, one per provider scheme.
+        sync_roots: BTreeMap<String, Handle>,
         probe: crate::trace::Probe,
         trace: bool,
         /// FIFO attachments are cloned into the client by `SEND`; the source handle is closed
@@ -272,10 +280,19 @@ mod program {
         fn new(shared: Arc<Shared>, trace: bool) -> Self {
             Self {
                 shared,
+                sync_roots: BTreeMap::new(),
                 probe: crate::trace::Probe::server(),
                 trace,
                 pending_closes: Vec::new(),
                 pending_open: None,
+            }
+        }
+
+        /// Drop every pinned sync root; a mount change can retire a provider scheme.
+        fn reset_sync_roots(&mut self) {
+            let client = Client::new();
+            for (_scheme, handle) in core::mem::take(&mut self.sync_roots) {
+                let _ = client.close(handle);
             }
         }
 
@@ -334,6 +351,7 @@ mod program {
         }
 
         fn bump_mounts(&mut self) {
+            self.reset_sync_roots();
             self.shared.bump_mounts();
         }
 
@@ -1069,9 +1087,20 @@ mod program {
         target: Handle,
         offset: Option<u64>,
         buffer: &mut [u8],
+        regular: bool,
     ) -> Result<usize, Errno> {
-        let mut scratch = vec![0u8; PROXY_CHUNK];
-        let result = crate::chunk::copy_chunks(buffer, &mut scratch, |done, chunk| match offset {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let window = if regular {
+            crate::chunk::window_len(buffer.len())
+        } else {
+            PROXY_CHUNK
+        };
+        let mut storage = vec![0u8; window + PAGE];
+        let start = crate::chunk::alignment_offset(storage.as_ptr() as usize);
+        let scratch = &mut storage[start..start + window];
+        let result = crate::chunk::copy_chunks(buffer, scratch, |done, chunk| match offset {
             Some(base) => {
                 let position = base.checked_add(done as u64).ok_or(Errno::EOVERFLOW)?;
                 client.pread(target, position, chunk)
@@ -1091,28 +1120,31 @@ mod program {
         target: Handle,
         offset: Option<u64>,
         buffer: &[u8],
+        regular: bool,
     ) -> Result<usize, Errno> {
-        let mut scratch = vec![0u8; PROXY_CHUNK];
-        let mut done = 0usize;
-        while done < buffer.len() {
-            let capacity = (buffer.len() - done).min(scratch.len());
-            scratch[..capacity].copy_from_slice(&buffer[done..done + capacity]);
-            let written = match offset {
-                Some(base) => {
-                    let position = base.checked_add(done as u64).ok_or(Errno::EOVERFLOW)?;
-                    client.pwrite(target, position, &scratch[..capacity])?
-                }
-                None => client.write(target, 0, &scratch[..capacity])?,
-            };
-            if written > capacity {
-                return Err(Errno::EPROTO);
-            }
-            done += written;
-            if written < capacity {
-                break;
-            }
+        if buffer.is_empty() {
+            return Ok(0);
         }
-        Ok(done)
+        let window = if regular {
+            crate::chunk::window_len(buffer.len())
+        } else {
+            PROXY_CHUNK
+        };
+        let mut storage = vec![0u8; window + PAGE];
+        let start = crate::chunk::alignment_offset(storage.as_ptr() as usize);
+        let scratch = &mut storage[start..start + window];
+        let result = crate::chunk::copy_write_chunks(buffer, scratch, |done, chunk| match offset {
+            Some(base) => {
+                let position = base.checked_add(done as u64).ok_or(Errno::EOVERFLOW)?;
+                client.pwrite(target, position, chunk)
+            }
+            None => client.write(target, 0, chunk),
+        });
+        match result {
+            Ok(count) => Ok(count),
+            Err(crate::chunk::ChunkError::Io(error)) => Err(error),
+            Err(crate::chunk::ChunkError::Overrun) => Err(Errno::EPROTO),
+        }
     }
 
     /// Forward a small control reply through a local buffer.
@@ -1199,6 +1231,36 @@ mod program {
         }
     }
 
+    /// Decode a V1 `Status` reply body and reject a malformed length.
+    fn decode_status(response: &[u8]) -> Result<(), Errno> {
+        let bytes: [u8; 4] = response.try_into().map_err(|_| Errno::EPROTO)?;
+        let status = i32::from_le_bytes(bytes);
+        if status == 0 {
+            Ok(())
+        } else if (-4095..0).contains(&status) {
+            Err(errno_from_status(status))
+        } else {
+            Err(Errno::EPROTO)
+        }
+    }
+
+    /// The V1 FS opcode of a raw control request, when it is one of the fd-status extensions.
+    ///
+    /// The typed `CallRequest` decoder owns the shared opcode space; the two append operations
+    /// are carried as exact V1 headers so a regular-file provider can own `O_APPEND` without a
+    /// separate seek and write.
+    fn raw_append_op(request: &[u8]) -> Option<u16> {
+        if request.len() != CALL_HEADER_LEN {
+            return None;
+        }
+        let version = u16::from_le_bytes([request[0], request[1]]);
+        if version != raven_proto_fs::VERSION {
+            return None;
+        }
+        let op = u16::from_le_bytes([request[2], request[3]]);
+        matches!(op, OP_SET_APPEND | OP_GET_APPEND).then_some(op)
+    }
+
     fn status(response: &mut [u8], result: Result<(), Errno>) -> HandlerResult<usize> {
         let status = match result {
             Ok(()) => 0,
@@ -1283,6 +1345,7 @@ mod program {
             let target_path = format!("{scheme}{suffix}");
             let open_stat =
                 self.check_open(mount_id, suffix.as_bytes(), &ctx.credentials, target_flags)?;
+            let regular = open_stat.is_none_or(|stat| stat.mode & S_IFMT == S_IFREG);
             let client = Client::new();
             if flags.create() {
                 // The backing server applies the original caller's mode and owner at inode
@@ -1329,6 +1392,7 @@ mod program {
                     Proxy {
                         target,
                         root_listing: path == "/",
+                        regular,
                         path,
                         root,
                         lane,
@@ -1352,15 +1416,19 @@ mod program {
             if offset != 0 {
                 return Err(Errno::EINVAL.into());
             }
-            let (target, root) = {
+            let (target, root, regular) = {
                 let opens = self.shared.opens.lock();
                 let entry = opens.get(file).ok_or(Errno::EBADF)?;
-                (entry.file.target, entry.file.root_listing)
+                (
+                    entry.file.target,
+                    entry.file.root_listing,
+                    entry.file.regular,
+                )
             };
             if root {
                 Ok(self.read_root(file, buffer)?)
             } else {
-                Ok(copy_read(&Client::new(), target, None, buffer)?)
+                Ok(copy_read(&Client::new(), target, None, buffer, regular)?)
             }
         }
 
@@ -1416,15 +1484,12 @@ mod program {
             if offset != 0 {
                 return Err(Errno::EINVAL.into());
             }
-            let target = self
-                .shared
-                .opens
-                .lock()
-                .get(file)
-                .ok_or(Errno::EBADF)?
-                .file
-                .target;
-            Ok(copy_write(&Client::new(), target, None, buffer)?)
+            let (target, regular) = {
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
+                (entry.file.target, entry.file.regular)
+            };
+            Ok(copy_write(&Client::new(), target, None, buffer, regular)?)
         }
 
         fn write_with(
@@ -1475,15 +1540,25 @@ mod program {
         }
 
         fn pread(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
-            let (target, root) = {
+            let (target, root, regular) = {
                 let opens = self.shared.opens.lock();
                 let entry = opens.get(file).ok_or(Errno::EBADF)?;
-                (entry.file.target, entry.file.root_listing)
+                (
+                    entry.file.target,
+                    entry.file.root_listing,
+                    entry.file.regular,
+                )
             };
             if root {
                 Ok(self.root_explicit(file, offset, buffer)?)
             } else {
-                Ok(copy_read(&Client::new(), target, Some(offset), buffer)?)
+                Ok(copy_read(
+                    &Client::new(),
+                    target,
+                    Some(offset),
+                    buffer,
+                    regular,
+                )?)
             }
         }
 
@@ -1499,15 +1574,25 @@ mod program {
         }
 
         fn pwrite(&mut self, file: u64, offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
-            let (target, root) = {
+            let (target, root, regular) = {
                 let opens = self.shared.opens.lock();
                 let entry = opens.get(file).ok_or(Errno::EBADF)?;
-                (entry.file.target, entry.file.root_listing)
+                (
+                    entry.file.target,
+                    entry.file.root_listing,
+                    entry.file.regular,
+                )
             };
             if root {
                 return Err(Errno::EISDIR.into());
             }
-            Ok(copy_write(&Client::new(), target, Some(offset), buffer)?)
+            Ok(copy_write(
+                &Client::new(),
+                target,
+                Some(offset),
+                buffer,
+                regular,
+            )?)
         }
 
         fn seek(&mut self, file: u64, offset: i64, whence: u32) -> HandlerResult<u64> {
@@ -1596,6 +1681,11 @@ mod program {
             response: &mut [u8],
             ctx: &Ctx,
         ) -> HandlerResult<CallReply> {
+            if raw_append_op(request).is_some() {
+                return Ok(CallReply::new(
+                    self.forward_raw_file_op(file, request, response)?,
+                ));
+            }
             if let Ok(packet) = PagerPacket::decode(request) {
                 return self.pager_call(packet);
             }
@@ -1627,6 +1717,99 @@ mod program {
             }
         }
 
+        /// Forward one raw fd-status operation to a regular-file provider.
+        ///
+        /// The broker owns no per-fd flags: the provider's open description is the one that
+        /// `DUP` shares and that a write consults, so the operation is forwarded unchanged.
+        fn forward_raw_file_op(
+            &mut self,
+            file: u64,
+            request: &[u8],
+            response: &mut [u8],
+        ) -> HandlerResult<usize> {
+            let (target, regular) = {
+                let opens = self.shared.opens.lock();
+                let entry = opens.get(file).ok_or(Errno::EBADF)?;
+                (entry.file.target, entry.file.regular)
+            };
+            if !regular {
+                return Err(Errno::EOPNOTSUPP.into());
+            }
+            let mut scratch = [0u8; 16];
+            let count = Client::new().call(target, request, &mut scratch)?;
+            if count > response.len() {
+                return Err(Errno::E2BIG.into());
+            }
+            response[..count].copy_from_slice(&scratch[..count]);
+            Ok(count)
+        }
+
+        /// Flush every distinct writable provider once, in stable mount-id order.
+        ///
+        /// A read-only mount is registered by its refused writable open, so it is not a sync
+        /// failure. Non-storage device lanes are skipped by their node type. The first real
+        /// failure is preserved while the remaining providers are still attempted.
+        fn sync_mounts(&mut self) -> Result<(), Errno> {
+            let schemes = {
+                let table = self.shared.table.lock();
+                let mut unique: Vec<String> = Vec::new();
+                for mount in table.mounts() {
+                    if !unique.iter().any(|scheme| scheme == &mount.scheme) {
+                        unique.push(mount.scheme.clone());
+                    }
+                }
+                unique
+            };
+            let client = Client::new();
+            let mut first: Option<Errno> = None;
+            for scheme in schemes {
+                let root = match self.sync_roots.get(&scheme).copied() {
+                    Some(handle) => handle,
+                    None => match client.open(&scheme, READ) {
+                        Ok(handle) => {
+                            if let Ok(stat) = client.fstat(handle)
+                                && stat.mode & S_IFMT != S_IFDIR
+                                && stat.mode & S_IFMT != S_IFREG
+                            {
+                                let _ = client.close(handle);
+                                continue;
+                            }
+                            self.sync_roots.insert(scheme.clone(), handle);
+                            handle
+                        }
+                        Err(Errno::EROFS) => continue,
+                        Err(error) => {
+                            if first.is_none() {
+                                first = Some(error);
+                            }
+                            continue;
+                        }
+                    },
+                };
+                let mut scratch = [0u8; 8];
+                match call_typed_big(&client, root, &CallRequest::new(Call::Sync), &mut scratch) {
+                    Ok(count) => {
+                        if let Err(error) = decode_status(&scratch[..count])
+                            && !matches!(error, Errno::EROFS | Errno::ENOSYS)
+                            && first.is_none()
+                        {
+                            first = Some(error);
+                        }
+                    }
+                    Err(Errno::EROFS | Errno::ENOSYS) => {}
+                    Err(error) => {
+                        if first.is_none() {
+                            first = Some(error);
+                        }
+                    }
+                }
+            }
+            match first {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        }
+
         fn call_checked(
             &mut self,
             file: u64,
@@ -1644,6 +1827,9 @@ mod program {
                     entry.file.root.clone(),
                 )
             };
+            if raw_append_op(request).is_some() {
+                return self.forward_raw_file_op(file, request, response);
+            }
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
             match decoded.call {
                 Call::Mount { path, scheme } => {
@@ -1706,30 +1892,16 @@ mod program {
                     status(response, Ok(()))
                 }
                 Call::Sync => {
-                    let schemes = {
-                        let table = self.shared.table.lock();
-                        table
-                            .mounts()
-                            .map(|mount| mount.scheme.clone())
-                            .collect::<Vec<_>>()
+                    let root_listing = {
+                        let opens = self.shared.opens.lock();
+                        opens.get(file).ok_or(Errno::EBADF)?.file.root_listing
                     };
-                    let client = Client::new();
-                    for scheme in schemes {
-                        if let Ok(root) = client.open(&scheme, READ) {
-                            let mut scratch = [0u8; 64];
-                            match call_typed_big(
-                                &client,
-                                root,
-                                &CallRequest::new(Call::Sync),
-                                &mut scratch,
-                            ) {
-                                Ok(_) | Err(Errno::EROFS) | Err(Errno::ENOSYS) => {}
-                                Err(error) => return Err(error.into()),
-                            }
-                            let _ = client.close(root);
-                        }
+                    if root_listing {
+                        self.sync_mounts()?;
+                        status(response, Ok(()))
+                    } else {
+                        Ok(proxy_call(&Client::new(), target, &decoded, response)?)
                     }
-                    status(response, Ok(()))
                 }
                 Call::Statfs => match proxy_call(&Client::new(), target, &decoded, response) {
                     Ok(written) => Ok(written),

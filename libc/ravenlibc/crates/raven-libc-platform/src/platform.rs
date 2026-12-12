@@ -39,6 +39,11 @@ use crate::path::special::{special_fd, target_fd};
 use crate::stat::StatSource;
 use crate::xlat;
 
+/// V1 FS control op: set the provider open description's append flag from flags bit 0.
+const OP_SET_APPEND: u16 = 26;
+/// V1 FS control op: report the provider open description's append flag.
+const OP_GET_APPEND: u16 = 27;
+
 /// One `utimensat` timestamp update.
 ///
 /// The filesystem protocol carries whole seconds (`SetTime::Set`) or the server clock
@@ -901,7 +906,15 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             }
             FcntlAction::GetFl => {
                 let reference = self.get(fd)?;
-                Ok(i64::from(reference.status()))
+                let status = reference.status();
+                if reference.kind() == OfdKind::File
+                    && let Some(append) = self.get_provider_append(reference.handle())?
+                {
+                    let append = if append { fcntl::O_APPEND as u32 } else { 0 };
+                    let status = (status & !(fcntl::O_APPEND as u32)) | append;
+                    return Ok(i64::from(status));
+                }
+                Ok(i64::from(status))
             }
             FcntlAction::SetFl => {
                 let reference = self.get(fd)?;
@@ -911,6 +924,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 let old = reference.status();
                 let new = (old & !mutable) | requested;
                 reference.set_status(new);
+                if reference.kind() == OfdKind::File {
+                    let _ = self.set_provider_append(
+                        reference.handle(),
+                        requested & fcntl::O_APPEND as u32 != 0,
+                    )?;
+                }
                 Ok(0)
             }
             FcntlAction::GetLk
@@ -1067,6 +1086,67 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     // ----------------------------------------------------------------- read/write
 
+    /// Encode one exact V1 FS header and send it on `handle`.
+    fn raw_fs_call(
+        &self,
+        handle: Handle,
+        op: u16,
+        flags: u32,
+        response: &mut [u8],
+    ) -> Result<usize, Errno> {
+        let mut request = [0u8; raven_proto_fs::CALL_HEADER_LEN];
+        request[..2].copy_from_slice(&raven_proto_fs::VERSION.to_le_bytes());
+        request[2..4].copy_from_slice(&op.to_le_bytes());
+        request[4..8].copy_from_slice(&flags.to_le_bytes());
+        self.backend.call(handle, &request, response)
+    }
+
+    /// Decode an exact four-byte V1 `Status` body.
+    fn decode_raw_status(response: &[u8]) -> Result<(), Errno> {
+        let bytes: [u8; 4] = response.try_into().map_err(|_| Errno::EPROTO)?;
+        let status = i32::from_le_bytes(bytes);
+        if status == 0 {
+            Ok(())
+        } else if (-4095..0).contains(&status) {
+            Err(Errno(u16::try_from(-status).unwrap_or(Errno::EIO.0)))
+        } else {
+            Err(Errno::EPROTO)
+        }
+    }
+
+    /// Move the provider open description's append flag; `Ok(false)` means the provider has no
+    /// fd-status extension and the caller keeps the legacy local description.
+    fn set_provider_append(&self, handle: Handle, append: bool) -> Result<bool, Errno> {
+        let mut response = [0u8; 4];
+        match self.raw_fs_call(handle, OP_SET_APPEND, append as u32, &mut response) {
+            Ok(count) => {
+                Self::decode_raw_status(&response[..count])?;
+                Ok(true)
+            }
+            Err(Errno::ENOSYS | Errno::EOPNOTSUPP) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Read the provider open description's append flag; `Ok(None)` means unsupported.
+    fn get_provider_append(&self, handle: Handle) -> Result<Option<bool>, Errno> {
+        let mut response = [0u8; 8];
+        match self.raw_fs_call(handle, OP_GET_APPEND, 0, &mut response) {
+            Ok(8) => {
+                Self::decode_raw_status(&response[..4])?;
+                let append =
+                    u32::from_le_bytes([response[4], response[5], response[6], response[7]]);
+                Ok(Some(append != 0))
+            }
+            Ok(count) => {
+                Self::decode_raw_status(&response[..count])?;
+                Err(Errno::EPROTO)
+            }
+            Err(Errno::ENOSYS | Errno::EOPNOTSUPP) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// `read`, with the libc access-mode check (never leak the kernel's `EACCES`, A-sys-25).
     pub fn read(&self, fd: i32, buf: &mut [u8]) -> Result<usize, Errno> {
         let reference = self.get(fd)?;
@@ -1192,7 +1272,9 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             // waits here for ring space and loops until every byte is accepted.
             self.write_pipe_blocking(fd, handle, buf)?
         } else {
-            if append {
+            if append && !self.set_provider_append(handle, true)? {
+                // A provider without the fd-status extension keeps the legacy local description;
+                // the position is the provider's current EOF.
                 self.backend.seek(handle, 0, fcntl::SEEK_END as u32)?;
             }
             crate::intr::cancellable(|| {
@@ -1852,11 +1934,28 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         xlat::call_status(call_response.status())
     }
 
-    /// `fsync`/`fdatasync` through the global `OP_SYNC` until PG-21 adds `OP_FSYNC`.
+    /// `fsync`/`fdatasync` on one open description.
+    ///
+    /// The call goes to the descriptor's provider, not the namespace root, so a file is flushed
+    /// without flushing every mounted filesystem. A directory descriptor takes the same path.
     pub fn fsync(&self, fd: i32) -> Result<(), Errno> {
         let reference = self.get(fd)?;
-        let _ = reference;
-        self.root_call(Call::Sync)
+        if matches!(reference.kind(), OfdKind::Pipe) {
+            return Err(Errno::EINVAL);
+        }
+        let handle = reference.handle();
+        drop(reference);
+        let mut request = [0u8; raven_proto_fs::CALL_HEADER_LEN];
+        let length = CallRequest::new(Call::Sync)
+            .encode(&mut request)
+            .map_err(|error| error.errno())?;
+        let mut response = [0u8; 8];
+        let count = self
+            .backend
+            .call(handle, &request[..length], &mut response)?;
+        let decoded = CallResponse::decode(raven_proto_fs::OP_SYNC, &response[..count])
+            .map_err(|error| error.errno())?;
+        xlat::call_status(decoded.status())
     }
 
     /// `sync`.

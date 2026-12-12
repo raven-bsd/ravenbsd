@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Boot namespace for the VF11 progress fixture: only the providers this case needs.
+
+/ initfs:
+/tmp ramfs:
+/ufs ufs:
