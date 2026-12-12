@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# VF11: committed I/O progress. Exact requested lengths and cursor on UFS, a positive prefix
+# from a legacy provider that fails after one window, no provider operation for zero bytes, and
+# the unaligned exact-maximum rejection.
+
+name = "io-progress"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 420
+pre = ["sh tests/fixtures/k55-ufs/build.sh", "sh tests/qtest/fixtures/io-progress/build.sh"]
+initfs = "build/qtest/fixtures/io-progress/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^io-progress: services ok$'
+
+[[expect]]
+regex = '^io-progress: ufs length=0 ok$'
+
+[[expect]]
+regex = '^io-progress: ufs length=1 ok$'
+
+[[expect]]
+regex = '^io-progress: ufs length=4096 ok$'
+
+[[expect]]
+regex = '^io-progress: ufs length=65536 ok$'
+
+[[expect]]
+regex = '^io-progress: ufs length=65537 ok$'
+
+[[expect]]
+regex = '^io-progress: ufs length=4194304 ok$'
+
+[[expect]]
+regex = '^io-progress: cursor ok$'
+
+[[expect]]
+regex = '^io-progress: legacy read prefix=65536 ok$'
+
+[[expect]]
+regex = '^io-progress: legacy write prefix=65536 ok$'
+
+[[expect]]
+regex = '^io-progress: zero bytes no provider op ok$'
+
+[[expect]]
+regex = '^io-progress: unaligned max E2BIG ok$'
+
+[[expect]]
+regex = '^io-progress: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|io-progress: fail'
