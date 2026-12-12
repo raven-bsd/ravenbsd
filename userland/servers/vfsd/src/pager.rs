@@ -144,11 +144,9 @@ impl PagerTable {
 
     /// Record one granted window on a region.
     pub(crate) fn admit(&mut self, object: u32, offset: u64, len: u64) -> Option<()> {
-        let Some(end) = offset.checked_add(len) else {
-            return None;
-        };
+        let end = offset.checked_add(len)?;
         let (region, _) = self.regions.get_mut(&object)?;
-        if !region.windows.iter().any(|window| *window == (offset, end)) {
+        if !region.windows.contains(&(offset, end)) {
             region.windows.push((offset, end));
         }
         Some(())
