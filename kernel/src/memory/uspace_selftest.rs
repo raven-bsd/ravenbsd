@@ -107,6 +107,7 @@ fn futex_identity(space: &mut UserAddressSpace) -> Result<(), u8> {
             readable,
             object.clone(),
             true,
+            None,
         )
         .map_err(|_| 21)?;
     space
@@ -118,6 +119,7 @@ fn futex_identity(space: &mut UserAddressSpace) -> Result<(), u8> {
             readable,
             object.clone(),
             true,
+            None,
         )
         .map_err(|_| 22)?;
     let whole = space
@@ -140,6 +142,7 @@ fn futex_identity(space: &mut UserAddressSpace) -> Result<(), u8> {
             readable,
             object,
             false,
+            None,
         )
         .map_err(|_| 28)?;
     if space

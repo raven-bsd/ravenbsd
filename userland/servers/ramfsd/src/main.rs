@@ -89,6 +89,14 @@ mod program {
             }
         };
         let mut handler = RamfsHandler::with_backend(now_seconds, trace, config.root_mode, fifo);
+        let ctl = match raven_scheme::provider::register(server.provider_handle(), false) {
+            Ok(ctl) => ctl,
+            Err(error) => {
+                raven_rt::eprintln!("ramfsd: provider register: {}", error.description());
+                return 1;
+            }
+        };
+        handler.set_provider_ctl(ctl);
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;

@@ -1030,10 +1030,12 @@ mod program {
         if raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::EXEC, false).is_ok() {
             return Err("executable file map was admitted".to_string());
         }
-        let cow = raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::WRITE, false)
+        let (cow_object, _) = mmap_attach_at(client, read_only, 0, PAGE as u64, false)?;
+        let cow = raven_rt::sys::map_object(cow_object, 0, PAGE, prot::READ | prot::WRITE, false)
             .map_err(|error| alloc::format!("admit private COW: {}", error.description()))?;
         raven_rt::sys::copy_to_mapping(cow, b"X");
         let _ = raven_rt::sys::unmap(Handle::SELF_PROC, cow, PAGE);
+        let _ = raven_rt::sys::handle_close(cow_object);
         let _ = raven_rt::sys::handle_close(read_object);
         let _ = client.close(read_only);
         if read_file(client, path)? != [0x41; 2 * PAGE] {
@@ -1427,45 +1429,19 @@ mod program {
         let _ = client.close(pivot_file);
         let _ = raven_rt::fs::umount("/tmp/pivot-dir");
 
-        // A fault outside every granted window is rejected by the backing, not served from the
-        // wider object. The child inherits the out-of-grant mapping and dies on the read.
+        // A MAP outside every granted window is rejected before a VMA exists; the backing is
+        // never reachable through a wider object.
         let guarded = open(client, "file:/tmp/slow/overlap", READ)?;
         let (guarded_object, _) = mmap_attach_at(client, guarded, 0, PAGE as u64, false)?;
-        let outside = raven_rt::sys::map_object(guarded_object, PAGE, PAGE, prot::READ, false)
-            .map_err(|error| alloc::format!("out-of-grant map: {}", error.description()))?;
-        let mut stack = alloc::vec![0u8; 64usize.saturating_mul(1024)];
-        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len());
-        let child = raven_rt::sys::proc_fork(Handle::SELF_PROC)
-            .map_err(|error| alloc::format!("out-of-grant fork: {}", error.description()))?;
-        let thread = raven_rt::sys::thread_create(
-            child,
-            out_of_grant_child as *const () as usize,
-            top,
-            outside,
-        )
-        .map_err(|error| alloc::format!("out-of-grant thread: {}", error.description()))?;
-        let code = raven_rt::sys::proc_wait(child)
-            .map_err(|error| alloc::format!("out-of-grant wait: {}", error.description()))?;
-        let _ = raven_rt::sys::handle_close(thread);
-        let _ = raven_rt::sys::handle_close(child);
-        drop(stack);
-        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, outside, PAGE);
+        match raven_rt::sys::map_object(guarded_object, PAGE, PAGE, prot::READ, false) {
+            Err(Errno::EINVAL) => {}
+            _ => return Err("out-of-grant map was admitted".to_string()),
+        }
         let _ = raven_rt::sys::handle_close(guarded_object);
         let _ = client.close(guarded);
-        if code == 0 {
-            return Err("out-of-grant fault was served".to_string());
-        }
 
         raven_rt::println!("vfsd: maps/identity ok");
         Ok(())
-    }
-
-    /// Child for the out-of-grant negative row: a successful read exits 0, which the parent
-    /// treats as a failure. The backing denies the page and the fault terminates the child.
-    extern "C" fn out_of_grant_child(address: usize) -> ! {
-        let mut word = [0u8; 8];
-        raven_rt::sys::copy_from_mapping(address, &mut word);
-        raven_rt::sys::exit(0)
     }
 
     /// Inherited-mapping child: read the page after the parent has unmapped its own view.

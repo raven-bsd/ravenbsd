@@ -16,11 +16,16 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 
 use raven_abi::errno::Errno;
+use raven_abi::types::{Handle, Rights};
+use raven_pager::managed::{FILE_FLUSH, FILE_PAGE_IN, FILE_PAGE_OUT, FILE_RELEASE, ManagedPacket};
 use raven_proto_fs::{
-    DT_DIR, DT_REG, FSNODE_FLAG_OFD, FsNode, FsNodeReply, OpenFlags, S_IFDIR, S_IFREG, Stat,
+    DT_DIR, DT_REG, FILE_MAP_LEN, FSNODE_FLAG_OFD, FileMapRequest, FsNode, FsNodeReply, OpenFlags,
+    PROT_EXEC, PROT_MASK, PROT_READ, PROT_WRITE, S_IFDIR, S_IFREG, Stat,
 };
 use raven_rt::entry;
-use raven_scheme::{Ctx, FsNodeOut, Handler, HandlerError, HandlerResult, Opened, Server};
+use raven_scheme::{
+    CallReply, Ctx, FsNodeOut, Handler, HandlerError, HandlerResult, Opened, Server, provider,
+};
 
 entry!(main);
 
@@ -69,7 +74,9 @@ enum Variant {
 struct SlowHandler {
     next: u64,
     files: BTreeMap<u64, FileSpec>,
+    grants: BTreeMap<(u64, u64), FileSpec>,
     variant: Variant,
+    ctl: Handle,
 }
 
 impl SlowHandler {
@@ -77,7 +84,9 @@ impl SlowHandler {
         Self {
             next: 1,
             files: BTreeMap::new(),
+            grants: BTreeMap::new(),
             variant,
+            ctl: Handle::NONE,
         }
     }
 
@@ -305,6 +314,152 @@ impl Handler for SlowHandler {
             .map(|_| ())
             .ok_or(Errno::EBADF.into())
     }
+
+    fn call_with(
+        &mut self,
+        file: u64,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<CallReply> {
+        if file == 0 {
+            if let Ok(packet) = ManagedPacket::decode(request) {
+                return self.managed(packet, ctx);
+            }
+            return Err(Errno::EBADF.into());
+        }
+        if request.len() == FILE_MAP_LEN
+            && let Ok(map) = FileMapRequest::decode(request)
+        {
+            return self.map_grant(file, map);
+        }
+        let _ = (file, response);
+        Err(Errno::ENOSYS.into())
+    }
+}
+
+impl SlowHandler {
+    fn map_grant(&mut self, file: u64, map: FileMapRequest) -> HandlerResult<CallReply> {
+        if self.ctl == Handle::NONE {
+            return Err(Errno::ENOSYS.into());
+        }
+        if map.flags & !raven_proto_fs::MMAP_FLAGS_MASK != 0
+            || map.prot == 0
+            || map.prot & !PROT_MASK != 0
+        {
+            return Err(Errno::EINVAL.into());
+        }
+        if map.prot & PROT_EXEC != 0 {
+            return Err(Errno::EACCES.into());
+        }
+        let spec = *self.files.get(&file).ok_or(Errno::EBADF)?;
+        if spec.reference == 1 {
+            return Err(Errno::ENODEV.into());
+        }
+        if map.len == 0
+            || !map.offset.is_multiple_of(PAGE as u64)
+            || !map.len.is_multiple_of(PAGE as u64)
+            || map.offset.checked_add(map.len).is_none()
+        {
+            return Err(Errno::EINVAL.into());
+        }
+        let shared = map.shared();
+        let max_prot = if shared {
+            PROT_READ
+        } else {
+            PROT_READ | PROT_WRITE
+        };
+        let (grant, _lease) = provider::grant(
+            self.ctl,
+            shared,
+            spec.ino,
+            spec.reference,
+            spec.len,
+            map.offset,
+            map.len,
+            max_prot,
+        )?;
+        self.grants.insert((spec.ino, spec.reference), spec);
+        let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
+        if shared {
+            rights = rights.union(Rights::WRITE);
+        }
+        let mut reply = CallReply::new(0);
+        reply.attach(grant, rights.bits())?;
+        Ok(reply)
+    }
+
+    fn managed(&mut self, packet: ManagedPacket, ctx: &Ctx) -> HandlerResult<CallReply> {
+        let Some(key) = packet.key() else {
+            return Err(Errno::EINVAL.into());
+        };
+        if packet.op == FILE_RELEASE {
+            self.grants.remove(&(key.ino, key.incarnation));
+            return Ok(CallReply::new(0));
+        }
+        let spec = self
+            .grants
+            .get(&(key.ino, key.incarnation))
+            .copied()
+            .or_else(|| {
+                self.files
+                    .values()
+                    .find(|spec| spec.ino == key.ino && spec.reference == key.incarnation)
+                    .copied()
+            })
+            .ok_or(Errno::ESTALE)?;
+        match packet.op {
+            FILE_PAGE_IN => {
+                let offset = packet.page.saturating_mul(PAGE as u64);
+                if offset >= spec.len {
+                    return Err(Errno::ENXIO.into());
+                }
+                let valid = usize::try_from((spec.len - offset).min(PAGE as u64))
+                    .map_err(|_| Errno::EIO)?;
+                let mut buffer = alloc::vec![0u8; valid];
+                fill(spec, offset, &mut buffer)?;
+                provider::page_bytes_in(ctx.request, packet.token, &buffer)?;
+                Ok(CallReply::new(0))
+            }
+            FILE_PAGE_OUT => {
+                let offset = packet.page.saturating_mul(PAGE as u64);
+                if offset >= spec.len {
+                    return Err(Errno::ENXIO.into());
+                }
+                let valid = usize::try_from((spec.len - offset).min(PAGE as u64))
+                    .map_err(|_| Errno::EIO)?;
+                let mut buffer = alloc::vec![0u8; valid];
+                provider::page_bytes_out(ctx.request, packet.token, &mut buffer)?;
+                Ok(CallReply::new(0))
+            }
+            FILE_FLUSH | FILE_RELEASE => Ok(CallReply::new(0)),
+            _ => Err(Errno::EINVAL.into()),
+        }
+    }
+}
+
+fn fill(spec: FileSpec, offset: u64, buffer: &mut [u8]) -> HandlerResult<()> {
+    match spec.pattern {
+        Pattern::Failing => {
+            let _ = raven_rt::sys::nanosleep(FAIL_NS);
+            return Err(Errno::EIO.into());
+        }
+        Pattern::Held => {
+            let _ = raven_rt::sys::nanosleep(HOLD_NS);
+            for (index, byte) in buffer.iter_mut().enumerate() {
+                *byte = u8::try_from(index % 251).unwrap_or(0);
+            }
+        }
+        Pattern::PageBase(base) => {
+            for (index, byte) in buffer.iter_mut().enumerate() {
+                let absolute = offset.saturating_add(index as u64);
+                let page = u8::try_from(absolute / PAGE as u64).unwrap_or(0);
+                *byte = base.wrapping_add(page);
+            }
+        }
+        Pattern::Fixed(value) => buffer.fill(value),
+    }
+    Ok(())
 }
 
 fn main(args: raven_rt::Args) -> i32 {
@@ -320,5 +475,13 @@ fn main(args: raven_rt::Args) -> i32 {
         }
     };
     let mut handler = SlowHandler::new(variant);
+    let ctl = match provider::register(server.provider_handle(), false) {
+        Ok(ctl) => ctl,
+        Err(error) => {
+            raven_rt::eprintln!("slowfs: provider register: {}", error.description());
+            return 1;
+        }
+    };
+    handler.ctl = ctl;
     server.run(&mut handler)
 }

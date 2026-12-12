@@ -48,6 +48,8 @@ pub struct ObjectMapping {
     pub offset: u64,
     /// The object whose frames back this mapping.
     pub object: Arc<MemObject>,
+    /// The exact file grant this mapping was installed from, when managed.
+    pub grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     /// True for a shared mapping; false for a private copy-on-write mapping.
     pub shared: bool,
 }
@@ -894,6 +896,7 @@ impl UserAddressSpace {
         max_prot: u8,
         object: Arc<MemObject>,
         shared: bool,
+        grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     ) -> Result<(), Errno> {
         let object_len = object.len();
         let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
@@ -970,6 +973,7 @@ impl UserAddressSpace {
             len,
             offset,
             object,
+            grant,
             shared,
         });
         self.bump_generation();
@@ -1032,6 +1036,7 @@ impl UserAddressSpace {
             len,
             offset: 0,
             object,
+            grant: None,
             shared: false,
         });
         self.bump_generation();
@@ -1697,6 +1702,7 @@ impl UserAddressSpace {
                 len: segment.len,
                 offset: segment.offset,
                 object: Arc::clone(&segment.object),
+                grant: None,
                 shared: segment.shared,
             });
             segment.object.add_client_ref();
@@ -2094,7 +2100,23 @@ impl UserAddressSpace {
                     }
                     // A write to a private pager page must COW the present frame below.
                 }
-                Some(PageState::Failed) => return Err(FaultError::Errno(Errno::EIO)),
+                Some(PageState::Failed) => {
+                    // A terminal pager failure re-enters the pager service so the arch fault
+                    // handler publishes BUS_OBJ instead of a generic protection fault.
+                    return Err(FaultError::Pager(PagerFault {
+                        object: Arc::downgrade(&mapping.object),
+                        page: object_page,
+                        cr2,
+                        write,
+                        space: u64::from(self.space_id),
+                        mapping: mapping.id,
+                        access: if write {
+                            raven_pager::FaultAccess::Write
+                        } else {
+                            raven_pager::FaultAccess::Read
+                        },
+                    }));
+                }
                 Some(PageState::Absent | PageState::InFlight) | None => {
                     return Err(FaultError::Pager(PagerFault {
                         object: Arc::downgrade(&mapping.object),
@@ -2935,6 +2957,7 @@ impl Clone for ObjectMapping {
             len: self.len,
             offset: self.offset,
             object: Arc::clone(&self.object),
+            grant: self.grant.clone(),
             shared: self.shared,
         }
     }

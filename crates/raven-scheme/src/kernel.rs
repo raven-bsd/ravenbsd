@@ -25,6 +25,15 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Register a scheme name and return the owned `SchemeServer` handle.
+    ///
+    /// The default keeps fake kernels source-compatible; the real kernel returns the handle the
+    /// provider needs for `FILE_BACKING_CTL REGISTER`.
+    fn scheme_register_handle(&self, name: &str) -> Result<Handle, Errno> {
+        self.scheme_register(name)?;
+        Ok(Handle::NONE)
+    }
+
     /// Open a scheme path with S11 open flags.
     fn open(&self, path: &str, flags: u32) -> Result<Handle, Errno> {
         let _ = (path, flags);
@@ -249,6 +258,10 @@ pub struct RtKernel;
 impl Kernel for RtKernel {
     fn scheme_register(&self, name: &str) -> Result<(), Errno> {
         sys::scheme_register(name)
+    }
+
+    fn scheme_register_handle(&self, name: &str) -> Result<Handle, Errno> {
+        sys::scheme_register_handle(name)
     }
 
     fn open(&self, path: &str, flags: u32) -> Result<Handle, Errno> {

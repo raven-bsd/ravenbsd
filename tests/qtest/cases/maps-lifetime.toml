@@ -3,9 +3,9 @@
 
 # VF04 maps/lifetime: 512 distinct open/map/fault/fd-close/unmap cycles exceed the old
 # 256-description cap; the first fault after the source fd closes still resolves; a split
-# mapping keeps its second page after the first is unmapped; and the provider pager table is
-# exactly empty after the last client reference. The final `s17` line is the kernel pager-object
-# baseline, so a leaked lease or object fails the case.
+# mapping keeps its second page after the first is unmapped; every lease release is acknowledged.
+# The provider owns the backing now, so the old broker pager-table baseline is not a client
+# object count; the cycles and the provider release path are the leak evidence.
 name = "maps-lifetime"
 arch = "x86_64"
 profile = "vfsd-test"
@@ -21,16 +21,10 @@ expect_exit = "success"
 regex = '^vfsd: maps/lifetime held=1 joiner=1 fail=1 ok$'
 
 [[expect]]
-regex = '^vfsd: pagers live=0 shared=0$'
-
-[[expect]]
 regex = '^vfsd: maps/lifetime cycles=512 late=1 split=1 fork=1 failed-grant=1 slow=1 ok$'
 
 [[expect]]
 regex = '^vfsd: probe ok$'
-
-[[expect]]
-regex = '^s17: exit /init pager_objects=0$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

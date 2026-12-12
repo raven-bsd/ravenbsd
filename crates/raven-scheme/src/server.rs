@@ -484,6 +484,7 @@ impl<'a> Reply<'a> {
 /// A running scheme server.
 pub struct Server<K: Kernel = RtKernel> {
     kernel: K,
+    provider: Handle,
     deferred: Arc<SpinLock<Vec<Deferred>>>,
     next_token: u64,
 }
@@ -498,12 +499,18 @@ impl Server<RtKernel> {
 impl<K: Kernel> Server<K> {
     /// Register `name` with a caller-provided kernel implementation.
     pub fn register_with(kernel: K, name: &str) -> Result<Self, Errno> {
-        kernel.scheme_register(name)?;
+        let provider = kernel.scheme_register_handle(name)?;
         Ok(Self {
             kernel,
+            provider,
             deferred: Arc::new(SpinLock::new(Vec::new())),
             next_token: 1,
         })
+    }
+
+    /// The owned `SchemeServer` handle from registration.
+    pub fn provider_handle(&self) -> Handle {
+        self.provider
     }
 
     /// A cloneable handle for completing deferred replies.

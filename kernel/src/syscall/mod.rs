@@ -19,6 +19,7 @@ pub mod dtrace;
 pub mod duplex;
 pub mod event;
 pub mod exec;
+pub mod file_backing;
 pub mod futex;
 pub mod handle_xfer;
 /// Scheme IPC (`0x60..0x69`) is shared by x86-64 and aarch64.
@@ -377,6 +378,10 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     // DMA1-R01: raw 0x77 DMA_SYNC (contract C22) before the enum dispatch.
     if number == raven_abi::syscall::DMA_SYNC {
         return crate::driver::dma_sync(frame);
+    }
+    // R06: raw 0x101 provider-owned file backing control (reserved `0x100..` pager range).
+    if number == file_backing::FILE_BACKING_CTL {
+        return file_backing::dispatch(frame);
     }
     // R06: raw 0x100 pager release descriptor (reserved `0x100..` pager range).
     if number == memory_ctl::PAGER_DESCRIBE {

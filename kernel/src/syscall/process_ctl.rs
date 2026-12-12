@@ -1221,6 +1221,7 @@ fn read_exec_image(
             (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u8,
             Arc::clone(&object),
             true,
+            None,
         )?;
         vaddr
     };

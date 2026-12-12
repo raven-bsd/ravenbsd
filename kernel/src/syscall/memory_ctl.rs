@@ -89,6 +89,7 @@ enum MappedObject {
     Anonymous,
     Initfs,
     MemObject(Arc<MemObject>),
+    Grant(Arc<crate::syscall::file_backing::FileMapGrant>),
     Mmio(Arc<MmioRegion>),
     BootBlob(Arc<MemObject>),
     Dma(Arc<DmaBuffer>),
@@ -307,7 +308,11 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
 
     if file_replace
         && (!Arc::ptr_eq(&caller, &target)
-            || !matches!(&object, MappedObject::MemObject(object) if object.is_paged()))
+            || !match &object {
+                MappedObject::MemObject(object) => object.is_paged(),
+                MappedObject::Grant(_) => true,
+                _ => false,
+            })
     {
         // Only the caller's own paged file grant can be replaced atomically in this cut. An
         // arbitrary memobj, a boot blob, a device or another process's address space is not a
@@ -409,33 +414,44 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             .ok_or(Errno::ENOMEM)?
     };
 
-    let mapped =
-        if injected_install {
-            Err(Errno::ENOMEM)
-        } else {
-            match object {
-                MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
-                MappedObject::Initfs => {
-                    address_space.map_initfs(vaddr, len, offset, protection, max_prot)
-                }
-                MappedObject::MemObject(object) => address_space
-                    .map_memobj(vaddr, len, offset, protection, max_prot, object, shared),
-                MappedObject::Mmio(region) => match region.phys().checked_add(offset) {
-                    Some(physical) => {
-                        let writable = protection & (prot::WRITE as u8) != 0;
-                        address_space.map_mmio(vaddr, len, physical, writable)
-                    }
-                    None => Err(Errno::EINVAL),
-                },
-                MappedObject::BootBlob(object) => address_space
-                    .map_memobj(vaddr, len, offset, protection, max_prot, object, false),
-                MappedObject::Dma(buffer) => {
-                    let non_cacheable = buffer.flags() & crate::driver::DMA_FLAG_NON_CACHEABLE != 0;
-                    let writable = protection & (prot::WRITE as u8) != 0;
-                    address_space.map_dma(vaddr, len, offset, writable, non_cacheable, buffer)
-                }
+    let mapped = if injected_install {
+        Err(Errno::ENOMEM)
+    } else {
+        match object {
+            MappedObject::Anonymous => address_space.map_anonymous(vaddr, len, protection),
+            MappedObject::Initfs => {
+                address_space.map_initfs(vaddr, len, offset, protection, max_prot)
             }
-        };
+            MappedObject::MemObject(object) => address_space.map_memobj(
+                vaddr, len, offset, protection, max_prot, object, shared, None,
+            ),
+            MappedObject::Grant(grant) => address_space.map_memobj(
+                vaddr,
+                len,
+                offset,
+                protection,
+                max_prot,
+                Arc::clone(grant.backing.object()),
+                shared,
+                Some(grant),
+            ),
+            MappedObject::Mmio(region) => match region.phys().checked_add(offset) {
+                Some(physical) => {
+                    let writable = protection & (prot::WRITE as u8) != 0;
+                    address_space.map_mmio(vaddr, len, physical, writable)
+                }
+                None => Err(Errno::EINVAL),
+            },
+            MappedObject::BootBlob(object) => address_space.map_memobj(
+                vaddr, len, offset, protection, max_prot, object, false, None,
+            ),
+            MappedObject::Dma(buffer) => {
+                let non_cacheable = buffer.flags() & crate::driver::DMA_FLAG_NON_CACHEABLE != 0;
+                let writable = protection & (prot::WRITE as u8) != 0;
+                address_space.map_dma(vaddr, len, offset, writable, non_cacheable, buffer)
+            }
+        }
+    };
     if let Err(error) = mapped {
         if file_replace {
             // The new install failed and rolled its own partial VMA back; put the old file
@@ -754,6 +770,7 @@ fn resolve_object(
         enum Kind {
             Initfs,
             Memory,
+            Grant,
             Mmio,
             Blob,
             Dma,
@@ -763,6 +780,7 @@ fn resolve_object(
             match handles.get(handle, Rights::NONE) {
                 Ok(Object::MemObjectInitfs) => Kind::Initfs,
                 Ok(Object::Memory(_)) => Kind::Memory,
+                Ok(Object::FileMapGrant(_)) => Kind::Grant,
                 Ok(Object::MmioRegion(_)) => Kind::Mmio,
                 Ok(Object::BootBlob(_)) => Kind::Blob,
                 Ok(Object::DmaBuffer(_)) => Kind::Dma,
@@ -771,6 +789,12 @@ fn resolve_object(
             }
         };
         match kind {
+            Kind::Grant => {
+                let grant = crate::syscall::file_backing::resolve_grant(
+                    caller, handle, offset, len, shared, protection,
+                )?;
+                Ok((MappedObject::Grant(grant.clone()), grant.max_prot as u8))
+            }
             Kind::Initfs => {
                 // A transferred initfs handle keeps the strict well-known-handle rules: the
                 // backing stays `Backing::Initfs`, so `protect` cannot make the physical pages

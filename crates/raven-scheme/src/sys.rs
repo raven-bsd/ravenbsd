@@ -102,7 +102,11 @@ fn checked(value: isize) -> Result<usize, Errno> {
 }
 
 pub(crate) fn scheme_register(name: &str) -> Result<(), Errno> {
-    checked(syscall6(
+    scheme_register_handle(name).map(|_| ())
+}
+
+pub(crate) fn scheme_register_handle(name: &str) -> Result<Handle, Errno> {
+    let value = checked(syscall6(
         Syscall::SCHEME_REGISTER as usize,
         name.as_ptr() as usize,
         name.len(),
@@ -110,8 +114,8 @@ pub(crate) fn scheme_register(name: &str) -> Result<(), Errno> {
         0,
         0,
         0,
-    ))
-    .map(|_| ())
+    ))?;
+    u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL)
 }
 
 /// The creation mode a mode-less caller supplies for a create.

@@ -16,14 +16,21 @@ mod program {
     use alloc::vec::Vec;
 
     use raven_abi::errno::Errno;
-    use raven_abi::types::prot;
+    use raven_abi::types::{Handle, Rights, prot};
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
+    use raven_pager::managed::{
+        FILE_FLUSH, FILE_PAGE_IN, FILE_PAGE_OUT, FILE_RELEASE, ManagedPacket,
+    };
     use raven_proto_fs::{
-        ACCESS_EXEC, Call, CallRequest, CallResponse, DT_LNK, EXPECT_MISSING, FSNODE_FLAG_LINK,
-        FSNODE_FLAG_OFD, FsNode, FsNodeReply, OpenFlags, S_IFDIR, S_IFLNK, S_IFMT, Stat, StatFs,
+        ACCESS_EXEC, Call, CallRequest, CallResponse, DT_LNK, EXPECT_MISSING, FILE_MAP_LEN,
+        FSNODE_FLAG_LINK, FSNODE_FLAG_OFD, FileMapRequest, FsNode, FsNodeReply, OpenFlags,
+        PROT_EXEC, PROT_MASK, PROT_READ, PROT_WRITE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat,
+        StatFs,
     };
     use raven_rt::entry;
-    use raven_scheme::{Ctx, FsNodeOut, Handler, HandlerResult, OpenTable, Opened, Server};
+    use raven_scheme::{
+        CallReply, Ctx, FsNodeOut, Handler, HandlerResult, OpenTable, Opened, Server, provider,
+    };
 
     entry!(main);
 
@@ -31,6 +38,8 @@ mod program {
     const OPEN_OPCODE: u16 = 1;
     /// Aggregate open-file-description budget.
     const MAX_OPEN_FILES: usize = 256;
+    /// Managed page size.
+    const PAGE: u64 = 4096;
 
     struct OpenState {
         node: NodeRef,
@@ -40,6 +49,8 @@ mod program {
         model: Model,
         opens: OpenTable<OpenState>,
         pending: Option<(u64, String)>,
+        /// Owner-only provider control from `FILE_BACKING_CTL REGISTER`.
+        ctl: Handle,
     }
 
     impl InitfsHandler {
@@ -392,6 +403,117 @@ mod program {
                 _ => status(response, Errno::EROFS),
             }
         }
+
+        fn call_with(
+            &mut self,
+            file: u64,
+            request: &[u8],
+            response: &mut [u8],
+            ctx: &Ctx,
+        ) -> HandlerResult<CallReply> {
+            if file == 0 {
+                if let Ok(packet) = ManagedPacket::decode(request) {
+                    return self.managed(packet, ctx);
+                }
+                return Err(Errno::EBADF.into());
+            }
+            if request.len() == FILE_MAP_LEN
+                && let Ok(map) = FileMapRequest::decode(request)
+            {
+                return self.map_grant(file, map);
+            }
+            let written = self.call(file, request, response)?;
+            Ok(CallReply::new(written))
+        }
+    }
+
+    impl InitfsHandler {
+        /// Turn one client `OP_FILE_MAP` into a provider grant for the exact requested window.
+        fn map_grant(&self, file: u64, map: FileMapRequest) -> HandlerResult<CallReply> {
+            if self.ctl == Handle::NONE {
+                return Err(Errno::ENOSYS.into());
+            }
+            if map.flags & !raven_proto_fs::MMAP_FLAGS_MASK != 0
+                || map.prot == 0
+                || map.prot & !PROT_MASK != 0
+            {
+                return Err(Errno::EINVAL.into());
+            }
+            if map.prot & PROT_EXEC != 0 {
+                return Err(Errno::EACCES.into());
+            }
+            let node = self.opens.get(file).ok_or(Errno::EBADF)?.file.node;
+            let NodeRef::File(index) = node else {
+                return Err(Errno::ENODEV.into());
+            };
+            if map.len == 0
+                || !map.offset.is_multiple_of(PAGE)
+                || !map.len.is_multiple_of(PAGE)
+                || map.offset.checked_add(map.len).is_none()
+            {
+                return Err(Errno::EINVAL.into());
+            }
+            let stat = self.model.stat(node)?;
+            if stat.mode & S_IFMT != S_IFREG {
+                return Err(Errno::ENODEV.into());
+            }
+            let shared = map.shared();
+            if shared && map.prot & PROT_WRITE != 0 {
+                return Err(Errno::EACCES.into());
+            }
+            let max_prot = if shared {
+                PROT_READ
+            } else {
+                PROT_READ | PROT_WRITE
+            };
+            let (grant, _lease) = provider::grant(
+                self.ctl,
+                shared,
+                index as u64,
+                1,
+                stat.size,
+                map.offset,
+                map.len,
+                max_prot,
+            )?;
+            let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
+            if shared && map.prot & PROT_WRITE != 0 {
+                rights = rights.union(Rights::WRITE);
+            }
+            let mut reply = CallReply::new(0);
+            reply.attach(grant, rights.bits())?;
+            Ok(reply)
+        }
+
+        /// Service one provider-owned page operation. Initfs is immutable and read-only.
+        fn managed(&self, packet: ManagedPacket, ctx: &Ctx) -> HandlerResult<CallReply> {
+            let Some(key) = packet.key() else {
+                return Err(Errno::EINVAL.into());
+            };
+            let index = usize::try_from(key.ino).map_err(|_| Errno::EINVAL)?;
+            let node = NodeRef::File(index);
+            match packet.op {
+                FILE_PAGE_IN => {
+                    let offset = packet.page.saturating_mul(PAGE);
+                    let stat = self.model.stat(node)?;
+                    if offset >= stat.size {
+                        return Err(Errno::ENXIO.into());
+                    }
+                    let valid =
+                        usize::try_from((stat.size - offset).min(PAGE)).map_err(|_| Errno::EIO)?;
+                    let mut buffer = alloc::vec![0u8; valid];
+                    let read = read_node(&self.model, node, offset, &mut buffer)?;
+                    if read != valid {
+                        return Err(Errno::EIO.into());
+                    }
+                    provider::page_bytes_in(ctx.request, packet.token, &buffer)?;
+                    Ok(CallReply::new(0))
+                }
+                FILE_PAGE_OUT => Err(Errno::EROFS.into()),
+                FILE_FLUSH | FILE_RELEASE => Ok(CallReply::new(0)),
+                _ => Err(Errno::EINVAL.into()),
+            }
+        }
     }
 
     /// Read one node, mapping a file's verified subrange for the copy.
@@ -480,10 +602,18 @@ mod program {
             }
         };
         log_started("initfsd");
+        let ctl = match raven_scheme::provider::register(server.provider_handle(), true) {
+            Ok(ctl) => ctl,
+            Err(error) => {
+                raven_rt::eprintln!("initfsd: provider register: {}", error.description());
+                return 1;
+            }
+        };
         let mut handler = InitfsHandler {
             model,
             opens: OpenTable::new(),
             pending: None,
+            ctl,
         };
         loop {
             let Some(packet) = server.poll(None) else {

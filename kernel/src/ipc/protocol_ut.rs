@@ -387,6 +387,7 @@ fn c14_kinds_are_exactly_the_declared_transferable_set() {
             kind,
             ObjectKind::MemObject
                 | ObjectKind::MemObjectInitfs
+                | ObjectKind::FileMapGrant
                 | ObjectKind::SchemeFile
                 | ObjectKind::SchemeServer
                 | ObjectKind::RootDevice
@@ -408,6 +409,7 @@ fn c14_kinds_are_exactly_the_declared_transferable_set() {
         ObjectKind::Thread,
         ObjectKind::EventQueue,
         ObjectKind::MountControl,
+        ObjectKind::ProviderCtl,
     ] {
         assert!(!transferable(kind), "{kind:?} must not be transferable");
     }

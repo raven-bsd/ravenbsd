@@ -132,6 +132,8 @@ fn clone_for_copy(object: &Object) -> Result<Object, Errno> {
     match object {
         Object::Process(process) => Ok(Object::Process(Arc::clone(process))),
         Object::Memory(memory) => Ok(Object::Memory(Arc::clone(memory))),
+        Object::ProviderCtl(ctl) => Ok(Object::ProviderCtl(Arc::clone(ctl))),
+        Object::FileMapGrant(grant) => Ok(Object::FileMapGrant(Arc::clone(grant))),
         Object::Timer(timer) => Ok(Object::Timer(Arc::clone(timer))),
         Object::UserEvent(event) => Ok(Object::UserEvent(Arc::clone(event))),
         Object::RootDevice => Ok(Object::RootDevice),
@@ -157,6 +159,8 @@ const fn object_kind(object: &Object) -> ObjectKind {
         Object::Process(_) => ObjectKind::Process,
         Object::MemObjectInitfs => ObjectKind::MemObjectInitfs,
         Object::Memory(_) => ObjectKind::MemObject,
+        Object::ProviderCtl(_) => ObjectKind::ProviderCtl,
+        Object::FileMapGrant(_) => ObjectKind::FileMapGrant,
         Object::Namespace => ObjectKind::Namespace,
         Object::Thread(_) => ObjectKind::Thread,
         Object::EventQueue(_) => ObjectKind::EventQueue,
@@ -194,6 +198,7 @@ pub fn clone_transferable(
     let object = match entry {
         Object::MemObjectInitfs => Object::MemObjectInitfs,
         Object::Memory(object) => Object::Memory(Arc::clone(object)),
+        Object::FileMapGrant(object) => Object::FileMapGrant(Arc::clone(object)),
         Object::Timer(object) => Object::Timer(Arc::clone(object)),
         Object::UserEvent(object) => Object::UserEvent(Arc::clone(object)),
         Object::RootDevice => Object::RootDevice,

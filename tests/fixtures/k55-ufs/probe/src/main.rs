@@ -343,6 +343,7 @@ mod program {
             .map_err(|error| format!("mmap msync: {}", error.description()))?;
         raven_rt::sys::unmap(Handle::SELF_PROC, address, 8192)
             .map_err(|error| format!("mmap unmap: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(object);
         let _ = client.close(handle);
         let contents =
             fs::read_to_vec(path).map_err(|error| format!("mmap read: {}", error.description()))?;

@@ -13,7 +13,7 @@ profile = "fsd-ufs-test"
 timeout_secs = 300
 pre = ["sh tests/fixtures/vfs/build.sh"]
 boot_cmdline = "console=ttyAMA0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]

@@ -405,6 +405,21 @@ impl PagerObject {
         Ok(())
     }
 
+    /// Abandon an in-flight PageIn after the initiating client died.
+    ///
+    /// The page is needed by other waiters; clearing the in-flight state lets them issue a new
+    /// request instead of observing a terminal failure. Returns true when a request was abandoned.
+    pub fn abandon_page_in(&mut self, page: usize) -> bool {
+        let Some(record) = self.record_mut(page) else {
+            return false;
+        };
+        if record.state != PageState::InFlight {
+            return false;
+        }
+        record.state = PageState::Absent;
+        true
+    }
+
     /// Fail a page; every waiter will observe `Failed` and report `EIO`.
     pub fn fail(&mut self, page: usize) -> bool {
         if !matches!(

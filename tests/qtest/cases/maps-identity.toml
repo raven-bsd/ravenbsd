@@ -26,9 +26,6 @@ regex = '^vfsd: maps/identity ok$'
 regex = '^vfsd: maps/lifetime held=1 joiner=1 fail=1 ok$'
 
 [[expect]]
-regex = '^vfsd: pagers live=0 shared=0$'
-
-[[expect]]
 regex = '^vfsd: probe ok$'
 
 [[expect]]

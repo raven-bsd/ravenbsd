@@ -314,7 +314,7 @@ fn terminal_page_in(initfs: &Initfs<'_>, stats: Handle) {
         Ok(counters) => counters,
         Err(_) => fail("terminal stats before"),
     };
-    if spawn_fault(initfs, "pager:fault") != -11 {
+    if spawn_fault(initfs, "pager:fault") != -10 {
         fail("terminal fault exit");
     }
     let after_first = match query_stats(stats) {
@@ -325,7 +325,7 @@ fn terminal_page_in(initfs: &Initfs<'_>, stats: Handle) {
         fail("terminal pagein count");
     }
     // The second fault sees the terminal Failed state: EIO, no new PageIn and no sleep.
-    if spawn_fault(initfs, "pager:fault") != -11 {
+    if spawn_fault(initfs, "pager:fault") != -10 {
         fail("late fault exit");
     }
     let after_second = match query_stats(stats) {

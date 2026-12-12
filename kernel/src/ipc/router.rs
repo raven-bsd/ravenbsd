@@ -982,6 +982,48 @@ pub fn pager_call_key(
     Ok(status)
 }
 
+/// Send one kernel managed page request to the provider and wait for the reply.
+///
+/// The provider is the page owner registered by `FILE_BACKING_CTL`; the packet carries the exact
+/// `{provider, ino, incarnation, backing, seq, page, token}` identity. The request is tagged with
+/// the backing object and page so `FILE_BACKING_CTL/PAGE_BYTES` can stage the exact body under the
+/// live request, and a failure or cancellation discards it.
+pub fn managed_call_key(
+    client: &Arc<Process>,
+    server: Arc<Process>,
+    packet: raven_pager::managed::ManagedPacket,
+    object: Arc<MemObject>,
+    page: u64,
+    size: u64,
+) -> Result<i32, Errno> {
+    let mut bytes = [0u8; raven_pager::managed::MANAGED_SIZE];
+    let length = packet.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
+    let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), 0);
+    scheme.trace_id = current_trace_id();
+    scheme.data_len = u32::try_from(length).map_err(|_| Errno::EINVAL)?;
+    let target = scheme.data.get_mut(..length).ok_or(Errno::EINVAL)?;
+    let source = bytes.get(..length).ok_or(Errno::EINVAL)?;
+    target.copy_from_slice(source);
+    let request = PendingRequest::new(
+        Arc::clone(client),
+        server,
+        None,
+        Opcode::Call,
+        scheme,
+        RequestBuffers::default(),
+    );
+    *request.managed.lock() = Some(crate::syscall::file_backing::ManagedPageRequest {
+        object,
+        page,
+        token: packet.token,
+        op: packet.op,
+        size,
+    });
+    submit(&request)?;
+    let (status, _) = wait(client, &request)?;
+    Ok(status)
+}
+
 /// Receive the next request packet; returns a server-side request handle.
 pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result<Handle, Errno> {
     if capacity < PACKET_SIZE as u64 {

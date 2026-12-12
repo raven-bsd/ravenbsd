@@ -17,6 +17,7 @@ testing = []
 [dependencies]
 raven-abi = { path = "../raven-abi" }
 raven-ipc = { path = "../raven-ipc" }
+raven-pager = { path = "../raven-pager" }
 raven-proto-fs = { path = "../raven-proto-fs" }
 
 [[example]]

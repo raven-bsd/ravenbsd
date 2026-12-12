@@ -29,6 +29,7 @@ pub mod client;
 pub mod kernel;
 pub mod namespace;
 pub mod ofd;
+pub mod provider;
 pub mod server;
 pub mod service;
 pub mod sync;

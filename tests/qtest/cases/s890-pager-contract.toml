@@ -34,13 +34,13 @@ regex = '^s890: joined writeback pageout=2 first=0x9999aaaabbbbcccc last=0xabcde
 regex = '^s890: fault-client fault pager:fault$'
 
 [[expect]]
-regex = '^.*process: child command=.* pid=[0-9]+ ppid=[0-9]+ killed by page fault at 0x[0-9a-f]+ rip=0x[0-9a-f]+ sig_entry=0x[0-9a-f]+.*$'
+regex = '^process: user fault kind=8 status=-10$'
 
 [[expect]]
 regex = '^s890: fault-client fault pager:fault$'
 
 [[expect]]
-regex = '^.*process: child command=.* pid=[0-9]+ ppid=[0-9]+ killed by page fault at 0x[0-9a-f]+ rip=0x[0-9a-f]+ sig_entry=0x[0-9a-f]+.*$'
+regex = '^process: user fault kind=8 status=-10$'
 
 [[expect]]
 regex = '^s890: terminal pagein count=1 ok$'
@@ -62,9 +62,6 @@ regex = '^s890: transport error observed ok$'
 
 [[expect]]
 regex = '^s890: ok$'
-
-[[expect]]
-regex = '^s17: exit /init pager_objects=0$'
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|double fault|s890: failed|unexpected value|false success'

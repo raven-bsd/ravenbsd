@@ -59,6 +59,10 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
                 && map(process, cr2, write, object_id, page, space, mapping, access)
             {
                 true
+            } else if object.page_state(page) == Some(raven_pager::PageState::Absent) {
+                // The initiating client died and abandoned its request; retry this fault so
+                // the surviving joiner issues the next PageIn instead of observing a fault.
+                true
             } else {
                 note_fault_kind(FAULT_PAGE_BUS_OBJ);
                 false
@@ -71,9 +75,29 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             let Some(server) = object.pager_process() else {
                 return false;
             };
-            let key = object.pager_handle();
-            drop(object);
-            let result = crate::ipc::router::pager_call_key(process, server, key, page, PAGE_IN);
+            let managed = object.managed();
+            let size = object.content_size();
+            let result = if let Some(managed) = managed {
+                let packet = raven_pager::managed::ManagedPacket::page_in(
+                    managed.key,
+                    managed.backing,
+                    managed.seq,
+                    page,
+                    managed.lease,
+                );
+                crate::ipc::router::managed_call_key(
+                    process,
+                    server,
+                    packet,
+                    Arc::clone(&object),
+                    page,
+                    size,
+                )
+            } else {
+                let key = object.pager_handle();
+                drop(object);
+                crate::ipc::router::pager_call_key(process, server, key, page, PAGE_IN)
+            };
             let Some(object) = object_ref.upgrade() else {
                 return false;
             };
@@ -82,6 +106,11 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
                     map(process, cr2, write, object_id, page, space, mapping, access)
                 }
                 Ok(status) => {
+                    let dying = *process.state.lock() != crate::process::ProcessState::Running;
+                    if dying {
+                        object.abandon_page_in(page);
+                        return false;
+                    }
                     note_fault_kind(if status == i32::from(raven_abi::errno::Errno::ENXIO.0) {
                         FAULT_PAGE_BUS_ADDR
                     } else {
@@ -90,9 +119,16 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
                     object.fail_page(page);
                     false
                 }
-                Err(_) => {
-                    note_fault_kind(FAULT_PAGE_BUS_OBJ);
-                    object.fail_page(page);
+                Err(error) => {
+                    // A cancelled client request is not a provider failure. Keep the page
+                    // available for surviving waiters; a terminal transport error is.
+                    let dying = *process.state.lock() != crate::process::ProcessState::Running;
+                    if dying || matches!(error, Errno::EINTR | Errno::ESRCH) {
+                        object.abandon_page_in(page);
+                    } else {
+                        note_fault_kind(FAULT_PAGE_BUS_OBJ);
+                        object.fail_page(page);
+                    }
                     false
                 }
             }
@@ -146,8 +182,29 @@ pub fn page_out(process: &Arc<Process>, object: &Arc<MemObject>, page: u64) -> R
         PageOut::Clean => Ok(()),
         PageOut::Wait => object.wait_page_out(page),
         PageOut::Send(generation) => {
-            let result =
-                crate::ipc::router::pager_call(process, object, page, raven_pager::PAGE_OUT);
+            let result = if let Some(managed) = object.managed() {
+                let Some(server) = object.pager_process() else {
+                    object.page_out_fail(page, generation);
+                    return Err(Errno::EIO);
+                };
+                let packet = raven_pager::managed::ManagedPacket::page_out(
+                    managed.key,
+                    managed.backing,
+                    managed.seq,
+                    page,
+                    managed.lease,
+                );
+                crate::ipc::router::managed_call_key(
+                    process,
+                    server,
+                    packet,
+                    Arc::clone(object),
+                    page,
+                    object.content_size(),
+                )
+            } else {
+                crate::ipc::router::pager_call(process, object, page, raven_pager::PAGE_OUT)
+            };
             match result {
                 Ok(0) => {
                     object.page_out_done(page, generation);

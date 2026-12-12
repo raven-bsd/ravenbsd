@@ -12,16 +12,18 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
-use raven_abi::types::Handle;
+use raven_abi::types::{Handle, Rights};
+use raven_pager::managed::{FILE_FLUSH, FILE_PAGE_IN, FILE_PAGE_OUT, FILE_RELEASE, ManagedPacket};
 use raven_proto_fs::{
     ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials, DT_BLK,
-    DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, EXPECT_MISSING, FSNODE_FLAG_LINK,
-    FSNODE_FLAG_OFD, FsNode, FsNodeReply, OpenFlags, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK,
-    S_IFMT, S_IFSOCK, SetTime, Stat, StatFs, StatVfs,
+    DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, EXPECT_MISSING, FILE_MAP_LEN,
+    FSNODE_FLAG_LINK, FSNODE_FLAG_OFD, FileMapRequest, FsNode, FsNodeReply, OpenFlags, PROT_EXEC,
+    PROT_MASK, PROT_READ, PROT_WRITE, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG,
+    S_IFSOCK, SetTime, Stat, StatFs, StatVfs,
 };
 use raven_ramfs_core::{Limits, ROOT_INO, Ramfs, SpecialKind};
 use raven_scheme::{
-    CallReply, Ctx, FsNodeOut, Handler, HandlerError, HandlerResult, OpenTable, Opened,
+    CallReply, Ctx, FsNodeOut, Handler, HandlerError, HandlerResult, OpenTable, Opened, provider,
 };
 
 use crate::fifo::{FifoBackend, Fifos, NoFifo};
@@ -34,6 +36,9 @@ use crate::fifo::{FifoBackend, Fifos, NoFifo};
 /// `maxfiles` and Linux `sysctl_nr_open`; the old 256 constant refused valid opens before the
 /// caller's limit.
 pub const MAX_OPEN_FILES: usize = 65_536;
+
+/// Managed page size.
+const PAGE: u64 = 4096;
 
 fn head(bytes: &[u8]) -> [u8; 8] {
     let mut prefix = [0u8; 8];
@@ -60,6 +65,8 @@ pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     fs: Ramfs,
     opens: OpenTable<OpenState>,
     refs: BTreeMap<u64, u32>,
+    /// Live managed backings mapped to their pinned inode.
+    backings: BTreeMap<u64, u64>,
     dir_generations: BTreeMap<u64, u32>,
     pending: Option<(u64, String)>,
     /// FIFO pipe handles attached to clients; the server's copy is closed after the reply.
@@ -69,6 +76,8 @@ pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     trace: bool,
     /// `OPEN_NODE` binding; tests replace it with a fake.
     mint: NodeMint,
+    /// Owner-only provider control from `FILE_BACKING_CTL REGISTER`; `NONE` in host tests.
+    ctl: Handle,
 }
 
 impl RamfsHandler<NoFifo> {
@@ -104,6 +113,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             fs: Ramfs::with_root_mode(Limits::default(), now(), root_mode),
             opens: OpenTable::new(),
             refs: BTreeMap::new(),
+            backings: BTreeMap::new(),
             dir_generations: BTreeMap::new(),
             pending: None,
             pending_closes: Vec::new(),
@@ -111,7 +121,13 @@ impl<B: FifoBackend> RamfsHandler<B> {
             now,
             trace,
             mint: sys_node_mint,
+            ctl: Handle::NONE,
         }
+    }
+
+    /// Attach the provider control returned by `FILE_BACKING_CTL REGISTER`.
+    pub fn set_provider_ctl(&mut self, ctl: Handle) {
+        self.ctl = ctl;
     }
 
     /// Close the server's copies of FIFO handles whose attach replies have been sent.
@@ -1178,8 +1194,139 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
         response: &mut [u8],
         ctx: &Ctx,
     ) -> HandlerResult<CallReply> {
+        // The kernel mints managed page requests with scheme file id zero; a client OFD id
+        // starts at one, so a client call can never reach the provider page lane.
+        if file == 0 {
+            if let Ok(packet) = ManagedPacket::decode(request) {
+                return self.managed(packet, ctx);
+            }
+            return Err(Errno::EBADF.into());
+        }
+        if request.len() == FILE_MAP_LEN
+            && let Ok(map) = FileMapRequest::decode(request)
+        {
+            return self.map_grant(file, map);
+        }
         let written = self.call_checked(file, request, response, &ctx.credentials)?;
         Ok(CallReply::new(written))
+    }
+}
+
+impl<B: FifoBackend> RamfsHandler<B> {
+    /// Turn one client `OP_FILE_MAP` into a provider grant for the exact requested window.
+    fn map_grant(&mut self, file: u64, map: FileMapRequest) -> HandlerResult<CallReply> {
+        if self.ctl == Handle::NONE {
+            return Err(Errno::ENOSYS.into());
+        }
+        if map.flags & !raven_proto_fs::MMAP_FLAGS_MASK != 0
+            || map.prot == 0
+            || map.prot & !PROT_MASK != 0
+        {
+            return Err(Errno::EINVAL.into());
+        }
+        if map.prot & PROT_EXEC != 0 {
+            return Err(Errno::EACCES.into());
+        }
+        let (ino, flags) = {
+            let open = self.opens.get(file).ok_or(Errno::EBADF)?;
+            (open.file.ino, open.flags)
+        };
+        if !flags.readable() {
+            return Err(Errno::EBADF.into());
+        }
+        if map.len == 0
+            || !map.offset.is_multiple_of(PAGE)
+            || !map.len.is_multiple_of(PAGE)
+            || map.offset.checked_add(map.len).is_none()
+        {
+            return Err(Errno::EINVAL.into());
+        }
+        let stat = self.fs.stat(ino)?;
+        if stat.mode & S_IFMT != S_IFREG {
+            return Err(Errno::ENODEV.into());
+        }
+        let shared = map.shared();
+        if shared && map.prot & PROT_WRITE != 0 && !flags.writable() {
+            return Err(Errno::EACCES.into());
+        }
+        let max_prot = if shared && !flags.writable() {
+            PROT_READ
+        } else {
+            PROT_READ | PROT_WRITE
+        };
+        let (grant, lease) = provider::grant(
+            self.ctl,
+            shared,
+            ino,
+            ino.max(1),
+            stat.size,
+            map.offset,
+            map.len,
+            max_prot,
+        )?;
+        let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
+        if shared && flags.writable() {
+            rights = rights.union(Rights::WRITE);
+        }
+        if !self.backings.contains_key(&lease.backing) {
+            self.reference(ino)?;
+            self.backings.insert(lease.backing, ino);
+        }
+        let mut reply = CallReply::new(0);
+        reply.attach(grant, rights.bits())?;
+        Ok(reply)
+    }
+
+    /// Service one provider-owned page operation.
+    fn managed(&mut self, packet: ManagedPacket, ctx: &Ctx) -> HandlerResult<CallReply> {
+        let Some(key) = packet.key() else {
+            return Err(Errno::EINVAL.into());
+        };
+        if key.ino == 0 {
+            return Err(Errno::EINVAL.into());
+        }
+        match packet.op {
+            FILE_PAGE_IN => {
+                let offset = packet.page.saturating_mul(PAGE);
+                let stat = self.fs.stat(key.ino)?;
+                if offset >= stat.size {
+                    return Err(Errno::ENXIO.into());
+                }
+                let valid =
+                    usize::try_from((stat.size - offset).min(PAGE)).map_err(|_| Errno::EIO)?;
+                let mut buffer = alloc::vec![0u8; valid];
+                let read = self.fs.read(key.ino, offset, &mut buffer, self.clock())?;
+                if read != valid {
+                    return Err(Errno::EIO.into());
+                }
+                provider::page_bytes_in(ctx.request, packet.token, &buffer)?;
+                Ok(CallReply::new(0))
+            }
+            FILE_PAGE_OUT => {
+                let offset = packet.page.saturating_mul(PAGE);
+                let stat = self.fs.stat(key.ino)?;
+                if offset >= stat.size {
+                    return Err(Errno::ENXIO.into());
+                }
+                let valid =
+                    usize::try_from((stat.size - offset).min(PAGE)).map_err(|_| Errno::EIO)?;
+                let mut buffer = alloc::vec![0u8; valid];
+                provider::page_bytes_out(ctx.request, packet.token, &mut buffer)?;
+                let written = self.fs.write(key.ino, offset, &buffer, self.clock())?;
+                if written != valid {
+                    return Err(Errno::EIO.into());
+                }
+                Ok(CallReply::new(0))
+            }
+            FILE_FLUSH => Ok(CallReply::new(0)),
+            FILE_RELEASE => {
+                if let Some(ino) = self.backings.remove(&packet.backing) {
+                    self.dereference(ino);
+                }
+                Ok(CallReply::new(0))
+            }
+            _ => Err(Errno::EINVAL.into()),
+        }
     }
 }
 

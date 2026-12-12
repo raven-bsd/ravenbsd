@@ -69,6 +69,10 @@ pub enum ObjectKind {
     MemObjectInitfs,
     /// An anonymous memory object.
     MemObject,
+    /// Owner-only provider control from `FILE_BACKING_CTL REGISTER`.
+    ProviderCtl,
+    /// One exact file-range grant from `FILE_BACKING_CTL GRANT`.
+    FileMapGrant,
     /// A namespace handle.
     Namespace,
     /// A thread handle.
@@ -106,10 +110,12 @@ pub enum ObjectKind {
 impl ObjectKind {
     /// Every kind, for the conformance table.
     #[cfg(test)]
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::Process,
         Self::MemObjectInitfs,
         Self::MemObject,
+        Self::ProviderCtl,
+        Self::FileMapGrant,
         Self::Namespace,
         Self::Thread,
         Self::EventQueue,
@@ -135,6 +141,7 @@ pub const fn transferable(kind: ObjectKind) -> bool {
         kind,
         ObjectKind::MemObject
             | ObjectKind::MemObjectInitfs
+            | ObjectKind::FileMapGrant
             | ObjectKind::SchemeFile
             | ObjectKind::SchemeServer
             | ObjectKind::RootDevice

@@ -5,7 +5,7 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Rights;
@@ -223,8 +223,25 @@ pub struct MemObject {
     pager_handle: core::sync::atomic::AtomicU32,
     /// Provider lease released at the last client handle/mapping.
     release: Mutex<Option<PagerRelease>>,
+    /// Managed provider backing, set by `FILE_BACKING_CTL GRANT`.
+    managed: Mutex<Option<ManagedBacking>>,
+    /// Published logical file size for managed page staging.
+    content_size: AtomicU64,
     /// Live client handles plus mappings; the pager's own handle is not counted.
     client_refs: AtomicU32,
+}
+
+/// Exact provider identity of one managed backing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManagedBacking {
+    /// Provider file identity.
+    pub key: FileKey,
+    /// Live backing id.
+    pub backing: u64,
+    /// Published content sequence at grant.
+    pub seq: u64,
+    /// Exact lease token.
+    pub lease: LeaseToken,
 }
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -245,6 +262,12 @@ impl MemObject {
             pager: None,
             pager_handle: core::sync::atomic::AtomicU32::new(0),
             release: Mutex::new(None),
+            managed: Mutex::new(None),
+            content_size: AtomicU64::new(
+                u64::try_from(pages)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(frame::PAGE_SIZE),
+            ),
             client_refs: AtomicU32::new(0),
         }))
     }
@@ -267,8 +290,68 @@ impl MemObject {
             }),
             pager_handle: core::sync::atomic::AtomicU32::new(0),
             release: Mutex::new(None),
+            managed: Mutex::new(None),
+            content_size: AtomicU64::new(
+                u64::try_from(pages)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(frame::PAGE_SIZE),
+            ),
             client_refs: AtomicU32::new(0),
         }))
+    }
+
+    /// Attach the managed provider identity used by the page service.
+    pub fn set_managed(&self, managed: ManagedBacking) {
+        *self.managed.lock() = Some(managed);
+    }
+
+    /// The managed backing, when this object is provider-owned.
+    pub fn managed(&self) -> Option<ManagedBacking> {
+        *self.managed.lock()
+    }
+
+    /// Publish the logical file size used to bound one staged page body.
+    pub fn set_content_size(&self, size: u64) {
+        self.content_size.store(size, Ordering::Release);
+    }
+
+    /// The published logical file size.
+    pub fn content_size(&self) -> u64 {
+        self.content_size.load(Ordering::Acquire)
+    }
+
+    /// Copy the valid prefix of one resident page into `out`.
+    ///
+    /// The caller supplies the exact length derived from the published size; a shorter or
+    /// longer request never exposes bytes outside the page or the file.
+    pub fn copy_page_out(&self, index: u64, out: &mut [u8]) -> Result<usize, Errno> {
+        let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
+        let valid = usize::try_from(
+            self.content_size().saturating_sub(
+                u64::try_from(index)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(frame::PAGE_SIZE),
+            ),
+        )
+        .unwrap_or(usize::MAX)
+        .min(frame::PAGE_SIZE as usize);
+        if out.len() != valid {
+            return Err(Errno::EINVAL);
+        }
+        let physical = {
+            let state = self.state.lock();
+            state.frames.get(index).ok_or(Errno::ENOENT)?
+        };
+        let source = frame::phys_to_virt(frame::PhysAddr(physical));
+        if source.is_null() {
+            return Err(Errno::EFAULT);
+        }
+        // SAFETY: `physical` is the live frame of `index`; `valid` stays inside the page and
+        // `out`, and the state lock was released before the read.
+        unsafe {
+            core::ptr::copy_nonoverlapping(source, out.as_mut_ptr(), valid);
+        }
+        Ok(valid)
     }
 
     /// Set the pager key (the handle value the pager received from `MEMOBJ_CREATE`).
@@ -515,6 +598,24 @@ impl MemObject {
         drop(state);
         let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
         Ok(())
+    }
+
+    /// Abandon an in-flight PageIn after the initiating client died.
+    pub fn abandon_page_in(&self, index: u64) -> bool {
+        let Ok(index) = usize::try_from(index) else {
+            return false;
+        };
+        let abandoned = {
+            let mut state = self.state.lock();
+            state
+                .pages
+                .as_mut()
+                .is_some_and(|pages| pages.abandon_page_in(index))
+        };
+        if abandoned {
+            let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
+        }
+        abandoned
     }
 
     /// Fail a page and wake every waiter with the failed state.
@@ -912,6 +1013,10 @@ pub enum Object {
     MemObjectInitfs,
     /// An anonymous memory object created by `MEMOBJ_CREATE`.
     Memory(Arc<MemObject>),
+    /// Owner-only provider control created by `FILE_BACKING_CTL REGISTER`.
+    ProviderCtl(Arc<crate::syscall::file_backing::ProviderCtl>),
+    /// One exact file-range grant created by `FILE_BACKING_CTL GRANT`.
+    FileMapGrant(Arc<crate::syscall::file_backing::FileMapGrant>),
     /// Root namespace placeholder (well-known handle 2).
     Namespace,
     /// A thread object (created by later tickets).

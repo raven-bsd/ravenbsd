@@ -25,9 +25,6 @@ extern crate alloc;
 mod trace;
 
 mod chunk;
-#[cfg_attr(not(target_os = "none"), allow(dead_code))]
-// caller is target-only; host tests the pager identity table
-mod pager;
 #[cfg(target_os = "none")]
 mod pinned;
 mod pivot;
@@ -46,9 +43,7 @@ mod program {
     use alloc::vec::Vec;
 
     use raven_abi::errno::Errno;
-    use raven_abi::types::{Handle, Rights, prot};
-    use raven_pager::managed::{FILE_RELEASE, ManagedPacket};
-    use raven_pager::{PAGE_IN, PAGE_OUT, PagerPacket};
+    use raven_abi::types::{Handle, Rights};
     use raven_proto_fs::{
         ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
         Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, FILE_MAP_LEN, FileMapRequest,
@@ -65,9 +60,6 @@ mod program {
         merge_dir_listing, normalized, parse_mounts,
     };
 
-    use raven_pager::backing::{FileKey, ProviderId};
-
-    use crate::pager::{PagerKey, PagerTable};
     use crate::route::{component_prefixes, is_fifo, mount_suffix, parent_bytes, relative_to_root};
 
     entry!(main);
@@ -137,7 +129,6 @@ mod program {
     struct VfsHandler {
         table: MountTable,
         opens: OpenTable<Proxy>,
-        pagers: PagerTable,
         /// Aggregate budget for immutable merged-directory snapshots.
         snapshots: SnapshotBudget,
         mount_generation: u32,
@@ -167,7 +158,6 @@ mod program {
             Self {
                 table,
                 opens: OpenTable::new(),
-                pagers: PagerTable::new(),
                 snapshots: SnapshotBudget::new(),
                 mount_generation: 1,
                 probe: crate::trace::Probe::server(),
@@ -232,23 +222,6 @@ mod program {
                 self.lease_released,
                 self.refs_acquired.saturating_sub(self.refs_released)
             );
-            println!(
-                "vfsd: pagers live={} shared={}",
-                self.pagers.live(),
-                self.pagers.live_shared()
-            );
-            for (object, file, offset, len, lease) in self.pagers.live_regions() {
-                println!(
-                    "vfsd: pager-live object={} provider={} ino={} inc={} offset={} len={} lease={}",
-                    object,
-                    file.provider.get(),
-                    file.ino,
-                    file.incarnation,
-                    offset,
-                    len,
-                    lease
-                );
-            }
         }
 
         /// Open a path under the process's pinned root anchor.
@@ -641,7 +614,7 @@ mod program {
             shared: bool,
             prot: u32,
         ) -> HandlerResult<CallReply> {
-            let (target, root, writable, readable, node_ref) = {
+            let (target, root, writable, readable, _node_ref) = {
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
@@ -674,190 +647,41 @@ mod program {
             if len == 0 || !offset.is_multiple_of(PAGE as u64) || !len.is_multiple_of(PAGE as u64) {
                 return Err(Errno::EINVAL.into());
             }
+            offset.checked_add(len).ok_or(Errno::EOVERFLOW)?;
             let stat = Client::new().fstat(target)?;
             // Only a regular file has pager-backed bytes. A directory, FIFO, socket or device
             // is not mappable through the managed file path.
             if stat.mode & S_IFMT != S_IFREG {
                 return Err(Errno::ENODEV.into());
             }
-            let provider = raven_rt::sys::scheme_info(target)?;
-            let Some(provider_id) = ProviderId::new(provider) else {
-                return Err(Errno::EINVAL.into());
-            };
-            // The pinned provider reference is the LiveNode identity; the fallback keeps a
-            // non-zero incarnation for legacy byte-open providers without an FsNode reference.
-            let incarnation = node_ref.unwrap_or(stat.ino | 1);
-            let Some(file_key) = FileKey::new(provider_id, stat.ino, incarnation) else {
-                return Err(Errno::EINVAL.into());
-            };
-            if self.trace {
-                println!(
-                    "vfsd-trace: pager-create provider={} ino={} inc={} offset={} len={} shared={}",
-                    file_key.provider.get(),
-                    file_key.ino,
-                    file_key.incarnation,
-                    offset,
-                    len,
-                    shared
-                );
+            // R06: the provider owns the pages. vfsd relays the exact OP_FILE_MAP request to the
+            // provider OFD; the provider returns one transferable grant on its live file backing.
+            // The final reply installs only that grant in the client, never a broker pager.
+            let map = FileMapRequest::new(offset, len, shared, prot);
+            let mut encoded = [0u8; FILE_MAP_LEN];
+            map.encode(&mut encoded).map_err(|_| Errno::EPROTO)?;
+            let mut response = [0u8; 8];
+            let written = Client::new().call(target, &encoded, &mut response)?;
+            if written < 8 {
+                return Err(Errno::EPROTO.into());
             }
-            let key = PagerKey {
-                file: file_key,
-                offset,
-                len,
-            };
-            if shared && let Some(object) = self.pagers.join(&key) {
-                // A pager first created from a read-only open has a read-only backing. A later
-                // writable open authorizes writeback, so its target replaces that duplicate
-                // before the shared writable view is admitted.
-                let previous = if writable
-                    && self
-                        .pagers
-                        .get(object)
-                        .is_some_and(|region| !region.writable)
-                {
-                    let rights = Rights::READ
-                        .union(Rights::WRITE)
-                        .union(Rights::DUP)
-                        .union(Rights::MAP)
-                        .union(Rights::TRANSFER);
-                    let backing = Client::new().dup(target, rights.bits())?;
-                    self.pagers.upgrade_shared(object, backing.0)
-                } else {
-                    None
-                };
-                let mut reply = CallReply::new(0);
-                reply.attach(
-                    Handle(object),
-                    crate::pager::mmap_object_rights(writable).bits(),
-                )?;
-                if let Some(previous) = previous {
-                    let _ = raven_rt::sys::handle_close(Handle(previous));
-                }
-                return Ok(reply);
-            }
-            // One sparse pager object per live file, indexed by absolute file page. The
-            // requested window is a grant on that object, so a whole-file and a one-page
-            // mapping of the same file share one page identity.
-            let window_end = offset.checked_add(len).ok_or(Errno::EOVERFLOW)?;
-            let object_len = stat.size.max(window_end).div_ceil(PAGE as u64) * PAGE as u64;
-            let object = raven_rt::sys::memobj_create_pager(
-                usize::try_from(object_len).map_err(|_| Errno::ENOMEM)?,
-            )?;
-            let rights = Rights::READ
-                .union(Rights::WRITE)
-                .union(Rights::DUP)
-                .union(Rights::MAP)
-                .union(Rights::TRANSFER);
-            let backing = match Client::new().dup(target, rights.bits()) {
-                Ok(backing) => backing,
-                Err(error) => {
-                    let _ = raven_rt::sys::handle_close(object);
-                    return Err(error.into());
-                }
-            };
-            let lease = self
-                .pagers
-                .insert(key, object.0, backing.0, writable, shared);
-            let release = raven_rt::sys::PagerRelease {
-                provider: key.file.provider.get(),
-                ino: key.file.ino,
-                incarnation: key.file.incarnation,
-                backing: lease.get(),
-                seq: 0,
-                token: lease.get(),
-            };
-            if let Err(error) = raven_rt::sys::pager_describe(object, &release) {
-                let _ = self.pagers.release_lease(lease);
-                let _ = Client::new().close(Handle(backing.0));
-                let _ = raven_rt::sys::handle_close(object);
-                return Err(error.into());
-            }
+            let grant = u32::from_le_bytes(
+                response
+                    .get(..4)
+                    .ok_or(Errno::EPROTO)?
+                    .try_into()
+                    .map_err(|_| Errno::EPROTO)?,
+            );
+            let mask = u32::from_le_bytes(
+                response
+                    .get(4..8)
+                    .ok_or(Errno::EPROTO)?
+                    .try_into()
+                    .map_err(|_| Errno::EPROTO)?,
+            );
             let mut reply = CallReply::new(0);
-            reply.attach(object, crate::pager::mmap_object_rights(writable).bits())?;
+            reply.attach(Handle(grant), mask & !Rights::TRANSFER.bits())?;
             Ok(reply)
-        }
-
-        fn managed_call(&mut self, packet: ManagedPacket) -> HandlerResult<CallReply> {
-            if packet.op != FILE_RELEASE {
-                return Err(Errno::EINVAL.into());
-            }
-            let Some(lease) = packet.lease() else {
-                return Err(Errno::EINVAL.into());
-            };
-            if let Some((region, _)) = self.pagers.release_lease(lease) {
-                let _ = Client::new().close(Handle(region.target));
-                let _ = raven_rt::sys::handle_close(Handle(region.object));
-            }
-            Ok(CallReply::new(0))
-        }
-
-        fn pager_call(&mut self, packet: PagerPacket) -> HandlerResult<CallReply> {
-            let Some(region) = self.pagers.get(packet.object) else {
-                return Err(Errno::EIO.into());
-            };
-            let target = Handle(region.target);
-            if packet.len != PAGE as u64 {
-                return Err(Errno::EINVAL.into());
-            }
-            if !region.admits(packet.offset, packet.len) {
-                // A mapping outside every granted window is not authorized by this backing.
-                return Err(Errno::EIO.into());
-            }
-            let page_offset = usize::try_from(packet.offset).map_err(|_| Errno::EINVAL)?;
-            // The object page index is the absolute file page: every window shares the object.
-            let file_offset = packet.offset;
-            let stat = Client::new().fstat(target)?;
-            match packet.kind {
-                PAGE_IN => {
-                    if file_offset >= stat.size {
-                        println!(
-                            "vfsd: pager-eof object={} offset={} size={}",
-                            packet.object, file_offset, stat.size
-                        );
-                        return Err(Errno::ENXIO.into());
-                    }
-                    let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
-                        .map_err(|_| Errno::EINVAL)?;
-                    let mut page = [0u8; PAGE];
-                    println!(
-                        "vfsd: pager-io kind=in object={} offset={} len={}",
-                        packet.object, file_offset, want
-                    );
-                    let read = Client::new().pread(target, file_offset, &mut page[..want])?;
-                    if read < want {
-                        return Err(Errno::EIO.into());
-                    }
-                    raven_rt::sys::pager_supply(Handle(packet.object), page_offset, &page[..want])?;
-                    Ok(CallReply::new(0))
-                }
-                PAGE_OUT => {
-                    let address = raven_rt::sys::map_object(
-                        Handle(packet.object),
-                        page_offset,
-                        PAGE,
-                        prot::READ,
-                        true,
-                    )?;
-                    let mut page = [0u8; PAGE];
-                    raven_rt::sys::copy_from_mapping(address, &mut page);
-                    let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
-                    if file_offset < stat.size {
-                        let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
-                            .map_err(|_| Errno::EINVAL)?;
-                        println!(
-                            "vfsd: pager-io kind=out object={} offset={} len={}",
-                            packet.object, file_offset, want
-                        );
-                        let written = Client::new().pwrite(target, file_offset, &page[..want])?;
-                        if written < want {
-                            return Err(Errno::EIO.into());
-                        }
-                    }
-                    Ok(CallReply::new(0))
-                }
-                _ => Err(Errno::EINVAL.into()),
-            }
         }
 
         fn build_root_listing(
@@ -1980,13 +1804,6 @@ mod program {
                 self.snapshots.release(proxy.snapshot_len);
                 let target = proxy.target;
                 let _ = Client::new().close(target);
-                // FreeBSD `vn_mmap`: the mapping owns the vnode reference and vm_object, so the
-                // source descriptor close retires no pager. The hook still releases anything a
-                // future retirement rule returns for this source.
-                for region in self.pagers.source_closed(file, target.0) {
-                    let _ = Client::new().close(Handle(region.target));
-                    let _ = raven_rt::sys::handle_close(Handle(region.object));
-                }
             }
             Ok(())
         }
@@ -2012,15 +1829,7 @@ mod program {
             ctx: &Ctx,
         ) -> HandlerResult<CallReply> {
             if file == 0 {
-                // The kernel mints pager requests with the reserved scheme file id zero; a
-                // client OFD id starts at one. A client CALL can therefore never reach the
-                // pager or managed-release route, even with a well-formed packet body.
-                if let Ok(packet) = PagerPacket::decode(request) {
-                    return self.pager_call(packet);
-                }
-                if let Ok(packet) = ManagedPacket::decode(request) {
-                    return self.managed_call(packet);
-                }
+                // The provider owns the page lane; the broker has no pager route at file id zero.
                 return Err(Errno::EBADF.into());
             }
             if request.len() == FILE_MAP_LEN
@@ -2047,17 +1856,6 @@ mod program {
     }
 
     impl VfsHandler {
-        /// Retire the pager keys for one backing object after a shrinking truncate.
-        ///
-        /// A shrink invalidates the pages past the new length. Only this identity's pager keys
-        /// are dropped; the client's existing mappings keep the object alive until they unmap it.
-        fn retire_pagers(&mut self, file: &FileKey) {
-            for (region, _lease) in self.pagers.retire_file(file) {
-                let _ = Client::new().close(Handle(region.target));
-                let _ = raven_rt::sys::handle_close(Handle(region.object));
-            }
-        }
-
         /// Try a path CALL from the opened directory's provider reference.
         ///
         /// `base_proxy` is the directory description the CALL was sent to; a relative path is
@@ -2186,13 +1984,12 @@ mod program {
             request_handle: Option<Handle>,
             root_proxy: u64,
         ) -> HandlerResult<usize> {
-            let (target, base, root, node_ref) = {
+            let (target, base, root) = {
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
                     entry.file.path_bytes.clone(),
                     entry.file.root.clone(),
-                    entry.file.node_ref,
                 )
             };
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
@@ -2280,7 +2077,7 @@ mod program {
                     }
                     Err(error) => Err(error.into()),
                 },
-                Call::Truncate { size } => {
+                Call::Truncate { .. } => {
                     let stat = Client::new().fstat(target)?;
                     if !creds.permitted(
                         (stat.mode & 0o7777) as u16,
@@ -2291,19 +2088,6 @@ mod program {
                         return Err(Errno::EACCES.into());
                     }
                     let result = proxy_call(&Client::new(), target, &decoded, response)?;
-                    // A shrink invalidates the pages past the new length. Retire the pager keys
-                    // created from this open; the client's mappings keep the object alive until
-                    // it unmaps/closes it. A grow or same-size truncate keeps the keys.
-                    if size < stat.size {
-                        let provider = raven_rt::sys::scheme_info(target)?;
-                        if let Some(provider_id) = ProviderId::new(provider) {
-                            let incarnation = node_ref.unwrap_or(stat.ino | 1);
-                            if let Some(file_key) = FileKey::new(provider_id, stat.ino, incarnation)
-                            {
-                                self.retire_pagers(&file_key);
-                            }
-                        }
-                    }
                     Ok(result)
                 }
                 Call::Fchown { .. } => {

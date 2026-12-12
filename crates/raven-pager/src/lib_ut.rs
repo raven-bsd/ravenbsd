@@ -115,6 +115,17 @@ fn supply_wakes_a_joined_fault() {
 /// S890-R02: a failed PageOut is a terminal publication: the owner clears `Writing`, the page is
 /// retryable, and a waiter can observe the failure.
 #[test]
+fn cancelled_page_in_is_abandoned_for_a_surviving_joiner() {
+    let mut object = PagerObject::new(1).expect("object");
+    assert_eq!(object.begin_page_in(0), PageIn::Send);
+    assert_eq!(object.begin_page_in(0), PageIn::Wait);
+    assert!(object.abandon_page_in(0));
+    assert_eq!(object.state(0), Some(PageState::Absent));
+    // The surviving joiner owns the next request rather than observing a terminal failure.
+    assert_eq!(object.begin_page_in(0), PageIn::Send);
+}
+
+#[test]
 fn failed_writeback_is_terminal_and_retryable() {
     let mut object = PagerObject::new(1).expect("object");
     assert_eq!(object.supply(0), Ok(()));

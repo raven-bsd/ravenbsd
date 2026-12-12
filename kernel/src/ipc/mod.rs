@@ -248,6 +248,8 @@ pub struct PendingRequest {
     pub binding: Mutex<Option<RequestBinding>>,
     /// Exact OFD installed by the last `OPEN_FINAL` reply for this request.
     pub fsnode_attach: Mutex<Option<Handle>>,
+    /// Managed page stage for a kernel-issued provider page request.
+    pub managed: Mutex<Option<crate::syscall::file_backing::ManagedPageRequest>>,
     /// Response status (0 or positive errno).
     pub status: AtomicI32,
     /// Result length reported by the server.
@@ -328,6 +330,7 @@ impl PendingRequest {
             cancelled: AtomicBool::new(false),
             binding: Mutex::new(None),
             fsnode_attach: Mutex::new(None),
+            managed: Mutex::new(None),
             status: AtomicI32::new(0),
             result_len: AtomicU64::new(0),
             client_tid,
