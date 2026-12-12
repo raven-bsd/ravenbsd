@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+[workspace]
+
+[package]
+name = "raven-dtrace-request-fixture"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+rust-version = "1.97"
+
+[dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+raven-dtrace-core = { path = "../../../crates/raven-dtrace-core" }
+raven-dtrace-user = { path = "../../../crates/raven-dtrace-user" }
+raven-rt = { path = "../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
+raven-initfs = { path = "../../../crates/raven-initfs" }
+raven-trace-demo = { path = "../trace-demo" }
+raven-scheme = { path = "../../../crates/raven-scheme" }
+fsd-ufs = { path = "../../../userland/servers/fsd-ufs" }
+ufs-core = { path = "../../../crates/ufs-core" }
+raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
+
+[[bin]]
+name = "dtrace-request-storage"
+path = "src/storage.rs"
+
+[[bin]]
+name = "dtrace-request-ufs"
+path = "src/ufs.rs"
+
+[[bin]]
+name = "dtrace-request-client"
+path = "src/client.rs"

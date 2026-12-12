@@ -517,6 +517,21 @@ pub struct Dispatcher<K: Kernel = RtKernel> {
     shared: Arc<ServerShared<K>>,
 }
 
+/// Same-thread diagnostic request binding. Does not borrow or retain a server.
+pub struct RequestTraceScope<K: Kernel> {
+    kernel: K,
+    cookie: u64,
+    not_send: core::marker::PhantomData<alloc::rc::Rc<()>>,
+}
+
+impl<K: Kernel> Drop for RequestTraceScope<K> {
+    fn drop(&mut self) {
+        if self.cookie != 0 {
+            let _ = self.kernel.trace_unbind(self.cookie);
+        }
+    }
+}
+
 impl<K: Kernel> Clone for Dispatcher<K> {
     fn clone(&self) -> Self {
         Self {
@@ -610,8 +625,24 @@ impl<K: Kernel> Dispatcher<K> {
         }
     }
 
+    /// Bind the current handler thread to the request's captured diagnostic context.
+    /// Diagnostic failure never changes the application's result.
+    fn request_trace_scope(&self, packet: &Packet) -> RequestTraceScope<K> {
+        let cookie = if packet.packet.trace_id != 0 {
+            self.shared.kernel.trace_bind(packet.handle).unwrap_or(0)
+        } else {
+            0
+        };
+        RequestTraceScope {
+            kernel: self.shared.kernel.clone(),
+            cookie,
+            not_send: core::marker::PhantomData,
+        }
+    }
+
     /// Dispatch one request from any worker thread and send its response.
     pub fn dispatch(&self, packet: Packet, handler: &mut dyn Handler) -> Result<(), Errno> {
+        let _scope = self.request_trace_scope(&packet);
         let token = self.shared.next_token.fetch_add(1, Ordering::Relaxed);
         let ctx = Ctx {
             request: packet.handle,

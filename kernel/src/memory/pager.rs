@@ -27,6 +27,22 @@ use crate::process::handle::MemObject;
 
 /// Resolve a pager fault; returns true when the faulting instruction can be retried.
 pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
+    let object_id = if crate::syscall::dtrace::capture::enabled() {
+        fault.object.upgrade().map_or(0, |object| object.id())
+    } else {
+        0
+    };
+    let scope = crate::syscall::dtrace::context::PagerScope::begin(1, object_id);
+    let result = service_traced(process, fault, &scope);
+    scope.finish(if result { 1 } else { 5 }, 0);
+    result
+}
+
+fn service_traced(
+    process: &Arc<Process>,
+    fault: PagerFault,
+    scope: &crate::syscall::dtrace::context::PagerScope,
+) -> bool {
     let PagerFault {
         object: object_ref,
         page,
@@ -42,6 +58,7 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
     let object_id = object.id();
     match object.begin_page_in(page) {
         PageIn::Present => {
+            scope.branch(1);
             // The page became present before this caller owned a PageIn: the fault needed no
             // object I/O, so it is a minor fault (NetBSD `uvm_fault_lower` present-page path).
             process.usage.minflt.fetch_add(1, Ordering::AcqRel);
@@ -50,15 +67,20 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
         // Every remaining outcome attempts or waits on pager I/O; NetBSD `uvm_fault_lower_io`
         // increments `ru_majflt` at that point, before the object get.
         PageIn::Failed => {
+            scope.branch(4);
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             note_fault_kind(FAULT_PAGE_BUS_OBJ);
             false
         }
         PageIn::Wait => {
+            scope.branch(2);
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             // A failed page is terminal: the wait predicate only accepts an in-flight PageIn,
             // so a fault that arrives after the failure wake returns EIO instead of enqueuing.
-            if object.wait_page_in(page).is_ok() && {
+            let saved = crate::syscall::dtrace::context::wait_for(scope.tag(), 2);
+            let waited = object.wait_page_in(page);
+            crate::syscall::dtrace::context::wait_restore(saved);
+            if waited.is_ok() && {
                 if cr2 == VF13_FAULT_VA
                     && access == raven_pager::FaultAccess::Read
                     && crate::memory::paging::cmdline()
@@ -71,6 +93,8 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             } {
                 true
             } else if object.page_state(page) == Some(raven_pager::PageState::Absent) {
+                // This attempt did not install a page; retry is not map completion.
+                scope.finish(5, 0);
                 // The initiating client died and abandoned its request; retry this fault so
                 // the surviving joiner issues the next PageIn instead of observing a fault.
                 true
@@ -80,6 +104,7 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
             }
         }
         PageIn::Send => {
+            scope.branch(3);
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             // Do not keep a strong object reference on the faulting thread's kernel stack
             // across the provider wait: a client retired in that wait must not leak the object.
@@ -117,6 +142,7 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
                     map(process, cr2, write, object_id, page, space, mapping, access)
                 }
                 Ok(status) => {
+                    scope.finish(5, status);
                     let dying = *process.state.lock() != crate::process::ProcessState::Running;
                     if dying {
                         object.abandon_page_in(page);
@@ -131,6 +157,7 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
                     false
                 }
                 Err(error) => {
+                    scope.finish(5, i32::from(error.0));
                     // A cancelled client request is not a provider failure. Keep the page
                     // available for surviving waiters; a terminal transport error is.
                     let dying = *process.state.lock() != crate::process::ProcessState::Running;
@@ -220,10 +247,38 @@ fn vf13_wait() {
 /// and reports its terminal result instead of returning success. Every owner exit path, including
 /// a transport error or cancellation, publishes that terminal result and wakes the page.
 pub fn page_out(process: &Arc<Process>, object: &Arc<MemObject>, page: u64) -> Result<(), Errno> {
+    let scope = crate::syscall::dtrace::context::PagerScope::begin(2, object.id());
+    let result = page_out_traced(process, object, page, &scope);
+    if let Err(error) = &result {
+        scope.finish(5, i32::from(error.0));
+    }
+    result
+}
+
+fn page_out_traced(
+    process: &Arc<Process>,
+    object: &Arc<MemObject>,
+    page: u64,
+    scope: &crate::syscall::dtrace::context::PagerScope,
+) -> Result<(), Errno> {
     match object.begin_page_out(page) {
-        PageOut::Clean => Ok(()),
-        PageOut::Wait => object.wait_page_out(page),
+        PageOut::Clean => {
+            scope.branch(1);
+            scope.finish(2, 0);
+            Ok(())
+        }
+        PageOut::Wait => {
+            scope.branch(2);
+            let saved = crate::syscall::dtrace::context::wait_for(scope.tag(), 3);
+            let result = object.wait_page_out(page);
+            crate::syscall::dtrace::context::wait_restore(saved);
+            if result.is_ok() {
+                scope.finish(3, 0);
+            }
+            result
+        }
         PageOut::Send(generation) => {
+            scope.branch(3);
             let result = if let Some(managed) = object.managed() {
                 let Some(server) = object.pager_process() else {
                     object.page_out_fail(page, generation);
@@ -250,6 +305,7 @@ pub fn page_out(process: &Arc<Process>, object: &Arc<MemObject>, page: u64) -> R
             match result {
                 Ok(0) => {
                     object.page_out_done(page, generation);
+                    scope.finish(4, 0);
                     Ok(())
                 }
                 _ => {

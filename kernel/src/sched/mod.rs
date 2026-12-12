@@ -1729,6 +1729,7 @@ pub fn block_current() -> isize {
         current.interruptible.store(false, Ordering::SeqCst);
         return Errno::EINTR.to_ret();
     }
+    crate::syscall::dtrace::context::park(&current);
     drop(block);
     // The blocked frame must not own an `Arc<Thread>` across the switch. A terminal-process
     // filter can reap this thread without resuming it, and every Arc local left on the abandoned
@@ -1755,14 +1756,20 @@ pub fn block_current() -> isize {
     // thread there (FreeBSD `exit1`/`thread_single(SINGLE_EXIT)` stops siblings through their
     // syscall return, never by abandoning the frame).
     if thread_retiring(&current) {
+        crate::syscall::dtrace::context::resumed(&current, Errno::EINTR.to_ret());
         drop(current);
         return Errno::EINTR.to_ret();
     }
     note_unblock(&current);
     current.interruptible.store(false, Ordering::SeqCst);
     if kick_pending(&current) {
+        crate::syscall::dtrace::context::resumed(&current, Errno::EINTR.to_ret());
         return Errno::EINTR.to_ret();
     }
+    crate::syscall::dtrace::context::resumed(
+        &current,
+        current.wake_status.load(Ordering::SeqCst) as isize,
+    );
     current.wake_status.load(Ordering::SeqCst) as isize
 }
 
@@ -1864,6 +1871,7 @@ pub fn wake(thread: Arc<Thread>, token: Option<u64>, status: isize) -> bool {
                 return false;
             }
             thread.set_state(ThreadState::Ready);
+            crate::syscall::dtrace::context::ready(&thread, status);
             thread.pending_wake.store(false, Ordering::SeqCst);
             thread
                 .last_cpu

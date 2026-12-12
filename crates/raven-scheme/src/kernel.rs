@@ -19,6 +19,24 @@ use crate::sys;
 /// current S11 `READ`/`WRITE` syscalls do not carry it, so [`RtKernel`] ignores the offset and the
 /// server advances its own cursor; a future kernel revision can use the packet field directly.
 pub trait Kernel: Clone {
+    /// Adopt an already selected request on this worker; no capture/read authority.
+    fn trace_bind(&self, _request: Handle) -> Result<u64, Errno> {
+        Ok(0)
+    }
+    /// Drop the exact local diagnostic binding without changing request success.
+    fn trace_unbind(&self, _cookie: u64) -> Result<(), Errno> {
+        Ok(())
+    }
+    /// Annotate a bound block device operation, without capturing any payload.
+    fn trace_block(
+        &self,
+        _request: Handle,
+        _phase: u8,
+        _op: u32,
+        _errno: u16,
+    ) -> Result<(), Errno> {
+        Ok(())
+    }
     /// Register a scheme name owned by the calling process.
     fn scheme_register(&self, name: &str) -> Result<(), Errno> {
         let _ = name;
@@ -264,6 +282,33 @@ pub trait Kernel: Clone {
 pub struct RtKernel;
 
 impl Kernel for RtKernel {
+    fn trace_bind(&self, request: Handle) -> Result<u64, Errno> {
+        sys::capture_annotation(
+            raven_dtrace_core::capture_abi::BIND,
+            [request.0 as usize, 0, 0, 0, 0],
+        )
+        .map(|cookie| cookie as u64)
+    }
+    fn trace_unbind(&self, cookie: u64) -> Result<(), Errno> {
+        sys::capture_annotation(
+            raven_dtrace_core::capture_abi::UNBIND,
+            [cookie as usize, 0, 0, 0, 0],
+        )
+        .map(|_| ())
+    }
+    fn trace_block(&self, request: Handle, phase: u8, op: u32, errno: u16) -> Result<(), Errno> {
+        sys::capture_annotation(
+            raven_dtrace_core::capture_abi::BLOCK_MARK,
+            [
+                request.0 as usize,
+                usize::from(phase),
+                op as usize,
+                usize::from(errno),
+                0,
+            ],
+        )
+        .map(|_| ())
+    }
     fn scheme_register(&self, name: &str) -> Result<(), Errno> {
         sys::scheme_register(name)
     }

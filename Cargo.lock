@@ -3885,6 +3885,7 @@ name = "raven-scheme"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-dtrace-core",
  "raven-ipc",
  "raven-pager",
  "raven-proto-fs",

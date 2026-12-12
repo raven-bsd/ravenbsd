@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "dtrace-request-pager-failed"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["RAVEN_DTRACE_DISK=1 RAVEN_DTRACE_PAGER=1 RAVEN_DTRACE_PAGER_FAIL=1 sh tests/fixtures/dtrace-request/build-storage.sh"]
+initfs = "build/fixtures/dtrace-request-pager-failed-x86_64/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 smp_user=on"
+qemu_extra = [
+    "-smp", "4", "-cpu", "max",
+    "-drive", "if=none,id=dtstorage,format=raw,file=build/fixtures/dtrace-request-pager-failed-x86_64/blockd.img",
+    "-device", "virtio-blk-pci,drive=dtstorage,disable-legacy=on",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^DTR1 BEGIN '
+[[expect]]
+regex = '^dtrace-request-client: removed held VMA$'
+[[expect]]
+regex = '^dtrace-request-storage: completed before cutoff$'
+[[expect]]
+regex = '^DTR1 END '
+[[expect]]
+regex = '^dtrace-request-storage: failed mapping verified after successful reply$'
+[[expect]]
+regex = '^dtrace-request-storage: ok$'
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[step]]
+wait = '^dtrace-request-client: ready$'
+timeout_secs = 90
+[[step]]
+send = "c"
+delay_ms = 10
+[[step]]
+wait = '^DTR1 BEGIN '
+timeout_secs = 10
+[[step]]
+send = "g"
+delay_ms = 10
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dtrace-request[^:]*: FAIL '

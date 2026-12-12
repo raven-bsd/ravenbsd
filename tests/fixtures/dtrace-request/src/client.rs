@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! One independently checked mounted UFS read, released by the serial controller.
+
+#![no_std]
+#![no_main]
+
+use core::sync::atomic::Ordering;
+use raven_abi::types::Handle;
+use raven_dtrace_request_fixture::map_gate;
+use raven_rt::{entry, println};
+use raven_scheme::Client;
+
+entry!(main);
+
+fn remove_mapping(address: usize) {
+    // SAFETY: main mapped this retained page before spawning; all accesses are atomic.
+    let gate = unsafe {
+        &*(raven_dtrace_request_fixture::GATE_VA as *const [core::sync::atomic::AtomicU32; 4])
+    };
+    for _ in 0..10000 {
+        if gate[1].load(Ordering::Acquire) == 1 {
+            if raven_rt::sys::unmap(Handle::SELF_PROC, address, 4096).is_ok() {
+                gate[3].store(2, Ordering::Release);
+                println!("dtrace-request-client: removed held VMA");
+            }
+            return;
+        }
+        let _ = raven_rt::sys::nanosleep(1_000_000);
+    }
+}
+
+fn main(_: raven_rt::Args) -> i32 {
+    let Ok(gate) = map_gate(Handle(3)) else {
+        return 1;
+    };
+    let client = Client::new();
+    let Ok(file) = client.open("file:/mnt/ten.txt", 1) else {
+        return 2;
+    };
+    let pager = raven_rt::map_initfs()
+        .ok()
+        .and_then(|image| raven_initfs::Initfs::parse(image).ok())
+        .is_some_and(|image| image.get("/pager-mode").is_some());
+    let mapped = if pager {
+        let request = raven_proto_fs::FileMapRequest::new(0, 4096, false, 1);
+        let mut encoded = [0; raven_proto_fs::FILE_MAP_LEN];
+        if request.encode(&mut encoded).is_err() {
+            return 5;
+        }
+        let mut response = [0; 16];
+        let result = client.call(file, &encoded, &mut response);
+        if result != Ok(8) {
+            println!("dtrace-request-client: FAIL map grant {result:?}");
+            return 6;
+        }
+        let object = Handle(u32::from_le_bytes(response[..4].try_into().unwrap()));
+        match raven_rt::sys::map_object(object, 0, 4096, raven_abi::types::prot::READ, false) {
+            Ok(address) => Some((object, address)),
+            Err(_) => return 7,
+        }
+    } else {
+        None
+    };
+    let fail_mapping = raven_rt::map_initfs()
+        .ok()
+        .and_then(|image| raven_initfs::Initfs::parse(image).ok())
+        .is_some_and(|image| image.get("/pager-fail-mode").is_some());
+    let _remover = if fail_mapping {
+        let Some((_, address)) = mapped else { return 9 };
+        match raven_rt::thread::spawn(remove_mapping, address, 64 * 1024) {
+            Ok(thread) => Some(thread),
+            Err(_) => return 10,
+        }
+    } else {
+        None
+    };
+    println!("dtrace-request-client: ready");
+    for _ in 0..10000 {
+        if gate[2].load(Ordering::Acquire) != 0 {
+            break;
+        }
+        let _ = raven_rt::sys::nanosleep(1_000_000);
+    }
+    if gate[2].load(Ordering::Acquire) == 0 {
+        return 3;
+    }
+    let mut bytes = [0; 10];
+    if let Some((object, address)) = mapped {
+        for (index, byte) in bytes.iter_mut().enumerate() {
+            // SAFETY: this live read-only file mapping spans one page; volatile loads
+            // force the real native managed page fault after the capture release.
+            *byte = unsafe { ((address + index) as *const u8).read_volatile() };
+        }
+        if bytes != *b"0123456789" {
+            return 8;
+        }
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, 4096);
+        let _ = raven_rt::sys::handle_close(object);
+        println!("dtrace-request-client: mapped bytes verified");
+    } else if client.pread(file, 0, &mut bytes) != Ok(10) || bytes != *b"0123456789" {
+        return 4;
+    }
+    let _ = client.close(file);
+    gate[3].store(1, Ordering::Release);
+    println!("dtrace-request-client: verified");
+    0
+}

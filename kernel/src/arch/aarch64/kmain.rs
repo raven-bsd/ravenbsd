@@ -156,6 +156,7 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
         }
         boot::print_banner(&printable);
         stages.mark("banner");
+        crate::syscall::dtrace::boot_capture();
         if let Err(error) = crate::process::start_init(&cmdline) {
             kprintln!("kernel: error: {error}");
             boot::exit_qemu(0x11);

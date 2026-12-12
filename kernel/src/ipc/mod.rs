@@ -219,6 +219,8 @@ pub struct RequestBinding {
 
 /// One in-flight request.
 pub struct PendingRequest {
+    /// Immutable kernel-only request correlation; not derived from user `TRACE_SET`.
+    pub dtrace: crate::syscall::dtrace::RequestTrace,
     /// Kernel request id echoed by the server.
     pub id: u64,
     /// Client process.
@@ -293,6 +295,17 @@ impl PendingRequest {
         buffers: RequestBuffers,
         stamp: Option<CreationStamp>,
     ) -> Arc<Self> {
+        let dtrace = if crate::syscall::dtrace::capture::enabled() {
+            crate::syscall::dtrace::context::stamp(
+                &client,
+                &server,
+                crate::sched::current_thread().map_or(0, |t| t.tid),
+                packet.request_id,
+                u32::from(opcode.as_u16()),
+            )
+        } else {
+            crate::syscall::dtrace::RequestTrace::EMPTY
+        };
         // Register the submitting thread's base priority now; a later delivery opens the call
         // edge from this client to the receiving server thread (L6).
         let client_tid = crate::sched::current_thread().map_or(0, |thread| {
@@ -316,6 +329,7 @@ impl PendingRequest {
                 }
             });
         Arc::new(Self {
+            dtrace,
             id: packet.request_id,
             client,
             server,
@@ -342,6 +356,9 @@ impl PendingRequest {
     /// Fill the capture addresses and caller credentials into the packet returned by `RECV`.
     pub fn deliverable_packet(&self) -> SchemePacket {
         let mut packet = *self.packet.lock();
+        if packet.trace_id == 0 && self.dtrace.generation != 0 {
+            packet.trace_id = self.dtrace.record.root;
+        }
         let buffers = self.buffers.lock();
         if let Some(buffer) = buffers.buffer.as_ref() {
             packet.buffer_addr = buffer.address();
@@ -368,6 +385,17 @@ impl PendingRequest {
     /// release. `done` is published after the terminal values and the buffers are settled, so a
     /// waiter that observes it also observes the status, the length and the copied-back bytes.
     pub fn complete(&self, status: i32, result_len: u64, response: Option<SchemePacket>) {
+        self.complete_at(status, result_len, response, 0);
+    }
+
+    /// Complete with the actual sender TID; the existing claim remains the single winner.
+    pub fn complete_at(
+        &self,
+        status: i32,
+        result_len: u64,
+        response: Option<SchemePacket>,
+        sender: u32,
+    ) {
         {
             let _claim = self.completion.lock();
             if self.done.load(Ordering::Acquire) {
@@ -387,6 +415,20 @@ impl PendingRequest {
                 self.buffers.lock().copy_back(status, result_len);
                 self.buffers.lock().release();
             }
+            let cancelled = self.cancelled.load(Ordering::Acquire);
+            crate::syscall::dtrace::context::request_event(
+                self.dtrace,
+                if cancelled { 7 } else { 6 },
+                sender,
+                status,
+                if cancelled {
+                    3
+                } else if response.is_some() {
+                    1
+                } else {
+                    2
+                },
+            );
             self.done.store(true, Ordering::Release);
         }
         // The call is over (reply, cancellation or either side's death): the client's priority no

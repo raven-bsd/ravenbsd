@@ -10,6 +10,18 @@
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, Rights};
+
+pub(crate) fn capture_annotation(op: usize, args: [usize; 5]) -> Result<usize, Errno> {
+    checked(syscall6(
+        raven_dtrace_core::capture_abi::CAPTURE,
+        op,
+        args[0],
+        args[1],
+        args[2],
+        args[3],
+        args[4],
+    ))
+}
 use raven_proto_fs::path_ctl::{
     OP_BIND_OFD, OP_FORWARD, OP_GET_CWD, OP_MOUNT_CTL, OP_OPEN_AT, PathCtl,
 };

@@ -16,6 +16,92 @@ use raven_ipc::protocol::{
 };
 use raven_proto_fs::Stat;
 
+#[test]
+fn selected_request_scope_cleans_up_success_error_defer_and_failed_send() {
+    use crate::{Kernel, SpinLock};
+    use alloc::sync::Arc;
+    #[derive(Clone)]
+    struct TraceKernel {
+        events: Arc<SpinLock<Vec<u8>>>,
+        fail_send: bool,
+        old_kernel: bool,
+    }
+    impl Kernel for TraceKernel {
+        fn scheme_register(&self, _: &str) -> Result<(), Errno> {
+            Ok(())
+        }
+        fn trace_bind(&self, handle: Handle) -> Result<u64, Errno> {
+            assert_eq!(handle, Handle(9));
+            self.events.lock().push(1);
+            if self.old_kernel {
+                Err(Errno::ENOSYS)
+            } else {
+                Ok(7)
+            }
+        }
+        fn trace_unbind(&self, cookie: u64) -> Result<(), Errno> {
+            assert_eq!(cookie, 7);
+            self.events.lock().push(3);
+            Ok(())
+        }
+        fn send(&self, _: Handle, _: &[u8]) -> Result<(), Errno> {
+            self.events.lock().push(2);
+            if self.fail_send {
+                Err(Errno::EIO)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    struct TraceHandler {
+        events: Arc<SpinLock<Vec<u8>>>,
+        outcome: u8,
+    }
+    impl Handler for TraceHandler {
+        fn close_with(&mut self, _: u64, ctx: &Ctx) -> HandlerResult<()> {
+            self.events.lock().push(4);
+            match self.outcome {
+                1 => Err(Errno::EINVAL.into()),
+                2 => Err(HandlerError::Defer(ctx.token)),
+                _ => Ok(()),
+            }
+        }
+    }
+    for (outcome, fail_send, trace_id, old_kernel, expected) in [
+        (0, false, 72, false, vec![1, 4, 2, 3]),
+        (1, false, 72, false, vec![1, 4, 2, 3]),
+        (2, false, 72, false, vec![1, 4, 3]),
+        // Existing dispatch sends the handler error after a transport failure;
+        // tracing must encompass both attempts without changing that policy.
+        (0, true, 72, false, vec![1, 4, 2, 2, 3]),
+        (0, false, 0, false, vec![4, 2]),
+        (0, false, 72, true, vec![1, 4, 2]),
+    ] {
+        let events = Arc::new(SpinLock::new(Vec::new()));
+        let kernel = TraceKernel {
+            events: events.clone(),
+            fail_send,
+            old_kernel,
+        };
+        let mut server = Server::register_with(kernel, "fixture").unwrap();
+        let mut packet = SchemePacket::request(Opcode::Close, 1, 2);
+        packet.trace_id = trace_id;
+        let mut handler = TraceHandler {
+            events: events.clone(),
+            outcome,
+        };
+        let result = server.dispatch(
+            Packet {
+                handle: Handle(9),
+                packet,
+            },
+            &mut handler,
+        );
+        assert_eq!(result, if fail_send { Err(Errno::EIO) } else { Ok(()) });
+        assert_eq!(*events.lock(), expected);
+    }
+}
+
 #[derive(Default)]
 struct TestHandler {
     calls: Vec<String>,

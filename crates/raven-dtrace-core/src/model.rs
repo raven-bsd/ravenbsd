@@ -7,6 +7,12 @@
 //! `target_os = "none"` build, and a crate-level attribute is rejected when the file is included
 //! as a private module. The module list is therefore kept here and mirrored by `lib.rs`.
 
+pub mod capture;
+pub mod capture_abi;
+pub mod capture_boot;
+pub mod capture_gate;
+pub mod capture_serial;
+pub mod capture_session;
 pub mod probe;
 pub mod ring;
 pub mod syscall;
