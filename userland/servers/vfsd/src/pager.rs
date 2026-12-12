@@ -15,7 +15,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use raven_abi::types::Rights;
-use raven_pager::backing::LeaseToken;
+use raven_pager::backing::{FileKey, LeaseToken};
 
 /// Identity of one backing range: the filesystem object and the mapped window in it.
 ///
@@ -23,10 +23,8 @@ use raven_pager::backing::LeaseToken;
 /// section 3.12), so the inode is the object identity the libc named-semaphore seam keys on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PagerKey {
-    /// Registered provider instance.
-    pub provider: u64,
-    /// Backing inode number.
-    pub ino: u64,
+    /// Live file identity: provider instance, inode and incarnation.
+    pub file: FileKey,
     /// Byte offset of the mapped window inside the file.
     pub offset: u64,
     /// Mapped length in bytes.
@@ -63,7 +61,7 @@ pub(crate) struct PagerRegion {
 #[derive(Default)]
 pub(crate) struct PagerTable {
     regions: BTreeMap<u32, (PagerRegion, LeaseToken)>,
-    shared: BTreeMap<PagerKey, u32>,
+    shared: BTreeMap<FileKey, u32>,
     next_lease: u64,
 }
 
@@ -98,9 +96,25 @@ impl PagerTable {
         self.shared.len()
     }
 
+    /// Live regions for the VF05 identity diagnostic.
+    pub(crate) fn live_regions(&self) -> Vec<(u32, FileKey, u64, u64, u64)> {
+        self.regions
+            .iter()
+            .map(|(object, (region, lease))| {
+                (
+                    *object,
+                    region.key.file,
+                    region.key.offset,
+                    region.key.len,
+                    lease.get(),
+                )
+            })
+            .collect()
+    }
+
     /// The shared pager object already serving `key`.
     pub(crate) fn shared(&self, key: &PagerKey) -> Option<u32> {
-        self.shared.get(key).copied()
+        self.shared.get(&key.file).copied()
     }
 
     /// Give a shared region a writable backing and return the old target for release.
@@ -123,7 +137,7 @@ impl PagerTable {
     pub(crate) fn insert(&mut self, region: PagerRegion, shared: bool) -> LeaseToken {
         let lease = self.lease();
         if shared {
-            self.shared.insert(region.key, region.object);
+            self.shared.insert(region.key.file, region.object);
         }
         self.regions.insert(region.object, (region, lease));
         lease
@@ -142,8 +156,8 @@ impl PagerTable {
     /// Remove one object and return its region and exact lease for retirement.
     pub(crate) fn release(&mut self, object: u32) -> Option<(PagerRegion, LeaseToken)> {
         let (region, lease) = self.regions.remove(&object)?;
-        if self.shared.get(&region.key) == Some(&object) {
-            self.shared.remove(&region.key);
+        if self.shared.get(&region.key.file) == Some(&object) {
+            self.shared.remove(&region.key.file);
         }
         Some((region, lease))
     }
@@ -162,7 +176,7 @@ impl PagerTable {
         let objects: Vec<u32> = self
             .regions
             .iter()
-            .filter(|(_, (region, _))| region.key.ino == ino)
+            .filter(|(_, (region, _))| region.key.file.ino == ino)
             .map(|(object, _)| *object)
             .collect();
         let mut retired = Vec::with_capacity(objects.len());

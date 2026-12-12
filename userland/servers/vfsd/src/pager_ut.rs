@@ -6,11 +6,20 @@
 use raven_abi::types::Rights;
 
 use super::*;
+use raven_pager::backing::{FileKey, ProviderId};
 
 fn key(ino: u64, offset: u64) -> PagerKey {
+    key_inc(ino, 1, offset)
+}
+
+fn key_inc(ino: u64, incarnation: u64, offset: u64) -> PagerKey {
     PagerKey {
-        provider: 1,
-        ino,
+        file: FileKey::new(
+            ProviderId::new(1).expect("nonzero provider"),
+            ino,
+            incarnation,
+        )
+        .expect("nonzero incarnation"),
         offset,
         len: 4096,
     }
@@ -76,8 +85,23 @@ fn one_backing_identity_shares_one_pager_object() {
     );
     assert_eq!(
         pagers.shared(&key(42, 4096)),
+        Some(7),
+        "a different window of the same live file resolves to the same file backing"
+    );
+}
+
+#[test]
+fn a_new_incarnation_of_the_same_inode_is_a_new_backing() {
+    let mut pagers = PagerTable::new();
+    let old = key_inc(42, 1, 0);
+    let reused = key_inc(42, 2, 0);
+    pagers.insert(region(7, 100, old), true);
+
+    assert_eq!(pagers.shared(&old), Some(7));
+    assert_eq!(
+        pagers.shared(&reused),
         None,
-        "a different window of the same file is not the same object"
+        "an inode reused after the old LiveNode retired is a different backing"
     );
 }
 

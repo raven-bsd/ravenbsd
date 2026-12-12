@@ -155,10 +155,15 @@ impl Handler for SlowHandler {
                 let handle = raven_scheme::Client::new()
                     .open_node(id, u32::from(wire_flags))
                     .map_err(HandlerError::from)?;
+                let reference = match name {
+                    b"held" => 2,
+                    b"fail" => 3,
+                    _ => return Err(Errno::ENOENT.into()),
+                };
                 let reply = FsNodeReply {
                     kind: u16::from(DT_REG),
                     flags: FSNODE_FLAG_OFD,
-                    reference: id,
+                    reference,
                     cookie: 0,
                     length: 0,
                 };

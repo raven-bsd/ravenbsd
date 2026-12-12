@@ -1137,7 +1137,7 @@ mod program {
         // provider baseline the qtest checks. The jail root is readable by the current user.
         // The child's release is queued before its parent notification, but the provider may
         // still be between receives; let the service drain it before taking the baseline.
-        let _ = raven_rt::sys::nanosleep(100_000_000);
+        let _ = raven_rt::sys::nanosleep(500_000_000);
         let refs_root = open(client, "file:/", READ)?;
         // The first refs call can sit in front of the release request already queued by the
         // child's exit; the second one is the post-release baseline.

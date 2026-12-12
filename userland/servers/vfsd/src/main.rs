@@ -64,6 +64,8 @@ mod program {
         merge_dir_listing, normalized, parse_mounts,
     };
 
+    use raven_pager::backing::{FileKey, ProviderId};
+
     use crate::pager::{PagerKey, PagerRegion, PagerTable};
     use crate::route::{component_prefixes, is_fifo, mount_suffix, parent_bytes, relative_to_root};
 
@@ -234,6 +236,18 @@ mod program {
                 self.pagers.live(),
                 self.pagers.live_shared()
             );
+            for (object, file, offset, len, lease) in self.pagers.live_regions() {
+                println!(
+                    "vfsd: pager-live object={} provider={} ino={} inc={} offset={} len={} lease={}",
+                    object,
+                    file.provider.get(),
+                    file.ino,
+                    file.incarnation,
+                    offset,
+                    len,
+                    lease
+                );
+            }
         }
 
         /// Open a path under the process's pinned root anchor.
@@ -624,12 +638,13 @@ mod program {
             len: u64,
             shared: bool,
         ) -> HandlerResult<CallReply> {
-            let (target, root, writable) = {
+            let (target, root, writable, node_ref) = {
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
                     entry.file.root_listing,
                     entry.flags.writable(),
+                    entry.file.node_ref,
                 )
             };
             if root {
@@ -643,9 +658,17 @@ mod program {
                 return Err(Errno::EINVAL.into());
             }
             let provider = raven_rt::sys::scheme_info(target)?;
+            let Some(provider_id) = ProviderId::new(provider) else {
+                return Err(Errno::EINVAL.into());
+            };
+            // The pinned provider reference is the LiveNode identity; the fallback keeps a
+            // non-zero incarnation for legacy byte-open providers without an FsNode reference.
+            let incarnation = node_ref.unwrap_or(stat.ino | 1);
+            let Some(file_key) = FileKey::new(provider_id, stat.ino, incarnation) else {
+                return Err(Errno::EINVAL.into());
+            };
             let key = PagerKey {
-                provider,
-                ino: stat.ino,
+                file: file_key,
                 offset,
                 len,
             };
@@ -704,9 +727,9 @@ mod program {
                 shared,
             );
             let release = raven_rt::sys::PagerRelease {
-                provider: key.provider,
-                ino: key.ino,
-                incarnation: lease.get(),
+                provider: key.file.provider.get(),
+                ino: key.file.ino,
+                incarnation: key.file.incarnation,
                 backing: lease.get(),
                 seq: 0,
                 token: lease.get(),
