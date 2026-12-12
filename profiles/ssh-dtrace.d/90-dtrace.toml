@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 # Stage the DTrace consumer and the boot-time syscall tracer service.
 [[initfs.programs]]
 package = "raven-dtrace"

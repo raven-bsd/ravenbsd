@@ -754,17 +754,14 @@ fn a_checkpoint_failure_after_the_commit_header_is_postcommit() {
         ufs.write(file, 0, b"journaled payload\n").expect("write");
         let before = counter.get();
         limit.set(before + cut);
-        match ufs.sync() {
-            Err(UfsError::PostCommit) => {
-                saw_postcommit = true;
-                let image = ufs.into_inner().into_data();
-                let (present, _) = verify_replayed(&image);
-                assert!(
-                    present,
-                    "cut {cut}: a postcommit error must keep the committed transaction replayable"
-                );
-            }
-            Ok(()) | Err(_) => {}
+        if let Err(UfsError::PostCommit) = ufs.sync() {
+            saw_postcommit = true;
+            let image = ufs.into_inner().into_data();
+            let (present, _) = verify_replayed(&image);
+            assert!(
+                present,
+                "cut {cut}: a postcommit error must keep the committed transaction replayable"
+            );
         }
     }
     assert!(saw_postcommit, "no cut produced a postcommit error");

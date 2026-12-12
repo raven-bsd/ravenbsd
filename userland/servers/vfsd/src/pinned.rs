@@ -10,7 +10,7 @@
 //! restricted root are left to the legacy walker until the corresponding pinned expansion is
 //! implemented.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::Ordering;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -42,6 +42,7 @@ pub(crate) struct PinnedOpen {
     /// Mount row the path resolved to.
     pub mount: u32,
     /// Final `DT_*` type reported by the provider.
+    #[allow(dead_code)] // Kept with the pinned reply identity for later file-kind checks.
     pub kind: u16,
     /// Number of intermediate `CHILD` legs (the final probe is not counted).
     pub children: usize,
@@ -183,9 +184,7 @@ fn open_inner(
             (root, control)
         }
     };
-    if let Err(error) = client.bind_ofd(parent, control, root, 0) {
-        return Err(error);
-    }
+    client.bind_ofd(parent, control, root, 0)?;
     let root_reply = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(reply) => reply,
         Err(Errno::ENOSYS) => {
@@ -801,6 +800,7 @@ fn base_root(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::needless_borrow)] // Callers own Client; the resolver receives a shared client.
 fn resolve_base_target(
     client: &Client,
     parent: Handle,
@@ -840,7 +840,7 @@ fn resolve_base_target(
                 return Ok(None);
             }
             let (parent_reply, _) =
-                match reply(client, parent, root, &FsNode::Parent { dir_ref: dir }) {
+                match reply(&client, parent, root, &FsNode::Parent { dir_ref: dir }) {
                     Ok(reply) => reply,
                     Err(Errno::ENOSYS) => return Ok(None),
                     Err(error) => return Err(error),
@@ -1008,6 +1008,7 @@ pub(crate) fn reverse_path_under(
 /// the resolved parent/name, never by resolving the nested path again. Returns the nested
 /// response bytes in `response`; `None` means the provider has no `PATH_FINAL`/the path needs the
 /// legacy resolver.
+#[allow(clippy::too_many_arguments)] // The pinned walk carries the mount, parent and path fields.
 pub(crate) fn path_final(
     table: &MountTable,
     roots: &mut BTreeMap<u32, ProviderRoot>,
@@ -1169,6 +1170,8 @@ struct PinnedTarget {
 /// `None` means the legacy resolver must handle the path: a symlink component, `.`/`..`, an
 /// empty component or a provider without `FsNode`. A missing final component is only accepted
 /// when `allow_missing` is set, and is reported as [`EXPECT_MISSING`].
+#[allow(clippy::too_many_arguments)] // The resolver carries the mount, parent, path and lookup flags.
+#[allow(clippy::needless_borrow)] // Callers own Client; the resolver receives a shared client.
 fn resolve_target(
     client: &Client,
     parent: Handle,
@@ -1216,7 +1219,7 @@ fn resolve_target(
         }
     };
     client.bind_ofd(parent, control, root, 0)?;
-    let (root_reply, _) = match reply(client, parent, root, &FsNode::Root { flags: 0 }) {
+    let (root_reply, _) = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(reply) => reply,
         Err(Errno::ENOSYS) => return Ok(None),
         Err(error) => return Err(error),

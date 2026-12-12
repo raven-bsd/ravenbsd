@@ -298,7 +298,7 @@ pub fn open_node_syscall(frame: &SyscallFrame) -> Result<usize, Errno> {
 /// request packet is sent; the kernel creates the `SchemeFile` locally with one server reference,
 /// so the final `CLOSE` retires the provider's `OpenState`.
 fn open_node(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
-    let cookie = u64::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
+    let cookie = frame.rdi;
     let flags = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
     if cookie == 0 || flags & !(1 | 2) != 0 {
         return Err(Errno::EINVAL);

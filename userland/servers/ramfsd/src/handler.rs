@@ -308,6 +308,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
     }
 
     /// Resolve and admit the final entry of `OPEN_FINAL` under a pinned parent.
+    #[allow(clippy::too_many_arguments)] // The OPEN sidecar carries the parent, flags and mode.
     fn open_final_node(
         &mut self,
         parent: u64,
@@ -791,12 +792,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         self.fs.chown_ino(ino, uid, gid, now)?;
                         CallResponse::Status(0)
                     }
-                    Call::Utimens {
-                        atime,
-                        mtime,
-                        follow,
-                        ..
-                    } => {
+                    Call::Utimens { atime, mtime, .. } => {
                         let explicit =
                             matches!(atime, SetTime::Set(_)) || matches!(mtime, SetTime::Set(_));
                         check_utimens(&ctx.credentials, &stat, explicit)?;

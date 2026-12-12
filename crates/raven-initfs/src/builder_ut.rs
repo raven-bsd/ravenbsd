@@ -185,12 +185,12 @@ fn data_offsets_are_page_aligned_and_ordered() {
             entry.data_offset % 4096,
             0,
             "{}",
-            core::str::from_utf8(&entry.path).unwrap()
+            core::str::from_utf8(entry.path).unwrap()
         );
         assert!(
             entry.data_offset >= previous,
             "{}",
-            core::str::from_utf8(&entry.path).unwrap()
+            core::str::from_utf8(entry.path).unwrap()
         );
         previous = entry.data_offset;
     }

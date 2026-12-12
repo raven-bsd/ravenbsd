@@ -8,7 +8,6 @@
 //! directory entries. It never mutates: all write operations are rejected by the server.
 
 use alloc::collections::BTreeMap;
-use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_proto_fs::{
@@ -257,6 +256,7 @@ impl Model {
         }
     }
 
+    /// Decode one FsNode reference into its file or directory index.
     pub fn node_from_reference(reference: u64) -> Result<NodeRef, Errno> {
         let index = usize::try_from(reference >> 1).map_err(|_| Errno::EBADF)?;
         if reference & 1 == 0 {
@@ -393,6 +393,7 @@ impl Model {
         Err(Errno::ELOOP)
     }
 
+    /// Return the parent directory reply for one FsNode reference.
     pub fn fsnode_parent(&self, node_ref: u64) -> Result<FsNodeReply, Errno> {
         let node = Self::node_from_reference(node_ref)?;
         if matches!(node, NodeRef::Dir(0)) {

@@ -1546,11 +1546,17 @@ impl UserAddressSpace {
                 });
             let offset = mapping
                 .offset
-                .checked_add(segment_start - mapping.start)
+                .checked_add(
+                    segment_start
+                        .checked_sub(mapping.start)
+                        .ok_or(Errno::EOVERFLOW)?,
+                )
                 .ok_or(Errno::EOVERFLOW)?;
             saved.push(SavedFileMapping {
                 start: segment_start,
-                len: segment_end - segment_start,
+                len: segment_end
+                    .checked_sub(segment_start)
+                    .ok_or(Errno::EOVERFLOW)?,
                 offset,
                 prot: vma.prot(),
                 max_prot: vma.max_prot(),
@@ -1578,7 +1584,7 @@ impl UserAddressSpace {
             match self.unmap(segment.start, segment.len) {
                 Ok(work) => deferred.push(work),
                 Err(error) => {
-                    self.restore_file_mappings(&saved[..index]);
+                    self.restore_file_mappings(saved.get(..index).ok_or(Errno::EINVAL)?);
                     for work in deferred {
                         let _ = work.finish();
                     }

@@ -50,10 +50,11 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     let mut buffer = [0u8; MAX_RECORD];
     copy_from_user(
-        &mut buffer[..length],
+        buffer.get_mut(..length).ok_or(Errno::EINVAL)?,
         UserSlice::new(frame.rsi, u64::try_from(length).map_err(|_| Errno::EINVAL)?)?,
     )?;
-    let record = PathCtl::decode(op, &buffer[..length]).map_err(|error| error.errno())?;
+    let record = PathCtl::decode(op, buffer.get(..length).ok_or(Errno::EINVAL)?)
+        .map_err(|error| error.errno())?;
     match record {
         PathCtl::SetCwd { dir } => {
             if dir == Handle::NONE.0 {
@@ -167,7 +168,7 @@ pub(crate) fn open_at(
         if *byte == b'/' {
             component = 0;
         } else {
-            component += 1;
+            component = component.saturating_add(1);
             if component > 255 {
                 return Err(Errno::ENAMETOOLONG);
             }
@@ -176,7 +177,10 @@ pub(crate) fn open_at(
     let slash = bytes.iter().position(|byte| *byte == b'/');
     let colon = bytes.iter().position(|byte| *byte == b':');
     let (scheme, suffix_offset) = match colon {
-        Some(colon) if slash.is_none_or(|slash| colon < slash) => (&bytes[..colon], colon + 1),
+        Some(colon) if slash.is_none_or(|slash| colon < slash) => (
+            bytes.get(..colon).ok_or(Errno::EINVAL)?,
+            colon.checked_add(1).ok_or(Errno::EINVAL)?,
+        ),
         _ => (b"file".as_slice(), 0),
     };
     if scheme.is_empty() || !scheme.is_ascii() {
@@ -186,7 +190,7 @@ pub(crate) fn open_at(
     if !model::valid_scheme_name(scheme) {
         return Err(Errno::EINVAL);
     }
-    let suffix = &bytes[suffix_offset..];
+    let suffix = bytes.get(suffix_offset..).ok_or(Errno::EINVAL)?;
     let absolute = suffix.starts_with(b"/");
     let state = anchors::get(caller.id);
     // A pinned root anchor makes `file:` paths resolve inside it. The root proxy travels in the
@@ -233,7 +237,8 @@ pub(crate) fn open_at(
     let suffix_address = path
         .checked_add(u64::try_from(suffix_offset).map_err(|_| Errno::EINVAL)?)
         .ok_or(Errno::EINVAL)?;
-    let suffix_len = u64::try_from(length - suffix_offset).map_err(|_| Errno::EINVAL)?;
+    let suffix_len = u64::try_from(length.checked_sub(suffix_offset).ok_or(Errno::EINVAL)?)
+        .map_err(|_| Errno::EINVAL)?;
     let handle = router::open_bytes(
         caller,
         server,
@@ -271,7 +276,7 @@ fn get_cwd(caller: &Arc<Process>, cap: u32, dst: u64) -> Result<usize, Errno> {
     router::call_inline(
         caller,
         &file,
-        &bytes[..length],
+        bytes.get(..length).ok_or(Errno::EINVAL)?,
         dst,
         u64::from(cap),
         root_proxy,
@@ -443,6 +448,7 @@ fn bind_ofd(
 /// exactly this target OFD; the bound control must not be detached. The child admission copies
 /// the parent's authenticated `CreationStamp` directly in [`router::fsnode`], so no thread-local
 /// delegation slot is involved and a failed child cannot taint the next request.
+#[allow(clippy::too_many_arguments)] // The forwarded frame keeps its request and output fields.
 fn forward(
     caller: &Arc<Process>,
     parent_request: u32,
@@ -459,8 +465,7 @@ fn forward(
         OP_FSNODE => {
             if input_len == 0
                 || input_len > MAX_FSNODE_INPUT
-                || output_len < MIN_FSNODE_RESPONSE
-                || output_len > MAX_FSNODE_RESPONSE
+                || !(MIN_FSNODE_RESPONSE..=MAX_FSNODE_RESPONSE).contains(&output_len)
             {
                 return Err(Errno::EINVAL);
             }
@@ -504,8 +509,16 @@ fn forward(
                 && reply.flags & FSNODE_FLAG_OFD != 0
             {
                 let mut pair = [0u8; 8];
-                let offset = u64::try_from(written - 8).map_err(|_| Errno::EINVAL)?;
-                copy_from_user(&mut pair, UserSlice::new(output + offset, 8)?)?;
+                let offset = written.checked_sub(8).ok_or(Errno::EINVAL)?;
+                copy_from_user(
+                    &mut pair,
+                    UserSlice::new(
+                        output
+                            .checked_add(u64::try_from(offset).map_err(|_| Errno::EINVAL)?)
+                            .ok_or(Errno::EINVAL)?,
+                        8,
+                    )?,
+                )?;
                 let handle = u32::from_le_bytes(pair[..4].try_into().map_err(|_| Errno::EINVAL)?);
                 *parent.fsnode_attach.lock() = Some(Handle(handle));
             }

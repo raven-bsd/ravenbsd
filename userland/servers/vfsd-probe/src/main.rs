@@ -1009,9 +1009,7 @@ mod program {
     ) -> Result<(), Errno> {
         let request = CallRequest::new(call);
         let mut response = [0u8; 64];
-        let length = client
-            .call_typed(file, &request, &mut response)
-            .map_err(|error| error)?;
+        let length = client.call_typed(file, &request, &mut response)?;
         match CallResponse::decode(request.op(), &response[..length]).map_err(|_| Errno::EPROTO)? {
             CallResponse::Status(0) => Ok(()),
             CallResponse::Status(status) => Err(Errno(

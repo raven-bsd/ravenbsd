@@ -544,6 +544,7 @@ impl<F: FileSystem> FsHandler<F> {
         Ok(length)
     }
 
+    #[allow(clippy::too_many_arguments)] // The OPEN sidecar carries the parent, flags and mode.
     fn open_final_node(
         &mut self,
         parent: u32,
@@ -668,7 +669,7 @@ impl<F: FileSystem> FsHandler<F> {
         let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
         match decoded.call {
             Call::Readlink { path } => {
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                if let Err(error) = self.check_traverse(parent_path(path), credentials) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let ino = match self.fs.resolve_nofollow(path) {
@@ -697,7 +698,7 @@ impl<F: FileSystem> FsHandler<F> {
             .encode(response)
             .map_err(|_| Errno::EPROTO.into()),
             Call::Lstat { path } => {
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                if let Err(error) = self.check_traverse(parent_path(path), credentials) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let ino = match self.fs.resolve_nofollow(path) {
@@ -787,7 +788,7 @@ impl<F: FileSystem> FsHandler<F> {
                 self.result(response, result)
             }
             Call::Link { path, target } => {
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                if let Err(error) = self.check_traverse(parent_path(path), credentials) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let result = self.fs.link(path, target);
@@ -795,7 +796,7 @@ impl<F: FileSystem> FsHandler<F> {
             }
             Call::Chown { uid, gid, path } | Call::Lchown { uid, gid, path } => {
                 let follow = matches!(decoded.call, Call::Chown { .. });
-                if let Err(error) = self.check_traverse(path, &credentials) {
+                if let Err(error) = self.check_traverse(path, credentials) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let ino = match if follow {
@@ -810,7 +811,7 @@ impl<F: FileSystem> FsHandler<F> {
                     Ok(stat) => stat,
                     Err(error) => return self.status(response, -i32::from(error.0)),
                 };
-                if let Err(error) = check_chown(&credentials, &stat, uid, gid) {
+                if let Err(error) = check_chown(credentials, &stat, uid, gid) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let result = self.fs.chown(path, uid, gid, follow);
@@ -822,7 +823,7 @@ impl<F: FileSystem> FsHandler<F> {
                     Ok(stat) => stat,
                     Err(error) => return self.status(response, -i32::from(error.0)),
                 };
-                if let Err(error) = check_chown(&credentials, &stat, uid, gid) {
+                if let Err(error) = check_chown(credentials, &stat, uid, gid) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let result = self.fs.fchown(ino, uid, gid);
@@ -831,7 +832,7 @@ impl<F: FileSystem> FsHandler<F> {
             Call::Mkfifo { mode, path } => {
                 let mode = u16::try_from((mode & 0o7777) & !credentials.umask)
                     .map_err(|_| Errno::EINVAL)?;
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                if let Err(error) = self.check_traverse(parent_path(path), credentials) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let result = self
@@ -842,7 +843,7 @@ impl<F: FileSystem> FsHandler<F> {
             Call::Mknod { mode, dev, path } => {
                 let mode = u16::try_from((mode & (0o170000 | 0o7777)) & !credentials.umask)
                     .map_err(|_| Errno::EINVAL)?;
-                if let Err(error) = self.check_traverse(parent_path(path), &credentials) {
+                if let Err(error) = self.check_traverse(parent_path(path), credentials) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let result = self
@@ -856,7 +857,7 @@ impl<F: FileSystem> FsHandler<F> {
                 mtime,
                 follow,
             } => {
-                if let Err(error) = self.check_traverse(path, &credentials) {
+                if let Err(error) = self.check_traverse(path, credentials) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let ino = match if follow {
@@ -872,7 +873,7 @@ impl<F: FileSystem> FsHandler<F> {
                     Err(error) => return self.status(response, -i32::from(error.0)),
                 };
                 let explicit = matches!(atime, SetTime::Set(_)) || matches!(mtime, SetTime::Set(_));
-                if let Err(error) = check_utimens(&credentials, &stat, explicit) {
+                if let Err(error) = check_utimens(credentials, &stat, explicit) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let clock = self.clock();
@@ -899,7 +900,7 @@ impl<F: FileSystem> FsHandler<F> {
                 self.status(response, -i32::from(Errno::EINVAL.0))
             }
             Call::Access { mode, path } => {
-                if let Err(error) = self.check_traverse(path, &credentials) {
+                if let Err(error) = self.check_traverse(path, credentials) {
                     return self.status(response, -i32::from(error.0));
                 }
                 let ino = match self.fs.resolve(path) {
@@ -1225,9 +1226,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     }
                     Call::Readlink { .. } => {
                         let mut target = [0u8; 4096];
-                        let length = self
-                            .fs
-                            .readlink(u32::try_from(ino).map_err(|_| Errno::EBADF)?, &mut target)?;
+                        let length = self.fs.readlink(ino, &mut target)?;
                         let nested = CallResponse::Readlink {
                             status: 0,
                             target: &target[..length],
@@ -1313,18 +1312,14 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                             return Err(Errno::EPERM.into());
                         }
                         self.fs.chmod_ino(
-                            u32::try_from(ino).map_err(|_| Errno::EBADF)?,
+                            ino,
                             u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?,
                         )?;
                         CallResponse::Status(0)
                     }
                     Call::Chown { uid, gid, .. } | Call::Lchown { uid, gid, .. } => {
                         check_chown(&ctx.credentials, &stat, uid, gid)?;
-                        self.fs.chown_ino(
-                            u32::try_from(ino).map_err(|_| Errno::EBADF)?,
-                            uid,
-                            gid,
-                        )?;
+                        self.fs.chown_ino(ino, uid, gid)?;
                         CallResponse::Status(0)
                     }
                     Call::Utimens { atime, mtime, .. } => {
@@ -1342,11 +1337,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                             SetTime::Now => Some(clock),
                             SetTime::Omit => None,
                         };
-                        self.fs.utimens_ino(
-                            u32::try_from(ino).map_err(|_| Errno::EBADF)?,
-                            atime,
-                            mtime,
-                        )?;
+                        self.fs.utimens_ino(ino, atime, mtime)?;
                         CallResponse::Status(0)
                     }
                     Call::Unlink { .. } | Call::Rmdir { .. } => {

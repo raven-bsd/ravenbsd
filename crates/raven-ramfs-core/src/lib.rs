@@ -192,6 +192,7 @@ impl Ramfs {
         Err(Errno::ENOENT)
     }
 
+    /// Whether the inode has no remaining links.
     pub fn is_unlinked(&self, ino: u64) -> bool {
         self.nodes.get(&ino).is_some_and(|node| node.nlink == 0)
     }
@@ -492,6 +493,7 @@ impl Ramfs {
     }
 
     /// Create a special node with an exact byte name under a pinned parent.
+    #[allow(clippy::too_many_arguments)] // The provider call carries the owner, mode and name.
     pub fn mknod_at_owned_bytes(
         &mut self,
         parent: u64,
@@ -1194,6 +1196,7 @@ impl Ramfs {
     }
 
     /// Create a node with an exact byte name under a pinned parent.
+    #[allow(clippy::too_many_arguments)] // The provider call carries the owner, mode and name.
     pub fn create_named(
         &mut self,
         parent: u64,
@@ -1208,6 +1211,7 @@ impl Ramfs {
         self.create_in(parent, name.to_vec(), kind, mode, uid, gid, now)
     }
 
+    #[allow(clippy::too_many_arguments)] // Internal constructor for create_named.
     fn create_in(
         &mut self,
         parent_ino: u64,

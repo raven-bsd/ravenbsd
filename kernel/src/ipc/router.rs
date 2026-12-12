@@ -258,6 +258,7 @@ pub fn open(
 /// buffer; `Opcode::Open` with a nonzero `buffer_len` tells the server to read the path from the
 /// capture instead of the 256-byte inline field. This is the R05 byte-path transport; the
 /// directory-relative walk is still staged.
+#[allow(clippy::too_many_arguments)] // The captured byte path needs its own address/length pair.
 pub fn open_bytes(
     caller: &Arc<Process>,
     server: Arc<Process>,
@@ -784,6 +785,7 @@ pub fn forward_call(
     )
 }
 
+#[allow(clippy::too_many_arguments)] // The typed CALL carries two request and two response fields.
 fn typed_call(
     caller: &Arc<Process>,
     file: &Arc<SchemeFile>,
@@ -1268,7 +1270,7 @@ fn write_reply_buffer(request: &Arc<PendingRequest>, packet: &SchemePacket) -> R
                 let pairs = u64::try_from(count).unwrap_or(0).saturating_mul(8);
                 (
                     buffers.response.as_ref().map(capture::Capture::address),
-                    u64::from(packet.buffer_len).saturating_sub(pairs),
+                    packet.buffer_len.saturating_sub(pairs),
                     request_packet.response_len,
                     false,
                 )

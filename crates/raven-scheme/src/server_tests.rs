@@ -222,8 +222,10 @@ fn captured_open_path_is_used_instead_of_the_inline_field() {
 fn fsnode_attachment_is_sent_with_the_typed_reply() {
     let kernel = FakeKernel::new();
     let mut server = Server::register_with(kernel.clone(), "node").unwrap();
-    let mut handler = TestHandler::default();
-    handler.fsnode_attach = Some(Handle(0x77));
+    let mut handler = TestHandler {
+        fsnode_attach: Some(Handle(0x77)),
+        ..Default::default()
+    };
     let mut reply = [0u8; 64];
     let mut packet = request(Opcode::FsNode);
     packet.data[0] = 1;

@@ -53,12 +53,15 @@ fn run() -> Result<(), String> {
         Initfs::parse(&image_bytes).map_err(|error| format!("{}: {error}", source.display()))?;
     let mut builder = InitfsBuilder::new();
     for entry in image.entries() {
-        if replacements.contains_key(entry.path) {
+        if replacements
+            .keys()
+            .any(|path| path.as_bytes() == entry.path)
+        {
             continue;
         }
         builder
-            .add_file(entry.path, entry.data, entry.mode)
-            .map_err(|error| format!("{}: {error}", entry.path))?;
+            .add_file_bytes(entry.path, entry.data, entry.mode)
+            .map_err(|error| format!("{}: {error}", String::from_utf8_lossy(entry.path)))?;
     }
     for (path, (host, mode)) in replacements {
         let data = fs::read(&host).map_err(|error| format!("{}: {error}", host.display()))?;

@@ -104,6 +104,7 @@ mod program {
         target: Handle,
         /// Mount id this description was opened under; released on the last close.
         mount: u32,
+        #[allow(dead_code)] // Kept for the open description's path identity.
         path: String,
         /// Exact opened path bytes; the base for a relative byte CALL and `OPEN_AT`.
         path_bytes: Vec<u8>,
@@ -1197,7 +1198,6 @@ mod program {
     /// The object is mapped into vfsd only long enough to copy the file bytes; the client then maps
     /// the object itself, so no per-page pager request is needed for this range.
     #[allow(dead_code)]
-
     fn copy_read(
         client: &Client,
         target: Handle,
