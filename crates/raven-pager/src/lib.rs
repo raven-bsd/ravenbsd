@@ -405,6 +405,14 @@ impl PagerObject {
         Ok(())
     }
 
+    /// Drop resident records at or above `first` after a committed shrink.
+    ///
+    /// The object length is unchanged: a later grow may fault these pages again and the provider
+    /// decides EOF at that time. Only the stale resident state is removed.
+    pub fn truncate_from(&mut self, first: usize) {
+        self.records.retain(|(page, _)| *page < first);
+    }
+
     /// Abandon an in-flight PageIn after the initiating client died.
     ///
     /// The page is needed by other waiters; clearing the in-flight state lets them issue a new

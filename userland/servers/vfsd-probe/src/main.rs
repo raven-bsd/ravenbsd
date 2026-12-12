@@ -1105,6 +1105,61 @@ mod program {
             "ordinary write visible through shared map",
         )?;
         let _ = client.close(direct);
+        // Shrink to a partial page: the prefix survives, the tail past EOF reads zero, and the
+        // grant/mapping stay installed.
+        let trunc = open(client, "file:/tmp/admit-shared", READ | WRITE)?;
+        let truncate = CallRequest::new(Call::Truncate {
+            size: PAGE as u64 + 8,
+        });
+        let mut trunc_reply = [0u8; 8];
+        client
+            .call_typed(trunc, &truncate, &mut trunc_reply)
+            .map_err(|error| alloc::format!("admit shrink: {}", error.description()))?;
+        let _ = client.close(trunc);
+        expect_byte(second_map, 0x88, "shrink keeps the committed prefix")?;
+        expect_byte(second_map + 8, 0x00, "shrink zeroes the partial tail")?;
+
+        // Full pages past a shrink lose their leaf; a surviving VMA faults to the provider and
+        // receives the terminal bus error, never the stale frame.
+        let mut shrink_content = alloc::vec![0x55u8; 3 * PAGE];
+        shrink_content[2 * PAGE..].fill(0x66);
+        write_file(client, "file:/tmp/admit-shrink", &shrink_content)?;
+        let shrink_file = open(client, "file:/tmp/admit-shrink", READ | WRITE)?;
+        let (shrink_object, _) = mmap_attach_at(client, shrink_file, 0, (3 * PAGE) as u64, true)?;
+        let shrink_map =
+            raven_rt::sys::map_object(shrink_object, 0, 3 * PAGE, prot::READ | prot::WRITE, true)
+                .map_err(|error| alloc::format!("admit shrink map: {}", error.description()))?;
+        raven_rt::sys::copy_to_mapping(shrink_map + 2 * PAGE, b"Z");
+        let shrink = CallRequest::new(Call::Truncate {
+            size: PAGE as u64 + 13,
+        });
+        let mut shrink_reply = [0u8; 8];
+        client
+            .call_typed(shrink_file, &shrink, &mut shrink_reply)
+            .map_err(|error| alloc::format!("admit page shrink: {}", error.description()))?;
+        let mut stack = alloc::vec![0u8; 64usize.saturating_mul(1024)];
+        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len());
+        let child = raven_rt::sys::proc_fork(Handle::SELF_PROC)
+            .map_err(|error| alloc::format!("shrink child fork: {}", error.description()))?;
+        let thread = raven_rt::sys::thread_create(
+            child,
+            eof_child as *const () as usize,
+            top,
+            shrink_map.saturating_add(2 * PAGE),
+        )
+        .map_err(|error| alloc::format!("shrink child thread: {}", error.description()))?;
+        let code = raven_rt::sys::proc_wait(child)
+            .map_err(|error| alloc::format!("shrink child wait: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(thread);
+        let _ = raven_rt::sys::handle_close(child);
+        drop(stack);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, shrink_map, 3 * PAGE);
+        let _ = raven_rt::sys::handle_close(shrink_object);
+        let _ = client.close(shrink_file);
+        if code == 0 {
+            return Err("a page past the shrink was served".to_string());
+        }
+
         let _ = raven_rt::sys::unmap(Handle::SELF_PROC, second_map, PAGE);
         let _ = raven_rt::sys::handle_close(second_object);
         let _ = client.close(second);

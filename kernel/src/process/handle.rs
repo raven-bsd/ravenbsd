@@ -125,6 +125,19 @@ impl FrameStore {
         Self::Sparse(Vec::new())
     }
 
+    /// Remove the resident frame of `page` and return it.
+    fn remove(&mut self, page: usize) -> Option<u64> {
+        match self {
+            Self::Resident(frames) => frames.get_mut(page).map(core::mem::take),
+            Self::Sparse(frames) => {
+                let position = frames
+                    .binary_search_by_key(&page, |(index, _)| *index)
+                    .ok()?;
+                Some(frames.remove(position).1)
+            }
+        }
+    }
+
     /// Resident frame of `page`.
     fn get(&self, page: usize) -> Option<u64> {
         match self {
@@ -434,6 +447,52 @@ impl MemObject {
             done = done.saturating_add(valid);
         }
         Ok((done, offset.saturating_add(done as u64)))
+    }
+
+    /// Drop resident state at or above `new_size` after a committed shrink.
+    ///
+    /// The partial page keeps its prefix up to the new EOF and its tail is zeroed; full pages
+    /// beyond the boundary lose their frames and page records. The object's maximum page count
+    /// is unchanged so a later grow can fault fresh zero-backed pages.
+    pub fn truncate_from(&self, new_size: u64) -> Result<(), Errno> {
+        self.set_content_size(new_size);
+        let partial = new_size % frame::PAGE_SIZE;
+        let partial_page = new_size / frame::PAGE_SIZE;
+        let first = new_size.div_ceil(frame::PAGE_SIZE);
+        let mut freed: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+        {
+            let mut state = self.state.lock();
+            if partial != 0 {
+                let index = usize::try_from(partial_page).map_err(|_| Errno::EINVAL)?;
+                if let Some(physical) = state.frames.get(index) {
+                    let destination = frame::phys_to_virt(frame::PhysAddr(physical));
+                    if !destination.is_null() {
+                        let tail = usize::try_from(partial).map_err(|_| Errno::EINVAL)?;
+                        // SAFETY: the destination is the live partial page; `tail..PAGE` is
+                        // inside it and is the portion beyond the new EOF.
+                        unsafe {
+                            core::ptr::write_bytes(
+                                destination.add(tail),
+                                0,
+                                (frame::PAGE_SIZE as usize).saturating_sub(tail),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(pages) = state.pages.as_mut() {
+                pages.truncate_from(usize::try_from(first).map_err(|_| Errno::EINVAL)?);
+            }
+            let mut page = usize::try_from(first).map_err(|_| Errno::EINVAL)?;
+            while let Some(physical) = state.frames.remove(page) {
+                freed.push(physical);
+                page = page.saturating_add(1);
+            }
+        }
+        for physical in freed {
+            let _ = frame::free_frame(frame::PhysAddr(physical));
+        }
+        Ok(())
     }
 
     /// Set the pager key (the handle value the pager received from `MEMOBJ_CREATE`).

@@ -2408,6 +2408,7 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
             }
         });
     }
+    crate::memory::uspace::copy_mem_aliases(source.id, child.id);
     *child.namespace.lock() = source.namespace.lock().clone();
     child.inherit_exec_authority(source);
     register_pid(&child);
@@ -4985,6 +4986,7 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     *state = ProcessState::Exited;
     process.exit_code.store(code, Ordering::Release);
     process.exiting.store(true, Ordering::Release);
+    crate::memory::uspace::forget_mem_aliases(process.id);
     process.stop_signal.store(0, Ordering::Release);
     process.continued.store(false, Ordering::Release);
     // A user thread of this process may still be running on another CPU. Ask every other CPU to

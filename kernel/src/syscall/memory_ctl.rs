@@ -414,6 +414,11 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             .ok_or(Errno::ENOMEM)?
     };
 
+    let mapped_object = match &object {
+        MappedObject::MemObject(object) | MappedObject::BootBlob(object) => Some(object.id()),
+        MappedObject::Grant(grant) => Some(grant.backing.object().id()),
+        _ => None,
+    };
     let mapped = if injected_install {
         Err(Errno::ENOMEM)
     } else {
@@ -483,6 +488,11 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             }
         }
         return Err(error);
+    }
+    if mapped.is_ok()
+        && let Some(id) = mapped_object
+    {
+        crate::memory::uspace::note_mem_alias(target.id, id, vaddr, len);
     }
     address_space.set_inherit(vaddr, len, inherit, identity);
     drop(guard);

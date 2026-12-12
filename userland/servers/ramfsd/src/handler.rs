@@ -1383,7 +1383,13 @@ impl<B: FifoBackend> RamfsHandler<B> {
             FILE_FLUSH => Ok(CallReply::new(0)),
             FILE_RELEASE => {
                 if let Some(ino) = self.backings.remove(&packet.backing) {
-                    self.lease.remove(&ino);
+                    if self
+                        .lease
+                        .get(&ino)
+                        .is_some_and(|(backing, _)| *backing == packet.backing)
+                    {
+                        self.lease.remove(&ino);
+                    }
                     self.dereference(ino);
                 }
                 Ok(CallReply::new(0))

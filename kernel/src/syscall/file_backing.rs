@@ -560,6 +560,11 @@ fn finish(
                 backing.publish(size, seq);
             }
             BEGIN_RESIZE => {
+                crate::memory::uspace::revoke_backing_pages(&backing.object, size);
+                backing
+                    .object
+                    .truncate_from(size)
+                    .map_err(|_| CtlError::Busy)?;
                 backing.publish(size, seq);
             }
             _ => {}

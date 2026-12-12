@@ -138,6 +138,41 @@ pub enum FaultError {
     Pager(PagerFault),
 }
 
+/// Managed-file alias ranges per process: `(object id, VA start, length)`.
+///
+/// The map is keyed by process id so `Process` keeps its measured 1552-byte bound; the shrink
+/// path only needs the candidate process set, then validates the live `ObjectMapping` table.
+type MemAliasMap = BTreeMap<u64, Vec<(u64, u64, u64)>>;
+static MEM_ALIASES: Mutex<MemAliasMap> = Mutex::new(BTreeMap::new());
+
+/// Record one managed-file mapping for a process.
+pub fn note_mem_alias(process_id: u64, object_id: u64, start: u64, len: u64) {
+    MEM_ALIASES
+        .lock()
+        .entry(process_id)
+        .or_default()
+        .push((object_id, start, len));
+}
+
+/// Copy the parent's alias ranges to a forked child.
+pub fn copy_mem_aliases(parent: u64, child: u64) {
+    let ranges = MEM_ALIASES.lock().get(&parent).cloned().unwrap_or_default();
+    MEM_ALIASES.lock().insert(child, ranges);
+}
+
+/// Drop a process's alias ranges after exit.
+pub fn forget_mem_aliases(process_id: u64) {
+    MEM_ALIASES.lock().remove(&process_id);
+}
+
+/// True when `process_id` published a mapping of `object_id`.
+fn has_mem_alias(process_id: u64, object_id: u64) -> bool {
+    MEM_ALIASES
+        .lock()
+        .get(&process_id)
+        .is_some_and(|ranges| ranges.iter().any(|(id, _, _)| *id == object_id))
+}
+
 /// One writable pager alias made read-only while its cross-CPU invalidation is unconfirmed.
 ///
 /// The entry lives in the owning address space until a successful flush covers it; a confirmed
@@ -2762,6 +2797,87 @@ impl UserAddressSpace {
         }
     }
 
+    /// Revoke the PTEs of one managed backing at and beyond `new_size`.
+    ///
+    /// Full pages past the new EOF lose their leaf; the VMA and grant stay so a later fault
+    /// classifies the current EOF and the provider returns the terminal bus error. The partial
+    /// page keeps its prefix and its private copy-on-write tail is zeroed. Returns the virtual
+    /// range whose remote TLB entries must be retired after the address-space lock is released.
+    pub fn revoke_object_beyond(&mut self, object_id: u64, new_size: u64) -> Option<(u64, u64)> {
+        let first = new_size.div_ceil(PAGE_SIZE);
+        let tail = new_size % PAGE_SIZE;
+        let mut range_start = u64::MAX;
+        let mut range_end = 0u64;
+        let mut private_tails: Vec<(u64, usize)> = Vec::new();
+        let Ok(mut mapper) = self.aspace.mapper() else {
+            return None;
+        };
+        for mapping in self
+            .objects
+            .iter()
+            .filter(|mapping| mapping.object.id() == object_id)
+        {
+            let map_end = mapping.offset.saturating_add(mapping.len);
+            let map_first = mapping.offset / PAGE_SIZE;
+            let map_last = map_end.div_ceil(PAGE_SIZE);
+            let mut page = map_first.max(first);
+            while page < map_last {
+                let Some(offset) = page
+                    .checked_mul(PAGE_SIZE)
+                    .and_then(|page_start| page_start.checked_sub(mapping.offset))
+                else {
+                    break;
+                };
+                let Some(address) = mapping.start.checked_add(offset) else {
+                    break;
+                };
+                if let Some(virt) = VirtAddr::new(address) {
+                    let _ = mapper.unmap(virt);
+                    range_start = range_start.min(address);
+                    range_end = range_end.max(address.saturating_add(PAGE_SIZE));
+                }
+                page = page.saturating_add(1);
+            }
+            if tail != 0 && first != 0 {
+                let page = first.saturating_sub(1);
+                if page >= map_first && page < map_last {
+                    let Some(offset) = page
+                        .checked_mul(PAGE_SIZE)
+                        .and_then(|page_start| page_start.checked_sub(mapping.offset))
+                    else {
+                        continue;
+                    };
+                    let Some(address) = mapping.start.checked_add(offset) else {
+                        continue;
+                    };
+                    if let Some(virt) = VirtAddr::new(address)
+                        && let Some((physical, _, _)) = mapper.translate(virt)
+                        && mapping.object.frame_at(page) != Some(physical.0)
+                    {
+                        private_tails
+                            .push((physical.0, usize::try_from(tail).unwrap_or(usize::MAX)));
+                    }
+                }
+            }
+        }
+        for (physical, tail) in private_tails {
+            let destination = frame::phys_to_virt(frame::PhysAddr(physical));
+            if destination.is_null() || tail >= PAGE_SIZE as usize {
+                continue;
+            }
+            // SAFETY: the destination is the live private page; the tail is inside it and the
+            // bytes at and beyond the new EOF must read as zero.
+            unsafe {
+                core::ptr::write_bytes(
+                    destination.add(tail),
+                    0,
+                    (PAGE_SIZE as usize).saturating_sub(tail),
+                );
+            }
+        }
+        (range_start != u64::MAX).then_some((range_start, range_end))
+    }
+
     /// Clip the object side table to the range. Returns true when the table intersecting the
     /// range was edited; a table with no intersection is left untouched and not rebuilt.
     fn remove_object_range(&mut self, start: u64, len: u64) -> bool {
@@ -2966,6 +3082,35 @@ impl Clone for ObjectMapping {
 impl Drop for ObjectMapping {
     fn drop(&mut self) {
         self.object.remove_client_ref();
+    }
+}
+
+/// Revoke every live alias of `object` at or beyond `new_size` across all processes.
+///
+/// The provider calls this from `FILE_BACKING_CTL FINISH` after committing a shrink. One
+/// address space is edited at a time; the lock is dropped before the root-scoped shootdown.
+pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) {
+    for process in crate::process::processes() {
+        if !has_mem_alias(process.id, object.id()) {
+            continue;
+        }
+        let (range, root) = {
+            let mut guard = process.address_space.lock();
+            let Some(space) = guard.as_mut() else {
+                continue;
+            };
+            (
+                space.revoke_object_beyond(object.id(), new_size),
+                space.root().0,
+            )
+        };
+        if let Some((start, end)) = range {
+            let _ = crate::sched::smp::shootdown::flush_range_for_root(
+                root,
+                start,
+                end.saturating_sub(start),
+            );
+        }
     }
 }
 
