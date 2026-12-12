@@ -12,7 +12,7 @@ development qualification, **not full acceptance or publication**.
 
 The actual clean `0.1.0-ufs` image builds after staging its documented uutils, TLS,
 SSH, filetransfer, disk-tools and modern-admin prerequisites. The unchanged release
-gate fails before login:
+gate fails during SSH host-key setup:
 
 ```text
 sh tests/boot/0.1.0-ufs-gate/run.sh --arch x86_64 --accel kvm --smp 2 \
@@ -21,8 +21,9 @@ sh tests/boot/0.1.0-ufs-gate/run.sh --arch x86_64 --accel kvm --smp 2 \
 
 `/bin/ssh-keygen` is killed by a user page fault at `0x400000597970`, with `err=0x6`,
 immediately after loading `libcrypto.so.3` and `libc.so.1`. The gate rejects the fault
-and does not reach SSH or regular login assertions. Its budget and forbidden-line
-assertions were not changed.
+after the raw console log has reached a root shell prompt. The gate does not complete
+its session/SSH acceptance assertions. Its budget and forbidden-line assertions were
+not changed; do not describe this as an inability to reach the console login.
 
 ## Differential control
 
@@ -50,7 +51,7 @@ disk or integration checkout was modified.
 ## Required follow-up
 
 Resolve or provide independently qualified release-payload/build provenance for this
-pre-login failure, then repeat the original release gates and the same-installed-image
+host-key setup failure, then repeat the original release gates and the same-installed-image
 off/armed boot experiment. Remaining service-selection/concurrency/cancellation, full
 acceptance runner/mutations, all architecture cells, reviewer acceptance and verified
 merge are still open. Do not report DONE from the green unit or controlled-guest subset.
