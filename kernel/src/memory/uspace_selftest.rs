@@ -133,7 +133,7 @@ fn private_pager_window(space: &mut UserAddressSpace) -> Result<(), u8> {
     object.supply_page(1, &[0x5a; 32]).map_err(|_| 45)?;
     let source = object.frame_at(1).ok_or(46)?;
     space
-        .handle_fault(FIRST + PAGE_SIZE, false)
+        .handle_fault(FIRST + PAGE_SIZE, raven_pager::FaultAccess::Read)
         .map_err(|_| 47)?;
     if translate(space, FIRST + PAGE_SIZE) != Some(source)
         || translate(space, SECOND).is_some()
@@ -143,12 +143,16 @@ fn private_pager_window(space: &mut UserAddressSpace) -> Result<(), u8> {
     }
 
     // This is the regression: the backing is resident but this private window has no PTE.
-    space.handle_fault(SECOND, true).map_err(|_| 49)?;
+    space
+        .handle_fault(SECOND, raven_pager::FaultAccess::Write)
+        .map_err(|_| 49)?;
     let (installed, writable) = leaf(space, SECOND).ok_or(50)?;
     if installed != source || writable {
         return Err(51);
     }
-    space.handle_fault(SECOND, true).map_err(|_| 52)?;
+    space
+        .handle_fault(SECOND, raven_pager::FaultAccess::Write)
+        .map_err(|_| 52)?;
     let (copy, writable) = leaf(space, SECOND).ok_or(53)?;
     if copy == source || !writable {
         return Err(54);
@@ -170,7 +174,9 @@ fn private_pager_window(space: &mut UserAddressSpace) -> Result<(), u8> {
         }
     }
     // A repeated write fault must retain the private copy and its completed store.
-    space.handle_fault(SECOND, true).map_err(|_| 58)?;
+    space
+        .handle_fault(SECOND, raven_pager::FaultAccess::Write)
+        .map_err(|_| 58)?;
     if leaf(space, SECOND) != Some((copy, true)) {
         return Err(59);
     }
@@ -179,17 +185,21 @@ fn private_pager_window(space: &mut UserAddressSpace) -> Result<(), u8> {
         return Err(60);
     }
     if !matches!(
-        space.handle_fault(READ_ONLY, true),
+        space.handle_fault(READ_ONLY, raven_pager::FaultAccess::Write),
         Err(FaultError::Errno(Errno::EFAULT))
     ) || translate(space, READ_ONLY).is_some()
     {
         return Err(61);
     }
-    space.handle_fault(READ_ONLY, false).map_err(|_| 62)?;
+    space
+        .handle_fault(READ_ONLY, raven_pager::FaultAccess::Read)
+        .map_err(|_| 62)?;
     if leaf(space, READ_ONLY) != Some((source, false)) {
         return Err(63);
     }
-    space.handle_fault(SHARED, true).map_err(|_| 64)?;
+    space
+        .handle_fault(SHARED, raven_pager::FaultAccess::Write)
+        .map_err(|_| 64)?;
     if leaf(space, SHARED) != Some((source, true))
         || translate(space, FIRST + PAGE_SIZE) != Some(source)
         || object.frame_at(1) != Some(source)
