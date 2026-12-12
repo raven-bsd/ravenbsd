@@ -19,6 +19,8 @@
 
 extern crate alloc;
 
+pub mod backing;
+
 use alloc::vec::Vec;
 
 /// Page size used by the model.
