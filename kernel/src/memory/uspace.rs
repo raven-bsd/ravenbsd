@@ -2120,19 +2120,35 @@ impl UserAddressSpace {
                             .map(|range| (range, true))
                             .map_err(FaultError::Errno);
                     }
-                    let pte_writable = {
+                    let pte = {
                         let virt = VirtAddr::new(cr2 & !(PAGE_SIZE - 1))
                             .ok_or(FaultError::Errno(Errno::EFAULT))?;
                         self.aspace
                             .mapper()
                             .ok()
                             .and_then(|mut mapper| mapper.translate(virt))
-                            .is_some_and(|(_, flags, _)| flags.is_writable())
                     };
-                    if pte_writable {
+                    if pte.is_some_and(|(_, flags, _)| flags.is_writable()) {
                         // A protect() callback may make an already-private COW page writable
                         // again. Remapping the object frame here would discard the private copy.
                         return Ok((None, false));
+                    }
+                    if pte.is_none() {
+                        // Another window populated the backing after this mapping was
+                        // installed. Enter its resident frame read-only, then retry the
+                        // store through the private COW path below.
+                        return self
+                            .map_pager_page(
+                                cr2,
+                                write,
+                                mapping.object.id(),
+                                object_page,
+                                u64::from(self.space_id),
+                                mapping.id,
+                                raven_pager::FaultAccess::Write,
+                            )
+                            .map(|range| (range, true))
+                            .map_err(FaultError::Errno);
                     }
                     // A write to a private pager page must COW the present frame below.
                 }
