@@ -3495,6 +3495,10 @@ name = "raven-abi"
 version = "0.1.0"
 
 [[package]]
+name = "raven-dtrace-core"
+version = "0.1.0"
+
+[[package]]
 name = "raven-getrandom"
 version = "0.1.0"
 dependencies = [
@@ -3525,6 +3529,7 @@ name = "raven-scheme"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-dtrace-core",
  "raven-ipc",
  "raven-pager",
  "raven-proto-fs",
