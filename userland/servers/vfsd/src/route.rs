@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_proto_fs::{S_IFIFO, S_IFMT, Stat};
-use raven_vfs_core::MountTable;
+use raven_vfs_core::{MountId, MountTable};
 
 /// A FIFO open is a kernel pipe end, not a vfsd proxy: the caller gets the attached handle.
 pub(crate) fn is_fifo(stat: Stat) -> bool {
@@ -22,8 +22,8 @@ pub(crate) fn is_fifo(stat: Stat) -> bool {
 ///
 /// The longest whole-component mount prefix wins; other mounts for a path are ignored. The
 /// returned suffix has no leading slash and is empty for a mount root.
-pub(crate) fn mount_suffix(table: &MountTable, path: &[u8]) -> Result<(u32, Vec<u8>), Errno> {
-    let mut best: Option<(u32, usize)> = None;
+pub(crate) fn mount_suffix(table: &MountTable, path: &[u8]) -> Result<(MountId, Vec<u8>), Errno> {
+    let mut best: Option<(MountId, usize)> = None;
     for mount in table.mounts() {
         let base = mount.path.as_bytes();
         let matches = path == base

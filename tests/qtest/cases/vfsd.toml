@@ -7,14 +7,23 @@ profile = "vfsd-test"
 timeout_secs = 240
 pre = ["sh userland/servers/vfsd-probe/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
 regex = '^vfsd: mounted / on initfs:$'
 
 [[expect]]
-regex = '^vfsd: mounted /tmp on ramfs:$'
+regex = '^vfsd: mounted /tmp on tmpfs:$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: umount-busy ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: root-stream ok$'
+
+[[expect]]
+regex = '^(raven# )?vfsd: pivot-stream ok$'
 
 [[expect]]
 regex = '^(raven# )?vfsd: probe ok$'

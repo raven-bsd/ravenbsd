@@ -11,15 +11,20 @@ fn table() -> MountTable {
     table
 }
 
+fn mount_id(table: &MountTable, path: &str) -> MountId {
+    table.resolve(path).expect("resolve").0
+}
+
 #[test]
 fn root_resolves_whole_tree() {
     let table = table();
-    assert_eq!(table.resolve("/").expect("root"), (1, ""));
+    let root = mount_id(&table, "/");
+    assert_eq!(table.resolve("/").expect("root"), (root, ""));
     assert_eq!(
         table.resolve("/etc/mounts").expect("file"),
-        (1, "etc/mounts")
+        (root, "etc/mounts")
     );
-    assert_eq!(table.resolve("/a/b/c").expect("deep"), (1, "a/b/c"));
+    assert_eq!(table.resolve("/a/b/c").expect("deep"), (root, "a/b/c"));
 }
 
 #[test]
@@ -34,14 +39,15 @@ fn longest_prefix_wins() {
         table.resolve("/tmp/x/a").expect("nested file"),
         (nested, "a")
     );
-    assert_eq!(table.resolve("/tmpx").expect("not tmp"), (1, "tmpx"));
+    let root = mount_id(&table, "/");
+    assert_eq!(table.resolve("/tmpx").expect("not tmp"), (root, "tmpx"));
 }
 
 #[test]
 fn exact_mount_point_maps_to_empty_suffix() {
     let mut table = table();
-    table.mount("/tmp", "ramfs:").expect("tmp");
-    assert_eq!(table.resolve("/tmp").expect("tmp"), (2, ""));
+    let tmp = table.mount("/tmp", "ramfs:").expect("tmp");
+    assert_eq!(table.resolve("/tmp").expect("tmp"), (tmp, ""));
 }
 
 #[test]
@@ -96,7 +102,7 @@ fn mount_ids_are_stable_and_not_reused() {
     let mut table = table();
     let first = table.mount("/tmp", "ramfs:").expect("tmp");
     let second = table.mount("/var", "ramfs:").expect("var");
-    table.umount("/tmp", 0).expect("umount");
+    table.umount("/tmp").expect("umount");
     let third = table.mount("/tmp", "ramfs:").expect("remount");
     assert!(first < second && second < third);
     assert_eq!(table.get(first), None);
@@ -107,37 +113,39 @@ fn mount_ids_are_stable_and_not_reused() {
 #[test]
 fn umount_missing_is_enoent() {
     let mut table = table();
-    assert_eq!(table.umount("/tmp", 0), Err(Errno::ENOENT));
+    assert_eq!(table.umount("/tmp"), Err(Errno::ENOENT));
 }
 
 #[test]
 fn umount_root_with_others_is_ebusy() {
     let mut table = table();
     table.mount("/tmp", "ramfs:").expect("tmp");
-    assert_eq!(table.umount("/", 0), Err(Errno::EBUSY));
+    assert_eq!(table.umount("/"), Err(Errno::EBUSY));
 }
 
 #[test]
 fn umount_root_alone_is_allowed() {
     let mut table = table();
-    table.umount("/", 0).expect("root");
+    table.umount("/").expect("root");
     assert!(table.is_empty());
 }
 
 #[test]
-fn umount_with_open_files_is_ebusy() {
+fn umount_with_a_lease_is_ebusy() {
     let mut table = table();
-    table.mount("/tmp", "ramfs:").expect("tmp");
-    assert_eq!(table.umount("/tmp", 1), Err(Errno::EBUSY));
-    table.umount("/tmp", 0).expect("tmp");
+    let tmp = table.mount("/tmp", "ramfs:").expect("tmp");
+    let lease = table.acquire_lease(tmp).expect("lease");
+    assert_eq!(table.umount("/tmp"), Err(Errno::EBUSY));
+    table.release_lease(lease).expect("release");
+    table.umount("/tmp").expect("tmp");
 }
 
 #[test]
 fn umount_requires_normalized_path() {
     let mut table = table();
     table.mount("/tmp", "ramfs:").expect("tmp");
-    assert_eq!(table.umount("tmp", 0), Err(Errno::EINVAL));
-    assert_eq!(table.umount("/tmp/", 0), Err(Errno::EINVAL));
+    assert_eq!(table.umount("tmp"), Err(Errno::EINVAL));
+    assert_eq!(table.umount("/tmp/"), Err(Errno::EINVAL));
 }
 
 #[test]
@@ -199,8 +207,20 @@ fn defaults_are_mounted() {
     let mut table = MountTable::new();
     assert_eq!(table.mount_defaults(), Ok(DEFAULT_MOUNTS.len()));
     assert_eq!(table.len(), DEFAULT_MOUNTS.len());
-    assert_eq!(table.resolve("/tmp/a").expect("tmp").0, 2);
-    assert_eq!(table.resolve("/dev/null").expect("null").0, 3);
+    assert_eq!(
+        table
+            .get(table.resolve("/tmp/a").expect("tmp").0)
+            .expect("tmp")
+            .path,
+        "/tmp"
+    );
+    assert_eq!(
+        table
+            .get(table.resolve("/dev/null").expect("null").0)
+            .expect("null")
+            .path,
+        "/dev/null"
+    );
 }
 
 #[test]
@@ -253,32 +273,33 @@ fn valid_scheme_requires_trailing_colon() {
 #[test]
 fn root_only_table_resolves_root() {
     let table = table();
-    assert_eq!(table.resolve("/").expect("root"), (1, ""));
-    assert_eq!(table.resolve("/x").expect("x"), (1, "x"));
+    let root = mount_id(&table, "/");
+    assert_eq!(table.resolve("/").expect("root"), (root, ""));
+    assert_eq!(table.resolve("/x").expect("x"), (root, "x"));
 }
 
 #[test]
-fn nested_mount_is_reachable_after_parent_removal() {
+fn nested_mount_keeps_its_parent_busy() {
     let mut table = table();
     table.mount("/tmp", "ramfs:").expect("tmp");
     let nested = table.mount("/tmp/x", "zero:").expect("nested");
-    table.umount("/tmp", 0).expect("umount");
+    assert_eq!(table.umount("/tmp"), Err(Errno::EBUSY));
     assert_eq!(table.resolve("/tmp/x/a").expect("nested"), (nested, "a"));
+    table.umount("/tmp/x").expect("nested");
+    table.umount("/tmp").expect("tmp");
 }
 
 #[test]
 fn mount_scheme_is_returned() {
     let mut table = table();
-    table.mount("/tmp", "ramfs:").expect("tmp");
-    assert_eq!(table.get(2).expect("tmp").scheme, "ramfs:");
+    let tmp = table.mount("/tmp", "ramfs:").expect("tmp");
+    assert_eq!(table.get(tmp).expect("tmp").scheme, "ramfs:");
 }
 
 #[test]
 fn mount_id_overflow_is_enfile() {
-    let mut table = MountTable::new();
-    table.next_id = u32::MAX - 1;
-    assert_eq!(table.mount("/a", "ramfs:"), Ok(u32::MAX - 1));
-    assert_eq!(table.mount("/b", "ramfs:"), Err(Errno::ENFILE));
+    assert_eq!(checked_next_id(MountId::MAX - 1), Ok(MountId::MAX));
+    assert_eq!(checked_next_id(MountId::MAX), Err(Errno::ENFILE));
 }
 
 #[test]
@@ -290,17 +311,18 @@ fn mount_below_exact_equals_itself() {
 }
 
 #[test]
-fn default_table_is_empty_and_starts_at_one() {
+fn default_table_is_empty_and_allocates_a_positive_id() {
     let mut table = MountTable::default();
     assert!(table.is_empty());
-    assert_eq!(table.mount("/", "initfs:"), Ok(1));
+    assert!(table.mount("/", "initfs:").expect("root") >= 1);
 }
 
 #[test]
 fn prefix_without_a_component_boundary_does_not_match() {
     let mut table = table();
     table.mount("/tmp", "ramfs:").expect("tmp");
-    assert_eq!(table.resolve("/tm").expect("root path"), (1, "tm"));
+    let root = mount_id(&table, "/");
+    assert_eq!(table.resolve("/tm").expect("root path"), (root, "tm"));
 }
 
 #[test]
@@ -322,9 +344,11 @@ fn umount_one_mount_keeps_the_others() {
     let mut table = table();
     table.mount("/tmp", "ramfs:").expect("tmp");
     table.mount("/var", "ramfs:").expect("var");
-    table.umount("/tmp", 0).expect("tmp");
-    assert_eq!(table.resolve("/var/a").expect("var").0, 3);
-    assert_eq!(table.resolve("/tmp/a").expect("root").0, 1);
+    let root = mount_id(&table, "/");
+    let var = mount_id(&table, "/var");
+    table.umount("/tmp").expect("tmp");
+    assert_eq!(table.resolve("/var/a").expect("var").0, var);
+    assert_eq!(table.resolve("/tmp/a").expect("root").0, root);
 }
 
 #[test]
@@ -332,8 +356,9 @@ fn mounts_iterator_is_in_id_order() {
     let mut table = table();
     table.mount("/tmp", "ramfs:").expect("tmp");
     table.mount("/var", "ramfs:").expect("var");
-    let ids: Vec<u32> = table.mounts().map(|mount| mount.id).collect();
-    assert_eq!(ids, [1, 2, 3]);
+    let ids: Vec<MountId> = table.mounts().map(|mount| mount.id).collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 #[test]
@@ -387,4 +412,112 @@ fn same_mount_uses_the_longest_prefix() {
     assert!(!table.same_mount("/tmp/a", "/etc").expect("root pair"));
     assert!(table.same_mount("/etc", "/etc/mounts").expect("root pair"));
     assert_eq!(table.same_mount("relative", "/"), Err(Errno::EINVAL));
+}
+
+#[test]
+fn lease_pins_a_mount_until_the_last_release() {
+    let mut table = table();
+    let tmp = table.mount("/tmp", "ramfs:").expect("tmp");
+    let first = table.acquire_lease(tmp).expect("lease");
+    let second = table.acquire_lease(tmp).expect("lease");
+    assert_eq!(table.lease_count(tmp), 2);
+    assert_eq!(table.umount("/tmp"), Err(Errno::EBUSY));
+    // A refused unmount reopens admission: the same row can take another lease.
+    let third = table.acquire_lease(tmp).expect("reopened");
+    table.release_lease(first).expect("release");
+    table.release_lease(second).expect("release");
+    assert_eq!(table.umount("/tmp"), Err(Errno::EBUSY));
+    table.release_lease(third).expect("release");
+    assert_eq!(table.lease_count(tmp), 0);
+    table.umount("/tmp").expect("tmp");
+}
+
+#[test]
+fn pivot_detaches_a_leased_root_and_keeps_every_other_id() {
+    let mut table = table();
+    let old_root = mount_id(&table, "/");
+    let tmp = table.mount("/tmp", "ramfs:").expect("tmp");
+    let lease = table.acquire_lease(old_root).expect("root lease");
+    let new_root = table.replace_root("ufs:").expect("pivot");
+    assert_ne!(old_root, new_root);
+    assert_eq!(table.resolve("/").expect("root"), (new_root, ""));
+    assert_eq!(table.resolve("/tmp/a").expect("tmp"), (tmp, "a"));
+    assert_eq!(table.get(old_root).expect("detached").scheme, "initfs:");
+    assert_eq!(table.lease_count(old_root), 1);
+    assert_eq!(table.acquire_lease(old_root), Err(Errno::ENOENT));
+    table.release_lease(lease).expect("release");
+    assert_eq!(table.get(old_root), None);
+}
+
+#[test]
+fn pivot_without_a_lease_removes_the_old_root_and_keeps_other_ids() {
+    let mut table = table();
+    let old_root = mount_id(&table, "/");
+    let tmp = table.mount("/tmp", "ramfs:").expect("tmp");
+    let new_root = table.replace_root("ufs:").expect("pivot");
+    assert_eq!(table.get(old_root), None);
+    assert_eq!(table.resolve("/tmp/a").expect("tmp"), (tmp, "a"));
+    assert_eq!(table.get(new_root).expect("root").scheme, "ufs:");
+}
+
+#[test]
+fn lease_unknown_mount_is_enoent() {
+    let mut table = table();
+    assert_eq!(table.acquire_lease(MountId::MAX), Err(Errno::ENOENT));
+    assert_eq!(
+        table.release_lease(MountLease { id: MountId::MAX }),
+        Err(Errno::ENOENT)
+    );
+}
+
+#[test]
+fn merge_listing_publishes_one_directory_entry_per_name() {
+    let provider = {
+        let entry = DirEntry {
+            header: DirEntryHeader {
+                ino: 7,
+                kind: raven_proto_fs::DT_REG,
+                name_len: 3,
+                pad: [0; 6],
+            },
+            name: b"tmp",
+        };
+        let mut packed = alloc::vec![0u8; entry.encoded_len()];
+        entry.encode(&mut packed).expect("encode");
+        packed
+    };
+    let mounts = [MountListing {
+        name: "tmp".to_string(),
+        kind: DT_DIR,
+    }];
+    let merged = merge_dir_listing(&provider, &mounts).expect("merge");
+    let entries: Vec<_> = DirEntryIter::new(&merged)
+        .map(|entry| entry.expect("entry"))
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, b"tmp");
+    assert_eq!(entries[0].header.ino, 7);
+    assert_eq!(entries[0].header.kind, DT_DIR);
+}
+
+#[test]
+fn directory_cookie_must_be_a_record_boundary() {
+    let packed = {
+        let entry = DirEntry {
+            header: DirEntryHeader {
+                ino: 1,
+                kind: raven_proto_fs::DT_REG,
+                name_len: 4,
+                pad: [0; 6],
+            },
+            name: b"name",
+        };
+        let mut packed = alloc::vec![0u8; entry.encoded_len()];
+        entry.encode(&mut packed).expect("encode");
+        packed
+    };
+    assert!(dirent_boundary(&packed, 0));
+    assert!(dirent_boundary(&packed, packed.len()));
+    assert!(!dirent_boundary(&packed, 1));
+    assert!(!dirent_boundary(&packed, packed.len() + 1));
 }

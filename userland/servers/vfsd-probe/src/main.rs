@@ -59,7 +59,7 @@ mod program {
 
         let mounts = read_file(&client, "file:/etc/mounts")?;
         let mounts = String::from_utf8(mounts).map_err(|_| "mounts is not UTF-8".to_string())?;
-        if !mounts.contains("/tmp ramfs:") {
+        if !mounts.contains("/tmp tmpfs:") {
             return Err("etc/mounts does not list /tmp".to_string());
         }
 
@@ -108,12 +108,109 @@ mod program {
         if read_file(&client, "file:/tmp/m/y")? != b"mounted" {
             return Err("second mount round trip failed".to_string());
         }
+        let held = open(&client, "file:/tmp/m/y", READ)?;
+        match raven_rt::fs::umount("/tmp/m") {
+            Err(Errno::EBUSY) => {}
+            _ => return Err("umount with a live OFD did not return EBUSY".to_string()),
+        }
+        let _ = client.close(held);
+        raven_rt::println!("vfsd: umount-busy ok");
         raven_rt::fs::umount("/tmp/m")
             .map_err(|error| alloc::format!("umount: {}", error.description()))?;
         match client.open("file:/tmp/m/y", READ) {
             Err(Errno::ENOENT) => {}
             _ => return Err("unmounted path still resolves".to_string()),
         }
+
+        // A held root stream keeps the snapshot and its byte cookies across a pivot.
+        let old_root = open(&client, "file:/", READ)?;
+        let mut first = [0u8; 1024];
+        let first_len = client
+            .read(old_root, 0, &mut first)
+            .map_err(|error| alloc::format!("read old root: {}", error.description()))?;
+        if first_len < 16 {
+            return Err("old root returned a short record".to_string());
+        }
+        let record_len = {
+            let name_len = usize::from(first[9]);
+            (16 + name_len + 7) & !7
+        };
+        if record_len > first_len {
+            return Err("old root record is incomplete".to_string());
+        }
+        let mut short = [0u8; 8];
+        if client.seek(old_root, 0, 0).is_err() {
+            return Err("root stream rewind failed".to_string());
+        }
+        match client.read(old_root, 0, &mut short) {
+            Err(Errno::EINVAL) => {}
+            _ => return Err("a too-small first record buffer was accepted".to_string()),
+        }
+        if client.seek(old_root, record_len as i64, 0).is_err() {
+            return Err("root stream seek failed".to_string());
+        }
+        let mut unaligned = [0u8; 1024];
+        match client.pread(old_root, 1, &mut unaligned) {
+            Err(Errno::EINVAL) => {}
+            _ => return Err("a nonboundary root cookie was accepted".to_string()),
+        }
+        raven_rt::println!("vfsd: root-stream ok");
+
+        raven_rt::fs::mount("/extra", "ramfs:")
+            .map_err(|error| alloc::format!("extra mount: {}", error.description()))?;
+        raven_rt::fs::mount("/", "ramfs:")
+            .map_err(|error| alloc::format!("pivot: {}", error.description()))?;
+        let mut old = first[..record_len].to_vec();
+        let mut rest = [0u8; 1024];
+        loop {
+            let length = client
+                .read(old_root, 0, &mut rest)
+                .map_err(|error| alloc::format!("read old root tail: {}", error.description()))?;
+            if length == 0 {
+                break;
+            }
+            old.extend_from_slice(&rest[..length]);
+        }
+        let mut old_names = Vec::new();
+        for entry in DirEntryIter::new(&old) {
+            let entry = entry.map_err(|_| "bad old root record".to_string())?;
+            old_names.push(
+                String::from_utf8(entry.name.to_vec())
+                    .map_err(|_| "non-UTF-8 old root name".to_string())?,
+            );
+        }
+        for expected in ["bin", "etc", "tmp"] {
+            if old_names
+                .iter()
+                .filter(|name| name.as_str() == expected)
+                .count()
+                != 1
+            {
+                return Err(alloc::format!("old root name {expected} changed"));
+            }
+        }
+        if old_names.iter().any(|name| name == "extra") {
+            return Err("old root stream picked up a later mount".to_string());
+        }
+        if client.seek(old_root, 0, 0).is_err() {
+            return Err("root stream rewind failed".to_string());
+        }
+        let mut replay = [0u8; 1024];
+        let replay_len = client
+            .read(old_root, 0, &mut replay)
+            .map_err(|error| alloc::format!("replay old root: {}", error.description()))?;
+        if replay_len < record_len || replay[..record_len] != first[..record_len] {
+            return Err("root stream rewind changed the first record".to_string());
+        }
+        let new_names = directory(&client, "file:/")?;
+        if new_names.iter().any(|name| name == "bin") {
+            return Err("new root still shows the old provider".to_string());
+        }
+        if !new_names.iter().any(|name| name == "tmp") {
+            return Err("new root lost the direct mount name".to_string());
+        }
+        let _ = client.close(old_root);
+        raven_rt::println!("vfsd: pivot-stream ok");
         Ok(())
     }
 
