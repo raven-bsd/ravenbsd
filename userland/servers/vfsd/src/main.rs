@@ -47,6 +47,7 @@ mod program {
 
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, Rights, prot};
+    use raven_pager::managed::{FILE_RELEASE, ManagedPacket};
     use raven_pager::{PAGE_IN, PAGE_OUT, PagerPacket};
     use raven_proto_fs::{
         ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
@@ -698,6 +699,20 @@ mod program {
             let mut reply = CallReply::new(0);
             reply.attach(object, crate::pager::mmap_object_rights(writable).bits())?;
             Ok(reply)
+        }
+
+        fn managed_call(&mut self, packet: ManagedPacket) -> HandlerResult<CallReply> {
+            if packet.op != FILE_RELEASE {
+                return Err(Errno::EINVAL.into());
+            }
+            let Some(lease) = packet.lease() else {
+                return Err(Errno::EINVAL.into());
+            };
+            if let Some((region, _)) = self.pagers.release_lease(lease) {
+                let _ = Client::new().close(Handle(region.target));
+                let _ = raven_rt::sys::handle_close(Handle(region.object));
+            }
+            Ok(CallReply::new(0))
         }
 
         fn pager_call(&mut self, packet: PagerPacket) -> HandlerResult<CallReply> {
@@ -1909,6 +1924,9 @@ mod program {
             if let Ok(packet) = PagerPacket::decode(request) {
                 return self.pager_call(packet);
             }
+            if let Ok(packet) = ManagedPacket::decode(request) {
+                return self.managed_call(packet);
+            }
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
             if let Call::Mmap {
                 offset,
@@ -1936,7 +1954,7 @@ mod program {
         /// A shrink invalidates the pages past the new length. Only this identity's pager keys
         /// are dropped; the client's existing mappings keep the object alive until they unmap it.
         fn retire_pagers(&mut self, ino: u64) {
-            for region in self.pagers.retire_identity(ino) {
+            for (region, _lease) in self.pagers.retire_identity(ino) {
                 let _ = Client::new().close(Handle(region.target));
                 let _ = raven_rt::sys::handle_close(Handle(region.object));
             }

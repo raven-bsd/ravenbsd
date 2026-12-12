@@ -96,6 +96,39 @@ fn a_source_close_does_not_retire_the_pager() {
 }
 
 #[test]
+fn release_lease_retires_only_the_matching_lease() {
+    let mut pagers = PagerTable::new();
+    let first = pagers.insert(region(9, 103, key(43, 0)), true);
+    let second = pagers.insert(region(10, 104, key(44, 0)), true);
+    let (region, released) = pagers.release_lease(second).expect("lease");
+    assert_eq!(region.object, 10);
+    assert_eq!(released, second);
+    assert!(pagers.get(9).is_some(), "the other lease survives");
+    assert!(pagers.get(10).is_none());
+    assert_eq!(pagers.release_lease(second), None);
+    let (region, released) = pagers.release_lease(first).expect("lease");
+    assert_eq!(region.object, 9);
+    assert_eq!(released, first);
+}
+
+#[test]
+fn release_returns_the_exact_nonzero_lease() {
+    let mut pagers = PagerTable::new();
+    let first = key(43, 0);
+    let assigned = pagers.insert(region(9, 103, first), true);
+    let other = pagers.insert(region(10, 104, key(44, 0)), true);
+    assert_ne!(assigned.get(), 0);
+    assert_ne!(assigned, other);
+    let (region, released) = pagers.release(9).expect("region");
+    assert_eq!(region.object, 9);
+    assert_eq!(released, assigned);
+    assert_eq!(pagers.get(9), None);
+    assert_eq!(pagers.shared(&first), None);
+    assert_eq!(pagers.release(9), None);
+    assert!(pagers.get(10).is_some(), "the other lease survives");
+}
+
+#[test]
 fn truncating_the_backing_object_retires_only_that_identity() {
     let mut pagers = PagerTable::new();
     let first = key(42, 0);
@@ -104,7 +137,7 @@ fn truncating_the_backing_object_retires_only_that_identity() {
     pagers.insert(region(9, 102, key(43, 0)), true);
 
     let retired = pagers.retire_identity(42);
-    let objects: Vec<u32> = retired.iter().map(|region| region.object).collect();
+    let objects: Vec<u32> = retired.iter().map(|(region, _)| region.object).collect();
     assert_eq!(objects, vec![7, 8]);
     assert_eq!(pagers.get(7), None);
     assert_eq!(pagers.get(8), None);

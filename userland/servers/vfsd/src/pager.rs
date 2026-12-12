@@ -15,6 +15,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use raven_abi::types::Rights;
+use raven_pager::backing::LeaseToken;
 
 /// Identity of one backing range: the filesystem object and the mapped window in it.
 ///
@@ -59,8 +60,9 @@ pub(crate) struct PagerRegion {
 /// Live pager regions, indexed by object handle and, for shared views, by backing identity.
 #[derive(Default)]
 pub(crate) struct PagerTable {
-    regions: BTreeMap<u32, PagerRegion>,
+    regions: BTreeMap<u32, (PagerRegion, LeaseToken)>,
     shared: BTreeMap<PagerKey, u32>,
+    next_lease: u64,
 }
 
 impl PagerTable {
@@ -69,9 +71,19 @@ impl PagerTable {
         Self::default()
     }
 
+    fn lease(&mut self) -> LeaseToken {
+        let raw = if self.next_lease == 0 {
+            1
+        } else {
+            self.next_lease
+        };
+        self.next_lease = raw.saturating_add(1);
+        LeaseToken::new(raw).expect("nonzero lease")
+    }
+
     /// The region serving one pager object handle.
     pub(crate) fn get(&self, object: u32) -> Option<PagerRegion> {
-        self.regions.get(&object).copied()
+        self.regions.get(&object).map(|(region, _)| *region)
     }
 
     /// The shared pager object already serving `key`.
@@ -85,7 +97,7 @@ impl PagerTable {
     /// the same file range. The later open is the one that can authorize writeback, so its
     /// target replaces the read-only duplicate; the caller closes the returned handle.
     pub(crate) fn upgrade_shared(&mut self, object: u32, target: u32) -> Option<u32> {
-        let region = self.regions.get_mut(&object)?;
+        let (region, _) = self.regions.get_mut(&object)?;
         if region.writable {
             return None;
         }
@@ -95,12 +107,33 @@ impl PagerTable {
         Some(previous)
     }
 
-    /// Record a region; a shared region also becomes the identity's canonical object.
-    pub(crate) fn insert(&mut self, region: PagerRegion, shared: bool) {
-        self.regions.insert(region.object, region);
+    /// Record a region and assign its exact lease; a shared region also becomes canonical.
+    pub(crate) fn insert(&mut self, region: PagerRegion, shared: bool) -> LeaseToken {
+        let lease = self.lease();
         if shared {
             self.shared.insert(region.key, region.object);
         }
+        self.regions.insert(region.object, (region, lease));
+        lease
+    }
+
+    /// Remove the region carrying exactly this lease.
+    pub(crate) fn release_lease(&mut self, lease: LeaseToken) -> Option<(PagerRegion, LeaseToken)> {
+        let object = self
+            .regions
+            .iter()
+            .find(|(_, (_, assigned))| *assigned == lease)
+            .map(|(object, _)| *object)?;
+        self.release(object)
+    }
+
+    /// Remove one object and return its region and exact lease for retirement.
+    pub(crate) fn release(&mut self, object: u32) -> Option<(PagerRegion, LeaseToken)> {
+        let (region, lease) = self.regions.remove(&object)?;
+        if self.shared.get(&region.key) == Some(&object) {
+            self.shared.remove(&region.key);
+        }
+        Some((region, lease))
     }
 
     /// Source file-description close hook.
@@ -113,17 +146,16 @@ impl PagerTable {
     }
 
     /// Retire every pager for one backing object identity and return them for handle release.
-    pub(crate) fn retire_identity(&mut self, ino: u64) -> Vec<PagerRegion> {
+    pub(crate) fn retire_identity(&mut self, ino: u64) -> Vec<(PagerRegion, LeaseToken)> {
         let objects: Vec<u32> = self
             .regions
             .iter()
-            .filter(|(_, region)| region.key.ino == ino)
+            .filter(|(_, (region, _))| region.key.ino == ino)
             .map(|(object, _)| *object)
             .collect();
         let mut retired = Vec::with_capacity(objects.len());
         for object in objects {
-            if let Some(region) = self.regions.remove(&object) {
-                self.shared.remove(&region.key);
+            if let Some(region) = self.release(object) {
                 retired.push(region);
             }
         }
