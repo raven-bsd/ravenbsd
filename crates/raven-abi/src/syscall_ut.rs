@@ -17,6 +17,20 @@ fn numbers_are_unique_and_roundtrip() {
 }
 
 #[test]
+fn vfs_open_selectors_do_not_shadow_the_existing_native_pipe_abi() {
+    // PIPE/PIPE2 predate the R05 extension and are used by libc, raven-rt and raw callers.
+    for selector in [OPEN_NODE, OPEN_BYTES] {
+        assert_ne!(selector, 0x6e, "VFS selector shadows PIPE");
+        assert_ne!(selector, 0x6f, "VFS selector shadows PIPE2");
+        assert!(!Syscall::ALL.iter().any(|call| *call as usize == selector));
+    }
+    assert_ne!(OPEN_NODE, OPEN_BYTES);
+    for selector in [OPEN_NODE, OPEN_BYTES] {
+        assert!(![VFS_PATH_CTL, 0x101, 0x103].contains(&selector));
+    }
+}
+
+#[test]
 fn unknown_numbers_are_none() {
     assert_eq!(Syscall::from_usize(0), None);
     assert_eq!(Syscall::from_usize(0xdead), None);

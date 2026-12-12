@@ -567,14 +567,14 @@ pub const VFS_PATH_CTL: usize = 0x102;
 /// table. The provider attaches it through `SEND`; the broker relays it; the final `CLOSE`
 /// retires the provider's `OpenState`. It sends no OPEN/DUP packet and cannot be used by an
 /// ordinary client.
-pub const OPEN_NODE: usize = 0x6e;
+pub const OPEN_NODE: usize = 0x104;
 
 /// Native selector for opening one provider byte path from a provider root handle.
 ///
 /// `open_bytes(target: Handle, path_ptr: *const u8, path_len: usize, flags: u32, mode: u32)`
 /// sends one captured `OPEN` to `target`'s server. It is used by the broker for a path that is
 /// not valid UTF-8; the provider's `open_bytes` receives the exact bytes.
-pub const OPEN_BYTES: usize = 0x6f;
+pub const OPEN_BYTES: usize = 0x105;
 
 /// `thread_exit_ex(code: i32, clear_addr: usize, unmap_addr: usize, unmap_len: usize) -> !`.
 ///
