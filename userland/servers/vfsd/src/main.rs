@@ -201,6 +201,10 @@ mod program {
         page_in: AtomicU64,
         page_out: AtomicU64,
         join: AtomicU64,
+        ofd_acquired: AtomicU64,
+        ofd_released: AtomicU64,
+        lease_acquired: AtomicU64,
+        lease_released: AtomicU64,
     }
 
     /// State shared by the receive loop and every provider worker.
@@ -1308,6 +1312,20 @@ mod program {
                 self.dump_diag();
                 return Err(Errno::EINVAL.into());
             }
+            if path == "__refs__" || path == "/__refs__" {
+                let opens = self.shared.opens.lock().len();
+                let leases = self.shared.table.lock().lease_total();
+                let counters = &self.shared.counters;
+                let acquired = counters.ofd_acquired.load(Ordering::Acquire);
+                let released = counters.ofd_released.load(Ordering::Acquire);
+                let lease_acquired = counters.lease_acquired.load(Ordering::Acquire);
+                let lease_released = counters.lease_released.load(Ordering::Acquire);
+                println!(
+                    "vfsd: refs opens={opens} leases={leases} acquired={acquired} released={released} lease_acquired={lease_acquired} lease_released={lease_released} live={}",
+                    acquired.saturating_sub(released)
+                );
+                return Err(Errno::EINVAL.into());
+            }
             if path == "__lanes__" || path == "/__lanes__" {
                 let lanes = self.shared.lanes.lock();
                 let waiting = lanes.reserved_waiting()
@@ -1464,6 +1482,14 @@ mod program {
                     }
                 }
             };
+            self.shared
+                .counters
+                .ofd_acquired
+                .fetch_add(1, Ordering::AcqRel);
+            self.shared
+                .counters
+                .lease_acquired
+                .fetch_add(1, Ordering::AcqRel);
             if self.trace {
                 println!(
                     "vfsd-trace: open id={id} path={} target={} trace={} req={}",
@@ -1716,6 +1742,14 @@ mod program {
             if let Some(proxy) = proxy {
                 let _ = self.shared.table.lock().release_lease(proxy.lease);
                 self.shared.snapshots.lock().release(proxy.snapshot_len);
+                self.shared
+                    .counters
+                    .ofd_released
+                    .fetch_add(1, Ordering::AcqRel);
+                self.shared
+                    .counters
+                    .lease_released
+                    .fetch_add(1, Ordering::AcqRel);
                 let target = proxy.target;
                 let _ = Client::new().close(target);
                 // FreeBSD `vn_mmap`: the mapping owns the vnode reference and vm_object, so the

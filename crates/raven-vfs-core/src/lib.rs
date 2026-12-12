@@ -316,6 +316,11 @@ impl MountTable {
         self.mounts.get(&id).map_or(0, |row| row.leases)
     }
 
+    /// Live leases across every row, including a detached root held by an old OFD.
+    pub fn lease_total(&self) -> usize {
+        self.mounts.values().map(|row| row.leases).sum()
+    }
+
     /// Replace the root mount with `scheme`, preserving every other row and id.
     ///
     /// With a held lease the old root becomes [`MountState::Detached`]: its

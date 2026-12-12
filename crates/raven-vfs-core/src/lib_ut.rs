@@ -471,6 +471,17 @@ fn lease_unknown_mount_is_enoent() {
 }
 
 #[test]
+fn lease_total_includes_a_detached_root() {
+    let mut table = table();
+    let old_root = mount_id(&table, "/");
+    let lease = table.acquire_lease(old_root).expect("root lease");
+    table.replace_root("ufs:").expect("pivot");
+    assert_eq!(table.lease_total(), 1);
+    table.release_lease(lease).expect("release");
+    assert_eq!(table.lease_total(), 0);
+}
+
+#[test]
 fn merge_listing_publishes_one_directory_entry_per_name() {
     let provider = {
         let entry = DirEntry {

@@ -14,10 +14,13 @@ extern crate alloc;
 mod program {
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicU32, Ordering};
 
     use raven_abi::errno::Errno;
+    use raven_abi::types::Handle;
     use raven_proto_fs::DirEntryIter;
     use raven_rt::entry;
+    use raven_rt::thread;
     use raven_scheme::Client;
 
     entry!(main);
@@ -25,6 +28,14 @@ mod program {
     const READ: u32 = 1;
     const WRITE: u32 = 2;
     const CREATE: u32 = 4;
+
+    static GO: AtomicU32 = AtomicU32::new(0);
+    static OPEN_READY: AtomicU32 = AtomicU32::new(0);
+    static OPEN_DONE: AtomicU32 = AtomicU32::new(0);
+    static OPEN_HANDLE: AtomicU32 = AtomicU32::new(0);
+    static OPEN_ERR: AtomicU32 = AtomicU32::new(0);
+    static WALK_DONE: AtomicU32 = AtomicU32::new(0);
+    static WALK_ERR: AtomicU32 = AtomicU32::new(0);
 
     fn main(_args: raven_rt::Args) -> i32 {
         match run() {
@@ -41,6 +52,7 @@ mod program {
 
     fn run() -> Result<(), String> {
         let client = Client::new();
+        refs(&client, "baseline")?;
         let root = directory(&client, "file:/")?;
         for expected in ["bin", "etc", "tmp"] {
             if !root.contains(&expected.to_string()) {
@@ -101,6 +113,11 @@ mod program {
             Err(Errno::EXDEV) => {}
             _ => return Err("cross-mount rename did not return EXDEV".to_string()),
         }
+
+        renamed_hold(&client)?;
+        stream_change(&client)?;
+        concurrent_open(&client)?;
+        walk_race(&client)?;
 
         raven_rt::fs::mount("/tmp/m", "ramfs:")
             .map_err(|error| alloc::format!("mount: {}", error.description()))?;
@@ -211,7 +228,216 @@ mod program {
         }
         let _ = client.close(old_root);
         raven_rt::println!("vfsd: pivot-stream ok");
+        refs(&client, "final")?;
         Ok(())
+    }
+
+    fn refs(client: &Client, label: &str) -> Result<(), String> {
+        match client.open("file:__refs__", READ) {
+            Err(Errno::EINVAL) => {}
+            Err(error) => {
+                return Err(alloc::format!("refs {label}: {}", error.description()));
+            }
+            Ok(handle) => {
+                let _ = client.close(handle);
+                return Err("refs diagnostic opened".to_string());
+            }
+        }
+        raven_rt::println!("vfsd: refs-{label}");
+        Ok(())
+    }
+
+    fn renamed_hold(client: &Client) -> Result<(), String> {
+        raven_rt::fs::mount("/tmp/rc", "ramfs:")
+            .map_err(|error| alloc::format!("renamed mount: {}", error.description()))?;
+        raven_rt::fs::mkdir("/tmp/rc/d", 0o755)
+            .map_err(|error| alloc::format!("renamed mkdir: {}", error.description()))?;
+        let held = open(client, "file:/tmp/rc/d", READ)?;
+        raven_rt::fs::rename("/tmp/rc/d", "/tmp/rc/e")
+            .map_err(|error| alloc::format!("renamed rename: {}", error.description()))?;
+        match raven_rt::fs::umount("/tmp/rc") {
+            Err(Errno::EBUSY) => {}
+            _ => return Err("renamed directory OFD did not hold the mount".to_string()),
+        }
+        let _ = client.close(held);
+        raven_rt::fs::umount("/tmp/rc")
+            .map_err(|error| alloc::format!("renamed umount: {}", error.description()))?;
+        raven_rt::println!("vfsd: renamed-cwd ok");
+        Ok(())
+    }
+
+    fn stream_change(client: &Client) -> Result<(), String> {
+        let held = open(client, "file:/", READ)?;
+        let first = read_all(client, held)?;
+        raven_rt::fs::mount("/stream", "ramfs:")
+            .map_err(|error| alloc::format!("stream mount: {}", error.description()))?;
+        let during = rewind_read(client, held)?;
+        raven_rt::fs::umount("/stream")
+            .map_err(|error| alloc::format!("stream umount: {}", error.description()))?;
+        let after = rewind_read(client, held)?;
+        if first != during || first != after {
+            let _ = client.close(held);
+            return Err("root stream changed with an unrelated mount".to_string());
+        }
+        let mut names = Vec::new();
+        for entry in DirEntryIter::new(&first) {
+            let entry = entry.map_err(|_| "bad root stream record".to_string())?;
+            let name = String::from_utf8(entry.name.to_vec())
+                .map_err(|_| "non-UTF-8 root stream name".to_string())?;
+            if names.iter().any(|seen| seen == &name) {
+                let _ = client.close(held);
+                return Err(alloc::format!("duplicate root stream name {name}"));
+            }
+            names.push(name);
+        }
+        if !names.iter().any(|name| name == "tmp") {
+            let _ = client.close(held);
+            return Err("root stream lost the /tmp name".to_string());
+        }
+        let _ = client.close(held);
+        raven_rt::println!("vfsd: stream-change ok");
+        Ok(())
+    }
+
+    fn concurrent_open(client: &Client) -> Result<(), String> {
+        const ROUNDS: usize = 16;
+        let mut open_won = 0u32;
+        let mut unmount_won = 0u32;
+        for round in 0..ROUNDS {
+            raven_rt::fs::mount("/tmp/m", "ramfs:")
+                .map_err(|error| alloc::format!("race mount: {}", error.description()))?;
+            write_file(client, "file:/tmp/m/y", b"mounted")?;
+            GO.store(0, Ordering::Release);
+            OPEN_READY.store(0, Ordering::Release);
+            OPEN_DONE.store(0, Ordering::Release);
+            OPEN_HANDLE.store(0, Ordering::Release);
+            OPEN_ERR.store(0, Ordering::Release);
+            let thread =
+                thread::spawn(open_thread, 0, 64 * 1024).map_err(|_| "race thread".to_string())?;
+            wait_flag(&OPEN_READY)?;
+            GO.store(1, Ordering::Release);
+            if round % 2 == 0 {
+                wait_flag(&OPEN_DONE)?;
+            }
+            let unmount = raven_rt::fs::umount("/tmp/m");
+            thread.join().map_err(|_| "race join".to_string())?;
+            let handle = OPEN_HANDLE.load(Ordering::Acquire);
+            let error = OPEN_ERR.load(Ordering::Acquire);
+            if handle != 0 {
+                if unmount.is_ok() {
+                    let _ = client.close(Handle(handle));
+                    return Err("OPEN succeeded on a removed mount row".to_string());
+                }
+                if !matches!(unmount, Err(Errno::EBUSY)) {
+                    let _ = client.close(Handle(handle));
+                    return Err("OPEN won without an EBUSY unmount".to_string());
+                }
+                let _ = client.close(Handle(handle));
+                raven_rt::fs::umount("/tmp/m").map_err(|error| {
+                    alloc::format!("race cleanup umount: {}", error.description())
+                })?;
+                open_won += 1;
+            } else {
+                if unmount.is_err() {
+                    return Err("unmount failed after the OPEN lost".to_string());
+                }
+                if error != Errno::ENOENT.0 as u32 && error != Errno::EBUSY.0 as u32 {
+                    return Err(alloc::format!("OPEN lost with unexpected errno {error}"));
+                }
+                unmount_won += 1;
+            }
+        }
+        if open_won == 0 {
+            return Err("concurrent OPEN never won a round".to_string());
+        }
+        raven_rt::println!("vfsd: concurrent-open ok open={open_won} unmount={unmount_won}");
+        Ok(())
+    }
+
+    fn walk_race(client: &Client) -> Result<(), String> {
+        const ROUNDS: usize = 16;
+        let mut completed = 0u32;
+        for _ in 0..ROUNDS {
+            raven_rt::fs::mount("/tmp/w", "ramfs:")
+                .map_err(|error| alloc::format!("walk mount: {}", error.description()))?;
+            write_file(client, "file:/tmp/w/y", b"walked")?;
+            GO.store(0, Ordering::Release);
+            OPEN_READY.store(0, Ordering::Release);
+            WALK_DONE.store(0, Ordering::Release);
+            WALK_ERR.store(0, Ordering::Release);
+            let thread =
+                thread::spawn(walk_thread, 0, 64 * 1024).map_err(|_| "walk thread".to_string())?;
+            wait_flag(&OPEN_READY)?;
+            GO.store(1, Ordering::Release);
+            let unmount = raven_rt::fs::umount("/tmp/w");
+            thread.join().map_err(|_| "walk join".to_string())?;
+            let error = WALK_ERR.load(Ordering::Acquire);
+            if error == 0 {
+                completed += 1;
+            } else if error != Errno::ENOENT.0 as u32 && error != Errno::EBUSY.0 as u32 {
+                return Err(alloc::format!("walk lost with unexpected errno {error}"));
+            }
+            if unmount.is_err() {
+                let _ = raven_rt::fs::umount("/tmp/w");
+            }
+        }
+        raven_rt::println!("vfsd: walk-race ok completed={completed} rounds={ROUNDS}");
+        Ok(())
+    }
+
+    fn wait_flag(flag: &AtomicU32) -> Result<(), String> {
+        for _ in 0..100_000 {
+            if flag.load(Ordering::Acquire) != 0 {
+                return Ok(());
+            }
+            raven_rt::yield_now();
+        }
+        Err("thread barrier timeout".to_string())
+    }
+
+    fn open_thread(_: usize) {
+        OPEN_READY.store(1, Ordering::Release);
+        while GO.load(Ordering::Acquire) == 0 {
+            raven_rt::yield_now();
+        }
+        match Client::new().open("file:/tmp/m/y", READ) {
+            Ok(handle) => OPEN_HANDLE.store(handle.0, Ordering::Release),
+            Err(error) => OPEN_ERR.store(error.0 as u32, Ordering::Release),
+        }
+        OPEN_DONE.store(1, Ordering::Release);
+    }
+
+    fn walk_thread(_: usize) {
+        OPEN_READY.store(1, Ordering::Release);
+        while GO.load(Ordering::Acquire) == 0 {
+            raven_rt::yield_now();
+        }
+        if let Err(error) = raven_rt::fs::stat("file:/tmp/w/y") {
+            WALK_ERR.store(error.0 as u32, Ordering::Release);
+        }
+        WALK_DONE.store(1, Ordering::Release);
+    }
+
+    fn read_all(client: &Client, handle: Handle) -> Result<Vec<u8>, String> {
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            let length = client
+                .read(handle, 0, &mut buffer)
+                .map_err(|error| alloc::format!("read stream: {}", error.description()))?;
+            if length == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..length]);
+        }
+        Ok(data)
+    }
+
+    fn rewind_read(client: &Client, handle: Handle) -> Result<Vec<u8>, String> {
+        client
+            .seek(handle, 0, 0)
+            .map_err(|error| alloc::format!("rewind stream: {}", error.description()))?;
+        read_all(client, handle)
     }
 
     fn open(client: &Client, path: &str, flags: u32) -> Result<raven_abi::types::Handle, String> {
