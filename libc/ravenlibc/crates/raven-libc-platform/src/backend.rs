@@ -1249,6 +1249,7 @@ impl SysBackend for FakeSys {
             | raven_proto_fs::Call::Mknod { .. }
             | raven_proto_fs::Call::Utimens { .. }
             | raven_proto_fs::Call::Mmap { .. } => raven_proto_fs::CallResponse::Status(0),
+            raven_proto_fs::Call::GetCwd => raven_proto_fs::CallResponse::Status(0),
             raven_proto_fs::Call::Fallocate { offset, len } => {
                 let end = offset
                     .checked_add(len)

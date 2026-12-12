@@ -16,10 +16,8 @@ mod program {
     use alloc::vec::Vec;
 
     use raven_abi::errno::Errno;
-    use raven_abi::types::Handle;
-    use raven_proto_fs::{
-        Call, CallRequest, CallResponse, DirEntryIter, SetTime, Stat,
-    };
+    use raven_abi::types::{Handle, Rights, prot};
+    use raven_proto_fs::{Call, CallRequest, CallResponse, DirEntryIter, SetTime, Stat};
     use raven_rt::entry;
     use raven_scheme::Client;
 
@@ -290,14 +288,8 @@ mod program {
             return Err("invalid UTF-8 name did not read back".to_string());
         }
         let tmp_dir = open(&client, "file:/tmp/bytes", READ)?;
-        call_status(
-            &client,
-            tmp_dir,
-            Call::Unlink {
-                path: b"bad-\xff",
-            },
-        )
-        .map_err(|error| alloc::format!("byte unlink: {}", error.description()))?;
+        call_status(&client, tmp_dir, Call::Unlink { path: b"bad-\xff" })
+            .map_err(|error| alloc::format!("byte unlink: {}", error.description()))?;
         let _ = client.close(tmp_dir);
 
         raven_rt::fs::mkdir("/tmp/rd", 0o755)
@@ -373,7 +365,12 @@ mod program {
         let _ = client.close(ren);
 
         // Step count: a depth-d normal path uses d CHILD legs and one OPEN_FINAL.
-        for path in ["/tmp/deep", "/tmp/deep/a", "/tmp/deep/a/b", "/tmp/deep/a/b/c"] {
+        for path in [
+            "/tmp/deep",
+            "/tmp/deep/a",
+            "/tmp/deep/a/b",
+            "/tmp/deep/a/b/c",
+        ] {
             raven_rt::fs::mkdir(path, 0o755)
                 .map_err(|error| alloc::format!("mkdir {path}: {}", error.description()))?;
         }
@@ -616,7 +613,11 @@ mod program {
             return Err("write-only open of a 0444 file succeeded".to_string());
         }
         // Group bits: both supplementary groups read, a non-member group does not.
-        for (path, expected) in [("/cred-g200", true), ("/cred-g300", true), ("/cred-g400", false)] {
+        for (path, expected) in [
+            ("/cred-g200", true),
+            ("/cred-g300", true),
+            ("/cred-g400", false),
+        ] {
             let allowed = call_status(
                 &client,
                 root,
@@ -701,7 +702,11 @@ mod program {
         .map_err(|error| alloc::format!("explicit utimens: {}", error.description()))?;
         let stat = call_lstat(&client, root, b"/cred-own")?;
         if (stat.atime, stat.mtime) != (1000, 2000) {
-            return Err(alloc::format!("explicit times {} {}", stat.atime, stat.mtime));
+            return Err(alloc::format!(
+                "explicit times {} {}",
+                stat.atime,
+                stat.mtime
+            ));
         }
         call_status(
             &client,
@@ -775,8 +780,13 @@ mod program {
             return Err("now-utimens on a root-only file was not EACCES".to_string());
         }
         let after = call_lstat(&client, root, b"/cred-root")?;
-        if (before.uid, before.gid, before.mode, before.atime, before.mtime)
-            != (after.uid, after.gid, after.mode, after.atime, after.mtime)
+        if (
+            before.uid,
+            before.gid,
+            before.mode,
+            before.atime,
+            before.mtime,
+        ) != (after.uid, after.gid, after.mode, after.atime, after.mtime)
         {
             return Err("denied mutation changed the root-owned file".to_string());
         }
@@ -863,14 +873,105 @@ mod program {
         let _ = client.close(own);
         let _ = client.close(root);
         raven_rt::println!("vfsd: names/credentials ok");
+        maps_attach(&client)?;
         Ok(())
     }
 
-    fn call_lstat(
+    /// VF03 `maps/attach`: the live pager attachment carries exactly the open's rights.
+    ///
+    /// A read-only open attaches an object with `READ|MAP` and no `WRITE`; a writable open
+    /// carries `WRITE` for a shared view. The deleted dormant cache is gone, so this is the one
+    /// attachment path. A read-only object must reject a writable MAP before it can install a
+    /// leaf, and the read mapping must expose the file bytes.
+    fn maps_attach(client: &Client) -> Result<(), String> {
+        const PAGE: usize = 4096;
+        let path = "file:/cred-own";
+        let original = b"own";
+        write_file(client, path, original)?;
+
+        // A read-only open attaches READ|MAP and no WRITE. A private writable mapping is COW:
+        // the kernel may install a private leaf, but the file bytes must stay unchanged.
+        let read_only = open(client, path, READ)?;
+        let (object, rights) = mmap_attach(client, read_only, PAGE as u64, false)?;
+        let needed = Rights::READ.union(Rights::MAP).0;
+        if rights & needed != needed || rights & Rights::WRITE.0 != 0 {
+            return Err(alloc::format!("read-only private mmap rights={rights:#x}"));
+        }
+        let address =
+            raven_rt::sys::map_object(object, 0, PAGE, prot::READ | prot::WRITE, false)
+                .map_err(|error| alloc::format!("private COW mmap: {}", error.description()))?;
+        raven_rt::sys::copy_to_mapping(address, b"X");
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
+        let _ = raven_rt::sys::handle_close(object);
+        let _ = client.close(read_only);
+        if read_file(client, path)? != original {
+            return Err("private COW mapping modified the file".to_string());
+        }
+
+        // A shared writable mapping needs WRITE on the attached object, so the read-only
+        // attachment must deny it. A shared read-only map is allowed.
+        let read_only = open(client, path, READ)?;
+        let (object, rights) = mmap_attach(client, read_only, PAGE as u64, true)?;
+        if rights & Rights::WRITE.0 != 0 {
+            return Err(alloc::format!("read-only shared mmap rights={rights:#x}"));
+        }
+        if raven_rt::sys::map_object(object, 0, PAGE, prot::READ | prot::WRITE, true).is_ok() {
+            return Err("read-only pager object allowed a shared writable map".to_string());
+        }
+        let address = raven_rt::sys::map_object(object, 0, PAGE, prot::READ, true)
+            .map_err(|error| alloc::format!("shared read mmap: {}", error.description()))?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
+        let _ = raven_rt::sys::handle_close(object);
+        let _ = client.close(read_only);
+
+        // A writable open's shared attachment carries WRITE and admits the writable map.
+        let writable = open(client, path, WRITE)?;
+        let (object, rights) = mmap_attach(client, writable, PAGE as u64, true)?;
+        if rights & Rights::WRITE.0 == 0 {
+            return Err(alloc::format!("writable shared mmap rights={rights:#x}"));
+        }
+        let address = raven_rt::sys::map_object(object, 0, PAGE, prot::READ | prot::WRITE, true)
+            .map_err(|error| alloc::format!("writable shared mmap: {}", error.description()))?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
+        let _ = raven_rt::sys::handle_close(object);
+        let _ = client.close(writable);
+        raven_rt::println!("vfsd: maps/attach ok");
+        Ok(())
+    }
+
+    /// Send one `OP_MMAP` and read the installed `[handle, rights]` pair from the reply.
+    fn mmap_attach(
         client: &Client,
         file: Handle,
-        path: &[u8],
-    ) -> Result<Stat, String> {
+        len: u64,
+        shared: bool,
+    ) -> Result<(Handle, u32), String> {
+        let request = CallRequest::new(Call::Mmap {
+            offset: 0,
+            len,
+            shared,
+        });
+        let mut response = [0u8; 16];
+        let length = client
+            .call_typed(file, &request, &mut response)
+            .map_err(|error| alloc::format!("mmap call: {}", error.description()))?;
+        if length != 8 {
+            return Err(alloc::format!("mmap reply length={length}"));
+        }
+        let object = Handle(u32::from_le_bytes([
+            response[0],
+            response[1],
+            response[2],
+            response[3],
+        ]));
+        let rights = u32::from_le_bytes([response[4], response[5], response[6], response[7]]);
+        if object == Handle::NONE {
+            return Err("mmap reply attached no object".to_string());
+        }
+        Ok((object, rights))
+    }
+
+    fn call_lstat(client: &Client, file: Handle, path: &[u8]) -> Result<Stat, String> {
         let request = CallRequest::new(Call::Lstat { path });
         let mut response = [0u8; 512];
         let length = client
@@ -911,11 +1012,11 @@ mod program {
         let length = client
             .call_typed(file, &request, &mut response)
             .map_err(|error| error)?;
-        match CallResponse::decode(request.op(), &response[..length])
-            .map_err(|_| Errno::EPROTO)?
-        {
+        match CallResponse::decode(request.op(), &response[..length]).map_err(|_| Errno::EPROTO)? {
             CallResponse::Status(0) => Ok(()),
-            CallResponse::Status(status) => Err(Errno(u16::try_from(status.unsigned_abs()).map_err(|_| Errno::EPROTO)?)),
+            CallResponse::Status(status) => Err(Errno(
+                u16::try_from(status.unsigned_abs()).map_err(|_| Errno::EPROTO)?,
+            )),
             _ => Err(Errno::EPROTO),
         }
     }

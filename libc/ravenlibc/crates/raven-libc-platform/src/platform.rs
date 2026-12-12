@@ -2345,6 +2345,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             Call::Lstat { .. } => raven_proto_fs::OP_LSTAT,
             Call::Mmap { .. } => raven_proto_fs::OP_MMAP,
             Call::Fallocate { .. } => raven_proto_fs::OP_FALLOCATE,
+            Call::GetCwd => raven_proto_fs::OP_GETCWD,
         };
         let call_response =
             CallResponse::decode(op, &response[..count]).map_err(|error| error.errno())?;
