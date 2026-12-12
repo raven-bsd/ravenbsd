@@ -17,8 +17,10 @@ mod program {
 
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, Rights, prot};
+    use raven_initfs::Initfs;
     use raven_proto_fs::{Call, CallRequest, CallResponse, DirEntryIter, SetTime, Stat};
     use raven_rt::entry;
+    use raven_rt::spawn::{SpawnOptions, spawn};
     use raven_scheme::Client;
 
     entry!(main);
@@ -45,6 +47,9 @@ mod program {
     }
 
     fn run() -> Result<(), String> {
+        let image = raven_rt::sys::map_initfs()
+            .map_err(|error| alloc::format!("initfs map: {}", error.description()))?;
+        let initfs = Initfs::parse(image).map_err(|_| "initfs parse".to_string())?;
         let client = Client::new();
         let root = directory(&client, "file:/")?;
         for expected in ["bin", "etc", "tmp"] {
@@ -432,6 +437,11 @@ mod program {
         // pinned root clamps `..` and dirfd escapes.
         raven_rt::fs::mount("/tmp", "tmpfs:")
             .map_err(|error| alloc::format!("cred mount: {}", error.description()))?;
+        raven_rt::fs::mkdir("/tmp/slow", 0o755)
+            .map_err(|error| alloc::format!("mkdir slow: {}", error.description()))?;
+        raven_rt::fs::mount("/tmp/slow", "slowfs:")
+            .map_err(|error| alloc::format!("mount slowfs: {}", error.description()))?;
+        maps_lifetime_slow(&client, &initfs)?;
         raven_rt::fs::mkdir("/tmp/jail", 0o755)
             .map_err(|error| alloc::format!("mkdir jail: {}", error.description()))?;
         write_file(&client, "file:/tmp/jail/inside", b"inside")?;
@@ -962,6 +972,60 @@ mod program {
         raven_rt::sys::exit(code)
     }
 
+    /// Held-PageIn smoke row on a slow vfsd backing provider.
+    fn maps_lifetime_slow(_client: &Client, initfs: &Initfs<'_>) -> Result<(), String> {
+        // Held PageIn, no joiner: the child faults while the provider holds; the parent
+        // terminates it before the supply and the release must still retire after the PageIn.
+        let held = spawn_slow(initfs, "held", false)?;
+        let _ = raven_rt::sys::nanosleep(300_000_000);
+        let _ = raven_rt::sys::proc_terminate(held, 9);
+        let _ = raven_rt::sys::proc_wait(held);
+        let _ = raven_rt::sys::handle_close(held);
+        let _ = raven_rt::sys::nanosleep(1_500_000_000);
+
+        // Held PageIn with a surviving joiner: both children share the same pager object; the
+        // first owns the held PageIn and the second joins it. Both must read the page and exit 0.
+        let first = spawn_slow(initfs, "held", true)?;
+        let _ = raven_rt::sys::nanosleep(50_000_000);
+        let second = spawn_slow(initfs, "held", true)?;
+        let _ = raven_rt::sys::nanosleep(50_000_000);
+        let first_code = raven_rt::sys::proc_wait(first)
+            .map_err(|error| alloc::format!("held joiner 1: {}", error.description()))?;
+        let second_code = raven_rt::sys::proc_wait(second)
+            .map_err(|error| alloc::format!("held joiner 2: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(first);
+        let _ = raven_rt::sys::handle_close(second);
+        if first_code != 0 || second_code != 0 {
+            return Err(alloc::format!(
+                "held joiner exit first={first_code} second={second_code}"
+            ));
+        }
+
+        // Provider loss: the delayed read returns EIO and the fault terminates the child; the
+        // release still retires the backing.
+        let failed = spawn_slow(initfs, "fail", false)?;
+        let failed_code = raven_rt::sys::proc_wait(failed)
+            .map_err(|error| alloc::format!("provider loss wait: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(failed);
+        let _ = raven_rt::sys::nanosleep(500_000_000);
+        if failed_code == 0 {
+            return Err("provider-loss child unexpectedly succeeded".to_string());
+        }
+
+        raven_rt::println!("vfsd: maps/lifetime held=1 joiner=1 fail=1 ok");
+        Ok(())
+    }
+
+    fn spawn_slow(initfs: &Initfs<'_>, mode: &str, shared: bool) -> Result<Handle, String> {
+        let shared = if shared { "shared" } else { "private" };
+        let options = SpawnOptions {
+            args: &["/sbin/slow-client", mode, shared],
+            env: &[],
+        };
+        spawn(initfs, "/sbin/slow-client", &options)
+            .map_err(|error| alloc::format!("spawn slow-client {mode}: {error:?}"))
+    }
+
     /// VF04 `maps/lifetime`: the pager lease survives the source close and every surviving
     /// mapping, then retires exactly once at the last client reference.
     ///
@@ -969,8 +1033,8 @@ mod program {
     /// cap. The split row keeps page 1 mapped after page 0 is unmapped, and the refs row runs
     /// only after every client handle/mapping is gone so `pagers=0` is a real baseline.
     fn maps_lifetime(client: &Client) -> Result<(), String> {
-        const PAGE: usize = 4096;
         const CYCLES: usize = 512;
+        const PAGE: usize = 4096;
         let path = "file:/lifetime";
         let mut word = [0u8; 8];
         let mut cycle = 0usize;
@@ -1081,7 +1145,7 @@ mod program {
         let _ = call_lstat(client, refs_root, b"__refs__");
         let _ = client.close(refs_root);
         raven_rt::println!(
-            "vfsd: maps/lifetime cycles={CYCLES} late=1 split=1 fork=1 failed-grant=1 ok"
+            "vfsd: maps/lifetime cycles={CYCLES} late=1 split=1 fork=1 failed-grant=1 slow=1 ok"
         );
         Ok(())
     }

@@ -24,7 +24,7 @@ use crate::process::handle::MemObject;
 /// Resolve a pager fault; returns true when the faulting instruction can be retried.
 pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
     let PagerFault {
-        object,
+        object: object_ref,
         page,
         cr2,
         write,
@@ -32,6 +32,9 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
         mapping,
         access,
     } = fault;
+    let Some(object) = object_ref.upgrade() else {
+        return false;
+    };
     let object_id = object.id();
     match object.begin_page_in(page) {
         PageIn::Present => {
@@ -55,7 +58,17 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
         }
         PageIn::Send => {
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
-            let result = crate::ipc::router::pager_call(process, &object, page, PAGE_IN);
+            // Do not keep a strong object reference on the faulting thread's kernel stack
+            // across the provider wait: a client retired in that wait must not leak the object.
+            let Some(server) = object.pager_process() else {
+                return false;
+            };
+            let key = object.pager_handle();
+            drop(object);
+            let result = crate::ipc::router::pager_call_key(process, server, key, page, PAGE_IN);
+            let Some(object) = object_ref.upgrade() else {
+                return false;
+            };
             match result {
                 Ok(0) if object.page_ready(page) => {
                     map(process, cr2, write, object_id, page, space, mapping, access)

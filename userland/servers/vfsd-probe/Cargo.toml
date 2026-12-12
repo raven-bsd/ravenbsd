@@ -10,11 +10,21 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "raven-vfsd-slowfs"
+path = "src/bin/slowfs.rs"
+
+[[bin]]
+name = "raven-vfsd-slow-client"
+path = "src/bin/slow_client.rs"
+
 [target.'cfg(target_os = "none")'.dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
+raven-initfs = { path = "../../../crates/raven-initfs" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../rt", features = ["alloc"] }
 raven-scheme = { path = "../../../crates/raven-scheme" }
+raven-spawn = { path = "../../../crates/raven-spawn", default-features = false }
 
 [lints]
 workspace = true

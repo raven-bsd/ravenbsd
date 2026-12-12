@@ -18,3 +18,5 @@ RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=
 
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 cp "$target_dir/x86_64-unknown-none/debug/raven-vfsd-probe" "$out/probe"
+cp "$target_dir/x86_64-unknown-none/debug/raven-vfsd-slowfs" "$out/slowfs"
+cp "$target_dir/x86_64-unknown-none/debug/raven-vfsd-slow-client" "$out/slow-client"

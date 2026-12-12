@@ -8,7 +8,7 @@
 //! root) plus the memory-object mappings that keep shared or private object frames alive.
 
 use alloc::collections::BTreeMap;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -177,8 +177,8 @@ pub(crate) const PAGER_CLEAN_BATCH: usize = 64;
 /// The token `process::handle_page_fault` consumes after releasing the address-space lock.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub struct PagerFault {
-    /// The pager-backed object.
-    pub object: Arc<MemObject>,
+    /// The pager-backed object; the mapping or the provider keeps it alive across the wait.
+    pub object: Weak<MemObject>,
     /// Page index inside the object.
     pub page: u64,
     /// Faulting user address.
@@ -1982,7 +1982,7 @@ impl UserAddressSpace {
                 Some(PageState::Failed) => return Err(FaultError::Errno(Errno::EIO)),
                 Some(PageState::Absent | PageState::InFlight) | None => {
                     return Err(FaultError::Pager(PagerFault {
-                        object: Arc::clone(&mapping.object),
+                        object: Arc::downgrade(&mapping.object),
                         page: object_page,
                         cr2,
                         write,

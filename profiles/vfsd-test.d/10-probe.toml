@@ -8,5 +8,21 @@ mode = 0o755
 generated = true
 
 [[initfs.files]]
+src = "build/fixtures/vfsd-probe/slowfs"
+path = "/sbin/slowfs"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/fixtures/vfsd-probe/slow-client"
+path = "/sbin/slow-client"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
 src = "profiles/vfsd-test.d/probe.manifest"
 path = "/etc/services.d/vfsd-probe.toml"
+
+[[initfs.files]]
+src = "profiles/vfsd-test.d/slowfs.manifest"
+path = "/etc/services.d/slowfs.toml"

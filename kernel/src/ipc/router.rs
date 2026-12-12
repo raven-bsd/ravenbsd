@@ -941,8 +941,19 @@ pub fn pager_call(
     kind: u16,
 ) -> Result<i32, Errno> {
     let server = object.pager_process().ok_or(Errno::EIO)?;
-    let offset = page.saturating_mul(raven_pager::PAGE_SIZE as u64);
     let key = object.pager_handle();
+    pager_call_key(client, server, key, page, kind)
+}
+
+/// Send one pager request by provider/key without holding the `MemObject` across the wait.
+pub fn pager_call_key(
+    client: &Arc<Process>,
+    server: Arc<Process>,
+    key: u32,
+    page: u64,
+    kind: u16,
+) -> Result<i32, Errno> {
+    let offset = page.saturating_mul(raven_pager::PAGE_SIZE as u64);
     let packet = if kind == raven_pager::PAGE_IN {
         PagerPacket::page_in(key, offset)
     } else {

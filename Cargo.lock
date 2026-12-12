@@ -4453,9 +4453,11 @@ name = "raven-vfsd-probe"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-initfs",
  "raven-proto-fs",
  "raven-rt",
  "raven-scheme",
+ "raven-spawn",
 ]
 
 [[package]]

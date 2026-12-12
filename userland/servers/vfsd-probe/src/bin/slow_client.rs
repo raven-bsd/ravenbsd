@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! One-shot client for the `maps/lifetime` held-PageIn rows.
+//!
+//! It opens a `slowfs` file, maps the vfsd pager object, and faults the first page. In `held`
+//! mode the provider holds the PageIn; the parent can kill the process (no-joiner row) or a
+//! second child joins the same shared object. In `fail` mode the provider returns EIO and the
+//! fault terminates the child.
+
+#![no_std]
+#![no_main]
+
+use raven_abi::types::{Handle, prot};
+use raven_proto_fs::{Call, CallRequest};
+use raven_rt::entry;
+use raven_scheme::Client;
+
+entry!(main);
+
+const PAGE: usize = 4096;
+const READ: u32 = 1;
+
+fn main(args: raven_rt::Args) -> i32 {
+    let mut arguments = args.iter().skip(1);
+    let mode = arguments.next().unwrap_or("held");
+    let shared = arguments.next() == Some("shared");
+    let path = if mode == "fail" {
+        "file:/tmp/slow/fail"
+    } else {
+        "file:/tmp/slow/held"
+    };
+    let client = Client::new();
+    let file = match client.open(path, READ) {
+        Ok(file) => file,
+        Err(_) => return 1,
+    };
+    let request = CallRequest::new(Call::Mmap {
+        offset: 0,
+        len: PAGE as u64,
+        shared,
+    });
+    let mut response = [0u8; 16];
+    let length = match client.call_typed(file, &request, &mut response) {
+        Ok(length) => length,
+        Err(_) => return 2,
+    };
+    if length < 8 {
+        return 3;
+    }
+    let object = Handle(u32::from_le_bytes([
+        response[0],
+        response[1],
+        response[2],
+        response[3],
+    ]));
+    let _ = client.close(file);
+    let address = match raven_rt::sys::map_object(object, 0, PAGE, prot::READ, shared) {
+        Ok(address) => address,
+        Err(_) => return 4,
+    };
+    let _ = raven_rt::sys::handle_close(object);
+    let mut word = [0u8; 8];
+    raven_rt::sys::copy_from_mapping(address, &mut word);
+    let ok = word == [0, 1, 2, 3, 4, 5, 6, 7];
+    raven_rt::sys::exit(if ok { 0 } else { 5 })
+}

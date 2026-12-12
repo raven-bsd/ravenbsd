@@ -18,10 +18,13 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
+regex = '^vfsd: maps/lifetime held=1 joiner=1 fail=1 ok$'
+
+[[expect]]
 regex = '^vfsd: pagers live=0 shared=0$'
 
 [[expect]]
-regex = '^vfsd: maps/lifetime cycles=512 late=1 split=1 fork=1 failed-grant=1 ok$'
+regex = '^vfsd: maps/lifetime cycles=512 late=1 split=1 fork=1 failed-grant=1 slow=1 ok$'
 
 [[expect]]
 regex = '^vfsd: probe ok$'
