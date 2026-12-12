@@ -1747,7 +1747,11 @@ impl UserAddressSpace {
     /// [`Self::resolve_fault`] instead and flushes after it drops the address-space lock: a
     /// sibling thread that spins on that lock with interrupts masked could never take the SGI.
     #[cfg(target_arch = "x86_64")] // The address-space selftest is the only lock-free caller.
-    pub fn handle_fault(&mut self, cr2: u64, access: raven_pager::FaultAccess) -> Result<(), FaultError> {
+    pub fn handle_fault(
+        &mut self,
+        cr2: u64,
+        access: raven_pager::FaultAccess,
+    ) -> Result<(), FaultError> {
         if let Some((start, len)) = self.resolve_fault(cr2, access)?.0 {
             let root = self.root().0;
             let _ = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
@@ -1991,8 +1995,9 @@ impl UserAddressSpace {
             physical,
         ) {
             raven_pager::CompletionAction::Install => {}
-            raven_pager::CompletionAction::KeepPrivate
-            | raven_pager::CompletionAction::Stale => return Ok(None),
+            raven_pager::CompletionAction::KeepPrivate | raven_pager::CompletionAction::Stale => {
+                return Ok(None);
+            }
             raven_pager::CompletionAction::PermissionDenied => return Err(Errno::EFAULT),
         }
         let was_writable = previous.is_some_and(|(_, flags, _)| flags.is_writable());

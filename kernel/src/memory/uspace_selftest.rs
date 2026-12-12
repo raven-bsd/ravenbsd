@@ -57,7 +57,9 @@ fn check() -> Result<(), u8> {
     // `map_anonymous` maps the page writable, so this write fault is exactly the state a stale
     // CPU translation produces: the leaf grants write and the access still faulted. The handler
     // must clear the translation and report the access retryable, never a fault error.
-    space.handle_fault(BASE, raven_pager::FaultAccess::Write).map_err(|_| 4)?;
+    space
+        .handle_fault(BASE, raven_pager::FaultAccess::Write)
+        .map_err(|_| 4)?;
     if translate(&mut space, BASE) != Some(physical) {
         // Resolving a stale translation must not allocate, copy or remap the frame.
         return Err(5);

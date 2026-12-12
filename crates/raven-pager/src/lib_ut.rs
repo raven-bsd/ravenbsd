@@ -547,14 +547,8 @@ fn token_mismatch_is_stale_before_any_leaf_edit() {
         CompletionAction::Install
     );
     for changed in [
-        MappingView {
-            space: 2,
-            ..view
-        },
-        MappingView {
-            mapping: 8,
-            ..view
-        },
+        MappingView { space: 2, ..view },
+        MappingView { mapping: 8, ..view },
         MappingView { page: 4, ..view },
     ] {
         assert_eq!(
