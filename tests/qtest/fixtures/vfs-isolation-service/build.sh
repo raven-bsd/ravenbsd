@@ -13,21 +13,35 @@ fixture=tests/qtest/fixtures/vfs-isolation-service
 out=build/fixtures/vfs-isolation-service
 mkdir -p "$out"
 
-flags="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld"
+arch=${RAVEN_QT_ARCH:-x86_64}
+case "$arch" in
+    x86_64)
+        target=x86_64-unknown-none
+        flags="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld"
+        ;;
+    aarch64)
+        target=aarch64-unknown-none-softfloat
+        flags="-C relocation-model=static -C force-frame-pointers=yes -C lto=no -C link-arg=-T$root/userland/linker/aarch64.ld"
+        ;;
+    *)
+        echo "vfs-isolation-service fixture: unsupported architecture $arch" >&2
+        exit 2
+        ;;
+esac
 
 RUSTFLAGS="$flags" cargo build --manifest-path "$fixture/Cargo.toml" \
-    -p raven-vfs-isolation-service --target x86_64-unknown-none --release \
+    -p raven-vfs-isolation-service --target "$target" --release \
     --target-dir "$out/target"
 
 RUSTFLAGS="$flags" cargo build -p raven-vfsd -p raven-initfsd -p raven-ramfsd \
-    --target x86_64-unknown-none --release
+    --target "$target" --release
 
-target=${CARGO_TARGET_DIR:-$root/target}
+target_dir=${CARGO_TARGET_DIR:-$root/target}
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
-    "/init=$out/target/x86_64-unknown-none/release/raven-vfs-iso-init" \
-    "/server=$out/target/x86_64-unknown-none/release/raven-vfs-iso-slow" \
-    "/sbin/vfsd=$target/x86_64-unknown-none/release/raven-vfsd" \
-    "/sbin/initfsd=$target/x86_64-unknown-none/release/raven-initfsd" \
-    "/sbin/ramfsd=$target/x86_64-unknown-none/release/raven-ramfsd" \
+    "/init=$out/target/$target/release/raven-vfs-iso-init" \
+    "/server=$out/target/$target/release/raven-vfs-iso-slow" \
+    "/sbin/vfsd=$target_dir/$target/release/raven-vfsd" \
+    "/sbin/initfsd=$target_dir/$target/release/raven-initfsd" \
+    "/sbin/ramfsd=$target_dir/$target/release/raven-ramfsd" \
     "/etc/mounts=$fixture/mounts:0644"
