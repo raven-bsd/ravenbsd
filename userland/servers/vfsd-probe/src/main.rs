@@ -18,6 +18,7 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, Rights, prot};
     use raven_initfs::Initfs;
+    use raven_pager::PagerPacket;
     use raven_proto_fs::{Call, CallRequest, CallResponse, DirEntryIter, SetTime, Stat};
     use raven_rt::entry;
     use raven_rt::spawn::{SpawnOptions, spawn};
@@ -441,6 +442,7 @@ mod program {
             .map_err(|error| alloc::format!("mkdir slow: {}", error.description()))?;
         raven_rt::fs::mount("/tmp/slow", "slowfs:")
             .map_err(|error| alloc::format!("mount slowfs: {}", error.description()))?;
+        maps_admit(&client)?;
         maps_identity(&client)?;
         maps_lifetime_slow(&client, &initfs)?;
         raven_rt::fs::mkdir("/tmp/jail", 0o755)
@@ -951,7 +953,8 @@ mod program {
         let _ = client.close(read_only);
 
         // A writable open's shared attachment carries WRITE and admits the writable map.
-        let writable = open(client, path, WRITE)?;
+        // The backing description must also be readable: the provider pager reads the bytes.
+        let writable = open(client, path, READ | WRITE)?;
         let (object, rights) = mmap_attach(client, writable, PAGE as u64, true)?;
         if rights & Rights::WRITE.0 == 0 {
             return Err(alloc::format!("writable shared mmap rights={rights:#x}"));
@@ -963,6 +966,190 @@ mod program {
         let _ = client.close(writable);
         raven_rt::println!("vfsd: maps/attach ok");
         Ok(())
+    }
+
+    /// VF07 `maps/admit`: exact grant admission before a lease and a kernel-only pager route.
+    fn maps_admit(client: &Client) -> Result<(), String> {
+        const PAGE: usize = 4096;
+        let path = "file:/tmp/admit";
+        write_file(client, path, &[0x41; 2 * PAGE])?;
+
+        // EBADF: a write-only description has no read capability for a mapping.
+        let write_only = open(client, path, WRITE)?;
+        expect_mmap_errno(client, write_only, 0, PAGE as u64, false, Errno::EBADF)?;
+        let _ = client.close(write_only);
+
+        // ENODEV: a directory and a character device have no managed file pages.
+        let directory = open(client, "file:/tmp", READ)?;
+        expect_mmap_errno(client, directory, 0, PAGE as u64, false, Errno::ENODEV)?;
+        let _ = client.close(directory);
+        if let Ok(device) = client.open("file:/dev/null", READ | WRITE) {
+            expect_mmap_errno(client, device, 0, PAGE as u64, false, Errno::ENODEV)?;
+            let _ = client.close(device);
+        }
+
+        // EINVAL for zero length, misalignment and a window at EOF; EOVERFLOW for a grant
+        // whose end cannot be represented.
+        let read_only = open(client, path, READ)?;
+        expect_mmap_errno(client, read_only, 0, 0, false, Errno::EINVAL)?;
+        expect_mmap_errno(client, read_only, 1, PAGE as u64, false, Errno::EINVAL)?;
+        expect_mmap_errno(
+            client,
+            read_only,
+            (2 * PAGE) as u64,
+            PAGE as u64,
+            false,
+            Errno::EINVAL,
+        )?;
+        expect_mmap_errno(
+            client,
+            read_only,
+            PAGE as u64,
+            !((PAGE as u64) - 1),
+            false,
+            Errno::EOVERFLOW,
+        )?;
+
+        // EACCES: a read-only backing grants no shared writable mapping. A private writable
+        // mapping is COW and must leave the file bytes unchanged.
+        let (read_object, rights) = mmap_attach_at(client, read_only, 0, PAGE as u64, true)?;
+        if rights & Rights::WRITE.0 != 0 {
+            return Err("read-only admission granted WRITE".to_string());
+        }
+        if raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::WRITE, true).is_ok() {
+            return Err("read-only object allowed a shared writable map".to_string());
+        }
+        let cow = raven_rt::sys::map_object(read_object, 0, PAGE, prot::READ | prot::WRITE, false)
+            .map_err(|error| alloc::format!("admit private COW: {}", error.description()))?;
+        raven_rt::sys::copy_to_mapping(cow, b"X");
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, cow, PAGE);
+        let _ = raven_rt::sys::handle_close(read_object);
+        let _ = client.close(read_only);
+        if read_file(client, path)? != [0x41; 2 * PAGE] {
+            return Err("private COW changed the admitted file".to_string());
+        }
+
+        // A client CALL cannot construct a managed pager request: the kernel mints those with
+        // scheme file id zero; a client OFD is nonzero.
+        let client_file = open(client, path, READ)?;
+        let mut pager_bytes = [0u8; raven_pager::PACKET_SIZE];
+        PagerPacket::page_in(1, 0)
+            .encode(&mut pager_bytes)
+            .map_err(|_| "pager packet encode".to_string())?;
+        let mut pager_reply = [0u8; 8];
+        match client.call(client_file, &pager_bytes, &mut pager_reply) {
+            Err(Errno::EPROTO) => {}
+            _ => return Err("client-callable pager route was reachable".to_string()),
+        }
+        let _ = client.close(client_file);
+
+        // A writable file's shared mapping starts read-only and may enable WRITE later under
+        // the original ceiling. The store is visible through a second shared window.
+        let mut shared_content = alloc::vec![0x22u8; 2 * PAGE];
+        shared_content[PAGE..].fill(0x33);
+        write_file(client, "file:/tmp/admit-shared", &shared_content)?;
+        let writable = open(client, "file:/tmp/admit-shared", READ | WRITE)?;
+        let (shared_object, _) = mmap_attach_at(client, writable, 0, (2 * PAGE) as u64, true)?;
+        let shared = raven_rt::sys::map_object(shared_object, 0, 2 * PAGE, prot::READ, true)
+            .map_err(|error| alloc::format!("admit shared map: {}", error.description()))?;
+        let second = open(client, "file:/tmp/admit-shared", READ | WRITE)?;
+        let (second_object, _) = mmap_attach_at(client, second, PAGE as u64, PAGE as u64, true)?;
+        let second_map = raven_rt::sys::map_object(second_object, PAGE, PAGE, prot::READ, true)
+            .map_err(|error| alloc::format!("admit second window: {}", error.description()))?;
+        raven_rt::sys::protect(
+            Handle::SELF_PROC,
+            shared + PAGE,
+            PAGE,
+            prot::READ | prot::WRITE,
+        )
+        .map_err(|error| alloc::format!("admit late shared WRITE: {}", error.description()))?;
+        raven_rt::sys::copy_to_mapping(shared + PAGE, &[0x77]);
+        expect_byte(second_map, 0x77, "late shared WRITE visibility")?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, second_map, PAGE);
+        let _ = raven_rt::sys::handle_close(second_object);
+        let _ = client.close(second);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, shared, 2 * PAGE);
+        let _ = raven_rt::sys::handle_close(shared_object);
+        let _ = client.close(writable);
+        let _ = raven_rt::fs::unlink("/tmp/admit-shared");
+
+        // File size P+13: page 1 supplies exactly 13 bytes and a zero tail; page 2 is a
+        // terminal EOF failure and vfsd returns before the provider read.
+        let mut tail_content = alloc::vec![0x33u8; PAGE + 13];
+        tail_content[PAGE..].fill(0x44);
+        write_file(client, "file:/tmp/admit-tail", &tail_content)?;
+        let tail = open(client, "file:/tmp/admit-tail", READ)?;
+        let (tail_object, _) = mmap_attach_at(client, tail, 0, (3 * PAGE) as u64, false)?;
+        let tail_map = raven_rt::sys::map_object(tail_object, 0, 3 * PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("admit tail map: {}", error.description()))?;
+        let mut page = [0xffu8; PAGE];
+        raven_rt::sys::copy_from_mapping(tail_map + PAGE, &mut page);
+        if page[..13] != [0x44u8; 13] || page[13..].iter().any(|byte| *byte != 0) {
+            return Err("P+13 page tail is not 13 bytes plus zeroes".to_string());
+        }
+        let mut stack = alloc::vec![0u8; 64usize.saturating_mul(1024)];
+        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len());
+        let child = raven_rt::sys::proc_fork(Handle::SELF_PROC)
+            .map_err(|error| alloc::format!("admit EOF fork: {}", error.description()))?;
+        let thread = raven_rt::sys::thread_create(
+            child,
+            eof_child as *const () as usize,
+            top,
+            tail_map.saturating_add(2 * PAGE),
+        )
+        .map_err(|error| alloc::format!("admit EOF thread: {}", error.description()))?;
+        let code = raven_rt::sys::proc_wait(child)
+            .map_err(|error| alloc::format!("admit EOF wait: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(thread);
+        let _ = raven_rt::sys::handle_close(child);
+        drop(stack);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, tail_map, 3 * PAGE);
+        let _ = raven_rt::sys::handle_close(tail_object);
+        let _ = client.close(tail);
+        if code == 0 {
+            return Err("a page past EOF was served".to_string());
+        }
+
+        raven_rt::println!("vfsd: maps/admit ok");
+        Ok(())
+    }
+
+    extern "C" fn eof_child(address: usize) -> ! {
+        let mut word = [0u8; 8];
+        raven_rt::sys::copy_from_mapping(address, &mut word);
+        raven_rt::sys::exit(0)
+    }
+
+    fn expect_mmap_errno(
+        client: &Client,
+        file: Handle,
+        offset: u64,
+        len: u64,
+        shared: bool,
+        expected: Errno,
+    ) -> Result<(), String> {
+        let request = CallRequest::new(Call::Mmap {
+            offset,
+            len,
+            shared,
+        });
+        let mut encoded = [0u8; 64];
+        let length = request
+            .encode(&mut encoded)
+            .map_err(|_| "admit mmap encode".to_string())?;
+        let mut response = [0u8; 8];
+        match client.call(file, &encoded[..length], &mut response) {
+            Err(error) if error == expected => Ok(()),
+            Err(error) => Err(alloc::format!(
+                "admit mmap expected {:?} got {:?}",
+                expected,
+                error
+            )),
+            Ok(_) => Err(alloc::format!(
+                "admit mmap expected {:?} succeeded",
+                expected
+            )),
+        }
     }
 
     /// VF05 `maps/identity`: one page identity per live file, no alias across provider

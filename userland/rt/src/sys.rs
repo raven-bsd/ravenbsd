@@ -1159,6 +1159,26 @@ pub fn map_object(
     })
 }
 
+/// Change the protection of a mapping the caller owns.
+pub fn protect(
+    process: Handle,
+    address: usize,
+    len: usize,
+    protection: usize,
+) -> Result<(), Errno> {
+    // SAFETY: PROTECT takes scalar arguments only; the kernel validates the range and ceiling.
+    checked(unsafe {
+        syscall4(
+            Syscall::PROTECT as usize,
+            process.0 as usize,
+            address,
+            len,
+            protection,
+        )
+    })
+    .map(|_| ())
+}
+
 /// Copy bytes out of a mapping the caller owns.
 ///
 /// The caller must pass an address inside a readable mapping of at least `out.len()` bytes.

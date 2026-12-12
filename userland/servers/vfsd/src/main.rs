@@ -52,7 +52,7 @@ mod program {
     use raven_proto_fs::{
         ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
         Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, MAX_PATH, OpenFlags, S_IFDIR,
-        S_IFLNK, S_IFMT, Stat, StatFs, WIRE_OPEN_DIRECTORY,
+        S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs, WIRE_OPEN_DIRECTORY,
     };
     use raven_rt::entry;
     use raven_rt::println;
@@ -638,22 +638,33 @@ mod program {
             len: u64,
             shared: bool,
         ) -> HandlerResult<CallReply> {
-            let (target, root, writable, node_ref) = {
+            let (target, root, writable, readable, node_ref) = {
                 let entry = self.opens.get(file).ok_or(Errno::EBADF)?;
                 (
                     entry.file.target,
                     entry.file.root_listing,
                     entry.flags.writable(),
+                    entry.flags.readable(),
                     entry.file.node_ref,
                 )
             };
+            // A file mapping is a read capability on the backing, even for a private COW
+            // view. A write-only or revoked description is EBADF before any lease.
+            if !readable {
+                return Err(Errno::EBADF.into());
+            }
             if root {
-                return Err(Errno::EISDIR.into());
+                return Err(Errno::ENODEV.into());
             }
             if len == 0 || !offset.is_multiple_of(PAGE as u64) || !len.is_multiple_of(PAGE as u64) {
                 return Err(Errno::EINVAL.into());
             }
             let stat = Client::new().fstat(target)?;
+            // Only a regular file has pager-backed bytes. A directory, FIFO, socket or device
+            // is not mappable through the managed file path.
+            if stat.mode & S_IFMT != S_IFREG {
+                return Err(Errno::ENODEV.into());
+            }
             if offset >= stat.size {
                 return Err(Errno::EINVAL.into());
             }
@@ -788,11 +799,19 @@ mod program {
             match packet.kind {
                 PAGE_IN => {
                     if file_offset >= stat.size {
+                        println!(
+                            "vfsd: pager-eof object={} offset={} size={}",
+                            packet.object, file_offset, stat.size
+                        );
                         return Err(Errno::EIO.into());
                     }
                     let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
                         .map_err(|_| Errno::EINVAL)?;
                     let mut page = [0u8; PAGE];
+                    println!(
+                        "vfsd: pager-io kind=in object={} offset={} len={}",
+                        packet.object, file_offset, want
+                    );
                     let read = Client::new().pread(target, file_offset, &mut page[..want])?;
                     if read < want {
                         return Err(Errno::EIO.into());
@@ -814,6 +833,10 @@ mod program {
                     if file_offset < stat.size {
                         let want = usize::try_from((stat.size - file_offset).min(PAGE as u64))
                             .map_err(|_| Errno::EINVAL)?;
+                        println!(
+                            "vfsd: pager-io kind=out object={} offset={} len={}",
+                            packet.object, file_offset, want
+                        );
                         let written = Client::new().pwrite(target, file_offset, &page[..want])?;
                         if written < want {
                             return Err(Errno::EIO.into());
@@ -1976,11 +1999,17 @@ mod program {
             response: &mut [u8],
             ctx: &Ctx,
         ) -> HandlerResult<CallReply> {
-            if let Ok(packet) = PagerPacket::decode(request) {
-                return self.pager_call(packet);
-            }
-            if let Ok(packet) = ManagedPacket::decode(request) {
-                return self.managed_call(packet);
+            if file == 0 {
+                // The kernel mints pager requests with the reserved scheme file id zero; a
+                // client OFD id starts at one. A client CALL can therefore never reach the
+                // pager or managed-release route, even with a well-formed packet body.
+                if let Ok(packet) = PagerPacket::decode(request) {
+                    return self.pager_call(packet);
+                }
+                if let Ok(packet) = ManagedPacket::decode(request) {
+                    return self.managed_call(packet);
+                }
+                return Err(Errno::EBADF.into());
             }
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
             if let Call::Mmap {

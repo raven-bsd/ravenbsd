@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF07 maps/admit: exact admission before any backing, and a kernel-only pager route. A
+# write-only description is EBADF; a directory or device is ENODEV; zero length, misalignment
+# and an EOF window are EINVAL; an overflowing grant is EOVERFLOW; a read-only backing denies a
+# shared writable map while a private COW write stays private; a client CALL cannot construct a
+# pager request; a writable shared mapping may enable WRITE later under the original ceiling;
+# a P+13 file supplies 13 bytes and a zero tail, and page 2 is a terminal EOF failure that vfsd
+# denies before the provider read.
+name = "maps-admit"
+arch = "x86_64"
+profile = "vfsd-test"
+timeout_secs = 600
+pre = ["sh userland/servers/vfsd-probe/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfsd: pager-io kind=in object=[0-9]+ offset=4096 len=13$'
+
+[[expect]]
+regex = '^vfsd: pager-eof object=[0-9]+ offset=8192 size=4109$'
+
+[[expect]]
+regex = '^vfsd: maps/admit ok$'
+
+[[expect]]
+regex = '^vfsd: maps/identity ok$'
+
+[[expect]]
+regex = '^vfsd: maps/lifetime held=1 joiner=1 fail=1 ok$'
+
+[[expect]]
+regex = '^vfsd: pagers live=0 shared=0$'
+
+[[expect]]
+regex = '^vfsd: probe ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfsd: fail'
