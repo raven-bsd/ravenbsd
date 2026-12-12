@@ -203,6 +203,9 @@ fn page_in(reply: &mut SchemePacket, objects: &Objects, stats: &mut Stats, packe
     }
     if kind == Some(Kind::Normal) {
         stats.normal_page_in = stats.normal_page_in.saturating_add(1);
+        // VF-13: hold the normal PageIn briefly so the joined read and writer fault while the
+        // page is in flight. This is the fixture's deterministic join window.
+        let _ = nanosleep(100_000_000);
     }
     let offset = match usize::try_from(packet.offset) {
         Ok(offset) => offset,

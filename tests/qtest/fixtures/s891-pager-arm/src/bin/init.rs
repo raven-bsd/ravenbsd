@@ -335,10 +335,7 @@ fn terminal_page_in(initfs: &Initfs<'_>, stats: Handle) {
     if after_second[FAULT_IN] != after_first[FAULT_IN] {
         fail("late fault sent a pagein");
     }
-    println!(
-        "s891: terminal pagein count={} ok",
-        after_second[FAULT_IN]
-    );
+    println!("s891: terminal pagein count={} ok", after_second[FAULT_IN]);
 }
 
 /// R03: a transport error during PageOut leaves a retryable terminal state and wakes the caller
