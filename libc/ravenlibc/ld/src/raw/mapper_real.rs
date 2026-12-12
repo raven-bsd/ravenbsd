@@ -46,7 +46,6 @@ const FILE_MAP_REQUEST_LEN: usize = 32;
 /// The loader's file mappings are private writable copy-on-write views.
 const FILE_MAP_PROT: u32 = 0x3;
 /// Page size used by the mapping protocol.
-const PAGE: usize = 4096;
 
 /// The real platform.
 pub struct RealPlatform;
@@ -353,9 +352,9 @@ impl RealPlatform {
     /// shared until a write needs a private copy. The file server's attached object carries no
     /// `EXEC` right, so executable segments never take this path. The page tail past `copy`
     /// (the donor's `memset` from `p_filesz`) is cleared through the private copy-on-write page.
-    /// Every file page is faulted before return because `load_object` closes the scheme file
-    /// after mapping, and the server retires its pager key on that close (FreeBSD
-    /// `MAP_PREFAULT_READ`).
+    /// The mapping is demand-only: the kernel's grant lease owns the backing independently of
+    /// the scheme file, so `load_object` may close the source descriptor without retiring the
+    /// pages. The caller touches a page only when the image or its BSS needs it.
     fn map_file(
         &mut self,
         file: u32,
@@ -391,14 +390,6 @@ impl RealPlatform {
             unsafe {
                 core::ptr::write_bytes(start as *mut u8, 0, len - copy);
             }
-        }
-        let mut page = 0usize;
-        while page < copy {
-            let address = addr.checked_add(page).ok_or(MapErrKind::Inval)?;
-            // SAFETY: the address is inside the just-mapped private object and page-aligned;
-            // the read faults the pager page in before the scheme file is closed.
-            let _ = unsafe { core::ptr::read_volatile(address as *const u8) };
-            page = page.saturating_add(PAGE);
         }
         if prot_bits(prot) != writable {
             let result = protect_self(addr, len, prot_bits(prot));
