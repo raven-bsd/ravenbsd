@@ -198,7 +198,14 @@ pub extern "C" fn exception_dispatch(frame: &mut TrapFrame) {
             return;
         }
         if from_user {
-            if crate::process::handle_page_fault_access(cr2, frame.error_code & 2 != 0) {
+            let access = if frame.error_code & 0x10 != 0 {
+                raven_pager::FaultAccess::Execute
+            } else if frame.error_code & 2 != 0 {
+                raven_pager::FaultAccess::Write
+            } else {
+                raven_pager::FaultAccess::Read
+            };
+            if crate::process::handle_page_fault_access(cr2, access) {
                 return;
             }
             let kind = if frame.error_code & 1 == 0 {

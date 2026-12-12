@@ -112,7 +112,10 @@ fn fault_in_read_buffer(address: u64, len: u64) {
     let end = address.saturating_add(len);
     let mut page = address & !(PAGE - 1);
     while page < end {
-        let _ = crate::process::handle_page_fault(page);
+        let _ = crate::process::handle_page_fault_access(
+            page,
+            raven_pager::FaultAccess::Write,
+        );
         page = page.saturating_add(PAGE);
     }
 }
@@ -133,11 +136,10 @@ fn fault_in_source_buffer(address: u64, len: u64) {
     let end = address.saturating_add(len);
     let mut page = address & !(PAGE - 1);
     while page < end {
-        #[cfg(target_arch = "x86_64")]
-        let _ = crate::process::handle_page_fault_access(page, false);
-        // aarch64 exposes only the write-access entry; it still resolves COW before the lock.
-        #[cfg(target_arch = "aarch64")]
-        let _ = crate::process::handle_page_fault(page);
+        let _ = crate::process::handle_page_fault_access(
+            page,
+            raven_pager::FaultAccess::Read,
+        );
         page = page.saturating_add(PAGE);
     }
 }

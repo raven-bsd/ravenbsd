@@ -322,8 +322,13 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
                 // protection fault, long before the pager could supply the page. Only
                 // translation/access/permission faults with a valid FAR are resolvable;
                 // alignment and external aborts go straight to the signal path.
+                let access = if syndrome.write {
+                    raven_pager::FaultAccess::Write
+                } else {
+                    raven_pager::FaultAccess::Read
+                };
                 if syndrome.page_resolvable()
-                    && crate::process::handle_page_fault_access(frame.far, syndrome.write)
+                    && crate::process::handle_page_fault_access(frame.far, access)
                 {
                     return;
                 }
@@ -333,7 +338,16 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
                 crate::process::page_fault(frame.far, frame.elr)
             }
             EC_IABT_LOWER => {
-                let kind = abort_kind(data_abort(esr.iss()).dfsc);
+                let syndrome = data_abort(esr.iss());
+                let kind = abort_kind(syndrome.dfsc);
+                if syndrome.page_resolvable()
+                    && crate::process::handle_page_fault_access(
+                        frame.far,
+                        raven_pager::FaultAccess::Execute,
+                    )
+                {
+                    return;
+                }
                 if deliver_fault(frame, kind, frame.far) {
                     return;
                 }

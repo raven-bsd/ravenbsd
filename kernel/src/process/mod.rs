@@ -5081,7 +5081,7 @@ pub fn exit_current(code: i32) -> ! {
 /// exception entry uses [`handle_page_fault_access`] so a read-only VMA write is rejected
 /// instead of paged in.
 pub fn handle_page_fault(cr2: u64) -> bool {
-    resolve_page_fault(cr2, true, false)
+    resolve_page_fault(cr2, raven_pager::FaultAccess::Write, false)
 }
 
 /// Resolve a user page fault with the faulting access kind.
@@ -5090,8 +5090,8 @@ pub fn handle_page_fault(cr2: u64) -> bool {
 /// [`raven_esr::DataAbort::page_resolvable`] has accepted the fault class. The address-space
 /// lock is released before a pager PageIn wait (C18); the pager service re-acquires it after the
 /// supply to map the page.
-pub fn handle_page_fault_access(cr2: u64, write: bool) -> bool {
-    resolve_page_fault(cr2, write, true)
+pub fn handle_page_fault_access(cr2: u64, access: raven_pager::FaultAccess) -> bool {
+    resolve_page_fault(cr2, access, true)
 }
 
 /// Page-fault handlers run through an interrupt gate, so the CPU clears IF on entry. The
@@ -5119,7 +5119,7 @@ impl Drop for PageFaultGuard {
     }
 }
 
-fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
+fn resolve_page_fault(cr2: u64, access: raven_pager::FaultAccess, interruptible: bool) -> bool {
     let _ = interruptible;
     #[cfg(target_arch = "x86_64")]
     let _fault = if interruptible {
@@ -5143,7 +5143,7 @@ fn resolve_page_fault(cr2: u64, write: bool, interruptible: bool) -> bool {
         let (outcome, pending) = match guard.as_mut() {
             Some(address_space) => {
                 crate::sched::smp::percpu::note_page_fault_phase(4);
-                match address_space.resolve_fault(cr2, write) {
+                match address_space.resolve_fault(cr2, access) {
                     Ok((range, minor)) => (Ok(minor), range),
                     Err(error) => (Err(error), None),
                 }

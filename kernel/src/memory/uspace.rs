@@ -1747,8 +1747,8 @@ impl UserAddressSpace {
     /// [`Self::resolve_fault`] instead and flushes after it drops the address-space lock: a
     /// sibling thread that spins on that lock with interrupts masked could never take the SGI.
     #[cfg(target_arch = "x86_64")] // The address-space selftest is the only lock-free caller.
-    pub fn handle_fault(&mut self, cr2: u64, write: bool) -> Result<(), FaultError> {
-        if let Some((start, len)) = self.resolve_fault(cr2, write)?.0 {
+    pub fn handle_fault(&mut self, cr2: u64, access: raven_pager::FaultAccess) -> Result<(), FaultError> {
+        if let Some((start, len)) = self.resolve_fault(cr2, access)?.0 {
             let root = self.root().0;
             let _ = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
         }
@@ -1761,8 +1761,9 @@ impl UserAddressSpace {
     pub fn resolve_fault(
         &mut self,
         cr2: u64,
-        write: bool,
+        access: raven_pager::FaultAccess,
     ) -> Result<(Option<(u64, u64)>, bool), FaultError> {
+        let write = access == raven_pager::FaultAccess::Write;
         if !(USER_MIN..USER_END).contains(&cr2) {
             return Err(FaultError::Errno(Errno::EFAULT));
         }
@@ -1800,11 +1801,7 @@ impl UserAddressSpace {
                                 object_page,
                                 u64::from(self.space_id),
                                 mapping.id,
-                                if write {
-                                    raven_pager::FaultAccess::Write
-                                } else {
-                                    raven_pager::FaultAccess::Read
-                                },
+                                access,
                             )
                             .map(|range| (range, true))
                             .map_err(FaultError::Errno);
@@ -1834,11 +1831,7 @@ impl UserAddressSpace {
                         write,
                         space: u64::from(self.space_id),
                         mapping: mapping.id,
-                        access: if write {
-                            raven_pager::FaultAccess::Write
-                        } else {
-                            raven_pager::FaultAccess::Read
-                        },
+                        access,
                     }));
                 }
             }
