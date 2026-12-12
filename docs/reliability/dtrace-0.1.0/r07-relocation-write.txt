@@ -1,0 +1,20 @@
+
+build/x86_64/ld-elf.so.1:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+000000000000b297 <_RNvXs_NtNtCsdIWLSDXZfMa_15raven_libc_rtld3raw7memviewNtB4_11LiveApplierNtNtCs19BzKHIIAgD_14raven_libc_elf5reloc12RelocApplier6read64>:
+    b297:	48 8b 16             	mov    (%rsi),%rdx
+    b29a:	b8 01 00 00 00       	mov    $0x1,%eax
+    b29f:	c3                   	ret    
+
+000000000000b2a0 <_RNvXs_NtNtCsdIWLSDXZfMa_15raven_libc_rtld3raw7memviewNtB4_11LiveApplierNtNtCs19BzKHIIAgD_14raven_libc_elf5reloc12RelocApplier7write32>:
+    b2a0:	89 16                	mov    %edx,(%rsi)
+    b2a2:	b0 ff                	mov    $0xff,%al
+    b2a4:	c3                   	ret    
+
+000000000000b2a5 <_RNvXs_NtNtCsdIWLSDXZfMa_15raven_libc_rtld3raw7memviewNtB4_11LiveApplierNtNtCs19BzKHIIAgD_14raven_libc_elf5reloc12RelocApplier7write64>:
+    b2a5:	48 89 16             	mov    %rdx,(%rsi)
+    b2a8:	b0 ff                	mov    $0xff,%al
+    b2aa:	c3                   	ret    

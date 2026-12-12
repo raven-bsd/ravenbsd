@@ -1,0 +1,41 @@
+{
+  "accel": "tcg",
+  "arch": "x86_64",
+  "boot_to_login_seconds": null,
+  "boot_to_prompt_ms": null,
+  "budget_ms": null,
+  "budget_ok": null,
+  "detail": "forbidden serial line: svcd: root: /root: no UFS root device (no such file or directory); starting the initfs plan",
+  "host_port": 38361,
+  "images": {
+    "esp": {
+      "bytes": 335544320,
+      "path": "build/s786/x86_64/0.1.0-ufs-esp.img",
+      "sha256": "31172cbd721f5d0568631d8c026baeeef4d467209f492bd47c1de3c066446f97"
+    },
+    "root": {
+      "bytes": 268469760,
+      "path": "build/s786/gate/root-x86_64-tcg-smp4.img",
+      "sha256": "20c49d2c2455b9c78583506f9731f7086d325ec1f751b6ac6b48a2afbac79486"
+    }
+  },
+  "mutation": "none",
+  "profile": "0.1.0-ufs",
+  "qemu_exit": null,
+  "result": "fail",
+  "serial": {
+    "bytes": 3032,
+    "path": "/tmp/opencode/dtrace-r07-release-tcg4/serial-x86_64-tcg-smp4.log",
+    "sha256": "cf8810e00ae37a32fd01dc6ecc122c44a37802894c3442843e5b069add133101"
+  },
+  "smp": 4,
+  "source_root": {
+    "bytes": 268469760,
+    "path": "build/x86_64/0.1.0-ufs-root.img",
+    "sha256": "20c49d2c2455b9c78583506f9731f7086d325ec1f751b6ac6b48a2afbac79486"
+  },
+  "ssh_accepted": null,
+  "ssh_refused": null,
+  "stage": "ufs-mount",
+  "total_seconds": 3.5
+}

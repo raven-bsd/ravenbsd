@@ -1,0 +1,41 @@
+
+Elf file type is DYN (Shared object file)
+Entry point 0x0
+There are 10 program headers, starting at offset 64
+
+Program Headers:
+  Type           Offset             VirtAddr           PhysAddr
+                 FileSiz            MemSiz              Flags  Align
+  PHDR           0x0000000000000040 0x0000000000000040 0x0000000000000040
+                 0x0000000000000230 0x0000000000000230  R      0x8
+  LOAD           0x0000000000000000 0x0000000000000000 0x0000000000000000
+                 0x00000000001e0a2c 0x00000000001e0a2c  R      0x1000
+  LOAD           0x00000000001e0a30 0x00000000001e1a30 0x00000000001e1a30
+                 0x0000000000341be0 0x0000000000341be0  R E    0x1000
+  LOAD           0x0000000000522610 0x0000000000524610 0x0000000000524610
+                 0x0000000000072350 0x0000000000072350  RW     0x1000
+  LOAD           0x0000000000594960 0x0000000000597960 0x0000000000597960
+                 0x0000000000003d68 0x0000000000007590  RW     0x1000
+  DYNAMIC        0x00000000005947d8 0x00000000005967d8 0x00000000005967d8
+                 0x0000000000000170 0x0000000000000170  RW     0x8
+  GNU_RELRO      0x0000000000522610 0x0000000000524610 0x0000000000524610
+                 0x0000000000072350 0x00000000000729f0  R      0x1
+  GNU_EH_FRAME   0x0000000000147698 0x0000000000147698 0x0000000000147698
+                 0x000000000001e844 0x000000000001e844  R      0x4
+  GNU_STACK      0x0000000000000000 0x0000000000000000 0x0000000000000000
+                 0x0000000000000000 0x0000000000000000  RW     0x0
+  NOTE           0x0000000000000270 0x0000000000000270 0x0000000000000270
+                 0x0000000000000018 0x0000000000000018  R      0x4
+
+ Section to Segment mapping:
+  Segment Sections...
+   00     
+   01     .note.gnu.build-id .dynsym .gnu.version .gnu.version_d .gnu.version_r .gnu.hash .dynstr .rela.dyn .rela.plt .rodata .eh_frame_hdr .eh_frame 
+   02     .text .plt 
+   03     .data.rel.ro .dynamic .got 
+   04     .data .got.plt .bss 
+   05     .dynamic 
+   06     .data.rel.ro .dynamic .got 
+   07     .eh_frame_hdr 
+   08     
+   09     .note.gnu.build-id 

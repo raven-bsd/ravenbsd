@@ -5,6 +5,10 @@ Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 ## Result
 
+Update: the supplied R07 loader fix has been integrated and retested. See
+[R07-RETEST.md](R07-RETEST.md) for the fresh image and remaining fault; this document
+below retains the original pre-R07 reproduction and differential.
+
 Candidate `472420d9a` passes full `make check` (14,284 tests, three skipped), the
 real held/completed disk request and mapped/failed/joined pager cases. The disk-chain
 completed case also passed on AArch64, x86-64 TCG/1 and x86-64 KVM/4. These remain

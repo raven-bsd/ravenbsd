@@ -1,0 +1,179 @@
+   Compiling raven-libc-tls v0.1.0 (/tmp/opencode/dtrace-implementation/libc/ravenlibc/crates/raven-libc-tls)
+   Compiling raven-libc-elf v0.1.0 (/tmp/opencode/dtrace-implementation/libc/ravenlibc/crates/raven-libc-elf)
+   Compiling raven-libc-rtld v0.1.0 (/tmp/opencode/dtrace-implementation/libc/ravenlibc/ld)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.57s
+────────────
+ Nextest run ID 172e884d-041a-4d38-8f03-d28dc6864eed with nextest profile: default
+    Starting 170 tests across 4 binaries
+        PASS [   0.003s] (  1/170) raven-libc-rtld arch::tests::aarch64_glob_dat_is_glob_dat
+        PASS [   0.003s] (  2/170) raven-libc-rtld arch::tests::aarch64_dtpoff_is_number_1029
+        PASS [   0.003s] (  3/170) raven-libc-rtld arch::tests::aarch64_dtpmod_is_number_1028
+        PASS [   0.003s] (  4/170) raven-libc-rtld arch::tests::aarch64_abs64_is_abs64
+        PASS [   0.003s] (  5/170) raven-libc-rtld arch::tests::aarch64_irelative_is_irelative
+        PASS [   0.002s] (  6/170) raven-libc-rtld arch::tests::aarch64_jump_slot_is_jump_slot
+        PASS [   0.003s] (  7/170) raven-libc-rtld arch::tests::aarch64_relative_is_relative
+        PASS [   0.003s] (  8/170) raven-libc-rtld arch::tests::aarch64_tpoff_is_number_1030
+        PASS [   0.002s] (  9/170) raven-libc-rtld arch::tests::riscv_64_is_abs64
+        PASS [   0.003s] ( 10/170) raven-libc-rtld arch::tests::riscv_dtpmod_is_dtpmod
+        PASS [   0.002s] ( 11/170) raven-libc-rtld arch::tests::riscv_dtpoff_is_dtpoff
+        PASS [   0.002s] ( 12/170) raven-libc-rtld arch::tests::riscv_irelative_is_irelative
+        PASS [   0.002s] ( 13/170) raven-libc-rtld arch::tests::riscv_relative_is_relative
+        PASS [   0.003s] ( 14/170) raven-libc-rtld arch::tests::riscv_jump_slot_is_jump_slot
+        PASS [   0.003s] ( 15/170) raven-libc-rtld arch::tests::riscv_tlsdesc_is_rejected
+        PASS [   0.002s] ( 16/170) raven-libc-rtld arch::tests::riscv_tpoff_is_tpoff
+        PASS [   0.003s] ( 17/170) raven-libc-rtld arch::tests::x86_64_dtpoff_is_dtpoff
+        PASS [   0.003s] ( 18/170) raven-libc-rtld arch::tests::x86_64_glob_dat_is_glob_dat
+        PASS [   0.003s] ( 19/170) raven-libc-rtld arch::tests::the_target_arch_is_a_supported_arch
+        PASS [   0.003s] ( 20/170) raven-libc-rtld arch::tests::x86_64_dtpmod_is_dtpmod
+        PASS [   0.003s] ( 21/170) raven-libc-rtld arch::tests::x86_64_jump_slot_is_jump_slot
+        PASS [   0.003s] ( 22/170) raven-libc-rtld arch::tests::x86_64_pc32_is_a_pc_relative_action
+        PASS [   0.003s] ( 23/170) raven-libc-rtld arch::tests::x86_64_irelative_is_irelative
+        PASS [   0.003s] ( 24/170) raven-libc-rtld arch::tests::x86_64_relative_is_relative
+        PASS [   0.003s] ( 25/170) raven-libc-rtld dlfcn::tests::a_failed_load_releases_only_the_descriptors_of_the_new_objects
+        PASS [   0.003s] ( 26/170) raven-libc-rtld dlfcn::tests::a_reserved_descriptor_is_owned_until_it_is_released
+        PASS [   0.003s] ( 27/170) raven-libc-rtld dlfcn::tests::dlopen_initialises_an_already_loaded_uninitialised_object
+        PASS [   0.003s] ( 28/170) raven-libc-rtld arch::tests::x86_64_tpoff_is_tpoff
+        PASS [   0.003s] ( 29/170) raven-libc-rtld dlfcn::tests::the_descriptor_budget_is_bounded_and_reusable
+        PASS [   0.003s] ( 30/170) raven-libc-rtld dlfcn::tests::tls_address_uses_the_calling_thread_pointer
+        PASS [   0.003s] ( 31/170) raven-libc-rtld dlfcn::tests::dlsym_invokes_ifunc_and_returns_thread_local_address
+        PASS [   0.003s] ( 32/170) raven-libc-rtld dlfcn::tests::dlvsym_invokes_ifunc_and_returns_thread_local_address
+        PASS [   0.002s] ( 33/170) raven-libc-rtld errbuf::tests::a_null_provider_falls_back_to_the_process_buffer
+        PASS [   0.002s] ( 34/170) raven-libc-rtld errbuf::tests::the_fallback_returns_a_message_once_and_clears_it
+        PASS [   0.003s] ( 35/170) raven-libc-rtld dlfcn::tests::tlsdesc_slot_outlives_a_retained_object_close
+        PASS [   0.002s] ( 36/170) raven-libc-rtld errbuf::tests::the_message_is_bounded_to_the_c_buffer
+        PASS [   0.003s] ( 37/170) raven-libc-rtld errbuf::tests::the_provider_pointer_stays_valid_until_the_next_error
+        PASS [   0.003s] ( 38/170) raven-libc-rtld initfini::tests::the_lock_is_reacquired_after_the_callback
+        PASS [   0.003s] ( 39/170) raven-libc-rtld errbuf::tests::two_threads_keep_independent_provider_messages
+        PASS [   0.003s] ( 40/170) raven-libc-rtld initfini::tests::a_callback_can_reenter_the_loader_lock
+        PASS [   0.003s] ( 41/170) raven-libc-rtld ldalloc::tests::a_double_free_is_rejected
+        PASS [   0.003s] ( 42/170) raven-libc-rtld ldalloc::tests::a_freed_block_is_reused
+        PASS [   0.003s] ( 43/170) raven-libc-rtld ldalloc::tests::aligned_large_blocks_fit_or_fail_cleanly
+        PASS [   0.003s] ( 44/170) raven-libc-rtld ldalloc::tests::a_zero_allocation_is_rejected
+        PASS [   0.003s] ( 45/170) raven-libc-rtld ldalloc::tests::the_bootstrap_pool_is_finite
+        PASS [   0.003s] ( 46/170) raven-libc-rtld ldalloc::tests::freeing_an_unknown_block_does_not_panic
+        PASS [   0.003s] ( 47/170) raven-libc-rtld ldalloc::tests::allocations_do_not_overlap
+        PASS [   0.003s] ( 48/170) raven-libc-rtld ldalloc::tests::the_default_is_empty
+        PASS [   0.003s] ( 49/170) raven-libc-rtld ldalloc::tests::the_first_allocation_is_aligned
+        PASS [   0.003s] ( 50/170) raven-libc-rtld loadobj::tests::a_name_preserves_its_bytes
+        PASS [   0.003s] ( 51/170) raven-libc-rtld ldalloc::tests::the_peak_tracks_the_live_bytes
+        PASS [   0.003s] ( 52/170) raven-libc-rtld loadobj::tests::a_completed_constructor_is_not_run_again
+        PASS [   0.003s] ( 53/170) raven-libc-rtld loadobj::tests::an_empty_name_is_empty
+        PASS [   0.003s] ( 54/170) raven-libc-rtld loadobj::tests::a_running_constructor_is_not_published_to_another_thread
+        PASS [   0.003s] ( 55/170) raven-libc-rtld loadobj::tests::a_truncated_elf_header_is_an_error
+        PASS [   0.003s] ( 56/170) raven-libc-rtld loadobj::tests::an_out_of_page_program_header_table_is_one_additional_read
+        PASS [   0.003s] ( 57/170) raven-libc-rtld loadobj::tests::origin_is_expanded_before_the_open
+        PASS [   0.003s] ( 58/170) raven-libc-rtld loadobj::tests::search_continues_after_a_failed_open
+        PASS [   0.004s] ( 59/170) raven-libc-rtld loadobj::tests::errno_values_are_stable
+        PASS [   0.004s] ( 60/170) raven-libc-rtld loadobj::tests::an_unloaded_slot_has_no_initialiser
+        PASS [   0.003s] ( 61/170) raven-libc-rtld loadobj::tests::secure_search_refuses_a_relative_name_before_opening
+        PASS [   0.003s] ( 62/170) raven-libc-rtld loadobj::tests::startup_constructor_runs_with_tls_and_child_state_ready
+        PASS [   0.004s] ( 63/170) raven-libc-rtld loadobj::tests::search_returns_the_handle_it_opened
+        PASS [   0.003s] ( 64/170) raven-libc-rtld loadobj::tests::the_golden_diagnostics_cover_every_suffix
+        PASS [   0.003s] ( 65/170) raven-libc-rtld loadobj::tests::the_w_x_and_textrel_messages_are_golden
+        PASS [   0.003s] ( 66/170) raven-libc-rtld loadobj::tests::the_header_and_all_program_headers_are_one_read_when_they_fit_the_first_page
+        PASS [   0.003s] ( 67/170) raven-libc-rtld lock::tests::a_released_lock_can_be_retaken
+        PASS [   0.003s] ( 68/170) raven-libc-rtld lock::tests::a_lock_starts_unheld
+        PASS [   0.003s] ( 69/170) raven-libc-rtld lock::tests::the_three_locks_are_independent
+        PASS [   0.003s] ( 70/170) raven-libc-rtld lock::tests::a_second_owner_is_refused
+        PASS [   0.003s] ( 71/170) raven-libc-rtld lock::tests::the_owner_takes_the_lock
+        PASS [   0.003s] ( 72/170) raven-libc-rtld lock::tests::only_the_owner_releases
+        PASS [   0.003s] ( 73/170) raven-libc-rtld main_flow::tests::direct_exec_rejects_a_missing_program_or_option_value
+        PASS [   0.003s] ( 74/170) raven-libc-rtld main_flow::tests::env_value_finds_the_named_entry
+        PASS [   0.003s] ( 75/170) raven-libc-rtld main_flow::tests::direct_exec_parses_the_supported_flags
+        PASS [   0.003s] ( 76/170) raven-libc-rtld main_flow::tests::direct_exec_is_refused_when_untrusted
+        PASS [   0.003s] ( 77/170) raven-libc-rtld main_flow::tests::ld_debug_words_parse_and_are_ignored_when_untrusted
+        PASS [   0.003s] ( 78/170) raven-libc-rtld main_flow::tests::env_value_requires_the_exact_name_and_equals
+        PASS [   0.003s] ( 79/170) raven-libc-rtld main_flow::tests::env_value_returns_an_empty_value
+        PASS [   0.003s] ( 80/170) raven-libc-rtld main_flow::tests::main_bias_comes_from_the_pt_phdr_record
+        PASS [   0.003s] ( 81/170) raven-libc-rtld main_flow::tests::the_ldd_trace_line_is_golden
+        PASS [   0.003s] ( 82/170) raven-libc-rtld main_flow::tests::split_paths_respects_the_array_bound
+        PASS [   0.003s] ( 83/170) raven-libc-rtld main_flow::tests::split_paths_keeps_the_order
+        PASS [   0.004s] ( 84/170) raven-libc-rtld main_flow::tests::modules_reachable_before_selfreloc_have_no_pointer_statics
+        PASS [   0.003s] ( 85/170) raven-libc-rtld main_flow::tests::the_main_id_is_zero
+        PASS [   0.003s] ( 86/170) raven-libc-rtld main_flow::tests::the_seventeen_step_markers_appear_in_order
+        PASS [   0.003s] ( 87/170) raven-libc-rtld mapper::tests::a_file_read_at_the_capture_cap_is_requested_whole
+        PASS [   0.003s] ( 88/170) raven-libc-rtld mapper::tests::a_file_read_is_split_at_the_capture_cap
+        PASS [   0.003s] ( 89/170) raven-libc-rtld mapper::tests::more_than_eight_collisions_fail
+        PASS [   0.003s] ( 90/170) raven-libc-rtld mapper::tests::a_fixed_collision_is_retried
+        PASS [   0.003s] ( 91/170) raven-libc-rtld mapper::tests::a_write_execute_protection_is_refused
+        PASS [   0.003s] ( 92/170) raven-libc-rtld mapper::tests::the_mapping_sequence_maps_each_step
+        PASS [   0.003s] ( 93/170) raven-libc-rtld mapper::tests::the_target_file_layer_is_a_clear_enosys
+        PASS [   0.003s] ( 94/170) raven-libc-rtld mapper::tests::the_protection_union_is_exact
+        PASS [   0.003s] ( 95/170) raven-libc-rtld mapper::tests::the_page_tail_is_zero_and_not_remapped
+        PASS [   0.003s] ( 96/170) raven-libc-rtld phdr::tests::a_non_main_object_keeps_its_named_first_alias
+        PASS [   0.003s] ( 97/170) raven-libc-rtld phdr::tests::the_main_object_keeps_its_empty_name
+        PASS [   0.003s] ( 98/170) raven-libc-rtld phdr::tests::an_object_without_aliases_reports_null
+        PASS [   0.003s] ( 99/170) raven-libc-rtld phdr::tests::a_non_main_object_skips_the_empty_primary_alias
+        PASS [   0.003s] (100/170) raven-libc-rtld phdr::tests::the_main_object_reports_its_first_alias
+        PASS [   0.002s] (101/170) raven-libc-rtld rdebug::tests::add_and_get_round_trip
+        PASS [   0.002s] (102/170) raven-libc-rtld rdebug::tests::an_empty_table_has_no_entries
+        PASS [   0.003s] (103/170) raven-libc-rtld rdebug::tests::add_uses_a_free_slot_after_delete
+        PASS [   0.003s] (104/170) raven-libc-rtld rdebug::tests::delete_id_removes_the_matching_object
+        PASS [   0.002s] (105/170) raven-libc-rtld rdebug::tests::delete_removes_the_entry
+        PASS [   0.002s] (106/170) raven-libc-rtld rdebug::tests::sync_fills_the_public_record_and_live_links
+        PASS [   0.003s] (107/170) raven-libc-rtld rdebug::tests::sync_drops_an_object_that_is_no_longer_live
+        PASS [   0.003s] (108/170) raven-libc-rtld relocate::tests::a_local_symbol_binds_to_its_own_object_without_a_scope_lookup
+        PASS [   0.003s] (109/170) raven-libc-rtld relocate::tests::a_repeated_weak_undefined_is_resolved_once
+        PASS [   0.002s] (110/170) raven-libc-rtld search::tests::absolute_and_slash_checks_work
+        PASS [   0.003s] (111/170) raven-libc-rtld relocate::tests::relocation_binds_the_required_symbol_version
+        PASS [   0.002s] (112/170) raven-libc-rtld search::tests::an_ordinary_name_is_unchanged
+        PASS [   0.003s] (113/170) raven-libc-rtld search::tests::join_inserts_one_slash
+        PASS [   0.002s] (114/170) raven-libc-rtld search::tests::join_refuses_an_empty_directory
+        PASS [   0.002s] (115/170) raven-libc-rtld search::tests::origin_is_detected
+        PASS [   0.002s] (116/170) raven-libc-rtld search::tests::the_alias_table_maps_every_ring_two_name
+        PASS [   0.002s] (117/170) raven-libc-rtld table::tests::the_contract_version_is_one
+        PASS [   0.002s] (118/170) raven-libc-rtld table::tests::the_size_field_matches_the_struct
+        PASS [   0.002s] (119/170) raven-libc-rtld table::tests::the_table_is_repr_c
+        PASS [   0.003s] (120/170) raven-libc-rtld tls::tests::a_module_gets_an_offset
+        PASS [   0.002s] (121/170) raven-libc-rtld tls::tests::the_state_starts_empty
+        PASS [   0.002s] (122/170) raven-libc-rtld tls::tests::an_aarch64_tls_desc_argument_is_the_module_offset
+        PASS [   0.002s] (123/170) raven-libc-rtld tls::tests::the_tls_desc_argument_uses_the_tpoff_formula
+        PASS [   0.002s] (124/170) raven-libc-rtld tls::tests::the_variant_one_aarch64_first_module_rounds_to_64
+        PASS [   0.002s] (125/170) raven-libc-rtld tls::tests::the_variant_two_first_module_matches_the_vector
+        PASS [   0.002s] (126/170) raven-libc-rtld tls::tests::the_variant_two_alignment_vector_matches
+        PASS [   0.002s] (127/170) raven-libc-rtld tls::tests::the_variant_two_second_module_matches_the_vector
+        PASS [   0.003s] (128/170) raven-libc-rtld tls::tests::two_modules_get_distinct_offsets
+        PASS [   0.003s] (129/170) raven-libc-rtld xalloc::tests::xmalloc_returns_an_aligned_offset
+        PASS [   0.003s] (130/170) raven-libc-rtld xalloc::tests::xcalloc_rejects_an_overflow
+        PASS [   0.003s] (131/170) raven-libc-rtld unload::tests::dlclose_keeps_a_dependency_of_a_live_object
+        PASS [   0.003s] (132/170) raven-libc-rtld xalloc::tests::xstrdup_allocates_the_nul
+        PASS [   0.061s] (133/170) raven-libc-rtld::host_libc host_load_real_libc_and_call_pure_functions
+        PASS [   0.427s] (134/170) raven-libc-rtld::host_load a_hidden_definition_is_not_exported
+        PASS [   0.427s] (135/170) raven-libc-rtld::host_load a_missing_install_symbol_is_not_an_error
+        PASS [   0.426s] (136/170) raven-libc-rtld::host_load a_missing_needed_library_reports_not_found
+        PASS [   0.407s] (137/170) raven-libc-rtld::host_load a_ring_two_alias_reuses_the_loaded_object
+        PASS [   0.404s] (138/170) raven-libc-rtld::host_load an_untrusted_start_ignores_the_library_path
+        PASS [   0.404s] (139/170) raven-libc-rtld::host_load direct_exec_wires_the_program_and_list_mode
+        PASS [   0.423s] (140/170) raven-libc-rtld::host_load dl_iterate_phdr_keeps_main_first_and_counts_adds_and_subs
+        PASS [   0.407s] (141/170) raven-libc-rtld::host_load dl_phdr_info_has_the_c_shape_and_main_first_order
+        PASS [   0.416s] (142/170) raven-libc-rtld::host_load dlclose_keeps_a_tls_object_after_one_handle_closes
+        PASS [   0.416s] (143/170) raven-libc-rtld::host_load dlclose_runs_fini_array_in_reverse_order
+        PASS [   0.407s] (144/170) raven-libc-rtld::host_load dlclose_uses_reference_counts_and_honours_nodelete
+        PASS [   0.404s] (145/170) raven-libc-rtld::host_load dlerror_is_returned_once_and_cleared_by_success
+        PASS [   0.407s] (146/170) raven-libc-rtld::host_load dlinfo_linkmap_returns_the_live_public_record
+        PASS [   0.397s] (147/170) raven-libc-rtld::host_load dlopen_initialises_the_current_thread_static_tls_once
+        PASS [   0.407s] (148/170) raven-libc-rtld::host_load dlopen_assigns_static_tls_offsets_before_relocation
+        PASS [   0.397s] (149/170) raven-libc-rtld::host_load dlopen_null_selects_the_main_object_and_keeps_it_loaded
+        PASS [   0.422s] (150/170) raven-libc-rtld::host_load host_load_libval_calls_code_and_resolves_relative_data
+        PASS [   0.422s] (151/170) raven-libc-rtld::host_load dt_rel_is_rejected_by_the_loader
+        PASS [   0.422s] (152/170) raven-libc-rtld::host_load host_load_ifunc_and_dependency_cycle
+        PASS [   0.412s] (153/170) raven-libc-rtld::host_load host_load_versions_and_weak_symbols
+        PASS [   0.411s] (154/170) raven-libc-rtld::host_load preload_objects_load_before_main_and_debug_is_emitted
+        PASS [   0.411s] (155/170) raven-libc-rtld::host_load host_start_flow_loads_and_relocates
+        PASS [   0.411s] (156/170) raven-libc-rtld::host_load ifunc_pass_precedes_relro
+        PASS [   0.003s] (157/170) raven-libc-rtld::host_load secure_process_ignores_ld_library_path
+        PASS [   0.421s] (158/170) raven-libc-rtld::host_load rpath_runpath_and_environment_order_are_kept
+        PASS [   0.411s] (159/170) raven-libc-rtld::host_load secure_mode_refuses_relative_paths_and_ignores_preload
+        PASS [   0.408s] (160/170) raven-libc-rtld::host_load static_tls_offsets_are_assigned_before_relocation
+        PASS [   0.411s] (161/170) raven-libc-rtld::host_load rtdl_next_searches_after_the_caller_object
+        PASS [   0.411s] (162/170) raven-libc-rtld::host_load the_rtld_table_is_installed_once_into_the_shell
+        PASS [   0.418s] (163/170) raven-libc-rtld::host_load the_static_ldd_case_reports_not_a_dynamic_executable
+        PASS [   0.419s] (164/170) raven-libc-rtld::loader_lifecycle a_failed_load_leaves_no_file_mapping_or_table_entry
+        PASS [   0.419s] (165/170) raven-libc-rtld::host_load writable_executable_and_textrel_objects_are_rejected
+        PASS [   0.420s] (166/170) raven-libc-rtld::loader_lifecycle a_full_table_releases_the_mapped_object
+        PASS [   0.424s] (167/170) raven-libc-rtld::loader_lifecycle a_preloaded_dependency_is_not_initialised_again
+        PASS [   0.424s] (168/170) raven-libc-rtld::loader_lifecycle a_live_object_is_found_after_a_lower_index_unload
+        PASS [   0.425s] (169/170) raven-libc-rtld::loader_lifecycle a_held_object_survives_a_concurrent_close
+        PASS [   0.410s] (170/170) raven-libc-rtld::loader_lifecycle dlopen_orders_new_dependency_initialisers_dependency_first
+────────────
+     Summary [   3.845s] 170 tests run: 170 passed, 0 skipped

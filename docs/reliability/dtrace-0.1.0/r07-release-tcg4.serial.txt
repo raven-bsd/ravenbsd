@@ -1,0 +1,57 @@
+[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI QEMU DVD-ROM QM00005 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x2,0xFFFF,0x0): Not Found
+BdsDxe: failed to load Boot0002 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0): Not Found
+BdsDxe: loading Boot0003 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0003 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+loader: RavenBSD loader 0.1 (x86_64)
+loader: RavenBSD loader 0.1 (x86_64)
+loader: memory map: 25 regions
+frames: base=256 count=131072 free=127758 reserved=3314
+paging: kernel tables active (HHDM 1283 MiB, reclaimed 12 MiB)
+heap: 4096 KiB
+heap-batch: mapped=4194304 high-water=4194304 calls=16 frames=1024 lock-wait=17332 lock-hold=579926 fresh=12228 single=0 protect=0 remove=0 page-flush=0 range-flush=45
+vtd: disabled (iommu=on not set); DMA unprotected
+driver: dma class=unprotected offset=0x0 max=0xffffffffffffffff
+sched: user SMP on (smp_user=off disables)
+fpu: fxsave 512 bytes
+acpi: mcfg base=0xb0000000 buses=0-255
+acpi: s5 sleep type a=0 b=0
+acpi: 4 cpus, 1 ioapics, 5 overrides
+apic: id 0 (xapic)
+keyboard: i8042 irq 1 gsi 1 vector 0x23
+console: rx irq 4 gsi 4 vector 0x22 (active-high)
+cyclic: ok fired=3 order=5ms,10ms,15ms
+cyclic: percpu ok cpu0=1 cpu1=1
+entropy: source=weak qualified=0
+entropy: jitter samples=64 nonzero=64 distinct=27 min=3036 max=98210 rtc=1
+time: tsc 2697 MHz (pit)
+time: tsc not invariant
+timer: 1000 Hz
+fpu: fxsave 512 bytes
+fpu: fxsave 512 bytes
+fpu: fxsave 512 bytes
+smp: 4 cpus online
+RavenBSD kernel 0.1 (x86_64) f46320774 2026-12-12
+mem: 945 MiB usable in 6 regions
+cmdline: console=ttyS0 loglevel=info
+aslr: entropy unavailable; fixed layout
+process: bootstrap AT_RANDOM unavailable
+process: starting /init
+process: /init entry=0x41fcec sp=0x7fffffffde50
+sched: running (4 cpus, slice 10 ms)
+svcd: bootstrap plan: logd pcid devd initfsd nulld procfsd ramfsd randd zerod blockd fsd-ufs vfsd
+svcd: logd unavailable: resource temporarily unavailable
+svcd: pcid unavailable: resource temporarily unavailable
+svcd: devd unavailable: resource temporarily unavailable
+svcd: nulld unavailable: resource temporarily unavailable
+svcd: initfsd unavailable: resource temporarily unavailable
+svcd: procfsd unavailable: resource temporarily unavailable
+svcd: ramfsd unavailable: resource temporarily unavailable
+svcd: randd unavailable: resource temporarily unavailable
+svcd: zerod unavailable: resource temporarily unavailable
+svcd: blockd unavailable: resource temporarily unavailable
+svcd: fsd-ufs unavailable: resource temporarily unavailable
+svcd: vfsd unavailable: resource temporarily unavailable
+svcd: root: /root: no UFS root device (no such file or directory); starting the initfs plan
+svcd: consd unavailable: resource temporarily unavailable
+svcd: sysd unavailable: resource temporarily unavailable
+qemu-system-x86_64: terminating on signal 15 from pid 2027735 (python3)

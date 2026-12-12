@@ -1,0 +1,26 @@
+{
+  "candidate": "f46320774b76ae5e350490f83a9fcc39f3278c38",
+  "upstream_fix": "5ef2de0089e2f01e8d7f886d97a2b2afc730edb1",
+  "artifacts": {
+    "built_loader": {
+      "path": "/tmp/opencode/dtrace-implementation/build/x86_64/ld-elf.so.1",
+      "bytes": 173672,
+      "sha256": "776f1c0ffeea6b603d63101b16a4b0bddf6827c3d9062e8dab3f248275797eee"
+    },
+    "installed_loader": {
+      "path": "/tmp/opencode/dtrace-r07-installed-ld-elf.so.1",
+      "bytes": 173672,
+      "sha256": "776f1c0ffeea6b603d63101b16a4b0bddf6827c3d9062e8dab3f248275797eee"
+    },
+    "built_libcrypto": {
+      "path": "/tmp/opencode/dtrace-implementation/build/tls/x86_64/lib/libcrypto.so.3",
+      "bytes": 6790920,
+      "sha256": "b831200dbbacd0aca0963fcd56b42a76f3d670e1a5fc542bea916eb8ce4956ad"
+    },
+    "installed_libcrypto": {
+      "path": "/tmp/opencode/dtrace-r07-installed-libcrypto.so.3",
+      "bytes": 6790920,
+      "sha256": "b831200dbbacd0aca0963fcd56b42a76f3d670e1a5fc542bea916eb8ce4956ad"
+    }
+  }
+}

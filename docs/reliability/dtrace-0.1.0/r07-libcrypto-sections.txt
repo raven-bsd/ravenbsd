@@ -1,0 +1,34 @@
+There are 25 section headers, starting at offset 0x6798c8:
+
+Section Headers:
+  [Nr] Name              Type            Address          Off    Size   ES Flg Lk Inf Al
+  [ 0]                   NULL            0000000000000000 000000 000000 00      0   0  0
+  [ 1] .note.gnu.build-id NOTE            0000000000000270 000270 000018 00   A  0   0  4
+  [ 2] .dynsym           DYNSYM          0000000000000288 000288 022338 18   A  7   1  8
+  [ 3] .gnu.version      VERSYM          00000000000225c0 0225c0 002d9a 02   A  2   0  2
+  [ 4] .gnu.version_d    VERDEF          000000000002535c 02535c 000118 00   A  7  10  4
+  [ 5] .gnu.version_r    VERNEED         0000000000025474 025474 000020 00   A  7   1  4
+  [ 6] .gnu.hash         GNU_HASH        0000000000025498 025498 00aff0 00   A  2   0  8
+  [ 7] .dynstr           STRTAB          0000000000030488 030488 01dd04 00   A  0   0  1
+  [ 8] .rela.dyn         RELA            000000000004e190 04e190 08ec08 18   A  2   0  8
+  [ 9] .rela.plt         RELA            00000000000dcd98 0dcd98 0009f0 18  AI  2  19  8
+  [10] .rodata           PROGBITS        00000000000dd790 0dd790 069f08 00 AMS  0   0 16
+  [11] .eh_frame_hdr     PROGBITS        0000000000147698 147698 01e844 00   A  0   0  4
+  [12] .eh_frame         PROGBITS        0000000000165ee0 165ee0 07ab4c 00   A  0   0  8
+  [13] .text             PROGBITS        00000000001e1a30 1e0a30 341526 00  AX  0   0 16
+  [14] .plt              PROGBITS        0000000000522f60 521f60 0006b0 00  AX  0   0 16
+  [15] .data.rel.ro      PROGBITS        0000000000524610 522610 0721c8 00  WA  0   0 16
+  [16] .dynamic          DYNAMIC         00000000005967d8 5947d8 000170 10  WA  7   0  8
+  [17] .got              PROGBITS        0000000000596948 594948 000018 00  WA  0   0  8
+  [18] .data             PROGBITS        0000000000597960 594960 003a00 00  WA  0   0 16
+  [19] .got.plt          PROGBITS        000000000059b360 598360 000368 00  WA  0   0  8
+  [20] .bss              NOBITS          000000000059b6d0 5986c8 003820 00  WA  0   0 16
+  [21] .comment          PROGBITS        0000000000000000 5986c8 000042 01  MS  0   0  1
+  [22] .symtab           SYMTAB          0000000000000000 598710 0729c0 18     24 13724  8
+  [23] .shstrtab         STRTAB          0000000000000000 60b0d0 0000ea 00      0   0  1
+  [24] .strtab           STRTAB          0000000000000000 60b1ba 06e70a 00      0   0  1
+Key to Flags:
+  W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
+  L (link order), O (extra OS processing required), G (group), T (TLS),
+  C (compressed), x (unknown), o (OS specific), E (exclude),
+  D (mbind), l (large), p (processor specific)
