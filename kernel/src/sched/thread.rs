@@ -39,16 +39,20 @@ pub const PRIORITY_DEFAULT: u8 = 16;
 /// Priority of the per-CPU idle thread.
 pub const PRIORITY_IDLE: u8 = PRIORITY_MAX;
 
-/// Number of pages in one kernel stack (32 KiB).
+/// Number of pages in one kernel stack (48 KiB).
 ///
 /// P2g measured the aarch64 `PROC_FORK`/`PROC_SIGNAL` chain at 24,816 bytes including the 288-byte
 /// exception frame: the fork/COW frames are deeper than the five-page stack left for them. S217
 /// then measured the aarch64 `exec` VMA-insertion chain (`Vmas::insert` -> heap grow -> raven_kmem
 /// -> raven_vmem carve) filling all seven mapped pages, so the exception entry wrote into the guard
-/// page. NetBSD aarch64 reserves one 32 KiB `USPACE` for the uarea and trap frame
-/// (`sys/arch/aarch64/include/vmparam.h`); eight mapped pages restore one page of headroom on both
-/// architectures, where the same latent depth exists even though the x86_64 test path is shallower.
-const KERNEL_STACK_PAGES: u64 = 8;
+/// page. R06 measured the same chain through a native file map: the exception vector itself faulted
+/// saving its frame with `SP_EL1 = 0xffffc0000010d020`, inside the stack block's guard page, and
+/// `x29 = base + 0x1120`; the deepest live frame was at least 36,832 bytes below the stack top.
+/// Twelve mapped pages give that measured depth three pages of headroom. NetBSD aarch64 reserves
+/// one 32 KiB `USPACE` for the uarea and trap frame
+/// (`sys/arch/aarch64/include/vmparam.h`); this is a deliberate Raven divergence sized from the
+/// measured native path, and the extra pages are consumed only by live or cached thread stacks.
+const KERNEL_STACK_PAGES: u64 = 12;
 /// Page size.
 const PAGE: u64 = 4096;
 /// Total reserved pages, including the guard.
