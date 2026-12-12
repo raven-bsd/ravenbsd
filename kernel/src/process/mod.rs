@@ -5123,8 +5123,16 @@ pub fn handle_page_fault(cr2: u64) -> bool {
 /// [`raven_esr::DataAbort::page_resolvable`] has accepted the fault class. The address-space
 /// lock is released before a pager PageIn wait (C18); the pager service re-acquires it after the
 /// supply to map the page.
-pub fn handle_page_fault_access(cr2: u64, write: bool) -> bool {
-    resolve_page_fault(cr2, write, true)
+pub fn handle_page_fault_access(cr2: u64, access: raven_pager::FaultAccess) -> bool {
+    resolve_page_fault(cr2, access, true)
+}
+
+/// Resolve a kernel prefault for a user buffer with the direction of the copy.
+///
+/// Unlike the user-fault entry this path may still hold kernel-side critical state, so it stays
+/// non-interruptible. The IPC read/source buffers use it before taking endpoint locks.
+pub fn handle_page_fault_access_kernel(cr2: u64, access: raven_pager::FaultAccess) -> bool {
+    resolve_page_fault(cr2, access, false)
 }
 
 /// Page-fault handlers run through an interrupt gate, so the CPU clears IF on entry. The

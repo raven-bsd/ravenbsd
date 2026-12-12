@@ -15,7 +15,6 @@ mod program {
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
 
-    use raven_abi::PAGE_SIZE;
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, Rights, prot};
     use raven_initfsd::model::{FileEntry, Model, NodeRef};
