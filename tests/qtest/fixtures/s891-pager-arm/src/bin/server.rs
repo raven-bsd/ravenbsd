@@ -46,6 +46,7 @@ struct Objects {
     fault: Handle,
     mprotect: Handle,
     unmap: Handle,
+    tlb: Handle,
 }
 
 #[derive(Default)]
@@ -97,6 +98,10 @@ fn main(_args: raven_rt::Args) -> i32 {
         Ok(object) => object,
         Err(_) => return 11,
     };
+    let tlb = match memobj_create(PAGE, memobj::PAGER) {
+        Ok(object) => object,
+        Err(_) => return 12,
+    };
     let objects = Objects {
         normal,
         readonly,
@@ -106,6 +111,7 @@ fn main(_args: raven_rt::Args) -> i32 {
         fault,
         mprotect,
         unmap,
+        tlb,
     };
     let mut stats = Stats::default();
     println!("s891: server ready");
@@ -153,6 +159,7 @@ fn handle_open(reply: &mut SchemePacket, objects: &Objects) {
         b"fault" => attach(reply, objects.fault),
         b"mprotect" => attach(reply, objects.mprotect),
         b"unmap" => attach(reply, objects.unmap),
+        b"tlb" => attach(reply, objects.tlb),
         b"stats" => reply.server_cookie = STATS_COOKIE,
         _ => reply.status = i32::from(Errno::ENOENT.0),
     }
@@ -172,6 +179,7 @@ fn kind_of(objects: &Objects, key: u32) -> Option<Kind> {
         || key == objects.readonly.0
         || key == objects.mprotect.0
         || key == objects.unmap.0
+        || key == objects.tlb.0
     {
         Some(Kind::Normal)
     } else if key == objects.fail.0 {
@@ -302,6 +310,8 @@ fn object_for(reply: &mut SchemePacket, objects: &Objects, packet: &PagerPacket)
         objects.mprotect
     } else if packet.object == objects.unmap.0 {
         objects.unmap
+    } else if packet.object == objects.tlb.0 {
+        objects.tlb
     } else {
         reply.status = i32::from(Errno::EPROTO.0);
         return None;

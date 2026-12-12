@@ -143,6 +143,10 @@ static DROP_NMI: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX
 static ACK_DELAY_NS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 /// One-shot ack-order injection (`s209-tlb-ack-order`): stall the shooter across the deadline.
 static INJECT_ACK_ORDER: AtomicBool = AtomicBool::new(false);
+/// VF-13 `vm/fault-token` TLB-failure row: fail one flush covering the fixture's TLB VA.
+static VF13_TLB_FAILED: AtomicBool = AtomicBool::new(false);
+/// The VF-13 fixture's dedicated TLB-failure VA; failure is armed only by `s17-vf13-token`.
+const VF13_TLB_VA: u64 = 0x7000_0000;
 /// `s957-tlb-cost` boot flag: emit one delivery/completion row per shootdown.
 static COST_REPORT: AtomicBool = AtomicBool::new(false);
 /// Target acknowledgement delay used by the ack-order injection; well inside the deadline.
@@ -211,6 +215,9 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
     let me = percpu::this_cpu();
     let online = super::online_cpus();
     ap_start::flush_range_local(addr, len);
+    if vf13_tlb_failure(addr, len) {
+        return false;
+    }
     if online <= 1 {
         return true;
     }
@@ -377,6 +384,28 @@ pub fn flush_range_for_root(root: u64, addr: u64, len: u64) -> bool {
         );
     }
     all_acked
+}
+
+/// Whether this flush must fail for the VF-13 fixture.
+///
+/// Test-only: the guest boot flag and the fixture's dedicated VA must both match, and only the
+/// first such flush fails. The caller honors the result and fail-stops the faulting process, so
+/// the installed frame is never reported as safely translated or released for reuse.
+fn vf13_tlb_failure(addr: u64, len: u64) -> bool {
+    if addr > VF13_TLB_VA || VF13_TLB_VA >= addr.saturating_add(len) {
+        return false;
+    }
+    if !crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s17-vf13-token")
+    {
+        return false;
+    }
+    if VF13_TLB_FAILED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    kprintln!("vf13: tlb flush failed");
+    true
 }
 
 /// Send the non-maskable TLB fallback to `cpu` unless the one-shot self-test hook drops it.

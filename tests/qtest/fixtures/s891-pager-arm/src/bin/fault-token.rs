@@ -30,6 +30,7 @@ const INITFS_BASE: usize = 0x1000_0000;
 const PAGER_VA: usize = 0x5000_0000;
 const FLAG_VA: usize = 0x6000_0000;
 const HELD_VA: usize = 0x6000_1000;
+const TLB_VA: usize = 0x7000_0000;
 const THREAD_STACK: usize = 64 * 1024;
 const SENTINEL: u64 = 0xfeed_face_dead_beef;
 const REPLACE_SENTINEL: u64 = 0x1111_2222_3333_4444;
@@ -43,7 +44,7 @@ static WAITER_VALUE: AtomicU64 = AtomicU64::new(0);
 static WRITE_DONE: AtomicU64 = AtomicU64::new(0);
 
 fn main(args: raven_rt::Args) -> i32 {
-    if let Some(mode @ ("mprotect" | "unmap")) = args.get(1) {
+    if let Some(mode @ ("mprotect" | "unmap" | "tlb")) = args.get(1) {
         child_scenario(mode);
     }
     let image = match map_initfs_image() {
@@ -134,6 +135,7 @@ fn main(args: raven_rt::Args) -> i32 {
     replacement_row(slow);
     child_row(&initfs, "mprotect");
     child_row(&initfs, "unmap");
+    tlb_row(&initfs, stats);
     println!("vfs-fault-token: ok");
     0
 }
@@ -152,7 +154,67 @@ fn child_row(initfs: &Initfs<'_>, mode: &str) {
     }
 }
 
+/// Inject a TLB retirement failure on a cold pager mapping. The kernel must fail-stop the
+/// faulting process instead of reporting success with a stale leaf. Afterwards the source page
+/// must still be resident and unchanged: a fresh mapping may not need another PageIn, so the
+/// frame was not released or reused by the failed completion.
+fn tlb_row(initfs: &Initfs<'_>, stats: Handle) {
+    let before = match query_stats(stats) {
+        Ok(words) => words[NORMAL_IN],
+        Err(_) => fail("tlb stats"),
+    };
+    let child = match spawn_child(initfs, "/init", &["/init", "tlb"]) {
+        Ok(child) => child,
+        Err(_) => fail("tlb child spawn"),
+    };
+    if proc_wait(child) != Ok(-11) {
+        fail("tlb child exit");
+    }
+    let after = match query_stats(stats) {
+        Ok(words) => words[NORMAL_IN],
+        Err(_) => fail("tlb stats after"),
+    };
+    if after != before.saturating_add(1) {
+        fail("tlb child pagein count");
+    }
+    let object = match open_retry("pager:tlb") {
+        Ok(handle) => handle,
+        Err(_) => fail("tlb object open"),
+    };
+    if map_fixed(object, TLB_VA, PAGE, prot::READ | prot::WRITE).is_err() {
+        fail("tlb survive map");
+    }
+    // SAFETY: the mapping is the same resident pager page; the read must not re-fault the
+    // object through the provider.
+    let value = unsafe { read_word(TLB_VA) };
+    let retained = match query_stats(stats) {
+        Ok(words) => words[NORMAL_IN],
+        Err(_) => fail("tlb stats retained"),
+    };
+    if value != 0 || retained != after {
+        fail("tlb frame released or reused");
+    }
+    println!("vfs-fault-token: tlb ok exit=-11");
+    println!(
+        "vfs-fault-token: tlb retained value={value:#x} re_pagein={}",
+        retained.saturating_sub(after)
+    );
+}
+
 fn child_scenario(mode: &str) -> ! {
+    if mode == "tlb" {
+        let object = match open_retry("pager:tlb") {
+            Ok(handle) => handle,
+            Err(_) => child_exit(mode, 3),
+        };
+        if map_fixed(object, TLB_VA, PAGE, prot::READ | prot::WRITE).is_err() {
+            child_exit(mode, 4);
+        }
+        // SAFETY: the mapping is the cold pager page whose completion flush is failed once.
+        let value = unsafe { read_word(TLB_VA) };
+        println!("vfs-fault-token: tlb child survived value={value:#x}");
+        exit(1)
+    }
     let path = if mode == "mprotect" {
         "pager:mprotect"
     } else {

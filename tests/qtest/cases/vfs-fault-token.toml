@@ -34,6 +34,15 @@ regex = '^vfs-fault-token: mprotect ok exit=-11$'
 regex = '^vfs-fault-token: unmap ok exit=-11$'
 
 [[expect]]
+regex = '^vf13: tlb flush failed$'
+
+[[expect]]
+regex = '^vfs-fault-token: tlb ok exit=-11$'
+
+[[expect]]
+regex = '^vfs-fault-token: tlb retained value=0x0 re_pagein=0$'
+
+[[expect]]
 regex = '^vfs-fault-token: ok$'
 
 [[expect]]
