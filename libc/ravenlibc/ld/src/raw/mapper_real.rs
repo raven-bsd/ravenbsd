@@ -47,7 +47,6 @@ const FILE_MAP_REQUEST_LEN: usize = 32;
 const FILE_MAP_PROT: u32 = 0x3;
 /// Page size used by the mapping protocol.
 const PAGE: usize = 4096;
-/// Page size used by the mapping protocol.
 
 /// The real platform.
 pub struct RealPlatform;
@@ -85,6 +84,44 @@ fn file_pieces(len: usize, copy: u64) -> Result<FilePieces, MapErrKind> {
         tail,
         bss,
     })
+}
+
+/// Close the transient grant handle on every return path; a successful mapping owns its lease.
+struct ObjectGuard(u32);
+
+impl Drop for ObjectGuard {
+    fn drop(&mut self) {
+        close_handle(self.0);
+    }
+}
+
+/// Roll back partially installed segment pieces unless the caller commits them.
+struct MappingGuard {
+    addr: usize,
+    len: usize,
+    armed: bool,
+}
+
+impl MappingGuard {
+    fn new(addr: usize, len: usize) -> Self {
+        Self {
+            addr,
+            len,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for MappingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = unmap_self(self.addr, self.len);
+        }
+    }
 }
 
 fn map_err(errno: isize) -> MapErrKind {
@@ -401,6 +438,7 @@ impl RealPlatform {
         prot: Prot,
     ) -> Result<(), MapErrKind> {
         let pieces = file_pieces(len, copy)?;
+        addr.checked_add(len).ok_or(MapErrKind::Inval)?;
         let writable = (prot_bits(prot) & !PROT_EXEC) | PROT_WRITE;
         let object_offset = usize::try_from(offset).map_err(|_| MapErrKind::Inval)?;
         if pieces.file_len == 0 {
@@ -411,9 +449,9 @@ impl RealPlatform {
                 Ok(())
             };
         }
-        let object = file_object(file, offset, pieces.file_len)?;
+        let object = ObjectGuard(file_object(file, offset, pieces.file_len)?);
         let result = map_self(
-            object as usize,
+            object.0 as usize,
             object_offset,
             addr,
             pieces.file_len,
@@ -422,6 +460,7 @@ impl RealPlatform {
         if result < 0 {
             return Err(map_err(result));
         }
+        let mut mapping = MappingGuard::new(addr, pieces.file_len);
         if pieces.tail != 0 {
             let start = addr
                 .checked_add(pieces.file_len - pieces.tail)
@@ -436,10 +475,9 @@ impl RealPlatform {
             let start = addr.checked_add(pieces.file_len).ok_or(MapErrKind::Inval)?;
             let result = map_self(NONE, 0, start, pieces.bss, prot_bits(prot) | MAP_FIXED);
             if result < 0 {
-                let _ = unmap_self(addr, pieces.file_len);
-                close_handle(object);
                 return Err(map_err(result));
             }
+            mapping.len = len;
         }
         if prot_bits(prot) != writable {
             let result = protect_self(addr, len, prot_bits(prot));
