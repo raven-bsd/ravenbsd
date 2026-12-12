@@ -35,12 +35,15 @@ development-run observations, not an assertion that later commits have identical
 
 ## Build dependency notes
 
-The clone initially lacked staged uutils binaries. Its unchanged uutils source refused
-the toolchain's `--locked` build. No source/lockfile workaround was applied. Qualified,
-unchanged staged uutils (and missing AArch64 brush) were copied from the clean authorized
-R06 checkout `/tmp/opencode/vf03`; existing different candidate artifacts were retained.
-`qualified-staging.sha256` records this explicitly. Candidate-native services and kernel
-are built from this branch, not copied from the integration checkout.
+The clone initially lacked staged uutils binaries. Investigation of the `--locked` failure
+identified the new transitive `raven-scheme` → `raven-dtrace-core` dependency. The uutils and
+brush lockfiles now record exactly that dependency; no unrelated packages were updated.
+Before identifying it, qualified unchanged staging (and missing AArch64 brush) was copied
+from the clean authorized R06 checkout `/tmp/opencode/vf03`; existing different candidate
+artifacts were retained. `qualified-staging.sha256` records that temporary reuse. Rebuild
+the uutils/brush staging from the candidate before final release qualification.
+Candidate-native services and kernel are built from this branch, not copied from the
+integration checkout.
 
 The first release gate correctly rejected the dirty development tree. Re-run it only on
 a clean committed candidate; never disable the clean-tree check.
