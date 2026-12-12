@@ -535,6 +535,13 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         }
         self.ufs.sync().map_err(|error| self.note_error(error))
     }
+
+    fn fsync(&mut self, ino: u32) -> Result<(), Errno> {
+        if self.read_only {
+            return Ok(());
+        }
+        self.ufs.fsync(ino).map_err(|error| self.note_error(error))
+    }
 }
 
 #[cfg(test)]

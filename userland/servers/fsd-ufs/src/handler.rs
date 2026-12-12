@@ -11,13 +11,32 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_proto_fs::{
-    ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials, MAX_PATH,
-    OpenFlags, S_IFDIR, S_IFMT, SetTime, Stat, StatFs, StatVfs,
+    ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
+    Credentials, MAX_PATH, OpenFlags, S_IFDIR, S_IFMT, SetTime, Stat, StatFs, StatVfs,
+    WIRE_OPEN_APPEND,
 };
 use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened};
 
 /// Aggregate open-file-description budget.
 pub const MAX_OPEN_FILES: usize = 256;
+
+/// V1 FS control op: set the open description's append flag from flags bit 0.
+const OP_SET_APPEND: u16 = 26;
+/// V1 FS control op: report the append flag as a status plus little-endian `u32` bool.
+const OP_GET_APPEND: u16 = 27;
+
+/// The fd-status opcode of an exact V1 FS header, if it is one this server owns.
+fn raw_append_op(request: &[u8]) -> Option<u16> {
+    if request.len() != CALL_HEADER_LEN {
+        return None;
+    }
+    let version = u16::from_le_bytes([request[0], request[1]]);
+    if version != raven_proto_fs::VERSION {
+        return None;
+    }
+    let op = u16::from_le_bytes([request[2], request[3]]);
+    matches!(op, OP_SET_APPEND | OP_GET_APPEND).then_some(op)
+}
 
 /// The filesystem operations the handler needs.
 ///
@@ -183,6 +202,15 @@ pub trait FileSystem {
     fn sync(&mut self) -> Result<(), Errno> {
         Ok(())
     }
+
+    /// Flush one open inode and the block device.
+    ///
+    /// The default keeps the whole-filesystem behaviour for adapters that cannot flush an
+    /// individual inode.
+    fn fsync(&mut self, ino: u32) -> Result<(), Errno> {
+        let _ = ino;
+        self.sync()
+    }
 }
 
 struct OpenState {
@@ -263,6 +291,44 @@ impl<F: FileSystem> FsHandler<F> {
         CallResponse::Status(status)
             .encode(response)
             .map_err(|_| Errno::EPROTO.into())
+    }
+
+    /// Apply or report the open description's append flag.
+    ///
+    /// FreeBSD `vn_write` reads `IO_APPEND` from the file object at write time; the server's
+    /// open-file description is that object, so the flag lives here and is shared by `DUP`.
+    fn append_call(
+        &mut self,
+        file: u64,
+        op: u16,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> HandlerResult<usize> {
+        let flags = u32::from_le_bytes([request[4], request[5], request[6], request[7]]);
+        let arg0 = u32::from_le_bytes([request[8], request[9], request[10], request[11]]);
+        let arg1 = u32::from_le_bytes([request[12], request[13], request[14], request[15]]);
+        if arg0 != 0 || arg1 != 0 || flags & !1 != 0 {
+            return self.status(response, -i32::from(Errno::EINVAL.0));
+        }
+        if op == OP_GET_APPEND {
+            let open = self.opens.get(file).ok_or(Errno::EBADF)?;
+            if response.len() < 8 {
+                return Err(Errno::EPROTO.into());
+            }
+            let append = open.flags.append() as u32;
+            response[..4].copy_from_slice(&0i32.to_le_bytes());
+            response[4..8].copy_from_slice(&append.to_le_bytes());
+            return Ok(8);
+        }
+        let open = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
+        let wire = open.flags.to_wire() & !WIRE_OPEN_APPEND;
+        let wire = if flags & 1 != 0 {
+            wire | WIRE_OPEN_APPEND
+        } else {
+            wire
+        };
+        open.flags = OpenFlags::from_wire(wire).map_err(|_| Errno::EINVAL)?;
+        self.status(response, 0)
     }
 
     fn check_traverse(&mut self, path: &[u8], creds: &Credentials) -> Result<(), Errno> {
@@ -564,6 +630,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
     }
 
     fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
+        if let Some(op) = raw_append_op(request) {
+            return self.append_call(file, op, request, response);
+        }
         let credentials = self.opens.get(file).ok_or(Errno::EBADF)?.file.credentials;
         let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
         match decoded.call {
@@ -613,7 +682,8 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     .map_err(|_| Errno::EPROTO.into())
             }
             Call::Sync => {
-                let result = self.fs.sync();
+                let ino = self.opens.get(file).ok_or(Errno::EBADF)?.file.ino;
+                let result = self.fs.fsync(ino);
                 self.result(response, result)
             }
             Call::Mkdir { mode, path } => {
