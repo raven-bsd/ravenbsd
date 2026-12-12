@@ -101,9 +101,10 @@ fn map(
     drop(guard);
     match result {
         Ok(Some((start, len))) => {
-            // The fault path must not wait for a remote acknowledgement under the lock.
-            let _ = crate::sched::smp::shootdown::flush_range(start, len);
-            true
+            // The fault path must not wait for a remote acknowledgement under the lock. Honor
+            // the retirement result: a failed shootdown leaves a stale leaf, so the fault is
+            // fail-stopped instead of being reported as resolved (VF-13 TLB row).
+            crate::sched::smp::shootdown::flush_range(start, len)
         }
         Ok(None) => true,
         Err(_) => false,
