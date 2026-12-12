@@ -8,6 +8,9 @@ Single serial implementation session; no parallel implementation workers.
 
 This is **not acceptance, publication or DONE**. Release-image paired boots, all matrix
 cells, negative mutations, independent acceptance and integration remain required.
+See [RELEASE-BLOCKER.md](RELEASE-BLOCKER.md) for the actual clean-image KVM/2 failure
+and controlled R06-kernel differential. Do not equate that differential with a full
+baseline-userspace image qualification.
 
 ## Observed checks
 

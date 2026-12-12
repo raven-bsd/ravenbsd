@@ -1,0 +1,41 @@
+{
+  "accel": "kvm",
+  "arch": "x86_64",
+  "boot_to_login_seconds": null,
+  "boot_to_prompt_ms": null,
+  "budget_ms": null,
+  "budget_ok": null,
+  "detail": "forbidden serial line: process: fault-regs pid=25 rip=0x2000161ec1f1 rsp=0x7fffffb09f60 rax=0x2000161f94f8 rbx=0x400000597970 rcx=0x400000597978 rdx=0x400000554360 rsi=0x400000597970 rdi=0x20001621d9fb rbp=0x3 r8=0x78 r9=0x40000059eef0 r10=0x4 r11=0x500004edacb0 r12=0x8 r13=0x1 r14=0x7fffffb0a098 r15=0x0 cr2=0x400000597970 err=0x6",
+  "host_port": 48703,
+  "images": {
+    "esp": {
+      "bytes": 335544320,
+      "path": "../dtrace-baseline-kernel.esp.img",
+      "sha256": "4137a6090b0709e9bfbbbebbc54391be8085f51cb6f23695618e875129006ace"
+    },
+    "root": {
+      "bytes": 268469760,
+      "path": "build/s786/gate/root-x86_64-kvm-smp2.img",
+      "sha256": "9f2204691296ec367c54364e688fa349fdc22417f44744225285bb33cc339da7"
+    }
+  },
+  "mutation": "none",
+  "profile": "0.1.0-ufs",
+  "qemu_exit": null,
+  "result": "fail",
+  "serial": {
+    "bytes": 13211,
+    "path": "/tmp/opencode/dtrace-baseline-kvm2/serial-x86_64-kvm-smp2.log",
+    "sha256": "850eccba119359455cf938d2740d405e95b934ddc019b536877b209277b16bbd"
+  },
+  "smp": 2,
+  "source_root": {
+    "bytes": 268469760,
+    "path": "build/x86_64/0.1.0-ufs-root.img",
+    "sha256": "ae4e958df2ed4e912c1ae8f09463c398a5f2ff3eab2521022e01b136f31dcb40"
+  },
+  "ssh_accepted": null,
+  "ssh_refused": null,
+  "stage": "session",
+  "total_seconds": 11.5
+}

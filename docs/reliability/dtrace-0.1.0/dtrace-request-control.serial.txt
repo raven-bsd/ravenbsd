@@ -7,7 +7,7 @@ loader: memory map: 28 regions
 frames: base=256 count=131072 free=113284 reserved=17788
 paging: kernel tables active (HHDM 771 MiB, reclaimed 39 MiB)
 heap: 4096 KiB
-heap-batch: mapped=4194304 high-water=4194304 calls=16 frames=1024 lock-wait=68002 lock-hold=3082642 fresh=13269 single=0 protect=0 remove=0 page-flush=0 range-flush=48
+heap-batch: mapped=4194304 high-water=4194304 calls=16 frames=1024 lock-wait=81006 lock-hold=3112986 fresh=13269 single=0 protect=0 remove=0 page-flush=0 range-flush=48
 vtd: disabled (iommu=on not set); DMA unprotected
 driver: dma class=unprotected offset=0x0 max=0xffffffffffffffff
 sched: user SMP on (smp_user=off disables)
@@ -21,19 +21,19 @@ console: rx irq 4 gsi 4 vector 0x22 (active-high)
 cyclic: ok fired=3 order=5ms,10ms,15ms
 cyclic: percpu ok cpu0=1 cpu1=1
 entropy: source=rdrand
-time: tsc 2699 MHz (pit)
+time: tsc 2700 MHz (pit)
 time: tsc not invariant
 timer: 1000 Hz
 fpu: fxsave 512 bytes
 fpu: fxsave 512 bytes
 fpu: fxsave 512 bytes
 smp: 4 cpus online
-RavenBSD kernel 0.1 (x86_64) de1f81931-dirty 2026-12-12
+RavenBSD kernel 0.1 (x86_64) 472420d9a 2026-12-12
 mem: 442 MiB usable in 7 regions
 cmdline: console=ttyS0 test-exit=1 smp_user=on
 process: starting /init
-process: /init entry=0x400958 sp=0x7fffff889e40
+process: /init entry=0x400958 sp=0x7fffffda4e40
 sched: running (4 cpus, slice 10 ms)
-dtrace-request: events=4095 full=7908 attempts=12004
+dtrace-request: events=4095 full=4755 attempts=8851
 dtrace-request-control: ok
 init exited (0)
