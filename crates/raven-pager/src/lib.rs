@@ -20,6 +20,7 @@
 extern crate alloc;
 
 pub mod backing;
+pub mod file_backing_ctl;
 pub mod managed;
 
 use alloc::vec::Vec;
