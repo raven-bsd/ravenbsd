@@ -1248,3 +1248,35 @@ fn path_final_stale_binding_is_estale_before_mutation() {
     );
     assert!(handler.fs.unlinked.is_empty());
 }
+
+#[test]
+fn a_live_reference_is_stable_while_pinned_and_changes_after_reuse() {
+    let mut handler = FsHandler::new(FakeFs::new());
+    let first = handler.live_reference(FILE).expect("first reference");
+    assert_ne!(first, 0, "a live reference is nonzero");
+    assert_eq!(
+        u32::try_from(first & 0xffff_ffff).expect("inode bits"),
+        FILE,
+        "the low half remains the provider inode"
+    );
+    assert_eq!(
+        handler.live_reference(FILE).expect("same reference"),
+        first,
+        "the same live node keeps its reference"
+    );
+
+    handler.reference(FILE).expect("pin one");
+    handler.reference(FILE).expect("pin two");
+    handler.dereference(FILE);
+    assert_eq!(
+        handler.live_reference(FILE).expect("still pinned"),
+        first,
+        "one surviving pin keeps the incarnation"
+    );
+    handler.dereference(FILE);
+    let reused = handler.live_reference(FILE).expect("new reference");
+    assert_ne!(
+        reused, first,
+        "after the last pin a reused inode gets a new incarnation"
+    );
+}

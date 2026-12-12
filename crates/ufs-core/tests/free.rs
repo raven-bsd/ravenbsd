@@ -34,13 +34,19 @@ fn unlink_and_rmdir_leave_no_stale_dinodes() {
 
         let file = ufs.create(root, b"dead.txt", 0o644, 0, 0).expect("create");
         ufs.write(file, 0, b"payload\n").expect("write");
-        ufs.mkdir(root, b"dead-dir", 0o755, 0, 0).expect("mkdir");
-        ufs.symlink(root, b"dead-link", b"dead.txt", 0, 0)
+        let dir = ufs.mkdir(root, b"dead-dir", 0o755, 0, 0).expect("mkdir");
+        let link = ufs
+            .symlink(root, b"dead-link", b"dead.txt", 0, 0)
             .expect("symlink");
 
+        // The provider calls `inactive` when the last open closes; a crash before that is
+        // covered by the checker test in `check.rs`.
         ufs.unlink(root, b"dead.txt").expect("unlink file");
+        ufs.inactive(file).expect("inactive file");
         ufs.unlink(root, b"dead-link").expect("unlink link");
+        ufs.inactive(link).expect("inactive link");
         ufs.rmdir(root, b"dead-dir").expect("rmdir");
+        ufs.inactive(dir).expect("inactive dir");
         let disk = ufs.unmount().expect("unmount");
 
         let mut disk = disk;
@@ -57,9 +63,11 @@ fn journaled_unlink_and_rmdir_commit_clean() {
     let root = ufs.root();
     let file = ufs.create(root, b"dead.txt", 0o644, 0, 0).expect("create");
     ufs.write(file, 0, b"journaled\n").expect("write");
-    ufs.mkdir(root, b"dead-dir", 0o755, 0, 0).expect("mkdir");
+    let dir = ufs.mkdir(root, b"dead-dir", 0o755, 0, 0).expect("mkdir");
     ufs.unlink(root, b"dead.txt").expect("unlink");
+    ufs.inactive(file).expect("inactive file");
     ufs.rmdir(root, b"dead-dir").expect("rmdir");
+    ufs.inactive(dir).expect("inactive dir");
     ufs.sync().expect("sync");
     let disk = ufs.unmount().expect("unmount");
 

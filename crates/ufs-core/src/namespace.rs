@@ -183,7 +183,10 @@ impl<D: BlockIo> Ufs<D> {
         Ok(ino)
     }
 
-    /// Remove a non-directory entry. The last link frees the inode and its data.
+    /// Remove a non-directory entry.
+    ///
+    /// NetBSD `ufs_remove` drops the directory reference only. A zero-link inode keeps its data
+    /// until the provider calls [`Ufs::inactive`] when the last open description closes.
     pub fn unlink(&mut self, dir: Ino, name: &[u8]) -> Result<(), UfsError> {
         self.ensure_writable()?;
         dirwrite::validate_new_name(name)?;
@@ -205,16 +208,13 @@ impl<D: BlockIo> Ufs<D> {
             .ok_or(UfsError::Corrupt("link count"))?;
         self.touch_ctime(&mut inode);
         self.store_inode(target, &inode)?;
-        if inode.nlink == 0 {
-            if matches!(kind, FileType::Regular | FileType::Symlink) {
-                self.truncate(target, 0)?;
-            }
-            self.free_inode(target, inode.mode)?;
-        }
         Ok(())
     }
 
-    /// Remove an empty directory. `NotEmpty` is returned while any entry remains.
+    /// Remove an empty directory.
+    ///
+    /// NetBSD `ufs_rmdir` removes the parent reference and clears the link count; the truncate
+    /// and inode free wait for [`Ufs::inactive`] so a held directory identity survives.
     pub fn rmdir(&mut self, dir: Ino, name: &[u8]) -> Result<(), UfsError> {
         self.ensure_writable()?;
         dirwrite::validate_new_name(name)?;
@@ -239,8 +239,7 @@ impl<D: BlockIo> Ufs<D> {
         self.store_inode(dir, &dp)?;
         inode.nlink = 0;
         self.store_inode(target, &inode)?;
-        self.truncate_inode(target, &mut inode, 0)?;
-        self.free_inode(target, inode.mode)
+        Ok(())
     }
 
     /// Add a hard link named `name` in `dir` pointing at `target`.

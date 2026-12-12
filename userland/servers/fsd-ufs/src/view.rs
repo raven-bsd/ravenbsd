@@ -330,6 +330,17 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
             .rmdir(parent, name)
             .map_err(|error| self.note_error(error))
     }
+
+    fn inactive(&mut self, ino: u32) -> Result<(), Errno> {
+        self.ensure_writable()?;
+        self.ufs
+            .inactive(ino)
+            .map_err(|error| self.note_error(error))
+    }
+
+    fn is_unlinked(&mut self, ino: u32) -> Result<bool, Errno> {
+        self.ufs.is_unlinked(ino).map_err(errno)
+    }
     fn rename_at(
         &mut self,
         from_parent: u32,

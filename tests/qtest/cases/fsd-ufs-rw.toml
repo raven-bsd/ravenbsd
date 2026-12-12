@@ -64,6 +64,9 @@ regex = '^fsd-ufs-rw: probe sparse ok$'
 regex = '^fsd-ufs-rw: probe mmap ok$'
 
 [[expect]]
+regex = '^fsd-ufs-rw: probe identity ok ino=[0-9]+$'
+
+[[expect]]
 regex = '^fsd-ufs-rw: probe unlink/rmdir ok$'
 
 [[expect]]

@@ -64,6 +64,7 @@ mod program {
         posix_operations()?;
         sparse_file()?;
         mmap_file()?;
+        identity()?;
         persistence()?;
         refusal()?;
         journal()?;
@@ -351,6 +352,199 @@ mod program {
             return Err("mmap write-back".to_string());
         }
         raven_rt::println!("fsd-ufs-rw: probe mmap ok");
+        Ok(())
+    }
+
+    /// VF05 UFS identity: absolute overlapping windows, hard link/rename, held unlink and
+    /// actual inode reuse after the last pin.
+    fn identity() -> Result<(), String> {
+        const PAGE: usize = 4096;
+        let client = Client::new();
+        let path = "file:/ufs/ident";
+        let mut content = alloc::vec![0u8; 3 * PAGE];
+        for (index, byte) in content.iter_mut().enumerate() {
+            *byte = 0x30u8.wrapping_add(u8::try_from(index / PAGE).unwrap_or(0));
+        }
+        {
+            let mut file = fs::open(path, O_RDWR | O_CREAT)
+                .map_err(|error| format!("identity create: {}", error.description()))?;
+            file.write(&content)
+                .map_err(|error| format!("identity write: {}", error.description()))?;
+            file.close()
+                .map_err(|error| format!("identity close: {}", error.description()))?;
+        }
+        let ino = fs::stat(path)
+            .map_err(|error| format!("identity stat: {}", error.description()))?
+            .ino;
+
+        // Two shared grants on one live file: a whole-file window and a one-page window at
+        // page one. Both map absolute object pages.
+        let first = client
+            .open(path, 3)
+            .map_err(|error| format!("identity first open: {}", error.description()))?;
+        let second = client
+            .open(path, 3)
+            .map_err(|error| format!("identity second open: {}", error.description()))?;
+        let whole_object = mmap_attach(&client, first, 0, 3 * PAGE, true)?;
+        let slice_object = mmap_attach(&client, second, PAGE as u64, 2 * PAGE, true)?;
+        let whole = map_shared(whole_object, 0, 3 * PAGE)?;
+        let slice = map_shared(slice_object, PAGE, 2 * PAGE)?;
+        expect_byte(whole + PAGE, 0x31, "UFS whole-file page one")?;
+        expect_byte(slice, 0x31, "UFS one-page overlap page one")?;
+        expect_byte(whole + 2 * PAGE, 0x32, "UFS whole-file page two")?;
+        expect_byte(slice + PAGE, 0x32, "UFS one-page overlap page two")?;
+        raven_rt::sys::copy_to_mapping(whole + PAGE, &[0x99]);
+        expect_byte(slice, 0x99, "UFS shared store across windows")?;
+
+        // Hard link and rename keep the same live backing.
+        let directory = client
+            .open("file:/ufs", 1 | 64)
+            .map_err(|error| format!("identity dir open: {}", error.description()))?;
+        if call_handle_code(
+            &client,
+            directory,
+            Call::Link {
+                path: b"ident-link",
+                target: b"ident",
+            },
+        )? != 0
+        {
+            return Err("identity hard link failed".to_string());
+        }
+        let linked = client
+            .open("file:/ufs/ident-link", 3)
+            .map_err(|error| format!("identity link open: {}", error.description()))?;
+        let linked_object = mmap_attach(&client, linked, 0, PAGE, true)?;
+        let linked_map = map_shared(linked_object, 0, PAGE)?;
+        raven_rt::sys::copy_to_mapping(linked_map, &[0x77]);
+        expect_byte(whole, 0x77, "UFS hard link shares the backing")?;
+        fs::rename("/ufs/ident-link", "/ufs/ident-renamed")
+            .map_err(|error| format!("identity rename: {}", error.description()))?;
+        let renamed = client
+            .open("file:/ufs/ident-renamed", 3)
+            .map_err(|error| format!("identity renamed open: {}", error.description()))?;
+        let renamed_object = mmap_attach(&client, renamed, 0, PAGE, true)?;
+        let renamed_map = map_shared(renamed_object, 0, PAGE)?;
+        expect_byte(renamed_map, 0x77, "UFS rename keeps the backing")?;
+
+        // Remove both names while the mappings are live; the pinned LiveNode keeps the bytes.
+        fs::unlink("/ufs/ident")
+            .map_err(|error| format!("identity unlink: {}", error.description()))?;
+        fs::unlink("/ufs/ident-renamed")
+            .map_err(|error| format!("identity renamed unlink: {}", error.description()))?;
+        expect_byte(renamed_map, 0x77, "UFS held unlink keeps the bytes")?;
+        expect_byte(whole, 0x77, "UFS held unlink keeps the old mapping")?;
+
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, whole, 3 * PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, slice, 2 * PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, linked_map, PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, renamed_map, PAGE);
+        let _ = raven_rt::sys::handle_close(whole_object);
+        let _ = raven_rt::sys::handle_close(slice_object);
+        let _ = raven_rt::sys::handle_close(linked_object);
+        let _ = raven_rt::sys::handle_close(renamed_object);
+        let _ = client.close(first);
+        let _ = client.close(second);
+        let _ = client.close(linked);
+        let _ = client.close(renamed);
+        let _ = client.close(directory);
+        // Let vfsd retire the last lease and fsd-ufs call inactive before reuse.
+        let _ = raven_rt::sys::nanosleep(500_000_000);
+
+        // Force actual inode reuse: create one-page files in the same directory until the
+        // allocator returns the retired inode. The new file's sentinel must be read through a
+        // new backing; an ino-only key would reach the retired mapping's bytes or fail.
+        let mut reused = None;
+        for attempt in 0..64 {
+            let reuse_path = alloc::format!("/ufs/ident-reuse-{attempt}");
+            let attempt_path = alloc::format!("file:{reuse_path}");
+            let sentinel = 0x5cu8.wrapping_add(u8::try_from(attempt).unwrap_or(0));
+            let mut file = fs::open(&reuse_path, O_RDWR | O_CREAT)
+                .map_err(|error| format!("reuse create: {}", error.description()))?;
+            file.write(&alloc::vec![sentinel; PAGE])
+                .map_err(|error| format!("reuse write: {}", error.description()))?;
+            file.close()
+                .map_err(|error| format!("reuse close: {}", error.description()))?;
+            let stat = fs::stat(&reuse_path)
+                .map_err(|error| format!("reuse stat: {}", error.description()))?;
+            if stat.ino != ino {
+                fs::unlink(&reuse_path)
+                    .map_err(|error| format!("reuse unlink: {}", error.description()))?;
+                let _ = raven_rt::sys::nanosleep(10_000_000);
+                continue;
+            }
+            let handle = client
+                .open(&attempt_path, 3)
+                .map_err(|error| format!("reuse open: {}", error.description()))?;
+            let object = mmap_attach(&client, handle, 0, PAGE, true)?;
+            let address = map_shared(object, 0, PAGE)?;
+            expect_byte(address, sentinel, "reuse reads the new incarnation")?;
+            let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
+            let _ = raven_rt::sys::handle_close(object);
+            let _ = client.close(handle);
+            fs::unlink(&reuse_path)
+                .map_err(|error| format!("reuse final unlink: {}", error.description()))?;
+            reused = Some(stat.ino);
+            break;
+        }
+        let Some(reused) = reused else {
+            return Err(format!("identity: inode {ino} was not reused"));
+        };
+        raven_rt::println!("fsd-ufs-rw: probe identity ok ino={reused}");
+        Ok(())
+    }
+
+    fn mmap_attach(
+        client: &Client,
+        file: Handle,
+        offset: u64,
+        len: usize,
+        shared: bool,
+    ) -> Result<Handle, String> {
+        let request = CallRequest::new(Call::Mmap {
+            offset,
+            len: len as u64,
+            shared,
+        });
+        let mut encoded = [0u8; 64];
+        let length = request
+            .encode(&mut encoded)
+            .map_err(|_| "identity mmap encode".to_string())?;
+        let mut response = [0u8; 8];
+        let count = client
+            .call(file, &encoded[..length], &mut response)
+            .map_err(|error| format!("identity mmap call: {}", error.description()))?;
+        if count < 8 {
+            return Err(format!("identity mmap response {count}"));
+        }
+        let handle = u32::from_le_bytes(
+            response[..4]
+                .try_into()
+                .map_err(|_| "identity mmap handle".to_string())?,
+        );
+        Ok(Handle(handle))
+    }
+
+    fn map_shared(object: Handle, offset: usize, len: usize) -> Result<usize, String> {
+        raven_rt::sys::map_object(
+            object,
+            offset,
+            len,
+            (prot::READ | prot::WRITE) as usize,
+            true,
+        )
+        .map_err(|error| format!("identity map: {}", error.description()))
+    }
+
+    fn expect_byte(address: usize, expected: u8, what: &str) -> Result<(), String> {
+        let mut byte = [0u8; 1];
+        raven_rt::sys::copy_from_mapping(address, &mut byte);
+        if byte[0] != expected {
+            return Err(format!(
+                "{what}: byte={:#x} expected={expected:#x}",
+                byte[0]
+            ));
+        }
         Ok(())
     }
 

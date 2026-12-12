@@ -7,7 +7,9 @@
 //! a [`FileSystem`].  It is independent of UFS and of the target, so the
 //! directory-cursor and error rules are covered by host tests.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_proto_fs::{
@@ -98,6 +100,18 @@ pub trait FileSystem {
     fn rmdir_at(&mut self, parent: u32, name: &[u8]) -> Result<(), Errno> {
         let _ = (parent, name);
         Err(Errno::EROFS)
+    }
+
+    /// Free a zero-link inode after the last open description closes.
+    fn inactive(&mut self, ino: u32) -> Result<(), Errno> {
+        let _ = ino;
+        Ok(())
+    }
+
+    /// Whether `ino` has no directory links left.
+    fn is_unlinked(&mut self, ino: u32) -> Result<bool, Errno> {
+        let _ = ino;
+        Ok(false)
     }
     /// Rename one entry between two pinned parents with exact byte names.
     fn rename_at(
@@ -341,6 +355,12 @@ pub struct FsHandler<F: FileSystem> {
     opens: OpenTable<OpenState>,
     pending: Option<(u64, Vec<u8>)>,
     now: fn() -> i64,
+    /// Live open-description pins per inode.
+    refs: BTreeMap<u32, u32>,
+    /// Provider live-node reference per pinned inode; retired with the last pin.
+    live: BTreeMap<u32, u64>,
+    /// Per-instance incarnation counter; never zero and never wraps.
+    next_incarnation: u32,
     /// `OPEN_NODE` binding; tests replace it with a fake.
     mint: NodeMint,
 }
@@ -358,12 +378,70 @@ impl<F: FileSystem> FsHandler<F> {
             opens: OpenTable::new(),
             pending: None,
             now,
+            refs: BTreeMap::new(),
+            live: BTreeMap::new(),
+            next_incarnation: 1,
             mint: sys_node_mint,
         }
     }
 
     fn clock(&self) -> i64 {
         (self.now)()
+    }
+
+    /// Pin one live inode for an open description.
+    fn reference(&mut self, ino: u32) -> Result<(), Errno> {
+        let count = self.refs.entry(ino).or_insert(0);
+        *count = count.checked_add(1).ok_or(Errno::EMFILE)?;
+        Ok(())
+    }
+
+    /// Mint or reuse the live-node reference for `ino`.
+    ///
+    /// The reference is `(incarnation << 32) | ino`; the per-instance incarnation is allocated
+    /// on the first pin of a live node and retired with the last pin. A reused inode therefore
+    /// receives a different reference, while hard links and renames of one live node keep it.
+    fn live_reference(&mut self, ino: u32) -> Result<u64, Errno> {
+        if let Some(reference) = self.live.get(&ino) {
+            return Ok(*reference);
+        }
+        let incarnation = if self.next_incarnation == 0 {
+            1
+        } else {
+            self.next_incarnation
+        };
+        self.next_incarnation = incarnation.checked_add(1).ok_or(Errno::EOVERFLOW)?;
+        let reference = (u64::from(incarnation) << 32) | u64::from(ino);
+        self.live.insert(ino, reference);
+        Ok(reference)
+    }
+
+    /// Drop one open-description pin; the last one retires a zero-link inode.
+    fn dereference(&mut self, ino: u32) {
+        let Some(count) = self.refs.get_mut(&ino) else {
+            return;
+        };
+        if *count > 1 {
+            *count -= 1;
+            return;
+        }
+        self.refs.remove(&ino);
+        self.retire(ino);
+    }
+
+    /// Free a namespace-removed inode when no open description still references it.
+    fn release_if_unreferenced(&mut self, ino: u32) {
+        if self.refs.get(&ino).copied().unwrap_or(0) == 0 {
+            self.retire(ino);
+        }
+    }
+
+    /// Retire the live reference, and the inode too when it has no links left.
+    fn retire(&mut self, ino: u32) {
+        if self.fs.is_unlinked(ino).unwrap_or(false) {
+            let _ = self.fs.inactive(ino);
+        }
+        self.live.remove(&ino);
     }
 
     /// Record the kernel file id and path of the next `OPEN`.
@@ -644,12 +722,17 @@ impl<F: FileSystem> FsHandler<F> {
             },
             flags,
         )?;
+        if let Err(error) = self.reference(ino32) {
+            let _ = self.opens.close(file_id);
+            return Err(error);
+        }
         let access =
             (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
         let attach = match (self.mint)(file_id, access) {
             Ok(handle) => handle,
             Err(error) => {
                 let _ = self.opens.close(file_id);
+                self.dereference(ino32);
                 return Err(error);
             }
         };
@@ -726,15 +809,33 @@ impl<F: FileSystem> FsHandler<F> {
                 self.result(response, result)
             }
             Call::Unlink { path } => {
+                let ino = self.fs.resolve_nofollow(path).ok();
                 let result = self.fs.unlink(path);
+                if result.is_ok()
+                    && let Some(ino) = ino
+                {
+                    self.release_if_unreferenced(ino);
+                }
                 self.result(response, result)
             }
             Call::Rmdir { path } => {
+                let ino = self.fs.resolve_nofollow(path).ok();
                 let result = self.fs.rmdir(path);
+                if result.is_ok()
+                    && let Some(ino) = ino
+                {
+                    self.release_if_unreferenced(ino);
+                }
                 self.result(response, result)
             }
             Call::Rename { from, to } => {
+                let replaced = self.fs.resolve_nofollow(to).ok();
                 let result = self.fs.rename(from, to);
+                if result.is_ok()
+                    && let Some(ino) = replaced
+                {
+                    self.release_if_unreferenced(ino);
+                }
                 self.result(response, result)
             }
             Call::Truncate { size } => {
@@ -1044,10 +1145,15 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                     name,
                     &ctx.credentials,
                 )?;
+                let reference = if kind == u16::from(DT_DIR) {
+                    ino
+                } else {
+                    self.live_reference(u32::try_from(ino).map_err(|_| Errno::EOVERFLOW)?)?
+                };
                 let reply = FsNodeReply {
                     kind,
                     flags: FSNODE_FLAG_OFD,
-                    reference: ino,
+                    reference,
                     cookie: 0,
                     length: 0,
                 };
@@ -1145,6 +1251,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                             }
                         }
                         self.fs.rename_at(parent, name, to_parent, second_name)?;
+                        if let Some(dest_ino) = dest_ino {
+                            self.release_if_unreferenced(dest_ino);
+                        }
                         CallResponse::Status(0)
                     }
                     Call::Link { .. } => {
@@ -1362,6 +1471,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                             Call::Rmdir { .. } => self.fs.rmdir_at(parent, name)?,
                             _ => unreachable!(),
                         }
+                        self.release_if_unreferenced(ino);
                         CallResponse::Status(0)
                     }
                     _ => return Err(Errno::ENOSYS.into()),
@@ -1541,7 +1651,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
     }
 
     fn close(&mut self, file: u64) -> HandlerResult<()> {
-        self.opens.close(file)?;
+        if let Some(state) = self.opens.close(file)? {
+            self.dereference(state.ino);
+        }
         Ok(())
     }
 
