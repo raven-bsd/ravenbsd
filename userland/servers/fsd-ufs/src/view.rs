@@ -215,6 +215,7 @@ pub fn errno(error: UfsError) -> Errno {
         UfsError::NoSpace => Errno::ENOSPC,
         UfsError::Invalid => Errno::EINVAL,
         UfsError::Io
+        | UfsError::PostCommit
         | UfsError::BadSuperblock(_)
         | UfsError::Unsupported(_)
         | UfsError::Corrupt(_) => Errno::EIO,
@@ -540,7 +541,15 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         if self.read_only {
             return Ok(());
         }
-        self.ufs.fsync(ino).map_err(|error| self.note_error(error))
+        // The broker's global sync opens the mount root; a descriptor fsync targets its inode.
+        // A root fsync must also publish the cylinder-group summaries and superblock, which a
+        // descriptor-only inode sync does not write on a non-journaled filesystem.
+        let result = if ino == self.ufs.root() {
+            self.ufs.sync()
+        } else {
+            self.ufs.fsync(ino)
+        };
+        result.map_err(|error| self.note_error(error))
     }
 }
 
