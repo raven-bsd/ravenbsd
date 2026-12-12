@@ -44,3 +44,6 @@ raven-initfs = { path = "../../../../crates/raven-initfs" }
 raven-pager = { path = "../../../../crates/raven-pager" }
 raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc"] }
 raven-spawn = { path = "../../../../crates/raven-spawn", default-features = false }
+
+[features]
+exit-order = []

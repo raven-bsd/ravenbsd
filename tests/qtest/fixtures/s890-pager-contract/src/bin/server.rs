@@ -38,6 +38,8 @@ enum Kind {
 }
 
 struct Objects {
+    #[cfg(feature = "exit-order")]
+    gate: Handle,
     normal: Handle,
     fail: Handle,
     slow: Handle,
@@ -83,6 +85,8 @@ fn main(_args: raven_rt::Args) -> i32 {
         Err(_) => return 6,
     };
     let objects = Objects {
+        #[cfg(feature = "exit-order")]
+        gate: memobj_create(PAGE, 0).unwrap_or_else(|_| raven_s890_pager::fail("gate create")),
         normal,
         fail,
         slow,
@@ -125,6 +129,8 @@ fn main(_args: raven_rt::Args) -> i32 {
 
 fn handle_open(reply: &mut SchemePacket, objects: &Objects) {
     match reply.path_bytes() {
+        #[cfg(feature = "exit-order")]
+        b"gate" => attach(reply, objects.gate),
         b"object" => attach(reply, objects.normal),
         b"failing" => attach(reply, objects.fail),
         b"slow" => attach(reply, objects.slow),

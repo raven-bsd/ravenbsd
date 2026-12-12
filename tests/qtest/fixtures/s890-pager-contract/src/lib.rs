@@ -190,6 +190,26 @@ pub fn map_object(
 }
 
 /// Unmap a range owned by this process.
+#[cfg(feature = "exit-order")]
+pub fn exit_order_map(object: Handle) -> Result<usize, Errno> {
+    // SAFETY: the fixture reserves this fixed address for one shared control page.
+    result(unsafe {
+        syscall6(
+            Syscall::MAP as usize,
+            Handle::SELF_PROC.0 as usize,
+            object.0 as usize,
+            0,
+            0x6600_0000,
+            PAGE,
+            map::pack(
+                raven_abi::types::prot::READ | raven_abi::types::prot::WRITE,
+                map::SHARED | map::FIXED,
+            ),
+        )
+    })
+}
+
+/// Unmap a range owned by this process.
 pub fn unmap(address: usize, len: usize) -> Result<(), Errno> {
     result(unsafe {
         syscall3(

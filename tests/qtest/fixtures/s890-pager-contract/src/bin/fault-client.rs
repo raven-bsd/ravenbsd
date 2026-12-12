@@ -27,6 +27,15 @@ fn main(args: raven_rt::Args) -> i32 {
         Ok(object) => object,
         Err(_) => fail("fault-client open"),
     };
+    #[cfg(feature = "exit-order")]
+    if path == "pager:dieout" {
+        let gate = open("pager:gate", O_RDWR).unwrap_or_else(|_| fail("gate open"));
+        let address = raven_s890_pager::exit_order_map(gate).unwrap_or_else(|_| fail("gate map"));
+        // Prefault before the kernel exit barrier copies to this page with interrupts masked.
+        unsafe { core::ptr::write_volatile(address as *mut u32, 0) };
+        raven_rt::proc::set_command(raven_abi::types::Handle::SELF_PROC, "s890-exit-order")
+            .unwrap_or_else(|_| fail("gate command"));
+    }
     let address = match map_object(object, 0, PAGE, prot::READ | prot::WRITE, true) {
         Ok(address) => address,
         Err(_) => fail("fault-client map"),

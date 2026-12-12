@@ -66,6 +66,12 @@ fn main(_args: raven_rt::Args) -> i32 {
         Ok(handle) => handle,
         Err(_) => fail("server register"),
     };
+    #[cfg(feature = "exit-order")]
+    {
+        let gate = open_retry("pager:gate").unwrap_or_else(|_| fail("controller gate open"));
+        raven_s890_pager::exit_order_map(gate).unwrap_or_else(|_| fail("controller gate map"));
+        handle_close(gate).unwrap_or_else(|_| fail("controller gate close"));
+    }
     let object = match open_retry("pager:object") {
         Ok(handle) => handle,
         Err(_) => fail("object open"),
@@ -315,19 +321,53 @@ fn terminal_page_in(initfs: &Initfs<'_>, stats: Handle) {
     if after_second[FAULT_IN] != after_first[FAULT_IN] {
         fail("late fault sent a pagein");
     }
-    println!(
-        "s890: terminal pagein count={} ok",
-        after_second[FAULT_IN]
-    );
+    println!("s890: terminal pagein count={} ok", after_second[FAULT_IN]);
 }
 
 /// S890-R02: a transport error during PageOut leaves a retryable terminal state and wakes the
 /// caller with EIO; a retry after the pager death reports EIO instead of a false success.
 fn transport_error(initfs: &Initfs<'_>) {
+    #[cfg(not(feature = "exit-order"))]
     if spawn_fault(initfs, "pager:dieout") != 0 {
         fail("transport fault exit");
     }
+    #[cfg(feature = "exit-order")]
+    exit_order(initfs);
     println!("s890: transport error observed ok");
+}
+
+#[cfg(feature = "exit-order")]
+fn exit_order(initfs: &Initfs<'_>) {
+    let child = spawn_child(initfs, "/fault-client", &["/fault-client", "pager:dieout"])
+        .unwrap_or_else(|_| fail("exit-order spawn"));
+    // Poll the shared flag: it is published strictly after Exited and before resource teardown.
+    let mut held = false;
+    for _ in 0..RETRIES {
+        if unsafe { core::ptr::read_volatile(0x6600_0000 as *const u32) } == 1 {
+            held = true;
+            break;
+        }
+        let _ = nanosleep(1_000_000);
+    }
+    if !held {
+        fail("exit retirement not held");
+    }
+    let mut code = -1i32;
+    let pid = raven_s890_pager::result(unsafe { raven_rt::sys::syscall1(0x3E, child.0 as usize) })
+        .unwrap_or_else(|_| fail("exit-order pid"));
+    let ready = raven_s890_pager::result(unsafe {
+        raven_rt::sys::syscall4(0x48, 0, pid, 1, &mut code as *mut i32 as usize)
+    })
+    .unwrap_or_else(|_| fail("exit-order wait probe"));
+    if ready != 0 {
+        fail("wait exposed exit before pager retirement");
+    }
+    println!("s890: exit wait withheld before retirement ok");
+    unsafe { core::ptr::write_volatile(0x6600_0004 as *mut u32, 1) };
+    if proc_wait(child) != Ok(0) {
+        fail("exit-order wait");
+    }
+    println!("s890: exit wait completed after retirement ok");
 }
 
 fn spawn_fault(initfs: &Initfs<'_>, path: &str) -> i32 {

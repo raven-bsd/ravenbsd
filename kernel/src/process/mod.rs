@@ -4996,6 +4996,12 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     // `state` is no longer needed: the process is terminal and published. Drop it before the
     // quiesce wait so a sibling in a syscall cannot block on a lock this thread holds.
     drop(state);
+    if own_context
+        && cmdline_has("s17-exit-order")
+        && process.command.lock().as_str() == "s890-exit-order"
+    {
+        exit_order_hold();
+    }
     // FreeBSD `exit1`/NetBSD `exit_lwps`: every sibling stops before the process releases its
     // address space or signals its parent. The other CPUs have the reschedule request before this
     // wait; the per-CPU slot lock makes the terminal check and `current` publish atomic, so no
@@ -5044,6 +5050,32 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
         kprintln!("s194: after-event pid={}", process.id);
     }
     true
+}
+
+/// Deterministic S17 regression barrier: stop after terminal publication but before VM/handle
+/// retirement. The fixture shares this prefaulted anonymous control page with its controller.
+/// Like VF13's completion barrier, it is boot-token gated and bounded, never active in products.
+fn exit_order_hold() {
+    let Ok(flag) = raven_usercopy::UserSlice::new(0x6600_0000, 4) else {
+        return;
+    };
+    if crate::usercopy::copy_to_user(flag, &1u32.to_le_bytes()).is_err() {
+        return;
+    }
+    kprintln!("s17: exit retirement held");
+    for _ in 0..100_000_000u64 {
+        let Ok(release) = raven_usercopy::UserSlice::new(0x6600_0004, 4) else {
+            return;
+        };
+        let mut bytes = [0u8; 4];
+        if crate::usercopy::copy_from_user(&mut bytes, release).is_ok()
+            && u32::from_le_bytes(bytes) != 0
+        {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+    kprintln!("s17: exit retirement barrier expired");
 }
 
 /// Process-wide `EXIT`: terminate every thread, tear down once, then exit the caller.
