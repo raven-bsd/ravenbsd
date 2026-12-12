@@ -765,7 +765,7 @@ impl<K: Kernel> Server<K> {
                 } else {
                     let result = self.send_attached_call(ctx.request, request, &reply);
                     for attachment in reply.attachments.iter().take(attach_count) {
-                        let _ = self.kernel.close(Handle(attachment.handle));
+                        let _ = self.kernel.handle_close(Handle(attachment.handle));
                     }
                     result.map_err(HandlerError::from)
                 }

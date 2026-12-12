@@ -212,6 +212,20 @@ pub(crate) fn close(handle: Handle) -> Result<(), Errno> {
     .map(|_| ())
 }
 
+/// Drop one server-table handle without a scheme `CLOSE` round trip.
+pub(crate) fn handle_close(handle: Handle) -> Result<(), Errno> {
+    checked(syscall6(
+        Syscall::HANDLE_CLOSE as usize,
+        handle.0 as usize,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ))
+    .map(|_| ())
+}
+
 pub(crate) fn dup(handle: Handle, rights: u32) -> Result<Handle, Errno> {
     let value = checked(syscall6(
         Syscall::DUP as usize,

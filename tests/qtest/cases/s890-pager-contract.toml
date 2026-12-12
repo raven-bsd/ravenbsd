@@ -63,5 +63,8 @@ regex = '^s890: transport error observed ok$'
 [[expect]]
 regex = '^s890: ok$'
 
+[[expect]]
+regex = '^s17: exit /init pager_objects=0$'
+
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|double fault|s890: failed|unexpected value|false success'

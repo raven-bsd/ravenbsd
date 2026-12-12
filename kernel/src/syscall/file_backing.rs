@@ -17,6 +17,8 @@ use alloc::vec;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use spin::Mutex;
+
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
 use raven_pager::backing::{FileKey, LeaseToken, ProviderId};
@@ -47,9 +49,9 @@ pub struct ProviderCtl {
     /// Bit 0 of the registration flags.
     read_only: bool,
     /// Pure backing/sequence/lease transaction table.
-    table: crate::sync::Mutex<BackingCtl>,
+    table: Mutex<BackingCtl>,
     /// Weak live backing objects by backing id; the grants and mappings own the strong refs.
-    backings: crate::sync::Mutex<BTreeMap<u64, Weak<FileBacking>>>,
+    backings: Mutex<BTreeMap<u64, Weak<FileBacking>>>,
 }
 
 impl ProviderCtl {
@@ -274,8 +276,8 @@ fn register(caller: &Arc<Process>, scheme_server: u32, flags: u32) -> Result<usi
         id: server.provider_id(),
         owner,
         read_only: flags & 1 != 0,
-        table: crate::sync::Mutex::new(table),
-        backings: crate::sync::Mutex::new(BTreeMap::new()),
+        table: Mutex::new(table),
+        backings: Mutex::new(BTreeMap::new()),
     });
     let rights = Rights::READ.union(Rights::WRITE).union(Rights::DUP);
     caller

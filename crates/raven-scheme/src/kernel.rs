@@ -76,6 +76,14 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Drop one server-table handle without a scheme `CLOSE` round trip.
+    ///
+    /// SEND attachment sources are generic objects (OFD, memobj or file grant); the default
+    /// keeps fake kernels source-compatible.
+    fn handle_close(&self, handle: Handle) -> Result<(), Errno> {
+        self.close(handle)
+    }
+
     /// Duplicate a scheme file with a rights mask.
     fn dup(&self, file: Handle, rights: u32) -> Result<Handle, Errno> {
         let _ = (file, rights);
@@ -290,6 +298,10 @@ impl Kernel for RtKernel {
 
     fn close(&self, file: Handle) -> Result<(), Errno> {
         sys::close(file)
+    }
+
+    fn handle_close(&self, handle: Handle) -> Result<(), Errno> {
+        sys::handle_close(handle)
     }
 
     fn dup(&self, file: Handle, rights: u32) -> Result<Handle, Errno> {
