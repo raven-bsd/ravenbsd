@@ -25,6 +25,9 @@ regex = '^vf13: read completion held$'
 regex = '^vfs-fault-token: cow ok value=0xfeedfacedeadbeef$'
 
 [[expect]]
+regex = '^vfs-fault-token: replace ok value=0x1111222233334444$'
+
+[[expect]]
 regex = '^vfs-fault-token: ok$'
 
 [[expect]]

@@ -206,6 +206,9 @@ fn page_in(reply: &mut SchemePacket, objects: &Objects, stats: &mut Stats, packe
         // VF-13: hold the normal PageIn briefly so the joined read and writer fault while the
         // page is in flight. This is the fixture's deterministic join window.
         let _ = nanosleep(100_000_000);
+    } else if kind == Some(Kind::Slow) {
+        // VF-13: the mapping-replacement row uses the untouched slow page; hold the same window.
+        let _ = nanosleep(100_000_000);
     }
     let offset = match usize::try_from(packet.offset) {
         Ok(offset) => offset,

@@ -20,7 +20,7 @@ use raven_rt::spawn::{SpawnOptions, spawn};
 use raven_rt::sys::{syscall3, syscall6};
 use raven_rt::thread;
 use raven_s891_pager::{
-    O_RDWR, PAGE, call, fail, memobj_create, nanosleep, open, read_word, result, write_word,
+    O_RDWR, PAGE, call, fail, memobj_create, nanosleep, open, read_word, result, unmap, write_word,
 };
 
 entry!(main);
@@ -30,6 +30,7 @@ const PAGER_VA: usize = 0x5000_0000;
 const FLAG_VA: usize = 0x6000_0000;
 const THREAD_STACK: usize = 64 * 1024;
 const SENTINEL: u64 = 0xfeed_face_dead_beef;
+const REPLACE_SENTINEL: u64 = 0x1111_2222_3333_4444;
 const STATS_WORDS: usize = 9;
 const STATS_BYTES: usize = STATS_WORDS * 8;
 const NORMAL_IN: usize = 0;
@@ -121,8 +122,60 @@ fn main(_args: raven_rt::Args) -> i32 {
         fail("joined reader lost the private COW sentinel");
     }
     println!("vfs-fault-token: cow ok value={value:#x}");
+    let slow = match open_retry("pager:slow") {
+        Ok(handle) => handle,
+        Err(_) => fail("replace slow open"),
+    };
+    replacement_row(slow);
     println!("vfs-fault-token: ok");
     0
+}
+
+fn replacement_row(slow: Handle) {
+    OWNER_VALUE.store(0, Ordering::Release);
+    WAITER_VALUE.store(0, Ordering::Release);
+    // SAFETY: the flag page is a present private anonymous page.
+    unsafe { write_word(FLAG_VA, 0) };
+    if unmap(PAGER_VA, PAGE).is_err() {
+        fail("replace unmap old");
+    }
+    if map_fixed(slow, PAGER_VA, PAGE, prot::READ | prot::WRITE).is_err() {
+        fail("replace slow map");
+    }
+    let owner = match thread::spawn(owner_read_thread, PAGER_VA, THREAD_STACK) {
+        Ok(thread) => thread,
+        Err(_) => fail("replace owner spawn"),
+    };
+    let waiter = match thread::spawn(waiter_read_thread, PAGER_VA, THREAD_STACK) {
+        Ok(thread) => thread,
+        Err(_) => fail("replace waiter spawn"),
+    };
+    let _ = nanosleep(10_000_000);
+    if unmap(PAGER_VA, PAGE).is_err() {
+        fail("replace unmap held");
+    }
+    let anonymous = match memobj_create(PAGE, 0) {
+        Ok(handle) => handle,
+        Err(_) => fail("replace anonymous"),
+    };
+    if map_fixed(anonymous, PAGER_VA, PAGE, prot::READ | prot::WRITE).is_err() {
+        fail("replace anonymous map");
+    }
+    // SAFETY: the anonymous replacement page is present and private.
+    unsafe { write_word(PAGER_VA, REPLACE_SENTINEL) };
+    // SAFETY: the flag page is a present private anonymous page.
+    unsafe { write_word(FLAG_VA, 1) };
+    if owner.join().is_err() {
+        fail("replace owner join");
+    }
+    if waiter.join().is_err() {
+        fail("replace waiter join");
+    }
+    let value = WAITER_VALUE.load(Ordering::Acquire);
+    if value != REPLACE_SENTINEL {
+        fail("replaced view lost the new sentinel");
+    }
+    println!("vfs-fault-token: replace ok value={value:#x}");
 }
 
 fn owner_read_thread(address: usize) {
