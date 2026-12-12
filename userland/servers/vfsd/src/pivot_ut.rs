@@ -76,7 +76,7 @@ fn an_invalid_scheme_is_rejected_without_a_table() {
 #[test]
 fn pivot_preserves_non_root_mount_ids_and_allocates_a_new_root() {
     let before = table();
-    let before_ids: Vec<(String, u32)> = before
+    let before_ids: Vec<(String, raven_vfs_core::MountId)> = before
         .mounts()
         .filter(|mount| mount.path != "/")
         .map(|mount| (mount.path.clone(), mount.id))

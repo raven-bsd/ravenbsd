@@ -14,14 +14,16 @@ use core::sync::atomic::Ordering;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use crate::mount_walk::MountWalk;
 use raven_abi::types::Handle;
 use raven_proto_fs::fsnode::{EXPECT_MISSING, FsNode, FsNodeReply};
 use raven_proto_fs::{CallResponse, DT_DIR, DT_LNK, Errno, OpenFlags};
 use raven_rt::println;
-use raven_scheme::Client;
-use raven_vfs_core::MountTable;
+use raven_scheme::{Client, SpinLock};
+use raven_vfs_core::MountId;
 
 use crate::route::mount_suffix;
 
@@ -35,12 +37,91 @@ pub(crate) struct ProviderRoot {
     pub(crate) root_ref: u64,
 }
 
+impl Drop for ProviderRoot {
+    fn drop(&mut self) {
+        let _ = Client::new().close(self.root);
+        let _ = raven_rt::handle_close(self.control);
+    }
+}
+
+/// Shared root/control ownership. Only lookup/publication holds the cache lock;
+/// candidate creation and destruction (including provider CLOSE) are unlocked.
+#[derive(Clone)]
+pub(crate) struct RootCache(Arc<SpinLock<BTreeMap<MountId, Arc<ProviderRoot>>>>);
+
+impl RootCache {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(SpinLock::new(BTreeMap::new())))
+    }
+
+    pub(crate) fn get(&self, id: &MountId) -> Option<Arc<ProviderRoot>> {
+        self.0.lock().get(id).cloned()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().len()
+    }
+
+    pub(crate) fn retain(&self, table: &raven_vfs_core::MountTable) {
+        let retired = {
+            let mut roots = self.0.lock();
+            let ids: Vec<_> = roots
+                .keys()
+                .copied()
+                .filter(|id| table.get(*id).is_none())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| roots.remove(&id))
+                .collect::<Vec<_>>()
+        };
+        drop(retired);
+    }
+
+    fn root(
+        &self,
+        mount: MountId,
+        scheme: &str,
+        parent: Handle,
+    ) -> Result<Arc<ProviderRoot>, Errno> {
+        if let Some(root) = self.get(&mount) {
+            return Ok(root);
+        }
+        let client = Client::new();
+        let root = client.open(scheme, READ)?;
+        let (control, _) = match client.mount_ctl_create(root) {
+            Ok(control) => control,
+            Err(error) => {
+                let _ = client.close(root);
+                return Err(error);
+            }
+        };
+        let _ = client.bind_ofd(parent, control, root, 0);
+        let root_ref = reply(&client, parent, root, &FsNode::Root { flags: 0 })
+            .map(|(reply, _)| reply.reference)
+            .unwrap_or(0);
+        let candidate = Arc::new(ProviderRoot {
+            root,
+            control,
+            root_ref,
+        });
+        let published = self
+            .0
+            .lock()
+            .entry(mount)
+            .or_insert_with(|| candidate.clone())
+            .clone();
+        // A concurrent winner owns the canonical control; retire the loser unlocked.
+        drop(candidate);
+        Ok(published)
+    }
+}
+
 /// A successful pinned final open.
 pub(crate) struct PinnedOpen {
     /// Provider OFD installed in this process's table by the `OPEN_FINAL` attachment.
     pub target: Handle,
     /// Mount row the path resolved to.
-    pub mount: u32,
+    pub mount: MountId,
     /// Final `DT_*` type reported by the provider.
     #[allow(dead_code)] // Kept with the pinned reply identity for later file-kind checks.
     pub kind: u16,
@@ -70,8 +151,8 @@ pub(crate) struct Barrier {
 ///
 /// `parent` is the live server-side OPEN request; every `FORWARD` is bound to it.
 pub(crate) fn open(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
     path: &[u8],
     flags: OpenFlags,
@@ -83,8 +164,8 @@ pub(crate) fn open(
 
 #[allow(clippy::too_many_arguments)] // recursion carries the same open context
 fn open_inner(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
     path: &[u8],
     flags: OpenFlags,
@@ -152,38 +233,8 @@ fn open_inner(
     }
     let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
     let client = Client::new();
-    let (root, control) = match roots.get(&mount) {
-        Some(entry) => (entry.root, entry.control),
-        None => {
-            let root = match client.open(&scheme, READ) {
-                Ok(root) => root,
-                Err(error) => {
-                    return Err(error);
-                }
-            };
-            let (control, _) = match client.mount_ctl_create(root) {
-                Ok(control) => control,
-                Err(error) => {
-                    let _ = client.close(root);
-                    return Err(error);
-                }
-            };
-            let _ = client.bind_ofd(parent, control, root, 0);
-            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-                Ok((reply, _)) => reply.reference,
-                Err(_) => 0,
-            };
-            roots.insert(
-                mount,
-                ProviderRoot {
-                    root,
-                    control,
-                    root_ref,
-                },
-            );
-            (root, control)
-        }
-    };
+    let provider = roots.root(mount, &scheme, parent)?;
+    let (root, control) = (provider.root, provider.control);
     client.bind_ofd(parent, control, root, 0)?;
     let root_reply = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(reply) => reply,
@@ -383,7 +434,7 @@ fn open_final(
     parent: Handle,
     root: Handle,
     control: Handle,
-    mount: u32,
+    mount: MountId,
     dir: u64,
     expected: u64,
     kind: u16,
@@ -443,10 +494,10 @@ fn open_final(
 /// request is the chroot root itself, which this cut cannot open as a new OFD.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_under(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
-    mount: u32,
+    mount: MountId,
     root_ref: u64,
     base_ref: u64,
     path: &[u8],
@@ -464,33 +515,8 @@ pub(crate) fn open_under(
     }
     let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
     let client = Client::new();
-    let (root, control) = match roots.get(&mount) {
-        Some(entry) => (entry.root, entry.control),
-        None => {
-            let root = client.open(&scheme, READ)?;
-            let (control, _) = match client.mount_ctl_create(root) {
-                Ok(control) => control,
-                Err(error) => {
-                    let _ = client.close(root);
-                    return Err(error);
-                }
-            };
-            let _ = client.bind_ofd(parent, control, root, 0);
-            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-                Ok((reply, _)) => reply.reference,
-                Err(_) => 0,
-            };
-            roots.insert(
-                mount,
-                ProviderRoot {
-                    root,
-                    control,
-                    root_ref,
-                },
-            );
-            (root, control)
-        }
-    };
+    let provider = roots.root(mount, &scheme, parent)?;
+    let (root, control) = (provider.root, provider.control);
     client.bind_ofd(parent, control, root, 0)?;
     match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(_) => {}
@@ -620,10 +646,10 @@ pub(crate) fn open_under(
 /// resolver for cross-mount traversal.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn path_final_from_base(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
-    mount: u32,
+    mount: MountId,
     base_ref: u64,
     path: &[u8],
     request: &[u8],
@@ -682,10 +708,10 @@ pub(crate) fn path_final_from_base(
 /// and the destination may be missing.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn path_final_pair_from_base(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
-    mount: u32,
+    mount: MountId,
     base_ref: u64,
     first_path: &[u8],
     second_path: &[u8],
@@ -777,12 +803,12 @@ struct BaseTarget {
 /// Ensure the mount root is cached and bound for `parent`; returns the provider root and the
 /// mount root reference.
 fn base_root(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
-    mount: u32,
+    mount: MountId,
 ) -> Result<Option<(Handle, u64)>, Errno> {
-    let _ = table;
+    table.pin(mount)?;
     let Some(entry) = roots.get(&mount) else {
         return Ok(None);
     };
@@ -923,10 +949,10 @@ fn resolve_base_target(
 /// `None` means the provider cannot expose parent links; a walk that reaches the provider root
 /// before `root_ref` is `EACCES` (the cwd escaped the restricted root).
 pub(crate) fn reverse_path_under(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
-    mount: u32,
+    mount: MountId,
     root_ref: u64,
     dir_ref: u64,
 ) -> Result<Option<Vec<u8>>, Errno> {
@@ -935,33 +961,8 @@ pub(crate) fn reverse_path_under(
     }
     let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
     let client = Client::new();
-    let (root, control) = match roots.get(&mount) {
-        Some(entry) => (entry.root, entry.control),
-        None => {
-            let root = client.open(&scheme, READ)?;
-            let (control, _) = match client.mount_ctl_create(root) {
-                Ok(control) => control,
-                Err(error) => {
-                    let _ = client.close(root);
-                    return Err(error);
-                }
-            };
-            let _ = client.bind_ofd(parent, control, root, 0);
-            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-                Ok((reply, _)) => reply.reference,
-                Err(_) => 0,
-            };
-            roots.insert(
-                mount,
-                ProviderRoot {
-                    root,
-                    control,
-                    root_ref,
-                },
-            );
-            (root, control)
-        }
-    };
+    let provider = roots.root(mount, &scheme, parent)?;
+    let (root, control) = (provider.root, provider.control);
     client.bind_ofd(parent, control, root, 0)?;
     match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(_) => {}
@@ -1013,8 +1014,8 @@ pub(crate) fn reverse_path_under(
 /// legacy resolver.
 #[allow(clippy::too_many_arguments)] // The pinned walk carries the mount, parent and path fields.
 pub(crate) fn path_final(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
     path: &[u8],
     request: &[u8],
@@ -1078,8 +1079,8 @@ pub(crate) fn path_final(
 /// the same mount; a cross-mount operation returns `EXDEV` before any provider mutation.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn path_final_pair(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
     first_path: &[u8],
     second_path: &[u8],
@@ -1161,7 +1162,7 @@ pub(crate) fn path_final_pair(
 
 /// One resolved `PATH_FINAL` operand.
 struct PinnedTarget {
-    mount: u32,
+    mount: MountId,
     root: Handle,
     parent: u64,
     name: Vec<u8>,
@@ -1178,8 +1179,8 @@ struct PinnedTarget {
 fn resolve_target(
     client: &Client,
     parent: Handle,
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     path: &[u8],
     allow_missing: bool,
     allow_final_link: bool,
@@ -1194,33 +1195,8 @@ fn resolve_target(
         return Ok(None);
     };
     let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
-    let (root, control) = match roots.get(&mount) {
-        Some(entry) => (entry.root, entry.control),
-        None => {
-            let root = client.open(&scheme, READ)?;
-            let (control, _) = match client.mount_ctl_create(root) {
-                Ok(control) => control,
-                Err(error) => {
-                    let _ = client.close(root);
-                    return Err(error);
-                }
-            };
-            let _ = client.bind_ofd(parent, control, root, 0);
-            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-                Ok((reply, _)) => reply.reference,
-                Err(_) => 0,
-            };
-            roots.insert(
-                mount,
-                ProviderRoot {
-                    root,
-                    control,
-                    root_ref,
-                },
-            );
-            (root, control)
-        }
-    };
+    let provider = roots.root(mount, &scheme, parent)?;
+    let (root, control) = (provider.root, provider.control);
     client.bind_ofd(parent, control, root, 0)?;
     let (root_reply, _) = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(reply) => reply,
@@ -1421,41 +1397,16 @@ fn reply(
 /// path). An entry that is no longer reachable from the mount root is `ENOENT`, which is what
 /// POSIX `getcwd` reports for an unlinked directory.
 pub(crate) fn reverse_path(
-    table: &MountTable,
-    roots: &mut BTreeMap<u32, ProviderRoot>,
+    table: &MountWalk,
+    roots: &mut RootCache,
     parent: Handle,
-    mount: u32,
+    mount: MountId,
     dir_ref: u64,
 ) -> Result<Option<Vec<u8>>, Errno> {
     let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
     let client = Client::new();
-    let (root, control) = match roots.get(&mount) {
-        Some(entry) => (entry.root, entry.control),
-        None => {
-            let root = client.open(&scheme, READ)?;
-            let (control, _) = match client.mount_ctl_create(root) {
-                Ok(control) => control,
-                Err(error) => {
-                    let _ = client.close(root);
-                    return Err(error);
-                }
-            };
-            let _ = client.bind_ofd(parent, control, root, 0);
-            let root_ref = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-                Ok((reply, _)) => reply.reference,
-                Err(_) => 0,
-            };
-            roots.insert(
-                mount,
-                ProviderRoot {
-                    root,
-                    control,
-                    root_ref,
-                },
-            );
-            (root, control)
-        }
-    };
+    let provider = roots.root(mount, &scheme, parent)?;
+    let (root, control) = (provider.root, provider.control);
     client.bind_ofd(parent, control, root, 0)?;
     let (root_reply, _) = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
         Ok(reply) => reply,
