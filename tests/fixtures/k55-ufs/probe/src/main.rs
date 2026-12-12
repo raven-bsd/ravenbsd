@@ -24,8 +24,9 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, prot};
     use raven_proto_fs::{
-        Call, CallRequest, CallResponse, O_APPEND, O_CREAT, O_RDONLY, O_RDWR, O_WRONLY, S_IFCHR,
-        S_IFIFO, S_IFMT, S_IFREG, SetTime, StatVfs,
+        Call, CallRequest, CallResponse, FILE_MAP_LEN, FileMapRequest, O_APPEND, O_CREAT, O_RDONLY,
+        O_RDWR, O_WRONLY, PROT_READ, PROT_WRITE, S_IFCHR, S_IFIFO, S_IFMT, S_IFREG, SetTime,
+        StatVfs,
     };
     use raven_proto_svc::{Op, State, Status};
     use raven_rt::entry;
@@ -316,15 +317,12 @@ mod program {
         let handle = client
             .open(path, 3)
             .map_err(|error| format!("mmap open: {}", error.description()))?;
-        let request = CallRequest::new(Call::Mmap {
-            offset: 0,
-            len: 8192,
-            shared: true,
-        });
-        let mut encoded = [0u8; 64];
-        let length = request
+        let request = FileMapRequest::new(0, 8192, true, PROT_READ | PROT_WRITE);
+        let mut encoded = [0u8; FILE_MAP_LEN];
+        request
             .encode(&mut encoded)
             .map_err(|_| "mmap encode".to_string())?;
+        let length = FILE_MAP_LEN;
         let mut response = [0u8; 8];
         let count = client
             .call(handle, &encoded[..length], &mut response)
@@ -501,15 +499,12 @@ mod program {
         len: usize,
         shared: bool,
     ) -> Result<Handle, String> {
-        let request = CallRequest::new(Call::Mmap {
-            offset,
-            len: len as u64,
-            shared,
-        });
-        let mut encoded = [0u8; 64];
-        let length = request
+        let request = FileMapRequest::new(offset, len as u64, shared, PROT_READ | PROT_WRITE);
+        let mut encoded = [0u8; FILE_MAP_LEN];
+        request
             .encode(&mut encoded)
             .map_err(|_| "identity mmap encode".to_string())?;
+        let length = FILE_MAP_LEN;
         let mut response = [0u8; 8];
         let count = client
             .call(file, &encoded[..length], &mut response)

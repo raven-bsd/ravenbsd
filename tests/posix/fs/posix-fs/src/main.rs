@@ -22,9 +22,10 @@ use raven_abi::syscall::VFS_PATH_CTL;
 use raven_abi::types::{Handle, prot};
 use raven_initfs::Initfs;
 use raven_proto_fs::{
-    Call, CallRequest, CallResponse, DT_CHR, DT_DIR, DT_FIFO, DT_REG, EXPECT_MISSING, FsNode,
-    FsNodeReply, O_CREAT, O_RDONLY, O_WRONLY, OP_FORWARD, OP_REQUEST_ANCHORS, OP_SET_CWD, PathCtl,
-    S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
+    Call, CallRequest, CallResponse, DT_CHR, DT_DIR, DT_FIFO, DT_REG, EXPECT_MISSING, FILE_MAP_LEN,
+    FileMapRequest, FsNode, FsNodeReply, O_CREAT, O_RDONLY, O_WRONLY, OP_FORWARD,
+    OP_REQUEST_ANCHORS, OP_SET_CWD, PROT_READ, PROT_WRITE, PathCtl, S_IFCHR, S_IFDIR, S_IFIFO,
+    S_IFLNK, S_IFMT, S_IFREG, SetTime, Stat, StatVfs,
 };
 use raven_rt::entry;
 use raven_rt::fs;
@@ -1433,15 +1434,12 @@ fn mmap_file() -> Result<(), String> {
 fn attach_mmap(path: &str, offset: u64, len: u64, shared: bool) -> Result<Handle, Errno> {
     let client = Client::new();
     let handle = client.open(&format!("file:{path}"), READ_WRITE)?;
-    let request = CallRequest::new(Call::Mmap {
-        offset,
-        len,
-        shared,
-    });
-    let mut encoded = [0u8; 64];
-    let encoded_len = request
+    let request = FileMapRequest::new(offset, len, shared, PROT_READ | PROT_WRITE);
+    let mut encoded = [0u8; FILE_MAP_LEN];
+    request
         .encode(&mut encoded)
         .map_err(|error| error.errno())?;
+    let encoded_len = FILE_MAP_LEN;
     let mut response = [0u8; 8];
     let result = client.call(handle, &encoded[..encoded_len], &mut response);
     let count = result?;

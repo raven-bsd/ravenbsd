@@ -1057,6 +1057,21 @@ mod program {
             Err(Errno::EPROTO) => {}
             _ => return Err("client-callable pager route was reachable".to_string()),
         }
+        // Legacy opcode 23 is retired on the managed lane.
+        let legacy = CallRequest::new(Call::Mmap {
+            offset: 0,
+            len: PAGE as u64,
+            shared: false,
+        });
+        let mut legacy_bytes = [0u8; 64];
+        let legacy_len = legacy
+            .encode(&mut legacy_bytes)
+            .map_err(|_| "legacy mmap encode".to_string())?;
+        let mut legacy_reply = [0u8; 8];
+        match client.call(client_file, &legacy_bytes[..legacy_len], &mut legacy_reply) {
+            Err(Errno::ENOSYS) => {}
+            _ => return Err("legacy Mmap was accepted".to_string()),
+        }
         let _ = client.close(client_file);
 
         // A writable file's shared mapping starts read-only and may enable WRITE later under
@@ -1157,17 +1172,13 @@ mod program {
         shared: bool,
         expected: Errno,
     ) -> Result<(), String> {
-        let request = CallRequest::new(Call::Mmap {
-            offset,
-            len,
-            shared,
-        });
-        let mut encoded = [0u8; 64];
-        let length = request
+        let request = FileMapRequest::new(offset, len, shared, PROT_READ);
+        let mut encoded = [0u8; raven_proto_fs::FILE_MAP_LEN];
+        request
             .encode(&mut encoded)
             .map_err(|_| "admit mmap encode".to_string())?;
         let mut response = [0u8; 8];
-        match client.call(file, &encoded[..length], &mut response) {
+        match client.call(file, &encoded, &mut response) {
             Err(error) if error == expected => Ok(()),
             Err(error) => Err(alloc::format!(
                 "admit mmap expected {:?} got {:?}",

@@ -2032,13 +2032,10 @@ mod program {
                 return self.mmap_call(file, map.offset, map.len, map.shared(), map.prot);
             }
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
-            if let Call::Mmap {
-                offset,
-                len,
-                shared,
-            } = decoded.call
-            {
-                return self.mmap_call(file, offset, len, shared, 0x1);
+            if let Call::Mmap { .. } = decoded.call {
+                // Legacy opcode 23 is retired on the managed lane; native mmap/rtld use the
+                // exact OP_FILE_MAP request. A previous raw caller receives ENOSYS.
+                return Err(Errno::ENOSYS.into());
             }
             let written = self.call_checked(
                 file,

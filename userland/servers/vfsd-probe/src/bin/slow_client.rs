@@ -12,7 +12,7 @@
 #![no_main]
 
 use raven_abi::types::{Handle, prot};
-use raven_proto_fs::{Call, CallRequest};
+use raven_proto_fs::{FILE_MAP_LEN, FileMapRequest, PROT_READ};
 use raven_rt::entry;
 use raven_scheme::Client;
 
@@ -35,13 +35,13 @@ fn main(args: raven_rt::Args) -> i32 {
         Ok(file) => file,
         Err(_) => return 1,
     };
-    let request = CallRequest::new(Call::Mmap {
-        offset: 0,
-        len: PAGE as u64,
-        shared,
-    });
+    let request = FileMapRequest::new(0, PAGE as u64, shared, PROT_READ);
+    let mut encoded = [0u8; FILE_MAP_LEN];
+    if request.encode(&mut encoded).is_err() {
+        return 2;
+    }
     let mut response = [0u8; 16];
-    let length = match client.call_typed(file, &request, &mut response) {
+    let length = match client.call(file, &encoded, &mut response) {
         Ok(length) => length,
         Err(_) => return 2,
     };

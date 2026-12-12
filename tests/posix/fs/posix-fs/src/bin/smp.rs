@@ -23,7 +23,10 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, clock, prot};
 use raven_initfs::Initfs;
-use raven_proto_fs::{Call, CallRequest, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
+use raven_proto_fs::{
+    Call, CallRequest, FILE_MAP_LEN, FileMapRequest, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC,
+    O_WRONLY, PROT_READ, PROT_WRITE,
+};
 use raven_rt::entry;
 use raven_rt::fs::{self, File};
 use raven_rt::println;
@@ -404,15 +407,12 @@ fn attach_mmap(path: &str, offset: u64, len: u64, shared: bool) -> Result<(Handl
             return Err(error);
         }
     };
-    let request = CallRequest::new(Call::Mmap {
-        offset,
-        len,
-        shared,
-    });
-    let mut encoded = [0u8; 64];
-    let encoded_len = request
+    let request = FileMapRequest::new(offset, len, shared, PROT_READ | PROT_WRITE);
+    let mut encoded = [0u8; FILE_MAP_LEN];
+    request
         .encode(&mut encoded)
         .map_err(|error| error.errno())?;
+    let encoded_len = FILE_MAP_LEN;
     let mut response = [0u8; 8];
     let result = client.call(handle, &encoded[..encoded_len], &mut response);
     if TRACE {
