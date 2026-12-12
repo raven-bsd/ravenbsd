@@ -63,14 +63,11 @@ mod program {
         merge_dir_listing, normalized, parse_mounts,
     };
 
-    use crate::pager::{PageCache, PagerKey, PagerRegion, PagerTable};
+    use crate::pager::{PagerKey, PagerRegion, PagerTable};
     use crate::route::{component_prefixes, is_fifo, mount_suffix, parent_bytes, relative_to_root};
 
     entry!(main);
 
-    /// The read-only memobj cache is disabled until its object mapping is proven by the
-    /// login gate; the pager remains the default. Keep the implementation and host tests.
-    const READ_ONLY_CACHE_ENABLED: bool = false;
     const READ: u32 = 1;
     const RETRIES: usize = 500;
     const RETRY_NS: u64 = 10_000_000;
@@ -136,7 +133,6 @@ mod program {
         table: MountTable,
         opens: OpenTable<Proxy>,
         pagers: PagerTable,
-        cache: PageCache,
         /// Aggregate budget for immutable merged-directory snapshots.
         snapshots: SnapshotBudget,
         mount_generation: u32,
@@ -167,7 +163,6 @@ mod program {
                 table,
                 opens: OpenTable::new(),
                 pagers: PagerTable::new(),
-                cache: PageCache::new(),
                 snapshots: SnapshotBudget::new(),
                 mount_generation: 1,
                 probe: crate::trace::Probe::server(),
@@ -645,34 +640,6 @@ mod program {
                 offset,
                 len,
             };
-            if READ_ONLY_CACHE_ENABLED && !writable {
-                let rights = crate::pager::mmap_object_rights(false);
-                if let Some(object) = self.cache.get(&key) {
-                    let duplicate = raven_rt::sys::handle_dup(Handle(object), rights)?;
-                    let mut reply = CallReply::new(0);
-                    if let Err(error) = reply.attach(duplicate, rights.bits()) {
-                        let _ = raven_rt::sys::handle_close(duplicate);
-                        return Err(error.into());
-                    }
-                    return Ok(reply);
-                }
-                let length = usize::try_from(len).map_err(|_| Errno::ENOMEM)?;
-                let object = raven_rt::sys::memobj_create(length)?;
-                if let Err(error) = fill_cache_object(object, target, &key, length) {
-                    let _ = raven_rt::sys::handle_close(object);
-                    return Err(error.into());
-                }
-                if let Some(previous) = self.cache.insert(key, object.0) {
-                    let _ = raven_rt::sys::handle_close(Handle(previous));
-                }
-                let duplicate = raven_rt::sys::handle_dup(object, rights)?;
-                let mut reply = CallReply::new(0);
-                if let Err(error) = reply.attach(duplicate, rights.bits()) {
-                    let _ = raven_rt::sys::handle_close(duplicate);
-                    return Err(error.into());
-                }
-                return Ok(reply);
-            }
             if shared && let Some(object) = self.pagers.shared(&key) {
                 // A pager first created from a read-only open has a read-only backing. A later
                 // writable open authorizes writeback, so its target replaces that duplicate
@@ -1230,35 +1197,6 @@ mod program {
     /// The object is mapped into vfsd only long enough to copy the file bytes; the client then maps
     /// the object itself, so no per-page pager request is needed for this range.
     #[allow(dead_code)]
-    fn fill_cache_object(
-        object: Handle,
-        target: Handle,
-        key: &PagerKey,
-        len: usize,
-    ) -> Result<(), Errno> {
-        let address = raven_rt::sys::map_object(object, 0, len, prot::READ | prot::WRITE, true)?;
-        let result = (|| -> Result<(), Errno> {
-            let mut chunk = vec![0u8; 64 * 1024];
-            let mut filled = 0usize;
-            while filled < len {
-                let want = (len - filled).min(chunk.len());
-                let read = Client::new().pread(
-                    target,
-                    key.offset
-                        .saturating_add(u64::try_from(filled).unwrap_or(0)),
-                    &mut chunk[..want],
-                )?;
-                if read == 0 {
-                    break;
-                }
-                raven_rt::sys::copy_to_mapping(address.saturating_add(filled), &chunk[..read]);
-                filled = filled.saturating_add(read);
-            }
-            Ok(())
-        })();
-        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, len);
-        result
-    }
 
     fn copy_read(
         client: &Client,
@@ -1793,9 +1731,6 @@ mod program {
                 return Err(Errno::EINVAL.into());
             }
             let target = self.opens.get(file).ok_or(Errno::EBADF)?.file.target;
-            if let Ok(stat) = Client::new().fstat(target) {
-                self.retire_cache(stat.ino);
-            }
             Ok(copy_write(&Client::new(), target, None, buffer)?)
         }
 
@@ -2004,14 +1939,6 @@ mod program {
             for region in self.pagers.retire_identity(ino) {
                 let _ = Client::new().close(Handle(region.target));
                 let _ = raven_rt::sys::handle_close(Handle(region.object));
-            }
-            self.retire_cache(ino);
-        }
-
-        /// Drop the prefetched read-only objects for one backing inode.
-        fn retire_cache(&mut self, ino: u64) {
-            for object in self.cache.retire_ino(ino) {
-                let _ = raven_rt::sys::handle_close(Handle(object));
             }
         }
 
