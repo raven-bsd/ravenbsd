@@ -1154,6 +1154,12 @@ mod program {
         }
         raven_rt::println!("vfsd: maps/admit provider-error ok");
 
+        // Every negative grant and terminal child above must leave the pager table at the
+        // exact baseline before the positive identity rows begin.
+        let refs_root = open(client, "file:/", READ)?;
+        let _ = call_lstat(client, refs_root, b"__refs__");
+        let _ = client.close(refs_root);
+
         raven_rt::println!("vfsd: maps/admit ok");
         Ok(())
     }
