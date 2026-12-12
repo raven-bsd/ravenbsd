@@ -88,6 +88,16 @@ impl PagerTable {
         self.regions.get(&object).map(|(region, _)| *region)
     }
 
+    /// Live pager regions (lifetime baseline).
+    pub(crate) fn live(&self) -> usize {
+        self.regions.len()
+    }
+
+    /// Live shared backing identities (lifetime baseline).
+    pub(crate) fn live_shared(&self) -> usize {
+        self.shared.len()
+    }
+
     /// The shared pager object already serving `key`.
     pub(crate) fn shared(&self, key: &PagerKey) -> Option<u32> {
         self.shared.get(key).copied()

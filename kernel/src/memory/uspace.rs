@@ -37,7 +37,6 @@ use crate::process::handle::MemObject;
 use spin::Mutex;
 
 /// A memory-object mapping kept alongside the VMA tree for frame ownership.
-#[derive(Clone)]
 pub struct ObjectMapping {
     /// Mapping identity inside this address space; survives splits, replaced on a new map.
     pub id: u64,
@@ -941,6 +940,7 @@ impl UserAddressSpace {
             let _ = self.vmas.remove(vaddr, len);
             return Err(error);
         }
+        object.add_client_ref();
         self.objects.push(ObjectMapping {
             id: next_mapping_id(),
             start: vaddr,
@@ -1002,6 +1002,7 @@ impl UserAddressSpace {
             }
         }
         self.remove_object_range(start, len);
+        object.add_client_ref();
         self.objects.push(ObjectMapping {
             id: next_mapping_id(),
             start,
@@ -2645,22 +2646,23 @@ impl UserAddressSpace {
         ) else {
             return false;
         };
-        let left = (first_mapping.start < start).then(|| ObjectMapping {
-            len: start.saturating_sub(first_mapping.start),
-            ..first_mapping.clone()
+        let left = (first_mapping.start < start).then(|| {
+            let mut left = first_mapping.clone();
+            left.len = start.saturating_sub(first_mapping.start);
+            left
         });
-        let right =
-            (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| ObjectMapping {
-                start: end,
-                len: last_mapping
-                    .start
-                    .saturating_add(last_mapping.len)
-                    .saturating_sub(end),
-                offset: last_mapping
-                    .offset
-                    .saturating_add(end.saturating_sub(last_mapping.start)),
-                ..last_mapping.clone()
-            });
+        let right = (last_mapping.start.saturating_add(last_mapping.len) > end).then(|| {
+            let mut right = last_mapping.clone();
+            right.start = end;
+            right.len = last_mapping
+                .start
+                .saturating_add(last_mapping.len)
+                .saturating_sub(end);
+            right.offset = last_mapping
+                .offset
+                .saturating_add(end.saturating_sub(last_mapping.start));
+            right
+        });
         self.objects
             .splice(first..last, [left, right].into_iter().flatten());
         true
@@ -2806,6 +2808,26 @@ impl Drop for UserAddressSpace {
 impl ObjectMapping {
     fn contains(&self, address: u64) -> bool {
         address >= self.start && address < self.start.saturating_add(self.len)
+    }
+}
+
+impl Clone for ObjectMapping {
+    fn clone(&self) -> Self {
+        self.object.add_client_ref();
+        Self {
+            id: self.id,
+            start: self.start,
+            len: self.len,
+            offset: self.offset,
+            object: Arc::clone(&self.object),
+            shared: self.shared,
+        }
+    }
+}
+
+impl Drop for ObjectMapping {
+    fn drop(&mut self) {
+        self.object.remove_client_ref();
     }
 }
 

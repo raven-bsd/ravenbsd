@@ -378,6 +378,10 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     if number == raven_abi::syscall::DMA_SYNC {
         return crate::driver::dma_sync(frame);
     }
+    // R06: raw 0x100 pager release descriptor (reserved `0x100..` pager range).
+    if number == memory_ctl::PAGER_DESCRIBE {
+        return memory_ctl::pager_describe(frame);
+    }
     match Syscall::from_usize(number) {
         // EXIT is process-wide: every thread of the process terminates.
         Some(Syscall::EXIT) => {

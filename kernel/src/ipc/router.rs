@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
 use raven_pager::PagerPacket;
+use raven_pager::managed::{MANAGED_SIZE, ManagedPacket};
 use raven_usercopy::UserSlice;
 use spin::Mutex;
 
@@ -152,6 +153,13 @@ struct ServerCloseNotices {
 /// backlog is never scanned, and an unrelated server's latency is not coupled to it. The entry
 /// keeps the owning `Arc<Process>` so a notice outlives the client but never the server.
 static CLOSE_NOTICES: Mutex<BTreeMap<u64, ServerCloseNotices>> = Mutex::new(BTreeMap::new());
+
+/// Deferred managed `FileRelease` packets owned by one provider, in creation order.
+///
+/// A pager object drops its last client handle or mapping in unmap/close/process-teardown
+/// context, including a retiring thread. The release is queued here and delivered to the
+/// provider by its next `RECV`, so the drop never builds a request or waits for the provider.
+static PAGER_RELEASES: Mutex<BTreeMap<u64, VecDeque<ManagedPacket>>> = Mutex::new(BTreeMap::new());
 
 /// Close requests one `RECV` may add to its own server queue.
 ///
@@ -972,9 +980,11 @@ pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result
         return Err(Errno::EINVAL);
     }
     loop {
-        // Last-close notifications can be produced by a drop in the deep SEND path; submit them
-        // here, where the stack is shallow, before looking for the next request.
+        // Last-close and pager-release notifications can be produced by a drop in the deep SEND
+        // or unmap path; submit them here, where the stack is shallow, before looking for the
+        // next request.
         drain_close_notices(caller);
+        drain_pager_releases(caller);
         let request = {
             let mut queue = caller.scheme_queue.lock();
             queue.pop_front()
@@ -1187,6 +1197,15 @@ fn install_attachments(
                 failure = Some(Errno::EPROTO);
                 break;
             };
+            let tracked = match &object {
+                Object::Memory(memory)
+                    if memory.has_release() && !memory.is_pager(&request.client) =>
+                {
+                    memory.add_client_ref();
+                    Some(Arc::clone(memory))
+                }
+                _ => None,
+            };
             match client.insert_derived(
                 object,
                 attachment_rights(rights, attachment.rights_mask),
@@ -1204,6 +1223,9 @@ fn install_attachments(
                     }
                 }
                 Err(error) => {
+                    if let Some(memory) = tracked {
+                        memory.remove_client_ref();
+                    }
                     failure = Some(error);
                     break;
                 }
@@ -1525,6 +1547,67 @@ pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u3
     crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
 }
 
+/// Queue one managed `FileRelease` for `server`.
+///
+/// The kernel pager object calls this at its last client handle/mapping. A drop can run inside
+/// unmap, close or process teardown, so the packet is queued and the provider submits it from
+/// `recv` on a shallow stack.
+pub(crate) fn defer_pager_release(server: &Arc<Process>, packet: ManagedPacket) {
+    if !registry::owner_running(server) {
+        return;
+    }
+    {
+        let mut queues = PAGER_RELEASES.lock();
+        queues.entry(server.id).or_default().push_back(packet);
+    }
+    server.scheme_waiters.wake_all();
+    crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
+}
+
+/// Submit queued managed releases for the receiving provider, bounded by its queue room.
+fn drain_pager_releases(server: &Arc<Process>) {
+    let room = MAX_CLOSE_QUEUE.saturating_sub(server.scheme_queue.lock().len());
+    let mut submitted = 0usize;
+    while submitted < room {
+        let packet = {
+            let mut queues = PAGER_RELEASES.lock();
+            let Some(queue) = queues.get_mut(&server.id) else {
+                break;
+            };
+            let packet = queue.pop_front();
+            if queue.is_empty() {
+                queues.remove(&server.id);
+            }
+            packet
+        };
+        let Some(packet) = packet else {
+            break;
+        };
+        let mut bytes = [0u8; MANAGED_SIZE];
+        if packet.encode(&mut bytes).is_err() {
+            continue;
+        }
+        let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), 0);
+        scheme.data_len = MANAGED_SIZE as u32;
+        scheme.data[..MANAGED_SIZE].copy_from_slice(&bytes);
+        let request = PendingRequest::new(
+            Arc::clone(server),
+            Arc::clone(server),
+            None,
+            Opcode::Call,
+            scheme,
+            RequestBuffers::default(),
+        );
+        if submit_close(&request).is_err() {
+            // A transient refusal must not lose the release; put it back at the front.
+            let mut queues = PAGER_RELEASES.lock();
+            queues.entry(server.id).or_default().push_front(packet);
+            break;
+        }
+        submitted = submitted.saturating_add(1);
+    }
+}
+
 /// Withdraw an undelivered DUP notification from the server queue (client exit).
 ///
 /// Returns true when the notification was still queued and was removed. A delivered DUP stays
@@ -1613,6 +1696,7 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
     }
     queues.remove(&process.id);
     drop(queues);
+    PAGER_RELEASES.lock().remove(&process.id);
     if trace && dropped > 0 {
         let (queued, dead_clients, dead_servers) = close_notice_stats();
         crate::kprintln!(

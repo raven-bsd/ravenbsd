@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF04 maps/lifetime: 512 distinct open/map/fault/fd-close/unmap cycles exceed the old
+# 256-description cap; the first fault after the source fd closes still resolves; a split
+# mapping keeps its second page after the first is unmapped; and the provider pager table is
+# exactly empty after the last client reference. The final `s17` line is the kernel pager-object
+# baseline, so a leaked lease or object fails the case.
+name = "maps-lifetime"
+arch = "x86_64"
+profile = "vfsd-test"
+timeout_secs = 600
+pre = ["sh userland/servers/vfsd-probe/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1 s17-pagecheck"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfsd: pagers live=0 shared=0$'
+
+[[expect]]
+regex = '^vfsd: maps/lifetime cycles=512 late=1 split=1 ok$'
+
+[[expect]]
+regex = '^vfsd: probe ok$'
+
+[[expect]]
+regex = '^s17: exit /init pager_objects=0$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfsd: fail'

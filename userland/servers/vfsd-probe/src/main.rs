@@ -474,7 +474,21 @@ mod program {
         let _ = client.close(sub);
         raven_rt::println!("vfsd: restricted-root ok");
 
-        // Credential fixture, created as root inside the jail.
+        // Credential fixture, created as root inside the jail. The lifetime files are created
+        // here, before the credential switch, so the later non-root probe can read them.
+        let lifetime_root = open(&client, "file:/", READ)?;
+        write_file(&client, "file:/lifetime", b"lifetime")?;
+        {
+            let mut content = Vec::new();
+            content.resize(2usize.saturating_mul(4096), 0x5a);
+            for (index, byte) in content.iter_mut().enumerate() {
+                *byte = u8::try_from(index % 251).unwrap_or(0);
+            }
+            write_file(&client, "file:/lifetime-split", &content)?;
+        }
+        set_path_mode(&client, lifetime_root, b"/lifetime", 0o644)?;
+        set_path_mode(&client, lifetime_root, b"/lifetime-split", 0o644)?;
+        let _ = client.close(lifetime_root);
         write_file(&client, "file:/cred-root", b"root")?;
         write_file(&client, "file:/cred-own", b"own")?;
         write_file(&client, "file:/cred-target", b"target")?;
@@ -874,6 +888,7 @@ mod program {
         let _ = client.close(root);
         raven_rt::println!("vfsd: names/credentials ok");
         maps_attach(&client)?;
+        maps_lifetime(&client)?;
         Ok(())
     }
 
@@ -936,6 +951,81 @@ mod program {
         let _ = raven_rt::sys::handle_close(object);
         let _ = client.close(writable);
         raven_rt::println!("vfsd: maps/attach ok");
+        Ok(())
+    }
+
+    /// VF04 `maps/lifetime`: the pager lease survives the source close and every surviving
+    /// mapping, then retires exactly once at the last client reference.
+    ///
+    /// The 512-cycle loop exercises more distinct pager objects than the old 256-description
+    /// cap. The split row keeps page 1 mapped after page 0 is unmapped, and the refs row runs
+    /// only after every client handle/mapping is gone so `pagers=0` is a real baseline.
+    fn maps_lifetime(client: &Client) -> Result<(), String> {
+        const PAGE: usize = 4096;
+        const CYCLES: usize = 512;
+        let path = "file:/lifetime";
+        let mut word = [0u8; 8];
+        let mut cycle = 0usize;
+        while cycle < CYCLES {
+            let file = open(client, path, READ)?;
+            let (object, _rights) = mmap_attach(client, file, PAGE as u64, false)?;
+            let _ = client.close(file);
+            let address = raven_rt::sys::map_object(object, 0, PAGE, prot::READ, false)
+                .map_err(|error| alloc::format!("lifetime map: {}", error.description()))?;
+            raven_rt::sys::copy_from_mapping(address, &mut word);
+            if &word != b"lifetime" {
+                return Err(alloc::format!("lifetime bytes at cycle {cycle}"));
+            }
+            if raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE).is_err() {
+                return Err(alloc::format!("lifetime unmap at cycle {cycle}"));
+            }
+            let _ = raven_rt::sys::handle_close(object);
+            cycle = cycle.saturating_add(1);
+        }
+
+        // Late fault and split: close the source fd before the first fault, keep page 1 mapped
+        // while page 0 is unmapped, and fault page 1 again from the surviving mapping.
+        let split = "file:/lifetime-split";
+        let mut content = Vec::new();
+        content.resize(2usize.saturating_mul(PAGE), 0x5a);
+        for (index, byte) in content.iter_mut().enumerate() {
+            *byte = u8::try_from(index % 251).unwrap_or(0);
+        }
+        let file = open(client, split, READ)?;
+        let (object, _rights) = mmap_attach(client, file, 2u64.saturating_mul(PAGE as u64), false)?;
+        let _ = client.close(file);
+        let address =
+            raven_rt::sys::map_object(object, 0, 2usize.saturating_mul(PAGE), prot::READ, false)
+                .map_err(|error| alloc::format!("split map: {}", error.description()))?;
+        let second = address
+            .checked_add(PAGE)
+            .ok_or_else(|| "split address overflow".to_string())?;
+        raven_rt::sys::copy_from_mapping(address, &mut word);
+        if word[0] != content[0] {
+            return Err("split first page bytes".to_string());
+        }
+        raven_rt::sys::copy_from_mapping(second, &mut word);
+        if word[0] != content[PAGE] {
+            return Err("split second page bytes".to_string());
+        }
+        if raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE).is_err() {
+            return Err("split first unmap".to_string());
+        }
+        raven_rt::sys::copy_from_mapping(second, &mut word);
+        if word[0] != content[PAGE] {
+            return Err("split survivor bytes".to_string());
+        }
+        if raven_rt::sys::unmap(Handle::SELF_PROC, second, PAGE).is_err() {
+            return Err("split second unmap".to_string());
+        }
+        let _ = raven_rt::sys::handle_close(object);
+
+        // The refs call is processed after every queued release; its line is the exact
+        // provider baseline the qtest checks. The jail root is readable by the current user.
+        let refs_root = open(client, "file:/", READ)?;
+        let _ = call_lstat(client, refs_root, b"__refs__");
+        let _ = client.close(refs_root);
+        raven_rt::println!("vfsd: maps/lifetime cycles={CYCLES} late=1 split=1 ok");
         Ok(())
     }
 

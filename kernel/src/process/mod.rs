@@ -4371,10 +4371,27 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     // A dead process can no longer call syscalls: drop its handle table so DMA buffers and
     // every other object release their resources even while a last reference to the process
     // survives elsewhere (for example on the abandoned stack of its dead thread). Object drops
-    // can wake waiters and take the scheduler lock, so mask interrupts for this section.
+    // can wake waiters and take the scheduler lock, so mask interrupts for this section. Pager
+    // client handles still open at exit retire here, before the table is replaced.
+    let pager_handles = {
+        let table = process.handles.lock();
+        let mut handles = Vec::new();
+        table.for_each_live(|_, object, _, _| {
+            if let Object::Memory(memory) = object
+                && memory.has_release()
+                && !memory.is_pager(process)
+            {
+                handles.push(Arc::clone(memory));
+            }
+        });
+        handles
+    };
     {
         let _irq = crate::sync::critical();
         *process.handles.lock() = HandleTable::new();
+    }
+    for memory in pager_handles {
+        memory.remove_client_ref();
     }
     // S69 cleanup evidence: every kernel-owned resource count plus the process-local waiter and
     // request queues after the table was replaced.  The line is gated to fixture command names so

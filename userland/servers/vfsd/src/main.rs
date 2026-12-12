@@ -229,6 +229,11 @@ mod program {
                 self.lease_released,
                 self.refs_acquired.saturating_sub(self.refs_released)
             );
+            println!(
+                "vfsd: pagers live={} shared={}",
+                self.pagers.live(),
+                self.pagers.live_shared()
+            );
         }
 
         /// Open a path under the process's pinned root anchor.
@@ -689,7 +694,7 @@ mod program {
                     return Err(error.into());
                 }
             };
-            self.pagers.insert(
+            let lease = self.pagers.insert(
                 PagerRegion {
                     object: object.0,
                     target: backing.0,
@@ -698,6 +703,20 @@ mod program {
                 },
                 shared,
             );
+            let release = raven_rt::sys::PagerRelease {
+                provider: key.provider,
+                ino: key.ino,
+                incarnation: lease.get(),
+                backing: lease.get(),
+                seq: 0,
+                token: lease.get(),
+            };
+            if let Err(error) = raven_rt::sys::pager_describe(object, &release) {
+                let _ = self.pagers.release_lease(lease);
+                let _ = Client::new().close(Handle(backing.0));
+                let _ = raven_rt::sys::handle_close(object);
+                return Err(error.into());
+            }
             let mut reply = CallReply::new(0);
             reply.attach(object, crate::pager::mmap_object_rights(writable).bits())?;
             Ok(reply)
@@ -2100,6 +2119,10 @@ mod program {
             };
             let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
             match decoded.call {
+                Call::Lstat { path } if path == b"__refs__" || path == b"/__refs__" => {
+                    self.dump_refs();
+                    Err(Errno::EINVAL.into())
+                }
                 Call::Mount { path, scheme } => {
                     if !creds.is_root() {
                         return Err(Errno::EPERM.into());

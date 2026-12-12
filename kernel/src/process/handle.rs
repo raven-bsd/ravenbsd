@@ -5,10 +5,13 @@
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Rights;
 use raven_handles::{HandleTable, LineageNode};
+use raven_pager::backing::{FileKey, LeaseToken, ProviderId};
+use raven_pager::managed::ManagedPacket;
 use spin::Mutex;
 
 #[cfg(target_arch = "aarch64")]
@@ -43,6 +46,27 @@ pub struct PagerEndpoint {
 /// Plain frame storage of one memory object.
 ///
 /// An ordinary object is eager: every page owns a resident frame, so the store is a dense array.
+/// The exact provider lease a pager-backed object must release at its last client reference.
+///
+/// The kernel copies this descriptor from the pager after `MEMOBJ_CREATE(PAGER)`; it is the
+/// only authority for the deferred managed `FileRelease`. A zero provider, incarnation, backing
+/// or token is invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagerRelease {
+    /// Registered provider instance.
+    pub provider: u64,
+    /// Provider-local inode.
+    pub ino: u64,
+    /// Nonzero incarnation.
+    pub incarnation: u64,
+    /// Live backing identity.
+    pub backing: u64,
+    /// Published content sequence.
+    pub seq: u64,
+    /// Exact lease token.
+    pub token: u64,
+}
+
 /// A pager-backed object is lazy: only a page the pager has supplied has a frame, so the store
 /// holds just those pages. This is the resident-frame half of the NetBSD `uvm_pagelookup`
 /// seam (`sys/uvm/uvm_page.c`): a page the pager never populated has no entry.
@@ -197,6 +221,10 @@ pub struct MemObject {
     waiters: crate::sched::wait::WaitQueue,
     pager: Option<PagerEndpoint>,
     pager_handle: core::sync::atomic::AtomicU32,
+    /// Provider lease released at the last client handle/mapping.
+    release: Mutex<Option<PagerRelease>>,
+    /// Live client handles plus mappings; the pager's own handle is not counted.
+    client_refs: AtomicU32,
 }
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
@@ -216,6 +244,8 @@ impl MemObject {
             waiters: crate::sched::wait::WaitQueue::new(),
             pager: None,
             pager_handle: core::sync::atomic::AtomicU32::new(0),
+            release: Mutex::new(None),
+            client_refs: AtomicU32::new(0),
         }))
     }
 
@@ -236,6 +266,8 @@ impl MemObject {
                 process: Arc::downgrade(pager),
             }),
             pager_handle: core::sync::atomic::AtomicU32::new(0),
+            release: Mutex::new(None),
+            client_refs: AtomicU32::new(0),
         }))
     }
 
@@ -267,6 +299,81 @@ impl MemObject {
     pub fn is_pager(&self, process: &Arc<Process>) -> bool {
         self.pager_process()
             .is_some_and(|pager| Arc::ptr_eq(&pager, process))
+    }
+
+    /// Attach the provider lease that must be released at the last client reference.
+    ///
+    /// The descriptor is single-use: a second attach is `EBUSY`, and a zero provider,
+    /// incarnation, backing or token is rejected before any state changes.
+    pub fn set_release(&self, release: PagerRelease) -> Result<(), Errno> {
+        if release.provider == 0
+            || release.incarnation == 0
+            || release.backing == 0
+            || release.token == 0
+        {
+            return Err(Errno::EINVAL);
+        }
+        let mut slot = self.release.lock();
+        if slot.is_some() {
+            return Err(Errno::EBUSY);
+        }
+        *slot = Some(release);
+        Ok(())
+    }
+
+    /// True once the pager attached a release descriptor.
+    pub fn has_release(&self) -> bool {
+        self.release.lock().is_some()
+    }
+
+    /// Account one live client handle or mapping.
+    ///
+    /// The pager's own handle is not a client reference and must not call this.
+    pub fn add_client_ref(&self) {
+        if self.has_release() {
+            self.client_refs.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Retire one client handle or mapping; the last one queues the exact `FileRelease`.
+    pub fn remove_client_ref(&self) {
+        if !self.has_release() {
+            return;
+        }
+        let previous = self.client_refs.fetch_sub(1, Ordering::AcqRel);
+        if previous == 0 {
+            // A teardown path that did not install a count must not wrap the counter.
+            self.client_refs.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        if previous == 1 {
+            self.queue_release();
+        }
+    }
+
+    /// Queue the managed release for the provider's receive loop.
+    ///
+    /// This runs in unmap, close and process-teardown contexts, including a retiring thread, so
+    /// it only builds the packet and queues it under the router's spin lock; it never waits for
+    /// the provider.
+    fn queue_release(&self) {
+        let Some(release) = *self.release.lock() else {
+            return;
+        };
+        let Some(server) = self.pager_process() else {
+            return;
+        };
+        let Some(provider) = ProviderId::new(release.provider) else {
+            return;
+        };
+        let Some(key) = FileKey::new(provider, release.ino, release.incarnation) else {
+            return;
+        };
+        let Some(lease) = LeaseToken::new(release.token) else {
+            return;
+        };
+        let packet = ManagedPacket::release(key, release.backing, lease);
+        crate::ipc::router::defer_pager_release(&server, packet);
     }
 
     /// Allocate page-rounded frames and copy `bytes` into them. Padding stays zeroed.

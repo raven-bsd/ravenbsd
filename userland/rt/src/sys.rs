@@ -1074,6 +1074,43 @@ pub fn memobj_create_pager(len: usize) -> Result<Handle, Errno> {
     handle_from_ret(unsafe { syscall2(Syscall::MEMOBJ_CREATE as usize, len, memobj::PAGER) })
 }
 
+/// Raw pager release-descriptor selector (reserved `0x100..` pager range).
+///
+/// This is not a `raven-abi` `Syscall` variant; the kernel dispatches it before the enum.
+pub const PAGER_DESCRIBE: usize = 0x103;
+
+/// The exact provider lease the kernel releases at a pager object's last client reference.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagerRelease {
+    /// Registered provider instance.
+    pub provider: u64,
+    /// Provider-local inode.
+    pub ino: u64,
+    /// Nonzero incarnation.
+    pub incarnation: u64,
+    /// Live backing identity.
+    pub backing: u64,
+    /// Published content sequence.
+    pub seq: u64,
+    /// Exact lease token.
+    pub token: u64,
+}
+
+/// Attach the release descriptor to a pager object owned by the caller.
+pub fn pager_describe(object: Handle, release: &PagerRelease) -> Result<(), Errno> {
+    // SAFETY: the kernel copies exactly `size_of::<PagerRelease>()` bytes from the live record.
+    checked(unsafe {
+        syscall3(
+            PAGER_DESCRIBE,
+            object.0 as usize,
+            release as *const PagerRelease as usize,
+            core::mem::size_of::<PagerRelease>(),
+        )
+    })
+    .map(|_| ())
+}
+
 /// Supply one page to a pager-backed object owned by the caller.
 pub fn pager_supply(object: Handle, offset: usize, data: &[u8]) -> Result<(), Errno> {
     // SAFETY: PAGER_SUPPLY reads `data.len()` bytes from the valid slice.

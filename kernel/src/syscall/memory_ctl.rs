@@ -57,6 +57,48 @@ impl Drop for AddressSpaceLockProbe {
     }
 }
 
+/// `pager_describe(object: Handle, record: *const PagerRelease, len: usize) -> 0` (raw 0x103).
+///
+/// The pager that created `object` attaches the exact provider lease the kernel must release at
+/// the object's last client handle or mapping. The record is six little-endian `u64` fields:
+/// `provider, ino, incarnation, backing, seq, token`. The selector is in the reserved `0x100..`
+/// pager range, after `PAGER_SUPPLY=0x100`, `FILE_BACKING_CTL=0x101` and `VFS_PATH_CTL=0x102`;
+/// it is not a `raven-abi` variant.
+pub const PAGER_DESCRIBE: usize = 0x103;
+/// Exact `pager_describe` record size.
+pub const PAGER_DESCRIBE_LEN: usize = 48;
+
+pub(crate) fn pager_describe(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
+    let len = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+    if len != PAGER_DESCRIBE_LEN {
+        return Err(Errno::EINVAL);
+    }
+    let mut record = [0u8; PAGER_DESCRIBE_LEN];
+    copy_from_user(&mut record, UserSlice::new(frame.rsi, len as u64)?)?;
+    let mut fields = [0u64; 6];
+    for (field, chunk) in fields.iter_mut().zip(record.chunks_exact(8)) {
+        *field = u64::from_le_bytes(chunk.try_into().map_err(|_| Errno::EINVAL)?);
+    }
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let object = caller.handles.lock().get(handle, Rights::NONE)?.clone();
+    let Object::Memory(memory) = object else {
+        return Err(Errno::EBADF);
+    };
+    if !memory.is_pager(&caller) {
+        return Err(Errno::EPERM);
+    }
+    memory.set_release(crate::process::handle::PagerRelease {
+        provider: fields[0],
+        ino: fields[1],
+        incarnation: fields[2],
+        backing: fields[3],
+        seq: fields[4],
+        token: fields[5],
+    })?;
+    Ok(0)
+}
+
 /// `memobj_create(len, flags) -> Handle`.
 pub fn memobj_create(frame: &SyscallFrame) -> Result<usize, Errno> {
     let len = frame.rdi;
