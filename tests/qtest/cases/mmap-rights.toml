@@ -13,8 +13,8 @@ profile = "base"
 timeout_secs = 240
 pre = ["sh tests/qtest/fixtures/mmap-rights/build.sh"]
 initfs = "build/fixtures/mmap-rights/initfs.img"
-boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = ["-cpu", "max"]
+boot_cmdline = "console=ttyS0 test-exit=1 s18-vf16-fail"
+qemu_extra = ["-cpu", "max", "-smp", "2"]
 expect_exit = "success"
 
 [[expect]]
@@ -27,7 +27,22 @@ regex = '^mmap-rights: shared-write-readonly-denied ok$'
 regex = '^mmap-rights: private-write-readonly-allowed ok$'
 
 [[expect]]
+regex = '^mmap-rights: fixed-file-prepare-preserved ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-install-preserved ok$'
+
+[[expect]]
 regex = '^mmap-rights: fixed-file-replace ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-reader ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-invalid-denied ok$'
+
+[[expect]]
+regex = '^mmap-rights: fixed-file-limit-denied ok$'
 
 [[expect]]
 regex = '^mmap-rights: shared-readonly-protect-denied ok$'
