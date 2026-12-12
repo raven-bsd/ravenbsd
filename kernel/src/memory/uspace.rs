@@ -1574,14 +1574,20 @@ impl UserAddressSpace {
                 .map_or((MapInherit::Inherit, InheritIdentity::default()), |range| {
                     (range.mode, range.identity)
                 });
+            let relative = segment_start
+                .checked_sub(mapping.start)
+                .ok_or(Errno::EINVAL)?;
             let offset = mapping
                 .offset
-                .checked_add(segment_start - mapping.start)
+                .checked_add(relative)
                 .ok_or(Errno::EOVERFLOW)?;
+            let segment_len = segment_end
+                .checked_sub(segment_start)
+                .ok_or(Errno::EINVAL)?;
             saved.push(SavedFileMapping {
                 id: mapping.id,
                 start: segment_start,
-                len: segment_end - segment_start,
+                len: segment_len,
                 offset,
                 prot: vma.prot(),
                 max_prot: vma.max_prot(),
@@ -1616,7 +1622,7 @@ impl UserAddressSpace {
             match self.unmap(segment.start, segment.len) {
                 Ok(work) => deferred.push(work),
                 Err(error) => {
-                    self.restore_file_mappings(&saved[..index]);
+                    self.restore_file_mappings(saved.get(..index).unwrap_or(&[]));
                     for work in deferred {
                         let _ = work.flush_without_release();
                     }
