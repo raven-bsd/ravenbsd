@@ -517,7 +517,21 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
         // PageOut requests below. Collection also revokes write access on every alias.
         let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
-        let deferred = address_space.unmap(addr, len)?;
+        // Hold one client reference across the deferred PageOut. The mapping's ObjectMapping
+        // drop otherwise queues the provider release before the writeback request reaches the
+        // pager, so the provider can retire the backing and reject the PageOut.
+        for (object, _) in &dirty {
+            object.add_client_ref();
+        }
+        let deferred = match address_space.unmap(addr, len) {
+            Ok(deferred) => deferred,
+            Err(error) => {
+                for (object, _) in &dirty {
+                    object.remove_client_ref();
+                }
+                return Err(error);
+            }
+        };
         (dirty, flush, covered, shared_range, deferred, root, end)
     };
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
@@ -567,8 +581,13 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     if let Some((object, start, end)) = shared_range {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
     }
-    // C18: the address-space lock is released before the pager IPC wait.
-    writeback_batches(&caller, &dirty, "unmap")?;
+    // C18: the address-space lock is released before the pager IPC wait. The extra client
+    // references keep the provider lease live until every PageOut of this unmap is terminal.
+    let writeback = writeback_batches(&caller, &dirty, "unmap");
+    for (object, _) in &dirty {
+        object.remove_client_ref();
+    }
+    writeback?;
     // The mapping is gone, but an unconfirmed revocation must not be reported as success.
     crate::memory::protect_complete::unmap_result(completed)?;
     if !alias_completed {
