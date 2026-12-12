@@ -441,6 +441,7 @@ mod program {
             .map_err(|error| alloc::format!("mkdir slow: {}", error.description()))?;
         raven_rt::fs::mount("/tmp/slow", "slowfs:")
             .map_err(|error| alloc::format!("mount slowfs: {}", error.description()))?;
+        maps_identity(&client)?;
         maps_lifetime_slow(&client, &initfs)?;
         raven_rt::fs::mkdir("/tmp/jail", 0o755)
             .map_err(|error| alloc::format!("mkdir jail: {}", error.description()))?;
@@ -964,6 +965,245 @@ mod program {
         Ok(())
     }
 
+    /// VF05 `maps/identity`: one page identity per live file, no alias across provider
+    /// instances or inode incarnations.
+    fn maps_identity(client: &Client) -> Result<(), String> {
+        const PAGE: usize = 4096;
+
+        // Two provider instances. The provider-local inode in both is 7 and the requested
+        // window is the same, but the bytes are distinct: a key without the provider instance
+        // would resolve the second file to the first backing.
+        raven_rt::fs::mkdir("/tmp/slowb", 0o755)
+            .map_err(|error| alloc::format!("mkdir slowb: {}", error.description()))?;
+        raven_rt::fs::mount("/tmp/slowb", "slowfs-b:")
+            .map_err(|error| alloc::format!("mount slowfs-b: {}", error.description()))?;
+        let first = open(client, "file:/tmp/slow/id", READ)?;
+        let (first_object, _) = mmap_attach_at(client, first, 0, PAGE as u64, false)?;
+        let second = open(client, "file:/tmp/slowb/id", READ)?;
+        let (second_object, _) = mmap_attach_at(client, second, 0, PAGE as u64, false)?;
+        let first_map = raven_rt::sys::map_object(first_object, 0, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("identity first map: {}", error.description()))?;
+        let second_map = raven_rt::sys::map_object(second_object, 0, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("identity second map: {}", error.description()))?;
+        expect_byte(first_map, 0xa1, "provider-instance first sentinel")?;
+        expect_byte(second_map, 0xb2, "provider-instance second sentinel")?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, first_map, PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, second_map, PAGE);
+        let _ = raven_rt::sys::handle_close(first_object);
+        let _ = raven_rt::sys::handle_close(second_object);
+        let _ = client.close(first);
+        let _ = client.close(second);
+
+        // Whole-file and one-page windows of one live file share one object and one page.
+        let overlap = open(client, "file:/tmp/slow/overlap", READ)?;
+        let (whole, _) = mmap_attach_at(client, overlap, 0, 3 * PAGE as u64, false)?;
+        let (slice, _) = mmap_attach_at(client, overlap, PAGE as u64, 2 * PAGE as u64, false)?;
+        let whole_map = raven_rt::sys::map_object(whole, 0, 3 * PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("whole-file map: {}", error.description()))?;
+        let slice_map = raven_rt::sys::map_object(slice, PAGE, 2 * PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("one-page map: {}", error.description()))?;
+        expect_byte(
+            whole_map + PAGE,
+            0x41,
+            "whole-file overlap page one sentinel",
+        )?;
+        expect_byte(slice_map, 0x41, "one-page overlap page one sentinel")?;
+        expect_byte(
+            whole_map + 2 * PAGE,
+            0x42,
+            "whole-file overlap page two sentinel",
+        )?;
+        expect_byte(slice_map + PAGE, 0x42, "one-page overlap page two sentinel")?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, whole_map, 3 * PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, slice_map, 2 * PAGE);
+        let _ = raven_rt::sys::handle_close(whole);
+        let _ = raven_rt::sys::handle_close(slice);
+        let _ = client.close(overlap);
+
+        // A page above 1 GiB on a sparse file is an absolute file page, not a window-relative
+        // page zero. The object is sparse; no gigabyte is allocated before the fault.
+        let sparse = open(client, "file:/tmp/slow/sparse", READ)?;
+        let sparse_offset = 1usize << 30;
+        let (sparse_object, _) =
+            mmap_attach_at(client, sparse, sparse_offset as u64, PAGE as u64, false)?;
+        let sparse_map =
+            raven_rt::sys::map_object(sparse_object, sparse_offset, PAGE, prot::READ, false)
+                .map_err(|error| alloc::format!("sparse map: {}", error.description()))?;
+        expect_byte(sparse_map, 0x5a, "sparse page above 1 GiB")?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, sparse_map, PAGE);
+        let _ = raven_rt::sys::handle_close(sparse_object);
+        let _ = client.close(sparse);
+
+        // The same inode under a new incarnation is a new backing. `reuse-a` and `reuse-b`
+        // report ino 11 with provider references 6 and 7; an ino-only key would alias them.
+        let old = open(client, "file:/tmp/slow/reuse-a", READ)?;
+        let (old_object, _) = mmap_attach_at(client, old, 0, PAGE as u64, false)?;
+        let new = open(client, "file:/tmp/slow/reuse-b", READ)?;
+        let (new_object, _) = mmap_attach_at(client, new, 0, PAGE as u64, false)?;
+        let old_map = raven_rt::sys::map_object(old_object, 0, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("old-incarnation map: {}", error.description()))?;
+        let new_map = raven_rt::sys::map_object(new_object, 0, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("new-incarnation map: {}", error.description()))?;
+        expect_byte(old_map, 0x6a, "old incarnations bytes")?;
+        expect_byte(new_map, 0x7b, "new incarnation bytes")?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, old_map, PAGE);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, new_map, PAGE);
+        let _ = raven_rt::sys::handle_close(old_object);
+        let _ = raven_rt::sys::handle_close(new_object);
+        let _ = client.close(old);
+        let _ = client.close(new);
+
+        // Shared store across overlapping windows of one writable file: a store through the
+        // whole-file window is visible through the one-page window. The private COW write stays
+        // private to its own page.
+        let mut content = alloc::vec![0u8; 2 * PAGE];
+        content[..PAGE].fill(0x11);
+        content[PAGE..].fill(0x22);
+        write_file(client, "file:/tmp/ident-data", &content)?;
+        let writable = open(client, "file:/tmp/ident-data", READ | WRITE)?;
+        let (shared_object, _) = mmap_attach_at(client, writable, 0, 2 * PAGE as u64, true)?;
+        let shared_map =
+            raven_rt::sys::map_object(shared_object, 0, 2 * PAGE, prot::READ | prot::WRITE, true)
+                .map_err(|error| alloc::format!("shared store map: {}", error.description()))?;
+        let second_window = open(client, "file:/tmp/ident-data", READ | WRITE)?;
+        let (window_object, _) =
+            mmap_attach_at(client, second_window, PAGE as u64, PAGE as u64, true)?;
+        let window_map =
+            raven_rt::sys::map_object(window_object, PAGE, PAGE, prot::READ | prot::WRITE, true)
+                .map_err(|error| alloc::format!("shared window map: {}", error.description()))?;
+        raven_rt::sys::copy_to_mapping(shared_map + PAGE, &[0x99]);
+        expect_byte(window_map, 0x99, "shared store across overlapping windows")?;
+        let cow_file = open(client, "file:/tmp/ident-data", READ)?;
+        let (cow_object, _) = mmap_attach_at(client, cow_file, 0, PAGE as u64, false)?;
+        let cow_map =
+            raven_rt::sys::map_object(cow_object, 0, PAGE, prot::READ | prot::WRITE, false)
+                .map_err(|error| alloc::format!("private COW map: {}", error.description()))?;
+        raven_rt::sys::copy_to_mapping(cow_map, &[0x77]);
+        expect_byte(
+            shared_map,
+            0x11,
+            "private COW stayed private in the shared view",
+        )?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, cow_map, PAGE);
+        let _ = raven_rt::sys::handle_close(cow_object);
+        let _ = client.close(cow_file);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, window_map, PAGE);
+        let _ = raven_rt::sys::handle_close(window_object);
+        let _ = client.close(second_window);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, shared_map, 2 * PAGE);
+        let _ = raven_rt::sys::handle_close(shared_object);
+        let _ = client.close(writable);
+        let _ = raven_rt::fs::unlink("/tmp/ident-data");
+
+        // Hard link and rename keep the same backing: a store through the new name is visible
+        // through the old name and through the renamed name.
+        write_file(client, "file:/tmp/ident-link", &content[..PAGE])?;
+        let directory = open(client, "file:/tmp", READ)?;
+        call_status(
+            client,
+            directory,
+            Call::Link {
+                path: b"ident-link-2",
+                target: b"ident-link",
+            },
+        )
+        .map_err(|error| alloc::format!("hard link: {}", error.description()))?;
+        let linked = open(client, "file:/tmp/ident-link-2", READ | WRITE)?;
+        let (linked_object, _) = mmap_attach_at(client, linked, 0, PAGE as u64, true)?;
+        let linked_map =
+            raven_rt::sys::map_object(linked_object, 0, PAGE, prot::READ | prot::WRITE, true)
+                .map_err(|error| alloc::format!("hard-link map: {}", error.description()))?;
+        raven_rt::sys::copy_to_mapping(linked_map, &[0x66]);
+        let named = open(client, "file:/tmp/ident-link", READ | WRITE)?;
+        let (named_object, _) = mmap_attach_at(client, named, 0, PAGE as u64, true)?;
+        let named_map = raven_rt::sys::map_object(named_object, 0, PAGE, prot::READ, true)
+            .map_err(|error| alloc::format!("hard-link old-name map: {}", error.description()))?;
+        expect_byte(named_map, 0x66, "hard link shares the backing")?;
+        let _ = client.close(named);
+        let _ = raven_rt::sys::handle_close(named_object);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, named_map, PAGE);
+        raven_rt::fs::rename("/tmp/ident-link-2", "/tmp/ident-renamed")
+            .map_err(|error| alloc::format!("identity rename: {}", error.description()))?;
+        let renamed = open(client, "file:/tmp/ident-renamed", READ | WRITE)?;
+        let (renamed_object, _) = mmap_attach_at(client, renamed, 0, PAGE as u64, true)?;
+        let renamed_map = raven_rt::sys::map_object(renamed_object, 0, PAGE, prot::READ, true)
+            .map_err(|error| alloc::format!("renamed map: {}", error.description()))?;
+        expect_byte(renamed_map, 0x66, "rename keeps the backing")?;
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, renamed_map, PAGE);
+        let _ = raven_rt::sys::handle_close(renamed_object);
+        let _ = client.close(renamed);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, linked_map, PAGE);
+        let _ = raven_rt::sys::handle_close(linked_object);
+        let _ = client.close(linked);
+        let _ = client.close(directory);
+        let _ = raven_rt::fs::unlink("/tmp/ident-link");
+        let _ = raven_rt::fs::unlink("/tmp/ident-renamed");
+
+        // A mount over the parent does not retarget an existing grant: the old mapping still
+        // serves the file it was admitted to, while a new open resolves the new mount.
+        raven_rt::fs::mkdir("/tmp/pivot-dir", 0o755)
+            .map_err(|error| alloc::format!("mkdir pivot: {}", error.description()))?;
+        write_file(client, "file:/tmp/pivot-dir/f", b"pivot-old")?;
+        let pivot_file = open(client, "file:/tmp/pivot-dir/f", READ)?;
+        let (pivot_object, _) = mmap_attach_at(client, pivot_file, 0, PAGE as u64, false)?;
+        let pivot_map = raven_rt::sys::map_object(pivot_object, 0, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("pivot map: {}", error.description()))?;
+        raven_rt::fs::mount("/tmp/pivot-dir", "tmpfs:")
+            .map_err(|error| alloc::format!("pivot mount: {}", error.description()))?;
+        let mut word = [0u8; 9];
+        raven_rt::sys::copy_from_mapping(pivot_map, &mut word);
+        if &word != b"pivot-old" {
+            return Err("pivot retargeted an existing grant".to_string());
+        }
+        if client.open("file:/tmp/pivot-dir/f", READ) != Err(Errno::ENOENT) {
+            return Err("pivot did not expose the new mount to a new open".to_string());
+        }
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, pivot_map, PAGE);
+        let _ = raven_rt::sys::handle_close(pivot_object);
+        let _ = client.close(pivot_file);
+        let _ = raven_rt::fs::umount("/tmp/pivot-dir");
+
+        // A fault outside every granted window is rejected by the backing, not served from the
+        // wider object. The child inherits the out-of-grant mapping and dies on the read.
+        let guarded = open(client, "file:/tmp/slow/overlap", READ)?;
+        let (guarded_object, _) = mmap_attach_at(client, guarded, 0, PAGE as u64, false)?;
+        let outside = raven_rt::sys::map_object(guarded_object, PAGE, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("out-of-grant map: {}", error.description()))?;
+        let mut stack = alloc::vec![0u8; 64usize.saturating_mul(1024)];
+        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len());
+        let child = raven_rt::sys::proc_fork(Handle::SELF_PROC)
+            .map_err(|error| alloc::format!("out-of-grant fork: {}", error.description()))?;
+        let thread = raven_rt::sys::thread_create(
+            child,
+            out_of_grant_child as *const () as usize,
+            top,
+            outside,
+        )
+        .map_err(|error| alloc::format!("out-of-grant thread: {}", error.description()))?;
+        let code = raven_rt::sys::proc_wait(child)
+            .map_err(|error| alloc::format!("out-of-grant wait: {}", error.description()))?;
+        let _ = raven_rt::sys::handle_close(thread);
+        let _ = raven_rt::sys::handle_close(child);
+        drop(stack);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, outside, PAGE);
+        let _ = raven_rt::sys::handle_close(guarded_object);
+        let _ = client.close(guarded);
+        if code == 0 {
+            return Err("out-of-grant fault was served".to_string());
+        }
+
+        raven_rt::println!("vfsd: maps/identity ok");
+        Ok(())
+    }
+
+    /// Child for the out-of-grant negative row: a successful read exits 0, which the parent
+    /// treats as a failure. The backing denies the page and the fault terminates the child.
+    extern "C" fn out_of_grant_child(address: usize) -> ! {
+        let mut word = [0u8; 8];
+        raven_rt::sys::copy_from_mapping(address, &mut word);
+        raven_rt::sys::exit(0)
+    }
+
     /// Inherited-mapping child: read the page after the parent has unmapped its own view.
     extern "C" fn lifetime_fork_child(address: usize) -> ! {
         let mut word = [0u8; 8];
@@ -1150,6 +1390,19 @@ mod program {
         Ok(())
     }
 
+    /// Read one byte from a mapping the caller owns.
+    fn expect_byte(address: usize, expected: u8, what: &str) -> Result<(), String> {
+        let mut byte = [0u8; 1];
+        raven_rt::sys::copy_from_mapping(address, &mut byte);
+        if byte[0] != expected {
+            return Err(alloc::format!(
+                "{what}: byte={:#x} expected={expected:#x}",
+                byte[0]
+            ));
+        }
+        Ok(())
+    }
+
     /// Send one `OP_MMAP` and read the installed `[handle, rights]` pair from the reply.
     fn mmap_attach(
         client: &Client,
@@ -1157,8 +1410,19 @@ mod program {
         len: u64,
         shared: bool,
     ) -> Result<(Handle, u32), String> {
+        mmap_attach_at(client, file, 0, len, shared)
+    }
+
+    /// Send one `OP_MMAP` for an absolute file window and read the attached object.
+    fn mmap_attach_at(
+        client: &Client,
+        file: Handle,
+        offset: u64,
+        len: u64,
+        shared: bool,
+    ) -> Result<(Handle, u32), String> {
         let request = CallRequest::new(Call::Mmap {
-            offset: 0,
+            offset,
             len,
             shared,
         });

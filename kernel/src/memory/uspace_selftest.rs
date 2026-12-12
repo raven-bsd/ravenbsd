@@ -22,12 +22,17 @@ use raven_vma::PAGE_SIZE;
 use crate::kprintln;
 use crate::memory::aspace::AddressSpace;
 use crate::memory::uspace::{FaultError, UserAddressSpace};
+use crate::process::handle::MemObject;
 
 /// Test base inside the user range, far below the image, mmap and stack windows.
 const BASE: u64 = 0x0000_0000_2100_0000;
 /// Base of the read-only and absent-page cases.
 const RO_BASE: u64 = 0x0000_0000_2200_0000;
 const ABSENT_BASE: u64 = 0x0000_0000_2300_0000;
+/// Whole-window base for the absolute-page shared-futex identity check.
+const FUTEX_BASE: u64 = 0x0000_0000_2400_0000;
+/// Overlapping one-page alias in the same object, at absolute page one.
+const FUTEX_ALIAS: u64 = 0x0000_0000_2500_0000;
 
 /// Run the address-space selftest; exits QEMU on the first failed step.
 pub fn run() {
@@ -42,7 +47,7 @@ pub fn run() {
         fail(30);
     }
     kprintln!(
-        "selftest: uspace ok stale=retry frame=kept ro-vma=EFAULT absent=EFAULT free={free_after}"
+        "selftest: uspace ok stale=retry frame=kept ro-vma=EFAULT absent=EFAULT futex=absolute free={free_after}"
     );
 }
 
@@ -79,6 +84,70 @@ fn check() -> Result<(), u8> {
     match space.handle_fault(ABSENT_BASE, true) {
         Err(FaultError::Errno(Errno::EFAULT)) => {}
         _ => return Err(12),
+    }
+    futex_identity(&mut space)?;
+    Ok(())
+}
+
+/// Absolute page offset is the shared-futex key, not the window start.
+///
+/// Two mappings of one object overlap on absolute page one. The whole two-page window starts at
+/// object offset zero; the alias maps only page one at its absolute offset. Their futex keys
+/// must be identical `(object, page * PAGE)`. A private alias of the same page must not take a
+/// shared key.
+fn futex_identity(space: &mut UserAddressSpace) -> Result<(), u8> {
+    let readable = (prot::READ | prot::WRITE) as u8;
+    let object = MemObject::new(2).map_err(|_| 20)?;
+    space
+        .map_memobj(
+            FUTEX_BASE,
+            2 * PAGE_SIZE,
+            0,
+            readable,
+            readable,
+            object.clone(),
+            true,
+        )
+        .map_err(|_| 21)?;
+    space
+        .map_memobj(
+            FUTEX_ALIAS,
+            PAGE_SIZE,
+            PAGE_SIZE,
+            readable,
+            readable,
+            object.clone(),
+            true,
+        )
+        .map_err(|_| 22)?;
+    let whole = space
+        .shared_futex_key(FUTEX_BASE + PAGE_SIZE)
+        .map_err(|_| 23)?
+        .ok_or(24)?;
+    let alias = space
+        .shared_futex_key(FUTEX_ALIAS)
+        .map_err(|_| 25)?
+        .ok_or(26)?;
+    if whole != alias {
+        return Err(27);
+    }
+    space
+        .map_memobj(
+            FUTEX_ALIAS + PAGE_SIZE,
+            PAGE_SIZE,
+            PAGE_SIZE,
+            readable,
+            readable,
+            object,
+            false,
+        )
+        .map_err(|_| 28)?;
+    if space
+        .shared_futex_key(FUTEX_ALIAS + PAGE_SIZE)
+        .map_err(|_| 29)?
+        .is_some()
+    {
+        return Err(30);
     }
     Ok(())
 }

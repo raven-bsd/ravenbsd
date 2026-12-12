@@ -23,8 +23,14 @@ use crate::process::{self, Process, handle::MemObject, handle::Object};
 use crate::syscall::SyscallFrame;
 use crate::usercopy::copy_from_user;
 
-/// Largest memory object accepted by `MEMOBJ_CREATE` (1 GiB).
+/// Largest eager memory object accepted by `MEMOBJ_CREATE` (1 GiB).
 const MAX_MEMOBJ_BYTES: u64 = 1 << 30;
+/// Largest paged memory object: absolute file pages through the signed 64-bit range.
+///
+/// The pager page table is sparse (no per-page metadata before first touch), so a managed file
+/// backing is bounded by the signed byte range, not the eager-object limit. The kernel still
+/// charges real user VA and frames at `MAP` and fault time.
+const MAX_PAGER_BYTES: u64 = i64::MAX as u64 + 1;
 /// POSIX `MS_ASYNC`.
 const MS_ASYNC: usize = 1;
 /// POSIX `MS_INVALIDATE`.
@@ -103,15 +109,16 @@ pub(crate) fn pager_describe(frame: &SyscallFrame) -> Result<usize, Errno> {
 pub fn memobj_create(frame: &SyscallFrame) -> Result<usize, Errno> {
     let len = frame.rdi;
     let flags = usize::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
-    if flags & !memobj::PAGER != 0
-        || len == 0
-        || !len.is_multiple_of(PAGE_SIZE)
-        || len > MAX_MEMOBJ_BYTES
-    {
+    let paged = flags & memobj::PAGER != 0;
+    let limit = if paged {
+        MAX_PAGER_BYTES
+    } else {
+        MAX_MEMOBJ_BYTES
+    };
+    if flags & !memobj::PAGER != 0 || len == 0 || !len.is_multiple_of(PAGE_SIZE) || len > limit {
         return Err(Errno::EINVAL);
     }
     let caller = process::current().ok_or(Errno::ESRCH)?;
-    let paged = flags & memobj::PAGER != 0;
     let trace = trace_s927();
     let heap_before = if trace {
         crate::memory::heap::stats().0

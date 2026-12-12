@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF05 maps/identity: one page identity per live file. Equal provider-local inode and window
+# tuples on two provider instances read distinct sentinels; whole-file and one-page windows of
+# one file share the same page at an absolute offset, including a sparse page above 1 GiB; a
+# new provider incarnation for a reused inode is a new backing; shared stores are visible through
+# overlapping shared windows while a private COW write stays private; hard link and rename keep
+# the backing; a mount over the parent does not retarget an old grant; and a fault outside every
+# granted window is denied. The lifetime rows then prove every identity retired.
+name = "maps-identity"
+arch = "x86_64"
+profile = "vfsd-test"
+timeout_secs = 600
+pre = ["sh userland/servers/vfsd-probe/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfsd: maps/identity ok$'
+
+[[expect]]
+regex = '^vfsd: maps/lifetime held=1 joiner=1 fail=1 ok$'
+
+[[expect]]
+regex = '^vfsd: pagers live=0 shared=0$'
+
+[[expect]]
+regex = '^vfsd: probe ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfsd: fail'

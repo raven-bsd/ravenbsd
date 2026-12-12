@@ -13,6 +13,10 @@ fn key(ino: u64, offset: u64) -> PagerKey {
 }
 
 fn key_inc(ino: u64, incarnation: u64, offset: u64) -> PagerKey {
+    key_len_inc(ino, incarnation, offset, 4096)
+}
+
+fn key_len_inc(ino: u64, incarnation: u64, offset: u64, len: u64) -> PagerKey {
     PagerKey {
         file: FileKey::new(
             ProviderId::new(1).expect("nonzero provider"),
@@ -21,17 +25,12 @@ fn key_inc(ino: u64, incarnation: u64, offset: u64) -> PagerKey {
         )
         .expect("nonzero incarnation"),
         offset,
-        len: 4096,
+        len,
     }
 }
 
-fn region(object: u32, target: u32, key: PagerKey) -> PagerRegion {
-    PagerRegion {
-        object,
-        target,
-        key,
-        writable: false,
-    }
+fn insert(pagers: &mut PagerTable, object: u32, target: u32, key: PagerKey) -> LeaseToken {
+    pagers.insert(key, object, target, false, true)
 }
 
 #[test]
@@ -53,7 +52,7 @@ fn read_only_open_never_grants_write_on_the_mapping_object() {
 fn a_writable_open_upgrades_a_read_only_pager_backing() {
     let mut pagers = PagerTable::new();
     let shared = key(42, 0);
-    pagers.insert(region(7, 100, shared), true);
+    insert(&mut pagers, 7, 100, shared);
 
     assert_eq!(
         pagers.upgrade_shared(7, 101),
@@ -75,18 +74,53 @@ fn a_writable_open_upgrades_a_read_only_pager_backing() {
 fn one_backing_identity_shares_one_pager_object() {
     let mut pagers = PagerTable::new();
     let shared = key(42, 0);
-    pagers.insert(region(7, 100, shared), true);
-    pagers.insert(region(8, 101, key(43, 0)), true);
+    insert(&mut pagers, 7, 100, shared);
+    insert(&mut pagers, 8, 101, key(43, 0));
 
     assert_eq!(
-        pagers.shared(&shared),
+        pagers.join(&shared),
         Some(7),
         "a second shared view of one file range resolves to the first pager object"
     );
     assert_eq!(
-        pagers.shared(&key(42, 4096)),
+        pagers.join(&key(42, 4096)),
         Some(7),
         "a different window of the same live file resolves to the same file backing"
+    );
+}
+
+#[test]
+fn overlapping_windows_share_one_object_and_each_grant_is_admitted() {
+    let mut pagers = PagerTable::new();
+    let whole = key_len_inc(42, 1, 0, 8192);
+    insert(&mut pagers, 7, 100, whole);
+
+    assert_eq!(pagers.join(&key(42, 4096)), Some(7));
+    assert_eq!(pagers.join(&key_len_inc(42, 1, 0, 4096)), Some(7));
+    assert_eq!(pagers.join(&key_len_inc(42, 1, 0, 4096)), Some(7));
+    assert_eq!(
+        pagers.shared.get(&key(42, 8192).file),
+        Some(&7),
+        "identity ignores the window"
+    );
+
+    let region = pagers.get(7).expect("one file backing");
+    assert!(
+        region.admits(0, 8192),
+        "the whole-file grant covers the object"
+    );
+    assert!(
+        region.admits(4096, 4096),
+        "the one-page overlap is an admitted window"
+    );
+    assert!(
+        !region.admits(8192, 4096),
+        "a fault outside every granted window is not admitted"
+    );
+    assert_eq!(
+        region.windows.len(),
+        3,
+        "exact duplicate windows are not repeated"
     );
 }
 
@@ -95,13 +129,37 @@ fn a_new_incarnation_of_the_same_inode_is_a_new_backing() {
     let mut pagers = PagerTable::new();
     let old = key_inc(42, 1, 0);
     let reused = key_inc(42, 2, 0);
-    pagers.insert(region(7, 100, old), true);
+    insert(&mut pagers, 7, 100, old);
 
-    assert_eq!(pagers.shared(&old), Some(7));
+    assert_eq!(pagers.join(&old), Some(7));
     assert_eq!(
-        pagers.shared(&reused),
+        pagers.join(&reused),
         None,
         "an inode reused after the old LiveNode retired is a different backing"
+    );
+}
+
+#[test]
+fn the_same_inode_on_two_provider_instances_is_two_backings() {
+    let mut pagers = PagerTable::new();
+    let first = PagerKey {
+        file: FileKey::new(ProviderId::new(1).expect("provider"), 42, 1).expect("file"),
+        offset: 0,
+        len: 4096,
+    };
+    let second = PagerKey {
+        file: FileKey::new(ProviderId::new(2).expect("provider"), 42, 1).expect("file"),
+        offset: 0,
+        len: 4096,
+    };
+    insert(&mut pagers, 7, 100, first);
+    insert(&mut pagers, 8, 101, second);
+
+    assert_eq!(pagers.join(&first), Some(7));
+    assert_eq!(
+        pagers.join(&second),
+        Some(8),
+        "equal inode and window on another provider instance must not alias"
     );
 }
 
@@ -109,22 +167,22 @@ fn a_new_incarnation_of_the_same_inode_is_a_new_backing() {
 fn a_source_close_does_not_retire_the_pager() {
     let mut pagers = PagerTable::new();
     let shared = key(42, 0);
-    pagers.insert(region(7, 100, shared), true);
+    insert(&mut pagers, 7, 100, shared);
 
     let retired = pagers.source_closed(3, 100);
     assert!(
         retired.is_empty(),
         "the mapping owns the backing reference, so close(2) retires no pager"
     );
-    assert_eq!(pagers.get(7), Some(region(7, 100, shared)));
+    assert_eq!(pagers.get(7).expect("region").file, shared.file);
     assert_eq!(pagers.get(8), None);
 }
 
 #[test]
 fn release_lease_retires_only_the_matching_lease() {
     let mut pagers = PagerTable::new();
-    let first = pagers.insert(region(9, 103, key(43, 0)), true);
-    let second = pagers.insert(region(10, 104, key(44, 0)), true);
+    let first = insert(&mut pagers, 9, 103, key(43, 0));
+    let second = insert(&mut pagers, 10, 104, key(44, 0));
     let (region, released) = pagers.release_lease(second).expect("lease");
     assert_eq!(region.object, 10);
     assert_eq!(released, second);
@@ -140,15 +198,15 @@ fn release_lease_retires_only_the_matching_lease() {
 fn release_returns_the_exact_nonzero_lease() {
     let mut pagers = PagerTable::new();
     let first = key(43, 0);
-    let assigned = pagers.insert(region(9, 103, first), true);
-    let other = pagers.insert(region(10, 104, key(44, 0)), true);
+    let assigned = insert(&mut pagers, 9, 103, first);
+    let other = insert(&mut pagers, 10, 104, key(44, 0));
     assert_ne!(assigned.get(), 0);
     assert_ne!(assigned, other);
     let (region, released) = pagers.release(9).expect("region");
     assert_eq!(region.object, 9);
     assert_eq!(released, assigned);
     assert_eq!(pagers.get(9), None);
-    assert_eq!(pagers.shared(&first), None);
+    assert_eq!(pagers.join(&first), None);
     assert_eq!(pagers.release(9), None);
     assert!(pagers.get(10).is_some(), "the other lease survives");
 }
@@ -157,19 +215,37 @@ fn release_returns_the_exact_nonzero_lease() {
 fn truncating_the_backing_object_retires_only_that_identity() {
     let mut pagers = PagerTable::new();
     let first = key(42, 0);
-    pagers.insert(region(7, 100, first), true);
-    pagers.insert(region(8, 101, key(42, 4096)), true);
-    pagers.insert(region(9, 102, key(43, 0)), true);
+    insert(&mut pagers, 7, 100, first);
+    insert(&mut pagers, 8, 101, key(42, 4096));
+    insert(&mut pagers, 9, 102, key(43, 0));
 
-    let retired = pagers.retire_identity(42);
+    let retired = pagers.retire_file(&first.file);
     let objects: Vec<u32> = retired.iter().map(|(region, _)| region.object).collect();
     assert_eq!(objects, vec![7, 8]);
     assert_eq!(pagers.get(7), None);
     assert_eq!(pagers.get(8), None);
-    assert_eq!(pagers.shared(&first), None);
+    assert_eq!(pagers.join(&first), None);
     assert_eq!(
-        pagers.get(9),
-        Some(region(9, 102, key(43, 0))),
+        pagers.get(9).expect("region").file,
+        key(43, 0).file,
         "an unrelated backing object keeps its pager"
+    );
+}
+
+#[test]
+fn truncating_one_incarnation_keeps_a_reused_inode_backing() {
+    let mut pagers = PagerTable::new();
+    let old = key_inc(42, 1, 0);
+    let reused = key_inc(42, 2, 0);
+    insert(&mut pagers, 7, 100, old);
+    insert(&mut pagers, 8, 101, reused);
+
+    let retired = pagers.retire_file(&old.file);
+    assert_eq!(retired.len(), 1);
+    assert_eq!(pagers.get(7), None);
+    assert_eq!(
+        pagers.join(&reused),
+        Some(8),
+        "a shrink of the retired incarnation must not retire the reused inode"
     );
 }

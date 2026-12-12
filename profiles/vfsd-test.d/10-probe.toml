@@ -26,3 +26,7 @@ path = "/etc/services.d/vfsd-probe.toml"
 [[initfs.files]]
 src = "profiles/vfsd-test.d/slowfs.manifest"
 path = "/etc/services.d/slowfs.toml"
+
+[[initfs.files]]
+src = "profiles/vfsd-test.d/slowfs-b.manifest"
+path = "/etc/services.d/slowfs-b.toml"

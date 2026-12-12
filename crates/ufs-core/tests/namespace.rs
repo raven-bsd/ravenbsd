@@ -150,6 +150,8 @@ fn unlink_file_frees_inode() {
     let free_before = ufs.statfs().files_free;
     ufs.unlink(root, b"k59-gone").expect("unlink");
     assert_eq!(ufs.lookup(root, b"k59-gone"), Err(UfsError::NotFound));
+    assert_eq!(ufs.getattr(ino).expect("zero-link inode").nlink, 0);
+    ufs.inactive(ino).expect("inactive");
     assert!(ufs.getattr(ino).is_err());
     assert_eq!(ufs.statfs().files_free, free_before + 1);
     ufs.verify_allocation().expect("verify");
@@ -208,6 +210,7 @@ fn link_and_unlink_keep_link_count() {
     assert_eq!(ufs.getattr(file).expect("attr").nlink, 1);
     ufs.unlink(root, b"k59-b").expect("unlink b");
     assert_eq!(ufs.lookup(root, b"k59-b"), Err(UfsError::NotFound));
+    ufs.inactive(file).expect("inactive");
     assert!(ufs.getattr(file).is_err());
     ufs.verify_allocation().expect("verify");
 }
@@ -351,6 +354,7 @@ fn rename_file_over_file_replaces() {
     assert_eq!(ufs.lookup(root, b"k59-target").expect("lookup"), source);
     assert_eq!(read_all(&mut ufs, source, 6).expect("read"), b"source");
     assert_eq!(ufs.getattr(source).expect("attr").nlink, 1);
+    ufs.inactive(target).expect("inactive target");
     assert!(ufs.getattr(target).is_err());
     ufs.verify_allocation().expect("verify");
 }
@@ -417,6 +421,7 @@ fn rename_directory_over_empty_same_parent() {
     assert_eq!(ufs.lookup(root, b"k59-src-dir"), Err(UfsError::NotFound));
     assert_eq!(ufs.lookup(root, b"k59-target-dir").expect("lookup"), source);
     assert_eq!(ufs.getattr(source).expect("attr").nlink, 2);
+    ufs.inactive(target).expect("inactive target");
     assert!(ufs.getattr(target).is_err());
     assert_eq!(ufs.getattr(root).expect("attr").nlink, parent_links + 1);
     ufs.rmdir(root, b"k59-target-dir").expect("rmdir");
@@ -438,6 +443,7 @@ fn rename_directory_over_empty_across_parents() {
     assert_eq!(ufs.lookup(b, b"target").expect("lookup"), source);
     assert_eq!(ufs.lookup(source, b"..").expect("dotdot"), b);
     assert_eq!(ufs.getattr(root).expect("attr").nlink, root_links);
+    ufs.inactive(target).expect("inactive target");
     assert!(ufs.getattr(target).is_err());
     ufs.rmdir(b, b"target").expect("rmdir");
     ufs.rmdir(root, b"k59-ra").expect("rmdir a");
@@ -599,6 +605,7 @@ fn rename_file_over_symlink_replaces_it() {
         .expect("rename over symlink");
     assert_eq!(ufs.lookup(root, b"k59-r-link").expect("lookup"), file);
     assert_eq!(read_all(&mut ufs, file, 7).expect("read"), b"payload");
+    ufs.inactive(link).expect("inactive link");
     assert!(ufs.getattr(link).is_err());
     ufs.verify_allocation().expect("verify");
 }
@@ -868,6 +875,7 @@ fn unlink_last_link_frees_file_blocks() {
     ufs.unlink(root, b"k59-data-file").expect("unlink first");
     assert!(ufs.statfs().blocks_free < free_before);
     ufs.unlink(root, b"k59-data-alias").expect("unlink last");
+    ufs.inactive(ino).expect("inactive");
     assert_eq!(ufs.statfs().blocks_free, free_before);
     ufs.verify_allocation().expect("verify");
 }
@@ -890,6 +898,7 @@ fn rmdir_indirect_directory_frees_blocks() {
     }
     ufs.unlink(dir, b"base").expect("unlink base");
     ufs.rmdir(root, b"k59-indirect-dir").expect("rmdir");
+    ufs.inactive(dir).expect("inactive");
     assert_eq!(ufs.statfs().blocks_free, free_before);
     ufs.verify_allocation().expect("verify");
 }
@@ -916,6 +925,7 @@ fn rmdir_large_directory_frees_blocks() {
     }
     ufs.unlink(dir, b"base").expect("unlink base");
     ufs.rmdir(root, b"k59-big-rmdir").expect("rmdir large");
+    ufs.inactive(dir).expect("inactive");
     assert_eq!(ufs.statfs().blocks_free, free_before);
     ufs.verify_allocation().expect("verify");
 }
@@ -930,6 +940,8 @@ fn unlink_special_files_from_golden_image() {
     ufs.unlink(root, b"fifo").expect("unlink fifo");
     assert_eq!(ufs.lookup(root, b"cdev"), Err(UfsError::NotFound));
     assert_eq!(ufs.lookup(root, b"fifo"), Err(UfsError::NotFound));
+    ufs.inactive(cdev).expect("inactive cdev");
+    ufs.inactive(fifo).expect("inactive fifo");
     assert!(ufs.getattr(cdev).is_err());
     assert!(ufs.getattr(fifo).is_err());
     ufs.verify_allocation().expect("verify");
@@ -956,6 +968,7 @@ fn rename_file_over_special_file() {
     ufs.rename(root, b"k59-over-fifo", root, b"fifo")
         .expect("rename over fifo");
     assert_eq!(ufs.lookup(root, b"fifo").expect("lookup"), file);
+    ufs.inactive(fifo).expect("inactive fifo");
     assert!(ufs.getattr(fifo).is_err());
 }
 
@@ -1305,7 +1318,9 @@ fn randomized_namespace_model_10k() {
                 let path = files[(rng.next() as usize) % files.len()].clone();
                 let (parent, name) = path_split(&path);
                 let parent_ino = model.nodes.get(parent).expect("parent").ino;
+                let ino = model.nodes.get(&path).expect("unlinked node").ino;
                 ufs.unlink(parent_ino, name).expect("model unlink");
+                ufs.inactive(ino).expect("model inactive");
                 model.nodes.remove(&path);
             }
             5 => {
@@ -1322,7 +1337,9 @@ fn randomized_namespace_model_10k() {
                 let path = candidates[(rng.next() as usize) % candidates.len()].clone();
                 let (parent, name) = path_split(&path);
                 let parent_ino = model.nodes.get(parent).expect("parent").ino;
+                let ino = model.nodes.get(&path).expect("removed node").ino;
                 ufs.rmdir(parent_ino, name).expect("model rmdir");
+                ufs.inactive(ino).expect("model inactive");
                 model.nodes.remove(&path);
             }
             6..=8 => {
@@ -1354,6 +1371,7 @@ fn randomized_namespace_model_10k() {
                 {
                     continue;
                 }
+                let mut retired = None;
                 if let Some(target) = model.nodes.get(&destination) {
                     if target.ino == source_node.ino {
                         continue;
@@ -1366,6 +1384,7 @@ fn randomized_namespace_model_10k() {
                     {
                         continue;
                     }
+                    retired = Some(target.ino);
                     model.nodes.remove(&destination);
                 }
                 let (source_parent, source_name) = path_split(&source);
@@ -1378,6 +1397,9 @@ fn randomized_namespace_model_10k() {
                     new_name.as_bytes(),
                 )
                 .expect("model rename");
+                if let Some(ino) = retired {
+                    ufs.inactive(ino).expect("model inactive");
+                }
                 if source_node.kind == ModelKind::Dir {
                     let mut prefix = source.clone();
                     prefix.push(b'/');

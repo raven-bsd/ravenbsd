@@ -151,9 +151,12 @@ pub fn mmap<B: SysBackend, L: Lock>(
         } else {
             0
         };
+    // The pager object is indexed by absolute file page: a nonzero file offset maps the same
+    // object page that another window of the same file faults.
+    let object_offset = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
     let mapped = platform
         .backend()
-        .map(object, 0, addr, len, prot_bits, commit);
+        .map(object, object_offset, addr, len, prot_bits, commit);
     if let Some(handle) = temporary {
         let _ = platform.backend().handle_close(handle);
     }

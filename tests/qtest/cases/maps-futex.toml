@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VF05 maps/futex kernel control: the shared-futex key is the absolute page offset in the
+# object, not the window start. A whole two-page window and a one-page alias of absolute page
+# one produce the same shared key; a private alias of that page takes no shared key. The
+# address-space selftest exits QEMU through the C5 success protocol before /init.
+name = "maps-futex"
+arch = "x86_64"
+profile = "vfsd-test"
+timeout_secs = 300
+boot_cmdline = "console=ttyS0 test-exit=1 aspace-selftest=1"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^selftest: uspace ok .*futex=absolute'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|selftest: uspace failed'

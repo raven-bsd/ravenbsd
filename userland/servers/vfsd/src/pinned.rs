@@ -423,12 +423,15 @@ fn open_final(
         }));
     }
     client.bind_ofd(parent, control, attach, u32::from(kind))?;
+    // The final reply carries the live-node reference. A regular file's reference is the
+    // provider incarnation; a directory keeps its inode reference.
+    let reply = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
     Ok(Some(PinnedOpen {
         target: attach,
         mount,
         kind,
         children,
-        reference: expected,
+        reference: reply.reference,
     }))
 }
 

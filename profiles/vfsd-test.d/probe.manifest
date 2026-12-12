@@ -3,7 +3,7 @@
 
 name = "vfsd-probe"
 exec = "/sbin/vfsd-probe"
-needs = ["scheme:file", "scheme:slowfs"]
+needs = ["scheme:file", "scheme:slowfs", "scheme:slowfs-b"]
 readiness = "exit"
 restart = "on-failure"
 max_restarts = 0

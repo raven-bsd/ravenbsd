@@ -7,9 +7,12 @@
 //! FreeBSD `sys/kern/vfs_vnops.c::vn_mmap` registers the mapping on the vnode's `vm_object`; the
 //! object holds the vnode reference and is deallocated with the mapping, so `close(2)` of the
 //! source descriptor never retires the pager. This table gives Raven the same identity rule: one
-//! pager per backing `(device, inode, offset, length)` shared by every `MAP_SHARED` view, and a
-//! source close retires nothing. A truncate that shrinks the file retires the object's keys,
-//! which is the point the vnode pager's pages become invalid.
+//! pager per live `FileKey { provider, ino, incarnation }` shared by every `MAP_SHARED` view, and a
+//! source close retires nothing. The mapped windows are grants on that one file backing, not part
+//! of its identity: a whole-file and a one-page mapping of the same live file share the object and
+//! its pages, while an inode reused under a new incarnation is a different backing. A truncate
+//! that shrinks the file retires the object's keys, which is the point the vnode pager's pages
+//! become invalid.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -17,17 +20,18 @@ use alloc::vec::Vec;
 use raven_abi::types::Rights;
 use raven_pager::backing::{FileKey, LeaseToken};
 
-/// Identity of one backing range: the filesystem object and the mapped window in it.
+/// One requested mapping window: identity plus the exact granted `[offset, offset + len)` range.
 ///
-/// The wire `Stat` carries only the inode number; `st_dev` is zero in this profile (doc 11
-/// section 3.12), so the inode is the object identity the libc named-semaphore seam keys on.
+/// The file identity is the backing key; `offset`/`len` are the grant that admitted this caller.
+/// The pager object page index is the absolute file page, so every window of one live file maps
+/// into the same object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PagerKey {
     /// Live file identity: provider instance, inode and incarnation.
     pub file: FileKey,
-    /// Byte offset of the mapped window inside the file.
+    /// Byte offset of the requested window inside the file.
     pub offset: u64,
-    /// Mapped length in bytes.
+    /// Requested length in bytes.
     pub len: u64,
 }
 
@@ -44,17 +48,31 @@ pub(crate) fn mmap_object_rights(writable: bool) -> Rights {
     rights
 }
 
-/// One pager-backed mapping region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One pager-backed file backing and the windows grants admitted on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PagerRegion {
     /// The pager object handle, keyed by pager packets.
     pub object: u32,
     /// The vfsd-owned duplicate of the backing file description.
     pub target: u32,
-    /// The backing range this object serves.
-    pub key: PagerKey,
+    /// The one live file identity this object serves.
+    pub file: FileKey,
+    /// Granted `[start, end)` windows; a page fault must stay inside one of them.
+    pub windows: Vec<(u64, u64)>,
     /// Whether `target` carries `WRITE` for a shared writable view.
     pub writable: bool,
+}
+
+impl PagerRegion {
+    /// True when `[offset, offset + len)` is inside one granted window.
+    pub(crate) fn admits(&self, offset: u64, len: u64) -> bool {
+        let Some(end) = offset.checked_add(len) else {
+            return false;
+        };
+        self.windows
+            .iter()
+            .any(|(start, grant_end)| offset >= *start && end <= *grant_end)
+    }
 }
 
 /// Live pager regions, indexed by object handle and, for shared views, by backing identity.
@@ -83,7 +101,7 @@ impl PagerTable {
 
     /// The region serving one pager object handle.
     pub(crate) fn get(&self, object: u32) -> Option<PagerRegion> {
-        self.regions.get(&object).map(|(region, _)| *region)
+        self.regions.get(&object).map(|(region, _)| region.clone())
     }
 
     /// Live pager regions (lifetime baseline).
@@ -101,27 +119,46 @@ impl PagerTable {
         self.regions
             .iter()
             .map(|(object, (region, lease))| {
+                let (offset, end) = region.windows.first().copied().unwrap_or((0, 0));
                 (
                     *object,
-                    region.key.file,
-                    region.key.offset,
-                    region.key.len,
+                    region.file,
+                    offset,
+                    end.saturating_sub(offset),
                     lease.get(),
                 )
             })
             .collect()
     }
 
-    /// The shared pager object already serving `key`.
-    pub(crate) fn shared(&self, key: &PagerKey) -> Option<u32> {
-        self.shared.get(&key.file).copied()
+    /// Join the shared backing for `key`, recording its granted window.
+    ///
+    /// One pager object per live file: a second shared window (whole file, one page, or an
+    /// overlapping slice at a nonzero offset) is another grant on the same file backing, never a
+    /// second object. Returns `None` when no shared backing exists yet.
+    pub(crate) fn join(&mut self, key: &PagerKey) -> Option<u32> {
+        let object = self.shared.get(&key.file).copied()?;
+        self.admit(object, key.offset, key.len);
+        Some(object)
+    }
+
+    /// Record one granted window on a region.
+    pub(crate) fn admit(&mut self, object: u32, offset: u64, len: u64) -> Option<()> {
+        let Some(end) = offset.checked_add(len) else {
+            return None;
+        };
+        let (region, _) = self.regions.get_mut(&object)?;
+        if !region.windows.iter().any(|window| *window == (offset, end)) {
+            region.windows.push((offset, end));
+        }
+        Some(())
     }
 
     /// Give a shared region a writable backing and return the old target for release.
     ///
     /// A pager created from a read-only open shares its identity with a later writable open of
-    /// the same file range. The later open is the one that can authorize writeback, so its
-    /// target replaces the read-only duplicate; the caller closes the returned handle.
+    /// the same file. The later open is the one that can authorize writeback, so its target
+    /// replaces the read-only duplicate; the caller closes the returned handle.
     pub(crate) fn upgrade_shared(&mut self, object: u32, target: u32) -> Option<u32> {
         let (region, _) = self.regions.get_mut(&object)?;
         if region.writable {
@@ -134,10 +171,24 @@ impl PagerTable {
     }
 
     /// Record a region and assign its exact lease; a shared region also becomes canonical.
-    pub(crate) fn insert(&mut self, region: PagerRegion, shared: bool) -> LeaseToken {
+    pub(crate) fn insert(
+        &mut self,
+        key: PagerKey,
+        object: u32,
+        target: u32,
+        writable: bool,
+        shared: bool,
+    ) -> LeaseToken {
         let lease = self.lease();
+        let region = PagerRegion {
+            object,
+            target,
+            file: key.file,
+            windows: alloc::vec![(key.offset, key.offset.saturating_add(key.len))],
+            writable,
+        };
         if shared {
-            self.shared.insert(region.key.file, region.object);
+            self.shared.insert(region.file, region.object);
         }
         self.regions.insert(region.object, (region, lease));
         lease
@@ -156,8 +207,8 @@ impl PagerTable {
     /// Remove one object and return its region and exact lease for retirement.
     pub(crate) fn release(&mut self, object: u32) -> Option<(PagerRegion, LeaseToken)> {
         let (region, lease) = self.regions.remove(&object)?;
-        if self.shared.get(&region.key.file) == Some(&object) {
-            self.shared.remove(&region.key.file);
+        if self.shared.get(&region.file) == Some(&object) {
+            self.shared.remove(&region.file);
         }
         Some((region, lease))
     }
@@ -171,12 +222,15 @@ impl PagerTable {
         Vec::new()
     }
 
-    /// Retire every pager for one backing object identity and return them for handle release.
-    pub(crate) fn retire_identity(&mut self, ino: u64) -> Vec<(PagerRegion, LeaseToken)> {
+    /// Retire every pager for one live file identity and return them for handle release.
+    ///
+    /// The caller passes the exact `FileKey`: an equal inode number on another provider or
+    /// another incarnation is a different file and keeps its pages.
+    pub(crate) fn retire_file(&mut self, file: &FileKey) -> Vec<(PagerRegion, LeaseToken)> {
         let objects: Vec<u32> = self
             .regions
             .iter()
-            .filter(|(_, (region, _))| region.key.file.ino == ino)
+            .filter(|(_, (region, _))| region.file == *file)
             .map(|(object, _)| *object)
             .collect();
         let mut retired = Vec::with_capacity(objects.len());

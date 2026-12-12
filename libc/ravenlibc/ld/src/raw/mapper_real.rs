@@ -363,7 +363,15 @@ impl RealPlatform {
         }
         let object = file_object(file, offset, len)?;
         let writable = (prot_bits(prot) & !PROT_EXEC) | PROT_WRITE;
-        let result = map_self(object as usize, 0, addr, len, writable | MAP_FIXED);
+        // The object page index is the absolute file page; map the exact file window.
+        let object_offset = usize::try_from(offset).map_err(|_| MapErrKind::Inval)?;
+        let result = map_self(
+            object as usize,
+            object_offset,
+            addr,
+            len,
+            writable | MAP_FIXED,
+        );
         if result < 0 {
             close_handle(object);
             return Err(map_err(result));
