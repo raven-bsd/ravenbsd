@@ -39,7 +39,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path("/media/bo/Rustworx/work/ravenbsd-minions/phil/ravenbsd")
+ROOT = Path(__file__).resolve().parents[2]
 IMAGE = Path(os.environ.get("PTY_GATE_IMAGE", ROOT / "build/qtest/pty-path-mutation.img"))
 LABEL = os.environ.get("PTY_GATE_LABEL", "before")
 SESSIONS = int(os.environ.get("PTY_GATE_SESSIONS", "3"))
