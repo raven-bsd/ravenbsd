@@ -144,6 +144,12 @@ fn find_login_parent() -> Option<u32> {
         let Some(info) = pid_info(pid) else {
             continue;
         };
+        // The prepared manifest names getty before it starts. Retarget while
+        // it is still waiting for the username, not after losing early spawn
+        // records in the broad PID-1 service stream.
+        if info.ppid == 1 && info.command_is(b"getty") {
+            return Some(pid);
+        }
         if info.command_is(b"login") || info.command_is(b"brush") {
             return (info.ppid != 0).then_some(info.ppid);
         }
@@ -294,7 +300,11 @@ fn main(_args: raven_rt::Args) -> i32 {
                 break;
             }
         }
-        getty = find_login_parent();
+        if let Some(candidate) = find_login_parent()
+            && buffer_find_tid(candidate) != 0
+        {
+            getty = Some(candidate);
+        }
     }
     let Some(getty) = getty else {
         println!("s804-collector: fail no-login");
