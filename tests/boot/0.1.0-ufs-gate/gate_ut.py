@@ -115,7 +115,12 @@ class QemuArgsTest(unittest.TestCase):
         argv = self.args("tcg", smp=4)
         self.assertEqual(argv[argv.index("-smp") + 1], "4")
         self.assertNotIn("-enable-kvm", argv)
-        self.assertIn("Nehalem", argv)
+        self.assertEqual(argv[argv.index("-cpu") + 1].split(",")[0], "Nehalem")
+
+    def test_tcg_cell_has_qualified_bootstrap_entropy(self):
+        argv = self.args("tcg", smp=4)
+        cpu = argv[argv.index("-cpu") + 1]
+        self.assertIn("+rdrand", cpu.split(","))
 
     def test_host_forward_is_user_network_only(self):
         argv = self.args("kvm", smp=2, host_port=12345)

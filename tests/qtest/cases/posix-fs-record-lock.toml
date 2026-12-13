@@ -7,6 +7,7 @@
 name = "posix-fs-record-lock"
 arch = "x86_64"
 profile = "base"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 timeout_secs = 180
 pre = ["sh tests/posix/fs/record-lock/build.sh"]
 initfs = "build/fixtures/record-lock/initfs.img"

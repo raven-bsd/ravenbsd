@@ -1451,7 +1451,7 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
     loop {
         let state = target.state.lock();
         if *state == ProcessState::Exited && target.exit_ready.load(Ordering::Acquire) {
-            let code = target.exit_code.load(Ordering::Acquire);
+            let code = status::legacy_exit_code(target.exit_code.load(Ordering::Acquire));
             drop(state);
             copy_to_user(destination, &code.to_le_bytes())?;
             let _ = process::reap_pid(&target);
