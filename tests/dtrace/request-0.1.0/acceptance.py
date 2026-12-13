@@ -16,6 +16,10 @@ import sys
 import time
 import zlib
 
+# Importing the oracle from unit tests must not write binary results into the
+# product source tree; provenance intentionally does not waive generated files.
+sys.dont_write_bytecode = True
+
 ROOT = Path(__file__).resolve().parents[3]
 CELLS = (
     "fs-x86_64-tcg1", "fs-x86_64-tcg4", "fs-x86_64-kvm4",
