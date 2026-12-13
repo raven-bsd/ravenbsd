@@ -75,7 +75,6 @@ __rl_sigsetjmp_tail:
 /// calling thread's `Pthread.sigmask` mirror. `ret == 0` is the initial return: the kernel mask
 /// is captured into `__ss`. Any other value is the `siglongjmp` resume: the saved `__ss` word
 /// is installed again. The mirror is updated from the same result.
-#[unsafe(no_mangle)]
 pub extern "C" fn sigsetjmp_tail_rust(buffer: *mut u8, ret: i32, mask: *mut u64) -> i32 {
     if buffer.is_null() {
         return ret;

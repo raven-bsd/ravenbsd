@@ -110,7 +110,7 @@ impl Attr {
 }
 
 /// One registered `mq_notify` request, decoded from the caller's `struct sigevent`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Event {
     /// `sigev_notify`: `SIGEV_NONE` or `SIGEV_SIGNAL`.
     pub(crate) notify: i32,
@@ -121,7 +121,7 @@ pub(crate) struct Event {
 }
 
 /// The notification to deliver after a queue operation, if the transition fired it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Notification {
     /// Process that registered the notification.
     pub(crate) pid: i32,

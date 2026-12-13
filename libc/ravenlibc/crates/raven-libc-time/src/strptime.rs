@@ -133,7 +133,7 @@ fn find_strings(buf: &[u8], full: &[&str], short: &[&str]) -> Option<(usize, usi
 /// Parse `buf` according to `format`; return the unparsed tail or `None`.
 pub fn strptime<'a>(
     state: &TzState,
-    locale: &dyn TimeLocale,
+    locale: &(impl TimeLocale + ?Sized),
     buf: &'a [u8],
     format: &[u8],
     tm: &mut Tm,
@@ -144,7 +144,7 @@ pub fn strptime<'a>(
 
 fn parse<'a>(
     state: &TzState,
-    locale: &dyn TimeLocale,
+    locale: &(impl TimeLocale + ?Sized),
     buf: &'a [u8],
     format: &[u8],
     tm: &mut Tm,

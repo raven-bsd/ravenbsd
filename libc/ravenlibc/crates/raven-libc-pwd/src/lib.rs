@@ -189,15 +189,15 @@ pub trait GroupSource {
 }
 
 /// Plain-file user and group database, read on every call.
-pub struct FilesSource<'a> {
+pub struct FilesSource<'a, F: FileSource + ?Sized = dyn FileSource + 'a> {
     /// The file seam.
-    pub fs: &'a dyn FileSource,
+    pub fs: &'a F,
 }
 
-impl<'a> FilesSource<'a> {
+impl<'a, F: FileSource + ?Sized> FilesSource<'a, F> {
     /// Create a source over `fs`.
     #[must_use]
-    pub const fn new(fs: &'a dyn FileSource) -> Self {
+    pub const fn new(fs: &'a F) -> Self {
         Self { fs }
     }
 
@@ -216,7 +216,7 @@ impl<'a> FilesSource<'a> {
     }
 }
 
-impl PasswdSource for FilesSource<'_> {
+impl<F: FileSource + ?Sized> PasswdSource for FilesSource<'_, F> {
     fn by_name(&self, name: &str) -> Result<Option<Passwd>, Errno> {
         Ok(self
             .passwd_entries()?
@@ -236,7 +236,7 @@ impl PasswdSource for FilesSource<'_> {
     }
 }
 
-impl GroupSource for FilesSource<'_> {
+impl<F: FileSource + ?Sized> GroupSource for FilesSource<'_, F> {
     fn by_name(&self, name: &str) -> Result<Option<Group>, Errno> {
         Ok(self
             .group_entries()?

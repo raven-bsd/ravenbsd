@@ -10,6 +10,7 @@ use core::ffi::c_void;
 /// `line` is NULL or points to the caller's `struct utmp`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getutline(line: *const c_void) -> *mut c_void {
+    // SAFETY: the C contract supplies NULL or a readable utmp; the decoder copies it.
     let Some(key) = (unsafe { super::utmpx_state::utmp(line) }) else {
         // SAFETY: the errno cell is this thread's.
         unsafe { super::set_errno(super::EINVAL) };

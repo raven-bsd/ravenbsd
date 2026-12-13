@@ -566,6 +566,8 @@ fn register_gate() {
 struct EnvCell(UnsafeCell<EnvState>);
 
 #[cfg(target_os = "none")]
+// SAFETY: all access to STATE's mutable environment is serialized by GATE;
+// register_gate also makes fork take the same lock before copying this state.
 unsafe impl Sync for EnvCell {}
 
 #[cfg(target_os = "none")]

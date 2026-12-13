@@ -13,7 +13,7 @@ use raven_libc_proc::spawn_model::{SpawnAttr, SpawnCtx};
 /// running with a different effective id. The kernel has no cross-process credential setter, so a
 /// privileged caller fails closed before a child is created instead of claiming a reset it did
 /// not make.
-pub(crate) fn check_spawn_reset_ids(backend: &dyn ProcBackend, attr: Option<&SpawnAttr>) -> c_int {
+pub(crate) fn check_spawn_reset_ids(backend: &impl ProcBackend, attr: Option<&SpawnAttr>) -> c_int {
     let Some(attr) = attr else {
         return 0;
     };
@@ -34,7 +34,7 @@ pub(crate) fn check_spawn_reset_ids(backend: &dyn ProcBackend, attr: Option<&Spa
 /// group join fails, the just-started child is terminated and reaped so the caller receives the
 /// error with no live process and no pid.
 pub(crate) fn apply_spawn_attributes(
-    backend: &dyn ProcBackend,
+    backend: &impl ProcBackend,
     child: c_int,
     attr: Option<&SpawnAttr>,
 ) -> c_int {

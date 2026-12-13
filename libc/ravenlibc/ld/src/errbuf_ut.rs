@@ -62,7 +62,8 @@ fn the_message_is_bounded_to_the_c_buffer() {
 fn two_threads_keep_independent_provider_messages() {
     TEST_SEEN.with(|seen| seen.set(1));
     let mut buffer = ErrBuf::new();
-    buffer.install_provider(provider());
+    // SAFETY: the test callbacks return this thread's live TLS slots.
+    unsafe { buffer.install_provider(provider()) };
     let buffer = Arc::new(Mutex::new(buffer));
     let barrier = Arc::new(Barrier::new(2));
     let mut workers = Vec::new();
@@ -89,10 +90,13 @@ fn two_threads_keep_independent_provider_messages() {
 #[test]
 fn a_null_provider_falls_back_to_the_process_buffer() {
     let mut buffer = ErrBuf::new();
-    buffer.install_provider(ErrorProvider {
-        loc: missing_loc,
-        seen: missing_seen,
-    });
+    // SAFETY: both callbacks always return NULL, selecting owned fallback storage.
+    unsafe {
+        buffer.install_provider(ErrorProvider {
+            loc: missing_loc,
+            seen: missing_seen,
+        });
+    }
     buffer.set(format_args!("fallback"));
     assert_eq!(buffer.take_once(), Some(&b"fallback"[..]));
 }
@@ -101,7 +105,8 @@ fn a_null_provider_falls_back_to_the_process_buffer() {
 fn the_provider_pointer_stays_valid_until_the_next_error() {
     TEST_SEEN.with(|seen| seen.set(1));
     let mut buffer = ErrBuf::new();
-    buffer.install_provider(provider());
+    // SAFETY: the test callbacks return this thread's live TLS slots.
+    unsafe { buffer.install_provider(provider()) };
     buffer.set(format_args!("first message"));
     let pointer = buffer.take_once().expect("first");
     assert_eq!(pointer, b"first message");

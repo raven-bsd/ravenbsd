@@ -45085,7 +45085,7 @@ ring_source = "computed"
 
 [[symbol]]
 name = "getutent_r"
-ring = 2
+ring = 1
 header = "utmp.h"
 kind = "func"
 standard = ["gnu"]
@@ -45094,7 +45094,8 @@ personality = "linux"
 libcs = ["glibc", "mlibc"]
 n6 = 1
 ring_computed = 2
-ring_source = "computed"
+ring_source = "assignment"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
 
 [[symbol]]
 name = "getutid"
@@ -45110,7 +45111,7 @@ ring_source = "computed"
 
 [[symbol]]
 name = "getutid_r"
-ring = 2
+ring = 1
 header = "utmp.h"
 kind = "func"
 standard = ["gnu"]
@@ -45119,7 +45120,8 @@ personality = "linux"
 libcs = ["glibc"]
 n6 = 1
 ring_computed = 2
-ring_source = "computed"
+ring_source = "assignment"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
 
 [[symbol]]
 name = "getutline"
@@ -45135,7 +45137,7 @@ ring_source = "computed"
 
 [[symbol]]
 name = "getutline_r"
-ring = 2
+ring = 1
 header = "utmp.h"
 kind = "func"
 standard = ["gnu"]
@@ -45144,7 +45146,8 @@ personality = "linux"
 libcs = ["glibc"]
 n6 = 1
 ring_computed = 2
-ring_source = "computed"
+ring_source = "assignment"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
 
 [[symbol]]
 name = "getutmp"
@@ -50566,14 +50569,16 @@ ring_source = "computed"
 
 [[symbol]]
 name = "login_close"
-ring = 2
+ring = 1
+header = "libutil.h"
 kind = "func"
 families = ["bsd"]
 personality = "bsd"
 libcs = ["freebsd", "netbsd", "openbsd"]
 n6 = 2
 ring_computed = 2
-ring_source = "computed"
+ring_source = "assignment"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
 
 [[symbol]]
 name = "login_getcapbool"
@@ -50610,14 +50615,16 @@ ring_source = "computed"
 
 [[symbol]]
 name = "login_getcapnum"
-ring = 2
+ring = 1
+header = "libutil.h"
 kind = "func"
 families = ["bsd"]
 personality = "bsd"
 libcs = ["freebsd", "netbsd", "openbsd"]
 n6 = 2
 ring_computed = 2
-ring_source = "computed"
+ring_source = "assignment"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
 
 [[symbol]]
 name = "login_getcapsize"
@@ -50632,36 +50639,42 @@ ring_source = "computed"
 
 [[symbol]]
 name = "login_getcapstr"
-ring = 2
+ring = 1
+header = "libutil.h"
 kind = "func"
 families = ["bsd"]
 personality = "bsd"
 libcs = ["freebsd", "netbsd", "openbsd"]
 n6 = 2
 ring_computed = 2
-ring_source = "computed"
+ring_source = "assignment"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
 
 [[symbol]]
 name = "login_getcaptime"
-ring = 2
+ring = 1
+header = "libutil.h"
 kind = "func"
 families = ["bsd"]
 personality = "bsd"
 libcs = ["freebsd", "netbsd", "openbsd"]
 n6 = 2
 ring_computed = 2
-ring_source = "computed"
+ring_source = "assignment"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
 
 [[symbol]]
 name = "login_getclass"
-ring = 2
+ring = 1
+header = "libutil.h"
 kind = "func"
 families = ["bsd"]
 personality = "bsd"
 libcs = ["freebsd", "netbsd", "openbsd"]
 n6 = 2
 ring_computed = 2
-ring_source = "computed"
+ring_source = "assignment"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
 
 [[symbol]]
 name = "login_getclassbyname"

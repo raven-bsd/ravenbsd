@@ -512,10 +512,14 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
     let atexit = loader.dlsym(None, b"__cxa_thread_atexit", 0).unwrap_or(0);
     set_dlerror_malloc(malloc);
     set_dlerror_cleanup(free, atexit);
-    loader.error.install_provider(ErrorProvider {
-        loc: dlerror_loc,
-        seen: dlerror_seen,
-    });
+    // SAFETY: this loader's callbacks provide disjoint thread-local message/seen
+    // slots (or NULL before TLS), and loader error access is serialized.
+    unsafe {
+        loader.error.install_provider(ErrorProvider {
+            loc: dlerror_loc,
+            seen: dlerror_seen,
+        });
+    }
     record_tls_modules(loader);
     // A bare TCB so `%fs:0` is valid before the loader queries libc for the startup hook and
     // before libc's start path runs; the libc initialiser overwrites it with the real TCB.

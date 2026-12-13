@@ -11,7 +11,7 @@ use crate::tz::{Tm, TzState};
 /// Format a wide format string into a wide output buffer.
 pub fn wcsftime(
     state: &TzState,
-    locale: &dyn TimeLocale,
+    locale: &(impl TimeLocale + ?Sized),
     out: &mut [u32],
     format: &[u32],
     tm: &Tm,

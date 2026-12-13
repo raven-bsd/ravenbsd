@@ -4,6 +4,56 @@
 # ring_override, restored at the computed ring, or recorded as dropped.
 schema = 1
 
+# Preserve the already frozen RAVEN_1.0 contracts; donor frequency does not
+# demote an existing public ABI. Headers are the installed Raven headers.
+[[assign]]
+name = "getutent_r"
+ring = 1
+header = "utmp.h"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
+
+[[assign]]
+name = "getutid_r"
+ring = 1
+header = "utmp.h"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
+
+[[assign]]
+name = "getutline_r"
+ring = 1
+header = "utmp.h"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
+
+[[assign]]
+name = "login_close"
+ring = 1
+header = "libutil.h"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
+
+[[assign]]
+name = "login_getcapnum"
+ring = 1
+header = "libutil.h"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
+
+[[assign]]
+name = "login_getcapstr"
+ring = 1
+header = "libutil.h"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
+
+[[assign]]
+name = "login_getcaptime"
+ring = 1
+header = "libutil.h"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
+
+[[assign]]
+name = "login_getclass"
+ring = 1
+header = "libutil.h"
+ring_override = "LIBC-LINT-FINAL: existing frozen/RAVEN_1.0.symbols ring 1 contract."
+
 [[assign]]
 name = "AF_NETLINK"
 ring = 3

@@ -52,6 +52,42 @@ source = "doc 02 2.2"
 verified = false
 "#;
 
+#[test]
+fn historical_ledger_is_exact_disjoint_and_metadata_checked() {
+    let symbols = "# node: RAVEN_1.0\nold F - all 0 stdlib.h\nlater F - all 1 stdio.h\n";
+    let txt = "old F 16 x86_64\n";
+    let history = "later F - all 1 stdio.h\n";
+    assert!(txt_matches_history(symbols, txt, history));
+    assert!(!txt_matches_symbols(symbols, txt));
+    assert!(!txt_matches_history(symbols, txt, ""));
+    assert!(!txt_matches_history(symbols, "", history));
+    assert!(!txt_matches_history(
+        symbols,
+        txt,
+        "later F - all 2 stdio.h\n"
+    ));
+    assert!(!txt_matches_history(
+        symbols,
+        txt,
+        "later F - aarch64 1 stdio.h\n"
+    ));
+    assert!(!txt_matches_history(
+        symbols,
+        txt,
+        "later F - all 1 other.h\n"
+    ));
+    assert!(!txt_matches_history(
+        symbols,
+        txt,
+        &format!("{history}new F - all 1 -\n")
+    ));
+    assert!(!txt_matches_history(
+        symbols,
+        "old F 16 x86_64\nlater F 16 x86_64\n",
+        history
+    ));
+}
+
 fn model() -> Model {
     let census = parse_census(CENSUS).expect("census");
     let exports = parse_symbol_map(MAP).expect("map");

@@ -12,7 +12,7 @@ use crate::locale::TimeLocale;
 
 /// The full or abbreviated weekday name for `index`.
 #[must_use]
-pub(crate) fn day_name(locale: &dyn TimeLocale, index: i32, abbreviated: bool) -> &str {
+pub(crate) fn day_name(locale: &(impl TimeLocale + ?Sized), index: i32, abbreviated: bool) -> &str {
     let Some(index) = usize::try_from(index).ok().filter(|value| *value < 7) else {
         return "?";
     };
@@ -25,7 +25,11 @@ pub(crate) fn day_name(locale: &dyn TimeLocale, index: i32, abbreviated: bool) -
 
 /// The full or abbreviated month name for `index`.
 #[must_use]
-pub(crate) fn month_name(locale: &dyn TimeLocale, index: i32, abbreviated: bool) -> &str {
+pub(crate) fn month_name(
+    locale: &(impl TimeLocale + ?Sized),
+    index: i32,
+    abbreviated: bool,
+) -> &str {
     let Some(index) = usize::try_from(index).ok().filter(|value| *value < 12) else {
         return "?";
     };
@@ -47,7 +51,7 @@ fn prefix(buf: &[u8], name: &str) -> Option<usize> {
 
 /// Find the full or abbreviated weekday name at the start of `buf`.
 #[must_use]
-pub(crate) fn find_day(buf: &[u8], locale: &dyn TimeLocale) -> Option<(usize, usize)> {
+pub(crate) fn find_day(buf: &[u8], locale: &(impl TimeLocale + ?Sized)) -> Option<(usize, usize)> {
     for index in 0..7usize {
         if let Some(length) = prefix(buf, locale.day(index)) {
             return Some((index, length));
@@ -63,7 +67,10 @@ pub(crate) fn find_day(buf: &[u8], locale: &dyn TimeLocale) -> Option<(usize, us
 
 /// Find the full or abbreviated month name at the start of `buf`.
 #[must_use]
-pub(crate) fn find_month(buf: &[u8], locale: &dyn TimeLocale) -> Option<(usize, usize)> {
+pub(crate) fn find_month(
+    buf: &[u8],
+    locale: &(impl TimeLocale + ?Sized),
+) -> Option<(usize, usize)> {
     for index in 0..12usize {
         if let Some(length) = prefix(buf, locale.mon(index)) {
             return Some((index, length));
@@ -79,7 +86,7 @@ pub(crate) fn find_month(buf: &[u8], locale: &dyn TimeLocale) -> Option<(usize, 
 
 /// The format string of a composite conversion (`%c`, `%D`, ...), if any.
 #[must_use]
-pub(crate) fn composite(conversion: u8, locale: &dyn TimeLocale) -> Option<&[u8]> {
+pub(crate) fn composite(conversion: u8, locale: &(impl TimeLocale + ?Sized)) -> Option<&[u8]> {
     match conversion {
         b'c' => Some(locale.d_t_fmt().as_bytes()),
         b'D' => Some(b"%m/%d/%y"),

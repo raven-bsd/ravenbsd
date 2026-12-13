@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+# node: RAVEN_1.0
+# Exact pre-existing .symbols records absent from the older linked .txt snapshot.
+# This is not permission to add exports; both frozen files remain immutable.
+__b64_ntop F - all 3 -
+__b64_pton F - all 3 -
+_getlong F - all 1 -
+_getshort F - all 1 -
+_mktemp F - all 1 -
+arc4random_stir F - all 1 -
+auth_hostok F - all 2 -
+auth_timeok F - all 2 -
+closelog_r F - all 2 -
+freehostent F - all 1 -
+funopen F - all 1 -
+getipnodebyname F - all 1 -
+getpassphrase F - all 2 -
+getutent_r F - all 1 utmp.h
+getutid F - all 1 utmp.h
+getutid_r F - all 1 utmp.h
+getutline_r F - all 1 utmp.h
+getutxuser F - all 2 -
+initstate_r F - all 1 stdlib.h
+login F - all 2 utmp.h
+login_close F - all 1 libutil.h
+login_getcapbool F - all 2 -
+login_getcapnum F - all 1 libutil.h
+login_getcapstr F - all 1 libutil.h
+login_getcaptime F - all 1 libutil.h
+login_getclass F - all 1 libutil.h
+login_getpwclass F - all 2 -
+logout F - all 2 utmp.h
+logwtmp F - all 2 utmp.h
+mkstemp64 F - all 1 -
+obstack_printf F - all 2 stdio.h
+obstack_vprintf F - all 2 stdio.h
+openlog_r F - all 2 -
+random_r F - all 1 stdlib.h
+setlogin F - all 1 -
+setpgrp F - all 1 unistd.h
+setstate_r F - all 2 stdlib.h
+setutxdb F - all 2 -
+sigabbrev_np F - all 2 string.h
+sigdescr_np F - all 2 string.h
+srand_deterministic F - all 2 -
+srandom_r F - all 1 stdlib.h
+strerrorname_np F - all 1 string.h
+strtod_l F - all 1 -
+strtof_l F - all 1 -
+strtold_l F - all 1 -
+strtoll_l F - all 1 -
+strtoq F - all 1 stdlib.h
+strtoull_l F - all 1 -
+strtouq F - all 1 stdlib.h
+tempnam F - all 1 stdio.h
+timelocal F - all 1 time.h
+tmpnam_r F - all 1 stdio.h
+updwtmp F - all 1 utmp.h
+utmpname F - all 1 utmp.h

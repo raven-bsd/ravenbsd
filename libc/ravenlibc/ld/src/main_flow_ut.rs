@@ -189,7 +189,7 @@ fn modules_reachable_before_selfreloc_have_no_pointer_statics() {
         ("lock.rs", include_str!("lock.rs")),
         ("tls.rs", include_str!("tls.rs")),
         ("arch/mod.rs", include_str!("arch/mod.rs")),
-        ("errbuf.rs", include_str!("errbuf.rs")),
+        ("errbuf.rs", include_str!("raw/errbuf.rs")),
         ("table.rs", include_str!("table.rs")),
         ("xalloc.rs", include_str!("xalloc.rs")),
     ] {

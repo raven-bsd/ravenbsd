@@ -29,7 +29,7 @@ use raven_libc_time::timer::{Action, ITimerSpec, KernelOp, Notify, Now, TimerId,
 const MAX_TIMERS: usize = 64;
 
 /// One live timer: the table id, the kernel handle and the clock chosen at creation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Entry {
     id: u64,
     handle: Handle,

@@ -188,6 +188,42 @@ fn no_std_detects_std_paths() {
 }
 
 #[test]
+fn no_std_excludes_only_exact_host_items_and_keeps_following_items() {
+    let tree = fixture();
+    manifest(&tree, "raven-libc-ctype");
+    crate_file(
+        &tree,
+        "raven-libc-ctype",
+        "src/lib.rs",
+        &format!(
+            "{HDR}#[cfg(not(target_os = \"none\"))]\nuse std::sync::Mutex;\n\
+         #[cfg(not(target_os = \"none\"))]\nfn host(\n) {{\nstd::process::id();\n}}\n\
+         use std::vec::Vec;\n#[cfg(target_os = \"none\")]\nuse std::string::String;\n\
+         #[cfg(any(not(target_os = \"none\"), feature = \"bad\"))]\nuse std::boxed::Box;\n"
+        ),
+    );
+    let violations = check(&tree, "no-std");
+    assert_eq!(violations.iter().filter(|v| v.key == "std-path").count(), 3);
+}
+
+#[test]
+fn host_only_cfg_does_not_hide_unsafe_code() {
+    let tree = fixture();
+    manifest(&tree, "raven-libc-ctype");
+    crate_file(
+        &tree,
+        "raven-libc-ctype",
+        "src/lib.rs",
+        &format!("{HDR}#[cfg(not(target_os = \"none\"))]\nunsafe fn bad() {{}}\n"),
+    );
+    assert!(
+        check(&tree, "unsafe-scope")
+            .iter()
+            .any(|v| v.key == "forbidden")
+    );
+}
+
+#[test]
 fn no_cc_detects_banned_dependency() {
     let tree = fixture();
     crate_file(

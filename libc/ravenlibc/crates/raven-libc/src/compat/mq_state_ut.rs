@@ -16,6 +16,17 @@ use raven_libc_abi::structs::Timespec;
 use raven_libc_platform::{FakeSys, Platform, SysBackend};
 use raven_libc_sys::sys::EvqEvent;
 
+impl core::fmt::Debug for Notification {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("Notification")
+            .field(&self.pid)
+            .field(&self.notify)
+            .field(&self.signo)
+            .field(&self.value)
+            .finish()
+    }
+}
+
 use super::*;
 
 /// Wire command for a non-blocking open-file-description lock (S881 `flock`).

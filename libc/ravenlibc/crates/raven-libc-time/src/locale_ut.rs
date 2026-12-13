@@ -12,6 +12,22 @@
 
 use super::*;
 
+#[test]
+fn concrete_posix_fallback_matches_all_c_strings_and_bounds() {
+    let table = LoadedTimeLocale::posix();
+    for index in 0..14 {
+        assert_eq!(table.day(index), CLocale.day(index));
+        assert_eq!(table.abday(index), CLocale.abday(index));
+        assert_eq!(table.mon(index), CLocale.mon(index));
+        assert_eq!(table.abmon(index), CLocale.abmon(index));
+        assert_eq!(table.am_pm(index), CLocale.am_pm(index));
+    }
+    assert_eq!(table.d_t_fmt(), CLocale.d_t_fmt());
+    assert_eq!(table.d_fmt(), CLocale.d_fmt());
+    assert_eq!(table.t_fmt(), CLocale.t_fmt());
+    assert_eq!(table.t_fmt_ampm(), CLocale.t_fmt_ampm());
+}
+
 use crate::strftime::{StrftimeCtx, strftime};
 use crate::strptime::StrptimeCtx;
 use crate::tz::{NO_ZONE, Tm, TzState};

@@ -10,6 +10,7 @@ use core::ffi::c_void;
 /// `id` is NULL or points to the caller's `struct utmpx`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn getutxid(id: *const c_void) -> *mut c_void {
+    // SAFETY: the C contract supplies NULL or a readable utmpx; the decoder copies it.
     let Some(key) = (unsafe { super::utmpx_state::utmpx(id) }) else {
         // SAFETY: the errno cell is this thread's.
         unsafe { super::set_errno(super::EINVAL) };

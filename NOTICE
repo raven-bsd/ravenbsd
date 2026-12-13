@@ -4,4 +4,12 @@ Licensed under the BSD 3-Clause License (see LICENSE).
 
 Third-party code included in this repository is listed in PROVENANCE.toml together with its
 upstream project, revision and licence. Each such file keeps its original copyright notice.
-No third-party code has been imported yet.
+The FreeBSD login-cap port uses LicenseRef-FreeBSD-login-cap, not BSD-3-Clause.
+Its complete five-condition notice is in LICENSES/LicenseRef-FreeBSD-login-cap.txt
+and in libc/ravenlibc/crates/raven-libc-compat/src/login_cap.rs. Preserve that notice
+in binary distributions.
+
+The utmp/utmpx port combines NetBSD BSD-2-Clause and BSD-3-Clause code and FreeBSD
+BSD-2-Clause code. Its complete copyright, conditions and disclaimers are retained
+in libc/ravenlibc/crates/raven-libc-compat/src/utmpx.rs and must accompany binary
+distributions.

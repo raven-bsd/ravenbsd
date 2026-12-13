@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! `obstack_printf(3)` and `obstack_vprintf(3)`.
+//! `obstack_vprintf(3)` and `obstack_printf(3)`.
 //!
 //! GNU semantics: format the arguments and append the bytes to the current
 //! obstack object; the caller still calls `obstack_finish`. The format engine

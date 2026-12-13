@@ -14,6 +14,7 @@ pub unsafe extern "C" fn updwtmp(file: *const c_char, ut: *const c_void) {
     if file.is_null() {
         return;
     }
+    // SAFETY: the caller supplies NULL or a readable utmp; the decoder copies it.
     let Some(record) = (unsafe { super::utmpx_state::utmp(ut) }) else {
         return;
     };

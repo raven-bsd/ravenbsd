@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! `sigdescr_np(3)`: the signal description string.
+// RavenBSD: derived from freebsd:lib/libc/gen/siglist.c @ 133344405f532bd54ff3629a77d4c4e062f01fdb
 //!
 //! The descriptions are the FreeBSD `lib/libc/gen/siglist.c` `sys_siglist`
 //! table (`freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb`), matched by

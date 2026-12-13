@@ -115,9 +115,9 @@ fn wait6_call(
     wrusage: *mut u8,
     info: *mut u8,
 ) -> Result<i32, ProcErrno> {
+    // SAFETY: selectors are scalars; each non-null output pointer is a caller-owned
+    // writable range of 4/288/128 bytes as `PROC_WAIT6` documents.
     let raw = unsafe {
-        // SAFETY: selectors are scalars; each non-null output pointer is a caller-owned
-        // writable range of 4/288/128 bytes as `PROC_WAIT6` documents.
         raven_libc_sys::arch::syscall6(
             PROC_WAIT6,
             idtype as usize,

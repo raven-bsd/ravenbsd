@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! `srand_deterministic(3)`: make `rand()` reproducible from a seed.
+// RavenBSD: transpiled from openbsd:lib/libc/stdlib/rand.c @ 4ce71f2817f675745b0596aaf04de4a122b1cc52
 //!
 //! Transpiled from OpenBSD `lib/libc/stdlib/rand.c`
 //! (`openbsd=4ce71f2817f675745b0596aaf04de4a122b1cc52`). OpenBSD keeps a

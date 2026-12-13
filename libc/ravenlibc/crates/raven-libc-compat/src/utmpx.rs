@@ -1,7 +1,10 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-2-Clause AND BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 // Copyright (c) 2002 The NetBSD Foundation, Inc.  All rights reserved.
 // Copyright (c) 2010 Ed Schouten <ed@FreeBSD.org>.  All rights reserved.
+// Copyright (c) 1988, 1993 The Regents of the University of California.
+// All rights reserved.
+// NetBSD utmp/utmpx: contributed by Christos Zoulas.
 //
 // RavenBSD: transpiled from the permissive donors named in the K600 ticket:
 //   netbsd:lib/libc/gen/utmp.c, utmpx.c @ 36eddebcc36cb0775aa2962005b9c05419a6ff01
@@ -33,6 +36,23 @@
 // CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.
+//
+// NetBSD libutil login.c, logout.c and logwtmp.c additionally require:
+// 3. Neither the name of the University nor the names of its contributors
+//    may be used to endorse or promote products derived from this software
+//    without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+// ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+// OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+// HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+// LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+// OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+// SUCH DAMAGE.
 
 //! The real `utmp`/`wtmp`/`utmpx` file backend.
 //!

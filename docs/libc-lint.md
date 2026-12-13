@@ -13,10 +13,16 @@ green over 3902 files.
 |---|---|
 | `size` / `one-symbol` | The first `#[no_mangle]` export names the file, and a file has at most four aliases of one function. |
 | `abi-freeze` / `frozen-missing` | Every public export in the tree is present in `abi/frozen/RAVEN_1.0.symbols`. |
-| `abi-freeze` / `frozen-txt` | The public name set in `abi/frozen/RAVEN_1.0.txt` equals the set in `.symbols`. |
+| `abi-freeze` / `frozen-txt` | The older `.txt` public set plus the exact, disjoint `abi/historical-exports.symbols` records equals the frozen `.symbols` set. |
 
-The frozen `RAVEN_1.0` node is the release contract. A frozen symbol is never deleted to silence
-the lint; the generated files are brought up to the tree instead.
+The frozen `RAVEN_1.0` node is the release contract. Never regenerate or edit a frozen baseline
+to silence lint. The census must preserve its existing metadata. The historical ledger records
+the 55 exports already present in `.symbols` at `2ae853cdf` but absent from the older linked
+`.txt`; it is not permission to add exports. Every ledger record must match all frozen fields,
+must be absent from `.txt`, and the union must match exactly. The main ABI audit still rejects
+every new/missing export and kind, size, architecture, ring, header or version change.
+The old `.txt` comparison remains a name-set check, not an assertion that historical ELF
+metadata agrees with census metadata. Linked DSO export checks are separate.
 
 ## One symbol per file
 
@@ -33,7 +39,7 @@ When one file exports several distinct symbols, split it. The pty placeholders a
 `stdio/file/{fgetln,getline,remove,rewind}.rs`. A path inside a non-`mod.rs` module file is
 relative to that file's parent directory, so `stdio/file.rs` uses `#[path = "file/fgetln.rs"]`.
 
-## Regenerating the map
+## Generating a new candidate (not repairing a frozen baseline)
 
 `libc-abi gen` derives `Versions.def`, `Symbols.list`, `Symbols.private` and
 `frozen/RAVEN_1.0.symbols` from the shell `Symbol.map`, the donor census and the data-symbol
@@ -61,7 +67,8 @@ cargo run -q -p raven-libc-mkmap -- freeze \
 ```
 
 `freeze` refuses to overwrite a different existing file, so the candidate is removed first; it is
-always regenerated, never hand-edited. The resulting `.txt` and `.symbols` name sets must match.
+always regenerated, never hand-edited. This procedure is for an explicitly authorized new
+candidate, not this repair. Existing frozen files remain unchanged.
 
 ## Gate
 

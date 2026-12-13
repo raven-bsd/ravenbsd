@@ -52,7 +52,22 @@ impl ErrBuf {
     }
 
     /// Install the calling thread's error provider.
-    pub fn install_provider(&mut self, provider: ErrorProvider) {
+    ///
+    /// # Safety
+    /// Each callback must return NULL or the current thread's live, aligned
+    /// message/seen storage, initialized and writable for MESSAGE_MAX bytes / one i32.
+    /// The message must contain a NUL within MESSAGE_MAX bytes.
+    /// The two storage regions must not overlap. The pair must remain valid while installed.
+    /// No other user of that storage may mutate it while a slice returned by this
+    /// buffer is borrowed.
+    ///
+    /// ```compile_fail
+    /// use raven_libc_rtld::errbuf::{ErrBuf, ErrorProvider};
+    /// fn install(buffer: &mut ErrBuf, provider: ErrorProvider) {
+    ///     buffer.install_provider(provider);
+    /// }
+    /// ```
+    pub unsafe fn install_provider(&mut self, provider: ErrorProvider) {
         self.provider = Some(provider);
     }
 
@@ -188,5 +203,5 @@ impl fmt::Write for Writer<'_> {
 }
 
 #[cfg(test)]
-#[path = "errbuf_ut.rs"]
+#[path = "../errbuf_ut.rs"]
 mod tests;

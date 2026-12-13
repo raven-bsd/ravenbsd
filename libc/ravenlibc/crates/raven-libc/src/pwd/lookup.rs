@@ -42,7 +42,7 @@ pub(crate) fn passwd_by_name(name: &[u8]) -> Result<Option<Passwd>, i32> {
 }
 
 fn passwd_by_name_in(
-    fs: &dyn FileSource,
+    fs: &impl FileSource,
     order: &SourceList,
     name: &str,
 ) -> Result<Option<Passwd>, i32> {
@@ -56,7 +56,7 @@ pub(crate) fn passwd_by_uid(uid: u32) -> Result<Option<Passwd>, i32> {
 }
 
 fn passwd_by_uid_in(
-    fs: &dyn FileSource,
+    fs: &impl FileSource,
     order: &SourceList,
     uid: u32,
 ) -> Result<Option<Passwd>, i32> {
@@ -69,7 +69,7 @@ pub(crate) fn passwd_entries() -> Result<Vec<Passwd>, i32> {
     passwd_entries_in(&ShellFiles, &policy(Database::Passwd))
 }
 
-fn passwd_entries_in(fs: &dyn FileSource, order: &SourceList) -> Result<Vec<Passwd>, i32> {
+fn passwd_entries_in(fs: &impl FileSource, order: &SourceList) -> Result<Vec<Passwd>, i32> {
     let source = PolicySource::new(fs, *order);
     PasswdSource::entries(&source)
 }
@@ -81,7 +81,7 @@ pub(crate) fn group_by_name(name: &[u8]) -> Result<Option<Group>, i32> {
 }
 
 fn group_by_name_in(
-    fs: &dyn FileSource,
+    fs: &impl FileSource,
     order: &SourceList,
     name: &str,
 ) -> Result<Option<Group>, i32> {
@@ -95,7 +95,7 @@ pub(crate) fn group_by_gid(gid: u32) -> Result<Option<Group>, i32> {
 }
 
 fn group_by_gid_in(
-    fs: &dyn FileSource,
+    fs: &impl FileSource,
     order: &SourceList,
     gid: u32,
 ) -> Result<Option<Group>, i32> {
@@ -108,7 +108,7 @@ pub(crate) fn group_entries() -> Result<Vec<Group>, i32> {
     group_entries_in(&ShellFiles, &policy(Database::Group))
 }
 
-fn group_entries_in(fs: &dyn FileSource, order: &SourceList) -> Result<Vec<Group>, i32> {
+fn group_entries_in(fs: &impl FileSource, order: &SourceList) -> Result<Vec<Group>, i32> {
     let source = PolicySource::new(fs, *order);
     GroupSource::entries(&source)
 }

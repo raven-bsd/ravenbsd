@@ -89,6 +89,24 @@ pub struct LoadedTimeLocale<'a> {
     pub t_fmt_ampm: &'a str,
 }
 
+impl LoadedTimeLocale<'static> {
+    /// The C/POSIX fallback in the same concrete representation as loaded data.
+    #[must_use]
+    pub fn posix() -> Self {
+        Self {
+            abday: ABDAY,
+            day: DAY,
+            abmon: ABMON,
+            mon: MON,
+            am_pm: ["AM", "PM"],
+            d_t_fmt: CLocale.d_t_fmt(),
+            d_fmt: CLocale.d_fmt(),
+            t_fmt: CLocale.t_fmt(),
+            t_fmt_ampm: CLocale.t_fmt_ampm(),
+        }
+    }
+}
+
 impl TimeLocale for LoadedTimeLocale<'_> {
     fn day(&self, index: usize) -> &str {
         self.day.get(index).copied().unwrap_or("")

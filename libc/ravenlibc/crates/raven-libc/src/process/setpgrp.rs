@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! `setpgrp(3)`: the POSIX/XSI no-argument form, `setpgid(0, 0)`.
+// RavenBSD: transpiled from musl:src/unistd/setpgrp.c @ 7813e9119eb5fe681b6750b8a033a0490bca0941
 //!
 //! Transpiled from musl `src/unistd/setpgrp.c` @
 //! `7813e9119eb5fe681b6750b8a033a0490bca0941`; the header contract is the

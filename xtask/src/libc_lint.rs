@@ -279,6 +279,11 @@ pub(crate) fn is_test_file(rel: &str) -> bool {
 /// every line of a `*_ut.rs`, `/tests/` or `/probes/` file. Shipped-crate rules
 /// skip those lines because test-only code is not linked into libc.
 pub(crate) fn test_line_mask(rel: &str, text: &str) -> Vec<bool> {
+    item_line_mask(rel, text, false)
+}
+
+// Host-only exclusion applies ONLY to no-std, never to pointer/safety checks.
+fn item_line_mask(rel: &str, text: &str, host_only: bool) -> Vec<bool> {
     let scanned = libc_lint_scan::scan(text);
     let len = scanned.len();
     let file_is_test = is_test_file(rel);
@@ -290,7 +295,9 @@ pub(crate) fn test_line_mask(rel: &str, text: &str) -> Vec<bool> {
     let mut index = 0;
     while index < len {
         let trimmed = raw.get(index).map_or("", |line| line.trim());
-        if !(trimmed == "#[cfg(test)]" || trimmed.starts_with("#[cfg(test)]")) {
+        if !(trimmed.starts_with("#[cfg(test)]")
+            || host_only && trimmed == "#[cfg(not(target_os = \"none\"))]")
+        {
             index += 1;
             continue;
         }
@@ -320,10 +327,17 @@ pub(crate) fn test_line_mask(rel: &str, text: &str) -> Vec<bool> {
             mask[index] = true;
             break;
         }
-        let end = if scanned[item].code.contains('{') {
+        let mut opening = item;
+        while opening < len
+            && !scanned[opening].code.contains('{')
+            && !scanned[opening].code.contains(';')
+        {
+            opening += 1;
+        }
+        let end = if opening < len && scanned[opening].code.contains('{') {
             let mut depth = 0i32;
             let mut started = false;
-            let mut cursor = item;
+            let mut cursor = opening;
             loop {
                 for ch in scanned[cursor].code.chars() {
                     if ch == '{' {
@@ -639,8 +653,11 @@ fn check_no_std(
         return;
     };
     let lines = libc_lint_scan::scan(text);
+    let host_mask = item_line_mask(rel, text, true);
     for (index, line) in lines.iter().enumerate() {
-        if mask.get(index).copied().unwrap_or(false) {
+        if mask.get(index).copied().unwrap_or(false)
+            || host_mask.get(index).copied().unwrap_or(false)
+        {
             continue;
         }
         if uses_std_path(&line.code) || line.code.contains("use std;") {

@@ -45,6 +45,7 @@ pub(crate) mod mergesort;
 pub(crate) mod mkdtemp;
 pub(crate) mod mkstemp;
 pub(crate) mod mktemp;
+#[path = "_mktemp.rs"]
 pub(crate) mod mktemp_legacy;
 pub(crate) mod mrand48;
 pub(crate) mod nrand48;
@@ -61,6 +62,7 @@ pub(crate) mod rand;
 pub(crate) mod rand_r;
 pub(crate) mod rand_state;
 pub(crate) mod random;
+#[path = "srandom_r.rs"]
 pub(crate) mod random_r;
 pub(crate) mod recallocarray;
 pub(crate) mod remque;

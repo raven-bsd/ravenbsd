@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
-//! The GNU reentrant `random` family: `random_r`, `srandom_r`, `initstate_r`
+//! The GNU reentrant `random` family: `srandom_r`, `random_r`, `initstate_r`
 //! and `setstate_r`.
 //!
 //! The state machine is the Park-Miller seeding plus the trinomial additive

@@ -14,6 +14,7 @@ pub unsafe extern "C" fn updwtmpx(file: *const c_char, line: *const c_void) {
     if file.is_null() {
         return;
     }
+    // SAFETY: the caller supplies NULL or a readable utmpx; the decoder copies it.
     let Some(record) = (unsafe { super::utmpx_state::utmpx(line) }) else {
         return;
     };

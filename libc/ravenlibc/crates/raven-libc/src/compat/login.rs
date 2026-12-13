@@ -10,6 +10,7 @@ use core::ffi::c_void;
 /// `ut` is NULL or points to the caller's readable `struct utmp`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn login(ut: *const c_void) {
+    // SAFETY: the C contract supplies NULL or a readable utmp; the decoder copies it.
     let Some(record) = (unsafe { super::utmpx_state::utmp(ut) }) else {
         return;
     };

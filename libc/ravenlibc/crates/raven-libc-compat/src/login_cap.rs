@@ -1,6 +1,12 @@
-// SPDX-License-Identifier: BSD-3-Clause
-// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-// Copyright (c) 1996 by David Nugent <davidn@blaze.net.au>.  All rights reserved.
+// SPDX-License-Identifier: LicenseRef-FreeBSD-login-cap
+// Copyright (c) 1996 by
+// Sean Eric Fagan <sef@kithrup.com>
+// David Nugent <davidn@blaze.net.au>
+// All rights reserved.
+//
+// Portions copyright (c) 1995,1997
+// Berkeley Software Design, Inc.
+// All rights reserved.
 //
 // RavenBSD: transpiled from the permissive FreeBSD donor
 //   freebsd:lib/libutil/login_cap.c, login_ok.c, login_times.c, login_class.c
@@ -11,9 +17,9 @@
 //
 // Redistribution and use in source and binary forms, with or without
 // modification, is permitted provided that the following conditions are met:
-// 1. Redistributions of source code must retain the above copyright notice
-//    immediately at the beginning of this file, this list of conditions, and
-//    the following disclaimer.
+// 1. Redistributions of source code must retain the above copyright
+//    notice immediately at the beginning of the file, without modification,
+//    this list of conditions, and the following disclaimer.
 // 2. Redistributions in binary form must reproduce the above copyright notice,
 //    this list of conditions, and the following disclaimer in the documentation
 //    and/or other materials provided with the distribution.
@@ -22,6 +28,10 @@
 // 4. Absolutely no warranty of function or purpose is made by the authors.
 // 5. Modifications may be freely made to this file providing the above
 //    conditions are met.
+//
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+// LicenseRef-FreeBSD-login-cap denotes the five conditions reproduced above;
+// this is not BSD-3-Clause or SPDX BSD-Source-Code.
 
 //! `login_cap` and `auth_*`: the donor class/capability database.
 //!

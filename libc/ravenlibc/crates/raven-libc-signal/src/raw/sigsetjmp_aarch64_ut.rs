@@ -150,6 +150,7 @@ mod aarch64_kernel_mask {
         let marker = format!("<{symbol}>:");
         let start = text
             .find(&marker)
+            .or_else(|| text.find(&format!("::{symbol}>:")))
             .unwrap_or_else(|| panic!("missing {symbol}:\n{text}"));
         let rest = &text[start..];
         let end = rest.find("\n\n").unwrap_or(rest.len());
@@ -172,6 +173,7 @@ mod aarch64_kernel_mask {
         let object = compile_backend();
         let output = Command::new(objdump())
             .arg("-dr")
+            .arg("--demangle")
             .arg("--no-show-raw-insn")
             .arg(&object)
             .output()

@@ -30,6 +30,7 @@ extern crate alloc;
 
 pub mod arch;
 pub mod dlfcn;
+#[path = "raw/errbuf.rs"]
 pub mod errbuf;
 pub mod initfini;
 pub mod ldalloc;

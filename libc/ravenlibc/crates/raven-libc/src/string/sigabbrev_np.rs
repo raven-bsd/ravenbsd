@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! `sigabbrev_np(3)`: the signal abbreviation without the `SIG` prefix.
+// RavenBSD: derived from freebsd:lib/libc/gen/siglist.c @ 133344405f532bd54ff3629a77d4c4e062f01fdb
 //!
 //! The table is the FreeBSD `lib/libc/gen/siglist.c` `sys_signame` table
 //! (`freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb`), matched by Raven

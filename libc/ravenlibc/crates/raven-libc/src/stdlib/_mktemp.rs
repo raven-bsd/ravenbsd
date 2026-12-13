@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! `_mktemp(3)`: the historical name of `mktemp(3)`.
+// RavenBSD: transpiled from freebsd:lib/libc/stdio/mktemp.c @ 133344405f532bd54ff3629a77d4c4e062f01fdb
 //!
 //! Transpiled from FreeBSD `lib/libc/stdio/mktemp.c`
 //! (`freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb`): `_mktemp` is the

@@ -77,7 +77,6 @@ __rl_sigsetjmp_tail:
 /// is captured into `__ss`. Any other value is the `siglongjmp` resume: the saved `__ss` word
 /// is installed again. The mirror is updated from the same result. The explicit-word callers
 /// (`sigsetjmp_with_mask`) keep their word-only behaviour on a host without a kernel.
-#[unsafe(no_mangle)]
 pub extern "C" fn sigsetjmp_tail_rust(buffer: *mut u8, ret: i32, mask: *mut u64) -> i32 {
     if buffer.is_null() {
         return ret;

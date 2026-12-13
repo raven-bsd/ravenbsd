@@ -70,7 +70,7 @@ impl Default for StrftimeCtx<'_> {
 /// Format `tm` into `out`; return the byte count excluding the NUL, or 0.
 pub fn strftime(
     state: &TzState,
-    locale: &dyn TimeLocale,
+    locale: &(impl TimeLocale + ?Sized),
     out: &mut [u8],
     format: &[u8],
     tm: &Tm,
@@ -92,7 +92,7 @@ pub fn strftime(
 
 fn append_format(
     state: &TzState,
-    locale: &dyn TimeLocale,
+    locale: &(impl TimeLocale + ?Sized),
     out: &mut Vec<u8>,
     format: &[u8],
     tm: &Tm,

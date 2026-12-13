@@ -138,7 +138,7 @@ pub(crate) mod mkstemp_host;
 #[path = "stdlib/mktemp.rs"]
 pub(crate) mod mktemp_host;
 #[cfg(test)]
-#[path = "stdlib/random_r.rs"]
+#[path = "stdlib/srandom_r.rs"]
 pub(crate) mod random_r_host;
 #[cfg(test)]
 #[path = "string/sigabbrev_np.rs"]

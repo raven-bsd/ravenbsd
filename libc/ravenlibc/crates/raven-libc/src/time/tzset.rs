@@ -6,7 +6,7 @@
 use core::ffi::{c_char, c_void};
 
 use raven_libc_abi::structs::Tm as AbiTm;
-use raven_libc_time::locale::{CLocale, TimeLocale};
+use raven_libc_time::locale::LoadedTimeLocale;
 
 use super::{convert, read_abi_tm, zone};
 
@@ -76,10 +76,7 @@ pub unsafe extern "C" fn wcsftime(
     let gmt = source.tm_zone == zone::gmt_pointer().cast::<core::ffi::c_void>();
     // SAFETY: the process locale selection is the effective table.
     let loaded = unsafe { super::strftime::loaded(core::ptr::null_mut()) };
-    let table: &dyn TimeLocale = match loaded.as_ref() {
-        Some(table) => table,
-        None => &CLocale,
-    };
+    let table = &loaded.unwrap_or_else(LoadedTimeLocale::posix);
     zone::with_cache(|cache| {
         let state = cache.state();
         let names = cache.tzname();

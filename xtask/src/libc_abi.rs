@@ -765,6 +765,35 @@ pub fn txt_matches_symbols(symbols: &str, txt: &str) -> bool {
     expected == actual
 }
 
+/// Reconcile an older linked snapshot against an exact, disjoint historical ledger.
+/// The main freeze audit remains strict for every current export and metadata field.
+fn txt_matches_history(symbols: &str, txt: &str, history: &str) -> bool {
+    if history.trim().is_empty() {
+        return txt_matches_symbols(symbols, txt);
+    }
+    let expected = frozen_records(symbols);
+    let linked = frozen_records(txt);
+    let additions = frozen_records(history);
+    if additions.keys().any(|name| linked.contains_key(name)) {
+        return false;
+    }
+    let actual = linked
+        .keys()
+        .chain(additions.keys())
+        .collect::<BTreeSet<_>>();
+    if actual != expected.keys().collect::<BTreeSet<_>>() {
+        return false;
+    }
+    // Historical records include all metadata, not merely a name exemption.
+    if additions
+        .iter()
+        .any(|(name, row)| expected.get(name) != Some(row))
+    {
+        return false;
+    }
+    true
+}
+
 fn frozen_records(text: &str) -> BTreeMap<String, Vec<String>> {
     text.lines()
         .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
@@ -796,14 +825,22 @@ pub fn lint_frozen(root: &Path) -> Result<Vec<Violation>> {
         return Ok(Vec::new());
     }
     let current = fs::read_to_string(&path)?;
-    let mut findings = audit_frozen(&rendered.frozen, &current);
+    let mut findings = audit_frozen(&current, &rendered.frozen);
     let txt = root.join("libc/ravenlibc/abi/frozen/RAVEN_1.0.txt");
-    if let Ok(text) = fs::read_to_string(&txt)
-        && !txt_matches_symbols(&rendered.frozen, &text)
-    {
+    let history_path = root.join("libc/ravenlibc/abi/historical-exports.symbols");
+    let history = if history_path.is_file() {
+        fs::read_to_string(history_path)?
+    } else {
+        String::new()
+    };
+    let matches = match fs::read_to_string(&txt) {
+        Ok(text) => txt_matches_history(&current, &text, &history),
+        Err(_) => false,
+    };
+    if !matches {
         findings.push((
             "frozen-txt".to_string(),
-            "mkmap .txt and .symbols name sets differ".to_string(),
+            "mkmap .txt plus exact historical exports do not match frozen .symbols".to_string(),
         ));
     }
     Ok(findings

@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! `freehostent(3)`: free a record returned by `getipnodebyname`.
+// RavenBSD: transpiled from freebsd:lib/libc/net/name6.c @ 133344405f532bd54ff3629a77d4c4e062f01fdb
 //!
 //! Transpiled from FreeBSD `lib/libc/net/name6.c`
 //! (`freebsd=133344405f532bd54ff3629a77d4c4e062f01fdb`): the record is one

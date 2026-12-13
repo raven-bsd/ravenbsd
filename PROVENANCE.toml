@@ -1,5 +1,27 @@
 # Provenance of every file copied from a donor. Format and rules: ravenbsd-prjmgmt/architecture/12-licensing-and-provenance.md
 # One [[import]] table per copied file group. `make provenance` validates this file.
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc-compat/src/login_cap.rs"
+upstream = "freebsd"
+upstream_path = "lib/libutil/{login_cap.c,login_ok.c,login_times.c,login_class.c}"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "LicenseRef-FreeBSD-login-cap"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "Registration repaired 2026-12-13, not a new import; original port 04fb36b4152e93a11c504a6c8a817550cfae5370. Five-condition permissive notice retained in source and LICENSES/LicenseRef-FreeBSD-login-cap.txt. Not BSD-3-Clause."
+
+[[import]]
+path = "libc/ravenlibc/crates/raven-libc-compat/src/utmpx.rs"
+upstream = "netbsd"
+upstream_path = "lib/libc/gen/{utmp.c,utmpx.c}; lib/libutil/{login.c,logout.c,logwtmp.c}"
+upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
+license = "BSD-2-Clause AND BSD-3-Clause"
+tier = "A"
+copied = "2026-12-07"
+modified = true
+notes = "Registration repaired 2026-12-13 for K600 donor backend e87f4eaff32c2a6ac85a5aeccfc3f3570d962f84. Also FreeBSD lib/libc/gen/{getutxent.c,pututxline.c} at 133344405f532bd54ff3629a77d4c4e062f01fdb, BSD-2-Clause; both donor notices retained."
 #
 # [[import]]
 # path = "crates/raven-rmm/src/lib.rs"
@@ -9834,7 +9856,7 @@ modified = true
 notes = "K600: the two-line setpgrp body (setpgid(0, 0)) is the musl implementation; the header contract is the musl-derived pid_t setpgrp(void)."
 
 [[import]]
-path = "libc/ravenlibc/crates/raven-libc/src/stdlib/mktemp_legacy.rs"
+path = "libc/ravenlibc/crates/raven-libc/src/stdlib/_mktemp.rs"
 upstream = "freebsd"
 upstream_path = "lib/libc/stdio/mktemp.c"
 upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"

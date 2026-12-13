@@ -8,7 +8,7 @@ use raven_libc_abi::structs::Tm as AbiTm;
 use raven_libc_locale::langinfo::{
     ABDAY_1, ABMON_1, AM_STR, D_FMT, D_T_FMT, DAY_1, MON_1, PM_STR, T_FMT, T_FMT_AMPM,
 };
-use raven_libc_time::locale::{CLocale, LoadedTimeLocale, TimeLocale};
+use raven_libc_time::locale::LoadedTimeLocale;
 
 use super::{convert, fill_abi_tm_zone, read_abi_tm, zone};
 
@@ -133,10 +133,7 @@ pub(super) unsafe fn strftime_in(
     let buffer = unsafe { core::slice::from_raw_parts_mut(out.cast::<u8>(), max) };
     // SAFETY: forwarded `locale_t` contract.
     let loaded = unsafe { loaded(locale) };
-    let table: &dyn TimeLocale = match loaded.as_ref() {
-        Some(table) => table,
-        None => &CLocale,
-    };
+    let table = &loaded.unwrap_or_else(LoadedTimeLocale::posix);
     zone::with_cache(|cache| {
         let state = cache.state();
         let names = cache.tzname();
@@ -189,10 +186,7 @@ pub(super) unsafe fn strptime_in(
     let mut value = read_abi_tm(source);
     // SAFETY: forwarded `locale_t` contract.
     let loaded = unsafe { loaded(locale) };
-    let table: &dyn TimeLocale = match loaded.as_ref() {
-        Some(table) => table,
-        None => &CLocale,
-    };
+    let table = &loaded.unwrap_or_else(LoadedTimeLocale::posix);
     let (rest, zone_pointer) = zone::with_cache(|cache| {
         let state = cache.state();
         let names = cache.tzname();

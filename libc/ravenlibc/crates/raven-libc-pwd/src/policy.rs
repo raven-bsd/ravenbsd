@@ -16,15 +16,15 @@ use raven_libc_nss::{FileSource, Source, SourceList, Status, dispatch};
 use crate::{Errno, FilesSource, Group, GroupSource, Passwd, PasswdSource};
 
 /// A passwd/group source selected by the `nsswitch.conf` policy.
-pub struct PolicySource<'a> {
-    files: FilesSource<'a>,
+pub struct PolicySource<'a, F: FileSource + ?Sized = dyn FileSource + 'a> {
+    files: FilesSource<'a, F>,
     order: SourceList,
 }
 
-impl<'a> PolicySource<'a> {
+impl<'a, F: FileSource + ?Sized> PolicySource<'a, F> {
     /// Create a policy source over `fs` with the effective `order`.
     #[must_use]
-    pub const fn new(fs: &'a dyn FileSource, order: SourceList) -> Self {
+    pub const fn new(fs: &'a F, order: SourceList) -> Self {
         Self {
             files: FilesSource::new(fs),
             order,
@@ -39,7 +39,7 @@ impl<'a> PolicySource<'a> {
 
     fn dispatch<T>(
         &self,
-        mut call: impl FnMut(&FilesSource<'a>) -> Result<Option<T>, Errno>,
+        mut call: impl FnMut(&FilesSource<'a, F>) -> Result<Option<T>, Errno>,
     ) -> Result<Option<T>, Errno> {
         let mut found = None;
         let mut error = None;
@@ -69,7 +69,7 @@ impl<'a> PolicySource<'a> {
     }
 }
 
-impl PasswdSource for PolicySource<'_> {
+impl<F: FileSource + ?Sized> PasswdSource for PolicySource<'_, F> {
     fn by_name(&self, name: &str) -> Result<Option<Passwd>, Errno> {
         self.dispatch(|files| PasswdSource::by_name(files, name))
     }
@@ -84,7 +84,7 @@ impl PasswdSource for PolicySource<'_> {
     }
 }
 
-impl GroupSource for PolicySource<'_> {
+impl<F: FileSource + ?Sized> GroupSource for PolicySource<'_, F> {
     fn by_name(&self, name: &str) -> Result<Option<Group>, Errno> {
         self.dispatch(|files| GroupSource::by_name(files, name))
     }
