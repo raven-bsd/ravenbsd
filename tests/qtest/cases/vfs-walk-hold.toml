@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# R06 successful held walk: vfsd pauses after the final CHILD with the target mount pinned, the
+# mount stays EBUSY until release, and the completed open keeps its own lease until last close.
+name = "vfs-walk-hold"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/qtest/fixtures/vfs-barrier/build.sh"]
+initfs = "build/fixtures/vfs-barrier/initfs-walk.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^vfsd: barrier ready path_len=16$'
+
+[[expect]]
+regex = '^vfs-walk-hold: held ok$'
+
+[[expect]]
+regex = '^vfsd: barrier released$'
+
+[[expect]]
+regex = '^vfs-walk-hold: lease ok$'
+
+[[expect]]
+regex = '^vfs-walk-hold: released ok$'
+
+[[expect]]
+regex = '^vfs-walk-hold: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfs-walk-hold: fail'

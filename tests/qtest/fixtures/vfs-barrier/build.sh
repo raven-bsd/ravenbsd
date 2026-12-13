@@ -63,3 +63,13 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/sbin/vfs-cancel-client=$root/build/qtest/vfs-barrier-target/$target/release/vfs-cancel-client:0755" \
     "/etc/mounts=$out/mounts:0644" \
     "/tmp/.keep=$out/keep:0644"
+
+cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+    "$out/initfs-walk.img" \
+    "/init=$root/build/qtest/vfs-barrier-target/$target/release/walk:0755" \
+    "/sbin/initfsd=$root/$target_dir/$target/release/raven-initfsd:0755" \
+    "/sbin/ramfsd=$root/$target_dir/$target/release/raven-ramfsd:0755" \
+    "/sbin/vfsd=$root/$target_dir/$target/release/raven-vfsd:0755" \
+    "/etc/mounts=$out/mounts:0644" \
+    "/etc/barrier-count=$out/count-1:0644" \
+    "/tmp/.keep=$out/keep:0644"
