@@ -151,6 +151,25 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timeout"):
             serial.export(0, 0.001)
 
+    def test_release_export_requires_complete_transport_not_zero_ring_loss(self):
+        clean = ("capture=1 health=clean cut_ns=10 full=0 unsupported=0 copy=0 "
+                 "coverage=0 discard=0\n"
+                 "transcript_missing=Some(0) malformed=0 clipped=0\n")
+        lossy = clean.replace("health=clean", "health=lossy").replace("full=0", "full=7")
+        release_boot.check_report(0, clean)
+        release_boot.check_report(3, lossy)
+        for code, text in [
+            (3, lossy.replace("health=lossy", "health=incomplete")),
+            (3, lossy.replace("Some(0)", "Some(1)")),
+            (3, lossy.replace("malformed=0", "malformed=1")),
+            (3, lossy.replace("clipped=0", "clipped=1")),
+            (3, lossy.replace("full=7", "full=0")),
+            (0, lossy), (3, clean), (1, clean), (0, "no DTrace capture\n"),
+        ]:
+            with self.subTest(code=code, text=text):
+                with self.assertRaises(ValueError):
+                    release_boot.check_report(code, text)
+
 
 if __name__ == "__main__":
     unittest.main()

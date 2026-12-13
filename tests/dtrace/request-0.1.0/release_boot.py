@@ -42,6 +42,28 @@ def boot_config(original, token):
     return changed
 
 
+def check_report(code, text):
+    # §6 permits exit 3 for explicitly lossy capture/report; §9 requires
+    # correlated live evidence, not an impossible loss-free high-volume service
+    # trace at the fixed four-lines/100ms budget. Never accept transport damage
+    # or silently turn the reported loss into a clean capture.
+    summaries = re.findall(
+        r"^capture=[1-9][0-9]* health=(clean|lossy) cut_ns=[0-9]+ "
+        r"full=([0-9]+) unsupported=([0-9]+) copy=([0-9]+) "
+        r"coverage=([0-9]+) discard=([0-9]+)$", text, re.MULTILINE,
+    )
+    require(len(summaries) == 1, "incomplete or missing boot export")
+    require(re.findall(r"^transcript_missing=.*$", text, re.MULTILINE) ==
+            ["transcript_missing=Some(0) malformed=0 clipped=0"],
+            "damaged boot export transport")
+    health, *counts = summaries[0]
+    loss = sum(map(int, counts))
+    require((code, health, loss == 0) in ((0, "clean", True), (3, "lossy", False)),
+            "boot report status/loss contradiction")
+    return {"health": health, "report_exit": code,
+            **dict(zip(("full", "unsupported", "copy", "coverage", "discard"), map(int, counts)))}
+
+
 class Serial(gate.Serial):
     def __init__(self, process):
         super().__init__(process, 80)
@@ -172,6 +194,14 @@ def boot_leg(out, arch, label, esp, disk, token):
             elif label == "invalid":
                 require("dtrace: invalid or duplicate boot setting; capture disabled" in serial.text,
                         "missing invalid-token diagnostic")
+        if label in ("off", "armed"):
+            path = out / (label + ".serial.log")
+            path.write_bytes(serial.raw)
+            report_path = out / (label + "-report.log")
+            code = subprocess.run([str(ROOT / "target/debug/raven-dtrace"), "report", str(path)],
+                                  cwd=ROOT, capture_output=True, timeout=5)
+            report_path.write_bytes(code.stdout + code.stderr)
+            record["export"] = check_report(code.returncode, code.stdout.decode("utf-8", "replace"))
         record["result"] = "PASS"
     finally:
         if process.poll() is None:
@@ -183,15 +213,6 @@ def boot_leg(out, arch, label, esp, disk, token):
                 process.wait(timeout=5)
         (out / (label + ".serial.log")).write_bytes(serial.raw)
         (out / (label + ".boot.json")).write_text(json.dumps(record, indent=2) + "\n")
-    if label in ("off", "armed"):
-        path = out / (label + ".serial.log")
-        # An armed boot may be explicitly lossy, never incomplete/corrupt.
-        report_path = out / (label + "-report.log")
-        code = subprocess.run([str(ROOT / "target/debug/raven-dtrace"), "report", str(path)],
-                              cwd=ROOT, capture_output=True, timeout=5)
-        report_path.write_bytes(code.stdout + code.stderr)
-        require(code.returncode in ((0, 3) if label == "armed" else (0,)), "boot report failed")
-        require(b"health=incomplete" not in code.stdout, "incomplete boot export")
 
 
 def run_boot(out, cell):
