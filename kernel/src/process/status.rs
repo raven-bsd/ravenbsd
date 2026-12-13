@@ -331,7 +331,7 @@ impl WaitEvent {
 #[must_use]
 pub const fn legacy_exit_code(code: i32) -> i32 {
     if code < 0 {
-        128 + (code.unsigned_abs() & 0x7f) as i32
+        0x80 | (code.unsigned_abs() & 0x7f) as i32
     } else {
         code
     }
