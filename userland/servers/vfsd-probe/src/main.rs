@@ -395,10 +395,24 @@ mod program {
             .map_err(|error| alloc::format!("mkdir anchor: {}", error.description()))?;
         raven_rt::fs::mount("/tmp/anchor", "ramfs:")
             .map_err(|error| alloc::format!("mount anchor: {}", error.description()))?;
-        let anchored = open(&client, "file:/tmp/anchor", READ)?;
+        raven_rt::fs::mkdir("/tmp/anchor/cwd-before", 0o755)
+            .map_err(|error| alloc::format!("mkdir cwd anchor: {}", error.description()))?;
+        let anchored = open(&client, "file:/tmp/anchor/cwd-before", READ)?;
         client
             .set_cwd(anchored)
             .map_err(|error| alloc::format!("set cwd: {}", error.description()))?;
+        raven_rt::fs::rename("/tmp/anchor/cwd-before", "/tmp/anchor/cwd-after")
+            .map_err(|error| alloc::format!("rename cwd anchor: {}", error.description()))?;
+        let mut cwd_bytes = [0u8; 64];
+        let cwd_len = client
+            .get_cwd(&mut cwd_bytes)
+            .map_err(|error| alloc::format!("renamed anchor getcwd: {}", error.description()))?;
+        if &cwd_bytes[..cwd_len] != b"/tmp/anchor/cwd-after" {
+            return Err(alloc::format!(
+                "renamed anchor cwd {:?}",
+                &cwd_bytes[..cwd_len]
+            ));
+        }
         match raven_rt::fs::umount("/tmp/anchor") {
             Err(Errno::EBUSY) => {}
             _ => return Err("umount with a pinned cwd did not return EBUSY".to_string()),
@@ -410,6 +424,8 @@ mod program {
         raven_rt::fs::umount("/tmp/anchor")
             .map_err(|error| alloc::format!("anchor umount: {}", error.description()))?;
         raven_rt::println!("vfsd: cwd-busy ok");
+        raven_rt::println!("vfsd: renamed-process-cwd ok");
+        rooted_mount(&client, &initfs)?;
 
         // OPEN_NODE is server-only: an ordinary client cannot mint a provider OFD.
         if Client::new().open_node(1, READ) != Err(Errno::EPERM) {
@@ -1267,6 +1283,86 @@ mod program {
         Ok(())
     }
 
+    fn rooted_mount(client: &Client, initfs: &Initfs<'_>) -> Result<(), String> {
+        raven_rt::fs::mount("/tmp/root-origin", "ramfs:")
+            .map_err(|error| alloc::format!("root origin mount: {}", error.description()))?;
+        raven_rt::fs::mkdir("/tmp/root-origin/root-before", 0o755)
+            .map_err(|error| alloc::format!("root origin mkdir: {}", error.description()))?;
+        write_file(
+            client,
+            "file:/tmp/root-origin/root-before/inside",
+            b"root-held",
+        )?;
+        let ready = open(client, "ramfs:/root-ready", READ | WRITE | CREATE | TRUNC)?;
+        let go = open(client, "ramfs:/root-go", READ | WRITE | CREATE | TRUNC)?;
+        let child = spawn(
+            initfs,
+            "/sbin/slow-client",
+            &SpawnOptions {
+                args: &["/sbin/slow-client", "root-anchor"],
+                env: &[],
+            },
+        )
+        .map_err(|error| alloc::format!("root origin child: {error:?}"))?;
+        wait_anchor_flag(client, ready, b'1')?;
+        raven_rt::fs::rename(
+            "/tmp/root-origin/root-before",
+            "/tmp/root-origin/root-after",
+        )
+        .map_err(|error| alloc::format!("root origin rename: {}", error.description()))?;
+        if raven_rt::fs::umount("/tmp/root-origin") != Err(Errno::EBUSY) {
+            return Err("renamed process root did not hold origin mount".to_string());
+        }
+        client
+            .pwrite(go, 0, b"1")
+            .map_err(|error| alloc::format!("root origin verify: {}", error.description()))?;
+        wait_anchor_flag(client, ready, b'2')?;
+        if raven_rt::fs::umount("/tmp/root-origin") != Err(Errno::EBUSY) {
+            return Err("live renamed process root lost origin mount".to_string());
+        }
+        client
+            .pwrite(go, 0, b"2")
+            .map_err(|error| alloc::format!("root origin release: {}", error.description()))?;
+        let code = raven_rt::sys::proc_wait(child)
+            .map_err(|error| alloc::format!("root origin wait: {}", error.description()))?;
+        let _ = raven_rt::handle_close(child);
+        let _ = client.close(ready);
+        let _ = client.close(go);
+        if code != 0 {
+            return Err(alloc::format!("root origin child exit={code}"));
+        }
+        for _ in 0..128 {
+            match raven_rt::fs::umount("/tmp/root-origin") {
+                Ok(()) => {
+                    raven_rt::println!("vfsd: renamed-process-root ok");
+                    return Ok(());
+                }
+                Err(Errno::EBUSY) => raven_rt::yield_now(),
+                Err(error) => {
+                    return Err(alloc::format!(
+                        "root origin unmount: {}",
+                        error.description()
+                    ));
+                }
+            }
+        }
+        Err("root origin retained after child retirement".to_string())
+    }
+
+    fn wait_anchor_flag(client: &Client, handle: Handle, expected: u8) -> Result<(), String> {
+        for _ in 0..4000 {
+            let mut byte = [0u8; 1];
+            let len = client
+                .pread(handle, 0, &mut byte)
+                .map_err(|error| alloc::format!("anchor flag read: {}", error.description()))?;
+            if len == 1 && byte[0] == expected {
+                return Ok(());
+            }
+            raven_rt::yield_now();
+        }
+        Err(alloc::format!("anchor handshake did not reach {expected}"))
+    }
+
     /// A mapping alone retains its mount of origin after both public handles close.
     fn map_origin_mount(client: &Client) -> Result<(), String> {
         const PAGE: usize = 4096;
@@ -1553,7 +1649,7 @@ mod program {
             .call_typed(shrink_file, &shrink, &mut shrink_reply)
             .map_err(|error| alloc::format!("admit page shrink: {}", error.description()))?;
         let mut stack = alloc::vec![0u8; 64usize.saturating_mul(1024)];
-        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len());
+        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len()) & !0xf;
         let child = raven_rt::sys::proc_fork(Handle::SELF_PROC)
             .map_err(|error| alloc::format!("shrink child fork: {}", error.description()))?;
         let thread = raven_rt::sys::thread_create(
@@ -1598,7 +1694,7 @@ mod program {
             return Err("P+13 page tail is not 13 bytes plus zeroes".to_string());
         }
         let mut stack = alloc::vec![0u8; 64usize.saturating_mul(1024)];
-        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len());
+        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len()) & !0xf;
         let child = raven_rt::sys::proc_fork(Handle::SELF_PROC)
             .map_err(|error| alloc::format!("admit EOF fork: {}", error.description()))?;
         let thread = raven_rt::sys::thread_create(
@@ -2074,7 +2170,7 @@ mod program {
         // Allocate the child stack before fork: the child gets a COW copy of these pages, so a
         // post-fork allocation is not mapped in the child and THREAD_CREATE would report EFAULT.
         let mut stack = alloc::vec![0u8; 64usize.saturating_mul(1024)];
-        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len());
+        let top = (stack.as_mut_ptr() as usize).saturating_add(stack.len()) & !0xf;
         let child = raven_rt::sys::proc_fork(Handle::SELF_PROC)
             .map_err(|error| alloc::format!("fork: {}", error.description()))?;
         let _ = raven_rt::sys::handle_close(object);

@@ -24,6 +24,9 @@ const READ: u32 = 1;
 fn main(args: raven_rt::Args) -> i32 {
     let mut arguments = args.iter().skip(1);
     let mode = arguments.next().unwrap_or("held");
+    if mode == "root-anchor" {
+        return root_anchor();
+    }
     let shared = arguments.next() == Some("shared");
     let path = if mode == "fail" {
         "file:/tmp/slow/fail"
@@ -64,4 +67,55 @@ fn main(args: raven_rt::Args) -> i32 {
     raven_rt::sys::copy_from_mapping(address, &mut word);
     let ok = word == [0, 1, 2, 3, 4, 5, 6, 7];
     raven_rt::sys::exit(if ok { 0 } else { 5 })
+}
+
+fn root_anchor() -> i32 {
+    let client = Client::new();
+    let Ok(ready) = client.open("ramfs:/root-ready", 2) else {
+        return 10;
+    };
+    let Ok(go) = client.open("ramfs:/root-go", READ) else {
+        return 11;
+    };
+    if raven_rt::proc::chroot("/tmp/root-origin/root-before").is_err() {
+        return 12;
+    }
+    if client.pwrite(ready, 0, b"1").is_err() {
+        return 13;
+    }
+    for (expected, reply) in [(b'1', b'2'), (b'2', b'3')] {
+        let mut seen = false;
+        for _ in 0..4000 {
+            let mut byte = [0u8; 1];
+            if client.pread(go, 0, &mut byte) == Ok(1) && byte[0] == expected {
+                seen = true;
+                break;
+            }
+            raven_rt::yield_now();
+        }
+        if !seen {
+            return 14;
+        }
+        if expected == b'1' {
+            let Ok(file) = client.open("file:/inside", READ) else {
+                return 15;
+            };
+            let mut bytes = [0u8; 9];
+            let read = client.read(file, 0, &mut bytes);
+            let _ = client.close(file);
+            if read != Ok(9) || &bytes != b"root-held" {
+                return 16;
+            }
+            let mut cwd = [0u8; 16];
+            if client.get_cwd(&mut cwd) != Ok(1) || cwd[0] != b'/' {
+                return 17;
+            }
+        }
+        if client.pwrite(ready, 0, &[reply]).is_err() {
+            return 18;
+        }
+    }
+    let _ = client.close(ready);
+    let _ = client.close(go);
+    0
 }

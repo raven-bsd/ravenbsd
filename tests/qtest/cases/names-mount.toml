@@ -58,6 +58,12 @@ regex = '^(raven# )?vfsd: refs-final$'
 regex = '^vfsd: map-origin-mount ok$'
 
 [[expect]]
+regex = '^vfsd: renamed-process-cwd ok$'
+
+[[expect]]
+regex = '^vfsd: renamed-process-root ok$'
+
+[[expect]]
 regex = '^(raven# )?vfsd: probe ok$'
 
 [[expect]]
