@@ -68,6 +68,10 @@ def strip_ansi(data):
     text = data.decode("utf-8", "replace")
     text = ANSI_OSC.sub("", text)
     text = ANSI_CSI.sub("", text)
+    # Release images print this asynchronous diagnostic for each provider open. It can
+    # split a command's own output line, so remove only that diagnostic (and its newline)
+    # before matching the rendered command output.
+    text = re.sub(r"vfsd: pinned path=[^\r\n]*(?:\r\n|\r|\n)", "", text)
     # A bare CR is a terminal line redraw (the 80-column prompt clear). Keep it as a
     # line boundary so `^` sees the rendered prompt; CRLF remains one newline.
     return text.replace("\r\n", "\n").replace("\r", "\n")
