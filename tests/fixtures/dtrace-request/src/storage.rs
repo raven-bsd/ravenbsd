@@ -20,6 +20,8 @@ use raven_trace_demo::{stage, transfer};
 
 entry!(main);
 
+mod matrix;
+
 fn wait_open(path: &str) -> Result<(), &'static str> {
     for attempt in 0..30000 {
         match sys::open(path, 1) {
@@ -123,6 +125,9 @@ fn run() -> Result<(), &'static str> {
     let vfs = stage(&initfs, "/vfsd").map_err(|_| "stage vfs")?;
     start(&vfs).map_err(|_| "start vfs")?;
     wait_open("file:/")?;
+    if initfs.get("/matrix-mode").is_some() {
+        return matrix::run(&initfs, gate);
+    }
     let client = stage(&initfs, "/client").map_err(|_| "stage client")?;
     let transferred = transfer(
         client.process,

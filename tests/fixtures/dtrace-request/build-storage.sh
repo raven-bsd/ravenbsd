@@ -29,6 +29,9 @@ fi
 if [ "${RAVEN_DTRACE_PAGER_JOIN:-0}" = 1 ]; then
     out=build/fixtures/dtrace-request-pager-joined-$arch
 fi
+if [ "${RAVEN_DTRACE_MATRIX:-0}" = 1 ]; then
+    out=build/fixtures/dtrace-request-matrix-$arch
+fi
 mkdir -p "$out"
 target_dir=${CARGO_TARGET_DIR:-target}
 RUSTFLAGS="$flags" cargo build --manifest-path tests/fixtures/dtrace-request/Cargo.toml \
@@ -41,6 +44,12 @@ if [ "${RAVEN_DTRACE_DISK:-0}" = 1 ]; then
         --target "$target" --release
 fi
 gzip -dc tests/ufs-vectors/golden/ufs2-b4096.img.gz > "$out/ufs.img"
+if [ "${RAVEN_DTRACE_MATRIX:-0}" = 1 ]; then
+    printf '0123456789' > "$out/known-bytes"
+    for file in held completed service foreign cancelled overflow recovery; do
+        cargo run -q -p ufs-inject -- "$out/ufs.img" put "$out/known-bytes" "/$file.txt"
+    done
+fi
 cargo run -q -p raven-k54-mkimage -- "$out/ufs.img" "$out/blockd.img"
 cat > "$out/mounts" <<'EOF'
 / initfs:
@@ -48,6 +57,12 @@ cat > "$out/mounts" <<'EOF'
 EOF
 set -- \
     "/etc/blockd.img=$out/blockd.img:0644"
+if [ "${RAVEN_DTRACE_MATRIX:-0}" = 1 ]; then
+    set -- "$@" "/matrix-mode=$out/mounts:0644"
+fi
+if [ "${RAVEN_DTRACE_OVERFLOW:-0}" = 1 ]; then
+    set -- "$@" "/matrix-overflow=$out/mounts:0644"
+fi
 if [ "${RAVEN_DTRACE_PAGER:-0}" = 1 ]; then
     set -- "$@" "/pager-mode=$out/mounts:0644"
 fi

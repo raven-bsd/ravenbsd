@@ -50,14 +50,25 @@ fn join_fault(address: usize) {
     }
 }
 
-fn main(_: raven_rt::Args) -> i32 {
+fn main(args: raven_rt::Args) -> i32 {
     let Ok(gate) = map_gate(Handle(3)) else {
         return 1;
     };
     let client = Client::new();
-    let Ok(file) = client.open("file:/mnt/ten.txt", 1) else {
+    let path = args.iter().nth(1).unwrap_or("file:/mnt/ten.txt");
+    let mode = args.iter().nth(2).unwrap_or("");
+    let Ok(file) = client.open(path, 1) else {
         return 2;
     };
+    if !mode.is_empty() {
+        // SAFETY: TRACE_SET takes one scalar application ID, not a tracing authority.
+        // Both independently staged clients deliberately use the same untrusted hint.
+        unsafe { raven_rt::sys::syscall1(raven_abi::syscall::TRACE_SET, 0x1234) };
+        gate[1].store(7, Ordering::Release);
+    }
+    if mode == "overflow" && raven_rt::thread::spawn(flood, 0, 64 * 1024).is_err() {
+        return 13;
+    }
     let pager = raven_rt::map_initfs()
         .ok()
         .and_then(|image| raven_initfs::Initfs::parse(image).ok())
@@ -145,4 +156,22 @@ fn main(_: raven_rt::Args) -> i32 {
     gate[3].store(1, Ordering::Release);
     println!("dtrace-request-client: verified");
     0
+}
+
+fn flood(_: usize) {
+    // SAFETY: the process retains this shared barrier until all its threads exit.
+    let gate = unsafe {
+        &*(raven_dtrace_request_fixture::GATE_VA as *const [core::sync::atomic::AtomicU32; 4])
+    };
+    for _ in 0..10000 {
+        if gate[0].load(Ordering::Acquire) == 3 {
+            for _ in 0..7000 {
+                // SAFETY: THREAD_SELF has no pointer arguments.
+                unsafe { raven_rt::sys::syscall0(raven_abi::syscall::THREAD_SELF) };
+            }
+            gate[3].store(5, Ordering::Release);
+            return;
+        }
+        let _ = raven_rt::sys::nanosleep(1_000_000);
+    }
 }

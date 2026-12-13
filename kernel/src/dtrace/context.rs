@@ -191,7 +191,9 @@ pub(crate) fn syscall_return(number: usize, result: &Result<usize, raven_abi::er
             trace.active_parent = Tag::default();
             (tag, parent)
         };
-        if !live(tag) {
+        // A terminal caller unwinds its blocking syscall to drop owned references,
+        // then exit_if_terminal retires it; it never returns to user mode.
+        if !live(tag) || thread.process.exiting.load(Ordering::Acquire) {
             return;
         }
         capture::emit(

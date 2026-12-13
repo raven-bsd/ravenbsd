@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+"""Contract tests for the acceptance runner; no QEMU or build is mocked green."""
+import pathlib
+import subprocess
+import tempfile
+import unittest
+import struct
+import uuid
+
+import acceptance
+import release_boot
+
+
+class RunnerTest(unittest.TestCase):
+    def test_exact_required_cells(self):
+        self.assertEqual(set(acceptance.CELLS), {
+            "fs-x86_64-tcg1", "fs-x86_64-tcg4", "fs-x86_64-kvm4",
+            "fs-aarch64-tcg4", "pager-x86_64-tcg4",
+            "boot-x86_64-kvm4", "boot-aarch64-tcg4",
+        })
+
+    def test_existing_directory_is_never_reused(self):
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+            path = pathlib.Path(directory)
+            sentinel = path / "result.json"
+            sentinel.write_text("old evidence")
+            with self.assertRaises(FileExistsError):
+                acceptance.fresh_output(path)
+            self.assertEqual(sentinel.read_text(), "old evidence")
+
+    def test_shell_entry_rejects_bad_cell_without_running_a_build(self):
+        result = subprocess.run(
+            ["sh", str(pathlib.Path(__file__).with_name("run.sh")),
+             "--cell", "not-a-cell", "--out", "/unused"],
+            capture_output=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(b"invalid choice", result.stderr)
+
+    def test_frames_cannot_be_substituted_by_a_success_marker(self):
+        with self.assertRaisesRegex(ValueError, "BEGIN"):
+            acceptance.events("dtrace-request-storage: ok\n")
+
+    def test_malformed_frame_is_not_ignored(self):
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            acceptance.events("DTR1 BEGIN 1 pid 1 0 1 2 00000000\n")
+
+    def test_missing_service_or_concurrency_is_not_a_pass(self):
+        with self.assertRaisesRegex(ValueError, "service"):
+            acceptance.check_matrix("dtrace-request-storage: ok\n", [])
+
+    def test_preinit_boot_predicate_rejects_late_arm(self):
+        with self.assertRaisesRegex(ValueError, "before"):
+            acceptance.check_early_boot(
+                "process: starting /init\nsvcd: bootstrap plan: x\n"
+                "DTR1 BEGIN 1 boot 0 0 1 2 deadbeef\n", [],
+            )
+
+    def test_preinit_boot_predicate_requires_storage_edges(self):
+        with self.assertRaisesRegex(ValueError, "storage"):
+            acceptance.check_early_boot(
+                "DTR1 BEGIN 1 boot 0 0 1 2 deadbeef\n"
+                "process: starting /init\nsvcd: bootstrap plan: x\n",
+                [{"kind": 16}, {"kind": 17}],
+            )
+
+    def test_boot_budget_is_strict_and_architecture_specific(self):
+        acceptance.check_login_budget("x86_64", 4999)
+        acceptance.check_login_budget("aarch64", 9999)
+        for arch, elapsed in [("x86_64", 5000), ("aarch64", 10000)]:
+            with self.assertRaisesRegex(ValueError, "budget"):
+                acceptance.check_login_budget(arch, elapsed)
+
+    def test_dead_caller_cannot_return_but_live_downstream_worker_can(self):
+        def record(kind, ident, **fields):
+            return dict(
+                {"kind": kind, "id": ident, "root": 1, "pid": 10, "peer_pid": 20,
+                 "peer_role": 1, "op": 2, "peer_tid": 30, "parent_kind": 0, "parent": 0},
+                **fields,
+            )
+        records = [
+            record(3, 2),
+            record(4, 2),
+            record(5, 2, peer_tid=31),
+            record(1, 3, pid=20, parent_kind=2, parent=2),
+            record(3, 4, pid=20, peer_role=2, parent_kind=1, parent=3),
+            record(4, 4),
+            record(7, 2, status=5),
+            record(2, 3, pid=20, op=107, parent_kind=2, parent=2),
+        ]
+        acceptance.storage_chain(records, "cancelled")
+        records.append(record(2, 1, pid=10, op=107))
+        with self.assertRaisesRegex(ValueError, "dead caller"):
+            acceptance.storage_chain(records, "cancelled")
+
+    def test_installed_config_changes_only_one_token(self):
+        source = 'cmdline = "console=ttyS0"\nlog_level = "info"\n'
+        armed = release_boot.boot_config(source, "dtrace=boot-fs,45")
+        self.assertEqual(armed, source.replace('ttyS0"', 'ttyS0 dtrace=boot-fs,45"'))
+        self.assertEqual(release_boot.boot_config(source, ""), source)
+        with self.assertRaisesRegex(ValueError, "already"):
+            release_boot.boot_config(armed, "dtrace=boot-fs,45")
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            release_boot.boot_config(source + source, "")
+
+    def test_esp_offset_comes_from_gpt_not_a_fixed_lba(self):
+        data = bytearray(4096)
+        data[512:520] = b"EFI PART"
+        struct.pack_into("<QII", data, 512 + 72, 2, 1, 128)
+        data[1024:1040] = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
+        struct.pack_into("<Q", data, 1024 + 32, 4096)
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+            image = pathlib.Path(directory) / "gpt.img"
+            image.write_bytes(data)
+            self.assertEqual(release_boot.esp_offset(image), 4096 * 512)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "dtrace-request-storage-matrix"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["RAVEN_DTRACE_DISK=1 RAVEN_DTRACE_MATRIX=1 sh tests/fixtures/dtrace-request/build-storage.sh"]
+initfs = "build/fixtures/dtrace-request-matrix-x86_64/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 smp_user=on"
+qemu_extra = [
+    "-smp", "4", "-cpu", "max",
+    "-drive", "if=none,id=dtstorage,format=raw,file=build/fixtures/dtrace-request-matrix-x86_64/blockd.img",
+    "-device", "virtio-blk-pci,drive=dtstorage,disable-legacy=on",
+]
+expect_exit = "success"
+[[expect]]
+regex = '^dtrace-acceptance: matrix ok$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dtrace-request.*FAIL'
+[[step]]
+wait = '^DTR1 BEGIN '
+timeout_secs = 45
+[[step]]
+send = "g"
+delay_ms = 10
+[[step]]
+wait = '^DTR1 BEGIN '
+timeout_secs = 15
+[[step]]
+send = "g"
+delay_ms = 10
+[[step]]
+wait = '^DTR1 BEGIN '
+timeout_secs = 15
+[[step]]
+send = "g"
+delay_ms = 10
+[[step]]
+wait = '^DTR1 BEGIN '
+timeout_secs = 15
+[[step]]
+send = "g"
+delay_ms = 10
