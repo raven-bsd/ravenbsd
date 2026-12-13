@@ -371,6 +371,17 @@ def banner_probe(label: str, send_client: bool) -> dict[str, object]:
             "connect_ms": connected_ms}
 
 
+def wait_ssh_banner(timeout_s: float) -> bool:
+    """Wait until a client-first fresh connection receives the exact SSH banner."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        probe = banner_probe("s1-ready", True)
+        if probe["bytes"] == EXPECTED_BANNER:
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def wait_tcp(port: int, timeout_s: float) -> bool:
     """Wait until the guest listener accepts a TCP connection (repeat-boot readiness)."""
     deadline = time.monotonic() + timeout_s
@@ -2321,6 +2332,10 @@ def main() -> int:
                 record(row_label, gate_failure,
                        "step=tcp: guest listener did not accept a TCP connection after the "
                        "getty prompt")
+            elif only == "full" and not wait_ssh_banner(60):
+                record(row_label, gate_failure,
+                       "step=banner: sshd did not answer a client-first banner probe after "
+                       "the getty prompt")
             else:
                 time.sleep(0.5)
                 if only == "s1-repeat":
