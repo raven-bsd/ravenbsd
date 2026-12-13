@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Ship the native tracing CLI in the initfs release, as in 0.1.0-ufs.
+# It is a plain dynamic program, never an autostart service or a boot dependency.
+
+[[initfs.programs]]
+package = "raven-dtrace"
+path = "/bin/dtrace"

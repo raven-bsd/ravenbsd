@@ -115,12 +115,13 @@ class Serial(gate.Serial):
         return self.since(start, r"^DTR1 END [^\n]*\n", timeout, raw_text=True)
 
 
-def boot_leg(out, arch, label, esp, disk, token):
+def boot_leg(out, arch, label, esp, disk, token, accel=None):
+    accel = accel or ("kvm" if arch == "x86_64" else "tcg")
     vars_path = out / (label + ".vars.fd")
     if arch == "x86_64":
         code = Path(os.environ.get("RAVEN_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
         var = Path(os.environ.get("RAVEN_OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
-        argv = gate.qemu_args(arch, "kvm", 4, str(esp), str(disk),
+        argv = gate.qemu_args(arch, accel, 4, str(esp), str(disk),
                               str(vars_path), str(code), "none")
     else:
         code = Path(os.environ.get("RAVEN_AAVMF_CODE", "/usr/share/AAVMF/AAVMF_CODE.fd"))
@@ -139,8 +140,8 @@ def boot_leg(out, arch, label, esp, disk, token):
             "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
         ]
     shutil.copyfile(var, vars_path)
-    record = {"argv": argv, "token": token, "esp_sha256": sha(esp),
-              "root_input_sha256": sha(disk), "firmware_sha256": sha(code), "result": "FAIL"}
+    record = {"argv": argv, "token": token, "accel": accel, "esp_sha256": sha(esp),
+               "root_input_sha256": sha(disk), "firmware_sha256": sha(code), "result": "FAIL"}
     process = subprocess.Popen(argv, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, bufsize=0)
     serial = Serial(process)
@@ -161,12 +162,16 @@ def boot_leg(out, arch, label, esp, disk, token):
             serial.send("raven")
             serial.expect(gate.SHELL_PROMPT, 10, "brush")
             elapsed = int((time.monotonic() - serial.started) * 1000)
-            check_login_budget(arch, elapsed)
+            # The additional x86 TCG cell is functional coverage, not strict KVM
+            # performance qualification. Its existing guest-stage deadlines still apply.
+            if arch != "x86_64" or accel == "kvm":
+                check_login_budget(arch, elapsed)
+            record["strict_login_budget"] = arch != "x86_64" or accel == "kvm"
             record["complete_login_ms"] = elapsed
             require("kernel" in serial.seen and "loader" in serial.seen, "missing startup timestamps")
             kernel_ms = int((serial.seen["kernel"] - serial.seen["loader"]) * 1000)
             record["kernel_ms"] = kernel_ms
-            if arch == "x86_64":
+            if arch == "x86_64" and accel == "kvm":
                 require(kernel_ms < 1000, f"kernel startup budget: {kernel_ms}ms")
             require("DTR1 " not in serial.text, "trace-off leg armed capture")
             serial.issue("/bin/ls /etc/mounts && echo DTRACE-RELEASE-LS-OK",
@@ -215,12 +220,32 @@ def boot_leg(out, arch, label, esp, disk, token):
         (out / (label + ".boot.json")).write_text(json.dumps(record, indent=2) + "\n")
 
 
-def run_boot(out, cell):
-    arch = cell.split("-")[1]
+def prepare_inputs(out, arch, image=None, root_disk=None):
     original = out / "installed.img"
-    command(out, "release-build", ["cargo", "xtask", "image", "--arch", arch,
-            "--profile", "0.1.0-ufs", "--output", str(original)], 150)
-    root = ROOT / f"build/{arch}/0.1.0-ufs-root.img"
+    if image is None:
+        command(out, "release-build", ["cargo", "xtask", "image", "--arch", arch,
+                "--profile", "0.1.0-ufs", "--output", str(original)], 150)
+        root_disk = ROOT / f"build/{arch}/0.1.0-ufs-root.img"
+    else:
+        require(root_disk is not None, "prepared image requires a pristine root disk")
+        image, root_disk = image.resolve(), root_disk.resolve()
+        require(image.is_file() and root_disk.is_file(), "missing prepared image or root disk")
+        require(image != root_disk, "ESP and root disk must be distinct")
+        shutil.copyfile(image, original)
+    root = out / "installed.root.img"
+    shutil.copyfile(root_disk, root)
+    (out / "prepared-input.json").write_text(json.dumps({
+        "source_image": str(image) if image is not None else "release-build.command.json",
+        "source_root": str(root_disk), "esp_sha256": sha(original),
+        "root_input_sha256": sha(root),
+    }, indent=2) + "\n")
+    return original, root
+
+
+def run_boot(out, cell, image=None, root_disk=None):
+    _, arch, topology = cell.split("-")
+    accel = "kvm" if topology == "kvm4" else "tcg"
+    original, root = prepare_inputs(out, arch, image, root_disk)
     offset = esp_offset(original)
     config = out / "installed.boot.toml"
     command(out, "extract-config", ["mcopy", "-i", f"{original}@@{offset}",
@@ -251,7 +276,7 @@ def run_boot(out, cell):
                     "::/raven/" + name, str(path)], 5)
             require(sha(path) == expected, "activation changed installed " + name)
         require(sha(disk) == original_root, "boot pair changed root input")
-        boot_leg(out, arch, label, esp, disk, token)
+        boot_leg(out, arch, label, esp, disk, token, accel)
     (out / "same-image.json").write_text(json.dumps({
         "esp_partition_offset": offset, "binaries": binaries,
         "root_input_sha256": original_root, "config_only_tokens": tokens,

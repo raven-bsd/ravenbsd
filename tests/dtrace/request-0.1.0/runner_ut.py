@@ -20,6 +20,48 @@ class RunnerTest(unittest.TestCase):
             "fs-aarch64-tcg4", "pager-x86_64-tcg4",
             "boot-x86_64-kvm4", "boot-aarch64-tcg4",
         })
+        self.assertEqual(acceptance.EXTRA_CELLS, ("boot-x86_64-tcg4",))
+
+    def test_prepared_images_require_a_pair_and_a_boot_cell(self):
+        for args in [
+            ["--cell", "boot-x86_64-kvm4", "--image", "/unused"],
+            ["--cell", "boot-x86_64-kvm4", "--root-disk", "/unused"],
+            ["--cell", "fs-x86_64-kvm4", "--image", "/unused", "--root-disk", "/unused-root"],
+        ]:
+            result = subprocess.run(
+                ["sh", str(pathlib.Path(__file__).with_name("run.sh")),
+                 "--out", "/unused", *args], capture_output=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 2)
+
+    def test_prepared_inputs_are_pristine_independent_copies_with_hashes(self):
+        import json
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+            base = pathlib.Path(directory)
+            image, disk, out = base / "esp.img", base / "root.img", base / "evidence"
+            out.mkdir()
+            image.write_bytes(b"actual ESP bytes")
+            disk.write_bytes(b"actual pristine root bytes")
+            esp_copy, root_copy = release_boot.prepare_inputs(out, "x86_64", image, disk)
+            record = json.loads((out / "prepared-input.json").read_text())
+            self.assertEqual(record["esp_sha256"], acceptance.sha(image))
+            self.assertEqual(record["root_input_sha256"], acceptance.sha(disk))
+            self.assertEqual(esp_copy.read_bytes(), image.read_bytes())
+            self.assertEqual(root_copy.read_bytes(), disk.read_bytes())
+            root_copy.write_bytes(b"guest write")
+            self.assertEqual(disk.read_bytes(), b"actual pristine root bytes")
+
+    def test_prepared_inputs_reject_missing_or_identical_disks(self):
+        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+            base = pathlib.Path(directory)
+            image = base / "esp.img"
+            image.write_bytes(b"ESP")
+            with self.assertRaisesRegex(ValueError, "requires"):
+                release_boot.prepare_inputs(base, "x86_64", image)
+            with self.assertRaisesRegex(ValueError, "missing"):
+                release_boot.prepare_inputs(base, "x86_64", image, base / "missing.img")
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                release_boot.prepare_inputs(base, "x86_64", image, image)
 
     def test_existing_directory_is_never_reused(self):
         with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:

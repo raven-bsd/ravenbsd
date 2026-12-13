@@ -12,6 +12,36 @@ use crate::fat::FatImageBuilder;
 use super::*;
 
 #[test]
+fn both_release_profiles_ship_the_dynamic_dtrace_cli_without_autostart() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for name in ["release", "0.1.0-ufs"] {
+        let profile = Profile::load(root, name).expect("release profile");
+        assert!(profile.initfs.dynamic, "{name} must be dynamic");
+        let programs: Vec<_> = profile
+            .initfs
+            .programs
+            .iter()
+            .filter(|program| program.path == "/bin/dtrace")
+            .collect();
+        assert_eq!(programs.len(), 1, "{name} must install exactly one dtrace");
+        assert_eq!(programs[0].package, "raven-dtrace");
+        assert_eq!(programs[0].mode, 0o755);
+        assert!(
+            !profile.boot.cmdline.contains("dtrace="),
+            "tracing is opt-in"
+        );
+        assert!(
+            !profile
+                .initfs
+                .files
+                .iter()
+                .any(|file| file.path.contains("dtrace") && file.path.contains("manifest")),
+            "dtrace is not an autostart service"
+        );
+    }
+}
+
+#[test]
 fn release_initfs_is_dynamic() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let profile = Profile::load(root, "release").expect("release profile");

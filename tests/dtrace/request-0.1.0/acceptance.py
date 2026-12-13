@@ -26,6 +26,7 @@ CELLS = (
     "fs-aarch64-tcg4", "pager-x86_64-tcg4",
     "boot-x86_64-kvm4", "boot-aarch64-tcg4",
 )
+EXTRA_CELLS = ("boot-x86_64-tcg4",)
 FIELDS = ("seq ns root id parent detail pid peer_pid tid peer_tid op status "
           "cpu kind parent_kind role peer_role aux").split()
 
@@ -343,9 +344,15 @@ def run_fs(out, cell):
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cell", required=True, choices=CELLS)
+    parser.add_argument("--cell", required=True, choices=CELLS + EXTRA_CELLS)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--image", type=Path, help="already-built release ESP; requires --root-disk")
+    parser.add_argument("--root-disk", type=Path, help="pristine UFS disk matching --image")
     args = parser.parse_args(argv)
+    if bool(args.image) != bool(args.root_disk):
+        parser.error("--image and --root-disk must be supplied together")
+    if args.image and not args.cell.startswith("boot-"):
+        parser.error("prepared release images are valid only for boot cells")
     out = args.out.resolve()
     require(not out.is_relative_to(ROOT), "evidence must be outside the product tree")
     fresh_output(out)
@@ -365,7 +372,7 @@ def main(argv=None):
             run_pager(out)
         else:
             from release_boot import run_boot
-            run_boot(out, args.cell)
+            run_boot(out, args.cell, args.image, args.root_disk)
         metadata["result"] = "PASS"
     except Exception as error:
         metadata["error"] = str(error)
