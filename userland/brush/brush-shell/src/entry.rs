@@ -252,10 +252,7 @@ pub fn run() {
     //
     // Run.
     //
-    #[cfg(all(any(unix, windows), not(target_os = "ravenbsd")))]
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    #[cfg(any(not(any(unix, windows)), target_os = "ravenbsd"))]
-    let mut builder = tokio::runtime::Builder::new_current_thread();
+    let mut builder = crate::runtime::builder();
 
     builder.enable_all();
 
@@ -471,8 +468,11 @@ async fn run_in_shell(
     // Otherwise read commands interactively: -s was given (positional args become parameters;
     // a script named among them is *not* run), or nothing to run was specified.
     } else if read_commands_from_stdin {
-        let mut interactive =
-            brush_interactive::InteractiveShell::new(shell_ref, input_backend, &interactive_options)?;
+        let mut interactive = brush_interactive::InteractiveShell::new(
+            shell_ref,
+            input_backend,
+            &interactive_options,
+        )?;
         trace.stage("interactive");
         trace.stage("prompt");
         interactive.run_interactively().await?;
