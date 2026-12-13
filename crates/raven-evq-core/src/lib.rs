@@ -203,6 +203,17 @@ impl Queue {
         true
     }
 
+    /// Forget readiness bits consumed by the source after successful delivery.
+    ///
+    /// The caller holds its source/queue interlock across source consumption and
+    /// this acknowledgement. No event is queued here; a subsequent notification
+    /// may report the consumed bits again without requiring an intervening idle poll.
+    pub fn acknowledge(&mut self, key: u32, consumed: u32) {
+        if let Some(entry) = self.registrations.get_mut(&key) {
+            entry.seen &= !consumed;
+        }
+    }
+
     /// Check one membership against the live level and activate it when ready.
     ///
     /// The kernel calls this once after publishing a new membership, closing the attach race

@@ -238,7 +238,7 @@ fn wait_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
         let source = unsafe { core::slice::from_raw_parts(staged.as_ptr().cast::<u8>(), bytes) };
         if copy_to_user(UserSlice::new(address, length)?, source).is_ok() {
             for item in &ready {
-                consume_source(&process, Handle(item.key));
+                consume_source(&process, &queue, Handle(item.key));
             }
             count = count.saturating_add(ready.len());
         } else {
@@ -266,7 +266,7 @@ fn wait_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
                     )
                 };
                 copy_to_user(slot, source)?;
-                consume_source(&process, Handle(item.key));
+                consume_source(&process, &queue, Handle(item.key));
                 count = count.saturating_add(1);
             }
         }
@@ -415,13 +415,18 @@ fn queue_from_handle(
 ///
 /// Timer readiness is a predicate (`peek`) during the scan; the period is consumed here, exactly
 /// once per delivered record.  Irq readiness is level-triggered and consumed by `IRQ_WAIT`.
-fn consume_source(process: &Arc<process::Process>, handle: Handle) {
+fn consume_source(process: &Arc<process::Process>, queue: &Arc<EventQueue>, handle: Handle) {
     let timer = {
         let table = process.handles.lock();
         match table.get(handle, Rights::READ) {
             Ok(Object::Timer(timer)) => Some(Arc::clone(timer)),
             Ok(Object::UserEvent(event)) => {
+                // Interlock acknowledgement with source notification: a signal
+                // after take() must activate this registration with cleared edge
+                // history, not be filtered by the delivered pulse's seen bit.
+                let mut state = queue.state.lock();
                 let _ = event.take();
+                state.acknowledge(handle.0, event::SIGNALED);
                 None
             }
             _ => None,

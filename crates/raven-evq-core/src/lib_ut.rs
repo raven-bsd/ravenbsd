@@ -63,6 +63,38 @@ fn edge_rearms_after_clear() {
 }
 
 #[test]
+fn consumed_doorbell_rearms_without_an_idle_poll() {
+    let mut queue = Queue::new();
+    assert_eq!(queue.add(1, SIGNALED | EDGE, 73), Ok(()));
+    assert!(queue.activate(1));
+    assert_eq!(queue.collect(1, |_| SIGNALED)[0].cookie, 73);
+    // EVQ_WAIT consumed the user-event level after successful copyout. An idle
+    // source need not be polled before its next signal reactivates this key.
+    queue.acknowledge(1, SIGNALED);
+    assert!(queue.collect(1, |_| SIGNALED).is_empty());
+    assert!(queue.activate(1));
+    let ready = queue.collect(1, |_| SIGNALED);
+    assert_eq!(ready.len(), 1, "consumed doorbell lost its next edge");
+    assert_eq!(ready[0].cookie, 73);
+    assert_eq!(ready[0].events, SIGNALED);
+}
+
+#[test]
+fn acknowledgement_does_not_rearm_unconsumed_bits() {
+    let mut queue = Queue::new();
+    assert_eq!(queue.add(1, READABLE | SIGNALED | EDGE, 73), Ok(()));
+    assert!(queue.activate(1));
+    assert_eq!(queue.collect(1, |_| READABLE | SIGNALED).len(), 1);
+    queue.acknowledge(1, SIGNALED);
+    assert!(queue.activate(1));
+    let ready = queue.collect(1, |_| READABLE | SIGNALED);
+    assert_eq!(ready.len(), 1, "acknowledged pulse did not rearm");
+    assert_eq!(ready[0].events, SIGNALED);
+    queue.acknowledge(999, SIGNALED);
+    assert!(queue.collect(1, |_| READABLE | SIGNALED).is_empty());
+}
+
+#[test]
 fn edge_tracks_bits_independently() {
     let mut queue = Queue::new();
     assert_eq!(queue.add(1, READABLE | HUP | EDGE, 1), Ok(()));
