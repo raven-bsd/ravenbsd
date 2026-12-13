@@ -64,14 +64,15 @@ class Serial(gate.Serial):
             if name not in self.seen and re.search(pattern, self.text):
                 self.seen[name] = now
 
-    def since(self, start, pattern, timeout, prompt=False):
+    def since(self, start, pattern, timeout, prompt=False, raw_text=False):
         # A command is not ready for more input merely because it printed a marker:
         # the foreground process must retire and brush must redraw its empty prompt.
         end = time.monotonic() + timeout
         regex = re.compile(pattern, re.MULTILINE)
         while time.monotonic() < end:
             self._drain()
-            fresh = gate.strip_ansi(bytes(self.raw[start:]))
+            data = bytes(self.raw[start:])
+            fresh = data.decode("utf-8", "replace") if raw_text else gate.strip_ansi(data)
             matched = regex.search(fresh)
             if matched and (not prompt or re.search(r"(?m)^raven# ?$", fresh[matched.end():])):
                 return fresh
@@ -87,7 +88,9 @@ class Serial(gate.Serial):
         # A serial read may end anywhere in the footer, including its CRC.
         # Readiness is framing only; events() and the shipped decoder still
         # validate the complete footer, checksum and loss accounting.
-        return self.since(start, r"^DTR1 END [^\n]*\n", timeout)
+        # Terminal rendering maps a bare CR to LF; framing must instead see
+        # the physical LF, even when CR/LF arrive in separate reads.
+        return self.since(start, r"^DTR1 END [^\n]*\n", timeout, raw_text=True)
 
 
 def boot_leg(out, arch, label, esp, disk, token):
