@@ -1429,6 +1429,20 @@ fn mmap_file() -> Result<(), String> {
         return Err("private mapping changed the file".to_string());
     }
 
+    write_file(&path, &[0x42; 3 * PAGE])?;
+    let grown = attach_mmap(&path, 2 * PAGE as u64, PAGE as u64, false)
+        .map_err(|error| format!("grown mmap grant: {}", error.description()))?;
+    let address = raven_rt::sys::map_object(grown, 2 * PAGE, PAGE, prot::READ, false)
+        .map_err(|error| format!("grown mmap: {}", error.description()))?;
+    let mut byte = [0u8; 1];
+    raven_rt::sys::copy_from_mapping(address, &mut byte);
+    if byte != [0x42] {
+        return Err("grown mapping did not read the new file bytes".to_string());
+    }
+    raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE)
+        .map_err(|error| format!("grown unmap: {}", error.description()))?;
+    let _ = raven_rt::handle_close(grown);
+
     // POSIX mmap reserves possible object offsets. Access to a whole page at EOF
     // must signal SIGBUS; rejecting the grant does not exercise that contract.
     let image = raven_rt::map_initfs().map_err(|_| "mmap child initfs map".to_string())?;
@@ -1448,19 +1462,6 @@ fn mmap_file() -> Result<(), String> {
     if code != 0 {
         return Err(format!("mmap EOF child exited {code}"));
     }
-    write_file(&path, &[0x42; 3 * PAGE])?;
-    let grown = attach_mmap(&path, 2 * PAGE as u64, PAGE as u64, false)
-        .map_err(|error| format!("grown mmap grant: {}", error.description()))?;
-    let address = raven_rt::sys::map_object(grown, 2 * PAGE, PAGE, prot::READ, false)
-        .map_err(|error| format!("grown mmap: {}", error.description()))?;
-    let mut byte = [0u8; 1];
-    raven_rt::sys::copy_from_mapping(address, &mut byte);
-    if byte != [0x42] {
-        return Err("grown mapping did not read the new file bytes".to_string());
-    }
-    raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE)
-        .map_err(|error| format!("grown unmap: {}", error.description()))?;
-    let _ = raven_rt::handle_close(grown);
     println!("posix-fs: mmap-file ok");
     Ok(())
 }
@@ -1476,12 +1477,12 @@ fn mmap_eof_child() -> Result<(), String> {
         .map_err(|error| format!("mmap EOF sigaction: {}", error.description()))?;
     let object = attach_mmap(
         &format!("{START}/mmap"),
-        2 * PAGE as u64,
+        3 * PAGE as u64,
         PAGE as u64,
         false,
     )
     .map_err(|error| format!("mmap EOF grant: {}", error.description()))?;
-    let address = raven_rt::sys::map_object(object, 2 * PAGE, PAGE, prot::READ, false)
+    let address = raven_rt::sys::map_object(object, 3 * PAGE, PAGE, prot::READ, false)
         .map_err(|error| format!("mmap EOF map: {}", error.description()))?;
     let mut byte = [0u8; 1];
     raven_rt::sys::copy_from_mapping(address, &mut byte);

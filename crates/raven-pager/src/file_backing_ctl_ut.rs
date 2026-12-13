@@ -155,6 +155,23 @@ fn commit_advances_the_sequence_once_and_abort_does_not() {
 }
 
 #[test]
+fn extending_write_publishes_size_for_the_next_grant() {
+    let mut ctl = ctl();
+    let (backing, seq, lease) = ctl
+        .grant(key(24, 1), GRANT_PRIVATE, 8192, 0, 8192, 3)
+        .expect("grant");
+    let token = ctl
+        .begin(backing, BEGIN_WRITE, seq, 8192, 12288, 4096)
+        .expect("extending write");
+    assert_eq!(ctl.finish(token, FINISH_COMMIT, 12288, 4096), Ok(seq + 1));
+    assert_eq!(ctl.entry(backing).expect("entry").size, 12288);
+    assert_eq!(
+        ctl.grant(key(24, 1), GRANT_PRIVATE, 12288, 8192, 4096, 3),
+        Ok((backing, seq + 1, lease))
+    );
+}
+
+#[test]
 fn resize_commit_updates_size_and_poison_is_terminal() {
     let mut ctl = ctl();
     let (backing, seq, _lease) = ctl

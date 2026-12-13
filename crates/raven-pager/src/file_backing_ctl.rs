@@ -821,7 +821,7 @@ impl BackingCtl {
                 }
                 let next = entry.seq.checked_add(1).ok_or(CtlError::Overflow)?;
                 entry.seq = next;
-                if transaction.kind == BEGIN_RESIZE {
+                if matches!(transaction.kind, BEGIN_RESIZE | BEGIN_WRITE) {
                     entry.size = size;
                 }
                 Ok(next)
