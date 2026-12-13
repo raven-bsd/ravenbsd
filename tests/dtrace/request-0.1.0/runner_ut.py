@@ -126,6 +126,31 @@ class RunnerTest(unittest.TestCase):
         serial.raw.extend(b"raven# ")
         self.assertIn("MARKER", serial.since(0, "^MARKER$", 0.1, prompt=True))
 
+    def test_export_waits_for_fragmented_footer_through_newline(self):
+        serial = object.__new__(release_boot.Serial)
+        serial.process = SimpleNamespace(poll=lambda: None)
+        serial.raw = bytearray(b"old output\n")
+        start = len(serial.raw)
+        footer = b"DTR1 END 1 4245743135 deadbeef\r\n"
+        remaining = list(footer)
+
+        def drain():
+            self.assertTrue(remaining, "controller read beyond the complete footer")
+            serial.raw.append(remaining.pop(0))
+
+        serial._drain = drain
+        fresh = serial.export(start, 1)
+        self.assertEqual(remaining, [], "partial footer satisfied export readiness")
+        self.assertTrue(fresh.endswith("\n"))
+
+    def test_export_does_not_accept_unterminated_footer(self):
+        serial = object.__new__(release_boot.Serial)
+        serial.process = SimpleNamespace(poll=lambda: None)
+        serial.raw = bytearray(b"DTR1 END 1 4245743135 deadbeef")
+        serial._drain = lambda: None
+        with self.assertRaisesRegex(ValueError, "timeout"):
+            serial.export(0, 0.001)
+
 
 if __name__ == "__main__":
     unittest.main()

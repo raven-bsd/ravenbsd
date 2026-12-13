@@ -83,6 +83,12 @@ class Serial(gate.Serial):
         self.send(line)
         return self.since(start, pattern, 5, prompt=True)
 
+    def export(self, start, timeout):
+        # A serial read may end anywhere in the footer, including its CRC.
+        # Readiness is framing only; events() and the shipped decoder still
+        # validate the complete footer, checksum and loss accounting.
+        return self.since(start, r"^DTR1 END [^\n]*\n", timeout)
+
 
 def boot_leg(out, arch, label, esp, disk, token):
     vars_path = out / (label + ".vars.fd")
@@ -120,7 +126,7 @@ def boot_leg(out, arch, label, esp, disk, token):
             begin = serial.text.find("DTR1 BEGIN ")
             require(0 <= begin < serial.text.find("process: starting /init"),
                     "capture must arm before init/bootstrap")
-            serial.expect(r"^DTR1 END ", 55, "armed-export")
+            serial.export(0, 55)
             check_early_boot(serial.text, events(serial.text))
             require("Password:" not in serial.text, "armed leg supplied credentials")
         else:
@@ -150,7 +156,7 @@ def boot_leg(out, arch, label, esp, disk, token):
                 serial.since(start, r"^DTR1 BEGIN ", 5)
                 serial.issue("/bin/cat /etc/mounts && echo DTRACE-RELEASE-CAT-OK",
                              r"^DTRACE-RELEASE-CAT-OK$")
-                serial.since(start, r"^DTR1 END ", 10)
+                serial.export(start, 10)
                 require(re.search(r"(?m)^DTRACE-RELEASE-CAT-OK$", serial.text), "live cat failed")
                 rows = events(serial.text)
                 from acceptance import descends
