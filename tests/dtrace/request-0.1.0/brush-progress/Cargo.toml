@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+[workspace]
+
+[package]
+name = "dtrace-brush-progress"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+
+[dependencies]
+brush-core = { path = "../../../../userland/brush/brush-core" }
+brush-interactive = { path = "../../../../userland/brush/brush-interactive", features = ["vt"] }
+tokio = { version = "=1.54.1", features = ["rt", "sync"] }
