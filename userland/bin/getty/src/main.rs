@@ -261,7 +261,13 @@ mod program {
             Ok(child) => Ok(child),
             Err(SpawnError::NotFound) => {
                 let image = raven_rt::spawn::read_file_image(path)?;
-                spawn_image_with_fdmap(&image, path, options, fdmap, &mut RtSys)
+                spawn_image_with_fdmap(
+                    &image,
+                    path,
+                    options,
+                    fdmap,
+                    &mut raven_rt::spawn::NamedSys::new(path, options),
+                )
             }
             Err(error) => Err(error),
         }
@@ -290,7 +296,7 @@ mod program {
                         .find_metadata(interpreter_path)
                         .ok_or(SpawnError::NotFound)?;
                     with_initfs_range(interpreter.data_offset, interpreter.data_len, |data| {
-                        let mut sys = RtSys;
+                        let mut sys = raven_rt::spawn::NamedSys::new(path, options);
                         raven_rt::spawn::spawn_initfs_image_with(
                             image,
                             entry.data_offset,
@@ -305,7 +311,7 @@ mod program {
                     })?
                 }
                 None => {
-                    let mut sys = RtSys;
+                    let mut sys = raven_rt::spawn::NamedSys::new(path, options);
                     raven_rt::spawn::spawn_initfs_image_with(
                         image,
                         entry.data_offset,

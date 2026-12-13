@@ -41,9 +41,22 @@ pub(crate) fn command_name<'a>(
 
 /// A syscall sink that names the child before its first thread starts.
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-struct NamedSys<'a> {
+pub struct NamedSys<'a> {
     inner: raven_spawn::RtSys,
     command: &'a str,
+}
+
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+impl<'a> NamedSys<'a> {
+    /// Use the runtime's normal command naming for an explicitly selected
+    /// initfs-subrange or fd-mapped spawn path.
+    #[must_use]
+    pub fn new(path: &'a str, options: &'a raven_spawn::SpawnOptions<'a>) -> Self {
+        Self {
+            inner: raven_spawn::RtSys,
+            command: command_name(path, options),
+        }
+    }
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
@@ -127,10 +140,7 @@ pub fn spawn(
     path: &str,
     options: &raven_spawn::SpawnOptions<'_>,
 ) -> Result<Handle, raven_spawn::SpawnError> {
-    let mut sys = NamedSys {
-        inner: raven_spawn::RtSys,
-        command: command_name(path, options),
-    };
+    let mut sys = NamedSys::new(path, options);
     match raven_spawn::spawn_with(initfs, path, options, &mut sys) {
         Err(raven_spawn::SpawnError::NotFound) => {
             // K176: after a root pivot the service executables (login, the shell and
