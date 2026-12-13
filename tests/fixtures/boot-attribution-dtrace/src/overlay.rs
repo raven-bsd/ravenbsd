@@ -42,10 +42,10 @@ fn run() -> Result<(), String> {
         return Err(usage());
     }
 
-    let mut replacements: BTreeMap<String, (PathBuf, u32)> = BTreeMap::new();
+    let mut replacements: BTreeMap<Vec<u8>, (PathBuf, u32)> = BTreeMap::new();
     for spec in &specs {
         let (path, host, mode) = parse_spec(spec)?;
-        replacements.insert(path, (host, mode));
+        replacements.insert(path.into_bytes(), (host, mode));
     }
 
     let source_path = PathBuf::from(source);
@@ -54,6 +54,15 @@ fn run() -> Result<(), String> {
     let initfs = Initfs::parse(&bytes)
         .map_err(|error| format!("{}: {error}", source_path.to_string_lossy()))?;
 
+    fs::write(&output, overlay(&initfs, replacements)?)
+        .map_err(|error| format!("{}: {error}", output.to_string_lossy()))?;
+    Ok(())
+}
+
+fn overlay(
+    initfs: &Initfs<'_>,
+    mut replacements: BTreeMap<Vec<u8>, (PathBuf, u32)>,
+) -> Result<Vec<u8>, String> {
     let mut builder = InitfsBuilder::new().with_image_epoch(initfs.image_epoch());
     for entry in initfs.entries() {
         match replacements.remove(entry.path) {
@@ -61,26 +70,24 @@ fn run() -> Result<(), String> {
                 let data =
                     fs::read(&host).map_err(|error| format!("{}: {error}", host.display()))?;
                 builder
-                    .add_file(entry.path, &data, mode)
-                    .map_err(|error| format!("{}: {error}", entry.path))?;
+                    .add_file_bytes(entry.path, &data, mode)
+                    .map_err(|error| format!("{:?}: {error}", entry.path))?;
             }
             None => {
                 builder
-                    .add_file_with_mtime(entry.path, entry.data, entry.mode, entry.mtime)
-                    .map_err(|error| format!("{}: {error}", entry.path))?;
+                    .add_file_bytes_with_mtime(entry.path, entry.data, entry.mode, entry.mtime)
+                    .map_err(|error| format!("{:?}: {error}", entry.path))?;
             }
         }
     }
     for (path, (host, mode)) in replacements {
         let data = fs::read(&host).map_err(|error| format!("{}: {error}", host.display()))?;
         builder
-            .add_file(&path, &data, mode)
-            .map_err(|error| format!("{path}: {error}"))?;
+            .add_file_bytes(&path, &data, mode)
+            .map_err(|error| format!("{path:?}: {error}"))?;
     }
 
-    fs::write(&output, builder.build())
-        .map_err(|error| format!("{}: {error}", output.to_string_lossy()))?;
-    Ok(())
+    Ok(builder.build())
 }
 
 fn usage() -> String {
@@ -117,3 +124,7 @@ fn default_mode(path: &str) -> u32 {
         0o644
     }
 }
+
+#[cfg(test)]
+#[path = "overlay_ut.rs"]
+mod tests;
