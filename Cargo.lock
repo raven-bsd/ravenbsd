@@ -1661,6 +1661,9 @@ dependencies = [
 [[package]]
 name = "raven-dtrace-core"
 version = "0.1.0"
+dependencies = [
+ "raven-abi",
+]
 
 [[package]]
 name = "raven-dtrace-user"

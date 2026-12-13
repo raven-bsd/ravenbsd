@@ -12,6 +12,9 @@ rust-version = "1.97"
 
 [dependencies]
 
+[dev-dependencies]
+raven-abi = { path = "../raven-abi" }
+
 [lints.rust]
 missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "deny"
