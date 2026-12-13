@@ -33,10 +33,11 @@ pub(crate) struct Initfs {
     /// resolved profile keeps it. `RAVEN_USER_RELEASE=1`/`0` can override the result.
     #[serde(default)]
     pub(crate) release: bool,
-    /// Link `/bin` user programs as dynamic PIEs against `libc.so.1`/`ld-elf.so.1`.
+    /// Link user programs as dynamic PIEs against `libc.so.1`/`ld-elf.so.1`.
     ///
-    /// `/sbin` services and `/init` stay static so early boot does not depend on the file
-    /// service; additive across `extends`/fragments like `release`.
+    /// Only `/init` stays static because the kernel's first-start path rejects
+    /// an interpreter; services use the runtime in the verified initfs.
+    /// Additive across `extends`/fragments like `release`.
     #[serde(default)]
     pub(crate) dynamic: bool,
     /// Explicitly override the inherited [`Self::dynamic`] flag.

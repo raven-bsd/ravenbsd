@@ -65,6 +65,17 @@ fn minimal_elf(machine: u16) -> Vec<u8> {
 }
 
 #[test]
+fn dynamic_image_rejects_static_services_and_tools_but_allows_bootstrap_init() {
+    let data = minimal_elf(62);
+    for path in ["/sbin/vfsd", "/bin/getty", "/bin/dtrace", "/usr/sbin/raven"] {
+        let error = crate::initfs::require_dynamic_application(Arch::X86_64, path, &data)
+            .expect_err("static application must not be packed");
+        assert!(error.to_string().contains("static executable"), "{error}");
+    }
+    crate::initfs::require_dynamic_application(Arch::X86_64, "/init", &data).unwrap();
+}
+
+#[test]
 fn profile_adjacent_rootfs_spec_is_resolved() {
     let root = temp_root("adjacent");
     let spec = root.join("profiles/pi4-rootfs/rootfs.toml");

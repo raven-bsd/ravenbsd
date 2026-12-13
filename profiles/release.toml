@@ -18,10 +18,9 @@ release = true
 
 [initfs]
 release = true
-# The parent shell profile enables the dynamic PIE userland; the release image forces the
-# static userland. The merge is additive, so the explicit override is required.
-dynamic = false
-dynamic_override = false
+# All userspace except the kernel's first /init uses the staged dynamic runtime.
+dynamic = true
+dynamic_override = true
 
 [boot]
 cmdline = "console=ttyS0 loglevel=info"

@@ -577,6 +577,54 @@ pub(crate) fn run(
     Ok(0)
 }
 
+/// Build the std admin client with the same dynamic startup recipe as brush.
+pub(crate) fn build_dynamic_admin(root: &Path, arch: Arch) -> Result<()> {
+    let target = crate::brush::target_for(arch);
+    let directory = root
+        .join("build/cargo")
+        .join(format!("admin-{}-dynamic", arch.as_str()));
+    let flags = format!(
+        "--cfg getrandom_backend=\"custom\" -C strip=symbols -C target-feature=-crt-static \
+         -C link-arg={} {}",
+        root.join("build")
+            .join(arch.as_str())
+            .join("Scrt1.o")
+            .display(),
+        rustflags_string(Component::User, arch, root, None, true),
+    );
+    let spec = CommandSpec::new(
+        "cargo",
+        vec![
+            "+ravenbsd".to_string(),
+            "build".to_string(),
+            "--release".to_string(),
+            "-p".to_string(),
+            "raven".to_string(),
+            "--target".to_string(),
+            target.to_string(),
+            "--target-dir".to_string(),
+            directory.display().to_string(),
+        ],
+        root,
+    )
+    .env("RUSTFLAGS", flags)
+    .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    let code = run_command(&spec)?;
+    if code != 0 {
+        bail!("dynamic admin build failed with exit code {code}");
+    }
+    let output = root
+        .join("build/fixtures/modern-admin")
+        .join(arch.as_str())
+        .join("raven");
+    fs::create_dir_all(output.parent().unwrap())?;
+    copy_artifact(&directory.join(target).join("release/raven"), &output)?;
+    if arch == Arch::Aarch64 {
+        patch_aarch64_textrel(&output)?;
+    }
+    Ok(())
+}
+
 /// Build the Pi 4 kernel with `RAVEN_PI4=1` and the requested cargo profile.
 ///
 /// The generic component build has no `RAVEN_PI4` switch, so the Pi image path uses this entry

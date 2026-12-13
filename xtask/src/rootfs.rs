@@ -306,18 +306,7 @@ pub(crate) fn build_sd_root(
     let profile = Profile::load(root, profile_name)?;
     let workspace = Workspace::load(root)?;
 
-    let packages: Vec<String> = profile
-        .initfs
-        .programs
-        .iter()
-        .map(|program| program.package.clone())
-        .collect();
-    if !packages.is_empty() {
-        let code = build::run(&workspace, Component::User, arch, release, &packages, false)?;
-        if code != 0 {
-            bail!("rootfs user program build failed with exit code {code}");
-        }
-    }
+    crate::initfs::build_profile_programs(&workspace, arch, &profile, release)?;
 
     let mut seen = BTreeSet::new();
     for program in &profile.initfs.programs {
@@ -401,6 +390,15 @@ pub(crate) fn build_sd_root(
     }
     stage_trees(root, arch, &spec_path, &spec.trees, &staging)?;
 
+    if profile.initfs.dynamic {
+        for entry in scan_tree(&staging)? {
+            if matches!(entry.kind, TreeEntryKind::File { .. }) {
+                let path = format!("/{}", entry.relative.display());
+                let data = fs::read(staging.join(&entry.relative))?;
+                crate::initfs::require_dynamic_application(arch, &path, &data)?;
+            }
+        }
+    }
     let ufs = root.join("build").join(arch.as_str()).join("rootfs.ufs");
     build_ufs_root(&staging, spec.size, &ufs)?;
     Ok(ufs)

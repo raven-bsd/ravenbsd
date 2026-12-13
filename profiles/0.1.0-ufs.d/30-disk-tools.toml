@@ -2,27 +2,23 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # K414: UFS/disk tools on the server root. The storage drivers, blockd and fsd-ufs
-# live in the bootstrap initfs; the payload only needs the static tools and man pages.
-# `tests/fixtures/disk-tools/build.sh` produces the static binaries, so the image
-# build does not depend on a test pre-step.
+# live in the bootstrap initfs; build the payload tools with the profile's
+# dynamic linkage policy rather than copying static test-fixture artifacts.
 
-[[initfs.files]]
-src = "build/fixtures/disk-tools/{arch}/tools/lsblk"
+[[initfs.programs]]
+package = "lsblk"
 path = "/bin/lsblk"
 mode = 0o755
-generated = true
 
-[[initfs.files]]
-src = "build/fixtures/disk-tools/{arch}/tools/newfs"
+[[initfs.programs]]
+package = "newfs"
 path = "/sbin/newfs"
 mode = 0o755
-generated = true
 
-[[initfs.files]]
-src = "build/fixtures/disk-tools/{arch}/tools/gpart"
+[[initfs.programs]]
+package = "gpart"
 path = "/sbin/gpart"
 mode = 0o755
-generated = true
 
 [[initfs.files]]
 src = "docs/man1/lsblk.1"

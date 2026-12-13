@@ -12,12 +12,12 @@ use crate::fat::FatImageBuilder;
 use super::*;
 
 #[test]
-fn release_initfs_is_static() {
+fn release_initfs_is_dynamic() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let profile = Profile::load(root, "release").expect("release profile");
     assert!(
-        !profile.initfs.dynamic,
-        "the release image must use the static userland, not ld-elf.so.1"
+        profile.initfs.dynamic,
+        "the release image must use the dynamic userspace runtime"
     );
 }
 

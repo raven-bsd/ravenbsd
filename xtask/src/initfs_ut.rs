@@ -42,7 +42,7 @@ fn program(package: &str, path: &str) -> Program {
 }
 
 #[test]
-fn every_bin_program_links_dynamically_while_init_and_sbin_stay_static() {
+fn every_userspace_program_links_dynamically_except_kernel_bootstrap_init() {
     for package in [
         "curl",
         "ed",
@@ -65,7 +65,9 @@ fn every_bin_program_links_dynamically_while_init_and_sbin_stay_static() {
     assert!(!program_is_static(&program("raven-getty", "/bin/getty")));
     assert!(!program_is_static(&program("login", "/bin/login")));
     assert!(!program_is_static(&program("raven-other", "/bin/other")));
-    assert!(program_is_static(&program("raven-vfsd", "/sbin/vfsd")));
+    assert!(!program_is_static(&program("raven-vfsd", "/sbin/vfsd")));
+    assert!(!program_is_static(&program("raven-blockd", "/sbin/blockd")));
+    assert!(!program_is_static(&program("raven", "/usr/sbin/raven")));
     assert!(program_is_static(&program("raven-init", "/init")));
 }
 

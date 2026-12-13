@@ -34,11 +34,44 @@ pub(crate) fn image_epoch(root: &Path) -> u64 {
 
 /// Whether a profile program is built static rather than PIE.
 ///
-/// The shell/release userland links every `/bin` program as dynamic PIE; `posix_spawn` loads
-/// the interpreter image through the PG-49 `PT_INTERP` path. `/init` and the `/sbin` services
-/// stay static by path because they run before the dynamic runtime is staged.
+/// Only the kernel's first `/init` must remain static: `start_init` rejects
+/// `PT_INTERP`. Services spawned by init can resolve their interpreter and libc
+/// from the same verified initfs, before the file service or UFS pivot exists.
 fn program_is_static(program: &Program) -> bool {
-    !program.path.starts_with("/bin/")
+    program.path == "/init"
+}
+
+/// Use the same linkage policy for the bootstrap initfs and persistent root.
+pub(crate) fn build_profile_programs(
+    workspace: &Workspace,
+    arch: Arch,
+    profile: &Profile,
+    release: bool,
+) -> Result<()> {
+    for dynamic in [false, true] {
+        let packages: Vec<String> = profile
+            .initfs
+            .programs
+            .iter()
+            .filter(|program| (profile.initfs.dynamic && !program_is_static(program)) == dynamic)
+            .map(|program| program.package.clone())
+            .collect();
+        if packages.is_empty() {
+            continue;
+        }
+        let code = build::run(
+            workspace,
+            Component::User,
+            arch,
+            release,
+            &packages,
+            dynamic,
+        )?;
+        if code != 0 {
+            bail!("user program build failed (dynamic={dynamic}) with exit code {code}");
+        }
+    }
+    Ok(())
 }
 
 /// Build `build/<arch>/initfs.img` from the profile's programs.
@@ -53,53 +86,11 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
     let profile = Profile::load(root, profile_name)?;
     ensure_prerequisites(root, arch, &profile)?;
     let workspace = Workspace::load(root)?;
-    let packages: Vec<String> = profile
-        .initfs
-        .programs
-        .iter()
-        .map(|program| program.package.clone())
-        .collect();
-    if !packages.is_empty() {
-        let release = release_user_programs(
-            profile.initfs.release,
-            std::env::var("RAVEN_USER_RELEASE").ok().as_deref(),
-        );
-        let (static_packages, dynamic_packages): (Vec<String>, Vec<String>) =
-            packages.iter().cloned().partition(|package| {
-                profile
-                    .initfs
-                    .programs
-                    .iter()
-                    .find(|program| &program.package == package)
-                    .is_none_or(program_is_static)
-            });
-        if !static_packages.is_empty() {
-            let code = build::run(
-                &workspace,
-                Component::User,
-                arch,
-                release,
-                &static_packages,
-                false,
-            )?;
-            if code != 0 {
-                bail!("user program build failed with exit code {code}");
-            }
-        }
-        if !dynamic_packages.is_empty() {
-            let code = build::run(
-                &workspace,
-                Component::User,
-                arch,
-                release,
-                &dynamic_packages,
-                profile.initfs.dynamic,
-            )?;
-            if code != 0 {
-                bail!("dynamic user program build failed with exit code {code}");
-            }
-        }
-    }
+    let release = release_user_programs(
+        profile.initfs.release,
+        std::env::var("RAVEN_USER_RELEASE").ok().as_deref(),
+    );
+    build_profile_programs(&workspace, arch, &profile, release)?;
 
     let mut builder = InitfsBuilder::new().with_image_epoch(image_epoch(root));
     for program in &profile.initfs.programs {
@@ -111,6 +102,9 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
                 program.package
             )
         })?;
+        if profile.initfs.dynamic {
+            require_dynamic_application(arch, &program.path, &data)?;
+        }
         pack_program(&mut builder, program, &data)?;
     }
     for (path, source) in dynamic_stage_files(arch, profile.initfs.dynamic) {
@@ -133,6 +127,9 @@ pub(crate) fn build(root: &Path, arch: Arch, profile_name: &str) -> Result<PathB
         })?;
         verify_staged_elf(arch, &source, &data)
             .with_context(|| format!("initfs path {}", file.path))?;
+        if profile.initfs.dynamic {
+            require_dynamic_application(arch, &file.path, &data)?;
+        }
         builder.add_file(&file.path, &data, file.mode)?;
     }
     let image = builder.build();
@@ -151,6 +148,30 @@ fn pack_program(builder: &mut InitfsBuilder, program: &Program, data: &[u8]) -> 
     builder
         .add_file(&program.path, data, program.mode)
         .with_context(|| format!("cannot pack program {} ({})", program.path, program.package))?;
+    Ok(())
+}
+
+/// Reject static applications in a dynamic image, including generated files.
+/// The first init and the self-bootstrapping loader are the executable
+/// exceptions; DSOs under /lib are not applications.
+pub(crate) fn require_dynamic_application(arch: Arch, path: &str, data: &[u8]) -> Result<()> {
+    if path == "/init"
+        || path == "/libexec/ld-elf.so.1"
+        || path.starts_with("/lib/")
+        || !data.starts_with(b"\x7fELF")
+    {
+        return Ok(());
+    }
+    let machine = match arch {
+        Arch::X86_64 => Machine::X86_64,
+        Arch::Aarch64 => Machine::Aarch64,
+        Arch::Riscv64 => Machine::Riscv64,
+    };
+    let elf = Elf::parse(data, machine, 0..0x0000_7FFF_FFFF_F000)
+        .map_err(|error| anyhow!("{path}: invalid userspace ELF: {error:?}"))?;
+    if elf.interp() != Some("/libexec/ld-elf.so.1") {
+        bail!("{path}: static executable in dynamic image (missing required PT_INTERP)");
+    }
     Ok(())
 }
 
@@ -183,7 +204,7 @@ pub(crate) struct PrerequisitePlan {
 const LIBC_OUTPUTS: [&str; 4] = ["libc.a", "crt1.o", "crti.o", "crtn.o"];
 const DYNAMIC_OUTPUTS: [&str; 2] = ["libc.so.1", "ld-elf.so.1"];
 
-/// The dynamic loader and libc an initfs stages for the `/bin` PIE userland.
+/// The dynamic loader and libc an initfs stages for the PIE userland.
 ///
 /// Returns `(destination, source)` pairs. Empty when the profile is static or the arch has no
 /// dynamic user mode yet, so an aarch64 shell image never picks up x86_64 loader files.
@@ -371,6 +392,15 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
         ensure_uutils(root, arch, profile)?;
     }
     ensure_fixtures(root, profile)?;
+    if profile.initfs.dynamic
+        && profile
+            .initfs
+            .files
+            .iter()
+            .any(|file| file.src.starts_with("build/fixtures/modern-admin/"))
+    {
+        build::build_dynamic_admin(root, arch)?;
+    }
     Ok(())
 }
 
