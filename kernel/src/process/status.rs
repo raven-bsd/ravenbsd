@@ -327,16 +327,6 @@ impl WaitEvent {
     }
 }
 
-/// The legacy handle wait returns shell-style signal codes, not POSIX wait words.
-#[must_use]
-pub const fn legacy_exit_code(code: i32) -> i32 {
-    if code < 0 {
-        0x80 | (code.unsigned_abs() & 0x7f) as i32
-    } else {
-        code
-    }
-}
-
 /// True when an exit code fits the POSIX 8-bit status field.
 #[must_use]
 pub const fn exit_code_fits(code: i32) -> bool {

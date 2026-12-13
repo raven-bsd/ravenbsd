@@ -276,9 +276,26 @@ fn kill_release(initfs: &Initfs<'_>, handle: &Handle) -> Result<(), String> {
     let pid = handle_pid(child)?;
     wait_for(RESULT, "locked")?;
     signal(pid, SIGKILL)?;
-    let code = wait_child_code(child)?;
-    if code != 128 + SIGKILL as i32 {
-        return Err(format!("SIGKILL child exited {code}"));
+    // PROC_WAIT returns the native stored code (C16), not a shell's 128+signal
+    // value. This POSIX fixture uses PROC_WAIT_EX and checks its signal status.
+    let mut status = 0i32;
+    // SAFETY: the kernel validates the pid and the writable four-byte status.
+    let result = unsafe {
+        raven_rt::sys::syscall4(
+            0x48, // PROC_WAIT_EX
+            0,    // P_PID
+            pid as usize,
+            0,
+            &mut status as *mut i32 as usize,
+        )
+    };
+    let reaped = Errno::from_ret(result)
+        .map_err(|error| format!("SIGKILL wait: {}", error.description()))?;
+    let _ = raven_rt::handle_close(child);
+    if reaped != pid as usize || status != SIGKILL as i32 {
+        return Err(format!(
+            "SIGKILL child pid={reaped} status={status} expected pid={pid} status={SIGKILL}"
+        ));
     }
     let after = get(handle, WRLCK, 0, 10)?;
     if after.l_type != UNLCK {

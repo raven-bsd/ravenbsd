@@ -179,15 +179,7 @@ fn exit_code_range_is_the_low_byte() {
 }
 
 #[test]
-fn legacy_wait_converts_signal_death_without_changing_posix_status() {
-    assert_eq!(legacy_exit_code(0), 0);
-    assert_eq!(legacy_exit_code(255), 255);
-    assert_eq!(legacy_exit_code(0x1234), 0x1234);
-    assert_eq!(legacy_exit_code(-(SIGKILL as i32)), 128 + SIGKILL as i32);
-    assert_eq!(
-        legacy_exit_code(-((SIGSEGV | 0x80) as i32)),
-        128 + SIGSEGV as i32
-    );
+fn posix_wait_preserves_signal_number_and_core_flag() {
     assert_eq!(
         WaitEvent::Exited(-(SIGKILL as i32)).status(),
         SIGKILL as i32
