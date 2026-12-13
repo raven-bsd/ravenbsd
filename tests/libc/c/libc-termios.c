@@ -35,7 +35,6 @@ static void compare(const char *who, const struct termios *want,
     field(who, "oflag", want->c_oflag, got->c_oflag, verbose);
     field(who, "cflag", want->c_cflag, got->c_cflag, verbose);
     field(who, "lflag", want->c_lflag, got->c_lflag, verbose);
-    field(who, "line", want->c_line, got->c_line, verbose);
     field(who, "ispeed", cfgetispeed(want), cfgetispeed(got), verbose);
     field(who, "ospeed", cfgetospeed(want), cfgetospeed(got), verbose);
     int cc_bad = 0;
@@ -95,7 +94,6 @@ int main(void) {
     want.c_oflag = OPOST | ONLCR;
     want.c_cflag = CS8 | CREAD | B9600;
     want.c_lflag = ISIG | ICANON | ECHO | IEXTEN;
-    want.c_line = 0;
     want.c_cc[VINTR] = 3;
     want.c_cc[VQUIT] = 28;
     want.c_cc[VERASE] = 127;

@@ -14,6 +14,7 @@ timeout_secs = 90
 initfs = "build/fixtures/socket-write-identity/initfs-ssh.img"
 boot_cmdline = "console=ttyS0 loglevel=info"
 qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
     "-nic", "none",
     "-netdev", "tap,id=n0,ifname=k431tap0,script=no,downscript=no",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",

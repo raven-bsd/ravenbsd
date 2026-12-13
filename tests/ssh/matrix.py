@@ -25,6 +25,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -216,6 +217,9 @@ class SerialConsole:
         self.buffer = bytearray()
         self.socket: socket.socket | None = None
         self.log = open(log_path, "wb")  # noqa: SIM115 - closed in close()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._drain: threading.Thread | None = None
 
     def connect(self, timeout_s: float = 10.0) -> None:
         deadline = time.monotonic() + timeout_s
@@ -225,13 +229,33 @@ class SerialConsole:
                 connection.connect(str(self.path))
                 connection.settimeout(0.2)
                 self.socket = connection
+                self._drain = threading.Thread(target=self._drain_loop, daemon=True)
+                self._drain.start()
                 return
             except OSError:
                 time.sleep(0.05)
         raise RuntimeError(f"cannot connect to serial socket {self.path}")
 
+    def _drain_loop(self) -> None:
+        while not self._stop.is_set() and self.socket is not None:
+            try:
+                chunk = self.socket.recv(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            if not chunk:
+                return
+            with self._lock:
+                self.buffer.extend(chunk)
+                self.log.write(chunk)
+                self.log.flush()
+
     def pump(self) -> None:
-        if self.socket is None:
+        # The drain thread keeps QEMU's socket-serial backend from blocking while the
+        # network rows run. The explicit pump remains for file-backed callers and
+        # compatibility with older call sites.
+        if self._drain is not None or self.socket is None:
             return
         while True:
             try:
@@ -242,15 +266,17 @@ class SerialConsole:
                 return
             if not chunk:
                 return
-            self.buffer.extend(chunk)
-            self.log.write(chunk)
-            self.log.flush()
+            with self._lock:
+                self.buffer.extend(chunk)
+                self.log.write(chunk)
+                self.log.flush()
 
     def wait_for(self, needle: bytes, timeout_s: float, start: int = 0) -> int:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             self.pump()
-            found = self.buffer.find(needle, start)
+            with self._lock:
+                found = self.buffer.find(needle, start)
             if found >= 0:
                 return found
             time.sleep(0.05)
@@ -262,12 +288,16 @@ class SerialConsole:
         self.socket.sendall(data)
 
     def close(self) -> None:
+        self._stop.set()
         if self.socket is not None:
             try:
                 self.socket.close()
             except OSError:
                 pass
-            self.socket = None
+        if self._drain is not None:
+            self._drain.join(timeout=2.0)
+            self._drain = None
+        self.socket = None
         self.log.close()
 
 

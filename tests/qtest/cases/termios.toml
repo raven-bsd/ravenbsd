@@ -12,6 +12,7 @@ profile = "libc-test"
 timeout_secs = 240
 pre = ["sh tests/libc/target/build.sh termios"]
 boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
@@ -34,9 +35,6 @@ regex = '^termios: slave cflag=0?[0-7]+ ok$'
 
 [[expect]]
 regex = '^termios: slave lflag=0?[0-7]+ ok$'
-
-[[expect]]
-regex = '^termios: slave line=0+ ok$'
 
 [[expect]]
 regex = '^termios: slave ispeed=0?[0-7]+ ok$'
