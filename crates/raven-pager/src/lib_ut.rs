@@ -10,6 +10,22 @@
 use super::*;
 
 #[test]
+fn extending_a_lazy_reservation_preserves_page_state_without_allocating() {
+    let mut object = PagerObject::new(2).expect("object");
+    assert_eq!(object.begin_page_in(0), PageIn::Send);
+    let records = object.records();
+    let bytes = object.heap_bytes();
+    object.reserve_pages(262_144);
+    assert_eq!(object.len(), 262_144);
+    assert_eq!(object.state(0), Some(PageState::InFlight));
+    assert_eq!(object.state(262_143), Some(PageState::Absent));
+    assert_eq!((object.records(), object.heap_bytes()), (records, bytes));
+    object.reserve_pages(1);
+    assert_eq!(object.len(), 262_144);
+    assert_eq!(object.begin_page_in(262_143), PageIn::Send);
+}
+
+#[test]
 fn new_object_is_all_absent() {
     let object = PagerObject::new(4).expect("object");
     assert_eq!(object.len(), 4);

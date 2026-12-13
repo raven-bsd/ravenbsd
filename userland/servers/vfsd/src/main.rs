@@ -864,9 +864,6 @@ mod program {
             if stat.mode & S_IFMT != S_IFREG {
                 return Err(Errno::ENODEV.into());
             }
-            if offset >= stat.size {
-                return Err(Errno::EINVAL.into());
-            }
             // R06: the provider owns the pages. vfsd relays the exact OP_FILE_MAP request to the
             // provider OFD; the provider returns one transferable grant on its live file backing.
             // The final reply installs only that grant in the client, never a broker pager.

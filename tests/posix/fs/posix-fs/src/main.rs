@@ -43,8 +43,13 @@ const CREATE: u32 = 4;
 const PAGE: usize = 4096;
 const MS_SYNC: usize = 4;
 
-fn main(_args: raven_rt::Args) -> i32 {
-    match run() {
+fn main(args: raven_rt::Args) -> i32 {
+    let result = if args.iter().any(|arg| arg == "--mmap-eof-child") {
+        mmap_eof_child()
+    } else {
+        run()
+    };
+    match result {
         Ok(()) => {
             println!("posix-fs: ok");
             0
@@ -1424,11 +1429,73 @@ fn mmap_file() -> Result<(), String> {
         return Err("private mapping changed the file".to_string());
     }
 
-    if attach_mmap(&path, 2 * PAGE as u64, PAGE as u64, false) != Err(Errno::EINVAL) {
-        return Err("mmap accepted an offset past EOF".to_string());
+    // POSIX mmap reserves possible object offsets. Access to a whole page at EOF
+    // must signal SIGBUS; rejecting the grant does not exercise that contract.
+    let image = raven_rt::map_initfs().map_err(|_| "mmap child initfs map".to_string())?;
+    let initfs = Initfs::parse(image).map_err(|_| "mmap child initfs parse".to_string())?;
+    let child = spawn(
+        &initfs,
+        "/init",
+        &SpawnOptions {
+            args: &["posix-fs", "--mmap-eof-child"],
+            env: &[],
+        },
+    )
+    .map_err(|error| format!("mmap child spawn: {error:?}"))?;
+    let code = raven_rt::sys::proc_wait(child)
+        .map_err(|error| format!("mmap child wait: {}", error.description()))?;
+    let _ = raven_rt::handle_close(child);
+    if code != 0 {
+        return Err(format!("mmap EOF child exited {code}"));
     }
+    write_file(&path, &[0x42; 3 * PAGE])?;
+    let grown = attach_mmap(&path, 2 * PAGE as u64, PAGE as u64, false)
+        .map_err(|error| format!("grown mmap grant: {}", error.description()))?;
+    let address = raven_rt::sys::map_object(grown, 2 * PAGE, PAGE, prot::READ, false)
+        .map_err(|error| format!("grown mmap: {}", error.description()))?;
+    let mut byte = [0u8; 1];
+    raven_rt::sys::copy_from_mapping(address, &mut byte);
+    if byte != [0x42] {
+        return Err("grown mapping did not read the new file bytes".to_string());
+    }
+    raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE)
+        .map_err(|error| format!("grown unmap: {}", error.description()))?;
+    let _ = raven_rt::handle_close(grown);
     println!("posix-fs: mmap-file ok");
     Ok(())
+}
+
+fn mmap_eof_child() -> Result<(), String> {
+    let action = raven_abi::signal::SigAction {
+        handler: mmap_eof_signal as *const () as usize,
+        mask: [0; 2],
+        flags: 0,
+        restorer: 0,
+    };
+    raven_rt::sys::sigaction(raven_abi::signal::SIGBUS, &action)
+        .map_err(|error| format!("mmap EOF sigaction: {}", error.description()))?;
+    let object = attach_mmap(
+        &format!("{START}/mmap"),
+        2 * PAGE as u64,
+        PAGE as u64,
+        false,
+    )
+    .map_err(|error| format!("mmap EOF grant: {}", error.description()))?;
+    let address = raven_rt::sys::map_object(object, 2 * PAGE, PAGE, prot::READ, false)
+        .map_err(|error| format!("mmap EOF map: {}", error.description()))?;
+    let mut byte = [0u8; 1];
+    raven_rt::sys::copy_from_mapping(address, &mut byte);
+    Err("mmap EOF read returned without SIGBUS".to_string())
+}
+
+extern "C" fn mmap_eof_signal(signo: i32, info: *const u8, _context: *const u8) {
+    let code = raven_rt::sys::siginfo_code(info as usize);
+    println!("posix-fs: mmap-eof-sigbus signo={signo} code={code}");
+    raven_rt::sys::exit(if signo == raven_abi::signal::SIGBUS as i32 && code == 2 {
+        0
+    } else {
+        99
+    });
 }
 
 fn attach_mmap(path: &str, offset: u64, len: u64, shared: bool) -> Result<Handle, Errno> {

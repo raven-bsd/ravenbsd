@@ -668,9 +668,24 @@ impl MemObject {
 
     /// Length in bytes.
     pub fn len(&self) -> u64 {
-        u64::try_from(self.pages)
+        let pages = self
+            .state
+            .lock()
+            .pages
+            .as_ref()
+            .map_or(self.pages, raven_pager::PagerObject::len);
+        u64::try_from(pages)
             .unwrap_or(u64::MAX)
             .saturating_mul(frame::PAGE_SIZE)
+    }
+
+    /// Extend a paged object's reservation without changing its logical content size.
+    pub fn reserve_pages(&self, pages: u64) -> Result<(), Errno> {
+        let pages = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
+        let mut state = self.state.lock();
+        let object = state.pages.as_mut().ok_or(Errno::EINVAL)?;
+        object.reserve_pages(pages);
+        Ok(())
     }
 
     /// Unique object id used by shared-futex keys (PG-4).

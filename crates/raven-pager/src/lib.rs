@@ -206,6 +206,11 @@ impl PagerObject {
         self.len
     }
 
+    /// Extend the lazy reservation without allocating pages or changing their state.
+    pub fn reserve_pages(&mut self, pages: usize) {
+        self.len = self.len.max(pages);
+    }
+
     /// True when the object has no pages (never constructed by the kernel).
     pub fn is_empty(&self) -> bool {
         self.len == 0

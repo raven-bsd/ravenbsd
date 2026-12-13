@@ -431,6 +431,14 @@ fn grant(
                 return Err(CtlError::Stale);
             }
             backing
+                .object
+                .reserve_pages(
+                    size.max(offset.saturating_add(len))
+                        .div_ceil(frame::PAGE_SIZE)
+                        .max(1),
+                )
+                .map_err(|_| CtlError::Busy)?;
+            backing
         }
         None => {
             let pages = size
