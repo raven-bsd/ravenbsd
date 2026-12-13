@@ -27,6 +27,10 @@ READY = re.compile(
     r"^s804-collector: ready target=(\d+) tid=(\d+) follow=(\d+) probes=([0-9,]+)$"
 )
 ARMED = re.compile(r"^s804-collector: armed target=(\d+) follow=1 probes=1,2$")
+CHILD = re.compile(r"^s804-collector: child pid=(\d+) ppid=(\d+) command=brush$")
+BRUSH_READ = re.compile(
+    r"^s804-collector: brush-read seq=(\d+) pid=(\d+) ppid=(\d+) tid=(\d+) handle=(0x[0-9a-f]+)$"
+)
 RING = re.compile(
     r"^s804-collector: ring cpu=(\d+) produced=(\d+) consumed=(\d+) "
     r"dropped=(\d+) capacity=(\d+)$"
@@ -225,6 +229,30 @@ def validate(lines):
                 or "brush-i-l" in record["path"]
             ):
                 brush_pid = pid
+    # Current spawn passes fd 0 through AT_RAVEN_FDMAP, without reopening the
+    # withdrawn __RAVEN_FDMAPRSH path. Accept that route only with the kernel
+    # registry's exact parent/name binding AND the exact observed read tuple.
+    bindings = [m for line in lines if (m := CHILD.match(collector_text(line)))]
+    if bindings:
+        if len(bindings) != 1 or int(bindings[0].group(2)) != target:
+            errors.append("brush registry parent/binding is not unique")
+        else:
+            bound_pid = int(bindings[0].group(1))
+            if brush_pid is not None and brush_pid != bound_pid:
+                errors.append("brush registry disagrees with legacy image evidence")
+            brush_pid = bound_pid
+            reads = [m for line in lines if (m := BRUSH_READ.match(collector_text(line)))]
+            if not reads:
+                errors.append("inherited brush fdmap has no observed read")
+            for read in reads:
+                seq, pid, ppid, tid = map(int, read.groups()[:4])
+                handle = int(read.group(5), 16)
+                if not (pid == bound_pid and ppid == target and handle != 0 and any(
+                    r["seq"] == seq and r["pid"] == pid and r["ppid"] == ppid
+                    and r["tid"] == tid and r["name"] == "read" and r["args"][0] == handle
+                    for r in entries
+                )):
+                    errors.append("inherited brush fdmap read tuple not observed")
     if login_pid is None:
         errors.append("login process (not /etc/shadow reader) not observed")
     if brush_pid is None:

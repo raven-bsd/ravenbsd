@@ -69,6 +69,10 @@ impl raven_spawn::Sys for NamedSys<'_> {
         self.inner.memobj_create(len)
     }
 
+    fn handle_transfer(&mut self, dest: Handle, source: Handle) -> Result<Handle, Errno> {
+        self.inner.handle_transfer(dest, source)
+    }
+
     fn map(
         &mut self,
         proc: Handle,

@@ -156,8 +156,11 @@ mod program {
                 raven_rt::eprintln!("getty: cannot start the session output relay");
                 return Err(SessionError);
             }
-            let process = spawn_shell(&self.initfs, shell, options, pair.slave())
-                .map_err(|_| SessionError)?;
+            let process =
+                spawn_shell(&self.initfs, shell, options, pair.slave()).map_err(|error| {
+                    raven_rt::eprintln!("getty: cannot spawn session shell: {error:?}");
+                    SessionError
+                })?;
             let mut code = 0i32;
             let waited = RtSys.proc_wait(process, &mut code);
             let _ = raven_rt::handle_close(process);

@@ -88,6 +88,34 @@ def test_error_records_are_included():
     assert result["errno_counts"].get("read:35") == 1
 
 
+def inherited_fdmap_fixture():
+    lines = fixture("pass-chain.serial")
+    for index, line in enumerate(lines):
+        if "__RAVEN_FDMAPRSH" in line:
+            lines[index] = (
+                's804: E seq=22 pid=27 ppid=13 tid=75 cpu=0 syscall=98 name=read '
+                'args=0x19,0x0,0x1,0x0 path="" path_flags=0'
+            )
+    return lines + [
+        "s804-collector: child pid=27 ppid=13 command=brush",
+        "s804-collector: brush-read seq=22 pid=27 ppid=13 tid=75 handle=0x19",
+    ]
+
+
+def test_inherited_fdmap_requires_registry_parent_and_exact_observed_read():
+    lines = inherited_fdmap_fixture()
+    result = chain.validate(lines)
+    assert result["verdict"] == "PASS", result["errors"]
+    for old, new in [
+        ("child pid=27 ppid=13", "child pid=27 ppid=99"),
+        ("handle=0x19", "handle=0x20"),
+        ("brush-read seq=22", "brush-read seq=99"),
+        ("brush-read seq=22 pid=27 ppid=13 tid=75", "brush-read seq=22 pid=27 ppid=13 tid=76"),
+    ]:
+        result = chain.validate([line.replace(old, new) for line in lines])
+        assert result["verdict"] == "FAIL", (old, result)
+
+
 def main():
     tests = [
         test_pass_chain_is_valid,
@@ -99,6 +127,7 @@ def main():
         test_no_brush_is_rejected,
         test_last_operation_is_the_brush_read,
         test_error_records_are_included,
+        test_inherited_fdmap_requires_registry_parent_and_exact_observed_read,
     ]
     failures = 0
     for test in tests:

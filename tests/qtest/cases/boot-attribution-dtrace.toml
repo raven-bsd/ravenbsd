@@ -6,7 +6,7 @@
 # The pre step builds the prepared release image: the product release initfs with the
 # S804 collector service and its manifest. The case waits for the collector to arm,
 # sends the getty user and password, then asserts the exact target line, the brush
-# fdmapped console open and the EAGAIN read that follows it. The guest may still be
+# inherited-fdmap brush read and a real EAGAIN read in the chain. The guest may still be
 # blocked in that read; the collector's bounded `done` line is the end of the trace,
 # so this is an `any` completion case with the full expectation set as the verdict.
 #
@@ -52,7 +52,7 @@ regex = '^s804-collector: armed target=1 follow=1 probes=1,2$'
 regex = '^s804-collector: ready target=[0-9]+ tid=[0-9]+ follow=1 probes=1,2$'
 
 [[expect]]
-regex = '^s804: E .*__RAVEN_FDMAPRSH.*$'
+regex = '^s804-collector: brush-read seq=[0-9]+ pid=[0-9]+ ppid=[0-9]+ tid=[0-9]+ handle=0x[0-9a-f]+$'
 
 [[expect]]
 regex = '^s804: R .* errno=35$'

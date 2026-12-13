@@ -151,6 +151,12 @@ fn find_login_parent() -> Option<u32> {
     None
 }
 
+fn find_brush(parent: u32) -> Option<u32> {
+    (1..=SCAN_MAX).find(|&pid| {
+        pid_info(pid).is_some_and(|info| info.ppid == parent && info.command_is(b"brush"))
+    })
+}
+
 struct BufferState {
     slots: [Record; BUFFER_RECORDS],
     head: usize,
@@ -310,9 +316,17 @@ fn main(_args: raven_rt::Args) -> i32 {
     println!("s804-collector: ready target={getty} tid={getty_tid} follow=1 probes=1,2");
 
     let mut records = tally.entries.saturating_add(tally.returns);
+    let mut brush = None;
+    let mut brush_read = false;
     loop {
         if now_ms() >= deadline {
             break;
+        }
+        if brush.is_none() {
+            brush = find_brush(getty);
+            if let Some(pid) = brush {
+                println!("s804-collector: child pid={pid} ppid={getty} command=brush");
+            }
         }
         match consumer.read(&mut buffer) {
             Ok(0) => {
@@ -328,6 +342,18 @@ fn main(_args: raven_rt::Args) -> i32 {
                     if tally.printed < MAX_PRINT {
                         print_record(record);
                         tally.printed = tally.printed.saturating_add(1);
+                        if !brush_read
+                            && Some(record.pid) == brush
+                            && record.ppid == getty
+                            && record.probe == SYSCALL_ENTRY_ID as u16
+                            && syscall_name(record.syscall) == "read"
+                        {
+                            println!(
+                                "s804-collector: brush-read seq={} pid={} ppid={} tid={} handle={:#x}",
+                                record.sequence, record.pid, record.ppid, record.tid, record.arg0,
+                            );
+                            brush_read = true;
+                        }
                     }
                 }
             }
