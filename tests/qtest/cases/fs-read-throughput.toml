@@ -1,47 +1,36 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-# K141: bounded large-read regression for the vfsd proxy. Four 3 MiB reads from the initfs
-# through file: must finish within the 4 s step bound. Measured after the 64 KiB proxy chunk:
-# one read ~0.64 s, four reads ~2.5 s; the 4 s bound is normal time plus margin. The exact
-# call-count regression is the raven-vfsd chunk unit test (47 calls at 64 KiB vs 738 at 4 KiB).
-
+# K141: fixed historical 3,019,776-byte workload, four real full-window reads
+# per provider. The fixture checks every byte, EOF and <4 s for each four-read
+# group. Unlike wc -c, this cannot use metadata instead of reading the file.
 name = "fs-read-throughput"
 arch = "x86_64"
-profile = "shell-test"
+profile = "base"
 timeout_secs = 150
+pre = ["sh tests/posix/fs/posix-fs/build-throughput.sh"]
+initfs = "build/fixtures/fs-read-throughput/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^svcd: all services up$'
-
+regex = '^large-read: initfs bytes=3019776 runs=4 ms=[0-9]+ ok$'
 [[expect]]
-regex = '3019776 /lib/libc\.so\.1'
-
+regex = '^large-read: ramfs bytes=3019776 runs=4 ms=[0-9]+ ok$'
+[[expect]]
+regex = '^large-read: ok$'
 [[expect]]
 regex = '^init exited \(0\)$'
-
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|command not found'
+regex = '(?i)panic|EXCEPTION|large-read: FAIL'
 
 [[step]]
-wait = '^raven# $'
+wait = '^large-read: initfs start$'
 timeout_secs = 60
-
 [[step]]
-send = "wc -c /lib/libc.so.1; wc -c /lib/libc.so.1; wc -c /lib/libc.so.1; wc -c /lib/libc.so.1\n"
-delay_ms = 100
-
-[[step]]
-wait = '^raven# $'
+wait = '^large-read: initfs bytes=3019776 runs=4 ms=[0-9]+ ok$'
 timeout_secs = 4
-
 [[step]]
-send = "exit 0\n"
-delay_ms = 100
-
-[[step]]
-wait = '^init exited \(0\)$'
-timeout_secs = 15
+wait = '^large-read: ramfs bytes=3019776 runs=4 ms=[0-9]+ ok$'
+timeout_secs = 4
