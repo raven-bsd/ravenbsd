@@ -3,6 +3,27 @@
 
 use super::*;
 
+#[path = "process_name.rs"]
+mod process_name;
+
+#[test]
+fn registry_command_matches_exact_basename_not_a_suffix_or_prefix() {
+    for command in [b"brush".as_slice(), b"/bin/brush", b"/usr/bin/brush"] {
+        assert!(
+            process_name::matches(command, b"brush"),
+            "path-qualified shell not found"
+        );
+    }
+    for command in [
+        b"not-brush".as_slice(),
+        b"/bin/brushctl",
+        b"brush -i",
+        b"/bin/",
+    ] {
+        assert!(!process_name::matches(command, b"brush"));
+    }
+}
+
 #[test]
 fn overlay_preserves_opaque_paths_bytes_mode_mtime_and_epoch() {
     let mut builder = InitfsBuilder::new().with_image_epoch(1234);

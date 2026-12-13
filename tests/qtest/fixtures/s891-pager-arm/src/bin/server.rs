@@ -175,7 +175,12 @@ fn attach(reply: &mut SchemePacket, object: Handle) {
 }
 
 fn kind_of(objects: &Objects, key: u32) -> Option<Kind> {
-    if key == objects.normal.0 || key == objects.readonly.0 {
+    if key == objects.normal.0
+        || key == objects.readonly.0
+        || key == objects.mprotect.0
+        || key == objects.unmap.0
+        || key == objects.tlb.0
+    {
         Some(Kind::Normal)
     } else if key == objects.fail.0 {
         Some(Kind::Fail)

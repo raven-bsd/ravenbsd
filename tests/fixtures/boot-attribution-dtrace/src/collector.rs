@@ -33,6 +33,8 @@ use raven_rt::sys::{clock_get, nanosleep, syscall3};
 
 entry!(main);
 
+mod process_name;
+
 /// `PROC_SELF_INFO`: writes `[pid, ppid, ...]`.
 const PROC_SELF_INFO: usize = 0x35;
 /// `PROC_PID_INFO`: writes the identity words and the command name.
@@ -65,7 +67,7 @@ struct ProcessInfo {
 impl ProcessInfo {
     fn command_is(&self, wanted: &[u8]) -> bool {
         let command = &self.command[..self.command_len];
-        command == wanted
+        process_name::matches(command, wanted)
     }
 }
 
