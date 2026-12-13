@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 use super::*;
+use crate::capture_report::{Health, Transcript};
 use alloc::{string::String, vec::Vec};
 use raven_dtrace_core::capture_serial::parse;
 
@@ -104,6 +105,7 @@ fn empty_initial_read_is_not_eof_and_seal_precedes_footer_and_release() {
     assert!(backend.now >= backend.deadline);
     let frames: Vec<_> = text
         .lines()
+        .filter(|line| !line.is_empty())
         .map(|line| {
             parse(alloc::format!("{line}\n").as_bytes())
                 .unwrap()
@@ -175,4 +177,35 @@ fn console_failure_releases_once_without_a_fabricated_footer() {
     );
     assert_eq!(backend.ends, 1);
     assert_eq!(backend.reads, 0);
+}
+
+#[test]
+fn background_export_survives_unterminated_console_redraws() {
+    struct Console(String);
+    impl Write for Console {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            self.0.push_str(text);
+            self.0.push_str("\r\x1b[Jraven# \r\x1b[7C");
+            Ok(())
+        }
+    }
+    let mut sink = Console(String::from("raven# \r\x1b[7C"));
+    let mut backend = Fake::default();
+    assert_eq!(
+        capture(&mut backend, &mut sink, Selection::Pid(42, false), 1),
+        Ok(Outcome::Clean)
+    );
+    let mut transcript = Transcript::default();
+    for line in sink.0.split_inclusive('\n') {
+        assert!(transcript.push(line.as_bytes()).is_none());
+    }
+    let report = transcript
+        .finish()
+        .expect("background capture was hidden by console redraw");
+    assert_eq!(
+        report.health,
+        Health::Clean,
+        "console redraw corrupted capture framing"
+    );
+    assert_eq!(report.records.len(), 1);
 }

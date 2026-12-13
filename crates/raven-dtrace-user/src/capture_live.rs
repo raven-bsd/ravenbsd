@@ -7,7 +7,7 @@ use crate::capture_args::Selection;
 use core::fmt::Write;
 use raven_dtrace_core::{
     capture::{CaptureInfo, CaptureRecord},
-    capture_serial::{Begin, End, Frame, Mode, Reason, encode},
+    capture_serial::{Begin, End, Frame, Mode, Reason, encode_console as encode},
 };
 
 /// Maximum event lines emitted in one polling interval.

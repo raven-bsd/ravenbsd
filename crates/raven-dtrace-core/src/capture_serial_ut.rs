@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use super::{Begin, End, Frame, LINE_BYTES, Mode, ParseError, Reason, checksum, encode, parse};
+use super::{
+    Begin, End, Frame, LINE_BYTES, Mode, ParseError, Reason, checksum, encode, encode_console,
+    parse,
+};
 use crate::capture::CaptureRecord;
 
 const HEADER: &[u8] = b"DTR1 BEGIN 7 pid 42 1 5 15 a9c4475b\n";
@@ -42,6 +45,17 @@ fn frame_exchange_has_independent_golden_bytes() {
     }
     let crlf = b"DTR1 BEGIN 7 pid 42 1 5 15 a9c4475b\r\n";
     assert_eq!(parse(crlf), Ok(Some(header())));
+}
+
+#[test]
+fn console_separator_preserves_golden_frames_crc_and_fixed_write_bound() {
+    for (wire, value) in [(HEADER, header()), (FOOTER, footer())] {
+        let console = encode_console(value).unwrap();
+        assert_eq!(console.as_bytes()[0], b'\n');
+        assert_eq!(&console.as_bytes()[1..], wire);
+        assert!(console.as_bytes().len() <= LINE_BYTES);
+        assert_eq!(parse(&console.as_bytes()[1..]), Ok(Some(value)));
+    }
 }
 
 #[test]

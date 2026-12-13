@@ -8,7 +8,7 @@ use super::{
     model::{
         capture::{CaptureInfo, CaptureRecord},
         capture_boot::{BootCapture, parse},
-        capture_serial::{Begin, End, Frame, Mode, Reason, encode},
+        capture_serial::{Begin, End, Frame, Mode, Reason, encode_console as encode},
         capture_session::{Owner, Target},
     },
 };

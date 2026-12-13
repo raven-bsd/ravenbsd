@@ -201,6 +201,25 @@ pub fn encode(frame: Frame) -> Option<Line> {
     Some(line)
 }
 
+/// Encode a console frame with a leading line boundary in the same write.
+///
+/// Interactive prompts and asynchronous diagnostics need not end in LF. The
+/// separator keeps them outside the checksummed frame without teaching the
+/// strict decoder to discard arbitrary prefixes. The fixed write bound stays
+/// unchanged.
+#[must_use]
+pub fn encode_console(frame: Frame) -> Option<Line> {
+    let mut line = encode(frame)?;
+    let next = line.len.checked_add(1)?;
+    if next > LINE_BYTES {
+        return None;
+    }
+    line.bytes.copy_within(..line.len, 1);
+    line.bytes[0] = b'\n';
+    line.len = next;
+    Some(line)
+}
+
 /// Decode one complete line, ignoring non-trace console output.
 pub fn parse(line: &[u8]) -> Result<Option<Frame>, ParseError> {
     if !line
