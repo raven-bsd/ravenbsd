@@ -17,6 +17,28 @@
 
 use crate::prelude::*;
 
+// Native open(2) flags, FreeBSD sys/sys/fcntl.h at the same pin. Rustix calls
+// the native libc directly, so Linux-valued flags are not interchangeable.
+const _: [(); 0x3] = [(); super::O_ACCMODE as usize];
+const _: [(); 0x4] = [(); super::O_NONBLOCK as usize];
+const _: [(); 0x8] = [(); super::O_APPEND as usize];
+const _: [(); 0x100] = [(); super::O_NOFOLLOW as usize];
+const _: [(); 0x200] = [(); super::O_CREAT as usize];
+const _: [(); 0x400] = [(); super::O_TRUNC as usize];
+const _: [(); 0x800] = [(); super::O_EXCL as usize];
+const _: [(); 0x8000] = [(); super::O_NOCTTY as usize];
+const _: [(); 0x10000] = [(); super::O_DIRECT as usize];
+const _: [(); 0x20000] = [(); super::O_DIRECTORY as usize];
+const _: [(); 0x100000] = [(); super::O_CLOEXEC as usize];
+const _: [(); 0x400000] = [(); super::O_PATH as usize];
+const _: [(); 0x1000000] = [(); super::O_DSYNC as usize];
+const _: [(); 0x80] = [(); super::O_SYNC as usize];
+const _: [(); 0x10] = [(); super::O_SHLOCK as usize];
+const _: [(); 0x20] = [(); super::O_EXLOCK as usize];
+const _: [(); 0x40] = [(); super::O_ASYNC as usize];
+const _: [(); 0x20000000] = [(); super::O_NOATIME as usize];
+const _: [(); 0x10000000] = [(); super::O_TMPFILE as usize];
+
 use super::{
     pthread_key_t, pthread_spinlock_t, termios, utsname, _POSIX_VDISABLE, _SC_2_FORT_DEV,
     _SC_2_FORT_RUN, _SC_SEM_NSEMS_MAX, _SC_SEM_VALUE_MAX, CSIZE, ECHO, ECHOKE, ICANON, ISIG, IXOFF,
