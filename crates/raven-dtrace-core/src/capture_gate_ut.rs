@@ -5,6 +5,23 @@ use super::WriterGate;
 use std::sync::Barrier;
 
 #[test]
+fn prepared_old_work_cannot_enter_the_next_capture() {
+    let gate = WriterGate::<1>::new();
+    assert!(gate.open(1));
+    let prepared = gate.token();
+    gate.close();
+    assert!(gate.quiescent());
+    assert!(gate.open(2));
+    let old_writer = gate.admit(0, prepared);
+    assert!(
+        old_writer.is_none(),
+        "old-generation work was admitted into the second capture"
+    );
+    drop(old_writer);
+    assert!(gate.admit(0, 2).is_some());
+}
+
+#[test]
 fn stale_token_cannot_enter_reset_or_replacement_generation() {
     let gate = WriterGate::<2>::new();
     assert_eq!(gate.token(), 0);
