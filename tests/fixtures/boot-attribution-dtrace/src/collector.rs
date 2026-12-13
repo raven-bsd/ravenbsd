@@ -43,9 +43,9 @@ const PROC_PID_INFO: usize = 0x3A;
 const INFO_WORDS: usize = 41;
 /// First word of the command name in the process-info record.
 const COMMAND_WORD: usize = 8;
-/// Highest pid the registry scan visits. The release pids are allocated sequentially below
-/// 256, so a small bounded scan detects the login/brush child without a 4096-pid walk.
-const SCAN_MAX: u32 = 256;
+/// Same bounded registry range used by the shipped `ps`; service/thread startup
+/// no longer guarantees that every session child has a PID below 256.
+const SCAN_MAX: u32 = 4096;
 /// Records read per drain call.
 const READ_BATCH: usize = 64;
 /// Records retained while the getty parent is still unknown.

@@ -25,6 +25,10 @@ use crate::memory::uspace::PagerFault;
 use crate::process::Process;
 use crate::process::handle::MemObject;
 
+#[path = "pager_wait.rs"]
+mod pager_wait;
+use pager_wait::{JoinedResult, joined_result};
+
 /// Resolve a pager fault; returns true when the faulting instruction can be retried.
 pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
     let object_id = if crate::syscall::dtrace::capture::enabled() {
@@ -80,7 +84,7 @@ fn service_traced(
             let saved = crate::syscall::dtrace::context::wait_for(scope.tag(), 2);
             let waited = object.wait_page_in(page);
             crate::syscall::dtrace::context::wait_restore(saved);
-            if waited.is_ok() && {
+            let mapped = waited.is_ok() && {
                 if cr2 == VF13_FAULT_VA
                     && access == raven_pager::FaultAccess::Read
                     && crate::memory::paging::cmdline()
@@ -90,17 +94,26 @@ fn service_traced(
                     vf13_wait();
                 }
                 map(process, cr2, write, object_id, page, space, mapping, access)
-            } {
-                true
-            } else if object.page_state(page) == Some(raven_pager::PageState::Absent) {
-                // This attempt did not install a page; retry is not map completion.
-                scope.finish(5, 0);
-                // The initiating client died and abandoned its request; retry this fault so
-                // the surviving joiner issues the next PageIn instead of observing a fault.
-                true
-            } else {
-                note_fault_kind(FAULT_PAGE_BUS_OBJ);
-                false
+            };
+            match joined_result(
+                waited.is_ok(),
+                mapped,
+                object.page_state(page) == Some(raven_pager::PageState::Absent),
+            ) {
+                JoinedResult::Resolved => true,
+                // A successful PageIn followed by a denied/replaced mapping is
+                // still a VM fault, not a provider I/O error (NetBSD relock).
+                JoinedResult::MappingFailure => false,
+                JoinedResult::Retry => {
+                    // This attempt did not install a page; retry is not map completion.
+                    scope.finish(5, 0);
+                    // A client retired its PageIn; the surviving joiner owns the retry.
+                    true
+                }
+                JoinedResult::ProviderFailure => {
+                    note_fault_kind(FAULT_PAGE_BUS_OBJ);
+                    false
+                }
             }
         }
         PageIn::Send => {
