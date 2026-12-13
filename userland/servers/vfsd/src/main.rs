@@ -1697,6 +1697,22 @@ mod program {
                 self.dump_refs();
                 return Err(Errno::EINVAL.into());
             }
+            if path == "__lanes__" || path == "/__lanes__" {
+                let lanes = self.shared.lanes.lock();
+                let waiting = lanes.reserved_waiting()
+                    + (1..=raven_vfs_core::lanes::MAX_PROVIDER_LANES as u32)
+                        .map(|id| lanes.ordinary_waiting(id) + lanes.page_waiting(id))
+                        .sum::<usize>();
+                let counters = &self.shared.counters;
+                println!(
+                    "vf08-vfsd: lanes submit={} admit={} complete={} reject={} pagein=0 pageout=0 joins=0 waiting={waiting}",
+                    counters.submit.load(Ordering::Acquire),
+                    counters.admit.load(Ordering::Acquire),
+                    counters.complete.load(Ordering::Acquire),
+                    counters.reject.load(Ordering::Acquire),
+                );
+                return Err(Errno::EINVAL.into());
+            }
             self.probe.record(ctx.trace_id, OPEN_OPCODE);
             let requires_dir = path.ends_with('/') || flags.directory();
             let pinned_path = if path.len() > 1 {

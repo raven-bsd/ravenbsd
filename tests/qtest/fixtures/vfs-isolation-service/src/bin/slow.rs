@@ -12,15 +12,22 @@
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
+use alloc::vec;
+
 use raven_abi::errno::Errno;
+use raven_abi::types::{Handle, Rights};
+use raven_pager::managed::{FILE_FLUSH, FILE_PAGE_IN, FILE_RELEASE, ManagedPacket};
 use raven_proto_fs::{
-    Call, CallRequest, CallResponse, O_CREAT, O_TRUNC, O_WRONLY, OpenFlags, S_IFDIR, S_IFMT,
+    Call, CallRequest, CallResponse, FILE_MAP_LEN, FileMapRequest, MMAP_FLAGS_MASK, O_CREAT,
+    O_TRUNC, O_WRONLY, OpenFlags, PROT_EXEC, PROT_MASK, PROT_READ, PROT_WRITE, S_IFDIR, S_IFMT,
     S_IFREG, Stat, StatFs, StatVfs,
 };
 use raven_rt::entry;
 use raven_rt::fs;
 use raven_rt::println;
-use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened, Server};
+use raven_scheme::provider;
+use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, OpenTable, Opened, Server};
 
 entry!(main);
 
@@ -42,6 +49,10 @@ const ROOT: u8 = 2;
 struct SlowHandler {
     opens: OpenTable<u8>,
     ready: bool,
+    /// Owner-only `FILE_BACKING_CTL` provider control.
+    ctl: Handle,
+    /// Live managed backing ids.
+    backings: BTreeMap<u64, u64>,
 }
 
 impl SlowHandler {
@@ -49,7 +60,13 @@ impl SlowHandler {
         Self {
             opens: OpenTable::new(),
             ready: false,
+            ctl: Handle::NONE,
+            backings: BTreeMap::new(),
         }
+    }
+
+    fn set_provider_ctl(&mut self, ctl: Handle) {
+        self.ctl = ctl;
     }
 
     fn content(&self, file: u64) -> Result<u8, Errno> {
@@ -130,6 +147,99 @@ impl SlowHandler {
             .encode(response)
             .map_err(|_| Errno::EPROTO.into())
     }
+
+    fn map_grant(&mut self, file: u64, map: FileMapRequest) -> HandlerResult<CallReply> {
+        if self.ctl == Handle::NONE {
+            return Err(Errno::ENOSYS.into());
+        }
+        if map.flags & !MMAP_FLAGS_MASK != 0 || map.prot == 0 || map.prot & !PROT_MASK != 0 {
+            return Err(Errno::EINVAL.into());
+        }
+        if map.prot & PROT_EXEC != 0 {
+            return Err(Errno::EACCES.into());
+        }
+        let (content, flags) = {
+            let open = self.opens.get(file).ok_or(Errno::EBADF)?;
+            (open.file, open.flags)
+        };
+        if !flags.readable() {
+            return Err(Errno::EBADF.into());
+        }
+        if map.len == 0
+            || !map.offset.is_multiple_of(PAGE)
+            || !map.len.is_multiple_of(PAGE)
+            || map.offset.checked_add(map.len).is_none()
+        {
+            return Err(Errno::EINVAL.into());
+        }
+        let stat = Self::stat_for(content);
+        if stat.mode & S_IFMT != S_IFREG {
+            return Err(Errno::ENODEV.into());
+        }
+        let shared = map.shared();
+        if shared && map.prot & PROT_WRITE != 0 && !flags.writable() {
+            return Err(Errno::EACCES.into());
+        }
+        let max_prot = if shared && !flags.writable() {
+            PROT_READ
+        } else {
+            PROT_READ | PROT_WRITE
+        };
+        let (grant, lease) = provider::grant(
+            self.ctl,
+            shared,
+            stat.ino,
+            stat.ino.max(1),
+            stat.size,
+            map.offset,
+            map.len,
+            max_prot,
+        )?;
+        self.backings.insert(lease.backing, stat.ino);
+        let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
+        if shared && flags.writable() {
+            rights = rights.union(Rights::WRITE);
+        }
+        let mut reply = CallReply::new(0);
+        reply.attach(grant, rights.bits())?;
+        Ok(reply)
+    }
+
+    fn managed(&mut self, packet: ManagedPacket, ctx: &Ctx) -> HandlerResult<CallReply> {
+        match packet.op {
+            FILE_PAGE_IN => {
+                let content = match packet.ino {
+                    DATA_INO => DATA,
+                    OTHER_INO => OTHER,
+                    _ => return Err(Errno::EINVAL.into()),
+                };
+                if content == DATA && packet.page == 1 {
+                    self.signal_ready();
+                    Self::wait_go();
+                }
+                let stat = Self::stat_for(content);
+                let offset = packet.page.saturating_mul(PAGE);
+                if offset >= stat.size {
+                    return Err(Errno::ENXIO.into());
+                }
+                let valid =
+                    usize::try_from((stat.size - offset).min(PAGE)).map_err(|_| Errno::EIO)?;
+                let mut buffer = vec![0u8; valid];
+                let read = self.fill(content, offset, &mut buffer)?;
+                if read != valid {
+                    return Err(Errno::EIO.into());
+                }
+                provider::page_bytes_in(ctx.request, packet.token, &buffer)?;
+                Ok(CallReply::new(0))
+            }
+            FILE_RELEASE => {
+                self.backings.remove(&packet.backing);
+                Ok(CallReply::new(0))
+            }
+            FILE_FLUSH => Ok(CallReply::new(0)),
+            _ => Err(Errno::EINVAL.into()),
+        }
+    }
 }
 
 impl Handler for SlowHandler {
@@ -185,6 +295,28 @@ impl Handler for SlowHandler {
             Self::wait_go();
         }
         Ok(self.fill(content, 0, buffer)?)
+    }
+
+    fn call_with(
+        &mut self,
+        file: u64,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<CallReply> {
+        if file == 0 {
+            if let Ok(packet) = ManagedPacket::decode(request) {
+                return self.managed(packet, ctx);
+            }
+            return Err(Errno::EBADF.into());
+        }
+        if request.len() == FILE_MAP_LEN
+            && let Ok(map) = FileMapRequest::decode(request)
+        {
+            return self.map_grant(file, map);
+        }
+        let written = self.call(file, request, response)?;
+        Ok(CallReply::new(written))
     }
 
     fn call(&mut self, _file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
@@ -249,8 +381,15 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     };
-    println!("vf08-slow: ready");
     let mut handler = SlowHandler::new();
+    match provider::register(server.provider_handle(), false) {
+        Ok(ctl) => handler.set_provider_ctl(ctl),
+        Err(error) => {
+            println!("vf08-slow: provider register {}", error.0);
+            return 1;
+        }
+    }
+    println!("vf08-slow: ready");
     loop {
         let Some(packet) = server.poll(None) else {
             continue;

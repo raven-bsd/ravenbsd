@@ -30,6 +30,7 @@ path = "src/bin/slow.rs"
 [dependencies]
 raven-abi = { path = "../../../../crates/raven-abi" }
 raven-initfs = { path = "../../../../crates/raven-initfs" }
+raven-pager = { path = "../../../../crates/raven-pager" }
 raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc"] }
 raven-scheme = { path = "../../../../crates/raven-scheme" }

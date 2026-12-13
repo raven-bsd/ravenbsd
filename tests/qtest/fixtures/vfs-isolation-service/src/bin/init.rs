@@ -18,7 +18,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, prot};
 use raven_initfs::Initfs;
-use raven_proto_fs::{Call, CallRequest, O_CREAT, O_TRUNC, O_WRONLY, OpenFlags};
+use raven_proto_fs::{
+    FILE_MAP_LEN, FileMapRequest, O_CREAT, O_TRUNC, O_WRONLY, OpenFlags, PROT_READ,
+};
 use raven_rt::entry;
 use raven_rt::fs;
 use raven_rt::println;
@@ -78,16 +80,12 @@ fn run() -> Result<(), &'static str> {
     let handle = Client::new()
         .open_flags("file:/slow/data", OpenFlags::READ)
         .map_err(|_| "open slow data")?;
-    let request = CallRequest::new(Call::Mmap {
-        offset: 0,
-        len: 2 * PAGE as u64,
-        shared: false,
-    });
-    let mut encoded = [0u8; 128];
-    let length = request.encode(&mut encoded).map_err(|_| "encode mmap")?;
+    let request = FileMapRequest::new(0, 2 * PAGE as u64, false, PROT_READ);
+    let mut encoded = [0u8; FILE_MAP_LEN];
+    request.encode(&mut encoded).map_err(|_| "encode mmap")?;
     let mut response = [0u8; 16];
-    let written = call(handle, &encoded[..length], &mut response).map_err(|_| "mmap call")?;
-    if written < 8 {
+    let written = call(handle, &encoded, &mut response).map_err(|_| "mmap call")?;
+    if written != 8 {
         return Err("mmap reply without attachment");
     }
     let object = u32::from_le_bytes([response[0], response[1], response[2], response[3]]);
@@ -162,7 +160,7 @@ fn run() -> Result<(), &'static str> {
         Err(Errno::EDEADLK) => {}
         _ => return Err("cyclic registration was not refused"),
     }
-    fs::stat("file:/slow/other").map_err(|_| "slow provider did not drain")?;
+    fs::open("file:/slow/other", 0).map_err(|_| "slow provider did not drain")?;
     let _ = raven_rt::nanosleep(10_000_000);
     let _ = fs::open("file:__lanes__", 0);
     println!("vf08-isolation: ok");
@@ -211,7 +209,9 @@ fn unrelated_thread(_: usize) {
 
 fn slow_thread(_: usize) {
     SLOW_ENTERED.store(1, Ordering::Release);
-    match fs::stat("file:/slow/other") {
+    // Opening the path classifies the request to the slow provider lane. A root-OFD
+    // Lstat would hold the root lane while resolving into slow and defeat isolation.
+    match fs::open("file:/slow/other", 0) {
         Ok(_) => SLOW_DONE.store(1, Ordering::Release),
         Err(error) => SLOW_RESULT.store(u32::from(error.0), Ordering::Release),
     }
@@ -219,7 +219,7 @@ fn slow_thread(_: usize) {
 
 fn saturation_thread(_: usize) {
     SAT_ENTERED.fetch_add(1, Ordering::Release);
-    match fs::stat("file:/slow/other") {
+    match fs::open("file:/slow/other", 0) {
         Ok(_) => {
             SAT_DONE.fetch_add(1, Ordering::Release);
         }
@@ -234,7 +234,7 @@ fn saturation_thread(_: usize) {
 
 fn victim() -> i32 {
     write_file("ramfs:/victim", b"1").unwrap_or(());
-    let _ = fs::stat("file:/slow/other");
+    let _ = fs::open("file:/slow/other", 0);
     0
 }
 
