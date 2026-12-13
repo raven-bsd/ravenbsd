@@ -387,6 +387,7 @@ mod program {
         }
 
         mount_streams(&client)?;
+        map_origin_mount(&client)?;
 
         // VF-12 names/mount: a pinned cwd anchor holds the directory OFD and therefore the mount
         // lease; moving the anchor releases it.
@@ -1264,6 +1265,54 @@ mod program {
             .map_err(|error| alloc::format!("extra umount: {}", error.description()))?;
         refs(client, "final")?;
         Ok(())
+    }
+
+    /// A mapping alone retains its mount of origin after both public handles close.
+    fn map_origin_mount(client: &Client) -> Result<(), String> {
+        const PAGE: usize = 4096;
+        const MOUNT: &str = "/tmp/map-origin";
+        raven_rt::fs::mount(MOUNT, "ramfs:")
+            .map_err(|error| alloc::format!("map origin mount: {}", error.description()))?;
+        write_file(client, "file:/tmp/map-origin/map-held", &[0x6d; PAGE])?;
+        let file = open(client, "file:/tmp/map-origin/map-held", READ)?;
+        let (grant, _) = mmap_attach(client, file, PAGE as u64, false)?;
+        let address = raven_rt::sys::map_object(grant, 0, PAGE, prot::READ, false)
+            .map_err(|error| alloc::format!("map origin map: {}", error.description()))?;
+        client
+            .close(file)
+            .map_err(|error| alloc::format!("map origin fd close: {}", error.description()))?;
+        raven_rt::sys::handle_close(grant)
+            .map_err(|error| alloc::format!("map origin grant close: {}", error.description()))?;
+        for _ in 0..32 {
+            match raven_rt::fs::umount(MOUNT) {
+                Err(Errno::EBUSY) => {}
+                Err(error) => {
+                    return Err(alloc::format!("map origin busy: {}", error.description()));
+                }
+                Ok(()) => return Err("map origin unmounted while mapping remained".to_string()),
+            }
+        }
+        expect_byte(address, 0x6d, "map origin late fault")?;
+        raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE)
+            .map_err(|error| alloc::format!("map origin unmap: {}", error.description()))?;
+        // Last-close notifications are deferred to the broker's receive loop.
+        // Bound the protocol drain, not a sleep or a raised guest timeout.
+        for _ in 0..128 {
+            match raven_rt::fs::umount(MOUNT) {
+                Ok(()) => {
+                    raven_rt::println!("vfsd: map-origin-mount ok");
+                    return Ok(());
+                }
+                Err(Errno::EBUSY) => raven_rt::yield_now(),
+                Err(error) => {
+                    return Err(alloc::format!(
+                        "map origin release: {}",
+                        error.description()
+                    ));
+                }
+            }
+        }
+        Err("map origin retained after final unmap".to_string())
     }
 
     /// VF03 `maps/attach`: the live pager attachment carries exactly the open's rights.

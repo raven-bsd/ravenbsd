@@ -55,6 +55,9 @@ regex = '^vfsd: refs opens=0 leases=0 acquired=[0-9]+ released=[0-9]+ lease_acqu
 regex = '^(raven# )?vfsd: refs-final$'
 
 [[expect]]
+regex = '^vfsd: map-origin-mount ok$'
+
+[[expect]]
 regex = '^(raven# )?vfsd: probe ok$'
 
 [[expect]]

@@ -1234,6 +1234,18 @@ fn install_attachments(
         )?);
         index = index.saturating_add(1);
     }
+    // A managed mapping outlives both its descriptor and grant handle. Preserve the
+    // namespace OFD's existing mount lease before the reply exposes the grant; the
+    // exact grant is already retained by VM split/fork/unmap.
+    if request.opcode == Opcode::Call
+        && let Some(file) = request.file.as_ref()
+    {
+        for (object, _, _) in source.iter().flatten() {
+            if let Object::FileMapGrant(grant) = object {
+                grant.retain_origin(file);
+            }
+        }
+    }
     let mut installed = [None; 4];
     let mut installed_nodes = [None, None, None, None];
     let mut failure = None;

@@ -171,9 +171,23 @@ pub struct FileMapGrant {
     pub shared: bool,
     /// Protection ceiling.
     pub max_prot: u32,
+    /// Origin namespace OFD, retained by the grant/mappings after the client fd closes.
+    /// Its existing broker lease is the mount pin; no additional lease is minted.
+    origin: Mutex<Option<Arc<crate::ipc::SchemeFile>>>,
 }
 
 impl FileMapGrant {
+    /// Keep the first namespace origin when a provider grant is relayed to its client.
+    ///
+    /// Direct provider replies need no namespace pin. The kernel-stamped request file,
+    /// not a server-supplied path or mount id, identifies the broker OFD. Retaining it is
+    /// the vnode reference held by NetBSD's `uvn_reference` until `uvn_detach`.
+    pub fn retain_origin(&self, file: &Arc<crate::ipc::SchemeFile>) {
+        if !self.backing.ctl.is_owner(&file.server) {
+            self.origin.lock().get_or_insert_with(|| Arc::clone(file));
+        }
+    }
+
     /// True when `[offset, offset + len)` is inside this grant with the same mode.
     pub fn admits(&self, offset: u64, len: u64, shared: bool, protection: u8) -> bool {
         if self.shared != shared || u32::from(protection) & !self.max_prot != 0 {
@@ -463,6 +477,7 @@ fn grant(
         len,
         shared: mode == GRANT_SHARED,
         max_prot,
+        origin: Mutex::new(None),
     });
     let rights = Rights::READ
         .union(Rights::MAP)
