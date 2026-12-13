@@ -68,7 +68,9 @@ def strip_ansi(data):
     text = data.decode("utf-8", "replace")
     text = ANSI_OSC.sub("", text)
     text = ANSI_CSI.sub("", text)
-    return text.replace("\r", "")
+    # A bare CR is a terminal line redraw (the 80-column prompt clear). Keep it as a
+    # line boundary so `^` sees the rendered prompt; CRLF remains one newline.
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def violation(text):
