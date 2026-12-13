@@ -64,21 +64,24 @@ class Serial(gate.Serial):
             if name not in self.seen and re.search(pattern, self.text):
                 self.seen[name] = now
 
-    def until_new(self, pattern, timeout):
-        old = self.text
-        self.text = ""
-        start = len(self.raw)
-        # Keep the original raw bytes while matching only newly received output.
+    def since(self, start, pattern, timeout, prompt=False):
+        # A command is not ready for more input merely because it printed a marker:
+        # the foreground process must retire and brush must redraw its empty prompt.
         end = time.monotonic() + timeout
         regex = re.compile(pattern, re.MULTILINE)
         while time.monotonic() < end:
             self._drain()
             fresh = gate.strip_ansi(bytes(self.raw[start:]))
-            if regex.search(fresh):
+            matched = regex.search(fresh)
+            if matched and (not prompt or re.search(r"(?m)^raven# ?$", fresh[matched.end():])):
                 return fresh
             require(self.process.poll() is None, "release VM exited before command result")
-        self.text = old + self.text
         raise ValueError("release command timeout: " + pattern)
+
+    def issue(self, line, pattern):
+        start = len(self.raw)
+        self.send(line)
+        return self.since(start, pattern, 5, prompt=True)
 
 
 def boot_leg(out, arch, label, esp, disk, token):
@@ -135,21 +138,27 @@ def boot_leg(out, arch, label, esp, disk, token):
             if arch == "x86_64":
                 require(kernel_ms < 1000, f"kernel startup budget: {kernel_ms}ms")
             require("DTR1 " not in serial.text, "trace-off leg armed capture")
-            serial.send("/bin/ls /etc/mounts && echo DTRACE-RELEASE-LS-OK")
-            serial.until_new(r"^DTRACE-RELEASE-LS-OK$", 5)
+            serial.issue("/bin/ls /etc/mounts && echo DTRACE-RELEASE-LS-OK",
+                         r"^DTRACE-RELEASE-LS-OK$")
             if label == "off":
-                serial.send("/bin/dtrace -l")
-                listed = serial.until_new(r"syscall:::return", 5)
-                require(re.search(r"\b1\b.*syscall:::entry", listed)
-                        and re.search(r"\b2\b.*syscall:::return", listed), "legacy probe list changed")
+                listed = serial.issue("/bin/dtrace -l", r"^2 syscall return$")
+                require(re.search(r"(?m)^1 syscall entry$", listed)
+                        and re.search(r"(?m)^2 syscall return$", listed), "legacy probe list changed")
+                start = len(serial.raw)
                 serial.send("/bin/dtrace capture --service file --seconds 3 &")
-                serial.until_new(r"^DTR1 BEGIN ", 5)
-                serial.send("/bin/cat /etc/mounts; echo DTRACE-RELEASE-CAT-OK")
-                serial.until_new(r"^DTR1 END ", 10)
+                serial.since(start, r"^raven# ?$", 5)
+                serial.since(start, r"^DTR1 BEGIN ", 5)
+                serial.issue("/bin/cat /etc/mounts && echo DTRACE-RELEASE-CAT-OK",
+                             r"^DTRACE-RELEASE-CAT-OK$")
+                serial.since(start, r"^DTR1 END ", 10)
                 require(re.search(r"(?m)^DTRACE-RELEASE-CAT-OK$", serial.text), "live cat failed")
                 rows = events(serial.text)
-                require(any(r["kind"] == 3 and r["peer_role"] == 1 for r in rows)
-                        and any(r["kind"] == 3 and r["peer_role"] == 2 for r in rows),
+                from acceptance import descends
+                require(any(file["kind"] == 3 and file["peer_role"] == 1
+                            and ufs["kind"] == 3 and ufs["peer_role"] == 2
+                            and ufs["root"] == file["root"]
+                            and descends(ufs, file, [r for r in rows if r["root"] == file["root"]])
+                            for file in rows for ufs in rows),
                         "live service selection missing file/UFS")
             elif label == "invalid":
                 require("dtrace: invalid or duplicate boot setting; capture disabled" in serial.text,

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import struct
 import uuid
+from types import SimpleNamespace
 
 import acceptance
 import release_boot
@@ -114,6 +115,16 @@ class RunnerTest(unittest.TestCase):
             image = pathlib.Path(directory) / "gpt.img"
             image.write_bytes(data)
             self.assertEqual(release_boot.esp_offset(image), 4096 * 512)
+
+    def test_command_marker_does_not_replace_brush_readiness(self):
+        serial = object.__new__(release_boot.Serial)
+        serial.process = SimpleNamespace(poll=lambda: None)
+        serial._drain = lambda: None
+        serial.raw = bytearray(b"MARKER\n")
+        with self.assertRaisesRegex(ValueError, "timeout"):
+            serial.since(0, "^MARKER$", 0.001, prompt=True)
+        serial.raw.extend(b"raven# ")
+        self.assertIn("MARKER", serial.since(0, "^MARKER$", 0.1, prompt=True))
 
 
 if __name__ == "__main__":

@@ -161,6 +161,24 @@ fn overflow(initfs: &Initfs<'_>, provider: &[AtomicU32; 4]) -> Result<(), &'stat
     job.gate[0].store(3, Ordering::Release);
     wait(job.gate, 3, 5)?;
     kernel.seal(generation).map_err(|_| "raw seal")?;
+    // The existing fault-safe control ABI consumes one popped record on copyout
+    // failure and accounts it as copy_lost. Exercise the real path, not a forged footer.
+    // SAFETY: this deliberately unmapped destination is passed to the kernel's
+    // fault-safe copyout, exactly as in the raw-control fixture.
+    let copy = raven_abi::errno::Errno::from_ret(unsafe {
+        sys::syscall6(
+            raven_dtrace_core::capture_abi::CAPTURE,
+            raven_dtrace_core::capture_abi::READ,
+            generation as usize,
+            0x3000_0000,
+            1,
+            raven_dtrace_core::capture::RECORD_BYTES,
+            0,
+        )
+    });
+    if copy != Err(raven_abi::errno::Errno::EFAULT) {
+        return Err("raw copyout fault");
+    }
     let mut emitted = 0;
     loop {
         let mut batch = [raven_dtrace_core::capture::CaptureRecord::EMPTY; BATCH];
@@ -177,7 +195,11 @@ fn overflow(initfs: &Initfs<'_>, provider: &[AtomicU32; 4]) -> Result<(), &'stat
     }
     let info = kernel.info(generation).map_err(|_| "raw final info")?;
     let full = info.cpus.iter().map(|cpu| cpu.dropped_full).sum::<u64>();
-    if full == 0 || info.pending != 0 || info.attempts != emitted + full {
+    if full == 0
+        || info.copy_lost != 1
+        || info.pending != 0
+        || info.attempts != emitted + full + info.copy_lost
+    {
         return Err("raw overflow accounting");
     }
     emit(Frame::End(End {
