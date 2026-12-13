@@ -21,6 +21,7 @@ timeout_secs = 120
 pre = ["sh tests/fixtures/boot-attribution-dtrace/build.sh --trace on"]
 image = "build/fixtures/boot-attribution-dtrace/aarch64-trace-on.img"
 qemu_extra = [
+    "-device", "virtio-rng-device",
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-global", "virtio-mmio.force-legacy=false",
