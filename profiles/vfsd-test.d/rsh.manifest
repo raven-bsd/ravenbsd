@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Preserve the shell, but start it after the probe's global zero-reference checkpoints.
+# Its inherited /dev/null OFD otherwise remains live throughout the mount-lifetime test.
+name = "rsh-after-probe"
+exec = "/bin/rsh"
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "vfsd-probe"]
+restart = "never"
+grants = ["initfs"]

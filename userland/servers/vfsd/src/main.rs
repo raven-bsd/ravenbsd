@@ -389,6 +389,16 @@ mod program {
             let acquired = counters.ofd_acquired.load(Ordering::Acquire);
             let released = counters.ofd_released.load(Ordering::Acquire);
             println!(
+                "vfsd: refs opens={} leases={} acquired={} released={} lease_acquired={} lease_released={} live={}",
+                self.shared.opens.lock().len(),
+                self.shared.table.lock().lease_total(),
+                acquired,
+                released,
+                counters.lease_acquired.load(Ordering::Acquire),
+                counters.lease_released.load(Ordering::Acquire),
+                acquired.saturating_sub(released)
+            );
+            println!(
                 "vfsd: refs seq={} opens={} leases={} roots={} held={} acquired={} released={} lease_acquired={} lease_released={} live={}",
                 self.shared.refs_seq.fetch_add(1, Ordering::AcqRel) + 1,
                 self.shared.opens.lock().len(),
@@ -890,11 +900,11 @@ mod program {
             mounts: &[MountListing],
         ) -> Result<Vec<u8>, Errno> {
             let client = Client::new();
+            client.seek(target, 0, 0)?;
             let mut provider = Vec::new();
-            let mut position = 0u64;
             loop {
                 let mut buffer = [0u8; 4096];
-                let length = client.pread(target, position, &mut buffer)?;
+                let length = client.read(target, 0, &mut buffer)?;
                 if length == 0 {
                     break;
                 }
@@ -902,9 +912,6 @@ mod program {
                     return Err(Errno::E2BIG);
                 }
                 provider.extend_from_slice(&buffer[..length]);
-                position = position
-                    .checked_add(u64::try_from(length).map_err(|_| Errno::EOVERFLOW)?)
-                    .ok_or(Errno::EOVERFLOW)?;
             }
             merge_dir_listing(&provider, mounts)
         }

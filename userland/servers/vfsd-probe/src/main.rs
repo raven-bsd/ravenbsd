@@ -47,8 +47,8 @@ mod program {
     static WALK_DONE: AtomicU32 = AtomicU32::new(0);
     static WALK_ERR: AtomicU32 = AtomicU32::new(0);
 
-    fn main(_args: raven_rt::Args) -> i32 {
-        match run() {
+    fn main(args: raven_rt::Args) -> i32 {
+        match run(args) {
             Ok(()) => {
                 raven_rt::println!("vfsd: probe ok");
                 0
@@ -266,7 +266,35 @@ mod program {
         read_all(client, handle)
     }
 
-    fn run() -> Result<(), String> {
+    fn run(args: raven_rt::Args) -> Result<(), String> {
+        // The probe uses DEBUG_WRITE, not libc standard descriptors. Retire the supervisor's
+        // inherited /dev/null handles before measuring the unchanged zero-OFD baseline.
+        // RFDM v1 is emitted by raven_rt::spawn_attrs::encode_fdmap for these services.
+        if let Some(address) = args.auxv(raven_rt::spawn_attrs::AT_RAVEN_FDMAP) {
+            let mut header = [0u8; 8];
+            raven_rt::sys::copy_from_mapping(address, &mut header);
+            if &header[..4] != b"RFDM" || u16::from_le_bytes([header[4], header[5]]) != 1 {
+                return Err("unexpected probe fdmap format".to_string());
+            }
+            let count = usize::from(u16::from_le_bytes([header[6], header[7]]));
+            if count > 3 {
+                return Err("unexpected probe stdio descriptor count".to_string());
+            }
+            for index in 0..count {
+                let mut entry = [0u8; 18];
+                raven_rt::sys::copy_from_mapping(address + 8 + index * 18, &mut entry);
+                let fd = i32::from_le_bytes(entry[..4].try_into().map_err(|_| "probe fd")?);
+                if !(0..=2).contains(&fd) {
+                    return Err("unexpected inherited probe fd".to_string());
+                }
+                let handle = Handle(u32::from_le_bytes(
+                    entry[4..8].try_into().map_err(|_| "probe handle")?,
+                ));
+                Client::new().close(handle).map_err(|error| {
+                    alloc::format!("close inherited probe stdio: {}", error.description())
+                })?;
+            }
+        }
         let image = raven_rt::sys::map_initfs()
             .map_err(|error| alloc::format!("initfs map: {}", error.description()))?;
         let initfs = Initfs::parse(image).map_err(|_| "initfs parse".to_string())?;
@@ -357,6 +385,8 @@ mod program {
             Err(Errno::ENOENT) => {}
             _ => return Err("unmounted path still resolves".to_string()),
         }
+
+        mount_streams(&client)?;
 
         // VF-12 names/mount: a pinned cwd anchor holds the directory OFD and therefore the mount
         // lease; moving the anchor releases it.
@@ -1137,6 +1167,102 @@ mod program {
         maps_attach(&client)?;
         maps_lifetime(&client)?;
         maps_eof_bus(&client)?;
+        Ok(())
+    }
+
+    /// Retain the accepted VF12 root-stream/pivot checks before the R05 rooted-process rows.
+    fn mount_streams(client: &Client) -> Result<(), String> {
+        let old_root = open(client, "file:/", READ)?;
+        let mut first = [0u8; 1024];
+        let first_len = client
+            .read(old_root, 0, &mut first)
+            .map_err(|error| alloc::format!("read old root: {}", error.description()))?;
+        if first_len < 16 {
+            return Err("old root returned a short record".to_string());
+        }
+        let record_len = (16 + usize::from(first[9]) + 7) & !7;
+        if record_len > first_len {
+            return Err("old root record is incomplete".to_string());
+        }
+        let mut short = [0u8; 8];
+        if client.seek(old_root, 0, 0).is_err() {
+            return Err("root stream rewind failed".to_string());
+        }
+        match client.read(old_root, 0, &mut short) {
+            Err(Errno::EINVAL) => {}
+            _ => return Err("a too-small first record buffer was accepted".to_string()),
+        }
+        if client.seek(old_root, record_len as i64, 0).is_err() {
+            return Err("root stream seek failed".to_string());
+        }
+        let mut unaligned = [0u8; 1024];
+        match client.pread(old_root, 1, &mut unaligned) {
+            Err(Errno::EINVAL) => {}
+            _ => return Err("a nonboundary root cookie was accepted".to_string()),
+        }
+        raven_rt::println!("vfsd: root-stream ok");
+        raven_rt::fs::mount("/extra", "ramfs:")
+            .map_err(|error| alloc::format!("extra mount: {}", error.description()))?;
+        raven_rt::fs::mount("/", "ramfs:")
+            .map_err(|error| alloc::format!("pivot: {}", error.description()))?;
+        let mut old = first[..record_len].to_vec();
+        let mut rest = [0u8; 1024];
+        loop {
+            let length = client
+                .read(old_root, 0, &mut rest)
+                .map_err(|error| alloc::format!("read old root tail: {}", error.description()))?;
+            if length == 0 {
+                break;
+            }
+            old.extend_from_slice(&rest[..length]);
+        }
+        let mut old_names = Vec::new();
+        for entry in DirEntryIter::new(&old) {
+            let entry = entry.map_err(|_| "bad old root record".to_string())?;
+            old_names.push(
+                String::from_utf8(entry.name.to_vec())
+                    .map_err(|_| "non-UTF-8 old root name".to_string())?,
+            );
+        }
+        for expected in ["bin", "etc", "tmp"] {
+            if old_names
+                .iter()
+                .filter(|name| name.as_str() == expected)
+                .count()
+                != 1
+            {
+                return Err(alloc::format!("old root name {expected} changed"));
+            }
+        }
+        if old_names.iter().any(|name| name == "extra") {
+            return Err("old root stream picked up a later mount".to_string());
+        }
+        if client.seek(old_root, 0, 0).is_err() {
+            return Err("root stream rewind failed".to_string());
+        }
+        let mut replay = [0u8; 1024];
+        let replay_len = client
+            .read(old_root, 0, &mut replay)
+            .map_err(|error| alloc::format!("replay old root: {}", error.description()))?;
+        if replay_len < record_len || replay[..record_len] != first[..record_len] {
+            return Err("root stream rewind changed the first record".to_string());
+        }
+        let new_names = directory(client, "file:/")?;
+        if new_names.iter().any(|name| name == "bin") {
+            return Err("new root still shows the old provider".to_string());
+        }
+        if !new_names.iter().any(|name| name == "tmp") {
+            return Err("new root lost the direct mount name".to_string());
+        }
+        let _ = client.close(old_root);
+        raven_rt::println!("vfsd: pivot-stream ok");
+        // The assembled probe continues with R05/R06 tests that need the initfs namespace.
+        // Restore only after every old/new-root assertion and descriptor close above.
+        raven_rt::fs::mount("/", "initfs:")
+            .map_err(|error| alloc::format!("restore root: {}", error.description()))?;
+        raven_rt::fs::umount("/extra")
+            .map_err(|error| alloc::format!("extra umount: {}", error.description()))?;
+        refs(client, "final")?;
         Ok(())
     }
 
