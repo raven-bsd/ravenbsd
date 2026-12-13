@@ -1052,6 +1052,31 @@ mod program {
             RtSys.unmap(proc, addr, len)
         }
 
+        fn protect(
+            &mut self,
+            proc: Handle,
+            addr: usize,
+            len: usize,
+            protection: u8,
+        ) -> Result<(), Errno> {
+            RtSys.protect(proc, addr, len, protection)
+        }
+
+        fn handle_transfer(&mut self, dest: Handle, source: Handle) -> Result<Handle, Errno> {
+            RtSys.handle_transfer(dest, source)
+        }
+
+        fn exec_cred(
+            &mut self,
+            proc: Handle,
+            file: Handle,
+            nosuid: bool,
+            image: Handle,
+            interp: Handle,
+        ) -> Result<(), Errno> {
+            RtSys.exec_cred(proc, file, nosuid, image, interp)
+        }
+
         fn thread_create(
             &mut self,
             proc: Handle,

@@ -119,7 +119,7 @@ def qemu_args(arch, accel, smp, esp, disk, vars_path, code_path, mutation, host_
     SSH leg uses QEMU user networking with a loopback host forward, never a tap
     device.
     """
-    if arch != "x86_64":
+    if arch not in ("x86_64", "aarch64"):
         raise ValueError(f"unsupported arch `{arch}`")
     if accel == "kvm":
         accel_args = ["-enable-kvm", "-cpu", "host"]
@@ -134,6 +134,22 @@ def qemu_args(arch, accel, smp, esp, disk, vars_path, code_path, mutation, host_
     netdev = "user,id=n0"
     if host_port is not None:
         netdev = f"user,id=n0,hostfwd=tcp:127.0.0.1:{host_port}-:22"
+    if arch == "aarch64":
+        return [
+            "qemu-system-aarch64", "-M", "virt,gic-version=2",
+            "-accel", accel, "-cpu", "host" if accel == "kvm" else "cortex-a72",
+            "-m", memory, *smp_args(smp), "-nographic",
+            "-semihosting-config", "enable=on,target=native",
+            "-drive", f"if=pflash,format=raw,readonly=on,file={code_path}",
+            "-drive", f"if=pflash,format=raw,file={vars_path}",
+            "-drive", f"format=raw,file={esp}",
+            "-global", "virtio-mmio.force-legacy=false",
+            "-device", "virtio-rng-device",
+            "-drive", f"if=none,id=ufs,format=raw{readonly},file={disk}",
+            "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+            "-nic", "none", "-netdev", netdev,
+            "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+        ]
     return [
         "qemu-system-x86_64",
         "-machine", "q35",
@@ -346,7 +362,7 @@ def artifact_suffix(args):
 
 
 def run(args):
-    if args.arch != "x86_64":
+    if args.arch not in ("x86_64", "aarch64"):
         print(
             f"gate: unsupported arch `{args.arch}` (the 0.1.0 UFS profile targets x86_64)",
             file=sys.stderr,
@@ -355,8 +371,12 @@ def run(args):
     if args.smp < 1:
         print(f"gate: invalid smp count `{args.smp}`", file=sys.stderr)
         return 2
-    code = os.environ.get("RAVEN_OVMF_CODE", OVMF_CODE)
-    vars_src = os.environ.get("RAVEN_OVMF_VARS", OVMF_VARS)
+    if args.arch == "aarch64":
+        code = os.environ.get("RAVEN_AAVMF_CODE", "/usr/share/AAVMF/AAVMF_CODE.fd")
+        vars_src = os.environ.get("RAVEN_AAVMF_VARS", "/usr/share/AAVMF/AAVMF_VARS.fd")
+    else:
+        code = os.environ.get("RAVEN_OVMF_CODE", OVMF_CODE)
+        vars_src = os.environ.get("RAVEN_OVMF_VARS", OVMF_VARS)
     for path in (args.esp, args.disk, code, vars_src):
         if not os.path.isfile(path):
             print(f"gate: missing input {path}", file=sys.stderr)
@@ -412,7 +432,7 @@ def run(args):
     ssh_refused = None
     budget_ok = None
     try:
-        serial.expect(r"^RavenBSD kernel 0\.1 \(x86_64\)", 240, "boot")
+        serial.expect(r"^RavenBSD kernel 0\.1 \(" + re.escape(args.arch) + r"\)", 240, "boot")
         stage = "ufs-mount"
         serial.expect(r"^svcd: root pivoted to UFS at /$", 180, "ufs-mount")
         stage = "login"
@@ -482,12 +502,14 @@ def run(args):
     with open(serial_path, "wb") as handle:
         handle.write(bytes(serial.raw))
 
-    if args.accel == "kvm" and args.smp == 4 and boot_to_prompt_ms is not None:
-        budget_ok, _, over = boot_budget_verdict([boot_to_prompt_ms], args.budget_ms)
+    strict_budget = 10000 if args.arch == "aarch64" else args.budget_ms
+    enforce_budget = args.arch == "aarch64" or (args.accel == "kvm" and args.smp == 4)
+    if enforce_budget and boot_to_prompt_ms is not None:
+        budget_ok, _, over = boot_budget_verdict([boot_to_prompt_ms], strict_budget)
         if not budget_ok and failure is None:
             failure = GateFailure(
                 "budget",
-                f"boot {boot_to_prompt_ms} ms is not strictly under {args.budget_ms} ms",
+                f"boot {boot_to_prompt_ms} ms is not strictly under {strict_budget} ms",
             )
             stage = failure.stage
 
@@ -501,7 +523,8 @@ def run(args):
         "stage": stage if failure else None,
         "detail": failure.detail if failure else None,
         "boot_to_prompt_ms": boot_to_prompt_ms,
-        "budget_ms": args.budget_ms if args.accel == "kvm" and args.smp == 4 else None,
+        "budget_ms": strict_budget if enforce_budget else None,
+        "qemu_argv": argv,
         "budget_ok": budget_ok,
         "boot_to_login_seconds": (
             None if boot_to_prompt_ms is None else round(boot_to_prompt_ms / 1000.0, 1)

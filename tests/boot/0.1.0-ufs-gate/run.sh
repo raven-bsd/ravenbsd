@@ -82,7 +82,7 @@ case "$accel" in
     *) echo "gate: unsupported accelerator $accel" >&2; exit 2 ;;
 esac
 case "$arch" in
-    x86_64) ;;
+    x86_64|aarch64) ;;
     *) echo "gate: unsupported arch $arch" >&2; exit 2 ;;
 esac
 case "$smp" in

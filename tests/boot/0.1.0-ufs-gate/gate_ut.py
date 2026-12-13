@@ -137,7 +137,15 @@ class QemuArgsTest(unittest.TestCase):
 
     def test_unknown_arch_is_rejected(self):
         with self.assertRaises(ValueError):
-            gate.qemu_args("aarch64", "tcg", 4, "e", "d", "v", "c", "none", None)
+            gate.qemu_args("riscv64", "tcg", 4, "e", "d", "v", "c", "none", None)
+
+    def test_aarch64_uses_qualified_entropy_and_actual_ssh_forward(self):
+        argv = gate.qemu_args("aarch64", "tcg", 4, "e", "d", "v", "c", "none", 12345)
+        self.assertEqual(argv[0], "qemu-system-aarch64")
+        self.assertIn("cortex-a72", argv)
+        self.assertIn("virtio-rng-device", argv)
+        self.assertIn("user,id=n0,hostfwd=tcp:127.0.0.1:12345-:22", argv)
+        self.assertIn("virtio-blk-pci,drive=ufs,disable-legacy=on", argv)
 
     def test_unknown_mutation_is_rejected(self):
         with self.assertRaises(ValueError):
