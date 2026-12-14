@@ -44,6 +44,8 @@ fn test_journal(start: u64, size: u64) -> Journal {
         active: true,
         pending: BTreeMap::new(),
         inodes: BTreeMap::new(),
+        committed_inodes: BTreeMap::new(),
+        checkpointed: false,
     }
 }
 

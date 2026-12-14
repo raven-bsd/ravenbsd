@@ -72,6 +72,8 @@ fn fixture(circ_size: u64) -> (Disk, Journal) {
         active: false,
         pending: BTreeMap::new(),
         inodes: BTreeMap::new(),
+        committed_inodes: BTreeMap::new(),
+        checkpointed: false,
     };
     journal.start(&mut disk).unwrap();
     disk.writes = 0;

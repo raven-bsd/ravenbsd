@@ -632,6 +632,69 @@ impl<D: BlockIo> Ufs<D> {
         Ok(ino)
     }
 
+    /// Idempotent donor replay_finish/inactive cleanup, protected by WAPBL.
+    pub(crate) fn reclaim_replayed_inode(
+        &mut self,
+        ino: Ino,
+        logged_mode: u32,
+    ) -> Result<(), UfsError> {
+        if ino <= crate::fs::UFS_ROOTINO || ino >= self.fs.ncg.saturating_mul(self.fs.ipg) {
+            return Err(UfsError::Corrupt("WAPBL cleanup inode range"));
+        }
+        let used = self
+            .load_cg(ino / self.fs.ipg)?
+            .inode_used(&self.fs, ino % self.fs.ipg)?;
+        // An unfinished allocation has no file type and is deliberately not
+        // accepted by the ordinary inode loader. Inspect its fixed-width disk
+        // fields here without inventing a temporary type or changing decoding.
+        let (fsba, slot) = self.fs.ino_to_fsba(ino)?;
+        let block = self.read_frags(fsba, self.fs.bsize)?;
+        let start = slot
+            .checked_mul(self.fs.inode_size())
+            .ok_or(UfsError::Corrupt("WAPBL inode slot"))?;
+        let end = start
+            .checked_add(self.fs.inode_size())
+            .ok_or(UfsError::Corrupt("WAPBL inode slot"))?;
+        let raw = block
+            .get(start..end)
+            .ok_or(UfsError::Corrupt("WAPBL inode slot"))?;
+        if raw[..2] == [0, 0] {
+            let (size, blocks, pointers) = if self.fs.ufs2 {
+                (&raw[16..24], &raw[24..32], &raw[112..232])
+            } else {
+                (&raw[8..16], &raw[104..108], &raw[40..100])
+            };
+            if raw[2..4] != [0, 0]
+                || size
+                    .iter()
+                    .chain(blocks)
+                    .chain(pointers)
+                    .any(|&byte| byte != 0)
+            {
+                return Err(UfsError::Corrupt("WAPBL zero-mode inode has blocks"));
+            }
+            if used {
+                let mode = u16::try_from(logged_mode)
+                    .map_err(|_| UfsError::Corrupt("WAPBL inode mode"))?;
+                self.free_inode(ino, mode)?;
+            } else if let Some(journal) = self.journal.as_mut() {
+                // A prior cleanup checkpoint may already have freed this inode.
+                journal.forget_inode(ino);
+            }
+        } else if used {
+            let inode = self.load_inode(ino)?;
+            if inode.nlink != 0 {
+                return Err(UfsError::Corrupt("WAPBL cleanup inode is linked"));
+            }
+            // NetBSD replay_finish loads the inode and vput triggers inactive;
+            // the logged mode is only for partially allocated mode-zero inodes.
+            self.inactive(ino)?;
+        } else {
+            return Err(UfsError::Corrupt("WAPBL free inode is nonempty"));
+        }
+        Ok(())
+    }
+
     /// Free an inode and its bitmap bit.
     pub fn free_inode(&mut self, ino: Ino, mode: u16) -> Result<(), UfsError> {
         self.ensure_writable()?;

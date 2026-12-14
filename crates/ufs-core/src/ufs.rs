@@ -308,16 +308,6 @@ impl<D: BlockIo> Ufs<D> {
             postcommit: false,
             write_failed: None,
         };
-        let mut cleaned = false;
-        for (ino, mode) in replay_inodes {
-            if mode == 0 {
-                ufs.free_inode(ino, 0)?;
-                cleaned = true;
-            }
-        }
-        if cleaned {
-            ufs.sync()?;
-        }
         if let Some(mut active) = journal {
             active.start(&mut ufs.disk)?;
             ufs.fs.set_flags_raw(ufs.fs.flags | crate::fs::FS_DOWAPBL);
@@ -325,6 +315,12 @@ impl<D: BlockIo> Ufs<D> {
             ufs.fs.clear_fmod_raw();
             ffs_vfsops::write_superblock(&mut ufs.disk, &ufs.fs)?;
             ufs.journal = Some(active);
+        }
+        if !replay_inodes.is_empty() {
+            for (ino, mode) in replay_inodes {
+                ufs.reclaim_replayed_inode(ino, mode)?;
+            }
+            ufs.sync()?;
         }
         Ok(ufs)
     }
@@ -512,6 +508,9 @@ impl<D: BlockIo> Ufs<D> {
         self.ensure_writable()?;
         if self.journal.is_some() {
             self.commit_journal()?;
+        }
+        if self.journal.as_ref().is_some_and(Journal::has_orphans) {
+            return Err(UfsError::Unsupported("live orphan requires journal"));
         }
         if let Some(mut active) = self.journal.take() {
             active.active = false;

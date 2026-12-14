@@ -95,6 +95,10 @@ pub(crate) struct Journal {
     pub(crate) active: bool,
     pending: BTreeMap<u64, Vec<u8>>,
     inodes: BTreeMap<Ino, u32>,
+    /// The orphan snapshot protected by the last durable header.
+    committed_inodes: BTreeMap<Ino, u32>,
+    /// All home metadata in head..tail has been flushed by this instance.
+    checkpointed: bool,
 }
 
 impl Journal {
@@ -145,6 +149,8 @@ impl Journal {
             active: false,
             pending: BTreeMap::new(),
             inodes: BTreeMap::new(),
+            committed_inodes: BTreeMap::new(),
+            checkpointed: false,
         }))
     }
 
@@ -168,15 +174,21 @@ impl Journal {
         self.generation = header.generation;
         self.circ_off = header.circ_off;
         self.circ_size = header.circ_size;
+        self.checkpointed = header.head == 0 && header.tail == 0;
         Ok(())
     }
 
     /// Activate an existing, validated journal. Only mkfs may initialize a log.
     pub(crate) fn start<D: BlockIo>(&mut self, disk: &mut D) -> Result<(), UfsError> {
+        let resume = self.checkpointed;
+        let expected = (self.head, self.tail, self.generation);
         self.open(disk)?;
-        if self.head != 0 || self.tail != 0 {
+        if (self.head != 0 || self.tail != 0)
+            && !(resume && expected == (self.head, self.tail, self.generation))
+        {
             return Err(UfsError::Corrupt("WAPBL requires replay before start"));
         }
+        self.checkpointed = true;
         self.active = true;
         Ok(())
     }
@@ -194,13 +206,48 @@ impl Journal {
     /// Whether another `len` bytes fit without committing first.
     pub(crate) fn has_room(&self, offset: u64, len: usize) -> bool {
         self.encoded_layout(&[(offset, len)])
-            .is_ok_and(|(bytes, _)| bytes <= self.circ_size / 2)
+            .is_ok_and(|(bytes, _)| bytes <= self.circ_size / 2 && self.has_log_space(bytes))
     }
 
     /// Room for a whole `sync` transaction; it is not split mid-way.
     pub(crate) fn has_room_full(&self, additions: &[(u64, usize)]) -> bool {
         self.encoded_layout(additions)
-            .is_ok_and(|(bytes, _)| bytes <= self.circ_size)
+            .is_ok_and(|(bytes, _)| self.has_log_space(bytes))
+    }
+
+    fn inode_bytes(&self) -> Option<u64> {
+        (self.inodes.len() as u64)
+            .div_ceil(INODE_ENTRIES as u64)
+            .checked_mul(DEV_BSIZE)
+    }
+
+    fn used_bytes(&self) -> u64 {
+        if self.head == 0 {
+            return 0;
+        }
+        let tail = if self.tail == 0 {
+            self.circ_off
+        } else {
+            self.tail
+        };
+        if self.head > tail {
+            self.head - tail
+        } else {
+            self.circ_size - (tail - self.head)
+        }
+    }
+
+    fn has_log_space(&self, bytes: u64) -> bool {
+        // NetBSD wl_reserved_bytes: preserve the old orphan list while writing
+        // its replacement. Also reserve the compact inode-only checkpoint.
+        self.used_bytes()
+            .checked_add(bytes)
+            .and_then(|total| total.checked_add(self.inode_bytes()?))
+            .is_some_and(|total| total <= self.circ_size)
+    }
+
+    pub(crate) fn has_orphans(&self) -> bool {
+        !self.inodes.is_empty()
     }
 
     /// NetBSD wapbl_transaction_len: payload plus every block/inode-list header.
@@ -278,7 +325,7 @@ impl Journal {
     /// restores the last durable state without any disk write.
     pub(crate) fn discard(&mut self) {
         self.pending.clear();
-        self.inodes.clear();
+        self.inodes.clone_from(&self.committed_inodes);
     }
 
     /// Read a metadata block, preferring a staged copy.
@@ -299,15 +346,15 @@ impl Journal {
         Ok(())
     }
 
-    /// Commit all staged metadata, checkpoint it and reset the log.
+    /// Commit staged metadata and checkpoint home blocks, retaining orphan records.
     pub(crate) fn commit<D: BlockIo>(&mut self, disk: &mut D) -> Result<(), UfsError> {
         if !self.active {
             return Ok(());
         }
-        if self.pending.is_empty() && self.inodes.is_empty() {
+        if self.pending.is_empty() && self.inodes == self.committed_inodes {
             return Ok(());
         }
-        if self.encoded_layout(&[])?.0 > self.circ_size {
+        if !self.has_log_space(self.encoded_layout(&[])?.0) {
             return Err(UfsError::NoSpace);
         }
         for (&offset, data) in &self.pending {
@@ -322,7 +369,11 @@ impl Journal {
             .read_header(disk)?
             .ok_or(UfsError::Corrupt("invalid WAPBL header"))?;
         self.validate_header(&header)?;
-        if header.head != 0 || header.tail != 0 {
+        if (header.head != 0 || header.tail != 0)
+            && !(self.checkpointed
+                && (self.head, self.tail, self.generation)
+                    == (header.head, header.tail, header.generation))
+        {
             return Err(UfsError::Corrupt("WAPBL requires replay before commit"));
         }
         self.generation = header.generation;
@@ -331,6 +382,16 @@ impl Journal {
         } else {
             self.head
         };
+        let tail = off;
+        if self.pending.is_empty() && self.inodes.is_empty() {
+            // Only a previously checkpointed orphan obligation is being removed.
+            self.write_next_header(disk, 0, 0)
+                .map_err(|_| UfsError::CommitUncertain)?;
+            self.head = 0;
+            self.tail = 0;
+            self.committed_inodes.clear();
+            return Ok(());
+        }
         self.write_block_records(disk, &mut off)?;
         self.write_inode_records(disk, &mut off)?;
 
@@ -339,8 +400,11 @@ impl Journal {
         // A failed write/flush does not prove that the commit header is absent.
         // Unlike the donor's kernel panic/recovery path, Raven reports a sticky
         // uncertain/postcommit failure to prohibit rollback and further writes.
-        self.write_next_header(disk, off, self.tail)
+        self.write_next_header(disk, off, tail)
             .map_err(|_| UfsError::CommitUncertain)?;
+        self.head = off;
+        self.tail = tail;
+        self.checkpointed = false;
 
         // The commit header is durable. A checkpoint or log-reset failure from here on is
         // postcommit: the journal will replay the transaction, so the caller must not undo it.
@@ -350,15 +414,13 @@ impl Journal {
         }
         disk.flush().map_err(|_| UfsError::PostCommit)?;
 
-        self.write_next_header(disk, 0, 0)
+        self.checkpointed = true;
+        self.checkpoint_inodes(disk)
             .map_err(|_| UfsError::PostCommit)?;
-        self.head = 0;
-        self.tail = 0;
-        self.inodes.clear();
         Ok(())
     }
 
-    /// Replay the log and reset it.  Returns the inode list for cleanup.
+    /// Replay home blocks and retain the inode list until journaled cleanup commits.
     pub(crate) fn replay<D: BlockIo>(
         &mut self,
         disk: &mut D,
@@ -371,6 +433,8 @@ impl Journal {
         self.circ_off = header.circ_off;
         self.circ_size = header.circ_size;
         self.generation = header.generation;
+        self.head = header.head;
+        self.tail = header.tail;
         // NetBSD wapbl_replay_process_blocks/revocations: one entry per physical
         // sector, so overlapping extents and partial revocations follow log order.
         // Maps remain local until the *whole* committed range has been validated;
@@ -529,10 +593,43 @@ impl Journal {
             disk.write_at(offset, &data).map_err(|_| UfsError::Io)?;
         }
         disk.flush().map_err(|_| UfsError::Io)?;
-        self.write_next_header(disk, 0, 0)?;
-        self.head = 0;
-        self.tail = 0;
-        Ok(inodes.into_iter().collect())
+        self.pending.clear();
+        self.inodes = inodes;
+        self.checkpointed = true;
+        self.checkpoint_inodes(disk)?;
+        Ok(self
+            .inodes
+            .iter()
+            .map(|(&ino, &mode)| (ino, mode))
+            .collect())
+    }
+
+    /// Keep a durable, complete inode snapshot after home metadata is flushed.
+    /// This is NetBSD's retained inode tail / start_flush_inodes ordering,
+    /// adapted to synchronous checkpoints: append first, flush, then advance
+    /// the header; never overwrite the only committed orphan description.
+    fn checkpoint_inodes<D: BlockIo>(&mut self, disk: &mut D) -> Result<(), UfsError> {
+        let (head, tail) = if self.inodes.is_empty() {
+            (0, 0)
+        } else {
+            if self
+                .inode_bytes()
+                .and_then(|bytes| self.used_bytes().checked_add(bytes))
+                .is_none_or(|total| total > self.circ_size)
+            {
+                return Err(UfsError::NoSpace);
+            }
+            let tail = self.head;
+            let mut head = tail;
+            self.write_inode_records(disk, &mut head)?;
+            disk.flush().map_err(|_| UfsError::Io)?;
+            (head, tail)
+        };
+        self.write_next_header(disk, head, tail)?;
+        self.head = head;
+        self.tail = tail;
+        self.committed_inodes.clone_from(&self.inodes);
+        Ok(())
     }
 
     // --- records -----------------------------------------------------------
@@ -800,6 +897,8 @@ pub(crate) fn format_log<D: BlockIo>(
         active: false,
         pending: BTreeMap::new(),
         inodes: BTreeMap::new(),
+        committed_inodes: BTreeMap::new(),
+        checkpointed: false,
     };
     let header = journal.make_header(0, 0);
     journal.write_header(disk, &header)?;
@@ -973,6 +1072,10 @@ mod replay_tests;
 #[cfg(test)]
 #[path = "wapbl_commit_ut.rs"]
 mod commit_tests;
+
+#[cfg(test)]
+#[path = "wapbl_inode_ut.rs"]
+mod inode_tests;
 
 #[cfg(test)]
 #[path = "wapbl_ut.rs"]

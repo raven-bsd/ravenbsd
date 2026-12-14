@@ -70,6 +70,8 @@ fn fixture() -> (Disk, Journal) {
         active: true,
         pending: BTreeMap::new(),
         inodes: BTreeMap::new(),
+        committed_inodes: BTreeMap::new(),
+        checkpointed: false,
     };
     disk.writes = 0;
     (disk, journal)

@@ -167,7 +167,14 @@ impl Report {
 }
 
 /// Check (and optionally repair) a UFS1/UFS2 filesystem.
+///
+/// Before offline repair, finish journal replay and logical inode cleanup
+/// through the same journaled path as mount. Otherwise a direct repair can
+/// overwrite the only home copy of an inode while its blocks still need freeing.
 pub fn check<D: BlockIo>(disk: &mut D, mode: Mode) -> Result<Report, UfsError> {
+    if mode == Mode::Repair {
+        replay_journal(disk, false)?;
+    }
     let mut checker = Checker::new(disk, mode)?;
     checker.run()?;
     let (findings, fixed) = checker.finish();
@@ -284,13 +291,14 @@ pub fn recover<D: BlockIo>(disk: &mut D, read_only: bool) -> Result<Recovery, Uf
 /// Replay a dirty WAPBL log in place. Returns whether a log was replayed.
 ///
 /// A read-only mount cannot write the log and returns the same typed error as [`crate::Ufs::mount`].
-/// After replay the log is reset; the following check repairs any inode the aborted transaction left.
+/// The writable mount path keeps orphan records pinned until journaled logical
+/// cleanup commits. Do not reset the log and defer orphan cleanup to preen.
 fn replay_journal<D: BlockIo>(disk: &mut D, read_only: bool) -> Result<bool, UfsError> {
     let fs = ffs_vfsops::probe(disk)?;
     if !fs.has_journal() {
         return Ok(false);
     }
-    let Some(mut journal) = crate::wapbl::Journal::from_super(&fs, disk.size_bytes())? else {
+    let Some(journal) = crate::wapbl::Journal::from_super(&fs, disk.size_bytes())? else {
         return Ok(false);
     };
     if !journal.is_dirty(disk)? {
@@ -299,12 +307,7 @@ fn replay_journal<D: BlockIo>(disk: &mut D, read_only: bool) -> Result<bool, Ufs
     if read_only {
         return Err(UfsError::Unsupported("dirty journal on read-only mount"));
     }
-    let fs_bytes = fs
-        .size
-        .checked_mul(u64::from(fs.fsize))
-        .ok_or(UfsError::BadSuperblock("filesystem size"))?;
-    let _ = journal.replay(disk, fs_bytes)?;
-    disk.flush().map_err(|_| UfsError::Io)?;
+    crate::Ufs::mount(&mut *disk, crate::MountOptions { read_only: false })?.unmount()?;
     Ok(true)
 }
 

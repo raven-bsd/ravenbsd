@@ -28,3 +28,21 @@ pub trait BlockIo {
     /// An error does not imply that earlier writes were discarded or never persisted.
     fn flush(&mut self) -> Result<(), IoError>;
 }
+
+impl<D: BlockIo + ?Sized> BlockIo for &mut D {
+    fn size_bytes(&self) -> u64 {
+        (**self).size_bytes()
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        (**self).read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<(), IoError> {
+        (**self).write_at(offset, buf)
+    }
+
+    fn flush(&mut self) -> Result<(), IoError> {
+        (**self).flush()
+    }
+}
