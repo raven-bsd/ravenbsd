@@ -172,52 +172,33 @@ fn run(argument: usize) {
             let _ = raven_rt::proc_terminate(handle, 0);
         }
 
-        let waited = if manifest.readiness == Readiness::Scheme {
-            let waiter = start_waiter(index, generation, handle);
-            match wait_for_scheme(&core, index, generation, &manifest, waiter) {
-                ReadinessOutcome::Ready => {
-                    if waiter {
-                        Some(wait_waiter(index, generation))
-                    } else {
-                        Some(wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE))
+        let (code, readiness_failed) = match manifest.readiness {
+            Readiness::Scheme | Readiness::File => {
+                let waiter = start_waiter(index, generation, handle);
+                let outcome = if manifest.readiness == Readiness::Scheme {
+                    wait_for_scheme(&core, index, generation, &manifest, waiter)
+                } else {
+                    wait_for_log(&core, index, generation, &manifest, waiter)
+                };
+                match outcome {
+                    ReadinessOutcome::Exited(code) => (code, false),
+                    ReadinessOutcome::Ready | ReadinessOutcome::Failed => {
+                        let failed = matches!(outcome, ReadinessOutcome::Failed);
+                        if failed {
+                            let _ = raven_rt::proc_terminate(handle, 0);
+                        }
+                        let code = if waiter {
+                            wait_waiter(index, generation)
+                        } else {
+                            wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE)
+                        };
+                        (code, failed)
                     }
-                }
-                ReadinessOutcome::Exited(code) => Some(code),
-                ReadinessOutcome::Failed => {
-                    if waiter {
-                        let _ = raven_rt::proc_terminate(handle, 0);
-                        let _ = wait_waiter(index, generation);
-                    }
-                    let _ = raven_rt::handle_close(handle);
-                    return;
                 }
             }
-        } else if manifest.readiness == Readiness::File {
-            let waiter = start_waiter(index, generation, handle);
-            match wait_for_log(&core, index, generation, &manifest, waiter) {
-                ReadinessOutcome::Ready => {
-                    if waiter {
-                        Some(wait_waiter(index, generation))
-                    } else {
-                        Some(wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE))
-                    }
-                }
-                ReadinessOutcome::Exited(code) => Some(code),
-                ReadinessOutcome::Failed => {
-                    if waiter {
-                        let _ = raven_rt::proc_terminate(handle, 0);
-                        let _ = wait_waiter(index, generation);
-                    }
-                    let _ = raven_rt::handle_close(handle);
-                    return;
-                }
-            }
-        } else {
-            Some(wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE))
+            _ => (wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE), false),
         };
 
-        let code = waited.unwrap_or(WAIT_ERROR_CODE);
-        let _ = raven_rt::handle_close(handle);
         let now = boot::now_ms();
         let (outcome, exit_when_exits) = {
             let mut guard = core.lock();
@@ -227,10 +208,12 @@ fn run(argument: usize) {
                 .services()
                 .get(index)
                 .map(|service| service.name.as_str());
-            let exit_when =
-                name.is_some_and(|name| guard.config.exit_when_exits.as_deref() == Some(name));
+            let exit_when = !readiness_failed
+                && name.is_some_and(|name| guard.config.exit_when_exits.as_deref() == Some(name));
             (outcome, exit_when)
         };
+        // Shutdown must see the wait result before this handle becomes invalid.
+        let _ = raven_rt::handle_close(handle);
         boot::emit(&core, &outcome.notices);
         if exit_when_exits {
             core.lock().exit_code = Some(code);

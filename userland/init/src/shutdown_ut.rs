@@ -158,6 +158,57 @@ fn provider_loss_and_unconfirmed_waits_never_report_shutdown_ready() {
 }
 
 #[test]
+fn readiness_failure_requires_exit_confirmation_before_shutdown_can_continue() {
+    for (shutdown_during_cleanup, code) in [(false, 0), (true, 0), (true, -1)] {
+        let vfsd = service("vfsd", &[], &["scheme:file"]);
+        let mut consumer = service("sshd", &["vfsd"], &[]);
+        consumer.readiness = Readiness::File;
+        consumer.ready_timeout_ms = 10;
+        let mut supervisor = Supervisor::new(alloc::vec![vfsd, consumer]).unwrap();
+        let storage_generation = supervisor.start(0, 0).unwrap();
+        supervisor.spawned(0, storage_generation, Handle(10), 0);
+        let generation = supervisor.start(1, 0).unwrap();
+        let handle = Handle(11);
+        assert!(supervisor.claim_spawn(1, generation));
+        supervisor.spawned(1, generation, handle, 0);
+        assert_eq!(supervisor.readiness_timed_out(1, generation, 10).len(), 1);
+        assert_eq!(supervisor.runtime[1].state, State::GaveUp);
+        assert!(supervisor.request_start(1, 10).is_none());
+
+        if shutdown_during_cleanup {
+            assert_eq!(
+                supervisor.prepare_shutdown().unwrap(),
+                (ShutdownState::Pending, alloc::vec![handle])
+            );
+            assert_eq!(
+                supervisor.prepare_shutdown().unwrap(),
+                (ShutdownState::Pending, Vec::new())
+            );
+        }
+
+        // Report the native wait result before the worker closes its handle.
+        let outcome = supervisor.exited(1, generation, code, 11);
+        assert!(outcome.restart.is_none() && outcome.start.is_none());
+        assert_eq!(supervisor.runtime[1].handle, None);
+        assert_eq!(supervisor.runtime[1].last_exit, Some(code));
+        assert_eq!(supervisor.runtime[1].state, State::GaveUp);
+        if code == 0 {
+            assert_eq!(
+                supervisor.prepare_shutdown().unwrap(),
+                (ShutdownState::Ready, Vec::new())
+            );
+        } else {
+            assert_eq!(
+                supervisor.prepare_shutdown().unwrap_err(),
+                "consumer exit was not confirmed"
+            );
+        }
+        assert_eq!(supervisor.runtime[0].handle, Some(Handle(10)));
+        assert_eq!(supervisor.runtime[0].state, State::Running);
+    }
+}
+
+#[test]
 fn shutdown_control_rejects_bad_authority_or_output_before_state_changes() {
     assert_eq!(
         authorize_shutdown(1000, false, 1),

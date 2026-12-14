@@ -514,21 +514,26 @@ impl Supervisor {
         let Some(runtime) = self.runtime.get_mut(index) else {
             return ExitOutcome::default();
         };
+        // A readiness failure marks the service unavailable before its worker
+        // has terminated and waited for the child.
+        let readiness_failed = runtime.state == State::GaveUp && runtime.handle.is_some();
         if runtime.generation != generation
-            || !matches!(runtime.state, State::Starting | State::Running)
+            || (!readiness_failed && !matches!(runtime.state, State::Starting | State::Running))
         {
             return ExitOutcome::default();
         }
+        runtime.handle = None;
+        runtime.last_exit = Some(code);
         if runtime.stop_requested {
             runtime.stop_requested = false;
-            runtime.handle = None;
-            runtime.last_exit = Some(code);
-            runtime.state = State::Stopped;
+            if !readiness_failed {
+                runtime.state = State::Stopped;
+            }
             runtime.ready_deadline_ms = None;
             runtime.restart_at_ms = None;
             let restart_after = runtime.restart_after_stop;
             runtime.restart_after_stop = false;
-            if restart_after {
+            if restart_after && (!readiness_failed || code >= 0) {
                 let start = self
                     .start(index, now)
                     .map(|generation| StartRequest { index, generation });
@@ -540,8 +545,9 @@ impl Supervisor {
             }
             return ExitOutcome::default();
         }
-        runtime.handle = None;
-        runtime.last_exit = Some(code);
+        if readiness_failed {
+            return ExitOutcome::default();
+        }
         if runtime.state == State::Starting && service.readiness == Readiness::Exit && code == 0 {
             runtime.state = State::Stopped;
             runtime.ever_ready = true;
@@ -661,8 +667,13 @@ impl Supervisor {
     ///
     /// Running and starting services are left alone; the caller reports `EBUSY`.
     pub fn request_start(&mut self, index: usize, now: u64) -> Option<StartRequest> {
-        let state = self.runtime.get(index)?.state;
-        if !matches!(state, State::Stopped | State::Failed | State::GaveUp) {
+        let runtime = self.runtime.get(index)?;
+        if runtime.handle.is_some()
+            || !matches!(
+                runtime.state,
+                State::Stopped | State::Failed | State::GaveUp
+            )
+        {
             return None;
         }
         let generation = self.start(index, now)?;
