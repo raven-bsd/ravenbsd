@@ -41,7 +41,7 @@ pub(crate) fn build(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
         let object = out.join(format!("{binary}-dynamic.o"));
         let target = format!("{}-unknown-ravenbsd", arch.as_str());
         let compiler = std::env::var("CC").unwrap_or_else(|_| "clang".into());
-        let args = vec![
+        let mut args = vec![
             format!("--target={target}"),
             format!("--sysroot={}", sysroot.display()),
             "-std=gnu11".into(),
@@ -57,6 +57,11 @@ pub(crate) fn build(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
             "-o".into(),
             object.display().to_string(),
         ];
+        if arch == Arch::Aarch64 {
+            args.push("-mgeneral-regs-only".into());
+        } else {
+            args.extend(["-mno-sse".into(), "-mno-mmx".into(), "-msoft-float".into()]);
+        }
         if run(&CommandSpec::new(&compiler, args, root))? != 0 {
             bail!("dynamic release fixture {fixture}/{binary}: compilation failed");
         }
@@ -72,10 +77,14 @@ pub(crate) fn build(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
             runtime.join("Scrt1.o").display().to_string(),
             runtime.join("crti.o").display().to_string(),
             object.display().to_string(),
+            format!("-L{}", sysroot.join("lib").display()),
             format!("-L{}", sysroot.join("usr/lib").display()),
             "-lc".into(),
         ];
         let builtins = sysroot.join("usr/lib/libclang_rt.builtins.a");
+        if arch == Arch::Aarch64 {
+            args.push("-Wl,-m,aarch64linux".into());
+        }
         if builtins.is_file() {
             args.push(builtins.display().to_string());
         }
