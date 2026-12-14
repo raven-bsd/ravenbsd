@@ -925,9 +925,81 @@ impl<'a, D: BlockIo> Checker<'a, D> {
 
     // --- phase 1 -----------------------------------------------------------
 
+    /// Prime the ordinary single-block inode cache from a bounded sequential window.
+    ///
+    /// As in NetBSD's `getnextinode`/`setinodebuf` contract, read ahead by at most
+    /// 56KiB rounded to a filesystem block, and never cross an inode table's end.
+    /// Unlike frontier/bitmap shortcuts, this still visits every inode slot.
+    /// The window is private to phase 1: that pass only rewrites the current inode,
+    /// whose ordinary cache remains authoritative until the next block. Later
+    /// phases keep their existing cache/write-through and invalidation semantics.
+    fn prefetch_scan_block(
+        &mut self,
+        ino: Ino,
+        window: &mut Option<(u64, Vec<u8>)>,
+    ) -> Result<(), UfsError> {
+        let (fsba, _) = self.fs.ino_to_fsba(ino)?;
+        if self
+            .inode_cache
+            .as_ref()
+            .is_some_and(|(key, _)| *key == fsba)
+        {
+            return Ok(());
+        }
+        let offset = self.fs.frag_offset(fsba)?;
+        let bsize = u64::from(self.fs.bsize);
+        let end = offset
+            .checked_add(bsize)
+            .ok_or(UfsError::Corrupt("inode block"))?;
+        if window
+            .as_ref()
+            .is_none_or(|(start, data)| offset < *start || end - *start > data.len() as u64)
+        {
+            let cg = ino / self.fs.ipg;
+            let remaining = u64::from(self.fs.ipg).div_ceil(u64::from(self.fs.inopb))
+                - u64::from(ino % self.fs.ipg / self.fs.inopb);
+            let blocks = (56u64 * 1024).div_ceil(bsize).min(remaining);
+            let length = blocks
+                .checked_mul(bsize)
+                .ok_or(UfsError::Corrupt("inode scan window"))?;
+            let stop = offset
+                .checked_add(length)
+                .ok_or(UfsError::Corrupt("inode scan window"))?;
+            let data_start = self.fs.frag_offset(
+                self.fs
+                    .cgstart(cg)?
+                    .checked_add(self.fs.dblkno as u64)
+                    .ok_or(UfsError::Corrupt("inode table"))?,
+            )?;
+            if stop > data_start || stop > self.disk.size_bytes() {
+                return Err(UfsError::Corrupt("inode table beyond metadata"));
+            }
+            let mut data = vec![0u8; length as usize];
+            // A partial/failed read is fatal, not an empty inode or cache hit.
+            self.disk
+                .read_at(offset, &mut data)
+                .map_err(|_| UfsError::Io)?;
+            *window = Some((offset, data));
+        }
+        let (start, data) = window
+            .as_ref()
+            .ok_or(UfsError::Corrupt("inode scan cache"))?;
+        let first =
+            usize::try_from(offset - *start).map_err(|_| UfsError::Corrupt("inode scan offset"))?;
+        let block = data
+            .get(first..first + self.fs.bsize as usize)
+            .ok_or(UfsError::Corrupt("inode scan block"))?;
+        self.inode_cache = Some((fsba, block.to_vec()));
+        Ok(())
+    }
+
     fn scan_inodes(&mut self) -> Result<(), UfsError> {
+        let mut window = None;
         for ino in 2..self.maxino {
-            let inode = match self.read_inode(ino) {
+            let inode = match self
+                .prefetch_scan_block(ino, &mut window)
+                .and_then(|()| self.read_inode(ino))
+            {
                 Ok(inode) => inode,
                 Err(error @ UfsError::Io) => return Err(error),
                 Err(_) => {
@@ -2840,3 +2912,7 @@ mod cluster_tests;
 #[cfg(test)]
 #[path = "checker_sparse_ut.rs"]
 mod sparse_tests;
+
+#[cfg(test)]
+#[path = "checker_read_ahead_ut.rs"]
+mod read_ahead_tests;

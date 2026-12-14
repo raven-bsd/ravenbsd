@@ -25,6 +25,7 @@ const O_CLEAN: usize = 209;
 struct CountingDisk {
     inner: VecDisk,
     reads: Rc<RefCell<u64>>,
+    read_bytes: Rc<RefCell<u64>>,
 }
 
 impl BlockIo for CountingDisk {
@@ -34,6 +35,7 @@ impl BlockIo for CountingDisk {
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
         *self.reads.borrow_mut() += 1;
+        *self.read_bytes.borrow_mut() += buf.len() as u64;
         self.inner.read_at(offset, buf)
     }
 
@@ -71,6 +73,7 @@ fn clean_superblock_skips_the_full_scan() {
     let mut counting = CountingDisk {
         inner: disk,
         reads: Rc::clone(&reads),
+        read_bytes: Rc::new(RefCell::new(0)),
     };
     let recovery = recover(&mut counting, false).expect("recover");
     assert_eq!(recovery, Recovery::Clean);
@@ -86,15 +89,20 @@ fn dirty_superblock_still_scans() {
     let size = 256 * MIB;
     let mut disk = formatted(size);
     disk.data[SBLOCK + O_CLEAN] = 0x00;
-    let reads = Rc::new(RefCell::new(0));
+    let read_bytes = Rc::new(RefCell::new(0));
     let mut counting = CountingDisk {
         inner: disk,
-        reads: Rc::clone(&reads),
+        reads: Rc::new(RefCell::new(0)),
+        read_bytes: Rc::clone(&read_bytes),
     };
     let _ = recover(&mut counting, false).expect("recover");
     assert!(
-        *reads.borrow() > 1000,
-        "dirty mount only performed {} reads",
-        *reads.borrow()
+        // Sequential inode reads may be batched. Protect the scan volume,
+        // not an incidental number of transport round trips. Per-table byte
+        // coverage and detection beyond initialized frontiers are also asserted
+        // by check::read_ahead_tests, including the recovery entry point.
+        *read_bytes.borrow() > 1000 * 4096,
+        "dirty mount only read {} bytes",
+        *read_bytes.borrow()
     );
 }
