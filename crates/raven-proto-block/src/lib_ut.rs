@@ -250,3 +250,53 @@ fn reply_capacity_is_exact_per_operation() {
 fn crc32_matches_the_standard_check_value() {
     assert_eq!(crate::gpt::crc32(b"123456789"), 0xcbf4_3926);
 }
+
+#[test]
+fn reply_rejects_short_payload_capacity_without_modifying_output() {
+    let payload = b"data";
+    for capacity in 0..REPLY_HEADER_LEN + payload.len() {
+        let mut output = alloc::vec![0x5a; capacity];
+        assert_eq!(
+            encode_reply(&mut output, 0, payload),
+            Err(ProtoError::TooShort),
+            "capacity={capacity}"
+        );
+        assert!(output.iter().all(|byte| *byte == 0x5a));
+    }
+}
+
+#[test]
+fn reply_header_refuses_missing_payload_space_and_invalid_lengths_before_writing() {
+    let mut output = [0x5a; REPLY_HEADER_LEN];
+    assert_eq!(
+        write_reply_header(&mut output, 0, 1),
+        Err(ProtoError::TooShort)
+    );
+    assert_eq!(output, [0x5a; REPLY_HEADER_LEN]);
+    assert_eq!(
+        write_reply_header(&mut output, 0, usize::MAX),
+        Err(ProtoError::BadLength)
+    );
+    assert_eq!(output, [0x5a; REPLY_HEADER_LEN]);
+}
+
+#[test]
+fn reply_capacity_checks_preserve_exact_wire_bytes_and_buffer_tail() {
+    for length in [
+        0,
+        1,
+        INFO_LEN,
+        SECTOR_SIZE as usize,
+        MAX_SECTORS as usize * SECTOR_SIZE as usize,
+    ] {
+        let payload = alloc::vec![0x73; length];
+        let total = REPLY_HEADER_LEN + length;
+        let mut output = alloc::vec![0x5a; total + 8];
+        assert_eq!(encode_reply(&mut output, -5, &payload), Ok(total));
+        assert_eq!(decode_reply(&output[..total]), Ok((-5, payload.as_slice())));
+        assert_eq!(&output[total..], &[0x5a; 8]);
+        let mut exact = alloc::vec![0x5a; total];
+        assert_eq!(encode_reply(&mut exact, 0, &payload), Ok(total));
+        assert_eq!(decode_reply(&exact), Ok((0, payload.as_slice())));
+    }
+}

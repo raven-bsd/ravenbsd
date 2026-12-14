@@ -246,6 +246,24 @@ fn a_small_response_buffer_is_a_caller_error_or_an_error_reply() {
 }
 
 #[test]
+fn info_with_an_undersized_reply_returns_a_caller_error_without_a_panic() {
+    let mut data = [0; 4096];
+    let disk = MemoryDisk::new(&mut data, false).unwrap();
+    let mut service = BlockService::new(disk).unwrap();
+    let mut request = [0; raven_proto_block::REQUEST_HEADER_LEN];
+    let length = encode_request(Op::Info, 0, 0, &[], &mut request);
+    for capacity in 0..REPLY_HEADER_LEN + INFO_LEN {
+        let mut response = alloc::vec![0x5a; capacity];
+        assert_eq!(
+            service.handle(&request[..length], &mut response),
+            Err(BlockError::ReplyTooSmall),
+            "capacity={capacity}"
+        );
+        assert!(response.iter().all(|byte| *byte == 0x5a));
+    }
+}
+
+#[test]
 fn a_non_standard_geometry_is_rejected() {
     assert_eq!(
         BlockService::new(BadGeometryDisk { sectors: 8 }).err(),

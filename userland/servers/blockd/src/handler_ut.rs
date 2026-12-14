@@ -87,6 +87,24 @@ fn reply_status(response: &[u8], length: usize) -> i32 {
 }
 
 #[test]
+fn info_with_an_undersized_reply_is_an_error_not_a_server_panic() {
+    let mut handler = opened();
+    let info = request(Op::Info, 0, 0, &[]);
+    for capacity in 0..REPLY_HEADER_LEN + INFO_LEN {
+        let mut response = vec![0x5a; capacity];
+        assert_eq!(
+            handler.call(7, &info, &mut response),
+            Err(HandlerError::Errno(Errno::EPROTO)),
+            "capacity={capacity}"
+        );
+        assert!(response.iter().all(|byte| *byte == 0x5a));
+    }
+    let mut exact = [0; REPLY_HEADER_LEN + INFO_LEN];
+    assert_eq!(handler.call(7, &info, &mut exact), Ok(exact.len()));
+    assert_eq!(decode_reply(&exact).unwrap().0, 0);
+}
+
+#[test]
 fn opens_the_single_device_path() {
     let mut handler = new_handler();
     handler.expect_open(7, DEVICE_PATH);

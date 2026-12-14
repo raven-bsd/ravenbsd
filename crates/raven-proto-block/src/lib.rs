@@ -339,7 +339,8 @@ pub fn encode_reply(out: &mut [u8], status: i32, payload: &[u8]) -> Result<usize
 /// offset [`REPLY_HEADER_LEN`].
 ///
 /// This lets a server fill a large read payload in place instead of copying it
-/// through a temporary buffer.
+/// through a temporary buffer. The full header-plus-payload range must fit;
+/// invalid lengths or insufficient capacity leave the output unchanged.
 pub fn write_reply_header(
     out: &mut [u8],
     status: i32,
@@ -349,6 +350,12 @@ pub fn write_reply_header(
         return Err(ProtoError::TooShort);
     }
     let length = u32::try_from(payload_len).map_err(|_| ProtoError::BadLength)?;
+    let total = REPLY_HEADER_LEN
+        .checked_add(payload_len)
+        .ok_or(ProtoError::BadLength)?;
+    if out.len() < total {
+        return Err(ProtoError::TooShort);
+    }
     out[..4].copy_from_slice(&status.to_le_bytes());
     out[4..8].copy_from_slice(&length.to_le_bytes());
     Ok(())

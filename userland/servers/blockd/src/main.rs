@@ -14,7 +14,9 @@
 
 extern crate alloc;
 
+#[cfg(any(target_os = "none", test))]
 mod device;
+#[cfg(any(target_os = "none", test))]
 mod handler;
 #[cfg(any(target_os = "none", test))]
 mod remote;
