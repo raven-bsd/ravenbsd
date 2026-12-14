@@ -115,6 +115,16 @@ class Serial(gate.Serial):
         return self.since(start, r"^DTR1 END [^\n]*\n", timeout, raw_text=True)
 
 
+def prepare_live_read(serial):
+    # Define the real read before tracing: typing a long absolute path while
+    # tracing file: also captures brush's per-edit path-highlighting probes.
+    # Invoke the short function during capture, preserving the actual cat/UFS
+    # operation and marker without changing shell policy or capture budgets.
+    serial.issue("dr() { /bin/cat /etc/mounts && echo DTRACE-RELEASE-CAT-OK; }; echo DTRACE-READ-READY",
+                 r"^DTRACE-READ-READY$")
+    return "dr"
+
+
 def boot_leg(out, arch, label, esp, disk, token, accel=None):
     accel = accel or ("kvm" if arch == "x86_64" else "tcg")
     vars_path = out / (label + ".vars.fd")
@@ -180,11 +190,12 @@ def boot_leg(out, arch, label, esp, disk, token, accel=None):
                 listed = serial.issue("/bin/dtrace -l", r"^2 syscall return$")
                 require(re.search(r"(?m)^1 syscall entry$", listed)
                         and re.search(r"(?m)^2 syscall return$", listed), "legacy probe list changed")
+                read_command = prepare_live_read(serial)
                 start = len(serial.raw)
                 serial.send("/bin/dtrace capture --service file --seconds 3 &")
                 serial.since(start, r"^raven# ?$", 5)
                 serial.since(start, r"^DTR1 BEGIN ", 5)
-                serial.issue("/bin/cat /etc/mounts && echo DTRACE-RELEASE-CAT-OK",
+                serial.issue(read_command,
                              r"^DTRACE-RELEASE-CAT-OK$")
                 serial.export(start, 10)
                 require(re.search(r"(?m)^DTRACE-RELEASE-CAT-OK$", serial.text), "live cat failed")

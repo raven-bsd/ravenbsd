@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 """Contract tests for the acceptance runner; no QEMU or build is mocked green."""
 import pathlib
+import os
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +12,8 @@ from types import SimpleNamespace
 
 import acceptance
 import release_boot
+
+TEST_TMP = os.environ.get("TMPDIR", "/tmp/opencode")
 
 
 class RunnerTest(unittest.TestCase):
@@ -36,7 +39,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_prepared_inputs_are_pristine_independent_copies_with_hashes(self):
         import json
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as directory:
             base = pathlib.Path(directory)
             image, disk, out = base / "esp.img", base / "root.img", base / "evidence"
             out.mkdir()
@@ -52,7 +55,7 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(disk.read_bytes(), b"actual pristine root bytes")
 
     def test_prepared_inputs_reject_missing_or_identical_disks(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as directory:
             base = pathlib.Path(directory)
             image = base / "esp.img"
             image.write_bytes(b"ESP")
@@ -64,7 +67,7 @@ class RunnerTest(unittest.TestCase):
                 release_boot.prepare_inputs(base, "x86_64", image, image)
 
     def test_existing_directory_is_never_reused(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as directory:
             path = pathlib.Path(directory)
             sentinel = path / "result.json"
             sentinel.write_text("old evidence")
@@ -153,7 +156,7 @@ class RunnerTest(unittest.TestCase):
         struct.pack_into("<QII", data, 512 + 72, 2, 1, 128)
         data[1024:1040] = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b").bytes_le
         struct.pack_into("<Q", data, 1024 + 32, 4096)
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as directory:
             image = pathlib.Path(directory) / "gpt.img"
             image.write_bytes(data)
             self.assertEqual(release_boot.esp_offset(image), 4096 * 512)
@@ -167,6 +170,16 @@ class RunnerTest(unittest.TestCase):
             serial.since(0, "^MARKER$", 0.001, prompt=True)
         serial.raw.extend(b"raven# ")
         self.assertIn("MARKER", serial.since(0, "^MARKER$", 0.1, prompt=True))
+
+    def test_live_read_is_prepared_before_capture_without_disabling_shell_policy(self):
+        calls = []
+        serial = SimpleNamespace(issue=lambda line, pattern: calls.append((line, pattern)))
+        command = release_boot.prepare_live_read(serial)
+        self.assertEqual(command, "dr")
+        self.assertEqual(calls, [
+            ("dr() { /bin/cat /etc/mounts && echo DTRACE-RELEASE-CAT-OK; }; echo DTRACE-READ-READY",
+             r"^DTRACE-READ-READY$"),
+        ])
 
     def test_export_waits_for_fragmented_footer_through_newline(self):
         serial = object.__new__(release_boot.Serial)
