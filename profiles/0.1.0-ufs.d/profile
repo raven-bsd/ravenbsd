@@ -27,11 +27,13 @@ complete -W 'help exit' raven-test || true
 case $- in
     *i*)
         if [ "${TERM:-}" = "dumb" ] || [ -n "${NO_COLOR:-}" ]; then
+            CLICOLOR=0
             alias l='ls -CF --color=never'
             alias ll='ls -lah --color=never'
             alias ls='ls --color=never'
             alias grep='grep --color=never'
         else
+            CLICOLOR=1
             alias l='ls -CF --color=auto'
             alias ll='ls -lah --color=auto'
             alias ls='ls --color=auto'
@@ -39,5 +41,6 @@ case $- in
             LS_COLORS=${LS_COLORS:-di=1;34:ln=1;36:so=1;35:pi=33:ex=1;32:bd=1;33:cd=1;33}
             export LS_COLORS
         fi
+        export CLICOLOR
         ;;
 esac
