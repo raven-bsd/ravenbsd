@@ -73,43 +73,6 @@ impl FakeFs {
         }
     }
 
-    fn root(&self) -> u32 {
-        ROOT
-    }
-
-    fn lookup_child(&mut self, dir: u32, name: &[u8]) -> Result<u32, Errno> {
-        if dir != ROOT {
-            return Err(Errno::ENOTDIR);
-        }
-        match name {
-            b"file" => Ok(FILE),
-            b"dir" => Ok(DIR),
-            b"link" => Ok(LINK),
-            _ => Err(Errno::ENOENT),
-        }
-    }
-
-    fn parent_of(&mut self, ino: u32) -> Result<u32, Errno> {
-        if ino == ROOT { Ok(ROOT) } else { Ok(ROOT) }
-    }
-
-    fn create_file_at(
-        &mut self,
-        parent: u32,
-        name: &[u8],
-        mode: u16,
-        uid: u32,
-        gid: u32,
-        _exclusive: bool,
-    ) -> Result<u32, Errno> {
-        let _ = (parent, mode, uid, gid);
-        if !self.writable {
-            return Err(Errno::EROFS);
-        }
-        self.created_files.push(name.to_vec());
-        Ok(FILE)
-    }
-
     fn stat_for(ino: u32) -> Stat {
         match ino {
             FILE => Stat {
@@ -1221,14 +1184,12 @@ fn legacy_chmod_checks_owner_authority() {
 fn path_final_pair_status(
     handler: &mut FsHandler<FakeFs>,
     call: Call<'_>,
-    parent: u64,
-    expected: u64,
-    name: &[u8],
-    second: u64,
-    second_parent: u64,
-    second_name: &[u8],
+    binding: (u64, u64, &[u8]),
+    peer: (u64, u64, &[u8]),
     ctx: Ctx,
 ) -> Result<i32, Errno> {
+    let (parent, expected, name) = binding;
+    let (second, second_parent, second_name) = peer;
     let request = CallRequest::new(call);
     let op = request.op();
     let mut encoded = [0u8; 640];
@@ -1263,12 +1224,8 @@ fn path_final_rename_and_link_use_pinned_operands() {
                 from: b"file",
                 to: b"other",
             },
-            u64::from(ROOT),
-            u64::from(FILE),
-            b"file",
-            EXPECT_MISSING,
-            u64::from(ROOT),
-            b"other",
+            (u64::from(ROOT), u64::from(FILE), b"file"),
+            (EXPECT_MISSING, u64::from(ROOT), b"other"),
             ctx(),
         ),
         Ok(0)
@@ -1286,12 +1243,8 @@ fn path_final_rename_and_link_use_pinned_operands() {
                 path: b"hard",
                 target: b"file",
             },
-            u64::from(ROOT),
-            EXPECT_MISSING,
-            b"hard",
-            u64::from(FILE),
-            0,
-            b"",
+            (u64::from(ROOT), EXPECT_MISSING, b"hard"),
+            (u64::from(FILE), 0, b""),
             ctx(),
         ),
         Ok(0)
@@ -1306,12 +1259,8 @@ fn path_final_rename_and_link_use_pinned_operands() {
                 path: b"file",
                 target: b"file",
             },
-            u64::from(ROOT),
-            u64::from(FILE),
-            b"file",
-            u64::from(FILE),
-            0,
-            b"",
+            (u64::from(ROOT), u64::from(FILE), b"file"),
+            (u64::from(FILE), 0, b""),
             ctx(),
         ),
         Err(Errno::EEXIST)
@@ -1326,12 +1275,8 @@ fn path_final_rename_and_link_use_pinned_operands() {
                 from: b"file",
                 to: b"other",
             },
-            u64::from(ROOT),
-            u64::from(DIR),
-            b"file",
-            EXPECT_MISSING,
-            u64::from(ROOT),
-            b"other",
+            (u64::from(ROOT), u64::from(DIR), b"file"),
+            (EXPECT_MISSING, u64::from(ROOT), b"other"),
             ctx(),
         ),
         Err(Errno::ESTALE)

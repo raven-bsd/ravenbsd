@@ -18,8 +18,13 @@ pub trait BlockIo {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IoError>;
 
     /// Write exactly `buf.len()` bytes at `offset`.
+    ///
+    /// An error does not imply that no bytes reached the device. Callers must
+    /// account for partial writes and uncertain completion, especially for commit
+    /// records; this interface does not promise atomic sector writes.
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<(), IoError>;
 
     /// Flush any cached writes to the device.
+    /// An error does not imply that earlier writes were discarded or never persisted.
     fn flush(&mut self) -> Result<(), IoError>;
 }

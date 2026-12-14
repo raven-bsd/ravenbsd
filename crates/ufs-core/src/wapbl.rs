@@ -192,15 +192,74 @@ impl Journal {
     }
 
     /// Whether another `len` bytes fit without committing first.
-    pub(crate) fn has_room(&self, len: usize) -> bool {
-        let pending: usize = self.pending.values().map(Vec::len).sum();
-        pending.saturating_add(len).saturating_add(LOG_BLOCK * 4) < (self.circ_size / 2) as usize
+    pub(crate) fn has_room(&self, offset: u64, len: usize) -> bool {
+        self.encoded_layout(&[(offset, len)])
+            .is_ok_and(|(bytes, _)| bytes <= self.circ_size / 2)
     }
 
     /// Room for a whole `sync` transaction; it is not split mid-way.
-    pub(crate) fn has_room_full(&self, len: usize) -> bool {
-        let pending: usize = self.pending.values().map(Vec::len).sum();
-        pending.saturating_add(len).saturating_add(LOG_BLOCK * 4) < self.circ_size as usize
+    pub(crate) fn has_room_full(&self, additions: &[(u64, usize)]) -> bool {
+        self.encoded_layout(additions)
+            .is_ok_and(|(bytes, _)| bytes <= self.circ_size)
+    }
+
+    /// NetBSD wapbl_transaction_len: payload plus every block/inode-list header.
+    /// Count the prospective overlay, replacing duplicate offsets just as stage
+    /// does. The writer uses the same grouping calculation, including Raven's
+    /// per-record half-ring bound; there is no fixed "few headers" allowance.
+    fn encoded_layout(&self, additions: &[(u64, usize)]) -> Result<(u64, usize), UfsError> {
+        let entries = self
+            .pending
+            .iter()
+            .filter(|(offset, _)| !additions.iter().any(|(new, _)| new == *offset))
+            .map(|(&offset, data)| (offset, data.len()))
+            .chain(
+                additions
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, (offset, _))| {
+                        !additions[index + 1..]
+                            .iter()
+                            .any(|(next, _)| next == offset)
+                    })
+                    .map(|(_, entry)| *entry),
+            );
+        let mut bytes = 0u64;
+        let mut count = 0u64;
+        let mut largest = 0u64;
+        for (offset, len) in entries {
+            if len == 0
+                || !len.is_multiple_of(LOG_BLOCK)
+                || !offset.is_multiple_of(DEV_BSIZE)
+                || offset.checked_add(len as u64).is_none()
+            {
+                return Err(UfsError::Invalid);
+            }
+            bytes = bytes.checked_add(len as u64).ok_or(UfsError::NoSpace)?;
+            count = count.checked_add(1).ok_or(UfsError::NoSpace)?;
+            largest = largest.max(len as u64);
+        }
+        let per_record = if largest == 0 {
+            BLOCK_ENTRIES
+        } else {
+            let limit = self.circ_size / 2;
+            if largest
+                .checked_add(DEV_BSIZE)
+                .is_none_or(|size| size > limit)
+            {
+                return Err(UfsError::NoSpace);
+            }
+            ((limit - DEV_BSIZE) / largest).clamp(1, BLOCK_ENTRIES as u64) as usize
+        };
+        let headers = count
+            .div_ceil(per_record as u64)
+            .checked_add((self.inodes.len() as u64).div_ceil(INODE_ENTRIES as u64))
+            .and_then(|count| count.checked_mul(DEV_BSIZE))
+            .ok_or(UfsError::NoSpace)?;
+        Ok((
+            bytes.checked_add(headers).ok_or(UfsError::NoSpace)?,
+            per_record,
+        ))
     }
 
     pub(crate) fn note_inode(&mut self, ino: Ino, mode: u32) {
@@ -248,10 +307,25 @@ impl Journal {
         if self.pending.is_empty() && self.inodes.is_empty() {
             return Ok(());
         }
+        if self.encoded_layout(&[])?.0 > self.circ_size {
+            return Err(UfsError::NoSpace);
+        }
+        for (&offset, data) in &self.pending {
+            self.validate_home_extent(
+                disk,
+                disk.size_bytes(),
+                offset / DEV_BSIZE,
+                data.len() as u64,
+            )?;
+        }
         let header = self
             .read_header(disk)?
             .ok_or(UfsError::Corrupt("invalid WAPBL header"))?;
         self.validate_header(&header)?;
+        if header.head != 0 || header.tail != 0 {
+            return Err(UfsError::Corrupt("WAPBL requires replay before commit"));
+        }
+        self.generation = header.generation;
         let mut off = if self.head == 0 {
             self.circ_off
         } else {
@@ -262,13 +336,11 @@ impl Journal {
 
         // The log records are only valid after the commit header is on disk.
         disk.flush().map_err(|_| UfsError::Io)?;
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.generation = 1;
-        }
-        let commit = self.make_header(off, self.tail);
-        self.write_header(disk, &commit)?;
-        disk.flush().map_err(|_| UfsError::Io)?;
+        // A failed write/flush does not prove that the commit header is absent.
+        // Unlike the donor's kernel panic/recovery path, Raven reports a sticky
+        // uncertain/postcommit failure to prohibit rollback and further writes.
+        self.write_next_header(disk, off, self.tail)
+            .map_err(|_| UfsError::CommitUncertain)?;
 
         // The commit header is durable. A checkpoint or log-reset failure from here on is
         // postcommit: the journal will replay the transaction, so the caller must not undo it.
@@ -278,14 +350,8 @@ impl Journal {
         }
         disk.flush().map_err(|_| UfsError::PostCommit)?;
 
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.generation = 1;
-        }
-        let empty = self.make_header(0, 0);
-        self.write_header(disk, &empty)
+        self.write_next_header(disk, 0, 0)
             .map_err(|_| UfsError::PostCommit)?;
-        disk.flush().map_err(|_| UfsError::PostCommit)?;
         self.head = 0;
         self.tail = 0;
         self.inodes.clear();
@@ -463,13 +529,7 @@ impl Journal {
             disk.write_at(offset, &data).map_err(|_| UfsError::Io)?;
         }
         disk.flush().map_err(|_| UfsError::Io)?;
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            self.generation = 1;
-        }
-        let empty = self.make_header(0, 0);
-        self.write_header(disk, &empty)?;
-        disk.flush().map_err(|_| UfsError::Io)?;
+        self.write_next_header(disk, 0, 0)?;
         self.head = 0;
         self.tail = 0;
         Ok(inodes.into_iter().collect())
@@ -487,14 +547,7 @@ impl Journal {
             .iter()
             .map(|(offset, data)| (*offset, data.clone()))
             .collect();
-        let max_block = blocks.iter().map(|(_, data)| data.len()).max().unwrap_or(0);
-        let limit = (self.circ_size / 2) as usize;
-        if max_block.saturating_add(LOG_BLOCK) > limit {
-            return Err(UfsError::Unsupported(
-                "WAPBL log too small for metadata block",
-            ));
-        }
-        let per_record = ((limit - LOG_BLOCK) / max_block.max(1)).clamp(1, BLOCK_ENTRIES);
+        let per_record = self.encoded_layout(&[])?.1;
         for chunk in blocks.chunks(per_record) {
             let mut header = vec![0u8; LOG_BLOCK];
             write_u32(&mut header, 0, WAPBL_WC_BLOCKS)?;
@@ -701,6 +754,27 @@ impl Journal {
         disk.write_at(self.start + slot, &raw)
             .map_err(|_| UfsError::Io)
     }
+
+    /// Port of NetBSD wapbl_write_commit's duplicate at generation rollover.
+    /// Generation zero replaces one stale high-generation slot; generation one
+    /// then replaces the other. Home writes may begin only after both flushes.
+    /// A cut between them still selects the old header, before any checkpoint.
+    fn write_next_header<D: BlockIo>(
+        &mut self,
+        disk: &mut D,
+        head: u64,
+        tail: u64,
+    ) -> Result<(), UfsError> {
+        self.generation = self.generation.wrapping_add(1);
+        self.write_header(disk, &self.make_header(head, tail))?;
+        disk.flush().map_err(|_| UfsError::Io)?;
+        if self.generation == 0 {
+            self.generation = 1;
+            self.write_header(disk, &self.make_header(head, tail))?;
+            disk.flush().map_err(|_| UfsError::Io)?;
+        }
+        Ok(())
+    }
 }
 
 /// Write an empty WAPBL log header at `start` for a freshly formatted image.
@@ -895,6 +969,10 @@ fn write_i64(data: &mut [u8], off: usize, value: i64) -> Result<(), UfsError> {
 #[cfg(test)]
 #[path = "wapbl_replay_ut.rs"]
 mod replay_tests;
+
+#[cfg(test)]
+#[path = "wapbl_commit_ut.rs"]
+mod commit_tests;
 
 #[cfg(test)]
 #[path = "wapbl_ut.rs"]

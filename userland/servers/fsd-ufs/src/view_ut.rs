@@ -15,6 +15,31 @@ use ufs_core::{BlockIo, IoError};
 use super::*;
 use crate::handler::FileSystem;
 
+#[test]
+fn commit_failures_map_to_eio_and_make_the_view_read_only() {
+    for error in [
+        UfsError::Io,
+        UfsError::CommitUncertain,
+        UfsError::PostCommit,
+    ] {
+        let mut view = rw_view();
+        assert_eq!(view.note_error(error), Errno::EIO);
+        assert_eq!(view.ensure_writable(), Err(Errno::EROFS));
+        assert_eq!(view.sync(), Err(Errno::EIO));
+        let root = view.ufs.root();
+        assert_eq!(view.fsync(root), Err(Errno::EIO));
+    }
+}
+
+#[test]
+fn an_originally_read_only_mount_can_still_sync_without_an_error_transition() {
+    let mut view = view();
+    assert_eq!(view.sync(), Ok(()));
+    let root = view.ufs.root();
+    assert_eq!(view.fsync(root), Ok(()));
+    assert_eq!(view.ensure_writable(), Err(Errno::EROFS));
+}
+
 struct VecDisk {
     data: Vec<u8>,
 }

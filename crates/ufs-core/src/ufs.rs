@@ -230,10 +230,10 @@ pub struct Ufs<D: BlockIo> {
     pub(crate) undo: BTreeMap<u64, Vec<u8>>,
     /// True while one resize owns the undo list. Nested transactions are refused.
     pub(crate) undo_active: bool,
-    /// A WAPBL transaction committed but its checkpoint/reset did not complete.
+    /// A WAPBL transaction committed or may have committed; rollback is prohibited.
     pub(crate) postcommit: bool,
     /// Sticky write failure: no new mutation may start until recovery.
-    pub(crate) write_failed: bool,
+    pub(crate) write_failed: Option<UfsError>,
 }
 
 impl<D: BlockIo> Ufs<D> {
@@ -267,7 +267,7 @@ impl<D: BlockIo> Ufs<D> {
                 undo: BTreeMap::new(),
                 undo_active: false,
                 postcommit: false,
-                write_failed: false,
+                write_failed: None,
             });
         }
         if !fs.ufs2 && fs.old_flags & crate::fs::FS_FLAGS_UPDATED == 0 {
@@ -306,7 +306,7 @@ impl<D: BlockIo> Ufs<D> {
             undo: BTreeMap::new(),
             undo_active: false,
             postcommit: false,
-            write_failed: false,
+            write_failed: None,
         };
         let mut cleaned = false;
         for (ino, mode) in replay_inodes {
@@ -590,14 +590,15 @@ impl<D: BlockIo> Ufs<D> {
 
     /// Write a metadata block through the journal, or directly when it is off.
     pub(crate) fn write_metadata(&mut self, offset: u64, data: &[u8]) -> Result<(), UfsError> {
+        self.ensure_writable()?;
         self.record_undo(offset, data.len())?;
         self.invalidate_blocks(offset, data.len() as u64)?;
         let staging = self.sync_staging;
         if let Some(active) = self.journal.as_ref() {
             let room = if staging {
-                active.has_room_full(data.len())
+                active.has_room_full(&[(offset, data.len())])
             } else {
-                active.has_room(data.len())
+                active.has_room(offset, data.len())
             };
             if !room {
                 if staging {
@@ -621,6 +622,7 @@ impl<D: BlockIo> Ufs<D> {
         if self.journal.is_none() {
             return Ok(());
         }
+        self.ensure_writable()?;
         self.fs.cstotal = csum_total(&self.cs);
         self.fs.write_cstotal_raw();
         let mut summary_bytes = vec![0u8; self.fs.cssize as usize];
@@ -645,10 +647,9 @@ impl<D: BlockIo> Ufs<D> {
         }
         let sblockloc = self.fs.sblockloc;
         if let Some(active) = self.journal.as_ref() {
-            let required = summary_bytes
-                .len()
-                .saturating_add(raw.len().saturating_mul(backups.len().saturating_add(1)));
-            if !active.has_room_full(required) {
+            let mut additions = vec![(summary_off, summary_bytes.len()), (sblockloc, raw.len())];
+            additions.extend(backups.iter().map(|&offset| (offset, raw.len())));
+            if !active.has_room_full(&additions) {
                 return Err(UfsError::NoSpace);
             }
         }
@@ -662,9 +663,9 @@ impl<D: BlockIo> Ufs<D> {
             let _ = active.stage(offset, &raw);
         }
         let result = active.commit(disk);
-        if matches!(result, Err(UfsError::PostCommit)) {
+        if let Err(error @ (UfsError::PostCommit | UfsError::CommitUncertain)) = result {
             self.postcommit = true;
-            self.write_failed = true;
+            self.write_failed = Some(error);
         }
         result
     }

@@ -379,6 +379,7 @@ impl<D: BlockIo> Ufs<D> {
         if self.read_only {
             return Ok(());
         }
+        self.ensure_writable()?;
         let inode = self.load_inode(ino)?;
         self.store_inode(ino, &inode)
     }

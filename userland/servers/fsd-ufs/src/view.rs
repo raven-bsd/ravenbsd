@@ -23,18 +23,22 @@ pub const MAX_SYMLINKS: usize = 8;
 /// Buffer size for one on-disk symbolic-link target.
 pub const MAX_SYMLINK_BYTES: usize = 1024;
 
-/// A read-only UFS mount exposed through [`FileSystem`].
+/// A UFS mount exposed through [`FileSystem`], with sticky write-error state.
 pub struct UfsView<D: BlockIo> {
     ufs: Ufs<D>,
     read_only: bool,
+    /// An error transition is not a successful, originally read-only mount.
+    /// Sync must keep reporting EIO until the filesystem is recovered/remounted.
+    write_failed: bool,
 }
 
 impl<D: BlockIo> UfsView<D> {
-    /// Mount `disk` read-only.
+    /// Mount `disk` with the requested read-only policy.
     pub fn mount(disk: D, read_only: bool) -> Result<Self, UfsError> {
         Ok(Self {
             ufs: Ufs::mount(disk, MountOptions { read_only })?,
             read_only,
+            write_failed: false,
         })
     }
 
@@ -62,8 +66,12 @@ impl<D: BlockIo> UfsView<D> {
     }
 
     fn note_error(&mut self, error: UfsError) -> Errno {
-        if matches!(error, UfsError::Io) {
+        if matches!(
+            error,
+            UfsError::Io | UfsError::CommitUncertain | UfsError::PostCommit
+        ) {
             self.read_only = true;
+            self.write_failed = true;
         }
         errno(error)
     }
@@ -215,6 +223,7 @@ pub fn errno(error: UfsError) -> Errno {
         UfsError::NoSpace => Errno::ENOSPC,
         UfsError::Invalid => Errno::EINVAL,
         UfsError::Io
+        | UfsError::CommitUncertain
         | UfsError::PostCommit
         | UfsError::BadSuperblock(_)
         | UfsError::Unsupported(_)
@@ -694,6 +703,9 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
     }
 
     fn sync(&mut self) -> Result<(), Errno> {
+        if self.write_failed {
+            return Err(Errno::EIO);
+        }
         if self.read_only {
             return Ok(());
         }
@@ -701,6 +713,9 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
     }
 
     fn fsync(&mut self, ino: u32) -> Result<(), Errno> {
+        if self.write_failed {
+            return Err(Errno::EIO);
+        }
         if self.read_only {
             return Ok(());
         }
