@@ -853,19 +853,18 @@ impl<'a, D: BlockIo> Checker<'a, D> {
             let ptr = read_pointer_from(&data, index, self.fs.ptr_size())?;
             if index < needed_children {
                 let child_needed = remaining.min(child_capacity);
+                let next_lbn = state.next_lbn.saturating_add(child_needed);
                 if ptr != 0 {
                     if level == 1 {
                         let frags = self.block_frags(state.size, state.next_lbn);
                         self.account_block(ino, ptr, frags, &mut state.expected, &mut state.clear);
-                        state.next_lbn = state.next_lbn.saturating_add(1);
                     } else {
                         self.walk_indirect(state, level - 1, ptr, child_needed)?;
                     }
-                } else if level == 1 {
-                    state.next_lbn = state.next_lbn.saturating_add(1);
-                } else {
-                    state.next_lbn = state.next_lbn.saturating_add(child_needed);
                 }
+                // Holes and rejected subtrees occupy the same logical span as
+                // present ones. Their physical allocation does not shift EOF.
+                state.next_lbn = next_lbn;
                 remaining = remaining.saturating_sub(child_needed);
             } else if ptr != 0 && extra.is_none() {
                 extra =
@@ -910,19 +909,16 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         for index in 0..needed_children {
             let ptr = read_pointer_from(&data, index, self.fs.ptr_size())?;
             let child_needed = remaining.min(child_capacity);
+            let child_end = next_lbn.saturating_add(child_needed);
             if ptr != 0 {
                 if level == 1 {
                     self.release_extent(ptr, self.block_frags(size, *next_lbn));
-                    *next_lbn = next_lbn.saturating_add(1);
                 } else {
                     self.release_extent(ptr, self.fs.frag);
                     self.walk_indirect_release(level - 1, ptr, child_needed, size, next_lbn)?;
                 }
-            } else if level == 1 {
-                *next_lbn = next_lbn.saturating_add(1);
-            } else {
-                *next_lbn = next_lbn.saturating_add(child_needed);
             }
+            *next_lbn = child_end;
             remaining = remaining.saturating_sub(child_needed);
         }
         Ok(())
@@ -1076,6 +1072,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                     if used {
                         let child_capacity = self.fs.nindir().saturating_pow(u32::from(level));
                         let child_needed = remaining.min(child_capacity);
+                        let root_end = walk.next_lbn.saturating_add(child_needed);
                         if inode.ib[index] != 0 {
                             self.walk_indirect(&mut walk, level, inode.ib[index], child_needed)?;
                         } else if kind == FileType::Directory {
@@ -1089,6 +1086,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                                 self.mark_fixed(&finding);
                             }
                         }
+                        walk.next_lbn = root_end;
                         remaining = remaining.saturating_sub(child_needed);
                     } else if inode.ib[index] != 0 {
                         let finding = self.finding(
@@ -1906,10 +1904,11 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                 break;
             }
             let level = (index + 1) as u8;
+            let child_capacity = self.fs.nindir().saturating_pow(u32::from(level));
+            let child_needed = remaining.min(child_capacity);
+            let root_end = next_lbn.saturating_add(child_needed);
             if inode.ib[index] != 0 && self.valid_fragment(inode.ib[index]) {
                 self.release_extent(inode.ib[index], self.fs.frag);
-                let child_capacity = self.fs.nindir().saturating_pow(u32::from(level));
-                let child_needed = remaining.min(child_capacity);
                 self.walk_indirect_release(
                     level,
                     inode.ib[index],
@@ -1917,13 +1916,9 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                     inode.size,
                     &mut next_lbn,
                 )?;
-                remaining = remaining.saturating_sub(child_needed);
-            } else {
-                let child_capacity = self.fs.nindir().saturating_pow(u32::from(level));
-                let child_needed = remaining.min(child_capacity);
-                remaining = remaining.saturating_sub(child_needed);
-                next_lbn = next_lbn.saturating_add(child_needed);
             }
+            remaining = remaining.saturating_sub(child_needed);
+            next_lbn = root_end;
         }
         Ok(())
     }
@@ -2830,3 +2825,7 @@ mod inode_initialization_tests;
 #[cfg(test)]
 #[path = "checker_cluster_ut.rs"]
 mod cluster_tests;
+
+#[cfg(test)]
+#[path = "checker_sparse_ut.rs"]
+mod sparse_tests;
