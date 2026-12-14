@@ -678,6 +678,82 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         Ok(())
     }
 
+    /// Make a UFS2 recovery allocation safe from the normal lazy initializer.
+    ///
+    /// Follow the allocator's block-sized initialization contract, but preserve
+    /// every inode the scan found live: an inconsistent old frontier must not
+    /// turn initialization into data loss. Only free slots beyond that frontier
+    /// are cleared, using the allocator's existing generation convention.
+    /// Persist the initialized blocks before publishing the frontier, then
+    /// persist that frontier before the caller can publish a recovery inode.
+    fn initialize_recovery_inode(&mut self, ino: Ino) -> Result<(), UfsError> {
+        if !self.repair {
+            return Err(UfsError::ReadOnly);
+        }
+        if !self.fs.ufs2 {
+            return Ok(());
+        }
+        if ino >= self.maxino {
+            return Err(UfsError::Corrupt("recovery inode number"));
+        }
+        let cg = ino / self.fs.ipg;
+        let index = ino % self.fs.ipg;
+        let mut group = self.read_cg_raw(cg)?;
+        let initialized = read_u32_from(&group.raw, CG_INITEDIBLK_OFF)?;
+        if initialized > self.fs.ipg {
+            return Err(UfsError::Corrupt("initialized inode frontier"));
+        }
+        if index < initialized {
+            return Ok(());
+        }
+        let inopb = self.fs.inopb;
+        let end = (index / inopb)
+            .checked_add(1)
+            .and_then(|blocks| blocks.checked_mul(inopb))
+            .ok_or(UfsError::Corrupt("recovery inode frontier"))?
+            .min(self.fs.ipg);
+        let first = cg
+            .checked_mul(self.fs.ipg)
+            .ok_or(UfsError::Corrupt("recovery inode group"))?;
+        let (last_block, _) = self.fs.ino_to_fsba(first + end - 1)?;
+        let data_start = self
+            .fs
+            .cgstart(cg)?
+            .checked_add(self.fs.dblkno as u64)
+            .ok_or(UfsError::Corrupt("recovery inode table"))?;
+        if last_block
+            .checked_add(u64::from(self.fs.frag))
+            .is_none_or(|end| end > data_start)
+        {
+            return Err(UfsError::Corrupt("recovery inode table"));
+        }
+        let inode_size = self.fs.inode_size();
+        for start in (initialized / inopb * inopb..end).step_by(inopb as usize) {
+            let (fsba, _) = self.fs.ino_to_fsba(first + start)?;
+            let mut block = self.read_fs_block(fsba)?;
+            for slot in 0..inopb.min(self.fs.ipg - start) {
+                let local = start + slot;
+                let current = first + local;
+                if local < initialized || self.states[current as usize].state != InoState::Free {
+                    continue;
+                }
+                let offset = slot as usize * inode_size;
+                let raw = block
+                    .get_mut(offset..offset + inode_size)
+                    .ok_or(UfsError::Corrupt("recovery inode slot"))?;
+                raw.fill(0);
+                let generation = current.wrapping_mul(2_654_435_761) | 1;
+                raw[80..84].copy_from_slice(&generation.to_le_bytes());
+            }
+            self.inode_cache = None;
+            self.write_fs_block(fsba, &block)?;
+        }
+        self.disk.flush().map_err(|_| UfsError::Io)?;
+        write_u32_at(&mut group.raw, CG_INITEDIBLK_OFF, end)?;
+        self.write_cg_raw(cg, &group.raw)?;
+        self.disk.flush().map_err(|_| UfsError::Io)
+    }
+
     // --- block walking -----------------------------------------------------
 
     fn block_frags(&self, size: u64, lbn: u64) -> u32 {
@@ -1632,6 +1708,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         let Some(frag) = frag else {
             return Ok(None);
         };
+        self.initialize_recovery_inode(ino)?;
         self.reserve_block(frag);
 
         let data = crate::dirwrite::dot_entries(ino, UFS_ROOTINO)?;
@@ -1866,7 +1943,10 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                 .zip(built.raw.get(..CG_IUSEDOFF_OFF))
                 .map(|(old, new)| old != new)
                 .unwrap_or(true);
-            if header_bad {
+            let frontier_bad = self.fs.ufs2
+                && read_u32_from(&old.raw, CG_INITEDIBLK_OFF)?
+                    != read_u32_from(&built.raw, CG_INITEDIBLK_OFF)?;
+            if header_bad || frontier_bad {
                 let finding =
                     self.finding(5, Problem::CylinderGroupSummary, None, Some(u64::from(cg)));
                 cg_findings.push(finding);
@@ -1885,6 +1965,13 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                 cg_findings.push(finding);
             }
             if !cg_findings.is_empty() && self.repair {
+                if self.fs.ufs2 {
+                    let initialized = read_u32_from(&old.raw, CG_INITEDIBLK_OFF)?;
+                    let required = read_u32_from(&built.raw, CG_INITEDIBLK_OFF)?;
+                    if required > initialized {
+                        self.initialize_recovery_inode(cg * self.fs.ipg + required - 1)?;
+                    }
+                }
                 self.write_cg_raw(cg, &built.raw)?;
                 for finding in &cg_findings {
                     self.mark_fixed(finding);
@@ -1923,6 +2010,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         let mut inode_map = vec![0u8; inode_map_len];
         let mut ndir = 0i32;
         let mut used_inodes = 0i32;
+        let mut used_frontier = 0u32;
         let first = u64::from(cg) * u64::from(self.fs.ipg);
         for index in 0..self.fs.ipg {
             let ino = first + u64::from(index);
@@ -1932,6 +2020,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
             let used =
                 ino < u64::from(UFS_ROOTINO) || self.states[ino as usize].state != InoState::Free;
             if used {
+                used_frontier = index + 1;
                 ffs_bitmap::set_bit(&mut inode_map, index as usize)?;
                 used_inodes += 1;
                 if self.states[ino as usize].state == InoState::Dir {
@@ -2019,6 +2108,9 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                 .map(u32::from_le_bytes)
                 .unwrap_or(self.fs.ipg)
                 .min(self.fs.ipg);
+            let required = u64::from(used_frontier).div_ceil(u64::from(self.fs.inopb))
+                * u64::from(self.fs.inopb);
+            let inited = inited.max(required.min(u64::from(self.fs.ipg)) as u32);
             write_u32_at(&mut newcg, CG_INITEDIBLK_OFF, inited)?;
             if let Some(old_time) = old.raw.get(CG_TIME_OFF..CG_TIME_OFF + 8)
                 && let Some(dst) = newcg.get_mut(CG_TIME_OFF..CG_TIME_OFF + 8)
@@ -2680,3 +2772,7 @@ mod io_tests;
 #[cfg(test)]
 #[path = "checker_directory_ut.rs"]
 mod directory_boundary_tests;
+
+#[cfg(test)]
+#[path = "checker_inode_init_ut.rs"]
+mod inode_initialization_tests;
