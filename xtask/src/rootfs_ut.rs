@@ -8,6 +8,27 @@ use std::os::unix::net::UnixListener;
 
 use super::*;
 
+#[test]
+fn release_root_journal_size_uses_donor_scale_clamps_and_block_alignment() {
+    let mib = 1024 * 1024;
+    let gib = 1024 * mib;
+    for (size, log) in [
+        (2 * mib, mib),
+        (256 * mib, mib),
+        (gib, mib),
+        (gib + 4096, mib + 4096),
+        (2 * gib, 2 * mib),
+        (64 * gib, 64 * mib),
+        (128 * gib, 64 * mib),
+        (u64::MAX - 4095, 64 * mib),
+    ] {
+        assert_eq!(root_journal_size(size).unwrap(), log, "image={size}");
+    }
+    for size in [0, mib, mib + 4096, 2 * mib - 4096, 2 * mib + 1] {
+        assert!(root_journal_size(size).is_err(), "image={size}");
+    }
+}
+
 fn temp_root(tag: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("raven-sd1-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);

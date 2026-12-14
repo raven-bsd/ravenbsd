@@ -1,5 +1,35 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-2-Clause AND BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+//
+// Journal sizing ported from NetBSD sys/ufs/ffs/ffs_wapbl.c wapbl_log_position
+// and sys/ufs/ufs/ufs_wapbl.h, revision 36eddebcc36cb0775aa2962005b9c05419a6ff01.
+//
+// Copyright (c) 2008, 2009 The NetBSD Foundation, Inc.
+// All rights reserved.
+//
+// This code is derived from software contributed to The NetBSD Foundation
+// by Wasabi Systems, Inc.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+// TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+// BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
 
 //! Build the UFS root filesystem used by the `hw` image.
 //!
@@ -18,7 +48,7 @@ use std::path::{Component as PathComponent, Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use raven_elf::{Elf as RavenElf, Machine};
 use serde::Deserialize;
-use ufs_mkfs::{MkfsOptions, format_image};
+use ufs_mkfs::{MkfsOptions, format_journaled_image};
 
 use crate::build::{self, Arch, Component};
 use crate::gpt::{GptLayout, Partition, SECTOR_SIZE};
@@ -31,6 +61,31 @@ pub(crate) const TYPE_FREEBSD_UFS: [u8; 16] = [
 ];
 const FIRST_USABLE_LBA: u64 = 34;
 const BACKUP_SECTORS: u64 = 33;
+
+// NetBSD UFS_WAPBL_JOURNAL_SCALE / MIN_JOURNAL_SIZE / MAX_JOURNAL_SIZE.
+const ROOT_JOURNAL_SCALE: u64 = 1024;
+const MIN_ROOT_JOURNAL: u64 = 1024 * 1024;
+const MAX_ROOT_JOURNAL: u64 = 64 * 1024 * 1024;
+const ROOT_BLOCK_SIZE: u64 = 4096;
+const MIN_ROOT_FILESYSTEM: u64 = 1024 * 1024;
+
+/// Reserve a donor-sized log inside the total output partition, not in addition
+/// to it. Using the partition size (before reservation) conservatively sizes the
+/// log, then rounds up to filesystem blocks so the remaining FS stays aligned.
+/// No supported writable release root silently falls back to journal=none.
+fn root_journal_size(size: u64) -> Result<u64> {
+    ensure!(
+        size.is_multiple_of(ROOT_BLOCK_SIZE),
+        "rootfs size is not block-aligned"
+    );
+    let desired = (size / ROOT_JOURNAL_SCALE).clamp(MIN_ROOT_JOURNAL, MAX_ROOT_JOURNAL);
+    let journal = desired.div_ceil(ROOT_BLOCK_SIZE) * ROOT_BLOCK_SIZE;
+    ensure!(
+        size.saturating_sub(journal) >= MIN_ROOT_FILESYSTEM,
+        "rootfs needs at least 1 MiB of filesystem space plus its required WAPBL journal"
+    );
+    Ok(journal)
+}
 
 /// One rootfs program: a workspace package and its absolute target path.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -82,6 +137,7 @@ struct RootSpec {
 
 /// Create a deterministic UFS2 root image from a staging directory.
 pub fn build_ufs_root(staging_dir: &Path, size: u64, out: &Path) -> Result<()> {
+    let journal_size = root_journal_size(size)?;
     let timestamp = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|value| value.parse::<i64>().ok())
@@ -96,7 +152,7 @@ pub fn build_ufs_root(staging_dir: &Path, size: u64, out: &Path) -> Result<()> {
         label: "ravenbsd-root",
         timestamp,
     };
-    format_image(out, &options, Some(staging_dir))
+    format_journaled_image(out, &options, Some(staging_dir), journal_size)
         .map_err(|error| anyhow::anyhow!("build UFS root {}: {error}", out.display()))
 }
 

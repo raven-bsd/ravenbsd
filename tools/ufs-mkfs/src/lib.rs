@@ -12,7 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 pub use ufs_core::mkfs::MkfsOptions;
-use ufs_core::mkfs::format;
+use ufs_core::mkfs::{format, format_journaled};
 use ufs_core::{BlockIo, FileType, Ino, IoError, MountOptions, SetAttr, Ufs};
 
 /// A file-backed block device.
@@ -86,12 +86,53 @@ pub fn format_image(
     opts: &MkfsOptions<'_>,
     host_dir: Option<&Path>,
 ) -> Result<(), String> {
+    format_image_inner(path, opts, host_dir, None)
+}
+
+/// Create and populate an image with an explicit end-of-partition WAPBL log.
+///
+/// The log is included in `opts.size` (or the existing image size when zero).
+/// Invalid journal ranges are refused before opening/resizing the output.
+/// A zero log size is an error, never a fallback to non-journaled formatting.
+pub fn format_journaled_image(
+    path: &Path,
+    opts: &MkfsOptions<'_>,
+    host_dir: Option<&Path>,
+    journal_size: u64,
+) -> Result<(), String> {
+    let size = if opts.size == 0 {
+        fs::metadata(path)
+            .map_err(|error| format!("stat {}: {error}", path.display()))?
+            .len()
+    } else {
+        opts.size
+    };
+    if journal_size < 1024 * 1024
+        || journal_size >= size
+        || !journal_size.is_multiple_of(512)
+        || opts.block_size == 0
+        || !(size - journal_size).is_multiple_of(u64::from(opts.block_size))
+    {
+        return Err("invalid journal range or filesystem alignment".to_string());
+    }
+    format_image_inner(path, opts, host_dir, Some(journal_size))
+}
+
+fn format_image_inner(
+    path: &Path,
+    opts: &MkfsOptions<'_>,
+    host_dir: Option<&Path>,
+    journal_size: Option<u64>,
+) -> Result<(), String> {
     let disk = FileDisk::create(path, opts.size)?;
     if disk.size == 0 {
         return Err(format!("{} is empty; pass -s", path.display()));
     }
-    let mut ufs =
-        format(disk, opts).map_err(|error| format!("format {}: {error}", path.display()))?;
+    let mounted = match journal_size {
+        Some(size) => format_journaled(disk, opts, size),
+        None => format(disk, opts),
+    };
+    let mut ufs = mounted.map_err(|error| format!("format {}: {error}", path.display()))?;
     if let Some(host) = host_dir {
         populate(&mut ufs, host)?;
     }

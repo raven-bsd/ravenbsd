@@ -2,6 +2,17 @@
 # One [[import]] table per copied file group. `make provenance` validates this file.
 
 [[import]]
+path = "xtask/src/rootfs.rs"
+upstream = "netbsd"
+upstream_path = "sys/ufs/ffs/ffs_wapbl.c; sys/ufs/ufs/ufs_wapbl.h"
+upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
+license = "BSD-2-Clause AND BSD-3-Clause"
+tier = "A"
+copied = "2026-12-14"
+modified = true
+notes = "UFS-0.1.0-READINESS: wapbl_log_position's journal scale 1024 and 1 MiB/64 MiB clamps. Release root builders reserve an end-of-partition log inside the requested image size using format_journaled_image; partition size before reservation is a conservative sizing input and the result is rounded to a 4 KiB FS block. Invalid sizes fail before touching output, never falling back to an unjournaled writable release root. NetBSD Foundation notice retained; no newfs/makefs 4-clause implementation copied."
+
+[[import]]
 path = "libc/ravenlibc/crates/raven-libc-compat/src/login_cap.rs"
 upstream = "freebsd"
 upstream_path = "lib/libutil/{login_cap.c,login_ok.c,login_times.c,login_class.c}"

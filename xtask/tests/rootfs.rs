@@ -76,6 +76,58 @@ fn builds_a_root_image_from_a_staging_directory() {
 }
 
 #[test]
+fn release_root_contains_an_end_of_partition_journal() {
+    let tree = Tree::new();
+    let staging = tree.root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("stable"), b"root baseline\n").unwrap();
+    let image = tree.root.join("journaled-root.ufs");
+    let size = 16 * 1024 * 1024;
+    build_ufs_root(&staging, size, &image).unwrap();
+    let bytes = fs::read(&image).unwrap();
+    let sb = &bytes[8192..16384];
+    assert_eq!(sb[864], 1, "release root must record WAPBL version 1");
+    assert_eq!(sb[865], 1, "release journal must be outside the filesystem");
+    let read64 = |off| u64::from_le_bytes(sb[off..off + 8].try_into().unwrap());
+    let start = read64(872);
+    let count = read64(880);
+    let sector = read64(888);
+    assert_eq!(sector, 512);
+    assert_eq!(count * sector, 1024 * 1024);
+    assert_eq!((start + count) * sector, size);
+    let fragment_size = u32::from_le_bytes(sb[52..56].try_into().unwrap());
+    assert_eq!(read64(1080) * u64::from(fragment_size), start * sector);
+    let flags = u32::from_le_bytes(sb[1312..1316].try_into().unwrap());
+    assert_ne!(flags & 0x100, 0, "writable root must have FS_DOWAPBL");
+    let mut mounted = ufs_mkfs::open_read_only(&image).unwrap();
+    let root = mounted.root();
+    let file = mounted.lookup(root, b"stable").unwrap();
+    let mut data = [0; 14];
+    assert_eq!(mounted.read(file, 0, &mut data).unwrap(), data.len());
+    assert_eq!(&data, b"root baseline\n");
+    assert!(mounted.is_clean());
+}
+
+#[test]
+fn release_root_refuses_missing_journal_space_before_touching_an_output() {
+    let tree = Tree::new();
+    let staging = tree.root.join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    let image = tree.root.join("preserve.ufs");
+    fs::write(&image, b"preserve invalid-output sentinel").unwrap();
+    for size in [1024 * 1024, 1024 * 1024 + 4096, 2 * 1024 * 1024 - 4096] {
+        assert!(
+            build_ufs_root(&staging, size, &image).is_err(),
+            "image={size}"
+        );
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            b"preserve invalid-output sentinel"
+        );
+    }
+}
+
+#[test]
 fn removing_a_root_manifest_removes_it_from_the_next_root_image() {
     let tree = Tree::new();
     tree.write("rootfs/hw/etc/hostname", b"k33-root\n");
