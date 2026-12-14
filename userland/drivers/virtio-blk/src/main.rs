@@ -821,7 +821,9 @@ mod program {
             if self.msix_vector != 0xFFFF {
                 // IRQ_ACK is a source-quiesce barrier for MSI-X, not a per-I/O EOI.
                 // The device is reset before declaring that the owned source is quiet.
-                Irq::new(IRQ_HANDLE).ack().map_err(describe)?;
+                Irq::new(IRQ_HANDLE)
+                    .ack()
+                    .map_err(|error| format!("IRQ quiesce: {}", error.description()))?;
             }
             Ok(())
         }
