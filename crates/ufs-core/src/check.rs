@@ -20,6 +20,11 @@
 //! 3. connectivity: unreferenced directories are reconnected to `/lost+found`;
 //! 4. link counts and unreferenced inodes;
 //! 5. cylinder-group bitmaps, free counters and the superblock summary.
+//!
+//! Transport read errors abort with [`UfsError::Io`], matching the donor's
+//! preen-mode fatal read boundary rather than treating unreadable metadata as
+//! missing/corrupt objects to clear. Repairs already written before a later
+//! error are not rolled back; callers must preserve the image and retry.
 
 use alloc_crate::vec;
 use alloc_crate::vec::Vec;
@@ -756,6 +761,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
 
         let data = match self.read_fs_block(block) {
             Ok(data) => data,
+            Err(error @ UfsError::Io) => return Err(error),
             Err(_) => {
                 self.finding(1, Problem::BadBlock, Some(ino), Some(block));
                 state.clear = true;
@@ -818,6 +824,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         }
         let data = match self.read_fs_block(block) {
             Ok(data) => data,
+            Err(error @ UfsError::Io) => return Err(error),
             Err(_) => return Ok(()),
         };
         let nindir = self.fs.nindir();
@@ -851,6 +858,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         for ino in 2..self.maxino {
             let inode = match self.read_inode(ino) {
                 Ok(inode) => inode,
+                Err(error @ UfsError::Io) => return Err(error),
                 Err(_) => {
                     self.finding(1, Problem::BadInode, Some(ino), None);
                     continue;
@@ -1101,6 +1109,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                                     cached_frag = frag;
                                     data = read;
                                 }
+                                Err(error @ UfsError::Io) => return Err(error),
                                 Err(_) => {
                                     let finding = self.finding(
                                         2,
@@ -1376,7 +1385,11 @@ impl<'a, D: BlockIo> Checker<'a, D> {
             } else {
                 self.insert_entry(ino, &inode, b"..", expected, dtype(FileType::Directory))
             };
-            if fixed.unwrap_or(false) {
+            let fixed = match fixed {
+                Err(error @ UfsError::Io) => return Err(error),
+                result => result.unwrap_or(false),
+            };
+            if fixed {
                 if current != 0
                     && current < self.maxino
                     && let Some(slot) = self.refs.get_mut(current as usize)
@@ -2631,3 +2644,7 @@ fn write_u64_at(data: &mut [u8], off: usize, value: u64) -> Result<(), UfsError>
 #[cfg(test)]
 #[path = "check_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "checker_io_ut.rs"]
+mod io_tests;
