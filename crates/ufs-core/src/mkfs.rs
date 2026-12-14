@@ -759,17 +759,17 @@ fn format_inner<D: BlockIo>(
     let blocks = geom.fpg / geom.frag;
     let mut root_block = None;
     for block in 0..blocks {
-        let map = ffs_bitmap::block_map(
-            geom.frag,
+        let free = ffs_bitmap::is_block(
+            geom.fragshift,
             {
                 let freeoff = if geom.ufs2 { 168 } else { 174 };
                 let iused_len = (geom.ipg as usize).div_ceil(8);
                 let start = (freeoff + iused_len as u32) as usize;
                 &cg0.raw[start..start + (geom.fpg as usize).div_ceil(8)]
             },
-            block as usize * geom.frag as usize,
-        )?;
-        if map == 0xff {
+            block as usize,
+        );
+        if free {
             root_block = Some(block * geom.frag);
             break;
         }

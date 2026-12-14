@@ -1,10 +1,46 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-2-Clause AND BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //
-// Ported from NetBSD sys/ufs/ffs/ffs_subr.c and sys/ufs/ffs/ffs_tables.c
-// (revision 36eddebcc36cb0775aa2962005b9c05419a6ff01). The original notice follows.
+// Ported from NetBSD sys/ufs/ffs/{ffs_subr.c,ffs_tables.c,ffs_alloc.c}
+// (revision 36eddebcc36cb0775aa2962005b9c05419a6ff01). The original notices follow.
 //
-// Copyright (c) 1982, 1986, 1993
+// Copyright (c) 2008, 2009 The NetBSD Foundation, Inc.
+// All rights reserved.
+//
+// This code is derived from software contributed to The NetBSD Foundation
+// by Wasabi Systems, Inc.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+// TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+// BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) 2002 Networks Associates Technology, Inc.
+// All rights reserved.
+//
+// This software was developed for the FreeBSD Project by Marshall
+// Kirk McKusick and Network Associates Laboratories, the Security
+// Research Division of Network Associates, Inc. under DARPA/SPAWAR
+// contract N66001-01-C-8035 ("CBOSS"), as part of the DARPA CHATS
+// research program
+//
+// Copyright (c) 1982, 1986, 1989, 1993
 //	The Regents of the University of California.  All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
@@ -279,7 +315,9 @@ pub(crate) fn mapsearch(
         };
         for byte_index in begin..end {
             let mut block = 0u32;
-            while block < frag {
+            // NetBSD ffs_mapsearch sifts the whole selected bitmap byte,
+            // stepping by fs_frag; one byte can contain several FS blocks.
+            while block < NBBY as u32 {
                 let loc = byte_index * NBBY + block as usize;
                 if loc + frag as usize > fpg as usize {
                     break;
@@ -306,105 +344,5 @@ pub(crate) fn mapsearch(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn set_and_clear_bits() {
-        let mut map = [0u8; 4];
-        set_bit(&mut map, 0).expect("set0");
-        set_bit(&mut map, 9).expect("set9");
-        assert!(bit_is_set(&map, 0));
-        assert!(bit_is_set(&map, 9));
-        clear_bit(&mut map, 0).expect("clear0");
-        assert!(!bit_is_set(&map, 0));
-        assert!(bit_is_set(&map, 9));
-    }
-
-    #[test]
-    fn set_bit_out_of_range_is_error() {
-        let mut map = [0u8; 1];
-        assert!(set_bit(&mut map, 8).is_err());
-        assert!(clear_bit(&mut map, 8).is_err());
-    }
-
-    #[test]
-    fn block_operations_frag8() {
-        let mut map = [0u8; 2];
-        assert!(!is_block(3, &map, 0));
-        set_block(3, &mut map, 0).expect("set");
-        assert!(is_block(3, &map, 0));
-        assert!(!is_free_block(3, &map, 0));
-        clear_block(3, &mut map, 0).expect("clear");
-        assert!(is_free_block(3, &map, 0));
-        assert!(!is_block(3, &map, 0));
-    }
-
-    #[test]
-    fn block_operations_frag4() {
-        let mut map = [0u8; 2];
-        set_block(2, &mut map, 0).expect("set0");
-        assert!(is_block(2, &map, 0));
-        assert!(!is_block(2, &map, 1));
-        set_block(2, &mut map, 1).expect("set1");
-        assert!(is_block(2, &map, 1));
-        assert_eq!(map[0], 0xff);
-        clear_block(2, &mut map, 0).expect("clear0");
-        assert_eq!(map[0], 0xf0);
-    }
-
-    #[test]
-    fn block_map_extracts_fragments() {
-        let map = [0b1010_0101u8, 0xff];
-        assert_eq!(block_map(8, &map, 0).expect("frag8"), 0b1010_0101);
-        assert_eq!(block_map(4, &map, 0).expect("frag4 low"), 0b0101);
-        assert_eq!(block_map(4, &map, 4).expect("frag4 high"), 0b1010);
-        assert_eq!(block_map(1, &map, 1).expect("frag1"), 0);
-    }
-
-    #[test]
-    fn invalid_fragment_size_is_rejected() {
-        let map = [0u8; 1];
-        assert!(block_map(3, &map, 0).is_err());
-        let mut frsum = [0i32; 8];
-        assert!(fragacct(3, 0, &mut frsum, 1).is_err());
-    }
-
-    #[test]
-    fn fragacct_updates_runs() {
-        let mut frsum = [0i32; 8];
-        fragacct(8, 0b0000_0011, &mut frsum, 1).expect("two frags");
-        assert!(frsum.iter().any(|value| *value > 0));
-        let total: i32 = frsum.iter().sum();
-        assert!(total > 0);
-    }
-
-    #[test]
-    fn mapsearch_finds_first_block() {
-        let map = [0xffu8; 8];
-        assert_eq!(mapsearch(8, 64, 0, 0, &map, 8).expect("search"), 0);
-        let mut partial = [0u8; 8];
-        partial[0] = 0x0f;
-        assert_eq!(mapsearch(8, 64, 0, 0, &partial, 4).expect("search4"), 0);
-    }
-
-    #[test]
-    fn mapsearch_skips_used_block() {
-        let mut map = [0xffu8; 8];
-        map[0] = 0;
-        assert_eq!(mapsearch(8, 64, 0, 0, &map, 8).expect("search"), 8);
-    }
-
-    #[test]
-    fn mapsearch_wraps_to_zero() {
-        let mut map = [0u8; 8];
-        map[0] = 0xff;
-        assert_eq!(mapsearch(8, 64, 8, 8, &map, 8).expect("wrap"), 0);
-    }
-
-    #[test]
-    fn mapsearch_without_space_is_nospace() {
-        let map = [0u8; 8];
-        assert_eq!(mapsearch(8, 64, 0, 0, &map, 8), Err(UfsError::NoSpace));
-    }
-}
+#[path = "ffs_bitmap_ut.rs"]
+mod tests;

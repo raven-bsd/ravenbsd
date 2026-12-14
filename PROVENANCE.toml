@@ -268,13 +268,13 @@ notes = "Block/fragment/inode allocation, free, realloc, hashalloc policy and la
 [[import]]
 path = "crates/ufs-core/src/ffs_bitmap.rs"
 upstream = "netbsd"
-upstream_path = "sys/ufs/ffs/ffs_subr.c"
+upstream_path = "sys/ufs/ffs/{ffs_subr.c,ffs_tables.c,ffs_alloc.c}"
 upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
-license = "BSD-3-Clause"
+license = "BSD-2-Clause AND BSD-3-Clause"
 tier = "A"
 copied = "2026-11-10"
 modified = true
-notes = "Free-map bit operations, ffs_isblock/isfreeblock/clrblock/setblock, ffs_fragacct and the mapsearch policy ported with bounds checks instead of panics; the fragtbl124/fragtbl8, around and inside tables are the verbatim ffs_tables.c constants noted in the header."
+notes = "Free-map bit operations, ffs_isblock/isfreeblock/clrblock/setblock, ffs_fragacct and the mapsearch policy ported with bounds checks instead of panics; the fragtbl124/fragtbl8, around and inside tables are the verbatim ffs_tables.c constants noted in the header. UFS-0.1.0-READINESS ports ffs_alloc.c ffs_mapsearch's whole-byte bit-sifting bound (bno + NBBY, stepping by fs_frag), repairing skipped sub-blocks when fs_frag is 1/2/4. The byte scan uses safe slices and returns NoSpace/Corrupt rather than donor kernel panics. ffs_alloc.c's NetBSD Foundation BSD-2-Clause and Networks Associates/Berkeley BSD-3-Clause notices are retained; all sources remain at the same pinned revision."
 
 [[import]]
 path = "crates/ufs-core/src/balloc.rs"
