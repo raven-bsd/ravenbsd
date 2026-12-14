@@ -391,7 +391,8 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     if !plan.uutils.is_empty() {
         ensure_uutils(root, arch, profile)?;
     }
-    ensure_fixtures(root, profile)?;
+    ensure_fixtures(root, arch, profile)?;
+    crate::release_fixtures::build(root, arch, profile)?;
     if profile.initfs.dynamic
         && profile
             .initfs
@@ -409,7 +410,7 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
 /// The Pi 4 DTB is decoded by `tests/fixtures/pi4-release/build.sh`; a clean checkout has no
 /// `build/` tree. Run each fixture's build script once when a staged file is missing, then let
 /// the normal copy path verify the result.
-fn ensure_fixtures(root: &Path, profile: &Profile) -> Result<()> {
+fn ensure_fixtures(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
     let missing = missing_fixtures(profile, |source| root.join(source).is_file());
     for name in missing {
         let script = root.join("tests/fixtures").join(&name).join("build.sh");
@@ -422,6 +423,7 @@ fn ensure_fixtures(root: &Path, profile: &Profile) -> Result<()> {
         println!("==> fixtures: building {name} ({})", script.display());
         let status = std::process::Command::new("sh")
             .arg(&script)
+            .env("RAVEN_QT_ARCH", arch.as_str())
             .current_dir(root)
             .status()
             .with_context(|| format!("cannot run {}", script.display()))?;

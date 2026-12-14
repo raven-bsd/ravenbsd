@@ -50,6 +50,7 @@ mod posix_gaps;
 mod process;
 mod profiles;
 mod qtest;
+mod release_fixtures;
 mod repo;
 mod rootfs;
 mod run;

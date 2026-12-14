@@ -98,7 +98,7 @@ fn parse_build(args: &[String]) -> Result<BuildOptions> {
 /// `build::rustflags_for`, so no per-arch linker flag is invented here. The RavenBSD target
 /// defaults to `crt-static`; disabling that feature is what makes rustc emit the dynamic PIE
 /// link instead of `--no-dynamic-linker`.
-fn link_plan(root: &Path, arch: Arch) -> String {
+pub(crate) fn link_plan(root: &Path, arch: Arch) -> String {
     let scrt = root.join("build").join(arch.as_str()).join("Scrt1.o");
     let shared =
         crate::build::rustflags_string(crate::build::Component::User, arch, root, None, true);
