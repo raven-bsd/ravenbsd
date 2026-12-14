@@ -49,6 +49,20 @@ pub const CTL_PAGE_BYTES: u16 = 6;
 /// `REVOKE_INSTANCE`.
 pub const CTL_REVOKE: u16 = 7;
 
+/// Exact native record length, used to admit usercopy before allocation.
+pub const fn record_len(op: u16) -> Option<usize> {
+    match op {
+        CTL_REGISTER => Some(REGISTER_LEN),
+        CTL_GRANT => Some(GRANT_LEN),
+        CTL_BEGIN => Some(BEGIN_LEN),
+        CTL_FINISH => Some(FINISH_LEN),
+        CTL_READ_RESIDENT => Some(READ_RESIDENT_LEN),
+        CTL_PAGE_BYTES => Some(PAGE_BYTES_LEN),
+        CTL_REVOKE => Some(REVOKE_LEN),
+        _ => None,
+    }
+}
+
 /// Private mapping.
 pub const GRANT_PRIVATE: u32 = 0;
 /// Shared mapping.
@@ -462,16 +476,7 @@ impl CtlRecord {
             return Err(CtlError::BadReserved);
         }
         let op = get_u16(input, 2)?;
-        let size = match op {
-            CTL_REGISTER => REGISTER_LEN,
-            CTL_GRANT => GRANT_LEN,
-            CTL_BEGIN => BEGIN_LEN,
-            CTL_FINISH => FINISH_LEN,
-            CTL_READ_RESIDENT => READ_RESIDENT_LEN,
-            CTL_PAGE_BYTES => PAGE_BYTES_LEN,
-            CTL_REVOKE => REVOKE_LEN,
-            _ => return Err(CtlError::BadOp),
-        };
+        let size = record_len(op).ok_or(CtlError::BadOp)?;
         if input.len() < size {
             return Err(CtlError::TooShort);
         }

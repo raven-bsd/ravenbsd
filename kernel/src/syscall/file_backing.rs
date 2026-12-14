@@ -225,9 +225,16 @@ pub struct ManagedPageRequest {
 pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     let op = u16::try_from(frame.rdi).map_err(|_| Errno::EINVAL)?;
     let len = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
-    let mut record = vec![0u8; len];
-    copy_from_user(&mut record, UserSlice::new(frame.rsi, len as u64)?)?;
-    let decoded = CtlRecord::decode(&record).map_err(ctl_errno)?;
+    let expected = raven_pager::file_backing_ctl::record_len(op).ok_or(Errno::EINVAL)?;
+    if len != expected {
+        return Err(Errno::EINVAL);
+    }
+    // All native records fit in the largest (GRANT) record. Never allocate
+    // from an untrusted syscall length, even before usercopy rejects it.
+    let mut storage = [0u8; raven_pager::file_backing_ctl::GRANT_LEN];
+    let record = storage.get_mut(..len).ok_or(Errno::EINVAL)?;
+    copy_from_user(record, UserSlice::new(frame.rsi, len as u64)?)?;
+    let decoded = CtlRecord::decode(record).map_err(ctl_errno)?;
     if decoded.op() != op {
         return Err(Errno::EINVAL);
     }

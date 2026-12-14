@@ -73,7 +73,31 @@ fn records_round_trip_at_the_exact_sizes() {
         let mut bytes = [0u8; 72];
         let length = record.encode(&mut bytes).expect("encode");
         assert_eq!(length, record.encoded_len());
+        assert_eq!(record_len(record.op()), Some(length));
         assert_eq!(CtlRecord::decode(&bytes[..length]), Ok(record));
+    }
+}
+
+#[test]
+fn native_record_admission_is_exact_and_bounded_for_every_selector() {
+    let sizes = [
+        REGISTER_LEN,
+        GRANT_LEN,
+        BEGIN_LEN,
+        FINISH_LEN,
+        READ_RESIDENT_LEN,
+        PAGE_BYTES_LEN,
+        REVOKE_LEN,
+    ];
+    for op in 0..=u16::MAX {
+        let expected = op
+            .checked_sub(CTL_REGISTER)
+            .and_then(|index| sizes.get(usize::from(index)))
+            .copied();
+        assert_eq!(record_len(op), expected);
+        if let Some(size) = record_len(op) {
+            assert!((CTL_HEADER_LEN..=GRANT_LEN).contains(&size));
+        }
     }
 }
 
