@@ -58,6 +58,15 @@ pub const SHELL_ERROR: &[u8] = b"login: unable to start the session shell\n";
 /// init constant must match this path.
 pub const CONSOLE_READY_PATH: &str = "/tmp/console-session-ready";
 
+/// Standard descriptors attached to the authenticated session's controlling PTY.
+///
+/// NetBSD/FreeBSD `login_tty` duplicates the terminal onto all three standard
+/// descriptors. The output relay must see the shell's stdout/stderr prompt in
+/// order to publish the real console-session milestone.
+pub fn session_terminal_fds() -> &'static [i32] {
+    &[0, 1, 2]
+}
+
 /// A console or spawn operation failed; getty only needs success/failure, not a reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionError;

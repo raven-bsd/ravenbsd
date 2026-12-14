@@ -7,6 +7,15 @@ use std::collections::VecDeque;
 
 use super::*;
 
+#[test]
+fn session_prompt_output_reaches_the_observed_controlling_terminal() {
+    assert_eq!(
+        session_terminal_fds(),
+        &[0, 1, 2],
+        "stdin-only PTY wiring leaves the prompt observer blind to stdout/stderr"
+    );
+}
+
 struct MockSession {
     lines: VecDeque<String>,
     logins: VecDeque<Result<i32, SessionError>>,

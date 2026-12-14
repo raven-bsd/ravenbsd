@@ -229,7 +229,7 @@ mod program {
             .unwrap_or_default()
     }
 
-    /// Spawn the session shell with `stdin` installed as child fd 0.
+    /// Spawn the session shell with the controlling terminal on child fds 0, 1 and 2.
     ///
     /// The initfs carries the shell in a boot image; after a root pivot it lives on the
     /// mounted root, so the K176 file-server fallback reads the image and keeps the fd map.
@@ -237,15 +237,18 @@ mod program {
         initfs: &Initfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
-        stdin: Handle,
+        terminal: Handle,
     ) -> Result<Handle, SpawnError> {
-        let meta = [SpawnFd {
-            fd: 0,
-            handle: stdin.0,
-            kind: 2, // OfdKind::Tty: getty hands the session a pty slave
-            status: 2,
-            event: 0,
-        }];
+        let meta: alloc::vec::Vec<SpawnFd> = raven_getty::session_terminal_fds()
+            .iter()
+            .map(|&fd| SpawnFd {
+                fd,
+                handle: terminal.0,
+                kind: 2, // OfdKind::Tty: getty hands the session a pty slave
+                status: 2,
+                event: 0,
+            })
+            .collect();
         spawn_path(initfs, path, options, &meta)
     }
 
@@ -346,9 +349,9 @@ mod program {
 
     /// Copy bytes written to the session pty back to the console.
     ///
-    /// The shell's stdout and stderr are the console, but a program that opens `/dev/tty`
-    /// (OpenDoas) writes its prompt and diagnostics to the session terminal. The pty slave's
-    /// output arrives on the master; getty owns the pair, so it forwards it to the console.
+    /// The shell's stdin/stdout/stderr and `/dev/tty` use the same session terminal.
+    /// Its output arrives on the master; getty forwards it to the console and observes
+    /// the actual shell prompt before publishing readiness.
     /// Publish the console-session milestone once.
     ///
     /// A failed write is not fatal: `svcd` falls back to its bounded deadline and still starts
