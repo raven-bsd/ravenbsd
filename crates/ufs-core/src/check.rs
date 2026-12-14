@@ -2183,6 +2183,32 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         self.write_extent(frag, data)
     }
 
+    /// Directory records occupy 512-byte sectors, not entire filesystem blocks.
+    /// Bound a helper's walk by logical EOF as well as the allocated extent:
+    /// fragment-rounding slack is not directory space and must not be edited.
+    fn directory_block_bytes(
+        &self,
+        inode: &RawInode,
+        lbn: u64,
+        cover: u32,
+    ) -> Result<usize, UfsError> {
+        if !inode.size.is_multiple_of(UFS_DIRBLKSIZ as u64) {
+            return Err(UfsError::Corrupt("directory size"));
+        }
+        let base = lbn
+            .checked_mul(u64::from(self.fs.bsize))
+            .ok_or(UfsError::Corrupt("directory block offset"))?;
+        let remaining = inode
+            .size
+            .checked_sub(base)
+            .ok_or(UfsError::Corrupt("directory block past end"))?;
+        let bytes = remaining.min(u64::from(cover));
+        if bytes == 0 || !bytes.is_multiple_of(UFS_DIRBLKSIZ as u64) {
+            return Err(UfsError::Corrupt("directory block size"));
+        }
+        usize::try_from(bytes).map_err(|_| UfsError::Corrupt("directory block size"))
+    }
+
     fn lookup_entry(&mut self, dir_ino: Ino, name: &[u8]) -> Result<Option<Ino>, UfsError> {
         let inode = self.read_inode(dir_ino)?;
         if inode.file_type() != Some(FileType::Directory) {
@@ -2198,22 +2224,23 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                 continue;
             }
             let data = self.read_extent(frag, cover)?;
-            let base = (lbn * u64::from(self.fs.bsize)) as usize;
-            let block_start = base % self.fs.bsize as usize;
-            let mut off = 0usize;
-            while off < UFS_DIRBLKSIZ {
-                let Ok(Some(entry)) = dir::parse(&data[block_start + off..], UFS_DIRBLKSIZ - off)
-                else {
-                    break;
-                };
-                let next = off + entry.next;
-                if next > UFS_DIRBLKSIZ {
-                    break;
+            let bytes = self.directory_block_bytes(&inode, lbn, cover)?;
+            for block_start in (0..bytes).step_by(UFS_DIRBLKSIZ) {
+                let sector = &data[block_start..block_start + UFS_DIRBLKSIZ];
+                let mut off = 0usize;
+                while off < UFS_DIRBLKSIZ {
+                    let Ok(Some(entry)) = dir::parse(&sector[off..], UFS_DIRBLKSIZ - off) else {
+                        break;
+                    };
+                    let next = off + entry.next;
+                    if next > UFS_DIRBLKSIZ {
+                        break;
+                    }
+                    if entry.ino != 0 && entry.name == name {
+                        return Ok(Some(entry.ino));
+                    }
+                    off = next;
                 }
-                if entry.ino != 0 && entry.name == name {
-                    return Ok(Some(entry.ino));
-                }
-                off = next;
             }
         }
         Ok(None)
@@ -2241,12 +2268,13 @@ impl<'a, D: BlockIo> Checker<'a, D> {
                 continue;
             }
             let mut data = self.read_extent(frag, cover)?;
-            let base = (lbn * u64::from(self.fs.bsize)) as usize;
-            let block_start = base % self.fs.bsize as usize;
-            if insert_into_block(&mut data, block_start, name, target, entry_type, need)? {
-                self.write_extent(frag, &data)?;
-                let _ = dir_ino;
-                return Ok(true);
+            let bytes = self.directory_block_bytes(inode, lbn, cover)?;
+            for block_start in (0..bytes).step_by(UFS_DIRBLKSIZ) {
+                if insert_into_block(&mut data, block_start, name, target, entry_type, need)? {
+                    self.write_extent(frag, &data)?;
+                    let _ = dir_ino;
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -2648,3 +2676,7 @@ mod tests;
 #[cfg(test)]
 #[path = "checker_io_ut.rs"]
 mod io_tests;
+
+#[cfg(test)]
+#[path = "checker_directory_ut.rs"]
+mod directory_boundary_tests;
