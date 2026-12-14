@@ -10,6 +10,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod availability;
+
 /// Default echo count.
 pub const DEFAULT_COUNT: u16 = 4;
 /// Default overall timeout in seconds.

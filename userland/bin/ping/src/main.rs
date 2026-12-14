@@ -19,6 +19,7 @@ mod program {
     use raven_abi::types::Handle;
     use raven_abi::types::clock;
     use raven_http_net::{ResolveError, Resolver, SchemeResolver};
+    use raven_ping::availability::{Endpoint, acquire};
     use raven_ping::{MAX_PAYLOAD, Options};
     use raven_proto_net::socket::{MAX_ICMP_TIMEOUT_MS, Response, SocketRequest};
     use raven_rt::entry;
@@ -50,8 +51,21 @@ mod program {
     }
 
     fn run(options: &Options<'_>) -> Result<bool, String> {
+        let started = now_ms()?;
+        let deadline = started
+            .checked_add(
+                options
+                    .timeout_secs
+                    .checked_mul(1000)
+                    .ok_or("timeout overflow")?,
+            )
+            .ok_or("timeout overflow")?;
         let mut resolver = SchemeResolver::new();
-        let target = match resolver.resolve(options.host, 5000) {
+        let remaining = deadline.saturating_sub(now_ms()?).min(5000);
+        if remaining == 0 {
+            return Err(String::from("timed out before name resolution"));
+        }
+        let target = match resolver.resolve(options.host, remaining as u32) {
             Ok(resolved) => resolved.address.octets(),
             Err(ResolveError::NotFound) => {
                 return Err(alloc::format!(
@@ -73,12 +87,39 @@ mod program {
         let id = echo_id()?;
         let client = Client::new();
         let path = alloc::format!("net:icmp/{address}");
-        let handle = client
-            .open(&path, READ_WRITE)
-            .map_err(|error| error.description().to_string())?;
-        let result = probe(&client, handle, target, id, options);
+        let handle = acquire(
+            &mut NetworkEndpoint {
+                client: &client,
+                path: &path,
+            },
+            started,
+            deadline,
+        )
+        .map_err(|error| error.description().to_string())?;
+        let result = probe(&client, handle, target, id, options, deadline);
         let _ = client.close(handle);
         result
+    }
+
+    struct NetworkEndpoint<'a> {
+        client: &'a Client,
+        path: &'a str,
+    }
+
+    impl Endpoint for NetworkEndpoint<'_> {
+        type Connection = Handle;
+
+        fn open(&mut self) -> Result<Handle, Errno> {
+            self.client.open(self.path, READ_WRITE)
+        }
+
+        fn now_ms(&mut self) -> Result<u64, Errno> {
+            clock_ms()
+        }
+
+        fn wait_ms(&mut self, milliseconds: u64) -> Result<(), Errno> {
+            raven_rt::nanosleep(milliseconds * 1_000_000)
+        }
     }
 
     fn probe(
@@ -87,9 +128,8 @@ mod program {
         target: [u8; 4],
         id: u16,
         options: &Options<'_>,
+        deadline: u64,
     ) -> Result<bool, String> {
-        let started = now_ms()?;
-        let deadline = started.saturating_add(options.timeout_secs.saturating_mul(1000));
         let mut payload = [0u8; MAX_PAYLOAD];
         for (index, byte) in payload.iter_mut().enumerate() {
             *byte = b'a' + (index % 26) as u8;
@@ -274,14 +314,17 @@ mod program {
     }
 
     fn now_ms() -> Result<u64, String> {
-        let stamp = raven_rt::clock_get(clock::MONOTONIC)
-            .map_err(|error| error.description().to_string())?;
-        let seconds = u64::try_from(stamp.tv_sec).map_err(|_| "clock overflow")?;
-        let nanos = u64::try_from(stamp.tv_nsec).map_err(|_| "clock overflow")?;
+        clock_ms().map_err(|error| error.description().to_string())
+    }
+
+    fn clock_ms() -> Result<u64, Errno> {
+        let stamp = raven_rt::clock_get(clock::MONOTONIC)?;
+        let seconds = u64::try_from(stamp.tv_sec).map_err(|_| Errno::EIO)?;
+        let nanos = u64::try_from(stamp.tv_nsec).map_err(|_| Errno::EIO)?;
         seconds
             .checked_mul(1000)
             .and_then(|value| value.checked_add(nanos / 1_000_000))
-            .ok_or_else(|| String::from("clock overflow"))
+            .ok_or(Errno::EIO)
     }
 
     fn sleep_ms(milliseconds: u64) {
