@@ -39,7 +39,6 @@ use alloc_crate::vec::Vec;
 use crate::blockio::BlockIo;
 use crate::dinode::Inode;
 use crate::error::UfsError;
-use crate::fs::Superblock;
 use crate::types::Ino;
 use crate::ufs::Ufs;
 use crate::ufs_bmap::{self, BmapPlan};
@@ -91,14 +90,12 @@ impl<D: BlockIo> Ufs<D> {
         if self.bmap(ip, lbn)?.is_none() {
             return Ok(0);
         }
-        let bsize = u64::from(self.fs.bsize);
-        if lbn < ip.size / bsize {
-            return Ok(self.fs.bsize);
-        }
-        if lbn == ip.size / bsize && !ip.size.is_multiple_of(bsize) {
-            return Ok(fragroundup(&self.fs, (ip.size % bsize) as u32));
-        }
-        Ok(self.fs.bsize)
+        Ok(crate::files::data_block_size(
+            self.fs.bsize,
+            self.fs.fsize,
+            ip.size,
+            lbn,
+        ))
     }
 
     /// Store one inode block after encoding the changed fields.
@@ -207,6 +204,7 @@ impl<D: BlockIo> Ufs<D> {
         data_size: u32,
     ) -> Result<u64, UfsError> {
         let plan = ufs_bmap::plan(lbn, self.fs.nindir())?;
+        let data_size = if lbn >= 12 { self.fs.bsize } else { data_size };
         match plan {
             BmapPlan::Direct(index) => {
                 let existing = *ip
@@ -284,11 +282,6 @@ impl<D: BlockIo> Ufs<D> {
         let pref = self.blkpref(ino, lbn, 0, &[]);
         if pref == 0 { None } else { Some(pref) }
     }
-}
-
-fn fragroundup(fs: &Superblock, value: u32) -> u32 {
-    let mask = fs.fsize - 1;
-    (value + mask) & !mask
 }
 
 fn get_pointer(block: &[u8], index: usize, width: usize) -> Result<u64, UfsError> {

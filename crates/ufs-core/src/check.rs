@@ -132,6 +132,8 @@ pub enum Problem {
     CylinderGroupSummary,
     /// The superblock's aggregate summary counters are wrong.
     SuperblockSummary,
+    /// The superblock's 64-bit block/fragment offset masks are wrong.
+    SuperblockMasks,
     /// The root inode is not a directory.
     RootNotDirectory,
     /// `/lost+found` is missing or is not a directory.
@@ -761,10 +763,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
         if offset >= size {
             return 0;
         }
-        let len = (size - offset).min(u64::from(self.fs.bsize));
-        u32::try_from(len.div_ceil(u64::from(self.fs.fsize)))
-            .unwrap_or(self.fs.frag)
-            .min(self.fs.frag)
+        crate::files::data_block_size(self.fs.bsize, self.fs.fsize, size, lbn) / self.fs.fsize
     }
 
     fn account_block(
@@ -1926,6 +1925,18 @@ impl<'a, D: BlockIo> Checker<'a, D> {
     // --- phase 5 -----------------------------------------------------------
 
     fn rebuild_metadata(&mut self) -> Result<(), UfsError> {
+        // NetBSD fsck_ffs/setup.c requires fs_q[b/f]mask == ~fs_[b/f]mask.
+        // The narrow masks have already been validated by superblock probing.
+        for (offset, mask) in [(1336, self.fs.bmask), (1344, self.fs.fmask)] {
+            let expected = u64::from(!mask as u32);
+            if read_u64_from(&self.fs.raw, offset)? != expected {
+                let finding = self.finding(5, Problem::SuperblockMasks, None, Some(offset as u64));
+                if self.repair {
+                    write_u64_at(&mut self.fs.raw, offset, expected)?;
+                    self.mark_fixed(&finding);
+                }
+            }
+        }
         let mut summaries: Vec<Csum32> = Vec::with_capacity(self.fs.ncg as usize);
         let mut total = Csum::default();
         for cg in 0..self.fs.ncg {

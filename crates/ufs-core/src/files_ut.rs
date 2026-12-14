@@ -149,3 +149,59 @@ fn shrink_leaves_a_zero_tail_that_a_later_grow_does_not_reveal() {
     assert!(data[..keep].iter().all(|byte| *byte == 0x41));
     assert_eq!(data[4200], b'Z');
 }
+
+#[test]
+fn indirect_tail_allocations_follow_netbsd_full_block_rule() {
+    for version in [1, 2] {
+        for fragments in [1, 2, 4, 8] {
+            let mut opts = MkfsOptions::default_ufs2(16 * 1024 * 1024, 1);
+            opts.version = version;
+            opts.fragment_size = opts.block_size / fragments;
+            let mut fs = format(MemDisk(vec![0; opts.size as usize]), &opts).unwrap();
+            let nindir = u64::from(fs.fs.nindir);
+            let baseline = fs.statfs();
+            for (depth, lbn) in [
+                (1, 12),
+                (2, 12 + nindir),
+                (3, 12 + nindir + nindir * nindir),
+            ] {
+                for operation in ["write", "truncate", "fallocate"] {
+                    let ino = create_file(&mut fs);
+                    let start = lbn * 4096;
+                    match operation {
+                        "write" => {
+                            fs.write(ino, start, &[0x6b; 137]).unwrap();
+                        }
+                        "truncate" => fs.truncate(ino, start + 137).unwrap(),
+                        _ => fs.fallocate(ino, start, 137).unwrap(),
+                    }
+                    let inode = fs.load_inode(ino).unwrap();
+                    assert_eq!(
+                        fs.allocated_size(&inode, lbn).unwrap(),
+                        4096,
+                        "UFS{version} frag={fragments} depth={depth} {operation}"
+                    );
+                    assert_eq!(inode.blocks, (depth + 1) * 8);
+                    assert_eq!(
+                        fs.bmap(&inode, lbn).unwrap().unwrap() % u64::from(fragments),
+                        0
+                    );
+                    fs.truncate(ino, start + 17).unwrap();
+                    assert_eq!(fs.getattr(ino).unwrap().blocks, (depth + 1) * 8);
+                    fs.truncate(ino, start + 500).unwrap();
+                    let mut data = [0xff; 500];
+                    assert_eq!(fs.read(ino, start, &mut data).unwrap(), data.len());
+                    let retained = if operation == "write" { 0x6b } else { 0 };
+                    assert!(data[..17].iter().all(|&b| b == retained));
+                    assert!(data[17..].iter().all(|&b| b == 0));
+                    fs.truncate(ino, 0).unwrap();
+                    assert_eq!(fs.getattr(ino).unwrap().blocks, 0);
+                    fs.unlink(fs.root(), b"f").unwrap();
+                    fs.inactive(ino).unwrap();
+                    fs.verify_allocation().unwrap();
+                    assert_eq!(fs.statfs().blocks_free, baseline.blocks_free);
+                }
+            }
+        }
+    }
+}

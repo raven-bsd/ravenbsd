@@ -73,8 +73,7 @@ impl<D: BlockIo> Ufs<D> {
             let bsize = u64::from(self.fs.bsize);
             let old_lbn = (inode.size - 1) / bsize;
             if old_lbn < (end - 1) / bsize {
-                let old_off = inode.size - old_lbn * bsize;
-                let old_alloc = fragroundup(self.fs.fsize, old_off as u32);
+                let old_alloc = data_block_size(self.fs.bsize, self.fs.fsize, inode.size, old_lbn);
                 if old_alloc < self.fs.bsize {
                     let old_size = inode.size;
                     result = self.ensure_block(ino, &mut inode, old_lbn, self.fs.bsize, old_size);
@@ -184,17 +183,13 @@ impl<D: BlockIo> Ufs<D> {
         let mut partial_tops: Vec<(u64, u8, u64)> = Vec::new();
 
         // Trim the tail of the block that contains the new EOF. When the new size falls inside
-        // that block, fragments past the rounded-up size are returned to the free map. A last
-        // block that was full (or made full by a previous grow) shrinks to a fragment.
+        // a direct block, fragments past the rounded-up size are returned to the free map.
+        // Indirect data blocks remain full even when the new EOF lies inside them.
         if size > 0 {
             let last = (size - 1) / bsize;
-            let old_alloc = if last < old_size / bsize {
-                self.fs.bsize
-            } else {
-                fragroundup(self.fs.fsize, (old_size - last * bsize) as u32)
-            };
+            let old_alloc = data_block_size(self.fs.bsize, self.fs.fsize, old_size, last);
             let new_off = size - last * bsize;
-            let new_alloc = fragroundup(self.fs.fsize, new_off as u32);
+            let new_alloc = data_block_size(self.fs.bsize, self.fs.fsize, size, last);
             if (new_alloc < old_alloc || new_off < u64::from(new_alloc))
                 && let Some(addr) = self.bmap(inode, last)?
             {
@@ -324,7 +319,8 @@ impl<D: BlockIo> Ufs<D> {
         while lbn <= last {
             let block_start = lbn.checked_mul(bsize).ok_or(UfsError::Invalid)?;
             let block_end = block_start.saturating_add(bsize).min(end);
-            let desired = fragroundup(self.fs.fsize, (block_end - block_start) as u32);
+            let desired =
+                data_block_size(self.fs.bsize, self.fs.fsize, inode.size.max(block_end), lbn);
             if self.allocated_size(&inode, lbn)? < desired {
                 // Preserve every byte before the old EOF; the rest of the block stays zero.
                 let zero_from = old_size.max(block_start);
@@ -418,12 +414,7 @@ impl<D: BlockIo> Ufs<D> {
             // Every block before the final one is a full allocation; the block that holds the
             // last byte of the file is allocated to cover the final size, so overwriting a
             // partial tail does not grow it.
-            let last_lbn = (final_size - 1) / bsize;
-            let desired = if lbn < last_lbn {
-                self.fs.bsize
-            } else {
-                fragroundup(self.fs.fsize, (final_size - lbn * bsize) as u32)
-            };
+            let desired = data_block_size(self.fs.bsize, self.fs.fsize, final_size, lbn);
             let (addr, mut buffer) = if existing == 0 {
                 let addr = self.bmap_alloc(ino, inode, lbn, desired)?;
                 (addr, vec![0u8; desired as usize])
@@ -574,6 +565,7 @@ impl<D: BlockIo> Ufs<D> {
         desired: u32,
         zero_from: u64,
     ) -> Result<(), UfsError> {
+        let desired = if lbn >= 12 { self.fs.bsize } else { desired };
         let existing = self.allocated_size(inode, lbn)?;
         if existing >= desired {
             return Ok(());
@@ -595,14 +587,12 @@ impl<D: BlockIo> Ufs<D> {
         }
         let bsize = u64::from(self.fs.bsize);
         let new_lbn = (size - 1) / bsize;
-        let new_off = size - new_lbn * bsize;
-        let new_alloc = fragroundup(self.fs.fsize, new_off as u32);
+        let new_alloc = data_block_size(self.fs.bsize, self.fs.fsize, size, new_lbn);
         if inode.size > 0 {
             let old_size = inode.size;
             let old_lbn = (old_size - 1) / bsize;
             if old_lbn < new_lbn {
-                let old_off = old_size - old_lbn * bsize;
-                let old_alloc = fragroundup(self.fs.fsize, old_off as u32);
+                let old_alloc = data_block_size(self.fs.bsize, self.fs.fsize, old_size, old_lbn);
                 if old_alloc < self.fs.bsize {
                     self.ensure_block(ino, inode, old_lbn, self.fs.bsize, old_size)?;
                 }
@@ -770,9 +760,10 @@ fn fragroundup(fsize: u32, value: u32) -> u32 {
     (value + mask) & !mask
 }
 
-fn data_block_size(bsize: u32, fsize: u32, old_size: u64, lbn: u64) -> u32 {
+pub(crate) fn data_block_size(bsize: u32, fsize: u32, old_size: u64, lbn: u64) -> u32 {
     let block = u64::from(bsize);
-    if lbn < old_size / block {
+    // NetBSD ffs_sblksize: only the twelve direct pointers can own fragments.
+    if lbn >= 12 || lbn < old_size / block {
         bsize
     } else if lbn == old_size / block && !old_size.is_multiple_of(block) {
         fragroundup(fsize, (old_size % block) as u32)

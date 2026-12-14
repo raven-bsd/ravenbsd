@@ -118,6 +118,43 @@ fn geometry_fields_are_internally_consistent() {
     );
 }
 
+#[test]
+fn wide_offset_masks_match_netbsd_in_primary_and_backup_superblocks() {
+    for version in [1, 2] {
+        for block_size in [4096, 8192] {
+            for fragments in [1, 2, 4, 8] {
+                let mut opts = options(16 * MIB, version);
+                opts.block_size = block_size;
+                opts.fragment_size = block_size / fragments;
+                opts.bytes_per_inode = 4096.max(opts.fragment_size);
+                let disk = format(VecDisk::new(vec![0; opts.size as usize]), &opts)
+                    .expect("format")
+                    .unmount()
+                    .expect("unmount");
+                let data = &disk.data;
+                let fpg = read_u32(data, 8192 + 188) as usize;
+                let sblkno = read_u32(data, 8192 + 8) as usize;
+                let ncg = read_u32(data, 8192 + 44);
+                let locations = core::iter::once(8192).chain(
+                    (0..ncg).map(|cg| (cg as usize * fpg + sblkno) * opts.fragment_size as usize),
+                );
+                for base in locations {
+                    for (field, size) in [(1336, block_size), (1344, opts.fragment_size)] {
+                        let actual = u64::from_le_bytes(
+                            data[base + field..base + field + 8].try_into().unwrap(),
+                        );
+                        assert_eq!(
+                            actual,
+                            u64::from(size - 1),
+                            "UFS{version} block={block_size} frag={fragments} superblock={base} field={field}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn golden(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/ufs-vectors/golden")

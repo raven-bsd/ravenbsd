@@ -120,6 +120,11 @@ fn clean_matrix(level: u8) {
             for frag in [1, 2, 4, 8] {
                 let (mut disk, file, neighbor, offset, blocks) =
                     sparse_image(version, bsize, frag, level, false, false);
+                assert_eq!(
+                    blocks,
+                    (u64::from(level) + 1) * u64::from(bsize / 512),
+                    "each indirect level and its data tail own a full block"
+                );
                 let before = disk.bytes.clone();
                 let writes = disk.writes;
                 let report = check(&mut disk, Mode::ReadOnly).unwrap();
@@ -235,7 +240,8 @@ fn invalid_skipped_subtree_does_not_shift_the_valid_tail_scan() {
         checker.walk_indirect(&mut walk, 2, root, needed).unwrap();
         assert!(walk.clear, "invalid subtree was not reported");
         assert_eq!(walk.next_lbn, start + needed);
-        assert_eq!(walk.expected, 2 * u64::from(checker.fs.frag) + 1);
+        // Two metadata levels and the indirect data tail all own full blocks.
+        assert_eq!(walk.expected, 3 * u64::from(checker.fs.frag));
     }
 }
 
@@ -258,7 +264,9 @@ fn invalid_skipped_subtree_release_preserves_neighbor_ownership() {
                 checker.reserve_block(block + u64::from(part));
             }
         }
-        checker.reserve_block(tail);
+        for part in 0..checker.fs.frag {
+            checker.reserve_block(tail + u64::from(part));
+        }
         checker.release_extent(root, checker.fs.frag);
         let mut next = root_start(&checker.fs, 2);
         checker

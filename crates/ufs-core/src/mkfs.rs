@@ -645,8 +645,8 @@ fn write_superblock(geom: &Geometry, opts: &MkfsOptions<'_>, cs: &[Csum32]) -> V
     write_i32(&mut raw, 1320, if geom.ufs2 { 120 } else { 60 });
     write_i32(&mut raw, 1324, FS_44INODEFMT);
     write_u64(&mut raw, 1328, geom.maxfilesize);
-    write_u64(&mut raw, 1336, !(u64::from(geom.bsize) - 1));
-    write_u64(&mut raw, 1344, !(u64::from(geom.fsize) - 1));
+    write_u64(&mut raw, 1336, u64::from(geom.bsize) - 1);
+    write_u64(&mut raw, 1344, u64::from(geom.fsize) - 1);
     write_i32(&mut raw, 1352, 0);
     write_i32(&mut raw, 1356, if geom.ufs2 { 0 } else { 1 });
     write_i32(&mut raw, 1360, if geom.ufs2 { 0 } else { 1 });
