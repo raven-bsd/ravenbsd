@@ -29,56 +29,76 @@ fn namespace_controls_and_malformed_requests_keep_their_own_routing() {
     assert_eq!(is_control_call(b"bad"), Err(Errno::EPROTO));
 }
 
-fn table() -> MountTable {
+fn table() -> (MountTable, [MountId; 3]) {
     let mut table = MountTable::new();
-    table.mount("/", "initfs:").unwrap();
-    table.mount("/tmp", "ramfs:").unwrap();
-    table.mount("/tmp/nested", "nested:").unwrap();
-    table
+    let root = table.mount("/", "initfs:").unwrap();
+    let tmp = table.mount("/tmp", "ramfs:").unwrap();
+    let nested = table.mount("/tmp/nested", "nested:").unwrap();
+    (table, [root, tmp, nested])
 }
 
 #[test]
 fn root_mount_strips_the_leading_slash() {
-    let table = table();
+    let (table, [root, _, _]) = table();
     assert_eq!(
         mount_suffix(&table, b"/usr/bin"),
-        Ok((1, b"usr/bin".to_vec()))
+        Ok((root, b"usr/bin".to_vec()))
     );
 }
 
 #[test]
 fn mount_point_has_an_empty_suffix() {
-    let table = table();
-    assert_eq!(mount_suffix(&table, b"/tmp"), Ok((2, Vec::new())));
-    assert_eq!(mount_suffix(&table, b"/"), Ok((1, Vec::new())));
+    let (table, [root, tmp, _]) = table();
+    assert_eq!(mount_suffix(&table, b"/tmp"), Ok((tmp, Vec::new())));
+    assert_eq!(mount_suffix(&table, b"/"), Ok((root, Vec::new())));
 }
 
 #[test]
 fn the_longest_mount_prefix_wins() {
-    let table = table();
+    let (table, [_, tmp, nested]) = table();
     assert_eq!(
         mount_suffix(&table, b"/tmp/nested/file"),
-        Ok((3, b"file".to_vec()))
+        Ok((nested, b"file".to_vec()))
     );
     assert_eq!(
         mount_suffix(&table, b"/tmp/file"),
-        Ok((2, b"file".to_vec()))
+        Ok((tmp, b"file".to_vec()))
     );
 }
 
 #[test]
 fn a_component_prefix_of_a_mount_name_is_not_a_mount() {
-    let table = table();
-    assert_eq!(mount_suffix(&table, b"/tmpx"), Ok((1, b"tmpx".to_vec())));
+    let (table, [root, _, _]) = table();
+    assert_eq!(mount_suffix(&table, b"/tmpx"), Ok((root, b"tmpx".to_vec())));
 }
 
 #[test]
 fn non_utf8_suffix_bytes_are_preserved() {
-    let table = table();
+    let (table, [_, tmp, _]) = table();
     assert_eq!(
         mount_suffix(&table, b"/tmp/\xff\xfe"),
-        Ok((2, b"\xff\xfe".to_vec()))
+        Ok((tmp, b"\xff\xfe".to_vec()))
     );
+}
+
+#[test]
+fn independently_created_tables_route_with_their_own_issued_ids() {
+    let (first, first_ids) = table();
+    let (second, second_ids) = table();
+    for (index, path) in [b"/".as_slice(), b"/tmp", b"/tmp/nested"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_ne!(first_ids[index], second_ids[index]);
+        assert_eq!(
+            mount_suffix(&first, path),
+            Ok((first_ids[index], Vec::new()))
+        );
+        assert_eq!(
+            mount_suffix(&second, path),
+            Ok((second_ids[index], Vec::new()))
+        );
+    }
 }
 
 #[test]
