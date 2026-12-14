@@ -11,9 +11,10 @@
 //! framing (`INFO`, `READ`, `WRITE`, `FLUSH`).
 //!
 //! One split request queue of at most eight entries lives in the DMA buffer; a request is the
-//! bounded chain header -> optional data -> status. The data window is 32 KiB, so a 128-sector
-//! protocol request is split into two chunks; every index and length is checked before a
-//! descriptor is published. Completion is interrupt-driven with a bounded wait; a timeout resets
+//! bounded chain header -> optional data -> status. The data window is 65,024 bytes, so a
+//! 128-sector protocol request is split into 127+1 sectors; every index and length is checked
+//! before a descriptor is published. MSI-X completion wakes an IRQ wait, with a bounded timer
+//! recheck for lost interrupts; legacy completion retains bounded polling. A timeout resets
 //! the device and returns `EIO`.
 //!
 //! With the `test` argument the driver also runs the qtest pattern self-test: cycle 1 writes,
@@ -42,7 +43,7 @@ mod program {
 
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
-    use raven_driver::{AccessError, Capability, DmaRegion, MmioRegion};
+    use raven_driver::{AccessError, Capability, DmaRegion, Irq, MmioRegion};
     use raven_proto_block::{
         BlockInfo, INFO_LEN, Op as WireOp, REPLY_HEADER_LEN, Request as WireRequest, SECTOR_SIZE,
         encode_reply, write_reply_header,
@@ -57,11 +58,12 @@ mod program {
     };
     use virtio_blk::{
         BLK_F_FLUSH, BLK_F_RO, BLK_S_OK, BLK_S_UNSUPP, BLK_T_FLUSH, BLK_T_IN, BLK_T_OUT,
-        CAP_COMMON_CFG, CAP_DEVICE_CFG, CAP_ISR_CFG, CAP_NOTIFY_CFG, CHUNK_SECTORS, Completion,
-        DESC_F_NEXT, DESC_F_WRITE, Descriptor, F_VERSION_1, Features, Hasher, MAX_SECTORS,
-        RequestError, RingLayout, STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_DRIVER_OK,
-        STATUS_FEATURES_OK, completion, decode_used, encode_descriptor, encode_request,
-        fill_pattern, marker_decode, marker_encode, queue_size, validate_request, verify_pattern,
+        CAP_COMMON_CFG, CAP_DEVICE_CFG, CAP_ISR_CFG, CAP_NOTIFY_CFG, CHUNK_SECTORS,
+        COMPLETION_TIMEOUT_NS, Completion, CompletionAction, DESC_F_NEXT, DESC_F_WRITE, Descriptor,
+        F_VERSION_1, Features, Hasher, MAX_SECTORS, RequestError, RingLayout, STATUS_ACKNOWLEDGE,
+        STATUS_DRIVER, STATUS_DRIVER_OK, STATUS_FEATURES_OK, completion, completion_action,
+        decode_used, encode_descriptor, encode_request, fill_pattern, marker_decode, marker_encode,
+        queue_size, validate_request, verify_pattern,
     };
 
     entry!(main);
@@ -83,8 +85,6 @@ mod program {
     const STATUS_OFFSET: usize = 0x0110;
     const DATA_OFFSET: usize = 0x0200;
     const CHUNK_BYTES: usize = (CHUNK_SECTORS as usize) * (SECTOR_SIZE as usize);
-    /// Completion poll bound: 2000 × 1 ms = 2 s, matching the previous completion budget.
-    const POLL_LIMIT: u32 = 2000;
     /// One-time completion-poll trace (K427 measurement).
     static POLL_TRACED: AtomicBool = AtomicBool::new(false);
     /// One-time recovery trace: proves a lost completion was recovered, not fatal.
@@ -237,12 +237,10 @@ mod program {
         // programmed table entry still raises it on every completion, which floods the kernel
         // with `unclaimed vector` and can hand the vector to another device.
         //
-        // Vector lifecycle rule: devd creates and claims the vector, the device raises one
-        // message per completion, this queue acknowledges by draining the used ring while it
-        // polls, and the handle is closed only when the MSI-X table itself is released. No
-        // acknowledgement may follow the close; the MSI-X vector therefore stays owned for the
-        // driver's lifetime and the kernel EOIs any in-flight completion. Close only the legacy
-        // line.
+        // devd claims the vector for the driver's lifetime. MSI-X wakes the completion wait;
+        // the acquire-read used ring, not an IRQ count, proves completion. The kernel EOIs
+        // deliveries. IRQ_ACK is only issued after reset quiesces the device, never after
+        // the handle is closed. Close only the shared legacy line here.
         if msix.is_none() {
             let _ = raven_rt::handle_close(IRQ_HANDLE);
         }
@@ -820,6 +818,11 @@ mod program {
                 }
                 raven_rt::yield_now();
             }
+            if self.msix_vector != 0xFFFF {
+                // IRQ_ACK is a source-quiesce barrier for MSI-X, not a per-I/O EOI.
+                // The device is reset before declaring that the owned source is quiet.
+                Irq::new(IRQ_HANDLE).ack().map_err(describe)?;
+            }
             Ok(())
         }
 
@@ -880,6 +883,7 @@ mod program {
             if !buffer.len().is_multiple_of(SECTOR_SIZE as usize) || buffer.len() > CHUNK_BYTES {
                 return Err(Errno::EINVAL);
             }
+            let deadline = monotonic_ns()?.saturating_add(COMPLETION_TIMEOUT_NS);
             if op == BLK_T_OUT && !buffer.is_empty() {
                 self.load_data(buffer)?;
             }
@@ -935,25 +939,40 @@ mod program {
             self.notify(0)?;
 
             let mut polls = 0u32;
+            let mut irq_wakes = 0usize;
             loop {
                 self.dma.acquire();
                 let used = self
                     .dma
                     .read_u16(self.layout.used_idx())
                     .map_err(device_errno)?;
-                match completion(used, self.used_seq) {
-                    Completion::Pending => {}
-                    Completion::Complete => break,
-                    Completion::Malformed => return self.fail(),
+                let now = match monotonic_ns() {
+                    Ok(now) => now,
+                    Err(_) => return self.fail(),
+                };
+                match completion_action(
+                    used,
+                    self.used_seq,
+                    self.msix_vector != 0xFFFF,
+                    now,
+                    deadline,
+                ) {
+                    CompletionAction::Complete => break,
+                    CompletionAction::Malformed | CompletionAction::Timeout => return self.fail(),
+                    CompletionAction::Interrupt(ns) => match Irq::new(IRQ_HANDLE).wait(ns) {
+                        Ok(count) => irq_wakes = irq_wakes.saturating_add(count),
+                        Err(Errno::EINTR) => {}
+                        Err(_) => return self.fail(),
+                    },
+                    CompletionAction::Sleep(ns) => match raven_rt::nanosleep(ns) {
+                        Ok(()) | Err(Errno::EINTR) => {}
+                        Err(_) => return self.fail(),
+                    },
                 }
                 polls = polls.saturating_add(1);
-                if polls > POLL_LIMIT {
-                    return self.fail();
-                }
-                let _ = raven_rt::nanosleep(1_000_000);
             }
             if !POLL_TRACED.swap(true, Ordering::AcqRel) {
-                raven_rt::println!("virtio-blk: completion polled={polls}");
+                raven_rt::println!("virtio-blk: completion polled={polls} irq={irq_wakes}");
             }
 
             self.dma.acquire();
@@ -1045,6 +1064,19 @@ mod program {
             let mut empty = [];
             self.run_request(BLK_T_FLUSH, 0, &mut empty)
         }
+    }
+
+    fn monotonic_ns() -> Result<u64, Errno> {
+        let time = raven_rt::clock_get(raven_abi::types::clock::MONOTONIC)?;
+        let seconds = u64::try_from(time.tv_sec).map_err(|_| Errno::EIO)?;
+        let nanos = u64::try_from(time.tv_nsec).map_err(|_| Errno::EIO)?;
+        if nanos >= 1_000_000_000 {
+            return Err(Errno::EIO);
+        }
+        seconds
+            .checked_mul(1_000_000_000)
+            .and_then(|seconds| seconds.checked_add(nanos))
+            .ok_or(Errno::EIO)
     }
 
     fn device_errno(_error: AccessError) -> Errno {

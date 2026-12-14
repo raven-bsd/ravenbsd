@@ -280,6 +280,55 @@ pub fn completion(used: u16, expected: u16) -> Completion {
     }
 }
 
+/// Maximum elapsed wait for one hardware completion, before queue recovery.
+pub const COMPLETION_TIMEOUT_NS: u64 = 2_000_000_000;
+/// Recheck the ring even if an interrupt is lost; also the legacy polling interval.
+pub const COMPLETION_RECHECK_NS: u64 = 1_000_000;
+
+/// Next step for the one-outstanding-request completion loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionAction {
+    /// The used index advanced exactly once; validate the descriptor and status.
+    Complete,
+    /// The ring advanced incorrectly; reset/recover rather than accepting data.
+    Malformed,
+    /// The original completion deadline has expired without ring progress.
+    Timeout,
+    /// Wait on the owned MSI-X handle, with a bounded lost-interrupt recheck.
+    Interrupt(u64),
+    /// No usable dedicated IRQ: retain bounded legacy polling.
+    Sleep(u64),
+}
+
+/// Plan a completion wait without treating an interrupt as proof of I/O completion.
+///
+/// The caller acquire-reads the used ring before every decision, including after
+/// an interrupt, timeout or spurious wake. `deadline_ns` belongs to the request,
+/// not the wakeup: repeated/spurious interrupts must not extend it.
+pub fn completion_action(
+    used: u16,
+    expected: u16,
+    has_irq: bool,
+    now_ns: u64,
+    deadline_ns: u64,
+) -> CompletionAction {
+    match completion(used, expected) {
+        Completion::Complete => return CompletionAction::Complete,
+        Completion::Malformed => return CompletionAction::Malformed,
+        Completion::Pending => {}
+    }
+    let remaining = deadline_ns.saturating_sub(now_ns);
+    if remaining == 0 {
+        return CompletionAction::Timeout;
+    }
+    let interval = remaining.min(COMPLETION_RECHECK_NS);
+    if has_irq {
+        CompletionAction::Interrupt(interval)
+    } else {
+        CompletionAction::Sleep(interval)
+    }
+}
+
 /// Choose the queue size the driver programs: the largest power of two up to 8 that the device
 /// offers.
 pub fn queue_size(device_max: u16) -> Option<u16> {
@@ -473,3 +522,7 @@ fn align_up(value: usize, alignment: usize) -> usize {
 #[cfg(test)]
 #[path = "lib_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "completion_wait_ut.rs"]
+mod completion_wait_tests;
