@@ -618,6 +618,11 @@ pub fn symlink(
             }
             ufs.unlink(parent, name.as_bytes())
                 .map_err(|error| format!("unlink {path}: {error}"))?;
+            // This offline updater owns no open file descriptions. Dropping
+            // the name also drops our last live reference; linked hardlinks
+            // are retained by inactive's link-count check.
+            ufs.inactive(existing)
+                .map_err(|error| format!("reclaim replaced {path}: {error}"))?;
         }
         Err(UfsError::NotFound) => {}
         Err(error) => return Err(format!("lookup {path}: {error}")),
@@ -655,14 +660,18 @@ fn remove_entry<D: BlockIo>(
         .getattr(ino)
         .map_err(|error| format!("stat {path}: {error}"))?;
     if attr.kind != FileType::Directory {
+        ufs.unlink(parent, name)
+            .map_err(|error| format!("unlink {path}: {error}"))?;
         return ufs
-            .unlink(parent, name)
-            .map_err(|error| format!("unlink {path}: {error}"));
+            .inactive(ino)
+            .map_err(|error| format!("reclaim {path}: {error}"));
     }
     if !recursive {
+        ufs.rmdir(parent, name)
+            .map_err(|error| format!("rmdir {path}: {error}"))?;
         return ufs
-            .rmdir(parent, name)
-            .map_err(|error| format!("rmdir {path}: {error}"));
+            .inactive(ino)
+            .map_err(|error| format!("reclaim {path}: {error}"));
     }
     let mut children = Vec::new();
     ufs.readdir(ino, 0, &mut |entry, _| {
@@ -679,7 +688,9 @@ fn remove_entry<D: BlockIo>(
         remove_entry(ufs, ino, &child, &child_path, true)?;
     }
     ufs.rmdir(parent, name)
-        .map_err(|error| format!("rmdir {path}: {error}"))
+        .map_err(|error| format!("rmdir {path}: {error}"))?;
+    ufs.inactive(ino)
+        .map_err(|error| format!("reclaim {path}: {error}"))
 }
 
 /// Remove a file, symlink or empty directory; `recursive` removes a directory tree.

@@ -378,3 +378,88 @@ fn host_mode_is_preserved_without_an_override() {
     put(&source, &host, "/mode.txt", &PutOptions::default()).expect("put mode");
     assert_eq!(stat(&source, "/mode.txt").expect("stat").mode, 0o640);
 }
+
+#[test]
+fn updater_last_references_are_reclaimed_without_freeing_live_hardlinks() {
+    for (version, journaled) in [1, 2]
+        .into_iter()
+        .flat_map(|v| [false, true].map(|j| (v, j)))
+    {
+        let dir = TempDir::new("last-reference");
+        let path = dir.join("root.ufs");
+        let opts = MkfsOptions {
+            size: 17 * 1024 * 1024,
+            version,
+            block_size: 4096,
+            fragment_size: 512,
+            bytes_per_inode: 4096,
+            minfree: 5,
+            label: "host-inactive",
+            timestamp: 0,
+        };
+        if journaled {
+            ufs_mkfs::format_journaled_image(&path, &opts, None, 1024 * 1024).unwrap();
+        } else {
+            ufs_mkfs::format_image(&path, &opts, None).unwrap();
+        }
+        let source = image(&path);
+        let baseline = mount_read_only(&source).unwrap().statfs();
+        mkdir(&source, "/empty", &MkdirOptions::default()).unwrap();
+        remove(&source, "/empty", false).unwrap();
+        let payload = vec![0x71; 8193];
+        let host = dir.join("payload");
+        fs::write(&host, &payload).unwrap();
+        put(&source, &host, "/work/data", &PutOptions::default()).unwrap();
+        mkdir(&source, "/work/empty", &MkdirOptions::default()).unwrap();
+        let mut ufs = mount_writable(&source).unwrap();
+        let root = ufs.root();
+        let work = ufs.lookup(root, b"work").unwrap();
+        let data = ufs.lookup(work, b"data").unwrap();
+        ufs.link(root, b"survivor", data).unwrap();
+        ufs.unmount().unwrap();
+        remove(&source, "/work/data", false).unwrap();
+        assert_eq!(cat(&source, "/survivor").unwrap(), payload);
+        assert_eq!(stat(&source, "/survivor").unwrap().nlink, 1);
+        let mut ufs = mount_writable(&source).unwrap();
+        let root = ufs.root();
+        let work = ufs.lookup(root, b"work").unwrap();
+        let data = ufs.lookup(root, b"survivor").unwrap();
+        ufs.link(work, b"alias", data).unwrap();
+        ufs.unmount().unwrap();
+        symlink(
+            &source,
+            "/survivor",
+            "/work/alias",
+            &SymlinkOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(stat(&source, "/survivor").unwrap().nlink, 1);
+        let slow_target = format!("/{}", "x".repeat(256));
+        symlink(
+            &source,
+            &slow_target,
+            "/work/link",
+            &SymlinkOptions::default(),
+        )
+        .unwrap();
+        symlink(
+            &source,
+            "/survivor",
+            "/work/link",
+            &SymlinkOptions::default(),
+        )
+        .unwrap();
+        remove(&source, "/work", true).unwrap();
+        assert_eq!(cat(&source, "/survivor").unwrap(), payload);
+        remove(&source, "/survivor", false).unwrap();
+        let report = fsck(&source).unwrap();
+        assert!(
+            report.clean_after,
+            "UFS{version} journal={journaled}: {:?}",
+            report.findings
+        );
+        let after = mount_read_only(&source).unwrap().statfs();
+        assert_eq!(after.blocks_free, baseline.blocks_free);
+        assert_eq!(after.files_free, baseline.files_free);
+    }
+}
