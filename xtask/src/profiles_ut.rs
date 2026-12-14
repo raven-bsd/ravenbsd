@@ -329,6 +329,27 @@ fn the_release_profile_enables_release() {
     assert!(!Profile::load(root, "shell").unwrap().initfs.release);
 }
 
+#[test]
+fn release_runtime_is_not_staged_twice() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profile = Profile::load(root, "release").unwrap();
+    assert!(profile.initfs.dynamic);
+    for (path, _) in crate::initfs::dynamic_stage_files(crate::build::Arch::X86_64, true) {
+        assert!(
+            !profile.initfs.files.iter().any(|file| file.path == path),
+            "{path} is already staged by the dynamic initfs builder"
+        );
+    }
+}
+
+#[test]
+fn vfsd_probe_profile_keeps_its_static_fixture_contract() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    assert!(!Profile::load(root, "vfsd-test").unwrap().initfs.dynamic);
+    assert!(Profile::load(root, "release").unwrap().initfs.dynamic);
+    assert!(Profile::load(root, "0.1.0-ufs").unwrap().initfs.dynamic);
+}
+
 fn resident_service(tree: &Tree, name: &str, body: &str) {
     tree.write(
         &format!("etc/services.d/{name}.toml"),

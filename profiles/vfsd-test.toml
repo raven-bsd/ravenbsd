@@ -8,6 +8,11 @@ name = "vfsd-test"
 
 extends = "shell"
 
+[initfs]
+# The one-shot probe/slow-provider fixture is statically linked by its build
+# script. Keep this synthetic regression distinct from dynamic release images.
+dynamic_override = false
+
 [boot]
 cmdline = "console=ttyS0 loglevel=info"
 log_level = "info"
