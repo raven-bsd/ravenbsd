@@ -347,7 +347,9 @@ fn real_fts_walk_matches_the_expected_sequence() {
         AT_FDCWD,
         &[root.to_str().unwrap().as_bytes()],
         raven_libc_fts::FTS_PHYSICAL,
-        None,
+        // A fixed sibling sequence requires a comparator. Native getdents
+        // order differs between tmpfs and disk filesystems.
+        Some(Box::new(|left, right| left.name.cmp(&right.name) as i32)),
     )
     .unwrap();
     let nodes = collect(&mut fts, &mut sys);
@@ -366,6 +368,21 @@ fn real_fts_walk_matches_the_expected_sequence() {
     );
     assert_eq!(nodes[0].2, 0);
     assert_eq!(nodes[3].2, 2);
+    let relative: Vec<&[u8]> = nodes
+        .iter()
+        .map(|(_, path, _)| {
+            path.strip_prefix(root.to_str().unwrap().as_bytes())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        relative,
+        vec![b"".as_slice(), b"/a", b"/sub", b"/sub/x", b"/sub", b""]
+    );
+    assert_eq!(
+        nodes.iter().map(|(_, _, level)| *level).collect::<Vec<_>>(),
+        [0, 1, 1, 2, 1, 0]
+    );
 }
 
 #[test]
