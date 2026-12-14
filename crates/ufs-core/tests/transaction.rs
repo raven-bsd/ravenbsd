@@ -427,8 +427,8 @@ fn superblock_location(image: &[u8]) -> usize {
 }
 
 /// Build a journaled image whose recorded log is four 512-byte sectors. The formatter reserves
-/// the log area; only the recorded size is reduced and the stale 1 MiB header is cleared, so the
-/// mount uses a real but tiny WAPBL geometry. The resize's first metadata write then cannot stage
+/// the log area; reduce both the recorded size and the empty headers' circular extent, so the
+/// mount uses a valid but tiny WAPBL geometry. The resize's first metadata write then cannot stage
 /// the sync summary and must refuse the whole operation before touching the filesystem.
 fn tiny_journal_base(old_size: u64) -> (Vec<u8>, Ino) {
     let total = 17 * MIB;
@@ -446,7 +446,14 @@ fn tiny_journal_base(old_size: u64) -> (Vec<u8>, Ino) {
     let count = sblockloc + JOURNAL_BLOCK_COUNT_FIELD;
     image[count..count + 8].copy_from_slice(&TINY_JOURNAL_SECTORS.to_le_bytes());
     let journal_start = (total - MIB) as usize;
-    image[journal_start..journal_start + 1024].fill(0);
+    for slot in [0, 512] {
+        let header = journal_start + slot;
+        // NetBSD's zero checksum is valid. Keep magic, version, generation,
+        // empty pointers and sector shifts; only the declared extent changes.
+        image[header + 8..header + 12].fill(0);
+        image[header + 72..header + 80]
+            .copy_from_slice(&(TINY_JOURNAL_SECTORS * 512 - 1024).to_le_bytes());
+    }
     (image, file)
 }
 
