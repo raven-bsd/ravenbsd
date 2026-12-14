@@ -38,7 +38,7 @@
 //! commit headers, followed by a circular record region.  Records are a
 //! 512-byte header plus (for `BLOCKS`) the block data.  A commit header stores
 //! the generation, head and tail offsets; replay applies the newest copy of
-//! every logged block, then the log is reset.
+//! every logged block, retaining orphan records until journaled cleanup commits.
 //!
 //! NetBSD currently writes zero in `wc_checksum` and does not verify it.  This
 //! implementation uses the same field for an FNV-1a checksum of the record
@@ -104,6 +104,7 @@ pub(crate) struct Journal {
 impl Journal {
     /// Locate the journal described by the superblock.
     pub(crate) fn from_super(fs: &Superblock, device_size: u64) -> Result<Option<Self>, UfsError> {
+        fs.validate_journal_metadata()?;
         if !fs.has_journal() {
             return Ok(None);
         }

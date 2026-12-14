@@ -50,6 +50,10 @@ mod ufs_lookup;
 mod ufs_readwrite;
 pub(crate) mod wapbl;
 
+#[cfg(test)]
+#[path = "journal_policy_ut.rs"]
+mod journal_policy_tests;
+
 pub use blockio::BlockIo;
 pub use error::{IoError, UfsError};
 pub use types::{Attr, DirEntry, FileType, Ino, MountOptions, SetAttr, StatFs, Timespec};

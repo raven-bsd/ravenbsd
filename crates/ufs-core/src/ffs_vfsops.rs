@@ -213,6 +213,7 @@ pub(crate) fn validate(fs: &Superblock, device_size: u64) -> Result<(), UfsError
         ));
     }
     validate_csum(fs, cg_blocks)?;
+    fs.validate_journal_metadata()?;
     Ok(())
 }
 

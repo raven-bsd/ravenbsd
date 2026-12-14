@@ -175,7 +175,7 @@ license = "BSD-3-Clause"
 tier = "A"
 copied = "2026-11-10"
 modified = true
-notes = "Superblock constants and cylinder-group arithmetic ported to Rust; struct fs field decode uses explicit little-endian reads, kernel pointer fields dropped."
+notes = "Superblock constants and cylinder-group arithmetic ported to Rust; struct fs field decode uses explicit little-endian reads, kernel pointer fields dropped. UFS-0.1.0-READINESS journal feature validation follows the existing WAPBL port group's pinned ufs_wapbl.h version/location/CREATE_LOG/CLEAR_LOG definitions and ffs_wapbl.c start/log-position dispatch. Raven does not provide mount-time log creation/removal or forced bypass: unknown versions/locations, incomplete active descriptions and nonzero management flags are terminal Unsupported before any writable access. Existing supported logs and ordinary nonjournaled images remain usable."
 
 [[import]]
 path = "crates/ufs-core/src/dinode.rs"
@@ -219,7 +219,7 @@ license = "BSD-3-Clause"
 tier = "A"
 copied = "2026-11-10"
 modified = true
-notes = "Superblock probe order, ffs_superblock_validate checks and ffs_statvfs counters ported; kernel mount/WAPBL glue removed."
+notes = "Superblock probe order, ffs_superblock_validate checks and ffs_statvfs counters ported; kernel mount/WAPBL glue removed. UFS-0.1.0-READINESS ports the ffs_mountfs feature-refusal boundary (FS_DOWAPBL requires supported replay, absent MNT_FORCE): validate journal features after geometry but before returning a recognized candidate. Unsupported stays terminal rather than falling through to an older candidate; Raven has no forced mount bypass."
 
 [[import]]
 path = "crates/ufs-core/src/ufs_bmap.rs"

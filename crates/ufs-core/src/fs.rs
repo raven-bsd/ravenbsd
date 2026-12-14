@@ -366,6 +366,38 @@ impl Superblock {
             && self.journal_location != UFS_WAPBL_JOURNALLOC_NONE
     }
 
+    /// Validate declared journal features before treating an image as unjournaled.
+    ///
+    /// NetBSD's log-position/start paths interpret the version, location and
+    /// CREATE/CLEAR flags together. Raven only opens existing supported logs:
+    /// log creation is explicit at format time, never an implicit mount repair.
+    /// Unsupported is terminal during probing, so an older superblock candidate
+    /// cannot silently bypass a journal obligation in a recognized filesystem.
+    pub(crate) fn validate_journal_metadata(&self) -> Result<(), UfsError> {
+        if self.journal_flags != 0 {
+            return Err(UfsError::Unsupported("WAPBL management flags"));
+        }
+        match self.journal_version {
+            0 => {
+                if self.journal_location != UFS_WAPBL_JOURNALLOC_NONE
+                    || self.flags & FS_DOWAPBL != 0
+                {
+                    return Err(UfsError::Unsupported("WAPBL missing version"));
+                }
+            }
+            UFS_WAPBL_VERSION => {
+                if !matches!(
+                    self.journal_location,
+                    UFS_WAPBL_JOURNALLOC_END_PARTITION | UFS_WAPBL_JOURNALLOC_IN_FILESYSTEM
+                ) {
+                    return Err(UfsError::Unsupported("unknown WAPBL journal location"));
+                }
+            }
+            _ => return Err(UfsError::Unsupported("unknown WAPBL journal version")),
+        }
+        Ok(())
+    }
+
     /// Update the on-disk `fs_flags` word and its in-memory copy.
     pub(crate) fn set_flags_raw(&mut self, flags: u32) {
         self.flags = flags;
