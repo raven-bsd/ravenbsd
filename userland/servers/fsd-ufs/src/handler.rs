@@ -532,9 +532,6 @@ impl<F: FileSystem> FsHandler<F> {
             self.check_traverse(path, &ctx.credentials)?;
             self.fs.resolve(path)?
         };
-        if flags.truncate() {
-            self.truncate_with_backing(ino, 0)?;
-        }
         let stat = self.fs.stat(ino)?;
         if flags.directory() && stat.mode & S_IFMT != S_IFDIR {
             return Err(Errno::ENOTDIR.into());
@@ -555,7 +552,16 @@ impl<F: FileSystem> FsHandler<F> {
         {
             return Err(Errno::EACCES.into());
         }
-        let cursor = if flags.append() { stat.size } else { 0 };
+        // Match OpenFinal: validate type and authenticated access before any
+        // destructive action, including a backing resize transaction.
+        if flags.truncate() {
+            self.truncate_with_backing(ino, 0)?;
+        }
+        let cursor = if flags.append() && !flags.truncate() {
+            stat.size
+        } else {
+            0
+        };
         self.reference(ino)?;
         if let Err(error) =
             self.opens
@@ -2065,3 +2071,7 @@ impl<F: FileSystem> FsHandler<F> {
 #[cfg(test)]
 #[path = "handler_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "permission_ut.rs"]
+mod permission_tests;
