@@ -193,3 +193,81 @@ fn base_outside_the_root_is_rejected() {
     fs.dir(b"/").dir(b"/r").dir(b"/other");
     assert_eq!(fs.walk(b"/r", b"/other", b"x"), Err(Errno::ENOENT));
 }
+
+#[test]
+fn pinned_relative_queue_preserves_parent_components_and_suffix() {
+    let tail = vec![b"data".to_vec(), b"\xff".to_vec()];
+    assert_eq!(
+        relative_link_queue(b"child/../target", tail),
+        vec![
+            b"child".to_vec(),
+            b"..".to_vec(),
+            b"target".to_vec(),
+            b"data".to_vec(),
+            b"\xff".to_vec(),
+        ]
+    );
+}
+
+#[test]
+fn pinned_relative_queue_keeps_dot_after_a_required_directory() {
+    assert_eq!(
+        relative_link_queue(b"./notdir/./../target//", []),
+        vec![
+            b".".to_vec(),
+            b"notdir".to_vec(),
+            b".".to_vec(),
+            b"..".to_vec(),
+            b"target".to_vec(),
+        ]
+    );
+}
+
+fn relative_target_fixture() -> Fake {
+    let mut fs = Fake::new();
+    fs.dir(b"/")
+        .dir(b"/parent")
+        .dir(b"/parent/child")
+        .dir(b"/parent/target")
+        .file(b"/parent/target/data")
+        .file(b"/parent/notdir")
+        .link(b"/parent/link", b"child/../target/data");
+    fs
+}
+
+#[test]
+fn relative_link_internal_parent_is_walked_at_its_containing_directory() {
+    let mut fs = relative_target_fixture();
+    assert_eq!(
+        fs.walk(b"/", b"/", b"/parent/link"),
+        Ok(b"/parent/target/data".to_vec())
+    );
+}
+
+#[test]
+fn relative_link_parent_does_not_skip_missing_or_nondirectory_components() {
+    for (component, error) in [
+        (b"notdir".as_slice(), Errno::ENOTDIR),
+        (b"missing".as_slice(), Errno::ENOENT),
+    ] {
+        let mut fs = relative_target_fixture();
+        let mut target = component.to_vec();
+        target.extend_from_slice(b"/../target/data");
+        fs.link(b"/parent/link", &target);
+        assert_eq!(fs.walk(b"/", b"/", b"/parent/link"), Err(error));
+    }
+}
+
+#[test]
+fn relative_link_parent_follows_a_preceding_symlink_before_popping() {
+    let mut fs = relative_target_fixture();
+    fs.dir(b"/elsewhere")
+        .dir(b"/elsewhere/deep")
+        .dir(b"/elsewhere/target")
+        .file(b"/elsewhere/target/data")
+        .link(b"/parent/child", b"/elsewhere/deep");
+    assert_eq!(
+        fs.walk(b"/", b"/", b"/parent/link"),
+        Ok(b"/elsewhere/target/data".to_vec())
+    );
+}

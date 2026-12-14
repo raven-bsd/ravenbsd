@@ -55,6 +55,22 @@ fn push_components(queue: &mut VecDeque<Vec<u8>>, text: &[u8]) {
     }
 }
 
+/// Replace a relative link with its components and the unwalked suffix.
+///
+/// The caller retains its pinned containing directory. Neither `.` nor `..`
+/// can be folded before preceding components pass lookup/type checks.
+pub(crate) fn relative_link_queue(
+    target: &[u8],
+    tail: impl IntoIterator<Item = Vec<u8>>,
+) -> Vec<Vec<u8>> {
+    target
+        .split(|byte| *byte == b'/')
+        .filter(|component| !component.is_empty())
+        .map(<[u8]>::to_vec)
+        .chain(tail)
+        .collect()
+}
+
 fn join(parent: &[u8], component: &[u8]) -> Vec<u8> {
     let mut path = parent.to_vec();
     if path.last() != Some(&b'/') {

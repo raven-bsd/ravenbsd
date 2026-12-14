@@ -381,25 +381,9 @@ fn open_inner(
                 "vfsd: pinned-link-rel target={}",
                 core::str::from_utf8(&link).unwrap_or("?")
             );
-            let mut target = Vec::new();
-            for component in link.split(|byte| *byte == b'/') {
-                if component.is_empty() || component == b"." {
-                    continue;
-                }
-                if component == b".." {
-                    if resolved.pop().is_none() {
-                        return Ok(None);
-                    }
-                    continue;
-                }
-                target.push(component.to_vec());
-            }
-            let mut next = resolved.clone();
-            next.extend(target);
-            next.extend(queue.into_iter().skip(1));
-            queue = next;
-            resolved.clear();
-            dir = root_reply.0.reference;
+            // Resume at the link's containing directory. A target's `..`
+            // waits until preceding components pass lookup/type checks.
+            queue = crate::walk::relative_link_queue(&link, queue.into_iter().skip(1));
             continue;
         }
         if final_leg {
