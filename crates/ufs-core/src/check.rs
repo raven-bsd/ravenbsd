@@ -1946,7 +1946,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
             let frontier_bad = self.fs.ufs2
                 && read_u32_from(&old.raw, CG_INITEDIBLK_OFF)?
                     != read_u32_from(&built.raw, CG_INITEDIBLK_OFF)?;
-            if header_bad || frontier_bad {
+            if header_bad || frontier_bad || !self.cluster_metadata_matches(&old.raw, &built.raw)? {
                 let finding =
                     self.finding(5, Problem::CylinderGroupSummary, None, Some(u64::from(cg)));
                 cg_findings.push(finding);
@@ -1996,6 +1996,56 @@ impl<'a, D: BlockIo> Checker<'a, D> {
             ffs_vfsops::write_superblock(self.disk, &self.fs)?;
         }
         Ok(())
+    }
+
+    /// Validate clustering metadata as well as the fragment/inode maps.
+    /// Histogram entry zero overlaps other layout data; bitmap padding bits
+    /// beyond the declared cluster count are not meaningful allocation state.
+    fn cluster_metadata_matches(&self, old: &[u8], rebuilt: &[u8]) -> Result<bool, UfsError> {
+        if self.fs.contigsumsize == 0 {
+            return Ok(true);
+        }
+        for field in [CG_CLUSTERSUMOFF_OFF, CG_CLUSTEROFF_OFF, CG_NCLUSTERBLKS_OFF] {
+            if read_u32_from(old, field)? != read_u32_from(rebuilt, field)? {
+                return Ok(false);
+            }
+        }
+        let sums = read_u32_from(rebuilt, CG_CLUSTERSUMOFF_OFF)? as usize;
+        let first = sums
+            .checked_add(4)
+            .ok_or(UfsError::Corrupt("cluster summaries"))?;
+        let end = first
+            .checked_add(self.fs.contigsumsize as usize * 4)
+            .ok_or(UfsError::Corrupt("cluster summaries"))?;
+        let expected = rebuilt
+            .get(first..end)
+            .ok_or(UfsError::Corrupt("cluster summaries"))?;
+        if old.get(first..end) != Some(expected) {
+            return Ok(false);
+        }
+        let map = read_u32_from(rebuilt, CG_CLUSTEROFF_OFF)? as usize;
+        let count = read_u32_from(rebuilt, CG_NCLUSTERBLKS_OFF)? as usize;
+        let end = map
+            .checked_add(count.div_ceil(8))
+            .ok_or(UfsError::Corrupt("cluster bitmap"))?;
+        let expected = rebuilt
+            .get(map..end)
+            .ok_or(UfsError::Corrupt("cluster bitmap"))?;
+        let Some(actual) = old.get(map..end) else {
+            return Ok(false);
+        };
+        let bytes = expected.len();
+        for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+            let mask = if index + 1 == bytes && !count.is_multiple_of(8) {
+                (1u8 << (count % 8)) - 1
+            } else {
+                u8::MAX
+            };
+            if actual & mask != expected & mask {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn build_cg(&mut self, cg: u32) -> Result<CgBuild, UfsError> {
@@ -2139,7 +2189,7 @@ impl<'a, D: BlockIo> Checker<'a, D> {
             let mut clusters = vec![0u8; ncluster.div_ceil(8)];
             for block in 0..ncluster {
                 let map = ffs_bitmap::block_map(self.fs.frag, &block_map, block * frag)?;
-                if map == 0xff {
+                if map.count_ones() == self.fs.frag {
                     ffs_bitmap::set_bit(&mut clusters, block)?;
                 }
             }
@@ -2776,3 +2826,7 @@ mod directory_boundary_tests;
 #[cfg(test)]
 #[path = "checker_inode_init_ut.rs"]
 mod inode_initialization_tests;
+
+#[cfg(test)]
+#[path = "checker_cluster_ut.rs"]
+mod cluster_tests;
