@@ -283,11 +283,33 @@ pub(crate) fn load_summaries<D: BlockIo>(
     let mut raw = vec![0u8; needed];
     disk.read_at(base, &mut raw).map_err(|_| UfsError::Io)?;
     let mut out = Vec::with_capacity(count);
-    for entry in raw.chunks_exact(16) {
-        out.push(Csum32::from_le_bytes(entry)?);
+    for (cg, entry) in raw.chunks_exact(16).enumerate() {
+        let summary = Csum32::from_le_bytes(entry)?;
+        if summary.ndir < 0 || summary.nbfree < 0 || summary.nifree < 0 || summary.nffree < 0 {
+            return Err(UfsError::Corrupt("negative allocation summary"));
+        }
+        let capacity = fs
+            .size
+            .saturating_sub(fs.cgbase(cg as u32)?)
+            .min(u64::from(fs.fpg));
+        let free = (summary.nbfree as u64)
+            .checked_mul(u64::from(fs.frag))
+            .and_then(|blocks| blocks.checked_add(summary.nffree as u64))
+            .ok_or(UfsError::Corrupt("allocation summary overflow"))?;
+        if free > capacity {
+            return Err(UfsError::Corrupt("free summary exceeds cylinder group"));
+        }
+        if summary.ndir as u64 + summary.nifree as u64 > u64::from(fs.ipg) {
+            return Err(UfsError::Corrupt("inode summary exceeds cylinder group"));
+        }
+        out.push(summary);
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "summary_admission_ut.rs"]
+mod summary_admission_tests;
 
 /// Write the per-cylinder-group `struct csum` array.
 pub(crate) fn write_summaries<D: BlockIo>(
