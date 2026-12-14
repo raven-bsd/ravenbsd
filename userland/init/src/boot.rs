@@ -984,6 +984,7 @@ fn parse_health_bytes(path: &str, bytes: &[u8]) -> Option<Health> {
 
 fn describe_merge_error(error: MergeError) -> String {
     match error {
+        MergeError::ShuttingDown => "shutdown has frozen the service graph".to_string(),
         MergeError::UnknownService(service) => {
             alloc::format!("root rc.conf names unknown service `{service}`")
         }

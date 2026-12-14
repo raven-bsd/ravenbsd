@@ -83,6 +83,8 @@ pub struct Manifest {
     pub grants: Vec<String>,
     /// Whether the service participates in the start plan.
     pub enable: bool,
+    /// Keep this provider and its dependencies alive through shutdown's final sync.
+    pub shutdown_storage: bool,
     /// Environment entries from the optional `[env]` table.
     pub env: Vec<(String, String)>,
 }
@@ -108,6 +110,7 @@ impl Default for Manifest {
             window_ms: 60_000,
             grants: Vec::new(),
             enable: true,
+            shutdown_storage: false,
             env: Vec::new(),
         }
     }
@@ -173,6 +176,7 @@ impl Manifest {
         let mut window_ms = 60_000;
         let mut grants = Vec::new();
         let mut enable = true;
+        let mut shutdown_storage = false;
         let mut env = Vec::new();
 
         let mut seen = Vec::new();
@@ -261,6 +265,9 @@ impl Manifest {
                     namespace = values;
                 }
                 "rights" => rights = array_value(value, line, "rights")?,
+                "shutdown_storage" => {
+                    shutdown_storage = bool_value(value, line, "shutdown_storage")?;
+                }
                 "restart" => {
                     let value = string_value(value, line, "restart")?;
                     restart = match value.as_str() {
@@ -379,6 +386,7 @@ impl Manifest {
             window_ms,
             grants,
             enable,
+            shutdown_storage,
             env,
         })
     }
@@ -402,6 +410,20 @@ mod tests {
         Manifest::parse(text)
             .expect_err("manifest should fail")
             .line
+    }
+
+    #[test]
+    fn shutdown_storage_is_explicit_typed_and_duplicate_checked() {
+        assert!(!parse("name = \"x\"\nexec = \"/x\"").shutdown_storage);
+        assert!(parse("name = \"x\"\nexec = \"/x\"\nshutdown_storage = true").shutdown_storage);
+        assert_eq!(
+            kind("name = \"x\"\nexec = \"/x\"\nshutdown_storage = \"true\""),
+            ParseErrorKind::InvalidValue("shutdown_storage")
+        );
+        assert_eq!(
+            kind("name = \"x\"\nexec = \"/x\"\nshutdown_storage = true\nshutdown_storage = false"),
+            ParseErrorKind::DuplicateKey("shutdown_storage".to_string())
+        );
     }
 
     #[test]

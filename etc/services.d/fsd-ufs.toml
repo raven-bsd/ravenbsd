@@ -7,6 +7,7 @@ name = "fsd-ufs"
 exec = "/sbin/fsd-ufs"
 needs = ["scheme:block"]
 provides = ["scheme:ufs"]
+shutdown_storage = true
 readiness = "scheme"
 ready_timeout_ms = 60_000
 restart = "on-failure"

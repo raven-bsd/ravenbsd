@@ -13,7 +13,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_abi::types::Handle;
-use raven_proto_svc::{State, Status};
+use raven_proto_svc::{ShutdownState, State, Status};
 use raven_svc_manifest::{
     GraphError, Manifest, Overrides, Plan, Readiness, Restart, apply_overrides, start_order,
 };
@@ -97,6 +97,8 @@ pub struct Runtime {
     pub restart_after_stop: bool,
     /// Readiness timestamps for the per-service diagnostic line; diagnostics only.
     pub ready_timing: ReadyTiming,
+    /// A worker has claimed this generation and may be inside the spawn syscall.
+    pub spawn_in_progress: bool,
 }
 
 impl Default for Runtime {
@@ -115,6 +117,7 @@ impl Default for Runtime {
             stop_requested: false,
             restart_after_stop: false,
             ready_timing: ReadyTiming::default(),
+            spawn_in_progress: false,
         }
     }
 }
@@ -165,10 +168,41 @@ pub struct ExitOutcome {
 /// Why a root-manifest merge failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MergeError {
+    /// Shutdown has frozen the graph and no new service may be introduced.
+    ShuttingDown,
     /// A root `rc.conf` override names a service that does not exist.
     UnknownService(String),
     /// The merged dependency graph is invalid.
     Graph(GraphError),
+}
+
+/// Invalid invocation of the privileged root-directory shutdown operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownControlError {
+    /// The caller is not root.
+    Unauthorized,
+    /// The handle names an individual service rather than the control directory.
+    NotDirectory,
+    /// No byte is available for the response.
+    ShortReply,
+}
+
+/// Check shutdown authority and output capacity before mutating supervision.
+pub fn authorize_shutdown(
+    euid: u32,
+    service_file: bool,
+    reply_len: usize,
+) -> Result<(), ShutdownControlError> {
+    if euid != 0 {
+        return Err(ShutdownControlError::Unauthorized);
+    }
+    if service_file {
+        return Err(ShutdownControlError::NotDirectory);
+    }
+    if reply_len == 0 {
+        return Err(ShutdownControlError::ShortReply);
+    }
+    Ok(())
 }
 
 /// The service supervisor.
@@ -178,6 +212,14 @@ pub struct Supervisor {
     runtime: Vec<Runtime>,
     plan: Plan,
     boot_complete: bool,
+    shutdown: Option<Shutdown>,
+}
+
+#[derive(Debug)]
+struct Shutdown {
+    keep: Vec<bool>,
+    order: Vec<usize>,
+    cursor: usize,
 }
 
 impl Supervisor {
@@ -194,6 +236,7 @@ impl Supervisor {
             runtime,
             plan,
             boot_complete: false,
+            shutdown: None,
         })
     }
 
@@ -208,6 +251,9 @@ impl Supervisor {
         root_services: Vec<Manifest>,
         overrides: Option<&Overrides>,
     ) -> Result<usize, MergeError> {
+        if self.shutdown.is_some() {
+            return Err(MergeError::ShuttingDown);
+        }
         let mut services = self.services.clone();
         let mut added = 0usize;
         for manifest in root_services {
@@ -307,6 +353,9 @@ impl Supervisor {
 
     /// Start `index` and return its generation, or `None` for an invalid index.
     pub fn start(&mut self, index: usize, now: u64) -> Option<u64> {
+        if self.shutdown.is_some() {
+            return None;
+        }
         let runtime = self.runtime.get_mut(index)?;
         let preserve_ready = runtime.state == State::Restarting;
         runtime.state = State::Starting;
@@ -320,6 +369,7 @@ impl Supervisor {
         runtime.restart_at_ms = None;
         runtime.last_exit = None;
         runtime.generation = runtime.generation.wrapping_add(1);
+        runtime.spawn_in_progress = false;
         runtime.ready_timing = ReadyTiming {
             generation: runtime.generation,
             start_ms: Some(now),
@@ -350,6 +400,7 @@ impl Supervisor {
             return Vec::new();
         }
         runtime.handle = Some(handle);
+        runtime.spawn_in_progress = false;
         runtime.ready_timing.spawned_ms = Some(now);
         if self.services[index].readiness == Readiness::None {
             runtime.state = State::Running;
@@ -404,6 +455,7 @@ impl Supervisor {
             return Vec::new();
         }
         runtime.state = State::GaveUp;
+        runtime.spawn_in_progress = false;
         runtime.ready_deadline_ms = None;
         alloc::vec![Notice::Unavailable(index, reason)]
     }
@@ -502,11 +554,12 @@ impl Supervisor {
             };
         }
 
-        let restart = match service.restart {
-            Restart::Never => false,
-            Restart::OnFailure => code != 0,
-            Restart::Always => true,
-        };
+        let restart = self.shutdown.is_none()
+            && match service.restart {
+                Restart::Never => false,
+                Restart::OnFailure => code != 0,
+                Restart::Always => true,
+            };
         if !restart {
             if runtime.state == State::Starting && service.readiness != Readiness::None {
                 runtime.state = State::GaveUp;
@@ -618,11 +671,12 @@ impl Supervisor {
 
     /// True when a queued start request is still current and should be executed.
     pub fn should_start(&self, request: StartRequest) -> bool {
-        self.runtime.get(request.index).is_some_and(|runtime| {
-            runtime.generation == request.generation
-                && runtime.state == State::Starting
-                && !runtime.stop_requested
-        })
+        self.shutdown.is_none()
+            && self.runtime.get(request.index).is_some_and(|runtime| {
+                runtime.generation == request.generation
+                    && runtime.state == State::Starting
+                    && !runtime.stop_requested
+            })
     }
 
     /// True when `index` is still waiting for the restart scheduled by [`Supervisor::exited`].
@@ -636,6 +690,9 @@ impl Supervisor {
     ///
     /// Returns `false` when the generation is stale or a `STOP` cancelled the restart.
     pub fn begin_restart(&mut self, index: usize, generation: u64, now: u64) -> bool {
+        if self.shutdown.is_some() {
+            return false;
+        }
         let Some(runtime) = self.runtime.get_mut(index) else {
             return false;
         };
@@ -766,6 +823,120 @@ impl Supervisor {
         }
         prefixes
     }
+
+    /// Claim a generation before dropping the lock to execute its spawn syscall.
+    /// A shutdown barrier can distinguish queued work from a genuinely in-flight spawn.
+    pub fn claim_spawn(&mut self, index: usize, generation: u64) -> bool {
+        if self.shutdown.is_some() {
+            return false;
+        }
+        let Some(runtime) = self.runtime.get_mut(index) else {
+            return false;
+        };
+        if runtime.state != State::Starting
+            || runtime.generation != generation
+            || runtime.stop_requested
+            || runtime.spawn_in_progress
+        {
+            return false;
+        }
+        runtime.spawn_in_progress = true;
+        true
+    }
+
+    /// Enter/poll shutdown, stopping one reverse-dependency wave at a time.
+    ///
+    /// Retain the file namespace, explicitly marked storage providers, and the
+    /// invoking console's getty dependency closure. No starts/restarts or graph
+    /// merges are allowed once preparation begins. Exit is observed by the
+    /// existing workers' native PROC_WAIT, not inferred from a terminate request.
+    pub fn prepare_shutdown(&mut self) -> Result<(ShutdownState, Vec<Handle>), &'static str> {
+        if self.shutdown.is_none() {
+            let mut keep = alloc::vec![false; self.services.len()];
+            for (index, service) in self.services.iter().enumerate() {
+                let runtime = &self.runtime[index];
+                let live = runtime.handle.is_some()
+                    || runtime.spawn_in_progress
+                    || matches!(runtime.state, State::Starting | State::Restarting);
+                if (live && (service.shutdown_storage || service.name == "getty"))
+                    || (service.enable && service.provides.iter().any(|name| name == "scheme:file"))
+                {
+                    self.mark_dependencies(index, &mut keep);
+                }
+            }
+            if !self.services.iter().enumerate().any(|(i, service)| {
+                keep[i] && service.provides.iter().any(|name| name == "scheme:file")
+            }) {
+                return Err("no retained file provider");
+            }
+            let mut order = self.plan.order();
+            // Disabled-but-running services left by a manifest merge must also stop.
+            for index in 0..self.services.len() {
+                if !order.contains(&index) {
+                    order.push(index);
+                }
+            }
+            order.reverse();
+            order.retain(|&index| !keep[index]);
+            self.shutdown = Some(Shutdown {
+                keep,
+                order,
+                cursor: 0,
+            });
+        }
+        let shutdown = self.shutdown.as_ref().unwrap();
+        for (index, &keep) in shutdown.keep.iter().enumerate() {
+            if keep {
+                let runtime = &self.runtime[index];
+                let service = &self.services[index];
+                if runtime.stop_requested
+                    || (runtime.state != State::Running
+                        && !(service.readiness == Readiness::Exit
+                            && runtime.ever_ready
+                            && runtime.handle.is_none()))
+                {
+                    return Err("retained shutdown provider is not ready");
+                }
+            }
+        }
+        let mut handles = Vec::new();
+        loop {
+            let shutdown = self.shutdown.as_ref().unwrap();
+            let Some(&index) = shutdown.order.get(shutdown.cursor) else {
+                return Ok((ShutdownState::Ready, handles));
+            };
+            let runtime = &self.runtime[index];
+            if runtime.last_exit.is_some_and(|code| code < 0) {
+                return Err("consumer exit was not confirmed");
+            }
+            if runtime.handle.is_none() && !runtime.spawn_in_progress {
+                // Invalidate queued, unclaimed work. An already claimed spawn
+                // must instead publish its handle and be waited out below.
+                let runtime = &mut self.runtime[index];
+                if matches!(runtime.state, State::Starting | State::Restarting) {
+                    runtime.generation = runtime.generation.wrapping_add(1);
+                }
+                runtime.state = State::Stopped;
+                runtime.stop_requested = false;
+                runtime.restart_after_stop = false;
+                runtime.restart_at_ms = None;
+                runtime.ready_deadline_ms = None;
+                self.shutdown.as_mut().unwrap().cursor += 1;
+                continue;
+            }
+            if !runtime.stop_requested
+                && let Some(handle) = self.stop(index, false)
+            {
+                handles.push(handle);
+            }
+            return Ok((ShutdownState::Pending, handles));
+        }
+    }
+
+    /// True once the irreversible preparation barrier has frozen supervision.
+    pub fn shutting_down(&self) -> bool {
+        self.shutdown.is_some()
+    }
 }
 
 /// Drop a `scheme:` dependency that no enabled service provides.
@@ -809,3 +980,7 @@ fn valid_scheme_name(name: &str) -> bool {
 #[cfg(test)]
 #[path = "state_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "shutdown_ut.rs"]
+mod shutdown_tests;

@@ -22,6 +22,42 @@ pub const MAX_NAME: usize = 32;
 /// Maximum encoded status line length in bytes.
 pub const MAX_LINE: usize = 96;
 
+/// Root-directory-only, authenticated shutdown preparation request.
+///
+/// Existing per-service START/STOP/RESTART bytes remain unchanged. Repeating
+/// this request polls the same barrier; it never restarts stopped consumers.
+pub const PREPARE_SHUTDOWN: u8 = 4;
+
+/// Response from the shutdown preparation barrier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownState {
+    /// Consumers are still stopping; storage remains alive.
+    Pending,
+    /// Consumers stopped and retained providers are still ready for final sync.
+    Ready,
+}
+
+impl ShutdownState {
+    /// Encode the one-byte response.
+    pub fn encode(self, out: &mut [u8]) -> Result<usize, Error> {
+        let first = out.first_mut().ok_or(Error::TooLong)?;
+        *first = match self {
+            Self::Pending => 0,
+            Self::Ready => 1,
+        };
+        Ok(1)
+    }
+
+    /// Decode exactly one response byte; malformed/unknown responses fail closed.
+    pub fn decode(input: &[u8]) -> Result<Self, Error> {
+        match input {
+            [0] => Ok(Self::Pending),
+            [1] => Ok(Self::Ready),
+            _ => Err(Error::Malformed),
+        }
+    }
+}
+
 /// A malformed control request or status line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -251,6 +287,21 @@ fn parse_u32(bytes: &[u8]) -> Result<u32, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_response_is_exact_and_unknown_status_never_means_ready() {
+        for (state, byte) in [(ShutdownState::Pending, 0), (ShutdownState::Ready, 1)] {
+            let mut out = [255];
+            assert_eq!(state.encode(&mut out), Ok(1));
+            assert_eq!(out, [byte]);
+            assert_eq!(ShutdownState::decode(&out), Ok(state));
+            assert_eq!(state.encode(&mut []), Err(Error::TooLong));
+        }
+        for input in [&[][..], &[2][..], &[255][..], &[1, 0][..]] {
+            assert_eq!(ShutdownState::decode(input), Err(Error::Malformed));
+        }
+        assert_eq!(Op::decode(&[PREPARE_SHUTDOWN]), Err(Error::UnknownOpcode));
+    }
 
     #[test]
     fn op_golden_bytes() {

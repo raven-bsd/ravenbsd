@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+//! Shutdown retains storage, closes supervision races, and waits for real exits.
+use super::*;
+
+fn service(name: &str, needs: &[&str], provides: &[&str]) -> Manifest {
+    Manifest {
+        name: name.into(),
+        exec: alloc::format!("/sbin/{name}"),
+        needs: needs.iter().map(|name| (*name).into()).collect(),
+        provides: provides.iter().map(|name| (*name).into()).collect(),
+        restart: Restart::Always,
+        ..Manifest::default()
+    }
+}
+
+fn graph() -> Supervisor {
+    let mut additional = service("extra-fs", &["blockd"], &["scheme:extra"]);
+    additional.shutdown_storage = true;
+    Supervisor::new(alloc::vec![
+        service("driver", &[], &["scheme:disk"]),
+        service("blockd", &["scheme:disk"], &["scheme:block"]),
+        service("fsd", &["scheme:block"], &["scheme:ufs"]),
+        service("vfsd", &["scheme:ufs"], &["scheme:file"]),
+        service("getty", &["vfsd"], &[]),
+        service("writer", &["vfsd"], &[]),
+        service("child-writer", &["writer"], &[]),
+        additional,
+    ])
+    .unwrap()
+}
+
+fn running() -> Supervisor {
+    let mut supervisor = graph();
+    for index in 0..supervisor.len() {
+        let generation = supervisor.start(index, 0).unwrap();
+        assert!(supervisor.claim_spawn(index, generation));
+        supervisor.spawned(index, generation, Handle(index as u32 + 10), 0);
+    }
+    supervisor
+}
+
+#[test]
+fn storage_closure_is_retained_and_consumers_stop_in_reverse_dependency_order() {
+    let mut supervisor = running();
+    let (state, handles) = supervisor.prepare_shutdown().unwrap();
+    assert_eq!(state, ShutdownState::Pending);
+    assert_eq!(handles, [Handle(16)]); // child-writer, not its provider/writer yet.
+    assert!(!supervisor.runtime[5].stop_requested);
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap(),
+        (ShutdownState::Pending, Vec::new())
+    );
+    supervisor.exited(6, supervisor.runtime[6].generation, 0, 1);
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap(),
+        (ShutdownState::Pending, alloc::vec![Handle(15)])
+    );
+    supervisor.exited(5, supervisor.runtime[5].generation, 0, 2);
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap(),
+        (ShutdownState::Ready, Vec::new())
+    );
+    for index in [0, 1, 2, 3, 4, 7] {
+        assert_eq!(supervisor.runtime[index].state, State::Running);
+        assert!(!supervisor.runtime[index].stop_requested);
+    }
+}
+
+#[test]
+fn preparation_is_idempotent_and_blocks_all_start_restart_and_merge_paths() {
+    let mut supervisor = running();
+    supervisor.prepare_shutdown().unwrap();
+    assert!(supervisor.start(5, 1).is_none());
+    assert!(supervisor.request_start(5, 1).is_none());
+    assert!(!supervisor.begin_restart(5, supervisor.runtime[5].generation, 1));
+    assert!(!supervisor.claim_spawn(5, supervisor.runtime[5].generation));
+    assert!(!supervisor.should_start(StartRequest {
+        index: 5,
+        generation: supervisor.runtime[5].generation
+    }));
+    assert_eq!(
+        supervisor.merge(Vec::new(), None),
+        Err(MergeError::ShuttingDown)
+    );
+    assert!(
+        supervisor
+            .exited(6, supervisor.runtime[6].generation, 1, 2)
+            .restart
+            .is_none()
+    );
+    supervisor.prepare_shutdown().unwrap();
+    assert!(
+        supervisor
+            .exited(5, supervisor.runtime[5].generation, 1, 3)
+            .restart
+            .is_none()
+    );
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap().0,
+        ShutdownState::Ready
+    );
+}
+
+#[test]
+fn an_inflight_spawn_must_publish_and_exit_before_the_barrier_can_finish() {
+    let mut supervisor = graph();
+    for index in [0, 1, 2, 3, 4, 7] {
+        let generation = supervisor.start(index, 0).unwrap();
+        supervisor.spawned(index, generation, Handle(index as u32 + 10), 0);
+    }
+    let generation = supervisor.start(5, 0).unwrap();
+    assert!(supervisor.claim_spawn(5, generation));
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap(),
+        (ShutdownState::Pending, Vec::new())
+    );
+    assert!(supervisor.stop_pending(5, generation));
+    supervisor.spawned(5, generation, Handle(99), 1);
+    assert!(supervisor.stop_pending(5, generation));
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap().0,
+        ShutdownState::Pending
+    );
+    supervisor.exited(5, generation, 0, 2);
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap().0,
+        ShutdownState::Ready
+    );
+}
+
+#[test]
+fn queued_unclaimed_spawns_are_invalidated_without_inventing_a_child_exit() {
+    let mut supervisor = running();
+    supervisor.exited(6, supervisor.runtime[6].generation, 1, 1);
+    supervisor.runtime[6].state = State::Stopped;
+    let generation = supervisor.start(6, 2).unwrap();
+    supervisor.prepare_shutdown().unwrap();
+    assert!(!supervisor.claim_spawn(6, generation));
+    assert_eq!(supervisor.runtime[6].handle, None);
+    assert_eq!(supervisor.runtime[6].state, State::Stopped);
+}
+
+#[test]
+fn provider_loss_and_unconfirmed_waits_never_report_shutdown_ready() {
+    let mut supervisor = running();
+    supervisor.prepare_shutdown().unwrap();
+    supervisor.exited(6, supervisor.runtime[6].generation, -1, 1);
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap_err(),
+        "consumer exit was not confirmed"
+    );
+    let mut supervisor = running();
+    supervisor.prepare_shutdown().unwrap();
+    supervisor.exited(0, supervisor.runtime[0].generation, 1, 1);
+    assert!(supervisor.prepare_shutdown().is_err());
+    assert!(!supervisor.begin_restart(0, supervisor.runtime[0].generation, 2));
+}
+
+#[test]
+fn shutdown_control_rejects_bad_authority_or_output_before_state_changes() {
+    assert_eq!(
+        authorize_shutdown(1000, false, 1),
+        Err(ShutdownControlError::Unauthorized)
+    );
+    assert_eq!(
+        authorize_shutdown(0, true, 1),
+        Err(ShutdownControlError::NotDirectory)
+    );
+    assert_eq!(
+        authorize_shutdown(0, false, 0),
+        Err(ShutdownControlError::ShortReply)
+    );
+    assert_eq!(authorize_shutdown(0, false, 1), Ok(()));
+}
+
+#[test]
+fn inactive_storage_does_not_block_but_disabled_live_storage_is_retained() {
+    let mut supervisor = running();
+    supervisor.runtime[7].handle = None;
+    supervisor.runtime[7].state = State::Stopped;
+    assert!(supervisor.prepare_shutdown().is_ok());
+    let mut supervisor = running();
+    supervisor.services[7].enable = false;
+    assert_eq!(supervisor.prepare_shutdown().unwrap().1, [Handle(16)]);
+    assert!(!supervisor.runtime[7].stop_requested);
+}
+
+#[test]
+fn file_provider_is_retained_even_when_no_console_getty_exists() {
+    let mut supervisor = running();
+    supervisor.services[4].name = "console-disabled".into();
+    supervisor.runtime[4].handle = None;
+    supervisor.runtime[4].state = State::Stopped;
+    supervisor.prepare_shutdown().unwrap();
+    for index in 0..4 {
+        assert!(!supervisor.runtime[index].stop_requested);
+        assert!(supervisor.shutdown.as_ref().unwrap().keep[index]);
+    }
+}

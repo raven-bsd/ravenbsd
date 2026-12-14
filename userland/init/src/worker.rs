@@ -262,9 +262,8 @@ fn run(argument: usize) {
 }
 
 fn ready_manifest(core: &Arc<Mutex<Core>>, index: usize, generation: u64) -> Option<Manifest> {
-    let guard = core.lock();
-    let runtime = guard.supervisor.runtime().get(index)?;
-    if runtime.generation != generation || runtime.state != State::Starting {
+    let mut guard = core.lock();
+    if !guard.supervisor.claim_spawn(index, generation) {
         return None;
     }
     guard.supervisor.services().get(index).cloned()

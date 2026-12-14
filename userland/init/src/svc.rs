@@ -15,9 +15,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use raven_proto_fs::{DT_REG, DirEntry, DirEntryHeader, Errno, S_IFDIR, S_IFREG, Stat};
-use raven_proto_svc::{MAX_LINE, Op};
+use raven_proto_svc::{MAX_LINE, Op, PREPARE_SHUTDOWN};
 use raven_rt::sync::Mutex;
-use raven_scheme::{Ctx, Handler, HandlerResult, Opened, Server};
+use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, Opened, Server};
 
 use crate::boot::{self, Core};
 
@@ -208,6 +208,9 @@ impl Handler for SvcHandler {
         let operation = Op::decode(request).map_err(|_| Errno::EINVAL)?;
         let now = boot::now_ms();
         let mut guard = self.core.lock();
+        if guard.supervisor.shutting_down() {
+            return Err(Errno::EBUSY.into());
+        }
         match operation {
             Op::Start => {
                 let Some(start) = guard.supervisor.request_start(index, now) else {
@@ -246,5 +249,39 @@ impl Handler for SvcHandler {
             }
         }
         Ok(0)
+    }
+
+    fn call_with(
+        &mut self,
+        file: u64,
+        request: &[u8],
+        response: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<CallReply> {
+        if request != [PREPARE_SHUTDOWN] {
+            return self.call(file, request, response).map(CallReply::new);
+        }
+        // This is a new privileged operation, not a bypass through legacy CALL.
+        // Validate every input before freezing supervision or sending a signal.
+        let open = self.files.get(&file).ok_or(Errno::EBADF)?;
+        crate::state::authorize_shutdown(
+            ctx.credentials.euid,
+            open.index.is_some(),
+            response.len(),
+        )
+        .map_err(|error| match error {
+            crate::state::ShutdownControlError::Unauthorized => Errno::EPERM,
+            crate::state::ShutdownControlError::NotDirectory => Errno::ENOTDIR,
+            crate::state::ShutdownControlError::ShortReply => Errno::E2BIG,
+        })?;
+        let mut guard = self.core.lock();
+        let (state, handles) = guard
+            .supervisor
+            .prepare_shutdown()
+            .map_err(|_| Errno::EIO)?;
+        guard.pending_starts.clear();
+        guard.pending_terminations.extend(handles);
+        let length = state.encode(response).map_err(|_| Errno::EPROTO)?;
+        Ok(CallReply::new(length))
     }
 }

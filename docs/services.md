@@ -46,6 +46,37 @@ A client of a service scheme sees these defined errors:
 There is no silent retry loop: the retry count is bounded and the caller gets the underlying error
 when the service is still down.
 
+## Shutdown barrier
+
+A root-authenticated `CALL` with the single byte `PREPARE_SHUTDOWN` (4) on the
+`svc:` directory prepares normal shutdown. The one-byte reply is `0` (pending)
+or `1` (ready); all other replies are protocol errors. The operation is not
+accepted on individual service files or through the context-free legacy call.
+
+Preparation freezes starts, restarts and graph merges. It stops consumers in
+reverse dependency order and waits for the workers to observe actual exits
+through native `PROC_WAIT`. A claimed, in-flight spawn must publish its handle
+and exit; queued work is invalidated without inventing an exit. A genuine wait
+error or loss of a retained provider refuses the barrier.
+
+The file-scheme provider and its dependency closure remain alive. An active
+provider with `shutdown_storage = true` and its dependencies also remain alive,
+including providers mounted dynamically outside the file service's static
+dependency list. The console getty's dependency closure is retained so the
+invoking session can finish shutdown and report failures. Persistent filesystem
+provider manifests must set `shutdown_storage = true`.
+
+The power commands poll this idempotent barrier within the existing five-second
+stop budget, then sync filesystems/managed backings with a separate thirty-second
+deadline. Any failure or timeout refuses the normal power action; there is no
+unbounded synchronous fallback, ignored sync error, or synthetic successful
+reset. Providers stay alive until the real kernel reset/halt/poweroff.
+Preparation remains in force after failure; the operator can diagnose and retry
+shutdown, but ordinary service starts do not undo the barrier implicitly.
+
+This is service lifecycle policy, not a physical power-loss guarantee or a
+replacement for applications' own fsync contracts.
+
 ## Limitations
 
 * DR-46 stands: the kernel owns pids, wait, signals and credentials; svcd is service policy only.
