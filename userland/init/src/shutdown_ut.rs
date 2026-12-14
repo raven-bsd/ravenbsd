@@ -198,3 +198,62 @@ fn file_provider_is_retained_even_when_no_console_getty_exists() {
         assert!(supervisor.shutdown.as_ref().unwrap().keep[index]);
     }
 }
+
+#[test]
+fn product_mount_providers_survive_the_bootstrap_to_root_manifest_merge() {
+    let boot_vfs = Manifest::parse(include_str!(
+        "../../../profiles/0.1.0-ufs.d/vfsd-boot.manifest"
+    ))
+    .unwrap();
+    let root_vfs = Manifest::parse(include_str!("../../../etc/services.d/vfsd.toml")).unwrap();
+    let procfs = Manifest::parse(include_str!("../../../etc/services.d/procfsd.toml")).unwrap();
+    let mut manifests = alloc::vec![boot_vfs, procfs];
+    for (name, scheme) in [
+        ("logd", "scheme:log"),
+        ("initfsd", "scheme:initfs"),
+        ("ramfsd", "scheme:ramfs"),
+        ("nulld", "scheme:null"),
+        ("zerod", "scheme:zero"),
+        ("randd", "scheme:rand"),
+        ("ptyd", "scheme:pty"),
+        ("fsd", "scheme:ufs"),
+    ] {
+        let mut provider = service(name, &[], &[scheme]);
+        provider.shutdown_storage = scheme == "scheme:ufs";
+        manifests.push(provider);
+    }
+    let mut supervisor = Supervisor::new(manifests).unwrap();
+    for index in 0..supervisor.len() {
+        let generation = supervisor.start(index, 0).unwrap();
+        supervisor.spawned(index, generation, Handle(index as u32 + 10), 0);
+        supervisor.ready(index, generation, 1);
+    }
+    // Pivot preserves the old mounts, but replaces vfsd's manifest. In particular,
+    // procfs is intentionally optional for console boot in the root manifest.
+    supervisor.merge(alloc::vec![root_vfs], None).unwrap();
+    let (state, _) = supervisor.prepare_shutdown().unwrap();
+    for line in include_str!("../../../profiles/0.1.0-ufs.d/procfs-mounts").lines() {
+        let line = line.split('#').next().unwrap().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let scheme = line
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .trim_end_matches(':');
+        let need = alloc::format!("scheme:{scheme}");
+        let index = supervisor
+            .services
+            .iter()
+            .position(|service| service.provides.contains(&need))
+            .unwrap();
+        assert!(
+            supervisor.shutdown.as_ref().unwrap().keep[index],
+            "mounted {scheme}: provider was removed before VFS sync"
+        );
+        assert_eq!(supervisor.runtime[index].state, State::Running);
+        assert!(!supervisor.runtime[index].stop_requested);
+    }
+    assert_eq!(state, ShutdownState::Ready);
+}

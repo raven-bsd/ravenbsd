@@ -62,9 +62,12 @@ error or loss of a retained provider refuses the barrier.
 The file-scheme provider and its dependency closure remain alive. An active
 provider with `shutdown_storage = true` and its dependencies also remain alive,
 including providers mounted dynamically outside the file service's static
-dependency list. The console getty's dependency closure is retained so the
+dependency list. This includes mounted read-only pseudo-filesystems: VFS must
+still query their type/sync support. The console getty's dependency closure is retained so the
 invoking session can finish shutdown and report failures. Persistent filesystem
-provider manifests must set `shutdown_storage = true`.
+provider manifests, including optional mounted pseudo-filesystems, must set
+`shutdown_storage = true` when their lifetime is not already covered by the
+file service's dependency graph. This does not make them console boot prerequisites.
 
 The power commands poll this idempotent barrier within the existing five-second
 stop budget, then sync filesystems/managed backings with a separate thirty-second

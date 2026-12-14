@@ -8,5 +8,8 @@ name = "procfsd"
 exec = "/sbin/procfsd"
 needs = ["logd"]
 provides = ["scheme:proc"]
+# Optional for login, but a live mounted provider must remain available while
+# VFS classifies and syncs its mount set. Do not add it to getty's boot closure.
+shutdown_storage = true
 readiness = "scheme"
 restart = "on-failure"
