@@ -94,6 +94,26 @@ fn echo_off_and_flush_drop_the_expected_bytes() {
 }
 
 #[test]
+fn flush_discards_only_pending_input_and_preserves_output_and_eof() {
+    let mut pty = pty();
+    pty.set_settings(Settings {
+        mode: Mode::Canonical,
+        echo: false,
+    });
+    pty.write_master(b"line\n");
+    pty.write_master(b"pending");
+    pty.write_slave(b"prompt\n");
+    assert_eq!(pty.flush(), 12);
+    assert_eq!(pty.read_slave(&mut [0u8; 16]), Err(Errno::EAGAIN));
+    assert_eq!(read_master(&mut pty), b"prompt\r\n");
+
+    pty.hangup();
+    assert_eq!(pty.flush(), 0);
+    assert!(pty.is_eof());
+    assert_eq!(pty.read_slave(&mut [0u8; 16]), Ok(0));
+}
+
+#[test]
 fn hangup_makes_master_reads_eio_and_slave_reads_eof() {
     // FreeBSD sys/kern/tty_pts.c:223 returns EIO for the master once the slave side is
     // finished; the slave keeps the EOF (0) contract.

@@ -164,16 +164,10 @@ impl<S: SignalSink> Pty<S> {
         bits
     }
 
-    /// Discard all pending input and output bytes.
+    /// Discard pending input bytes, leaving queued output and EOF state intact.
     pub fn flush(&mut self) -> u32 {
-        let pending = self
-            .discipline
-            .flush()
-            .saturating_add(self.to_master.len())
-            .saturating_add(self.to_slave.len());
-        self.to_master.clear();
+        let pending = self.discipline.flush().saturating_add(self.to_slave.len());
         self.to_slave.clear();
-        self.eof = false;
         u32::try_from(pending).unwrap_or(u32::MAX)
     }
 
