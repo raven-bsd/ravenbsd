@@ -21,13 +21,17 @@ fn wire_ids_match_the_donor_table() {
         Some(SockOpt::TcpNoDelay)
     );
     assert_eq!(wire_option(IPPROTO_IP, IP_TOS), Some(SockOpt::IpTos));
+    assert_eq!(
+        wire_option(SOL_SOCKET, SO_KEEPALIVE),
+        Some(SockOpt::KeepAlive)
+    );
     assert_eq!(wire_option(SOL_SOCKET, SO_ERROR), Some(SockOpt::Error));
     assert_eq!(wire_option(SOL_SOCKET, 999), None);
 }
 
 #[test]
 fn stored_names_are_recognised() {
-    assert!(stored_option(SOL_SOCKET, SO_KEEPALIVE));
+    assert!(!stored_option(SOL_SOCKET, SO_KEEPALIVE));
     assert!(stored_option(SOL_SOCKET, SO_REUSEPORT));
     assert!(stored_option(SOL_SOCKET, SO_LINGER));
     assert!(stored_option(SOL_SOCKET, SO_BROADCAST));

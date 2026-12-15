@@ -581,6 +581,12 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
                 self.options.insert((s.0, option), value);
                 Ok(())
             }
+            7 => {
+                let on = value != 0;
+                self.stack.set_keepalive(Self::native(s), on)?;
+                self.options.insert((s.0, option), i32::from(on));
+                Ok(())
+            }
             _ => Err(Errno::EINVAL),
         }
     }
@@ -590,7 +596,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
             return Err(Errno::EBADF);
         }
         match option {
-            1..=4 | 6 => Ok(*self.options.get(&(s.0, option)).unwrap_or(&0)),
+            1..=4 | 6 | 7 => Ok(*self.options.get(&(s.0, option)).unwrap_or(&0)),
             5 => Ok(0),
             _ => Err(Errno::EINVAL),
         }

@@ -369,6 +369,7 @@ struct Accepted {
     transport: Transport,
     interface: Interface,
     ip_tos: u8,
+    keepalive: bool,
 }
 
 /// One open scheme file.
@@ -410,6 +411,7 @@ struct SocketFile {
     sndbuf: i32,
     nodelay: bool,
     ip_tos: u8,
+    keepalive: bool,
     icmp: Option<IcmpState>,
 }
 
@@ -439,6 +441,7 @@ impl SocketFile {
             sndbuf: 64 * 1024,
             nodelay: false,
             ip_tos: 0,
+            keepalive: false,
             icmp: icmp.then(|| IcmpState {
                 id: None,
                 pending: BTreeMap::new(),
@@ -466,6 +469,7 @@ impl SocketFile {
             sndbuf: 64 * 1024,
             nodelay: false,
             ip_tos: accepted.ip_tos,
+            keepalive: accepted.keepalive,
             icmp: None,
         }
     }
@@ -1475,15 +1479,21 @@ impl<D: Device> Netd<D> {
     }
 
     fn accept(&mut self, file: u64) -> Result<Response, Errno> {
-        let (listeners, local, ip_tos) = match self.files.get(&file).ok_or(Errno::EBADF)? {
-            File::Control => return Err(Errno::EINVAL),
-            File::Socket(socket) => {
-                if !socket.listener {
-                    return Err(Errno::EINVAL);
+        let (listeners, local, ip_tos, keepalive) =
+            match self.files.get(&file).ok_or(Errno::EBADF)? {
+                File::Control => return Err(Errno::EINVAL),
+                File::Socket(socket) => {
+                    if !socket.listener {
+                        return Err(Errno::EINVAL);
+                    }
+                    (
+                        socket.listener_entries(),
+                        socket.local,
+                        socket.ip_tos,
+                        socket.keepalive,
+                    )
                 }
-                (socket.listener_entries(), socket.local, socket.ip_tos)
-            }
-        };
+            };
         if listeners.is_empty() {
             return Err(Errno::EBADF);
         }
@@ -1502,6 +1512,16 @@ impl<D: Device> Netd<D> {
                 socket,
                 u32::from(SockOpt::IpTos.code()),
                 i32::from(ip_tos),
+            )
+        {
+            let _ = self.core_mut(interface).close(socket);
+            return Err(error);
+        }
+        if keepalive
+            && let Err(error) = self.core_mut(interface).set_socket_option(
+                socket,
+                u32::from(SockOpt::KeepAlive.code()),
+                1,
             )
         {
             let _ = self.core_mut(interface).close(socket);
@@ -1537,6 +1557,7 @@ impl<D: Device> Netd<D> {
                 transport: Transport::Tcp,
                 interface,
                 ip_tos,
+                keepalive,
             },
         );
         Ok(Response::Socket { id: accept_id })
@@ -1687,6 +1708,7 @@ impl<D: Device> Netd<D> {
             SockOpt::IpTos => {
                 socket.ip_tos = u8::try_from(value).map_err(|_| Errno::EINVAL)?;
             }
+            SockOpt::KeepAlive => socket.keepalive = value != 0,
             SockOpt::Error => return Err(Errno::EINVAL),
         }
         Ok(Response::Ok)
@@ -1772,6 +1794,7 @@ impl<D: Device> Netd<D> {
             SockOpt::SndBuf => socket.sndbuf,
             SockOpt::TcpNoDelay => i32::from(socket.nodelay),
             SockOpt::IpTos => i32::from(socket.ip_tos),
+            SockOpt::KeepAlive => i32::from(socket.keepalive),
             SockOpt::Error => 0,
         };
         Ok(Response::Value(value))
@@ -1787,6 +1810,7 @@ impl<D: Device> Netd<D> {
             (SockOpt::SndBuf, socket.sndbuf),
             (SockOpt::TcpNoDelay, i32::from(socket.nodelay)),
             (SockOpt::IpTos, i32::from(socket.ip_tos)),
+            (SockOpt::KeepAlive, i32::from(socket.keepalive)),
         ];
         let mut targets = socket.listener_entries();
         if targets.is_empty()

@@ -50,6 +50,8 @@ pub const fn wire_option(level: i32, name: i32) -> Option<SockOpt> {
         Some(SockOpt::RcvBuf)
     } else if level == SOL_SOCKET && name == SO_SNDBUF {
         Some(SockOpt::SndBuf)
+    } else if level == SOL_SOCKET && name == SO_KEEPALIVE {
+        Some(SockOpt::KeepAlive)
     } else if level == IPPROTO_TCP && name == TCP_NODELAY {
         Some(SockOpt::TcpNoDelay)
     } else if level == IPPROTO_IP && name == IP_TOS {
@@ -64,11 +66,7 @@ pub const fn wire_option(level: i32, name: i32) -> Option<SockOpt> {
 /// Whether the option is stored locally instead of on the wire.
 #[must_use]
 pub const fn stored_option(level: i32, name: i32) -> bool {
-    level == SOL_SOCKET
-        && matches!(
-            name,
-            SO_KEEPALIVE | SO_REUSEPORT | SO_LINGER | SO_BROADCAST | SO_OOBINLINE
-        )
+    level == SOL_SOCKET && matches!(name, SO_REUSEPORT | SO_LINGER | SO_BROADCAST | SO_OOBINLINE)
         || (level == IPPROTO_IPV6 && name == IPV6_V6ONLY)
 }
 

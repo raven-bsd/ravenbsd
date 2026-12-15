@@ -265,6 +265,7 @@ fn option_codes_roundtrip() {
         SockOpt::TcpNoDelay,
         SockOpt::Error,
         SockOpt::IpTos,
+        SockOpt::KeepAlive,
     ] {
         assert_eq!(SockOpt::from_code(opt.code()), Some(opt));
     }

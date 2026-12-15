@@ -886,6 +886,23 @@ impl<D: Device> Stack<D> {
         Ok(())
     }
 
+    /// Apply the `SO_KEEPALIVE` socket option.
+    pub(crate) fn tcp_set_keepalive_option(
+        &mut self,
+        socket: SocketId,
+        on: bool,
+    ) -> Result<(), Errno> {
+        if on {
+            return self.tcp_set_keepalive(socket, crate::Duration::ZERO, 0);
+        }
+        let record = self.sockets.record_mut(socket)?;
+        let Kind::Tcp(connection) = &mut record.kind else {
+            return Err(Errno::ENOTSOCK);
+        };
+        connection.keepalive_deadline = None;
+        Ok(())
+    }
+
     /// Enable keepalive on a connection.
     pub fn tcp_set_keepalive(
         &mut self,

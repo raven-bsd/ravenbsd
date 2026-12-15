@@ -749,15 +749,23 @@ fn keepalive_linger_reuseport_change_provider() {
 fn stored_options_without_a_provider_consumer_are_rejected() {
     let net = net_without_unix(Caps::default());
     let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
-    assert_eq!(
-        net.setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &1i32.to_le_bytes()),
-        Err(Errno::ENOPROTOOPT)
-    );
+    net.connect(fd, &addr([127, 0, 0, 1], 9199))
+        .expect("connect");
+    net.setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &1i32.to_le_bytes())
+        .expect("SO_KEEPALIVE reaches the provider");
     let mut value = [0u8; 4];
     assert_eq!(
         net.getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &mut value),
-        Err(Errno::ENOPROTOOPT)
+        Ok(4)
     );
+    assert_eq!(i32::from_le_bytes(value), 1);
+    assert!(logs(&net).iter().any(|entry| matches!(
+        entry,
+        WireLog::Call(Call::SetSockOpt {
+            opt,
+            value: 1
+        }) if SockOpt::from_code(7) == Some(*opt)
+    )));
     assert_eq!(
         net.setsockopt(fd, SOL_SOCKET, SO_LINGER, &[1, 0, 0, 0, 2, 0, 0, 0]),
         Err(Errno::ENOPROTOOPT)

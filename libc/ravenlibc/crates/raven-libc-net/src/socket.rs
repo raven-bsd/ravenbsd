@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 use raven_libc_abi::errno::Errno;
 use raven_libc_abi::socket::{
     AF_INET, AF_INET6, AF_UNIX, MSG_CTRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_PEEK, MSG_TRUNC,
-    MSG_WAITALL, SO_ERROR, SO_KEEPALIVE, SO_LINGER, SO_PEERCRED, SO_REUSEPORT, SOCK_CLOEXEC,
-    SOCK_DGRAM, SOCK_NONBLOCK, SOCK_STREAM, SOL_SOCKET,
+    MSG_WAITALL, SO_ERROR, SO_LINGER, SO_PEERCRED, SO_REUSEPORT, SOCK_CLOEXEC, SOCK_DGRAM,
+    SOCK_NONBLOCK, SOCK_STREAM, SOL_SOCKET,
 };
 use raven_proto_net::{Call, Endpoint, Shutdown as WireShutdown, SockOpt};
 
@@ -1561,7 +1561,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
 /// them in the libc record and returning success would report an operation the provider
 /// never received.
 const fn unsupported_provider_option(level: i32, name: i32) -> bool {
-    level == SOL_SOCKET && matches!(name, SO_KEEPALIVE | SO_LINGER | SO_REUSEPORT)
+    level == SOL_SOCKET && matches!(name, SO_LINGER | SO_REUSEPORT)
 }
 
 fn validate_proto(ty: i32, proto: i32) -> Result<(), Errno> {

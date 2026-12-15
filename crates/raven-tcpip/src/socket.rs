@@ -437,6 +437,11 @@ impl<D: Device> Stack<D> {
         self.tcp_set_nodelay(socket, on)
     }
 
+    /// Enable or disable TCP keepalive probes for this socket.
+    pub fn set_keepalive(&mut self, socket: SocketId, on: bool) -> Result<(), Errno> {
+        self.tcp_set_keepalive_option(socket, on)
+    }
+
     /// Set the IPv4 type-of-service byte stamped on this socket's packets.
     pub fn set_ip_tos(&mut self, socket: SocketId, tos: u8) -> Result<(), Errno> {
         let record = self.sockets.record_mut(socket)?;

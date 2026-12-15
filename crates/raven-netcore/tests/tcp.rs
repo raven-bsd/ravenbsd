@@ -525,6 +525,14 @@ fn tcp_endpoints_and_options_are_exposed() {
         .set_socket_option(client_socket, 6, 184)
         .expect("IP_TOS");
     assert_eq!(client.get_socket_option(client_socket, 6), Ok(184));
+    client
+        .set_socket_option(client_socket, 7, 1)
+        .expect("SO_KEEPALIVE");
+    assert_eq!(client.get_socket_option(client_socket, 7), Ok(1));
+    client
+        .set_socket_option(client_socket, 7, 0)
+        .expect("disable SO_KEEPALIVE");
+    assert_eq!(client.get_socket_option(client_socket, 7), Ok(0));
     assert_eq!(
         client.set_socket_option(client_socket, 6, 256),
         Err(Errno::EINVAL)
@@ -537,6 +545,7 @@ fn tcp_endpoints_and_options_are_exposed() {
         "options are per socket"
     );
     assert_eq!(client.get_socket_option(other, 6), Ok(0));
+    assert_eq!(client.get_socket_option(other, 7), Ok(0));
     assert_eq!(client.get_socket_option(client_socket, 5), Ok(0));
     assert_eq!(
         client.set_socket_option(client_socket, 99, 1),
