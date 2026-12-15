@@ -61,6 +61,8 @@ fn initfs_update_preserves_every_untouched_entry_and_metadata() {
     let updated = patch_initfs(
         &original,
         &BTreeMap::from([("/bin/su".into(), b"new binary".to_vec())]),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
     )
     .unwrap();
     let parsed = raven_initfs::Initfs::parse(&updated).unwrap();
@@ -75,7 +77,36 @@ fn initfs_update_preserves_every_untouched_entry_and_metadata() {
         (config.data, config.mode, config.mtime),
         (b"keep".as_slice(), 0o640, 11111)
     );
-    assert!(patch_initfs(&original, &BTreeMap::from([("/absent".into(), vec![1])])).is_err());
+    assert!(
+        patch_initfs(
+            &original,
+            &BTreeMap::from([("/absent".into(), vec![1])]),
+            &BTreeMap::new(),
+            &BTreeMap::new()
+        )
+        .is_err()
+    );
+    let added = patch_initfs(
+        &original,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::from([("/etc/new".into(), (b"new".to_vec(), 0o640))]),
+    )
+    .unwrap();
+    let parsed = raven_initfs::Initfs::parse(&added).unwrap();
+    assert_eq!(parsed.get("/etc/new").unwrap().data, b"new");
+    assert_eq!(parsed.get("/etc/new").unwrap().mode, 0o640);
+    assert_eq!(parsed.get("/etc/new").unwrap().mtime, 12345);
+    let re_mode = patch_initfs(
+        &original,
+        &BTreeMap::new(),
+        &BTreeMap::from([("/etc/config".into(), 0o600)]),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let parsed = raven_initfs::Initfs::parse(&re_mode).unwrap();
+    assert_eq!(parsed.get("/etc/config").unwrap().mode, 0o600);
+    assert_eq!(parsed.get("/etc/config").unwrap().data, b"keep");
 }
 
 #[test]
@@ -126,6 +157,8 @@ fn real_fat_update_keeps_loader_kernel_boot_config_and_gpt_unchanged() {
         &copy,
         &BTreeMap::from([("/bin/su".into(), b"new su".to_vec())]),
         &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
     )
     .unwrap();
     assert_eq!(file_digest(&path).unwrap(), before, "base image changed");
@@ -159,6 +192,22 @@ fn real_fat_update_keeps_loader_kernel_boot_config_and_gpt_unchanged() {
     assert_eq!(parsed.get("/init").unwrap().data, b"keep init");
     assert_eq!(parsed.get("/bin/su").unwrap().data, b"new su");
     assert_eq!(parsed.get("/bin/su").unwrap().mode, 0o4755);
+}
+
+#[test]
+fn root_layout_guards_separate_metadata_files_from_structural_changes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profile = crate::profiles::Profile::load(root, "0.1.0-ufs").unwrap();
+    assert!(profile_layout_matches(&profile, &profile));
+    let mut changed = profile.clone();
+    changed.boot.cmdline.push_str(" extra");
+    assert!(!profile_layout_matches(&profile, &changed));
+    let spec_path = crate::rootfs::spec_path(root, "0.1.0-ufs").unwrap();
+    let spec = crate::rootfs::load_spec(&spec_path).unwrap();
+    assert!(root_spec_layout_matches(&spec, &spec));
+    let mut larger = spec.clone();
+    larger.size += 4096;
+    assert!(!root_spec_layout_matches(&spec, &larger));
 }
 
 #[test]
@@ -198,6 +247,8 @@ fn real_boot_artifact_update_replaces_kernel_and_preserves_other_fat_files_and_m
     let before = file_digest(&path).unwrap();
     let update = patch_bootstrap(
         &copy,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeMap::from([("/raven/kernel.elf".into(), b"new kernel".to_vec())]),
     )
@@ -272,7 +323,16 @@ fn incompatible_layout_is_rejected_without_writing() {
     let path = scratch.0.join("bad.img");
     fs::write(&path, [0; 8192]).unwrap();
     let before = file_digest(&path).unwrap();
-    assert!(patch_bootstrap(&path, &BTreeMap::new(), &BTreeMap::new()).is_err());
+    assert!(
+        patch_bootstrap(
+            &path,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new()
+        )
+        .is_err()
+    );
     assert_eq!(file_digest(&path).unwrap(), before);
     assert!(root_image(&path).is_err());
 }

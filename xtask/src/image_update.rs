@@ -38,12 +38,29 @@ fn dependency_closure(
     }
 }
 
-fn patch_initfs(original: &[u8], replacements: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
+fn patch_initfs(
+    original: &[u8],
+    replacements: &BTreeMap<String, Vec<u8>>,
+    modes: &BTreeMap<String, u32>,
+    additions: &BTreeMap<String, (Vec<u8>, u32)>,
+) -> Result<Vec<u8>> {
     let parsed = raven_initfs::Initfs::parse(original)?;
     for path in replacements.keys() {
         ensure!(
             parsed.get(path).is_some(),
             "initfs has no {path}; full build required"
+        );
+    }
+    for path in modes.keys() {
+        ensure!(
+            parsed.get(path).is_some(),
+            "initfs has no {path}; full build required"
+        );
+    }
+    for path in additions.keys() {
+        ensure!(
+            parsed.get(path).is_none(),
+            "initfs already has {path}; full build required"
         );
     }
     let mut builder = raven_initfs::InitfsBuilder::new().with_image_epoch(parsed.image_epoch());
@@ -52,9 +69,12 @@ fn patch_initfs(original: &[u8], replacements: &BTreeMap<String, Vec<u8>>) -> Re
         builder.add_file_bytes_with_mtime(
             entry.path,
             replacements.get(path).map_or(entry.data, Vec::as_slice),
-            entry.mode,
+            modes.get(path).copied().unwrap_or(entry.mode),
             entry.mtime,
         )?;
+    }
+    for (path, (data, mode)) in additions {
+        builder.add_file_bytes(path.as_bytes(), data, *mode)?;
     }
     Ok(builder.build())
 }
@@ -67,6 +87,178 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         String::from_utf8_lossy(&output.stderr)
     );
     Ok(String::from_utf8(output.stdout)?.trim_end().to_string())
+}
+
+fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = Command::new("git").current_dir(root).args(args).output()?;
+    ensure!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output.stdout)
+}
+
+struct TempTree(PathBuf);
+
+impl TempTree {
+    fn new(tag: &str) -> Result<Self> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let path = std::env::temp_dir().join(format!(
+            "raven-image-update-{tag}-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempTree {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn materialize_previous_profiles(
+    root: &Path,
+    previous: &str,
+    root_spec_rel: &str,
+    profile_files: &BTreeSet<String>,
+    boot_profile_files: &BTreeSet<String>,
+) -> Result<TempTree> {
+    let tree = TempTree::new("profiles")?;
+    let mut paths = profile_files.clone();
+    paths.extend(boot_profile_files.iter().cloned());
+    paths.insert(root_spec_rel.to_string());
+    for path in paths {
+        let data =
+            git_bytes(root, &["show", &format!("{previous}:{path}")]).with_context(|| {
+                format!("{path}: profile/config file is absent from previous commit")
+            })?;
+        let destination = tree.0.join(&path);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(destination, data)?;
+    }
+    Ok(tree)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlannedFile {
+    src: String,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    generated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlannedDirectory {
+    mode: u32,
+    uid: u32,
+    gid: u32,
+}
+
+fn plan_root_files(
+    profile: &Profile,
+    spec: &crate::rootfs::RootSpec,
+) -> BTreeMap<String, PlannedFile> {
+    let mut files = BTreeMap::new();
+    for file in &profile.initfs.files {
+        files.insert(
+            file.path.clone(),
+            PlannedFile {
+                src: file.src.clone(),
+                mode: file.mode,
+                uid: file.uid,
+                gid: file.gid,
+                generated: file.generated,
+            },
+        );
+    }
+    for file in &spec.files {
+        files.insert(
+            file.path.clone(),
+            PlannedFile {
+                src: file.src.clone(),
+                mode: file.mode,
+                uid: file.uid,
+                gid: file.gid,
+                generated: file.generated,
+            },
+        );
+    }
+    files
+}
+
+fn plan_boot_files(profile: &Profile) -> BTreeMap<String, PlannedFile> {
+    profile
+        .initfs
+        .files
+        .iter()
+        .map(|file| {
+            (
+                file.path.clone(),
+                PlannedFile {
+                    src: file.src.clone(),
+                    mode: file.mode,
+                    uid: file.uid,
+                    gid: file.gid,
+                    generated: file.generated,
+                },
+            )
+        })
+        .collect()
+}
+
+fn plan_root_directories(spec: &crate::rootfs::RootSpec) -> BTreeMap<String, PlannedDirectory> {
+    spec.directories
+        .iter()
+        .map(|directory| {
+            (
+                directory.path.clone(),
+                PlannedDirectory {
+                    mode: directory.mode,
+                    uid: directory.uid,
+                    gid: directory.gid,
+                },
+            )
+        })
+        .collect()
+}
+
+fn profile_layout_matches(old: &Profile, new: &Profile) -> bool {
+    old.initfs.programs == new.initfs.programs
+        && old.initfs.release == new.initfs.release
+        && old.initfs.dynamic == new.initfs.dynamic
+        && old.image == new.image
+        && old.boot == new.boot
+}
+
+fn root_spec_layout_matches(old: &crate::rootfs::RootSpec, new: &crate::rootfs::RootSpec) -> bool {
+    old.size == new.size && old.programs == new.programs && old.trees == new.trees
+}
+
+fn catalog_source_paths(
+    profile: &Profile,
+    boot: &Profile,
+    spec: &crate::rootfs::RootSpec,
+) -> BTreeSet<String> {
+    let mut sources = BTreeSet::new();
+    for file in profile.initfs.files.iter().chain(boot.initfs.files.iter()) {
+        if !file.generated {
+            sources.insert(file.src.clone());
+        }
+    }
+    for file in &spec.files {
+        if !file.generated {
+            sources.insert(file.src.clone());
+        }
+    }
+    sources
 }
 
 #[derive(Deserialize)]
@@ -341,6 +533,8 @@ fn fat_timestamps<T: Read + Write + Seek>(
 fn patch_bootstrap(
     path: &Path,
     initfs_replacements: &BTreeMap<String, Vec<u8>>,
+    initfs_modes: &BTreeMap<String, u32>,
+    initfs_additions: &BTreeMap<String, (Vec<u8>, u32)>,
     boot_files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<BootUpdate> {
     verify_gpt(path, &crate::image::preflight_gpt()?)?;
@@ -367,10 +561,18 @@ fn patch_bootstrap(
             initfs.read_to_end(&mut bytes)?;
             bytes
         };
-        let updated = if initfs_replacements.is_empty() {
+        let updated = if initfs_replacements.is_empty()
+            && initfs_modes.is_empty()
+            && initfs_additions.is_empty()
+        {
             original.clone()
         } else {
-            patch_initfs(&original, initfs_replacements)?
+            patch_initfs(
+                &original,
+                initfs_replacements,
+                initfs_modes,
+                initfs_additions,
+            )?
         };
         let initfs_before = initfs_inventory(&original)?;
         let initfs_after = initfs_inventory(&updated)?;
@@ -644,8 +846,29 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     let head = git(&root, &["rev-parse", "HEAD"])?;
     let changed = git(&root, &["diff", "--name-only", previous, "--"])?;
     let workspace = Workspace::load(&root)?;
+    let boot_profile_name = format!("{profile_name}-boot");
+    let profile = Profile::load(&root, profile_name)?;
+    let boot = Profile::load(&root, &boot_profile_name)?;
+    let root_spec_path = crate::rootfs::spec_path(&root, profile_name)
+        .with_context(|| format!("profile {profile_name} has no persistent root spec"))?;
+    let root_spec_rel = root_spec_path
+        .strip_prefix(&root)
+        .context("rootfs spec is outside the repository")?
+        .to_str()
+        .context("rootfs spec path is not UTF-8")?
+        .to_string();
+    let new_spec = crate::rootfs::load_spec(&root_spec_path)?;
+    let profile_defs = Profile::definition_files(&root, profile_name)?;
+    let boot_profile_defs = Profile::definition_files(&root, &boot_profile_name)?;
+    let mut active_config = profile_defs.clone();
+    active_config.extend(boot_profile_defs.iter().cloned());
+    active_config.insert(root_spec_rel.clone());
+    let active_sources = catalog_source_paths(&profile, &boot, &new_spec);
     let mut changed_packages = BTreeSet::new();
     let mut changed_files = BTreeSet::new();
+    let mut active_config_changed = BTreeSet::new();
+    let mut active_source_changed = BTreeSet::new();
+    let mut inactive_profile_changed = BTreeSet::new();
     for path in changed.lines() {
         if path == "Cargo.lock" {
             changed_packages.extend(workspace.packages.iter().map(|p| p.name.clone()));
@@ -659,7 +882,14 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             if let Ok(canonical) = fs::canonicalize(root.join(path)) {
                 changed_files.insert(canonical);
             }
-        } else if path != "PROVENANCE.toml" {
+        } else if path == "PROVENANCE.toml" {
+        } else if active_config.contains(path) {
+            active_config_changed.insert(path.to_string());
+        } else if active_sources.contains(path) {
+            active_source_changed.insert(path.to_string());
+        } else if path.starts_with("profiles/") {
+            inactive_profile_changed.insert(path.to_string());
+        } else {
             bail!("{path}: not a supported image-source change; full build required");
         }
     }
@@ -692,8 +922,95 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     } else {
         base_loader_commit
     };
-    let profile = Profile::load(&root, profile_name)?;
-    let boot = Profile::load(&root, &format!("{profile_name}-boot"))?;
+    let (old_profile, old_boot, old_spec) = if active_config_changed.is_empty() {
+        (profile.clone(), boot.clone(), new_spec.clone())
+    } else {
+        let previous_tree = materialize_previous_profiles(
+            &root,
+            previous,
+            &root_spec_rel,
+            &profile_defs,
+            &boot_profile_defs,
+        )?;
+        (
+            Profile::load_relaxed(&previous_tree.0, profile_name)?,
+            Profile::load_relaxed(&previous_tree.0, &boot_profile_name)?,
+            crate::rootfs::load_spec(&previous_tree.0.join(&root_spec_rel))?,
+        )
+    };
+    ensure!(
+        profile_layout_matches(&old_profile, &profile) && profile_layout_matches(&old_boot, &boot),
+        "profile program/layout change requires full build"
+    );
+    ensure!(
+        root_spec_layout_matches(&old_spec, &new_spec),
+        "rootfs layout change requires full build"
+    );
+    let old_root_files = plan_root_files(&old_profile, &old_spec);
+    let new_root_files = plan_root_files(&profile, &new_spec);
+    let old_boot_files = plan_boot_files(&old_boot);
+    let new_boot_files = plan_boot_files(&boot);
+    let old_root_dirs = plan_root_directories(&old_spec);
+    let new_root_dirs = plan_root_directories(&new_spec);
+    for path in old_root_files.keys() {
+        ensure!(
+            new_root_files.contains_key(path),
+            "{path}: root file removal requires full build"
+        );
+    }
+    for path in old_boot_files.keys() {
+        ensure!(
+            new_boot_files.contains_key(path),
+            "{path}: boot file removal requires full build"
+        );
+    }
+    for path in old_root_dirs.keys() {
+        ensure!(
+            new_root_dirs.contains_key(path),
+            "{path}: directory metadata removal requires full build"
+        );
+    }
+    let mut root_file_updates: BTreeMap<String, (PlannedFile, bool, bool)> = BTreeMap::new();
+    for (path, new) in &new_root_files {
+        let Some(old) = old_root_files.get(path) else {
+            bail!("{path}: new root file requires full build");
+        };
+        let content_candidate = old.src != new.src
+            || active_source_changed.contains(&new.src)
+            || active_source_changed.contains(&old.src);
+        let metadata_changed =
+            (old.mode & 0o7777) != (new.mode & 0o7777) || old.uid != new.uid || old.gid != new.gid;
+        if content_candidate || metadata_changed {
+            root_file_updates.insert(
+                path.clone(),
+                (new.clone(), content_candidate, metadata_changed),
+            );
+        }
+    }
+    let mut root_dir_updates: BTreeMap<String, PlannedDirectory> = BTreeMap::new();
+    for (path, new) in &new_root_dirs {
+        if old_root_dirs.get(path) != Some(new) {
+            root_dir_updates.insert(path.clone(), *new);
+        }
+    }
+    let mut boot_file_updates: BTreeMap<String, (PlannedFile, bool)> = BTreeMap::new();
+    for (path, new) in &new_boot_files {
+        match old_boot_files.get(path) {
+            None => {
+                boot_file_updates.insert(path.clone(), (new.clone(), true));
+            }
+            Some(old) => {
+                let content_candidate = old.src != new.src
+                    || active_source_changed.contains(&new.src)
+                    || active_source_changed.contains(&old.src);
+                let mode_changed = (old.mode & 0o7777) != (new.mode & 0o7777);
+                if content_candidate || mode_changed {
+                    boot_file_updates.insert(path.clone(), (new.clone(), false));
+                }
+            }
+        }
+    }
+    let configured_changes = !active_config_changed.is_empty() || !active_source_changed.is_empty();
     let expected_root_size = crate::rootfs::incremental_root_size(&root, profile_name)?;
     let mut selected = profile.clone();
     selected
@@ -737,7 +1054,8 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         !selected.initfs.programs.is_empty()
             || !selected_boot.initfs.programs.is_empty()
             || kernel_changed
-            || loader_changed,
+            || loader_changed
+            || configured_changes,
         "no installed artifacts affected"
     );
     let started = Instant::now();
@@ -799,6 +1117,9 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     let build_seconds = started.elapsed().as_secs_f64();
     let candidate = root_image(&output.join("root.img"))?;
     let mut changed_paths = BTreeSet::new();
+    let mut root_file_changes = BTreeSet::new();
+    let mut root_metadata_changes = BTreeSet::new();
+    let mut expected_root = BTreeMap::new();
     for program in &selected.initfs.programs {
         let old = before
             .get(&program.path)
@@ -841,8 +1162,123 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             "UFS readback mismatch"
         );
         changed_paths.insert(program.path.clone());
+        let mut expected = old.clone();
+        expected.sha256 = digest(&bytes);
+        expected_root.insert(program.path.clone(), expected);
+    }
+    let mut metadata_updates: Vec<(String, ufs_inject::SetAttrOptions)> = Vec::new();
+    for (path, (new, content_candidate, metadata_changed)) in &root_file_updates {
+        let old = before
+            .get(path)
+            .with_context(|| format!("{path}: root file absent from base"))?;
+        ensure!(
+            old.kind == "file",
+            "{path}: root file entry collides with a non-file; full build required"
+        );
+        let new_mode = u16::try_from(new.mode & 0o7777)?;
+        let mut expected = old.clone();
+        if *content_candidate {
+            let source = crate::initfs::source_path(&root, arch, &new.src);
+            let bytes = fs::read(&source).with_context(|| {
+                format!("{path}: cannot read rootfs source {}", source.display())
+            })?;
+            if digest(&bytes) != old.sha256 {
+                let report = ufs_inject::put(
+                    &candidate,
+                    &source,
+                    path,
+                    &ufs_inject::PutOptions {
+                        mode: Some(old.mode),
+                        uid: Some(old.uid),
+                        gid: Some(old.gid),
+                        mtime: Some(ufs_inject::Timespec {
+                            sec: old.mtime_sec,
+                            nsec: old.mtime_nsec,
+                        }),
+                        parents: false,
+                    },
+                )
+                .map_err(anyhow::Error::msg)?;
+                ensure!(
+                    report.replaced && report.report.clean_after,
+                    "{path}: replacement/check failed"
+                );
+                ensure!(
+                    ufs_inject::cat(&candidate, path).map_err(anyhow::Error::msg)? == bytes,
+                    "{path}: UFS readback mismatch"
+                );
+                root_file_changes.insert(path.clone());
+                expected.sha256 = digest(&bytes);
+            }
+        }
+        if *metadata_changed {
+            let mut options = ufs_inject::SetAttrOptions {
+                mode: None,
+                uid: None,
+                gid: None,
+                mtime: None,
+            };
+            if new_mode != old.mode {
+                options.mode = Some(new_mode);
+                expected.mode = new_mode;
+            }
+            if new.uid != old.uid {
+                options.uid = Some(new.uid);
+                expected.uid = new.uid;
+            }
+            if new.gid != old.gid {
+                options.gid = Some(new.gid);
+                expected.gid = new.gid;
+            }
+            if options.mode.is_some() || options.uid.is_some() || options.gid.is_some() {
+                metadata_updates.push((path.clone(), options));
+                root_metadata_changes.insert(path.clone());
+            }
+        }
+        if expected != *old {
+            expected_root.insert(path.clone(), expected);
+        }
+    }
+    for (path, directory) in &root_dir_updates {
+        let old = before
+            .get(path)
+            .with_context(|| format!("{path}: directory absent from base"))?;
+        ensure!(
+            old.kind == "directory",
+            "{path}: directory entry collides with a non-directory; full build required"
+        );
+        let new_mode = u16::try_from(directory.mode & 0o7777)?;
+        let mut options = ufs_inject::SetAttrOptions {
+            mode: None,
+            uid: None,
+            gid: None,
+            mtime: None,
+        };
+        let mut expected = old.clone();
+        if new_mode != old.mode {
+            options.mode = Some(new_mode);
+            expected.mode = new_mode;
+        }
+        if directory.uid != old.uid {
+            options.uid = Some(directory.uid);
+            expected.uid = directory.uid;
+        }
+        if directory.gid != old.gid {
+            options.gid = Some(directory.gid);
+            expected.gid = directory.gid;
+        }
+        if options.mode.is_some() || options.uid.is_some() || options.gid.is_some() {
+            metadata_updates.push((path.clone(), options));
+            root_metadata_changes.insert(path.clone());
+            expected_root.insert(path.clone(), expected);
+        }
+    }
+    if !metadata_updates.is_empty() {
+        ufs_inject::setattr_many(&candidate, &metadata_updates).map_err(anyhow::Error::msg)?;
     }
     let mut replacements = BTreeMap::new();
+    let mut initfs_modes = BTreeMap::new();
+    let mut initfs_additions = BTreeMap::new();
     for program in &selected_boot.initfs.programs {
         let data = fs::read(build::artifact_path(
             &root,
@@ -855,7 +1291,29 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         }
         replacements.insert(program.path.clone(), data);
     }
-    let boot_update = patch_bootstrap(&output.join("bootstrap.img"), &replacements, &boot_files)?;
+    for (path, (new, addition)) in &boot_file_updates {
+        let source = crate::initfs::source_path(&root, arch, &new.src);
+        let bytes = fs::read(&source)
+            .with_context(|| format!("{path}: cannot read boot source {}", source.display()))?;
+        let new_mode = new.mode & 0o7777;
+        if *addition {
+            initfs_additions.insert(path.clone(), (bytes, new_mode));
+        } else {
+            replacements.insert(path.clone(), bytes);
+            if let Some(old) = old_boot_files.get(path)
+                && (old.mode & 0o7777) != new_mode
+            {
+                initfs_modes.insert(path.clone(), new_mode);
+            }
+        }
+    }
+    let boot_update = patch_bootstrap(
+        &output.join("bootstrap.img"),
+        &replacements,
+        &initfs_modes,
+        &initfs_additions,
+        &boot_files,
+    )?;
     let boot_changed: Vec<_> = boot_update
         .initfs_before
         .iter()
@@ -867,10 +1325,11 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     ensure!(before.keys().eq(after.keys()), "root namespace changed");
     for (path, old) in &before {
         let new = &after[path];
-        if changed_paths.contains(path) {
-            let mut expected = old.clone();
-            expected.sha256.clone_from(&new.sha256);
-            ensure!(*new == expected, "{path}: replacement changed metadata");
+        if let Some(expected) = expected_root.get(path) {
+            ensure!(
+                *new == *expected,
+                "{path}: replacement or metadata changed unexpectedly"
+            );
         } else {
             ensure!(old == new, "{path}: untouched file or metadata changed");
         }
@@ -916,6 +1375,9 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         serde_json::to_vec_pretty(&serde_json::json!({
             "base_commit": base_commit, "previous_update": previous, "update_commit": head,
             "base_hashes": hashes, "root_programs": changed_paths,
+            "root_files": root_file_changes,
+            "root_metadata": root_metadata_changes,
+            "unapplied_profile_files": inactive_profile_changed,
             "bootstrap_programs": boot_changed,
             "boot_files": boot_update.changed_files,
             "build_and_copy_seconds": build_seconds, "total_seconds": started.elapsed().as_secs_f64(),
