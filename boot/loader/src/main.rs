@@ -143,6 +143,15 @@ fn open_boot_volume()
     {
         return Ok(volume);
     }
+    // LoadFile can enter before the firmware's normal disk-connection pass.
+    // UEFI's recursive ConnectController pass publishes disk/partition filesystems.
+    let controllers = boot::locate_handle_buffer(boot::SearchType::AllHandles)
+        .map_err(|error| format!("cannot enumerate boot controllers: {error}"))?;
+    for controller in controllers.iter().copied() {
+        // Handles without a matching driver are normal in an AllHandles pass. The
+        // filesystem scan below, not an individual unsupported handle, determines success.
+        let _ = boot::connect_controller(controller, &[], None, true);
+    }
     let handles = boot::find_handles::<SimpleFileSystem>()
         .map_err(|error| format!("cannot enumerate boot volumes: {error}"))?;
     let mut found = None;
