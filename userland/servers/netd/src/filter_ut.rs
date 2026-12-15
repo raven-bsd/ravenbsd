@@ -98,6 +98,28 @@ fn udp_frame(
     frame
 }
 
+fn tcp_frame(
+    source: [u8; 4],
+    source_port: u16,
+    destination: [u8; 4],
+    destination_port: u16,
+) -> Vec<u8> {
+    let mut frame = vec![0u8; 14 + 20 + 20];
+    frame[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    frame[14] = 0x45;
+    frame[16..18].copy_from_slice(&40u16.to_be_bytes());
+    frame[22] = 64;
+    frame[23] = 6;
+    frame[26..30].copy_from_slice(&source);
+    frame[30..34].copy_from_slice(&destination);
+    let sum = checksum(&frame[14..34]);
+    frame[24..26].copy_from_slice(&sum.to_be_bytes());
+    frame[34..36].copy_from_slice(&source_port.to_be_bytes());
+    frame[36..38].copy_from_slice(&destination_port.to_be_bytes());
+    frame[46] = 0x50;
+    frame
+}
+
 fn udp6_frame(
     source: Ipv6Addr,
     source_port: u16,
@@ -157,6 +179,30 @@ fn valid_udp_checksum(frame: &[u8], v6: bool) -> bool {
         sum = add_bytes(sum, &frame[34..]);
         fold(sum) == 0
     }
+}
+
+#[test]
+fn product_policy_allows_outbound_ssh_but_keeps_other_tcp_blocked() {
+    let policy = FilterPolicy::from_text(include_str!(
+        "../../../../profiles/0.1.0-ufs.d/pf.conf"
+    ))
+    .unwrap();
+    let mut device = FilterDevice::new(Wire::ethernet(), Some(policy), "eth0");
+    let ssh = tcp_frame([10, 0, 2, 15], 40_000, [192, 168, 122, 1], 22);
+    device
+        .transmit(Instant::from_millis(0), ssh.len(), &mut |out| {
+            out.copy_from_slice(&ssh)
+        })
+        .unwrap();
+    assert_eq!(device.inner.tx.len(), 1, "outbound SSH port 22 must pass");
+    let other = tcp_frame([10, 0, 2, 15], 40_001, [192, 168, 122, 1], 23);
+    device
+        .transmit(Instant::from_millis(1), other.len(), &mut |out| {
+            out.copy_from_slice(&other)
+        })
+        .unwrap();
+    assert_eq!(device.inner.tx.len(), 1, "other outbound TCP stays blocked");
+    assert_eq!(device.dropped(), 1);
 }
 
 #[test]
