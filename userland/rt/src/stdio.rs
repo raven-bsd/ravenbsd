@@ -170,6 +170,17 @@ pub fn find_inherited_fd(
     Ok(None)
 }
 
+/// Resolve one descriptor inherited from this process's spawner.
+///
+/// Child spawners use this to pass the caller's standard streams (including a session PTY)
+/// through to a shell instead of falling back to the debug console.
+pub fn inherited_fd(fd: i32) -> Result<Option<InheritedFd>, Errno> {
+    match inherited_binding(fd)? {
+        FdBinding::Inherited(entry) => Ok(Some(entry)),
+        FdBinding::Missing | FdBinding::NoTable => Ok(None),
+    }
+}
+
 fn inherited_binding(fd: i32) -> Result<FdBinding, Errno> {
     let args = args::current();
     let Some(pointer) = args.auxv(AT_RAVEN_FDMAP) else {

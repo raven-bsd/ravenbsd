@@ -26,7 +26,10 @@ mod program {
     use raven_initfs::Initfs;
     use raven_rt::entry;
     use raven_rt::proc;
-    use raven_rt::spawn::{RtSys, SpawnOptions};
+    use raven_rt::spawn::{
+        NamedSys, RtSys, SpawnError, SpawnFd, SpawnOptions, read_file_image,
+        spawn_image_with_fdmap, spawn_with_fdmap,
+    };
     use raven_userdb::rt::RtIo;
     use raven_userdb::store::{Paths, load};
 
@@ -93,8 +96,30 @@ mod program {
             args: &arguments,
             env: &environment,
         };
-        let child = raven_rt::spawn::spawn(&initfs, &shell, &spawn_options)
-            .map_err(|_| format!("{shell}: cannot start shell"))?;
+        let mut fdmap: Vec<SpawnFd> = Vec::new();
+        for fd in [0i32, 1, 2] {
+            if let Ok(Some(entry)) = raven_rt::stdio::inherited_fd(fd) {
+                fdmap.push(SpawnFd {
+                    fd,
+                    handle: entry.handle.0,
+                    kind: entry.kind,
+                    status: entry.status,
+                    event: entry.event.map_or(0, |handle| handle.0),
+                });
+            }
+        }
+        let mut sys = RtSys;
+        let child = match spawn_with_fdmap(&initfs, &shell, &spawn_options, b"/", &fdmap, &mut sys)
+        {
+            Err(SpawnError::NotFound) => {
+                let image =
+                    read_file_image(&shell).map_err(|_| format!("{shell}: cannot start shell"))?;
+                let mut named = NamedSys::new(&shell, &spawn_options);
+                spawn_image_with_fdmap(&image, &shell, &spawn_options, &fdmap, &mut named)
+            }
+            other => other,
+        }
+        .map_err(|_| format!("{shell}: cannot start shell"))?;
         let mut code = 1;
         RtSys
             .proc_wait(child, &mut code)
