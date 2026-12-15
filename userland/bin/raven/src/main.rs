@@ -23,14 +23,13 @@ fn main() {
     use std::io::IsTerminal;
 
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // The login console is the interactive stream on the target; the scheme-backed console can
-    // report `isatty(0) == false` even though the interactive login profile is active, so the
-    // profile marker is the fallback. `brush -c` does not load the profile, which keeps scripts
-    // on the non-TTY usage path.
+    // The TUI requires an actual terminal on the invoking standard streams. `RAVEN_TUI=1` (or
+    // the historical `RAVEN_TUI_RAW=1` test override) forces the scripted/canonical path when a
+    // qtest harness has no POSIX tty; the login profile marker is not a terminal substitute.
     let is_tty = std::io::stdin().is_terminal()
         || std::io::stdout().is_terminal()
-        || (cfg!(target_os = "ravenbsd") && std::env::var_os("RAVEN_PROFILE").is_some())
-        || std::env::var_os("RAVEN_TUI").is_some();
+        || std::env::var_os("RAVEN_TUI").is_some()
+        || std::env::var_os("RAVEN_TUI_RAW").is_some();
     #[cfg(target_os = "ravenbsd")]
     let mirror = mirror_enabled();
     if let Some(request) = tui::request(&args, is_tty) {

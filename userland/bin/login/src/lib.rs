@@ -291,7 +291,10 @@ pub mod tty {
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
     use raven_proto_fs::O_RDWR;
-    use raven_proto_tty::{CALL_LEN, Mode, Request, Settings, encode_request};
+    use raven_proto_tty::{
+        CALL_LEN, Mode, Request, Settings, TERMIOS_LEN, Termios, decode_termios_response,
+        encode_get_termios_request, encode_request, encode_set_termios_request,
+    };
     use raven_rt::fs;
     use raven_scheme::Client;
 
@@ -383,14 +386,46 @@ pub mod tty {
             Ok(())
         }
 
+        /// Read the complete console terminal attribute record.
+        pub fn termios(&self) -> Result<Termios, Errno> {
+            let mut encoded = [0u8; TERMIOS_LEN];
+            encode_get_termios_request(&mut encoded);
+            let mut response = [0u8; TERMIOS_LEN];
+            let count = Client::new().call(self.handle, &encoded, &mut response)?;
+            decode_termios_response(response.get(..count).ok_or(Errno::EPROTO)?)
+                .map_err(|_| Errno::EPROTO)
+        }
+
+        /// Install a complete console terminal attribute record.
+        pub fn set_termios(&self, termios: &Termios) -> Result<(), Errno> {
+            let mut encoded = [0u8; TERMIOS_LEN];
+            encode_set_termios_request(termios, &mut encoded);
+            let mut response = [0u8; TERMIOS_LEN];
+            let count = Client::new().call(self.handle, &encoded, &mut response)?;
+            let applied = decode_termios_response(response.get(..count).ok_or(Errno::EPROTO)?)
+                .map_err(|_| Errno::EPROTO)?;
+            if applied == *termios {
+                Ok(())
+            } else {
+                Err(Errno::EPROTO)
+            }
+        }
+
         /// Switch the console echo bit in canonical mode; failures keep the previous setting.
         pub fn set_echo(&self, echo: bool) {
             let _ = self.set_mode(Mode::Canonical, echo);
         }
 
         /// Put the console in raw, echo-free input mode while the session pty owns editing.
-        pub fn set_raw_mode(&self) -> Result<(), Errno> {
-            self.set_mode(Mode::Raw, false)
+        ///
+        /// Returns the previous complete termios record so the session teardown restores the
+        /// exact console state, including OPOST and the input/signal flags.
+        pub fn set_raw_mode(&self) -> Result<Termios, Errno> {
+            let saved = self.termios()?;
+            let mut raw = saved;
+            raw.make_raw();
+            self.set_termios(&raw)?;
+            Ok(saved)
         }
     }
 
@@ -424,18 +459,25 @@ pub mod tty {
                     return Err(error);
                 }
             };
-            let request = Request::SetMode {
-                settings: Settings {
-                    mode: Mode::Raw,
-                    echo: false,
-                },
-            };
-            let mut encoded = [0u8; CALL_LEN];
-            encode_request(request, &mut encoded);
-            let mut response = [0u8; CALL_LEN];
-            // A pair that rejects the mode still works canonically; the shell keeps its line
-            // discipline either way.
-            let _ = client.call(slave, &encoded, &mut response);
+            // The pty is a byte transport between getty's console relay and the session
+            // programs. Raw input clears ICANON/ECHO/ISIG/IEXTEN and the translation flags so
+            // every byte (including ^C and ^D) reaches the reader; output keeps OPOST/ONLCR so
+            // the session's line endings still reach the serial console correctly.
+            let mut termios = Termios::sane();
+            termios.make_raw_input();
+            let mut encoded = [0u8; TERMIOS_LEN];
+            encode_set_termios_request(&termios, &mut encoded);
+            let mut response = [0u8; TERMIOS_LEN];
+            let count = client.call(slave, &encoded, &mut response);
+            let applied = count
+                .ok()
+                .and_then(|count| response.get(..count))
+                .and_then(|bytes| decode_termios_response(bytes).ok());
+            if applied != Some(termios) {
+                let _ = client.close(slave);
+                let _ = client.close(master);
+                return Err(Errno::EPROTO);
+            }
             Ok(Self { master, slave })
         }
 

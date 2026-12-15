@@ -1471,7 +1471,6 @@ fn verified_image_steps(
     data: &[u8],
     object: &Arc<handle::MemObject>,
 ) -> Result<(u64, Vec<MapStep>), Errno> {
-    let id = object.id();
     let exec_segments: Vec<raven_elf::Segment> = elf
         .segments()
         .filter(|segment| segment.prot & (prot::EXEC as u8) != 0)
@@ -1484,12 +1483,11 @@ fn verified_image_steps(
         if vma.prot() & (prot::EXEC as u8) == 0 || vma.start() == SIGCODE_BASE {
             continue;
         }
-        if space
-            .object_at(vma.start())
-            .is_none_or(|(mapped, _)| mapped != id)
-        {
-            continue;
-        }
+        // A legitimate image may map its executable partial file page (`CopyTail`) from a
+        // caller-created one-page staging object rather than `id` (see `copy_tail` in
+        // raven-spawn). Propose the bias from every executable VMA; `verify_image_step` still
+        // checks the full plan geometry and the object/byte provenance of every File step, and
+        // `bind_exec_image` later rejects any executable VMA outside the plan.
         for segment in &exec_segments {
             let Some(bias) = vma.start().checked_sub(segment.vaddr & !(PAGE - 1)) else {
                 continue;
@@ -1532,7 +1530,30 @@ fn verify_image_step(
     }
     let (file_offset, file_len) = match step.kind {
         StepKind::File { offset } => (offset, PAGE),
-        StepKind::CopyTail { offset, len } => (offset, len),
+        StepKind::CopyTail { offset, len } => {
+            if !offset.is_multiple_of(PAGE) {
+                return Err(Errno::EPERM);
+            }
+            // The spawner maps a partial file tail through a fresh zero-filled one-page object,
+            // not through the main image object: the bytes after the segment's file end must be
+            // zero even when the same file page contains the next segment's bytes. Verify the
+            // VMA is a single contiguous mapping, then let `bind_exec_image` copy the trusted
+            // file bytes into its kernel-owned private page (the mapped caller object is never
+            // executed and is remapped away below).
+            let (start_id, start_offset) = space.object_at(step.vaddr).ok_or(Errno::EPERM)?;
+            let (end_id, end_offset) = space
+                .object_at(step.vaddr.saturating_add(step.len).saturating_sub(1))
+                .ok_or(Errno::EPERM)?;
+            let contiguous =
+                end_offset.checked_sub(start_offset) == Some(step.len.saturating_sub(1));
+            if start_id != end_id || !contiguous {
+                return Err(Errno::EPERM);
+            }
+            if len == 0 || len >= PAGE {
+                return Err(Errno::EPERM);
+            }
+            return Ok(());
+        }
         StepKind::Zero => return Ok(()),
     };
     if !file_offset.is_multiple_of(PAGE) {

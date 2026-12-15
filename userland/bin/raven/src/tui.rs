@@ -71,66 +71,61 @@ pub(crate) fn request(args: &[OsString], is_tty: bool) -> Option<Request> {
     Some(Request { dry_run, color })
 }
 
-/// A target console reader over the `tty:console` scheme.
-#[cfg(target_os = "ravenbsd")]
-struct ConsoleInput(raven_tty::Console);
-
-#[cfg(target_os = "ravenbsd")]
-impl std::io::Read for ConsoleInput {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        self.0
-            .read(buffer)
-            .map_err(|error| std::io::Error::other(format!("{error}")))
-    }
-}
-
 /// Run the TUI and map its outcome to a process exit code.
 pub(crate) fn run<W: Write>(writer: &mut W, request: &Request) -> i32 {
-    // The real console is the `tty:console` scheme; `consd` owns its line discipline. The guard
-    // saves the canonical/echo settings and switches raw through the K36 protocol. A plain POSIX
-    // tty, including an SSH session PTY, uses the termios guard on inherited stdin instead.
-    // `RAVEN_TUI_RAW=1` forces the console scheme; a non-TTY qtest keeps the canonical parser.
-    #[cfg(target_os = "ravenbsd")]
-    let use_console = std::env::var_os("RAVEN_TUI_RAW").is_some()
-        || (std::env::var_os("RAVEN_TUI").is_none()
-            && !std::io::IsTerminal::is_terminal(&std::io::stdin()));
-    #[cfg(target_os = "ravenbsd")]
-    let (mut input, _termios): (Box<dyn std::io::Read>, Option<raven_tty::RawMode>) = if use_console
-    {
-        match raven_tty::Console::open() {
-            Ok(mut console) => {
-                if let Err(error) = console.enable_raw() {
-                    let _ = writeln!(writer, "raven config: console raw mode: {error}");
-                }
-                (Box::new(ConsoleInput(console)), None)
-            }
-            Err(error) => {
-                let _ = writeln!(writer, "raven config: console open: {error}");
-                match raven_tty::RawMode::enable(0) {
-                    Ok(guard) => (Box::new(std::io::stdin()), Some(guard)),
-                    Err(error) => {
-                        let _ = writeln!(writer, "raven config: termios raw mode: {error}");
-                        (Box::new(std::io::stdin()), None)
-                    }
-                }
-            }
-        }
-    } else {
-        (Box::new(std::io::stdin()), None)
-    };
-    #[cfg(not(target_os = "ravenbsd"))]
-    let mut input: Box<dyn std::io::Read> = Box::new(std::io::stdin());
     let options = raven_tui::Options {
         dry_run: request.dry_run,
         color: request.color,
-        width: 100,
+        width: {
+            #[cfg(target_os = "ravenbsd")]
+            {
+                raven_tty::terminal_columns(1).map_or(80, |columns| columns.clamp(60, 120))
+            }
+            #[cfg(not(target_os = "ravenbsd"))]
+            {
+                100
+            }
+        },
     };
+    // The TUI uses the invoking session's standard streams only. It never opens the physical
+    // console scheme: on a login session the PTY slave is already stdin/stdout/stderr, and on
+    // SSH the SSH PTY is the session terminal. A scripted/non-TTY invocation keeps the canonical
+    // line parser and never enters terminal raw mode.
+    #[cfg(target_os = "ravenbsd")]
+    let termios = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        match raven_tty::RawMode::enable_tui(0) {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                let _ = writeln!(writer, "raven config: termios raw mode: {error}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "ravenbsd"))]
+    let _termios = ();
+
     // The default root is the live `/etc`. The qtest sets a writable ramfs root because the
     // admin-test initfs is read-only; the release/UFS profile does not need the override.
     let root = std::env::var_os("RAVEN_CONFIG_ROOT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("/"));
-    match raven_tui::run(&root, options, &mut input, writer) {
+    #[cfg(target_os = "ravenbsd")]
+    let outcome = {
+        let mut input = std::io::stdin();
+        raven_tui::run_with_wait(&root, options, &mut input, writer, &mut || {
+            raven_tty::wait_readable(0, 30)
+        })
+    };
+    #[cfg(not(target_os = "ravenbsd"))]
+    let outcome = {
+        let mut input = std::io::stdin();
+        raven_tui::run(&root, options, &mut input, writer)
+    };
+    #[cfg(target_os = "ravenbsd")]
+    drop(termios);
+    match outcome {
         Ok(raven_tui::Outcome::Saved(_))
         | Ok(raven_tui::Outcome::DryRun(_))
         | Ok(raven_tui::Outcome::Cancelled) => 0,

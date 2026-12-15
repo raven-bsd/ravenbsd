@@ -150,6 +150,18 @@ fn both_inputs_feed_one_discipline_in_source_order() {
 }
 
 #[test]
+fn full_raw_termios_forwards_ctrl_c_as_data() {
+    let mut console = Multiplexer::new();
+    let mut termios = raven_tty_core::Termios::sane();
+    termios.make_raw();
+    let _ = console.set_termios(termios);
+    assert_eq!(console.termios(), termios);
+    assert!(console.feed(b"\x03"));
+    assert!(!console.take_interrupt());
+    assert_eq!(take(&mut console, 8), b"\x03");
+}
+
+#[test]
 fn canonical_echo_backspace_and_raw_mode_are_preserved() {
     let mut console = Multiplexer::new();
     console.feed(b"ab\x08\n");

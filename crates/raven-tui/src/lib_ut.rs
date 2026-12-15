@@ -91,3 +91,24 @@ fn incomplete_arrows_wait_for_the_final_byte() {
     assert_eq!(crate::complete_prefix(b"\x1b[B\n"), 4);
     assert_eq!(crate::complete_prefix(b"q"), 1);
 }
+
+#[test]
+fn a_lone_escape_flushes_when_no_more_input_is_waiting() {
+    let root = TempDir::new();
+    let mut input = Cursor::new(b"\x1b".to_vec());
+    let mut output = Vec::new();
+    let outcome = crate::run_with_wait(
+        root.path(),
+        Options::default(),
+        &mut input,
+        &mut output,
+        &mut || false,
+    )
+    .unwrap();
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert!(
+        String::from_utf8(output)
+            .unwrap()
+            .contains("raven config: cancelled")
+    );
+}

@@ -46,19 +46,49 @@ pub fn run<R: Read, W: Write>(
     input: &mut R,
     output: &mut W,
 ) -> std::io::Result<Outcome> {
+    run_with_wait(root, options, input, output, &mut || true)
+}
+
+/// Run the TUI with a callback that reports whether more input is waiting when a read chunk
+/// ends in an incomplete ANSI escape prefix.
+///
+/// The callback lets a real terminal flush a lone `Esc` after a short timeout while preserving
+/// split arrow sequences; a scripted reader uses the default blocking behaviour through
+/// [`run`].
+pub fn run_with_wait<R: Read, W: Write>(
+    root: &Path,
+    options: Options,
+    input: &mut R,
+    output: &mut W,
+    wait_for_more: &mut dyn FnMut() -> bool,
+) -> std::io::Result<Outcome> {
     let mut tui = Tui::new(root, options);
     writeln!(output, "raven config: TUI")?;
     write!(output, "{}", render(&tui))?;
     let mut buffer = [0u8; 64];
     let mut pending = Vec::new();
     loop {
-        let read = input.read(&mut buffer)?;
-        if read == 0 {
-            writeln!(output, "raven config: cancelled")?;
-            return Ok(Outcome::Cancelled);
+        if pending.is_empty() {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                writeln!(output, "raven config: cancelled")?;
+                return Ok(Outcome::Cancelled);
+            }
+            pending.extend_from_slice(&buffer[..read]);
         }
-        pending.extend_from_slice(&buffer[..read]);
-        let split = complete_prefix(&pending);
+        let mut split = complete_prefix(&pending);
+        if split == 0 && !wait_for_more() {
+            split = pending.len();
+        }
+        if split == 0 {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                split = pending.len();
+            } else {
+                pending.extend_from_slice(&buffer[..read]);
+                continue;
+            }
+        }
         let events = key::parse(&pending[..split]);
         pending.drain(..split);
         if events.is_empty() {

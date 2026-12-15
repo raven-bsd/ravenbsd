@@ -17,7 +17,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use raven_tty_core::{Discipline, Event, Output, Settings};
+use raven_tty_core::{Discipline, Event, Output, Settings, Termios};
 
 /// Largest amount of backpressured output retained per sink.
 pub const MAX_PENDING: usize = 64 * 1024;
@@ -175,6 +175,23 @@ impl Multiplexer {
     /// Apply new settings, dropping a partially edited line on a mode change.
     pub fn set_settings(&mut self, settings: Settings) -> usize {
         let discarded = self.discipline.set_settings(settings);
+        if discarded > 0 {
+            self.ready.clear();
+            self.eof = false;
+        }
+        discarded
+    }
+
+    /// The complete current terminal attribute record.
+    #[must_use]
+    pub fn termios(&self) -> Termios {
+        self.discipline.termios()
+    }
+
+    /// Install a complete terminal attribute record, dropping a partially edited line on a
+    /// mode change.
+    pub fn set_termios(&mut self, termios: Termios) -> usize {
+        let discarded = self.discipline.set_termios(termios);
         if discarded > 0 {
             self.ready.clear();
             self.eof = false;

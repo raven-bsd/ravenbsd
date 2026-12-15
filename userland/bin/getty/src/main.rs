@@ -116,12 +116,19 @@ mod program {
             // `/dev/tty` disables it on the same terminal. The console is only the byte
             // transport, so it must be raw and echo-free: a canonical console would buffer
             // keys until Enter and the shell could not echo typed input as it arrives.
-            if let Err(error) = self.console.set_raw_mode() {
-                raven_rt::console_eprintln!("getty: cannot switch console to raw mode: {error:?}");
-                return Err(SessionError);
-            }
+            let saved = match self.console.set_raw_mode() {
+                Ok(saved) => saved,
+                Err(error) => {
+                    raven_rt::console_eprintln!(
+                        "getty: cannot switch console to raw mode: {error:?}"
+                    );
+                    return Err(SessionError);
+                }
+            };
             let result = self.run_pty_shell(&pair, shell, &options);
-            self.console.set_echo(true);
+            if let Err(error) = self.console.set_termios(&saved) {
+                raven_rt::console_eprintln!("getty: cannot restore console termios: {error:?}");
+            }
             result
         }
 

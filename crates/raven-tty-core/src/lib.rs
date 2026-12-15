@@ -87,10 +87,14 @@ pub const ONOCR: u32 = 0x0000_0020;
 /// `ONLRET`: output `\n` also returns the carriage.
 pub const ONLRET: u32 = 0x0000_0040;
 
+/// `CSIZE`: character-size mask.
+pub const CSIZE: u32 = 0x0000_0300;
 /// `CS8`: eight-bit characters.
 pub const CS8: u32 = 0x0000_0300;
 /// `CREAD`: enable the receiver.
 pub const CREAD: u32 = 0x0000_0800;
+/// `PARENB`: enable parity generation and detection.
+pub const PARENB: u32 = 0x0000_1000;
 /// `B38400`, the pty default line speed (numeric donor value).
 pub const B38400: u32 = 38_400;
 
@@ -217,6 +221,29 @@ impl Termios {
         } else {
             self.lflag &= !ECHO;
         }
+    }
+
+    /// Apply the NetBSD `cfmakeraw` flag set.
+    ///
+    /// Input bytes arrive without canonical editing, echo, signal interpretation, translation,
+    /// or flow control; output loses `OPOST` processing. The `VMIN`/`VTIME` control bytes are
+    /// left as the caller set them, exactly like the donor.
+    pub fn make_raw(&mut self) {
+        self.iflag &= !(IMAXBEL | IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
+        self.oflag &= !OPOST;
+        self.lflag &= !(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+        self.cflag &= !(CSIZE | PARENB);
+        self.cflag |= CS8;
+    }
+
+    /// Apply raw input/signal processing while keeping the output newline translation.
+    ///
+    /// A byte-transport tty still needs `OPOST`/`ONLCR` for the session's terminal output, but
+    /// must deliver every input byte, including `^C`, to its reader unchanged.
+    pub fn make_raw_input(&mut self) {
+        let oflag = self.oflag;
+        self.make_raw();
+        self.oflag = oflag;
     }
 
     /// `c_cc[index]`, or [`VDISABLE`] when the index is outside the record.

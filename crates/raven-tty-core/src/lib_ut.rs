@@ -265,6 +265,30 @@ fn without_echo_editing_still_happens() {
 }
 
 #[test]
+fn make_raw_clears_input_signal_and_output_processing() {
+    let mut termios = Termios::sane();
+    termios.make_raw();
+    assert_eq!(
+        termios.iflag & (ICRNL | IXON | ISTRIP | IGNCR | INLCR | IGNBRK | BRKINT),
+        0
+    );
+    assert_eq!(termios.oflag & OPOST, 0);
+    assert_eq!(termios.lflag & (ICANON | ECHO | ECHONL | ISIG | IEXTEN), 0);
+    assert_eq!(termios.cflag & CSIZE, CS8);
+    assert_eq!(termios.cflag & PARENB, 0);
+}
+
+#[test]
+fn make_raw_input_preserves_output_translation() {
+    let mut termios = Termios::sane();
+    termios.make_raw_input();
+    assert_eq!(termios.iflag & (ICRNL | IXON | ISTRIP), 0);
+    assert_eq!(termios.lflag & (ICANON | ECHO | ISIG | IEXTEN), 0);
+    assert_ne!(termios.oflag & OPOST, 0);
+    assert_ne!(termios.oflag & ONLCR, 0);
+}
+
+#[test]
 fn raw_mode_passes_bytes_through() {
     let mut discipline = Discipline::new();
     let mut termios = Termios::sane();

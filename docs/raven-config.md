@@ -51,14 +51,15 @@ so both a normal shell and the serial qtest can drive it. `NO_COLOR`, `TERM=dumb
 
 ## Raw terminal and color
 
-On the RavenBSD console the binary puts the terminal in raw mode through the first-party
-`crates/raven-tty` guard. The console is the `tty:console` scheme, so the guard saves
-`consd`'s `GET_MODE` and applies `SET_MODE(raw, echo off)`; a POSIX tty uses the
-`tcgetattr`/`tcsetattr` path instead. `ICANON`, `ECHO`, `ISIG` and the other line-discipline
-flags are cleared and the 8-bit data path is selected. The guard restores the saved settings on
-every normal exit and on `SIGHUP`/`SIGINT`/`SIGQUIT`/`SIGTERM`. When the console is unavailable
-the binary keeps the canonical line parser, so the scripted qtests and non-TTY invocations still
-work.
+The TUI uses the invoking session's standard streams only: the login session PTY on the console
+and the SSH PTY over `ssh -t`. It never opens the physical `tty:console` scheme, so console
+input/relay traffic and terminal state belong exclusively to the session. A terminal stdin is
+put in raw input mode through the first-party `crates/raven-tty` guard: `ICANON`, `ECHO`, `ISIG`,
+`IEXTEN` and the input translation flags are cleared while output newline translation is kept for
+the frame. The guard restores the saved termios on every normal exit and on
+`SIGHUP`/`SIGINT`/`SIGQUIT`/`SIGTERM`; `Ctrl-C` is a TUI cancel key in raw mode. A scripted or
+non-TTY stdin keeps the canonical line parser and never enters raw mode. The frame width follows
+the terminal's winsize when known and otherwise uses 80 columns.
 
 Color mode draws a bordered two-pane frame, a bold/dim header, a reverse-video selected module
 row, a marked selected field, a colored status line and a dim key-help footer. The `>` selection
@@ -72,11 +73,9 @@ form field change, adds `consoleuser` through the raw console, saves and reads b
 passwd/shadow/group and the home, and logs in with the new password. The canonical `/users\n`
 line path and `--color always` are run in the same case.
 
-The scheme-backed login console can report `isatty(0) == false` even when the interactive profile
-is loaded. `RAVEN_TUI=1` is the explicit override for that console and for the scripted qtest;
-`RAVEN_TUI_RAW=1` opts a scripted session into the console path instead of the canonical stdin
-fallback. `brush -c` does not load the login profile, so non-interactive scripts keep the usage
-path unless the override is explicitly set.
+`RAVEN_TUI=1` is the explicit override for a scripted qtest whose stdin is not a POSIX tty;
+`RAVEN_TUI_RAW=1` is accepted as the historical alias. Neither variable redirects input to the
+physical console. A non-TTY `raven config` without the override stays on the usage path.
 
 ## Save, dry-run and validation
 

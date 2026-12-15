@@ -28,8 +28,9 @@ mod program {
     };
     use raven_proto_fs::{O_RDONLY, O_WRONLY, S_IFCHR, Stat};
     use raven_proto_tty::{
-        CALL_LEN, OP_GET_WRITE, OP_SET_WRITE, Request, Response, WriteRequest, decode_request,
-        decode_write_request, encode_response, encode_write_response,
+        CALL_LEN, OP_GET_TERMIOS, OP_GET_WRITE, OP_SET_TERMIOS, OP_SET_WRITE, Request, Response,
+        TERMIOS_LEN, TermiosRequest, WriteRequest, decode_request, decode_termios_request,
+        decode_write_request, encode_response, encode_termios_response, encode_write_response,
     };
     use raven_rt::entry;
     use raven_rt::fs;
@@ -347,6 +348,28 @@ mod program {
             }
             if request.len() >= CALL_LEN {
                 let op = u16::from_le_bytes([request[2], request[3]]);
+                if matches!(op, OP_GET_TERMIOS | OP_SET_TERMIOS) {
+                    if request.len() < TERMIOS_LEN || response.len() < TERMIOS_LEN {
+                        return Err(Errno::EINVAL.into());
+                    }
+                    let request = decode_termios_request(request)
+                        .map_err(|_| HandlerError::from(Errno::EINVAL))?;
+                    let (termios, changed) = match request {
+                        TermiosRequest::Get => (CONSOLE.lock().termios(), false),
+                        TermiosRequest::Set { termios } => {
+                            let mut console = CONSOLE.lock();
+                            let _ = console.set_termios(termios);
+                            (console.termios(), true)
+                        }
+                    };
+                    if changed {
+                        publish();
+                    }
+                    let mut encoded = [0u8; TERMIOS_LEN];
+                    encode_termios_response(&termios, &mut encoded);
+                    response[..TERMIOS_LEN].copy_from_slice(&encoded);
+                    return Ok(TERMIOS_LEN);
+                }
                 if op == OP_GET_WRITE || op == OP_SET_WRITE {
                     let allowed = match decode_write_request(request)
                         .map_err(|_| HandlerError::from(Errno::EINVAL))?
