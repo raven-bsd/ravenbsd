@@ -371,18 +371,26 @@ pub mod tty {
             let _ = Client::new().call(self.handle, &encoded, &mut response);
         }
 
-        /// Switch the console echo bit; failures keep the previous setting.
-        pub fn set_echo(&self, echo: bool) {
+        /// Apply a console line-discipline mode and echo setting.
+        pub fn set_mode(&self, mode: Mode, echo: bool) -> Result<(), Errno> {
             let request = Request::SetMode {
-                settings: Settings {
-                    mode: Mode::Canonical,
-                    echo,
-                },
+                settings: Settings { mode, echo },
             };
             let mut encoded = [0u8; CALL_LEN];
             encode_request(request, &mut encoded);
             let mut response = [0u8; CALL_LEN];
-            let _ = Client::new().call(self.handle, &encoded, &mut response);
+            Client::new().call(self.handle, &encoded, &mut response)?;
+            Ok(())
+        }
+
+        /// Switch the console echo bit in canonical mode; failures keep the previous setting.
+        pub fn set_echo(&self, echo: bool) {
+            let _ = self.set_mode(Mode::Canonical, echo);
+        }
+
+        /// Put the console in raw, echo-free input mode while the session pty owns editing.
+        pub fn set_raw_mode(&self) -> Result<(), Errno> {
+            self.set_mode(Mode::Raw, false)
         }
     }
 

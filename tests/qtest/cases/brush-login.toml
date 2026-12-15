@@ -20,6 +20,9 @@ regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
 regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
 
 [[expect]]
+regex = '^PRE-ENTER$'
+
+[[expect]]
 regex = '^(raven# )?brush$'
 
 [[expect]]
@@ -65,6 +68,24 @@ delay_ms = 100
 [[step]]
 wait = '^raven# $'
 timeout_secs = 300
+
+# The session relay must deliver each key before Enter; a canonical console would buffer
+# this echo until the newline and never emit the partial redraw.
+[[step]]
+send = "echo PRE-ENTER"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# echo PRE-ENTER$'
+timeout_secs = 30
+
+[[step]]
+send = "\n"
+delay_ms = 100
+
+[[step]]
+wait = '^PRE-ENTER$'
+timeout_secs = 30
 
 [[step]]
 send = "echo $0\n"

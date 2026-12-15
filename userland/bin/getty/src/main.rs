@@ -110,10 +110,14 @@ mod program {
                 raven_rt::eprintln!("getty: cannot make the session pty the controlling terminal");
                 return Err(SessionError);
             }
-            // The session pty owns echo for the shell; a program that reads `/dev/tty`
-            // disables it on the same terminal. The console is only the byte transport, so its
-            // own echo must stay off or a password typed at `doas` would be printed by consd.
-            self.console.set_echo(false);
+            // The session pty owns line editing and echo for the shell; a program that reads
+            // `/dev/tty` disables it on the same terminal. The console is only the byte
+            // transport, so it must be raw and echo-free: a canonical console would buffer
+            // keys until Enter and the shell could not echo typed input as it arrives.
+            if let Err(error) = self.console.set_raw_mode() {
+                raven_rt::eprintln!("getty: cannot switch console to raw mode: {error:?}");
+                return Err(SessionError);
+            }
             let result = self.run_pty_shell(&pair, shell, &options);
             self.console.set_echo(true);
             result
