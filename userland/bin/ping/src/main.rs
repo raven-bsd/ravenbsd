@@ -20,8 +20,8 @@ mod program {
     use raven_abi::types::clock;
     use raven_http_net::{ResolveError, Resolver, SchemeResolver};
     use raven_ping::availability::{Endpoint, acquire};
-    use raven_ping::{MAX_PAYLOAD, Options};
-    use raven_proto_net::socket::{MAX_ICMP_TIMEOUT_MS, Response, SocketRequest};
+    use raven_ping::{MAX_PAYLOAD, Options, probe_timeout_ms};
+    use raven_proto_net::socket::{Response, SocketRequest};
     use raven_rt::entry;
     use raven_scheme::Client;
 
@@ -162,8 +162,10 @@ mod program {
             if now >= deadline {
                 break;
             }
-            let remaining = (deadline - now).min(u64::from(MAX_ICMP_TIMEOUT_MS));
-            let timeout_ms = u32::try_from(remaining.max(1)).map_err(|_| "timeout overflow")?;
+            let remaining = deadline - now;
+            let timeout_ms =
+                u32::try_from(probe_timeout_ms(seq, options.count, remaining, interval_ms))
+                    .map_err(|_| "timeout overflow")?;
             queue_echo(client, handle, id, seq, timeout_ms, payload)?;
             previous_sent = Some(now);
             sent = sent.saturating_add(1);

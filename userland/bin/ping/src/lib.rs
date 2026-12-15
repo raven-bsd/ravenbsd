@@ -20,6 +20,20 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 5;
 pub const DEFAULT_INTERVAL_SECS: u64 = 1;
 /// Default payload length in bytes.
 pub const DEFAULT_PAYLOAD: usize = 32;
+
+/// Timeout for one echo probe, bounded by the overall deadline and the next interval.
+///
+/// Earlier probes wait at most one interval so a silent target cannot consume the whole run
+/// budget with the first request; the final probe may use the remaining overall budget.
+#[must_use]
+pub fn probe_timeout_ms(seq: u16, count: u16, remaining_ms: u64, interval_ms: u64) -> u64 {
+    let budget = if seq >= count {
+        remaining_ms
+    } else {
+        remaining_ms.min(interval_ms.max(1))
+    };
+    budget.clamp(1, u64::from(raven_proto_net::socket::MAX_ICMP_TIMEOUT_MS))
+}
 /// Largest accepted echo count.
 pub const MAX_COUNT: u16 = 1000;
 /// Largest accepted timeout in seconds.

@@ -16,6 +16,18 @@ fn defaults_apply_to_a_bare_host() {
 }
 
 #[test]
+fn per_probe_timeout_preserves_the_default_four_probe_budget() {
+    assert_eq!(probe_timeout_ms(1, 4, 5000, 1000), 1000);
+    assert_eq!(probe_timeout_ms(2, 4, 5000, 1000), 1000);
+    assert_eq!(probe_timeout_ms(3, 4, 5000, 1000), 1000);
+    assert_eq!(probe_timeout_ms(4, 4, 2000, 1000), 2000);
+    assert_eq!(probe_timeout_ms(1, 1, 5000, 1000), 5000);
+    assert_eq!(probe_timeout_ms(1, 4, 500, 1000), 500);
+    assert_eq!(probe_timeout_ms(1, 4, 0, 1000), 1);
+    assert_eq!(probe_timeout_ms(4, 4, 70_000, 1000), 60_000);
+}
+
+#[test]
 fn bounded_options_parse() {
     let options =
         parse(&["-c", "2", "-i", "2", "-w", "3", "-s", "16", "10.0.0.1"]).expect("options");
