@@ -14,7 +14,7 @@ use raven_abi::errno::Errno;
 pub enum Kind {
     /// Reboot.
     Reboot,
-    /// Halt without powering off.
+    /// Halt; ACPI/PSCI platforms use soft-off so a virtual machine exits cleanly.
     Halt,
     /// Power off.
     PowerOff,

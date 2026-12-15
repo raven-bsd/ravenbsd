@@ -45,7 +45,11 @@ pub fn reboot(frame: &SyscallFrame) -> Result<usize, Errno> {
         crate::arch::poweroff()
     } else if how & raven_abi::syscall::RB_HALT != 0 {
         crate::kprintln!("power: halt");
-        crate::arch::halt()
+        // A halted guest with no platform power transition leaves a headless VM
+        // frozen but still running. On ACPI/PSCI platforms the soft-off path is
+        // the halt completion; firmware without it falls back to `arch::halt()`
+        // inside `arch::poweroff()`.
+        crate::arch::poweroff()
     } else {
         crate::kprintln!("power: reboot");
         crate::arch::reset()

@@ -93,6 +93,14 @@ fn incomplete_arrows_wait_for_the_final_byte() {
 }
 
 #[test]
+fn ctrl_c_cancels_from_the_module_list() {
+    let root = TempDir::new();
+    let (outcome, output) = run_with(root.path(), Options::default(), b"\x03");
+    assert_eq!(outcome, Outcome::Cancelled);
+    assert!(output.contains("raven config: cancelled"));
+}
+
+#[test]
 fn a_lone_escape_flushes_when_no_more_input_is_waiting() {
     let root = TempDir::new();
     let mut input = Cursor::new(b"\x1b".to_vec());

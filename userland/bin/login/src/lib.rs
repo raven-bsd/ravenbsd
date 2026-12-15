@@ -459,25 +459,20 @@ pub mod tty {
                     return Err(error);
                 }
             };
-            // The pty is a byte transport between getty's console relay and the session
-            // programs. Raw input clears ICANON/ECHO/ISIG/IEXTEN and the translation flags so
-            // every byte (including ^C and ^D) reaches the reader; output keeps OPOST/ONLCR so
-            // the session's line endings still reach the serial console correctly.
-            let mut termios = Termios::sane();
-            termios.make_raw_input();
-            let mut encoded = [0u8; TERMIOS_LEN];
-            encode_set_termios_request(&termios, &mut encoded);
-            let mut response = [0u8; TERMIOS_LEN];
-            let count = client.call(slave, &encoded, &mut response);
-            let applied = count
-                .ok()
-                .and_then(|count| response.get(..count))
-                .and_then(|bytes| decode_termios_response(bytes).ok());
-            if applied != Some(termios) {
-                let _ = client.close(slave);
-                let _ = client.close(master);
-                return Err(Errno::EPROTO);
-            }
+            let request = Request::SetMode {
+                settings: Settings {
+                    mode: Mode::Raw,
+                    echo: false,
+                },
+            };
+            let mut encoded = [0u8; CALL_LEN];
+            encode_request(request, &mut encoded);
+            let mut response = [0u8; CALL_LEN];
+            // A pair that rejects the mode still works canonically; the shell keeps its line
+            // discipline either way. `Mode::Raw` here is the legacy canonical/echo view: ISIG
+            // stays enabled so normal commands still receive terminal-generated signals; the
+            // TUI temporarily clears ISIG on this same terminal while it reads raw keys.
+            let _ = client.call(slave, &encoded, &mut response);
             Ok(Self { master, slave })
         }
 

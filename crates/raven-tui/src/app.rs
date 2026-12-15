@@ -206,7 +206,7 @@ impl Tui {
                 self.status = String::from("Filter cleared");
                 Action::Continue
             }
-            Event::Escape => Action::Cancelled,
+            Event::Escape | Event::CtrlCancel => Action::Cancelled,
             Event::Up => {
                 self.move_selection(false);
                 Action::Continue

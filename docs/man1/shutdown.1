@@ -27,7 +27,8 @@ requests the kernel power action:
 .It Fl r
 Reboot normally.
 .It Fl h
-Halt without powering off.
+Halt the system. On ACPI/PSCI platforms this requests platform soft-off so a virtual machine
+exits cleanly; firmware without that path falls back to halting the CPU.
 .It Fl p
 Power off.
 .El

@@ -251,6 +251,7 @@ pub const DMA_SYNC: usize = 0x77;
 
 /// `proc_reboot(how: u32) -> !` powers off, halts or reboots the machine.
 ///
+/// A halt uses the platform soft-off path on ACPI/PSCI systems so a virtual machine exits.
 /// Root-only (`euid == 0`); `how` is a mask of [`RB_HALT`], [`RB_POWER_OFF`] and
 /// [`RB_AUTOBOOT`]. The variant is deliberately not in [`Syscall`], so existing exhaustive libc
 /// matches stay intact; the kernel dispatches the raw number before `Syscall::from_usize`.

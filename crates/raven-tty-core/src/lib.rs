@@ -236,16 +236,6 @@ impl Termios {
         self.cflag |= CS8;
     }
 
-    /// Apply raw input/signal processing while keeping the output newline translation.
-    ///
-    /// A byte-transport tty still needs `OPOST`/`ONLCR` for the session's terminal output, but
-    /// must deliver every input byte, including `^C`, to its reader unchanged.
-    pub fn make_raw_input(&mut self) {
-        let oflag = self.oflag;
-        self.make_raw();
-        self.oflag = oflag;
-    }
-
     /// `c_cc[index]`, or [`VDISABLE`] when the index is outside the record.
     #[must_use]
     pub fn cc(&self, index: usize) -> u8 {

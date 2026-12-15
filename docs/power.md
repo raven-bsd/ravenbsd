@@ -12,7 +12,7 @@ K235 adds the native power/reset primitive and the `/sbin` commands that use it.
 | Flag | Value | Action |
 |---|---:|---|
 | `RB_AUTOBOOT` | `0` | normal reset |
-| `RB_HALT` | `0x0000_0008` | halt without powering off |
+| `RB_HALT` | `0x0000_0008` | halt; ACPI/PSCI soft-off where available, CPU halt fallback |
 | `RB_POWER_OFF` | `0x0000_4000` | power off |
 
 Unknown bits return `EINVAL`; a non-root caller gets `EPERM`. The call does not return on a
@@ -23,7 +23,7 @@ successful platform action.
 | Command | Action |
 |---|---|
 | `/sbin/shutdown -r now` | stop services, then normal reset |
-| `/sbin/shutdown -h now` | stop services, then halt |
+| `/sbin/shutdown -h now` | stop services, then halt (soft-off on ACPI/PSCI virtual platforms so QEMU exits) |
 | `/sbin/shutdown -p now` | stop services, then power off |
 | `/sbin/reboot` | stop services, then normal reset |
 | `/sbin/poweroff` | stop services, then power off |
