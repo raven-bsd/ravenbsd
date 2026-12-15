@@ -1622,13 +1622,17 @@ fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(i32, u6
                 crate::syscall::dtrace::context::request_tag(request.dtrace),
                 1,
             );
-            let _ = sched::block_current();
+            let status = sched::block_current();
             crate::syscall::dtrace::context::wait_restore(saved);
             if let Some(thread) = sched::current_thread() {
                 request.waiters.remove(request.id, 0, u64::from(thread.tid));
             }
             if !cancellation_sent {
-                kicked = sched::take_kick();
+                let take = sched::take_kick();
+                // `block_current` consumes signal_wake when it returns EINTR, so `take_kick`
+                // alone is false on the first wake; a retiring thread is not a signal cancel.
+                kicked =
+                    (status == Errno::EINTR.to_ret() && !sched::current_thread_retiring()) || take;
             }
         }
         sched::end_block(token);
