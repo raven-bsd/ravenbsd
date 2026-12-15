@@ -111,6 +111,8 @@ struct TestHandler {
     attach: Option<Handle>,
     fsnode_attach: Option<Handle>,
     token: Option<u64>,
+    cancel_token: Option<u64>,
+    cancel_result: Option<Result<usize, Errno>>,
 }
 
 impl Handler for TestHandler {
@@ -230,6 +232,14 @@ impl Handler for TestHandler {
         let length = data.len().min(response.len());
         response[..length].copy_from_slice(&data[..length]);
         Ok(length)
+    }
+
+    fn cancel(&mut self, token: u64, _ctx: &Ctx) -> HandlerResult<usize> {
+        self.cancel_token = Some(token);
+        match self.cancel_result.unwrap_or(Err(Errno::ENOSYS)) {
+            Ok(count) => Ok(count),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
@@ -879,6 +889,54 @@ fn cancelled_deferred_request_never_replies_and_releases_cleanup() {
     assert!(kernel.sent().is_empty());
     assert!(kernel.sent_attachments().is_empty());
     assert_eq!(kernel.closed(), vec![Handle(0x77)]);
+    assert_eq!(
+        server.completer().complete(token, Ok(0)),
+        Err(Errno::EINVAL)
+    );
+}
+
+#[test]
+fn cancel_packet_interrupts_deferred_request_and_retires_both_handles() {
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "pty").unwrap();
+    let mut handler = TestHandler {
+        defer: true,
+        cancel_result: Some(Err(Errno::EINTR)),
+        ..TestHandler::default()
+    };
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(9),
+                packet: request(Opcode::Read),
+            },
+            &mut handler,
+        )
+        .unwrap();
+    let token = handler.token.unwrap();
+    assert!(kernel.sent().is_empty());
+
+    let mut cancel = SchemePacket::request(Opcode::Cancel, 3, 7);
+    cancel.offset = 2;
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(10),
+                packet: cancel,
+            },
+            &mut handler,
+        )
+        .unwrap();
+
+    assert_eq!(handler.cancel_token, Some(token));
+    assert_eq!(kernel.sent_handles(), vec![Handle(9), Handle(10)]);
+    let sent = decode_sent(&kernel);
+    assert_eq!(sent[0].opcode, Opcode::Read.as_u16());
+    assert_eq!(sent[0].request_id, 2);
+    assert_eq!(sent[0].status, i32::from(Errno::EINTR.0));
+    assert_eq!(sent[1].opcode, Opcode::Cancel.as_u16());
+    assert_eq!(sent[1].request_id, 3);
+    assert_eq!(sent[1].status, 0);
     assert_eq!(
         server.completer().complete(token, Ok(0)),
         Err(Errno::EINVAL)

@@ -355,7 +355,8 @@ fn open_and_one_way_replies_have_no_result_bound() {
 fn seek_opcode_and_positional_offset_roundtrip() {
     assert_eq!(Opcode::Seek.as_u16(), 8);
     assert_eq!(Opcode::from_u16(8), Some(Opcode::Seek));
-    assert_eq!(Opcode::from_u16(9), None);
+    assert_eq!(Opcode::Cancel.as_u16(), 9);
+    assert_eq!(Opcode::from_u16(9), Some(Opcode::Cancel));
     assert_eq!(OFFSET_EXPLICIT, 1);
 
     let mut packet = SchemePacket::request(Opcode::Seek, 7, 9);
@@ -367,6 +368,17 @@ fn seek_opcode_and_positional_offset_roundtrip() {
     assert_eq!(decoded.offset, (-4i64) as u64);
     assert_eq!(decoded.flags, 2);
     assert!(decoded.validate(false).is_ok());
+}
+
+#[test]
+fn cancel_carries_target_request_and_accepts_ack() {
+    let mut packet = SchemePacket::request(Opcode::Cancel, 11, 7);
+    packet.offset = 3;
+    let bytes = to_vec(&packet).unwrap();
+    let decoded = decode(&bytes).unwrap();
+    assert_eq!(decoded.opcode, Opcode::Cancel.as_u16());
+    assert_eq!(decoded.offset, 3);
+    assert_eq!(reply_result(Opcode::Cancel, 0, 0, &decoded), Ok(0));
 }
 
 #[test]

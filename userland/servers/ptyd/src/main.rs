@@ -255,6 +255,20 @@ mod program {
             self.finish_idle();
         }
 
+        /// Remove one deferred read by its dispatcher token.
+        fn take_deferred(&mut self, token: u64) -> Option<DeferredRead> {
+            let mut map = self.deferred.lock();
+            let mut removed = None;
+            for jobs in map.values_mut() {
+                if let Some(index) = jobs.iter().position(|job| job.token == token) {
+                    removed = Some(jobs.remove(index));
+                    break;
+                }
+            }
+            map.retain(|_, jobs| !jobs.is_empty());
+            removed
+        }
+
         /// Complete every blocked read for a pair (hangup/close), leaving no capture dangling.
         ///
         /// A master reader gets `EIO` once the slave side is gone (FreeBSD
@@ -662,6 +676,17 @@ mod program {
                 ino: raven_ptyd::inode(entry.pair, entry.role == Role::Slave),
                 ..Stat::default()
             })
+        }
+
+        fn cancel(&mut self, token: u64, _ctx: &Ctx) -> HandlerResult<usize> {
+            let Some(job) = self.take_deferred(token) else {
+                return Err(Errno::ENOENT.into());
+            };
+            if job.vtime_ns != 0 {
+                self.wake_timer();
+            }
+            self.finish_idle();
+            Err(Errno::EINTR.into())
         }
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {

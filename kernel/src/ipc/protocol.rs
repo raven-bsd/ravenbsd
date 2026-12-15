@@ -184,6 +184,11 @@ pub enum Opcode {
     Call = 7,
     /// Move the server-side file cursor (PG-22).
     Seek = 8,
+    /// Ask the server to cancel a deferred request named by `offset` (PG-9).
+    ///
+    /// `request_id` is the cancellation notification's own request id; `offset` carries the
+    /// target request's kernel request id. The target's reply still completes the original call.
+    Cancel = 9,
     /// Provider-facing typed node operation (R03/R05).
     FsNode = 12,
 }
@@ -211,6 +216,7 @@ impl Opcode {
             6 => Self::Fstat,
             7 => Self::Call,
             8 => Self::Seek,
+            9 => Self::Cancel,
             12 => Self::FsNode,
             _ => return None,
         })
@@ -365,6 +371,7 @@ pub enum ReplyBoundError {
 pub const fn reported_result(opcode: Opcode, packet: &SchemePacket) -> u64 {
     match opcode {
         Opcode::Read | Opcode::Write | Opcode::Call | Opcode::FsNode => packet.buffer_len,
+        Opcode::Open | Opcode::Close | Opcode::Dup | Opcode::Seek | Opcode::Cancel => 0,
         _ => packet.data_len as u64,
     }
 }
@@ -413,7 +420,9 @@ pub fn reply_result(
             }
             request_response_len
         }
-        Opcode::Open | Opcode::Close | Opcode::Dup | Opcode::Seek => return Ok(result),
+        Opcode::Open | Opcode::Close | Opcode::Dup | Opcode::Seek | Opcode::Cancel => {
+            return Ok(result);
+        }
     };
     if result > allowed {
         return Err(ReplyBoundError::ExceedsCapacity);

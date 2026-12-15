@@ -428,6 +428,17 @@ pub trait Handler {
         let _ = ctx;
         self.call_attach(file, request, response)
     }
+
+    /// Cancel a request currently deferred under `token` (PG-9).
+    ///
+    /// Remove the handler's deferred work and return the final result for the original request:
+    /// `Ok(count)` for a short successful completion, or `Err(EINTR)` when interrupted. `ENOSYS`
+    /// means cancellation is unsupported and leaves the original request deferred; `ENOENT` means
+    /// another completion path already owns it.
+    fn cancel(&mut self, token: u64, ctx: &Ctx) -> HandlerResult<usize> {
+        let _ = (token, ctx);
+        Err(Errno::ENOSYS.into())
+    }
 }
 
 struct Deferred {
@@ -840,6 +851,61 @@ impl<K: Kernel> ServerShared<K> {
                     self.send_response(ctx.request, request, Reply::ok().len(out.written))
                         .map_err(HandlerError::from)
                 }
+            }
+            Opcode::Cancel => {
+                let target = request.offset;
+                if target == 0 {
+                    return self
+                        .send_error(ctx.request, request, Errno::EPROTO)
+                        .map_err(HandlerError::from);
+                }
+                let token = {
+                    let deferred = self.deferred.lock();
+                    deferred
+                        .iter()
+                        .find(|item| item.packet.request_id == target)
+                        .map(|item| item.token)
+                };
+                let Some(token) = token else {
+                    return self
+                        .send_response(ctx.request, request, Reply::ok())
+                        .map_err(HandlerError::from);
+                };
+                let outcome = match handler.cancel(token, ctx) {
+                    Err(HandlerError::Errno(Errno::ENOSYS)) => {
+                        return self
+                            .send_error(ctx.request, request, Errno::ENOSYS)
+                            .map_err(HandlerError::from);
+                    }
+                    Err(HandlerError::Errno(Errno::ENOENT)) => {
+                        return self
+                            .send_response(ctx.request, request, Reply::ok())
+                            .map_err(HandlerError::from);
+                    }
+                    Err(HandlerError::Defer(_)) => {
+                        return self
+                            .send_error(ctx.request, request, Errno::EPROTO)
+                            .map_err(HandlerError::from);
+                    }
+                    other => other,
+                };
+                let deferred = {
+                    let mut table = self.deferred.lock();
+                    table
+                        .iter()
+                        .position(|item| item.token == token)
+                        .map(|index| table.remove(index))
+                };
+                if let Some(deferred) = deferred {
+                    let reply = match outcome {
+                        Ok(length) => Reply::ok().len(length),
+                        Err(HandlerError::Errno(error)) => Reply::error(error),
+                        Err(HandlerError::Defer(_)) => Reply::error(Errno::EPROTO),
+                    };
+                    let _ = self.send_response(deferred.request, deferred.packet, reply);
+                }
+                self.send_response(ctx.request, request, Reply::ok())
+                    .map_err(HandlerError::from)
             }
             Opcode::Call => {
                 // A kernel pager request carries its bounded `PagerPacket` in the inline data

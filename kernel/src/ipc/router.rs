@@ -1371,7 +1371,7 @@ fn write_reply_buffer(request: &Arc<PendingRequest>, packet: &SchemePacket) -> R
                     false,
                 )
             }
-            Opcode::Write | Opcode::Close | Opcode::Dup | Opcode::Seek => {
+            Opcode::Write | Opcode::Close | Opcode::Dup | Opcode::Seek | Opcode::Cancel => {
                 if count == 0 {
                     return Ok(());
                 }
@@ -1569,19 +1569,54 @@ fn ensure_server(server: &Arc<Process>) -> Result<(), Errno> {
     }
 }
 
+fn send_cancel(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(), Errno> {
+    let original = *request.packet.lock();
+    let mut packet = SchemePacket::request(Opcode::Cancel, next_request_id(), original.file_id);
+    packet.offset = request.id;
+    packet.trace_id = original.trace_id;
+    let cancel = PendingRequest::new(
+        Arc::clone(caller),
+        Arc::clone(&request.server),
+        None,
+        Opcode::Cancel,
+        packet,
+        RequestBuffers::default(),
+    );
+    if let Err(error) = submit_checked(&cancel, false) {
+        request.fail(error);
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(i32, u64), Errno> {
+    let mut cancellation_sent = false;
     loop {
         if request.done.load(Ordering::Acquire) {
             break;
         }
-        let token = sched::begin_block()?;
+        let token = if cancellation_sent {
+            sched::begin_block()?
+        } else {
+            sched::begin_block_interruptible()?
+        };
         if request.done.load(Ordering::Acquire) {
             sched::end_block(token);
             break;
         }
+        if !cancellation_sent && sched::take_kick() {
+            sched::end_block(token);
+            if request.done.load(Ordering::Acquire) {
+                break;
+            }
+            send_cancel(caller, request)?;
+            cancellation_sent = true;
+            continue;
+        }
         let queued = request
             .waiters
             .enqueue_if(request.id, 0, || Ok(!request.done.load(Ordering::Acquire)))?;
+        let mut kicked = false;
         if queued {
             let saved = crate::syscall::dtrace::context::wait_for(
                 crate::syscall::dtrace::context::request_tag(request.dtrace),
@@ -1589,8 +1624,18 @@ fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(i32, u6
             );
             let _ = sched::block_current();
             crate::syscall::dtrace::context::wait_restore(saved);
+            if let Some(thread) = sched::current_thread() {
+                request.waiters.remove(request.id, 0, u64::from(thread.tid));
+            }
+            if !cancellation_sent {
+                kicked = sched::take_kick();
+            }
         }
         sched::end_block(token);
+        if kicked && !request.done.load(Ordering::Acquire) {
+            send_cancel(caller, request)?;
+            cancellation_sent = true;
+        }
     }
     caller
         .client_requests

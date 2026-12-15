@@ -125,6 +125,7 @@ fn real_fat_update_keeps_loader_kernel_boot_config_and_gpt_unchanged() {
     patch_bootstrap(
         &copy,
         &BTreeMap::from([("/bin/su".into(), b"new su".to_vec())]),
+        &BTreeMap::new(),
     )
     .unwrap();
     assert_eq!(file_digest(&path).unwrap(), before, "base image changed");
@@ -161,12 +162,90 @@ fn real_fat_update_keeps_loader_kernel_boot_config_and_gpt_unchanged() {
 }
 
 #[test]
+fn shared_source_includes_expand_to_the_including_package() {
+    let scratch = Scratch::new();
+    let shared = scratch.0.join("kernel/shared.rs");
+    let package = scratch.0.join("crates/scheme/src");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::create_dir_all(&package).unwrap();
+    fs::write(&shared, "pub const VALUE: u32 = 1;\n").unwrap();
+    fs::write(
+        package.join("lib.rs"),
+        "#[path = \"../../../kernel/shared.rs\"]\nmod shared;\n",
+    )
+    .unwrap();
+    let references = package_references(&scratch.0, Path::new("crates/scheme")).unwrap();
+    assert!(references.contains(&fs::canonicalize(shared).unwrap()));
+}
+
+#[test]
+fn real_boot_artifact_update_replaces_kernel_and_preserves_other_fat_files_and_metadata() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("bootstrap.img");
+    let mut initfs = raven_initfs::InitfsBuilder::new().with_image_epoch(12345);
+    initfs.add_file("/init", b"keep init", 0o755).unwrap();
+    let esp = crate::image::build_esp(
+        "EFI/BOOT/BOOTX64.EFI",
+        b"keep loader",
+        b"old kernel",
+        &initfs.build(),
+        b"keep boot config",
+    )
+    .unwrap();
+    crate::image::write_image(&path, &crate::image::preflight_gpt().unwrap(), &esp).unwrap();
+    let copy = scratch.0.join("candidate.img");
+    fs::copy(&path, &copy).unwrap();
+    let before = file_digest(&path).unwrap();
+    let update = patch_bootstrap(
+        &copy,
+        &BTreeMap::new(),
+        &BTreeMap::from([("/raven/kernel.elf".into(), b"new kernel".to_vec())]),
+    )
+    .unwrap();
+    assert_eq!(update.changed_files.len(), 1);
+    assert_eq!(update.changed_files[0].path, "/raven/kernel.elf");
+    assert_eq!(file_digest(&path).unwrap(), before);
+    let mut disk = File::open(&copy).unwrap();
+    disk.seek(SeekFrom::Start(crate::image::ESP_START_LBA * SECTOR_SIZE))
+        .unwrap();
+    let mut esp = vec![0; usize::try_from(crate::image::ESP_SECTORS * SECTOR_SIZE).unwrap()];
+    disk.read_exact(&mut esp).unwrap();
+    let fat = FileSystem::new(Cursor::new(esp), FsOptions::new()).unwrap();
+    let root = fat.root_dir();
+    for (name, expected) in [
+        ("EFI/BOOT/BOOTX64.EFI", b"keep loader".as_slice()),
+        ("raven/kernel.elf", b"new kernel"),
+        ("raven/boot.toml", b"keep boot config"),
+    ] {
+        let mut data = Vec::new();
+        root.open_file(name)
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data, expected);
+    }
+    let mut data = Vec::new();
+    root.open_file("raven/initfs.img")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(
+        raven_initfs::Initfs::parse(&data)
+            .unwrap()
+            .get("/init")
+            .unwrap()
+            .data,
+        b"keep init"
+    );
+}
+
+#[test]
 fn incompatible_layout_is_rejected_without_writing() {
     let scratch = Scratch::new();
     let path = scratch.0.join("bad.img");
     fs::write(&path, [0; 8192]).unwrap();
     let before = file_digest(&path).unwrap();
-    assert!(patch_bootstrap(&path, &BTreeMap::new()).is_err());
+    assert!(patch_bootstrap(&path, &BTreeMap::new(), &BTreeMap::new()).is_err());
     assert_eq!(file_digest(&path).unwrap(), before);
     assert!(root_image(&path).is_err());
 }

@@ -587,8 +587,9 @@ pub fn on_process_exit(process: &Arc<Process>) {
             }
             continue;
         }
-        if request.opcode == Opcode::Close {
-            // The last CLOSE must still reach the server after the client is gone.
+        if request.opcode == Opcode::Close || request.opcode == Opcode::Cancel {
+            // Last-close and cancellation notifications must still reach the server after the
+            // client is gone, so the server can retire its deferred work.
             continue;
         }
         request.cancel();

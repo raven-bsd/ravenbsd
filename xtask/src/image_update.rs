@@ -302,10 +302,47 @@ fn fat_inventory<T: Read + Write + Seek>(
     Ok(())
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+struct BootFileChange {
+    path: String,
+    before_sha256: String,
+    after_sha256: String,
+}
+
+struct BootUpdate {
+    initfs_before: BTreeMap<String, Record>,
+    initfs_after: BTreeMap<String, Record>,
+    changed_files: Vec<BootFileChange>,
+}
+
+type FatTimes = BTreeMap<String, (fatfs::DateTime, fatfs::Date, fatfs::DateTime)>;
+
+fn fat_timestamps<T: Read + Write + Seek>(
+    dir: fatfs::Dir<'_, T>,
+    prefix: &str,
+    times: &mut FatTimes,
+) -> Result<()> {
+    for entry in dir.iter() {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let path = format!("{prefix}/{name}");
+        if entry.is_dir() {
+            fat_timestamps(entry.to_dir(), &path, times)?;
+        } else {
+            times.insert(path, (entry.created(), entry.accessed(), entry.modified()));
+        }
+    }
+    Ok(())
+}
+
 fn patch_bootstrap(
     path: &Path,
-    replacements: &BTreeMap<String, Vec<u8>>,
-) -> Result<(BTreeMap<String, Record>, BTreeMap<String, Record>)> {
+    initfs_replacements: &BTreeMap<String, Vec<u8>>,
+    boot_files: &BTreeMap<String, Vec<u8>>,
+) -> Result<BootUpdate> {
     verify_gpt(path, &crate::image::preflight_gpt()?)?;
     let offset = crate::image::ESP_START_LBA * SECTOR_SIZE;
     let size = crate::image::ESP_SECTORS * SECTOR_SIZE;
@@ -314,46 +351,169 @@ fn patch_bootstrap(
     let mut bytes = vec![0; usize::try_from(size)?];
     disk.read_exact(&mut bytes)?;
     let mut cursor = Cursor::new(bytes);
-    let inventories = {
+    let update = {
         let fat = FileSystem::new(&mut cursor, FsOptions::new())?;
         let mut before = BTreeMap::new();
         fat_inventory(fat.root_dir(), "", &mut before)?;
+        let mut times = BTreeMap::new();
+        fat_timestamps(fat.root_dir(), "", &mut times)?;
         ensure!(
             before.contains_key("/EFI/BOOT/BOOTX64.EFI"),
             "image-update currently supports x86_64 UEFI pairs only"
         );
-        let mut initfs = fat.root_dir().open_file("raven/initfs.img")?;
-        let mut original = Vec::new();
-        initfs.read_to_end(&mut original)?;
-        let updated = patch_initfs(&original, replacements)?;
-        let inventories = (initfs_inventory(&original)?, initfs_inventory(&updated)?);
-        if updated == original {
-            return Ok(inventories);
+        let original = {
+            let mut initfs = fat.root_dir().open_file("raven/initfs.img")?;
+            let mut bytes = Vec::new();
+            initfs.read_to_end(&mut bytes)?;
+            bytes
+        };
+        let updated = if initfs_replacements.is_empty() {
+            original.clone()
+        } else {
+            patch_initfs(&original, initfs_replacements)?
+        };
+        let initfs_before = initfs_inventory(&original)?;
+        let initfs_after = initfs_inventory(&updated)?;
+        let mut replacements = boot_files.clone();
+        if updated != original {
+            replacements.insert("/raven/initfs.img".into(), updated);
         }
-        initfs.seek(SeekFrom::Start(0))?;
-        initfs.truncate()?;
-        initfs.write_all(&updated)?;
-        initfs.flush()?;
-        initfs.seek(SeekFrom::Start(0))?;
-        let mut readback = Vec::new();
-        initfs.read_to_end(&mut readback)?;
-        ensure!(readback == updated, "initfs readback mismatch");
-        drop(initfs);
+        let mut changed_files = Vec::new();
+        for (path, data) in &replacements {
+            let relative = path
+                .strip_prefix('/')
+                .with_context(|| format!("{path}: boot paths must be absolute"))?;
+            let before_hash = before
+                .get(path)
+                .map(|(_, hash)| hash.clone())
+                .with_context(|| format!("{path}: boot artifact absent from base"))?;
+            let after_hash = digest(data);
+            if before_hash == after_hash {
+                continue;
+            }
+            let mut file = fat.root_dir().open_file(relative)?;
+            file.seek(SeekFrom::Start(0))?;
+            file.truncate()?;
+            file.write_all(data)?;
+            file.flush()?;
+            file.seek(SeekFrom::Start(0))?;
+            let mut readback = Vec::new();
+            file.read_to_end(&mut readback)?;
+            ensure!(readback == *data, "{path}: FAT readback mismatch");
+            let (created, accessed, modified) = times
+                .get(path)
+                .with_context(|| format!("{path}: missing FAT timestamps"))?;
+            #[allow(deprecated)] // fatfs exposes timestamp restoration only through setters.
+            {
+                file.set_created(*created);
+                file.set_accessed(*accessed);
+                file.set_modified(*modified);
+            }
+            file.flush()?;
+            changed_files.push(BootFileChange {
+                path: path.clone(),
+                before_sha256: before_hash,
+                after_sha256: after_hash,
+            });
+        }
         let mut after = BTreeMap::new();
         fat_inventory(fat.root_dir(), "", &mut after)?;
-        before.remove("/raven/initfs.img");
-        after.remove("/raven/initfs.img");
-        ensure!(
-            before == after,
-            "unrelated FAT contents or metadata changed"
-        );
+        ensure!(before.keys().eq(after.keys()), "boot namespace changed");
+        for (path, (before_meta, before_hash)) in &before {
+            let (after_meta, after_hash) = &after[path];
+            ensure!(before_meta == after_meta, "{path}: boot metadata changed");
+            if let Some(data) = replacements.get(path) {
+                ensure!(
+                    after_hash == &digest(data),
+                    "{path}: replacement readback mismatch"
+                );
+            } else {
+                ensure!(
+                    after_hash == before_hash,
+                    "{path}: untouched boot file changed"
+                );
+            }
+        }
         fat.unmount()?;
-        inventories
+        BootUpdate {
+            initfs_before,
+            initfs_after,
+            changed_files,
+        }
     };
     disk.seek(SeekFrom::Start(offset))?;
     disk.write_all(&cursor.into_inner())?;
     disk.sync_all()?;
-    Ok(inventories)
+    Ok(update)
+}
+
+fn collect_includes(
+    file: &Path,
+    references: &mut BTreeSet<PathBuf>,
+    visited: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    let canonical = fs::canonicalize(file)?;
+    if !visited.insert(canonical.clone()) {
+        return Ok(());
+    }
+    if canonical.extension().and_then(|value| value.to_str()) != Some("rs") {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&canonical)?;
+    for marker in [
+        "#[path = \"",
+        "include_str!(\"",
+        "include_bytes!(\"",
+        "include!(\"",
+    ] {
+        let mut rest = text.as_str();
+        while let Some(start) = rest.find(marker) {
+            rest = &rest[start + marker.len()..];
+            let Some(end) = rest.find('"') else {
+                break;
+            };
+            let path = canonical
+                .parent()
+                .context("source file has no parent")?
+                .join(&rest[..end]);
+            rest = &rest[end + 1..];
+            if path.is_file() {
+                let path = fs::canonicalize(path)?;
+                references.insert(path.clone());
+                collect_includes(&path, references, visited)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn package_references(root: &Path, directory: &Path) -> Result<BTreeSet<PathBuf>> {
+    let mut files = Vec::new();
+    fn walk(directory: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                walk(&entry.path(), files)?;
+            } else if file_type.is_file() {
+                files.push(entry.path());
+            }
+        }
+        Ok(())
+    }
+    let package_root = root.join(directory);
+    if package_root.is_dir() {
+        walk(&package_root, &mut files)?;
+    }
+    let mut references = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    for file in files {
+        if file.extension().and_then(|value| value.to_str()) != Some("rs") {
+            continue;
+        }
+        collect_includes(&file, &mut references, &mut visited)?;
+    }
+    Ok(references)
 }
 
 fn source_value<'a>(source: &'a str, key: &str) -> Result<&'a str> {
@@ -429,9 +589,10 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     let changed = git(&root, &["diff", "--name-only", previous, "--"])?;
     let workspace = Workspace::load(&root)?;
     let mut changed_packages = BTreeSet::new();
+    let mut changed_files = BTreeSet::new();
     for path in changed.lines() {
         if path == "Cargo.lock" {
-            changed_packages.extend(workspace.user_packages().iter().map(|p| p.name.clone()));
+            changed_packages.extend(workspace.packages.iter().map(|p| p.name.clone()));
         } else if let Some(package) = workspace
             .packages
             .iter()
@@ -439,25 +600,32 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             .max_by_key(|p| p.rel_dir.len())
         {
             changed_packages.insert(package.name.clone());
+            if let Ok(canonical) = fs::canonicalize(root.join(path)) {
+                changed_files.insert(canonical);
+            }
         } else if path != "PROVENANCE.toml" {
-            bail!("{path}: not a supported program-only change; full build required");
+            bail!("{path}: not a supported image-source change; full build required");
+        }
+    }
+    if !changed_files.is_empty() {
+        for package in &workspace.packages {
+            if package_references(&root, Path::new(&package.rel_dir))?
+                .iter()
+                .any(|path| changed_files.contains(path))
+            {
+                changed_packages.insert(package.name.clone());
+            }
         }
     }
     let affected = dependency_closure(&dependency_map(&root)?, changed_packages);
-    for package in workspace
-        .packages
-        .iter()
-        .filter(|p| affected.contains(&p.name))
-    {
-        ensure!(
-            !matches!(
-                package.component,
-                Some(Component::Kernel | Component::Loader)
-            ),
-            "{} affects boot code; full build required",
-            package.name
-        );
-    }
+    let component_changed = |component: Component| {
+        workspace
+            .packages
+            .iter()
+            .any(|p| affected.contains(&p.name) && p.component == Some(component))
+    };
+    let kernel_changed = component_changed(Component::Kernel);
+    let loader_changed = component_changed(Component::Loader);
     let profile = Profile::load(&root, profile_name)?;
     let boot = Profile::load(&root, &format!("{profile_name}-boot"))?;
     let expected_root_size = crate::rootfs::incremental_root_size(&root, profile_name)?;
@@ -479,7 +647,17 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         .map(|p| p.package.as_str())
         .collect();
     println!(
-        "base={previous}\nhead={head}\nprograms={}",
+        "base={previous}\nhead={head}\nkernel={}\nloader={}\nprograms={}",
+        if kernel_changed {
+            "changed"
+        } else {
+            "unchanged"
+        },
+        if loader_changed {
+            "changed"
+        } else {
+            "unchanged"
+        },
         packages.into_iter().collect::<Vec<_>>().join(",")
     );
     if plan {
@@ -490,8 +668,11 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         "image-update requires a clean commit; dirty candidates cannot be qualified"
     );
     ensure!(
-        !selected.initfs.programs.is_empty() || !selected_boot.initfs.programs.is_empty(),
-        "no installed programs affected"
+        !selected.initfs.programs.is_empty()
+            || !selected_boot.initfs.programs.is_empty()
+            || kernel_changed
+            || loader_changed,
+        "no installed artifacts affected"
     );
     let started = Instant::now();
     let mut hashes = BTreeMap::new();
@@ -525,6 +706,26 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         private_image_copy(&base.join(name), &output.join(name))?;
     }
     let arch = Arch::X86_64;
+    ensure!(
+        profile.image.release && boot.initfs.release,
+        "image-update requires release profiles; full build required"
+    );
+    let mut boot_files = BTreeMap::new();
+    if kernel_changed {
+        let code = build::run(&workspace, Component::Kernel, arch, true, &[], false)?;
+        ensure!(code == 0, "kernel build failed with exit code {code}");
+        let kernel = build::profile_artifact_path(&root, arch, Component::Kernel, true);
+        build::verify_artifact_profile(&kernel, true)?;
+        build::verify_release_kernel(&root, &kernel, profile_name)?;
+        boot_files.insert("/raven/kernel.elf".into(), fs::read(kernel)?);
+    }
+    if loader_changed {
+        let code = build::run(&workspace, Component::Loader, arch, true, &[], false)?;
+        ensure!(code == 0, "loader build failed with exit code {code}");
+        let loader = build::profile_artifact_path(&root, arch, Component::Loader, true);
+        build::verify_artifact_profile(&loader, true)?;
+        boot_files.insert("/EFI/BOOT/BOOTX64.EFI".into(), fs::read(loader)?);
+    }
     // Existing build policy, including /init's static linkage; never run initfs/root mkfs or
     // prerequisite builders here. Missing generated dependencies are explicit build failures.
     crate::initfs::build_profile_programs(&workspace, arch, &selected, true)?;
@@ -588,10 +789,11 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         }
         replacements.insert(program.path.clone(), data);
     }
-    let (boot_before, boot_after) = patch_bootstrap(&output.join("bootstrap.img"), &replacements)?;
-    let boot_changed: Vec<_> = boot_before
+    let boot_update = patch_bootstrap(&output.join("bootstrap.img"), &replacements, &boot_files)?;
+    let boot_changed: Vec<_> = boot_update
+        .initfs_before
         .iter()
-        .filter(|(path, old)| boot_after.get(*path) != Some(*old))
+        .filter(|(path, old)| boot_update.initfs_after.get(*path) != Some(*old))
         .map(|(path, _)| path)
         .collect();
     let mut after = BTreeMap::new();
@@ -637,11 +839,11 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     )?;
     fs::write(
         output.join("boot-before.json"),
-        serde_json::to_vec_pretty(&boot_before)?,
+        serde_json::to_vec_pretty(&boot_update.initfs_before)?,
     )?;
     fs::write(
         output.join("boot-after.json"),
-        serde_json::to_vec_pretty(&boot_after)?,
+        serde_json::to_vec_pretty(&boot_update.initfs_after)?,
     )?;
     fs::write(
         output.join("UPDATE.json"),
@@ -649,8 +851,11 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             "base_commit": base_commit, "previous_update": previous, "update_commit": head,
             "base_hashes": hashes, "root_programs": changed_paths,
             "bootstrap_programs": boot_changed,
+            "boot_files": boot_update.changed_files,
             "build_and_copy_seconds": build_seconds, "total_seconds": started.elapsed().as_secs_f64(),
-            "kernel": "unchanged", "mkfs": false, "qualified": false,
+            "kernel": if kernel_changed { "updated" } else { "unchanged" },
+            "loader": if loader_changed { "updated" } else { "unchanged" },
+            "mkfs": false, "qualified": false,
         }))?,
     )?;
     let inherited_source = source
