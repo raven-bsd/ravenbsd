@@ -38,6 +38,29 @@ pub(crate) fn raw_append_op(request: &[u8]) -> Option<u16> {
     matches!(op, 26 | 27).then_some(op)
 }
 
+/// Forward an admitted OFD-status request through broker-owned buffers.
+///
+/// Incoming server captures have no client VMA and cannot be captured again by a nested CALL.
+/// Stage both sides, as the proxy read/write and typed control paths do.
+pub(crate) fn forward_raw_call(
+    request: &[u8],
+    response: &mut [u8],
+    call: impl FnOnce(&[u8], &mut [u8]) -> Result<usize, Errno>,
+) -> Result<usize, Errno> {
+    let input: [u8; raven_proto_fs::CALL_HEADER_LEN] =
+        request.try_into().map_err(|_| Errno::EPROTO)?;
+    let mut scratch = [0u8; 16];
+    let count = call(&input, &mut scratch)?;
+    if count > scratch.len() {
+        return Err(Errno::EPROTO);
+    }
+    if count > response.len() {
+        return Err(Errno::E2BIG);
+    }
+    response[..count].copy_from_slice(&scratch[..count]);
+    Ok(count)
+}
+
 /// A FIFO open is a kernel pipe end, not a vfsd proxy: the caller gets the attached handle.
 pub(crate) fn is_fifo(stat: Stat) -> bool {
     stat.mode & S_IFMT == S_IFIFO

@@ -6,6 +6,74 @@
 use super::*;
 
 #[test]
+fn append_call_stages_both_capture_buffers_before_the_provider_syscall() {
+    for (op, reply) in [(26u16, &[0u8; 4][..]), (27, &[0, 0, 0, 0, 1, 0, 0, 0][..])] {
+        let mut captured_request = [0u8; raven_proto_fs::CALL_HEADER_LEN];
+        captured_request[..2].copy_from_slice(&raven_proto_fs::VERSION.to_le_bytes());
+        captured_request[2..4].copy_from_slice(&op.to_le_bytes());
+        captured_request[4] = u8::from(op == 26);
+        let mut captured_response = [0xa5; 8];
+        let input_address = captured_request.as_ptr();
+        let output_address = captured_response.as_ptr();
+        let result = forward_raw_call(
+            &captured_request,
+            &mut captured_response,
+            |input, output| {
+                // Kernel capture::create requires a normal client VMA. Incoming server captures
+                // have PTEs but no such VMA; neither captured address may be submitted again.
+                if input.as_ptr() == input_address || output.as_ptr() == output_address {
+                    return Err(Errno::EFAULT);
+                }
+                assert_eq!(input, captured_request);
+                output[..reply.len()].copy_from_slice(reply);
+                Ok(reply.len())
+            },
+        );
+        assert_eq!(
+            result,
+            Ok(reply.len()),
+            "both IPC buffers need broker-owned staging"
+        );
+        assert_eq!(&captured_response[..reply.len()], reply);
+        assert!(
+            captured_response[reply.len()..]
+                .iter()
+                .all(|byte| *byte == 0xa5)
+        );
+    }
+}
+
+#[test]
+fn raw_call_preserves_provider_errors_and_checks_lengths_before_copying() {
+    let request = [0u8; raven_proto_fs::CALL_HEADER_LEN];
+    let mut response = [0xa5; 32];
+    assert_eq!(
+        forward_raw_call(&request, &mut response, |_, _| Err(Errno::ENOSYS)),
+        Err(Errno::ENOSYS)
+    );
+    assert_eq!(response, [0xa5; 32]);
+    assert_eq!(
+        forward_raw_call(&request, &mut response, |_, output| Ok(output.len() + 1)),
+        Err(Errno::EPROTO)
+    );
+    assert_eq!(response, [0xa5; 32]);
+    assert_eq!(
+        forward_raw_call(&request, &mut response[..3], |_, output| {
+            output[..4].fill(0);
+            Ok(4)
+        }),
+        Err(Errno::E2BIG)
+    );
+    assert_eq!(response, [0xa5; 32]);
+    assert_eq!(
+        forward_raw_call(&request[..15], &mut response, |_, _| panic!(
+            "invalid header forwarded"
+        )),
+        Err(Errno::EPROTO)
+    );
+}
+
+#[test]
 fn managed_map_and_fd_status_calls_reach_the_ofd_lane_not_the_legacy_decoder() {
     let request = raven_proto_fs::FileMapRequest::new(0, 4096, false, raven_proto_fs::PROT_READ);
     let mut bytes = [0u8; raven_proto_fs::FILE_MAP_LEN];

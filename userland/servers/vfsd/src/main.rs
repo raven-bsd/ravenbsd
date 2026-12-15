@@ -2384,13 +2384,11 @@ mod program {
             if !regular {
                 return Err(Errno::EOPNOTSUPP.into());
             }
-            let mut scratch = [0u8; 16];
-            let count = Client::new().call(target, request, &mut scratch)?;
-            if count > response.len() {
-                return Err(Errno::E2BIG.into());
-            }
-            response[..count].copy_from_slice(&scratch[..count]);
-            Ok(count)
+            Ok(crate::route::forward_raw_call(
+                request,
+                response,
+                |input, output| Client::new().call(target, input, output),
+            )?)
         }
 
         /// Flush every distinct writable provider once, in stable mount-id order.
