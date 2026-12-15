@@ -30,6 +30,7 @@ fn ordinary_filters_read_stdin_not_the_global_console() {
         include_str!("../../bin/patch/src/main.rs"),
         include_str!("../../bin/xargs/src/main.rs"),
         include_str!("../../bin/uux/src/main.rs"),
+        include_str!("../../bin/grep/src/main.rs"),
     ] {
         assert!(!source.contains("\"tty:console\""));
         assert!(source.contains("stdio::read_stdin"));

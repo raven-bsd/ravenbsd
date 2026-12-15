@@ -38,10 +38,6 @@ mod program {
         options.term_dumb = args.env_get("TERM") == Some("dumb");
         options.no_color = args.env_get("NO_COLOR").is_some();
         options.clicolor_zero = args.env_get("CLICOLOR") == Some("0");
-        if options.files.is_empty() {
-            raven_rt::eprintln!("grep: standard input is not available in this image");
-            return EXIT_USAGE;
-        }
         let regex = match compile(&options) {
             Ok(regex) => regex,
             Err(_) => {
@@ -49,17 +45,34 @@ mod program {
                 return EXIT_USAGE;
             }
         };
-        let show_name = options.files.len() > 1;
+        let inputs: alloc::vec::Vec<&str> = if options.files.is_empty() {
+            alloc::vec!["-"]
+        } else {
+            options.files.clone()
+        };
+        let show_name = inputs.len() > 1;
         let mut matched = false;
-        for path in &options.files {
-            let data = match read(path) {
-                Ok(data) => data,
-                Err(error) => {
-                    raven_rt::eprintln!("{}", line("grep", path, error));
-                    return EXIT_ERROR;
-                }
+        for path in &inputs {
+            let (name, data) = if *path == "-" {
+                let data = match read_stdin() {
+                    Ok(data) => data,
+                    Err(error) => {
+                        raven_rt::eprintln!("{}", line("grep", "(standard input)", error));
+                        return EXIT_ERROR;
+                    }
+                };
+                (Some("(standard input)"), data)
+            } else {
+                let data = match read(path) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        raven_rt::eprintln!("{}", line("grep", path, error));
+                        return EXIT_ERROR;
+                    }
+                };
+                (Some(*path), data)
             };
-            match process(&regex, Some(path), show_name, &data, &options) {
+            match process(&regex, name, show_name, &data, &options) {
                 Ok(report) => {
                     matched |= report.matched;
                     for text in report.output {
@@ -77,6 +90,19 @@ mod program {
 
     fn read(path: &str) -> Result<alloc::vec::Vec<u8>, raven_tool_core::Errno> {
         fs::read_to_vec(&with_file_scheme(&fs::resolve(path)))
+    }
+
+    fn read_stdin() -> Result<alloc::vec::Vec<u8>, raven_tool_core::Errno> {
+        let mut data = alloc::vec::Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            match raven_rt::stdio::read_stdin(&mut buffer) {
+                Ok(0) => return Ok(data),
+                Ok(count) => data.extend_from_slice(&buffer[..count]),
+                Err(raven_tool_core::Errno::EINTR) => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
