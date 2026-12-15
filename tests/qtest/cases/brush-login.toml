@@ -70,14 +70,19 @@ wait = '^raven# $'
 timeout_secs = 300
 
 # The session relay must deliver each key before Enter; a canonical console would buffer
-# this echo until the newline and never emit the partial redraw.
+# this echo until the newline and never emit the partial redraw. The empty line first resets
+# the dialogue's consumed partial prompt so the live redraw is visible to the next wait.
 [[step]]
-send = "echo PRE-ENTER"
+send = "\n"
 delay_ms = 100
 
 [[step]]
-wait = '^raven# echo PRE-ENTER$'
-timeout_secs = 30
+send = "echo PRE-ENTER"
+delay_ms = 300
+
+[[step]]
+wait = 'raven# echo PRE-ENTER'
+timeout_secs = 5
 
 [[step]]
 send = "\n"
@@ -85,7 +90,7 @@ delay_ms = 100
 
 [[step]]
 wait = '^PRE-ENTER$'
-timeout_secs = 30
+timeout_secs = 10
 
 [[step]]
 send = "echo $0\n"
