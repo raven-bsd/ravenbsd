@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+struct Scratch(std::path::PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        let path = std::path::PathBuf::from("/tmp/opencode").join(format!(
+            "image-update-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+}
+
+#[test]
+fn shared_dependencies_expand_to_every_installed_consumer() {
+    let dependencies = BTreeMap::from([
+        ("su".into(), BTreeSet::from(["userdb".into(), "rt".into()])),
+        (
+            "passwd".into(),
+            BTreeSet::from(["userdb".into(), "rt".into()]),
+        ),
+        ("userdb".into(), BTreeSet::from(["rt".into()])),
+        ("unrelated".into(), BTreeSet::new()),
+    ]);
+    assert_eq!(
+        dependency_closure(&dependencies, BTreeSet::from(["rt".into()])),
+        BTreeSet::from(["rt".into(), "userdb".into(), "su".into(), "passwd".into()])
+    );
+    assert_eq!(
+        dependency_closure(&dependencies, BTreeSet::from(["su".into()])),
+        BTreeSet::from(["su".into()])
+    );
+}
+
+#[test]
+fn initfs_update_preserves_every_untouched_entry_and_metadata() {
+    let mut builder = raven_initfs::InitfsBuilder::new().with_image_epoch(12345);
+    builder
+        .add_file_with_mtime("/bin/su", b"old", 0o4755, 12000)
+        .unwrap();
+    builder
+        .add_file_with_mtime("/etc/config", b"keep", 0o640, 11111)
+        .unwrap();
+    let original = builder.build();
+    let updated = patch_initfs(
+        &original,
+        &BTreeMap::from([("/bin/su".into(), b"new binary".to_vec())]),
+    )
+    .unwrap();
+    let parsed = raven_initfs::Initfs::parse(&updated).unwrap();
+    assert_eq!(parsed.image_epoch(), 12345);
+    let su = parsed.get("/bin/su").unwrap();
+    assert_eq!(
+        (su.data, su.mode, su.mtime),
+        (b"new binary".as_slice(), 0o4755, 12000)
+    );
+    let config = parsed.get("/etc/config").unwrap();
+    assert_eq!(
+        (config.data, config.mode, config.mtime),
+        (b"keep".as_slice(), 0o640, 11111)
+    );
+    assert!(patch_initfs(&original, &BTreeMap::from([("/absent".into(), vec![1])])).is_err());
+}
+
+#[test]
+fn inventory_covers_regular_files_directories_and_symlink_targets() {
+    let scratch = Scratch::new();
+    let staging = scratch.0.join("staging");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("keep"), b"keep data").unwrap();
+    std::os::unix::fs::symlink("keep", staging.join("link")).unwrap();
+    let ufs = scratch.0.join("root.ufs");
+    crate::rootfs::build_ufs_root(&staging, 4 * 1024 * 1024, &ufs).unwrap();
+    let disk = scratch.0.join("root.img");
+    crate::rootfs::build_root_disk(&ufs, &disk).unwrap();
+    let image = root_image(&disk).unwrap();
+    let mut records = BTreeMap::new();
+    inventory(&image, "/", &mut records).unwrap();
+    // mkfs::format_mount creates /lost+found before staging the payload.
+    assert_eq!(
+        records.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["/", "/keep", "/link", "/lost+found"]
+    );
+    assert_eq!(records["/"].kind, "directory");
+    assert_eq!(records["/keep"].sha256, digest(b"keep data"));
+    assert_eq!(records["/link"].sha256, digest(b"keep"));
+    assert_eq!(records["/link"].kind, "symlink");
+}
+
+#[test]
+fn real_fat_update_keeps_loader_kernel_boot_config_and_gpt_unchanged() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("bootstrap.img");
+    let mut initfs = raven_initfs::InitfsBuilder::new().with_image_epoch(12345);
+    initfs.add_file("/init", b"keep init", 0o755).unwrap();
+    initfs.add_file("/bin/su", b"old su", 0o4755).unwrap();
+    let esp = crate::image::build_esp(
+        "EFI/BOOT/BOOTX64.EFI",
+        b"keep loader",
+        b"keep kernel",
+        &initfs.build(),
+        b"keep boot config",
+    )
+    .unwrap();
+    crate::image::write_image(&path, &crate::image::preflight_gpt().unwrap(), &esp).unwrap();
+    let copy = scratch.0.join("candidate.img");
+    fs::copy(&path, &copy).unwrap();
+    let before = file_digest(&path).unwrap();
+    patch_bootstrap(
+        &copy,
+        &BTreeMap::from([("/bin/su".into(), b"new su".to_vec())]),
+    )
+    .unwrap();
+    assert_eq!(file_digest(&path).unwrap(), before, "base image changed");
+    assert_ne!(file_digest(&copy).unwrap(), before);
+    verify_gpt(&copy, &crate::image::preflight_gpt().unwrap()).unwrap();
+    let mut disk = File::open(&copy).unwrap();
+    disk.seek(SeekFrom::Start(crate::image::ESP_START_LBA * SECTOR_SIZE))
+        .unwrap();
+    let mut esp = vec![0; usize::try_from(crate::image::ESP_SECTORS * SECTOR_SIZE).unwrap()];
+    disk.read_exact(&mut esp).unwrap();
+    let fat = FileSystem::new(Cursor::new(esp), FsOptions::new()).unwrap();
+    let root = fat.root_dir();
+    for (name, expected) in [
+        ("EFI/BOOT/BOOTX64.EFI", b"keep loader".as_slice()),
+        ("raven/kernel.elf", b"keep kernel"),
+        ("raven/boot.toml", b"keep boot config"),
+    ] {
+        let mut data = Vec::new();
+        root.open_file(name)
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data, expected);
+    }
+    let mut data = Vec::new();
+    root.open_file("raven/initfs.img")
+        .unwrap()
+        .read_to_end(&mut data)
+        .unwrap();
+    let parsed = raven_initfs::Initfs::parse(&data).unwrap();
+    assert_eq!(parsed.get("/init").unwrap().data, b"keep init");
+    assert_eq!(parsed.get("/bin/su").unwrap().data, b"new su");
+    assert_eq!(parsed.get("/bin/su").unwrap().mode, 0o4755);
+}
+
+#[test]
+fn incompatible_layout_is_rejected_without_writing() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("bad.img");
+    fs::write(&path, [0; 8192]).unwrap();
+    let before = file_digest(&path).unwrap();
+    assert!(patch_bootstrap(&path, &BTreeMap::new()).is_err());
+    assert_eq!(file_digest(&path).unwrap(), before);
+    assert!(root_image(&path).is_err());
+}

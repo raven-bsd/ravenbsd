@@ -15,7 +15,6 @@ mod program {
     use alloc::vec::Vec;
 
     use raven_rt::entry;
-    use raven_rt::fs;
     use raven_tool_core::error::{EXIT_ERROR, EXIT_OK, EXIT_USAGE, usage};
     use uucp::config::{CONFIG_PATH, Config};
     use uucp::runtime::{TargetSpool, default_user, read_text};
@@ -46,10 +45,10 @@ mod program {
             }
         };
         let stdin = match reads_stdin(&options.command) {
-            Ok(true) => match read_console() {
+            Ok(true) => match read_stdin() {
                 Ok(data) => data,
                 Err(error) => {
-                    raven_rt::eprintln!("uux: tty:console: {error:?}");
+                    raven_rt::eprintln!("uux: stdin: {error:?}");
                     return EXIT_ERROR;
                 }
             },
@@ -83,12 +82,11 @@ mod program {
         }
     }
 
-    fn read_console() -> Result<Vec<u8>, SpoolError> {
-        let mut file = fs::open("tty:console", 0).map_err(|_| SpoolError::Io)?;
+    fn read_stdin() -> Result<Vec<u8>, SpoolError> {
         let mut data = Vec::new();
         let mut buffer = [0u8; 1024];
         loop {
-            let count = file.read(&mut buffer).map_err(|_| SpoolError::Io)?;
+            let count = raven_rt::stdio::read_stdin(&mut buffer).map_err(|_| SpoolError::Io)?;
             if count == 0 {
                 break;
             }

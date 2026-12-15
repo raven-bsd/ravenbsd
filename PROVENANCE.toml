@@ -2,6 +2,17 @@
 # One [[import]] table per copied file group. `make provenance` validates this file.
 
 [[import]]
+path = "userland/rt/src/session.rs"
+upstream = "freebsd"
+upstream_path = "lib/libc/gen/readpassphrase.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "ISC AND BSD-3-Clause"
+tier = "A"
+copied = "2026-12-15"
+modified = true
+notes = "Password input and terminal/signal restoration sequence adapted to inherited Raven scheme handles. Todd C. Miller notice retained in the source."
+
+[[import]]
 path = "xtask/src/rootfs.rs"
 upstream = "netbsd"
 upstream_path = "sys/ufs/ffs/ffs_wapbl.c; sys/ufs/ufs/ufs_wapbl.h"

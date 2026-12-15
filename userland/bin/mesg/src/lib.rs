@@ -29,7 +29,7 @@ pub enum Action {
 /// A parsed `mesg` command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
-    /// Terminal path; the default is `tty:console`.
+    /// Explicit terminal path; absence selects inherited stdin.
     pub target: Option<String>,
     /// Requested operation.
     pub action: Action,

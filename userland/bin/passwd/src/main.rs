@@ -21,7 +21,6 @@ mod program {
     use alloc::format;
     use alloc::string::{String, ToString};
 
-    use login::tty::Console;
     use raven_abi::types::clock;
     use raven_rt::entry;
     use raven_rt::proc;
@@ -89,19 +88,18 @@ mod program {
                     .map_err(|error| format!("{name}: {error}"))?;
             }
             passwd::Action::Change => {
-                let console = Console::open().map_err(|error| error.description().to_string())?;
                 if passwd::requires_old_password(credentials.uid) {
                     let shadow = transaction
                         .database()
                         .shadow_by_name(&name)
                         .ok_or_else(|| format!("{name}: no shadow record"))?;
-                    let old = prompt(&console, "Current password: ")?;
+                    let old = prompt("Current password: ")?;
                     if !passwd::verify_old_password(&shadow.hash, &old) {
                         return Err("incorrect password".to_string());
                     }
                 }
-                let password = prompt(&console, "New password: ")?;
-                let confirmation = prompt(&console, "Retype new password: ")?;
+                let password = prompt("New password: ")?;
+                let confirmation = prompt("Retype new password: ")?;
                 if password != confirmation {
                     return Err("passwords do not match".to_string());
                 }
@@ -122,15 +120,8 @@ mod program {
         transaction.commit().map_err(|error| error.to_string())
     }
 
-    fn prompt(console: &Console, prompt: &str) -> Result<String, String> {
-        console
-            .write(prompt.as_bytes())
-            .map_err(|error| error.description().to_string())?;
-        console.set_echo(false);
-        let result = console.read_line();
-        console.set_echo(true);
-        let _ = console.write(b"\n");
-        result.map_err(|error| error.description().to_string())
+    fn prompt(prompt: &str) -> Result<String, String> {
+        raven_rt::session::read_password(prompt).map_err(|error| error.description().to_string())
     }
 }
 

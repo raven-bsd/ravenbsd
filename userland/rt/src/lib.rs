@@ -28,6 +28,8 @@ pub mod pipe;
 pub mod print;
 pub mod priority;
 pub mod proc;
+#[cfg(feature = "alloc")]
+pub mod session;
 pub mod spawn;
 #[cfg(feature = "alloc")]
 pub mod spawn_attrs;

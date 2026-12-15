@@ -58,8 +58,10 @@ mod program {
         };
         let group = ask(&format!("Primary group [{name}]: "))?;
         let group = if group.is_empty() { None } else { Some(group) };
-        let password = ask("Password: ")?;
-        let confirmation = ask("Retype password: ")?;
+        let password = raven_rt::session::read_password("Password: ")
+            .map_err(|error| error.description().to_string())?;
+        let confirmation = raven_rt::session::read_password("Retype password: ")
+            .map_err(|error| error.description().to_string())?;
         if password != confirmation {
             return Err("passwords do not match".to_string());
         }

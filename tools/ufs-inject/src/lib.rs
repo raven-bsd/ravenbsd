@@ -751,6 +751,24 @@ pub fn cat(image: &Image, path: &str) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
+/// Read the bytes of a symbolic link without following its final component.
+pub fn read_link(image: &Image, path: &str) -> Result<Vec<u8>, String> {
+    let mut ufs = mount_read_only(image)?;
+    let (ino, attr) = resolve_node(&mut ufs, path, false, 0)?;
+    if attr.kind != FileType::Symlink {
+        return Err(format!("{path} is not a symlink"));
+    }
+    let size = usize::try_from(attr.size).map_err(|_| format!("{path} is too large"))?;
+    let mut data = vec![0; size];
+    let count = ufs
+        .readlink(ino, &mut data)
+        .map_err(|error| format!("readlink {path}: {error}"))?;
+    if count != size {
+        return Err(format!("{path}: short symlink read"));
+    }
+    Ok(data)
+}
+
 /// List a directory in name order.
 ///
 /// # Errors

@@ -20,6 +20,7 @@ mod fat;
 mod gpt;
 mod guard;
 mod image;
+mod image_update;
 mod initfs;
 mod libc_abi;
 mod libc_audit;
@@ -62,6 +63,15 @@ pub use rootfs::{build_root_disk, build_ufs_root, inject_initfs_file, stage_root
 /// Dispatch `cargo xtask` arguments, with the K27 `update` planner and the brush component
 /// beside the K05 commands.
 pub fn run_cli(args: Vec<String>) -> std::process::ExitCode {
+    if args.first().map(String::as_str) == Some("image-update") {
+        return match image_update::run_cli(&args[1..]) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error:#}");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("libc-audit") {
         return libc_audit::run_cli(&args[1..]);
     }

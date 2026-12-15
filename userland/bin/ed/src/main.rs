@@ -70,28 +70,19 @@ mod program {
                 return EXIT_ERROR;
             }
         }
-        // consd owns the serial input; reading the tty session lets the editor share that
-        // input without ever touching the kernel debug ring. Commands are processed as
-        // complete lines arrive, so `q` exits without an end-of-input marker.
-        let mut console = match fs::open("tty:console", 0) {
-            Ok(file) => file,
-            Err(error) => {
-                raven_rt::eprintln!("ed: tty:console: {}", error.description());
-                return EXIT_ERROR;
-            }
-        };
+        // Process complete lines from the caller's terminal, pipe or redirected file.
         let mut buffer = [0u8; 1024];
         let mut partial = String::new();
         loop {
             if editor.quit() {
                 break;
             }
-            let count = match console.read(&mut buffer) {
+            let count = match raven_rt::stdio::read_stdin(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => count,
                 Err(Errno::EINTR) => continue,
                 Err(error) => {
-                    raven_rt::eprintln!("ed: tty:console: {}", error.description());
+                    raven_rt::eprintln!("ed: stdin: {}", error.description());
                     return EXIT_ERROR;
                 }
             };

@@ -18,7 +18,6 @@ mod program {
 
     use raven_initfs::Initfs;
     use raven_rt::entry;
-    use raven_rt::fs;
     use raven_rt::spawn::{RtSys, SpawnError, SpawnOptions};
     use raven_tool_core::error::{EXIT_ERROR, usage};
     use raven_xargs::{ChildStatus, RunError, Runner, XargsError, parse_args, run};
@@ -84,10 +83,10 @@ mod program {
             Ok(options) => options,
             Err(error) => return fail(error),
         };
-        let input = match read_console() {
+        let input = match read_stdin() {
             Ok(text) => text,
             Err(error) => {
-                raven_rt::eprintln!("xargs: tty:console: {}", error.description());
+                raven_rt::eprintln!("xargs: stdin: {}", error.description());
                 return EXIT_ERROR;
             }
         };
@@ -112,12 +111,11 @@ mod program {
         }
     }
 
-    fn read_console() -> Result<String, raven_tool_core::Errno> {
-        let mut file = fs::open("tty:console", 0)?;
+    fn read_stdin() -> Result<String, raven_tool_core::Errno> {
         let mut data = Vec::new();
         let mut buffer = [0u8; 1024];
         loop {
-            let count = file.read(&mut buffer)?;
+            let count = raven_rt::stdio::read_stdin(&mut buffer)?;
             if count == 0 {
                 break;
             }

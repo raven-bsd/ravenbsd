@@ -66,10 +66,10 @@ mod program {
                 }
             }
         } else if invocation.patch_files.is_empty() {
-            match read_console() {
+            match read_stdin() {
                 Ok(text) => patches.push(text),
                 Err(error) => {
-                    raven_rt::eprintln!("patch: tty:console: {}", error.description());
+                    raven_rt::eprintln!("patch: stdin: {}", error.description());
                     return EXIT_ERROR;
                 }
             }
@@ -95,18 +95,17 @@ mod program {
 
     fn read_patch(path: &str) -> Option<String> {
         if path == "-" {
-            read_console().ok()
+            read_stdin().ok()
         } else {
             Files.read(path)
         }
     }
 
-    fn read_console() -> Result<String, raven_tool_core::Errno> {
-        let mut file = fs::open("tty:console", 0)?;
+    fn read_stdin() -> Result<String, raven_tool_core::Errno> {
         let mut data = Vec::new();
         let mut buffer = [0u8; 1024];
         loop {
-            let count = file.read(&mut buffer)?;
+            let count = raven_rt::stdio::read_stdin(&mut buffer)?;
             if count == 0 {
                 break;
             }

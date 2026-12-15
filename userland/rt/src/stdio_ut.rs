@@ -5,6 +5,105 @@
 
 use super::*;
 
+#[test]
+fn session_authentication_does_not_open_a_console_or_fixed_pty() {
+    for source in [
+        include_str!("../../bin/su/src/main.rs"),
+        include_str!("../../bin/passwd/src/main.rs"),
+        include_str!("../../../crates/raven-userdb/src/rt.rs"),
+    ] {
+        assert!(
+            !source.contains("Console::open"),
+            "authentication opens console"
+        );
+        assert!(!source.contains("\"tty:console\""), "input opens console");
+        assert!(!source.contains("\"pty:slave\""), "input opens pair zero");
+    }
+}
+
+#[test]
+fn ordinary_filters_read_stdin_not_the_global_console() {
+    for source in [
+        include_str!("../../bin/ed/src/main.rs"),
+        include_str!("../../bin/bc/src/main.rs"),
+        include_str!("../../bin/m4/src/main.rs"),
+        include_str!("../../bin/patch/src/main.rs"),
+        include_str!("../../bin/xargs/src/main.rs"),
+        include_str!("../../bin/uux/src/main.rs"),
+    ] {
+        assert!(!source.contains("\"tty:console\""));
+        assert!(source.contains("stdio::read_stdin"));
+    }
+}
+
+#[test]
+fn session_tools_do_not_default_to_the_physical_console() {
+    for source in [
+        include_str!("../../bin/talk/src/main.rs"),
+        include_str!("../../bin/mesg/src/main.rs"),
+    ] {
+        assert!(!source.contains("\"tty:console\""));
+        assert!(source.contains("stdio::inherited_fd"));
+    }
+    // rsh also runs as a standalone boot console owner. It must distinguish that role from
+    // closed/malformed session descriptors, not select console merely for interactive mode.
+    let rsh = include_str!("../../bin/rsh/src/main.rs");
+    assert!(rsh.contains("stdio::inherited_binding(fd)"));
+    assert!(rsh.contains("FdBinding::Missing => Err("));
+    assert!(rsh.contains("FdBinding::NoTable => Ok(Stream::Console)"));
+    assert!(!rsh.contains("let needs_tty = interactive"));
+}
+
+#[test]
+fn inherited_stdin_retries_only_blocking_eagain_and_preserves_eof_and_interrupts() {
+    let mut entry = InheritedFd::new(0, Handle(99), KIND_PIPE, 0, None);
+    let mut attempts = 0;
+    let mut waits = 0;
+    let mut buffer = [0; 8];
+    let count = read_with(
+        entry,
+        &mut buffer,
+        &mut |handle, out| {
+            assert_eq!(handle, Handle(99));
+            attempts += 1;
+            if attempts == 1 {
+                return Err(Errno::EAGAIN);
+            }
+            out[..3].copy_from_slice(b"abc");
+            Ok(3)
+        },
+        &mut |_| {
+            waits += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(&buffer[..count], b"abc");
+    assert_eq!(waits, 1);
+    for result in [Ok(0), Err(Errno::EINTR), Err(Errno::EIO)] {
+        assert_eq!(
+            read_with(entry, &mut buffer, &mut |_, _| result, &mut |_| panic!(
+                "unexpected wait"
+            )),
+            result
+        );
+    }
+    entry.status = O_NONBLOCK;
+    assert_eq!(
+        read_with(
+            entry,
+            &mut buffer,
+            &mut |_, _| Err(Errno::EAGAIN),
+            &mut |_| panic!("nonblocking wait")
+        ),
+        Err(Errno::EAGAIN)
+    );
+    assert_eq!(
+        read_with(entry, &mut buffer, &mut |_, _| Ok(9), &mut |_| Ok(())),
+        Err(Errno::EIO)
+    );
+}
+
 fn push_u16(bytes: &mut Vec<u8>, value: u16) {
     bytes.extend_from_slice(&value.to_le_bytes());
 }

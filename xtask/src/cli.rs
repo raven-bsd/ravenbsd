@@ -45,6 +45,7 @@ cargo xtask commands:
   guard
   build <kernel|loader|user> --arch <a> [--release] [-p <package>]...
   image   --arch <a> [--platform <generic|pi4>] [--profile <p>] [--cmdline <s>] [--initfs <p>] [--kernel <p>] [--output <path>]
+  image-update --base <prepared-pair-dir> --output <new-dir> [--plan]
   initfs  --arch <a> [--profile <p>]
   run     --arch <a> [--profile <p>] [--no-build] [-- <qemu args>]
   qtest   [--case <name> | --all] [--arch <a>] [--no-build] [--no-pre]

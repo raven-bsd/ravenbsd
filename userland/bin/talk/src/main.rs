@@ -451,9 +451,12 @@ mod program {
     }
 
     fn open_console() -> Result<Handle, Errno> {
-        let flags = fs::s11_flags(O_RDWR)?;
-        let handle = Client::new().open("tty:console", flags)?;
-        raven_rt::thread::spawn(reader, handle.0 as usize, CONSOLE_STACK)?;
+        let inherited = raven_rt::stdio::inherited_fd(0)?.ok_or(Errno::EBADF)?;
+        let handle = raven_rt::handle_dup(inherited.handle, raven_abi::types::Rights::READ)?;
+        if let Err(error) = raven_rt::thread::spawn(reader, handle.0 as usize, CONSOLE_STACK) {
+            let _ = Client::new().close(handle);
+            return Err(error);
+        }
         Ok(handle)
     }
 

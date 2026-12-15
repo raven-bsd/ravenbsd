@@ -259,6 +259,17 @@ pub fn profile_exists(root: &Path, profile: &str) -> bool {
     spec_path(root, profile).is_some()
 }
 
+/// Validate the profile-only payload shape supported by incremental prepared-pair updates.
+pub(crate) fn incremental_root_size(root: &Path, profile: &str) -> Result<u64> {
+    let path = spec_path(root, profile).context("profile has no persistent root spec")?;
+    let spec = load_spec(&path)?;
+    ensure!(
+        spec.programs.is_empty() && spec.trees.is_empty(),
+        "root spec program/tree overlays require a full build"
+    );
+    Ok(spec.size)
+}
+
 /// Build the root image for `profile` when `rootfs/<profile>.toml` exists.
 pub fn build_for_profile(
     root: &Path,

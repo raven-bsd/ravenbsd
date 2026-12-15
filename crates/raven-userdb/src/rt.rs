@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! The target filesystem and console adapter.
+//! The target filesystem and session-input adapter.
 //!
 //! This module is compiled only for `target_os = "none"`. It maps the `raven-rt` file API onto
-//! [`DbIo`], reads prompts from `tty:console`, and creates a new account's home from `/etc/skel`.
+//! [`DbIo`], uses inherited session streams, and creates a new account's home from `/etc/skel`.
 
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
-use raven_proto_fs::{
-    DT_REG, O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, S_IFDIR, S_IFMT,
-};
+use raven_proto_fs::{DT_REG, O_CREAT, O_EXCL, O_RDONLY, O_TRUNC, O_WRONLY, S_IFDIR, S_IFMT};
 use raven_rt::fs;
 
 use crate::error::DbError;
@@ -64,47 +62,12 @@ impl DbIo for RtIo {
     }
 }
 
-/// Read one line from `tty:console` after writing `prompt`.
-///
-/// The console discipline is canonical, so one read returns one complete line. The current console
-/// server echoes the typed characters; disabling echo needs the terminal-mode work in U3. The
-/// password is never printed by this function.
+/// Read one line from inherited stdin after writing `prompt` to inherited stderr.
 ///
 /// # Errors
 /// An I/O error, invalid UTF-8, or an empty read.
 pub fn read_line(prompt: &str) -> Result<String, DbError> {
-    const MAX_LINE: usize = 1024;
-    let mut file = fs::open("tty:console", O_RDWR).map_err(DbError::Io)?;
-    file.write(prompt.as_bytes()).map_err(DbError::Io)?;
-    let mut buffer = [0u8; 256];
-    let mut line = Vec::new();
-    let mut oversized = false;
-    loop {
-        let read = file.read(&mut buffer).map_err(DbError::Io)?;
-        if read == 0 {
-            break;
-        }
-        let chunk = buffer.get(..read).unwrap_or(&[]);
-        if !oversized {
-            if line.len().saturating_add(read) > MAX_LINE {
-                oversized = true;
-            } else {
-                line.extend_from_slice(chunk);
-            }
-        }
-        if chunk.contains(&b'\n') {
-            break;
-        }
-    }
-    let _ = file.close();
-    if oversized {
-        return Err(DbError::Io(Errno::E2BIG));
-    }
-    if line.is_empty() {
-        return Err(DbError::Io(Errno::EIO));
-    }
-    let text = core::str::from_utf8(&line).map_err(|_| DbError::Io(Errno::EILSEQ))?;
-    Ok(text.trim_end_matches(['\r', '\n']).to_string())
+    raven_rt::session::read_line(prompt).map_err(DbError::Io)
 }
 
 /// Write a whole file with an explicit mode and flush it.

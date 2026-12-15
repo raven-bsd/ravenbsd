@@ -19,6 +19,7 @@ alloc = ["raven-spawn/alloc"]
 raven-abi = { path = "../../crates/raven-abi" }
 raven-elf = { path = "../../crates/raven-elf" }
 raven-proto-fs = { path = "../../crates/raven-proto-fs" }
+raven-proto-tty = { path = "../../crates/raven-proto-tty" }
 raven-scheme = { path = "../../crates/raven-scheme" }
 raven-spawn = { path = "../../crates/raven-spawn" }
 raven-trace-core = { path = "../../crates/raven-trace-core" }

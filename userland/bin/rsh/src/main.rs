@@ -183,12 +183,10 @@ mod program {
         // The initfs is parsed on the first external command. A shell that only runs builtins
         // (and every `-c` pipeline stage) avoids the expensive whole-archive CRC validation.
         *INITFS.lock() = None;
-        let io = io_from_args(&args);
-        let needs_tty = interactive
-            || io.stdin.is_console()
-            || io.stdout.is_console()
-            || io.stderr.is_console();
-        let tty = if needs_tty {
+        let io = io_from_args(&args)?;
+        // The standalone early-boot rsh service owns the console. Session children always
+        // have an RFDM table, including an explicit Missing binding for closed descriptors.
+        let tty = if io.stdin.is_console() || io.stdout.is_console() || io.stderr.is_console() {
             Client::new()
                 .open("tty:console", flags(O_RDWR)?)
                 .map_err(|error| format!("tty:console: {}", error.description()))?
@@ -233,18 +231,27 @@ mod program {
     }
 
     /// Read the fd handles supplied by a pipeline parent.
-    fn io_from_args(args: &raven_rt::Args) -> Io {
-        let stream = |name: &str| {
-            args.env_get(name)
-                .and_then(|value| value.parse::<u32>().ok())
-                .map(|value| Stream::Handle(Handle(value)))
-                .unwrap_or(Stream::Console)
+    fn io_from_args(args: &raven_rt::Args) -> Result<Io, String> {
+        let stream = |name: &str, fd: i32| {
+            if let Some(value) = args.env_get(name) {
+                return value
+                    .parse::<u32>()
+                    .map(|value| Stream::Handle(Handle(value)))
+                    .map_err(|_| format!("{name}: invalid inherited handle"));
+            }
+            match raven_rt::stdio::inherited_binding(fd)
+                .map_err(|error| format!("fd {fd}: {}", error.description()))?
+            {
+                raven_rt::stdio::FdBinding::Inherited(entry) => Ok(Stream::Handle(entry.handle)),
+                raven_rt::stdio::FdBinding::Missing => Err(format!("fd {fd}: not inherited")),
+                raven_rt::stdio::FdBinding::NoTable => Ok(Stream::Console),
+            }
         };
-        Io {
-            stdin: stream("RSH_FD0"),
-            stdout: stream("RSH_FD1"),
-            stderr: stream("RSH_FD2"),
-        }
+        Ok(Io {
+            stdin: stream("RSH_FD0", 0)?,
+            stdout: stream("RSH_FD1", 1)?,
+            stderr: stream("RSH_FD2", 2)?,
+        })
     }
 
     /// Entry of the session thread: run the shell loop and publish its status.

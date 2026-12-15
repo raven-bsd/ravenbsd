@@ -16,9 +16,11 @@ use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 
 use crate::args;
-use crate::event::{EventQueue, EvqEvent, SIGNALED, WRITABLE};
+use crate::event::{EventQueue, EvqEvent, READABLE, SIGNALED, WRITABLE};
 use crate::spawn_attrs::{AT_RAVEN_FDMAP, AT_RAVEN_FDMAP_N};
 
+/// Standard input descriptor number.
+pub const STDIN_FD: i32 = 0;
 /// Standard output descriptor number.
 pub const STDOUT_FD: i32 = 1;
 /// Standard error descriptor number.
@@ -181,7 +183,9 @@ pub fn inherited_fd(fd: i32) -> Result<Option<InheritedFd>, Errno> {
     }
 }
 
-fn inherited_binding(fd: i32) -> Result<FdBinding, Errno> {
+/// Resolve a descriptor while distinguishing kernel/boot processes from session children.
+/// A malformed published table is an error; it never becomes [`FdBinding::NoTable`].
+pub fn inherited_binding(fd: i32) -> Result<FdBinding, Errno> {
     let args = args::current();
     let Some(pointer) = args.auxv(AT_RAVEN_FDMAP) else {
         return Ok(FdBinding::NoTable);
@@ -217,6 +221,48 @@ fn inherited_binding(fd: i32) -> Result<FdBinding, Errno> {
 
 type WriteFn<'a> = dyn FnMut(Handle, &[u8]) -> Result<usize, Errno> + 'a;
 type WaitFn<'a> = dyn FnMut(InheritedFd) -> Result<(), Errno> + 'a;
+type ReadFn<'a> = dyn FnMut(Handle, &mut [u8]) -> Result<usize, Errno> + 'a;
+
+fn read_with(
+    entry: InheritedFd,
+    buffer: &mut [u8],
+    read: &mut ReadFn<'_>,
+    wait: &mut WaitFn<'_>,
+) -> Result<usize, Errno> {
+    loop {
+        match read(entry.handle, buffer) {
+            Ok(count) if count <= buffer.len() => return Ok(count),
+            Ok(_) => return Err(Errno::EIO),
+            Err(Errno::EAGAIN) if entry.status & O_NONBLOCK == 0 => wait(entry)?,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Read from an inherited descriptor. Missing or malformed tables never select the console.
+/// EOF is returned as zero; interruptions and nonblocking `EAGAIN` remain visible to the caller.
+pub fn read_fd(fd: i32, buffer: &mut [u8]) -> Result<usize, Errno> {
+    let entry = inherited_fd(fd)?.ok_or(Errno::EBADF)?;
+    if buffer.is_empty() {
+        return Ok(0);
+    }
+    read_with(entry, buffer, &mut crate::sys::read, &mut |entry| {
+        if let Some(event) = entry.event {
+            wait_source(event, SIGNALED)
+        } else if entry.kind == KIND_PIPE {
+            wait_source(entry.handle, READABLE)
+        } else {
+            // Legacy schemes without a readiness event return EAGAIN rather than blocking
+            // their dispatcher. Yield between reads, without opening any other input source.
+            crate::nanosleep(10_000_000)
+        }
+    })
+}
+
+/// Read from standard input.
+pub fn read_stdin(buffer: &mut [u8]) -> Result<usize, Errno> {
+    read_fd(STDIN_FD, buffer)
+}
 
 fn write_all_with(
     entry: InheritedFd,
@@ -266,7 +312,7 @@ fn wait_entry(entry: InheritedFd) -> Result<(), Errno> {
     Err(Errno::EAGAIN)
 }
 
-fn write_inherited(entry: InheritedFd, bytes: &[u8]) -> Result<(), Errno> {
+pub(crate) fn write_inherited(entry: InheritedFd, bytes: &[u8]) -> Result<(), Errno> {
     write_all_with(
         entry,
         bytes,

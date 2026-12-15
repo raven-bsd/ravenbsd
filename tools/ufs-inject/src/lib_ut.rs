@@ -242,6 +242,11 @@ fn symlink_can_be_created_and_replaced() {
     )
     .expect("symlink");
     assert_eq!(
+        read_link(&source, "/bin/link").expect("readlink"),
+        b"/bin/target"
+    );
+    assert!(read_link(&source, "/bin/target").is_err());
+    assert_eq!(
         cat(&source, "/bin/link").expect("cat link"),
         b"target-data\n"
     );

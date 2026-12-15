@@ -373,7 +373,7 @@ pub(crate) fn run_with_overrides(
     Ok(0)
 }
 
-fn preflight_gpt() -> Result<GptLayout> {
+pub(crate) fn preflight_gpt() -> Result<GptLayout> {
     GptLayout::new(
         TOTAL_SECTORS,
         vec![
@@ -395,7 +395,7 @@ fn preflight_gpt() -> Result<GptLayout> {
     )
 }
 
-fn build_esp(
+pub(crate) fn build_esp(
     loader_name: &str,
     loader: &[u8],
     kernel: &[u8],

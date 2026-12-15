@@ -1,0 +1,672 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! Incremental updates of prepared bootstrap/UFS pairs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail, ensure};
+use fatfs::{FileSystem, FsOptions};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::build::{self, Arch, Component};
+use crate::gpt::{GptLayout, Partition, SECTOR_SIZE};
+use crate::profiles::Profile;
+use crate::repo::Workspace;
+
+fn dependency_closure(
+    dependencies: &BTreeMap<String, BTreeSet<String>>,
+    mut changed: BTreeSet<String>,
+) -> BTreeSet<String> {
+    loop {
+        let before = changed.len();
+        for (package, deps) in dependencies {
+            if !deps.is_disjoint(&changed) {
+                changed.insert(package.clone());
+            }
+        }
+        if changed.len() == before {
+            return changed;
+        }
+    }
+}
+
+fn patch_initfs(original: &[u8], replacements: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
+    let parsed = raven_initfs::Initfs::parse(original)?;
+    for path in replacements.keys() {
+        ensure!(
+            parsed.get(path).is_some(),
+            "initfs has no {path}; full build required"
+        );
+    }
+    let mut builder = raven_initfs::InitfsBuilder::new().with_image_epoch(parsed.image_epoch());
+    for entry in parsed.entries() {
+        let path = std::str::from_utf8(entry.path)?;
+        builder.add_file_bytes_with_mtime(
+            entry.path,
+            replacements.get(path).map_or(entry.data, Vec::as_slice),
+            entry.mode,
+            entry.mtime,
+        )?;
+    }
+    Ok(builder.build())
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git").current_dir(root).args(args).output()?;
+    ensure!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?.trim_end().to_string())
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    packages: Vec<MetadataPackage>,
+}
+
+#[derive(Deserialize)]
+struct MetadataPackage {
+    name: String,
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    name: String,
+    kind: Option<String>,
+}
+
+fn dependency_map(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args([
+            "metadata",
+            "--offline",
+            "--no-deps",
+            "--format-version",
+            "1",
+        ])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "cargo metadata: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: Metadata = serde_json::from_slice(&output.stdout)?;
+    Ok(metadata
+        .packages
+        .into_iter()
+        .map(|package| {
+            (
+                package.name,
+                package
+                    .dependencies
+                    .into_iter()
+                    .filter(|dep| dep.kind.as_deref() != Some("dev"))
+                    .map(|dep| dep.name)
+                    .collect(),
+            )
+        })
+        .collect())
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+fn file_digest(path: &Path) -> Result<String> {
+    let mut file = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 65536];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn regular_file(path: &Path) -> Result<()> {
+    ensure!(
+        fs::symlink_metadata(path)?.file_type().is_file(),
+        "{} is not a regular image/metadata file",
+        path.display()
+    );
+    Ok(())
+}
+
+fn verify_gpt(path: &Path, layout: &GptLayout) -> Result<()> {
+    let mut file = File::open(path)?;
+    let bytes = file.metadata()?.len();
+    for (offset, expected) in [
+        (0, layout.protective_mbr().to_vec()),
+        (512, layout.primary_header().to_vec()),
+        (1024, layout.entry_array().to_vec()),
+        (
+            bytes.checked_sub(33 * 512).context("short GPT disk")?,
+            layout.entry_array().to_vec(),
+        ),
+        (
+            bytes.checked_sub(512).context("short GPT disk")?,
+            layout.backup_header().to_vec(),
+        ),
+    ] {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut actual = vec![0; expected.len()];
+        file.read_exact(&mut actual)?;
+        ensure!(
+            actual == expected,
+            "{}: incompatible GPT; full build required",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn root_image(path: &Path) -> Result<ufs_inject::Image> {
+    let len = fs::metadata(path)?.len();
+    ensure!(
+        len > 67 * 512 && len.is_multiple_of(512),
+        "invalid root disk length"
+    );
+    let total = len / 512;
+    let layout = GptLayout::new(
+        total,
+        vec![Partition::new(
+            crate::rootfs::TYPE_FREEBSD_UFS,
+            0,
+            34,
+            total - 34,
+            "ufs-root",
+        )],
+    )?;
+    verify_gpt(path, &layout)?;
+    Ok(ufs_inject::Image::new(path, 34 * 512, (total - 67) * 512))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+struct Record {
+    kind: String,
+    mode: u16,
+    uid: u32,
+    gid: u32,
+    mtime_sec: i64,
+    mtime_nsec: u32,
+    sha256: String,
+}
+
+fn initfs_inventory(bytes: &[u8]) -> Result<BTreeMap<String, Record>> {
+    let parsed = raven_initfs::Initfs::parse(bytes)?;
+    parsed
+        .entries()
+        .map(|entry| {
+            Ok((
+                std::str::from_utf8(entry.path)?.into(),
+                Record {
+                    kind: "file".into(),
+                    mode: u16::try_from(entry.mode)?,
+                    uid: 0,
+                    gid: 0,
+                    mtime_sec: i64::try_from(entry.mtime)?,
+                    mtime_nsec: 0,
+                    sha256: digest(entry.data),
+                },
+            ))
+        })
+        .collect()
+}
+
+fn inventory(
+    image: &ufs_inject::Image,
+    path: &str,
+    records: &mut BTreeMap<String, Record>,
+) -> Result<()> {
+    let attr = ufs_inject::lstat(image, path).map_err(anyhow::Error::msg)?;
+    let kind = ufs_inject::type_name(attr.kind);
+    let data = match kind {
+        "file" => ufs_inject::cat(image, path).map_err(anyhow::Error::msg)?,
+        "symlink" => ufs_inject::read_link(image, path).map_err(anyhow::Error::msg)?,
+        _ => Vec::new(),
+    };
+    records.insert(
+        path.into(),
+        Record {
+            kind: kind.into(),
+            mode: attr.mode,
+            uid: attr.uid,
+            gid: attr.gid,
+            mtime_sec: attr.mtime.sec,
+            mtime_nsec: attr.mtime.nsec,
+            sha256: digest(&data),
+        },
+    );
+    if kind == "directory" {
+        for name in ufs_inject::list(image, path).map_err(anyhow::Error::msg)? {
+            inventory(
+                image,
+                &format!("{}/{name}", path.trim_end_matches('/')),
+                records,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn fat_inventory<T: Read + Write + Seek>(
+    dir: fatfs::Dir<'_, T>,
+    prefix: &str,
+    records: &mut BTreeMap<String, (String, String)>,
+) -> Result<()> {
+    for entry in dir.iter() {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let path = format!("{prefix}/{name}");
+        let metadata = format!(
+            "{:?} {:?} {:?} {:?}",
+            entry.attributes(),
+            entry.created(),
+            entry.accessed(),
+            entry.modified()
+        );
+        if entry.is_dir() {
+            records.insert(path.clone(), (metadata, String::new()));
+            fat_inventory(entry.to_dir(), &path, records)?;
+        } else {
+            let mut data = Vec::new();
+            entry.to_file().read_to_end(&mut data)?;
+            records.insert(path, (metadata, digest(&data)));
+        }
+    }
+    Ok(())
+}
+
+fn patch_bootstrap(
+    path: &Path,
+    replacements: &BTreeMap<String, Vec<u8>>,
+) -> Result<(BTreeMap<String, Record>, BTreeMap<String, Record>)> {
+    verify_gpt(path, &crate::image::preflight_gpt()?)?;
+    let offset = crate::image::ESP_START_LBA * SECTOR_SIZE;
+    let size = crate::image::ESP_SECTORS * SECTOR_SIZE;
+    let mut disk = OpenOptions::new().read(true).write(true).open(path)?;
+    disk.seek(SeekFrom::Start(offset))?;
+    let mut bytes = vec![0; usize::try_from(size)?];
+    disk.read_exact(&mut bytes)?;
+    let mut cursor = Cursor::new(bytes);
+    let inventories = {
+        let fat = FileSystem::new(&mut cursor, FsOptions::new())?;
+        let mut before = BTreeMap::new();
+        fat_inventory(fat.root_dir(), "", &mut before)?;
+        ensure!(
+            before.contains_key("/EFI/BOOT/BOOTX64.EFI"),
+            "image-update currently supports x86_64 UEFI pairs only"
+        );
+        let mut initfs = fat.root_dir().open_file("raven/initfs.img")?;
+        let mut original = Vec::new();
+        initfs.read_to_end(&mut original)?;
+        let updated = patch_initfs(&original, replacements)?;
+        let inventories = (initfs_inventory(&original)?, initfs_inventory(&updated)?);
+        if updated == original {
+            return Ok(inventories);
+        }
+        initfs.seek(SeekFrom::Start(0))?;
+        initfs.truncate()?;
+        initfs.write_all(&updated)?;
+        initfs.flush()?;
+        initfs.seek(SeekFrom::Start(0))?;
+        let mut readback = Vec::new();
+        initfs.read_to_end(&mut readback)?;
+        ensure!(readback == updated, "initfs readback mismatch");
+        drop(initfs);
+        let mut after = BTreeMap::new();
+        fat_inventory(fat.root_dir(), "", &mut after)?;
+        before.remove("/raven/initfs.img");
+        after.remove("/raven/initfs.img");
+        ensure!(
+            before == after,
+            "unrelated FAT contents or metadata changed"
+        );
+        fat.unmount()?;
+        inventories
+    };
+    disk.seek(SeekFrom::Start(offset))?;
+    disk.write_all(&cursor.into_inner())?;
+    disk.sync_all()?;
+    Ok(inventories)
+}
+
+fn source_value<'a>(source: &'a str, key: &str) -> Result<&'a str> {
+    let prefix = format!("{key}=");
+    let mut matches = source.lines().filter_map(|line| line.strip_prefix(&prefix));
+    let value = matches
+        .next()
+        .with_context(|| format!("SOURCE lacks {key}"))?;
+    ensure!(
+        matches.next().is_none() && !value.is_empty(),
+        "invalid SOURCE {key}"
+    );
+    Ok(value)
+}
+
+/// Update only affected workspace programs in a new private prepared pair.
+pub(crate) fn run_cli(args: &[String]) -> Result<()> {
+    let mut base = None;
+    let mut output = None;
+    let mut plan = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--base" => {
+                base = Some(PathBuf::from(
+                    args.next().context("--base needs a directory")?,
+                ))
+            }
+            "--output" => {
+                output = Some(PathBuf::from(
+                    args.next().context("--output needs a new directory")?,
+                ))
+            }
+            "--plan" => plan = true,
+            other => bail!("unknown image-update option {other}"),
+        }
+    }
+    let base = base
+        .context("image-update requires --base")?
+        .canonicalize()?;
+    let output = output.context("image-update requires --output")?;
+    ensure!(
+        !output.exists(),
+        "output already exists; bases and failed candidates are never overwritten"
+    );
+    let root = crate::repo::find_root(&std::env::current_dir()?)?;
+    let source_path = base.join("SOURCE");
+    regular_file(&source_path)?;
+    let source = fs::read_to_string(source_path)?;
+    let profile_name = source_value(&source, "profile")?;
+    ensure!(
+        source_value(&source, "uefi_entry")? == "direct",
+        "unsupported base; full build required"
+    );
+    let base_commit = source_value(&source, "commit")?;
+    let previous = if source
+        .lines()
+        .any(|line| line.starts_with("update_commit="))
+    {
+        source_value(&source, "update_commit")?
+    } else {
+        base_commit
+    };
+    ensure!(
+        previous.len() == 40 && previous.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid base commit"
+    );
+    git(
+        &root,
+        &["cat-file", "-e", &format!("{previous}^{{commit}}")],
+    )?;
+    let head = git(&root, &["rev-parse", "HEAD"])?;
+    let changed = git(&root, &["diff", "--name-only", previous, "--"])?;
+    let workspace = Workspace::load(&root)?;
+    let mut changed_packages = BTreeSet::new();
+    for path in changed.lines() {
+        if path == "Cargo.lock" {
+            changed_packages.extend(workspace.user_packages().iter().map(|p| p.name.clone()));
+        } else if let Some(package) = workspace
+            .packages
+            .iter()
+            .filter(|p| path.starts_with(&format!("{}/", p.rel_dir)))
+            .max_by_key(|p| p.rel_dir.len())
+        {
+            changed_packages.insert(package.name.clone());
+        } else if path != "PROVENANCE.toml" {
+            bail!("{path}: not a supported program-only change; full build required");
+        }
+    }
+    let affected = dependency_closure(&dependency_map(&root)?, changed_packages);
+    for package in workspace
+        .packages
+        .iter()
+        .filter(|p| affected.contains(&p.name))
+    {
+        ensure!(
+            !matches!(
+                package.component,
+                Some(Component::Kernel | Component::Loader)
+            ),
+            "{} affects boot code; full build required",
+            package.name
+        );
+    }
+    let profile = Profile::load(&root, profile_name)?;
+    let boot = Profile::load(&root, &format!("{profile_name}-boot"))?;
+    let expected_root_size = crate::rootfs::incremental_root_size(&root, profile_name)?;
+    let mut selected = profile.clone();
+    selected
+        .initfs
+        .programs
+        .retain(|p| affected.contains(&p.package));
+    let mut selected_boot = boot.clone();
+    selected_boot
+        .initfs
+        .programs
+        .retain(|p| affected.contains(&p.package));
+    let packages: BTreeSet<_> = selected
+        .initfs
+        .programs
+        .iter()
+        .chain(&selected_boot.initfs.programs)
+        .map(|p| p.package.as_str())
+        .collect();
+    println!(
+        "base={previous}\nhead={head}\nprograms={}",
+        packages.into_iter().collect::<Vec<_>>().join(",")
+    );
+    if plan {
+        return Ok(());
+    }
+    ensure!(
+        !crate::repo::head_info(&root)?.dirty,
+        "image-update requires a clean commit; dirty candidates cannot be qualified"
+    );
+    ensure!(
+        !selected.initfs.programs.is_empty() || !selected_boot.initfs.programs.is_empty(),
+        "no installed programs affected"
+    );
+    let started = Instant::now();
+    let mut hashes = BTreeMap::new();
+    for name in ["bootstrap.img", "root.img"] {
+        let path = base.join(name);
+        regular_file(&path)?;
+        hashes.insert(name, file_digest(&path)?);
+    }
+    let sums = fs::read_to_string(base.join("SHA256SUMS"))?;
+    for (name, hash) in &hashes {
+        ensure!(
+            sums.lines().any(|line| line == format!("{hash}  {name}")),
+            "base SHA256SUMS mismatch for {name}"
+        );
+    }
+    let base_root = root_image(&base.join("root.img"))?;
+    ensure!(
+        base_root.size == expected_root_size,
+        "root partition size differs from profile; full build required"
+    );
+    ensure!(
+        ufs_inject::fsck(&base_root)
+            .map_err(anyhow::Error::msg)?
+            .clean_after,
+        "base UFS is not clean"
+    );
+    let mut before = BTreeMap::new();
+    inventory(&base_root, "/", &mut before)?;
+    fs::create_dir(&output)?;
+    for name in ["bootstrap.img", "root.img"] {
+        fs::copy(base.join(name), output.join(name))?;
+    }
+    let arch = Arch::X86_64;
+    // Existing build policy, including /init's static linkage; never run initfs/root mkfs or
+    // prerequisite builders here. Missing generated dependencies are explicit build failures.
+    crate::initfs::build_profile_programs(&workspace, arch, &selected, true)?;
+    crate::initfs::build_profile_programs(&workspace, arch, &selected_boot, true)?;
+    let build_seconds = started.elapsed().as_secs_f64();
+    let candidate = root_image(&output.join("root.img"))?;
+    let mut changed_paths = BTreeSet::new();
+    for program in &selected.initfs.programs {
+        let old = before
+            .get(&program.path)
+            .context("installed program absent from base")?;
+        ensure!(
+            old.kind == "file" && old.mode == u16::try_from(program.mode)?,
+            "{}: base mode/type differs from profile; full build required",
+            program.path
+        );
+        let host = build::artifact_path(&root, arch, Component::User, &program.package);
+        let bytes = fs::read(&host)?;
+        if profile.initfs.dynamic {
+            crate::initfs::require_dynamic_application(arch, &program.path, &bytes)?;
+        }
+        if digest(&bytes) == old.sha256 {
+            continue;
+        }
+        let report = ufs_inject::put(
+            &candidate,
+            &host,
+            &program.path,
+            &ufs_inject::PutOptions {
+                mode: Some(old.mode),
+                uid: Some(old.uid),
+                gid: Some(old.gid),
+                mtime: Some(ufs_inject::Timespec {
+                    sec: old.mtime_sec,
+                    nsec: old.mtime_nsec,
+                }),
+                parents: false,
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        ensure!(
+            report.replaced && report.report.clean_after,
+            "replacement/check failed"
+        );
+        ensure!(
+            ufs_inject::cat(&candidate, &program.path).map_err(anyhow::Error::msg)? == bytes,
+            "UFS readback mismatch"
+        );
+        changed_paths.insert(program.path.clone());
+    }
+    let mut replacements = BTreeMap::new();
+    for program in &selected_boot.initfs.programs {
+        let data = fs::read(build::artifact_path(
+            &root,
+            arch,
+            Component::User,
+            &program.package,
+        ))?;
+        if boot.initfs.dynamic {
+            crate::initfs::require_dynamic_application(arch, &program.path, &data)?;
+        }
+        replacements.insert(program.path.clone(), data);
+    }
+    let (boot_before, boot_after) = patch_bootstrap(&output.join("bootstrap.img"), &replacements)?;
+    let boot_changed: Vec<_> = boot_before
+        .iter()
+        .filter(|(path, old)| boot_after.get(*path) != Some(*old))
+        .map(|(path, _)| path)
+        .collect();
+    let mut after = BTreeMap::new();
+    inventory(&candidate, "/", &mut after)?;
+    ensure!(before.keys().eq(after.keys()), "root namespace changed");
+    for (path, old) in &before {
+        let new = &after[path];
+        if changed_paths.contains(path) {
+            let mut expected = old.clone();
+            expected.sha256.clone_from(&new.sha256);
+            ensure!(*new == expected, "{path}: replacement changed metadata");
+        } else {
+            ensure!(old == new, "{path}: untouched file or metadata changed");
+        }
+    }
+    ensure!(
+        ufs_inject::fsck(&candidate)
+            .map_err(anyhow::Error::msg)?
+            .clean_after,
+        "candidate UFS is not clean"
+    );
+    for (name, hash) in &hashes {
+        ensure!(
+            &file_digest(&base.join(name))? == hash,
+            "BASE MODIFIED: {name}"
+        );
+    }
+    ensure!(
+        git(&root, &["rev-parse", "HEAD"])? == head && !crate::repo::head_info(&root)?.dirty,
+        "source changed during update; candidate is not publishable"
+    );
+    fs::write(
+        output.join("root-before.json"),
+        serde_json::to_vec_pretty(&before)?,
+    )?;
+    fs::write(output.join("BASE-SOURCE"), &source)?;
+    if base.join("UPDATE.json").is_file() {
+        fs::copy(base.join("UPDATE.json"), output.join("BASE-UPDATE.json"))?;
+    }
+    fs::write(
+        output.join("root-after.json"),
+        serde_json::to_vec_pretty(&after)?,
+    )?;
+    fs::write(
+        output.join("boot-before.json"),
+        serde_json::to_vec_pretty(&boot_before)?,
+    )?;
+    fs::write(
+        output.join("boot-after.json"),
+        serde_json::to_vec_pretty(&boot_after)?,
+    )?;
+    fs::write(
+        output.join("UPDATE.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "base_commit": base_commit, "previous_update": previous, "update_commit": head,
+            "base_hashes": hashes, "root_programs": changed_paths,
+            "bootstrap_programs": boot_changed,
+            "build_and_copy_seconds": build_seconds, "total_seconds": started.elapsed().as_secs_f64(),
+            "kernel": "unchanged", "mkfs": false, "qualified": false,
+        }))?,
+    )?;
+    let inherited_source = source
+        .lines()
+        .filter(|line| !line.starts_with("update_commit="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(
+        output.join("SOURCE"),
+        format!("{inherited_source}\nupdate_commit={head}\n"),
+    )?;
+    let mut sums = String::new();
+    for name in ["bootstrap.img", "root.img"] {
+        sums.push_str(&format!("{}  {name}\n", file_digest(&output.join(name))?));
+    }
+    fs::write(output.join("SHA256SUMS"), sums)?;
+    println!(
+        "candidate={} elapsed={:.3}s (not guest-qualified)",
+        output.display(),
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "image_update_ut.rs"]
+mod tests;

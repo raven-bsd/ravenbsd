@@ -34,10 +34,10 @@ mod program {
         };
         let mut session = Session::new(&options);
         if files.is_empty() {
-            let text = match read_console() {
+            let text = match read_stdin() {
                 Ok(text) => text,
                 Err(error) => {
-                    raven_rt::eprintln!("bc: tty:console: {}", error.description());
+                    raven_rt::eprintln!("bc: stdin: {}", error.description());
                     return EXIT_ERROR;
                 }
             };
@@ -49,10 +49,10 @@ mod program {
         } else {
             for file in files {
                 let text = if file == "-" {
-                    match read_console() {
+                    match read_stdin() {
                         Ok(text) => text,
                         Err(error) => {
-                            raven_rt::eprintln!("bc: tty:console: {}", error.description());
+                            raven_rt::eprintln!("bc: stdin: {}", error.description());
                             return EXIT_ERROR;
                         }
                     }
@@ -105,12 +105,11 @@ mod program {
         Ok(String::from_utf8_lossy(&data).into_owned())
     }
 
-    fn read_console() -> Result<String, raven_tool_core::Errno> {
-        let mut file = fs::open("tty:console", 0)?;
+    fn read_stdin() -> Result<String, raven_tool_core::Errno> {
         let mut data = Vec::new();
         let mut buffer = [0u8; 1024];
         loop {
-            let count = file.read(&mut buffer)?;
+            let count = raven_rt::stdio::read_stdin(&mut buffer)?;
             if count == 0 {
                 break;
             }

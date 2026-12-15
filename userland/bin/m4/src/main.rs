@@ -42,20 +42,20 @@ mod program {
         };
         let mut sources = Vec::new();
         if invocation.operands.is_empty() {
-            match read_console() {
+            match read_stdin() {
                 Ok(text) => sources.push(text),
                 Err(error) => {
-                    raven_rt::eprintln!("m4: tty:console: {}", error.description());
+                    raven_rt::eprintln!("m4: stdin: {}", error.description());
                     return EXIT_ERROR;
                 }
             }
         } else {
             for operand in &invocation.operands {
                 if operand == "-" {
-                    match read_console() {
+                    match read_stdin() {
                         Ok(text) => sources.push(text),
                         Err(error) => {
-                            raven_rt::eprintln!("m4: tty:console: {}", error.description());
+                            raven_rt::eprintln!("m4: stdin: {}", error.description());
                             return EXIT_ERROR;
                         }
                     }
@@ -81,12 +81,11 @@ mod program {
         EXIT_OK
     }
 
-    fn read_console() -> Result<String, raven_tool_core::Errno> {
-        let mut file = fs::open("tty:console", 0)?;
+    fn read_stdin() -> Result<String, raven_tool_core::Errno> {
         let mut data = Vec::new();
         let mut buffer = [0u8; 1024];
         loop {
-            let count = file.read(&mut buffer)?;
+            let count = raven_rt::stdio::read_stdin(&mut buffer)?;
             if count == 0 {
                 break;
             }
