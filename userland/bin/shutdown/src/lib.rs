@@ -154,13 +154,13 @@ mod program {
     struct Platform;
     impl Backend for Platform {
         fn quiesce(&mut self) -> Result<(), Errno> {
-            raven_rt::println!("shutdown: quiescing consumers; storage retained");
+            raven_rt::console_println!("shutdown: quiescing consumers; storage retained");
             bounded_phase(0, QUIESCE_MS)
         }
         fn sync(&mut self) -> Result<(), Errno> {
-            raven_rt::println!("shutdown: syncing filesystems");
+            raven_rt::console_println!("shutdown: syncing filesystems");
             bounded_phase(1, SYNC_MS)?;
-            raven_rt::println!("shutdown: filesystems synced");
+            raven_rt::console_println!("shutdown: filesystems synced");
             Ok(())
         }
         fn power(&mut self, kind: Kind) -> Result<(), Errno> {
@@ -169,7 +169,7 @@ mod program {
                 Kind::Halt => ("halt", 0x0000_0008),
                 Kind::PowerOff => ("poweroff", 0x0000_4000),
             };
-            raven_rt::println!("shutdown: {name}");
+            raven_rt::console_println!("shutdown: {name}");
             // SAFETY: scalar flags only; the kernel independently checks euid
             // and flags. Success never returns. No synthetic exit is accepted.
             let ret = unsafe { raven_rt::sys::syscall1(PROC_REBOOT, flags) };
@@ -182,14 +182,14 @@ mod program {
         let credentials = match raven_rt::proc::credentials() {
             Ok(credentials) => credentials,
             Err(error) => {
-                raven_rt::eprintln!("shutdown: credentials: {}", error.description());
+                raven_rt::console_eprintln!("shutdown: credentials: {}", error.description());
                 return 1;
             }
         };
         match execute(&mut Platform, credentials.euid, kind) {
             Ok(()) => 1, // The real power action cannot return successfully.
             Err(failure) => {
-                raven_rt::eprintln!(
+                raven_rt::console_eprintln!(
                     "shutdown: {:?}: {}; refusing power action",
                     failure.phase,
                     failure.error.description()
@@ -206,7 +206,7 @@ mod program {
             ["-h", "now"] => Kind::Halt,
             ["-p", "now"] => Kind::PowerOff,
             _ => {
-                raven_rt::eprintln!("usage: shutdown -r|-h|-p now");
+                raven_rt::console_eprintln!("usage: shutdown -r|-h|-p now");
                 return 2;
             }
         };

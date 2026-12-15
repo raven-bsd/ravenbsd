@@ -313,7 +313,8 @@ pub fn write_fd(fd: i32, bytes: &[u8]) -> Result<(), Errno> {
             Ok(())
         }
         FdBinding::Missing => Err(Errno::EBADF),
-        FdBinding::NoTable => console_write(bytes),
+        FdBinding::NoTable if fd == STDOUT_FD || fd == STDERR_FD => console_write(bytes),
+        FdBinding::NoTable => Err(Errno::EBADF),
     }
 }
 
