@@ -27,6 +27,10 @@ pub(crate) struct Initfs {
     pub(crate) programs: Vec<Program>,
     #[serde(default)]
     pub(crate) files: Vec<File>,
+    /// Explicit replacements for files already staged by this profile or its parent.
+    /// Missing targets, program targets and repeated replacements are errors.
+    #[serde(default)]
+    pub(crate) file_overrides: Vec<File>,
     /// Build this profile's user programs with the release profile.
     ///
     /// Additive across `extends` and `*.d` fragments: once a parent or fragment enables it, the
@@ -203,6 +207,7 @@ struct EntrySet {
     programs: Vec<Program>,
     files: Vec<File>,
     paths: BTreeMap<String, String>,
+    overridden: BTreeMap<String, String>,
     release: bool,
     dynamic: bool,
     image_release: bool,
@@ -249,6 +254,25 @@ impl EntrySet {
         for file in initfs.files {
             self.insert_path(&file.path, &source)?;
             self.files.push(file);
+        }
+        for file in initfs.file_overrides {
+            validate_initfs_path(&file.path, &source)?;
+            if let Some(previous) = self.overridden.get(&file.path) {
+                bail!(
+                    "duplicate file override `{}` in {previous} and {source}",
+                    file.path
+                );
+            }
+            let Some(staged) = self
+                .files
+                .iter_mut()
+                .find(|staged| staged.path == file.path)
+            else {
+                bail!("{source}: cannot override unstaged file `{}`", file.path);
+            };
+            self.paths.insert(file.path.clone(), source.clone());
+            self.overridden.insert(file.path.clone(), source.clone());
+            *staged = file;
         }
         Ok(())
     }
@@ -301,6 +325,7 @@ impl EntrySet {
         Initfs {
             programs: self.programs,
             files: self.files,
+            file_overrides: Vec::new(),
             release: self.release,
             dynamic: self.dynamic,
             dynamic_override: None,

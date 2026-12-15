@@ -44,6 +44,107 @@ impl Drop for Tree {
 const BASE: &str = "name = \"base\"\n[initfs]\nprograms = [{ package = \"raven-init\", path = \"/init\" }]\n[boot]\ncmdline = \"console=ttyS0\"\nlog_level = \"info\"\n";
 
 #[test]
+fn vfs_trace_profile_stages_exactly_one_explicitly_traced_service() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profile = Profile::load(root, "vfsd-test").expect("trace profile must load");
+    let files: Vec<_> = profile
+        .initfs
+        .files
+        .iter()
+        .filter(|file| file.path == "/etc/services.d/vfsd.toml")
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].src, "profiles/vfsd-test.d/vfsd.manifest");
+    assert!(
+        fs::read_to_string(root.join(&files[0].src))
+            .unwrap()
+            .contains("VFSD_TRACE = \"1\"")
+    );
+    let shell = Profile::load(root, "shell").unwrap();
+    let default = shell
+        .initfs
+        .files
+        .iter()
+        .find(|file| file.path == "/etc/services.d/vfsd.toml")
+        .unwrap();
+    assert_eq!(default.src, "etc/services.d/vfsd.toml");
+    assert!(
+        !fs::read_to_string(root.join(&default.src))
+            .unwrap()
+            .contains("VFSD_TRACE")
+    );
+}
+
+#[test]
+fn file_override_replaces_inherited_bytes_and_mode_without_duplicating_the_path() {
+    let tree = Tree::new();
+    tree.profile("base", BASE);
+    tree.write("etc/a", "a");
+    tree.write("etc/b", "b");
+    tree.write(
+        "profiles/base.d/10-a.toml",
+        "[[initfs.files]]\nsrc = \"etc/a\"\npath = \"/etc/a\"\n",
+    );
+    tree.profile("child", "name = \"child\"\nextends = \"base\"\n[boot]\ncmdline = \"console=ttyS0\"\nlog_level = \"info\"\n");
+    tree.write(
+        "profiles/child.d/20-b.toml",
+        "[[initfs.file_overrides]]\nsrc = \"etc/b\"\npath = \"/etc/a\"\nmode = 384\n",
+    );
+    let child = Profile::load(&tree.root, "child").unwrap();
+    assert_eq!(child.initfs.files.len(), 1);
+    assert_eq!(child.initfs.files[0].src, "etc/b");
+    assert_eq!(child.initfs.files[0].mode, 0o600);
+    assert!(
+        child.initfs.file_overrides.is_empty(),
+        "resolved entries must not replay replacements"
+    );
+    assert_eq!(
+        Profile::load(&tree.root, "base").unwrap().initfs.files[0].src,
+        "etc/a"
+    );
+}
+
+#[test]
+fn file_overrides_cannot_create_paths_or_replace_programs() {
+    for path in ["/missing", "/init"] {
+        let tree = Tree::new();
+        tree.profile("base", BASE);
+        tree.write("etc/b", "b");
+        tree.write(
+            "profiles/base.d/20-b.toml",
+            &format!("[[initfs.file_overrides]]\nsrc = \"etc/b\"\npath = \"{path}\"\n"),
+        );
+        let error = Profile::load(&tree.root, "base").unwrap_err().to_string();
+        assert!(error.contains("cannot override unstaged file"), "{error}");
+    }
+}
+
+#[test]
+fn file_overrides_reject_repeated_targets_and_invalid_sources() {
+    for (source, repeat, expected) in [
+        ("etc/b", true, "duplicate file override"),
+        ("../outside", false, "not repo-relative"),
+        ("etc/missing", false, "does not exist"),
+    ] {
+        let tree = Tree::new();
+        tree.profile("base", BASE);
+        tree.write("etc/a", "a");
+        tree.write("etc/b", "b");
+        tree.write(
+            "profiles/base.d/10-a.toml",
+            "[[initfs.files]]\nsrc = \"etc/a\"\npath = \"/etc/a\"\n",
+        );
+        let entry = format!("[[initfs.file_overrides]]\nsrc = \"{source}\"\npath = \"/etc/a\"\n");
+        tree.write("profiles/base.d/20-b.toml", &entry);
+        if repeat {
+            tree.write("profiles/base.d/30-c.toml", &entry);
+        }
+        let error = Profile::load(&tree.root, "base").unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn fragments_merge_in_name_order() {
     let tree = Tree::new();
     tree.profile("base", BASE);

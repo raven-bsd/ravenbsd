@@ -12,6 +12,7 @@ fn profile(files: &[(&str, &str)]) -> Profile {
         name: "test".to_string(),
         initfs: InitfsSpec {
             programs: Vec::new(),
+            file_overrides: Vec::new(),
             files: files
                 .iter()
                 .map(|(src, path)| File {
