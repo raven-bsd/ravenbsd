@@ -22,6 +22,8 @@ struct MockSession {
     shell_status: Result<i32, SessionError>,
     console: Vec<u8>,
     login_users: Vec<String>,
+    entered: Vec<Account>,
+    enter_result: Result<(), SessionError>,
     shell: Option<(String, Vec<String>, Vec<String>)>,
     accounts: Vec<(String, Account)>,
 }
@@ -38,10 +40,14 @@ impl MockSession {
             shell_status,
             console: Vec::new(),
             login_users: Vec::new(),
+            entered: Vec::new(),
+            enter_result: Ok(()),
             shell: None,
             accounts: vec![(
                 String::from("root"),
                 Account {
+                    uid: 0,
+                    gid: 0,
                     home: String::from("/root"),
                     shell: String::from("/bin/brush"),
                 },
@@ -49,14 +55,21 @@ impl MockSession {
         }
     }
 
-    fn with_account(mut self, name: &str, home: &str, shell: &str) -> Self {
+    fn with_account(mut self, name: &str, uid: u32, gid: u32, home: &str, shell: &str) -> Self {
         self.accounts.push((
             String::from(name),
             Account {
+                uid,
+                gid,
                 home: String::from(home),
                 shell: String::from(shell),
             },
         ));
+        self
+    }
+
+    fn with_enter_result(mut self, result: Result<(), SessionError>) -> Self {
+        self.enter_result = result;
         self
     }
 
@@ -78,6 +91,11 @@ impl Session for MockSession {
     fn run_login(&mut self, username: &str) -> Result<i32, SessionError> {
         self.login_users.push(String::from(username));
         self.logins.pop_front().unwrap_or(Ok(0))
+    }
+
+    fn enter_session(&mut self, account: &Account) -> Result<(), SessionError> {
+        self.entered.push(account.clone());
+        self.enter_result
     }
 
     fn run_shell(&mut self, shell: &str, args: &[&str], env: &[&str]) -> Result<i32, SessionError> {
@@ -125,7 +143,19 @@ fn a_wrong_password_re_prompts_and_only_a_success_starts_the_shell() {
     assert!(env.contains(&String::from("LOGNAME=root")));
     assert!(env.contains(&String::from("SHELL=/bin/brush")));
     assert!(env.contains(&String::from("PWD=/")));
-    assert!(env.contains(&String::from("RAVEN_PROMPT=plain")));
+    assert!(
+        !env.iter().any(|value| value.starts_with("RAVEN_PROMPT=")),
+        "the interactive session must not force plain mode"
+    );
+    assert_eq!(
+        session.entered,
+        vec![Account {
+            uid: 0,
+            gid: 0,
+            home: String::from("/root"),
+            shell: String::from("/bin/brush"),
+        }]
+    );
 }
 
 #[test]
@@ -169,6 +199,8 @@ fn the_loop_does_not_start_a_shell_before_login_succeeds() {
 fn autologin_skips_the_prompt_and_runs_the_account_shell() {
     let mut session = MockSession::new(&[], &[], Ok(0)).with_account(
         "musicbox",
+        2000,
+        2000,
         "/home/musicbox",
         "/bin/tui-demo",
     );
@@ -177,6 +209,15 @@ fn autologin_skips_the_prompt_and_runs_the_account_shell() {
     assert_eq!(status, 0);
     assert!(session.login_users.is_empty());
     assert_eq!(session.text().matches("login: ").count(), 0);
+    assert_eq!(
+        session.entered,
+        vec![Account {
+            uid: 2000,
+            gid: 2000,
+            home: String::from("/home/musicbox"),
+            shell: String::from("/bin/tui-demo"),
+        }]
+    );
     let (shell, args, env) = session.shell.expect("shell started");
     assert_eq!(shell, "/bin/tui-demo");
     assert!(args.is_empty());
@@ -190,6 +231,8 @@ fn autologin_skips_the_prompt_and_runs_the_account_shell() {
 fn an_authenticated_regular_account_uses_its_passwd_shell() {
     let mut session = MockSession::new(&["alice"], &[Ok(0)], Ok(0)).with_account(
         "alice",
+        1001,
+        1001,
         "/home/alice",
         "/bin/tui-demo",
     );
@@ -197,11 +240,39 @@ fn an_authenticated_regular_account_uses_its_passwd_shell() {
 
     assert_eq!(status, 0);
     assert_eq!(session.login_users, ["alice"]);
+    assert_eq!(
+        session.entered,
+        vec![Account {
+            uid: 1001,
+            gid: 1001,
+            home: String::from("/home/alice"),
+            shell: String::from("/bin/tui-demo"),
+        }]
+    );
     let (shell, _, env) = session.shell.expect("shell started");
     assert_eq!(shell, "/bin/tui-demo");
     assert!(env.contains(&String::from("HOME=/home/alice")));
     assert!(env.contains(&String::from("USER=alice")));
     assert!(env.contains(&String::from("SHELL=/bin/tui-demo")));
+}
+
+#[test]
+fn a_failed_credential_switch_never_starts_the_shell() {
+    let mut session = MockSession::new(&["alice"], &[Ok(0)], Ok(0))
+        .with_account("alice", 1000, 1000, "/home/alice", "/bin/brush")
+        .with_enter_result(Err(SessionError));
+    let status = run_session(&mut session, &profile(), "/bin/brush", None);
+
+    assert_eq!(status, 1);
+    assert!(session.shell.is_none());
+    assert!(session.text().contains("unable to start the session shell"));
+}
+
+#[test]
+fn colored_prompt_markers_are_observed_after_theme_rendering() {
+    assert!(prompt_drawn(b"\x1b[38;5;183mraven# \x1b[0m"));
+    assert!(prompt_drawn(b"\x1b[38;5;183mraven$ \x1b[0m"));
+    assert!(!prompt_drawn(b"\x1b[38;5;183mraven \x1b[0m"));
 }
 
 #[test]

@@ -12,6 +12,7 @@ fn root_passwd_entry_is_selected() {
     let text = "nobody:x:65534:65534:nobody:/:/bin/false\nroot:x:0:0:root:/:/bin/rsh\n";
     let entry = parse_root_passwd(text).expect("root entry");
     assert_eq!(entry.name, "root");
+    assert_eq!((entry.uid, entry.gid), (0, 0));
     assert_eq!(entry.home, "/");
     // The root session shell is login policy; the passwd field stays account metadata.
     assert_eq!(entry.shell, DEFAULT_SHELL);
@@ -23,6 +24,8 @@ fn malformed_and_non_root_passwd_lines_are_rejected() {
     assert!(parse_root_passwd("root:x:0:0:root:/:/bin/rsh:extra\n").is_none());
     assert!(parse_root_passwd("nobody:x:65534:65534:nobody:/:/bin/false\n").is_none());
     assert!(parse_root_passwd("root:x:0:0:root::/bin/rsh\n").is_none());
+    assert!(parse_root_passwd("root:x:-1:0:root:/:/bin/rsh\n").is_none());
+    assert!(parse_root_passwd("root:x:0:notanid:root:/:/bin/rsh\n").is_none());
     assert!(parse_root_passwd("").is_none());
 }
 
@@ -88,6 +91,7 @@ fn passwd_entries_are_looked_up_by_name() {
     let entries = parse_passwd(text);
     assert_eq!(entries.len(), 2);
     let alice = find_passwd(text, "alice").expect("alice");
+    assert_eq!((alice.uid, alice.gid), (1000, 1000));
     assert_eq!(alice.home, "/home/alice");
     assert_eq!(alice.shell, "/bin/tui-demo");
     assert!(find_passwd(text, "bob").is_none());

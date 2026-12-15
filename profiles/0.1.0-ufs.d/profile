@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# K414: interactive server login profile. The visible prompt is the stable `raven# `
-# marker the serial transcripts use. S951: the aarch64 release login must finish within
-# one second of the password; the profile is deliberately the same compact form the
-# x86_64 release uses (S805) and does not source the interactive theme or evaluate the
-# per-prompt colour/status segments. Colours stay on for the tools via LS_COLORS.
+# Interactive UFS login profile. Interactive shells load the shared bobtheshell prompt;
+# it keeps the `raven# ` / `raven$ ` last-line marker for scripted transcripts while showing
+# the coloured path/status segments. NO_COLOR, TERM=dumb and RAVEN_PROMPT=plain remain the
+# explicit plain modes. Colours stay on for the tools via LS_COLORS.
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 HOME=${HOME:-/root}
@@ -17,15 +16,21 @@ fi
 USER=${USER:-root}
 LOGNAME=${LOGNAME:-$USER}
 SHELL=/bin/brush
-PS1='raven# '
 RAVEN_PROFILE=loaded
-export PATH HOME TERM USER LOGNAME SHELL PS1 RAVEN_PROFILE
+export PATH HOME TERM USER LOGNAME SHELL RAVEN_PROFILE
 umask 022
 
 complete -W 'help exit' raven-test || true
 
 case $- in
     *i*)
+        if [ -r /etc/brush/brushrc ]; then
+            . /etc/brush/brushrc
+        fi
+        if [ -z "${PS1:-}" ]; then
+            PS1='\u@\h:\w\$ '
+        fi
+        export PS1
         if [ "${TERM:-}" = "dumb" ] || [ -n "${NO_COLOR:-}" ]; then
             CLICOLOR=0
             alias l='ls -CF --color=never'

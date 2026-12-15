@@ -56,6 +56,10 @@ pub const MAX_USER: usize = 32;
 pub struct PasswdEntry {
     /// Account name.
     pub name: String,
+    /// Numeric user id.
+    pub uid: u32,
+    /// Numeric primary group id.
+    pub gid: u32,
     /// Home directory.
     pub home: String,
     /// Login shell.
@@ -170,8 +174,8 @@ fn parse_passwd_line(line: &str) -> Option<PasswdEntry> {
     let mut fields = line.split(':');
     let name = fields.next()?;
     let _password = fields.next()?;
-    let _uid = fields.next()?;
-    let _gid = fields.next()?;
+    let uid = parse_numeric_id(fields.next()?)?;
+    let gid = parse_numeric_id(fields.next()?)?;
     let _gecos = fields.next()?;
     let home = fields.next()?;
     let shell = fields.next()?;
@@ -188,9 +192,18 @@ fn parse_passwd_line(line: &str) -> Option<PasswdEntry> {
     }
     Some(PasswdEntry {
         name: String::from(name),
+        uid,
+        gid,
         home: String::from(home),
         shell: String::from(shell),
     })
+}
+
+fn parse_numeric_id(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// Parse `/etc/profile` as a flat `KEY=VALUE` file.

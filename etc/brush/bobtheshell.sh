@@ -2,12 +2,12 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
 # bobthefish-style prompt for brush. The segment line carries the exit status, the folded
-# path and the git branch; the last line stays the stable `raven# ` input marker so serial
-# transcripts and scripted gates keep working.
+# path and the git branch; the last line stays the stable `raven# ` / `raven$ ` input marker
+# so serial transcripts and scripted gates keep working.
 #
 # Stable modes:
-#   RAVEN_PROMPT=plain or RAVEN_PLAIN_PROMPT=1 -> `raven# ` (no ANSI, transcript-safe)
-#   NO_COLOR or TERM=dumb                      -> `user@host:folded-path# `, no ANSI
+#   RAVEN_PROMPT=plain or RAVEN_PLAIN_PROMPT=1 -> `raven# ` / `raven$ ` (no ANSI)
+#   NO_COLOR or TERM=dumb                      -> `user@host:folded-path#/$ `, no ANSI
 #   RAVEN_PROMPT_POWERLINE=1                   -> U+E0B0 separator and branch glyph
 
 [[ -n ${RAVEN_BOBTHESHELL_LOADED:-} ]] && return
@@ -74,9 +74,11 @@ raven_prompt_jobs() {
 raven_prompt() {
     local status=$?
     local mode=${RAVEN_PROMPT:-}
+    local root='$'
+    [[ ${EUID:-$(id -u 2>&1)} == 0 ]] && root='#'
 
     if [[ $mode == plain || ${RAVEN_PLAIN_PROMPT:-0} == 1 ]]; then
-        PS1='raven# '
+        PS1="raven${root} "
         RAVEN_PROMPT_TEXT=$PS1
         return
     fi
@@ -85,8 +87,6 @@ raven_prompt() {
     local host=${HOSTNAME:-$(hostname 2>&1)}
     local path
     path=$(raven_prompt_path)
-    local root='$'
-    [[ ${EUID:-$(id -u 2>&1)} == 0 ]] && root='#'
 
     if [[ -n ${NO_COLOR:-} || ${TERM:-} == dumb ]]; then
         PS1="${user}@${host}:${path}${root} "

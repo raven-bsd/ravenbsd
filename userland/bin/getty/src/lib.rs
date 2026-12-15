@@ -48,6 +48,10 @@ pub const INCORRECT: &[u8] = b"Login incorrect\n";
 pub const LOGIN_ERROR: &[u8] = b"login: unable to start login\n";
 /// The session shell could not be started.
 pub const SHELL_ERROR: &[u8] = b"login: unable to start the session shell\n";
+/// Final prompt markers emitted by the interactive brush prompt.
+pub const SESSION_PROMPT_ROOT: &[u8] = b"raven# ";
+/// Non-root prompt marker.
+pub const SESSION_PROMPT_USER: &[u8] = b"raven$ ";
 
 /// Runtime marker for the console-session milestone.
 ///
@@ -67,6 +71,14 @@ pub fn session_terminal_fds() -> &'static [i32] {
     &[0, 1, 2]
 }
 
+/// Whether the output tail contains a session prompt marker.
+#[must_use]
+pub fn prompt_drawn(tail: &[u8]) -> bool {
+    [SESSION_PROMPT_ROOT, SESSION_PROMPT_USER]
+        .iter()
+        .any(|marker| tail.windows(marker.len()).any(|window| window == *marker))
+}
+
 /// A console or spawn operation failed; getty only needs success/failure, not a reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionError;
@@ -80,6 +92,10 @@ impl core::fmt::Display for SessionError {
 /// One account's console session fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
+    /// Numeric user id.
+    pub uid: u32,
+    /// Numeric primary group id.
+    pub gid: u32,
     /// Home directory.
     pub home: String,
     /// Login shell.
@@ -94,6 +110,8 @@ pub trait Session {
     fn read_line(&mut self) -> Result<String, SessionError>;
     /// Run `/bin/login` for `username` and return its exit status.
     fn run_login(&mut self, username: &str) -> Result<i32, SessionError>;
+    /// Switch the session process to the authenticated account before spawning the shell.
+    fn enter_session(&mut self, account: &Account) -> Result<(), SessionError>;
     /// Run the session shell with `args` and the profile `env`.
     fn run_shell(&mut self, shell: &str, args: &[&str], env: &[&str]) -> Result<i32, SessionError>;
     /// The session fields for an authenticated account.
@@ -106,7 +124,7 @@ pub trait Session {
 /// getty derives it from the account that authenticated.
 #[must_use]
 pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Vec<String> {
-    let mut env = Vec::with_capacity(8);
+    let mut env = Vec::with_capacity(7);
     env.push(format!("PATH={}", profile.path));
     env.push(format!("HOME={home}"));
     env.push(format!("TERM={}", profile.term));
@@ -114,10 +132,6 @@ pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Ve
     env.push(format!("LOGNAME={user}"));
     env.push(format!("SHELL={shell}"));
     env.push(String::from("PWD=/"));
-    // The release console keeps the stable plain `raven# ` prompt. `plain` is the documented
-    // transcript-safe mode (docs/bobtheshell-prompt.md); the compact 0.1.0-ufs profile does
-    // not evaluate the interactive theme, so the session environment carries the choice too.
-    env.push(String::from("RAVEN_PROMPT=plain"));
     env
 }
 
@@ -180,6 +194,8 @@ pub fn run_session<S: Session + ?Sized>(
         }
     };
     let account = session.account(&username).unwrap_or_else(|| Account {
+        uid: 0,
+        gid: 0,
         home: profile.home.clone(),
         shell: String::from(default_shell),
     });
@@ -203,6 +219,10 @@ fn run_user<S: Session + ?Sized>(
     } else {
         account.home.as_str()
     };
+    if session.enter_session(account).is_err() {
+        let _ = session.write(SHELL_ERROR);
+        return 1;
+    }
     let env = profile_env(profile, user, home, shell);
     let env: Vec<&str> = env.iter().map(String::as_str).collect();
     match session.run_shell(shell, shell_args(shell), &env) {

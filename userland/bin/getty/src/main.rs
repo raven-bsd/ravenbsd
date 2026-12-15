@@ -26,12 +26,13 @@ mod program {
         parse_root_passwd,
     };
     use raven_abi::types::{Handle, prot};
-    use raven_getty::{Account, Session, SessionError, run_session};
+    use raven_getty::{Account, Session, SessionError, prompt_drawn, run_session};
     use raven_initfs::Initfs;
     use raven_proto_fs::{O_CREAT, O_TRUNC, O_WRONLY};
     use raven_rt::entry;
     use raven_rt::fs;
     use raven_rt::priority::{PRIO_PROCESS, setpriority};
+    use raven_rt::proc;
     use raven_rt::spawn::{RtSys, SpawnError, SpawnFd, SpawnOptions, spawn_image_with_fdmap};
 
     /// Stack for the console-to-pty forwarder thread.
@@ -39,14 +40,6 @@ mod program {
 
     /// Set once the console-session milestone has been published.
     static CONSOLE_READY: AtomicBool = AtomicBool::new(false);
-
-    /// The final prompt marker of the plain console session (root and non-root).
-    ///
-    /// `docs/bobtheshell-prompt.md` defines `raven# ` / `raven$ ` as the stable plain prompt;
-    /// `getty` sets `RAVEN_PROMPT=plain` for the session, so the relay can treat the marker as
-    /// the end of the shell startup.
-    const SESSION_PROMPT: &[u8] = b"raven# ";
-    const SESSION_PROMPT_USER: &[u8] = b"raven$ ";
 
     /// Interactive priority for the console session.
     ///
@@ -83,6 +76,24 @@ mod program {
                 env: &login_env,
             };
             spawn_wait(&self.initfs, "/bin/login", &options)
+        }
+
+        fn enter_session(&mut self, account: &Account) -> Result<(), SessionError> {
+            if account.uid == 0 && account.gid == 0 {
+                return Ok(());
+            }
+            proc::setgroups(&[]).map_err(|_| SessionError)?;
+            proc::setresgid(account.gid).map_err(|_| SessionError)?;
+            proc::setresuid(account.uid).map_err(|_| SessionError)?;
+            let installed = proc::credentials().map_err(|_| SessionError)?;
+            if installed.uid != account.uid
+                || installed.euid != account.uid
+                || installed.gid != account.gid
+                || installed.egid != account.gid
+            {
+                return Err(SessionError);
+            }
+            Ok(())
         }
 
         fn run_shell(
@@ -137,6 +148,8 @@ mod program {
                 .iter()
                 .find(|entry| entry.name == username)
                 .map(|entry| Account {
+                    uid: entry.uid,
+                    gid: entry.gid,
                     home: entry.home.clone(),
                     shell: entry.shell.clone(),
                 })
@@ -380,13 +393,6 @@ mod program {
         }
     }
 
-    /// Whether `tail` ends with one of the stable plain-prompt markers.
-    fn prompt_drawn(tail: &[u8]) -> bool {
-        [SESSION_PROMPT, SESSION_PROMPT_USER]
-            .iter()
-            .any(|marker| tail.windows(marker.len()).any(|window| window == *marker))
-    }
-
     fn forward_pty_to_console(argument: usize) {
         let Ok(raw) = u32::try_from(argument) else {
             return;
@@ -409,8 +415,8 @@ mod program {
                         return;
                     }
                     tail.extend_from_slice(chunk);
-                    if tail.len() > 32 {
-                        let excess = tail.len() - 32;
+                    if tail.len() > 64 {
+                        let excess = tail.len() - 64;
                         tail.drain(..excess);
                     }
                     if prompt_drawn(&tail) {
