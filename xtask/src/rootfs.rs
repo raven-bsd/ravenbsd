@@ -48,6 +48,7 @@ use std::path::{Component as PathComponent, Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use raven_elf::{Elf as RavenElf, Machine};
 use serde::Deserialize;
+use ufs_inject::SetAttrOptions;
 use ufs_mkfs::{MkfsOptions, format_journaled_image};
 
 use crate::build::{self, Arch, Component};
@@ -90,53 +91,87 @@ fn root_journal_size(size: u64) -> Result<u64> {
 /// One rootfs program: a workspace package and its absolute target path.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct RootProgram {
-    package: String,
-    path: String,
+pub(crate) struct RootProgram {
+    pub(crate) package: String,
+    pub(crate) path: String,
 }
 
 /// One repository file copied into the rootfs staging tree.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct RootFile {
-    src: String,
-    path: String,
+pub(crate) struct RootFile {
+    pub(crate) src: String,
+    pub(crate) path: String,
     #[serde(default = "default_mode")]
-    mode: u32,
+    pub(crate) mode: u32,
+    /// Installed owner uid.
+    #[serde(default)]
+    pub(crate) uid: u32,
+    /// Installed owner gid.
+    #[serde(default)]
+    pub(crate) gid: u32,
     /// The source is a generated build artifact under `build/`.
     #[serde(default)]
-    generated: bool,
+    pub(crate) generated: bool,
+}
+
+/// One explicit directory metadata entry in the rootfs.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RootDirectory {
+    pub(crate) path: String,
+    #[serde(default = "default_dir_mode")]
+    pub(crate) mode: u32,
+    #[serde(default)]
+    pub(crate) uid: u32,
+    #[serde(default)]
+    pub(crate) gid: u32,
 }
 
 /// One repository directory staged recursively into the rootfs.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct RootTree {
-    src: String,
-    path: String,
+pub(crate) struct RootTree {
+    pub(crate) src: String,
+    pub(crate) path: String,
     /// The source is a generated build artifact tree under `build/`.
     #[serde(default)]
-    generated: bool,
+    pub(crate) generated: bool,
 }
 
 const fn default_mode() -> u32 {
     0o644
 }
 
+const fn default_dir_mode() -> u32 {
+    0o755
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct RootSpec {
-    size: u64,
+pub(crate) struct RootSpec {
+    pub(crate) size: u64,
     #[serde(default)]
-    programs: Vec<RootProgram>,
+    pub(crate) programs: Vec<RootProgram>,
     #[serde(default)]
-    files: Vec<RootFile>,
+    pub(crate) files: Vec<RootFile>,
     #[serde(default)]
-    trees: Vec<RootTree>,
+    pub(crate) directories: Vec<RootDirectory>,
+    #[serde(default)]
+    pub(crate) trees: Vec<RootTree>,
 }
 
 /// Create a deterministic UFS2 root image from a staging directory.
 pub fn build_ufs_root(staging_dir: &Path, size: u64, out: &Path) -> Result<()> {
+    build_ufs_root_with_metadata(staging_dir, size, out, &BTreeMap::new())
+}
+
+fn build_ufs_root_with_metadata(
+    staging_dir: &Path,
+    size: u64,
+    out: &Path,
+    metadata: &BTreeMap<String, SetAttrOptions>,
+) -> Result<()> {
     let journal_size = root_journal_size(size)?;
     let timestamp = std::env::var("SOURCE_DATE_EPOCH")
         .ok()
@@ -153,7 +188,16 @@ pub fn build_ufs_root(staging_dir: &Path, size: u64, out: &Path) -> Result<()> {
         timestamp,
     };
     format_journaled_image(out, &options, Some(staging_dir), journal_size)
-        .map_err(|error| anyhow::anyhow!("build UFS root {}: {error}", out.display()))
+        .map_err(|error| anyhow::anyhow!("build UFS root {}: {error}", out.display()))?;
+    if !metadata.is_empty() {
+        let changes: Vec<(String, SetAttrOptions)> = metadata
+            .iter()
+            .map(|(path, options)| (path.clone(), *options))
+            .collect();
+        let image = ufs_inject::Image::new(out.to_path_buf(), 0, 0);
+        ufs_inject::setattr_many(&image, &changes).map_err(anyhow::Error::msg)?;
+    }
+    Ok(())
 }
 
 /// Wrap a raw UFS image in a deterministic one-partition GPT disk.
@@ -240,7 +284,9 @@ pub fn stage_rootfs_spec(source_root: &Path, spec_path: &Path, staging: &Path) -
         );
     }
     reset_directory(staging)?;
-    stage_files(source_root, &spec.files, staging)
+    stage_files(source_root, &spec.files, staging)?;
+    stage_directories(spec_path, &spec.directories, staging)?;
+    Ok(())
 }
 
 /// Resolve a rootfs spec: `rootfs/<profile>.toml`, or the profile-adjacent
@@ -305,6 +351,7 @@ pub fn build_for_profile(
             );
         }
     }
+    validate_directories(&spec_path, &seen, &spec.directories)?;
     validate_tree_paths(&spec_path, &seen, &spec.trees)?;
     let workspace = Workspace::load(root)?;
     let packages: Vec<String> = spec
@@ -340,11 +387,12 @@ pub fn build_for_profile(
         })?;
         set_mode(&destination, 0o755)?;
     }
-    stage_files(root, &spec.files, &staging)?;
+    let mut metadata = stage_files(root, &spec.files, &staging)?;
+    metadata.extend(stage_directories(&spec_path, &spec.directories, &staging)?);
     stage_trees(root, arch, &spec_path, &spec.trees, &staging)?;
 
     let ufs = root.join("build").join(arch.as_str()).join("rootfs.ufs");
-    build_ufs_root(&staging, spec.size, &ufs)?;
+    build_ufs_root_with_metadata(&staging, spec.size, &ufs, &metadata)?;
     let disk = root.join("build").join(arch.as_str()).join("blockd.img");
     build_root_disk(&ufs, &disk)?;
     Ok(Some(disk))
@@ -408,6 +456,7 @@ pub(crate) fn build_sd_root(
     }
     let mut tree_paths = seen.clone();
     tree_paths.extend(spec_seen.iter().cloned());
+    validate_directories(&spec_path, &tree_paths, &spec.directories)?;
     validate_tree_paths(&spec_path, &tree_paths, &spec.trees)?;
 
     let staging = root
@@ -431,6 +480,7 @@ pub(crate) fn build_sd_root(
         })?;
         set_mode(&destination, program.mode)?;
     }
+    let mut metadata = BTreeMap::new();
     for file in &profile.initfs.files {
         stage_root_file(
             root,
@@ -442,6 +492,9 @@ pub(crate) fn build_sd_root(
             file.mode,
             file.generated,
         )?;
+        if let Some((path, options)) = file_metadata(&file.path, file.mode, file.uid, file.gid) {
+            metadata.insert(path, options);
+        }
     }
     for file in &spec.files {
         stage_root_file(
@@ -454,7 +507,11 @@ pub(crate) fn build_sd_root(
             file.mode,
             file.generated,
         )?;
+        if let Some((path, options)) = file_metadata(&file.path, file.mode, file.uid, file.gid) {
+            metadata.insert(path, options);
+        }
     }
+    metadata.extend(stage_directories(&spec_path, &spec.directories, &staging)?);
     stage_trees(root, arch, &spec_path, &spec.trees, &staging)?;
 
     if profile.initfs.dynamic {
@@ -467,7 +524,7 @@ pub(crate) fn build_sd_root(
         }
     }
     let ufs = root.join("build").join(arch.as_str()).join("rootfs.ufs");
-    build_ufs_root(&staging, spec.size, &ufs)?;
+    build_ufs_root_with_metadata(&staging, spec.size, &ufs, &metadata)?;
     Ok(ufs)
 }
 
@@ -811,7 +868,7 @@ fn validate_tree_paths(
     Ok(())
 }
 
-fn load_spec(path: &Path) -> Result<RootSpec> {
+pub(crate) fn load_spec(path: &Path) -> Result<RootSpec> {
     let text =
         fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))
@@ -824,8 +881,86 @@ fn reset_directory(path: &Path) -> Result<()> {
     fs::create_dir_all(path).with_context(|| format!("cannot create {}", path.display()))
 }
 
-fn stage_files(source_root: &Path, files: &[RootFile], staging: &Path) -> Result<()> {
+fn file_metadata(path: &str, mode: u32, uid: u32, gid: u32) -> Option<(String, SetAttrOptions)> {
+    if uid == 0 && gid == 0 {
+        return None;
+    }
+    let mode = u16::try_from(mode & 0o7777).ok();
+    Some((
+        String::from(path),
+        SetAttrOptions {
+            mode,
+            uid: Some(uid),
+            gid: Some(gid),
+            mtime: None,
+        },
+    ))
+}
+
+fn validate_directories(
+    spec_path: &Path,
+    existing: &BTreeSet<String>,
+    directories: &[RootDirectory],
+) -> Result<()> {
+    let existing_keys: BTreeSet<String> = existing
+        .iter()
+        .filter_map(|path| destination_key(spec_path, path).ok())
+        .collect();
+    let mut keys = BTreeSet::new();
+    for directory in directories {
+        let key = destination_key(spec_path, &directory.path)?;
+        if !keys.insert(key.clone()) {
+            bail!(
+                "{}: duplicate rootfs directory `{}`",
+                spec_path.display(),
+                directory.path
+            );
+        }
+        if existing_keys.contains(&key) {
+            bail!(
+                "{}: rootfs directory `{}` collides with a file or program",
+                spec_path.display(),
+                directory.path
+            );
+        }
+    }
+    Ok(())
+}
+
+fn stage_directories(
+    spec_path: &Path,
+    directories: &[RootDirectory],
+    staging: &Path,
+) -> Result<BTreeMap<String, SetAttrOptions>> {
+    let mut metadata = BTreeMap::new();
+    for directory in directories {
+        let destination = staging_path(spec_path, &directory.path, staging)?;
+        fs::create_dir_all(&destination)
+            .with_context(|| format!("cannot create {}", destination.display()))?;
+        let mode = directory.mode & 0o7777;
+        set_mode(&destination, mode)?;
+        metadata.insert(
+            directory.path.clone(),
+            SetAttrOptions {
+                mode: Some(
+                    u16::try_from(mode).map_err(|_| anyhow::anyhow!("invalid directory mode"))?,
+                ),
+                uid: Some(directory.uid),
+                gid: Some(directory.gid),
+                mtime: None,
+            },
+        );
+    }
+    Ok(metadata)
+}
+
+fn stage_files(
+    source_root: &Path,
+    files: &[RootFile],
+    staging: &Path,
+) -> Result<BTreeMap<String, SetAttrOptions>> {
     let mut destinations = BTreeSet::new();
+    let mut metadata = BTreeMap::new();
     for file in files {
         let source = repo_relative_source(&file.src)?;
         if !source_root.join(source).is_file() && !file.generated {
@@ -847,8 +982,11 @@ fn stage_files(source_root: &Path, files: &[RootFile], staging: &Path) -> Result
             )
         })?;
         set_mode(&destination, file.mode)?;
+        if let Some((path, options)) = file_metadata(&file.path, file.mode, file.uid, file.gid) {
+            metadata.insert(path, options);
+        }
     }
-    Ok(())
+    Ok(metadata)
 }
 
 fn relative_rootfs_path(spec_path: &Path, path: &str) -> Result<PathBuf> {

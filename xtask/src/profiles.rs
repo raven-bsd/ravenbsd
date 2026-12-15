@@ -91,6 +91,12 @@ pub(crate) struct File {
     pub(crate) path: String,
     #[serde(default = "default_file_mode")]
     pub(crate) mode: u32,
+    /// Installed owner uid for a root filesystem copy; initfs archives keep no ownership.
+    #[serde(default)]
+    pub(crate) uid: u32,
+    /// Installed owner gid for a root filesystem copy; initfs archives keep no ownership.
+    #[serde(default)]
+    pub(crate) gid: u32,
     /// The source is a generated build artifact under `build/`; profile validation does not
     /// require it to exist yet. The image build still reads it, after the ticket's pre step.
     #[serde(default)]
@@ -135,11 +141,67 @@ impl Profile {
     /// Load `profiles/<name>.toml`, its optional parent and its sorted fragments.
     pub(crate) fn load(root: &Path, name: &str) -> Result<Self> {
         let mut stack = Vec::new();
-        load_profile(root, name, &mut stack)
+        load_profile(root, name, &mut stack, true)
+    }
+
+    /// Load a profile definition without requiring its staged source files to exist.
+    pub(crate) fn load_relaxed(root: &Path, name: &str) -> Result<Self> {
+        let mut stack = Vec::new();
+        load_profile(root, name, &mut stack, false)
+    }
+
+    /// Repository-relative profile TOML files read to resolve `name`.
+    pub(crate) fn definition_files(root: &Path, name: &str) -> Result<BTreeSet<String>> {
+        let mut files = BTreeSet::new();
+        collect_definition_files(root, name, &mut files, &mut Vec::new())?;
+        Ok(files)
     }
 }
 
-fn load_profile(root: &Path, name: &str, stack: &mut Vec<String>) -> Result<Profile> {
+fn collect_definition_files(
+    root: &Path,
+    name: &str,
+    files: &mut BTreeSet<String>,
+    stack: &mut Vec<String>,
+) -> Result<()> {
+    if !valid_name(name) {
+        bail!("invalid profile name `{name}`");
+    }
+    if stack.iter().any(|item| item == name) {
+        bail!("profile extends cycle: {}", stack.join(" -> "));
+    }
+    if stack.len() > 2 {
+        bail!("profile `{name}` extends beyond the one-level limit");
+    }
+    let path = root.join("profiles").join(format!("{name}.toml"));
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("cannot read profile {}", path.display()))?;
+    let parsed: ProfileFile = toml::from_str(&text)
+        .with_context(|| format!("cannot parse profile {}", path.display()))?;
+    if parsed.name != name {
+        bail!("profile file `{name}.toml` declares name `{}`", parsed.name);
+    }
+    files.insert(relative(&path, root));
+    stack.push(name.to_string());
+    if let Some(parent_name) = &parsed.extends {
+        if !valid_name(parent_name) {
+            bail!("profile `{name}` has invalid parent `{parent_name}`");
+        }
+        collect_definition_files(root, parent_name, files, stack)?;
+    }
+    for fragment_path in fragment_paths(root, name)? {
+        files.insert(relative(&fragment_path, root));
+    }
+    stack.pop();
+    Ok(())
+}
+
+fn load_profile(
+    root: &Path,
+    name: &str,
+    stack: &mut Vec<String>,
+    validate_files: bool,
+) -> Result<Profile> {
     if !valid_name(name) {
         bail!("invalid profile name `{name}`");
     }
@@ -169,7 +231,7 @@ fn load_profile(root: &Path, name: &str, stack: &mut Vec<String>) -> Result<Prof
         if stack.len() > 1 {
             bail!("profile `{name}` extends `{parent_name}` beyond the one-level limit");
         }
-        let parent = load_profile(root, parent_name, stack)
+        let parent = load_profile(root, parent_name, stack, validate_files)
             .with_context(|| format!("profile `{name}` cannot extend `{parent_name}`"))?;
         EntrySet::from_profile(parent, format!("profiles/{parent_name}.toml"))
     } else {
@@ -190,7 +252,9 @@ fn load_profile(root: &Path, name: &str, stack: &mut Vec<String>) -> Result<Prof
         .boot
         .ok_or_else(|| anyhow::anyhow!("profile `{name}` has no [boot] section"))?;
     validate_boot(name, &boot)?;
-    entries.validate_files(root, name)?;
+    if validate_files {
+        entries.validate_files(root, name)?;
+    }
     let image = Image {
         release: entries.image_release,
     };

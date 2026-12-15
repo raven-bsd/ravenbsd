@@ -267,10 +267,12 @@ fn product_mount_providers_survive_the_bootstrap_to_root_manifest_merge() {
         ("zerod", "scheme:zero"),
         ("randd", "scheme:rand"),
         ("ptyd", "scheme:pty"),
+        ("tmpfs", "scheme:tmpfs"),
         ("fsd", "scheme:ufs"),
     ] {
         let mut provider = service(name, &[], &[scheme]);
-        provider.shutdown_storage = scheme == "scheme:ufs";
+        provider.shutdown_storage =
+            matches!(scheme, "scheme:ramfs" | "scheme:tmpfs" | "scheme:ufs");
         manifests.push(provider);
     }
     let mut supervisor = Supervisor::new(manifests).unwrap();

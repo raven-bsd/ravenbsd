@@ -22,10 +22,27 @@ src = "profiles/qemu-ufs.d/tmp.keep"
 path = "/tmp/.keep"
 mode = 0o644
 
+[[directories]]
+path = "/home/raven"
+mode = 0o755
+uid = 1000
+gid = 1000
+
+[[directories]]
+path = "/tmp"
+mode = 0o1777
+
 [[files]]
 src = "profiles/qemu-ufs.d/mounts"
 path = "/etc/mounts"
 mode = 0o644
+
+[[files]]
+src = "profiles/release.d/home-raven.keep"
+path = "/home/raven/.keep"
+mode = 0o644
+uid = 1000
+gid = 1000
 
 [[files]]
 src = "build/brush"

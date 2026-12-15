@@ -120,6 +120,45 @@ fn conventional_rootfs_spec_wins_over_the_profile_adjacent_one() {
 }
 
 #[test]
+fn explicit_rootfs_metadata_is_written_to_the_ufs_image() {
+    let root = temp_root("ownership");
+    let staging = root.join("staging");
+    write_tree_file(&staging.join("home/raven/.keep"), b"keep\n", 0o644);
+    let metadata = BTreeMap::from([
+        (
+            "/home/raven".to_string(),
+            SetAttrOptions {
+                mode: Some(0o750),
+                uid: Some(1000),
+                gid: Some(1000),
+                mtime: None,
+            },
+        ),
+        (
+            "/home/raven/.keep".to_string(),
+            SetAttrOptions {
+                mode: Some(0o600),
+                uid: Some(1000),
+                gid: Some(1000),
+                mtime: None,
+            },
+        ),
+    ]);
+    let image_path = root.join("root.ufs");
+    build_ufs_root_with_metadata(&staging, 4 * 1024 * 1024, &image_path, &metadata).unwrap();
+    let image = ufs_inject::Image::new(&image_path, 0, 0);
+    let directory = ufs_inject::stat(&image, "/home/raven").unwrap();
+    assert_eq!(
+        (directory.uid, directory.gid, directory.mode),
+        (1000, 1000, 0o750)
+    );
+    let file = ufs_inject::stat(&image, "/home/raven/.keep").unwrap();
+    assert_eq!((file.uid, file.gid, file.mode), (1000, 1000, 0o600));
+    assert!(ufs_inject::fsck(&image).unwrap().clean_after);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn tree_entries_are_parsed_with_the_generated_flag() {
     let root = temp_root("tree-parse");
     let spec_path = root.join("rootfs.toml");

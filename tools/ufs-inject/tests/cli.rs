@@ -244,6 +244,52 @@ fn in_gate_sequence_creates_usr_bin_and_stages_perl() {
 }
 
 #[test]
+fn setattr_changes_mode_owner_and_preserves_content() {
+    let dir = TempDir::new();
+    let image_path = fresh_image(&dir);
+    let image = image_path.to_str().expect("image path");
+    let host = dir.join("home.keep");
+    fs::write(&host, b"home\n").expect("host file");
+    let host = host.to_str().expect("host path");
+    let output = run(&[image, "put", host, "/home/raven/.keep", "--parents"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = run(&[
+        image,
+        "setattr",
+        "/home/raven",
+        "--mode",
+        "0750",
+        "--uid",
+        "1000",
+        "--gid",
+        "1000",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = run(&[image, "stat", "/home/raven"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.starts_with("directory mode=0o750 uid=1000 gid=1000"),
+        "{text}"
+    );
+    let output = run(&[
+        image,
+        "setattr",
+        "/home/raven/.keep",
+        "--uid",
+        "1000",
+        "--gid",
+        "1000",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let output = run(&[image, "cat", "/home/raven/.keep"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(output.stdout, b"home\n");
+    let output = run(&[image, "check"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn partition_offset_is_honoured() {
     let dir = TempDir::new();
     let ufs_path = fresh_image(&dir);

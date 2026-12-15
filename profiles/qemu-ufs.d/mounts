@@ -6,7 +6,7 @@
 # payload ships this file so `mount` and `df` report UFS on `/`.
 
 / ufs:
-/tmp ramfs:
+/tmp tmpfs:
 /dev/null null:
 /dev/zero zero:
 /dev/random rand:

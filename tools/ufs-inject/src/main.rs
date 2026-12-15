@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ufs_inject::{
-    Image, MkdirOptions, PutOptions, SymlinkOptions, Timespec, cat, fsck, list, lstat, mkdir, put,
-    remove, repair, stat, symlink, type_name,
+    Image, MkdirOptions, PutOptions, SetAttrOptions, SymlinkOptions, Timespec, cat, fsck, list,
+    lstat, mkdir, put, remove, repair, setattr, stat, symlink, type_name,
 };
 
 const USAGE: &str = "\
@@ -23,6 +23,7 @@ usage: ufs-inject [--offset BYTES] [--size BYTES] IMAGE COMMAND ...
 
   put HOST DEST [--mode OCTAL] [--uid N] [--gid N] [--mtime SEC[.NSEC]] [--parents]
   mkdir PATH [--mode OCTAL] [--uid N] [--gid N] [--mtime SEC[.NSEC]] [--parents]
+  setattr PATH [--mode OCTAL] [--uid N] [--gid N] [--mtime SEC[.NSEC]]
   symlink TARGET PATH [--uid N] [--gid N] [--mtime SEC[.NSEC]] [--parents]
   rm PATH [--recursive]
   cat PATH
@@ -77,6 +78,7 @@ fn run(args: Vec<String>) -> Result<u8, String> {
     match command.as_str() {
         "put" => command_put(&image, rest),
         "mkdir" => command_mkdir(&image, rest),
+        "setattr" => command_setattr(&image, rest),
         "symlink" => command_symlink(&image, rest),
         "rm" => command_remove(&image, rest),
         "cat" => command_cat(&image, rest),
@@ -160,6 +162,42 @@ fn command_mkdir(image: &Image, args: &[String]) -> Result<u8, String> {
     }
     let ino = mkdir(image, path, &options)?;
     println!("ufs-inject: mkdir {path} ino={ino} fsck=clean");
+    Ok(0)
+}
+
+fn command_setattr(image: &Image, args: &[String]) -> Result<u8, String> {
+    let path = args.first().ok_or("setattr needs PATH")?;
+    let mut options = SetAttrOptions::default();
+    let mut index = 1usize;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--mode" => {
+                index += 1;
+                options.mode = Some(parse_mode(args.get(index).ok_or("--mode needs a value")?)?);
+            }
+            "--uid" => {
+                index += 1;
+                options.uid = Some(parse_u32(args.get(index).ok_or("--uid needs a value")?)?);
+            }
+            "--gid" => {
+                index += 1;
+                options.gid = Some(parse_u32(args.get(index).ok_or("--gid needs a value")?)?);
+            }
+            "--mtime" => {
+                index += 1;
+                options.mtime = Some(parse_mtime(
+                    args.get(index).ok_or("--mtime needs a value")?,
+                )?);
+            }
+            other => return Err(format!("unknown setattr option {other}")),
+        }
+        index += 1;
+    }
+    let attr = setattr(image, path, &options)?;
+    println!(
+        "ufs-inject: setattr {path} mode={:#o} uid={} gid={} fsck=clean",
+        attr.mode, attr.uid, attr.gid
+    );
     Ok(0)
 }
 

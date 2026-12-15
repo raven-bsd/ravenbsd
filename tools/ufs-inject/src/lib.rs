@@ -101,6 +101,19 @@ pub struct MkdirOptions {
     pub parents: bool,
 }
 
+/// Metadata overrides for `setattr`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SetAttrOptions {
+    /// Permission bits, default unchanged.
+    pub mode: Option<u16>,
+    /// Owner uid, default unchanged.
+    pub uid: Option<u32>,
+    /// Owner gid, default unchanged.
+    pub gid: Option<u32>,
+    /// Modification time, default unchanged.
+    pub mtime: Option<Timespec>,
+}
+
 /// Result of a `put`.
 #[derive(Clone, Debug)]
 pub struct PutReport {
@@ -589,6 +602,70 @@ pub fn mkdir(image: &Image, path: &str, options: &MkdirOptions) -> Result<Ino, S
         ));
     }
     Ok(ino)
+}
+
+/// Change mode, owner or modification time on an existing path.
+///
+/// # Errors
+/// Returns a message for a missing path, a failed attribute write, an unmount error or a dirty
+/// fsck.
+pub fn setattr(image: &Image, path: &str, options: &SetAttrOptions) -> Result<Attr, String> {
+    let attributes = setattr_many(image, &[(path.to_string(), *options)])?;
+    attributes
+        .into_iter()
+        .next()
+        .ok_or_else(|| String::from("setattr produced no result"))
+}
+
+/// Change several existing paths in one writable mount and one fsck pass.
+///
+/// # Errors
+/// Returns a message for an empty attribute set, a missing path, a failed attribute write, an
+/// unmount error or a dirty fsck.
+pub fn setattr_many(
+    image: &Image,
+    changes: &[(String, SetAttrOptions)],
+) -> Result<Vec<Attr>, String> {
+    if changes.is_empty() {
+        return Ok(Vec::new());
+    }
+    for (path, options) in changes {
+        if options.mode.is_none()
+            && options.uid.is_none()
+            && options.gid.is_none()
+            && options.mtime.is_none()
+        {
+            return Err(format!("setattr {path} needs at least one attribute"));
+        }
+    }
+    let mut ufs = mount_writable(image)?;
+    let mut attributes = Vec::with_capacity(changes.len());
+    for (path, options) in changes {
+        let (ino, _) = resolve_node(&mut ufs, path, false, 0)?;
+        set_attributes(
+            &mut ufs,
+            ino,
+            options.mode,
+            options.uid,
+            options.gid,
+            options.mtime,
+        )?;
+        attributes.push(
+            ufs.getattr(ino)
+                .map_err(|error| format!("stat {path}: {error}"))?,
+        );
+    }
+    let _disk = ufs
+        .unmount()
+        .map_err(|error| format!("unmount {}: {error}", image.path.display()))?;
+    let report = check_image(image)?;
+    if !report.clean_after {
+        return Err(format!(
+            "fsck after setattr is not clean ({} finding(s))",
+            report.findings.len()
+        ));
+    }
+    Ok(attributes)
 }
 
 /// Create or replace a symbolic link.

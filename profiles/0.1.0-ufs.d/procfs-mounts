@@ -8,7 +8,7 @@
 
 / initfs:
 /proc proc:
-/tmp ramfs:
+/tmp tmpfs:
 /dev/null null:
 /dev/zero zero:
 /dev/random rand:

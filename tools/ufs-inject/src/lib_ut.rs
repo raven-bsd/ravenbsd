@@ -151,6 +151,63 @@ fn mkdir_and_put_with_parents() {
 }
 
 #[test]
+fn setattr_changes_directory_and_file_metadata_and_keeps_fsck_clean() {
+    let dir = TempDir::new("setattr");
+    let image_path = fresh_image(&dir);
+    let source = image(&image_path);
+    let host = dir.join("keep");
+    fs::write(&host, b"keep\n").expect("host file");
+    mkdir(
+        &source,
+        "/home/raven",
+        &MkdirOptions {
+            parents: true,
+            ..MkdirOptions::default()
+        },
+    )
+    .expect("mkdir home");
+    put(&source, &host, "/home/raven/.keep", &PutOptions::default()).expect("put keep");
+    let directory = setattr(
+        &source,
+        "/home/raven",
+        &SetAttrOptions {
+            mode: Some(0o700),
+            uid: Some(1000),
+            gid: Some(1000),
+            mtime: None,
+        },
+    )
+    .expect("setattr dir");
+    assert_eq!((directory.uid, directory.gid), (1000, 1000));
+    assert_eq!(directory.mode, 0o700);
+    let file = setattr(
+        &source,
+        "/home/raven/.keep",
+        &SetAttrOptions {
+            uid: Some(1000),
+            gid: Some(1000),
+            ..SetAttrOptions::default()
+        },
+    )
+    .expect("setattr file");
+    assert_eq!((file.uid, file.gid), (1000, 1000));
+    assert_eq!(stat(&source, "/home/raven").expect("stat dir").mode, 0o700);
+    assert!(fsck(&source).expect("fsck").clean_after);
+    assert!(setattr(&source, "/home/raven", &SetAttrOptions::default()).is_err());
+    assert!(
+        setattr(
+            &source,
+            "/missing",
+            &SetAttrOptions {
+                uid: Some(1),
+                ..SetAttrOptions::default()
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn put_creates_missing_parents_by_default() {
     let dir = TempDir::new("default-parents");
     let image_path = fresh_image(&dir);

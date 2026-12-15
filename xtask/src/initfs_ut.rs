@@ -19,6 +19,8 @@ fn profile(files: &[(&str, &str)]) -> Profile {
                     src: (*src).to_string(),
                     path: (*path).to_string(),
                     mode: 0o755,
+                    uid: 0,
+                    gid: 0,
                     generated: true,
                 })
                 .collect(),

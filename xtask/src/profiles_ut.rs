@@ -145,6 +145,28 @@ fn file_overrides_reject_repeated_targets_and_invalid_sources() {
 }
 
 #[test]
+fn definition_files_include_parent_and_sorted_fragments() {
+    let tree = Tree::new();
+    tree.profile("base", BASE);
+    tree.profile(
+        "child",
+        "name = \"child\"\nextends = \"base\"\n[boot]\ncmdline = \"console=ttyS0\"\nlog_level = \"info\"\n",
+    );
+    tree.write("profiles/base.d/10-a.toml", "");
+    tree.write("profiles/child.d/20-b.toml", "");
+    let files = Profile::definition_files(&tree.root, "child").unwrap();
+    assert_eq!(
+        files.into_iter().collect::<Vec<_>>(),
+        vec![
+            "profiles/base.d/10-a.toml".to_string(),
+            "profiles/base.toml".to_string(),
+            "profiles/child.d/20-b.toml".to_string(),
+            "profiles/child.toml".to_string(),
+        ]
+    );
+}
+
+#[test]
 fn fragments_merge_in_name_order() {
     let tree = Tree::new();
     tree.profile("base", BASE);
@@ -188,12 +210,11 @@ fn explicit_file_mode_is_preserved() {
     tree.write("etc/a", "a");
     tree.write(
         "profiles/base.d/file.toml",
-        "[[initfs.files]]\nsrc = \"etc/a\"\npath = \"/etc/a\"\nmode = 420\n",
+        "[[initfs.files]]\nsrc = \"etc/a\"\npath = \"/etc/a\"\nmode = 420\nuid = 1000\ngid = 1000\n",
     );
-    assert_eq!(
-        Profile::load(&tree.root, "base").unwrap().initfs.files[0].mode,
-        0o644
-    );
+    let file = &Profile::load(&tree.root, "base").unwrap().initfs.files[0];
+    assert_eq!(file.mode, 0o644);
+    assert_eq!((file.uid, file.gid), (1000, 1000));
 }
 
 #[test]

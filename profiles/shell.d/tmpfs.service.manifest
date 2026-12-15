@@ -9,5 +9,6 @@ exec = "/sbin/ramfsd"
 args = ["/sbin/ramfsd", "--scheme", "tmpfs", "--root-mode", "1777"]
 needs = ["logd"]
 provides = ["scheme:tmpfs"]
+shutdown_storage = true
 readiness = "scheme"
 restart = "never"
