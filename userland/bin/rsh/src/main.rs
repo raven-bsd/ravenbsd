@@ -93,10 +93,9 @@ mod program {
         /// Write all bytes, retrying partial writes.
         fn write_all(self, tty: Handle, bytes: &[u8]) -> Result<(), Errno> {
             let handle = self.handle(tty)?;
-            let client = Client::new();
             let mut offset = 0usize;
             while offset < bytes.len() {
-                let written = client.write(handle, 0, &bytes[offset..])?;
+                let written = raven_rt::sys::write(handle, &bytes[offset..])?;
                 if written == 0 {
                     return Err(Errno::EIO);
                 }
@@ -116,7 +115,7 @@ mod program {
             crate::read_console_waiting(
                 self.is_console(),
                 Errno::EAGAIN,
-                |buffer| Client::new().read(handle, 0, buffer),
+                |buffer| raven_rt::sys::read(handle, buffer),
                 || {
                     let _ = raven_rt::nanosleep(CONSOLE_POLL_NS);
                 },

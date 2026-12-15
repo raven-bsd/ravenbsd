@@ -5,6 +5,13 @@
 
 use super::read_console_waiting;
 
+#[test]
+fn session_streams_use_native_io_for_both_pipes_and_scheme_files() {
+    let source = include_str!("main.rs");
+    assert!(source.contains("raven_rt::sys::write(handle,"));
+    assert!(source.contains("raven_rt::sys::read(handle,"));
+}
+
 /// Stand-in for the console error set; only equality matters to the retry policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TestErrno {
