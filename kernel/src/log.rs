@@ -319,23 +319,6 @@ impl<T> SpinMutex<T> {
         }
         SpinGuard { mutex: self }
     }
-
-    /// Try to acquire the lock without spinning.
-    ///
-    /// Only the x86-64 emergency exception writer has a non-blocking caller; aarch64 does not
-    /// compile that path, so keep the helper out of the aarch64 binary instead of warning.
-    #[cfg(target_arch = "x86_64")]
-    pub fn try_lock(&self) -> Option<SpinGuard<'_, T>> {
-        if self
-            .locked
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
-            Some(SpinGuard { mutex: self })
-        } else {
-            None
-        }
-    }
 }
 
 /// Guard returned by [`SpinMutex::lock`].
@@ -365,13 +348,42 @@ impl<T> Drop for SpinGuard<'_, T> {
     }
 }
 
-static SERIAL: SpinMutex<Serial> = SpinMutex::new(Serial);
+static SERIAL: IrqSpinLock<Serial> = IrqSpinLock::new(Serial);
 static LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Info as u8);
 static TEST_EXIT: AtomicBool = AtomicBool::new(false);
 static TEST_WRITE: AtomicU8 = AtomicU8::new(TEST_WRITE_UNKNOWN);
 /// The fixed kernel log ring. It has a const initialiser, so it exists before the first
 /// `kprintln!` and retains early boot lines.
 pub(crate) static RING: IrqSpinLock<Ring<RING_SIZE>> = IrqSpinLock::new(Ring::new());
+static PRESENTATION: IrqSpinLock<raven_boot_console::Console> =
+    IrqSpinLock::new(raven_boot_console::Console::new());
+
+/// Select diagnostic destination before any normal kernel initialization output.
+pub fn configure(cmdline: &CmdLine<'_>) {
+    let mut presentation = PRESENTATION.lock();
+    presentation.debug = cmdline.get("log_destination") == Some("console");
+    presentation.ascii = cmdline.get("boot_border") == Some("ascii");
+}
+
+/// End boot diagnostics atomically with respect to console writes.
+pub fn finish_boot() {
+    let mut serial = SERIAL.lock();
+    let _ = PRESENTATION.lock().finish(&mut *serial);
+}
+
+/// Retain a diagnostic regardless of its console destination.
+pub fn diagnostic_bytes(level: LogLevel, body: &[u8]) {
+    // Console first, then ring, with no overlapping locks: panic and readers must not
+    // wait on a ring lock held across slow UART I/O.
+    {
+        let mut serial = SERIAL.lock();
+        let _ =
+            PRESENTATION
+                .lock()
+                .diagnostic(&mut *serial, crate::time::now_ns() / 1_000_000, body);
+    }
+    record_bytes(level, 0, body);
+}
 
 const TEST_WRITE_UNKNOWN: u8 = 0;
 const TEST_WRITE_OFF: u8 = 1;
@@ -423,8 +435,7 @@ pub fn write_bytes(bytes: &[u8]) {
 
 /// Write raw formatted output, without a trailing newline.
 pub fn _print(args: fmt::Arguments<'_>) {
-    let mut serial = SERIAL.lock();
-    let _ = serial.write_fmt(args);
+    _print_line_at(LogLevel::Info, args);
 }
 
 /// Write one formatted line, with a trailing newline.
@@ -435,20 +446,11 @@ pub fn _print_line(args: fmt::Arguments<'_>) {
 fn _print_line_at(level: LogLevel, args: fmt::Arguments<'_>) {
     let mut line = LineBuffer::new();
     let _ = line.write_fmt(args);
-    {
-        let mut serial = SERIAL.lock();
-        let _ = serial.write_fmt(args);
-        let _ = serial.write_str("\n");
-    }
-    record_line(level, 0, &line);
-}
-
-fn record_line(level: LogLevel, flags: u8, line: &LineBuffer) {
     if line.overflow {
         RING.lock().note_dropped();
-        return;
+    } else {
+        diagnostic_bytes(level, line.as_bytes());
     }
-    record_bytes(level, flags, line.as_bytes());
 }
 
 fn record_bytes(level: LogLevel, flags: u8, body: &[u8]) {

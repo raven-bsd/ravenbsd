@@ -7,8 +7,11 @@
 #![cfg_attr(target_os = "none", no_main)]
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 extern crate alloc;
+
+#[cfg(any(target_os = "none", test))]
+mod native;
 
 #[cfg(target_os = "none")]
 mod program {
@@ -16,8 +19,7 @@ mod program {
     use alloc::string::{String, ToString};
 
     use raven_abi::errno::Errno;
-    use raven_abi::types::clock;
-    use raven_logd::{Ring, format_record};
+    use raven_logd::Ring;
     use raven_proto_fs::{S_IFREG, Stat};
     use raven_rt::entry;
     use raven_scheme::{Ctx, Handler, HandlerResult, Opened, Server};
@@ -42,6 +44,31 @@ mod program {
         files: BTreeMap<u64, OpenFile>,
         pending: Option<(u64, String)>,
         console: bool,
+        native_cursor: u64,
+        dropped: u64,
+    }
+
+    impl LogHandler {
+        fn ingest_native(&mut self) -> Result<(), Errno> {
+            let mut target = None;
+            // Snapshot-bound drain: writers cannot keep a log: read busy indefinitely.
+            loop {
+                let mut data = [0u8; 4096];
+                let mut info = raven_abi::types::klog::KlogInfo::default();
+                let len = raven_rt::sys::log_read(self.native_cursor, &mut data, &mut info)?;
+                let target = *target.get_or_insert(info.last_cursor);
+                if info.dropped != self.dropped {
+                    let line = alloc::format!("logd: native records dropped={}\n", info.dropped);
+                    self.ring.push(line.as_bytes());
+                    self.dropped = info.dropped;
+                }
+                crate::native::ingest(&mut self.ring, data.get(..len).ok_or(Errno::EPROTO)?)?;
+                self.native_cursor = info.next_cursor;
+                if len == 0 || info.next_cursor >= target {
+                    return Ok(());
+                }
+            }
+        }
     }
 
     impl Handler for LogHandler {
@@ -81,6 +108,7 @@ mod program {
         }
 
         fn read(&mut self, file: u64, _offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
+            self.ingest_native()?;
             let Some(open) = self.files.get_mut(&file) else {
                 return Err(Errno::EBADF.into());
             };
@@ -100,9 +128,13 @@ mod program {
                 }
                 open.name.clone()
             };
-            let (seconds, millis) = timestamp();
-            let record = format_record(seconds, millis, &name, buffer);
-            self.ring.push(&record);
+            // The retained native header supplies the boot-relative timestamp. Do not put
+            // another clock/name prefix in the component column of the boot presentation.
+            let mut record = alloc::format!("{name}: ").into_bytes();
+            record.extend_from_slice(buffer);
+            for chunk in record.chunks(raven_abi::types::klog::MAX_BODY) {
+                raven_rt::sys::log_write(chunk)?;
+            }
             if self.console {
                 let _ = raven_rt::debug_write(&record);
             }
@@ -126,7 +158,7 @@ mod program {
     }
 
     fn main(args: raven_rt::Args) -> i32 {
-        let console = !args.iter().skip(1).any(|argument| argument == "console=0");
+        let console = args.iter().skip(1).any(|argument| argument == "console=1");
         let mut server = match Server::register("log") {
             Ok(server) => server,
             Err(error) => {
@@ -139,6 +171,8 @@ mod program {
             files: BTreeMap::new(),
             pending: None,
             console,
+            native_cursor: 0,
+            dropped: 0,
         };
         loop {
             let Some(packet) = server.poll(None) else {
@@ -151,15 +185,6 @@ mod program {
             }
             let _ = server.dispatch(packet, &mut handler);
         }
-    }
-
-    fn timestamp() -> (u64, u32) {
-        let time = raven_rt::clock_get(clock::REALTIME)
-            .or_else(|_| raven_rt::clock_get(clock::MONOTONIC))
-            .unwrap_or_default();
-        let seconds = u64::try_from(time.tv_sec).unwrap_or(0);
-        let millis = u32::try_from(time.tv_nsec / 1_000_000).unwrap_or(0);
-        (seconds, millis)
     }
 }
 

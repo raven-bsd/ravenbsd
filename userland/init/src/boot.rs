@@ -18,8 +18,8 @@ use raven_rt::spawn::{HandleTransfer, RtSys, SpawnAttributes, SpawnError, SpawnO
 use raven_rt::sync::Mutex;
 use raven_scheme::Server;
 use raven_svc_manifest::{
-    GraphError, Manifest, Overrides, ParseError, ParseErrorKind, Restart, UnknownService,
-    apply_overrides, parse_overrides,
+    GraphError, Manifest, Overrides, ParseError, ParseErrorKind, UnknownService, apply_overrides,
+    parse_overrides,
 };
 
 use crate::config::{self, Config};
@@ -305,28 +305,22 @@ pub fn run() -> i32 {
                 guard.config.exit_when_settled,
             )
         };
-        if all_up_first && !console_quiet() {
+        if all_up_first {
             raven_rt::console_println!("svcd: all services up");
         }
         if health_due {
-            if !console_quiet() {
-                raven_rt::console_println!("svcd: required services ready");
-            }
+            raven_rt::console_println!("svcd: required services ready");
             if let Some(health) = core.lock().health {
                 match crate::health::mark(health) {
                     Ok(()) => {
-                        if !console_quiet() {
-                            raven_rt::console_println!("svcd: health marker written");
-                        }
+                        raven_rt::console_println!("svcd: health marker written");
                     }
                     Err(error) => raven_rt::console_eprintln!("svcd: health marker: {error}"),
                 }
             }
         }
         if exit_when_settled && settled {
-            if !console_quiet() {
-                raven_rt::console_println!("svcd: settled");
-            }
+            raven_rt::console_println!("svcd: settled");
             return settled_code;
         }
         let _ = raven_rt::nanosleep(10_000_000);
@@ -604,6 +598,14 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         // Keep the lifecycle line the release cases anchor, but print it before the banner so the
         // prompt remains the final console line.
         raven_rt::console_println!("svcd: getty up");
+        // The kernel serializes this handoff with every diagnostic producer. It must
+        // succeed before getty can print a prompt.
+        if let Err(error) = raven_rt::sys::log_finish_boot() {
+            raven_rt::console_eprintln!("svcd: console handoff: {}", error.description());
+            return Some(1);
+        }
+        let welcome = alloc::format!("\nWelcome to RavenBSD 0.1 {}\n", boot_arch());
+        let _ = raven_rt::debug_write(welcome.as_bytes());
         core.lock().all_up_printed = true;
         let generation = { core.lock().supervisor.start(index, now_ms()) };
         if let Some(generation) = generation {
@@ -630,68 +632,27 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
 
 /// Print the concise boot report and the health marker before the login starts.
 fn print_boot_report(core: &Arc<Mutex<Core>>, skip: usize) {
-    let (up, unavailable, failed, rows) = {
+    if console_quiet() {
+        return;
+    }
+    let rows = {
         let guard = core.lock();
-        let mut up = 0usize;
-        let mut unavailable = 0usize;
-        let mut failed = 0usize;
         let mut rows = Vec::new();
-        let now = now_ms();
         for (index, service) in guard.supervisor.services().iter().enumerate() {
             if !service.enable || index == skip {
                 continue;
             }
-            let runtime = guard.supervisor.runtime().get(index);
-            let state = runtime.map(|runtime| runtime.state);
-            let ready = state == Some(State::Running)
-                || (service.restart == Restart::Never && !service.required);
-            let hard_failed = !ready && state == Some(State::Failed);
-            if ready {
-                up = up.saturating_add(1);
-            } else if hard_failed {
-                failed = failed.saturating_add(1);
-            } else {
-                unavailable = unavailable.saturating_add(1);
-            }
-            let elapsed_ms = runtime
-                .map(|runtime| {
-                    let started = runtime.ready_timing.start_ms.unwrap_or(now);
-                    runtime
-                        .ready_timing
-                        .finished_ms
-                        .unwrap_or(now)
-                        .saturating_sub(started)
-                })
-                .unwrap_or(0);
-            let status = if ready {
-                crate::bootscreen::Status::Ok
-            } else if hard_failed {
-                crate::bootscreen::Status::Fail
-            } else {
-                crate::bootscreen::Status::Warn
-            };
-            rows.push(crate::bootscreen::Row {
-                elapsed_ms,
-                name: service.name.clone(),
-                status,
-            });
+            let state = guard
+                .supervisor
+                .runtime()
+                .get(index)
+                .map(|runtime| runtime.state);
+            rows.push((service.name.clone(), state));
         }
-        (up, unavailable, failed, rows)
+        rows
     };
-    raven_rt::console_print!(
-        "{}",
-        crate::bootscreen::render(boot_arch(), &rows, boot_color())
-    );
-    if unavailable > 0 {
-        if failed > 0 {
-            raven_rt::console_println!(
-                "svcd: boot report: {up} up, {unavailable} unavailable, {failed} failed"
-            );
-        } else {
-            raven_rt::console_println!("svcd: boot report: {up} up, {unavailable} unavailable");
-        }
-    } else if failed > 0 {
-        raven_rt::console_println!("svcd: boot report: {up} up, {failed} failed");
+    for (name, state) in rows {
+        raven_rt::console_println!("{name}: {}", state.map_or("unknown", State::as_str));
     }
     let (health_due, health) = {
         let mut guard = core.lock();
@@ -726,10 +687,6 @@ fn boot_arch() -> &'static str {
     {
         "unknown"
     }
-}
-
-fn boot_color() -> bool {
-    !crate::bootscreen::plain_requested()
 }
 
 /// Select the bootstrap services and every dependency they need by service name or scheme.
@@ -1039,7 +996,7 @@ pub(crate) fn spawn_worker(core: &Arc<Mutex<Core>>, index: usize, generation: u6
 
 /// Print the supervisor's notices.
 pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
-    if notices.is_empty() || console_quiet() {
+    if notices.is_empty() {
         return;
     }
     let guard = core.lock();

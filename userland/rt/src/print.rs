@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Stack-buffered printing to standard streams and the explicit debug console.
+//! Stack-buffered printing to standard streams and native system logging.
 //!
 //! `print!`/`println!` write standard output (fd 1) and `eprint!`/`eprintln!` write standard error
-//! (fd 2). The `console_print!` family writes the kernel debug console for early boot and service
-//! diagnostics; normal user programs must not use it for their results.
+//! (fd 2). The legacy `console_print!` family carries early boot and service diagnostics through
+//! native logging; the kernel owns boot presentation and the console handoff.
 
 use core::fmt;
 
@@ -18,8 +18,15 @@ pub(crate) fn write_formatted(
     args: fmt::Arguments<'_>,
     emit: &mut dyn FnMut(&[u8]) -> Result<usize, Errno>,
 ) -> Result<(), Errno> {
+    write_formatted_limit::<BUFFER_SIZE>(args, emit)
+}
+
+fn write_formatted_limit<const N: usize>(
+    args: fmt::Arguments<'_>,
+    emit: &mut dyn FnMut(&[u8]) -> Result<usize, Errno>,
+) -> Result<(), Errno> {
     let mut writer = Writer {
-        buffer: [0u8; BUFFER_SIZE],
+        buffer: [0u8; N],
         len: 0,
         emit,
         error: None,
@@ -48,20 +55,24 @@ pub fn _eprint(args: fmt::Arguments<'_>) {
     });
 }
 
-/// The explicit debug-console entry point used by `console_print!` and `console_println!`.
+/// Boot/service diagnostics. The kernel retains them and owns the console handoff.
 pub fn _console_print(args: fmt::Arguments<'_>) {
-    let _ = write_formatted(args, &mut |bytes| {
-        crate::stdio::console_write(bytes).map(|()| bytes.len())
-    });
+    let _ = write_formatted_limit::<1024>(args, &mut |bytes| crate::sys::log_write(bytes));
 }
 
-/// Write `text` to the debug console without invoking `core::fmt` formatting.
+/// Write `text` to native logging without invoking `core::fmt` formatting.
 ///
 /// Use this for raw strings in code that must not depend on `Display` thunks; it emits the UTF-8
-/// bytes directly through [`crate::sys::debug_write`]. User-facing command output uses
+/// bytes through [`crate::sys::log_write`]. User-facing command output uses
 /// [`crate::stdio::write_stdout`].
 pub fn write_str(text: &str) -> Result<usize, Errno> {
-    write_str_with(text, &mut |bytes| crate::sys::debug_write(bytes))
+    write_str_with(text, &mut |bytes| {
+        let mut total = 0usize;
+        for chunk in bytes.chunks(1024) {
+            total = total.saturating_add(crate::sys::log_write(chunk)?);
+        }
+        Ok(total)
+    })
 }
 
 pub(crate) fn write_str_with(
@@ -71,20 +82,20 @@ pub(crate) fn write_str_with(
     emit(text.as_bytes())
 }
 
-struct Writer<'a> {
-    buffer: [u8; BUFFER_SIZE],
+struct Writer<'a, const N: usize> {
+    buffer: [u8; N],
     len: usize,
     emit: &'a mut dyn FnMut(&[u8]) -> Result<usize, Errno>,
     error: Option<Errno>,
 }
 
-impl Writer<'_> {
+impl<const N: usize> Writer<'_, N> {
     fn push(&mut self, byte: u8) {
         if let Some(slot) = self.buffer.get_mut(self.len) {
             *slot = byte;
             self.len += 1;
         }
-        if byte == b'\n' || self.len == BUFFER_SIZE {
+        if byte == b'\n' || self.len == N {
             self.flush();
         }
     }
@@ -119,7 +130,7 @@ impl Writer<'_> {
     }
 }
 
-impl fmt::Write for Writer<'_> {
+impl<const N: usize> fmt::Write for Writer<'_, N> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         if self.error.is_some() {
             return Err(fmt::Error);
@@ -181,7 +192,7 @@ macro_rules! console_print {
     };
 }
 
-/// Print a line to the kernel debug console for explicit boot/service diagnostics.
+/// Log a boot/service diagnostic line.
 #[macro_export]
 macro_rules! console_println {
     () => {
@@ -192,7 +203,7 @@ macro_rules! console_println {
     };
 }
 
-/// Print diagnostic bytes to the kernel debug console without formatting.
+/// Log diagnostic bytes.
 #[macro_export]
 macro_rules! console_eprint {
     ($($arg:tt)*) => {
@@ -200,7 +211,7 @@ macro_rules! console_eprint {
     };
 }
 
-/// Print a diagnostic line to the kernel debug console without formatting.
+/// Log a diagnostic line.
 #[macro_export]
 macro_rules! console_eprintln {
     () => {
@@ -212,103 +223,5 @@ macro_rules! console_eprintln {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn collect(args: fmt::Arguments<'_>) -> Vec<Vec<u8>> {
-        let mut chunks = Vec::new();
-        write_formatted(args, &mut |bytes| {
-            chunks.push(bytes.to_vec());
-            Ok(bytes.len())
-        })
-        .expect("formatting succeeds");
-        chunks
-    }
-
-    #[test]
-    fn plain_text_is_one_chunk() {
-        assert_eq!(collect(format_args!("hello")), vec![b"hello".to_vec()]);
-    }
-
-    #[test]
-    fn newline_flushes_immediately() {
-        assert_eq!(
-            collect(format_args!("a\nb")),
-            vec![b"a\n".to_vec(), b"b".to_vec()]
-        );
-    }
-
-    #[test]
-    fn long_text_is_chunked_at_256_bytes() {
-        let text = "x".repeat(300);
-        let chunks = collect(format_args!("{text}"));
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[0].len(), 256);
-        assert_eq!(chunks[1].len(), 44);
-    }
-
-    #[test]
-    fn partial_writes_are_retried() {
-        let mut chunks = Vec::new();
-        write_formatted(format_args!("abcdef"), &mut |bytes| {
-            chunks.push(bytes[..1].to_vec());
-            Ok(1)
-        })
-        .expect("partial writes retry");
-        assert_eq!(chunks.concat(), b"abcdef");
-    }
-
-    #[test]
-    fn errors_stop_emission_without_panicking() {
-        let mut calls = 0;
-        let result = write_formatted(format_args!("abc"), &mut |_| {
-            calls += 1;
-            Err(Errno::EIO)
-        });
-        assert_eq!(result, Err(Errno::EIO));
-        assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn formatting_covers_common_userland_argument_types() {
-        let slice: &[u8] = &[1, 2];
-        let option = Some(7u32);
-        assert_eq!(
-            collect(format_args!(
-                "{} {} {:x} {:>8} {:?} {:?}",
-                "str", 255u32, 255u32, 255u32, slice, option
-            ))
-            .concat(),
-            b"str 255 ff      255 [1, 2] Some(7)"
-        );
-    }
-
-    #[test]
-    fn formatting_uses_dyn_trait_and_closure_dispatch() {
-        trait Value {
-            fn value(&self) -> u32;
-        }
-        struct Number(u32);
-        impl Value for Number {
-            fn value(&self) -> u32 {
-                self.0
-            }
-        }
-        let value: &dyn Value = &Number(7);
-        let mut closure = |number: u32| number + value.value();
-        let function: &mut dyn FnMut(u32) -> u32 = &mut closure;
-        assert_eq!(function(1), 8);
-    }
-
-    #[test]
-    fn raw_writer_does_not_interpret_format_placeholders() {
-        let mut chunks = Vec::new();
-        let written = write_str_with("{text} {}", &mut |bytes| {
-            chunks.push(bytes.to_vec());
-            Ok(bytes.len())
-        })
-        .unwrap();
-        assert_eq!(written, 9);
-        assert_eq!(chunks.concat(), b"{text} {}");
-    }
-}
+#[path = "print_ut.rs"]
+mod tests;

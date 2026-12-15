@@ -61,6 +61,7 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
     }
     let boottime = {
         let initial_cmdline = CmdLine::parse(data.cmdline);
+        log::configure(&initial_cmdline);
         log::init(initial_cmdline.loglevel());
         log::set_test_exit(initial_cmdline.test_exit());
         initial_cmdline.flag("boottime")

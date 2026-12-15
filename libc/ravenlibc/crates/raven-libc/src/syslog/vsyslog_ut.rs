@@ -10,6 +10,22 @@ const LOG_LOCAL0: c_int = 16 << 3;
 const LOG_ERR: c_int = 3;
 const LOG_INFO: c_int = 6;
 
+#[test]
+fn routine_syslog_is_native_only_and_perror_is_explicit() {
+    for (options, expected_stderr) in [(0, false), (0x20, true)] {
+        let mut native = alloc::vec::Vec::new();
+        let mut stderr = alloc::vec::Vec::new();
+        deliver(
+            options,
+            b"<14>app: hello\n",
+            |bytes| native.extend_from_slice(bytes),
+            |bytes| stderr.extend_from_slice(bytes),
+        );
+        assert_eq!(native, b"<14>app: hello\n");
+        assert_eq!(!stderr.is_empty(), expected_stderr);
+    }
+}
+
 fn text(out: &[u8], length: usize) -> &[u8] {
     out.get(..length).unwrap_or(&[])
 }

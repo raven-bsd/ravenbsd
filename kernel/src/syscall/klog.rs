@@ -15,6 +15,9 @@ use crate::process;
 use crate::syscall::SyscallFrame;
 use crate::usercopy::copy_to_user;
 
+#[path = "log_policy.rs"]
+mod policy;
+
 /// Maximum bytes in one complete record.
 const MAX_RECORD: usize = RECORD_HEADER_LEN + RECORD_MAX_BODY;
 /// Size of the ABI result record.
@@ -43,7 +46,10 @@ pub fn read(frame: &SyscallFrame) -> Result<usize, Errno> {
     if !permitted {
         return Err(Errno::EACCES);
     }
+    read_authorized(frame)
+}
 
+fn read_authorized(frame: &SyscallFrame) -> Result<usize, Errno> {
     let cursor = frame.rdi;
     let len = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
     if len < HEADER_LEN {
@@ -128,4 +134,40 @@ pub fn read(frame: &SyscallFrame) -> Result<usize, Errno> {
     };
     copy_to_user(info_slice, bytes)?;
     Ok(data.len())
+}
+
+/// Native early/user diagnostics, boot handoff and privileged logd ingestion.
+pub fn system_log(frame: &SyscallFrame) -> Result<usize, Errno> {
+    let caller = process::current().ok_or(Errno::ESRCH)?;
+    let euid = caller.ids.lock().euid;
+    policy::authorize(frame.rdi, caller.id, euid)?;
+    match frame.rdi {
+        0 => {
+            let len = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
+            if len > RECORD_MAX_BODY {
+                return Err(Errno::EMSGSIZE);
+            }
+            if len == 0 {
+                return Ok(0);
+            }
+            let source = UserSlice::new(frame.rsi, len as u64)?;
+            let mut bytes = [0u8; RECORD_MAX_BODY];
+            let buffer = bytes.get_mut(..len).ok_or(Errno::EINVAL)?;
+            crate::usercopy::copy_from_user(buffer, source)?;
+            crate::log::diagnostic_bytes(crate::cmdline::LogLevel::Info, buffer);
+            Ok(len)
+        }
+        1 => {
+            crate::log::finish_boot();
+            Ok(0)
+        }
+        2 => read_authorized(&SyscallFrame {
+            rdi: frame.rsi,
+            rsi: frame.rdx,
+            rdx: frame.r10,
+            r10: frame.r8,
+            ..*frame
+        }),
+        _ => Err(Errno::EINVAL),
+    }
 }

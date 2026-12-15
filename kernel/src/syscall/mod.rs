@@ -118,6 +118,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
         return dtrace::dispatch(number, frame);
     }
     dtrace::syscall_probe(frame);
+    if number == raven_abi::syscall::SYSTEM_LOG {
+        return klog::system_log(frame);
+    }
     if number == process_ctl::PROC_FORK {
         return process_ctl::fork(frame);
     }

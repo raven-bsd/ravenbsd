@@ -471,6 +471,8 @@ pub fn exit(code: i32) -> ! {
 }
 
 /// Write bytes to the debug console.
+///
+/// Explicit interactive/emergency destination; routine diagnostics use [`log_write`].
 pub fn debug_write(bytes: &[u8]) -> Result<usize, Errno> {
     // SAFETY: DEBUG_WRITE reads `bytes.len()` bytes from the slice's valid pointer.
     checked(unsafe {
@@ -478,6 +480,44 @@ pub fn debug_write(bytes: &[u8]) -> Result<usize, Errno> {
             Syscall::DEBUG_WRITE as usize,
             bytes.as_ptr() as usize,
             bytes.len(),
+        )
+    })
+}
+
+/// Append one bounded record to native system logging, including before logd exists.
+pub fn log_write(bytes: &[u8]) -> Result<usize, Errno> {
+    // SAFETY: SYSTEM_LOG op 0 reads exactly the live slice.
+    checked(unsafe {
+        syscall3(
+            raven_abi::syscall::SYSTEM_LOG,
+            0,
+            bytes.as_ptr() as usize,
+            bytes.len(),
+        )
+    })
+}
+
+/// Atomically finish boot presentation before starting getty (PID 1 only).
+pub fn log_finish_boot() -> Result<(), Errno> {
+    // SAFETY: SYSTEM_LOG op 1 has no pointer arguments.
+    checked(unsafe { syscall1(raven_abi::syscall::SYSTEM_LOG, 1) }).map(|_| ())
+}
+
+/// Read retained system records for logd; requires effective uid 0.
+pub fn log_read(
+    cursor: u64,
+    buffer: &mut [u8],
+    info: &mut raven_abi::types::klog::KlogInfo,
+) -> Result<usize, Errno> {
+    // SAFETY: both writable ranges remain live for the complete call.
+    checked(unsafe {
+        syscall5(
+            raven_abi::syscall::SYSTEM_LOG,
+            2,
+            cursor as usize,
+            buffer.as_mut_ptr() as usize,
+            buffer.len(),
+            info as *mut _ as usize,
         )
     })
 }

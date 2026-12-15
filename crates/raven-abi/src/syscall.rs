@@ -297,6 +297,14 @@ pub const RECORD_LOCK: usize = 0x0C;
 /// The reviewer signs the final ABI.
 pub const KLOG_READ: usize = 0x0E;
 
+/// Native diagnostic transport: `system_log(op, arg1, arg2, arg3, arg4)`.
+///
+/// Op 0 appends `arg1: *const u8`, `arg2: len` (at most klog `MAX_BODY`) and returns
+/// the bytes accepted; no console fallback. Op 1 ends boot presentation, PID 1 only.
+/// Op 2 reads the retained ring, effective uid 0 only, with the four `KLOG_READ` arguments.
+/// `KLOG_READ` retains its existing device-capability authorization.
+pub const SYSTEM_LOG: usize = 0x0F;
+
 /// `sysinfo(out: *mut crate::sysinfo::SysInfo) -> 0` fills the PG-21 counters.
 ///
 /// The record carries the configured and online CPU counts, the frame allocator's total and

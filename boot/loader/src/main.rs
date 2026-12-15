@@ -74,7 +74,6 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
 #[uefi::entry]
 fn main() -> uefi::Status {
     serial::init();
-    serial::log(format_args!("RavenBSD loader 0.1 ({ARCH_NAME})"));
     if !handoff::at_el1() {
         serial::log(format_args!(
             "error: the loader must run at EL1 (CurrentEL is EL2 or EL3)"
@@ -123,12 +122,52 @@ struct Prepared {
 }
 
 #[cfg(target_os = "uefi")]
+fn open_boot_volume()
+-> Result<boot::ScopedProtocol<uefi::proto::media::fs::SimpleFileSystem>, String> {
+    use uefi::proto::media::fs::SimpleFileSystem;
+
+    fn contains_boot_files(volume: &mut SimpleFileSystem) -> bool {
+        let Ok(mut root) = volume.open_volume() else {
+            return false;
+        };
+        [fs::BOOT_TOML_PATH, fs::KERNEL_PATH].iter().any(|path| {
+            root.open(path, FileMode::Read, FileAttribute::empty())
+                .is_ok()
+        })
+    }
+
+    // A removable-media boot has a real source volume. Firmware LoadFile boot (including
+    // QEMU's direct UEFI -kernel path) can instead expose a synthetic image-only filesystem.
+    if let Ok(mut volume) = boot::get_image_file_system(boot::image_handle())
+        && contains_boot_files(&mut volume)
+    {
+        return Ok(volume);
+    }
+    let handles = boot::find_handles::<SimpleFileSystem>()
+        .map_err(|error| format!("cannot enumerate boot volumes: {error}"))?;
+    let mut found = None;
+    for handle in handles {
+        let Ok(mut volume) = boot::open_protocol_exclusive::<SimpleFileSystem>(handle) else {
+            continue;
+        };
+        if contains_boot_files(&mut volume) {
+            if found.is_some() {
+                return Err(String::from(
+                    "multiple RavenBSD boot volumes; refusing an ambiguous boot",
+                ));
+            }
+            found = Some(volume);
+        }
+    }
+    found.ok_or_else(|| String::from("no RavenBSD boot volume found"))
+}
+
+#[cfg(target_os = "uefi")]
 fn run() -> Result<(), String> {
-    let mut primary = Some(FileSystem::new(
-        boot::get_image_file_system(boot::image_handle())
-            .map_err(|error| format!("cannot open the boot volume: {error}"))?,
-    ));
+    let mut primary = Some(FileSystem::new(open_boot_volume()?));
     let (mut config, warnings) = read_config(primary.as_mut().unwrap())?;
+    serial::configure(&config.cmdline);
+    serial::log(format_args!("RavenBSD loader 0.1 ({ARCH_NAME})"));
     for warning in &warnings {
         serial::log(format_args!("warning: {warning}"));
     }
@@ -725,8 +764,7 @@ fn allocate_pages(bytes: u64) -> Result<(u64, *mut u8), String> {
 /// is the largest boot file, so the legacy single-slot image reads it once into the final pages.
 #[cfg(target_os = "uefi")]
 fn read_initfs_to_pages() -> Result<PhysRange, String> {
-    let mut volume = boot::get_image_file_system(boot::image_handle())
-        .map_err(|error| format!("cannot open the boot volume: {error}"))?;
+    let mut volume = open_boot_volume()?;
     let mut root = volume
         .open_volume()
         .map_err(|error| format!("cannot open the boot volume root: {error}"))?;

@@ -23,6 +23,7 @@ default = ["lockstat"]
 lockstat = []
 
 [dependencies]
+raven-boot-console = { path = "../crates/raven-boot-console" }
 raven-abi = { path = "../crates/raven-abi" }
 raven-bootinfo = { path = "../crates/raven-bootinfo" }
 raven-elf = { path = "../crates/raven-elf" }

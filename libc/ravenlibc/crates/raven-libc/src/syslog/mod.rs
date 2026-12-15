@@ -147,7 +147,34 @@ pub(crate) fn format_line(
     if ok { Some(position) } else { None }
 }
 
-/// Format one message and write it to standard error.
+/// Deliver a record through native logging; stderr is opt-in (`LOG_PERROR`).
+pub(crate) fn deliver(
+    options: c_int,
+    bytes: &[u8],
+    mut native: impl FnMut(&[u8]),
+    mut stderr: impl FnMut(&[u8]),
+) {
+    native(bytes);
+    if options & 0x20 != 0 {
+        stderr(bytes);
+    }
+}
+
+#[cfg(target_os = "none")]
+fn send(options: c_int, bytes: &[u8]) {
+    deliver(
+        options,
+        bytes,
+        |record| {
+            let _ = raven_libc_sys::sys::log_write(record);
+        },
+        |record| {
+            let _ = crate::ffi::platform::global().write(2, record);
+        },
+    );
+}
+
+/// Format one message and write it to system logging.
 ///
 /// # Safety
 /// `format` is NUL terminated; `list` is the trampoline's `va_list`.
@@ -181,7 +208,10 @@ pub(crate) unsafe fn emit(priority: c_int, format: *const c_char, list: *mut Lis
         return;
     };
     if enabled(priority) {
-        let _ = crate::ffi::platform::global().write(2, out.get(..position).unwrap_or(&[]));
+        send(
+            OPTION.load(Ordering::Relaxed),
+            out.get(..position).unwrap_or(&[]),
+        );
     }
 }
 
@@ -197,7 +227,7 @@ pub(crate) fn close_r(data: &mut SyslogData) {
     data.log_tag = core::ptr::null();
 }
 
-/// Format one reentrant message from `data` and write it to standard error.
+/// Format one reentrant message from `data` and write it to native logging.
 ///
 /// # Safety
 /// `data` is NULL or points to a readable `struct syslog_data`; `format` is NUL terminated;
@@ -245,7 +275,7 @@ pub(crate) unsafe fn emit_r(
         return;
     };
     if enabled_in(data.log_mask, priority) {
-        let _ = crate::ffi::platform::global().write(2, out.get(..position).unwrap_or(&[]));
+        send(data.log_stat, out.get(..position).unwrap_or(&[]));
     }
 }
 

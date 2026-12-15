@@ -50,11 +50,26 @@ const PL011_ICR: u64 = PL011 + 0x44;
 const PL011_FR_TXFF: u32 = 1 << 5;
 
 static CONOUT: AtomicBool = AtomicBool::new(false);
+static HEADING: AtomicBool = AtomicBool::new(false);
+static ASCII: AtomicBool = AtomicBool::new(false);
 
 /// Initialise COM1 and enable the UEFI ConOut mirror.
 pub fn init() {
     init_serial_only();
-    CONOUT.store(true, Ordering::Release);
+    // OVMF's ConOut can contain this same UART; writing both duplicates every row.
+    // The UART is the authoritative boot diagnostic destination.
+}
+
+/// Configure the fallback border before the first normal boot message.
+pub fn configure(cmdline: &str) {
+    ASCII.store(
+        cmdline
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix("boot_border="))
+            .next_back()
+            == Some("ascii"),
+        Ordering::Release,
+    );
 }
 
 /// Initialise the UART without touching UEFI services (safe after `ExitBootServices` and in
@@ -120,15 +135,19 @@ pub fn write_byte(byte: u8) {
 /// The line is rendered into a fixed stack buffer; no allocation happens here, so this remains
 /// valid after `ExitBootServices`.
 pub fn log(args: fmt::Arguments<'_>) {
+    if !HEADING.swap(true, Ordering::AcqRel) {
+        let _ = raven_boot_console::heading(&mut Uart, ASCII.load(Ordering::Acquire));
+    }
     let mut line = LineBuffer::new();
     let _ = write!(&mut line, "loader: {args}");
-    line.push(b'\n');
-
-    for &byte in &line.bytes[..line.len] {
+    let mut rendered = LineBuffer::new();
+    let _ =
+        raven_boot_console::Console::new().diagnostic(&mut rendered, 0, &line.bytes[..line.len]);
+    for &byte in &rendered.bytes[..rendered.len] {
         write_byte(byte);
     }
     if CONOUT.load(Ordering::Acquire)
-        && let Ok(text) = core::str::from_utf8(&line.bytes[..line.len])
+        && let Ok(text) = core::str::from_utf8(&rendered.bytes[..rendered.len])
     {
         // The UEFI ConOut copy is a mirror, not the authoritative console. A console that
         // reports EFI_DEVICE_ERROR must not panic the loader; the bytes are already on COM1 or
@@ -140,15 +159,26 @@ pub fn log(args: fmt::Arguments<'_>) {
     }
 }
 
+struct Uart;
+
+impl Write for Uart {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        for byte in text.bytes() {
+            write_byte(byte);
+        }
+        Ok(())
+    }
+}
+
 struct LineBuffer {
-    bytes: [u8; 512],
+    bytes: [u8; 2048],
     len: usize,
 }
 
 impl LineBuffer {
     const fn new() -> Self {
         Self {
-            bytes: [0; 512],
+            bytes: [0; 2048],
             len: 0,
         }
     }

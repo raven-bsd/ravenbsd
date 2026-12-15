@@ -60,6 +60,7 @@ pub extern "C" fn kmain(boot: *const raven_bootinfo::BootInfo) -> ! {
     };
     {
         let initial_cmdline = cmdline::CmdLine::parse(data.cmdline);
+        log::configure(&initial_cmdline);
         log::init(initial_cmdline.loglevel());
         log::set_test_exit(initial_cmdline.test_exit());
         // S35: a deterministic panic entry lets the qtest prove that the single live handler

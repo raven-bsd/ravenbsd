@@ -19,6 +19,19 @@ use raven_abi::uname::Uname;
 
 use crate::arch;
 
+/// Append a record to native system logging without writing to a terminal.
+pub fn log_write(bytes: &[u8]) -> Result<usize, Errno> {
+    // SAFETY: SYSTEM_LOG op 0 reads the provided live slice only.
+    Errno::from_ret(unsafe {
+        arch::syscall3(
+            raven_abi::syscall::SYSTEM_LOG,
+            0,
+            bytes.as_ptr() as usize,
+            bytes.len(),
+        )
+    })
+}
+
 /// Contract C22 `DMA_ALLOC` flag: map the buffer uncached.
 pub use raven_abi::syscall::DMA_FLAG_NON_CACHEABLE;
 /// Contract C22 `DMA_ALLOC` flag: require a protected DMA domain.

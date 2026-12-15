@@ -34,7 +34,7 @@ pub unsafe extern "C" fn openlog(
 /// NetBSD `lib/libc/gen/xsyslog.c` sets the tag, the option bits and, when the
 /// value is a facility, the default facility, then marks the state opened. The
 /// `LOG_NDELAY` socket connect has no counterpart because the base has no
-/// `/dev/log`; the sink is the shared standard-error writer.
+/// `/dev/log`; the sink is the native system-log transport.
 ///
 /// # Safety
 /// `ident_ptr` is NULL or NUL terminated; `data` is NULL or writable.
