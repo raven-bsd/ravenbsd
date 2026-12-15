@@ -133,7 +133,9 @@ fn fixture_root_staging_writes_the_health_record() {
         health: Some(FixtureHealth::Trial),
         kernel: Some(kernel),
         root_staging: Some(staging.clone()),
-        root_size: 1024 * 1024,
+        // build_ufs_root reserves a minimum 1 MiB WAPBL log inside the partition,
+        // in addition to the minimum 1 MiB filesystem.
+        root_size: 2 * 1024 * 1024,
         ..Options::default()
     };
     build_fixture(&options, &output).unwrap();
@@ -160,8 +162,13 @@ fn fixture_root_staging_writes_the_health_record() {
     let marker = &bytes[super::MARKER_LBA as usize * SECTOR_SIZE as usize..][..512];
     assert_eq!(marker[11], super::HEALTH_STATE_TRIAL);
     let ufs_start = (image::ESP_START_LBA + image::ESP_SECTORS) * SECTOR_SIZE;
-    let ufs = &bytes[ufs_start as usize..(ufs_start + 1024 * 1024) as usize];
+    let ufs = &bytes[ufs_start as usize..(ufs_start + options.root_size) as usize];
     assert!(ufs.iter().any(|byte| *byte != 0));
+    assert_eq!(
+        &ufs[8192 + 864..8192 + 866],
+        &[1, 1],
+        "required WAPBL journal locator"
+    );
 
     let _ = fs::remove_dir_all(&directory);
 }
