@@ -96,6 +96,8 @@ isr_common:
     and rsp, -16
     mov rdi, rbp
     call exception_dispatch
+    mov rdi, rbp
+    call exception_exit_check
     mov rsp, rbp
     pop r15
     pop r14
@@ -159,11 +161,22 @@ pub fn isr_address(vector: u16) -> u64 {
     }
 }
 
+/// Exit a retiring user thread before the stub can return to ring 3.
+#[unsafe(no_mangle)]
+pub extern "C" fn exception_exit_check(frame: &TrapFrame) {
+    if frame.cs & 3 == 3 && crate::sched::current_thread_retiring() {
+        crate::sched::exit_thread(0);
+    }
+}
+
 /// Rust side of the exception stubs.
 #[unsafe(no_mangle)]
 pub extern "C" fn exception_dispatch(frame: &mut TrapFrame) {
     let vector = frame.vector as usize;
     let from_user = frame.cs & 3 == 3;
+    if from_user && crate::sched::current_thread_retiring() {
+        crate::sched::exit_thread(0);
+    }
     if vector == 3 {
         if from_user {
             if deliver_fault(frame, signal::FAULT_BREAKPOINT, frame.rip) {
@@ -207,6 +220,9 @@ pub extern "C" fn exception_dispatch(frame: &mut TrapFrame) {
             };
             if crate::process::handle_page_fault_access(cr2, access) {
                 return;
+            }
+            if crate::sched::current_thread_retiring() {
+                crate::sched::exit_thread(0);
             }
             let pager_kind = crate::process::take_fault_kind();
             if pager_kind != 0 {

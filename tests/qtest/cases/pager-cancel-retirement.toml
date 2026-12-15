@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "pager-cancel-retirement"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 30
+pre = ["sh tests/qtest/fixtures/s890-pager-contract/build-cancel.sh"]
+initfs = "build/fixtures/pager-cancel-retirement/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 s194-trace s17-pagecheck"
+qemu_extra = ["-enable-kvm", "-cpu", "host", "-smp", "4"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^pager-cancel: client ready victim$'
+
+[[expect]]
+regex = '^pager-cancel: victim pagein admitted$'
+
+[[expect]]
+regex = '^pager-cancel: victim exit=73 ok$'
+
+[[expect]]
+regex = '^pager-cancel: survivor spawned$'
+
+[[expect]]
+regex = '^pager-cancel: client ready survivor$'
+
+[[expect]]
+regex = '^pager-cancel: survivor pagein admitted$'
+
+[[expect]]
+regex = '^pager-cancel: survivor value=0x5a ok$'
+
+[[expect]]
+regex = '^pager-cancel: ok$'
+
+[[expect]]
+regex = '^s17: exit /init pager_objects=0$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|double fault|s890: failed|process: fault-regs|process: user fault|killed by page fault'

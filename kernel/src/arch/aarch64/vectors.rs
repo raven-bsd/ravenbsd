@@ -263,6 +263,9 @@ pub extern "C" fn aarch64_restore_user_tls() {
     if !thread.user {
         return;
     }
+    if crate::sched::current_thread_retiring() {
+        crate::sched::exit_thread(0);
+    }
     let base = thread.tls_base();
     // SAFETY: EL1 may write TPIDR_EL0; the value is the current user thread's saved base.
     unsafe {
@@ -292,6 +295,9 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
     if slot >= 8 {
         save_user_tls();
         account_user_interval();
+        if crate::sched::current_thread_retiring() {
+            crate::sched::exit_thread(0);
+        }
     }
     // IRQ slots: 1 (current-EL SP0), 5 (current-EL SPx), 9 (lower EL AArch64), 13 (lower EL
     // AArch32). The CPU masks IRQ on exception entry, so the handler never nests. Slots 9/13
@@ -332,6 +338,9 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
                 {
                     return;
                 }
+                if crate::sched::current_thread_retiring() {
+                    crate::sched::exit_thread(0);
+                }
                 let pager_kind = crate::process::take_fault_kind();
                 if pager_kind != 0 {
                     if deliver_fault(frame, pager_kind, frame.far) {
@@ -354,6 +363,9 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
                     )
                 {
                     return;
+                }
+                if crate::sched::current_thread_retiring() {
+                    crate::sched::exit_thread(0);
                 }
                 let pager_kind = crate::process::take_fault_kind();
                 if pager_kind != 0 {

@@ -903,21 +903,23 @@ pub fn start() -> ! {
     idle::run()
 }
 
-/// True when a terminal user thread is parked inside a system call.
+/// True when a terminal user thread still owns kernel handler frames that must unwind.
 ///
-/// Such a thread must resume only to unwind its syscall handler frames; a thread preempted in
-/// user mode (or blocked outside a syscall) is reaped instead, so it can never run user code
-/// again.
-fn parked_in_syscall(thread: &Thread) -> bool {
+/// A thread preempted in user mode has neither a syscall FPU save marker nor a block token and
+/// is reaped directly. A blocked syscall or page-fault handler owns kernel frames above
+/// `block_current`; it must resume to unwind them and release every object reference and pager
+/// operation.
+fn parked_in_kernel(thread: &Thread) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        // Set by `sched_syscall_enter` and cleared by `sched_syscall_exit`.
-        thread.user && thread.fpu_saved.load(Ordering::Acquire)
+        // `fpu_saved` covers a preempted syscall; `block_token` covers a user fault waiting on
+        // pager I/O, where the user FPU state was already saved by the context switch.
+        thread.user
+            && (thread.fpu_saved.load(Ordering::Acquire)
+                || thread.block_token.load(Ordering::SeqCst) != 0)
     }
     #[cfg(target_arch = "aarch64")]
     {
-        // aarch64 has no user-mode pager wait; a user thread is off-CPU in a syscall only while
-        // it holds a block token.
         thread.user && thread.block_token.load(Ordering::SeqCst) != 0
     }
 }
@@ -933,14 +935,15 @@ fn retire_terminal(mut next: Arc<Thread>, state: &mut CpuSched, cpu: usize) -> A
         if next.idle || !thread_retiring(&next) {
             return next;
         }
-        // A terminal user thread that is parked in a syscall still owns the handler frames
-        // above `block_current`/`sleep_until`, including their `Arc<Process>` caller. Reaping
-        // it frees that stack without running its destructors and leaks one process reference
-        // (S170: `refs=2` per killed `sshd-session`). Return it so it resumes, unwinds through
-        // the handler and exits at the syscall-return boundary; `begin_block` refuses a new
-        // block meanwhile. A thread preempted in user mode has no syscall frame and is still
-        // reaped here, so it can never run user code again.
-        if parked_in_syscall(&next) {
+        // A terminal user thread that is parked in a syscall or page-fault handler still owns
+        // the handler frames above `block_current`/`sleep_until`, including their
+        // `Arc<Process>` caller. Reaping it frees that stack without running its destructors and
+        // leaks references or abandons a pager operation (S170: `refs=2` per killed
+        // `sshd-session`). Return it so it resumes, unwinds through the handler and exits at
+        // the syscall-return or exception-return boundary; `begin_block` refuses a new block
+        // meanwhile. A thread preempted in user mode has no kernel frame and is still reaped
+        // here, so it can never run user code again.
+        if parked_in_kernel(&next) {
             // The unwinding thread has only kernel frames left, and the exiting process's user
             // frames may be released by the concurrent teardown. Run it on the kernel page
             // tables: a user access then fails closed through the usercopy fixup instead of

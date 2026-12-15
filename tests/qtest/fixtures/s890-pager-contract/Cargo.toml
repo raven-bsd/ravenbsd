@@ -37,6 +37,14 @@ path = "src/bin/fault-client.rs"
 name = "raven-s890-probe"
 path = "src/bin/probe.rs"
 
+[[bin]]
+name = "raven-pager-cancel-init"
+path = "src/bin/cancel-init.rs"
+
+[[bin]]
+name = "raven-pager-cancel-client"
+path = "src/bin/cancel-client.rs"
+
 [dependencies]
 raven-abi = { path = "../../../../crates/raven-abi" }
 raven-ipc = { path = "../../../../crates/raven-ipc" }
