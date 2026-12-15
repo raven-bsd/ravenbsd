@@ -15,6 +15,8 @@
 .Op Fl s
 .Op Fl c
 .Op Fl u
+.Op Fl o Ar file
+.Op Fl -debug-console
 .Op Fl h
 .Sh DESCRIPTION
 .Nm is the userland consumer for the kernel DTrace provider.
@@ -39,6 +41,13 @@ Print per-CPU ring statistics: produced, consumed, dropped and capacity.
 Clear the rings and counters; every probe must be disabled first.
 .It Fl u
 List the USDT marker sites and each site's marker opcode.
+.It Fl o Ar file
+Append consumer output to
+.Ar file
+instead of standard output.
+.It Fl -debug-console
+Write consumer output to the kernel debug console instead of standard output.
+Used explicitly for boot or service debugging.
 .It Fl h
 Print usage.
 .El

@@ -68,7 +68,7 @@ mod program {
         match run(args) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("emmc2: {message}");
+                raven_rt::console_eprintln!("emmc2: {message}");
                 1
             }
         }
@@ -90,7 +90,7 @@ mod program {
         let mut data = match &options.disk {
             Some(path) => {
                 let image = load_image(path)?;
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "emmc2: backend=memory image={path} sectors={}",
                     image.len() / SECTOR_SIZE
                 );
@@ -113,11 +113,11 @@ mod program {
                 data.get_mut(marker_start..marker_end)
                     .ok_or_else(|| "marker range".to_string())?
                     .copy_from_slice(&marker);
-                raven_rt::println!("emmc2: backend=memory sectors={TEST_SECTORS}");
-                raven_rt::println!(
+                raven_rt::console_println!("emmc2: backend=memory sectors={TEST_SECTORS}");
+                raven_rt::console_println!(
                     "emmc2: pattern sectors={PATTERN_SECTORS} checksum={checksum:#018x}"
                 );
-                raven_rt::println!("emmc2: marker ok");
+                raven_rt::console_println!("emmc2: marker ok");
                 data
             }
         };
@@ -208,13 +208,13 @@ mod program {
         if capacity == 0 {
             return Err("card reports zero capacity".to_string());
         }
-        raven_rt::println!(
+        raven_rt::console_println!(
             "emmc2: card rca={:#06x} capacity={} high_capacity={}",
             ready.card.rca,
             capacity,
             ready.card.high_capacity
         );
-        raven_rt::println!(
+        raven_rt::console_println!(
             "emmc2: dma bus=0x{:x} len={} window={:#x}/{:#x}/{:#x}",
             dma_info.bus_addr,
             dma_info.len,
@@ -509,7 +509,7 @@ mod program {
                 self.shutdown = true;
                 // Print before the flush reply so the qtest sees the end marker even if svcd
                 // reaps this process as soon as the one-shot probe exits.
-                raven_rt::println!("emmc2: serve done");
+                raven_rt::console_println!("emmc2: serve done");
             }
             Ok(written)
         }
@@ -518,8 +518,8 @@ mod program {
     fn serve<D: BlockDevice>(handler: &mut DiskHandler<D>) -> Result<(), String> {
         let mut server = Server::register("disk")
             .map_err(|error| format!("register disk: {}", error.description()))?;
-        raven_rt::println!("emmc2: registered disk");
-        raven_rt::println!("emmc2: serving");
+        raven_rt::console_println!("emmc2: registered disk");
+        raven_rt::console_println!("emmc2: serving");
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;

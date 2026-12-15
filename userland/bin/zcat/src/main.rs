@@ -45,15 +45,7 @@ mod program {
         let source = source_name(path);
         let data = fs::read_to_vec(&with_file_scheme(&fs::resolve(&source)))?;
         let decoded = decode(&data).map_err(|_| Errno::EINVAL)?;
-        let mut offset = 0usize;
-        while offset < decoded.len() {
-            let written = raven_rt::debug_write(decoded.get(offset..).unwrap_or(&[]))?;
-            if written == 0 {
-                return Err(Errno::EIO);
-            }
-            offset = offset.saturating_add(written);
-        }
-        Ok(())
+        raven_rt::write_stdout(&decoded)
     }
 }
 

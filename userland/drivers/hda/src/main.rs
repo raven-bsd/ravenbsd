@@ -91,7 +91,7 @@ mod program {
         match run(args) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("hda: {}", message);
+                raven_rt::console_eprintln!("hda: {}", message);
                 1
             }
         }
@@ -137,8 +137,10 @@ mod program {
         let dma = DmaRegion::new(dma_window, dma_info.bus_addr);
         let irq = Irq::new(IRQ_HANDLE);
 
-        raven_rt::println!("hda: id={vendor:04x}:{device:04x} class={class:02x}{subclass:02x}");
-        raven_rt::println!(
+        raven_rt::console_println!(
+            "hda: id={vendor:04x}:{device:04x} class={class:02x}{subclass:02x}"
+        );
+        raven_rt::console_println!(
             "hda: dma bus={:#x} len={} irq={}",
             dma.bus_address(),
             dma.len(),
@@ -148,7 +150,7 @@ mod program {
         let mut controller = HdaController::new(bar, dma, irq);
         controller.init()?;
         let stream = controller.into_stream()?;
-        raven_rt::println!(
+        raven_rt::console_println!(
             "hda: codec={} dac={} pin={} stream={} ring={}x{}x{}",
             stream.codec,
             stream.dac,
@@ -163,7 +165,7 @@ mod program {
             return Err(format!("monitor thread: {}", error.description()));
         }
 
-        raven_rt::println!("hda: serving");
+        raven_rt::console_println!("hda: serving");
         let mut server = Server::register("hda").map_err(errno_string)?;
         let mut handler = HdaHandler;
         server.run(&mut handler);
@@ -316,7 +318,7 @@ mod program {
             access(self.bar.write_u8(RIRBCTL, RIRBCTL_DMAEN))?;
             let interrupt_bit = 1u32 << u32::from(self.input_streams.min(30));
             access(self.bar.write_u32(INTCTL, (1 << 31) | interrupt_bit))?;
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "hda: corb={:#x} rirb={:#x} corbctl={:#04x} rirbctl={:#04x} wp={} rp={} rirbwp={} intctl={:#x}",
                 corb_bus,
                 rirb_bus,
@@ -366,7 +368,7 @@ mod program {
             self.pin = pin;
             self.dac = dac;
             self.stream_desc = stream_descriptor_offset(self.input_streams, 0);
-            raven_rt::println!("hda: path pin={} dac={} nodes={}", pin, dac, path.len());
+            raven_rt::console_println!("hda: path pin={} dac={} nodes={}", pin, dac, path.len());
             Ok(())
         }
 
@@ -559,7 +561,7 @@ mod program {
                 let current = access(self.bar.read_u16(RIRBWP))? & 0xff;
                 Ok(current != previous)
             }) {
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "hda: command={command:#010x} corbwp={} corbrp={} rirbwp={} corbctl={:#04x} rirbctl={:#04x}",
                     access(self.bar.read_u16(CORBWP))?,
                     access(self.bar.read_u16(CORBRP))?,
@@ -718,7 +720,7 @@ mod program {
 
         fn start(&mut self) -> Result<(), String> {
             let control = stream_control(STREAM_TAG, true, true);
-            raven_rt::println!("hda: stream start");
+            raven_rt::console_println!("hda: stream start");
             access(
                 self.bar
                     .write_u16(self.stream_desc + SD_CTL_LO, control as u16),
@@ -736,7 +738,7 @@ mod program {
         fn stop(&mut self) -> Result<(), String> {
             let control = stream_control(STREAM_TAG, false, true);
             if self.running {
-                raven_rt::println!("hda: stream stop");
+                raven_rt::console_println!("hda: stream stop");
             }
             let reset = control | SDCTL_SRST;
             access(

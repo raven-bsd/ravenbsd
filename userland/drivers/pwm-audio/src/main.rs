@@ -19,7 +19,7 @@ mod program {
     entry!(main);
 
     fn main(_args: raven_rt::Args) -> i32 {
-        raven_rt::eprintln!(
+        raven_rt::console_eprintln!(
             "pwm-audio: skeleton only; MMIO/DMA/platd board wiring is the integration step"
         );
         0

@@ -50,11 +50,11 @@ mod program {
     fn main(args: raven_rt::Args) -> i32 {
         match run(args) {
             Ok(()) => {
-                raven_rt::println!("vfsd: probe ok");
+                raven_rt::console_println!("vfsd: probe ok");
                 0
             }
             Err(message) => {
-                raven_rt::eprintln!("vfsd: {}", message);
+                raven_rt::console_eprintln!("vfsd: {}", message);
                 1
             }
         }
@@ -69,7 +69,7 @@ mod program {
                 return Err("refs diagnostic opened".to_string());
             }
         }
-        raven_rt::println!("vfsd: refs-{label}");
+        raven_rt::console_println!("vfsd: refs-{label}");
         Ok(())
     }
 
@@ -88,7 +88,7 @@ mod program {
         let _ = client.close(held);
         raven_rt::fs::umount("/tmp/rc")
             .map_err(|error| alloc::format!("renamed umount: {}", error.description()))?;
-        raven_rt::println!("vfsd: renamed-cwd ok");
+        raven_rt::console_println!("vfsd: renamed-cwd ok");
         Ok(())
     }
 
@@ -121,7 +121,7 @@ mod program {
             return Err("root stream lost the /tmp name".to_string());
         }
         let _ = client.close(held);
-        raven_rt::println!("vfsd: stream-change ok");
+        raven_rt::console_println!("vfsd: stream-change ok");
         Ok(())
     }
 
@@ -176,7 +176,9 @@ mod program {
         if open_won == 0 {
             return Err("concurrent OPEN never won a round".to_string());
         }
-        raven_rt::println!("vfsd: concurrent-open ok open={open_won} unmount={unmount_won}");
+        raven_rt::console_println!(
+            "vfsd: concurrent-open ok open={open_won} unmount={unmount_won}"
+        );
         Ok(())
     }
 
@@ -207,7 +209,7 @@ mod program {
                 let _ = raven_rt::fs::umount("/tmp/w");
             }
         }
-        raven_rt::println!("vfsd: walk-race ok completed={completed} rounds={ROUNDS}");
+        raven_rt::console_println!("vfsd: walk-race ok completed={completed} rounds={ROUNDS}");
         Ok(())
     }
 
@@ -378,7 +380,7 @@ mod program {
             _ => return Err("umount with a live OFD did not return EBUSY".to_string()),
         }
         let _ = client.close(held);
-        raven_rt::println!("vfsd: umount-busy ok");
+        raven_rt::console_println!("vfsd: umount-busy ok");
         raven_rt::fs::umount("/tmp/m")
             .map_err(|error| alloc::format!("umount: {}", error.description()))?;
         match client.open("file:/tmp/m/y", READ) {
@@ -423,15 +425,15 @@ mod program {
             .map_err(|error| alloc::format!("reset cwd: {}", error.description()))?;
         raven_rt::fs::umount("/tmp/anchor")
             .map_err(|error| alloc::format!("anchor umount: {}", error.description()))?;
-        raven_rt::println!("vfsd: cwd-busy ok");
-        raven_rt::println!("vfsd: renamed-process-cwd ok");
+        raven_rt::console_println!("vfsd: cwd-busy ok");
+        raven_rt::console_println!("vfsd: renamed-process-cwd ok");
         rooted_mount(&client, &initfs)?;
 
         // OPEN_NODE is server-only: an ordinary client cannot mint a provider OFD.
         if Client::new().open_node(1, READ) != Err(Errno::EPERM) {
             return Err("unregistered OPEN_NODE accepted".to_string());
         }
-        raven_rt::println!("vfsd: open-node-denied ok");
+        raven_rt::console_println!("vfsd: open-node-denied ok");
 
         // R05: a simple absolute initfs path is resolved by pinned ROOT/CHILD/OPEN_FINAL, and
         // vfsd keeps the provider OFD as the proxy target.
@@ -444,7 +446,7 @@ mod program {
         if &magic[..length] != b"\x7fELF" {
             return Err("pinned open did not read the initfs ELF".to_string());
         }
-        raven_rt::println!("vfsd: pinned-open ok");
+        raven_rt::console_println!("vfsd: pinned-open ok");
 
         // R05 symlink: the pinned CHILD reports the relative target and the walker restarts.
         let linked = open(&client, "file:/pinned-link", READ)?;
@@ -456,7 +458,7 @@ mod program {
         if &link_magic[..link_len] != b"\x7fELF" {
             return Err("pinned symlink did not resolve the ELF".to_string());
         }
-        raven_rt::println!("vfsd: pinned-link ok");
+        raven_rt::console_println!("vfsd: pinned-link ok");
 
         // R05 absolute symlink: the target re-resolves from the root.
         let absolute = open(&client, "file:/pinned-abs-link", READ)?;
@@ -468,7 +470,7 @@ mod program {
         if &abs_magic[..abs_len] != b"\x7fELF" {
             return Err("pinned absolute symlink did not resolve the ELF".to_string());
         }
-        raven_rt::println!("vfsd: pinned-abs-link ok");
+        raven_rt::console_println!("vfsd: pinned-abs-link ok");
 
         // R05 mount-root `..`: cross from the ramfs mount back to `/` and walk `/sbin/initfsd`.
         raven_rt::fs::mkdir("/tmp/pinned-mnt", 0o755)
@@ -486,7 +488,7 @@ mod program {
         if &dot_magic[..dot_len] != b"\x7fELF" {
             return Err("pinned mount-root .. did not resolve the ELF".to_string());
         }
-        raven_rt::println!("vfsd: pinned-dotdot ok");
+        raven_rt::console_println!("vfsd: pinned-dotdot ok");
 
         // names/resolve: 255-byte component / >256-byte path through the captured OPEN_AT,
         // 256-byte component refused by the kernel, and 32/33-link expansion bounds.
@@ -664,7 +666,7 @@ mod program {
             return Err("deep path bytes".to_string());
         }
 
-        raven_rt::println!("vfsd: names/resolve ok");
+        raven_rt::console_println!("vfsd: names/resolve ok");
 
         // names/flags: exclusive create, nofollow, and requires-dir on a regular file.
         let flag = open(&client, "file:/tmp/flag", WRITE | CREATE | EXCL)?;
@@ -697,7 +699,7 @@ mod program {
         if read_file(&client, "file:/tmp/trunc")? != b"keep" {
             return Err("regular/ + TRUNC changed the bytes".to_string());
         }
-        raven_rt::println!("vfsd: names/flags ok");
+        raven_rt::console_println!("vfsd: names/flags ok");
 
         // VF-12: an open description is a live mount lease; unmount must stay EBUSY until the
         // last close.
@@ -712,7 +714,7 @@ mod program {
         let _ = client.close(leaser);
         raven_rt::fs::umount("/tmp")
             .map_err(|error| alloc::format!("lease umount: {}", error.description()))?;
-        raven_rt::println!("vfsd: umount-busy ok");
+        raven_rt::console_println!("vfsd: umount-busy ok");
         // R05 names/mount + restricted root: remount /tmp, build a jail, chroot, and prove the
         // pinned root clamps `..` and dirfd escapes.
         raven_rt::fs::mount("/tmp", "tmpfs:")
@@ -764,7 +766,7 @@ mod program {
             return Err("jail dirfd escape was not ENOENT".to_string());
         }
         let _ = client.close(sub);
-        raven_rt::println!("vfsd: restricted-root ok");
+        raven_rt::console_println!("vfsd: restricted-root ok");
 
         // Credential fixture, created as root inside the jail. The lifetime files are created
         // here, before the credential switch, so the later non-root probe can read them.
@@ -1180,7 +1182,7 @@ mod program {
         }
         let _ = client.close(own);
         let _ = client.close(root);
-        raven_rt::println!("vfsd: names/credentials ok");
+        raven_rt::console_println!("vfsd: names/credentials ok");
         maps_attach(&client)?;
         maps_lifetime(&client)?;
         maps_eof_bus(&client)?;
@@ -1217,7 +1219,7 @@ mod program {
             Err(Errno::EINVAL) => {}
             _ => return Err("a nonboundary root cookie was accepted".to_string()),
         }
-        raven_rt::println!("vfsd: root-stream ok");
+        raven_rt::console_println!("vfsd: root-stream ok");
         raven_rt::fs::mount("/extra", "ramfs:")
             .map_err(|error| alloc::format!("extra mount: {}", error.description()))?;
         raven_rt::fs::mount("/", "ramfs:")
@@ -1272,7 +1274,7 @@ mod program {
             return Err("new root lost the direct mount name".to_string());
         }
         let _ = client.close(old_root);
-        raven_rt::println!("vfsd: pivot-stream ok");
+        raven_rt::console_println!("vfsd: pivot-stream ok");
         // The assembled probe continues with R05/R06 tests that need the initfs namespace.
         // Restore only after every old/new-root assertion and descriptor close above.
         raven_rt::fs::mount("/", "initfs:")
@@ -1334,7 +1336,7 @@ mod program {
         for _ in 0..128 {
             match raven_rt::fs::umount("/tmp/root-origin") {
                 Ok(()) => {
-                    raven_rt::println!("vfsd: renamed-process-root ok");
+                    raven_rt::console_println!("vfsd: renamed-process-root ok");
                     return Ok(());
                 }
                 Err(Errno::EBUSY) => raven_rt::yield_now(),
@@ -1396,7 +1398,7 @@ mod program {
         for _ in 0..128 {
             match raven_rt::fs::umount(MOUNT) {
                 Ok(()) => {
-                    raven_rt::println!("vfsd: map-origin-mount ok");
+                    raven_rt::console_println!("vfsd: map-origin-mount ok");
                     return Ok(());
                 }
                 Err(Errno::EBUSY) => raven_rt::yield_now(),
@@ -1470,7 +1472,7 @@ mod program {
         let _ = raven_rt::sys::unmap(Handle::SELF_PROC, address, PAGE);
         let _ = raven_rt::sys::handle_close(object);
         let _ = client.close(writable);
-        raven_rt::println!("vfsd: maps/attach ok");
+        raven_rt::console_println!("vfsd: maps/attach ok");
         Ok(())
     }
 
@@ -1727,7 +1729,7 @@ mod program {
         if code == 0 {
             return Err("a provider read error was served".to_string());
         }
-        raven_rt::println!("vfsd: maps/admit provider-error ok");
+        raven_rt::console_println!("vfsd: maps/admit provider-error ok");
 
         // Every negative grant and terminal child above must leave the pager table at the
         // exact baseline before the positive identity rows begin.
@@ -1735,7 +1737,7 @@ mod program {
         let _ = call_lstat(client, refs_root, b"__refs__");
         let _ = client.close(refs_root);
 
-        raven_rt::println!("vfsd: maps/admit ok");
+        raven_rt::console_println!("vfsd: maps/admit ok");
         Ok(())
     }
 
@@ -1796,8 +1798,8 @@ mod program {
 
     extern "C" fn eof_sigbus_handler(signo: i32, info: *const u8, _ctx: *const u8) {
         let code = raven_rt::sys::siginfo_code(info as usize);
-        raven_rt::println!("vfsd: maps/admit eof-sigbus signo={} code={}", signo, code);
-        raven_rt::println!("vfsd: probe ok");
+        raven_rt::console_println!("vfsd: maps/admit eof-sigbus signo={} code={}", signo, code);
+        raven_rt::console_println!("vfsd: probe ok");
         raven_rt::sys::exit(if code == 2 { 0 } else { 99 });
     }
 
@@ -2018,7 +2020,7 @@ mod program {
         let _ = raven_rt::sys::handle_close(guarded_object);
         let _ = client.close(guarded);
 
-        raven_rt::println!("vfsd: maps/identity ok");
+        raven_rt::console_println!("vfsd: maps/identity ok");
         Ok(())
     }
 
@@ -2070,7 +2072,7 @@ mod program {
             return Err("provider-loss child unexpectedly succeeded".to_string());
         }
 
-        raven_rt::println!("vfsd: maps/lifetime held=1 joiner=1 fail=1 ok");
+        raven_rt::console_println!("vfsd: maps/lifetime held=1 joiner=1 fail=1 ok");
         Ok(())
     }
 
@@ -2202,7 +2204,7 @@ mod program {
         let _ = call_lstat(client, refs_root, b"__refs__");
         let _ = call_lstat(client, refs_root, b"__refs__");
         let _ = client.close(refs_root);
-        raven_rt::println!(
+        raven_rt::console_println!(
             "vfsd: maps/lifetime cycles={CYCLES} late=1 split=1 fork=1 failed-grant=1 slow=1 ok"
         );
         Ok(())

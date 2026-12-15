@@ -35,12 +35,12 @@ mod program {
 
     fn main(_args: raven_rt::Args) -> i32 {
         let mut spool = TargetSpool;
-        raven_rt::println!("atd: ready spool={}", at::spool_dir());
+        raven_rt::console_println!("atd: ready spool={}", at::spool_dir());
         loop {
             let now = match raven_rt::clock_get(0) {
                 Ok(time) => time.tv_sec,
                 Err(error) => {
-                    raven_rt::eprintln!("atd: clock: {}", error.description());
+                    raven_rt::console_eprintln!("atd: clock: {}", error.description());
                     let _ = raven_rt::nanosleep(1_000_000_000);
                     continue;
                 }
@@ -48,7 +48,7 @@ mod program {
             let jobs = match at::list(&mut spool) {
                 Ok(jobs) => jobs,
                 Err(error) => {
-                    raven_rt::println!("atd: queue unavailable: {error}");
+                    raven_rt::console_println!("atd: queue unavailable: {error}");
                     let _ = raven_rt::nanosleep(1_000_000_000);
                     continue;
                 }
@@ -69,14 +69,14 @@ mod program {
     }
 
     fn run_job(spool: &mut TargetSpool, job: &Job) {
-        raven_rt::println!("atd: start job={} command={}", job.id, job.command);
+        raven_rt::console_println!("atd: start job={} command={}", job.id, job.command);
         let status = spawn_command(&job.command);
         match status {
-            Ok(code) => raven_rt::println!("atd: exit job={} status={code}", job.id),
-            Err(error) => raven_rt::println!("atd: exit job={} error={error}", job.id),
+            Ok(code) => raven_rt::console_println!("atd: exit job={} status={code}", job.id),
+            Err(error) => raven_rt::console_println!("atd: exit job={} error={error}", job.id),
         }
         if let Err(error) = at::remove(spool, &job.id) {
-            raven_rt::println!("atd: remove job={} error={error}", job.id);
+            raven_rt::console_println!("atd: remove job={} error={error}", job.id);
         }
     }
 

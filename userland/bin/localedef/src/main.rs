@@ -157,15 +157,6 @@ mod program {
     }
 
     fn write_stdout(data: &[u8]) -> Result<(), &'static str> {
-        let mut offset = 0usize;
-        while offset < data.len() {
-            let written = raven_rt::sys::debug_write(data.get(offset..).unwrap_or(&[]))
-                .map_err(|_| "write failed")?;
-            if written == 0 {
-                return Err("short write");
-            }
-            offset = offset.saturating_add(written);
-        }
-        Ok(())
+        raven_rt::write_stdout(data).map_err(|_| "write failed")
     }
 }

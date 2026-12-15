@@ -115,7 +115,7 @@ mod program {
         match run(args) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("virtio-blk: {}", message);
+                raven_rt::console_eprintln!("virtio-blk: {}", message);
                 1
             }
         }
@@ -256,23 +256,23 @@ mod program {
         let mut device = VirtioBlk::open(
             bar, config, dma, data, bar_index, bar_size, irq_line, msix, msix_bar,
         )?;
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-blk: capacity={} sector_size={} ro={}",
             device.capacity,
             SECTOR_SIZE,
             u8::from(device.read_only)
         );
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-blk: features=0x{:08x} version1={}",
             device.features.low,
             u8::from(device.features.high & F_VERSION_1 != 0)
         );
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-blk: queue0 size={} notify={:#x}",
             device.qsize,
             device.notify_offset
         );
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-blk: dma bus={:#x} len={} irq={}",
             device.dma.bus_address(),
             DATA_OFFSET + device.data.len(),
@@ -290,7 +290,7 @@ mod program {
             if let Some(stored) = marker_decode(&marker) {
                 verify_cycle_two(&mut device, stored)?;
                 device.reset()?;
-                raven_rt::println!("virtio-blk: done");
+                raven_rt::console_println!("virtio-blk: done");
                 return Ok(());
             }
         }
@@ -302,7 +302,7 @@ mod program {
                 return Err(format!("register disk: {}", error.description()));
             }
         };
-        raven_rt::println!("virtio-blk: registered disk");
+        raven_rt::console_println!("virtio-blk: registered disk");
 
         // In test mode svcd's readiness probe is the first client: serve its open/close, then run
         // the pattern pass while blockd's queued scan waits. This keeps `disk:` in blockd's
@@ -324,7 +324,7 @@ mod program {
                 }
             }
             pattern_first(&mut handler.device)?;
-            raven_rt::println!("virtio-blk: serving");
+            raven_rt::console_println!("virtio-blk: serving");
         }
 
         loop {
@@ -342,7 +342,7 @@ mod program {
             }
         }
         handler.device.reset()?;
-        raven_rt::println!("virtio-blk: serve done");
+        raven_rt::console_println!("virtio-blk: serve done");
         Ok(())
     }
 
@@ -586,7 +586,7 @@ mod program {
             .map_err(describe)?;
         let command = config.read_u16(0x04).map_err(describe)?;
         config.write_u16(0x04, command | 0x0400).map_err(describe)?;
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-blk: msix table={:#x} bar={} vector=1",
             info.table,
             info.bar
@@ -638,9 +638,9 @@ mod program {
                     "unexpected function {vendor:#06x}:{device:#06x}, expected 1af4:1042"
                 ));
             }
-            raven_rt::println!("virtio-blk: id={vendor:04x}:{device:04x}");
+            raven_rt::console_println!("virtio-blk: id={vendor:04x}:{device:04x}");
             let caps = read_capabilities(&config, bar_index, bar_size)?;
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "virtio-blk: common={:#x} notify={:#x} isr={:#x} device={:#x}",
                 caps.common.offset,
                 caps.notify.offset,
@@ -789,7 +789,7 @@ mod program {
             self.features = features;
             self.program_queue().map_err(|_| Errno::EIO)?;
             if !RECOVERY_TRACED.swap(true, Ordering::AcqRel) {
-                raven_rt::println!("virtio-blk: recovered a lost completion");
+                raven_rt::console_println!("virtio-blk: recovered a lost completion");
             }
             Ok(())
         }
@@ -974,7 +974,7 @@ mod program {
                 polls = polls.saturating_add(1);
             }
             if !POLL_TRACED.swap(true, Ordering::AcqRel) {
-                raven_rt::println!("virtio-blk: completion polled={polls} irq={irq_wakes}");
+                raven_rt::console_println!("virtio-blk: completion polled={polls} irq={irq_wakes}");
             }
 
             self.dma.acquire();
@@ -1326,7 +1326,7 @@ mod program {
         device
             .flush()
             .map_err(|error| format!("pattern flush: {}", error.description()))?;
-        raven_rt::println!("virtio-blk: pattern flushed");
+        raven_rt::console_println!("virtio-blk: pattern flushed");
         let checksum = read_sample(device)?;
         let marker = marker_encode(checksum);
         device
@@ -1335,11 +1335,11 @@ mod program {
         device
             .flush()
             .map_err(|error| format!("marker flush: {}", error.description()))?;
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-blk: pattern sectors={} checksum={checksum:#018x}",
             device.capacity.saturating_sub(DATA_FIRST)
         );
-        raven_rt::println!("virtio-blk: marker ok");
+        raven_rt::console_println!("virtio-blk: marker ok");
         Ok(())
     }
 
@@ -1355,7 +1355,7 @@ mod program {
                 "cycle 2 checksum {checksum:#018x} != stored {stored:#018x}"
             ));
         }
-        raven_rt::println!("virtio-blk: cycle 2 data ok checksum={checksum:#018x}");
+        raven_rt::console_println!("virtio-blk: cycle 2 data ok checksum={checksum:#018x}");
         Ok(())
     }
 
@@ -1388,7 +1388,7 @@ mod program {
             }
             lba += sectors as u64;
         }
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-blk: partition pattern ok sectors={}",
             PARTITION_LAST - PARTITION_FIRST + 1
         );

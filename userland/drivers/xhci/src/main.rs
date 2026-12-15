@@ -32,8 +32,8 @@ mod program {
 
     use raven_abi::types::Handle;
     use raven_driver::{ConfigRegion, DmaRegion, Irq, MmioRegion};
+    use raven_rt::console_println;
     use raven_rt::entry;
-    use raven_rt::println;
     use raven_scheme::Client;
     use raven_usb_core::descriptor::{Direction as EndpointDirection, TransferType};
     use raven_usb_core::{
@@ -67,7 +67,7 @@ mod program {
         match run(args) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("xhci: {}", message);
+                raven_rt::console_eprintln!("xhci: {}", message);
                 1
             }
         }
@@ -99,14 +99,18 @@ mod program {
             DmaRegion::new(dma_window, dma_info.bus_addr),
             Irq::new(IRQ_HANDLE),
         );
-        println!(
+        console_println!(
             "xhci: bar=0 size={} dma={} bus={:#x} vendor={:#06x} device={:#06x}",
-            bar_size, dma_size, dma_info.bus_addr, vendor, device
+            bar_size,
+            dma_size,
+            dma_info.bus_addr,
+            vendor,
+            device
         );
 
         let mut controller = Controller::new(seam).map_err(xhci_text)?;
         let capability = controller.capability();
-        println!(
+        console_println!(
             "xhci: version={:#06x} slots={} ports={} csz={}",
             capability.hci_version,
             capability.max_slots,
@@ -116,12 +120,12 @@ mod program {
         controller.init().map_err(xhci_text)?;
         let port = controller.wait_for_port(2000).map_err(xhci_text)?;
         let speed = controller.reset_port(port).map_err(xhci_text)?;
-        println!("xhci: port={port} speed={speed}");
+        console_println!("xhci: port={port} speed={speed}");
         let slot = controller.enable_slot().map_err(xhci_text)?;
         controller
             .address_device(slot, port, speed, 8)
             .map_err(xhci_text)?;
-        println!("xhci: slot={slot} addressed");
+        console_println!("xhci: slot={slot} addressed");
 
         let mut pool = AddressPool::new();
         let mut enumerator = Enumerator::new();
@@ -137,7 +141,7 @@ mod program {
         let configuration = enumerator
             .configuration()
             .ok_or("no active configuration")?;
-        println!(
+        console_println!(
             "xhci: device vendor={:#06x} product={:#06x} class={} configs={} interfaces={}",
             descriptor.vendor_id,
             descriptor.product_id,
@@ -177,7 +181,7 @@ mod program {
                 endpoint.interval,
             )
             .map_err(xhci_text)?;
-        println!(
+        console_println!(
             "xhci: hid interface={} report={} ep={:#04x}",
             interface.descriptor.number,
             report_length,
@@ -201,7 +205,7 @@ mod program {
         let transport = HidTransport { controller };
         let mut service = KeyboardService::new(transport);
         service.init(&report).map_err(hid_text)?;
-        println!("usb-keyboard: boot protocol ok");
+        console_println!("usb-keyboard: boot protocol ok");
         if serve {
             return serve_console(&mut service);
         }
@@ -214,9 +218,9 @@ mod program {
         }
         let mut console = [0u8; 8];
         let count = service.read_console(&mut console);
-        println!("usb-keyboard: enumerated keys={queued}");
-        println!("usb-keyboard: console hex={:02x?}", &console[..count]);
-        println!("usb-keyboard: ok");
+        console_println!("usb-keyboard: enumerated keys={queued}");
+        console_println!("usb-keyboard: console hex={:02x?}", &console[..count]);
+        console_println!("usb-keyboard: ok");
         Ok(())
     }
 
@@ -227,7 +231,7 @@ mod program {
     /// dropped locally, exactly like the Pi 4 bridge: the UART console must never depend on a
     /// keyboard.
     fn serve_console(service: &mut KeyboardService<HidTransport>) -> Result<(), String> {
-        println!("usb-keyboard: serving");
+        console_println!("usb-keyboard: serving");
         let mut first = true;
         loop {
             service.poll().map_err(hid_text)?;
@@ -235,7 +239,7 @@ mod program {
             let count = service.read_console(&mut console);
             if count > 0 {
                 if first {
-                    println!("usb-keyboard: first console bytes len={count}");
+                    console_println!("usb-keyboard: first console bytes len={count}");
                     first = false;
                 }
                 push_console(&console[..count]);
@@ -264,7 +268,7 @@ mod program {
         }
         if OPEN_FAILED.fetch_add(1, Ordering::Relaxed) == 0 {
             let text = error.map_or("none", |error| error.description());
-            println!("usb-keyboard: kbd open failed: {text}");
+            console_println!("usb-keyboard: kbd open failed: {text}");
         }
     }
 

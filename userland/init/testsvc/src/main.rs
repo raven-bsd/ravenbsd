@@ -27,7 +27,7 @@ mod program {
         if name == "x" {
             return 1;
         }
-        raven_rt::println!("testsvc: {} started", name);
+        raven_rt::console_println!("testsvc: {} started", name);
         loop {
             let _ = raven_rt::nanosleep(1_000_000_000);
         }

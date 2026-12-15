@@ -100,7 +100,7 @@ mod program {
         fn idle(&mut self) {
             if self.producer.state() != StreamState::Stopped {
                 self.producer.stop();
-                raven_rt::println!("audiod: sink idle");
+                raven_rt::console_println!("audiod: sink idle");
             }
         }
     }
@@ -123,7 +123,7 @@ mod program {
                     Ok(device) => {
                         *sink = Some(device);
                         with_mixer(|mixer| mixer.set_auto_pump(false));
-                        raven_rt::println!("audiod: hda sink connected");
+                        raven_rt::console_println!("audiod: hda sink connected");
                     }
                     Err(_) => continue,
                 }
@@ -138,7 +138,7 @@ mod program {
                 Err(_) => {
                     let _ = sink.take();
                     with_mixer(|mixer| mixer.set_auto_pump(false));
-                    raven_rt::eprintln!("audiod: hda sink stopped");
+                    raven_rt::console_eprintln!("audiod: hda sink stopped");
                 }
             }
         }
@@ -273,7 +273,7 @@ mod program {
         let mut server = match Server::register("audio") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("audiod: {}", error.description());
+                raven_rt::console_eprintln!("audiod: {}", error.description());
                 return 1;
             }
         };
@@ -286,23 +286,23 @@ mod program {
             match HdaSink::open(path) {
                 Ok(sink) => {
                     *SINK.lock() = Some(sink);
-                    raven_rt::println!("audiod: hda sink connected");
+                    raven_rt::console_println!("audiod: hda sink connected");
                 }
                 Err(error) => {
-                    raven_rt::eprintln!(
+                    raven_rt::console_eprintln!(
                         "audiod: hda sink unavailable: {} (retrying)",
                         error.description()
                     );
                 }
             }
             if let Err(error) = thread::spawn(pump, 0, 64 * 1024) {
-                raven_rt::eprintln!("audiod: pump thread: {}", error.description());
+                raven_rt::console_eprintln!("audiod: pump thread: {}", error.description());
                 let _ = SINK.lock().take();
                 with_mixer(|mixer| mixer.set_auto_pump(true));
                 sink_name = "null sink";
             }
         }
-        raven_rt::println!("audiod: ready ({sink_name}, {PERIOD_FRAMES} frames/period)");
+        raven_rt::console_println!("audiod: ready ({sink_name}, {PERIOD_FRAMES} frames/period)");
         let mut handler = AudioHandler;
         server.run(&mut handler);
     }

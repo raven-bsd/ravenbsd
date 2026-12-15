@@ -125,7 +125,7 @@ mod program {
         match run(args) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("virtio-net: {}", message);
+                raven_rt::console_eprintln!("virtio-net: {}", message);
                 1
             }
         }
@@ -266,7 +266,7 @@ mod program {
                 .read_u32(bar_offset + mmio::DEVICE_ID)
                 .map_err(describe)?;
             if !mmio::is_net_device(magic, version, device) {
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "virtio-net: no net device at this slot magic={magic:#010x} version={version} device={device}; skipping"
                 );
                 return Ok(());
@@ -332,7 +332,7 @@ mod program {
                 return Err(format!("register {}: {}", NIC_SCHEME, error.description()));
             }
         };
-        raven_rt::println!("virtio-net: serving {NIC_SCHEME}:");
+        raven_rt::console_println!("virtio-net: serving {NIC_SCHEME}:");
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;
@@ -356,13 +356,13 @@ mod program {
             }
             let _ = raven_rt::nanosleep(1_000_000);
         }
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-net: stats rx={} tx={} drops={}",
             RX_FRAMES.load(Ordering::Acquire),
             TX_FRAMES.load(Ordering::Acquire),
             TX_DROPS.load(Ordering::Acquire)
         );
-        raven_rt::println!("virtio-net: serve done");
+        raven_rt::console_println!("virtio-net: serve done");
         Ok(())
     }
 
@@ -377,7 +377,7 @@ mod program {
                 break;
             };
             if let Err(error) = nic.pump() {
-                raven_rt::eprintln!("virtio-net: pump: {error}");
+                raven_rt::console_eprintln!("virtio-net: pump: {error}");
                 QUIT.store(true, Ordering::Release);
             }
             drop(guard);
@@ -474,7 +474,7 @@ mod program {
                         "unexpected virtio-mmio magic={magic:#010x} version={version} device={device}"
                     ));
                 }
-                raven_rt::println!("virtio-net: transport=mmio id={device} irq={irq_line}");
+                raven_rt::console_println!("virtio-net: transport=mmio id={device} irq={irq_line}");
                 let transport = mmio::regions(bar_offset);
                 let caps = Caps {
                     mmio: true,
@@ -496,7 +496,7 @@ mod program {
                     },
                     notify_multiplier: 1,
                 };
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "virtio-net: dma len={dma_len} bus={:#x} irq={irq_line}",
                     dma.bus_address()
                 );
@@ -514,16 +514,16 @@ mod program {
                         "unexpected function {vendor:#06x}:{device:#06x}, expected 1af4:1041"
                     ));
                 }
-                raven_rt::println!("virtio-net: id={vendor:04x}:{device:04x}");
+                raven_rt::console_println!("virtio-net: id={vendor:04x}:{device:04x}");
                 let caps = read_capabilities(&config, bar_index, bar_size)?;
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "virtio-net: common={:#x} notify={:#x} isr={:#x} device={:#x}",
                     caps.common.offset,
                     caps.notify.offset,
                     caps.isr.offset,
                     caps.device.offset
                 );
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "virtio-net: dma len={dma_len} bus={:#x} irq={irq_line}",
                     dma.bus_address()
                 );
@@ -548,7 +548,7 @@ mod program {
                 let (link, mtu) = read_status(&bar, &caps, &features)?;
                 (caps, features, mac, link, mtu, msix_vector)
             };
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "virtio-net: mac={mac} mtu={mtu} link={}",
                 if link { "up" } else { "down" }
             );
@@ -592,9 +592,9 @@ mod program {
                     program_queue(&mut bar, &caps, 1, &tx_layout, bus, msix_vector)?,
                 )
             };
-            raven_rt::println!("virtio-net: queue0 rx size={qsize}");
-            raven_rt::println!("virtio-net: queue1 tx size={qsize}");
-            raven_rt::println!(
+            raven_rt::console_println!("virtio-net: queue0 rx size={qsize}");
+            raven_rt::console_println!("virtio-net: queue1 tx size={qsize}");
+            raven_rt::console_println!(
                 "virtio-net: ring offset={:#x} len={} rx={} tx={} pool={} dma={}",
                 RING_REGION_OFFSET,
                 RING_REGION_LEN,
@@ -791,7 +791,7 @@ mod program {
                 let _ = self.irq.ack();
                 let tx = TX_FRAMES.load(Ordering::Acquire);
                 if tx > 0 && !IRQ_TX_LOGGED.swap(true, Ordering::AcqRel) {
-                    raven_rt::println!(
+                    raven_rt::console_println!(
                         "virtio-net: irq tx fired={fired} isr={isr:#x} tx={tx} rx={}",
                         RX_FRAMES.load(Ordering::Acquire)
                     );
@@ -799,7 +799,7 @@ mod program {
                 let total = IRQ_TOTAL.fetch_add(fired as u64, Ordering::AcqRel)
                     + u64::try_from(fired).unwrap_or(0);
                 if total >= 24 && !IRQ_PROGRESS_LOGGED.swap(true, Ordering::AcqRel) {
-                    raven_rt::println!(
+                    raven_rt::console_println!(
                         "virtio-net: irq progress fired={total} tx={} rx={}",
                         TX_FRAMES.load(Ordering::Acquire),
                         RX_FRAMES.load(Ordering::Acquire)
@@ -910,7 +910,7 @@ mod program {
                     // Test-only mutation: leave the used entry unread and the frame in flight.
                     self.tx_waits = self.tx_waits.wrapping_add(1);
                     if self.tx_waits.is_multiple_of(100) {
-                        raven_rt::println!(
+                        raven_rt::console_println!(
                             "virtio-net: tx-wait used={used} expected={} avail={} fired={} isr={:#x}",
                             self.tx.used,
                             self.tx.avail,
@@ -948,7 +948,7 @@ mod program {
                 } else {
                     self.tx_waits = self.tx_waits.wrapping_add(1);
                     if self.tx_waits.is_multiple_of(100) {
-                        raven_rt::println!(
+                        raven_rt::console_println!(
                             "virtio-net: tx-wait used={used} expected={} avail={} fired={} isr={:#x}",
                             self.tx.used,
                             self.tx.avail,
@@ -1238,7 +1238,7 @@ mod program {
             .write_bytes(nic.tx.layout.desc + 16, &encode_descriptor(frame))
             .map_err(describe)?;
         nic.push_avail(false, 0)?;
-        raven_rt::println!("virtio-net: tx frame 42 bytes");
+        raven_rt::console_println!("virtio-net: tx frame 42 bytes");
         let _ = legacy_wait(nic, false)?;
         let (id, length) = legacy_wait(nic, true)?;
         let start = nic
@@ -1258,8 +1258,8 @@ mod program {
             .get(start..end)
             .ok_or_else(|| "RX slice".to_string())?;
         let reply = parse_arp_reply(frame).ok_or_else(|| "no ARP reply".to_string())?;
-        raven_rt::println!("virtio-net: rx frame {frame_len} bytes");
-        raven_rt::println!(
+        raven_rt::console_println!("virtio-net: rx frame {frame_len} bytes");
+        raven_rt::console_println!(
             "virtio-net: arp reply from {} ({}.{}.{}.{})",
             reply.sender_mac,
             reply.sender_ip[0],
@@ -1268,7 +1268,7 @@ mod program {
             reply.sender_ip[3]
         );
         nic.reset()?;
-        raven_rt::println!("virtio-net: done");
+        raven_rt::console_println!("virtio-net: done");
         Ok(())
     }
 
@@ -1537,7 +1537,7 @@ mod program {
             .map_err(describe)?;
         let command = config.read_u16(0x04).map_err(describe)?;
         config.write_u16(0x04, command | 0x0400).map_err(describe)?;
-        raven_rt::println!(
+        raven_rt::console_println!(
             "virtio-net: msix table={:#x} bar={} vector=1",
             info.table,
             info.bar
@@ -1609,7 +1609,7 @@ mod program {
             .read_u32(common(caps, DEVICE_FEATURE))
             .map_err(describe)?;
         if caps.mmio {
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "virtio-net: mmio device features low={:#010x} high={:#010x}",
                 device.low,
                 device.high
@@ -1646,7 +1646,7 @@ mod program {
         )?;
         let status = read_device_status(bar, caps)?;
         if caps.mmio {
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "virtio-net: mmio driver features low={:#010x} high={:#010x} status={status:#04x}",
                 driver.low,
                 driver.high

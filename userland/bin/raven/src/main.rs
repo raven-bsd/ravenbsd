@@ -31,10 +31,12 @@ fn main() {
         || std::io::stdout().is_terminal()
         || (cfg!(target_os = "ravenbsd") && std::env::var_os("RAVEN_PROFILE").is_some())
         || std::env::var_os("RAVEN_TUI").is_some();
+    #[cfg(target_os = "ravenbsd")]
+    let mirror = mirror_enabled();
     if let Some(request) = tui::request(&args, is_tty) {
         #[cfg(target_os = "ravenbsd")]
         {
-            let mut output = Console;
+            let mut output = ConsoleMirror::new(std::io::stdout(), mirror);
             std::process::exit(tui::run(&mut output, &request));
         }
         #[cfg(not(target_os = "ravenbsd"))]
@@ -46,10 +48,8 @@ fn main() {
 
     #[cfg(target_os = "ravenbsd")]
     {
-        // The std runtime points an unconnected stdout/stderr at `/dev/null`; write through the
-        // kernel debug console instead, exactly like the no_std userland programs.
-        let mut stdout = Console;
-        let mut stderr = Console;
+        let mut stdout = ConsoleMirror::new(std::io::stdout(), mirror);
+        let mut stderr = ConsoleMirror::new(std::io::stderr(), mirror);
         if let Some(code) = admin::dispatch(&args, &mut stdout, &mut stderr) {
             std::process::exit(code);
         }
@@ -78,19 +78,38 @@ fn main() {
     }
 }
 
-/// Target output: the kernel debug console (the serial line the qtest captures).
+/// Opt-in mirror of a standard stream to the kernel debug console for boot debugging.
 #[cfg(target_os = "ravenbsd")]
-struct Console;
+fn mirror_enabled() -> bool {
+    std::env::var_os("RAVEN_CONSOLE_MIRROR").is_some_and(|value| value == "1")
+}
+
+/// A standard stream that remains the real output and optionally mirrors bytes to the console.
+#[cfg(target_os = "ravenbsd")]
+struct ConsoleMirror<W> {
+    inner: W,
+    mirror: bool,
+}
 
 #[cfg(target_os = "ravenbsd")]
-impl std::io::Write for Console {
+impl<W> ConsoleMirror<W> {
+    fn new(inner: W, mirror: bool) -> Self {
+        Self { inner, mirror }
+    }
+}
+
+#[cfg(target_os = "ravenbsd")]
+impl<W: std::io::Write> std::io::Write for ConsoleMirror<W> {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        raven_libc_sys::sys::debug_write(buffer)
-            .map_err(|error| std::io::Error::other(format!("debug console: {error:?}")))
+        let written = self.inner.write(buffer)?;
+        if self.mirror && written != 0 {
+            let _ = raven_libc_sys::sys::debug_write(&buffer[..written]);
+        }
+        Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        self.inner.flush()
     }
 }
 

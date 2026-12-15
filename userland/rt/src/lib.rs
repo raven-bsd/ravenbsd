@@ -32,6 +32,7 @@ pub mod spawn;
 #[cfg(feature = "alloc")]
 pub mod spawn_attrs;
 mod spawn_error;
+pub mod stdio;
 pub mod sync;
 pub mod sys;
 #[cfg(feature = "alloc")]
@@ -47,6 +48,7 @@ pub use args::Args;
 #[cfg(not(test))]
 pub use entry::__raven_start;
 pub use initfs::initfs_has_manifest;
+pub use stdio::{write_stderr, write_stdout};
 pub use sys::{
     DMA_FLAG_NON_CACHEABLE, DMA_FLAG_REQUIRE_ISOLATED, DMA_INFO_ISOLATED, DMA_INFO_SYNC_REQUIRED,
     DMA_INFO_UNPROTECTED, DmaInfo, IRQ_LEGACY, IRQ_MSI, IRQ_MSIX, IrqInfo, boot_blob, clock_get,

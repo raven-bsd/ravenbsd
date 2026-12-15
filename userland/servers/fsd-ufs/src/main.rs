@@ -48,7 +48,7 @@ mod program {
             Some(value) => match value.parse::<u32>() {
                 Ok(partition) => partition,
                 Err(_) => {
-                    raven_rt::eprintln!("fsd-ufs: invalid FSD_UFS_PARTITION={value}");
+                    raven_rt::console_eprintln!("fsd-ufs: invalid FSD_UFS_PARTITION={value}");
                     return 1;
                 }
             },
@@ -58,7 +58,7 @@ mod program {
             Some(value) => match parse_bool(value) {
                 Some(read_only) => read_only,
                 None => {
-                    raven_rt::eprintln!("fsd-ufs: invalid FSD_UFS_READ_ONLY={value}");
+                    raven_rt::console_eprintln!("fsd-ufs: invalid FSD_UFS_READ_ONLY={value}");
                     return 1;
                 }
             },
@@ -67,7 +67,7 @@ mod program {
         let mut disk = match open_partition(device, partition) {
             Ok(disk) => disk,
             Err(message) => {
-                raven_rt::eprintln!("fsd-ufs: {message}");
+                raven_rt::console_eprintln!("fsd-ufs: {message}");
                 return 1;
             }
         };
@@ -75,12 +75,12 @@ mod program {
         let recovery = match ufs_core::check::recover(&mut disk, read_only) {
             Ok(recovery) => recovery,
             Err(error) => {
-                raven_rt::eprintln!("fsd-ufs: mount {device}: {error}");
+                raven_rt::console_eprintln!("fsd-ufs: mount {device}: {error}");
                 return 1;
             }
         };
         if let ufs_core::check::Recovery::Refused { findings } = recovery {
-            raven_rt::eprintln!(
+            raven_rt::console_eprintln!(
                 "fsd-ufs: mount {device}: refused to serve a dirty image ({findings} findings)"
             );
             return 1;
@@ -88,25 +88,25 @@ mod program {
         let view = match UfsView::mount(disk, read_only) {
             Ok(view) => view,
             Err(error) => {
-                raven_rt::eprintln!("fsd-ufs: mount {device}: {error}");
+                raven_rt::console_eprintln!("fsd-ufs: mount {device}: {error}");
                 return 1;
             }
         };
-        raven_rt::println!(
+        raven_rt::console_println!(
             "fsd-ufs: mounted {device} partition {partition} as {scheme}: ({size} bytes)"
         );
         match recovery {
             ufs_core::check::Recovery::Repaired { fixed } => {
-                raven_rt::println!("fsd-ufs: repaired {fixed} findings on {device}");
+                raven_rt::console_println!("fsd-ufs: repaired {fixed} findings on {device}");
             }
             ufs_core::check::Recovery::Replayed { repaired } => {
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "fsd-ufs: journal replayed on {device}; repaired {repaired} findings"
                 );
             }
             ufs_core::check::Recovery::Clean | ufs_core::check::Recovery::Refused { .. } => {}
         }
-        raven_rt::println!(
+        raven_rt::console_println!(
             "fsd-ufs: mode={} journal={}",
             if read_only { "ro" } else { "rw" },
             if view.is_journaled() {
@@ -119,14 +119,14 @@ mod program {
         let mut server = match Server::register(scheme) {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("fsd-ufs: {}", error.description());
+                raven_rt::console_eprintln!("fsd-ufs: {}", error.description());
                 return 1;
             }
         };
         let ctl = match raven_scheme::provider::register(server.provider_handle(), read_only) {
             Ok(ctl) => ctl,
             Err(error) => {
-                raven_rt::eprintln!("fsd-ufs: provider register: {}", error.description());
+                raven_rt::console_eprintln!("fsd-ufs: provider register: {}", error.description());
                 return 1;
             }
         };

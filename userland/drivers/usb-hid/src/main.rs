@@ -133,11 +133,11 @@ mod program {
         let mut server = match Server::register("kbd") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("usb-hid: {}", error.description());
+                raven_rt::console_eprintln!("usb-hid: {}", error.description());
                 return 1;
             }
         };
-        raven_rt::println!("usb-hid: kbd queue ready");
+        raven_rt::console_println!("usb-hid: kbd queue ready");
         let mut handler = KbdHandler::new();
         loop {
             let Some(packet) = server.poll(None) else {

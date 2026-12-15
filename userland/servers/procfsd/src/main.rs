@@ -125,7 +125,7 @@ mod program {
         let mut server = match Server::register("proc") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("procfsd: register: {}", error.description());
+                raven_rt::console_eprintln!("procfsd: register: {}", error.description());
                 return 1;
             }
         };

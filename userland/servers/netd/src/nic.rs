@@ -252,7 +252,7 @@ impl Device for NicDevice {
                 let tx_cons = RingHeader::read_from(self.ring())
                     .map(|header| header.tx_cons)
                     .unwrap_or(0);
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "netd: tx-debug free={} inflight={} cons_seen={} tx_cons={}",
                     self.tx_free.len(),
                     self.tx_inflight.len(),
@@ -288,7 +288,7 @@ impl Device for NicDevice {
                     let tx_cons = RingHeader::read_from(self.ring())
                         .map(|header| header.tx_cons)
                         .unwrap_or(0);
-                    raven_rt::println!(
+                    raven_rt::console_println!(
                         "netd: tx-debug send len={} free={} inflight={} cons_seen={} tx_cons={}",
                         len,
                         self.tx_free.len(),

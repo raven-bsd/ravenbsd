@@ -21,7 +21,7 @@ use crate::mount_walk::MountWalk;
 use raven_abi::types::Handle;
 use raven_proto_fs::fsnode::{EXPECT_MISSING, FsNode, FsNodeReply};
 use raven_proto_fs::{CallResponse, DT_DIR, DT_LNK, Errno, OpenFlags};
-use raven_rt::println;
+use raven_rt::console_println;
 use raven_scheme::{Client, SpinLock};
 use raven_vfs_core::MountId;
 
@@ -202,7 +202,7 @@ fn open_inner(
                 let Some(parent_path) = parent_path(&mount_path) else {
                     return Ok(None);
                 };
-                println!("vfsd: pinned-dotdot path={parent_path}");
+                console_println!("vfsd: pinned-dotdot path={parent_path}");
                 let mut next_path = parent_path.as_bytes().to_vec();
                 for component in queue.iter().skip(1) {
                     if !next_path.ends_with(b"/") {
@@ -278,7 +278,7 @@ fn open_inner(
             let Some(parent_path) = parent_path(&mount_path) else {
                 return Ok(None);
             };
-            println!("vfsd: pinned-dotdot path={parent_path}");
+            console_println!("vfsd: pinned-dotdot path={parent_path}");
             let mut next_path = parent_path.as_bytes().to_vec();
             for component in queue.iter().skip(1) {
                 if !next_path.ends_with(b"/") {
@@ -352,7 +352,7 @@ fn open_inner(
                 return Err(Errno::ELOOP);
             }
             if link.starts_with(b"/") {
-                println!(
+                console_println!(
                     "vfsd: pinned-link-abs target={}",
                     core::str::from_utf8(&link).unwrap_or("?")
                 );
@@ -377,7 +377,7 @@ fn open_inner(
                     depth + 1,
                 );
             }
-            println!(
+            console_println!(
                 "vfsd: pinned-link-rel target={}",
                 core::str::from_utf8(&link).unwrap_or("?")
             );
@@ -1274,7 +1274,7 @@ fn resolve_target(
 
 pub(crate) fn barrier_wait(barrier: &Barrier) -> Result<(), Errno> {
     let client = Client::new();
-    println!("vfsd: barrier ready path_len={}", barrier.path.len());
+    console_println!("vfsd: barrier ready path_len={}", barrier.path.len());
     let ready = client.open(&barrier.ready, 2 | 4 | 16)?;
     client.write(ready, 0, b"1")?;
     client.close(ready)?;
@@ -1292,7 +1292,7 @@ pub(crate) fn barrier_wait(barrier: &Barrier) -> Result<(), Errno> {
         let _ = raven_rt::nanosleep(1_000_000);
     }
     if !released {
-        println!("vfsd: barrier go timeout");
+        console_println!("vfsd: barrier go timeout");
         return Err(Errno::EIO);
     }
     // The peer clears ready after writing go; wait for that reset so the next round cannot
@@ -1311,13 +1311,13 @@ pub(crate) fn barrier_wait(barrier: &Barrier) -> Result<(), Errno> {
         let _ = raven_rt::nanosleep(1_000_000);
     }
     if !reset {
-        println!("vfsd: barrier reset timeout");
+        console_println!("vfsd: barrier reset timeout");
         return Err(Errno::EIO);
     }
     let go = client.open(&barrier.go, 2 | 4 | 16)?;
     client.pwrite(go, 0, b"0")?;
     client.close(go)?;
-    println!("vfsd: barrier released");
+    console_println!("vfsd: barrier released");
     Ok(())
 }
 

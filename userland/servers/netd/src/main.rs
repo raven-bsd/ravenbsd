@@ -73,17 +73,17 @@ mod program {
         let pf = match load_pf_policy() {
             Ok(policy) => policy,
             Err(error) => {
-                raven_rt::eprintln!("netd: pf config: {error}; refusing to start");
+                raven_rt::console_eprintln!("netd: pf config: {error}; refusing to start");
                 return 1;
             }
         };
         match &pf {
-            Some(policy) => raven_rt::println!(
+            Some(policy) => raven_rt::console_println!(
                 "netd: pf loaded rules={} nat={}",
                 policy.rules(),
                 policy.nat_rules()
             ),
-            None => raven_rt::println!("netd: pf absent"),
+            None => raven_rt::console_println!("netd: pf absent"),
         }
         let netd = Netd::with_filter(Loopback::new(MAC), MAC, now, pf.clone());
         let mut handler = NetHandler {
@@ -112,7 +112,7 @@ mod program {
         if let Err(error) = handler.try_nic(now)
             && require_nic
         {
-            raven_rt::eprintln!("netd: nic: {error}; waiting for the driver");
+            raven_rt::console_eprintln!("netd: nic: {error}; waiting for the driver");
         }
         handler.publish_and_feed();
         let registered = Rc::new(Cell::new(None));
@@ -123,27 +123,27 @@ mod program {
         let mut server = match Server::register_with(kernel, "net") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("netd: net: {}", error.description());
+                raven_rt::console_eprintln!("netd: net: {}", error.description());
                 return 1;
             }
         };
         let Some(server_handle) = registered.get() else {
-            raven_rt::eprintln!("netd: scheme handle missing");
+            raven_rt::console_eprintln!("netd: scheme handle missing");
             return 1;
         };
         let queue = match EventQueue::create() {
             Ok(queue) => queue,
             Err(error) => {
-                raven_rt::eprintln!("netd: event queue: {}", error.description());
+                raven_rt::console_eprintln!("netd: event queue: {}", error.description());
                 return 1;
             }
         };
         if let Err(error) = queue.add(server_handle, READABLE, 1) {
-            raven_rt::eprintln!("netd: event add: {}", error.description());
+            raven_rt::console_eprintln!("netd: event add: {}", error.description());
             return 1;
         }
-        raven_rt::println!("netd: interface lo 127.0.0.1/8");
-        raven_rt::println!("netd: ready");
+        raven_rt::console_println!("netd: interface lo 127.0.0.1/8");
+        raven_rt::console_println!("netd: ready");
         let mut events = [EvqEvent::default(); 4];
         loop {
             let now = now_ms();
@@ -155,7 +155,7 @@ mod program {
             handler.signal_events(&ready);
             handler.publish_and_feed();
             for line in handler.netd.take_filter_log() {
-                raven_rt::println!("{line}");
+                raven_rt::console_println!("{line}");
             }
             // No stack timer pending: block on the scheme-server source and its client events.
             // The one-second cap is only a safety net for a missed wakeup, not a heartbeat.
@@ -179,7 +179,7 @@ mod program {
             handler.signal_events(&ready);
             handler.publish_and_feed();
             for line in handler.netd.take_filter_log() {
-                raven_rt::println!("{line}");
+                raven_rt::console_println!("{line}");
             }
         }
     }
@@ -231,11 +231,11 @@ mod program {
                     self.static_mode = config.mode == NetworkMode::Static;
                     self.hostname = config.hostname.clone();
                     match config.mode {
-                        NetworkMode::Static => raven_rt::println!(
+                        NetworkMode::Static => raven_rt::console_println!(
                             "netd: network config mode=static hostname={}",
                             config.hostname.as_deref().unwrap_or("(image default)")
                         ),
-                        NetworkMode::Dhcp => raven_rt::println!(
+                        NetworkMode::Dhcp => raven_rt::console_println!(
                             "netd: network config mode=dhcp hostname={}",
                             config.hostname.as_deref().unwrap_or("(image default)")
                         ),
@@ -257,7 +257,7 @@ mod program {
                     }
                 }
                 Err(error @ LoadError::Invalid(_)) => {
-                    raven_rt::eprintln!(
+                    raven_rt::console_eprintln!(
                         "netd: network config: {}; using image default",
                         error.message()
                     );
@@ -275,7 +275,7 @@ mod program {
                 return;
             };
             if Self::write_hostname(&name) {
-                raven_rt::println!("netd: hostname {name}");
+                raven_rt::console_println!("netd: hostname {name}");
                 self.hostname_applied = true;
             }
         }
@@ -294,7 +294,7 @@ mod program {
             if !self.printed_eth0
                 && let Some(config) = self.netd.published_nic()
             {
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "netd: interface eth0 {}.{}.{}.{}/{}",
                     config.addr[0],
                     config.addr[1],

@@ -85,15 +85,7 @@ mod program {
     }
 
     fn write_all(data: &[u8]) -> Result<(), Errno> {
-        let mut offset = 0usize;
-        while offset < data.len() {
-            let written = raven_rt::debug_write(data.get(offset..).unwrap_or(&[]))?;
-            if written == 0 {
-                return Err(Errno::EIO);
-            }
-            offset = offset.saturating_add(written);
-        }
-        Ok(())
+        raven_rt::write_stdout(data)
     }
 }
 

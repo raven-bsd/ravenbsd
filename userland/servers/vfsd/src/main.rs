@@ -57,8 +57,8 @@ mod program {
         MAX_PATH, OpenFlags, PROT_EXEC, PROT_MASK, PROT_WRITE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
         Stat, StatFs, WIRE_OPEN_DIRECTORY,
     };
+    use raven_rt::console_println;
     use raven_rt::entry;
-    use raven_rt::println;
     use raven_rt::sync::Mutex;
     use raven_rt::thread::{self, Thread};
     use raven_scheme::{
@@ -391,7 +391,7 @@ mod program {
             let counters = &self.shared.counters;
             let acquired = counters.ofd_acquired.load(Ordering::Acquire);
             let released = counters.ofd_released.load(Ordering::Acquire);
-            println!(
+            console_println!(
                 "vfsd: refs opens={} leases={} acquired={} released={} lease_acquired={} lease_released={} live={}",
                 self.shared.opens.lock().len(),
                 self.shared.table.lock().lease_total(),
@@ -401,7 +401,7 @@ mod program {
                 counters.lease_released.load(Ordering::Acquire),
                 acquired.saturating_sub(released)
             );
-            println!(
+            console_println!(
                 "vfsd: refs seq={} opens={} leases={} roots={} held={} acquired={} released={} lease_acquired={} lease_released={} live={}",
                 self.shared.refs_seq.fetch_add(1, Ordering::AcqRel) + 1,
                 self.shared.opens.lock().len(),
@@ -481,7 +481,7 @@ mod program {
                     flags,
                 )?;
                 operation_trace(self.trace, || {
-                    println!("vfsd: pinned-root-open path_len={}", root_path.len())
+                    console_println!("vfsd: pinned-root-open path_len={}", root_path.len())
                 });
                 return Ok(Opened::File(id));
             }
@@ -536,7 +536,7 @@ mod program {
                 flags,
             )?;
             operation_trace(self.trace, || {
-                println!(
+                console_println!(
                     "vfsd: pinned-root path_len={} children={} final=1",
                     relative.len(),
                     open.children
@@ -591,7 +591,7 @@ mod program {
                 flags,
             )?;
             operation_trace(self.trace, || {
-                println!("vfsd: byte-open path_len={} scheme={scheme}", path.len())
+                console_println!("vfsd: byte-open path_len={} scheme={scheme}", path.len())
             });
             Ok(Opened::File(id))
         }
@@ -651,7 +651,7 @@ mod program {
                 flags,
             )?;
             operation_trace(self.trace, || {
-                println!(
+                console_println!(
                     "vfsd: pinned-bytes len={} children={} final=1",
                     trimmed.len(),
                     open.children
@@ -684,11 +684,11 @@ mod program {
 
         fn dump_diag(&self) {
             let diag = self.shared.diag.lock();
-            println!("vfsd-diag: begin entries={}", diag.len.min(16));
+            console_println!("vfsd-diag: begin entries={}", diag.len.min(16));
             let start = diag.len.saturating_sub(16);
             for index in start..diag.len {
                 if let Some(entry) = diag.entries[index % 16] {
-                    println!(
+                    console_println!(
                         "vfsd-diag: op={} file={} off={} len={} req={} accepted={}",
                         entry.op,
                         entry.file,
@@ -699,7 +699,7 @@ mod program {
                     );
                 }
             }
-            println!("vfsd-diag: end");
+            console_println!("vfsd-diag: end");
         }
 
         fn bump_mounts(&mut self) {
@@ -805,7 +805,7 @@ mod program {
             self.note_diag(4, file, offset, len, 0, true);
             if self.trace {
                 let open = self.shared.opens.lock().get(file).is_some();
-                println!(
+                console_println!(
                     "vfsd-trace: mmap file={file} offset={offset} len={len} shared={shared} prot={prot} open={}",
                     open
                 );
@@ -813,13 +813,13 @@ mod program {
             let result = self.mmap_call_inner(file, offset, len, shared, prot);
             if self.trace {
                 match &result {
-                    Ok(_) => println!("vfsd-trace: mmap-reply file={file} ok"),
-                    Err(HandlerError::Errno(error)) => println!(
+                    Ok(_) => console_println!("vfsd-trace: mmap-reply file={file} ok"),
+                    Err(HandlerError::Errno(error)) => console_println!(
                         "vfsd-trace: mmap-reply file={file} errno={}",
                         error.description()
                     ),
                     Err(HandlerError::Defer(token)) => {
-                        println!("vfsd-trace: mmap-reply file={file} defer={token}")
+                        console_println!("vfsd-trace: mmap-reply file={file} defer={token}")
                     }
                 }
             }
@@ -1655,7 +1655,7 @@ mod program {
                                 flags,
                             )?;
                             operation_trace(self.trace, || {
-                                println!(
+                                console_println!(
                                     "vfsd: pinned-dirfd path_len={} children={} final=1",
                                     path.len(),
                                     open.children
@@ -1717,7 +1717,7 @@ mod program {
                         .map(|id| lanes.ordinary_waiting(id) + lanes.page_waiting(id))
                         .sum::<usize>();
                 let counters = &self.shared.counters;
-                println!(
+                console_println!(
                     "vf08-vfsd: lanes submit={} admit={} complete={} reject={} pagein=0 pageout=0 joins=0 waiting={waiting}",
                     counters.submit.load(Ordering::Acquire),
                     counters.admit.load(Ordering::Acquire),
@@ -1786,12 +1786,13 @@ mod program {
                 )?;
                 if held {
                     self.shared.held_proxy.store(id, Ordering::Release);
-                    println!("vfsd: held-open file={id}");
+                    console_println!("vfsd: held-open file={id}");
                 }
                 operation_trace(self.trace, || {
-                    println!(
+                    console_println!(
                         "vfsd: pinned path={} children={} final=1",
-                        path, open.children
+                        path,
+                        open.children
                     )
                 });
                 return Ok(Opened::File(id));
@@ -1903,9 +1904,12 @@ mod program {
                 flags,
             )?;
             if self.trace {
-                println!(
+                console_println!(
                     "vfsd-trace: open id={id} path={} target={} trace={} req={}",
-                    path_for_trace, target_handle, ctx.trace_id, ctx.request.0
+                    path_for_trace,
+                    target_handle,
+                    ctx.trace_id,
+                    ctx.request.0
                 );
             }
             self.note_diag(1, u64::from(target_handle), 0, 0, ctx.request.0, true);
@@ -1955,7 +1959,7 @@ mod program {
                 let opens = self.shared.opens.lock();
                 opens.get(file).map_or(0, |entry| entry.file.target.0)
             };
-            println!(
+            console_println!(
                 "vfsd-trace: read file={file} target={target} off={offset} len={} ptr={:p} head={:?} trace={} req={}",
                 buffer.len(),
                 buffer.as_ptr(),
@@ -1965,16 +1969,18 @@ mod program {
             );
             let result = self.read(file, offset, buffer);
             match &result {
-                Ok(bytes) => println!(
+                Ok(bytes) => console_println!(
                     "vfsd-trace: read-reply file={file} target={target} bytes={bytes} head={:?}",
                     head(buffer)
                 ),
-                Err(HandlerError::Errno(error)) => println!(
+                Err(HandlerError::Errno(error)) => console_println!(
                     "vfsd-trace: read-reply file={file} target={target} errno={}",
                     error.description()
                 ),
                 Err(HandlerError::Defer(token)) => {
-                    println!("vfsd-trace: read-reply file={file} target={target} defer={token}")
+                    console_println!(
+                        "vfsd-trace: read-reply file={file} target={target} defer={token}"
+                    )
                 }
             }
             result
@@ -2014,7 +2020,7 @@ mod program {
                 let opens = self.shared.opens.lock();
                 opens.get(file).map_or(0, |entry| entry.file.target.0)
             };
-            println!(
+            console_println!(
                 "vfsd-trace: write file={file} target={target} off={offset} len={} ptr={:p} head={:?} trace={} req={}",
                 buffer.len(),
                 buffer.as_ptr(),
@@ -2024,16 +2030,18 @@ mod program {
             );
             let result = self.write(file, offset, buffer);
             match &result {
-                Ok(bytes) => println!(
+                Ok(bytes) => console_println!(
                     "vfsd-trace: write-reply file={file} target={target} bytes={bytes} head={:?}",
                     head(buffer)
                 ),
-                Err(HandlerError::Errno(error)) => println!(
+                Err(HandlerError::Errno(error)) => console_println!(
                     "vfsd-trace: write-reply file={file} target={target} errno={}",
                     error.description()
                 ),
                 Err(HandlerError::Defer(token)) => {
-                    println!("vfsd-trace: write-reply file={file} target={target} defer={token}")
+                    console_println!(
+                        "vfsd-trace: write-reply file={file} target={target} defer={token}"
+                    )
                 }
             }
             result
@@ -2162,7 +2170,7 @@ mod program {
                     .compare_exchange(file, 0, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    println!("vfsd: cancelled-open file={file}");
+                    console_println!("vfsd: cancelled-open file={file}");
                 }
                 self.shared
                     .table
@@ -2286,7 +2294,7 @@ mod program {
             ) {
                 Ok(Some(written)) => {
                     operation_trace(self.trace, || {
-                        println!("vfsd: path-final-base path_len={}", path.len())
+                        console_println!("vfsd: path-final-base path_len={}", path.len())
                     });
                     Ok(Some(written))
                 }
@@ -2339,7 +2347,7 @@ mod program {
             ) {
                 Ok(Some(written)) => {
                     operation_trace(self.trace, || {
-                        println!(
+                        console_println!(
                             "vfsd: path-final-base pair first={} second={}",
                             first.len(),
                             second.len()
@@ -2509,10 +2517,10 @@ mod program {
                     }
                     self.bump_mounts();
                     if self.trace {
-                        println!(
+                        console_println!(
                             "vfsd-trace: mount path={path} scheme={scheme} gen={before} result=true"
                         );
-                        println!(
+                        console_println!(
                             "vfsd-trace: mount-bump gen={}",
                             self.shared.mount_generation()
                         );
@@ -2528,7 +2536,7 @@ mod program {
                     let before = self.shared.mount_generation();
                     let result = { self.shared.table.lock().umount(&path) };
                     if self.trace {
-                        println!(
+                        console_println!(
                             "vfsd-trace: umount path={path} gen={before} result={}",
                             result.is_ok()
                         );
@@ -2536,7 +2544,7 @@ mod program {
                     result?;
                     self.bump_mounts();
                     if self.trace {
-                        println!(
+                        console_println!(
                             "vfsd-trace: umount-bump gen={}",
                             self.shared.mount_generation()
                         );
@@ -2631,7 +2639,7 @@ mod program {
                         )? {
                             Some(written) => {
                                 operation_trace(self.trace, || {
-                                    println!("vfsd: path-final path_len={}", resolved.len())
+                                    console_println!("vfsd: path-final path_len={}", resolved.len())
                                 });
                                 return Ok(written);
                             }
@@ -2683,7 +2691,7 @@ mod program {
                         ) {
                             Ok(Some(written)) => {
                                 operation_trace(self.trace, || {
-                                    println!("vfsd: path-final path_len={}", path.len())
+                                    console_println!("vfsd: path-final path_len={}", path.len())
                                 });
                                 return Ok(written);
                             }
@@ -2728,7 +2736,7 @@ mod program {
                         ) {
                             Ok(Some(written)) => {
                                 operation_trace(self.trace, || {
-                                    println!("vfsd: path-final path_len={}", from.len())
+                                    console_println!("vfsd: path-final path_len={}", from.len())
                                 });
                                 return Ok(written);
                             }
@@ -2771,7 +2779,7 @@ mod program {
                         ) {
                             Ok(Some(written)) => {
                                 operation_trace(self.trace, || {
-                                    println!("vfsd: path-final path_len={}", path.len())
+                                    console_println!("vfsd: path-final path_len={}", path.len())
                                 });
                                 return Ok(written);
                             }
@@ -2823,7 +2831,7 @@ mod program {
                         ) {
                             Ok(Some(written)) => {
                                 operation_trace(self.trace, || {
-                                    println!("vfsd: path-final path_len={}", resolved.len())
+                                    console_println!("vfsd: path-final path_len={}", resolved.len())
                                 });
                                 return Ok(written);
                             }
@@ -2881,7 +2889,7 @@ mod program {
                         ) {
                             Ok(Some(written)) => {
                                 operation_trace(self.trace, || {
-                                    println!("vfsd: path-final path_len={}", resolved.len())
+                                    console_println!("vfsd: path-final path_len={}", resolved.len())
                                 });
                                 return Ok(written);
                             }
@@ -2947,7 +2955,7 @@ mod program {
                         ) {
                             Ok(Some(written)) => {
                                 operation_trace(self.trace, || {
-                                    println!("vfsd: path-final path_len={}", resolved.len())
+                                    console_println!("vfsd: path-final path_len={}", resolved.len())
                                 });
                                 return Ok(written);
                             }
@@ -3006,7 +3014,10 @@ mod program {
                             ) {
                                 Ok(Some(relative)) => {
                                     operation_trace(self.trace, || {
-                                        println!("vfsd: getcwd reverse-root len={}", relative.len())
+                                        console_println!(
+                                            "vfsd: getcwd reverse-root len={}",
+                                            relative.len()
+                                        )
                                     });
                                     path = relative;
                                     resolved_under_root = true;
@@ -3037,7 +3048,10 @@ mod program {
                         ) {
                             Ok(Some(recomputed)) => {
                                 operation_trace(self.trace, || {
-                                    println!("vfsd: getcwd reverse len={}", recomputed.len())
+                                    console_println!(
+                                        "vfsd: getcwd reverse len={}",
+                                        recomputed.len()
+                                    )
                                 });
                                 path = recomputed;
                             }
@@ -3107,7 +3121,7 @@ mod program {
             return Ok(Arc::clone(lane));
         }
         let (wake_read, wake_write) = raven_rt::pipe::pipe().inspect_err(|error| {
-            println!("vfsd: lane {id} wake pipe: {}", error.description());
+            console_println!("vfsd: lane {id} wake pipe: {}", error.description());
         })?;
         let lane = Arc::new(LaneRuntime {
             queue: Mutex::new(VecDeque::new()),
@@ -3116,7 +3130,7 @@ mod program {
         });
         context.lanes.insert(id, Arc::clone(&lane));
         let thread = thread::spawn(lane_worker, id as usize, LANE_STACK).inspect_err(|error| {
-            println!("vfsd: lane {id} worker: {}", error.description());
+            console_println!("vfsd: lane {id} worker: {}", error.description());
         })?;
         threads.push(thread);
         Ok(lane)
@@ -3275,28 +3289,28 @@ mod program {
         for (path, scheme) in mounts {
             if let Err(error) = wait_scheme(&scheme) {
                 if path == "/" {
-                    println!("vfsd: root scheme {scheme} unavailable");
+                    console_println!("vfsd: root scheme {scheme} unavailable");
                     return 2;
                 }
-                println!("vfsd: skipped {path} on {scheme}: {}", error.description());
+                console_println!("vfsd: skipped {path} on {scheme}: {}", error.description());
                 continue;
             }
             match table.mount(&path, &scheme) {
-                Ok(_) => println!("vfsd: mounted {path} on {scheme}"),
-                Err(error) => println!(
+                Ok(_) => console_println!("vfsd: mounted {path} on {scheme}"),
+                Err(error) => console_println!(
                     "vfsd: cannot mount {path} on {scheme}: {}",
                     error.description()
                 ),
             }
         }
         if table.resolve("/").is_err() {
-            println!("vfsd: no root mount");
+            console_println!("vfsd: no root mount");
             return 3;
         }
         let mut server = match Server::register("file") {
             Ok(server) => server,
             Err(error) => {
-                println!("vfsd: register: {}", error.description());
+                console_println!("vfsd: register: {}", error.description());
                 return 4;
             }
         };
@@ -3329,7 +3343,7 @@ mod program {
         });
         let mut threads = Vec::new();
         if let Err(error) = ensure_runtime(CONTROL_LANE, &mut threads) {
-            println!("vfsd: control lane: {}", error.description());
+            console_println!("vfsd: control lane: {}", error.description());
             return 5;
         }
         let schemes = shared
@@ -3340,7 +3354,7 @@ mod program {
             .collect::<Vec<_>>();
         for scheme in schemes {
             if let Err(error) = ensure_lane(&shared, &scheme, &mut threads) {
-                println!("vfsd: lane {scheme}: {}", error.description());
+                console_println!("vfsd: lane {scheme}: {}", error.description());
                 return 5;
             }
         }

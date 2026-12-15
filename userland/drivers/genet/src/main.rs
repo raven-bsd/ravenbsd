@@ -75,7 +75,7 @@ mod program {
         match run(args) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("genet: {message}");
+                raven_rt::console_eprintln!("genet: {message}");
                 1
             }
         }
@@ -106,7 +106,7 @@ mod program {
         controller.program_mac(mac).map_err(describe)?;
         controller.program_rgmii(false).map_err(describe)?;
         controller.ready().map_err(describe)?;
-        raven_rt::println!(
+        raven_rt::console_println!(
             "genet: revision=0x{revision:08x} mac={mac} bar={} size={} dma={} irq={} slots={:?}",
             options.bar,
             options.bar_size,
@@ -138,7 +138,7 @@ mod program {
         let mut handler = NicHandler::new(options.test, dma_handle);
         let mut server = Server::register(NIC_SCHEME)
             .map_err(|error| format!("register {NIC_SCHEME}: {}", error.description()))?;
-        raven_rt::println!("genet: serving {NIC_SCHEME}:");
+        raven_rt::console_println!("genet: serving {NIC_SCHEME}:");
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;
@@ -162,7 +162,7 @@ mod program {
             }
             let _ = raven_rt::nanosleep(1_000_000);
         }
-        raven_rt::println!("genet: serve done");
+        raven_rt::console_println!("genet: serve done");
         Ok(())
     }
 
@@ -183,7 +183,7 @@ mod program {
                     Ok(Some(LinkEvent::Up { .. } | LinkEvent::Changed { .. })) => {
                         LINK_UP.store(true, Ordering::Release);
                         if let Some((speed, duplex)) = state.service.link() {
-                            raven_rt::println!(
+                            raven_rt::console_println!(
                                 "GENET-NET-LINK speed={} duplex={}",
                                 raven_genet::release::speed_mbps(speed),
                                 raven_genet::release::duplex_name(duplex)
@@ -192,7 +192,7 @@ mod program {
                     }
                     Ok(Some(LinkEvent::Down)) => LINK_UP.store(false, Ordering::Release),
                     Ok(None) => {}
-                    Err(error) => raven_rt::eprintln!("genet: link: {error:?}"),
+                    Err(error) => raven_rt::console_eprintln!("genet: link: {error:?}"),
                 }
             }
             if STARTED.load(Ordering::Acquire) {
@@ -203,7 +203,7 @@ mod program {
                     .and_then(|_| state.service.drain_tx(&mut state.region, 64).map(|_| ()))
                     .and_then(|()| state.service.write_region(&state.region));
                 if let Err(error) = result {
-                    raven_rt::eprintln!("genet: pump: {error:?}");
+                    raven_rt::console_eprintln!("genet: pump: {error:?}");
                     QUIT.store(true, Ordering::Release);
                 }
             }
@@ -446,7 +446,7 @@ mod program {
                         .feed_release(command)
                         .map_err(|_| Errno::EINVAL)?;
                     if let Some(transcript) = state.service.transcript() {
-                        raven_rt::println!("{transcript}");
+                        raven_rt::console_println!("{transcript}");
                     }
                 }
                 OpenKind::Text { .. } => return Err(Errno::EBADF.into()),

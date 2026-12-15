@@ -30,14 +30,7 @@ mod program {
         }
 
         fn write(&mut self, text: &str) {
-            let bytes = text.as_bytes();
-            let mut offset = 0usize;
-            while offset < bytes.len() {
-                match raven_rt::debug_write(bytes.get(offset..).unwrap_or(&[])) {
-                    Ok(0) | Err(_) => return,
-                    Ok(count) => offset = offset.saturating_add(count),
-                }
-            }
+            let _ = raven_rt::write_stdout(text.as_bytes());
         }
 
         fn read_command(&mut self) -> Option<char> {

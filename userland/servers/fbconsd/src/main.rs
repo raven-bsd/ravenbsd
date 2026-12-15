@@ -150,11 +150,11 @@ mod program {
         let mut server = match Server::register("fb") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("fbconsd: {}", error.description());
+                raven_rt::console_eprintln!("fbconsd: {}", error.description());
                 return 1;
             }
         };
-        raven_rt::println!("fbconsd: fb console ready");
+        raven_rt::console_println!("fbconsd: fb console ready");
         let mut handler = FbHandler::new();
         loop {
             let Some(packet) = server.poll(None) else {

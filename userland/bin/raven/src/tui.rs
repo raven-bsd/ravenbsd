@@ -88,10 +88,12 @@ impl std::io::Read for ConsoleInput {
 pub(crate) fn run<W: Write>(writer: &mut W, request: &Request) -> i32 {
     // The real console is the `tty:console` scheme; `consd` owns its line discipline. The guard
     // saves the canonical/echo settings and switches raw through the K36 protocol. A plain POSIX
-    // tty uses the termios guard instead; a non-TTY qtest keeps the canonical parser.
+    // tty, including an SSH session PTY, uses the termios guard on inherited stdin instead.
+    // `RAVEN_TUI_RAW=1` forces the console scheme; a non-TTY qtest keeps the canonical parser.
     #[cfg(target_os = "ravenbsd")]
-    let use_console =
-        std::env::var_os("RAVEN_TUI_RAW").is_some() || std::env::var_os("RAVEN_TUI").is_none();
+    let use_console = std::env::var_os("RAVEN_TUI_RAW").is_some()
+        || (std::env::var_os("RAVEN_TUI").is_none()
+            && !std::io::IsTerminal::is_terminal(&std::io::stdin()));
     #[cfg(target_os = "ravenbsd")]
     let (mut input, _termios): (Box<dyn std::io::Read>, Option<raven_tty::RawMode>) = if use_console
     {

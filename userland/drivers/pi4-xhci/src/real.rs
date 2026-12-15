@@ -13,7 +13,7 @@ use alloc::vec;
 
 use raven_abi::types::Handle;
 use raven_driver::{ConfigRegion, DmaRegion, Irq, MmioRegion};
-use raven_rt::println;
+use raven_rt::console_println;
 use raven_usb_core::descriptor::{Direction as EndpointDirection, TransferType};
 use raven_usb_core::{
     AddressPool, ControlError, ControlTransport, Enumerator, SetupPacket, UsbError,
@@ -53,16 +53,22 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         DmaRegion::new(dma_window, dma_info.bus_addr),
         Irq::new(IRQ_HANDLE),
     );
-    println!(
+    console_println!(
         "pi4-xhci: bar=0 size={} dma={} bus={:#x} vendor={:#06x} device={:#06x}",
-        bar_size, dma_size, dma_info.bus_addr, vendor, device
+        bar_size,
+        dma_size,
+        dma_info.bus_addr,
+        vendor,
+        device
     );
 
     let mut controller = Controller::new(seam).map_err(xhci_text)?;
     let capability = controller.capability();
-    println!(
+    console_println!(
         "pi4-xhci: version={:#06x} slots={} ports={}",
-        capability.hci_version, capability.max_slots, capability.max_ports
+        capability.hci_version,
+        capability.max_slots,
+        capability.max_ports
     );
     controller.init().map_err(xhci_text)?;
     let port = controller.wait_for_port(2000).map_err(xhci_text)?;
@@ -71,7 +77,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
     controller
         .address_device(slot, port, speed, 8)
         .map_err(xhci_text)?;
-    println!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
+    console_println!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
 
     let mut pool = AddressPool::new();
     let mut enumerator = Enumerator::new();
@@ -119,7 +125,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
             endpoint.interval,
         )
         .map_err(xhci_text)?;
-    println!(
+    console_println!(
         "pi4-xhci: device vendor={:#06x} product={:#06x} class={} hid={} report={} ep={:#04x}",
         descriptor.vendor_id,
         descriptor.product_id,
@@ -150,8 +156,8 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
     let mut console = [0u8; 8];
     let read = service.read_console(&mut console);
     crate::kbd::push(console.get(..read).unwrap_or(&[]));
-    println!("pi4-xhci: keyboard boot protocol ok, keys={queued} console={read}");
-    println!("pi4-xhci: real enumeration UNVERIFIED (board path)");
+    console_println!("pi4-xhci: keyboard boot protocol ok, keys={queued} console={read}");
+    console_println!("pi4-xhci: real enumeration UNVERIFIED (board path)");
     Ok(())
 }
 

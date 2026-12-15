@@ -54,7 +54,7 @@ mod program {
         match result {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("blockd: {message}");
+                raven_rt::console_eprintln!("blockd: {message}");
                 1
             }
         }
@@ -75,7 +75,7 @@ mod program {
     fn run_remote(path: &str) -> Result<(), String> {
         let mut disk = open_remote(path)?;
         let info = disk.info();
-        raven_rt::println!(
+        raven_rt::console_println!(
             "blockd: remote disk={path} sectors={} ro={}",
             info.sectors,
             info.read_only
@@ -90,7 +90,7 @@ mod program {
                 .map_err(|error| format!("gpt: {}", error_name(error)))?;
             (gpt, source.read_sectors)
         };
-        raven_rt::println!("blockd: gpt read sectors={read_sectors}");
+        raven_rt::console_println!("blockd: gpt read sectors={read_sectors}");
         let records = partition_records(&gpt)?;
         report(&gpt, &records);
         let handler = BlockHandler::new(disk, records)
@@ -112,7 +112,7 @@ mod program {
 
         fn read_sectors(&mut self, lba: u64, buffer: &mut [u8]) -> Result<(), GptError> {
             self.disk.read_sectors(lba, buffer).map_err(|error| {
-                raven_rt::eprintln!("blockd: gpt read {lba}: {}", error.description());
+                raven_rt::console_eprintln!("blockd: gpt read {lba}: {}", error.description());
                 GptError::Io
             })?;
             let count = (buffer.len() / gpt::GPT_SECTOR) as u64;
@@ -132,11 +132,14 @@ mod program {
                 Ok(disk) => return Ok(disk),
                 Err(error) => {
                     if attempts == 0 {
-                        raven_rt::println!("blockd: waiting for {path}: {}", error.description());
+                        raven_rt::console_println!(
+                            "blockd: waiting for {path}: {}",
+                            error.description()
+                        );
                     }
                     attempts = attempts.saturating_add(1);
                     if attempts.is_multiple_of(50) {
-                        raven_rt::println!(
+                        raven_rt::console_println!(
                             "blockd: still waiting for {path} after {attempts}: {}",
                             error.description()
                         );
@@ -162,9 +165,9 @@ mod program {
     }
 
     fn report(gpt: &Gpt, records: &[PartitionRecord]) {
-        raven_rt::println!("blockd: gpt ok partitions={}", records.len());
+        raven_rt::console_println!("blockd: gpt ok partitions={}", records.len());
         for partition in &gpt.partitions {
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "blockd: part {} {} {}..{}",
                 partition.index,
                 partition.name,

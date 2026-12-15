@@ -163,7 +163,7 @@ mod program {
                 Err(InputError::Io) => {
                     io_retries = io_retries.saturating_add(1);
                     if io_retries > IO_RETRY_LIMIT {
-                        raven_rt::eprintln!(
+                        raven_rt::console_eprintln!(
                             "consd: uart input: {io_retries} consecutive I/O errors; closing console"
                         );
                         CONSOLE.lock().mark_eof();
@@ -421,7 +421,7 @@ mod program {
         let mut server = match Server::register("tty") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("consd: {}", error.description());
+                raven_rt::console_eprintln!("consd: {}", error.description());
                 return 1;
             }
         };
@@ -442,11 +442,11 @@ mod program {
             }
         }
         if let Err(error) = raven_rt::thread::spawn(output_flusher, 0, READER_STACK) {
-            raven_rt::eprintln!("consd: output flusher thread: {}", error.description());
+            raven_rt::console_eprintln!("consd: output flusher thread: {}", error.description());
             return 1;
         }
         if let Err(error) = raven_rt::thread::spawn(uart_reader, 0, READER_STACK) {
-            raven_rt::eprintln!("consd: uart reader thread: {}", error.description());
+            raven_rt::console_eprintln!("consd: uart reader thread: {}", error.description());
             return 1;
         }
         // USB1 may publish kbd:console; the thread exits immediately when it is absent.

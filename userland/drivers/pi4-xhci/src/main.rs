@@ -33,7 +33,7 @@ mod program {
             return match super::fake::run() {
                 Ok(()) => 0,
                 Err(message) => {
-                    raven_rt::eprintln!("pi4-xhci: {message}");
+                    raven_rt::console_eprintln!("pi4-xhci: {message}");
                     1
                 }
             };
@@ -41,7 +41,7 @@ mod program {
         match super::real::run(args) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("pi4-xhci: {message}");
+                raven_rt::console_eprintln!("pi4-xhci: {message}");
                 1
             }
         }

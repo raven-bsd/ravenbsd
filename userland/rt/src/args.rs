@@ -30,7 +30,6 @@ pub(crate) fn set_current(args: Args) {
 }
 
 /// The current process argument view, or an empty view before `__raven_start` records it.
-#[cfg(feature = "alloc")]
 pub(crate) fn current() -> Args {
     use core::sync::atomic::Ordering;
     Args {

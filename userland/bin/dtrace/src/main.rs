@@ -5,8 +5,9 @@
 //!
 //! `-l` lists the registered probes, `-e/-d ID` enable or disable one, `-r N` prints up to `N`
 //! records, `-s` prints per-CPU ring statistics, `-c` clears the rings, `-u` lists the USDT
-//! marker sites and `-o FILE` appends every consumer line to `FILE` instead of the debug
-//! console (Illumos `dtrace -o`, `usr/src/cmd/dtrace/dtrace.c`). The host build is a stub so
+//! marker sites and `-o FILE` appends every consumer line to `FILE` instead of standard output
+//! (Illumos `dtrace -o`, `usr/src/cmd/dtrace/dtrace.c`). `--debug-console` explicitly selects
+//! the kernel debug console for boot-time debugging. The host build is a stub so
 //! `cargo test`/clippy can check the manifest.
 
 #![cfg_attr(target_os = "none", no_std)]
@@ -22,7 +23,9 @@ use alloc::vec::Vec;
 /// Where the consumer writes its records and diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Output<'a> {
-    /// The debug console (`print!`/`println!`).
+    /// Standard output (fd 1).
+    Stdout,
+    /// The kernel debug console, selected explicitly with `--debug-console`.
     Console,
     /// A file opened for append.
     File(&'a str),
@@ -42,11 +45,16 @@ pub enum OutputError {
 /// `-o FILE` and `-oFILE` are both accepted, matching the donor's `getopt` handling. A missing
 /// path is an error so the caller prints the usage line instead of silently writing nowhere.
 pub fn split_output<'a>(args: &[&'a str]) -> Result<(Output<'a>, Vec<&'a str>), OutputError> {
-    let mut output = Output::Console;
+    let mut output = Output::Stdout;
     let mut rest = Vec::new();
     let mut index = 0;
     while index < args.len() {
         let argument = args[index];
+        if argument == "--debug-console" {
+            output = Output::Console;
+            index += 1;
+            continue;
+        }
         if argument == "-o" {
             let Some(path) = args.get(index + 1) else {
                 return Err(OutputError::MissingPath);
@@ -85,8 +93,9 @@ mod program {
 
     entry!(main);
 
-    /// One consumer output sink: the debug console or an append-mode file.
+    /// One consumer output sink: standard output, the debug console or an append-mode file.
     enum Sink {
+        Stdout,
         Console,
         File(raven_rt::fs::File),
     }
@@ -94,12 +103,9 @@ mod program {
     impl Write for Sink {
         fn write_str(&mut self, text: &str) -> fmt::Result {
             match self {
+                Self::Stdout => raven_rt::write_stdout(text.as_bytes()).map_err(|_| fmt::Error),
                 Self::Console => {
-                    if raven_rt::sys::debug_write(text.as_bytes()).is_ok() {
-                        Ok(())
-                    } else {
-                        Err(fmt::Error)
-                    }
+                    raven_rt::stdio::console_write(text.as_bytes()).map_err(|_| fmt::Error)
                 }
                 Self::File(file) => write_all(file, text.as_bytes()),
             }
@@ -128,7 +134,7 @@ mod program {
 
     fn usage() {
         raven_rt::println!(
-            "usage: dtrace [-l] [-e id] [-d id] [-p pid] [-t tid] [-f] [-r count] [-s] [-c] [-u] [-o file] [-h]"
+            "usage: dtrace [-l] [-e id] [-d id] [-p pid] [-t tid] [-f] [-r count] [-s] [-c] [-u] [-o file] [--debug-console] [-h]"
         );
     }
 
@@ -145,7 +151,7 @@ mod program {
             return match capture_args::parse(&raw) {
                 Ok(Command::Capture(target, seconds)) => {
                     let mut kernel = raven_dtrace_user::capture_sys::CaptureKernel;
-                    match capture_live::capture(&mut kernel, &mut Sink::Console, target, seconds) {
+                    match capture_live::capture(&mut kernel, &mut Sink::Stdout, target, seconds) {
                         Ok(Outcome::Clean) => 0,
                         Ok(Outcome::Lossy) => 3,
                         Err(error) => {
@@ -182,6 +188,7 @@ mod program {
             return 0;
         }
         let mut sink = match output {
+            Output::Stdout => Sink::Stdout,
             Output::Console => Sink::Console,
             Output::File(path) => {
                 // `-o` creates a missing file and writes one that already exists. The

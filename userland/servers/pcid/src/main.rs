@@ -113,28 +113,28 @@ mod program {
         let acpi = match raven_rt::boot_blob(root, ACPI_BLOB) {
             Ok(handle) => handle,
             Err(error) => {
-                raven_rt::eprintln!("pcid: acpi blob: {}", error.description());
+                raven_rt::console_eprintln!("pcid: acpi blob: {}", error.description());
                 return 1;
             }
         };
         let acpi_map = match map_acpi(acpi) {
             Ok(blob) => blob,
             Err(error) => {
-                raven_rt::eprintln!("pcid: acpi map: {}", error.description());
+                raven_rt::console_eprintln!("pcid: acpi map: {}", error.description());
                 return 1;
             }
         };
         let (ecam_base, bus) = match mcfg(acpi_map) {
             Some(value) => value,
             None => {
-                raven_rt::eprintln!("pcid: MCFG missing");
+                raven_rt::console_eprintln!("pcid: MCFG missing");
                 return 1;
             }
         };
         let ecam_handle = match raven_rt::mmio_create(root, ecam_base, ECAM_BUS_BYTES, 0) {
             Ok(handle) => handle,
             Err(error) => {
-                raven_rt::eprintln!("pcid: ecam mmio: {}", error.description());
+                raven_rt::console_eprintln!("pcid: ecam mmio: {}", error.description());
                 return 1;
             }
         };
@@ -144,13 +144,13 @@ mod program {
         let ecam_write = match raven_rt::map_mmio_mut(ecam_handle, ECAM_BUS_BYTES) {
             Ok(ecam) => ecam,
             Err(error) => {
-                raven_rt::eprintln!("pcid: ecam rw map: {}", error.description());
+                raven_rt::console_eprintln!("pcid: ecam rw map: {}", error.description());
                 return 1;
             }
         };
         let (devices, sizes) = enumerate_and_size(ecam_write, bus);
         for device in &devices {
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "pcid: device {} vendor={:#06x} device={:#06x} class={:#04x} subclass={:#04x} irq_line={} irq_pin={}",
                 device.name(),
                 device.vendor,
@@ -161,11 +161,11 @@ mod program {
                 device.interrupt_pin
             );
         }
-        raven_rt::println!("pcid: devices={}", devices.len());
+        raven_rt::console_println!("pcid: devices={}", devices.len());
         let mut server = match Server::register_with(AttachKernel::default(), "pci") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("pcid: pci: {}", error.description());
+                raven_rt::console_eprintln!("pcid: pci: {}", error.description());
                 return 1;
             }
         };

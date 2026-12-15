@@ -55,9 +55,11 @@ mod program {
             };
             let result = Errno::from_ret(raw).map(|_| ());
             match result {
-                Ok(()) => raven_rt::println!("ptyd: signal pgrp={pgrp} signo={signo} ok"),
+                Ok(()) => raven_rt::console_println!("ptyd: signal pgrp={pgrp} signo={signo} ok"),
                 Err(error) => {
-                    raven_rt::println!("ptyd: signal pgrp={pgrp} signo={signo} errno={error:?}");
+                    raven_rt::console_println!(
+                        "ptyd: signal pgrp={pgrp} signo={signo} errno={error:?}"
+                    );
                 }
             }
             result
@@ -296,7 +298,7 @@ mod program {
             let (user1, _) = cpu_times();
             let wall1 = now_ns();
             let wakes1 = self.timer_wakes.load(Ordering::Acquire);
-            raven_rt::eprintln!(
+            raven_rt::console_eprintln!(
                 "ptyd: idle-window wall-ns={} user-ns={} timer-wakes={}",
                 wall1.saturating_sub(wall0),
                 user1.saturating_sub(user0),
@@ -697,13 +699,13 @@ mod program {
                 self.pairs.remove(entry.pair);
                 if self.files.is_empty() {
                     let (user, system) = cpu_times();
-                    raven_rt::eprintln!("ptyd: files=0 pairs={}", self.pairs.len());
-                    raven_rt::eprintln!(
+                    raven_rt::console_eprintln!("ptyd: files=0 pairs={}", self.pairs.len());
+                    raven_rt::console_eprintln!(
                         "ptyd: timer-wakes={}",
                         self.timer_wakes.load(Ordering::Acquire)
                     );
-                    raven_rt::eprintln!("ptyd: user-ns={user}");
-                    raven_rt::eprintln!("ptyd: system-ns={system}");
+                    raven_rt::console_eprintln!("ptyd: user-ns={user}");
+                    raven_rt::console_eprintln!("ptyd: system-ns={system}");
                 }
             }
             Ok(())
@@ -722,7 +724,7 @@ mod program {
         let mut server = match Server::register("pty") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("ptyd: {}", error.description());
+                raven_rt::console_eprintln!("ptyd: {}", error.description());
                 return 1;
             }
         };
@@ -737,14 +739,14 @@ mod program {
         if thread::spawn(timer_entry, raw, 32 * 1024).is_err() {
             // SAFETY: the spawn failed, so no thread owns `raw`.
             drop(unsafe { Box::from_raw(raw as *mut TimerArgs) });
-            raven_rt::eprintln!("ptyd: timer spawn failed");
+            raven_rt::console_eprintln!("ptyd: timer spawn failed");
             return 1;
         }
         let (user, system) = cpu_times();
-        raven_rt::eprintln!("ptyd: files=0 pairs=0");
-        raven_rt::eprintln!("ptyd: timer-wakes=0");
-        raven_rt::eprintln!("ptyd: user-ns={user}");
-        raven_rt::eprintln!("ptyd: system-ns={system}");
+        raven_rt::console_eprintln!("ptyd: files=0 pairs=0");
+        raven_rt::console_eprintln!("ptyd: timer-wakes=0");
+        raven_rt::console_eprintln!("ptyd: user-ns={user}");
+        raven_rt::console_eprintln!("ptyd: system-ns={system}");
         loop {
             if let Some(packet) = server.poll(None) {
                 let _ = server.dispatch(packet, &mut handler);

@@ -34,12 +34,12 @@ mod program {
 
     fn main(_args: raven_rt::Args) -> i32 {
         let mut last_minute = None;
-        raven_rt::println!("crond: ready spool={}", spool_dir());
+        raven_rt::console_println!("crond: ready spool={}", spool_dir());
         loop {
             let now = match raven_rt::clock_get(0) {
                 Ok(time) => time.tv_sec,
                 Err(error) => {
-                    raven_rt::eprintln!("crond: clock: {}", error.description());
+                    raven_rt::console_eprintln!("crond: clock: {}", error.description());
                     let _ = raven_rt::nanosleep(1_000_000_000);
                     continue;
                 }
@@ -60,7 +60,7 @@ mod program {
         let entries = match fs::read_dir(&path) {
             Ok(entries) => entries,
             Err(error) => {
-                raven_rt::println!("crond: spool unavailable: {}", error.description());
+                raven_rt::console_println!("crond: spool unavailable: {}", error.description());
                 return;
             }
         };
@@ -74,19 +74,19 @@ mod program {
                 Ok(data) => match String::from_utf8(data) {
                     Ok(text) => text,
                     Err(_) => {
-                        raven_rt::println!("crond: {user}: not UTF-8");
+                        raven_rt::console_println!("crond: {user}: not UTF-8");
                         continue;
                     }
                 },
                 Err(error) => {
-                    raven_rt::println!("crond: {user}: {}", error.description());
+                    raven_rt::console_println!("crond: {user}: {}", error.description());
                     continue;
                 }
             };
             let parsed = match parse(&text) {
                 Ok(parsed) => parsed,
                 Err(error) => {
-                    raven_rt::println!("crond: {user}: {error}");
+                    raven_rt::console_println!("crond: {user}: {error}");
                     continue;
                 }
             };
@@ -106,11 +106,11 @@ mod program {
     }
 
     fn run_job(user: &str, job: &Entry) {
-        raven_rt::println!("crond: start user={user} command={}", job.command);
+        raven_rt::console_println!("crond: start user={user} command={}", job.command);
         let status = spawn_command(&job.command);
         match status {
-            Ok(code) => raven_rt::println!("crond: exit user={user} status={code}"),
-            Err(error) => raven_rt::println!("crond: exit user={user} error={error}"),
+            Ok(code) => raven_rt::console_println!("crond: exit user={user} status={code}"),
+            Err(error) => raven_rt::console_println!("crond: exit user={user} error={error}"),
         }
     }
 

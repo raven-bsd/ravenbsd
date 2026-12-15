@@ -130,7 +130,7 @@ mod program {
         let mut server = match Server::register("log") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("logd: {}", error.description());
+                raven_rt::console_eprintln!("logd: {}", error.description());
                 return 1;
             }
         };

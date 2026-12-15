@@ -30,14 +30,14 @@ fn run() -> Result<(), ()> {
     let mut bytes = [0u8; EREPORT_LEN];
     mmio.encode(&mut bytes).map_err(|_| ())?;
     let decoded = Ereport::decode(&bytes).map_err(|_| ())?;
-    raven_rt::println!(
+    raven_rt::console_println!(
         "fma: ereport class={} resource={} severity=major",
         decoded.class.as_str().unwrap_or("?"),
         decoded.resource.as_str().unwrap_or("?")
     );
 
     let mut fmd = Fmd::from_policy(POLICY).map_err(|_| ())?;
-    raven_rt::println!(
+    raven_rt::console_println!(
         "fma: policy entries={} source=policy.conf",
         fmd.policy_count()
     );
@@ -45,7 +45,7 @@ fn run() -> Result<(), ()> {
     if diagnosis.action != Action::Retire || !diagnosis.accepted {
         return Err(());
     }
-    raven_rt::println!(
+    raven_rt::console_println!(
         "fma: diagnosis case={} action=retire resource={}",
         diagnosis.case,
         diagnosis.resource.as_str().unwrap_or("?")
@@ -61,7 +61,7 @@ fn run() -> Result<(), ()> {
     if diagnosis.action != Action::Degrade {
         return Err(());
     }
-    raven_rt::println!(
+    raven_rt::console_println!(
         "fma: diagnosis case={} action=degrade resource={}",
         diagnosis.case,
         diagnosis.resource.as_str().unwrap_or("?")
@@ -78,7 +78,7 @@ fn run() -> Result<(), ()> {
     for _ in 0..2 {
         ring.pop().map_err(|_| ())?;
     }
-    raven_rt::println!("fma: ring full=rejected depth={} restarted=yes", ring.len());
+    raven_rt::console_println!("fma: ring full=rejected depth={} restarted=yes", ring.len());
 
     let mut rejects = 0;
     let mutations: [fn(&mut [u8; EREPORT_LEN]); 5] = [
@@ -102,19 +102,19 @@ fn run() -> Result<(), ()> {
         return Err(());
     }
     let _ = fmd.reject(200);
-    raven_rt::println!("fma: malformed rejected count={rejects}");
+    raven_rt::console_println!("fma: malformed rejected count={rejects}");
 
     let mut restarted = Fmd::from_policy(POLICY).map_err(|_| ())?;
     let replay = restarted.diagnose(&decoded, 300);
     if replay.action != Action::Retire || replay.case != 1 {
         return Err(());
     }
-    raven_rt::println!(
+    raven_rt::console_println!(
         "fma: restart action=retire case={} audits={}",
         replay.case,
         restarted.audit_count()
     );
-    raven_rt::println!("fma: done");
+    raven_rt::console_println!("fma: done");
     Ok(())
 }
 
@@ -122,7 +122,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     match run() {
         Ok(()) => 0,
         Err(()) => {
-            raven_rt::println!("fma: fail");
+            raven_rt::console_println!("fma: fail");
             1
         }
     }

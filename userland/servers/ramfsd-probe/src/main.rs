@@ -36,11 +36,11 @@ mod program {
     fn main(_args: raven_rt::Args) -> i32 {
         match run() {
             Ok(()) => {
-                raven_rt::println!("ramfsd: probe ok");
+                raven_rt::console_println!("ramfsd: probe ok");
                 0
             }
             Err(message) => {
-                raven_rt::eprintln!("ramfsd: {}", message);
+                raven_rt::console_eprintln!("ramfsd: {}", message);
                 1
             }
         }

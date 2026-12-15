@@ -30,11 +30,11 @@ mod program {
     fn main(_args: raven_rt::Args) -> i32 {
         match run() {
             Ok(()) => {
-                raven_rt::println!("initfsd: probe ok");
+                raven_rt::console_println!("initfsd: probe ok");
                 0
             }
             Err(message) => {
-                raven_rt::eprintln!("initfsd: {}", message);
+                raven_rt::console_eprintln!("initfsd: {}", message);
                 1
             }
         }

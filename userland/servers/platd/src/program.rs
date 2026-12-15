@@ -10,8 +10,8 @@ use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_plat::{FakePlatform, Platform};
 use raven_platd::resources;
+use raven_rt::console_println;
 use raven_rt::entry;
-use raven_rt::println;
 use raven_scheme::Server;
 
 use crate::handler::PlatHandler;
@@ -29,7 +29,7 @@ fn main(args: raven_rt::Args) -> i32 {
         match hardware_backend(&args) {
             Ok(platform) => Box::new(platform),
             Err(error) => {
-                println!(
+                console_println!(
                     "platd: hardware backend unavailable: {}",
                     error.description()
                 );
@@ -40,11 +40,11 @@ fn main(args: raven_rt::Args) -> i32 {
     let mut server = match Server::register("plat") {
         Ok(server) => server,
         Err(error) => {
-            println!("platd: {}", error.description());
+            console_println!("platd: {}", error.description());
             return 1;
         }
     };
-    println!(
+    console_println!(
         "platd: ready backend={}",
         if fake { "fake" } else { "hardware" }
     );
@@ -55,7 +55,7 @@ fn main(args: raven_rt::Args) -> i32 {
 fn hardware_backend(args: &raven_rt::Args) -> Result<PiPlatform, Errno> {
     let args: Vec<&str> = args.iter().collect();
     let resources = resources::parse(&args).map_err(|error| {
-        println!("platd: resource plan: {error}");
+        console_println!("platd: resource plan: {error}");
         Errno::EINVAL
     })?;
     let mailbox = map_mmio(resources.mailbox.handle, resources.mailbox.len)?;

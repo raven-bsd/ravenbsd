@@ -107,7 +107,7 @@ pub fn run() -> i32 {
     let image = match raven_rt::map_initfs() {
         Ok(image) => image,
         Err(error) => {
-            raven_rt::println!("svcd: initfs: {}", error.description());
+            raven_rt::console_println!("svcd: initfs: {}", error.description());
             return 1;
         }
     };
@@ -121,12 +121,12 @@ pub fn run() -> i32 {
     let initfs = match Initfs::parse(image) {
         Ok(initfs) => initfs,
         Err(error) => {
-            raven_rt::println!("svcd: initfs: {:?}", error);
+            raven_rt::console_println!("svcd: initfs: {:?}", error);
             return 1;
         }
     };
     if INITFS.lock().is_some() {
-        raven_rt::println!("svcd: initfs: already mapped");
+        raven_rt::console_println!("svcd: initfs: already mapped");
         return 1;
     }
     *INITFS.lock() = Some(initfs);
@@ -139,13 +139,13 @@ pub fn run() -> i32 {
         }
         manifest_files += 1;
         let Ok(text) = core::str::from_utf8(entry.data) else {
-            raven_rt::println!("svcd: {}: not UTF-8", display_path(entry.path));
+            raven_rt::console_println!("svcd: {}: not UTF-8", display_path(entry.path));
             continue;
         };
         match Manifest::parse(text) {
             Ok(manifest) => services.push(manifest),
             Err(error) => {
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "svcd: {}: {}",
                     display_path(entry.path),
                     describe_parse_error(&error)
@@ -157,24 +157,24 @@ pub fn run() -> i32 {
         return crate::legacy::run();
     }
     if services.is_empty() {
-        raven_rt::println!("svcd: no valid service manifests");
+        raven_rt::console_println!("svcd: no valid service manifests");
         return 1;
     }
 
     if let Some(entry) = initfs.get("/etc/rc.conf") {
         let Ok(text) = core::str::from_utf8(entry.data) else {
-            raven_rt::println!("svcd: /etc/rc.conf: not UTF-8");
+            raven_rt::console_println!("svcd: /etc/rc.conf: not UTF-8");
             return 1;
         };
         let overrides = match parse_overrides(text) {
             Ok(overrides) => overrides,
             Err(error) => {
-                raven_rt::println!("svcd: /etc/rc.conf: {}", describe_parse_error(&error));
+                raven_rt::console_println!("svcd: /etc/rc.conf: {}", describe_parse_error(&error));
                 return 1;
             }
         };
         if let Err(UnknownService { service }) = apply_overrides(&mut services, &overrides) {
-            raven_rt::println!("svcd: /etc/rc.conf: unknown service {}", service);
+            raven_rt::console_println!("svcd: /etc/rc.conf: unknown service {}", service);
             return 1;
         }
     }
@@ -183,7 +183,7 @@ pub fn run() -> i32 {
     let supervisor = match Supervisor::new(services) {
         Ok(supervisor) => supervisor,
         Err(error) => {
-            raven_rt::println!("svcd: {}", describe_graph_error(&error));
+            raven_rt::console_println!("svcd: {}", describe_graph_error(&error));
             return 1;
         }
     };
@@ -208,7 +208,7 @@ pub fn run() -> i32 {
         root_exec,
     }));
     if CORE.lock().is_some() {
-        raven_rt::println!("svcd: core already initialised");
+        raven_rt::console_println!("svcd: core already initialised");
         return 1;
     }
     *CORE.lock() = Some(Arc::clone(&core));
@@ -218,21 +218,21 @@ pub fn run() -> i32 {
             *SERVER.lock() = Some(server);
         }
         Err(error) => {
-            raven_rt::println!("svcd: svc: {}", error.description());
+            raven_rt::console_println!("svcd: svc: {}", error.description());
             return 1;
         }
     }
     match raven_rt::thread::spawn(crate::svc::thread, 0, 96 * 1024) {
         Ok(_thread) => {}
         Err(_) => {
-            raven_rt::println!("svcd: svc: cannot create the server thread");
+            raven_rt::console_println!("svcd: svc: cannot create the server thread");
             return 1;
         }
     }
     match raven_rt::thread::spawn(reap_orphans, 0, REAPER_STACK) {
         Ok(_thread) => {}
         Err(_) => {
-            raven_rt::println!("svcd: reaper: cannot create the thread");
+            raven_rt::console_println!("svcd: reaper: cannot create the thread");
         }
     }
 
@@ -241,7 +241,7 @@ pub fn run() -> i32 {
         let selected = bootstrap_selection(core.lock().supervisor.services(), pivot_requested());
         {
             let guard = core.lock();
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "svcd: bootstrap plan: {}",
                 plan_text(&guard.supervisor, Some(&selected))
             );
@@ -255,7 +255,7 @@ pub fn run() -> i32 {
                     core.lock().health = read_health_at("");
                 }
                 Err(reason) => {
-                    raven_rt::println!("svcd: root pivot: {reason}; staying on the initfs");
+                    raven_rt::console_println!("svcd: root pivot: {reason}; staying on the initfs");
                 }
             }
         } else {
@@ -264,7 +264,7 @@ pub fn run() -> i32 {
                     core.lock().health = read_health_at("/root");
                 }
                 Err(reason) => {
-                    raven_rt::println!("svcd: root: {reason}; starting the initfs plan");
+                    raven_rt::console_println!("svcd: root: {reason}; starting the initfs plan");
                 }
             }
         }
@@ -306,26 +306,26 @@ pub fn run() -> i32 {
             )
         };
         if all_up_first && !console_quiet() {
-            raven_rt::println!("svcd: all services up");
+            raven_rt::console_println!("svcd: all services up");
         }
         if health_due {
             if !console_quiet() {
-                raven_rt::println!("svcd: required services ready");
+                raven_rt::console_println!("svcd: required services ready");
             }
             if let Some(health) = core.lock().health {
                 match crate::health::mark(health) {
                     Ok(()) => {
                         if !console_quiet() {
-                            raven_rt::println!("svcd: health marker written");
+                            raven_rt::console_println!("svcd: health marker written");
                         }
                     }
-                    Err(error) => raven_rt::eprintln!("svcd: health marker: {error}"),
+                    Err(error) => raven_rt::console_eprintln!("svcd: health marker: {error}"),
                 }
             }
         }
         if exit_when_settled && settled {
             if !console_quiet() {
-                raven_rt::println!("svcd: settled");
+                raven_rt::console_println!("svcd: settled");
             }
             return settled_code;
         }
@@ -603,7 +603,7 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         print_boot_report(core, index);
         // Keep the lifecycle line the release cases anchor, but print it before the banner so the
         // prompt remains the final console line.
-        raven_rt::println!("svcd: getty up");
+        raven_rt::console_println!("svcd: getty up");
         core.lock().all_up_printed = true;
         let generation = { core.lock().supervisor.start(index, now_ms()) };
         if let Some(generation) = generation {
@@ -678,20 +678,20 @@ fn print_boot_report(core: &Arc<Mutex<Core>>, skip: usize) {
         }
         (up, unavailable, failed, rows)
     };
-    raven_rt::print!(
+    raven_rt::console_print!(
         "{}",
         crate::bootscreen::render(boot_arch(), &rows, boot_color())
     );
     if unavailable > 0 {
         if failed > 0 {
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "svcd: boot report: {up} up, {unavailable} unavailable, {failed} failed"
             );
         } else {
-            raven_rt::println!("svcd: boot report: {up} up, {unavailable} unavailable");
+            raven_rt::console_println!("svcd: boot report: {up} up, {unavailable} unavailable");
         }
     } else if failed > 0 {
-        raven_rt::println!("svcd: boot report: {up} up, {failed} failed");
+        raven_rt::console_println!("svcd: boot report: {up} up, {failed} failed");
     }
     let (health_due, health) = {
         let mut guard = core.lock();
@@ -703,11 +703,11 @@ fn print_boot_report(core: &Arc<Mutex<Core>>, skip: usize) {
         (due, guard.health)
     };
     if health_due {
-        raven_rt::println!("svcd: required services ready");
+        raven_rt::console_println!("svcd: required services ready");
         if let Some(health) = health {
             match crate::health::mark(health) {
-                Ok(()) => raven_rt::println!("svcd: health marker written"),
-                Err(error) => raven_rt::eprintln!("svcd: health marker: {error}"),
+                Ok(()) => raven_rt::console_println!("svcd: health marker written"),
+                Err(error) => raven_rt::console_eprintln!("svcd: health marker: {error}"),
             }
         }
     }
@@ -819,7 +819,7 @@ fn activate_root(core: &Arc<Mutex<Core>>) -> Result<(), String> {
         }
         raven_rt::fs::mount("/root", "ufs:")
             .map_err(|error| alloc::format!("/root mount failed: {}", error.description()))?;
-        raven_rt::println!("svcd: root mounted at /root");
+        raven_rt::console_println!("svcd: root mounted at /root");
         return Err(alloc::format!(
             "/root: no UFS service set ({})",
             error.description()
@@ -827,12 +827,12 @@ fn activate_root(core: &Arc<Mutex<Core>>) -> Result<(), String> {
     }
     raven_rt::fs::mount("/root", "ufs:")
         .map_err(|error| alloc::format!("/root mount failed: {}", error.description()))?;
-    raven_rt::println!("svcd: root mounted at /root");
+    raven_rt::console_println!("svcd: root mounted at /root");
     let result = activate_mounted_root(core, "/root");
     if result.is_err()
         && let Err(error) = raven_rt::fs::umount("/root")
     {
-        raven_rt::println!(
+        raven_rt::console_println!(
             "svcd: /root: cannot unmount after a failed activation: {}",
             error.description()
         );
@@ -863,11 +863,11 @@ fn activate_pivot_root(core: &Arc<Mutex<Core>>) -> Result<(), String> {
     raven_rt::fs::mount("/", "ufs:")
         .map_err(|error| alloc::format!("/ pivot mount failed: {}", error.description()))?;
     ROOT_PIVOTED.store(true, Ordering::Release);
-    raven_rt::println!("svcd: root pivoted to UFS at /");
+    raven_rt::console_println!("svcd: root pivoted to UFS at /");
     let result = activate_mounted_root(core, "");
     if result.is_err() {
         if let Err(error) = raven_rt::fs::mount("/", "initfs:") {
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "svcd: /: cannot restore the initfs root: {}",
                 error.description()
             );
@@ -899,8 +899,8 @@ fn activate_mounted_root(core: &Arc<Mutex<Core>>, root: &str) -> Result<(), Stri
             guard.root_exec[index] = true;
         }
     }
-    raven_rt::println!("svcd: root services={} added={}", root_count, added);
-    raven_rt::println!("svcd: service plan: {}", plan_text(&guard.supervisor, None));
+    raven_rt::console_println!("svcd: root services={} added={}", root_count, added);
+    raven_rt::console_println!("svcd: service plan: {}", plan_text(&guard.supervisor, None));
     Ok(())
 }
 
@@ -922,7 +922,7 @@ fn read_services_at(root: &str) -> Result<Vec<Manifest>, String> {
         let text = core::str::from_utf8(&data).map_err(|_| alloc::format!("{path}: not UTF-8"))?;
         match Manifest::parse(text) {
             Ok(manifest) => services.push(manifest),
-            Err(error) => raven_rt::println!(
+            Err(error) => raven_rt::console_println!(
                 "svcd: {root}/etc/services.d/{name}: {}",
                 describe_parse_error(&error)
             ),
@@ -956,7 +956,7 @@ fn read_health_at(root: &str) -> Option<Health> {
         Ok(bytes) => parse_health_bytes(&alloc::format!("{root}/etc/boot-health"), &bytes),
         Err(Errno::ENOENT) => None,
         Err(error) => {
-            raven_rt::println!("svcd: /root/etc/boot-health: {}", error.description());
+            raven_rt::console_println!("svcd: /root/etc/boot-health: {}", error.description());
             None
         }
     }
@@ -970,13 +970,13 @@ fn read_initfs_health(initfs: &Initfs<'_>) -> Option<Health> {
 
 fn parse_health_bytes(path: &str, bytes: &[u8]) -> Option<Health> {
     let Ok(text) = core::str::from_utf8(bytes) else {
-        raven_rt::println!("svcd: {path}: not UTF-8");
+        raven_rt::console_println!("svcd: {path}: not UTF-8");
         return None;
     };
     match crate::health::parse(text) {
         Some(health) => Some(health),
         None => {
-            raven_rt::println!("svcd: {path}: malformed health record");
+            raven_rt::console_println!("svcd: {path}: malformed health record");
             None
         }
     }
@@ -1052,24 +1052,24 @@ pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
                     if service.name == "getty" {
                         continue;
                     }
-                    raven_rt::println!("svcd: {} up", service.name);
+                    raven_rt::console_println!("svcd: {} up", service.name);
                     emit_ready_timing(&guard, *index, "ready_at");
                 }
             }
             Notice::Failed(index, reason) => {
                 if let Some(service) = guard.supervisor.services().get(*index) {
-                    raven_rt::println!("svcd: {} failed: {}", service.name, reason);
+                    raven_rt::console_println!("svcd: {} failed: {}", service.name, reason);
                     emit_ready_timing(&guard, *index, "finished_at");
                 }
             }
             Notice::CrashLoop(index) => {
                 if let Some(service) = guard.supervisor.services().get(*index) {
-                    raven_rt::println!("svcd: {} crash loop, giving up", service.name);
+                    raven_rt::console_println!("svcd: {} crash loop, giving up", service.name);
                 }
             }
             Notice::Unavailable(index, reason) => {
                 if let Some(service) = guard.supervisor.services().get(*index) {
-                    raven_rt::println!("svcd: {} unavailable: {}", service.name, reason);
+                    raven_rt::console_println!("svcd: {} unavailable: {}", service.name, reason);
                     emit_ready_timing(&guard, *index, "finished_at");
                 }
             }
@@ -1098,7 +1098,7 @@ fn emit_ready_timing(guard: &Core, index: usize, finish_label: &str) {
     if timing.spawned_ms.is_none() {
         return;
     }
-    raven_rt::println!(
+    raven_rt::console_println!(
         "{}",
         crate::state::format_ready_timing(&service.name, &timing, finish_label)
     );
@@ -1157,7 +1157,7 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         {
             Ok(child) => return Ok(child),
             Err(SpawnError::FileNotFound) => {
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "svcd: {}: {} not found, using initfs {}",
                     manifest.name,
                     path,
@@ -1371,12 +1371,12 @@ fn read_config(initfs: &Initfs<'_>) -> Config {
         return Config::default();
     };
     let Ok(text) = core::str::from_utf8(entry.data) else {
-        raven_rt::println!("svcd: /etc/svcd.conf: not UTF-8");
+        raven_rt::console_println!("svcd: /etc/svcd.conf: not UTF-8");
         return Config::default();
     };
     let (config, warnings) = config::parse(text);
     for warning in warnings {
-        raven_rt::println!("svcd: /etc/svcd.conf: {}", warning);
+        raven_rt::console_println!("svcd: /etc/svcd.conf: {}", warning);
     }
     config
 }

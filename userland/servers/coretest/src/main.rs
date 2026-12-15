@@ -31,11 +31,11 @@ mod program {
     fn main(_args: raven_rt::Args) -> i32 {
         match run() {
             Ok(()) => {
-                raven_rt::println!("coretest: ok");
+                raven_rt::console_println!("coretest: ok");
                 0
             }
             Err(message) => {
-                raven_rt::eprintln!("coretest: {}", message);
+                raven_rt::console_eprintln!("coretest: {}", message);
                 1
             }
         }

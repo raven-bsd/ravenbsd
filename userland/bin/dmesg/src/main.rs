@@ -41,10 +41,13 @@ mod program {
             }
         };
         match action {
-            Action::Print => {
-                let _ = raven_rt::sys::debug_write(&data);
-                0
-            }
+            Action::Print => match raven_rt::write_stdout(&data) {
+                Ok(()) => 0,
+                Err(error) => {
+                    raven_rt::eprintln!("{TOOL}: write: {}", error.description());
+                    1
+                }
+            },
             Action::Selftest => {
                 // An empty ring is a valid early-boot state; the check is that the real log:
                 // server opened and returned a well-formed read (which it did above).

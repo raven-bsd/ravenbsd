@@ -54,7 +54,7 @@ mod program {
         match run(mode, action) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::eprintln!("devd: {message}");
+                raven_rt::console_eprintln!("devd: {message}");
                 1
             }
         }
@@ -70,10 +70,10 @@ mod program {
         let client = Client::new();
         let drivers = load_drivers(&initfs)?;
         let devices = devices(&client)?;
-        raven_rt::println!("devd: devices={}", devices.len());
+        raven_rt::console_println!("devd: devices={}", devices.len());
         let matched = match_drivers(&devices, &drivers);
         if matched.is_empty() {
-            raven_rt::println!("devd: no matching driver");
+            raven_rt::console_println!("devd: no matching driver");
             if test {
                 return Ok(());
             }
@@ -81,7 +81,7 @@ mod program {
         }
         for entry in &matched {
             let device = &entry.device;
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "devd: matched {} vendor={:#06x} device={:#06x} irq_line={} irq_pin={}",
                 device.name(),
                 device.vendor,
@@ -129,14 +129,19 @@ mod program {
             let code = match launch_driver(client, initfs, &entry.device, driver) {
                 Ok(code) => code,
                 Err(error) => {
-                    raven_rt::println!("devd: driver {} failed: {error}", driver.name);
+                    raven_rt::console_println!("devd: driver {} failed: {error}", driver.name);
                     return Err(error);
                 }
             };
             cycle = cycle.saturating_add(1);
-            raven_rt::println!("devd: driver {} cycle {} exit={}", driver.name, cycle, code);
+            raven_rt::console_println!(
+                "devd: driver {} cycle {} exit={}",
+                driver.name,
+                cycle,
+                code
+            );
         }
-        raven_rt::println!("devd: driver {} cycles={}", driver.name, cycles);
+        raven_rt::console_println!("devd: driver {} cycles={}", driver.name, cycles);
         Ok(())
     }
 
@@ -160,7 +165,10 @@ mod program {
                 Err(error) => {
                     // Report every matched function before failing the boot, so a broken entry
                     // does not hide the launch state of the drivers after it.
-                    raven_rt::println!("devd: driver {} launch failed: {error}", entry.driver.name);
+                    raven_rt::console_println!(
+                        "devd: driver {} launch failed: {error}",
+                        entry.driver.name
+                    );
                     failures.push(alloc::format!("{}: {error}", entry.driver.name));
                 }
             }
@@ -182,7 +190,7 @@ mod program {
                 }
                 return Err(alloc::format!("{name} wait: {error:?}"));
             }
-            raven_rt::println!("devd: driver {name} exit={code}");
+            raven_rt::console_println!("devd: driver {name} exit={code}");
             if code != 0 {
                 for (_, child) in remaining {
                     abort_child(child);
@@ -217,13 +225,13 @@ mod program {
         };
         let devices =
             dtb::parse(entry.data).map_err(|error| alloc::format!("{DTB_PATH}: {error}"))?;
-        raven_rt::println!("devd: dtb devices={}", devices.len());
+        raven_rt::console_println!("devd: dtb devices={}", devices.len());
         for device in &devices {
             let reg = device.first_reg().map_or_else(
                 || "none".to_string(),
                 |reg| alloc::format!("{:#x}+{:#x}", reg.base, reg.size),
             );
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "devd: dtb device {} compatible={} reg={} dma={} irq={}",
                 device.path,
                 device.compatible().unwrap_or("none"),
@@ -235,7 +243,7 @@ mod program {
         let matched = virtio_mmio::match_drivers(&devices, &drivers, probe_virtio_mmio)
             .map_err(|error| alloc::format!("/etc/drivers.toml: {error}"))?;
         for (device, driver) in &matched {
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "devd: dtb driver {} compatible={} device={}",
                 driver.name,
                 driver.compatible.as_deref().unwrap_or("none"),
@@ -265,7 +273,7 @@ mod program {
                 }
             }
         }
-        raven_rt::println!("devd: dtb matched={}", matched.len());
+        raven_rt::console_println!("devd: dtb matched={}", matched.len());
         Ok(())
     }
 
@@ -351,7 +359,7 @@ mod program {
         argv.extend(tokens.iter().map(String::as_str));
         if let (Some(bar), Some(reg)) = (plan.bars.first(), plan.regs.first()) {
             if plan.bars.len() == 1 {
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "devd: dtb launch {} bar={} size={:#x} dma={} irq={}",
                     driver.name,
                     bar,
@@ -360,7 +368,7 @@ mod program {
                     irq_line
                 );
             } else {
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "devd: dtb launch {} bars={} bar={} size={:#x} dma={} irq={}",
                     driver.name,
                     plan.bars.len(),
@@ -402,7 +410,7 @@ mod program {
         let waited = RtSys.proc_wait(child.child, &mut code);
         let _ = raven_rt::handle_close(child.child);
         waited.map_err(|error| alloc::format!("{} wait: {error:?}", child.name))?;
-        raven_rt::println!("devd: dtb launch {} exit={}", child.name, code);
+        raven_rt::console_println!("devd: dtb launch {} exit={}", child.name, code);
         if code != 0 {
             return Err(alloc::format!("{} exited {code}", child.name));
         }
@@ -441,14 +449,16 @@ mod program {
         };
         let _ = raven_rt::handle_close(handle);
         match &identity {
-            Some(identity) => raven_rt::println!(
+            Some(identity) => raven_rt::console_println!(
                 "devd: dtb virtio-mmio {} magic={:#010x} version={} device={}",
                 device.path,
                 identity.magic,
                 identity.version,
                 identity.device_id
             ),
-            None => raven_rt::println!("devd: dtb virtio-mmio {} probe failed", device.path),
+            None => {
+                raven_rt::console_println!("devd: dtb virtio-mmio {} probe failed", device.path)
+            }
         }
         identity
     }
@@ -599,7 +609,7 @@ mod program {
         }
         let _ = open_resource(client, &name, &alloc::format!("bar{}", options.bar), opened)?;
         let config = open_resource(client, &name, "config", opened)?;
-        raven_rt::println!(
+        raven_rt::console_println!(
             "devd: driver {} bar={} size={}",
             driver.name,
             options.bar,
@@ -615,7 +625,7 @@ mod program {
             let handle = open_resource(client, &name, "dma", opened)?;
             let info = raven_rt::dma_info(handle)
                 .map_err(|error| format!("dma info: {}", error.description()))?;
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "devd: driver {} dma bus={:#x} len={}",
                 driver.name,
                 info.bus_addr,
@@ -631,7 +641,7 @@ mod program {
             match raven_rt::map_mmio_mut(config, platform::PLATFORM_PAGE_SIZE) {
                 Ok(view) => match msix_capability(view) {
                     Some(capability) => {
-                        raven_rt::println!(
+                        raven_rt::console_println!(
                             "devd: driver {} msix capability table_bar={} table={:#x} entries={}",
                             driver.name,
                             capability.table_bar,
@@ -641,10 +651,13 @@ mod program {
                         msix = Some(capability);
                     }
                     None => {
-                        raven_rt::println!("devd: driver {} msix capability absent", driver.name)
+                        raven_rt::console_println!(
+                            "devd: driver {} msix capability absent",
+                            driver.name
+                        )
                     }
                 },
-                Err(error) => raven_rt::println!(
+                Err(error) => raven_rt::console_println!(
                     "devd: driver {} msix config map: {}",
                     driver.name,
                     error.description()
@@ -660,13 +673,13 @@ mod program {
                 let table_fits = table_kind == "memory"
                     && capability.table_offset.saturating_add(32) <= table_bar_size;
                 if capability.table_size < 2 {
-                    raven_rt::println!(
+                    raven_rt::console_println!(
                         "devd: driver {} msix has {} entries; need 2",
                         driver.name,
                         capability.table_size
                     );
                 } else if !table_fits {
-                    raven_rt::println!(
+                    raven_rt::console_println!(
                         "devd: driver {} msix table bar{} is {} size {}; table at {:#x} does not fit",
                         driver.name,
                         table_bar,
@@ -702,7 +715,7 @@ mod program {
                                         "msix_table={}",
                                         capability.table_offset
                                     ));
-                                    raven_rt::println!(
+                                    raven_rt::console_println!(
                                         "devd: driver {} msix vector={} table={:#x} bar={}",
                                         driver.name,
                                         info.vector,
@@ -713,7 +726,7 @@ mod program {
                                 }
                                 Err(error) => {
                                     let _ = raven_rt::handle_close(table_handle);
-                                    raven_rt::println!(
+                                    raven_rt::console_println!(
                                         "devd: driver {} msix unavailable: {}; using legacy irq",
                                         driver.name,
                                         error.description()
@@ -721,7 +734,7 @@ mod program {
                                 }
                             }
                         }
-                        Err(error) => raven_rt::println!(
+                        Err(error) => raven_rt::console_println!(
                             "devd: driver {} msix table open: {error}",
                             driver.name
                         ),
@@ -730,7 +743,7 @@ mod program {
             }
             if !msix_done {
                 let _ = open_resource(client, &name, "irq", opened)?;
-                raven_rt::println!(
+                raven_rt::console_println!(
                     "devd: driver {} irq line={}",
                     driver.name,
                     device.interrupt_line
@@ -1109,19 +1122,19 @@ mod program {
         let mapped = match raven_rt::map_mmio(handle, 4096) {
             Ok(mapped) => mapped,
             Err(error) => {
-                raven_rt::eprintln!("devd: dummy map: {}", error.description());
+                raven_rt::console_eprintln!("devd: dummy map: {}", error.description());
                 return 1;
             }
         };
         let _ = mapped.first();
         match raven_rt::mmio_create(handle, 0, 4096, 0) {
-            Err(Errno::EPERM) => raven_rt::println!("devd: dummy rights ok"),
+            Err(Errno::EPERM) => raven_rt::console_println!("devd: dummy rights ok"),
             other => {
-                raven_rt::eprintln!("devd: dummy rights {other:?}");
+                raven_rt::console_eprintln!("devd: dummy rights {other:?}");
                 return 1;
             }
         }
-        raven_rt::println!("devd: dummy running");
+        raven_rt::console_println!("devd: dummy running");
         0
     }
 }

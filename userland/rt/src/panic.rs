@@ -16,7 +16,7 @@ fn panic_handler(info: &PanicInfo<'_>) -> ! {
         Some(location) => (location.file(), location.line(), location.column()),
         None => ("<unknown>", 0, 0),
     };
-    write_formatted(
+    let _ = write_formatted(
         core::format_args!(
             "panic: {} at {}:{}:{}\n",
             info.message(),
@@ -24,7 +24,7 @@ fn panic_handler(info: &PanicInfo<'_>) -> ! {
             line,
             column
         ),
-        &mut |bytes| crate::sys::debug_write(bytes),
+        &mut |bytes| crate::stdio::write_stderr(bytes).map(|()| bytes.len()),
     );
     crate::sys::exit(101)
 }

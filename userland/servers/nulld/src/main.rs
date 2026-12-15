@@ -59,7 +59,7 @@ mod program {
         let mut server = match Server::register("null") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("nulld: {}", error.description());
+                raven_rt::console_eprintln!("nulld: {}", error.description());
                 return 1;
             }
         };

@@ -68,14 +68,16 @@ mod program {
         let config = match parse_config(&args) {
             Ok(config) => config,
             Err(()) => {
-                raven_rt::eprintln!("ramfsd: usage: ramfsd [--scheme NAME] [--root-mode OCTAL]");
+                raven_rt::console_eprintln!(
+                    "ramfsd: usage: ramfsd [--scheme NAME] [--root-mode OCTAL]"
+                );
                 return 2;
             }
         };
         let mut server = match Server::register(config.scheme) {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("ramfsd: {}", error.description());
+                raven_rt::console_eprintln!("ramfsd: {}", error.description());
                 return 1;
             }
         };
@@ -84,7 +86,7 @@ mod program {
         let fifo = match crate::fifo::RealFifo::new() {
             Ok(fifo) => fifo,
             Err(error) => {
-                raven_rt::eprintln!("ramfsd: fifo: {}", error.description());
+                raven_rt::console_eprintln!("ramfsd: fifo: {}", error.description());
                 return 1;
             }
         };
@@ -92,7 +94,7 @@ mod program {
         let ctl = match raven_scheme::provider::register(server.provider_handle(), false) {
             Ok(ctl) => ctl,
             Err(error) => {
-                raven_rt::eprintln!("ramfsd: provider register: {}", error.description());
+                raven_rt::console_eprintln!("ramfsd: provider register: {}", error.description());
                 return 1;
             }
         };

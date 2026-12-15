@@ -568,13 +568,16 @@ mod program {
         if let Some(value) = args.env_get("INITFS_HANDLE")
             && value != "1"
         {
-            raven_rt::eprintln!("initfsd: INITFS_HANDLE must be 1, got {value}");
+            raven_rt::console_eprintln!("initfsd: INITFS_HANDLE must be 1, got {value}");
             return 1;
         }
         let initfs = match raven_rt::sys::map_initfs_metadata() {
             Ok(initfs) => initfs,
             Err(error) => {
-                raven_rt::eprintln!("initfsd: initfs metadata map: {}", error.description());
+                raven_rt::console_eprintln!(
+                    "initfsd: initfs metadata map: {}",
+                    error.description()
+                );
                 return 1;
             }
         };
@@ -591,14 +594,14 @@ mod program {
         let model = match Model::new(&entries) {
             Ok(model) => model,
             Err(_) => {
-                raven_rt::eprintln!("initfsd: cannot build the path tree");
+                raven_rt::console_eprintln!("initfsd: cannot build the path tree");
                 return 1;
             }
         };
         let mut server = match Server::register("initfs") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("initfsd: {}", error.description());
+                raven_rt::console_eprintln!("initfsd: {}", error.description());
                 return 1;
             }
         };
@@ -606,7 +609,7 @@ mod program {
         let ctl = match raven_scheme::provider::register(server.provider_handle(), true) {
             Ok(ctl) => ctl,
             Err(error) => {
-                raven_rt::eprintln!("initfsd: provider register: {}", error.description());
+                raven_rt::console_eprintln!("initfsd: provider register: {}", error.description());
                 return 1;
             }
         };

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Stack-buffered printing over `debug_write`.
+//! Stack-buffered printing to standard streams and the explicit debug console.
+//!
+//! `print!`/`println!` write standard output (fd 1) and `eprint!`/`eprintln!` write standard error
+//! (fd 2). The `console_print!` family writes the kernel debug console for early boot and service
+//! diagnostics; normal user programs must not use it for their results.
 
 use core::fmt;
 
@@ -13,25 +17,49 @@ const BUFFER_SIZE: usize = 256;
 pub(crate) fn write_formatted(
     args: fmt::Arguments<'_>,
     emit: &mut dyn FnMut(&[u8]) -> Result<usize, Errno>,
-) {
+) -> Result<(), Errno> {
     let mut writer = Writer {
         buffer: [0u8; BUFFER_SIZE],
         len: 0,
         emit,
+        error: None,
     };
     let _ = fmt::write(&mut writer, args);
     writer.flush();
+    match writer.error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
-/// The runtime's internal print entry point used by the macros.
+/// The runtime's standard-output entry point used by `print!` and `println!`.
 pub fn _print(args: fmt::Arguments<'_>) {
-    write_formatted(args, &mut |bytes| crate::sys::debug_write(bytes));
+    if let Err(error) = write_formatted(args, &mut |bytes| {
+        crate::stdio::write_stdout(bytes).map(|()| bytes.len())
+    }) {
+        panic!("failed printing to stdout: {}", error.description());
+    }
+}
+
+/// The runtime's standard-error entry point used by `eprint!` and `eprintln!`.
+pub fn _eprint(args: fmt::Arguments<'_>) {
+    let _ = write_formatted(args, &mut |bytes| {
+        crate::stdio::write_stderr(bytes).map(|()| bytes.len())
+    });
+}
+
+/// The explicit debug-console entry point used by `console_print!` and `console_println!`.
+pub fn _console_print(args: fmt::Arguments<'_>) {
+    let _ = write_formatted(args, &mut |bytes| {
+        crate::stdio::console_write(bytes).map(|()| bytes.len())
+    });
 }
 
 /// Write `text` to the debug console without invoking `core::fmt` formatting.
 ///
 /// Use this for raw strings in code that must not depend on `Display` thunks; it emits the UTF-8
-/// bytes directly through [`crate::sys::debug_write`].
+/// bytes directly through [`crate::sys::debug_write`]. User-facing command output uses
+/// [`crate::stdio::write_stdout`].
 pub fn write_str(text: &str) -> Result<usize, Errno> {
     write_str_with(text, &mut |bytes| crate::sys::debug_write(bytes))
 }
@@ -47,6 +75,7 @@ struct Writer<'a> {
     buffer: [u8; BUFFER_SIZE],
     len: usize,
     emit: &'a mut dyn FnMut(&[u8]) -> Result<usize, Errno>,
+    error: Option<Errno>,
 }
 
 impl Writer<'_> {
@@ -61,7 +90,8 @@ impl Writer<'_> {
     }
 
     fn flush(&mut self) {
-        if self.len == 0 {
+        if self.len == 0 || self.error.is_some() {
+            self.len = 0;
             return;
         }
         let mut offset = 0usize;
@@ -70,9 +100,19 @@ impl Writer<'_> {
                 break;
             };
             match (self.emit)(chunk) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => {
+                    self.error = Some(Errno::EIO);
+                    break;
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    break;
+                }
                 Ok(written) if written <= chunk.len() => offset += written,
-                Ok(_) => break,
+                Ok(_) => {
+                    self.error = Some(Errno::EIO);
+                    break;
+                }
             }
         }
         self.len = 0;
@@ -81,14 +121,21 @@ impl Writer<'_> {
 
 impl fmt::Write for Writer<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.error.is_some() {
+            return Err(fmt::Error);
+        }
         for byte in text.bytes() {
             self.push(byte);
         }
-        Ok(())
+        if self.error.is_some() {
+            Err(fmt::Error)
+        } else {
+            Ok(())
+        }
     }
 }
 
-/// Print to the debug console.
+/// Print to standard output (fd 1).
 #[macro_export]
 macro_rules! print {
     ($($arg:tt)*) => {
@@ -96,7 +143,7 @@ macro_rules! print {
     };
 }
 
-/// Print a line to the debug console.
+/// Print a line to standard output (fd 1).
 #[macro_export]
 macro_rules! println {
     () => {
@@ -107,22 +154,60 @@ macro_rules! println {
     };
 }
 
-/// Print to the debug console (same console as `print!`).
+/// Print to standard error (fd 2).
 #[macro_export]
 macro_rules! eprint {
     ($($arg:tt)*) => {
-        $crate::print::_print(core::format_args!($($arg)*))
+        $crate::print::_eprint(core::format_args!($($arg)*))
     };
 }
 
-/// Print a line to the debug console (same console as `println!`).
+/// Print a line to standard error (fd 2).
 #[macro_export]
 macro_rules! eprintln {
     () => {
-        $crate::print::_print(core::format_args!("\n"))
+        $crate::print::_eprint(core::format_args!("\n"))
     };
     ($($arg:tt)*) => {
-        $crate::print::_print(core::format_args!("{}\n", core::format_args!($($arg)*)))
+        $crate::print::_eprint(core::format_args!("{}\n", core::format_args!($($arg)*)))
+    };
+}
+
+/// Print to the kernel debug console for explicit boot/service diagnostics.
+#[macro_export]
+macro_rules! console_print {
+    ($($arg:tt)*) => {
+        $crate::print::_console_print(core::format_args!($($arg)*))
+    };
+}
+
+/// Print a line to the kernel debug console for explicit boot/service diagnostics.
+#[macro_export]
+macro_rules! console_println {
+    () => {
+        $crate::print::_console_print(core::format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::print::_console_print(core::format_args!("{}\n", core::format_args!($($arg)*)))
+    };
+}
+
+/// Print diagnostic bytes to the kernel debug console without formatting.
+#[macro_export]
+macro_rules! console_eprint {
+    ($($arg:tt)*) => {
+        $crate::print::_console_print(core::format_args!($($arg)*))
+    };
+}
+
+/// Print a diagnostic line to the kernel debug console without formatting.
+#[macro_export]
+macro_rules! console_eprintln {
+    () => {
+        $crate::print::_console_print(core::format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::print::_console_print(core::format_args!("{}\n", core::format_args!($($arg)*)))
     };
 }
 
@@ -135,7 +220,8 @@ mod tests {
         write_formatted(args, &mut |bytes| {
             chunks.push(bytes.to_vec());
             Ok(bytes.len())
-        });
+        })
+        .expect("formatting succeeds");
         chunks
     }
 
@@ -167,17 +253,19 @@ mod tests {
         write_formatted(format_args!("abcdef"), &mut |bytes| {
             chunks.push(bytes[..1].to_vec());
             Ok(1)
-        });
+        })
+        .expect("partial writes retry");
         assert_eq!(chunks.concat(), b"abcdef");
     }
 
     #[test]
     fn errors_stop_emission_without_panicking() {
         let mut calls = 0;
-        write_formatted(format_args!("abc"), &mut |_| {
+        let result = write_formatted(format_args!("abc"), &mut |_| {
             calls += 1;
             Err(Errno::EIO)
         });
+        assert_eq!(result, Err(Errno::EIO));
         assert_eq!(calls, 1);
     }
 

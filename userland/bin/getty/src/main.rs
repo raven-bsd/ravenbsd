@@ -97,7 +97,7 @@ mod program {
             let Ok(pair) = PtyPair::open() else {
                 // A profile without the pty service keeps the pre-S211 direct console session
                 // instead of failing to start the shell; say so on the console.
-                raven_rt::eprintln!("getty: pty unavailable; console stdin is the session");
+                raven_rt::console_eprintln!("getty: pty unavailable; console stdin is the session");
                 return spawn_wait(&self.initfs, shell, &options);
             };
             // The session leader acquires the session pty as its controlling terminal, so the
@@ -107,7 +107,9 @@ mod program {
             if raven_rt::spawn::setsid().is_err()
                 || raven_rt::spawn::ctty_set(pair.slave()).is_err()
             {
-                raven_rt::eprintln!("getty: cannot make the session pty the controlling terminal");
+                raven_rt::console_eprintln!(
+                    "getty: cannot make the session pty the controlling terminal"
+                );
                 return Err(SessionError);
             }
             // The session pty owns line editing and echo for the shell; a program that reads
@@ -115,7 +117,7 @@ mod program {
             // transport, so it must be raw and echo-free: a canonical console would buffer
             // keys until Enter and the shell could not echo typed input as it arrives.
             if let Err(error) = self.console.set_raw_mode() {
-                raven_rt::eprintln!("getty: cannot switch console to raw mode: {error:?}");
+                raven_rt::console_eprintln!("getty: cannot switch console to raw mode: {error:?}");
                 return Err(SessionError);
             }
             let result = self.run_pty_shell(&pair, shell, &options);
@@ -148,7 +150,7 @@ mod program {
                 RELAY_STACK,
             );
             if relay.is_err() {
-                raven_rt::eprintln!("getty: cannot start the console relay");
+                raven_rt::console_eprintln!("getty: cannot start the console relay");
                 return Err(SessionError);
             }
             let output = raven_rt::thread::spawn(
@@ -157,12 +159,12 @@ mod program {
                 RELAY_STACK,
             );
             if output.is_err() {
-                raven_rt::eprintln!("getty: cannot start the session output relay");
+                raven_rt::console_eprintln!("getty: cannot start the session output relay");
                 return Err(SessionError);
             }
             let process =
                 spawn_shell(&self.initfs, shell, options, pair.slave()).map_err(|error| {
-                    raven_rt::eprintln!("getty: cannot spawn session shell: {error:?}");
+                    raven_rt::console_eprintln!("getty: cannot spawn session shell: {error:?}");
                     SessionError
                 })?;
             let mut code = 0i32;

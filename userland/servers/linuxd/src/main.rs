@@ -90,7 +90,7 @@ impl linuxd::Sys for KernelSys {
 
 #[cfg(not(target_os = "none"))]
 fn main() {
-    println!("linuxd: a RavenBSD server; build it for x86_64-unknown-none");
+    console_println!("linuxd: a RavenBSD server; build it for x86_64-unknown-none");
 }
 
 #[cfg(target_os = "none")]
@@ -110,8 +110,8 @@ mod program {
     use raven_linux_abi::flags::clone as clone_flags;
     use raven_linux_dispatch::Dispatcher;
     use raven_proto_linux::{LinuxFrame, REPLY_LEN};
+    use raven_rt::console_println;
     use raven_rt::entry;
-    use raven_rt::println;
     use raven_rt::spawn::RtSys;
     use raven_rt::sys;
 
@@ -144,13 +144,13 @@ mod program {
             Ok(Some(interpreter)) => match read_interp(interpreter) {
                 Some(bytes) => Some(bytes),
                 None => {
-                    println!("linuxd: interpreter {interpreter} is not in the initfs");
+                    console_println!("linuxd: interpreter {interpreter} is not in the initfs");
                     return 2;
                 }
             },
             Ok(None) => None,
             Err(error) => {
-                println!("linuxd: image plan failed: {error:?}");
+                console_println!("linuxd: image plan failed: {error:?}");
                 return 2;
             }
         };
@@ -181,20 +181,24 @@ mod program {
         ) {
             Ok(spec) => spec,
             Err(error) => {
-                println!("linuxd: image plan failed: {error:?}");
+                console_println!("linuxd: image plan failed: {error:?}");
                 return 2;
             }
         };
-        println!(
+        console_println!(
             "linuxd: entry={:#x} phdr={:#x} phnum={} brk={:#x}",
-            spec.entry, spec.phdr, spec.phnum, spec.brk_start
+            spec.entry,
+            spec.phdr,
+            spec.phnum,
+            spec.brk_start
         );
         if spec.interp_steps.is_empty() {
-            println!("linuxd: dynamic=0");
+            console_println!("linuxd: dynamic=0");
         } else {
-            println!(
+            console_println!(
                 "linuxd: dynamic=1 interp-entry={:#x} interp-bias={:#x}",
-                spec.entry, spec.interp_bias
+                spec.entry,
+                spec.interp_bias
             );
         }
 
@@ -202,11 +206,11 @@ mod program {
         let mut loaded = match load(&spec, &image, interpreter.as_deref(), &mut sys) {
             Ok(loaded) => loaded,
             Err(error) => {
-                println!("linuxd: load failed: {error:?}");
+                console_println!("linuxd: load failed: {error:?}");
                 return 3;
             }
         };
-        println!(
+        console_println!(
             "linuxd: mapped {} regions, sp={:#x}",
             loaded.regions.len(),
             loaded.sp
@@ -217,7 +221,7 @@ mod program {
         let flag_object = match setup_flag_page(&mut sys, loaded.proc) {
             Ok(object) => object,
             Err(error) => {
-                println!("linuxd: clone flag page failed: {}", error.description());
+                console_println!("linuxd: clone flag page failed: {}", error.description());
                 return 7;
             }
         };
@@ -231,12 +235,12 @@ mod program {
         let handler = match raw::scheme_register("linux") {
             Ok(handle) => handle,
             Err(error) => {
-                println!("linuxd: scheme register failed: {}", error.description());
+                console_println!("linuxd: scheme register failed: {}", error.description());
                 return 4;
             }
         };
         if let Err(error) = raw::set_personality(loaded.proc, handler) {
-            println!(
+            console_println!(
                 "linuxd: PROC_SET_PERSONALITY failed: {}",
                 error.description()
             );
@@ -255,7 +259,7 @@ mod program {
             match raw::thread_create_ex(loaded.proc, entry, stack, 0, 0, &mut native_tid, 0) {
                 Ok(thread) => thread,
                 Err(error) => {
-                    println!("linuxd: thread create failed: {}", error.description());
+                    console_println!("linuxd: thread create failed: {}", error.description());
                     return 6;
                 }
             };
@@ -281,21 +285,21 @@ mod program {
         let mapped = match sys::map_initfs() {
             Ok(mapped) => mapped,
             Err(error) => {
-                println!("linuxd: initfs map failed: {}", error.description());
+                console_println!("linuxd: initfs map failed: {}", error.description());
                 return Err(2);
             }
         };
         let initfs = match Initfs::parse(mapped) {
             Ok(initfs) => initfs,
             Err(_) => {
-                println!("linuxd: initfs parse failed");
+                console_println!("linuxd: initfs parse failed");
                 return Err(2);
             }
         };
         match initfs.get(path) {
             Some(entry) => Ok(entry.data.to_vec()),
             None => {
-                println!("linuxd: {path} is not in the initfs");
+                console_println!("linuxd: {path} is not in the initfs");
                 Err(2)
             }
         }
@@ -391,7 +395,7 @@ mod program {
                 let mut rt = RtSys;
                 let mut status = code;
                 let _ = rt.proc_wait(loaded.proc, &mut status);
-                println!("linuxd: hello exit={status}");
+                console_println!("linuxd: hello exit={status}");
                 // Propagate the Linux status to this server's parent: the boot init's test-exit
                 // observes linuxd itself, while a supervisor (the linux-root fixture) can print
                 // the Linux program's status without parsing the console.
@@ -446,7 +450,7 @@ mod program {
             match run_clone(sys, process, request) {
                 Ok(value) => action = TrapAction::Reply(value),
                 Err(error) => {
-                    println!("linuxd: clone failed: {}", error.description());
+                    console_println!("linuxd: clone failed: {}", error.description());
                     action = TrapAction::Reply(linuxd::linux_error(error));
                 }
             }
@@ -455,8 +459,12 @@ mod program {
         // lines and an interleaved trace would split them. Statistics are always printed at exit.
         if trace {
             match action {
-                TrapAction::Reply(value) => println!("linuxd: trap nr={} -> {value}", call.nr),
-                TrapAction::Exit(code) => println!("linuxd: trap nr={} -> exit {code}", call.nr),
+                TrapAction::Reply(value) => {
+                    console_println!("linuxd: trap nr={} -> {value}", call.nr)
+                }
+                TrapAction::Exit(code) => {
+                    console_println!("linuxd: trap nr={} -> exit {code}", call.nr)
+                }
             }
         }
         if !process.output.is_empty() {
@@ -783,12 +791,12 @@ mod program {
     }
 
     fn print_stats(dispatcher: &Dispatcher, handler: Handle) {
-        println!("linuxd: handler={}", handler.0);
+        console_println!("linuxd: handler={}", handler.0);
         for (name, calls, errors) in dispatcher.stats() {
-            println!("linuxd: syscall {name} calls={calls} errors={errors}");
+            console_println!("linuxd: syscall {name} calls={calls} errors={errors}");
         }
         for (number, name, hits) in dispatcher.unimplemented_hits() {
-            println!(
+            console_println!(
                 "linuxd: unimplemented nr={number} name={} hits={hits}",
                 name.unwrap_or("?")
             );
@@ -827,7 +835,7 @@ mod program {
             let _ = sys::nanosleep(1_000_000_000);
             slept += 1;
         }
-        println!(
+        console_println!(
             "linuxd: no Linux trap within {WATCHDOG_SECS}s; the fixture stopped before its first syscall"
         );
         sys::exit(1);

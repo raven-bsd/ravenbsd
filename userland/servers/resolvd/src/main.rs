@@ -89,19 +89,21 @@ mod program {
             .unwrap_or_else(|| DEFAULT_IFACE.to_string());
 
         if let Some(config) = read_static_override(&static_path) {
-            raven_rt::println!("resolvd: static nameservers={}", config.servers.len());
+            raven_rt::console_println!("resolvd: static nameservers={}", config.servers.len());
             set_resolver(config);
         } else {
             match wait_for_lease(&iface, LEASE_WAIT_MS) {
                 Some(lease) => apply_lease(&lease, &iface, &conf_path),
-                None => raven_rt::println!("resolvd: lease not ready; retrying in the background"),
+                None => raven_rt::console_println!(
+                    "resolvd: lease not ready; retrying in the background"
+                ),
             }
             *LEASE_PLAN.lock() = Some(Plan {
                 iface: iface.clone(),
                 conf: conf_path.clone(),
             });
             if let Err(error) = raven_rt::thread::spawn(lease_worker, 0, LEASE_THREAD_STACK) {
-                raven_rt::eprintln!("resolvd: lease thread: {}", error.description());
+                raven_rt::console_eprintln!("resolvd: lease thread: {}", error.description());
             }
         }
 
@@ -109,7 +111,7 @@ mod program {
         let mut server = match Server::register("resolv") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("resolvd: {}", error.description());
+                raven_rt::console_eprintln!("resolvd: {}", error.description());
                 return 1;
             }
         };
@@ -154,7 +156,7 @@ mod program {
             Ok(text) => text,
             Err(Errno::ENOENT) => return None,
             Err(error) => {
-                raven_rt::eprintln!("resolvd: read {path}: {}", error.description());
+                raven_rt::console_eprintln!("resolvd: read {path}: {}", error.description());
                 return None;
             }
         };
@@ -199,15 +201,15 @@ mod program {
         let config = lease.config();
         if lease.has_dns() {
             match write_text(conf, &config.render()) {
-                Ok(()) => raven_rt::println!("resolvd: wrote {conf}"),
+                Ok(()) => raven_rt::console_println!("resolvd: wrote {conf}"),
                 Err(error) => {
-                    raven_rt::eprintln!("resolvd: write {conf}: {}", error.description());
+                    raven_rt::console_eprintln!("resolvd: write {conf}: {}", error.description());
                 }
             }
         }
         set_resolver(config.clone());
         *LAST_LEASE.lock() = Some(lease.clone());
-        raven_rt::println!(
+        raven_rt::console_println!(
             "resolvd: lease {iface} {}.{}.{}.{}/{} router={} dns={} renew={} rebind={} expires={}",
             lease.addr[0],
             lease.addr[1],
@@ -224,7 +226,10 @@ mod program {
             timer_text(lease.expires_ms),
         );
         if lease.has_dns() {
-            raven_rt::println!("resolvd: resolv.conf={}", nameserver_lines(&config.servers));
+            raven_rt::console_println!(
+                "resolvd: resolv.conf={}",
+                nameserver_lines(&config.servers)
+            );
         }
     }
 
@@ -264,7 +269,10 @@ mod program {
                 Ok(lease) => return Some(lease),
                 Err(error) => {
                     if waited >= timeout_ms {
-                        raven_rt::println!("resolvd: lease {iface}: {}", error.description());
+                        raven_rt::console_println!(
+                            "resolvd: lease {iface}: {}",
+                            error.description()
+                        );
                         return None;
                     }
                 }
@@ -319,7 +327,7 @@ mod program {
                 }
                 Err(error) => {
                     if last_error != Some(error) {
-                        raven_rt::println!(
+                        raven_rt::console_println!(
                             "resolvd: lease {}: {}",
                             plan.iface,
                             error.description()
@@ -391,7 +399,7 @@ mod program {
                     .encode(response)
                     .map_err(|_| Errno::EPROTO)?);
             };
-            raven_rt::println!(
+            raven_rt::console_println!(
                 "resolvd: query {} {} via {}",
                 query.name,
                 type_name(query.qtype),
@@ -421,7 +429,7 @@ mod program {
                 }
                 Err(ResolveError::NotFound) => Reply::nxdomain(query.qtype),
                 Err(error) => {
-                    raven_rt::println!("resolvd: query failed: {:?}", error);
+                    raven_rt::console_println!("resolvd: query failed: {:?}", error);
                     Reply::error(query.qtype)
                 }
             };

@@ -12,7 +12,7 @@ use raven_plat::protocol::{
 };
 use raven_plat::{GpioArbiter, MAX_RNG_BYTES, Platform};
 use raven_proto_fs::{S_IFCHR, Stat};
-use raven_rt::println;
+use raven_rt::console_println;
 use raven_scheme::{Ctx, Handler, HandlerResult, Opened};
 
 struct OpenFile {
@@ -60,9 +60,9 @@ impl<P: Platform> Handler for PlatHandler<P> {
         self.next_file = self.next_file.saturating_add(1);
         if let Resource::Gpio(pin) = resource {
             match self.arbiter.claim(pin, file) {
-                Ok(()) => println!("platd: claim pin={pin}"),
+                Ok(()) => console_println!("platd: claim pin={pin}"),
                 Err(Errno::EBUSY) => {
-                    println!("platd: conflict pin={pin}");
+                    console_println!("platd: conflict pin={pin}");
                     return Err(Errno::EBUSY.into());
                 }
                 Err(error) => return Err(error.into()),
@@ -151,7 +151,7 @@ impl<P: Platform> Handler for PlatHandler<P> {
             && let Resource::Gpio(pin) = open.resource
         {
             let _ = self.arbiter.release(pin, file);
-            println!("platd: release pin={pin}");
+            console_println!("platd: release pin={pin}");
         }
         Ok(())
     }

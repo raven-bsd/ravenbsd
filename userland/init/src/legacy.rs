@@ -101,7 +101,7 @@ pub fn run() -> i32 {
     if format_probe().is_err() || allocation_probe().is_err() {
         return 1;
     }
-    raven_rt::println!("init: fmt ok {} {:x} {}", 255u32, 255u32, "str");
+    raven_rt::console_println!("init: fmt ok {} {:x} {}", 255u32, 255u32, "str");
     let options = Options {
         sysname: true,
         nodename: true,

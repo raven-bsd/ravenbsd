@@ -39,7 +39,7 @@ mod program {
         match run() {
             Ok(code) => code,
             Err(message) => {
-                raven_rt::eprintln!("consd-probe: {}", message);
+                raven_rt::console_eprintln!("consd-probe: {}", message);
                 1
             }
         }
@@ -64,18 +64,18 @@ mod program {
         }
 
         modes_ok(&client, handle)?;
-        raven_rt::print!("consd: type something> ");
+        raven_rt::console_print!("consd: type something> ");
 
         let line = read_line(&client, handle)?;
-        raven_rt::println!("consd: got {}", trim_newline(&line));
+        raven_rt::console_println!("consd: got {}", trim_newline(&line));
 
         let result = match client.read(handle, 0, &mut [0u8; LINE]) {
             Err(Errno::EINTR) => {
-                raven_rt::println!("consd: interrupted");
+                raven_rt::console_println!("consd: interrupted");
                 Ok(0)
             }
             Ok(0) => {
-                raven_rt::println!("consd: eof");
+                raven_rt::console_println!("consd: eof");
                 Ok(0)
             }
             Ok(count) => Err(format!("second read returned {count} bytes")),
@@ -109,7 +109,7 @@ mod program {
         {
             return Err("canonical mode was not restored".to_string());
         }
-        raven_rt::println!("consd: modes ok");
+        raven_rt::console_println!("consd: modes ok");
         Ok(())
     }
 

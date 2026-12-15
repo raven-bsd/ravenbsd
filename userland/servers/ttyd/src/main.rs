@@ -440,7 +440,7 @@ mod program {
         let mut server = match Server::register("ttyd") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("ttyd: {}", error.description());
+                raven_rt::console_eprintln!("ttyd: {}", error.description());
                 return 1;
             }
         };

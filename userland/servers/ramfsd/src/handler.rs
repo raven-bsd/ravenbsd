@@ -161,7 +161,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             return;
         }
         #[cfg(target_os = "none")]
-        raven_rt::println!("{args}");
+        raven_rt::console_println!("{args}");
         #[cfg(not(target_os = "none"))]
         let _ = args;
     }

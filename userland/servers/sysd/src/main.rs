@@ -202,7 +202,7 @@ mod program {
         let mut server = match Server::register("sys") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("sysd: {}", error.description());
+                raven_rt::console_eprintln!("sysd: {}", error.description());
                 return 1;
             }
         };

@@ -225,7 +225,7 @@ fn ring_check() -> Result<(), String> {
     if completion.code != CompletionCode::Success {
         return Err("xhci ring did not complete".into());
     }
-    raven_rt::println!("pi4-xhci: ring trbs={} completion=success", trbs.len());
+    raven_rt::console_println!("pi4-xhci: ring trbs={} completion=success", trbs.len());
     Ok(())
 }
 
@@ -240,7 +240,7 @@ fn keyboard_check() -> Result<(), String> {
     let configuration = enumerator
         .configuration()
         .ok_or("no active configuration")?;
-    raven_rt::println!(
+    raven_rt::console_println!(
         "pi4-xhci: device vendor={:#06x} product={:#06x} class={} configs={} interfaces={}",
         device.vendor_id,
         device.product_id,
@@ -258,7 +258,7 @@ fn keyboard_check() -> Result<(), String> {
         .iter()
         .find(|endpoint| endpoint.address.direction == EndpointDirection::In)
         .ok_or("no interrupt IN endpoint")?;
-    raven_rt::println!(
+    raven_rt::console_println!(
         "pi4-xhci: hid interface={} report={} ep={:#04x}",
         interface.descriptor.number,
         BOOT_KEYBOARD_DESCRIPTOR.len(),
@@ -269,7 +269,7 @@ fn keyboard_check() -> Result<(), String> {
     service
         .init(&BOOT_KEYBOARD_DESCRIPTOR)
         .map_err(|error| format!("{error:?}"))?;
-    raven_rt::println!("pi4-xhci: keyboard boot protocol ok");
+    raven_rt::console_println!("pi4-xhci: keyboard boot protocol ok");
     let queued = service.poll().map_err(|error| format!("{error:?}"))?;
     let mut buffer = [0u8; 8];
     let read = service.read_console(&mut buffer);
@@ -278,7 +278,7 @@ fn keyboard_check() -> Result<(), String> {
     if queued != 1 || read != 1 || key != "a" {
         return Err("fake keyboard did not decode a key".into());
     }
-    raven_rt::println!("pi4-xhci: key={key}");
-    raven_rt::println!("pi4-xhci: ok");
+    raven_rt::console_println!("pi4-xhci: key={key}");
+    raven_rt::console_println!("pi4-xhci: ok");
     Ok(())
 }

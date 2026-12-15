@@ -143,16 +143,7 @@ mod program {
     }
 
     fn write_stdout(text: &str) -> Result<(), Errno> {
-        let bytes = text.as_bytes();
-        let mut offset = 0usize;
-        while offset < bytes.len() {
-            let written = raven_rt::debug_write(bytes.get(offset..).unwrap_or(&[]))?;
-            if written == 0 {
-                return Err(Errno::EIO);
-            }
-            offset = offset.saturating_add(written);
-        }
-        Ok(())
+        raven_rt::write_stdout(text.as_bytes())
     }
 }
 

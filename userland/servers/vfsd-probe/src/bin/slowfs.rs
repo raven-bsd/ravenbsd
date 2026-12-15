@@ -470,7 +470,7 @@ fn main(args: raven_rt::Args) -> i32 {
     let mut server = match Server::register(scheme) {
         Ok(server) => server,
         Err(error) => {
-            raven_rt::eprintln!("slowfs: {}", error.description());
+            raven_rt::console_eprintln!("slowfs: {}", error.description());
             return 1;
         }
     };
@@ -478,7 +478,7 @@ fn main(args: raven_rt::Args) -> i32 {
     let ctl = match provider::register(server.provider_handle(), false) {
         Ok(ctl) => ctl,
         Err(error) => {
-            raven_rt::eprintln!("slowfs: provider register: {}", error.description());
+            raven_rt::console_eprintln!("slowfs: provider register: {}", error.description());
             return 1;
         }
     };

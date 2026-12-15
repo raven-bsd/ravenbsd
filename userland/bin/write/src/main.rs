@@ -91,15 +91,7 @@ mod program {
     }
 
     fn write_stdout(text: &str) -> bool {
-        let bytes = text.as_bytes();
-        let mut offset = 0usize;
-        while offset < bytes.len() {
-            match raven_rt::debug_write(bytes.get(offset..).unwrap_or(&[])) {
-                Ok(0) | Err(_) => return false,
-                Ok(count) => offset = offset.saturating_add(count),
-            }
-        }
-        true
+        raven_rt::write_stdout(text.as_bytes()).is_ok()
     }
 
     fn text(error: Error) -> &'static str {

@@ -67,7 +67,7 @@ mod program {
         let mut server = match Server::register("rand") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("randd: {}", error.description());
+                raven_rt::console_eprintln!("randd: {}", error.description());
                 return 1;
             }
         };

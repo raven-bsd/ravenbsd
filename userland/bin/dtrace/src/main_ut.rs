@@ -6,10 +6,27 @@
 use super::*;
 
 #[test]
-fn the_default_output_is_the_console() {
+fn the_default_output_is_standard_output() {
     let (output, rest) = split_output(&["-l"]).expect("plain options parse");
+    assert_eq!(output, Output::Stdout);
+    assert_eq!(rest, vec!["-l"]);
+}
+
+#[test]
+fn debug_console_is_explicit_only() {
+    let (output, rest) =
+        split_output(&["--debug-console", "-l"]).expect("debug console option parses");
     assert_eq!(output, Output::Console);
     assert_eq!(rest, vec!["-l"]);
+}
+
+#[test]
+fn a_later_output_selector_wins() {
+    let (output, rest) = split_output(&["--debug-console", "-o", "/tmp/x"]).expect("last wins");
+    assert_eq!(output, Output::File("/tmp/x"));
+    assert!(rest.is_empty());
+    let (output, _) = split_output(&["-o", "/tmp/x", "--debug-console"]).expect("last wins");
+    assert_eq!(output, Output::Console);
 }
 
 #[test]

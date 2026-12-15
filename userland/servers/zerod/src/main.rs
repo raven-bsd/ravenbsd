@@ -60,7 +60,7 @@ mod program {
         let mut server = match Server::register("zero") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::eprintln!("zerod: {}", error.description());
+                raven_rt::console_eprintln!("zerod: {}", error.description());
                 return 1;
             }
         };
