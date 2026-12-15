@@ -14,6 +14,7 @@ pub fn run(cmdline: &CmdLine) {
         Some("heap") => crate::memory::heap::selftest(),
         Some("timer") => crate::time::selftest(),
         Some("sched") => crate::sched::selftest::run(),
+        Some("user-return-retirement") => crate::sched::selftest::retirement::run(),
         Some("smp") => crate::sched::smp::selftest::run(),
         Some("cyclic-smp") => crate::time::cyclic_smp_selftest(),
         _ => {}

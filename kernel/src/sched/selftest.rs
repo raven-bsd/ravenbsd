@@ -15,6 +15,10 @@ use crate::sched::sleep;
 use crate::sched::smp;
 use crate::sync::IrqSpinLock;
 
+#[cfg(target_arch = "aarch64")]
+#[path = "retirement_selftest.rs"]
+pub mod retirement;
+
 /// Iterations per worker.
 const ITERATIONS: u32 = 100;
 /// Requested sleep in nanoseconds.

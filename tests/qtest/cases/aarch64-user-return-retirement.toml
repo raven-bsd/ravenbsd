@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "aarch64-user-return-retirement"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 60
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=user-return-retirement"
+qemu_extra = ["-smp", "1"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^user-return-retirement: normal TLS ok$'
+
+[[expect]]
+regex = '^user-return-retirement: retiring hook$'
+
+[[expect]]
+regex = '^user-return-retirement: retired refs=0 ok$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|user-return-retirement: failed|user-return-retirement: leaked'

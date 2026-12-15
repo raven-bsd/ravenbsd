@@ -264,6 +264,8 @@ pub extern "C" fn aarch64_restore_user_tls() {
         return;
     }
     if crate::sched::current_thread_retiring() {
+        // `exit_thread` never unwinds this frame; release its owning reference first.
+        drop(thread);
         crate::sched::exit_thread(0);
     }
     let base = thread.tls_base();
