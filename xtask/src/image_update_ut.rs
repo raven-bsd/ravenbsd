@@ -170,3 +170,23 @@ fn incompatible_layout_is_rejected_without_writing() {
     assert_eq!(file_digest(&path).unwrap(), before);
     assert!(root_image(&path).is_err());
 }
+
+#[test]
+fn read_only_published_bases_produce_private_writable_candidates_without_chmodding_the_base() {
+    let scratch = Scratch::new();
+    let base = scratch.0.join("base.img");
+    let candidate = scratch.0.join("candidate.img");
+    fs::write(&base, b"preserve base").unwrap();
+    fs::set_permissions(&base, fs::Permissions::from_mode(0o444)).unwrap();
+    private_image_copy(&base, &candidate).unwrap();
+    assert_eq!(
+        fs::metadata(&candidate).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&base).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    assert_eq!(fs::read(&base).unwrap(), b"preserve base");
+    assert_eq!(fs::read(&candidate).unwrap(), b"preserve base");
+}

@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -143,6 +144,13 @@ fn regular_file(path: &Path) -> Result<()> {
         "{} is not a regular image/metadata file",
         path.display()
     );
+    Ok(())
+}
+
+fn private_image_copy(source: &Path, destination: &Path) -> Result<()> {
+    fs::copy(source, destination)?;
+    // Published images are read-only. Only the newly copied private candidate is writable.
+    fs::set_permissions(destination, fs::Permissions::from_mode(0o600))?;
     Ok(())
 }
 
@@ -512,9 +520,9 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     );
     let mut before = BTreeMap::new();
     inventory(&base_root, "/", &mut before)?;
-    fs::create_dir(&output)?;
+    fs::DirBuilder::new().mode(0o700).create(&output)?;
     for name in ["bootstrap.img", "root.img"] {
-        fs::copy(base.join(name), output.join(name))?;
+        private_image_copy(&base.join(name), &output.join(name))?;
     }
     let arch = Arch::X86_64;
     // Existing build policy, including /init's static linkage; never run initfs/root mkfs or
