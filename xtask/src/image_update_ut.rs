@@ -240,6 +240,33 @@ fn real_boot_artifact_update_replaces_kernel_and_preserves_other_fat_files_and_m
 }
 
 #[test]
+fn component_provenance_survives_userland_only_updates_without_relabelling() {
+    let base = "6057dc06de715acd13960e14132f36cd1c524037";
+    let previous = "8bae5184c46a8b5b811f8d5e3ab0688a75852ad4";
+    let update = serde_json::json!({ "kernel": "updated", "loader": "unchanged" });
+    assert_eq!(
+        base_component_commit("", Some(&update), base, previous, "kernel").unwrap(),
+        previous
+    );
+    assert_eq!(
+        base_component_commit("", Some(&update), base, previous, "loader").unwrap(),
+        base
+    );
+    assert_eq!(
+        base_component_commit(
+            &format!("profile=x\nkernel_commit={previous}\n"),
+            None,
+            base,
+            previous,
+            "kernel"
+        )
+        .unwrap(),
+        previous
+    );
+    assert!(base_component_commit("", None, base, previous, "kernel").is_err());
+}
+
+#[test]
 fn incompatible_layout_is_rejected_without_writing() {
     let scratch = Scratch::new();
     let path = scratch.0.join("bad.img");

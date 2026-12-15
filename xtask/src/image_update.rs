@@ -529,6 +529,42 @@ fn source_value<'a>(source: &'a str, key: &str) -> Result<&'a str> {
     Ok(value)
 }
 
+fn base_component_commit(
+    source: &str,
+    update: Option<&serde_json::Value>,
+    base_commit: &str,
+    previous: &str,
+    component: &str,
+) -> Result<String> {
+    let direct = source
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{component}_commit=")));
+    let recorded = update
+        .and_then(|value| value.get(format!("{component}_commit")))
+        .and_then(serde_json::Value::as_str);
+    let changed = update
+        .and_then(|value| value.get(component))
+        .and_then(serde_json::Value::as_str)
+        == Some("updated");
+    let commit = match direct.or(recorded) {
+        Some(value) => value.to_string(),
+        None if update.is_some() => {
+            if changed {
+                previous.to_string()
+            } else {
+                base_commit.to_string()
+            }
+        }
+        None if previous == base_commit => base_commit.to_string(),
+        None => bail!("base lacks {component} provenance; refusing to guess its build commit"),
+    };
+    ensure!(
+        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "invalid base {component} commit"
+    );
+    Ok(commit)
+}
+
 /// Update only affected workspace programs in a new private prepared pair.
 pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     let mut base = None;
@@ -581,6 +617,26 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         previous.len() == 40 && previous.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid base commit"
     );
+    let base_update: Option<serde_json::Value> = match fs::read_to_string(base.join("UPDATE.json"))
+    {
+        Ok(text) => Some(serde_json::from_str(&text).context("invalid base UPDATE.json")?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let base_kernel_commit = base_component_commit(
+        &source,
+        base_update.as_ref(),
+        base_commit,
+        previous,
+        "kernel",
+    )?;
+    let base_loader_commit = base_component_commit(
+        &source,
+        base_update.as_ref(),
+        base_commit,
+        previous,
+        "loader",
+    )?;
     git(
         &root,
         &["cat-file", "-e", &format!("{previous}^{{commit}}")],
@@ -626,6 +682,16 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     };
     let kernel_changed = component_changed(Component::Kernel);
     let loader_changed = component_changed(Component::Loader);
+    let kernel_commit = if kernel_changed {
+        head.clone()
+    } else {
+        base_kernel_commit
+    };
+    let loader_commit = if loader_changed {
+        head.clone()
+    } else {
+        base_loader_commit
+    };
     let profile = Profile::load(&root, profile_name)?;
     let boot = Profile::load(&root, &format!("{profile_name}-boot"))?;
     let expected_root_size = crate::rootfs::incremental_root_size(&root, profile_name)?;
@@ -855,17 +921,25 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             "build_and_copy_seconds": build_seconds, "total_seconds": started.elapsed().as_secs_f64(),
             "kernel": if kernel_changed { "updated" } else { "unchanged" },
             "loader": if loader_changed { "updated" } else { "unchanged" },
+            "kernel_commit": kernel_commit,
+            "loader_commit": loader_commit,
             "mkfs": false, "qualified": false,
         }))?,
     )?;
     let inherited_source = source
         .lines()
-        .filter(|line| !line.starts_with("update_commit="))
+        .filter(|line| {
+            !line.starts_with("update_commit=")
+                && !line.starts_with("kernel_commit=")
+                && !line.starts_with("loader_commit=")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     fs::write(
         output.join("SOURCE"),
-        format!("{inherited_source}\nupdate_commit={head}\n"),
+        format!(
+            "{inherited_source}\nupdate_commit={head}\nkernel_commit={kernel_commit}\nloader_commit={loader_commit}\n"
+        ),
     )?;
     let mut sums = String::new();
     for name in ["bootstrap.img", "root.img"] {
