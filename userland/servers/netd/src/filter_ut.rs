@@ -183,10 +183,8 @@ fn valid_udp_checksum(frame: &[u8], v6: bool) -> bool {
 
 #[test]
 fn product_policy_allows_outbound_ssh_but_keeps_other_tcp_blocked() {
-    let policy = FilterPolicy::from_text(include_str!(
-        "../../../../profiles/0.1.0-ufs.d/pf.conf"
-    ))
-    .unwrap();
+    let policy =
+        FilterPolicy::from_text(include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf")).unwrap();
     let mut device = FilterDevice::new(Wire::ethernet(), Some(policy), "eth0");
     let ssh = tcp_frame([10, 0, 2, 15], 40_000, [192, 168, 122, 1], 22);
     device
