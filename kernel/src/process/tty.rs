@@ -245,10 +245,9 @@ pub fn set_fg(process: &Process, file: &SchemeFile, pgrp: i32) -> Result<(), Err
     if pgrp == 0 || !group_in_session(pgrp, ids.sid) {
         return Err(Errno::ESRCH);
     }
-    let fg = ctty.fg_pgrp();
-    if ids.euid != 0 && ids.sid != process.id && fg != ids.pgid as i64 {
-        return Err(Errno::EPERM);
-    }
+    // POSIX allows any process in the terminal's session to set its foreground
+    // process group (a nested shell does `setpgid` then `tcsetpgrp`); background
+    // read/write policy is enforced separately by `check_access`.
     ctty.fg_pgrp.store(pgrp as i64, Ordering::Release);
     Ok(())
 }
