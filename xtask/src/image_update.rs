@@ -1315,9 +1315,9 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         &boot_files,
     )?;
     let boot_changed: Vec<_> = boot_update
-        .initfs_before
+        .initfs_after
         .iter()
-        .filter(|(path, old)| boot_update.initfs_after.get(*path) != Some(*old))
+        .filter(|(path, new)| boot_update.initfs_before.get(*path) != Some(*new))
         .map(|(path, _)| path)
         .collect();
     let mut after = BTreeMap::new();
