@@ -12,6 +12,14 @@ fn session_streams_use_native_io_for_both_pipes_and_scheme_files() {
     assert!(source.contains("raven_rt::sys::read(handle,"));
 }
 
+#[test]
+fn published_fdmap_is_authoritative_over_legacy_environment_handles() {
+    let source = include_str!("main.rs");
+    let source = &source[source.find("fn io_from_args(").unwrap()..];
+    let source = &source[..source.find("/// Entry of the session thread").unwrap()];
+    assert!(!source.contains("env_get"));
+}
+
 /// Stand-in for the console error set; only equality matters to the retry policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TestErrno {

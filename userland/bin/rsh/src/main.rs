@@ -229,27 +229,19 @@ mod program {
         Ok(EXIT_CODE.lock().take().unwrap_or(1))
     }
 
-    /// Read the fd handles supplied by a pipeline parent.
-    fn io_from_args(args: &raven_rt::Args) -> Result<Io, String> {
-        let stream = |name: &str, fd: i32| {
-            if let Some(value) = args.env_get(name) {
-                return value
-                    .parse::<u32>()
-                    .map(|value| Stream::Handle(Handle(value)))
-                    .map_err(|_| format!("{name}: invalid inherited handle"));
-            }
-            match raven_rt::stdio::inherited_binding(fd)
-                .map_err(|error| format!("fd {fd}: {}", error.description()))?
-            {
-                raven_rt::stdio::FdBinding::Inherited(entry) => Ok(Stream::Handle(entry.handle)),
-                raven_rt::stdio::FdBinding::Missing => Err(format!("fd {fd}: not inherited")),
-                raven_rt::stdio::FdBinding::NoTable => Ok(Stream::Console),
-            }
+    /// Resolve the authoritative fd map, never stale handle numbers from an ancestor's environment.
+    fn io_from_args(_args: &raven_rt::Args) -> Result<Io, String> {
+        let stream = |fd: i32| match raven_rt::stdio::inherited_binding(fd)
+            .map_err(|error| format!("fd {fd}: {}", error.description()))?
+        {
+            raven_rt::stdio::FdBinding::Inherited(entry) => Ok(Stream::Handle(entry.handle)),
+            raven_rt::stdio::FdBinding::Missing => Err(format!("fd {fd}: not inherited")),
+            raven_rt::stdio::FdBinding::NoTable => Ok(Stream::Console),
         };
         Ok(Io {
-            stdin: stream("RSH_FD0", 0)?,
-            stdout: stream("RSH_FD1", 1)?,
-            stderr: stream("RSH_FD2", 2)?,
+            stdin: stream(0)?,
+            stdout: stream(1)?,
+            stderr: stream(2)?,
         })
     }
 
