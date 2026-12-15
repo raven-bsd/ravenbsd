@@ -40,6 +40,20 @@ pub const MAX_OPEN_FILES: usize = 65_536;
 /// Managed page size.
 const PAGE: u64 = 4096;
 
+// Existing V1 OFD-status extension used by libc and the UFS provider.
+const OP_SET_APPEND: u16 = 26;
+const OP_GET_APPEND: u16 = 27;
+
+fn raw_append_op(request: &[u8]) -> Option<u16> {
+    if request.len() != raven_proto_fs::CALL_HEADER_LEN
+        || u16::from_le_bytes([request[0], request[1]]) != raven_proto_fs::VERSION
+    {
+        return None;
+    }
+    let op = u16::from_le_bytes([request[2], request[3]]);
+    matches!(op, OP_SET_APPEND | OP_GET_APPEND).then_some(op)
+}
+
 fn head(bytes: &[u8]) -> [u8; 8] {
     let mut prefix = [0u8; 8];
     let length = bytes.len().min(prefix.len());
@@ -51,6 +65,8 @@ fn head(bytes: &[u8]) -> [u8; 8] {
 struct OpenState {
     ino: u64,
     dir_generation: Option<u32>,
+    /// Mutable OFD status, distinct from initial-open validation/access rights.
+    append: bool,
 }
 
 /// Mint the exact client-visible OFD for a provider node (`OPEN_NODE`).
@@ -426,6 +442,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             OpenState {
                 ino,
                 dir_generation: None,
+                append: flags.append(),
             },
             flags,
         )?;
@@ -1074,6 +1091,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
             OpenState {
                 ino,
                 dir_generation: None,
+                append: flags.append(),
             },
             flags,
         ) {
@@ -1164,9 +1182,9 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
         if offset != 0 {
             return Err(Errno::EINVAL.into());
         }
-        let (ino, cursor, flags) = {
+        let (ino, cursor, flags, append) = {
             let open = self.opens.get(file).ok_or(Errno::EBADF)?;
-            (open.file.ino, open.cursor(), open.flags)
+            (open.file.ino, open.cursor(), open.flags, open.file.append)
         };
         if !flags.writable() {
             return Err(Errno::EBADF.into());
@@ -1175,7 +1193,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
         if stat.mode & S_IFMT == S_IFDIR {
             return Err(Errno::EISDIR.into());
         }
-        let start = if flags.append() { stat.size } else { cursor };
+        let start = if append { stat.size } else { cursor };
         let written = self.write_with_backing(ino, start, buffer)?;
         self.opens
             .get_mut(file)
@@ -1446,6 +1464,33 @@ impl<B: FifoBackend> RamfsHandler<B> {
 }
 
 impl<B: FifoBackend> RamfsHandler<B> {
+    /// Like FreeBSD F_SETFL/vn_write, the append flag belongs to the shared OFD;
+    /// changing it must not change access rights or a separately opened description.
+    fn append_call(
+        &mut self,
+        file: u64,
+        op: u16,
+        request: &[u8],
+        response: &mut [u8],
+    ) -> HandlerResult<usize> {
+        let flags = u32::from_le_bytes(request[4..8].try_into().map_err(|_| Errno::EPROTO)?);
+        if flags & !1 != 0 || request[8..16].iter().any(|byte| *byte != 0) {
+            return Self::status(response, Err(Errno::EINVAL));
+        }
+        let needed = if op == OP_GET_APPEND { 8 } else { 4 };
+        if response.len() < needed {
+            return Err(Errno::EPROTO.into());
+        }
+        let open = self.opens.get_mut(file).ok_or(Errno::EBADF)?;
+        if op == OP_GET_APPEND {
+            response[..4].copy_from_slice(&0i32.to_le_bytes());
+            response[4..8].copy_from_slice(&u32::from(open.file.append).to_le_bytes());
+            return Ok(8);
+        }
+        open.file.append = flags & 1 != 0;
+        Self::status(response, Ok(()))
+    }
+
     fn call_checked(
         &mut self,
         file: u64,
@@ -1453,6 +1498,9 @@ impl<B: FifoBackend> RamfsHandler<B> {
         response: &mut [u8],
         creds: &Credentials,
     ) -> HandlerResult<usize> {
+        if let Some(op) = raw_append_op(request) {
+            return self.append_call(file, op, request, response);
+        }
         let decoded = CallRequest::decode(request).map_err(|_| Errno::EPROTO)?;
         let dir_ino = self.opens.get(file).ok_or(Errno::EBADF)?.file.ino;
         let now = self.clock();

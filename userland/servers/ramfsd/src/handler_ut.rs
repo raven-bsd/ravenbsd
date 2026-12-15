@@ -32,6 +32,99 @@ fn flags(linux: u32) -> OpenFlags {
     OpenFlags::from_linux(linux).expect("valid flags")
 }
 
+fn append_control(
+    handler: &mut RamfsHandler,
+    file: u64,
+    op: u16,
+    flags: u32,
+) -> Result<Vec<u8>, Errno> {
+    let mut request = [0u8; raven_proto_fs::CALL_HEADER_LEN];
+    request[..2].copy_from_slice(&raven_proto_fs::VERSION.to_le_bytes());
+    request[2..4].copy_from_slice(&op.to_le_bytes());
+    request[4..8].copy_from_slice(&flags.to_le_bytes());
+    let mut response = [0u8; 8];
+    let reply = handler
+        .call_with(file, &request, &mut response, &ctx())
+        .map_err(handler_error)?;
+    Ok(response[..reply.written].to_vec())
+}
+
+#[test]
+fn libc_append_status_probe_does_not_prevent_sshd_readiness_log_write() {
+    let mut handler = RamfsHandler::new(|| 0);
+    let file = open(
+        &mut handler,
+        1,
+        "/sshd.log",
+        flags(O_WRONLY | O_CREAT | O_APPEND),
+    )
+    .unwrap();
+    // Platform::write sets the provider append flag before writing an O_APPEND OFD.
+    assert_eq!(append_control(&mut handler, file, 26, 1), Ok(vec![0; 4]));
+    let ready = b"Server listening on 0.0.0.0 port 22.\r\n";
+    assert_eq!(write(&mut handler, file, ready), Ok(ready.len()));
+    let reader = open(&mut handler, 2, "/sshd.log", flags(O_RDONLY)).unwrap();
+    let mut bytes = [0u8; 128];
+    assert_eq!(read(&mut handler, reader, &mut bytes), Ok(ready.len()));
+    assert_eq!(&bytes[..ready.len()], ready);
+}
+
+#[test]
+fn append_status_is_shared_by_dup_but_does_not_change_access_or_independent_opens() {
+    let mut handler = RamfsHandler::new(|| 0);
+    let file = open(&mut handler, 1, "/log", flags(O_WRONLY | O_CREAT)).unwrap();
+    write(&mut handler, file, b"start").unwrap();
+    let duplicate = dup(&mut handler, file).unwrap();
+    let independent = open(&mut handler, 2, "/log", flags(O_RDONLY)).unwrap();
+    assert_eq!(
+        append_control(&mut handler, duplicate, 26, 1),
+        Ok(vec![0; 4])
+    );
+    assert_eq!(
+        append_control(&mut handler, file, 27, 0),
+        Ok(vec![0, 0, 0, 0, 1, 0, 0, 0])
+    );
+    assert_eq!(
+        append_control(&mut handler, independent, 27, 0),
+        Ok(vec![0; 8])
+    );
+    seek(&mut handler, file, 0, 0).unwrap();
+    write(&mut handler, duplicate, b"+").unwrap();
+    assert_eq!(seek(&mut handler, file, 0, 1), Ok(6));
+    append_control(&mut handler, duplicate, 26, 0).unwrap();
+    assert_eq!(append_control(&mut handler, file, 27, 0), Ok(vec![0; 8]));
+    seek(&mut handler, file, 0, 0).unwrap();
+    write(&mut handler, file, b"S").unwrap();
+    append_control(&mut handler, independent, 26, 1).unwrap();
+    assert_eq!(
+        write(&mut handler, independent, b"forbidden"),
+        Err(Errno::EBADF)
+    );
+    let mut bytes = [0u8; 8];
+    assert_eq!(read(&mut handler, independent, &mut bytes), Ok(6));
+    assert_eq!(&bytes[..6], b"Start+");
+}
+
+#[test]
+fn append_control_rejects_bad_flags_bad_handles_and_short_replies_without_mutation() {
+    let mut handler = RamfsHandler::new(|| 0);
+    let file = open(&mut handler, 1, "/log", flags(O_WRONLY | O_CREAT)).unwrap();
+    let invalid = append_control(&mut handler, file, 26, 2).unwrap();
+    assert_eq!(invalid, (-i32::from(Errno::EINVAL.0)).to_le_bytes());
+    assert_eq!(append_control(&mut handler, 999, 26, 1), Err(Errno::EBADF));
+    let mut request = [0u8; raven_proto_fs::CALL_HEADER_LEN];
+    request[..2].copy_from_slice(&raven_proto_fs::VERSION.to_le_bytes());
+    request[2..4].copy_from_slice(&26u16.to_le_bytes());
+    request[4..8].copy_from_slice(&1u32.to_le_bytes());
+    assert!(handler.call(file, &request, &mut [0u8; 3]).is_err());
+    assert_eq!(append_control(&mut handler, file, 27, 0), Ok(vec![0; 8]));
+    request[8] = 1;
+    let mut response = [0u8; 4];
+    assert_eq!(handler.call(file, &request, &mut response).unwrap(), 4);
+    assert_eq!(response, (-i32::from(Errno::EINVAL.0)).to_le_bytes());
+    assert_eq!(append_control(&mut handler, file, 27, 0), Ok(vec![0; 8]));
+}
+
 fn ctx() -> Ctx {
     Ctx {
         request: Handle(1),

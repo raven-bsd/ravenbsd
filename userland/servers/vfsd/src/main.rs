@@ -26,6 +26,8 @@ mod trace;
 
 mod chunk;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
+mod diagnostics;
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
 mod mount_walk;
 #[cfg(target_os = "none")]
 mod pinned;
@@ -69,6 +71,7 @@ mod program {
         dirent_boundary, merge_dir_listing, normalized, parse_mounts,
     };
 
+    use crate::diagnostics::operation_trace;
     use crate::route::{
         component_prefixes, is_fifo, mount_suffix, parent_bytes, raw_append_op, relative_to_root,
     };
@@ -477,7 +480,9 @@ mod program {
                     },
                     flags,
                 )?;
-                println!("vfsd: pinned-root-open path_len={}", root_path.len());
+                operation_trace(self.trace, || {
+                    println!("vfsd: pinned-root-open path_len={}", root_path.len())
+                });
                 return Ok(Opened::File(id));
             }
             let requires_dir = path.ends_with(b"/") || flags.directory();
@@ -530,11 +535,13 @@ mod program {
                 },
                 flags,
             )?;
-            println!(
-                "vfsd: pinned-root path_len={} children={} final=1",
-                relative.len(),
-                open.children
-            );
+            operation_trace(self.trace, || {
+                println!(
+                    "vfsd: pinned-root path_len={} children={} final=1",
+                    relative.len(),
+                    open.children
+                )
+            });
             Ok(Opened::File(id))
         }
 
@@ -583,7 +590,9 @@ mod program {
                 },
                 flags,
             )?;
-            println!("vfsd: byte-open path_len={} scheme={scheme}", path.len());
+            operation_trace(self.trace, || {
+                println!("vfsd: byte-open path_len={} scheme={scheme}", path.len())
+            });
             Ok(Opened::File(id))
         }
 
@@ -641,11 +650,13 @@ mod program {
                 },
                 flags,
             )?;
-            println!(
-                "vfsd: pinned-bytes len={} children={} final=1",
-                trimmed.len(),
-                open.children
-            );
+            operation_trace(self.trace, || {
+                println!(
+                    "vfsd: pinned-bytes len={} children={} final=1",
+                    trimmed.len(),
+                    open.children
+                )
+            });
             Ok(Opened::File(id))
         }
 
@@ -1643,11 +1654,13 @@ mod program {
                                 },
                                 flags,
                             )?;
-                            println!(
-                                "vfsd: pinned-dirfd path_len={} children={} final=1",
-                                path.len(),
-                                open.children
-                            );
+                            operation_trace(self.trace, || {
+                                println!(
+                                    "vfsd: pinned-dirfd path_len={} children={} final=1",
+                                    path.len(),
+                                    open.children
+                                )
+                            });
                             return Ok(Opened::File(id));
                         }
                     }
@@ -1775,10 +1788,12 @@ mod program {
                     self.shared.held_proxy.store(id, Ordering::Release);
                     println!("vfsd: held-open file={id}");
                 }
-                println!(
-                    "vfsd: pinned path={} children={} final=1",
-                    path, open.children
-                );
+                operation_trace(self.trace, || {
+                    println!(
+                        "vfsd: pinned path={} children={} final=1",
+                        path, open.children
+                    )
+                });
                 return Ok(Opened::File(id));
             }
             let (path, requires_dir) = normalize_request_path(path)?;
@@ -2270,7 +2285,9 @@ mod program {
                 follow,
             ) {
                 Ok(Some(written)) => {
-                    println!("vfsd: path-final-base path_len={}", path.len());
+                    operation_trace(self.trace, || {
+                        println!("vfsd: path-final-base path_len={}", path.len())
+                    });
                     Ok(Some(written))
                 }
                 Ok(None) => Ok(None),
@@ -2321,11 +2338,13 @@ mod program {
                 second_is_target,
             ) {
                 Ok(Some(written)) => {
-                    println!(
-                        "vfsd: path-final-base pair first={} second={}",
-                        first.len(),
-                        second.len()
-                    );
+                    operation_trace(self.trace, || {
+                        println!(
+                            "vfsd: path-final-base pair first={} second={}",
+                            first.len(),
+                            second.len()
+                        )
+                    });
                     Ok(Some(written))
                 }
                 Ok(None) => Ok(None),
@@ -2613,7 +2632,9 @@ mod program {
                             self.barrier.as_deref(),
                         )? {
                             Some(written) => {
-                                println!("vfsd: path-final path_len={}", resolved.len());
+                                operation_trace(self.trace, || {
+                                    println!("vfsd: path-final path_len={}", resolved.len())
+                                });
                                 return Ok(written);
                             }
                             None if path_root != 0 => {
@@ -2663,7 +2684,9 @@ mod program {
                             true,
                         ) {
                             Ok(Some(written)) => {
-                                println!("vfsd: path-final path_len={}", path.len());
+                                operation_trace(self.trace, || {
+                                    println!("vfsd: path-final path_len={}", path.len())
+                                });
                                 return Ok(written);
                             }
                             Ok(None) if path_root != 0 => {
@@ -2706,7 +2729,9 @@ mod program {
                             false,
                         ) {
                             Ok(Some(written)) => {
-                                println!("vfsd: path-final path_len={}", from.len());
+                                operation_trace(self.trace, || {
+                                    println!("vfsd: path-final path_len={}", from.len())
+                                });
                                 return Ok(written);
                             }
                             Ok(None) if path_root != 0 => {
@@ -2747,7 +2772,9 @@ mod program {
                             self.barrier.as_deref(),
                         ) {
                             Ok(Some(written)) => {
-                                println!("vfsd: path-final path_len={}", path.len());
+                                operation_trace(self.trace, || {
+                                    println!("vfsd: path-final path_len={}", path.len())
+                                });
                                 return Ok(written);
                             }
                             Ok(None) if path_root != 0 => {
@@ -2797,7 +2824,9 @@ mod program {
                             self.barrier.as_deref(),
                         ) {
                             Ok(Some(written)) => {
-                                println!("vfsd: path-final path_len={}", resolved.len());
+                                operation_trace(self.trace, || {
+                                    println!("vfsd: path-final path_len={}", resolved.len())
+                                });
                                 return Ok(written);
                             }
                             Ok(None) if path_root != 0 => {
@@ -2853,7 +2882,9 @@ mod program {
                             self.barrier.as_deref(),
                         ) {
                             Ok(Some(written)) => {
-                                println!("vfsd: path-final path_len={}", resolved.len());
+                                operation_trace(self.trace, || {
+                                    println!("vfsd: path-final path_len={}", resolved.len())
+                                });
                                 return Ok(written);
                             }
                             Ok(None) if path_root != 0 => {
@@ -2917,7 +2948,9 @@ mod program {
                             self.barrier.as_deref(),
                         ) {
                             Ok(Some(written)) => {
-                                println!("vfsd: path-final path_len={}", resolved.len());
+                                operation_trace(self.trace, || {
+                                    println!("vfsd: path-final path_len={}", resolved.len())
+                                });
                                 return Ok(written);
                             }
                             Ok(None) if path_root != 0 => {
@@ -2974,7 +3007,9 @@ mod program {
                                 dir_ref,
                             ) {
                                 Ok(Some(relative)) => {
-                                    println!("vfsd: getcwd reverse-root len={}", relative.len());
+                                    operation_trace(self.trace, || {
+                                        println!("vfsd: getcwd reverse-root len={}", relative.len())
+                                    });
                                     path = relative;
                                     resolved_under_root = true;
                                 }
@@ -3003,7 +3038,9 @@ mod program {
                             dir_ref,
                         ) {
                             Ok(Some(recomputed)) => {
-                                println!("vfsd: getcwd reverse len={}", recomputed.len());
+                                operation_trace(self.trace, || {
+                                    println!("vfsd: getcwd reverse len={}", recomputed.len())
+                                });
                                 path = recomputed;
                             }
                             Ok(None) => {}
