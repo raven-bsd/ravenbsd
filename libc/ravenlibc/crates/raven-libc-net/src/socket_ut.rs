@@ -1257,6 +1257,50 @@ fn all_wire_options_reach_the_backend_in_call_order() {
 }
 
 #[test]
+fn ip_tos_is_wired_validated_and_read_back() {
+    let net = net_without_unix(Caps::default());
+    let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");
+    net.setsockopt(
+        fd,
+        raven_libc_abi::netinet::IPPROTO_IP,
+        raven_libc_abi::netinet::IP_TOS,
+        &184i32.to_le_bytes(),
+    )
+    .expect("IP_TOS 0xb8");
+    let mut value = [0u8; 4];
+    let read = net
+        .getsockopt(
+            fd,
+            raven_libc_abi::netinet::IPPROTO_IP,
+            raven_libc_abi::netinet::IP_TOS,
+            &mut value,
+        )
+        .expect("read IP_TOS");
+    assert_eq!(read, 4);
+    assert_eq!(i32::from_le_bytes(value), 184);
+    for invalid in [-1i32, 256i32] {
+        assert_eq!(
+            net.setsockopt(
+                fd,
+                raven_libc_abi::netinet::IPPROTO_IP,
+                raven_libc_abi::netinet::IP_TOS,
+                &invalid.to_le_bytes(),
+            ),
+            Err(Errno::EINVAL),
+            "{invalid}"
+        );
+    }
+    net.connect(fd, &addr([10, 0, 0, 2], 80)).expect("connect");
+    assert!(logs(&net).iter().any(|entry| matches!(
+        entry,
+        WireLog::Call(Call::SetSockOpt {
+            opt,
+            value: 184
+        }) if SockOpt::from_code(6) == Some(*opt)
+    )));
+}
+
+#[test]
 fn ipv6_addresses_are_rejected_even_with_the_capability() {
     let caps = Caps {
         ipv6: true,

@@ -599,7 +599,7 @@ impl<D: Device> Stack<D> {
             if !self.v4_mapped_enabled {
                 return Err(Errno::EAFNOSUPPORT);
             }
-            return self.send_ipv4(payload, mapped, protocol);
+            return self.send_ipv4(payload, mapped, protocol, 0);
         }
         let source = self.usable_ipv6().ok_or(Errno::ENETUNREACH)?;
         if destination.is_multicast() {

@@ -91,6 +91,8 @@ pub(crate) struct TcpConnection {
     pub challenge_last: Instant,
     pub mss: u16,
     pub nodelay: bool,
+    /// Per-socket IPv4 type-of-service byte.
+    pub ip_tos: u8,
     pub ack_deadline: Option<Instant>,
     pub ack_segments: u8,
     pub ooo: Vec<(u32, Vec<u8>)>,
@@ -231,6 +233,7 @@ impl TcpConnection {
             challenge_last: now,
             mss: 1460,
             nodelay: false,
+            ip_tos: 0,
             ack_deadline: None,
             ack_segments: 0,
             ooo: Vec::new(),
@@ -340,6 +343,7 @@ impl TcpConnection {
             challenge_last: now,
             mss: 1460,
             nodelay: false,
+            ip_tos: 0,
             ack_deadline: None,
             ack_segments: 0,
             ooo: Vec::new(),
@@ -922,6 +926,7 @@ impl<D: Device> Stack<D> {
         &mut self,
         remote: (A, u16),
         local_port: Option<u16>,
+        ip_tos: u8,
     ) -> Result<SocketId, Errno> {
         let remote = (remote.0.into(), remote.1);
         if remote.1 == 0 {
@@ -950,12 +955,14 @@ impl<D: Device> Stack<D> {
         };
         let iss = self.next_isn(local, local_port, remote.0, remote.1);
         let mut connection = TcpConnection::new_active(local, local_port, remote, iss, self.now);
+        connection.ip_tos = ip_tos;
         self.configure_tcp_connection(&mut connection, remote.0);
         let socket = self.sockets.alloc(
             Kind::Tcp(connection),
             self.recv_buffer_cap(),
             self.send_buffer_cap(),
         )?;
+        self.set_ip_tos(socket, ip_tos)?;
         self.counters.active_opens = self.counters.active_opens.wrapping_add(1);
         let _ = self.send_syn(socket);
         Ok(socket)
@@ -2925,6 +2932,7 @@ impl<D: Device> Stack<D> {
         payload: &[u8],
         options: bool,
     ) -> Result<(), Errno> {
+        let ip_tos = self.tcp_socket_tos(local, local_port, remote, remote_port);
         let header = TcpHeader {
             src_port: local_port,
             dst_port: remote_port,
@@ -2985,7 +2993,7 @@ impl<D: Device> Stack<D> {
         {
             let context = ChecksumContext::ipv4(to_wire4(local_v4), to_wire4(remote_v4));
             let length = 20 + padded_options + payload.len();
-            let result = self.send_ipv4_built(length, remote_v4, 6, &mut |region| {
+            let result = self.send_ipv4_built(length, remote_v4, 6, ip_tos, &mut |region| {
                 region[..20 + padded_options].fill(0);
                 if let Ok(mut builder) =
                     TcpBuilder::new(region, context, &header, &option_bytes, payload.len())
@@ -3066,10 +3074,40 @@ impl<D: Device> Stack<D> {
             }
         }
         let result = match remote {
-            IpAddr::V4(destination) => self.send_ipv4(&segment, destination, 6),
+            IpAddr::V4(destination) => self.send_ipv4(&segment, destination, 6, ip_tos),
             IpAddr::V6(destination) => self.send_ipv6(&segment, destination, 6),
         };
         self.account_tcp_send(result, flags)
+    }
+
+    /// Resolve the TOS byte for a segment from its connection or listener.
+    fn tcp_socket_tos(
+        &self,
+        local: IpAddr,
+        local_port: u16,
+        remote: IpAddr,
+        remote_port: u16,
+    ) -> u8 {
+        if let Some(socket) = self
+            .sockets
+            .find_connection(local, local_port, remote, remote_port)
+            && let Ok(record) = self.sockets.record(socket)
+        {
+            return record.ip_tos;
+        }
+        self.sockets
+            .records
+            .values()
+            .find_map(|record| {
+                if !record.closed
+                    && matches!(record.kind, Kind::Listener { port, .. } if port == local_port)
+                {
+                    Some(record.ip_tos)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0)
     }
 
     /// Count a transmitted (or failed) TCP segment and pass the result through.

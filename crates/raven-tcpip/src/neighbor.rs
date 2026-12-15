@@ -14,6 +14,7 @@ use crate::{Instant, Ipv4Addr};
 pub(crate) struct QueuedPacket {
     pub(crate) destination: Ipv4Addr,
     pub(crate) protocol: u8,
+    pub(crate) ip_tos: u8,
     pub(crate) payload: Vec<u8>,
 }
 

@@ -56,6 +56,7 @@ pub(crate) struct SocketRecord {
     pub(crate) rx_cap: usize,
     pub(crate) tx_cap: usize,
     pub(crate) tx_shutdown: bool,
+    pub(crate) ip_tos: u8,
     pub(crate) closed: bool,
     pub(crate) peer_closed: bool,
     pub(crate) error: Option<Errno>,
@@ -77,6 +78,7 @@ impl SocketRecord {
             rx_cap,
             tx_cap,
             tx_shutdown: false,
+            ip_tos: 0,
             closed: false,
             peer_closed: false,
             error: None,
@@ -397,6 +399,16 @@ impl<D: Device> Stack<D> {
         remote: (A, u16),
         local_port: Option<u16>,
     ) -> Result<SocketId, Errno> {
+        self.tcp_connect_with_tos(remote, local_port, 0)
+    }
+
+    /// Start a TCP connection with the per-socket IPv4 TOS byte set before the SYN.
+    pub fn tcp_connect_with_tos<A: Into<IpAddr>>(
+        &mut self,
+        remote: (A, u16),
+        local_port: Option<u16>,
+        ip_tos: u8,
+    ) -> Result<SocketId, Errno> {
         let remote = (remote.0.into(), remote.1);
         match remote.0 {
             IpAddr::V4(address) if address.is_multicast() => return Err(Errno::EAFNOSUPPORT),
@@ -404,7 +416,7 @@ impl<D: Device> Stack<D> {
             IpAddr::V6(address) if address.is_multicast() => return Err(Errno::EAFNOSUPPORT),
             _ => {}
         }
-        self.tcp_connect_internal(remote, local_port)
+        self.tcp_connect_internal(remote, local_port, ip_tos)
     }
 
     /// Queue bytes on a TCP connection. Returns the accepted count, or `EAGAIN` when full.
@@ -423,6 +435,19 @@ impl<D: Device> Stack<D> {
     /// Disable Nagle for a TCP socket.
     pub fn set_nodelay(&mut self, socket: SocketId, on: bool) -> Result<(), Errno> {
         self.tcp_set_nodelay(socket, on)
+    }
+
+    /// Set the IPv4 type-of-service byte stamped on this socket's packets.
+    pub fn set_ip_tos(&mut self, socket: SocketId, tos: u8) -> Result<(), Errno> {
+        let record = self.sockets.record_mut(socket)?;
+        if record.closed {
+            return Err(Errno::EBADF);
+        }
+        record.ip_tos = tos;
+        if let Kind::Tcp(connection) = &mut record.kind {
+            connection.ip_tos = tos;
+        }
+        Ok(())
     }
 
     /// Bytes waiting to be sent.
@@ -651,7 +676,7 @@ impl<D: Device> Stack<D> {
             return Err(Errno::EADDRNOTAVAIL);
         }
         let mut dropped = 0usize;
-        let (local_port, pending_error) = {
+        let (local_port, pending_error, ip_tos) = {
             let record = self.sockets.record_mut(socket)?;
             if record.closed {
                 return Err(Errno::EBADF);
@@ -662,9 +687,9 @@ impl<D: Device> Stack<D> {
             };
             if data.len() > record.tx_cap {
                 dropped = data.len();
-                (local_port, Some(Errno::EAGAIN))
+                (local_port, Some(Errno::EAGAIN), record.ip_tos)
             } else {
-                (local_port, record.error.take())
+                (local_port, record.error.take(), record.ip_tos)
             }
         };
         if let Some(error) = pending_error {
@@ -683,7 +708,7 @@ impl<D: Device> Stack<D> {
                     builder.payload_mut().copy_from_slice(data);
                     builder.finish();
                 }
-                self.send_ipv4(&datagram, destination, 17)?;
+                self.send_ipv4(&datagram, destination, 17, ip_tos)?;
             }
             IpAddr::V6(destination) => {
                 let local = self.usable_ipv6().ok_or(Errno::ENETUNREACH)?;

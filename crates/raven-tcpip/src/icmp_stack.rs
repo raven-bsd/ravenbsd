@@ -235,7 +235,7 @@ impl<D: Device> Stack<D> {
             builder.payload_mut().copy_from_slice(payload);
             builder.finish();
         }
-        self.send_ipv4(&message, destination, 1)
+        self.send_ipv4(&message, destination, 1, 0)
     }
 
     pub(crate) fn allow_icmp_error(&mut self, now: Instant) -> bool {

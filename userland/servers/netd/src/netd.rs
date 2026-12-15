@@ -191,10 +191,11 @@ trait SocketCore {
         reuse_addr: bool,
     ) -> Result<SocketId, Errno>;
     fn tcp_accept(&mut self, listener: SocketId) -> Result<Option<SocketId>, Errno>;
-    fn tcp_connect(
+    fn tcp_connect_with_tos(
         &mut self,
         remote: (Ipv4Addr, u16),
         local_port: Option<u16>,
+        ip_tos: u8,
     ) -> Result<SocketId, Errno>;
     fn send(&mut self, s: SocketId, data: &[u8]) -> Result<usize, Errno>;
     fn recv(&mut self, s: SocketId, buf: &mut [u8]) -> Result<usize, Errno>;
@@ -292,12 +293,13 @@ impl<D: Device> SocketCore for NetCore<D> {
         NetCore::tcp_accept(self, listener)
     }
 
-    fn tcp_connect(
+    fn tcp_connect_with_tos(
         &mut self,
         remote: (Ipv4Addr, u16),
         local_port: Option<u16>,
+        ip_tos: u8,
     ) -> Result<SocketId, Errno> {
-        NetCore::tcp_connect(self, remote, local_port)
+        NetCore::tcp_connect_with_tos(self, remote, local_port, ip_tos)
     }
 
     fn send(&mut self, s: SocketId, data: &[u8]) -> Result<usize, Errno> {
@@ -366,6 +368,7 @@ struct Accepted {
     remote: Option<Endpoint>,
     transport: Transport,
     interface: Interface,
+    ip_tos: u8,
 }
 
 /// One open scheme file.
@@ -406,6 +409,7 @@ struct SocketFile {
     rcvbuf: i32,
     sndbuf: i32,
     nodelay: bool,
+    ip_tos: u8,
     icmp: Option<IcmpState>,
 }
 
@@ -434,6 +438,7 @@ impl SocketFile {
             rcvbuf: 64 * 1024,
             sndbuf: 64 * 1024,
             nodelay: false,
+            ip_tos: 0,
             icmp: icmp.then(|| IcmpState {
                 id: None,
                 pending: BTreeMap::new(),
@@ -460,6 +465,7 @@ impl SocketFile {
             rcvbuf: 64 * 1024,
             sndbuf: 64 * 1024,
             nodelay: false,
+            ip_tos: accepted.ip_tos,
             icmp: None,
         }
     }
@@ -1469,13 +1475,13 @@ impl<D: Device> Netd<D> {
     }
 
     fn accept(&mut self, file: u64) -> Result<Response, Errno> {
-        let (listeners, local) = match self.files.get(&file).ok_or(Errno::EBADF)? {
+        let (listeners, local, ip_tos) = match self.files.get(&file).ok_or(Errno::EBADF)? {
             File::Control => return Err(Errno::EINVAL),
             File::Socket(socket) => {
                 if !socket.listener {
                     return Err(Errno::EINVAL);
                 }
-                (socket.listener_entries(), socket.local)
+                (socket.listener_entries(), socket.local, socket.ip_tos)
             }
         };
         if listeners.is_empty() {
@@ -1491,6 +1497,16 @@ impl<D: Device> Netd<D> {
         let Some((interface, socket)) = accepted else {
             return Err(Errno::EAGAIN);
         };
+        if ip_tos != 0
+            && let Err(error) = self.core_mut(interface).set_socket_option(
+                socket,
+                u32::from(SockOpt::IpTos.code()),
+                i32::from(ip_tos),
+            )
+        {
+            let _ = self.core_mut(interface).close(socket);
+            return Err(error);
+        }
         if self.accepted.len() >= MAX_PENDING_ACCEPTS {
             let _ = self.core_mut(interface).close(socket);
             return Err(Errno::ENFILE);
@@ -1520,13 +1536,14 @@ impl<D: Device> Netd<D> {
                 remote,
                 transport: Transport::Tcp,
                 interface,
+                ip_tos,
             },
         );
         Ok(Response::Socket { id: accept_id })
     }
 
     fn connect(&mut self, file: u64, endpoint: Endpoint) -> Result<Response, Errno> {
-        let (interface, transport, local, bound, has_socket) =
+        let (interface, transport, local, bound, has_socket, ip_tos) =
             match self.files.get(&file).ok_or(Errno::EBADF)? {
                 File::Control => return Err(Errno::EINVAL),
                 File::Socket(socket) => (
@@ -1535,6 +1552,7 @@ impl<D: Device> Netd<D> {
                     socket.local,
                     socket.bound,
                     socket.socket.is_some(),
+                    socket.ip_tos,
                 ),
             };
         if has_socket {
@@ -1543,9 +1561,10 @@ impl<D: Device> Netd<D> {
         match transport {
             Transport::Tcp => {
                 let local_port = bound.then_some(local.port);
-                let id = self.core_mut(interface).tcp_connect(
+                let id = self.core_mut(interface).tcp_connect_with_tos(
                     (Ipv4Addr::from_octets(endpoint.ip), endpoint.port),
                     local_port,
+                    ip_tos,
                 )?;
                 // A loopback destination is delivered inside the stack before the call returns
                 // (FreeBSD `if_loop`/`ip_input` run in the sender's context). A SYN to a port with
@@ -1649,7 +1668,7 @@ impl<D: Device> Netd<D> {
             File::Control => return Err(Errno::EINVAL),
             File::Socket(socket) => (socket.interface, socket.socket),
         };
-        if !opt.is_writable() || value < 0 {
+        if !opt.is_writable() || value < 0 || (opt == SockOpt::IpTos && value > 255) {
             return Err(Errno::EINVAL);
         }
         if let Some(id) = socket_id {
@@ -1665,6 +1684,9 @@ impl<D: Device> Netd<D> {
             SockOpt::RcvBuf => socket.rcvbuf = value,
             SockOpt::SndBuf => socket.sndbuf = value,
             SockOpt::TcpNoDelay => socket.nodelay = value != 0,
+            SockOpt::IpTos => {
+                socket.ip_tos = u8::try_from(value).map_err(|_| Errno::EINVAL)?;
+            }
             SockOpt::Error => return Err(Errno::EINVAL),
         }
         Ok(Response::Ok)
@@ -1749,6 +1771,7 @@ impl<D: Device> Netd<D> {
             SockOpt::RcvBuf => socket.rcvbuf,
             SockOpt::SndBuf => socket.sndbuf,
             SockOpt::TcpNoDelay => i32::from(socket.nodelay),
+            SockOpt::IpTos => i32::from(socket.ip_tos),
             SockOpt::Error => 0,
         };
         Ok(Response::Value(value))
@@ -1763,6 +1786,7 @@ impl<D: Device> Netd<D> {
             (SockOpt::RcvBuf, socket.rcvbuf),
             (SockOpt::SndBuf, socket.sndbuf),
             (SockOpt::TcpNoDelay, i32::from(socket.nodelay)),
+            (SockOpt::IpTos, i32::from(socket.ip_tos)),
         ];
         let mut targets = socket.listener_entries();
         if targets.is_empty()

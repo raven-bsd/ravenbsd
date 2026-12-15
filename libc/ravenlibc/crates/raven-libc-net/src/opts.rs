@@ -7,7 +7,9 @@ use crate::ErrnoExt;
 use alloc::vec::Vec;
 
 use raven_libc_abi::errno::Errno;
-use raven_libc_abi::netinet::{IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, TCP_NODELAY};
+use raven_libc_abi::netinet::{
+    IP_TOS, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_TCP, IPV6_V6ONLY, TCP_NODELAY,
+};
 use raven_libc_abi::socket::{
     SO_ACCEPTCONN, SO_BROADCAST, SO_DOMAIN, SO_ERROR, SO_KEEPALIVE, SO_LINGER, SO_OOBINLINE,
     SO_PROTOCOL, SO_RCVBUF, SO_RCVTIMEO, SO_REUSEADDR, SO_REUSEPORT, SO_SNDBUF, SO_SNDTIMEO,
@@ -50,6 +52,8 @@ pub const fn wire_option(level: i32, name: i32) -> Option<SockOpt> {
         Some(SockOpt::SndBuf)
     } else if level == IPPROTO_TCP && name == TCP_NODELAY {
         Some(SockOpt::TcpNoDelay)
+    } else if level == IPPROTO_IP && name == IP_TOS {
+        Some(SockOpt::IpTos)
     } else if level == SOL_SOCKET && name == SO_ERROR {
         Some(SockOpt::Error)
     } else {

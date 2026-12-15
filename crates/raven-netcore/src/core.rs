@@ -204,7 +204,18 @@ impl<B: StackBackend> Core<B> {
         self.backend.peer_endpoint(socket)
     }
 
-    /// Apply one protocol socket option (`1..=4`).
+    /// Start a TCP connection with the socket IPv4 TOS set before the SYN.
+    pub fn tcp_connect_with_tos(
+        &mut self,
+        remote: (Ipv4Addr, u16),
+        local_port: Option<u16>,
+        ip_tos: u8,
+    ) -> Result<SocketId, Errno> {
+        self.backend
+            .tcp_connect_with_tos(remote, local_port, ip_tos)
+    }
+
+    /// Apply one protocol socket option (`1..=4`, `6`).
     pub fn set_socket_option(
         &mut self,
         socket: SocketId,
@@ -214,7 +225,7 @@ impl<B: StackBackend> Core<B> {
         self.backend.set_socket_option(socket, option, value)
     }
 
-    /// Read one protocol socket option (`1..=5`).
+    /// Read one protocol socket option (`1..=6`).
     pub fn get_socket_option(&self, socket: SocketId, option: u32) -> Result<i32, Errno> {
         self.backend.get_socket_option(socket, option)
     }

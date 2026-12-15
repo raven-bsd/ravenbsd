@@ -19,4 +19,36 @@ fn release_getty_manifest_waits_for_tty_not_network() {
         !getty.needs.iter().any(|need| need == "scheme:net"),
         "release getty must not wait for the network"
     );
+    assert!(
+        !getty.needs.iter().any(|need| need == "scheme:resolv"),
+        "release getty must not wait for the resolver"
+    );
+}
+
+#[test]
+fn login_sessions_grant_late_net_and_resolv_schemes() {
+    for (label, source) in [
+        (
+            "release",
+            include_str!("../../../profiles/release.d/login.service.manifest"),
+        ),
+        (
+            "0.1.0-ufs",
+            include_str!("../../../profiles/0.1.0-ufs.d/getty.manifest"),
+        ),
+    ] {
+        let getty = Manifest::parse(source).expect("getty manifest");
+        assert!(
+            getty.namespace.iter().any(|prefix| prefix == "net"),
+            "{label} getty must grant the late-registered net scheme"
+        );
+        assert!(
+            getty.namespace.iter().any(|prefix| prefix == "resolv"),
+            "{label} getty must grant the late-registered resolv scheme to login shells"
+        );
+        assert!(
+            !getty.needs.iter().any(|need| need == "scheme:resolv"),
+            "{label} getty must not wait for resolvd before the console prompt"
+        );
+    }
 }

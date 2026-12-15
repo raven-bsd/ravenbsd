@@ -148,6 +148,8 @@ pub enum SockOpt {
     TcpNoDelay = 4,
     /// `SO_ERROR`.
     Error = 5,
+    /// `IP_TOS`, the IPv4 type-of-service byte.
+    IpTos = 6,
 }
 
 impl SockOpt {
@@ -164,6 +166,7 @@ impl SockOpt {
             3 => Some(Self::SndBuf),
             4 => Some(Self::TcpNoDelay),
             5 => Some(Self::Error),
+            6 => Some(Self::IpTos),
             _ => None,
         }
     }
@@ -743,6 +746,7 @@ impl fmt::Display for SockOpt {
             Self::RcvBuf => "SO_RCVBUF",
             Self::SndBuf => "SO_SNDBUF",
             Self::TcpNoDelay => "TCP_NODELAY",
+            Self::IpTos => "IP_TOS",
             Self::Error => "SO_ERROR",
         })
     }

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::ErrnoExt;
-use raven_libc_abi::netinet::TCP_NODELAY;
+use raven_libc_abi::netinet::{IP_TOS, IPPROTO_IP, TCP_NODELAY};
 use raven_libc_abi::socket::{SO_ERROR, SO_KEEPALIVE, SO_RCVBUF, SO_REUSEADDR};
 
 #[test]
@@ -20,6 +20,7 @@ fn wire_ids_match_the_donor_table() {
         wire_option(IPPROTO_TCP, TCP_NODELAY),
         Some(SockOpt::TcpNoDelay)
     );
+    assert_eq!(wire_option(IPPROTO_IP, IP_TOS), Some(SockOpt::IpTos));
     assert_eq!(wire_option(SOL_SOCKET, SO_ERROR), Some(SockOpt::Error));
     assert_eq!(wire_option(SOL_SOCKET, 999), None);
 }

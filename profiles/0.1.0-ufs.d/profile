@@ -8,14 +8,14 @@
 # per-prompt colour/status segments. Colours stay on for the tools via LS_COLORS.
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
-HOME=/root
+HOME=${HOME:-/root}
 if [ "${TERM:-}" = "dumb" ]; then
     TERM=dumb
 else
     TERM=xterm-256color
 fi
-USER=root
-LOGNAME=root
+USER=${USER:-root}
+LOGNAME=${LOGNAME:-$USER}
 SHELL=/bin/brush
 PS1='raven# '
 RAVEN_PROFILE=loaded

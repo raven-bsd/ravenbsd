@@ -129,6 +129,23 @@ pub trait StackBackend {
         local_port: Option<u16>,
     ) -> Result<SocketId, Errno>;
 
+    /// Start a connection with the socket IPv4 TOS already configured before the SYN.
+    fn tcp_connect_with_tos(
+        &mut self,
+        remote: (Ipv4Addr, u16),
+        local_port: Option<u16>,
+        ip_tos: u8,
+    ) -> Result<SocketId, Errno> {
+        let socket = self.tcp_connect(remote, local_port)?;
+        if ip_tos != 0
+            && let Err(error) = self.set_socket_option(socket, 6, i32::from(ip_tos))
+        {
+            let _ = self.close(socket);
+            return Err(error);
+        }
+        Ok(socket)
+    }
+
     /// Queue TCP bytes.
     fn send(&mut self, s: SocketId, data: &[u8]) -> Result<usize, Errno>;
 

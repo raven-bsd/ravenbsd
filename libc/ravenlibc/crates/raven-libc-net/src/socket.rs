@@ -1357,7 +1357,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                 return Err(Errno::EINVAL);
             }
             let parsed = opts::read_i32(value)?;
-            if parsed < 0 {
+            if parsed < 0 || (wire == SockOpt::IpTos && parsed > 255) {
                 return Err(Errno::EINVAL);
             }
             if let Some(sock) = rec.sock {

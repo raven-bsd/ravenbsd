@@ -521,12 +521,22 @@ fn tcp_endpoints_and_options_are_exposed() {
         .set_socket_option(client_socket, 2, 8192)
         .expect("SO_RCVBUF");
     assert_eq!(client.get_socket_option(client_socket, 2), Ok(8192));
+    client
+        .set_socket_option(client_socket, 6, 184)
+        .expect("IP_TOS");
+    assert_eq!(client.get_socket_option(client_socket, 6), Ok(184));
+    assert_eq!(
+        client.set_socket_option(client_socket, 6, 256),
+        Err(Errno::EINVAL)
+    );
+    assert_eq!(client.get_socket_option(client_socket, 6), Ok(184));
     let other = client.tcp_listen(PORT + 1, 1).expect("second listener");
     assert_eq!(
         client.get_socket_option(other, 2),
         Ok(0),
         "options are per socket"
     );
+    assert_eq!(client.get_socket_option(other, 6), Ok(0));
     assert_eq!(client.get_socket_option(client_socket, 5), Ok(0));
     assert_eq!(
         client.set_socket_option(client_socket, 99, 1),

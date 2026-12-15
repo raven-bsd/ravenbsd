@@ -153,7 +153,7 @@ impl<D: Device> Stack<D> {
             builder.finish();
         }
         if outgoing.unicast_to.is_some() {
-            return self.send_ipv4(&datagram, destination, 17);
+            return self.send_ipv4(&datagram, destination, 17, 0);
         }
         let header = Ipv4Header {
             id: self.next_ip_id,

@@ -169,6 +169,7 @@ impl<D: Device> Stack<D> {
                         &packet.payload,
                         packet.destination,
                         packet.protocol,
+                        packet.ip_tos,
                     )
                     .is_err()
                 {
@@ -280,6 +281,7 @@ impl<D: Device> Stack<D> {
         payload: &[u8],
         destination: Ipv4Addr,
         protocol: u8,
+        ip_tos: u8,
     ) -> Result<(), Errno> {
         let config = self.ipv4.ok_or(Errno::ENETUNREACH)?;
         let route = *self.routes.lookup(destination).ok_or(Errno::ENETUNREACH)?;
@@ -294,7 +296,7 @@ impl<D: Device> Stack<D> {
             .filter(|entry| entry.is_resolved(self.now))
             .and_then(|entry| entry.mac);
         if let Some(mac) = resolved {
-            return self.transmit_fragments(mac, &route, payload, destination, protocol);
+            return self.transmit_fragments(mac, &route, payload, destination, protocol, ip_tos);
         }
         if self
             .neighbors
@@ -315,6 +317,7 @@ impl<D: Device> Stack<D> {
                 QueuedPacket {
                     destination,
                     protocol,
+                    ip_tos,
                     payload: payload.to_vec(),
                 },
                 deadline,
@@ -335,6 +338,7 @@ impl<D: Device> Stack<D> {
         len: usize,
         destination: Ipv4Addr,
         protocol: u8,
+        ip_tos: u8,
         build: &mut dyn FnMut(&mut [u8]),
     ) -> Result<(), Errno> {
         let config = self.ipv4.ok_or(Errno::ENETUNREACH)?;
@@ -351,19 +355,29 @@ impl<D: Device> Stack<D> {
         if let Some(mac) = resolved
             && 20usize.saturating_add(len) <= route.mtu.max(68)
         {
-            return self.transmit_ipv4_frame(mac, config.addr, destination, protocol, len, build);
+            return self.transmit_ipv4_frame(
+                mac,
+                config.addr,
+                destination,
+                protocol,
+                ip_tos,
+                len,
+                build,
+            );
         }
         let mut segment = vec![0u8; len];
         build(&mut segment);
-        self.send_ipv4(&segment, destination, protocol)
+        self.send_ipv4(&segment, destination, protocol, ip_tos)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn transmit_ipv4_frame(
         &mut self,
         mac: [u8; 6],
         source_addr: Ipv4Addr,
         destination: Ipv4Addr,
         protocol: u8,
+        ip_tos: u8,
         len: usize,
         build: &mut dyn FnMut(&mut [u8]),
     ) -> Result<(), Errno> {
@@ -381,6 +395,8 @@ impl<D: Device> Stack<D> {
         self.next_ip_id = self.next_ip_id.wrapping_add(1);
         let header = Ipv4Header {
             id,
+            dscp: ip_tos >> 2,
+            ecn: ip_tos & 0x03,
             ttl: 64,
             protocol,
             src: to_wire(source_addr),
@@ -426,6 +442,7 @@ impl<D: Device> Stack<D> {
         payload: &[u8],
         destination: Ipv4Addr,
         protocol: u8,
+        ip_tos: u8,
     ) -> Result<(), Errno> {
         let config = self.ipv4.ok_or(Errno::ENETUNREACH)?;
         let mtu = route.mtu.max(68);
@@ -450,11 +467,12 @@ impl<D: Device> Stack<D> {
                 id,
                 flags,
                 frag_offset: u16::try_from(offset).map_err(|_| Errno::EINVAL)?,
+                dscp: ip_tos >> 2,
+                ecn: ip_tos & 0x03,
                 ttl: 64,
                 protocol,
                 src: to_wire(config.addr),
                 dst: to_wire(destination),
-                ..Ipv4Header::default()
             };
             let mut packet = vec![0u8; 20 + take];
             {
@@ -612,7 +630,7 @@ impl<D: Device> Stack<D> {
         destination: Ipv4Addr,
         protocol: u8,
     ) -> Result<(), Errno> {
-        self.send_ipv4(payload, destination, protocol)
+        self.send_ipv4(payload, destination, protocol, 0)
     }
 
     /// Take datagrams delivered to the (not yet implemented) transport layer.

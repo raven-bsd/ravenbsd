@@ -396,6 +396,21 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
         self.stack.tcp_connect(remote, local_port).map(Self::ours)
     }
 
+    fn tcp_connect_with_tos(
+        &mut self,
+        remote: (Ipv4Addr, u16),
+        local_port: Option<u16>,
+        ip_tos: u8,
+    ) -> Result<SocketId, Errno> {
+        let remote = (
+            IpAddr::V4(native::Ipv4Addr::new(remote.0.octets())),
+            remote.1,
+        );
+        self.stack
+            .tcp_connect_with_tos(remote, local_port, ip_tos)
+            .map(Self::ours)
+    }
+
     fn send(&mut self, s: SocketId, data: &[u8]) -> Result<usize, Errno> {
         if self.closed.contains(&s.0) {
             return Err(Errno::EBADF);
@@ -560,6 +575,12 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
                 self.options.insert((s.0, option), value);
                 Ok(())
             }
+            6 => {
+                let tos = u8::try_from(value).map_err(|_| Errno::EINVAL)?;
+                self.stack.set_ip_tos(Self::native(s), tos)?;
+                self.options.insert((s.0, option), value);
+                Ok(())
+            }
             _ => Err(Errno::EINVAL),
         }
     }
@@ -569,7 +590,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
             return Err(Errno::EBADF);
         }
         match option {
-            1..=4 => Ok(*self.options.get(&(s.0, option)).unwrap_or(&0)),
+            1..=4 | 6 => Ok(*self.options.get(&(s.0, option)).unwrap_or(&0)),
             5 => Ok(0),
             _ => Err(Errno::EINVAL),
         }

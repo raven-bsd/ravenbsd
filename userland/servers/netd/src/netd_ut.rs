@@ -655,6 +655,51 @@ fn socket_options_and_endpoints_are_reported() {
 }
 
 #[test]
+fn ip_tos_option_is_stored_validated_and_cleared_by_default() {
+    let mut netd = new_netd();
+    let file = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    let other = netd.open("net:tcp/127.0.0.1:7001").unwrap();
+    let tos = SockOpt::from_code(6).expect("IP_TOS wire option");
+    assert_eq!(
+        call_socket(
+            &mut netd,
+            file,
+            Call::SetSockOpt {
+                opt: tos,
+                value: 184
+            }
+        ),
+        Response::Ok
+    );
+    assert_eq!(
+        call_socket(&mut netd, file, Call::GetSockOpt { opt: tos }),
+        Response::Value(184)
+    );
+    assert_eq!(
+        call_socket(&mut netd, other, Call::GetSockOpt { opt: tos }),
+        Response::Value(0),
+        "IP_TOS is per socket"
+    );
+    assert_eq!(
+        call_socket(
+            &mut netd,
+            file,
+            Call::SetSockOpt {
+                opt: tos,
+                value: 256
+            }
+        ),
+        Response::Err(Errno::EINVAL)
+    );
+    assert_eq!(
+        call_socket(&mut netd, file, Call::GetSockOpt { opt: tos }),
+        Response::Value(184)
+    );
+    netd.close(file).unwrap();
+    netd.close(other).unwrap();
+}
+
+#[test]
 fn malformed_requests_and_unknown_files_do_not_panic() {
     let mut netd = new_netd();
     let file = netd.open("net:").unwrap();
