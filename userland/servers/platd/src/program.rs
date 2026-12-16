@@ -70,9 +70,17 @@ fn hardware_backend(args: &raven_rt::Args) -> Result<PiPlatform, Errno> {
     PiPlatform::new(mailbox, buffer, gpio, rng)
 }
 
+fn page_len(length: usize) -> Result<usize, Errno> {
+    length
+        .checked_add(raven_driver::PAGE - 1)
+        .map(|value| value & !(raven_driver::PAGE - 1))
+        .filter(|value| *value != 0)
+        .ok_or(Errno::EINVAL)
+}
+
 fn map_mmio(handle: u32, length: usize) -> Result<raven_driver::MmioRegion, Errno> {
-    let window = raven_rt::map_mmio_mut(Handle(handle), length)?;
-    Ok(raven_driver::MmioRegion::new(window))
+    let window = raven_rt::map_mmio_mut(Handle(handle), page_len(length)?)?;
+    raven_driver::MmioRegion::with_offset(window, 0, length).map_err(|_| Errno::EINVAL)
 }
 
 fn map_mmio_offset(
@@ -81,12 +89,12 @@ fn map_mmio_offset(
     offset: usize,
 ) -> Result<raven_driver::MmioRegion, Errno> {
     let total = offset.checked_add(length).ok_or(Errno::EINVAL)?;
-    let window = raven_rt::map_mmio_mut(Handle(handle), total)?;
+    let window = raven_rt::map_mmio_mut(Handle(handle), page_len(total)?)?;
     raven_driver::MmioRegion::with_offset(window, offset, length).map_err(|_| Errno::EINVAL)
 }
 
 fn map_dma(handle: u32, length: usize) -> Result<raven_driver::DmaRegion, Errno> {
     let info = raven_rt::dma_info(Handle(handle))?;
-    let window = raven_rt::map_mmio_mut(Handle(handle), length)?;
+    let window = raven_rt::map_mmio_mut(Handle(handle), page_len(length)?)?;
     Ok(raven_driver::DmaRegion::new(window, info.bus_addr))
 }

@@ -173,7 +173,13 @@ mod program {
 
     /// Real path: map the device windows, initialise the card and serve SDMA transfers.
     fn run_real(options: Options) -> Result<(), String> {
-        let mmio_window = raven_rt::map_mmio_mut(options.mmio, options.mmio_size)
+        let mmio_map_len = options
+            .mmio_size
+            .checked_add(raven_driver::PAGE - 1)
+            .map(|length| length & !(raven_driver::PAGE - 1))
+            .filter(|length| *length != 0)
+            .ok_or_else(|| "mmio size is invalid".to_string())?;
+        let mmio_window = raven_rt::map_mmio_mut(options.mmio, mmio_map_len)
             .map_err(|error| format!("mmio map: {}", error.description()))?;
         let mmio = MmioRegion::new(mmio_window);
         let mut host = MmioHost {

@@ -243,13 +243,26 @@ fn walk(
     if !is_enabled(&node) {
         return Ok(());
     }
-    if node.property("compatible").is_some() && node.property("reg").is_some() {
+    if node.property("compatible").is_some() && node.property("reg").is_some() && mmio_child(&node)
+    {
         devices.push(decode_device(fdt, node, depth)?);
     }
     for child in node.children() {
         walk(fdt, child, depth.saturating_add(1), devices)?;
     }
     Ok(())
+}
+
+/// Whether `node` sits on a bus whose addresses translate to the CPU physical space.
+///
+/// A non-root bus without `ranges` has a private address space (SPI chip selects, NVMEM cell
+/// offsets); its children are not platform MMIO devices. A bus with `ranges` still reports an
+/// `UnmappedReg` error when an address falls outside the declared windows.
+fn mmio_child(node: &Node<'_>) -> bool {
+    let Some(parent) = node.parent() else {
+        return true;
+    };
+    parent.parent().is_none() || parent.property("ranges").is_some()
 }
 
 fn is_enabled(node: &Node<'_>) -> bool {
