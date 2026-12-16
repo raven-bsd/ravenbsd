@@ -4502,7 +4502,10 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
         );
     }
     if process.id == 1 {
-        kprintln!("init exited ({code})");
+        // The C5 test marker must survive the boot-console handoff: finish_boot() silences
+        // routine diagnostics after getty takes the console, but the harness still anchors the
+        // final init exit status on this exact line.
+        crate::kprintln_emergency!("init exited ({code})");
         if crate::log::test_exit() {
             crate::boot::exit_qemu(if code == 0 { 0x10 } else { 0x11 });
         }
