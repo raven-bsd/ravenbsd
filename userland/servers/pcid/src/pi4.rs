@@ -69,6 +69,7 @@ const MISC_CFG_READ_UR: u32 = 1 << 13;
 const MISC_MAX_BURST_MASK: u32 = 0x3 << 20;
 const MISC_SCB0_SIZE_MASK: u32 = 0x1f << 27;
 const MISC_SCB0_SIZE_SHIFT: u32 = 27;
+const MISC_RCB_MODE: u32 = (1 << 10) | (1 << 7);
 
 /// The Pi 4 PCIe resources discovered from the firmware device tree.
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +81,9 @@ pub struct Pi4Info {
     pub outbound_size: u64,
     /// Inbound DMA viewport declared by the live firmware DTB.
     pub inbound: InboundWindow,
+    /// Optional memory-controller sizes from `brcm,scb-sizes` (up to three SCB ports).
+    pub scb_sizes: [u64; 3],
+    pub scb_count: usize,
     /// GIC INTIDs for INTA..INTD, zero when not routed.
     pub irq_intids: [u32; 4],
 }
@@ -101,6 +105,13 @@ pub fn discover(dtb: &[u8]) -> Option<Pi4Info> {
     }
     let (outbound_pci_base, outbound_cpu_base, outbound_size) = parse_outbound(&node)?;
     let inbound = parse_inbound(&node)?;
+    let mut scb_sizes = [0; 3];
+    let mut scb_count = 0;
+    for size in node.cells("brcm,scb-sizes", 8) {
+        *scb_sizes.get_mut(scb_count)? = size;
+        scb_count += 1;
+    }
+    inbound.program_with_scb_sizes(&scb_sizes[..scb_count])?;
     let root = fdt.root()?;
     let mut irq_intids = [0u32; 4];
     for (index, slot) in irq_intids.iter_mut().enumerate() {
@@ -113,6 +124,8 @@ pub fn discover(dtb: &[u8]) -> Option<Pi4Info> {
         outbound_cpu_base,
         outbound_size,
         inbound,
+        scb_sizes,
+        scb_count,
         irq_intids,
     })
 }
@@ -294,8 +307,6 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
                     }
                     bar::program(&mut pcie, bdf, &bar, base)
                         .map_err(|error| format!("BAR0 program: {error}"))?;
-                    let command = config::command(&mut pcie, bdf);
-                    pcie.write16(bdf, 0x04, (command | 0x0006) & !(1 << 10));
                 }
                 if matches!(bar.kind, BarKind::Memory64) && bar_index < 5 {
                     bar_index += 1;
@@ -336,8 +347,36 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
                 Err(error) => trace(&format!("pcid: pi4 vl805 reset request failed: {error}")),
             }
         }
+        if raw == 0 || raw == u32::MAX {
+            return Err("VL805 firmware did not become ready".to_string());
+        }
+    }
+    // Firmware loading precedes final PCI enable, like the FreeBSD Pi 4 attachment shim.
+    // Reapply assigned BARs if the firmware operation reset endpoint configuration.
+    let assigned_bars = device.bars;
+    for (index, bar) in assigned_bars.iter().enumerate() {
+        if pcie.read32(bdf, 0x10 + index as u16 * 4) != *bar {
+            pcie.write32(bdf, 0x10 + index as u16 * 4, *bar);
+        }
+    }
+    let command = (config::command(&mut pcie, bdf) | 0x0006) & !(1 << 10);
+    pcie.write16(bdf, 0x04, command);
+    device = read_device(&mut pcie, bdf, info)?;
+    let actual_command = config::command(&mut pcie, bdf);
+    if device.vendor != VL805_VENDOR
+        || device.device != VL805_DEVICE
+        || actual_command & 0x406 != 0x6
+        || device.bars != assigned_bars
+    {
+        return Err(format!(
+            "VL805 post-firmware identity/command invalid: command={actual_command:#x}"
+        ));
     }
     let snapshot = read_config_page(&mut pcie, bdf);
+    trace(&format!(
+        "pcid: config snapshot id={:#010x} command={actual_command:#06x}",
+        u32::from_le_bytes([snapshot[0], snapshot[1], snapshot[2], snapshot[3]])
+    ));
     trace(&format!(
         "pcid: device {} vendor={:#06x} device={:#06x} class={:#04x} subclass={:#04x} irq_line={} irq_pin={}",
         device.name(),
@@ -504,14 +543,17 @@ impl Pi4Pcie {
         ));
 
         // Inbound viewport: program BAR2 from the live firmware dma-ranges window. On 4 GiB+
-        // Pi 4 boards the firmware moves the PCI base to 4 GiB to avoid the outbound memory
+        // Pi 4 boards the firmware may move the PCI base above 4 GiB to avoid outbound memory;
         // window; the kernel's DTB-derived DMA hint uses the same entry.
-        let inbound = info.inbound.program().ok_or_else(|| {
-            format!(
-                "invalid PCIe inbound dma-ranges pci={:#x} cpu={:#x} size={:#x}",
-                info.inbound.pci_base, info.inbound.cpu_base, info.inbound.size
-            )
-        })?;
+        let inbound = info
+            .inbound
+            .program_with_scb_sizes(&info.scb_sizes[..info.scb_count])
+            .ok_or_else(|| {
+                format!(
+                    "invalid PCIe inbound dma-ranges pci={:#x} cpu={:#x} size={:#x}",
+                    info.inbound.pci_base, info.inbound.cpu_base, info.inbound.size
+                )
+            })?;
         trace(&format!(
             "pcid: pi4 inbound pci={:#x} cpu={:#x} size={:#x} window={:#x} code={} bar_lo={:#x} bar_hi={:#x}",
             inbound.pci_base,
@@ -525,7 +567,16 @@ impl Pi4Pcie {
         let mut misc = self.read_reg(MISC_CTRL);
         misc &= !MISC_MAX_BURST_MASK;
         misc &= !MISC_SCB0_SIZE_MASK;
-        misc |= MISC_SCB_ACCESS_EN | MISC_CFG_READ_UR | (inbound.size_code << MISC_SCB0_SIZE_SHIFT);
+        misc |= MISC_SCB_ACCESS_EN | MISC_CFG_READ_UR | MISC_RCB_MODE;
+        if info.scb_count == 0 {
+            misc |= inbound.size_code << MISC_SCB0_SIZE_SHIFT;
+        } else {
+            for (index, size) in info.scb_sizes[..info.scb_count].iter().enumerate() {
+                let shift = [27, 22, 0][index];
+                let code = size.trailing_zeros() - 15;
+                misc = (misc & !(0x1f << shift)) | (code << shift);
+            }
+        }
         self.write_reg(MISC_CTRL, misc)?;
         self.write_reg(RC_BAR1_CONFIG_LO, 0)?;
         self.write_reg(RC_BAR1_CONFIG_HI, 0)?;
@@ -533,6 +584,17 @@ impl Pi4Pcie {
         self.write_reg(RC_BAR2_CONFIG_HI, inbound.bar_config_hi)?;
         self.write_reg(RC_BAR3_CONFIG_LO, 0)?;
         self.write_reg(RC_BAR3_CONFIG_HI, 0)?;
+        if self.read_reg(RC_BAR2_CONFIG_LO) != inbound.bar_config_lo
+            || self.read_reg(RC_BAR2_CONFIG_HI) != inbound.bar_config_hi
+        {
+            return Err("PCIe inbound BAR2 readback mismatch".to_string());
+        }
+        trace(&format!(
+            "pcid: inbound readback misc={:#x} bar_lo={:#x} bar_hi={:#x}",
+            self.read_reg(MISC_CTRL),
+            self.read_reg(RC_BAR2_CONFIG_LO),
+            self.read_reg(RC_BAR2_CONFIG_HI)
+        ));
 
         // Outbound window 0 maps CPU address range to PCI memory space.
         let end = info

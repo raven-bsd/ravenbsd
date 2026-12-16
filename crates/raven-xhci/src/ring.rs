@@ -57,6 +57,29 @@ impl ProducerRing {
     ///
     /// Returns an [`XhciError`] when the DMA access fails.
     pub fn push<S: Seam>(&mut self, seam: &mut S, trb: Trb) -> Result<u16, XhciError> {
+        self.push_inner(seam, trb, true)
+    }
+
+    /// Queue the first TRB of a multi-TRB transfer without granting ownership yet.
+    /// Returns its index and the control word to publish after the rest of the transfer.
+    ///
+    /// # Errors
+    /// Returns an access error from the DMA seam.
+    pub fn push_deferred<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        trb: Trb,
+    ) -> Result<(u16, u32), XhciError> {
+        let index = self.push_inner(seam, trb, false)?;
+        Ok((index, trb.with_cycle(self.cycle).control))
+    }
+
+    fn push_inner<S: Seam>(
+        &mut self,
+        seam: &mut S,
+        trb: Trb,
+        publish: bool,
+    ) -> Result<u16, XhciError> {
         if self.enqueue >= self.entries.saturating_sub(1) {
             let link = Trb::link(seam.dma_bus().saturating_add(self.offset as u64), true)
                 .with_cycle(self.cycle);
@@ -69,7 +92,11 @@ impl ProducerRing {
             .offset
             .checked_add(usize::from(index).saturating_mul(16))
             .ok_or(XhciError::Length)?;
-        write_trb(seam, offset, trb.with_cycle(self.cycle))?;
+        write_trb(
+            seam,
+            offset,
+            trb.with_cycle(if publish { self.cycle } else { !self.cycle }),
+        )?;
         self.enqueue = index.saturating_add(1);
         Ok(index)
     }
@@ -141,10 +168,18 @@ impl EventRing {
             .offset
             .checked_add(usize::from(self.consumer).saturating_mul(16))
             .ok_or(XhciError::Length)?;
-        let trb = read_trb(seam, offset)?;
-        if trb.cycle() != self.cycle {
+        // The controller publishes ownership last. Never read payload before that ownership
+        // observation and the device-domain acquire barrier.
+        let control = seam.dma_read_u32(offset + 12)?;
+        if control & 1 != u32::from(self.cycle) {
             return Ok(None);
         }
+        seam.acquire();
+        let trb = Trb {
+            parameter: seam.dma_read_u64(offset)?,
+            status: seam.dma_read_u32(offset + 8)?,
+            control,
+        };
         self.consumer = self.consumer.saturating_add(1);
         if self.consumer >= self.entries {
             self.consumer = 0;
@@ -177,6 +212,7 @@ impl EventRing {
 pub fn write_trb<S: Seam>(seam: &mut S, offset: usize, trb: Trb) -> Result<(), XhciError> {
     seam.dma_write_u64(offset, trb.parameter)?;
     seam.dma_write_u32(offset.saturating_add(8), trb.status)?;
+    seam.publish();
     seam.dma_write_u32(offset.saturating_add(12), trb.control)
 }
 

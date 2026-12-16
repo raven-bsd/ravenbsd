@@ -4,7 +4,7 @@
 //! PCIe inbound (device-to-CPU) DMA window decoding and BCM2711 BAR2 programming.
 //!
 //! The Pi 4 firmware patches the PCIe `dma-ranges` bus base per memory size. On 4 GiB and
-//! larger boards the inbound viewport starts at PCI address 4 GiB so it cannot collide with the
+//! larger boards the inbound viewport may start above 4 GiB so it cannot collide with the
 //! outbound memory window near 3 GiB. The BCM2711 inbound BAR2 register accepts a power-of-two
 //! window aligned to its size; the size field uses the same encoding as Linux's
 //! `brcm_pcie_encode_ibar_size`.
@@ -27,7 +27,7 @@ pub struct InboundProgram {
     pub pci_base: u64,
     /// Power-of-two hardware window size.
     pub window_size: u64,
-    /// Encoded BAR2 and SCB0 size field.
+    /// Encoded BAR2 size field (SCB port sizes are encoded separately).
     pub size_code: u32,
     /// Value for `PCIE_MISC_RC_BAR2_CONFIG_LO`.
     pub bar_config_lo: u32,
@@ -44,10 +44,35 @@ impl InboundWindow {
     /// 4 GiB, which cannot satisfy the hardware viewport alignment rules.
     #[must_use]
     pub fn program(self) -> Option<InboundProgram> {
+        self.program_with_scb_sizes(&[])
+    }
+
+    /// Derive the viewport from memory-controller sizes when firmware supplies them.
+    /// The allocation limit remains `self.size`, even if the hardware viewport is larger.
+    #[must_use]
+    pub fn program_with_scb_sizes(self, sizes: &[u64]) -> Option<InboundProgram> {
         if self.cpu_base != 0 || self.size == 0 {
             return None;
         }
-        let window_size = self.size.checked_next_power_of_two()?;
+        self.pci_base.checked_add(self.size)?;
+        let total = if sizes.is_empty() {
+            self.size
+        } else {
+            let mut total = 0u64;
+            for &size in sizes {
+                if size < 0x1_0000 || !size.is_power_of_two() {
+                    return None;
+                }
+                encode_ibar_size(size)?;
+                total = total.checked_add(size)?;
+            }
+            if total < self.size {
+                return None;
+            }
+            total
+        };
+        let window_size = total.checked_next_power_of_two()?;
+        self.pci_base.checked_add(window_size)?;
         if self.pci_base & (window_size - 1) != 0 {
             return None;
         }

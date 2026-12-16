@@ -452,11 +452,22 @@ impl DmaRegion {
 
     /// Release fence: call after writing descriptors and before ringing the doorbell.
     pub fn publish(&self) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: order Normal-NC descriptor stores before PCIe Device-memory doorbells,
+        // including devices outside the inner-shareable CPU domain.
+        unsafe {
+            core::arch::asm!("dmb oshst", options(nostack, preserves_flags));
+        }
         fence(Ordering::Release);
     }
 
     /// Acquire fence: call after the device signals completion and before reading the rings.
     pub fn acquire(&self) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: order device ownership/cycle observations before reading DMA payload.
+        unsafe {
+            core::arch::asm!("dmb oshld", options(nostack, preserves_flags));
+        }
         fence(Ordering::Acquire);
     }
 

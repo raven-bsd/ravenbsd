@@ -239,6 +239,14 @@ impl DmaBuffer {
 
 impl Drop for DmaBuffer {
     fn drop(&mut self) {
+        #[cfg(target_arch = "aarch64")]
+        if self.flags & DMA_FLAG_NON_CACHEABLE != 0 {
+            // Return ownership to the cached allocator only after all NC mappings are gone.
+            // Do not clean here: a stale cached line must never overwrite device/NC writes.
+            let address = frame::phys_to_virt(frame::PhysAddr(self.frames[0])) as u64;
+            // SAFETY: the buffer still owns this contiguous, page-aligned physical range.
+            unsafe { crate::arch::aarch64::mmu::dcache_invalidate_range(address, self.len) };
+        }
         #[cfg(target_arch = "x86_64")]
         if let (Some(iommu), Some(iova)) = (self.iommu.as_ref(), self.iova) {
             // The domain owns the frames after this call: a confirmed invalidation
@@ -807,6 +815,16 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::ENOMEM);
     }
 
+    #[cfg(target_arch = "aarch64")]
+    if flags & DMA_FLAG_NON_CACHEABLE != 0 {
+        // Handoff from the cached HHDM zeroing alias to Normal-NC users/device ownership.
+        // Otherwise dirty zero cache lines can later clobber descriptors or config snapshots.
+        // No kernel data accesses through the cached alias are allowed until buffer destruction.
+        let address = frame::phys_to_virt(physical) as u64;
+        // SAFETY: we exclusively own these freshly allocated, contiguous pages.
+        unsafe { crate::arch::aarch64::mmu::dcache_clean_invalidate_range(address, len) };
+    }
+
     #[cfg(target_arch = "x86_64")]
     let mut iova = None;
     #[cfg(target_arch = "x86_64")]
@@ -923,6 +941,13 @@ pub fn dma_sync(frame: &SyscallFrame) -> Result<usize, Errno> {
     core::sync::atomic::compiler_fence(Ordering::SeqCst);
     #[cfg(target_arch = "aarch64")]
     {
+        if buffer.flags() & DMA_FLAG_NON_CACHEABLE != 0 {
+            // NC buffers have no cached CPU owner during their lifetime. Synchronization is
+            // ordering only; never clean the dormant HHDM alias over a device-owned buffer.
+            // SAFETY: this is an unprivileged memory barrier with no memory operands.
+            unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+            return Ok(0);
+        }
         let physical = buffer.physical_at(offset).ok_or(Errno::EINVAL)?;
         let address = frame::phys_to_virt(frame::PhysAddr(physical)) as u64;
         // SAFETY: the validated range lies inside a live DMA buffer, whose frames are mapped

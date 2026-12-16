@@ -3,15 +3,15 @@
 
 //! Input-context encoding for Address Device and Configure Endpoint.
 //!
-//! The structures follow the xHCI 1.1 input context: a 32-byte input control context followed by
+//! The structures follow the xHCI 1.1 input context: one input-control context stride followed by
 //! 32 device contexts whose size is 32 or 64 bytes (`HCCPARAMS1.CSZ`). Only slot 1, EP0 (DCI 1)
 //! and the interrupt IN endpoint (DCI 3) are used by the USB keyboard path. The encoding is pure
 //! and host-tested; the controller writes it into DMA.
 
 use crate::error::XhciError;
 
-/// Largest input context: 32-byte control context plus 32 64-byte contexts.
-pub const MAX_INPUT_CONTEXT: usize = 32 + 32 * 64;
+/// Largest input context: 33 64-byte context strides (including input control).
+pub const MAX_INPUT_CONTEXT: usize = 33 * 64;
 
 /// Device context size from `HCCPARAMS1.CSZ`.
 #[must_use]
@@ -22,7 +22,7 @@ pub const fn context_size(csz: bool) -> usize {
 /// Input context size for `context_size`.
 #[must_use]
 pub const fn input_context_size(context_size: usize) -> usize {
-    32 + 32 * context_size
+    33 * context_size
 }
 
 fn put_u32(out: &mut [u8], offset: usize, value: u32) -> Result<(), XhciError> {
@@ -77,8 +77,16 @@ pub fn encode_configure_input(
     out: &mut [u8],
 ) -> Result<(), XhciError> {
     encode_slot_and_ep0(context_size, port, speed, ep0_bus, max_packet, 3, 0x9, out)?;
-    let ep1 = 32 + 3 * context_size;
-    put_u32(out, ep1, u32::from(interval) << 16)?;
+    let ep1 = 4 * context_size;
+    // xHCI periodic intervals are exponents in microframes, not USB bInterval bytes.
+    let interval = match speed {
+        1 | 2 => {
+            let microframes = u32::from(interval.max(1)) * 8;
+            (31 - microframes.leading_zeros()).clamp(3, 10)
+        }
+        _ => u32::from(interval.clamp(1, 16) - 1),
+    };
+    put_u32(out, ep1, interval << 16)?;
     // CErr 3, EP Type 7 (Interrupt IN), max packet size in the upper half.
     put_u32(
         out,
@@ -104,18 +112,18 @@ fn encode_slot_and_ep0(
     if context_size != 32 && context_size != 64 {
         return Err(XhciError::Length);
     }
-    let needed = 32 + 32 * context_size;
+    let needed = input_context_size(context_size);
     if out.len() < needed {
         return Err(XhciError::Length);
     }
     out.fill(0);
     put_u32(out, 4, add_flags)?;
 
-    let slot = 32;
+    let slot = context_size;
     put_u32(out, slot, (entries << 27) | (u32::from(speed & 0x0f) << 20))?;
     put_u32(out, slot + 4, u32::from(port) << 16)?;
 
-    let ep0 = 32 + context_size;
+    let ep0 = 2 * context_size;
     put_u32(
         out,
         ep0 + 4,

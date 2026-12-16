@@ -8,6 +8,40 @@ firmware exposes the USB 3 controller as a VL805 xHCI function behind the BCM271
 controller register layout is the standard xHCI 1.1 map, while the VL805/PCIe BAR, DMA and
 interrupt wiring remain board integration work.
 
+## Physical-board bring-up status
+
+The Pi 4 Model B Rev 1.4 has reached HDMI `login:` and enumerated the soldered VL805
+(`01:00.0`, `1106:3483`, firmware `0x138a1`). BAR capability reads report xHCI 1.0,
+32 slots, five ports and AC64. A connected keyboard is detected, but the previous image
+timed out before Address Device completed; **physical keyboard input is not yet verified**.
+The older model-only evidence sections below are not physical-board success claims.
+
+The live firmware DMA window on this board is PCI `0x4_0000_0000` (16 GiB) to CPU zero,
+length `0xc0000000` (3 GiB). The inbound BAR2 viewport is rounded to a power of two, while
+the kernel retains that narrower allocation limit. Optional `brcm,scb-sizes` controls
+memory-controller port sizes independently of the BAR2 encoding.
+
+The current correction follows donor behavior, with first-party Rust implementations:
+
+| Area | Behavior reference | Raven change |
+|---|---|---|
+| DMA cache ownership | FreeBSD `sys/arm64/arm64/pmap.c`, `pmap_page_set_memattr` / cache transition | Clean/invalidate cached allocation zeros before NC ownership; no HHDM data accesses while NC-owned; invalidate before allocator reuse |
+| Firmware/PCI enable | FreeBSD `bcm2838_xhci.c`, `bcm_xhci_attach` | Firmware readiness before final BAR/command verification and config snapshot |
+| Reset/start | FreeBSD and NetBSD `xhci.c`; Linux `xhci_reset` (behavior only) | Halt; wait for HCRST and CNR; initialize and publish DMA before ERSTBA/run |
+| DMA structures | BSD xHCI DCBAA/scratchpad setup | DCBAAP points to DCBAA; returned slot indexes its output-context pointer; capability-sized scratchpads |
+| Register/port semantics | BSD split pointer accesses; Linux PORTSC neutralization (behavior only) | Low/high dword pointer writes; never echo PED when powering/reset-acknowledging a port |
+| Contexts/events | BSD xHCI context and event handling | CSZ-sized input-control stride; ownership-before-payload ordering; EHB/source acknowledgment before platform IRQ re-arm; restart clears RAM and ring state |
+
+Focused host tests exercise delayed reset, high bus addresses, scratchpad bounds,
+DCBAA slot indexing, real PED write-one-to-disable behavior, context strides, DMA publication,
+event ownership and restart. These do not simulate non-coherent physical caches.
+
+The real Pi driver checks config snapshot integrity and runs a No-op command before USB
+enumeration. `command/event DMA verified` means a matching command completion was read from
+the event ring, **not** that IRQ delivery or keyboard input has been proven. Failures report
+the stage and a bounded controller/ring state snapshot. Preserve the boot transcript through
+cold-plug, hotplug and an actual HDMI login before removing temporary serial diagnostics.
+
 ## Model
 
 | Module | Contents |

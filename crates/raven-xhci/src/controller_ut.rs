@@ -4,25 +4,40 @@
 //! Assertions for the xHCI capability/port controller.
 
 use super::*;
+use core::cell::Cell;
 
 struct FakeSeam {
-    regs: [u32; 0x4000],
-    dma: [u8; MIN_DMA_LEN],
+    regs: std::boxed::Box<[u32]>,
+    dma: std::boxed::Box<[u8]>,
     bus: u64,
+    reset_reads: u8,
+    commands: usize,
+    events: usize,
+    transfers: usize,
+    published: Cell<bool>,
+    writes: std::vec::Vec<(usize, u32)>,
 }
 
 impl FakeSeam {
     fn new() -> Self {
         let mut seam = Self {
-            regs: [0; 0x4000],
-            dma: [0; MIN_DMA_LEN],
-            bus: 0x20_0000,
+            regs: std::vec![0; 0x4000].into_boxed_slice(),
+            dma: std::vec![0; 0x1_0000].into_boxed_slice(),
+            bus: 0x4_0610_8000,
+            reset_reads: 0,
+            commands: 0,
+            events: 0,
+            transfers: 0,
+            published: Cell::new(false),
+            writes: std::vec::Vec::new(),
         };
         seam.regs[0] = 0x40 | (0x0110 << 16);
         seam.regs[1] = 32 | (2 << 24);
         seam.regs[4] = 1 | (1 << 2);
         seam.regs[5] = 0x2000;
         seam.regs[6] = 0x3000;
+        seam.regs[(0x40 + 4) / 4] = USBSTS_HCH;
+        seam.regs[(0x40 + 8) / 4] = 1;
         seam
     }
 
@@ -34,20 +49,120 @@ impl FakeSeam {
 
 impl Seam for FakeSeam {
     fn read32(&mut self, offset: usize) -> Result<u32, XhciError> {
+        if offset == 0x40 && self.reset_reads != 0 {
+            self.reset_reads -= 1;
+            if self.reset_reads == 0 {
+                self.regs[0x40 / 4] = 0;
+                self.regs[0x44 / 4] = USBSTS_HCH;
+            }
+        }
         self.regs.get(offset / 4).copied().ok_or(XhciError::Access)
     }
     fn write32(&mut self, offset: usize, value: u32) -> Result<(), XhciError> {
+        self.writes.push((offset, value));
+        if offset == 0x40 {
+            assert_eq!(self.reset_reads, 0, "write before reset completed");
+            if value & USBCMD_RESET != 0 {
+                assert_ne!(self.regs[0x44 / 4] & USBSTS_HCH, 0, "reset while running");
+                self.reset_reads = 3;
+                self.regs[0x44 / 4] = USBSTS_HCH | USBSTS_CNR;
+                self.commands = 0;
+                self.events = 0;
+                self.transfers = 0;
+            } else {
+                self.regs[0x44 / 4] = if value & USBCMD_RUN == 0 {
+                    USBSTS_HCH
+                } else {
+                    0
+                };
+            }
+        } else if offset == 0x44 {
+            self.regs[offset / 4] &= !(value & USBSTS_EINT);
+            return Ok(());
+        } else if offset == 0x3030 {
+            assert!(self.published.get(), "ERSTBA before publishing DMA");
+            assert_eq!(
+                self.dma_read_u64(ERST_OFFSET)?,
+                self.bus + EVENT_RING_OFFSET as u64
+            );
+        } else if offset == 0x2000 {
+            assert!(self.published.get(), "doorbell before publishing DMA");
+            let trb = crate::ring::read_trb(self, COMMAND_RING_OFFSET + self.commands * 16)?;
+            let kind = (trb.control >> 10) & 0x3f;
+            if kind == 11 {
+                assert_eq!(
+                    self.dma_read_u64(7 * 8)?,
+                    self.bus + DEVICE_CONTEXT_OFFSET as u64,
+                    "Address Device requires DCBAA[returned slot]"
+                );
+            }
+            crate::ring::write_trb(
+                self,
+                EVENT_RING_OFFSET + self.events * 16,
+                Trb {
+                    parameter: self.bus + COMMAND_RING_OFFSET as u64 + self.commands as u64 * 16,
+                    status: 1 << 24,
+                    control: (33 << 10) | (if kind == 23 { 0 } else { 7 << 24 }) | 1,
+                },
+            )?;
+            self.commands += 1;
+            self.events += 1;
+        } else if offset == 0x201c && value == u32::from(EP0_DCI) {
+            assert!(self.published.get());
+            let first = EP0_RING_OFFSET + self.transfers * 16;
+            let setup = crate::ring::read_trb(self, first)?;
+            let setup_bytes = setup.parameter.to_le_bytes();
+            let length = usize::from(u16::from_le_bytes([setup_bytes[6], setup_bytes[7]]));
+            let input = setup_bytes[0] & 0x80 != 0;
+            let trt = if length == 0 {
+                0
+            } else if input {
+                3
+            } else {
+                2
+            };
+            assert_eq!(
+                setup.control >> 16,
+                trt,
+                "Setup TRT, no endpoint/slot stamp"
+            );
+            let count = if length == 0 { 2 } else { 3 };
+            if length != 0 {
+                let data = crate::ring::read_trb(self, first + 16)?;
+                assert_eq!(data.control >> 16, u32::from(input), "Data DIR");
+            }
+            let status = crate::ring::read_trb(self, first + (count - 1) * 16)?;
+            assert_eq!(
+                status.control >> 16,
+                u32::from(length == 0 || !input),
+                "Status DIR"
+            );
+            self.transfers += count;
+            crate::ring::write_trb(
+                self,
+                EVENT_RING_OFFSET + self.events * 16,
+                Trb {
+                    parameter: self.bus + first as u64 + (count - 1) as u64 * 16,
+                    status: 1 << 24,
+                    control: (32 << 10) | (u32::from(EP0_DCI) << 16) | (7 << 24) | 1,
+                },
+            )?;
+            self.events += 1;
+        } else if (0x440..0x460).contains(&offset) && offset.is_multiple_of(16) {
+            let old = self.regs[offset / 4];
+            // Real PED is write-one-to-disable, not ordinary RAM.
+            let mut status = old & !(value & (PORTSC_PED | PORTSC_PRC | PORTSC_PEC | PORTSC_CSC));
+            if value & PORTSC_PR != 0 {
+                status |= PORTSC_PED | PORTSC_PRC;
+                status &= !PORTSC_PR;
+            }
+            self.regs[offset / 4] = status | (value & PORTSC_PP);
+            return Ok(());
+        } else {
+            assert_eq!(self.reset_reads, 0, "register programming during reset");
+        }
         *self.regs.get_mut(offset / 4).ok_or(XhciError::Access)? = value;
         Ok(())
-    }
-    fn read64(&mut self, offset: usize) -> Result<u64, XhciError> {
-        let low = self.read32(offset)?;
-        let high = self.read32(offset + 4)?;
-        Ok(u64::from(high) << 32 | u64::from(low))
-    }
-    fn write64(&mut self, offset: usize, value: u64) -> Result<(), XhciError> {
-        self.write32(offset, value as u32)?;
-        self.write32(offset + 4, (value >> 32) as u32)
     }
     fn dma_bus(&self) -> u64 {
         self.bus
@@ -61,6 +176,7 @@ impl Seam for FakeSeam {
         Ok(u32::from_le_bytes(word))
     }
     fn dma_write_u32(&mut self, offset: usize, value: u32) -> Result<(), XhciError> {
+        self.published.set(false);
         self.dma
             .get_mut(offset..offset + 4)
             .ok_or(XhciError::Access)?
@@ -73,6 +189,7 @@ impl Seam for FakeSeam {
         Ok(u64::from_le_bytes(word))
     }
     fn dma_write_u64(&mut self, offset: usize, value: u64) -> Result<(), XhciError> {
+        self.published.set(false);
         self.dma
             .get_mut(offset..offset + 8)
             .ok_or(XhciError::Access)?
@@ -88,6 +205,7 @@ impl Seam for FakeSeam {
         Ok(())
     }
     fn dma_write_bytes(&mut self, offset: usize, data: &[u8]) -> Result<(), XhciError> {
+        self.published.set(false);
         self.dma
             .get_mut(offset..offset + data.len())
             .ok_or(XhciError::Access)?
@@ -95,6 +213,13 @@ impl Seam for FakeSeam {
         Ok(())
     }
     fn delay_us(&mut self, _micros: u32) {}
+    fn publish(&self) {
+        self.published.set(true);
+    }
+    fn ack_irq(&mut self) {
+        assert_eq!(self.writes.last(), Some(&(0x3020, IMAN_IE | IMAN_IP)));
+        assert_ne!(self.regs[0x3038 / 4] & ERDP_EHB as u32, 0);
+    }
 }
 
 #[test]
@@ -129,4 +254,157 @@ fn a_disconnected_port_times_out() {
 fn the_qemu_xhci_identity_is_recorded() {
     assert_eq!(QEMU_XHCI_VENDOR, 0x1b36);
     assert_eq!(QEMU_XHCI_DEVICE, 0x000d);
+}
+
+#[test]
+fn init_waits_for_reset_and_installs_high_address_dcbaa_and_scratchpads() {
+    let mut seam = FakeSeam::new();
+    seam.regs[2] = 2 << 27;
+    let mut controller = Controller::new(seam).unwrap();
+    assert_eq!(controller.scratchpads(), 2);
+    controller.init().unwrap();
+    let bus = controller.seam.bus;
+    assert_eq!(controller.seam.read64(0x70).unwrap(), bus);
+    assert_eq!(controller.seam.read64(0x58).unwrap(), (bus + 0x2000) | 1);
+    assert_eq!(controller.seam.dma_read_u64(0).unwrap(), bus + 0x7000);
+    assert_eq!(controller.seam.dma_read_u64(0x7000).unwrap(), bus + 0x8000);
+    assert_eq!(controller.seam.dma_read_u64(0x7008).unwrap(), bus + 0x9000);
+    assert!(
+        controller
+            .seam
+            .writes
+            .windows(2)
+            .any(|pair| { pair == [(0x70, bus as u32), (0x74, (bus >> 32) as u32)] })
+    );
+    controller.no_op().unwrap();
+    let slot = controller.enable_slot().unwrap();
+    assert_eq!(slot, 7);
+    controller.address_device(slot, 1, 2, 8).unwrap();
+}
+
+#[test]
+fn retry_resets_software_rings_and_clears_old_events_and_contexts() {
+    let mut controller = Controller::new(FakeSeam::new()).unwrap();
+    controller.init().unwrap();
+    controller.no_op().unwrap();
+    controller.enable_slot().unwrap();
+    assert_eq!(controller.command.enqueue(), 2);
+    controller.init().unwrap();
+    assert_eq!(controller.command.enqueue(), 0);
+    assert_eq!(controller.event.consumer(), 0);
+    assert_eq!(controller.slot(), 0);
+    assert_eq!(controller.seam.dma_read_u64(0x3000).unwrap(), 0);
+    controller.no_op().unwrap();
+}
+
+#[test]
+fn power_and_reset_acknowledgment_never_disable_an_enabled_port() {
+    let mut seam = FakeSeam::new();
+    seam.set_port(1, PORTSC_CCS | PORTSC_PED | (2 << 10));
+    let mut controller = Controller::new(seam).unwrap();
+    controller.init().unwrap();
+    assert_eq!(controller.reset_port(1), Ok(2));
+    assert_ne!(controller.seam.regs[0x440 / 4] & PORTSC_PED, 0);
+    for (offset, value) in &controller.seam.writes {
+        if *offset == 0x440 {
+            assert_eq!(value & PORTSC_PED, 0);
+        }
+    }
+}
+
+#[test]
+fn unsupported_dma_width_page_size_or_scratchpad_capacity_fails_closed() {
+    let mut seam = FakeSeam::new();
+    seam.regs[4] &= !1;
+    assert!(matches!(Controller::new(seam), Err(XhciError::Capability)));
+    let mut seam = FakeSeam::new();
+    seam.regs[0x48 / 4] = 2;
+    assert_eq!(
+        Controller::new(seam).unwrap().init(),
+        Err(XhciError::Capability)
+    );
+    let mut seam = FakeSeam::new();
+    seam.regs[2] = 9 << 27;
+    assert_eq!(
+        Controller::new(seam).unwrap().init(),
+        Err(XhciError::Length)
+    );
+    let mut seam = FakeSeam::new();
+    seam.regs[2] = 1 << 21;
+    assert_eq!(Controller::new(seam).unwrap().scratchpads(), 32);
+}
+
+#[test]
+fn ep0_evaluate_context_uses_the_output_context_and_preserves_dequeue() {
+    let mut controller = Controller::new(FakeSeam::new()).unwrap();
+    controller.init().unwrap();
+    let slot = controller.enable_slot().unwrap();
+    controller.address_device(slot, 1, 1, 8).unwrap();
+    let ep0 = DEVICE_CONTEXT_OFFSET + controller.context_size();
+    controller
+        .seam
+        .dma_write_u32(ep0 + 4, (8 << 16) | 0x26)
+        .unwrap();
+    controller
+        .seam
+        .dma_write_u64(ep0 + 8, 0x4_0610_c021)
+        .unwrap();
+    controller.update_ep0_packet_size(64).unwrap();
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + 4)
+            .unwrap(),
+        2
+    );
+    let input_ep0 = INPUT_CONTEXT_OFFSET + 2 * controller.context_size();
+    assert_eq!(
+        controller.seam.dma_read_u32(input_ep0 + 4).unwrap(),
+        (64 << 16) | 0x26
+    );
+    assert_eq!(
+        controller.seam.dma_read_u64(input_ep0 + 8).unwrap(),
+        0x4_0610_c021
+    );
+}
+
+#[test]
+fn transfers_preserve_setup_and_stage_directions_and_route_via_doorbells() {
+    let mut controller = Controller::new(FakeSeam::new()).unwrap();
+    controller.init().unwrap();
+    let slot = controller.enable_slot().unwrap();
+    controller.address_device(slot, 1, 2, 8).unwrap();
+    let mut data = [0; 4];
+    assert_eq!(
+        controller.control([0x80, 0, 0, 0, 0, 0, 4, 0], &mut data, ControlDirection::In),
+        Ok(4)
+    );
+    assert_eq!(
+        controller.control(
+            [0x21, 9, 0, 0, 0, 0, 4, 0],
+            &mut data,
+            ControlDirection::Out
+        ),
+        Ok(4)
+    );
+    controller
+        .control_no_data([0, 9, 1, 0, 0, 0, 0, 0])
+        .unwrap();
+    controller.interrupt_in(8).unwrap();
+    let normal = crate::ring::read_trb(&controller.seam, EP1_RING_OFFSET).unwrap();
+    assert_eq!(
+        normal.control >> 16,
+        0,
+        "Normal TRB has no slot/endpoint fields"
+    );
+    assert_eq!(
+        normal.parameter,
+        controller.seam.bus + INTERRUPT_BUFFER_OFFSET as u64
+    );
+    assert!(
+        controller
+            .seam
+            .writes
+            .contains(&(0x201c, u32::from(EP1_DCI)))
+    );
 }

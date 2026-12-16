@@ -10,7 +10,7 @@
 //! * control bit 4: chain (transfer TRBs);
 //! * control bit 5: interrupt-on-completion;
 //! * control bits 10..15: TRB type;
-//! * control bits 16..20: endpoint ID (transfer/event TRBs);
+//! * control bits 16..20: endpoint ID (endpoint commands/transfer events, not transfer TRBs);
 //! * control bits 24..31: slot ID (command/event TRBs);
 //! * status bits 0..16: transfer length (Normal/Data TRBs);
 //! * status bits 24..31: completion code (event TRBs).
@@ -203,7 +203,9 @@ impl Trb {
         ((self.control >> TRB_EP_SHIFT) & TRB_EP_MASK) as u8
     }
 
-    /// Set the endpoint ID; `None` outside `1..=31`.
+    /// Set the endpoint ID on an endpoint command or Transfer Event.
+    /// Do not use on transfer TRBs: these bits encode direction/type or are reserved.
+    /// Returns `None` outside `1..=31`.
     #[must_use]
     pub const fn with_endpoint(self, endpoint: u8) -> Option<Self> {
         if endpoint == 0 || endpoint > TRB_EP_MASK as u8 {

@@ -12,15 +12,18 @@
 //! The QEMU device is a standard xHCI controller (`1b36:000d`); the Pi/RP1 DWC3 offset remains
 //! UNVERIFIED (R4). This model deliberately programs only the standard registers.
 
-use crate::context::{encode_address_input, encode_configure_input, input_context_size};
+use crate::context::{
+    MAX_INPUT_CONTEXT, encode_address_input, encode_configure_input, input_context_size,
+};
 use crate::error::XhciError;
 use crate::ring::{EventRing, ProducerRing};
 use raven_rp1_xhci::Capability;
 use raven_rp1_xhci::control::{ControlDirection, ControlTransfer};
 use raven_rp1_xhci::regs::{
-    CONFIG, CRCR, DCBAAP, ERDP, ERSTBA, ERSTSZ, IMAN, IMAN_IE, PORT_BASE, PORT_STRIDE, PORTSC_CCS,
-    PORTSC_CSC, PORTSC_LWS, PORTSC_PEC, PORTSC_PED, PORTSC_PP, PORTSC_PR, PORTSC_PRC, USBCMD_INTE,
-    USBCMD_RESET, USBCMD_RUN, USBSTS_CNR, USBSTS_HCE, USBSTS_HCH,
+    CONFIG, CRCR, DCBAAP, ERDP, ERDP_EHB, ERSTBA, ERSTSZ, IMAN, IMAN_IE, IMAN_IP, PORT_BASE,
+    PORT_STRIDE, PORTSC_CCS, PORTSC_CSC, PORTSC_PEC, PORTSC_PED, PORTSC_PP, PORTSC_PR, PORTSC_PRC,
+    USBCMD_INTE, USBCMD_RESET, USBCMD_RUN, USBSTS_CNR, USBSTS_EINT, USBSTS_HCE, USBSTS_HCH,
+    USBSTS_HSE,
 };
 use raven_rp1_xhci::trb::{Trb, TrbType};
 
@@ -51,6 +54,9 @@ pub const CONTROL_BUFFER_OFFSET: usize = 0x6000;
 pub const INTERRUPT_BUFFER_OFFSET: usize = 0x6100;
 /// Smallest DMA buffer this layout accepts.
 pub const MIN_DMA_LEN: usize = 0x8000;
+/// Scratchpad pointer array starts after the fixed keyboard layout.
+const SCRATCHPAD_OFFSET: usize = 0x7000;
+const DMA_PAGE: usize = 4096;
 /// TRBs in the command/event/transfer rings.
 pub const RING_TRBS: u16 = 64;
 /// Control endpoint DCI.
@@ -69,9 +75,17 @@ pub trait Seam {
     /// Write a 32-bit MMIO register.
     fn write32(&mut self, offset: usize, value: u32) -> Result<(), XhciError>;
     /// Read a 64-bit MMIO register.
-    fn read64(&mut self, offset: usize) -> Result<u64, XhciError>;
+    fn read64(&mut self, offset: usize) -> Result<u64, XhciError> {
+        let low = self.read32(offset)?;
+        let high = self.read32(offset + 4)?;
+        Ok(u64::from(low) | (u64::from(high) << 32))
+    }
     /// Write a 64-bit MMIO register.
-    fn write64(&mut self, offset: usize, value: u64) -> Result<(), XhciError>;
+    fn write64(&mut self, offset: usize, value: u64) -> Result<(), XhciError> {
+        // xHCI pointer registers latch low dword first, high dword second.
+        self.write32(offset, value as u32)?;
+        self.write32(offset + 4, (value >> 32) as u32)
+    }
     /// Device-visible DMA base address.
     fn dma_bus(&self) -> u64;
     /// DMA buffer length.
@@ -98,6 +112,27 @@ pub trait Seam {
     fn wait_irq(&mut self, _timeout_ns: u64) {
         self.delay_us(1000);
     }
+    /// Re-arm the platform IRQ after clearing the controller's interrupt source.
+    fn ack_irq(&mut self) {}
+}
+
+/// Bounded register/ring snapshot for diagnosing a failed hardware command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControllerState {
+    /// USBCMD.
+    pub command: u32,
+    /// USBSTS.
+    pub status: u32,
+    /// Command ring control.
+    pub crcr: u64,
+    /// Device context base address array pointer.
+    pub dcbaap: u64,
+    /// Event ring segment table pointer.
+    pub erstba: u64,
+    /// Event ring dequeue pointer.
+    pub erdp: u64,
+    /// Next event's control/ownership word.
+    pub event_control: u32,
 }
 
 /// The guest xHCI controller.
@@ -116,6 +151,8 @@ pub struct Controller<S: Seam> {
     port: u8,
     speed: u8,
     last_command_slot: u8,
+    scratchpads: u16,
+    ep0_max_packet: u16,
 }
 
 impl<S: Seam> Controller<S> {
@@ -134,6 +171,7 @@ impl<S: Seam> Controller<S> {
         let caplength = (cap_version & 0xff) as u8;
         let hci_version = (cap_version >> 16) as u16;
         let hcsparams1 = seam.read32(0x04)?;
+        let hcsparams2 = seam.read32(0x08)?;
         let hccparams1 = seam.read32(0x10)?;
         let cap = Capability::decode(hci_version, hcsparams1, hccparams1);
         if caplength < 0x20 || cap.max_slots == 0 || cap.max_ports == 0 {
@@ -149,6 +187,15 @@ impl<S: Seam> Controller<S> {
             return Err(XhciError::Capability);
         }
         let context_size = if cap.csz { 64 } else { 32 };
+        let scratchpads = (((hcsparams2 >> 27) & 0x1f) | (((hcsparams2 >> 21) & 0x1f) << 5)) as u16;
+        if !cap.ac64
+            && seam
+                .dma_bus()
+                .checked_add(seam.dma_len() as u64)
+                .is_none_or(|end| end > 0x1_0000_0000)
+        {
+            return Err(XhciError::Capability);
+        }
         Ok(Self {
             seam,
             cap,
@@ -164,6 +211,8 @@ impl<S: Seam> Controller<S> {
             port: 0,
             speed: 0,
             last_command_slot: 0,
+            scratchpads,
+            ep0_max_packet: 0,
         })
     }
 
@@ -177,6 +226,32 @@ impl<S: Seam> Controller<S> {
     #[must_use]
     pub const fn context_size(&self) -> usize {
         self.context_size
+    }
+
+    /// Number of scratchpad pages required by HCSPARAMS2.
+    #[must_use]
+    pub const fn scratchpads(&self) -> u16 {
+        self.scratchpads
+    }
+
+    /// Read the minimal hardware state after an initialization/command failure.
+    ///
+    /// # Errors
+    /// Returns an access error if any register/ring read fails.
+    pub fn state(&mut self) -> Result<ControllerState, XhciError> {
+        Ok(ControllerState {
+            command: self.seam.read32(self.operational)?,
+            status: self.seam.read32(self.operational + 4)?,
+            crcr: self.seam.read64(self.operational + usize::from(CRCR))?,
+            dcbaap: self.seam.read64(self.operational + usize::from(DCBAAP))?,
+            erstba: self
+                .seam
+                .read64(self.runtime + 0x20 + usize::from(ERSTBA))?,
+            erdp: self.seam.read64(self.runtime + 0x20 + usize::from(ERDP))?,
+            event_control: self
+                .seam
+                .dma_read_u32(EVENT_RING_OFFSET + usize::from(self.event.consumer()) * 16 + 12)?,
+        })
     }
 
     /// Current slot, or zero before Enable Slot.
@@ -204,9 +279,58 @@ impl<S: Seam> Controller<S> {
     /// Returns [`XhciError::Timeout`] if the controller does not leave reset/run, or an access
     /// error from the seam.
     pub fn init(&mut self) -> Result<(), XhciError> {
-        self.seam.write32(self.operational, USBCMD_RESET)?;
-        self.wait_status(USBSTS_CNR, 0, 200)?;
         self.seam.write32(self.operational, 0)?;
+        self.wait_status(USBSTS_HCH, USBSTS_HCH, 1000)?;
+        self.seam.write32(self.operational, USBCMD_RESET)?;
+        self.wait_register(self.operational, USBCMD_RESET, 0, 1000)?;
+        self.wait_status(USBSTS_CNR, 0, 1000)?;
+        // This driver supports 4 KiB scratchpad pages; reject other hardware explicitly.
+        if self.seam.read32(self.operational + 8)? & 1 == 0 {
+            return Err(XhciError::Capability);
+        }
+        let array_pages = (usize::from(self.scratchpads) * 8).div_ceil(DMA_PAGE);
+        let scratch_buffers = SCRATCHPAD_OFFSET + array_pages * DMA_PAGE;
+        let required = if self.scratchpads == 0 {
+            MIN_DMA_LEN
+        } else {
+            scratch_buffers + usize::from(self.scratchpads) * DMA_PAGE
+        };
+        if required > self.seam.dma_len() {
+            return Err(XhciError::Length);
+        }
+        // A hardware reset does not clear RAM or software ring indices/cycle state.
+        for offset in (0..required).step_by(8) {
+            self.seam.dma_write_u64(offset, 0)?;
+        }
+        self.command = ProducerRing::new(COMMAND_RING_OFFSET, RING_TRBS)?;
+        self.event = EventRing::new(EVENT_RING_OFFSET, RING_TRBS)?;
+        self.ep0 = ProducerRing::new(EP0_RING_OFFSET, RING_TRBS)?;
+        self.ep1 = ProducerRing::new(EP1_RING_OFFSET, RING_TRBS)?;
+        self.slot = 0;
+        self.port = 0;
+        self.speed = 0;
+        self.last_command_slot = 0;
+        self.ep0_max_packet = 0;
+        if self.scratchpads != 0 {
+            self.seam
+                .dma_write_u64(DCBAAP_OFFSET, self.dma(SCRATCHPAD_OFFSET))?;
+            for index in 0..usize::from(self.scratchpads) {
+                self.seam.dma_write_u64(
+                    SCRATCHPAD_OFFSET + index * 8,
+                    self.dma(scratch_buffers + index * DMA_PAGE),
+                )?;
+            }
+        }
+        self.command.init(&mut self.seam)?;
+        self.ep0.init(&mut self.seam)?;
+        self.ep1.init(&mut self.seam)?;
+        self.seam
+            .dma_write_u64(ERST_OFFSET, self.dma(EVENT_RING_OFFSET))?;
+        self.seam
+            .dma_write_u32(ERST_OFFSET + 8, u32::from(RING_TRBS))?;
+        self.seam.dma_write_u32(ERST_OFFSET + 12, 0)?;
+        // ERSTBA can cause table DMA immediately, even before Run/Stop is set.
+        self.seam.publish();
 
         self.seam.write32(
             self.operational + usize::from(CONFIG),
@@ -214,33 +338,27 @@ impl<S: Seam> Controller<S> {
         )?;
         self.seam.write64(
             self.operational + usize::from(DCBAAP),
-            self.dma(DEVICE_CONTEXT_OFFSET),
+            self.dma(DCBAAP_OFFSET),
         )?;
         self.seam.write64(
             self.operational + usize::from(CRCR),
             self.dma(COMMAND_RING_OFFSET) | 1,
         )?;
-        self.command.init(&mut self.seam)?;
-        self.ep0.init(&mut self.seam)?;
-        self.ep1.init(&mut self.seam)?;
-
-        self.seam
-            .dma_write_u64(ERST_OFFSET, self.dma(EVENT_RING_OFFSET))?;
-        self.seam
-            .dma_write_u32(ERST_OFFSET + 8, u32::from(RING_TRBS))?;
-        self.seam.dma_write_u32(ERST_OFFSET + 12, 0)?;
+        self.seam.write32(self.operational + 0x14, 0)?;
         self.seam
             .write32(self.runtime + 0x20 + usize::from(ERSTSZ), 1)?;
+        self.seam.write64(
+            self.runtime + 0x20 + usize::from(ERDP),
+            self.dma(EVENT_RING_OFFSET) | ERDP_EHB,
+        )?;
         self.seam.write64(
             self.runtime + 0x20 + usize::from(ERSTBA),
             self.dma(ERST_OFFSET),
         )?;
-        self.seam.write64(
-            self.runtime + 0x20 + usize::from(ERDP),
-            self.dma(EVENT_RING_OFFSET),
-        )?;
+        self.seam.write32(self.operational + 4, USBSTS_EINT)?;
         self.seam
-            .write32(self.runtime + 0x20 + usize::from(IMAN), IMAN_IE)?;
+            .write32(self.runtime + 0x20 + usize::from(IMAN), IMAN_IE | IMAN_IP)?;
+        self.seam.publish();
         self.seam
             .write32(self.operational, USBCMD_RUN | USBCMD_INTE)?;
         self.wait_status(USBSTS_HCH, 0, 200)?;
@@ -248,7 +366,8 @@ impl<S: Seam> Controller<S> {
         for port in 1..=self.cap.max_ports {
             let offset = self.port_offset(port);
             let status = self.seam.read32(offset)?;
-            self.seam.write32(offset, status | PORTSC_PP)?;
+            self.seam
+                .write32(offset, neutral_portsc(status) | PORTSC_PP)?;
         }
         Ok(())
     }
@@ -298,17 +417,16 @@ impl<S: Seam> Controller<S> {
         if status & PORTSC_CCS == 0 {
             return Err(XhciError::NoPort);
         }
-        let value =
-            (status & !(PORTSC_LWS | PORTSC_CSC | PORTSC_PEC | PORTSC_PRC)) | PORTSC_PP | PORTSC_PR;
+        let value = neutral_portsc(status) | PORTSC_PP | PORTSC_PR;
         self.seam.write32(offset, value)?;
         for _ in 0..2000 {
             let status = self.seam.read32(offset)?;
-            if status & (PORTSC_PRC | PORTSC_PED) != 0 {
-                let clear = (status & !(PORTSC_PR | PORTSC_LWS))
-                    | PORTSC_PRC
-                    | PORTSC_PEC
-                    | PORTSC_CSC
-                    | PORTSC_PP;
+            if status & PORTSC_CCS == 0 {
+                return Err(XhciError::NoPort);
+            }
+            if status & PORTSC_PR == 0 && status & PORTSC_PED != 0 {
+                let clear =
+                    neutral_portsc(status) | (status & (PORTSC_PRC | PORTSC_PEC | PORTSC_CSC));
                 self.seam.write32(offset, clear)?;
                 self.port = port;
                 self.speed = ((status >> PORTSC_PS_SHIFT) & PORTSC_PS_MASK) as u8;
@@ -334,6 +452,18 @@ impl<S: Seam> Controller<S> {
         Ok(slot)
     }
 
+    /// Prove command-ring and event-ring DMA before USB enumeration.
+    ///
+    /// # Errors
+    /// Returns a controller completion error or timeout.
+    pub fn no_op(&mut self) -> Result<(), XhciError> {
+        self.command(Trb {
+            parameter: 0,
+            status: 0,
+            control: 23 << 10,
+        })
+    }
+
     /// Address the device on `slot`.
     ///
     /// # Errors
@@ -349,7 +479,12 @@ impl<S: Seam> Controller<S> {
         if slot == 0 || slot > self.cap.max_slots {
             return Err(XhciError::Slot(slot));
         }
-        let mut context = [0u8; 32 + 32 * 64];
+        // This keyboard-only layout has one output context, bound to the returned slot.
+        self.seam.dma_write_u64(
+            DCBAAP_OFFSET + usize::from(slot) * 8,
+            self.dma(DEVICE_CONTEXT_OFFSET),
+        )?;
+        let mut context = [0u8; MAX_INPUT_CONTEXT];
         let size = input_context_size(self.context_size);
         encode_address_input(
             self.context_size,
@@ -367,6 +502,39 @@ impl<S: Seam> Controller<S> {
         self.slot = slot;
         self.port = port;
         self.speed = speed;
+        self.ep0_max_packet = max_packet;
+        Ok(())
+    }
+
+    fn update_ep0_packet_size(&mut self, max_packet: u16) -> Result<(), XhciError> {
+        if max_packet == self.ep0_max_packet {
+            return Ok(());
+        }
+        if !matches!(max_packet, 8 | 16 | 32 | 64 | 512) {
+            return Err(XhciError::Capability);
+        }
+        // Evaluate Context takes an EP0-only input context copied from the device's output
+        // context; do not reset its live transfer-ring dequeue or endpoint state.
+        let mut context = [0; MAX_INPUT_CONTEXT];
+        let endpoint = 2 * self.context_size;
+        self.seam.dma_read_bytes(
+            DEVICE_CONTEXT_OFFSET + self.context_size,
+            &mut context[endpoint..endpoint + self.context_size],
+        )?;
+        context[4..8].copy_from_slice(&2u32.to_le_bytes());
+        let word = &mut context[endpoint + 4..endpoint + 8];
+        let old = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        word.copy_from_slice(&((old & 0xffff) | (u32::from(max_packet) << 16)).to_le_bytes());
+        self.seam.dma_write_bytes(
+            INPUT_CONTEXT_OFFSET,
+            &context[..input_context_size(self.context_size)],
+        )?;
+        self.command(Trb {
+            parameter: self.dma(INPUT_CONTEXT_OFFSET),
+            status: 0,
+            control: (13 << 10) | (u32::from(self.slot) << 24),
+        })?;
+        self.ep0_max_packet = max_packet;
         Ok(())
     }
 
@@ -386,7 +554,7 @@ impl<S: Seam> Controller<S> {
         if slot == 0 || slot > self.cap.max_slots {
             return Err(XhciError::Slot(slot));
         }
-        let mut context = [0u8; 32 + 32 * 64];
+        let mut context = [0u8; MAX_INPUT_CONTEXT];
         let size = input_context_size(self.context_size);
         encode_configure_input(
             self.context_size,
@@ -419,6 +587,9 @@ impl<S: Seam> Controller<S> {
         direction: ControlDirection,
     ) -> Result<usize, XhciError> {
         let length = u16::try_from(data.len()).map_err(|_| XhciError::Length)?;
+        if data.len() > SCRATCHPAD_OFFSET - CONTROL_BUFFER_OFFSET {
+            return Err(XhciError::Length);
+        }
         if direction == ControlDirection::NoData && length != 0 {
             return Err(XhciError::Length);
         }
@@ -434,14 +605,16 @@ impl<S: Seam> Controller<S> {
         let transfer =
             ControlTransfer::new(setup, address, length, direction).ok_or(XhciError::Length)?;
         let (trbs, count) = transfer.trbs();
-        for (index, trb) in trbs.iter().take(usize::from(count)).enumerate() {
-            let mut trb = *trb;
-            if index + 1 < usize::from(count) {
-                trb.control |= raven_rp1_xhci::TRB_CHAIN;
-            }
-            let trb = trb.with_endpoint(EP0_DCI).ok_or(XhciError::Unsupported)?;
-            self.ep0.push(&mut self.seam, trb.with_slot(self.slot))?;
+        // Slot/endpoint selection belongs to the doorbell, NOT to transfer TRB control bits
+        // (which instead contain Setup TRT / Data and Status DIR). Publish the Setup cycle
+        // only after all following stages are ready, even if the HC is already fetching.
+        let (first, control) = self.ep0.push_deferred(&mut self.seam, trbs[0])?;
+        for trb in trbs.iter().take(usize::from(count)).skip(1) {
+            self.ep0.push(&mut self.seam, *trb)?;
         }
+        self.seam.publish();
+        self.seam
+            .dma_write_u32(EP0_RING_OFFSET + usize::from(first) * 16 + 12, control)?;
         self.ring_doorbell(self.slot, u32::from(EP0_DCI))?;
         let event = self.wait_transfer(EP0_DCI)?;
         let code = event.completion_code();
@@ -451,7 +624,23 @@ impl<S: Seam> Controller<S> {
         if direction == ControlDirection::In {
             self.seam.dma_read_bytes(CONTROL_BUFFER_OFFSET, data)?;
         }
-        Ok(usize::from(length))
+        let transferred = usize::from(length).saturating_sub((event.status & 0xff_ffff) as usize);
+        // The first eight bytes of a device descriptor establish the full-speed EP0 MPS.
+        if direction == ControlDirection::In
+            && setup[0] == 0x80
+            && setup[1] == 6
+            && setup[3] == 1
+            && transferred >= 8
+        {
+            let max_packet = if self.speed >= 4 {
+                1u16.checked_shl(u32::from(data[7]))
+                    .ok_or(XhciError::Capability)?
+            } else {
+                u16::from(data[7])
+            };
+            self.update_ep0_packet_size(max_packet)?;
+        }
+        Ok(transferred)
     }
 
     /// Run a no-data control transfer.
@@ -470,10 +659,7 @@ impl<S: Seam> Controller<S> {
     ///
     /// Returns an [`XhciError`] when the ring cannot accept the TRB.
     pub fn interrupt_in(&mut self, length: u8) -> Result<(), XhciError> {
-        let trb = Trb::normal(self.dma(INTERRUPT_BUFFER_OFFSET), u16::from(length), true)
-            .with_endpoint(EP1_DCI)
-            .ok_or(XhciError::Unsupported)?
-            .with_slot(self.slot);
+        let trb = Trb::normal(self.dma(INTERRUPT_BUFFER_OFFSET), u16::from(length), true);
         self.ep1.push(&mut self.seam, trb)?;
         self.ring_doorbell(self.slot, u32::from(EP1_DCI))
     }
@@ -488,7 +674,13 @@ impl<S: Seam> Controller<S> {
         if let Some(event) = event {
             let address = self.event.dequeue_address(self.seam.dma_bus());
             self.seam
-                .write64(self.runtime + 0x20 + usize::from(ERDP), address)?;
+                .write64(self.runtime + 0x20 + usize::from(ERDP), address | ERDP_EHB)?;
+            self.seam.write32(self.operational + 4, USBSTS_EINT)?;
+            self.seam
+                .write32(self.runtime + 0x20 + usize::from(IMAN), IMAN_IE | IMAN_IP)?;
+            // Ensure posted controller acknowledgment reaches the device before GIC re-arm.
+            let _ = self.seam.read32(self.runtime + 0x20 + usize::from(IMAN))?;
+            self.seam.ack_irq();
             return Ok(Some(event));
         }
         Ok(None)
@@ -533,12 +725,14 @@ impl<S: Seam> Controller<S> {
     }
 
     fn command(&mut self, trb: Trb) -> Result<(), XhciError> {
-        self.command.push(&mut self.seam, trb)?;
+        let index = self.command.push(&mut self.seam, trb)?;
+        let address = self.dma(COMMAND_RING_OFFSET + usize::from(index) * 16);
         self.seam.publish();
         self.ring_doorbell(0, 0)?;
         for _ in 0..2000 {
             if let Some(event) = self.poll_event()?
                 && event.kind() == TrbType::CommandCompletion
+                && event.parameter & !0xf == address
             {
                 self.last_command_slot = event.slot();
                 let code = event.completion_code();
@@ -562,7 +756,11 @@ impl<S: Seam> Controller<S> {
             .doorbell
             .checked_add(usize::from(slot).saturating_mul(4))
             .ok_or(XhciError::Length)?;
-        self.seam.write32(offset, target)
+        self.seam.publish();
+        self.seam.write32(offset, target)?;
+        // Flush the posted PCIe write before waiting.
+        let _ = self.seam.read32(offset)?;
+        Ok(())
     }
 
     fn port_offset(&self, port: u8) -> usize {
@@ -576,18 +774,36 @@ impl<S: Seam> Controller<S> {
     }
 
     fn wait_status(&mut self, mask: u32, expected: u32, attempts: u32) -> Result<(), XhciError> {
+        self.wait_register(self.operational + 4, mask, expected, attempts)
+    }
+
+    fn wait_register(
+        &mut self,
+        offset: usize,
+        mask: u32,
+        expected: u32,
+        attempts: u32,
+    ) -> Result<(), XhciError> {
         for _ in 0..attempts {
-            let status = self.seam.read32(self.operational + 0x04)?;
+            let status = self.seam.read32(offset)?;
             if status & mask == expected {
                 return Ok(());
             }
-            if status & USBSTS_HCE != 0 {
+            if offset == self.operational + 4 && status & (USBSTS_HCE | USBSTS_HSE) != 0 {
                 return Err(XhciError::Capability);
             }
             self.seam.delay_us(1000);
         }
         Err(XhciError::Timeout)
     }
+}
+
+// Preserve RO status and ordinary RWS state only. PED is RW1C (one disables the port),
+// PR/WPR are action bits, and change bits must be acknowledged explicitly.
+fn neutral_portsc(status: u32) -> u32 {
+    const RO: u32 = (1 << 0) | (1 << 3) | (0xf << 10) | (1 << 30);
+    const RWS: u32 = (0xf << 5) | (1 << 9) | (3 << 14) | (7 << 25);
+    status & (RO | RWS)
 }
 
 #[cfg(test)]

@@ -47,7 +47,7 @@ mod program {
     const DRIVER_DMA_LEN: usize = 64 * 1024;
     /// ACPI/ECAM PCI functions address 32-bit bus addresses.
     const DRIVER_DMA_MASK_BITS: u32 = 32;
-    /// The live Pi 4 firmware moves the PCIe inbound window above 4 GiB on 4 GiB+ boards, so
+    /// The live Pi 4 firmware may move the PCIe inbound window above 4 GiB, so
     /// the VL805 xHCI function needs 64-bit DMA addresses (Linux xhci-pci does not disable
     /// 64-bit support for it).
     const PI4_DMA_MASK_BITS: u32 = 64;
@@ -582,6 +582,12 @@ mod program {
                         let length = snapshot.len().min(window.len());
                         window[..length].copy_from_slice(&snapshot[..length]);
                     }
+                    let region = raven_driver::DmaRegion::new(window, 0);
+                    region.publish();
+                    pi4::trace(&alloc::format!(
+                        "pcid: config mapped id={:#010x}",
+                        region.read_u32(0).unwrap_or(0)
+                    ));
                     return Ok(Opened::Attach(handle));
                 }
                 // One function's 4 KiB configuration page, attached read-only; the client maps it

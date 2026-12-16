@@ -23,7 +23,7 @@ fn a_host_to_device_transfer_has_three_trbs() {
     assert_eq!(setup_trb.kind(), TrbType::SetupStage);
     assert_eq!(setup_trb.parameter, 0x0001_0000_0201_0121);
     assert_eq!(setup_trb.status, 8);
-    assert_eq!((setup_trb.control >> TRB_TRT_SHIFT) & TRB_TRT_MASK, 3);
+    assert_eq!((setup_trb.control >> TRB_TRT_SHIFT) & TRB_TRT_MASK, 2);
     assert_ne!(setup_trb.control & TRB_IDT, 0);
     assert!(!setup_trb.cycle());
 
@@ -45,7 +45,7 @@ fn a_device_to_host_transfer_flips_the_data_and_status_directions() {
         ControlTransfer::new(setup(), 0x3000, 1, ControlDirection::In).expect("transfer");
     let (trbs, count) = transfer.trbs();
     assert_eq!(count, 3);
-    assert_eq!((trbs[0].control >> TRB_TRT_SHIFT) & TRB_TRT_MASK, 2);
+    assert_eq!((trbs[0].control >> TRB_TRT_SHIFT) & TRB_TRT_MASK, 3);
     assert_ne!(trbs[1].control & TRB_DIR_IN, 0, "IN data stage");
     assert_eq!(trbs[2].control & TRB_DIR_IN, 0, "status stage is OUT");
     assert_ne!(trbs[2].control & TRB_IOC, 0);

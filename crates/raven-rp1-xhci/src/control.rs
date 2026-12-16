@@ -5,7 +5,7 @@
 //!
 //! A control transfer on endpoint 0 is a Setup Stage TRB, an optional Data Stage TRB and a Status
 //! Stage TRB. The Setup Stage carries the 8 setup bytes as immediate data (the IDT bit) and the
-//! transfer type (TRT): 0 no data, 2 IN, 3 OUT. The Data and Status stage direction is the DIR bit
+//! transfer type (TRT): 0 no data, 2 OUT, 3 IN. The Data and Status stage direction is the DIR bit
 //! (bit 16). The controller signals completion with one Transfer Event for the Status Stage, so
 //! the Status Stage carries IOC.
 //!
@@ -40,8 +40,8 @@ impl ControlDirection {
     pub const fn trt(self) -> u32 {
         match self {
             Self::NoData => 0,
-            Self::In => 2,
-            Self::Out => 3,
+            Self::In => 3,
+            Self::Out => 2,
         }
     }
 

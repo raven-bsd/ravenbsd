@@ -56,6 +56,11 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
     let device = config
         .read_u16(2)
         .map_err(|_| "config device".to_string())?;
+    if vendor != 0x1106 || device != 0x3483 {
+        return Err(format!(
+            "invalid VL805 config snapshot {vendor:04x}:{device:04x}"
+        ));
+    }
     let dma_info = raven_rt::dma_info(DMA_HANDLE)
         .map_err(|error| format!("DMA info: {}", error.description()))?;
     let dma_window = raven_rt::map_mmio_mut(DMA_HANDLE, dma_size)
@@ -77,17 +82,28 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
     let mut controller = Controller::new(seam).map_err(xhci_text)?;
     let capability = controller.capability();
     xlog!(
-        "pi4-xhci: version={:#06x} slots={} ports={} ac64={}",
+        "pi4-xhci: version={:#06x} slots={} ports={} ac64={} csz={} scratchpads={} dma_flags={:#x}",
         capability.hci_version,
         capability.max_slots,
         capability.max_ports,
-        capability.ac64
+        capability.ac64,
+        controller.context_size(),
+        controller.scratchpads(),
+        dma_info.flags
     );
     loop {
-        controller.init().map_err(xhci_text)?;
+        controller
+            .init()
+            .map_err(|error| format!("controller init: {error}"))?;
+        if let Err(error) = controller.no_op() {
+            xlog!("pi4-xhci: No-op state={:x?}", controller.state());
+            return Err(format!("No-op command: {error}"));
+        }
+        xlog!("pi4-xhci: command/event DMA verified");
         let port = wait_for_port(&mut controller)?;
         if let Err(error) = run_keyboard_session(&mut controller, port) {
             xlog!("pi4-xhci: keyboard session: {error}");
+            xlog!("pi4-xhci: failure state={:x?}", controller.state());
             let _ = raven_rt::nanosleep(500_000_000);
         }
     }
@@ -116,11 +132,26 @@ fn wait_for_port(controller: &mut Controller<RealSeam>) -> Result<u8, String> {
 /// Enumerate the device on `port`, configure its HID keyboard endpoint and serve keys until it
 /// disconnects or fails.
 fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Result<(), String> {
-    let speed = controller.reset_port(port).map_err(xhci_text)?;
-    let slot = controller.enable_slot().map_err(xhci_text)?;
+    let speed = controller
+        .reset_port(port)
+        .map_err(|error| format!("reset port {port}: {error}"))?;
+    xlog!("pi4-xhci: port={port} reset speed={speed}");
+    let slot = controller
+        .enable_slot()
+        .map_err(|error| format!("enable slot: {error}"))?;
+    xlog!("pi4-xhci: slot={slot} enabled");
     controller
-        .address_device(slot, port, speed, 8)
-        .map_err(xhci_text)?;
+        .address_device(
+            slot,
+            port,
+            speed,
+            match speed {
+                3 => 64,
+                4 | 5 => 512,
+                _ => 8,
+            },
+        )
+        .map_err(|error| format!("address device slot={slot}: {error}"))?;
     xlog!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
 
     let mut pool = AddressPool::new();
@@ -279,11 +310,17 @@ struct RealSeam {
     mmio: MmioRegion,
     dma: DmaRegion,
     irq: Irq,
+    irq_pending: bool,
 }
 
 impl RealSeam {
     fn new(mmio: MmioRegion, dma: DmaRegion, irq: Irq) -> Self {
-        Self { mmio, dma, irq }
+        Self {
+            mmio,
+            dma,
+            irq,
+            irq_pending: false,
+        }
     }
 }
 
@@ -294,14 +331,6 @@ impl Seam for RealSeam {
     fn write32(&mut self, offset: usize, value: u32) -> Result<(), XhciError> {
         self.mmio
             .write_u32(offset, value)
-            .map_err(|_| XhciError::Access)
-    }
-    fn read64(&mut self, offset: usize) -> Result<u64, XhciError> {
-        self.mmio.read_u64(offset).map_err(|_| XhciError::Access)
-    }
-    fn write64(&mut self, offset: usize, value: u64) -> Result<(), XhciError> {
-        self.mmio
-            .write_u64(offset, value)
             .map_err(|_| XhciError::Access)
     }
     fn dma_bus(&self) -> u64 {
@@ -349,7 +378,13 @@ impl Seam for RealSeam {
         if let Ok(count) = self.irq.wait(timeout_ns)
             && count > 0
         {
+            self.irq_pending = true;
+        }
+    }
+    fn ack_irq(&mut self) {
+        if self.irq_pending {
             let _ = self.irq.ack();
+            self.irq_pending = false;
         }
     }
 }

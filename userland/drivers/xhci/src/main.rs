@@ -123,7 +123,16 @@ mod program {
         console_println!("xhci: port={port} speed={speed}");
         let slot = controller.enable_slot().map_err(xhci_text)?;
         controller
-            .address_device(slot, port, speed, 8)
+            .address_device(
+                slot,
+                port,
+                speed,
+                match speed {
+                    3 => 64,
+                    4 | 5 => 512,
+                    _ => 8,
+                },
+            )
             .map_err(xhci_text)?;
         console_println!("xhci: slot={slot} addressed");
 
@@ -294,11 +303,17 @@ mod program {
         mmio: MmioRegion,
         dma: DmaRegion,
         irq: Irq,
+        irq_pending: bool,
     }
 
     impl RealSeam {
         fn new(mmio: MmioRegion, dma: DmaRegion, irq: Irq) -> Self {
-            Self { mmio, dma, irq }
+            Self {
+                mmio,
+                dma,
+                irq,
+                irq_pending: false,
+            }
         }
     }
 
@@ -309,14 +324,6 @@ mod program {
         fn write32(&mut self, offset: usize, value: u32) -> Result<(), XhciError> {
             self.mmio
                 .write_u32(offset, value)
-                .map_err(|_| XhciError::Access)
-        }
-        fn read64(&mut self, offset: usize) -> Result<u64, XhciError> {
-            self.mmio.read_u64(offset).map_err(|_| XhciError::Access)
-        }
-        fn write64(&mut self, offset: usize, value: u64) -> Result<(), XhciError> {
-            self.mmio
-                .write_u64(offset, value)
                 .map_err(|_| XhciError::Access)
         }
         fn dma_bus(&self) -> u64 {
@@ -364,7 +371,13 @@ mod program {
             if let Ok(count) = self.irq.wait(timeout_ns)
                 && count > 0
             {
+                self.irq_pending = true;
+            }
+        }
+        fn ack_irq(&mut self) {
+            if self.irq_pending {
                 let _ = self.irq.ack();
+                self.irq_pending = false;
             }
         }
     }

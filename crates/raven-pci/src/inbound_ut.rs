@@ -5,6 +5,18 @@
 
 use super::{InboundWindow, decode_dma_ranges, encode_ibar_size};
 
+#[test]
+fn scb_size_controls_the_viewport_without_widening_the_dma_limit() {
+    let window = decode_dma_ranges(&LIVE_4G_CELLS, 3, 2, 2).unwrap();
+    let program = window.program_with_scb_sizes(&[0x2_0000_0000]).unwrap();
+    assert_eq!(program.window_size, 0x2_0000_0000);
+    assert_eq!(program.size_code, 18);
+    assert_eq!(program.bar_config_hi, 4);
+    assert_eq!(window.size, 0xc000_0000);
+    assert!(window.program_with_scb_sizes(&[0x8000_0000]).is_none());
+    assert!(window.program_with_scb_sizes(&[0xc000_0000]).is_none());
+}
+
 // The live Pi 4 4 GiB firmware DTB patches dma-ranges to:
 //   <0x02000000 0x4 0x00000000 0x0 0x00000000 0x0 0xc0000000>
 const LIVE_4G_CELLS: [u64; 7] = [
@@ -44,7 +56,7 @@ fn live_pi4_four_gigabyte_dma_ranges_decodes_to_the_firmware_window() {
     assert_eq!(program.size_code, 17);
     assert_eq!(
         program.bar_config_lo, 17,
-        "PCI base 4 GiB has zero low word"
+        "PCI base 16 GiB has zero low word"
     );
     assert_eq!(program.bar_config_hi, 4, "PCI base high word is 4");
 }
