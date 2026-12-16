@@ -37,15 +37,25 @@ impl FileDisk {
     }
 
     fn create(path: &Path, size: u64) -> Result<Self, String> {
+        let existing = fs::metadata(path)
+            .ok()
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        let target_size = if size == 0 { existing } else { size };
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
-            .truncate(false)
+            // A format/mkfs operation starts from fresh zero bytes. Reusing an existing path
+            // with the same length left stale directory blocks beyond the newly formatted
+            // metadata, which could surface as zero-length records when a directory grew
+            // across blocks. The target length is restored below (including the legacy
+            // size=0 case that adopts an existing file's length).
+            .truncate(true)
             .open(path)
             .map_err(|error| format!("open {}: {error}", path.display()))?;
-        if size != 0 {
-            file.set_len(size)
+        if target_size != 0 {
+            file.set_len(target_size)
                 .map_err(|error| format!("set length of {}: {error}", path.display()))?;
         }
         let size = file
