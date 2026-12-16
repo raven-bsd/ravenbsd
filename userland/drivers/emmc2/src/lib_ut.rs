@@ -280,6 +280,14 @@ fn bring_up_resets_powers_and_programs_the_identification_clock() {
         host.last_write(Register::TimeoutControl),
         Some(u32::from(TIMEOUT_CONTROL_MAX))
     );
+    assert_eq!(
+        host.last_write(Register::NormalInterruptStatusEnable),
+        Some(u32::from(NORMAL_STATUS_MASK))
+    );
+    assert_eq!(
+        host.last_write(Register::ErrorInterruptStatusEnable),
+        Some(u32::from(ERROR_STATUS_MASK))
+    );
     let clock = host
         .last_write(Register::ClockControl)
         .expect("clock write") as u16;

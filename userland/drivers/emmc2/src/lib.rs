@@ -34,8 +34,8 @@ use raven_pi4::init::{Card, Init, InitError, InitStep};
 use raven_pi4::registers::{
     CLOCK_INTERNAL_ENABLE, CLOCK_INTERNAL_STABLE, CLOCK_SD_ENABLE, Capabilities,
     DEFAULT_BASE_CLOCK_HZ, ERROR_CMD_CRC, ERROR_CMD_END_BIT, ERROR_CMD_INDEX, ERROR_CMD_TIMEOUT,
-    ERROR_DATA_CRC, ERROR_DATA_TIMEOUT, NormalInterrupt, POWER_BUS, POWER_VOLTAGE_3V3,
-    PresentState, Quirks, Register, SOFTWARE_RESET_ALL,
+    ERROR_DATA_CRC, ERROR_DATA_TIMEOUT, ERROR_STATUS_MASK, NORMAL_STATUS_MASK, NormalInterrupt,
+    POWER_BUS, POWER_VOLTAGE_3V3, PresentState, Quirks, Register, SOFTWARE_RESET_ALL,
 };
 use raven_pi4::timing::{BusWidth, ClockPlan, DmaMode, SpecVersion, Timing, TimingError};
 
@@ -201,6 +201,22 @@ pub fn probe_with_quirks<H: Host>(host: &mut H, quirks: Quirks) -> Result<HostPl
 pub fn bring_up<H: Host>(host: &mut H) -> Result<(HostPlan, Timing), DriverError> {
     let plan = probe(host)?;
     reset(host)?;
+    // Enable the normal and error status latches before the first command. The EMMC2
+    // does not set NormalInterruptStatus bits while their Status Enable bit is zero, so
+    // polling Command Complete otherwise times out on CMD0.
+    host.write(
+        Register::NormalInterruptStatusEnable,
+        u32::from(NORMAL_STATUS_MASK),
+    );
+    host.write(
+        Register::ErrorInterruptStatusEnable,
+        u32::from(ERROR_STATUS_MASK),
+    );
+    host.write(
+        Register::NormalInterruptStatus,
+        u32::from(NORMAL_STATUS_MASK),
+    );
+    host.write(Register::ErrorInterruptStatus, u32::from(ERROR_STATUS_MASK));
     host.write(Register::TimeoutControl, u32::from(TIMEOUT_CONTROL_MAX));
     host.write(
         Register::PowerControl,

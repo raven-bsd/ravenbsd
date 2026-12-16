@@ -176,9 +176,35 @@ mod program {
         let _ = raven_rt::debug_write(marker);
     }
 
+    /// Ask `platd` for the EMMC2 base clock (`VCPROP_CLK_EMMC2`, id 12).
+    fn read_plat_clock() -> Option<u32> {
+        let client = Client::new();
+        for _ in 0..50 {
+            if let Ok(handle) = client.open("plat:clock/12", 1) {
+                let mut bytes = [0u8; 4];
+                let read = client.read(handle, 0, &mut bytes);
+                let _ = client.close(handle);
+                if read == Ok(4) {
+                    let hz = u32::from_le_bytes(bytes);
+                    if hz > 0 {
+                        return Some(hz);
+                    }
+                }
+            }
+            let _ = raven_rt::nanosleep(1_000_000);
+        }
+        None
+    }
+
     /// Real path: map the device windows, initialise the card and serve SDMA transfers.
     fn run_real(options: Options) -> Result<(), String> {
         trace(b"P4-E0 enter\n");
+        let clock_hz = options.clock_hz.or_else(read_plat_clock);
+        trace(if clock_hz.is_some() {
+            b"P4-E0C clock-ok\n"
+        } else {
+            b"P4-E0C clock-default\n"
+        });
         let mmio_total = options
             .mmio_offset
             .checked_add(options.mmio_size)
@@ -195,7 +221,7 @@ mod program {
         let mut host = MmioHost {
             mmio,
             window: options.window,
-            clock_hz: options.clock_hz,
+            clock_hz,
             faults: 0,
             pending_block_size: None,
             pending_transfer_mode: None,
