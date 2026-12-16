@@ -693,6 +693,7 @@ pub(crate) fn execute_external_command(
         .collect::<Vec<_>>();
 
     // Before we lose ownership of the open files, figure out if stdin will be a terminal.
+    #[cfg(not(target_os = "ravenbsd"))]
     let child_stdin_is_terminal = context
         .try_fd(openfiles::OpenFiles::STDIN_FD)
         .is_some_and(|f| f.is_terminal());
@@ -716,13 +717,23 @@ pub(crate) fn execute_external_command(
     );
 
     // Set up process group state.
-    request.process_group = if new_pg {
-        if child_stdin_is_terminal && context.shell.options().external_cmd_leads_session {
+    // RavenBSD's controlling-terminal write policy stops any background group, so a
+    // foreground command must own the terminal even when its stdin is redirected (for
+    // example `wc -c < file` still writes to the terminal). The cloned shell of an
+    // asynchronous job clears `interactive`; keep that job in the shell's group so its
+    // terminal output retains the pre-job-control behaviour.
+    #[cfg(target_os = "ravenbsd")]
+    let (take_foreground, background_inherit) = (
+        context.shell.options().interactive,
+        !context.shell.options().interactive,
+    );
+    #[cfg(not(target_os = "ravenbsd"))]
+    let (take_foreground, background_inherit) = (child_stdin_is_terminal, false);
+    request.process_group = if new_pg && !background_inherit {
+        if take_foreground && context.shell.options().external_cmd_leads_session {
             processes::ProcessGroup::NewSession
         } else {
-            processes::ProcessGroup::New {
-                take_foreground: child_stdin_is_terminal,
-            }
+            processes::ProcessGroup::New { take_foreground }
         }
     } else if let Some(pgid) = process_group_id {
         // We need to join an established process group.
