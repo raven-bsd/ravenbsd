@@ -13,3 +13,4 @@ start4.elf 1048576 none
 fixup4.dat 1024 none
 LICENCE.broadcom 1 none
 overlays/disable-bt.dtbo 512 fdt
+overlays/overlay_map.dtb 1024 fdt

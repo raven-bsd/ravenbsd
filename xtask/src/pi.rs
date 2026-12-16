@@ -57,8 +57,10 @@ const CONFIG_TXT: &str = "arm_64bit=1\n\
     hdmi_group=2\n\
     hdmi_mode=16\n\
     disable_overscan=1\n";
-/// The Bluetooth-disable overlay referenced by `config.txt`.
-const BLUETOOTH_OVERLAY: &str = "overlays/disable-bt.dtbo";
+/// Overlays referenced by `config.txt`. `disable-bt` frees the PL011 for the serial console;
+/// `overlay_map.dtb` is the firmware's overlay dependency map that newer start4.elf revisions
+/// read before applying an overlay.
+const OVERLAY_FILES: [&str; 2] = ["overlays/disable-bt.dtbo", "overlays/overlay_map.dtb"];
 
 /// Build a Pi 4 image.
 pub(crate) fn build(
@@ -345,14 +347,16 @@ fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<V
         fat.add_file(name, &bytes)?;
     }
     fat.add_dir("overlays")?;
-    let overlay = firmware.join(BLUETOOTH_OVERLAY);
-    let bytes = fs::read(&overlay).with_context(|| {
-        format!(
-            "missing Raspberry Pi firmware file {} (set RAVEN_RPI_FIRMWARE to the firmware boot directory)",
-            overlay.display()
-        )
-    })?;
-    fat.add_file(BLUETOOTH_OVERLAY, &bytes)?;
+    for name in OVERLAY_FILES {
+        let overlay = firmware.join(name);
+        let bytes = fs::read(&overlay).with_context(|| {
+            format!(
+                "missing Raspberry Pi firmware file {} (set RAVEN_RPI_FIRMWARE to the firmware boot directory)",
+                overlay.display()
+            )
+        })?;
+        fat.add_file(name, &bytes)?;
+    }
     let esp = fat.finish()?;
     ensure!(
         esp.len() == size,

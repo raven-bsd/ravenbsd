@@ -204,4 +204,6 @@ fn release_profiles_request_release_kernel_and_loader() {
     assert!(!build::image_build_release(Arch::X86_64, &base));
     let pi4 = Profile::load(root, "pi4-release").unwrap();
     assert!(build::image_build_release(Arch::Aarch64, &pi4));
+    let pi4_rootfs = Profile::load(root, "pi4-rootfs").unwrap();
+    assert!(build::image_build_release(Arch::Aarch64, &pi4_rootfs));
 }

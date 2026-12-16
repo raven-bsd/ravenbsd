@@ -72,6 +72,7 @@ fn fake_firmware(dir: &Path) {
     let overlays = dir.join("overlays");
     fs::create_dir_all(&overlays).expect("overlay dir");
     fs::write(overlays.join("disable-bt.dtbo"), b"overlay").expect("overlay file");
+    fs::write(overlays.join("overlay_map.dtb"), b"overlay map").expect("overlay map");
 }
 
 #[test]
@@ -188,10 +189,12 @@ fn boot_partition_contains_the_required_files() {
         .iter()
         .map(|entry| entry.expect("overlay entry").file_name())
         .collect();
-    assert!(
-        overlay_names.contains(&"disable-bt.dtbo".to_string()),
-        "missing Bluetooth overlay in {overlay_names:?}"
-    );
+    for name in ["disable-bt.dtbo", "overlay_map.dtb"] {
+        assert!(
+            overlay_names.contains(&name.to_string()),
+            "missing overlay {name} in {overlay_names:?}"
+        );
+    }
     let again =
         build_esp(&kernel8, &firmware, Some("console=ttyAMA0 loglevel=info")).expect("esp again");
     assert_eq!(esp, again, "the FAT boot partition is not deterministic");

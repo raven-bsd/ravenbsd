@@ -9,6 +9,11 @@
 name = "pi4-rootfs"
 extends = "base"
 
+[image]
+# The installable Pi 4 SD image must embed the release kernel: debug Pi kernels carry
+# unoptimised higher-half helper calls in the pre-MMU entry path and are much larger.
+release = true
+
 [initfs]
 release = true
 dynamic = true

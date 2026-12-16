@@ -160,6 +160,9 @@ pub extern "C" fn pi4_early(dtb_phys: u64, bias: u64) -> ! {
             unsafe { symbol(&$name) }
         }};
     }
+    // Taking a symbol address in position-dependent code is PC-relative, so a symbol in the
+    // loaded image already picks up `bias`; bracket the higher-half VMAs back to their fixed
+    // link addresses before using them as page-table virtual addresses.
     let pi_text_start = sym!(__pi_text_start);
     let pi_text_end = sym!(__pi_text_end);
     let text_start = sym!(__text_start).wrapping_sub(bias);

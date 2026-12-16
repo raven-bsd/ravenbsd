@@ -145,11 +145,12 @@ class BootTests(unittest.TestCase):
             "fixup4.dat": b"\x04" * 2048,
             "LICENCE.broadcom": b"licence\n",
             "overlays/disable-bt.dtbo": b"\xd0\x0d\xfe\xed" + b"\0" * 1024,
+            "overlays/overlay_map.dtb": b"\xd0\x0d\xfe\xed" + b"\0" * 1024,
         }
 
     def test_manifest_lists_every_boot_file(self):
         paths = [entry.path for entry in self.entries]
-        for name in ("config.txt", "cmdline.txt", "kernel8.img", "start4.elf", "overlays/disable-bt.dtbo"):
+        for name in ("config.txt", "cmdline.txt", "kernel8.img", "start4.elf", "overlays/disable-bt.dtbo", "overlays/overlay_map.dtb"):
             self.assertIn(name, paths)
 
     def test_accepts_complete_boot_partition(self):

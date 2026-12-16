@@ -11,7 +11,7 @@ Date: 2026-11-18. Ticket: SD1. Host-only image lane; board evidence belongs to S
 
 | Partition | Type GUID | LBA | Size | Contents |
 |---|---|---|---|---|
-| BOOT | EFI System `28732ac1-1ff8-d211-ba4b-00a0c93ec93b` | 2048..452607 | 220 MiB FAT32 | `config.txt`, `cmdline.txt`, flat `kernel8.img`, `bcm2711-rpi-4-b.dtb`, firmware and `overlays/disable-bt.dtbo` |
+| BOOT | EFI System `28732ac1-1ff8-d211-ba4b-00a0c93ec93b` | 2048..452607 | 220 MiB FAT32 | `config.txt`, `cmdline.txt`, flat `kernel8.img`, `bcm2711-rpi-4-b.dtb`, firmware and the `overlays/` (`disable-bt.dtbo`, `overlay_map.dtb`) |
 | ROOT | FreeBSD UFS `516e7cb6-6ecf-11d6-8ff8-00022d09712b` | 452608..976895 | 256 MiB UFS2 | release userland, services, `/etc`, `/root`, shell/network/disk tools |
 
 The protective MBR, primary/backup GPT headers and entry arrays are written explicitly;

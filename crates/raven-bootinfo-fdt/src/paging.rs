@@ -265,6 +265,7 @@ impl<M: PhysMem> PageTables<M> {
     }
 
     #[inline(always)]
+    #[allow(clippy::question_mark)] // pre-MMU: `?` lowers to a higher-half `Try::branch` call
     fn ensure_table(&mut self, parent: u64, slot_index: usize) -> Option<u64> {
         let slot = entry_slot(parent, slot_index);
         let entry = self.memory.read_u64(slot);
@@ -278,7 +279,11 @@ impl<M: PhysMem> PageTables<M> {
             }
             return Some(address);
         }
-        let frame = self.memory.allocate_frame()?;
+        // Explicit match instead of `?`: the Pi 4 entry stub runs this before the MMU is on, and
+        // debug builds lower `Try::branch` into a call to an outlined higher-half helper.
+        let Some(frame) = self.memory.allocate_frame() else {
+            return None;
+        };
         if !self.valid_physical(frame) {
             return None;
         }

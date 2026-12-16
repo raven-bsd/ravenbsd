@@ -48,6 +48,7 @@ scripts/pi4-serial.sh --check -i build/aarch64/ravenbsd-pi4.img
 | `fixup4.dat` | at least 1 KiB |
 | `LICENCE.broadcom` | present |
 | `overlays/disable-bt.dtbo` | at least 512 bytes; FDT magic |
+| `overlays/overlay_map.dtb` | at least 1 KiB; FDT magic |
 
 The check does not verify the donor firmware revision or a byte-for-byte image hash; record the
 revision from `ravenbsd-resources/donors.lock` and the full image SHA-256 in the evidence block.
