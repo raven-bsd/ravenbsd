@@ -152,6 +152,7 @@ mod program {
                 return 1;
             }
         };
+        pi4::trace("pcid: pci scheme ready");
         let mut handler = PcidHandler {
             root,
             devices,

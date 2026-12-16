@@ -242,114 +242,103 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
     let mut devices = Vec::new();
     let mut sizes = Vec::new();
     let mut configs = Vec::new();
-    let mut bus = 1u8;
-    while bus <= 1 {
-        for slot in 0u8..32 {
-            for function in 0u8..8 {
-                let Ok(bdf) = Bdf::new(bus, slot, function) else {
-                    continue;
-                };
-                if config::identity(&mut pcie, bdf).is_none() {
-                    if function == 0 {
-                        break;
+    // The Pi 4 firmware exposes the soldered VL805 at bus 1 device 0 function 0. Do not probe
+    // empty bus-1 slots here: BCM2711 config cycles for absent devices can stall the controller.
+    let bdf = Bdf::new(1, 0, 0).map_err(|_| "invalid VL805 BDF".to_string())?;
+    if config::identity(&mut pcie, bdf).is_none() {
+        trace("pcid: pi4 no device at 01:00.0");
+        return Ok(Pi4Enumeration {
+            devices,
+            sizes,
+            configs,
+        });
+    }
+    let mut device = read_device(&mut pcie, bdf, info)?;
+    let mut device_sizes = [0u64; 6];
+    let mut bar_index = 0usize;
+    while bar_index < 6 {
+        match bar::probe(&mut pcie, bdf, bar_index as u8) {
+            Ok(bar) => {
+                device_sizes[bar_index] = bar.size;
+                if device.vendor == VL805_VENDOR
+                    && device.device == VL805_DEVICE
+                    && bar_index == 0
+                    && bar.is_memory()
+                {
+                    let base = aligned_base(info.outbound_pci_base, bar.size)
+                        .ok_or_else(|| "no aligned PCIe BAR window".to_string())?;
+                    let window_end = info
+                        .outbound_pci_base
+                        .checked_add(info.outbound_size)
+                        .ok_or_else(|| "PCIe outbound range overflow".to_string())?;
+                    let bar_end = base
+                        .checked_add(bar.size)
+                        .ok_or_else(|| "PCIe BAR size overflow".to_string())?;
+                    if base < info.outbound_pci_base || bar_end > window_end {
+                        return Err(format!(
+                            "VL805 BAR size {:#x} does not fit the outbound window",
+                            bar.size
+                        ));
                     }
-                    continue;
+                    bar::program(&mut pcie, bdf, &bar, base)
+                        .map_err(|error| format!("BAR0 program: {error}"))?;
+                    let command = config::command(&mut pcie, bdf);
+                    pcie.write16(bdf, 0x04, (command | 0x0006) & !(1 << 10));
                 }
-                let mut device = read_device(&mut pcie, bdf, info)?;
-                let mut device_sizes = [0u64; 6];
-                let mut bar_index = 0usize;
-                while bar_index < 6 {
-                    match bar::probe(&mut pcie, bdf, bar_index as u8) {
-                        Ok(bar) => {
-                            device_sizes[bar_index] = bar.size;
-                            if device.vendor == VL805_VENDOR
-                                && device.device == VL805_DEVICE
-                                && bar_index == 0
-                                && bar.is_memory()
-                            {
-                                let base = aligned_base(info.outbound_pci_base, bar.size)
-                                    .ok_or_else(|| "no aligned PCIe BAR window".to_string())?;
-                                let window_end = info
-                                    .outbound_pci_base
-                                    .checked_add(info.outbound_size)
-                                    .ok_or_else(|| "PCIe outbound range overflow".to_string())?;
-                                let bar_end = base
-                                    .checked_add(bar.size)
-                                    .ok_or_else(|| "PCIe BAR size overflow".to_string())?;
-                                if base < info.outbound_pci_base || bar_end > window_end {
-                                    return Err(format!(
-                                        "VL805 BAR size {:#x} does not fit the outbound window",
-                                        bar.size
-                                    ));
-                                }
-                                bar::program(&mut pcie, bdf, &bar, base)
-                                    .map_err(|error| format!("BAR0 program: {error}"))?;
-                                let command = config::command(&mut pcie, bdf);
-                                pcie.write16(bdf, 0x04, (command | 0x0006) & !(1 << 10));
-                            }
-                            if matches!(bar.kind, BarKind::Memory64) && bar_index < 5 {
-                                bar_index += 1;
-                            }
-                        }
-                        Err(error) => {
-                            trace(&format!("pcid: pi4 BAR {bar_index} on {}: {error}", bdf));
-                        }
-                    }
+                if matches!(bar.kind, BarKind::Memory64) && bar_index < 5 {
                     bar_index += 1;
                 }
-                // Refresh the raw BAR words after assigning BAR0.
-                device = read_device(&mut pcie, bdf, info)?;
-                if device.vendor == VL805_VENDOR && device.device == VL805_DEVICE {
-                    let mut raw = pcie.read32(bdf, 0x50);
-                    trace(&format!(
-                        "pcid: pi4 vl805 BAR0={:#x} fw_raw={:#x}",
-                        device.bars[0] & !0xf,
-                        raw
-                    ));
-                    if raw == 0 || raw == 0xffff_ffff {
-                        let address = (u32::from(bdf.bus()) << 20)
-                            | (u32::from(bdf.device()) << 15)
-                            | (u32::from(bdf.function()) << 12);
-                        trace(&format!(
-                            "pcid: pi4 vl805 firmware missing; requesting reset addr={address:#x}"
-                        ));
-                        match request_xhci_reset(address) {
-                            Ok(()) => {
-                                let mut tries = 0;
-                                while (raw == 0 || raw == 0xffff_ffff) && tries < 50 {
-                                    sleep_ms(10);
-                                    raw = pcie.read32(bdf, 0x50);
-                                    tries += 1;
-                                }
-                                trace(&format!("pcid: pi4 vl805 firmware after reset={:#x}", raw));
-                            }
-                            Err(error) => {
-                                trace(&format!("pcid: pi4 vl805 reset request failed: {error}"))
-                            }
-                        }
-                    }
-                }
-                let snapshot = read_config_page(&mut pcie, bdf);
-                trace(&format!(
-                    "pcid: device {} vendor={:#06x} device={:#06x} class={:#04x} subclass={:#04x} irq_line={} irq_pin={}",
-                    device.name(),
-                    device.vendor,
-                    device.device,
-                    device.class,
-                    device.subclass,
-                    device.interrupt_line,
-                    device.interrupt_pin
-                ));
-                devices.push(device);
-                sizes.push(device_sizes);
-                configs.push(snapshot);
-                if function == 0 && !pcie.read_header_multifunction(bdf) {
-                    break;
-                }
+            }
+            Err(error) => {
+                trace(&format!("pcid: pi4 BAR {bar_index} on {}: {error}", bdf));
             }
         }
-        bus += 1;
+        bar_index += 1;
     }
+    // Refresh the raw BAR words after assigning BAR0.
+    device = read_device(&mut pcie, bdf, info)?;
+    if device.vendor == VL805_VENDOR && device.device == VL805_DEVICE {
+        let mut raw = pcie.read32(bdf, 0x50);
+        trace(&format!(
+            "pcid: pi4 vl805 BAR0={:#x} fw_raw={:#x}",
+            device.bars[0] & !0xf,
+            raw
+        ));
+        if raw == 0 || raw == 0xffff_ffff {
+            let address = (u32::from(bdf.bus()) << 20)
+                | (u32::from(bdf.device()) << 15)
+                | (u32::from(bdf.function()) << 12);
+            trace(&format!(
+                "pcid: pi4 vl805 firmware missing; requesting reset addr={address:#x}"
+            ));
+            match request_xhci_reset(address) {
+                Ok(()) => {
+                    let mut tries = 0;
+                    while (raw == 0 || raw == 0xffff_ffff) && tries < 50 {
+                        sleep_ms(10);
+                        raw = pcie.read32(bdf, 0x50);
+                        tries += 1;
+                    }
+                    trace(&format!("pcid: pi4 vl805 firmware after reset={:#x}", raw));
+                }
+                Err(error) => trace(&format!("pcid: pi4 vl805 reset request failed: {error}")),
+            }
+        }
+    }
+    let snapshot = read_config_page(&mut pcie, bdf);
+    trace(&format!(
+        "pcid: device {} vendor={:#06x} device={:#06x} class={:#04x} subclass={:#04x} irq_line={} irq_pin={}",
+        device.name(),
+        device.vendor,
+        device.device,
+        device.class,
+        device.subclass,
+        device.interrupt_line,
+        device.interrupt_pin
+    ));
+    devices.push(device);
+    sizes.push(device_sizes);
+    configs.push(snapshot);
     Ok(Pi4Enumeration {
         devices,
         sizes,
@@ -471,15 +460,6 @@ impl Pi4Pcie {
     fn rmw(&mut self, offset: u32, clear: u32, set: u32) -> Result<(), String> {
         let value = self.read_reg(offset);
         self.write_reg(offset, (value & !clear) | set)
-    }
-
-    fn read_header_multifunction(&mut self, bdf: Bdf) -> bool {
-        self.read_u8_checked(bdf, 0x0e) & 0x80 != 0
-    }
-
-    fn read_u8_checked(&mut self, bdf: Bdf, offset: u16) -> u8 {
-        let word = self.read_u32_bdf(bdf, offset & !3);
-        (word >> ((offset & 3) * 8)) as u8
     }
 
     fn read_u32_bdf(&mut self, bdf: Bdf, offset: u16) -> u32 {
