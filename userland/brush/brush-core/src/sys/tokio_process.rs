@@ -38,6 +38,18 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
             ProcessGroup::Join(pgid) => Some(pgid),
             ProcessGroup::New { .. } | ProcessGroup::NewSession => pid,
         };
+        if let ProcessGroup::New {
+            take_foreground: true,
+        } = process_group
+            && let Some(pid) = pid
+            && let Err(error) = crate::sys::terminal::move_to_foreground(pid)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::other(format!(
+                "failed to hand the terminal to the foreground job: {error}"
+            )));
+        }
         let _ = kill_on_drop;
         let exited = async move {
             loop {
@@ -121,9 +133,9 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
     cmd.inject_fds(open_files.iter_fds().map(|(fd, file)| (fd, file.clone())))
         .map_err(std::io::Error::other)?;
 
-    // Process groups need a `pre_exec` hook, which forces std's fork path; RavenBSD only has
-    // the native posix_spawn backend in 0.1.x, so a foreground command inherits the group.
-    #[cfg(not(target_os = "ravenbsd"))]
+    // RavenBSD's std posix_spawn path carries POSIX_SPAWN_SETPGROUP, so the child enters its
+    // requested process group before its first thread runs. Foreground handoff happens from the
+    // parent after spawn because std has no pre_exec/fork path on this target.
     match command.process_group {
         ProcessGroup::Inherit => {}
         ProcessGroup::Join(pgid) => {
@@ -131,15 +143,19 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
         }
         ProcessGroup::New { take_foreground } => {
             cmd.process_group(0);
+            #[cfg(not(target_os = "ravenbsd"))]
             if take_foreground {
                 cmd.take_foreground();
             }
+            #[cfg(target_os = "ravenbsd")]
+            let _ = take_foreground;
         }
         // setsid() makes a new process group too.
-        ProcessGroup::NewSession => cmd.lead_session(),
+        ProcessGroup::NewSession => {
+            #[cfg(not(target_os = "ravenbsd"))]
+            cmd.lead_session();
+        }
     }
-    #[cfg(target_os = "ravenbsd")]
-    let _ = command.process_group;
 
     Ok(cmd)
 }

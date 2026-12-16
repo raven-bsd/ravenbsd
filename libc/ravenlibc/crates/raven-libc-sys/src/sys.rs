@@ -579,6 +579,19 @@ pub fn proc_create(flags: usize) -> Result<Handle, Errno> {
     handle_from_ret(unsafe { arch::syscall1(Syscall::PROC_CREATE as usize, flags) })
 }
 
+/// Raw `proc_setpgid(pid, pgid) -> 0` number.
+pub const PROC_SETPGID: usize = 0x36;
+
+/// Set the process group of the caller or a direct child before it starts a thread.
+pub fn proc_setpgid(pid: i32, pgid: i32) -> Result<(), Errno> {
+    // SAFETY: both arguments are scalar i32 values; the kernel validates the direct-child
+    // relationship and the target process group.
+    crate::errno::ret(unsafe {
+        arch::syscall2(PROC_SETPGID, pid as isize as usize, pgid as isize as usize)
+    })
+    .map(|_| ())
+}
+
 /// Raw `proc_set_command(proc, name, len)` number (P2o/P2r).
 pub const PROC_SET_COMMAND: usize = 0x45;
 

@@ -7,7 +7,7 @@ use raven_libc_abi::errno::{EINVAL, ENOENT};
 use raven_libc_abi::structs::{PosixSpawnFileActionsT, PosixSpawnattrT};
 use raven_libc_proc::spawn_model::SpawnCtx;
 
-use super::posix_spawn::{apply_spawn_attributes, check_spawn_reset_ids};
+use super::posix_spawn::check_spawn_reset_ids;
 
 /// Spawn `file`, searching `PATH`, with the caller's attributes and arrays.
 ///
@@ -87,10 +87,6 @@ pub unsafe extern "C" fn posix_spawnp(
         &environment,
     ) {
         Ok(child) => {
-            let attribute_error = apply_spawn_attributes(&backend, child, model.as_ref());
-            if attribute_error != 0 {
-                return attribute_error;
-            }
             // SAFETY: the caller's non-NULL pid slot.
             unsafe { pid.write(child) };
             0

@@ -106,6 +106,7 @@ pub trait Loader {
         cwd: &[u8],
         fdmap: &[raven_spawn::SpawnFd],
         signals: &SpawnSignals,
+        pgroup: Option<i32>,
     ) -> Result<u32, Errno>;
     /// Wait for a child; a `WNOHANG` miss returns pid 0 with a zero event.
     fn wait(&self, idtype: u32, id: i32, options: u32) -> Result<ChildWait, Errno>;
@@ -292,9 +293,17 @@ impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
                 sigdefault: request.sigdefault,
                 ignored: request.ignored,
             };
-            let handle = self
-                .loader
-                .load(&resolved, &argv, &envp, &request.cwd, &fds, &signals)?;
+            let pgroup = (request.spawn_flags & u32::from(POSIX_SPAWN_SETPGROUP as u16) != 0)
+                .then_some(request.pgroup);
+            let handle = self.loader.load(
+                &resolved,
+                &argv,
+                &envp,
+                &request.cwd,
+                &fds,
+                &signals,
+                pgroup,
+            )?;
             let pid = match self.info.pid_for_handle(handle) {
                 Ok(pid) => pid,
                 Err(error) => {
@@ -538,6 +547,7 @@ struct CommandSys<'a> {
     inner: raven_spawn::RtSys,
     command: &'a str,
     signals: SpawnSignals,
+    pgroup: Option<i32>,
     child: Option<Handle>,
     last_write: Option<(usize, Vec<u8>)>,
     stack_map: Option<(usize, usize)>,
@@ -660,6 +670,10 @@ impl raven_spawn::Sys for CommandSys<'_> {
         stack_top: usize,
         arg: usize,
     ) -> Result<Handle, AbiErrno> {
+        if let Some(pgroup) = self.pgroup {
+            let pid = raven_spawn::pid_for_handle(proc.0).map_err(|error| AbiErrno(error.0))?;
+            raven_libc_sys::sys::proc_setpgid(pid, pgroup).map_err(|error| AbiErrno(error.0))?;
+        }
         raven_libc_sys::sys::proc_set_command(proc, self.command.as_bytes())?;
         if self.signals.is_empty() || self.child != Some(proc) {
             return self.inner.thread_create(proc, entry, stack_top, arg);
@@ -741,12 +755,14 @@ impl Loader for RtLoader {
         cwd: &[u8],
         fdmap: &[raven_spawn::SpawnFd],
         signals: &SpawnSignals,
+        pgroup: Option<i32>,
     ) -> Result<u32, Errno> {
         let options = raven_spawn::SpawnOptions { args: argv, env };
         let mut sys = CommandSys {
             inner: raven_spawn::RtSys,
             command: command_name(argv, path),
             signals: *signals,
+            pgroup,
             child: None,
             last_write: None,
             stack_map: None,

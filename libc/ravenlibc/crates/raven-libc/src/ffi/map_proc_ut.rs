@@ -8,7 +8,7 @@ use core::ffi::c_int;
 use raven_libc_abi::structs::Rusage;
 use raven_libc_abi::structs::{PosixSpawnFileActionsT, PosixSpawnattrT, SiginfoT};
 use raven_libc_proc::backend::{ProcBackend, WaitResult};
-use raven_libc_proc::consts::{P_PID, WEXITED, WNOHANG};
+use raven_libc_proc::consts::{P_PID, POSIX_SPAWN_SETPGROUP, WEXITED, WNOHANG};
 use raven_libc_proc::errors::{EACCES, ECHILD, ENOENT, ENOSYS};
 use raven_libc_proc::ids::SetCred;
 use raven_libc_proc::local_backend::LocalBackend;
@@ -368,6 +368,39 @@ fn spawn_with_the_fake_backend_returns_a_pid() {
         ),
         Ok(100)
     );
+}
+
+#[test]
+fn spawn_forwards_pgroup_to_the_native_spawn_request() {
+    let backend = FakeBackend::new();
+    let mut env = TestEnv;
+    let ctx = context();
+    let mut attrs = SpawnAttr::new();
+    attrs
+        .set_flags(POSIX_SPAWN_SETPGROUP)
+        .expect("setpgroup flag");
+    attrs.set_pgroup(41);
+    assert_eq!(
+        spawn(
+            &backend,
+            &mut env,
+            &ctx,
+            b"/bin/true",
+            false,
+            None,
+            None,
+            Some(&attrs),
+            &[],
+            &[],
+        ),
+        Ok(100)
+    );
+    let requests = backend.requests();
+    assert_eq!(
+        requests[0].spawn_flags & u32::from(POSIX_SPAWN_SETPGROUP as u16),
+        u32::from(POSIX_SPAWN_SETPGROUP as u16)
+    );
+    assert_eq!(requests[0].pgroup, 41);
 }
 
 #[test]

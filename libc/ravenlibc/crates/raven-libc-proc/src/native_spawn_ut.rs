@@ -18,6 +18,7 @@ struct FakeLoader {
     argv: RefCell<Vec<String>>,
     cwd: RefCell<Vec<u8>>,
     signals: RefCell<SpawnSignals>,
+    pgroup: Cell<Option<i32>>,
     handle: u32,
     code: i32,
     close_calls: Cell<usize>,
@@ -32,6 +33,7 @@ impl FakeLoader {
             argv: RefCell::new(Vec::new()),
             cwd: RefCell::new(Vec::new()),
             signals: RefCell::new(SpawnSignals::default()),
+            pgroup: Cell::new(None),
             handle,
             code,
             close_calls: Cell::new(0),
@@ -50,11 +52,13 @@ impl Loader for FakeLoader {
         cwd: &[u8],
         _fdmap: &[raven_spawn::SpawnFd],
         signals: &SpawnSignals,
+        pgroup: Option<i32>,
     ) -> Result<u32, Errno> {
         *self.load_path.borrow_mut() = path.into();
         *self.cwd.borrow_mut() = cwd.to_vec();
         *self.argv.borrow_mut() = argv.iter().map(|value| (*value).into()).collect();
         *self.signals.borrow_mut() = *signals;
+        self.pgroup.set(pgroup);
         self.waited.set(false);
         Ok(self.handle)
     }
@@ -392,6 +396,7 @@ fn spawn_setpgroup_and_resetids_take_effect() {
         Ok(42),
         "valid process-group and reset-id attributes must take effect"
     );
+    assert_eq!(spawner.loader.pgroup.get(), Some(0));
     assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
 
     let mut invalid = request(b"/bin/ls", b"/", &[]);
@@ -399,6 +404,12 @@ fn spawn_setpgroup_and_resetids_take_effect() {
     invalid.pgroup = -1;
     assert_eq!(spawner.spawn(&invalid), Err(EINVAL));
     assert_eq!(*spawner.loader.load_path.borrow(), "/bin/ls");
+
+    let mut explicit = request(b"/bin/ls", b"/", &[]);
+    explicit.spawn_flags = u32::from(POSIX_SPAWN_SETPGROUP as u16);
+    explicit.pgroup = 77;
+    assert_eq!(spawner.spawn(&explicit), Ok(42));
+    assert_eq!(spawner.loader.pgroup.get(), Some(77));
 }
 
 #[test]
