@@ -819,9 +819,16 @@ static RNG200_SEED: IrqSpinLock<Option<([u8; raven_entropy::SEED_SIZE], EntropyS
 #[cfg(all(target_arch = "aarch64", raven_pi4))]
 static RNG200_HANDOFF: AtomicBool = AtomicBool::new(false);
 
-/// Bounded 10 ms poll for the RNG200 seed (contract S790-R02).
+/// Temporary diagnostic timeout: allow a full second so the probe can distinguish a slow
+/// RNG200 startup from a device that never produces FIFO words.
 #[cfg(all(target_arch = "aarch64", raven_pi4))]
-const RNG200_SEED_TIMEOUT_DIVISOR: u64 = 100;
+const RNG200_SEED_TIMEOUT_DIVISOR: u64 = 1;
+
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+fn rng200_probe_reg(base: usize, len: usize, offset: usize) -> u32 {
+    let mut registers = Rng200Registers { base, len };
+    rng200::Registers::read32(&mut registers, offset).unwrap_or(u32::MAX)
+}
 
 /// Seed the pool from the Pi 4 RNG200 before the first cryptographic consumer, then hand the
 /// device to `platd`.
@@ -835,13 +842,30 @@ pub fn seed_rng200(base: usize, len: usize) -> bool {
     if RNG200_HANDOFF.swap(true, Ordering::AcqRel) {
         return false;
     }
+    kprintln!(
+        "rng200 probe before: ctl=0x{:x} rng_reset=0x{:x} rbg_reset=0x{:x} status=0x{:x} count=0x{:x}",
+        rng200_probe_reg(base, len, rng200::RNG_CONTROL),
+        rng200_probe_reg(base, len, rng200::RNG_RNG_RESET),
+        rng200_probe_reg(base, len, rng200::RNG_RBG_RESET),
+        rng200_probe_reg(base, len, rng200::RNG_STATUS),
+        rng200_probe_reg(base, len, rng200::RNG_COUNT),
+    );
     let mut rng = rng200::Rng200::new(Rng200Registers { base, len });
     if rng.init().is_err() {
         kprintln!("entropy: rng200 init failed");
         return false;
     }
-    let timeout = (arch_timer::frequency() / RNG200_SEED_TIMEOUT_DIVISOR).max(1);
-    let deadline = arch_timer::read_counter().saturating_add(timeout);
+    kprintln!(
+        "rng200 probe after init: ctl=0x{:x} status=0x{:x} count=0x{:x}",
+        rng200_probe_reg(base, len, rng200::RNG_CONTROL),
+        rng200_probe_reg(base, len, rng200::RNG_STATUS),
+        rng200_probe_reg(base, len, rng200::RNG_COUNT),
+    );
+    let freq = arch_timer::frequency();
+    let timeout = (freq / RNG200_SEED_TIMEOUT_DIVISOR).max(1);
+    let started = arch_timer::read_counter();
+    let deadline = started.saturating_add(timeout);
+    let mut reported = false;
     let mut seed = [0u8; raven_entropy::SEED_SIZE];
     let mut filled = 0usize;
     while filled < seed.len() {
@@ -852,9 +876,24 @@ pub fn seed_rng200(base: usize, len: usize) -> bool {
         match rng.fill(chunk) {
             Ok(written) if written > 0 => filled = filled.saturating_add(written),
             Ok(_) | Err(Errno::EAGAIN) => {
-                if arch_timer::read_counter() >= deadline {
+                let now = arch_timer::read_counter();
+                if !reported && now.saturating_sub(started) >= freq / 100 {
+                    reported = true;
+                    kprintln!(
+                        "rng200 probe after 10ms: ctl=0x{:x} status=0x{:x} count=0x{:x}",
+                        rng200_probe_reg(base, len, rng200::RNG_CONTROL),
+                        rng200_probe_reg(base, len, rng200::RNG_STATUS),
+                        rng200_probe_reg(base, len, rng200::RNG_COUNT),
+                    );
+                }
+                if now >= deadline {
                     let _ = rng.stop();
-                    kprintln!("entropy: rng200 timeout");
+                    kprintln!(
+                        "entropy: rng200 timeout: ctl=0x{:x} status=0x{:x} count=0x{:x}",
+                        rng200_probe_reg(base, len, rng200::RNG_CONTROL),
+                        rng200_probe_reg(base, len, rng200::RNG_STATUS),
+                        rng200_probe_reg(base, len, rng200::RNG_COUNT),
+                    );
                     return false;
                 }
                 core::hint::spin_loop();
