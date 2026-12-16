@@ -89,7 +89,22 @@ mod program {
     const QUIESCE_MS: u64 = 5_000;
     const NETWORK_QUIESCE_MS: u64 = 1_000;
     const SYNC_MS: u64 = 30_000;
+    const SIGHUP: u32 = 1;
+    const SIGTERM: u32 = 15;
+    const SIG_IGN: usize = 1;
     static RESULT: AtomicU32 = AtomicU32::new(0);
+
+    /// Once shutdown starts, survive the terminal hangup or service teardown
+    /// caused by resetting the invoking SSH session before the power action.
+    fn ignore_teardown_signals() -> Result<(), Errno> {
+        let action = raven_abi::signal::SigAction {
+            handler: SIG_IGN,
+            ..Default::default()
+        };
+        raven_rt::sys::sigaction(SIGHUP, &action)?;
+        raven_rt::sys::sigaction(SIGTERM, &action)?;
+        Ok(())
+    }
 
     /// Ask netd to reset live TCP sessions and drain its final frames.
     fn network_quiesce() -> Result<(), Errno> {
@@ -215,6 +230,13 @@ mod program {
                 return 1;
             }
         };
+        if let Err(error) = ignore_teardown_signals() {
+            raven_rt::eprintln!(
+                "shutdown: signal setup: {}; refusing power action",
+                error.description()
+            );
+            return 1;
+        }
         match execute(&mut Platform, credentials.euid, kind) {
             Ok(()) => 1, // The real power action cannot return successfully.
             Err(failure) => {
