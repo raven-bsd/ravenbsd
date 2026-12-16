@@ -38,6 +38,21 @@ fn a_property_request_has_the_expected_layout() {
 }
 
 #[test]
+fn a_request_declares_room_for_the_response_words() {
+    let mut buffer = [0u8; 64];
+    let size =
+        encode_request_with_response(&mut buffer, TAG_GET_MACADDRESS, &[], 2).expect("encode");
+    assert_eq!(size, 32);
+    assert_eq!(u32::from_le_bytes(buffer[0..4].try_into().unwrap()), 32);
+    assert_eq!(
+        u32::from_le_bytes(buffer[8..12].try_into().unwrap()),
+        TAG_GET_MACADDRESS
+    );
+    assert_eq!(u32::from_le_bytes(buffer[12..16].try_into().unwrap()), 8);
+    assert_eq!(u32::from_le_bytes(buffer[28..32].try_into().unwrap()), 0);
+}
+
+#[test]
 fn a_response_round_trips_the_values() {
     let mut buffer = [0u8; 64];
     response(

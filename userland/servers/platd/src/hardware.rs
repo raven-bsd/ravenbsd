@@ -9,13 +9,15 @@
 use core::hint::spin_loop;
 
 use raven_abi::errno::Errno;
+use raven_abi::syscall::{DMA_SYNC_FROM_DEVICE, DMA_SYNC_TO_DEVICE};
+use raven_abi::types::Handle;
 use raven_driver::{DmaRegion, MmioRegion};
 use raven_plat::Platform;
 use raven_plat::gpio::{PinConfig, Pull};
 use raven_plat::mailbox::{
     BoardInfo, MAX_PROPERTY_BYTES, TAG_GET_BOARD_MODEL, TAG_GET_BOARD_REVISION,
     TAG_GET_BOARDSERIAL, TAG_GET_CLOCKRATE, TAG_GET_MACADDRESS, TAG_GET_POWERSTATE,
-    decode_response, encode_request,
+    decode_response, encode_request_with_response,
 };
 use raven_plat::rng::{Registers, Rng, Rng200};
 
@@ -39,19 +41,28 @@ const GPIO_RETRIES: usize = 150;
 pub struct HardwareMailbox {
     registers: MmioRegion,
     buffer: DmaRegion,
+    handle: Handle,
 }
 
 impl HardwareMailbox {
     /// Wrap the mailbox registers and the DMA buffer used for property messages.
-    pub fn new(registers: MmioRegion, buffer: DmaRegion) -> Self {
-        Self { registers, buffer }
+    pub fn new(registers: MmioRegion, buffer: DmaRegion, handle: Handle) -> Self {
+        Self {
+            registers,
+            buffer,
+            handle,
+        }
     }
 
     fn query(&mut self, tag: u32, request: &[u32], response: &mut [u32]) -> Result<usize, Errno> {
         let mut bytes = [0u8; MAX_PROPERTY_BYTES];
-        let size = encode_request(&mut bytes, tag, request)?;
+        let size = encode_request_with_response(&mut bytes, tag, request, response.len())?;
         self.buffer
             .write_bytes(0, bytes.get(..size).ok_or(Errno::E2BIG)?)
+            .map_err(|_| Errno::EIO)?;
+        // The Pi 4 DMA domain is non-coherent: clean the request to memory before the
+        // VideoCore reads it, then invalidate the cache line before reading the reply.
+        raven_rt::dma_sync(self.handle, 0, size as u64, DMA_SYNC_TO_DEVICE)
             .map_err(|_| Errno::EIO)?;
         self.buffer.publish();
         let word = (self.buffer.bus_address() & !0xf) | u64::from(MBOX_CHANNEL);
@@ -66,6 +77,8 @@ impl HardwareMailbox {
         if reply & 0xf != MBOX_CHANNEL {
             return Err(Errno::EPROTO);
         }
+        raven_rt::dma_sync(self.handle, 0, size as u64, DMA_SYNC_FROM_DEVICE)
+            .map_err(|_| Errno::EIO)?;
         self.buffer.acquire();
         self.buffer
             .read_bytes(0, bytes.get_mut(..size).ok_or(Errno::E2BIG)?)
@@ -224,6 +237,7 @@ impl PiPlatform {
     pub fn new(
         mailbox: MmioRegion,
         mailbox_buffer: DmaRegion,
+        mailbox_handle: Handle,
         gpio: MmioRegion,
         rng: MmioRegion,
     ) -> Result<Self, Errno> {
@@ -232,7 +246,7 @@ impl PiPlatform {
         // scheduler starts; this init is the single-owner handoff point for `platd`.
         rng.init()?;
         Ok(Self {
-            mailbox: HardwareMailbox::new(mailbox, mailbox_buffer),
+            mailbox: HardwareMailbox::new(mailbox, mailbox_buffer, mailbox_handle),
             gpio: HardwareGpio::new(gpio),
             rng,
         })

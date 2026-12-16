@@ -171,13 +171,29 @@ fn write_one(response: &mut [u32], value: u32) -> Result<usize, Errno> {
 /// The caller must pass a 16-byte aligned buffer that the firmware can read. The codec itself
 /// only checks the supplied slice length.
 pub fn encode_request(buffer: &mut [u8], tag: u32, request: &[u32]) -> Result<usize, Errno> {
-    if request.len() > MAX_TAG_VALUES {
+    encode_request_with_response(buffer, tag, request, request.len())
+}
+
+/// Encode one tag request whose value buffer must also accept `response_words` response words.
+///
+/// The firmware writes the response value only inside the declared value buffer, so a tag with
+/// an empty request but a non-empty response (board model, serial, MAC address) must still declare
+/// room for the response words. The value buffer is sized to the larger of the request and the
+/// expected response, and [`decode_response`] rejects a response that does not fit.
+pub fn encode_request_with_response(
+    buffer: &mut [u8],
+    tag: u32,
+    request: &[u32],
+    response_words: usize,
+) -> Result<usize, Errno> {
+    if request.len() > MAX_TAG_VALUES || response_words > MAX_TAG_VALUES {
         return Err(Errno::E2BIG);
     }
+    let values = request.len().max(response_words);
     // size + code, tag header (tag/len/rcode), values, terminating zero tag.
     let words = 2usize
         .checked_add(3)
-        .and_then(|value| value.checked_add(request.len()))
+        .and_then(|value| value.checked_add(values))
         .and_then(|value| value.checked_add(1))
         .ok_or(Errno::E2BIG)?;
     let size = words.checked_mul(4).ok_or(Errno::E2BIG)?;
@@ -188,7 +204,7 @@ pub fn encode_request(buffer: &mut [u8], tag: u32, request: &[u32]) -> Result<us
     put_u32(buffer, 0, size as u32)?;
     put_u32(buffer, 4, 0)?;
     put_u32(buffer, 8, tag)?;
-    put_u32(buffer, 12, (request.len() * 4) as u32)?;
+    put_u32(buffer, 12, (values * 4) as u32)?;
     put_u32(buffer, 16, 0)?;
     for (index, value) in request.iter().enumerate() {
         put_u32(buffer, 20 + index * 4, *value)?;

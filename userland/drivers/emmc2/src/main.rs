@@ -31,7 +31,8 @@ mod program {
     use emmc2::pattern::{self, Hasher, SECTOR_SIZE};
     use emmc2::{CardReady, DriverError, Host, init_card};
     use raven_abi::errno::Errno;
-    use raven_abi::types::clock;
+    use raven_abi::syscall::{DMA_SYNC_FROM_DEVICE, DMA_SYNC_TO_DEVICE};
+    use raven_abi::types::{Handle, clock};
     use raven_driver::{DmaRegion, Irq, MmioRegion};
     use raven_pi4::dma::{DmaError, plan_sdma};
     use raven_pi4::fdt::DmaWindow;
@@ -191,6 +192,8 @@ mod program {
             window: options.window,
             clock_hz: options.clock_hz,
             faults: 0,
+            pending_block_size: None,
+            pending_transfer_mode: None,
         };
         let ready = init_card(&mut host).map_err(describe_driver)?;
         host.write(
@@ -241,6 +244,7 @@ mod program {
         let device = CardDevice {
             host,
             dma,
+            dma_handle: options.dma,
             irq,
             ready,
             info: BlockInfo {
@@ -261,15 +265,99 @@ mod program {
         window: DmaWindow,
         clock_hz: Option<u32>,
         faults: u32,
+        pending_block_size: Option<u16>,
+        pending_transfer_mode: Option<u16>,
+    }
+
+    impl MmioHost {
+        /// The EMMC2 quirk requires every register access to be a 32-bit bus access.
+        const fn wide() -> bool {
+            Quirks::PI4_EMMC2.thirty_two_bit_access
+        }
+
+        /// Write one register as a 32-bit access at its containing word.
+        ///
+        /// Paired 16-bit registers are written as one word: `BlockSize | BlockCount << 16` and
+        /// `TransferMode | Command << 16`, matching the NetBSD EMMC2 path. Writing the command
+        /// half triggers the SD command, so it must not be rewritten by an unrelated read-modify-
+        /// write. The two interrupt-status halves are write-one-to-clear and therefore zero the
+        /// other half instead of preserving it.
+        fn write_wide_register(
+            &mut self,
+            register: Register,
+            value: u32,
+        ) -> Result<(), raven_driver::AccessError> {
+            let offset = register.offset();
+            match register {
+                Register::BlockSize => {
+                    self.pending_block_size = Some(value as u16);
+                    Ok(())
+                }
+                Register::BlockCount => {
+                    let low = match self.pending_block_size.take() {
+                        Some(low) => u32::from(low),
+                        None => self.mmio.read_u32(Register::BlockSize.offset())? & 0xffff,
+                    };
+                    self.mmio
+                        .write_u32(Register::BlockSize.offset(), low | ((value & 0xffff) << 16))
+                }
+                Register::TransferMode => {
+                    self.pending_transfer_mode = Some(value as u16);
+                    Ok(())
+                }
+                Register::Command => {
+                    let low = match self.pending_transfer_mode.take() {
+                        Some(low) => u32::from(low),
+                        None => self.mmio.read_u32(Register::TransferMode.offset())? & 0xffff,
+                    };
+                    self.mmio.write_u32(
+                        Register::TransferMode.offset(),
+                        low | ((value & 0xffff) << 16),
+                    )
+                }
+                Register::NormalInterruptStatus => self
+                    .mmio
+                    .write_u32(Register::NormalInterruptStatus.offset(), value & 0xffff),
+                Register::ErrorInterruptStatus => self.mmio.write_u32(
+                    Register::NormalInterruptStatus.offset(),
+                    (value & 0xffff) << 16,
+                ),
+                _ => match register.width() {
+                    AccessWidth::Word => self.mmio.write_u32(offset, value & register.mask()),
+                    AccessWidth::HalfWord => {
+                        let word_offset = offset & !3;
+                        let shift = (offset & 3) * 8;
+                        let mask = 0xffffu32 << shift;
+                        let word = self.mmio.read_u32(word_offset)?;
+                        self.mmio
+                            .write_u32(word_offset, (word & !mask) | ((value & 0xffff) << shift))
+                    }
+                    AccessWidth::Byte => {
+                        let word_offset = offset & !3;
+                        let shift = (offset & 3) * 8;
+                        let mask = 0xffu32 << shift;
+                        let word = self.mmio.read_u32(word_offset)?;
+                        self.mmio
+                            .write_u32(word_offset, (word & !mask) | ((value & 0xff) << shift))
+                    }
+                },
+            }
+        }
     }
 
     impl Host for MmioHost {
         fn read(&mut self, register: Register) -> u32 {
             let offset = register.offset();
-            let value = match register.width() {
-                AccessWidth::Byte => self.mmio.read_u8(offset).map(u32::from),
-                AccessWidth::HalfWord => self.mmio.read_u16(offset).map(u32::from),
-                AccessWidth::Word => self.mmio.read_u32(offset),
+            let value = if Self::wide() {
+                self.mmio
+                    .read_u32(offset & !3)
+                    .map(|word| (word >> ((offset & 3) * 8)) & register.mask())
+            } else {
+                match register.width() {
+                    AccessWidth::Byte => self.mmio.read_u8(offset).map(u32::from),
+                    AccessWidth::HalfWord => self.mmio.read_u16(offset).map(u32::from),
+                    AccessWidth::Word => self.mmio.read_u32(offset),
+                }
             };
             match value {
                 Ok(value) => value,
@@ -281,11 +369,15 @@ mod program {
         }
 
         fn write(&mut self, register: Register, value: u32) {
-            let offset = register.offset();
-            let result = match register.width() {
-                AccessWidth::Byte => self.mmio.write_u8(offset, value as u8),
-                AccessWidth::HalfWord => self.mmio.write_u16(offset, value as u16),
-                AccessWidth::Word => self.mmio.write_u32(offset, value),
+            let result = if Self::wide() {
+                self.write_wide_register(register, value)
+            } else {
+                let offset = register.offset();
+                match register.width() {
+                    AccessWidth::Byte => self.mmio.write_u8(offset, value as u8),
+                    AccessWidth::HalfWord => self.mmio.write_u16(offset, value as u16),
+                    AccessWidth::Word => self.mmio.write_u32(offset, value),
+                }
             };
             if result.is_err() {
                 self.faults = self.faults.saturating_add(1);
@@ -317,6 +409,7 @@ mod program {
     struct CardDevice {
         host: MmioHost,
         dma: DmaRegion,
+        dma_handle: Handle,
         irq: Irq,
         ready: CardReady,
         info: BlockInfo,
@@ -324,11 +417,14 @@ mod program {
 
     impl CardDevice {
         fn transfer_read(&mut self, plan: &BlockPlan, buffer: &mut [u8]) -> Result<(), Errno> {
-            if buffer.len() != plan.bytes() {
+            let length = plan.bytes();
+            if buffer.len() != length {
                 return Err(Errno::EINVAL);
             }
             self.run(plan)?;
             self.dma.acquire();
+            raven_rt::dma_sync(self.dma_handle, 0, length as u64, DMA_SYNC_FROM_DEVICE)
+                .map_err(|_| Errno::EIO)?;
             self.dma.read_bytes(0, buffer).map_err(|_| Errno::EIO)
         }
 
@@ -338,6 +434,8 @@ mod program {
                 return Err(Errno::EINVAL);
             }
             self.dma.write_bytes(0, data).map_err(|_| Errno::EIO)?;
+            raven_rt::dma_sync(self.dma_handle, 0, length as u64, DMA_SYNC_TO_DEVICE)
+                .map_err(|_| Errno::EIO)?;
             self.dma.publish();
             self.run(plan)
         }
@@ -368,13 +466,13 @@ mod program {
             self.host
                 .write(Register::ErrorInterruptStatus, u32::from(ERROR_STATUS_MASK));
             self.host.write(Register::DmaAddress, sdma.bus_address);
+            self.host.write(Register::Argument, encoded.argument);
             self.host
                 .write(Register::BlockSize, u32::from(encoded.block_size));
             self.host
                 .write(Register::BlockCount, u32::from(encoded.block_count));
             self.host
                 .write(Register::TransferMode, u32::from(encoded.transfer_mode));
-            self.host.write(Register::Argument, encoded.argument);
             let mut state = plan.transfer();
             self.host
                 .write(Register::Command, u32::from(encoded.command));
