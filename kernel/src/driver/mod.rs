@@ -138,6 +138,33 @@ fn window_domain(bus_base: u64, cpu_base: u64, size: u64) -> DmaDomain {
 /// boot path when the device tree declares `dma-ranges`.
 static DMA_DOMAIN: Mutex<DmaDomain> = Mutex::new(DMA_DOMAIN_IDENTITY);
 
+/// Per-process DMA window selected by the last aarch64 device MMIO mapping.
+///
+/// The Pi 4 has different DMA views behind its bus bridges (EMMC2, SCB/GENET, PCIe). The ABI has
+/// no device argument on `DMA_ALLOC`, so, like the x86-64 VT-d device hint, the most recent
+/// `MMIO_CREATE` supplies the window for the caller's next allocation.
+#[cfg(target_arch = "aarch64")]
+static DMA_HINTS: Mutex<Vec<(u64, DmaDomain)>> = Mutex::new(Vec::new());
+
+#[cfg(target_arch = "aarch64")]
+fn set_dma_hint(process_id: u64, domain: DmaDomain) {
+    let mut hints = DMA_HINTS.lock();
+    if let Some(slot) = hints.iter_mut().find(|(id, _)| *id == process_id) {
+        slot.1 = domain;
+    } else {
+        hints.push((process_id, domain));
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn dma_hint(process_id: u64) -> Option<DmaDomain> {
+    DMA_HINTS
+        .lock()
+        .iter()
+        .find(|(id, _)| *id == process_id)
+        .map(|(_, domain)| *domain)
+}
+
 /// The last PCI function whose MMIO region this process created.
 ///
 /// `DMA_ALLOC` has no device argument in the S21 ABI, so the kernel binds the
@@ -439,6 +466,18 @@ pub fn create_mmio(frame: &SyscallFrame) -> Result<usize, Errno> {
     {
         DEVICE_HINTS.lock().insert(caller.id, bdf);
     }
+    #[cfg(target_arch = "aarch64")]
+    if let Some(device_window) = crate::arch::aarch64::fdt::pcie_dma_window(window.base, window.len)
+    {
+        set_dma_hint(
+            caller.id,
+            window_domain(
+                device_window.bus_base,
+                device_window.cpu_base,
+                device_window.size,
+            ),
+        );
+    }
 
     let region = Arc::new(MmioRegion::new(window.base, window.len, attrs));
     let rights = Rights::READ
@@ -618,7 +657,9 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         },
         None => *DMA_DOMAIN.lock(),
     };
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    let domain = dma_hint(caller.id).unwrap_or_else(|| *DMA_DOMAIN.lock());
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let domain = *DMA_DOMAIN.lock();
 
     // Fail closed: a driver that asked for isolation never falls back to a window or identity

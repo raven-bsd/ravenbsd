@@ -48,10 +48,10 @@ fn respond(buffer: &mut [u8], len: usize, info: &DisplayInfo) {
 fn info() -> DisplayInfo {
     DisplayInfo {
         address: 0xc000_0000,
-        size: 1024 * 768 * 4,
+        size: 1280 * 720 * 4,
         pitch: 4096,
-        width: 1024,
-        height: 768,
+        width: 1280,
+        height: 720,
         depth: 32,
         pixel_order: PIXEL_ORDER_RGB,
     }
@@ -67,8 +67,8 @@ fn encodes_the_documented_tag_sequence() {
     assert_eq!(read_u32(&buffer, 8), TAG_SET_PHYSICAL_WH);
     assert_eq!(read_u32(&buffer, 12), 8);
     assert_eq!(read_u32(&buffer, 16), 8);
-    assert_eq!(read_u32(&buffer, 20), 1024);
-    assert_eq!(read_u32(&buffer, 24), 768);
+    assert_eq!(read_u32(&buffer, 20), 1280);
+    assert_eq!(read_u32(&buffer, 24), 720);
     assert_eq!(read_u32(&buffer, len - 4), 0);
 }
 

@@ -173,6 +173,79 @@ pub fn platform_dma_window() -> Option<DmaWindow> {
     None
 }
 
+/// Find the PCIe inbound DMA window applicable to an MMIO mapping.
+///
+/// `pcid` maps the BCM2711 controller register block first, then allocates the VL805 DMA
+/// buffer. The Pi 4 PCIe node declares a three-address-cell `dma-ranges` viewport (flags, PCI
+/// address high/low -> CPU address/size); return that window so the kernel's DMA hint uses the
+/// PCIe bus address instead of the `/soc` peripheral alias. Returns `None` for every other
+/// mapping so QEMU and the existing platform drivers keep their machine-wide domain.
+pub fn pcie_dma_window(phys: u64, len: u64) -> Option<DmaWindow> {
+    if len == 0 {
+        return None;
+    }
+    // SAFETY: paging published the copied BootInfo during init and it is immutable afterwards.
+    let boot_info = unsafe { &*crate::memory::paging::boot_info_ptr() };
+    let fdt = dtb(boot_info.dtb.base, boot_info.dtb.len)?;
+    let pcie = fdt.find_compatible(&["brcm,bcm2711-pcie"])?;
+    let phys_end = phys.checked_add(len)?;
+    let mut overlaps = false;
+    for (base, size) in pcie.reg_translated() {
+        if size == 0 {
+            continue;
+        }
+        let Some(end) = base.checked_add(size) else {
+            continue;
+        };
+        if phys < end && base < phys_end {
+            overlaps = true;
+            break;
+        }
+    }
+    if !overlaps {
+        return None;
+    }
+    let value = pcie.property("dma-ranges")?;
+    if value.is_empty() {
+        return None;
+    }
+    let child_cells = pcie.address_cells();
+    let parent_cells = pcie.parent().map_or(2, |parent| parent.address_cells());
+    let size_cells = pcie.size_cells();
+    if child_cells == 0 || child_cells > 3 || parent_cells > 2 || size_cells > 2 {
+        return None;
+    }
+    let mut cells = pcie.cells("dma-ranges", 4);
+    loop {
+        let bus_base = if child_cells == 3 {
+            let _flags = cells.next()?;
+            read_cells(&mut cells, 2)?
+        } else {
+            read_cells(&mut cells, child_cells)?
+        };
+        let cpu_base = read_cells(&mut cells, parent_cells)?;
+        let size = read_cells(&mut cells, size_cells)?;
+        if size == 0 {
+            continue;
+        }
+        return Some(DmaWindow {
+            bus_base,
+            cpu_base,
+            size,
+        });
+    }
+}
+
+fn read_cells(cells: &mut impl Iterator<Item = u64>, count: u32) -> Option<u64> {
+    let mut value = 0u64;
+    let mut index = 0u32;
+    while index < count {
+        value = value.checked_shl(32)?.checked_add(cells.next()?)?;
+        index = index.saturating_add(1);
+    }
+    Some(value)
+}
+
 /// The PL011 GIC interrupt id from the live DTB, or the board fallback.
 ///
 /// QEMU `virt` uses a PL011 at `0x0900_0000` and SPI 1 (GIC id 33); the Pi 4 PL011 is at

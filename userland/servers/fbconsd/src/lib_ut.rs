@@ -21,8 +21,8 @@ fn geometry_is_bounded_and_defaults_to_the_pi4_console() {
     let default = TextScreen::new();
     assert_eq!(default.columns(), DEFAULT_COLUMNS);
     assert_eq!(default.rows(), DEFAULT_ROWS);
-    assert_eq!(DEFAULT_COLUMNS, 1024 / 8);
-    assert_eq!(DEFAULT_ROWS, 768 / 16);
+    assert_eq!(DEFAULT_COLUMNS, 1280 / 8);
+    assert_eq!(DEFAULT_ROWS, 720 / 16);
     assert_eq!(TextScreen::with_geometry(0, 1), Err(ScreenError::Empty));
     assert_eq!(TextScreen::with_geometry(1, 0), Err(ScreenError::Empty));
     assert_eq!(

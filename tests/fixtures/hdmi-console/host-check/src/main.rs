@@ -6,13 +6,13 @@
 //! This program does not touch QEMU or a Pi. It proves the parts a QEMU serial transcript
 //! cannot show directly:
 //!
-//! * `xtask/src/pi.rs` still configures the firmware display buffer at 1024x768x32;
+//! * `xtask/src/pi.rs` still configures the firmware display buffer at 1280x720x32;
 //! * the merged `raven-fb` blitter, cursor and scroll produce exact pixels at that mode;
 //! * the mailbox codec rejects malformed/failed replies without panicking;
 //! * the kernel `fb.rs` failure paths stay UART-only, and `serial.rs` still mirrors both
 //!   `write_str` and `write_bytes` to `fb::write_text`.
 //!
-//! It also writes a synthetic 1024x768 PPM of the target styled boot screen plus the login
+//! It also writes a synthetic 1280x720 PPM of the target styled boot screen plus the login
 //! prompt. That artifact is a blitter render of the same bytes, not a physical monitor capture.
 
 use std::fs::{self, File};
@@ -23,8 +23,8 @@ use std::process::ExitCode;
 use raven_fb::mailbox::{self, MailboxError};
 use raven_fb::{Color, DisplayRequest, PixelFormat, ScreenBuffer, TextConsole, glyph};
 
-const WIDTH: u32 = 1024;
-const HEIGHT: u32 = 768;
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
 const BITS: u32 = 32;
 const BYTES_PER_PIXEL: u32 = 4;
 
@@ -121,13 +121,13 @@ fn extract_config(source: &str) -> Result<String, String> {
 
 fn check_config(config: &str) -> Result<(), String> {
     for expected in [
-        "framebuffer_width=1024",
-        "framebuffer_height=768",
+        "framebuffer_width=1280",
+        "framebuffer_height=720",
         "framebuffer_depth=32",
         "framebuffer_ignore_alpha=1",
         "hdmi_force_hotplug=1",
-        "hdmi_group=2",
-        "hdmi_mode=16",
+        "hdmi_group=1",
+        "hdmi_mode=4",
         "disable_overscan=1",
         // UART remains the recovery console and is never disabled by the HDMI mode.
         "enable_uart=1",
@@ -275,16 +275,16 @@ fn render_artifacts(width: u32, height: u32) -> Result<String, String> {
             .write(&mut scroll_screen, line.as_bytes())
             .map_err(|error| format!("scroll line {index}: {error:?}"))?;
     }
-    if scroll_console.cursor() != (0, 47) {
+    if scroll_console.cursor() != (0, 44) {
         return Err(format!(
-            "scroll cursor is {:?}, expected (0, 47)",
+            "scroll cursor is {:?}, expected (0, 44)",
             scroll_console.cursor()
         ));
     }
-    for (column, byte) in b"line-03".iter().copied().enumerate() {
+    for (column, byte) in b"line-06".iter().copied().enumerate() {
         let column = u32::try_from(column).map_err(|_| "column overflow".to_string())?;
         if !cell_matches(&scroll_screen, column, 0, byte, 14) {
-            return Err("scroll did not move `line-03` to the top row".to_string());
+            return Err("scroll did not move the expected line to the top row".to_string());
         }
     }
 

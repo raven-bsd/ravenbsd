@@ -88,8 +88,8 @@ pub struct DisplayRequest {
 impl Default for DisplayRequest {
     fn default() -> Self {
         Self {
-            width: 1024,
-            height: 768,
+            width: 1280,
+            height: 720,
             depth: 32,
             pixel_order: PIXEL_ORDER_RGB,
             alignment: 4096,

@@ -1,19 +1,118 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Monochrome pixel encoding for the firmware display-buffer depths we support.
+//! Colour pixel encoding for the firmware display-buffer depths we support.
 //!
-//! The console only needs black and white, so a depth's colour layout reduces to "all bits set"
-//! (white) or "all bits clear" (black). The 16-bit and 8-bit forms are still modelled explicitly
-//! because the firmware may return them even when `config.txt` asks for 32 bpp.
+//! The console supports the sixteen ANSI text colours. The 32-bit firmware formats are written
+//! as little-endian bytes in the order the firmware was asked for (RGB), while the 16-bit and
+//! 8-bit forms are modelled explicitly because the firmware may return them even when `config.txt`
+//! asks for 32 bpp.
 
-/// A logical console colour.
+/// A logical ANSI console colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Color {
-    /// Background/foreground black.
+    /// ANSI black.
     Black,
-    /// Foreground/background white.
+    /// ANSI red.
+    Red,
+    /// ANSI green.
+    Green,
+    /// ANSI yellow.
+    Yellow,
+    /// ANSI blue.
+    Blue,
+    /// ANSI magenta.
+    Magenta,
+    /// ANSI cyan.
+    Cyan,
+    /// ANSI white.
     White,
+    /// ANSI bright black (grey).
+    BrightBlack,
+    /// ANSI bright red.
+    BrightRed,
+    /// ANSI bright green.
+    BrightGreen,
+    /// ANSI bright yellow.
+    BrightYellow,
+    /// ANSI bright blue.
+    BrightBlue,
+    /// ANSI bright magenta.
+    BrightMagenta,
+    /// ANSI bright cyan.
+    BrightCyan,
+    /// ANSI bright white.
+    BrightWhite,
+}
+
+impl Color {
+    /// Map an ANSI 0..=7 colour index, optionally selecting the bright variant.
+    #[must_use]
+    pub const fn ansi(index: u16, bright: bool) -> Self {
+        match (index, bright) {
+            (0, false) => Self::Black,
+            (1, false) => Self::Red,
+            (2, false) => Self::Green,
+            (3, false) => Self::Yellow,
+            (4, false) => Self::Blue,
+            (5, false) => Self::Magenta,
+            (6, false) => Self::Cyan,
+            (_, false) => Self::White,
+            (0, true) => Self::BrightBlack,
+            (1, true) => Self::BrightRed,
+            (2, true) => Self::BrightGreen,
+            (3, true) => Self::BrightYellow,
+            (4, true) => Self::BrightBlue,
+            (5, true) => Self::BrightMagenta,
+            (6, true) => Self::BrightCyan,
+            _ => Self::BrightWhite,
+        }
+    }
+
+    /// Red channel (0..=255).
+    #[must_use]
+    pub const fn red(self) -> u8 {
+        match self {
+            Self::Black | Self::BrightBlack => 0x00,
+            Self::Red | Self::BrightRed => 0xff,
+            Self::Green | Self::BrightGreen => 0x00,
+            Self::Yellow | Self::BrightYellow => 0xff,
+            Self::Blue | Self::BrightBlue => 0x00,
+            Self::Magenta | Self::BrightMagenta => 0xff,
+            Self::Cyan | Self::BrightCyan => 0x00,
+            Self::White | Self::BrightWhite => 0xff,
+        }
+    }
+
+    /// Green channel (0..=255).
+    #[must_use]
+    pub const fn green(self) -> u8 {
+        match self {
+            Self::Black | Self::BrightBlack => 0x00,
+            Self::Red | Self::BrightRed => 0x00,
+            Self::Green | Self::BrightGreen => 0xff,
+            Self::Yellow | Self::BrightYellow => 0xff,
+            Self::Blue | Self::BrightBlue => 0x00,
+            Self::Magenta | Self::BrightMagenta => 0x00,
+            Self::Cyan | Self::BrightCyan => 0xff,
+            Self::White | Self::BrightWhite => 0xff,
+        }
+    }
+
+    /// Blue channel (0..=255).
+    #[must_use]
+    pub const fn blue(self) -> u8 {
+        match self {
+            Self::Black | Self::BrightBlack => 0x00,
+            Self::Red | Self::BrightRed => 0x00,
+            Self::Green | Self::BrightGreen => 0x00,
+            Self::Yellow | Self::BrightYellow => 0x00,
+            Self::Blue | Self::BrightBlue => 0xff,
+            Self::Magenta | Self::BrightMagenta => 0xff,
+            Self::Cyan | Self::BrightCyan => 0xff,
+            Self::White | Self::BrightWhite => 0xff,
+        }
+    }
 }
 
 /// A linear display-buffer pixel format.
@@ -50,13 +149,37 @@ impl PixelFormat {
     }
 
     /// The packed value written for `color`.
+    ///
+    /// `Rgb888` is emitted little-endian in RGB byte order (byte 0 is red), matching the
+    /// `PIXEL_ORDER_RGB` firmware request. White remains `0x00ff_ffff` and black `0`.
     #[must_use]
     pub const fn encode(self, color: Color) -> u32 {
-        match (self, color) {
-            (_, Color::Black) => 0,
-            (Self::Rgb888, Color::White) => 0x00ff_ffff,
-            (Self::Rgb565, Color::White) => 0xffff,
-            (Self::Indexed8, Color::White) => 0xff,
+        match self {
+            Self::Rgb888 => {
+                (color.red() as u32) | ((color.green() as u32) << 8) | ((color.blue() as u32) << 16)
+            }
+            Self::Rgb565 => {
+                (((color.red() >> 3) as u32) << 11)
+                    | (((color.green() >> 2) as u32) << 5)
+                    | ((color.blue() >> 3) as u32)
+            }
+            Self::Indexed8 => match color {
+                Color::Black => 0,
+                Color::Red => 1,
+                Color::Green => 2,
+                Color::Yellow => 3,
+                Color::Blue => 4,
+                Color::Magenta => 5,
+                Color::Cyan => 6,
+                Color::White | Color::BrightWhite => 0xff,
+                Color::BrightBlack => 8,
+                Color::BrightRed => 9,
+                Color::BrightGreen => 10,
+                Color::BrightYellow => 11,
+                Color::BrightBlue => 12,
+                Color::BrightMagenta => 13,
+                Color::BrightCyan => 14,
+            },
         }
     }
 }

@@ -188,6 +188,37 @@ fn sixteen_and_eight_bit_screens_encode_white() {
 }
 
 #[test]
+fn ansi_sgr_colours_are_parsed_without_printing_escape_bytes() {
+    let mut pixels = screen32(80, 32);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: 80,
+        height: 32,
+        pitch: 320,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    console
+        .write(&mut screen, b"\x1b[31mR\x1b[0mW")
+        .expect("write");
+    assert_eq!(console.cursor(), (2, 0));
+    let red = screen.format.encode(Color::Red);
+    let sample = glyph(b'R');
+    for (y, bits) in sample.data.iter().enumerate().take(FONT_HEIGHT - 2) {
+        for x in 0..FONT_WIDTH {
+            let expected = if *bits & (0x80 >> x) != 0 { red } else { 0 };
+            assert_eq!(
+                read_pixel(&screen, x as u32, y as u32),
+                expected,
+                "red glyph pixel ({x},{y})"
+            );
+        }
+    }
+    assert!(cell_matches(&screen, 1, 0, b'W'));
+}
+
+#[test]
 fn a_short_screen_is_rejected() {
     let mut pixels = vec![0u8; 10];
     let screen = ScreenBuffer {

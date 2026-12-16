@@ -96,7 +96,13 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
     let interface = configuration
         .interfaces
         .iter()
-        .find(|interface| interface.descriptor.class == 3)
+        .find(|interface| interface.descriptor.class == 3 && interface.descriptor.protocol == 1)
+        .or_else(|| {
+            configuration
+                .interfaces
+                .iter()
+                .find(|interface| interface.descriptor.class == 3)
+        })
         .ok_or("no HID interface")?;
     let report_length = interface
         .class_specific
@@ -152,13 +158,28 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
     let transport = HidTransport { controller };
     let mut service = KeyboardService::new(transport);
     service.init(&report).map_err(hid_text)?;
-    let queued = service.poll().map_err(hid_text)?;
-    let mut console = [0u8; 8];
-    let read = service.read_console(&mut console);
-    crate::kbd::push(console.get(..read).unwrap_or(&[]));
-    console_println!("pi4-xhci: keyboard boot protocol ok, keys={queued} console={read}");
-    console_println!("pi4-xhci: real enumeration UNVERIFIED (board path)");
-    Ok(())
+    console_println!("pi4-xhci: keyboard boot protocol ok");
+    serve_console(&mut service)
+}
+
+/// Keep the keyboard service alive and push decoded ASCII bytes into the `kbd:` console queue.
+fn serve_console(service: &mut KeyboardService<HidTransport>) -> Result<(), String> {
+    const SERVE_TICK_NS: u64 = 10_000_000;
+    console_println!("pi4-xhci: keyboard serving");
+    let mut first = true;
+    loop {
+        service.poll().map_err(hid_text)?;
+        let mut console = [0u8; 8];
+        let count = service.read_console(&mut console);
+        if count > 0 {
+            if first {
+                console_println!("pi4-xhci: first keyboard bytes len={count}");
+                first = false;
+            }
+            crate::kbd::push(console.get(..count).unwrap_or(&[]));
+        }
+        let _ = raven_rt::nanosleep(SERVE_TICK_NS);
+    }
 }
 
 fn parse_args(args: raven_rt::Args) -> Result<(usize, usize), String> {

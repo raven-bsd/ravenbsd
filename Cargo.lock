@@ -2975,6 +2975,9 @@ name = "raven-pcid"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-driver",
+ "raven-fdt-lite",
+ "raven-pci",
  "raven-proto-dev",
  "raven-proto-fs",
  "raven-rt",

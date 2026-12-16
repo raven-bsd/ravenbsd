@@ -3,12 +3,12 @@
 #
 # K386: the HDMI text-console contract on the serial stream that the Pi 4 kernel mirrors to the
 # firmware display buffer. The fixture runs the production init/getty/login path plus a target
-# raven-fb probe; the host check renders the 1024x768x32 artifact. This is not a physical-monitor
+# raven-fb probe; the host check renders the 1280x720x32 artifact. This is not a physical-monitor
 # claim: the Pi 4 panel/keyboard evidence remains UI1's board run.
 #
 # The target probe prints the styled boot screen through DEBUG_WRITE, the same byte stream the
 # Pi 4 serial mirror also sends to fb::write_text: title, 80-column rules, timed rows and Welcome.
-# The host check renders the same text at 1024x768x32. The real getty owns `login:`; a physical
+# The host check renders the same text at 1280x720x32. The real getty owns `login:`; a physical
 # monitor and USB keyboard remain UI1 board evidence, never this qtest.
 
 name = "hdmi-console"
@@ -26,7 +26,7 @@ regex = '^RavenBSD kernel 0\.1 \((x86_64|aarch64)\)'
 
 # Target probe: configured firmware mode, blitter, scroll and mailbox fallback.
 [[expect]]
-regex = '^hdmi-console: mode 1024x768x32 ok$'
+regex = '^hdmi-console: mode 1280x720x32 ok$'
 unordered = true
 
 [[expect]]

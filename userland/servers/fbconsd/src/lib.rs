@@ -22,10 +22,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-/// Pi 4 HDMI text geometry: 1024x768 at the Raven 8x16 glyph cell.
-pub const DEFAULT_COLUMNS: usize = 128;
-/// Pi 4 HDMI text geometry: 1024x768 at the Raven 8x16 glyph cell.
-pub const DEFAULT_ROWS: usize = 48;
+/// Pi 4 HDMI text geometry: 1280x720 at the Raven 8x16 glyph cell.
+pub const DEFAULT_COLUMNS: usize = 160;
+/// Pi 4 HDMI text geometry: 1280x720 at the Raven 8x16 glyph cell.
+pub const DEFAULT_ROWS: usize = 45;
 /// Largest accepted screen width.
 pub const MAX_COLUMNS: usize = 256;
 /// Largest accepted screen height.
@@ -75,7 +75,7 @@ pub struct TextScreen {
 }
 
 impl TextScreen {
-    /// Create the default Pi 4 text screen (128x48 cells).
+    /// Create the default Pi 4 text screen (160x45 cells).
     #[must_use]
     pub const fn new() -> Self {
         Self {

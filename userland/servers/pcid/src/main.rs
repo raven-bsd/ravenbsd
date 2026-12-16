@@ -16,11 +16,15 @@
 extern crate alloc;
 
 #[cfg(target_os = "none")]
+mod pi4;
+
+#[cfg(target_os = "none")]
 mod program {
     use alloc::collections::BTreeMap;
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
 
+    use crate::pi4;
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
     use raven_proto_dev::{DEVICE_INFO_LEN, DeviceInfo};
@@ -102,14 +106,59 @@ mod program {
         devices: Vec<DeviceInfo>,
         /// Probed BAR sizes, parallel to `devices` (0 = absent or I/O BAR).
         sizes: Vec<[u64; 6]>,
+        /// Snapshot of each function's 4 KiB config page (Pi 4 indirect config path).
+        configs: Vec<Vec<u8>>,
         /// Physical ECAM base, used to attach one function's configuration page.
         ecam_base: u64,
+        /// Present when the Pi 4 BCM2711 path supplied the devices.
+        pi4: Option<pi4::Pi4Info>,
+        /// Flags used for DMA buffers handed to drivers.
+        dma_flags: u32,
         files: BTreeMap<u64, OpenFile>,
         pending: Option<(u64, String)>,
     }
 
     fn main(_args: raven_rt::Args) -> i32 {
         let root = Handle::ROOT_DEVICE;
+        if let Some(dtb) = map_live_dtb(root)
+            && let Some(info) = pi4::discover(dtb)
+        {
+            return run_pi4(root, info);
+        }
+        run_acpi(root)
+    }
+
+    fn run_pi4(root: Handle, info: pi4::Pi4Info) -> i32 {
+        let (devices, sizes, configs) = match pi4::bring_up(root, &info) {
+            Ok(found) => (found.devices, found.sizes, found.configs),
+            Err(error) => {
+                raven_rt::console_eprintln!("pcid: pi4 pcie: {error}");
+                (Vec::new(), Vec::new(), Vec::new())
+            }
+        };
+        raven_rt::console_println!("pcid: devices={}", devices.len());
+        let mut server = match Server::register_with(AttachKernel::default(), "pci") {
+            Ok(server) => server,
+            Err(error) => {
+                raven_rt::console_eprintln!("pcid: pci: {}", error.description());
+                return 1;
+            }
+        };
+        let mut handler = PcidHandler {
+            root,
+            devices,
+            sizes,
+            configs,
+            ecam_base: 0,
+            pi4: Some(info),
+            dma_flags: raven_rt::DMA_FLAG_NON_CACHEABLE,
+            files: BTreeMap::new(),
+            pending: None,
+        };
+        serve_server(&mut server, &mut handler)
+    }
+
+    fn run_acpi(root: Handle) -> i32 {
         let acpi = match raven_rt::boot_blob(root, ACPI_BLOB) {
             Ok(handle) => handle,
             Err(error) => {
@@ -173,10 +222,17 @@ mod program {
             root,
             devices,
             sizes,
+            configs: Vec::new(),
             ecam_base,
+            pi4: None,
+            dma_flags: 0,
             files: BTreeMap::new(),
             pending: None,
         };
+        serve_server(&mut server, &mut handler)
+    }
+
+    fn serve_server(server: &mut Server<AttachKernel>, handler: &mut PcidHandler) -> i32 {
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;
@@ -186,8 +242,21 @@ mod program {
             {
                 handler.pending = Some((packet.packet.file_id, path.to_string()));
             }
-            let _ = server.dispatch(packet, &mut handler);
+            let _ = server.dispatch(packet, handler);
         }
+    }
+
+    /// Map the live firmware DTB through the root device's `BOOT_BLOB` kind 2.
+    fn map_live_dtb(root: Handle) -> Option<&'static [u8]> {
+        const DTB_BLOB: u32 = 2;
+        let blob = raven_rt::boot_blob(root, DTB_BLOB).ok()?;
+        let first = raven_rt::map_mmio(blob, PAGE).ok()?;
+        let totalsize = u32::from_be_bytes(first.get(4..8)?.try_into().ok()?) as usize;
+        if !(40..=4 * 1024 * 1024).contains(&totalsize) {
+            return None;
+        }
+        let length = totalsize.checked_add(PAGE - 1)? & !(PAGE - 1);
+        raven_rt::map_mmio(blob, length).ok()
     }
 
     /// Map the complete ACPI bundle. The kernel captures at most 256 KiB and rounds the memory
@@ -427,6 +496,29 @@ mod program {
                 return Ok(Opened::File(file_id));
             }
             if endpoint == "config" {
+                if self.pi4.is_some() {
+                    // The Pi 4 has indirect config registers, not an ECAM window: hand the driver
+                    // a read-only DMA page containing the config snapshot taken during bring-up.
+                    let position = self
+                        .devices
+                        .iter()
+                        .position(|candidate| candidate.name() == name)
+                        .ok_or(Errno::ENOENT)?;
+                    let handle = raven_rt::dma_alloc(
+                        self.root,
+                        PAGE,
+                        PAGE,
+                        DRIVER_DMA_MASK_BITS,
+                        self.dma_flags,
+                    )?;
+                    let window = raven_rt::map_mmio_mut(handle, PAGE)?;
+                    window.fill(0);
+                    if let Some(snapshot) = self.configs.get(position) {
+                        let length = snapshot.len().min(window.len());
+                        window[..length].copy_from_slice(&snapshot[..length]);
+                    }
+                    return Ok(Opened::Attach(handle));
+                }
                 // One function's 4 KiB configuration page, attached read-only; the client maps it
                 // with `map_mmio` and walks the capability list through `raven-driver`.
                 let phys = self.ecam_base.saturating_add(ecam_offset(
@@ -439,10 +531,16 @@ mod program {
             }
             if endpoint == "dma" {
                 // A fresh bounded DMA buffer for this function, created with the RootDevice
-                // capability `pcid` holds and attached to the client. The buffer is identity
-                // mapped, so the bus address `DMA_INFO` reports is the physical address.
-                let handle =
-                    raven_rt::dma_alloc(self.root, DRIVER_DMA_LEN, PAGE, DRIVER_DMA_MASK_BITS, 0)?;
+                // capability `pcid` holds and attached to the client. On the Pi 4 path the
+                // buffer is non-cacheable so the controller and CPU see the xHCI rings without
+                // per-transfer maintenance.
+                let handle = raven_rt::dma_alloc(
+                    self.root,
+                    DRIVER_DMA_LEN,
+                    PAGE,
+                    DRIVER_DMA_MASK_BITS,
+                    self.dma_flags,
+                )?;
                 return Ok(Opened::Attach(handle));
             }
             if endpoint == "irq" {
@@ -480,7 +578,11 @@ mod program {
                 // sdhci-pci BAR0 still gets a page-aligned handle.
                 let page = PAGE as u64;
                 let size = (size.checked_add(page - 1).ok_or(Errno::EINVAL)?) & !(page - 1);
-                let phys = bar_phys(device.bars, index).ok_or(Errno::ENOENT)?;
+                let raw = bar_phys(device.bars, index).ok_or(Errno::ENOENT)?;
+                let phys = match self.pi4 {
+                    Some(info) => pi4::translate_bar(&info, raw).ok_or(Errno::ENOENT)?,
+                    None => raw,
+                };
                 let handle = raven_rt::mmio_create(
                     self.root,
                     phys,
