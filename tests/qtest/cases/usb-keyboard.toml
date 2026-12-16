@@ -10,8 +10,10 @@ profile = "base"
 timeout_secs = 240
 pre = ["sh tests/fixtures/usb-keyboard/build.sh", "rm -f build/qtest/usb-keyboard.qmp"]
 initfs = "build/fixtures/usb-keyboard/initfs.img"
-boot_cmdline = "console=ttyS0 test-exit=1"
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
 qemu_extra = [
+    # Hardened service spawning requires a qualified AT_RANDOM seed (RDRAND).
+    "-cpu", "max",
     "-device", "qemu-xhci",
     "-device", "usb-kbd",
     "-qmp", "unix:build/qtest/usb-keyboard.qmp,server=on,wait=off",
