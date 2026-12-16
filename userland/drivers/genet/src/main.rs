@@ -81,12 +81,7 @@ mod program {
         }
     }
 
-    fn trace(marker: &[u8]) {
-        let _ = raven_rt::debug_write(marker);
-    }
-
     fn run(args: raven_rt::Args) -> Result<(), String> {
-        trace(b"P4-G0 enter\n");
         let options = Options::parse(args.iter().skip(1)).map_err(describe)?;
         if options.bar > 5 {
             return Err(format!("bar{} is not a PCI BAR index", options.bar));
@@ -105,23 +100,14 @@ mod program {
             layout,
         )
         .map_err(describe)?;
-        trace(b"P4-G1 seam-ok\n");
         let mac = read_plat_mac().ok_or_else(|| "plat:mac did not return a MAC".to_string())?;
-        trace(b"P4-G2 mac-ok\n");
         let info = pi4_info(Some(mac));
         let mut controller = Controller::attach(seam, info).map_err(describe)?;
-        trace(b"P4-G3 probe-enter\n");
         let revision = controller.probe().map_err(describe)?;
-        trace(b"P4-G4 probe-ok\n");
-        trace(b"P4-G4A reset-enter\n");
         controller.reset_core().map_err(describe)?;
-        trace(b"P4-G4R reset-ok\n");
         controller.program_mac(mac).map_err(describe)?;
-        trace(b"P4-G5 program-mac-ok\n");
         controller.program_rgmii(false).map_err(describe)?;
-        trace(b"P4-G6 rgmii-ok\n");
         controller.ready().map_err(describe)?;
-        trace(b"P4-G7 ready\n");
         raven_rt::console_println!(
             "genet: revision=0x{revision:08x} mac={mac} bar={} size={} dma={} irq={} slots={:?}",
             options.bar,
@@ -134,9 +120,7 @@ mod program {
         let mut backend =
             FrameBackend::with_counts(controller, RING_RX_COUNT, RING_TX_BUFFERS as u16, 2)
                 .map_err(describe)?;
-        trace(b"P4-G8 backend-ok\n");
         backend.program_rings().map_err(describe)?;
-        trace(b"P4-G9 rings-ok\n");
         backend.program_filters(mac, &[], false).map_err(describe)?;
         let region_bus = backend.seam().dma_bus_address() + RING_REGION_OFFSET as u64;
         let mut service =
