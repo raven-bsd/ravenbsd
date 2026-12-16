@@ -45,8 +45,12 @@ mod program {
     const OPEN_READ: u32 = 1;
     /// DMA buffer `pcid` hands a driver: two virtqueues plus a frame pool (B13c).
     const DRIVER_DMA_LEN: usize = 64 * 1024;
-    /// PCI functions address 32-bit bus addresses on every machine the driver path supports.
+    /// ACPI/ECAM PCI functions address 32-bit bus addresses.
     const DRIVER_DMA_MASK_BITS: u32 = 32;
+    /// The live Pi 4 firmware moves the PCIe inbound window above 4 GiB on 4 GiB+ boards, so
+    /// the VL805 xHCI function needs 64-bit DMA addresses (Linux xhci-pci does not disable
+    /// 64-bit support for it).
+    const PI4_DMA_MASK_BITS: u32 = 64;
     /// PCI spec value for "interrupt line unknown / not connected".
     const IRQ_LINE_NONE: u8 = 0xFF;
 
@@ -114,6 +118,8 @@ mod program {
         pi4: Option<pi4::Pi4Info>,
         /// Flags used for DMA buffers handed to drivers.
         dma_flags: u32,
+        /// Bus-address mask width used for DMA buffers on this platform.
+        dma_mask_bits: u32,
         files: BTreeMap<u64, OpenFile>,
         pending: Option<(u64, String)>,
     }
@@ -161,6 +167,7 @@ mod program {
             ecam_base: 0,
             pi4: Some(info),
             dma_flags: raven_rt::DMA_FLAG_NON_CACHEABLE,
+            dma_mask_bits: PI4_DMA_MASK_BITS,
             files: BTreeMap::new(),
             pending: None,
         };
@@ -235,6 +242,7 @@ mod program {
             ecam_base,
             pi4: None,
             dma_flags: 0,
+            dma_mask_bits: DRIVER_DMA_MASK_BITS,
             files: BTreeMap::new(),
             pending: None,
         };
@@ -547,7 +555,7 @@ mod program {
                         self.root,
                         PAGE,
                         PAGE,
-                        DRIVER_DMA_MASK_BITS,
+                        self.dma_mask_bits,
                         self.dma_flags,
                     ) {
                         Ok(handle) => handle,
@@ -595,7 +603,7 @@ mod program {
                     self.root,
                     DRIVER_DMA_LEN,
                     PAGE,
-                    DRIVER_DMA_MASK_BITS,
+                    self.dma_mask_bits,
                     self.dma_flags,
                 )?;
                 return Ok(Opened::Attach(handle));

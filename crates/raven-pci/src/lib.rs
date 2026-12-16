@@ -25,6 +25,7 @@ pub mod bar;
 pub mod bdf;
 pub mod config;
 pub mod ecam;
+pub mod inbound;
 pub mod indirect;
 pub mod plan;
 pub mod region;
@@ -37,6 +38,7 @@ pub use config::{
     Class, ConfigSpace, Header, HeaderKind, Identity, enable_memory_and_bus_master, find_capability,
 };
 pub use ecam::{Ecam, EcamError};
+pub use inbound::{InboundProgram, InboundWindow, decode_dma_ranges, encode_ibar_size};
 pub use indirect::{Indirect, RegisterWindow};
 pub use plan::PciePlan;
 pub use region::Region;

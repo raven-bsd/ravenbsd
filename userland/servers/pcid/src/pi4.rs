@@ -17,6 +17,7 @@ use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_driver::MmioRegion;
 use raven_fdt_lite::{Fdt, Node};
+use raven_pci::InboundWindow;
 use raven_pci::bar::{self, BarKind};
 use raven_pci::bdf::Bdf;
 use raven_pci::config::{self, ConfigSpace, NO_DEVICE};
@@ -67,8 +68,7 @@ const MISC_SCB_ACCESS_EN: u32 = 1 << 12;
 const MISC_CFG_READ_UR: u32 = 1 << 13;
 const MISC_MAX_BURST_MASK: u32 = 0x3 << 20;
 const MISC_SCB0_SIZE_MASK: u32 = 0x1f << 27;
-/// `brcm_pcie_encode_ibar_size(4 GiB)`: log2(4096 MiB) - 15 = 17.
-const SCB0_SIZE_4G: u32 = 17;
+const MISC_SCB0_SIZE_SHIFT: u32 = 27;
 
 /// The Pi 4 PCIe resources discovered from the firmware device tree.
 #[derive(Clone, Copy, Debug)]
@@ -78,6 +78,8 @@ pub struct Pi4Info {
     pub outbound_pci_base: u64,
     pub outbound_cpu_base: u64,
     pub outbound_size: u64,
+    /// Inbound DMA viewport declared by the live firmware DTB.
+    pub inbound: InboundWindow,
     /// GIC INTIDs for INTA..INTD, zero when not routed.
     pub irq_intids: [u32; 4],
 }
@@ -98,6 +100,7 @@ pub fn discover(dtb: &[u8]) -> Option<Pi4Info> {
         return None;
     }
     let (outbound_pci_base, outbound_cpu_base, outbound_size) = parse_outbound(&node)?;
+    let inbound = parse_inbound(&node)?;
     let root = fdt.root()?;
     let mut irq_intids = [0u32; 4];
     for (index, slot) in irq_intids.iter_mut().enumerate() {
@@ -109,6 +112,7 @@ pub fn discover(dtb: &[u8]) -> Option<Pi4Info> {
         outbound_pci_base,
         outbound_cpu_base,
         outbound_size,
+        inbound,
         irq_intids,
     })
 }
@@ -149,6 +153,14 @@ fn parse_outbound(node: &Node<'_>) -> Option<(u64, u64, u64)> {
             return Some((pci_base, cpu_base, size));
         }
     }
+}
+
+fn parse_inbound(node: &Node<'_>) -> Option<InboundWindow> {
+    let child_cells = node.address_cells();
+    let parent_cells = node.parent().map_or(2, |parent| parent.address_cells());
+    let size_cells = node.size_cells();
+    let cells: Vec<u64> = node.cells("dma-ranges", 4).collect();
+    raven_pci::decode_dma_ranges(&cells, child_cells, parent_cells, size_cells)
 }
 
 fn parse_interrupt_map(_fdt: &Fdt<'_>, root: &Node<'_>, node: &Node<'_>, pin: u32) -> Option<u32> {
@@ -491,16 +503,34 @@ impl Pi4Pcie {
             revision & 0xffff
         ));
 
-        // Inbound viewport: 4 GiB power-of-two window from PCI address 0 -> CPU memory 0.
+        // Inbound viewport: program BAR2 from the live firmware dma-ranges window. On 4 GiB+
+        // Pi 4 boards the firmware moves the PCI base to 4 GiB to avoid the outbound memory
+        // window; the kernel's DTB-derived DMA hint uses the same entry.
+        let inbound = info.inbound.program().ok_or_else(|| {
+            format!(
+                "invalid PCIe inbound dma-ranges pci={:#x} cpu={:#x} size={:#x}",
+                info.inbound.pci_base, info.inbound.cpu_base, info.inbound.size
+            )
+        })?;
+        trace(&format!(
+            "pcid: pi4 inbound pci={:#x} cpu={:#x} size={:#x} window={:#x} code={} bar_lo={:#x} bar_hi={:#x}",
+            inbound.pci_base,
+            info.inbound.cpu_base,
+            info.inbound.size,
+            inbound.window_size,
+            inbound.size_code,
+            inbound.bar_config_lo,
+            inbound.bar_config_hi
+        ));
         let mut misc = self.read_reg(MISC_CTRL);
         misc &= !MISC_MAX_BURST_MASK;
         misc &= !MISC_SCB0_SIZE_MASK;
-        misc |= MISC_SCB_ACCESS_EN | MISC_CFG_READ_UR | (SCB0_SIZE_4G << 27);
+        misc |= MISC_SCB_ACCESS_EN | MISC_CFG_READ_UR | (inbound.size_code << MISC_SCB0_SIZE_SHIFT);
         self.write_reg(MISC_CTRL, misc)?;
         self.write_reg(RC_BAR1_CONFIG_LO, 0)?;
         self.write_reg(RC_BAR1_CONFIG_HI, 0)?;
-        self.write_reg(RC_BAR2_CONFIG_LO, SCB0_SIZE_4G)?;
-        self.write_reg(RC_BAR2_CONFIG_HI, 0)?;
+        self.write_reg(RC_BAR2_CONFIG_LO, inbound.bar_config_lo)?;
+        self.write_reg(RC_BAR2_CONFIG_HI, inbound.bar_config_hi)?;
         self.write_reg(RC_BAR3_CONFIG_LO, 0)?;
         self.write_reg(RC_BAR3_CONFIG_HI, 0)?;
 

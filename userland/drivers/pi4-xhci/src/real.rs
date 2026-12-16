@@ -77,10 +77,11 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
     let mut controller = Controller::new(seam).map_err(xhci_text)?;
     let capability = controller.capability();
     xlog!(
-        "pi4-xhci: version={:#06x} slots={} ports={}",
+        "pi4-xhci: version={:#06x} slots={} ports={} ac64={}",
         capability.hci_version,
         capability.max_slots,
-        capability.max_ports
+        capability.max_ports,
+        capability.ac64
     );
     loop {
         controller.init().map_err(xhci_text)?;
