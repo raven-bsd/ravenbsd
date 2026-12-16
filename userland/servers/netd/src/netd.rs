@@ -201,6 +201,8 @@ trait SocketCore {
     fn recv(&mut self, s: SocketId, buf: &mut [u8]) -> Result<usize, Errno>;
     fn shutdown_write(&mut self, s: SocketId) -> Result<(), Errno>;
     fn close(&mut self, s: SocketId) -> Result<(), Errno>;
+    fn abort(&mut self, s: SocketId) -> Result<(), Errno>;
+    fn tx_idle(&mut self) -> bool;
     fn udp_bind(&mut self, port: u16) -> Result<SocketId, Errno>;
     fn udp_send_to(
         &mut self,
@@ -316,6 +318,14 @@ impl<D: Device> SocketCore for NetCore<D> {
 
     fn close(&mut self, s: SocketId) -> Result<(), Errno> {
         NetCore::close(self, s)
+    }
+
+    fn abort(&mut self, s: SocketId) -> Result<(), Errno> {
+        NetCore::abort(self, s)
+    }
+
+    fn tx_idle(&mut self) -> bool {
+        NetCore::tx_idle(self)
     }
 
     fn udp_bind(&mut self, port: u16) -> Result<SocketId, Errno> {
@@ -797,6 +807,43 @@ impl<D: Device> Netd<D> {
                 target: source,
                 rtt_ms,
             });
+        }
+    }
+
+    /// Reset and close every live TCP session before shutdown.
+    ///
+    /// Established connections receive a RST through the stack's abort path; listeners close
+    /// without accepting another connection. The count is the number of TCP sockets handled.
+    pub fn quiesce_connections(&mut self) -> usize {
+        let mut handled = 0usize;
+        for interface in self.interfaces() {
+            let sockets = self.core_ref(interface).socket_table();
+            for socket in sockets {
+                if socket.transport != SocketTransport::Tcp {
+                    continue;
+                }
+                let result = if socket.state == SocketState::Listen {
+                    self.core_mut(interface).close(socket.id)
+                } else {
+                    self.core_mut(interface).abort(socket.id)
+                };
+                if result.is_ok() {
+                    handled = handled.saturating_add(1);
+                }
+            }
+        }
+        self.accepted.clear();
+        handled
+    }
+
+    /// Whether every transmitted frame has been consumed by the attached devices.
+    pub fn tx_idle(&mut self) -> bool {
+        if !self.core.tx_idle() {
+            return false;
+        }
+        match self.nic.as_mut() {
+            Some(nic) => nic.tx_idle(),
+            None => true,
         }
     }
 
@@ -2027,6 +2074,12 @@ impl<D: Device> Netd<D> {
             IfaceRequest::ArpList => {
                 let mut offset = 0usize;
                 append_iface(response, &mut offset, IfaceResponse::Count { count: 0 })?;
+                Ok(offset)
+            }
+            IfaceRequest::Quiesce => {
+                let count = u16::try_from(self.quiesce_connections()).unwrap_or(u16::MAX);
+                let mut offset = 0usize;
+                append_iface(response, &mut offset, IfaceResponse::Count { count })?;
                 Ok(offset)
             }
         }

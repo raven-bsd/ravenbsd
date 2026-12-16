@@ -21,6 +21,7 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, clock};
     use raven_proto_fs::{O_RDWR, Stat};
+    use raven_proto_net::IfaceRequest;
     use raven_proto_net::socket::{Call, Response, SocketRequest};
     use raven_rt::entry;
     use raven_rt::event::{EventQueue, EvqEvent, READABLE, event_create, event_signal};
@@ -39,6 +40,8 @@ mod program {
     const OPEN_WRITE: u32 = 2;
     /// Doorbells kept per file (one per process that polls the shared descriptor).
     const MAX_DOORBELLS_PER_FILE: usize = 16;
+    /// Upper bound for draining final reset packets after a shutdown quiesce request.
+    const QUIESCE_DRAIN_MS: i64 = 500;
 
     struct NetHandler {
         netd: Netd<Loopback>,
@@ -460,6 +463,24 @@ mod program {
         }
     }
 
+    impl NetHandler {
+        fn is_control_quiesce(&self, file: u64, request: &[u8]) -> bool {
+            self.netd.socket_id(file).is_none()
+                && self.netd.socket_interface(file).is_none()
+                && matches!(IfaceRequest::decode(request), Ok(IfaceRequest::Quiesce))
+        }
+
+        /// Give the NIC driver a bounded window to consume reset frames queued by quiesce.
+        fn drain_quiesce_tx(&mut self) {
+            let deadline = now_ms().saturating_add(QUIESCE_DRAIN_MS);
+            while !self.netd.tx_idle() && now_ms() < deadline {
+                let ready = self.netd.poll(now_ms());
+                self.signal_events(&ready);
+                let _ = raven_rt::nanosleep(1_000_000);
+            }
+        }
+    }
+
     impl Handler for NetHandler {
         fn open(
             &mut self,
@@ -495,9 +516,15 @@ mod program {
             if let Ok(SocketRequest::Call(Call::Accept)) = SocketRequest::decode(request) {
                 self.rearm.insert(file);
             }
-            self.netd
+            let quiesce = self.is_control_quiesce(file, request);
+            let written = self
+                .netd
                 .call(file, request, response)
-                .map_err(HandlerError::Errno)
+                .map_err(HandlerError::Errno)?;
+            if quiesce {
+                self.drain_quiesce_tx();
+            }
+            Ok(written)
         }
 
         fn call_attach(
@@ -541,10 +568,14 @@ mod program {
             if let Ok(SocketRequest::Call(Call::Accept)) = SocketRequest::decode(request) {
                 self.rearm.insert(file);
             }
+            let quiesce = self.is_control_quiesce(file, request);
             let written = self
                 .netd
                 .call(file, request, response)
                 .map_err(HandlerError::Errno)?;
+            if quiesce {
+                self.drain_quiesce_tx();
+            }
             Ok(CallReply::new(written))
         }
 

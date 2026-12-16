@@ -451,6 +451,23 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
         Ok(())
     }
 
+    fn abort(&mut self, s: SocketId) -> Result<(), Errno> {
+        if self.closed.contains(&s.0) {
+            return Err(Errno::EBADF);
+        }
+        self.stack.abort(Self::native(s))?;
+        self.closed.insert(s.0);
+        self.options.retain(|(socket, _), _| *socket != s.0);
+        self.udp_ports.remove(&s.0);
+        self.udp_remotes.remove(&s.0);
+        self.icmp_ids.remove(&s.0);
+        Ok(())
+    }
+
+    fn tx_idle(&mut self) -> bool {
+        self.stack.tx_idle()
+    }
+
     fn udp_bind(&mut self, port: u16) -> Result<SocketId, Errno> {
         if port == 0 {
             return Err(Errno::EADDRNOTAVAIL);

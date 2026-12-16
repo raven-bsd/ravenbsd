@@ -160,6 +160,16 @@ impl<B: StackBackend> Core<B> {
         self.backend.close(s)
     }
 
+    /// Abort a TCP connection with a reset.
+    pub fn abort(&mut self, s: SocketId) -> Result<(), Errno> {
+        self.backend.abort(s)
+    }
+
+    /// Whether all transmitted frames have been consumed by the device.
+    pub fn tx_idle(&mut self) -> bool {
+        self.backend.tx_idle()
+    }
+
     /// Bind a UDP socket.
     pub fn udp_bind(&mut self, port: u16) -> Result<SocketId, Errno> {
         self.backend.udp_bind(port)

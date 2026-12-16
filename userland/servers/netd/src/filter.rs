@@ -491,6 +491,10 @@ impl<D: Device> Device for FilterDevice<D> {
         })
     }
 
+    fn tx_idle(&mut self) -> bool {
+        self.inner.tx_idle()
+    }
+
     fn transmit(
         &mut self,
         now: Instant,

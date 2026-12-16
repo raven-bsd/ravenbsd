@@ -195,6 +195,11 @@ impl NicDevice {
 }
 
 impl Device for NicDevice {
+    fn tx_idle(&mut self) -> bool {
+        self.reclaim_tx();
+        self.tx_inflight.is_empty()
+    }
+
     fn capabilities(&self) -> DeviceCaps {
         DeviceCaps {
             medium: Medium::Ethernet,

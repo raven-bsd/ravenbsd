@@ -57,6 +57,8 @@ pub const OP_DHCP_LEASE: u16 = 11;
 pub const OP_SOCKET_LIST: u16 = 12;
 /// Interface control operation: read interface counters.
 pub const OP_COUNTERS: u16 = 13;
+/// Interface control operation: reset and close all live TCP sessions.
+pub const OP_QUIESCE: u16 = 14;
 
 /// Response tag: success without a body.
 const TAG_OK: u16 = 0;
@@ -668,6 +670,8 @@ pub enum IfaceRequest {
         /// Interface name.
         name: IfName,
     },
+    /// Abort all live TCP connections and close listeners for shutdown.
+    Quiesce,
 }
 
 impl IfaceRequest {
@@ -732,6 +736,7 @@ impl IfaceRequest {
                 writer.put_u16(OP_COUNTERS)?;
                 name.write(&mut writer)?;
             }
+            Self::Quiesce => writer.put_u16(OP_QUIESCE)?,
         }
         Ok(writer.position())
     }
@@ -811,6 +816,7 @@ impl IfaceRequest {
             OP_COUNTERS => Self::Counters {
                 name: IfName::read(&mut reader).map_err(DecodeError::from)?,
             },
+            OP_QUIESCE => Self::Quiesce,
             _ => return Err(DecodeError::tag()),
         };
         if !reader.is_empty() {

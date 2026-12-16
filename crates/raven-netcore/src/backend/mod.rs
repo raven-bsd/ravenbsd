@@ -158,6 +158,17 @@ pub trait StackBackend {
     /// Close a socket.
     fn close(&mut self, s: SocketId) -> Result<(), Errno>;
 
+    /// Abort a TCP connection, sending a reset where the protocol requires one.
+    fn abort(&mut self, s: SocketId) -> Result<(), Errno> {
+        let _ = s;
+        Err(Errno::EOPNOTSUPP)
+    }
+
+    /// Whether every frame handed to the device has been consumed by the link.
+    fn tx_idle(&mut self) -> bool {
+        true
+    }
+
     /// Bind a UDP socket.
     fn udp_bind(&mut self, port: u16) -> Result<SocketId, Errno>;
 

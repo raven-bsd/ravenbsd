@@ -158,6 +158,43 @@ fn tcp_loopback_echo_and_orderly_close() {
 }
 
 #[test]
+fn quiesce_resets_tcp_connections_and_closes_listeners() {
+    let mut netd = new_netd();
+    let mut now = 0i64;
+    let listener = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let client = netd.open("net:tcp/127.0.0.1:7000").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(SERVER)),
+        Response::Ok
+    );
+    let id = accept(&mut netd, listener, &mut now);
+    let accepted = netd.open(&alloc::format!("net:accept/{id}")).unwrap();
+    assert_eq!(netd.write(client, 0, b"live").unwrap(), 4);
+    let mut buffer = [0u8; 8];
+    assert_eq!(read_retry(&mut netd, accepted, &mut buffer, &mut now), 4);
+
+    let control = netd.open("net:").unwrap();
+    let response = call_iface(&mut netd, control, IfaceRequest::Quiesce);
+    let response = IfaceResponse::decode(&response).expect("quiesce response");
+    assert!(
+        matches!(response, IfaceResponse::Count { count } if count >= 2),
+        "unexpected quiesce response: {response:?}"
+    );
+    assert!(netd.write(client, 0, b"x").is_err());
+    assert!(netd.write(accepted, 0, b"x").is_err());
+    assert!(matches!(
+        call_socket(&mut netd, listener, Call::Accept),
+        Response::Err(_)
+    ));
+    assert!(netd.tx_idle());
+    netd.close(control).unwrap();
+}
+
+#[test]
 fn tcp_loopback_connect_completes_before_the_call_returns() {
     let mut netd = new_netd();
     let listener = netd.open("net:tcp/127.0.0.1:7000").unwrap();

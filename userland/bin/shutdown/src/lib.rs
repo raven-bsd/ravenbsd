@@ -79,6 +79,7 @@ mod program {
     use super::{Backend, Errno, Kind, execute};
     use core::sync::atomic::{AtomicU32, Ordering};
     use raven_abi::types::clock;
+    use raven_proto_net::{IfaceRequest, IfaceResponse};
     use raven_proto_svc::{PREPARE_SHUTDOWN, ShutdownState};
     use raven_scheme::Client;
 
@@ -86,8 +87,32 @@ mod program {
     // Keep the existing five-second service-stop bound. Sync has its own
     // bounded thirty-second budget rather than an unbounded inline fallback.
     const QUIESCE_MS: u64 = 5_000;
+    const NETWORK_QUIESCE_MS: u64 = 1_000;
     const SYNC_MS: u64 = 30_000;
     static RESULT: AtomicU32 = AtomicU32::new(0);
+
+    /// Ask netd to reset live TCP sessions and drain its final frames.
+    fn network_quiesce() -> Result<(), Errno> {
+        let client = Client::new();
+        let handle = client.open("net:", 1)?;
+        let result = (|| {
+            let mut request = [0u8; 16];
+            let length = IfaceRequest::Quiesce
+                .encode(&mut request)
+                .map_err(|_| Errno::EIO)?;
+            let mut response = [0u8; 64];
+            let read = client.call(handle, &request[..length], &mut response)?;
+            match IfaceResponse::decode(response.get(..read).ok_or(Errno::EPROTO)?)
+                .map_err(|_| Errno::EPROTO)?
+            {
+                IfaceResponse::Ok | IfaceResponse::Count { .. } => Ok(()),
+                IfaceResponse::Err(error) => Err(error),
+                _ => Err(Errno::EPROTO),
+            }
+        })();
+        let _ = client.close(handle);
+        result
+    }
 
     fn quiesce() -> Result<(), Errno> {
         let client = Client::new();
@@ -111,10 +136,10 @@ mod program {
     }
 
     fn phase_thread(phase: usize) {
-        let result = if phase == 0 {
-            quiesce()
-        } else {
-            raven_rt::fs::sync()
+        let result = match phase {
+            0 => quiesce(),
+            1 => raven_rt::fs::sync(),
+            _ => network_quiesce(),
         };
         RESULT.store(
             result.err().map_or(0, |error| u32::from(error.0)),
@@ -154,6 +179,10 @@ mod program {
     struct Platform;
     impl Backend for Platform {
         fn quiesce(&mut self) -> Result<(), Errno> {
+            raven_rt::console_println!("shutdown: resetting network sessions");
+            // Best effort: a missing netd must not prevent an otherwise valid shutdown. The
+            // bounded helper prevents a wedged network service from blocking the power path.
+            let _ = bounded_phase(2, NETWORK_QUIESCE_MS);
             raven_rt::console_println!("shutdown: quiescing consumers; storage retained");
             bounded_phase(0, QUIESCE_MS)
         }

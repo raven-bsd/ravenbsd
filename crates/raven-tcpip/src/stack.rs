@@ -378,6 +378,11 @@ impl<D: Device> Stack<D> {
         self.device.capabilities()
     }
 
+    /// Whether all frames handed to the device have been consumed by the link.
+    pub fn tx_idle(&mut self) -> bool {
+        self.device.tx_idle()
+    }
+
     /// Drain the device, run timers and refresh readiness transitions.
     ///
     /// The protocol pipeline is empty in this skeleton: received frames are counted and dropped.

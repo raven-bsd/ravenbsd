@@ -67,4 +67,13 @@ pub trait Device {
         len: usize,
         fill: &mut dyn FnMut(&mut [u8]),
     ) -> Result<(), TxError>;
+
+    /// Whether every frame handed to the device has been consumed by the link.
+    ///
+    /// Devices without an asynchronous transmit queue are always idle. A ring-backed device
+    /// reclaims completed descriptors here and reports whether any transmission is still in
+    /// flight, so shutdown can wait for its final reset packets to leave the guest.
+    fn tx_idle(&mut self) -> bool {
+        true
+    }
 }
