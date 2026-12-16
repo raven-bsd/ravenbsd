@@ -44,6 +44,7 @@ impl FakeLoader {
 }
 
 impl Loader for FakeLoader {
+    #[allow(clippy::too_many_arguments)]
     fn load(
         &self,
         path: &str,

@@ -98,6 +98,7 @@ impl SpawnSignals {
 pub trait Loader {
     /// Open `path`, read it and start the first thread, using the same open file description as
     /// the exec credential source; return the child process handle.
+    #[allow(clippy::too_many_arguments)] // the native spawn boundary mirrors the spawn request
     fn load(
         &self,
         path: &str,
@@ -747,6 +748,7 @@ pub struct RtLoader;
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 impl Loader for RtLoader {
+    #[allow(clippy::too_many_arguments)]
     fn load(
         &self,
         path: &str,
