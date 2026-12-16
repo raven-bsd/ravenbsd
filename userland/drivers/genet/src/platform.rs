@@ -174,6 +174,7 @@ impl PlatformSeam {
     pub fn from_handles(
         mmio_handle: raven_abi::types::Handle,
         mmio_len: usize,
+        mmio_offset: usize,
         dma_handle: raven_abi::types::Handle,
         dma_len: usize,
         layout: PlatformLayout,
@@ -183,15 +184,24 @@ impl PlatformSeam {
             return Err(SeamError::Bounds);
         }
         require_cached_dma(dma_info.flags)?;
+        let mmio_total = mmio_offset.checked_add(mmio_len).ok_or(SeamError::Bounds)?;
+        let mmio_map_len = mmio_total
+            .checked_add(raven_driver::PAGE - 1)
+            .map(|length| length & !(raven_driver::PAGE - 1))
+            .filter(|length| *length != 0)
+            .ok_or(SeamError::Bounds)?;
+        let dma_map_len = dma_len
+            .checked_add(raven_driver::PAGE - 1)
+            .map(|length| length & !(raven_driver::PAGE - 1))
+            .filter(|length| *length != 0)
+            .ok_or(SeamError::Bounds)?;
         let mmio_window =
-            raven_rt::map_mmio_mut(mmio_handle, mmio_len).map_err(|_| SeamError::Bounds)?;
+            raven_rt::map_mmio_mut(mmio_handle, mmio_map_len).map_err(|_| SeamError::Bounds)?;
         let dma_window =
-            raven_rt::map_mmio_mut(dma_handle, dma_len).map_err(|_| SeamError::Bounds)?;
-        let mut seam = Self::new(
-            MmioRegion::new(mmio_window),
-            DmaRegion::new(dma_window, dma_info.bus_addr),
-            layout,
-        )?;
+            raven_rt::map_mmio_mut(dma_handle, dma_map_len).map_err(|_| SeamError::Bounds)?;
+        let mmio = MmioRegion::with_offset(mmio_window, mmio_offset, mmio_len)
+            .map_err(|_| SeamError::Bounds)?;
+        let mut seam = Self::new(mmio, DmaRegion::new(dma_window, dma_info.bus_addr), layout)?;
         seam.dma_handle = dma_handle;
         Ok(seam)
     }

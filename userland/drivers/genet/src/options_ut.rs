@@ -116,6 +116,16 @@ fn malformed_handles_are_rejected() {
 }
 
 #[test]
+fn platform_bar_offset_is_parsed() {
+    let options = Options::parse(with(&["slots=platform", "bar_offset=3584"])).expect("offset");
+    assert_eq!(options.bar_offset, 3584);
+    assert_eq!(
+        Options::parse(with(&["bar_offset=4096"])),
+        Err(OptionsError::BadNumber)
+    );
+}
+
+#[test]
 fn unknown_tokens_are_rejected() {
     assert_eq!(
         Options::parse(with(&["platfrom"])),

@@ -173,15 +173,19 @@ mod program {
 
     /// Real path: map the device windows, initialise the card and serve SDMA transfers.
     fn run_real(options: Options) -> Result<(), String> {
-        let mmio_map_len = options
-            .mmio_size
+        let mmio_total = options
+            .mmio_offset
+            .checked_add(options.mmio_size)
+            .ok_or_else(|| "mmio size is invalid".to_string())?;
+        let mmio_map_len = mmio_total
             .checked_add(raven_driver::PAGE - 1)
             .map(|length| length & !(raven_driver::PAGE - 1))
             .filter(|length| *length != 0)
             .ok_or_else(|| "mmio size is invalid".to_string())?;
         let mmio_window = raven_rt::map_mmio_mut(options.mmio, mmio_map_len)
             .map_err(|error| format!("mmio map: {}", error.description()))?;
-        let mmio = MmioRegion::new(mmio_window);
+        let mmio = MmioRegion::with_offset(mmio_window, options.mmio_offset, options.mmio_size)
+            .map_err(|_| "mmio offset is outside the mapped window".to_string())?;
         let mut host = MmioHost {
             mmio,
             window: options.window,
@@ -206,7 +210,13 @@ mod program {
         );
         let dma_info = raven_rt::dma_info(options.dma)
             .map_err(|error| format!("dma info: {}", error.description()))?;
-        let dma_window = raven_rt::map_mmio_mut(options.dma, options.dma_size)
+        let dma_map_len = options
+            .dma_size
+            .checked_add(raven_driver::PAGE - 1)
+            .map(|length| length & !(raven_driver::PAGE - 1))
+            .filter(|length| *length != 0)
+            .ok_or_else(|| "dma size is invalid".to_string())?;
+        let dma_window = raven_rt::map_mmio_mut(options.dma, dma_map_len)
             .map_err(|error| format!("dma map: {}", error.description()))?;
         let dma = DmaRegion::new(dma_window, dma_info.bus_addr);
         let irq = Irq::new(options.irq);

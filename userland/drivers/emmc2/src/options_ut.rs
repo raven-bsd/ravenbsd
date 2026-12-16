@@ -27,6 +27,7 @@ fn devd_platform_tokens_map_to_handles_and_sizes() {
         "emmc2",
         "bar=0",
         "bar_size=256",
+        "bar_offset=0",
         "dma=1048576",
         "irq=126",
         "clock=50000000",
@@ -40,6 +41,7 @@ fn devd_platform_tokens_map_to_handles_and_sizes() {
     assert_eq!(options.dma, Handle::new(4, 0));
     assert_eq!(options.irq, Handle::new(5, 0));
     assert_eq!(options.mmio_size, 256);
+    assert_eq!(options.mmio_offset, 0);
     assert_eq!(options.dma_size, 1_048_576);
     assert_eq!(options.irq_line, Some(126));
     assert_eq!(options.clock_hz, Some(50_000_000));
@@ -89,6 +91,7 @@ fn bad_numbers_and_unknown_tokens_are_rejected() {
     assert!(Options::parse(&["dma=x"]).is_err());
     assert!(Options::parse(&["bar_size=0"]).is_err());
     assert!(Options::parse(&["bar=1"]).is_err());
+    assert!(Options::parse(&["bar_offset=4096"]).is_err());
     assert!(Options::parse(&["mmio_handle=2"]).is_err());
     assert!(Options::parse(&["clock=fast"]).is_err());
     assert!(Options::parse(&["surprise"]).is_err());

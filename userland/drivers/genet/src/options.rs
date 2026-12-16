@@ -66,6 +66,8 @@ pub struct Options {
     pub bar: usize,
     /// MMIO window length.
     pub bar_size: usize,
+    /// In-page offset of the first MMIO register.
+    pub bar_offset: usize,
     /// DMA window length.
     pub dma_size: usize,
     /// IRQ line or GIC INTID.
@@ -87,6 +89,7 @@ impl Default for Options {
         Self {
             bar: 0,
             bar_size: 0,
+            bar_offset: 0,
             dma_size: 0,
             irq: 0,
             bar_handle: 3,
@@ -117,6 +120,12 @@ impl Options {
                 }
                 _ if argument.starts_with("bar_size=") => {
                     options.bar_size = parse_usize(argument, "bar_size=")?;
+                }
+                _ if argument.starts_with("bar_offset=") => {
+                    options.bar_offset = parse_usize(argument, "bar_offset=")?;
+                    if options.bar_offset >= 4096 {
+                        return Err(OptionsError::BadNumber);
+                    }
                 }
                 _ if argument.starts_with("dma=") => {
                     options.dma_size = parse_usize(argument, "dma=")?;

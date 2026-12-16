@@ -36,6 +36,8 @@ pub struct Options {
     pub irq: Handle,
     /// MMIO window length.
     pub mmio_size: usize,
+    /// In-page offset of the first MMIO register.
+    pub mmio_offset: usize,
     /// DMA buffer length.
     pub dma_size: usize,
     /// EMMC2 base clock in Hz, when the launcher knows it.
@@ -61,6 +63,7 @@ impl Default for Options {
             dma: Handle::new(FIRST_GRANTED_HANDLE + 1, 0),
             irq: Handle::new(FIRST_GRANTED_HANDLE + 2, 0),
             mmio_size: MMIO_SIZE,
+            mmio_offset: 0,
             dma_size: DMA_BYTES,
             clock_hz: None,
             // The Pi 4 `emmc2bus` view; the platform launcher overrides this from the DTB.
@@ -111,6 +114,11 @@ impl Options {
                 }
             } else if let Some(value) = argument.strip_prefix("bar_size=") {
                 options.mmio_size = parse_usize(value)?;
+            } else if let Some(value) = argument.strip_prefix("bar_offset=") {
+                options.mmio_offset = parse_usize(value)?;
+                if options.mmio_offset >= 4096 {
+                    return Err(format!("bad bar offset `{value}`"));
+                }
             } else if let Some(value) = argument.strip_prefix("dma=") {
                 // The platform launcher passes the granted buffer length. A `handle:length`
                 // spelling is accepted for a future direct-capability launcher.

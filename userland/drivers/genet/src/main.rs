@@ -94,6 +94,7 @@ mod program {
         let seam = PlatformSeam::from_handles(
             bar_handle,
             options.bar_size,
+            options.bar_offset,
             dma_handle,
             options.dma_size,
             layout,
