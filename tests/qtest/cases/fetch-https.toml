@@ -120,6 +120,22 @@ wait = '^default-ca=1$'
 timeout_secs = 30
 
 [[step]]
+send = "cd /tmp && wget --cacert /tls-ca.pem https://10.0.2.2:24443/known.txt; echo wget-relative=$?; cat /tmp/known.txt; echo; [ -e /known.txt ] && echo root-file || echo no-root-file\n"
+delay_ms = 100
+
+[[step]]
+wait = '^wget-relative=0$'
+timeout_secs = 120
+
+[[step]]
+wait = '^known-http-body$'
+timeout_secs = 30
+
+[[step]]
+wait = '^no-root-file$'
+timeout_secs = 30
+
+[[step]]
 send = "exit 0\n"
 delay_ms = 100
 

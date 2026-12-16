@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Live TTY check: first-party --help output carries Raven Violet SGR colors on the
+# console; the same catalog is rendered plain when redirected.
+
+name = "polish-help-color"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 300
+boot_cmdline = "console=ttyS0 loglevel=info"
+keep_ansi = true
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/x86_64/0.1.0-ufs-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = 'RavenBSD loader 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = 'RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 180
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 180
+
+[[step]]
+send = "/bin/ps --help\n"
+delay_ms = 100
+
+[[step]]
+wait = '\x1b\[38;5;[0-9]+mDescription:'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/bin/dtrace --help\n"
+delay_ms = 100
+
+[[step]]
+wait = '\x1b\[38;5;[0-9]+mOptions:'
+timeout_secs = 30
+
+[[step]]
+wait = 'raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100

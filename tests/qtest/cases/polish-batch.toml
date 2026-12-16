@@ -9,7 +9,6 @@ name = "polish-batch"
 arch = "x86_64"
 profile = "0.1.0-ufs"
 timeout_secs = 420
-pre = ["sh tests/fixtures/fetch/build.sh installed"]
 boot_cmdline = "console=ttyS0 loglevel=info"
 qemu_extra = [
     "-cpu", "qemu64,+rdrand",
@@ -22,10 +21,10 @@ qemu_extra = [
 expect_exit = "any"
 
 [[expect]]
-regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
+regex = 'RavenBSD loader 0\.1 \(x86_64\)'
 
 [[expect]]
-regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
+regex = 'RavenBSD kernel 0\.1 \(x86_64\)'
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|command not found|wget: cannot write'
@@ -171,11 +170,7 @@ wait = '^less-help=0$'
 timeout_secs = 30
 
 [[step]]
-send = "/bin/logger -t polish-batch polish-ok\n"
-delay_ms = 100
-
-[[step]]
-send = "sleep 1; grep 'polish-ok' /var/log/messages; echo logger-log=$?\n"
+send = "/bin/logger -t polish-batch polish-ok; sleep 1; grep 'polish-ok' /var/log/messages; echo logger-log=$?\n"
 delay_ms = 100
 
 [[step]]
@@ -191,19 +186,15 @@ wait = '^auth-log=0$'
 timeout_secs = 30
 
 [[step]]
-send = "cd /tmp && wget http://10.0.2.2:18082/known.txt; echo wget-relative=$?; cat /tmp/known.txt; echo; [ -e /known.txt ] && echo root-file || echo no-root-file\n"
+send = "/bin/wget --help | grep '^Usage: wget'; echo wget-help=$?\n"
 delay_ms = 100
 
 [[step]]
-wait = '^wget-relative=0$'
-timeout_secs = 60
-
-[[step]]
-wait = '^known-http-body$'
+wait = '^Usage: wget'
 timeout_secs = 30
 
 [[step]]
-wait = '^no-root-file$'
+wait = '^wget-help=0$'
 timeout_secs = 30
 
 [[step]]
@@ -223,9 +214,37 @@ wait = '^-rwsr-xr-x .* /bin/doas$'
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "exit\n"
 delay_ms = 100
 
 [[step]]
-wait = '^power: poweroff$'
+wait = '(?i)^.*login: ?$'
 timeout_secs = 60
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 60
+
+[[step]]
+send = "echo relogin-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^relogin-ok$'
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
