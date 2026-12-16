@@ -172,8 +172,13 @@ mod program {
         Ok(data)
     }
 
+    fn trace(marker: &[u8]) {
+        let _ = raven_rt::debug_write(marker);
+    }
+
     /// Real path: map the device windows, initialise the card and serve SDMA transfers.
     fn run_real(options: Options) -> Result<(), String> {
+        trace(b"P4-E0 enter\n");
         let mmio_total = options
             .mmio_offset
             .checked_add(options.mmio_size)
@@ -195,7 +200,9 @@ mod program {
             pending_block_size: None,
             pending_transfer_mode: None,
         };
+        trace(b"P4-E1 mmio-ok\n");
         let ready = init_card(&mut host).map_err(describe_driver)?;
+        trace(b"P4-E2 card-ok\n");
         host.write(
             Register::HostControl,
             u32::from(ready.timing.host_control(Quirks::PI4_EMMC2, DmaMode::Sdma)),
@@ -223,6 +230,7 @@ mod program {
             .map_err(|error| format!("dma map: {}", error.description()))?;
         let dma = DmaRegion::new(dma_window, dma_info.bus_addr);
         let irq = Irq::new(options.irq);
+        trace(b"P4-E3 dma-ok\n");
         let capacity = ready.card.capacity_bytes / 512u64;
         if capacity == 0 {
             return Err("card reports zero capacity".to_string());
@@ -256,6 +264,7 @@ mod program {
         };
         let service = BlockService::new(device).map_err(describe_block)?;
         let mut handler = DiskHandler::new(service, false);
+        trace(b"P4-E4 serving\n");
         serve(&mut handler)
     }
 

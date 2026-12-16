@@ -5,6 +5,8 @@
 
 use core::fmt;
 use core::mem::{align_of, size_of};
+#[cfg(target_arch = "aarch64")]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use raven_bootinfo::{
     BootInfo, BootInfoError, MemoryKind, MemoryMapError, MemoryRegion, validate_memory_map,
@@ -241,6 +243,20 @@ pub fn run(boot: *const BootInfo) -> ! {
     crate::arch::halt()
 }
 
+/// Set once [`exit_qemu`] is about to execute the semihosting `hlt`.
+///
+/// QEMU intercepts the instruction when semihosting is enabled. On real hardware it traps as an
+/// unknown exception; the vector handler checks this flag and halts instead of recursing through
+/// the fatal reporter.
+#[cfg(target_arch = "aarch64")]
+static EXIT_QEMU_HLT: AtomicBool = AtomicBool::new(false);
+
+/// True when an `exit_qemu` semihosting instruction trapped back into the kernel.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn exit_qemu_hlt_pending() -> bool {
+    EXIT_QEMU_HLT.load(Ordering::Acquire)
+}
+
 /// Signal a QEMU test result through the C5 exit protocol and halt.
 pub fn exit_qemu(code: u8) -> ! {
     #[cfg(target_arch = "x86_64")]
@@ -258,6 +274,7 @@ pub fn exit_qemu(code: u8) -> ! {
     }
     #[cfg(target_arch = "aarch64")]
     {
+        EXIT_QEMU_HLT.store(true, Ordering::Release);
         // Semihosting SYS_EXIT_EXTENDED (0x20): `x1` points at {ADP_Stopped_ApplicationExit,
         // status}. The status keeps the C5 numbers: 0x10 -> 33 success, 0x11 -> 35 failure.
         let status = [0x20026u64, (u64::from(code) << 1) | 1];

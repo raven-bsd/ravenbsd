@@ -409,6 +409,11 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
             if ec == EC_DABT_SAME && crate::usercopy::handle_fault_aarch64(frame) {
                 return;
             }
+            if ec == EC_UNKNOWN && crate::boot::exit_qemu_hlt_pending() {
+                // Semihosting `hlt` trapped because the board has no QEMU monitor. The fatal or
+                // test-exit message is already printed; stay halted without re-entering fatal.
+                crate::arch::halt()
+            }
             fatal(slot, frame, esr, ec)
         }
         _ => fatal(slot, frame, esr, ec),
@@ -915,7 +920,11 @@ fn fatal(slot: u64, frame: &TrapFrame, esr: Esr, ec: u8) -> ! {
         frame.spsr
     );
     print_gprs(frame);
-    kprintln!("exception: halted");
+    if let Some(process) = crate::sched::current_process() {
+        kprintln!("exception: halted pid={} path={}", process.id, process.path);
+    } else {
+        kprintln!("exception: halted");
+    }
     crate::boot::exit_qemu(0x11)
 }
 
