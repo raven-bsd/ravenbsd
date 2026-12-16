@@ -599,6 +599,10 @@ impl<D: BlockIo> Ufs<D> {
             }
         }
         group.recompute_blocks(&self.fs)?;
+        if let Some(active) = self.journal.as_mut() {
+            let offset = self.fs.frag_offset(addr)?;
+            active.revoke(offset, u64::from(size));
+        }
         self.update_group(cg, &mut group)
     }
 

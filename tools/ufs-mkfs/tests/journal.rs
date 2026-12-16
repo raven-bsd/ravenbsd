@@ -153,3 +153,71 @@ fn a_journaled_image_can_use_an_existing_file_size() {
     assert!(ufs.is_journaled());
     ufs.unmount().unwrap();
 }
+
+#[test]
+fn journaled_directory_growth_revokes_moved_block_overlays() {
+    let scratch = Scratch::new();
+    let host = scratch.0.join("tree");
+    fs::create_dir_all(host.join("man1")).unwrap();
+    let names = [
+        "cat.1",
+        "cp.1",
+        "date.1",
+        "df.1",
+        "dmesg.1",
+        "doas.1",
+        "echo.1",
+        "hostname.1",
+        "ifconfig.1",
+        "less.1",
+        "ls.1",
+        "lsblk.1",
+        "man.1",
+        "mkdir.1",
+        "more.1",
+        "mount.1",
+        "mv.1",
+        "nc.1",
+        "netstat.1",
+        "ping.1",
+        "ps.1",
+        "raven.1",
+        "raven-completion.1",
+        "raven-config.1",
+        "raven-doctor.1",
+        "raven-status.1",
+        "raven-svc.1",
+        "raven-theme.1",
+        "raven-version.1",
+        "rm.1",
+        "rmdir.1",
+        "route.1",
+        "rsh.1",
+        "rustc.1",
+        "sleep.1",
+        "stat.1",
+        "svcctl.1",
+        "touch.1",
+        "umount.1",
+        "uname.1",
+        "which.1",
+    ];
+    for name in names {
+        fs::write(host.join("man1").join(name), "x").unwrap();
+    }
+    let image = scratch.0.join("grown.ufs");
+    format_journaled_image(&image, &options(2), Some(&host), MIB).unwrap();
+    let disk = FileDisk::open(&image).unwrap();
+    let mut ufs = Ufs::mount(disk, MountOptions { read_only: true }).unwrap();
+    let man1 = ufs.lookup(ufs.root(), b"man1").unwrap();
+    let mut found = 0usize;
+    ufs.readdir(man1, 0, &mut |entry, _| {
+        if entry.name != b"." && entry.name != b".." {
+            found += 1;
+        }
+        true
+    })
+    .unwrap();
+    assert_eq!(found, names.len());
+    assert!(ufs.lookup(man1, b"rm.1").is_ok());
+}

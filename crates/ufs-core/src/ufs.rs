@@ -607,10 +607,11 @@ impl<D: BlockIo> Ufs<D> {
             }
         }
         let Self { disk, journal, .. } = self;
-        if let Some(active) = journal.as_mut()
-            && active.stage(offset, data)
-        {
-            return Ok(());
+        if let Some(active) = journal.as_mut() {
+            active.revoke(offset, data.len() as u64);
+            if active.stage(offset, data) {
+                return Ok(());
+            }
         }
         disk.write_at(offset, data).map_err(|_| UfsError::Io)
     }

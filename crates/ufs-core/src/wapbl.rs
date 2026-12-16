@@ -204,6 +204,45 @@ impl Journal {
         true
     }
 
+    /// Remove or split staged metadata overlapping a range whose home blocks were freed,
+    /// reallocated as data, or superseded by a newer metadata write.
+    ///
+    /// WAPBL revocations have the same job in a committed log; in the live overlay a freed
+    /// block must not keep returning its pre-free directory bytes to a later reader. This is
+    /// especially visible while populating a directory that grows across 512-byte blocks.
+    pub(crate) fn revoke(&mut self, offset: u64, len: u64) {
+        if !self.active || len == 0 {
+            return;
+        }
+        let Some(end) = offset.checked_add(len) else {
+            return;
+        };
+        let keys: Vec<u64> = self
+            .pending
+            .range(..end)
+            .filter(|(start, data)| start.saturating_add(data.len() as u64) > offset)
+            .map(|(&start, _)| start)
+            .collect();
+        for key in keys {
+            let Some(data) = self.pending.remove(&key) else {
+                continue;
+            };
+            let data_end = key.saturating_add(data.len() as u64);
+            if key < offset {
+                let keep = (offset - key) as usize;
+                if let Some(prefix) = data.get(..keep) {
+                    self.pending.insert(key, prefix.to_vec());
+                }
+            }
+            if data_end > end {
+                let skip = (end - key) as usize;
+                if let Some(suffix) = data.get(skip..) {
+                    self.pending.insert(end, suffix.to_vec());
+                }
+            }
+        }
+    }
+
     /// Whether another `len` bytes fit without committing first.
     pub(crate) fn has_room(&self, offset: u64, len: usize) -> bool {
         self.encoded_layout(&[(offset, len)])
