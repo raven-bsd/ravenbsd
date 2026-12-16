@@ -264,6 +264,41 @@ fn dma_fail(reason: &'static [u8]) {
     crate::log::write_bytes(reason);
 }
 
+fn dma_trace_value(label: &[u8], value: u64) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut line = [0u8; 64];
+    let mut at = 0usize;
+    for &byte in label {
+        if at < line.len() {
+            line[at] = byte;
+            at += 1;
+        }
+    }
+    for &byte in b"=0x" {
+        if at < line.len() {
+            line[at] = byte;
+            at += 1;
+        }
+    }
+    let mut shift = 60u32;
+    loop {
+        let nibble = ((value >> shift) & 0xf) as usize;
+        if at < line.len() {
+            line[at] = HEX[nibble];
+            at += 1;
+        }
+        if shift == 0 {
+            break;
+        }
+        shift = shift.saturating_sub(4);
+    }
+    if at < line.len() {
+        line[at] = b'\n';
+        at += 1;
+    }
+    crate::log::write_bytes(&line[..at]);
+}
+
 /// Live DMA bytes across all processes (S69 cleanup evidence).
 pub fn dma_in_use() -> u64 {
     GLOBAL_USED.load(Ordering::Acquire)
@@ -473,6 +508,10 @@ pub fn create_mmio(frame: &SyscallFrame) -> Result<usize, Errno> {
     #[cfg(target_arch = "aarch64")]
     if let Some(device_window) = crate::arch::aarch64::fdt::pcie_dma_window(window.base, window.len)
     {
+        dma_trace_value(b"dma_hint: phys", window.base);
+        dma_trace_value(b"dma_hint: bus", device_window.bus_base);
+        dma_trace_value(b"dma_hint: cpu", device_window.cpu_base);
+        dma_trace_value(b"dma_hint: size", device_window.size);
         set_dma_hint(
             caller.id,
             window_domain(
@@ -682,7 +721,17 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     } else {
         let device_limit = domain.max_bus_addr.min(bus_limit);
         let Some(max_phys_end) = device_limit.checked_sub(domain.bus_offset) else {
-            dma_fail(b"dma_alloc: bus offset underflow\r\n");
+            dma_fail(b"dma_alloc: bus offset underflow\n");
+            #[cfg(target_arch = "aarch64")]
+            dma_fail(if dma_hint(caller.id).is_some() {
+                b"dma: source=hint\n"
+            } else {
+                b"dma: source=global\n"
+            });
+            dma_trace_value(b"dma: offset", domain.bus_offset);
+            dma_trace_value(b"dma: max", domain.max_bus_addr);
+            dma_trace_value(b"dma: limit", device_limit);
+            dma_trace_value(b"dma: mask", u64::from(mask_bits));
             return Err(Errno::ENOMEM);
         };
         max_phys_end / frame::PAGE_SIZE
