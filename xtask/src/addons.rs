@@ -23,7 +23,14 @@ use crate::profiles::Profile;
 pub(crate) fn addon_of(source: &str) -> Option<&str> {
     let rest = source.strip_prefix("build/")?;
     let (addon, _) = rest.split_once('/')?;
-    if addon.is_empty() || addon == "cargo" || addon == "fixtures" || addon == "qtest" {
+    if addon.is_empty()
+        || addon == "cargo"
+        || addon == "fixtures"
+        || addon == "qtest"
+        // The CA bundle is generated from the host trust store after the addon build; it is
+        // not a binary linked against the Raven libc and must not be freshness-checked as one.
+        || rest.starts_with("tls/certs/")
+    {
         None
     } else {
         Some(addon)
