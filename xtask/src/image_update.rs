@@ -133,10 +133,15 @@ fn materialize_previous_profiles(
     paths.extend(boot_profile_files.iter().cloned());
     paths.insert(root_spec_rel.to_string());
     for path in paths {
-        let data =
-            git_bytes(root, &["show", &format!("{previous}:{path}")]).with_context(|| {
-                format!("{path}: profile/config file is absent from previous commit")
-            })?;
+        let data = match git_bytes(root, &["show", &format!("{previous}:{path}")]) {
+            Ok(data) => data,
+            Err(_) if path != root_spec_rel => continue,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("{path}: profile/config file is absent from previous commit")
+                });
+            }
+        };
         let destination = tree.0.join(&path);
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)?;
@@ -1009,6 +1014,9 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         } else if active_sources.contains(path) {
             active_source_changed.insert(path.to_string());
         } else if path.starts_with("profiles/") {
+            if !root.join(path).is_file() {
+                bail!("{path}: profile file removal requires full build");
+            }
             inactive_profile_changed.insert(path.to_string());
         } else {
             bail!("{path}: not a supported image-source change; full build required");
