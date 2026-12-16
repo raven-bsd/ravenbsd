@@ -45,6 +45,9 @@ mod program {
     const OPEN_READ: u32 = 1;
     /// DMA buffer `pcid` hands a driver: two virtqueues plus a frame pool (B13c).
     const DRIVER_DMA_LEN: usize = 64 * 1024;
+    /// VL805 on the Pi 4 needs 31 scratchpad pages plus controller structures (156 KiB).
+    /// Keep a bounded 256 KiB grant without changing the existing ACPI allocation policy.
+    const PI4_DRIVER_DMA_LEN: usize = 256 * 1024;
     /// ACPI/ECAM PCI functions address 32-bit bus addresses.
     const DRIVER_DMA_MASK_BITS: u32 = 32;
     /// The live Pi 4 firmware may move the PCIe inbound window above 4 GiB, so
@@ -120,6 +123,8 @@ mod program {
         dma_flags: u32,
         /// Bus-address mask width used for DMA buffers on this platform.
         dma_mask_bits: u32,
+        /// Resource allocation size for the `/dma` endpoint (not the config snapshot).
+        dma_len: usize,
         files: BTreeMap<u64, OpenFile>,
         pending: Option<(u64, String)>,
     }
@@ -168,6 +173,7 @@ mod program {
             pi4: Some(info),
             dma_flags: raven_rt::DMA_FLAG_NON_CACHEABLE,
             dma_mask_bits: PI4_DMA_MASK_BITS,
+            dma_len: PI4_DRIVER_DMA_LEN,
             files: BTreeMap::new(),
             pending: None,
         };
@@ -243,6 +249,7 @@ mod program {
             pi4: None,
             dma_flags: 0,
             dma_mask_bits: DRIVER_DMA_MASK_BITS,
+            dma_len: DRIVER_DMA_LEN,
             files: BTreeMap::new(),
             pending: None,
         };
@@ -607,7 +614,7 @@ mod program {
                 // per-transfer maintenance.
                 let handle = raven_rt::dma_alloc(
                     self.root,
-                    DRIVER_DMA_LEN,
+                    self.dma_len,
                     PAGE,
                     self.dma_mask_bits,
                     self.dma_flags,

@@ -234,6 +234,24 @@ impl<S: Seam> Controller<S> {
         self.scratchpads
     }
 
+    /// DMA bytes required for the fixed keyboard layout and capability-declared scratchpads.
+    ///
+    /// Includes a page-rounded scratchpad pointer array and one 4 KiB page per scratchpad.
+    /// The zero-scratchpad layout retains [`MIN_DMA_LEN`].
+    #[must_use]
+    pub fn required_dma_len(&self) -> usize {
+        if self.scratchpads == 0 {
+            MIN_DMA_LEN
+        } else {
+            self.scratchpad_buffers_offset() + usize::from(self.scratchpads) * DMA_PAGE
+        }
+    }
+
+    fn scratchpad_buffers_offset(&self) -> usize {
+        let array_pages = (usize::from(self.scratchpads) * 8).div_ceil(DMA_PAGE);
+        SCRATCHPAD_OFFSET + array_pages * DMA_PAGE
+    }
+
     /// Read the minimal hardware state after an initialization/command failure.
     ///
     /// # Errors
@@ -276,9 +294,13 @@ impl<S: Seam> Controller<S> {
     ///
     /// # Errors
     ///
-    /// Returns [`XhciError::Timeout`] if the controller does not leave reset/run, or an access
-    /// error from the seam.
+    /// Returns [`XhciError::Length`] when DMA is smaller than [`Self::required_dma_len`],
+    /// [`XhciError::Timeout`] if the controller does not leave reset/run, or a seam access error.
     pub fn init(&mut self) -> Result<(), XhciError> {
+        let required = self.required_dma_len();
+        if required > self.seam.dma_len() {
+            return Err(XhciError::Length);
+        }
         self.seam.write32(self.operational, 0)?;
         self.wait_status(USBSTS_HCH, USBSTS_HCH, 1000)?;
         self.seam.write32(self.operational, USBCMD_RESET)?;
@@ -288,16 +310,7 @@ impl<S: Seam> Controller<S> {
         if self.seam.read32(self.operational + 8)? & 1 == 0 {
             return Err(XhciError::Capability);
         }
-        let array_pages = (usize::from(self.scratchpads) * 8).div_ceil(DMA_PAGE);
-        let scratch_buffers = SCRATCHPAD_OFFSET + array_pages * DMA_PAGE;
-        let required = if self.scratchpads == 0 {
-            MIN_DMA_LEN
-        } else {
-            scratch_buffers + usize::from(self.scratchpads) * DMA_PAGE
-        };
-        if required > self.seam.dma_len() {
-            return Err(XhciError::Length);
-        }
+        let scratch_buffers = self.scratchpad_buffers_offset();
         // A hardware reset does not clear RAM or software ring indices/cycle state.
         for offset in (0..required).step_by(8) {
             self.seam.dma_write_u64(offset, 0)?;

@@ -91,6 +91,14 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         controller.scratchpads(),
         dma_info.flags
     );
+    let required = controller.required_dma_len();
+    xlog!("pi4-xhci: DMA required={required} available={dma_size}");
+    if dma_size < required {
+        return Err(format!(
+            "DMA buffer too small: required={required} available={dma_size} scratchpads={}",
+            controller.scratchpads()
+        ));
+    }
     loop {
         controller
             .init()

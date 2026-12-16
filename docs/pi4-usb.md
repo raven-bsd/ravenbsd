@@ -21,6 +21,13 @@ length `0xc0000000` (3 GiB). The inbound BAR2 viewport is rounded to a power of 
 the kernel retains that narrower allocation limit. Optional `brcm,scb-sizes` controls
 memory-controller port sizes independently of the BAR2 encoding.
 
+The latest board run confirms config identity survives the DMA-backed handoff and reports
+31 VL805 scratchpads with 32-byte contexts. That requires 159,744 bytes (156 KiB) in the
+current layout, exceeding the former 64 KiB grant. `pcid` now supplies 256 KiB on the Pi 4
+path only; ACPI retains 64 KiB. Initialization and driver diagnostics use the same required-size
+calculation, and tests cover rejection of 64 KiB and all 31 pointers within the larger grant.
+Command/event DMA and keyboard input remain unverified on the physical board.
+
 The current correction follows donor behavior, with first-party Rust implementations:
 
 | Area | Behavior reference | Raven change |

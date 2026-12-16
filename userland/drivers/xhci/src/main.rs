@@ -117,6 +117,13 @@ mod program {
             capability.max_ports,
             u8::from(capability.csz)
         );
+        let required = controller.required_dma_len();
+        if dma_size < required {
+            return Err(format!(
+                "DMA buffer too small: required={required} available={dma_size} scratchpads={}",
+                controller.scratchpads()
+            ));
+        }
         controller.init().map_err(xhci_text)?;
         let port = controller.wait_for_port(2000).map_err(xhci_text)?;
         let speed = controller.reset_port(port).map_err(xhci_text)?;

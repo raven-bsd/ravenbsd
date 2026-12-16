@@ -335,6 +335,81 @@ fn unsupported_dma_width_page_size_or_scratchpad_capacity_fails_closed() {
 }
 
 #[test]
+fn vl805_thirty_one_scratchpads_reject_the_old_sixty_four_kib_grant() {
+    let mut seam = FakeSeam::new();
+    seam.regs[2] = 31 << 27;
+    let mut controller = Controller::new(seam).unwrap();
+    assert_eq!(controller.scratchpads(), 31);
+    assert_eq!(controller.required_dma_len(), 159_744);
+    assert_eq!(controller.seam.dma_len(), 65_536);
+    assert_eq!(controller.init(), Err(XhciError::Length));
+    assert!(
+        controller.seam.writes.is_empty(),
+        "reject before touching hardware"
+    );
+}
+
+#[test]
+fn vl805_thirty_one_scratchpads_fit_the_pi_grant_and_preserve_every_pointer() {
+    let mut seam = FakeSeam::new();
+    seam.regs[2] = 31 << 27;
+    seam.regs[4] = 1; // Live VL805: AC64, 32-byte contexts.
+    seam.dma = std::vec![0xff; 256 * 1024].into_boxed_slice();
+    let mut controller = Controller::new(seam).unwrap();
+    assert_eq!(controller.required_dma_len(), 0x27_000);
+    assert_eq!(controller.context_size(), 32);
+    controller.init().unwrap();
+    let bus = controller.seam.bus;
+    let array = controller.seam.dma_read_u64(DCBAAP_OFFSET).unwrap();
+    assert_eq!(array, bus + SCRATCHPAD_OFFSET as u64);
+    let mut previous_end = bus + 0x8000;
+    for index in 0..31 {
+        let pointer = controller
+            .seam
+            .dma_read_u64(SCRATCHPAD_OFFSET + index * 8)
+            .unwrap();
+        assert_eq!(pointer, bus + 0x8000 + index as u64 * DMA_PAGE as u64);
+        assert_eq!(pointer, previous_end, "scratchpad pages must not overlap");
+        assert!(pointer.is_multiple_of(DMA_PAGE as u64));
+        assert!(
+            pointer > u64::from(u32::MAX),
+            "preserve high bus-address bits"
+        );
+        previous_end = pointer + DMA_PAGE as u64;
+        assert!(previous_end <= bus + controller.required_dma_len() as u64);
+        let start = (pointer - bus) as usize;
+        assert!(
+            controller.seam.dma[start..start + DMA_PAGE]
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+    }
+    assert_eq!(previous_end, bus + controller.required_dma_len() as u64);
+    assert!(previous_end <= bus + controller.seam.dma_len() as u64);
+    assert!(
+        controller.seam.dma[controller.required_dma_len()..]
+            .iter()
+            .all(|&byte| byte == 0xff),
+        "initialization must not write beyond the calculated layout"
+    );
+    controller.no_op().unwrap();
+    let slot = controller.enable_slot().unwrap();
+    controller.address_device(slot, 1, 2, 8).unwrap();
+}
+
+#[test]
+fn dma_sizing_handles_zero_scratchpads_and_multi_page_pointer_arrays() {
+    let controller = Controller::new(FakeSeam::new()).unwrap();
+    assert_eq!(controller.required_dma_len(), MIN_DMA_LEN);
+    let mut seam = FakeSeam::new();
+    seam.regs[2] = (31 << 27) | (31 << 21); // Maximum 10-bit scratchpad count.
+    let controller = Controller::new(seam).unwrap();
+    assert_eq!(controller.scratchpads(), 1023);
+    assert_eq!(controller.scratchpad_buffers_offset(), 0x9000);
+    assert_eq!(controller.required_dma_len(), 0x9000 + 1023 * DMA_PAGE);
+}
+
+#[test]
 fn ep0_evaluate_context_uses_the_output_context_and_preserves_dequeue() {
     let mut controller = Controller::new(FakeSeam::new()).unwrap();
     controller.init().unwrap();
