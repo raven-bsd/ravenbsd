@@ -187,6 +187,10 @@ fn build_ufs_root_with_metadata(
         label: "ravenbsd-root",
         timestamp,
     };
+    // The staging tree is created under the caller's umask (the demo launcher uses 077).
+    // Directories without an explicit rootfs spec entry must still be traversable by ordinary
+    // users in the image, so normalize them to 0755 instead of leaking a host-local 0700 mode.
+    normalize_staging_directories(staging_dir, metadata)?;
     format_journaled_image(out, &options, Some(staging_dir), journal_size)
         .map_err(|error| anyhow::anyhow!("build UFS root {}: {error}", out.display()))?;
     if !metadata.is_empty() {
@@ -882,6 +886,58 @@ fn reset_directory(path: &Path) -> Result<()> {
         fs::remove_dir_all(path).with_context(|| format!("cannot remove {}", path.display()))?;
     }
     fs::create_dir_all(path).with_context(|| format!("cannot create {}", path.display()))
+}
+
+/// Give every staged directory a deterministic mode before mkfs reads the host tree.
+///
+/// Explicit `[[directories]]` entries keep their declared mode; all implicit parents (for
+/// example `/dev`, `/bin`, `/etc`) default to 0755 instead of inheriting the builder process
+/// umask. This keeps the image reproducible under a restrictive umask and lets non-root login
+/// shells traverse the root namespace.
+fn normalize_staging_directories(
+    staging: &Path,
+    metadata: &BTreeMap<String, SetAttrOptions>,
+) -> Result<()> {
+    fn walk(
+        directory: &Path,
+        relative: &Path,
+        metadata: &BTreeMap<String, SetAttrOptions>,
+    ) -> Result<()> {
+        let mut children = Vec::new();
+        for entry in fs::read_dir(directory)
+            .with_context(|| format!("cannot list {}", directory.display()))?
+        {
+            children.push(entry.with_context(|| format!("cannot read {}", directory.display()))?);
+        }
+        children.sort_by_key(|entry| entry.file_name());
+        for entry in children {
+            let file_type = entry
+                .file_type()
+                .with_context(|| format!("cannot stat {}", entry.path().display()))?;
+            if !file_type.is_dir() {
+                continue;
+            }
+            let child_relative = relative.join(entry.file_name());
+            let path = entry.path();
+            walk(&path, &child_relative, metadata)?;
+            let key = format!("/{}", child_relative.to_string_lossy());
+            let mode = metadata
+                .get(&key)
+                .and_then(|options| options.mode)
+                .map(u32::from)
+                .unwrap_or(0o755);
+            set_mode(&path, mode)?;
+        }
+        Ok(())
+    }
+
+    walk(staging, Path::new(""), metadata)?;
+    let root_mode = metadata
+        .get("/")
+        .and_then(|options| options.mode)
+        .map(u32::from)
+        .unwrap_or(0o755);
+    set_mode(staging, root_mode)
 }
 
 fn file_metadata(path: &str, mode: u32, uid: u32, gid: u32) -> Option<(String, SetAttrOptions)> {

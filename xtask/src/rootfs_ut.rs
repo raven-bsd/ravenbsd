@@ -159,6 +159,51 @@ fn explicit_rootfs_metadata_is_written_to_the_ufs_image() {
 }
 
 #[test]
+fn implicit_staging_directories_ignore_a_restrictive_umask() {
+    let root = temp_root("umask-dirs");
+    let staging = root.join("staging");
+    // Simulate the directories created under the demo launcher's `umask 077`.
+    for path in [
+        staging.clone(),
+        staging.join("bin"),
+        staging.join("dev"),
+        staging.join("etc"),
+        staging.join("etc/services.d"),
+    ] {
+        fs::create_dir_all(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    write_tree_file(&staging.join("bin/tool"), b"tool\n", 0o755);
+    write_tree_file(&staging.join("dev/.keep"), b"keep\n", 0o644);
+    write_tree_file(
+        &staging.join("etc/services.d/a.toml"),
+        b"name = \"a\"\n",
+        0o644,
+    );
+    fs::create_dir_all(staging.join("tmp")).unwrap();
+    fs::set_permissions(staging.join("tmp"), fs::Permissions::from_mode(0o700)).unwrap();
+    let metadata = BTreeMap::from([(
+        "/tmp".to_string(),
+        SetAttrOptions {
+            mode: Some(0o1777),
+            uid: Some(0),
+            gid: Some(0),
+            mtime: None,
+        },
+    )]);
+    let image_path = root.join("root.ufs");
+    build_ufs_root_with_metadata(&staging, 4 * 1024 * 1024, &image_path, &metadata).unwrap();
+    let image = ufs_inject::Image::new(&image_path, 0, 0);
+    for path in ["/", "/bin", "/dev", "/etc", "/etc/services.d"] {
+        let stat = ufs_inject::stat(&image, path).unwrap();
+        assert_eq!(stat.mode & 0o7777, 0o755, "{path} mode");
+    }
+    let tmp = ufs_inject::stat(&image, "/tmp").unwrap();
+    assert_eq!(tmp.mode & 0o7777, 0o1777);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn tree_entries_are_parsed_with_the_generated_flag() {
     let root = temp_root("tree-parse");
     let spec_path = root.join("rootfs.toml");

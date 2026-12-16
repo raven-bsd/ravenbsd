@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Non-root console session qualification for the polish batch. Logging in as `raven` must
+# reach the shell prompt without the `/dev/urandom` PermissionDenied panic, and every
+# first-party tool and the root namespace must be accessible to the regular user.
+
+name = "polish-raven-shell"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 300
+boot_cmdline = "console=ttyS0 loglevel=info"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/x86_64/0.1.0-ufs-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = 'RavenBSD loader 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = 'RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = '^Welcome to RavenBSD 0\.1 x86_64$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|Permission denied|SegmentOutsideUserRange|bad ELF|Login incorrect'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 180
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = 'raven\$ '
+timeout_secs = 60
+
+[[step]]
+send = "echo raven-shell-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven-shell-ok$'
+timeout_secs = 30
+
+[[step]]
+send = "id -u\n"
+delay_ms = 100
+
+[[step]]
+wait = '^1000$'
+timeout_secs = 30
+
+[[step]]
+send = "head -c 1 /dev/urandom >/dev/null; echo urandom-open=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^urandom-open=0$'
+timeout_secs = 30
+
+[[step]]
+send = "grep '^raven:' /etc/passwd; echo passwd-readable=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven:x:1000:1000:raven:/home/raven:/bin/brush$'
+timeout_secs = 30
+
+[[step]]
+wait = '^passwd-readable=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/dtrace --help | grep '^Examples:'; echo dtrace-help=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Examples:$'
+timeout_secs = 30
+
+[[step]]
+wait = '^dtrace-help=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/which sh; echo which-found=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^/bin/sh$'
+timeout_secs = 30
+
+[[step]]
+wait = '^which-found=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/more --help | grep '^Options:'; echo more-help=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Options:$'
+timeout_secs = 30
+
+[[step]]
+wait = '^more-help=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/less --help | grep '^Usage: less'; echo less-help=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Usage: less \[file \.\.\.\]$'
+timeout_secs = 30
+
+[[step]]
+wait = '^less-help=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/doas --help | grep '^Usage: doas'; echo doas-help=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Usage: doas'
+timeout_secs = 30
+
+[[step]]
+wait = '^doas-help=0$'
+timeout_secs = 30
+
+[[step]]
+send = "exit\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 60
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 60
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
