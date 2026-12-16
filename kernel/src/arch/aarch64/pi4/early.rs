@@ -240,7 +240,8 @@ pub extern "C" fn pi4_early(dtb_phys: u64, bias: u64) -> ! {
     }
 
     // The image lies inside the RAM window mapped above; its HHDM alias needs no extra map.
-    let image_end = image_end_low;
+    // The flat image pads the appended initfs to the next page boundary for user mappings.
+    let image_end = align_up(image_end_low);
 
     // HHDM of the DTB, read from the firmware header before the MMU is on.
     let dtb_len = match read_be_u32_phys(dtb_phys.wrapping_add(4)) {

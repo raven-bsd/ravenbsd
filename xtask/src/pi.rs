@@ -27,6 +27,8 @@ use crate::repo::{self, Workspace};
 
 /// The Pi firmware loads the flat image at this physical address and enters its first byte.
 const PI_LOAD: u64 = 0x80000;
+/// Page alignment used before appending the initfs so user mappings are page-aligned.
+const KERNEL_PAGE_BYTES: usize = 4096;
 /// The DTB for the first Pi 4 board revision family.
 const DTB_NAME: &str = "bcm2711-rpi-4-b.dtb";
 /// Firmware files the boot partition needs, plus the DTB and the Broadcom licence.
@@ -178,9 +180,18 @@ fn build_kernel_elf(root: &Path, workspace: &Workspace) -> Result<Vec<u8>> {
     fs::read(&artifact).with_context(|| format!("cannot read {}", artifact.display()))
 }
 
-/// Flatten the ELF load segments at `0x80000` and append the initfs.
+/// Flatten the ELF load segments at `0x80000`, page-align, and append the initfs.
+///
+/// The initfs physical range is mapped into user address spaces page by page, so the handoff base
+/// must be page-aligned even when the ELF's last BSS segment ends mid-page.
 fn kernel8_image(elf: &[u8], initfs: &[u8]) -> Result<Vec<u8>> {
     let mut image = flatten_elf(elf)?;
+    let aligned = image
+        .len()
+        .checked_add(KERNEL_PAGE_BYTES - 1)
+        .map(|value| value & !(KERNEL_PAGE_BYTES - 1))
+        .ok_or_else(|| anyhow::anyhow!("kernel8 image length overflow"))?;
+    image.resize(aligned, 0);
     let total = image
         .len()
         .checked_add(initfs.len())

@@ -102,7 +102,7 @@ pub extern "C" fn pi4_main(dtb_phys: u64, bias: u64) -> ! {
         )
     };
     let image_start = image_start_low.wrapping_add(bias);
-    let image_end = image_end_low.wrapping_add(bias);
+    let image_end = image_end_low.wrapping_add(bias).wrapping_add(0xfff) & !0xfff;
     let kernel_lma = kernel_lma_symbol.wrapping_add(bias);
     let kernel_offset = KERNEL_BASE.wrapping_sub(kernel_lma);
     let (bootinfo_phys, map_phys, cmdline_phys) = match physical_addresses(kernel_offset) {

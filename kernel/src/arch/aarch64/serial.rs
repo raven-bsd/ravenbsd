@@ -186,15 +186,15 @@ pub fn write_bytes(bytes: &[u8]) {
 /// Direct polled Pi 4 PL011 checkpoint for board-side boot isolation.
 ///
 /// Deliberately bypasses the normal logger, formatting, locks and HDMI mirror: writes ASCII
-/// bytes straight to the PL011 registers through the HHDM mapping of `0xFE20_1000`.
+/// bytes straight to the active PL011 registers (the Pi 4 entry sets `0xFE20_1000`) so the same
+/// probe also remains runnable on QEMU `virt`.
 #[cfg(raven_pi4)]
 #[inline(never)]
 pub fn pi4_checkpoint(tag: &[u8]) {
-    const PI4_PL011: u64 = 0xFE20_1000;
     const PI4_DR: u64 = 0x00;
     const PI4_FR: u64 = 0x18;
     const PI4_TXFF: u32 = 1 << 5;
-    let base = HHDM_BASE.wrapping_add(PI4_PL011);
+    let base = BASE.load(Ordering::Acquire);
     let put = |byte: u8| {
         for _ in 0..100_000u32 {
             // SAFETY: the Pi 4 PL011 frame is mapped through the HHDM.
@@ -220,11 +220,10 @@ pub fn pi4_checkpoint(tag: &[u8]) {
 #[inline(never)]
 pub fn pi4_checkpoint_hex(tag: &[u8], value: u64) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    const PI4_PL011: u64 = 0xFE20_1000;
     const PI4_DR: u64 = 0x00;
     const PI4_FR: u64 = 0x18;
     const PI4_TXFF: u32 = 1 << 5;
-    let base = HHDM_BASE.wrapping_add(PI4_PL011);
+    let base = BASE.load(Ordering::Acquire);
     let put = |byte: u8| {
         for _ in 0..100_000u32 {
             // SAFETY: the Pi 4 PL011 frame is mapped through the HHDM.

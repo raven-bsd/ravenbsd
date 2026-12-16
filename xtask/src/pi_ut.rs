@@ -133,6 +133,16 @@ fn kernel8_appends_the_initfs() {
 }
 
 #[test]
+fn kernel8_page_aligns_before_appending_the_initfs() {
+    let mut elf = minimal_elf();
+    phdr(&mut elf, 120, 0x2000, PI_LOAD + 0x1000, 4, 0x1800);
+    let flat = kernel8_image(&elf, &[9, 9, 9]).expect("kernel8");
+    assert_eq!(flat.len(), 0x3000 + 3);
+    assert!(flat[0x2800..0x3000].iter().all(|byte| *byte == 0));
+    assert_eq!(&flat[0x3000..], &[9, 9, 9]);
+}
+
+#[test]
 fn flatten_rejects_a_non_aarch64_elf() {
     let mut elf = minimal_elf();
     write_u16(&mut elf, 18, 62);
