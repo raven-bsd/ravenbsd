@@ -346,6 +346,18 @@ fn interrupt_and_flush_are_visible_to_the_scheme_reader() {
 }
 
 #[test]
+fn flush_clears_a_latched_interrupt() {
+    let mut console = Multiplexer::new();
+    console.feed(b"ab\x03");
+    assert_eq!(console.flush(), 0);
+    assert!(!console.take_interrupt());
+    // A fresh read after the handoff stays idle instead of returning the old `-EINTR`.
+    assert_eq!(take(&mut console, 8), b"");
+    console.feed(b"root\n");
+    assert_eq!(take(&mut console, 8), b"root\n");
+}
+
+#[test]
 fn kbd_console_bytes_reach_the_console_reader() {
     // The `kbd:console` reader thread uses this same path: a scheme/mock source feeds the
     // multiplexer and the canonical line is what `tty:console` readers receive.

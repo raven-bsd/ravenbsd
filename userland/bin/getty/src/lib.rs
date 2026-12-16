@@ -102,12 +102,28 @@ pub struct Account {
     pub shell: String,
 }
 
+/// Result of reading one username line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineRead {
+    /// A complete canonical line without its terminator.
+    Line(String),
+    /// `Ctrl-C` discarded the pending input; the caller re-prompts without an error message.
+    Cancelled,
+}
+
 /// Console and spawn operations the loop needs.
 pub trait Session {
+    /// Prepare the console for a fresh `login:` prompt.
+    ///
+    /// The real session restores sane canonical/echo termios and drops any latched interrupt or
+    /// unread bytes from the previous login attempt. The default is a no-op for test sessions.
+    fn prepare_prompt(&mut self) -> Result<(), SessionError> {
+        Ok(())
+    }
     /// Write bytes to the console.
     fn write(&mut self, bytes: &[u8]) -> Result<(), SessionError>;
     /// Read one canonical line without its terminator.
-    fn read_line(&mut self) -> Result<String, SessionError>;
+    fn read_line(&mut self) -> Result<LineRead, SessionError>;
     /// Run `/bin/login` for `username` and return its exit status.
     fn run_login(&mut self, username: &str) -> Result<i32, SessionError>;
     /// Switch the session process to the authenticated account before spawning the shell.
@@ -169,11 +185,15 @@ pub fn run_session<S: Session + ?Sized>(
         return run_user(session, profile, user, &account, default_shell);
     }
     let username = loop {
+        if session.prepare_prompt().is_err() {
+            return 1;
+        }
         if session.write(PROMPT).is_err() {
             return 1;
         }
         let line = match session.read_line() {
-            Ok(line) => line,
+            Ok(LineRead::Line(line)) => line,
+            Ok(LineRead::Cancelled) => continue,
             Err(_) => return 1,
         };
         let Some(username) = normalize_username(&line) else {

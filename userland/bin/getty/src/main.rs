@@ -26,7 +26,7 @@ mod program {
         parse_root_passwd,
     };
     use raven_abi::types::{Handle, prot};
-    use raven_getty::{Account, Session, SessionError, prompt_drawn, run_session};
+    use raven_getty::{Account, LineRead, Session, SessionError, prompt_drawn, run_session};
     use raven_initfs::Initfs;
     use raven_proto_fs::{O_CREAT, O_TRUNC, O_WRONLY};
     use raven_rt::entry;
@@ -62,16 +62,27 @@ mod program {
     }
 
     impl Session for ConsoleSession {
+        fn prepare_prompt(&mut self) -> Result<(), SessionError> {
+            // Reassert the login terminal record and drop any latched interrupt/input from an
+            // aborted attempt before printing the next prompt.
+            let _ = self.console.reset_sane();
+            self.console.flush();
+            Ok(())
+        }
+
         fn write(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
             self.console.write(bytes).map_err(|_| SessionError)
         }
 
-        fn read_line(&mut self) -> Result<String, SessionError> {
+        fn read_line(&mut self) -> Result<LineRead, SessionError> {
             match self.console.read_line() {
-                Ok(line) => Ok(line),
-                // Ctrl-C discards the pending username and returns to the login prompt rather
-                // than ending getty and waiting for a service restart.
-                Err(raven_abi::errno::Errno::EINTR) => Ok(String::new()),
+                Ok(line) => Ok(LineRead::Line(line)),
+                // Ctrl-C discards the pending username and returns to the login prompt without
+                // treating the cancellation as a failed login attempt.
+                Err(raven_abi::errno::Errno::EINTR) => {
+                    self.console.flush();
+                    Ok(LineRead::Cancelled)
+                }
                 Err(_) => Err(SessionError),
             }
         }

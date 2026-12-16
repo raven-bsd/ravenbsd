@@ -199,10 +199,14 @@ impl Multiplexer {
         discarded
     }
 
-    /// Drop buffered input, returning the number of discarded bytes.
+    /// Drop buffered input and pending interrupts, returning the number of discarded bytes.
+    ///
+    /// A terminal flush is the handoff/cancel boundary: a `^C` latched for the old reader must
+    /// not immediately cancel the next process that reads the shared console.
     pub fn flush(&mut self) -> u32 {
         let pending = self.discipline.flush() + self.ready.len();
         self.ready.clear();
+        self.interrupt = false;
         self.eof = false;
         u32::try_from(pending).unwrap_or(u32::MAX)
     }

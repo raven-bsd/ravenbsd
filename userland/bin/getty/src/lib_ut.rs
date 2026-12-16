@@ -17,7 +17,7 @@ fn session_prompt_output_reaches_the_observed_controlling_terminal() {
 }
 
 struct MockSession {
-    lines: VecDeque<String>,
+    lines: VecDeque<Result<LineRead, SessionError>>,
     logins: VecDeque<Result<i32, SessionError>>,
     shell_status: Result<i32, SessionError>,
     console: Vec<u8>,
@@ -35,7 +35,10 @@ impl MockSession {
         shell_status: Result<i32, SessionError>,
     ) -> Self {
         Self {
-            lines: lines.iter().map(|line| String::from(*line)).collect(),
+            lines: lines
+                .iter()
+                .map(|line| Ok(LineRead::Line(String::from(*line))))
+                .collect(),
             logins: logins.iter().copied().collect(),
             shell_status,
             console: Vec::new(),
@@ -84,8 +87,8 @@ impl Session for MockSession {
         Ok(())
     }
 
-    fn read_line(&mut self) -> Result<String, SessionError> {
-        self.lines.pop_front().ok_or(SessionError)
+    fn read_line(&mut self) -> Result<LineRead, SessionError> {
+        self.lines.pop_front().unwrap_or(Err(SessionError))
     }
 
     fn run_login(&mut self, username: &str) -> Result<i32, SessionError> {
@@ -156,6 +159,19 @@ fn a_wrong_password_re_prompts_and_only_a_success_starts_the_shell() {
             shell: String::from("/bin/brush"),
         }]
     );
+}
+
+#[test]
+fn a_cancelled_username_re_prompts_without_login_incorrect() {
+    let mut session = MockSession::new(&["root"], &[Ok(0)], Ok(0));
+    session.lines.push_front(Ok(LineRead::Cancelled));
+    let status = run_session(&mut session, &profile(), "/bin/brush", None);
+
+    assert_eq!(status, 0);
+    assert_eq!(session.login_users, ["root"]);
+    assert!(!session.text().contains("Login incorrect"));
+    assert_eq!(session.text().matches("login: ").count(), 2);
+    assert!(session.shell.is_some());
 }
 
 #[test]

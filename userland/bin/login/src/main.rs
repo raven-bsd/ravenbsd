@@ -44,7 +44,9 @@ mod program {
                 let _ = console.set_echo(true);
                 let _ = console.write(b"\n");
                 // Ctrl-C/EOF aborts this attempt and returns to getty's login prompt; other
-                // read failures take the same clean retry path instead of hanging.
+                // read failures take the same clean retry path instead of hanging. Drop any
+                // remaining input/interrupt before getty re-arms its prompt.
+                console.flush();
                 let _ = error;
                 return login::LOGIN_RETRY;
             }

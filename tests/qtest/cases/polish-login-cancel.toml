@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Ctrl-C at the username and password prompts must cancel the current line, restore the
+# prompt promptly and never leave the console stuck or report a forged login failure.
+
+name = "polish-login-cancel"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 240
+boot_cmdline = "console=ttyS0 loglevel=info"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/x86_64/0.1.0-ufs-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = 'RavenBSD loader 0\.1 \(x86_64\)'
+
+[[expect]]
+regex = 'RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|Login incorrect|SegmentOutsideUserRange|bad ELF'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 180
+
+[[step]]
+send = "abc\u0003"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^login: $'
+timeout_secs = 5
+
+[[step]]
+send = "xyz\u0003\u0003"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^login: $'
+timeout_secs = 5
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "wrong\u0003\u0003"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^login: $'
+timeout_secs = 5
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = 'raven\$ '
+timeout_secs = 60
+
+[[step]]
+send = "echo cancel-recover-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^cancel-recover-ok$'
+timeout_secs = 30
+
+[[step]]
+send = "exit\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 60
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^Password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 60
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
