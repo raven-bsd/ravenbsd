@@ -1532,6 +1532,7 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     }
     let mut added_directories = BTreeSet::new();
     let mut added_directory_metadata: BTreeMap<String, (u16, u32, u32)> = BTreeMap::new();
+    let mut touched_parents = BTreeSet::new();
     let mut directory_additions: Vec<_> = root_dir_additions.iter().collect();
     directory_additions.sort_by_key(|(path, _)| path.matches('/').count());
     for (path, directory) in directory_additions {
@@ -1564,6 +1565,12 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             },
         )
         .map_err(anyhow::Error::msg)?;
+        if before
+            .get(parent)
+            .is_some_and(|record| record.kind == "directory")
+        {
+            touched_parents.insert(parent.to_string());
+        }
         added_directories.insert(path.clone());
         added_directory_metadata.insert(path.clone(), (mode, directory.uid, directory.gid));
     }
@@ -1619,8 +1626,35 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             ufs_inject::cat(&candidate, path).map_err(anyhow::Error::msg)? == bytes,
             "{path}: added root file UFS readback mismatch"
         );
+        if before
+            .get(parent)
+            .is_some_and(|record| record.kind == "directory")
+        {
+            touched_parents.insert(parent.to_string());
+        }
         added_files.insert(path.clone());
         added_file_metadata.insert(path.clone(), (mode, file.uid, file.gid, digest(&bytes)));
+    }
+    let parent_mtime_updates: Vec<(String, ufs_inject::SetAttrOptions)> = touched_parents
+        .into_iter()
+        .filter_map(|path| {
+            let record = before.get(&path)?;
+            Some((
+                path,
+                ufs_inject::SetAttrOptions {
+                    mode: None,
+                    uid: None,
+                    gid: None,
+                    mtime: Some(ufs_inject::Timespec {
+                        sec: record.mtime_sec,
+                        nsec: record.mtime_nsec,
+                    }),
+                },
+            ))
+        })
+        .collect();
+    if !parent_mtime_updates.is_empty() {
+        ufs_inject::setattr_many(&candidate, &parent_mtime_updates).map_err(anyhow::Error::msg)?;
     }
     let mut replacements = BTreeMap::new();
     let mut initfs_modes = BTreeMap::new();
