@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::build::Arch;
 use crate::profiles::Profile;
@@ -136,6 +136,54 @@ pub(crate) fn addon_inputs(root: &Path, addon: &str, arch: &str) -> Vec<PathBuf>
             .join("sysroot/usr/lib/libc.a"),
     );
     inputs
+}
+
+/// Stage the host CA trust bundle when a profile installs the TLS trust store.
+///
+/// The bundle is never committed; the helper validates the host PEM, rejects an empty or
+/// private-key bundle and writes `build/tls/certs/ca-bundle.pem`. The image then stages that
+/// generated file like any other profile data file.
+pub(crate) fn ensure_tls_ca_bundle(root: &Path, profile: &Profile) -> Result<()> {
+    let requested = profile
+        .initfs
+        .files
+        .iter()
+        .any(|file| file.src == "build/tls/certs/ca-bundle.pem");
+    if !requested {
+        return Ok(());
+    }
+    let script = root.join("addons/tls/certs/update-bundle.sh");
+    if !script.is_file() {
+        bail!(
+            "profile stages build/tls/certs/ca-bundle.pem but {} is missing",
+            script.display()
+        );
+    }
+    let status = std::process::Command::new("sh")
+        .arg(&script)
+        .arg("--stage")
+        .current_dir(root)
+        .status()
+        .with_context(|| format!("cannot run {}", script.display()))?;
+    if !status.success() {
+        bail!("TLS CA bundle staging failed ({status})");
+    }
+    let staged = root.join("build/tls/certs/ca-bundle.pem");
+    let data = fs::read(&staged)
+        .with_context(|| format!("cannot read staged CA bundle {}", staged.display()))?;
+    if !data
+        .windows(b"-----BEGIN CERTIFICATE-----".len())
+        .any(|window| window == b"-----BEGIN CERTIFICATE-----")
+    {
+        bail!("staged TLS CA bundle has no PEM certificate");
+    }
+    if data
+        .windows(b"PRIVATE KEY-----".len())
+        .any(|window| window == b"PRIVATE KEY-----")
+    {
+        bail!("staged TLS CA bundle contains a private key");
+    }
+    Ok(())
 }
 
 /// Refuse an image whose staged addon binaries are older than their inputs.

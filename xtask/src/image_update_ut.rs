@@ -49,6 +49,25 @@ fn shared_dependencies_expand_to_every_installed_consumer() {
 }
 
 #[test]
+fn lockfile_changes_only_mark_the_workspace_consumer_for_workspace_dependency_edges() {
+    let old = "version = 4\n\n[[package]]\nname = \"net\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n";
+    let new = "version = 4\n\n[[package]]\nname = \"net\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\ndependencies = [\n \"net\",\n]\n";
+    let workspace = BTreeSet::from(["net".to_string(), "tool".to_string()]);
+    assert_eq!(
+        lockfile_changed_packages(old, new, &workspace),
+        BTreeSet::from(["tool".to_string()])
+    );
+    let external =
+        "version = 4\n\n[[package]]\nname = \"ext\"\nversion = \"1.0.0\"\nchecksum = \"a\"\n";
+    let external_new =
+        "version = 4\n\n[[package]]\nname = \"ext\"\nversion = \"1.0.0\"\nchecksum = \"b\"\n";
+    assert_eq!(
+        lockfile_changed_packages(external, external_new, &workspace),
+        workspace
+    );
+}
+
+#[test]
 fn initfs_update_preserves_every_untouched_entry_and_metadata() {
     let mut builder = raven_initfs::InitfsBuilder::new().with_image_epoch(12345);
     builder
@@ -208,6 +227,26 @@ fn root_layout_guards_separate_metadata_files_from_structural_changes() {
     let mut larger = spec.clone();
     larger.size += 4096;
     assert!(!root_spec_layout_matches(&spec, &larger));
+
+    let mut features_changed = profile.clone();
+    let program = features_changed
+        .initfs
+        .programs
+        .iter_mut()
+        .find(|program| program.path == "/bin/curl")
+        .unwrap();
+    program.features = vec!["other".into()];
+    assert!(
+        profile_layout_matches(&profile, &features_changed),
+        "feature changes are eligible for incremental rebuilds"
+    );
+    let mut changed_features = BTreeSet::new();
+    changed_program_features(&profile, &features_changed, &mut changed_features);
+    assert!(changed_features.contains("curl"));
+
+    let mut moved = profile.clone();
+    moved.initfs.programs[1].path = "/bin/moved".into();
+    assert!(!profile_layout_matches(&profile, &moved));
 }
 
 #[test]

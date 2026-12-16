@@ -32,6 +32,22 @@ gid = 1000
 path = "/tmp"
 mode = 0o1777
 
+[[directories]]
+path = "/addons"
+mode = 0o755
+
+[[directories]]
+path = "/addons/etc"
+mode = 0o755
+
+[[directories]]
+path = "/addons/etc/ssl"
+mode = 0o755
+
+[[directories]]
+path = "/addons/etc/ssl/certs"
+mode = 0o755
+
 [[files]]
 src = "profiles/qemu-ufs.d/mounts"
 path = "/etc/mounts"

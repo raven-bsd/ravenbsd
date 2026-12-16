@@ -188,6 +188,39 @@ pub(crate) fn rustflags_string(
     rustflags_for(component, arch, root, user_linker, dynamic).join(" ")
 }
 
+/// Extra link flags for a dynamic user program built with the verified TLS add-on.
+///
+/// The TLS tools run from the UFS root, where the OpenSSL shared libraries are already staged
+/// at `/lib` by the SSH fragment. The C runtime startup object supplies `_start` and calls the
+/// program's `main`; `--no-as-needed` is already part of the dynamic user recipe so both shared
+/// libraries are recorded as dependencies.
+pub(crate) fn tls_link_flags(arch: Arch, root: &Path) -> Vec<String> {
+    let mut flags = vec!["-C".to_string(), "target-feature=-crt-static".to_string()];
+    for arg in [
+        format!(
+            "link-arg={}",
+            root.join("build")
+                .join(arch.as_str())
+                .join("Scrt1.o")
+                .display()
+        ),
+        format!(
+            "link-arg=-L{}",
+            root.join("build")
+                .join("tls")
+                .join(arch.as_str())
+                .join("lib")
+                .display()
+        ),
+        "link-arg=-lssl".to_string(),
+        "link-arg=-lcrypto".to_string(),
+    ] {
+        flags.push("-C".to_string());
+        flags.push(arg);
+    }
+    flags
+}
+
 /// A non-default code model for a component/target (CONTRACTS C2), if the target uses one.
 ///
 /// Only user programs on x86-64 override the target's default code model today. Such a target
@@ -475,7 +508,41 @@ pub(crate) fn run(
     selected: &[String],
     dynamic: bool,
 ) -> Result<u8> {
-    let packages = select_packages(workspace, component, selected)?;
+    let selected: Vec<(String, Vec<String>)> = selected
+        .iter()
+        .map(|package| (package.clone(), Vec::new()))
+        .collect();
+    run_with_features(workspace, component, arch, release, &selected, dynamic)
+}
+
+/// Build selected packages with optional per-package Cargo features.
+///
+/// The TLS feature also links the OpenSSL add-on shared libraries and uses the C runtime
+/// startup object because those tools enter through `main` rather than `raven-rt`.
+pub(crate) fn run_with_features(
+    workspace: &Workspace,
+    component: Component,
+    arch: Arch,
+    release: bool,
+    selected: &[(String, Vec<String>)],
+    dynamic: bool,
+) -> Result<u8> {
+    let selected_names: Vec<String> = selected
+        .iter()
+        .map(|(package, _)| package.clone())
+        .collect();
+    let packages = select_packages(workspace, component, &selected_names)?;
+    let any_tls = selected
+        .iter()
+        .any(|(_, features)| features.iter().any(|feature| feature == "tls"));
+    if any_tls {
+        if component != Component::User {
+            bail!("TLS features are supported only for user programs");
+        }
+        if !dynamic {
+            bail!("TLS features require a dynamic userland profile");
+        }
+    }
     let target = target_for(component, arch)?;
     let target_dir = workspace.root.join("build/cargo").join(format!(
         "{}-{}",
@@ -491,7 +558,11 @@ pub(crate) fn run(
     } else {
         linker.is_file().then_some(linker)
     };
-    let flags = rustflags_string(component, arch, &workspace.root, linker.as_deref(), dynamic);
+    let mut flags = rustflags_for(component, arch, &workspace.root, linker.as_deref(), dynamic);
+    if any_tls {
+        flags.extend(tls_link_flags(arch, &workspace.root));
+    }
+    let flags = flags.join(" ");
     let head = crate::repo::head_info(&workspace.root)?;
 
     let mut args = vec!["build".to_string()];
@@ -501,6 +572,18 @@ pub(crate) fn run(
     for package in &packages {
         args.push("-p".to_string());
         args.push(package.clone());
+    }
+    let feature_specs: Vec<String> = selected
+        .iter()
+        .flat_map(|(package, features)| {
+            features
+                .iter()
+                .map(move |feature| format!("{package}/{feature}"))
+        })
+        .collect();
+    if !feature_specs.is_empty() {
+        args.push("--features".to_string());
+        args.push(feature_specs.join(","));
     }
     args.extend(["--target".to_string(), target.to_string()]);
     args.extend(["--target-dir".to_string(), target_dir.display().to_string()]);

@@ -12,6 +12,7 @@ fn profile(files: &[(&str, &str)]) -> Profile {
         name: "test".to_string(),
         initfs: InitfsSpec {
             programs: Vec::new(),
+            program_overrides: Vec::new(),
             file_overrides: Vec::new(),
             files: files
                 .iter()
@@ -41,6 +42,7 @@ fn program(package: &str, path: &str) -> Program {
         package: package.to_string(),
         path: path.to_string(),
         mode: 0o755,
+        features: Vec::new(),
     }
 }
 
@@ -557,6 +559,7 @@ fn the_initfs_packer_carries_each_program_mode() {
             package: "raven-init".to_string(),
             path: "/init".to_string(),
             mode: 0o755,
+            features: Vec::new(),
         },
         b"init",
     )
@@ -567,6 +570,7 @@ fn the_initfs_packer_carries_each_program_mode() {
             package: "su".to_string(),
             path: "/bin/su".to_string(),
             mode: 0o4755,
+            features: Vec::new(),
         },
         b"su",
     )

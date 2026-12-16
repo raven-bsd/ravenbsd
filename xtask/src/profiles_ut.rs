@@ -105,6 +105,88 @@ fn file_override_replaces_inherited_bytes_and_mode_without_duplicating_the_path(
 }
 
 #[test]
+fn program_override_enables_features_without_duplicating_the_path() {
+    let tree = Tree::new();
+    tree.profile("base", BASE);
+    tree.write(
+        "profiles/base.d/10-fetch.toml",
+        "[[initfs.programs]]\npackage = \"curl\"\npath = \"/bin/curl\"\n",
+    );
+    tree.profile("child", "name = \"child\"\nextends = \"base\"\n[boot]\ncmdline = \"console=ttyS0\"\nlog_level = \"info\"\n");
+    tree.write(
+        "profiles/child.d/20-tls.toml",
+        "[[initfs.program_overrides]]\npackage = \"curl\"\npath = \"/bin/curl\"\nfeatures = [\"tls\"]\n",
+    );
+    let child = Profile::load(&tree.root, "child").unwrap();
+    let programs: Vec<_> = child
+        .initfs
+        .programs
+        .iter()
+        .filter(|program| program.path == "/bin/curl")
+        .collect();
+    assert_eq!(programs.len(), 1);
+    assert_eq!(programs[0].features, ["tls"]);
+    assert!(child.initfs.program_overrides.is_empty());
+    assert!(
+        Profile::load(&tree.root, "base").unwrap().initfs.programs[1]
+            .features
+            .is_empty()
+    );
+}
+
+#[test]
+fn program_overrides_reject_missing_or_file_targets() {
+    for (target, setup) in [
+        ("/missing", ""),
+        (
+            "/etc/a",
+            "[[initfs.files]]\nsrc = \"etc/a\"\npath = \"/etc/a\"\n",
+        ),
+    ] {
+        let tree = Tree::new();
+        tree.profile("base", BASE);
+        tree.write("etc/a", "a");
+        tree.write(
+            "profiles/base.d/20-bad.toml",
+            &format!(
+                "{setup}[[initfs.program_overrides]]\npackage = \"curl\"\npath = \"{target}\"\n"
+            ),
+        );
+        let error = Profile::load(&tree.root, "base").unwrap_err().to_string();
+        assert!(
+            error.contains("cannot override unstaged program"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn ufs_profile_enables_verified_fetch_tools_and_ca_bundle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profile = Profile::load_relaxed(root, "0.1.0-ufs").unwrap();
+    for path in ["/bin/curl", "/bin/wget"] {
+        let program = profile
+            .initfs
+            .programs
+            .iter()
+            .find(|program| program.path == path)
+            .unwrap();
+        assert!(
+            program.features.iter().any(|feature| feature == "tls"),
+            "{path}"
+        );
+    }
+    let bundle = profile
+        .initfs
+        .files
+        .iter()
+        .find(|file| file.path == "/addons/etc/ssl/certs/ca-bundle.pem")
+        .expect("CA bundle staged");
+    assert_eq!(bundle.src, "build/tls/certs/ca-bundle.pem");
+    assert!(bundle.generated);
+}
+
+#[test]
 fn file_overrides_cannot_create_paths_or_replace_programs() {
     for path in ["/missing", "/init"] {
         let tree = Tree::new();

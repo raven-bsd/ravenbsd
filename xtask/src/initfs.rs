@@ -48,23 +48,38 @@ pub(crate) fn build_profile_programs(
     profile: &Profile,
     release: bool,
 ) -> Result<()> {
-    for dynamic in [false, true] {
-        let packages: Vec<String> = profile
-            .initfs
-            .programs
-            .iter()
-            .filter(|program| (profile.initfs.dynamic && !program_is_static(program)) == dynamic)
-            .map(|program| program.package.clone())
-            .collect();
-        if packages.is_empty() {
-            continue;
+    let mut groups: std::collections::BTreeMap<
+        (bool, Vec<String>),
+        std::collections::BTreeSet<String>,
+    > = std::collections::BTreeMap::new();
+    for program in &profile.initfs.programs {
+        let dynamic = profile.initfs.dynamic && !program_is_static(program);
+        let mut features = program.features.clone();
+        features.sort();
+        features.dedup();
+        if features.iter().any(|feature| feature == "tls") && !dynamic {
+            bail!(
+                "profile `{}` program `{}` requests TLS in a static userland; TLS requires dynamic linkage",
+                profile.name,
+                program.path
+            );
         }
-        let code = build::run(
+        groups
+            .entry((dynamic, features))
+            .or_default()
+            .insert(program.package.clone());
+    }
+    for ((dynamic, features), packages) in groups {
+        let selected: Vec<(String, Vec<String>)> = packages
+            .into_iter()
+            .map(|package| (package, features.clone()))
+            .collect();
+        let code = build::run_with_features(
             workspace,
             Component::User,
             arch,
             release,
-            &packages,
+            &selected,
             dynamic,
         )?;
         if code != 0 {
@@ -391,6 +406,7 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     if !plan.uutils.is_empty() {
         ensure_uutils(root, arch, profile)?;
     }
+    crate::addons::ensure_tls_ca_bundle(root, profile)?;
     ensure_fixtures(root, arch, profile)?;
     crate::release_fixtures::build(root, arch, profile)?;
     if profile.initfs.dynamic

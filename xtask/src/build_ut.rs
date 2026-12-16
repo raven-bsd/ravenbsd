@@ -187,6 +187,24 @@ fn static_user_rustflags_leave_the_float_plugin_lazy() {
 }
 
 #[test]
+fn dynamic_tls_programs_link_the_addon_and_c_startup() {
+    let flags = tls_link_flags(Arch::X86_64, Path::new("/r"));
+    assert!(
+        flags
+            .windows(2)
+            .any(|pair| pair == ["-C", "target-feature=-crt-static"])
+    );
+    for arg in [
+        "link-arg=/r/build/x86_64/Scrt1.o",
+        "link-arg=-L/r/build/tls/x86_64/lib",
+        "link-arg=-lssl",
+        "link-arg=-lcrypto",
+    ] {
+        assert!(flags.iter().any(|flag| flag == arg), "missing {arg}");
+    }
+}
+
+#[test]
 fn loader_rustflags_only_remap() {
     let flags = rustflags_for(
         Component::Loader,

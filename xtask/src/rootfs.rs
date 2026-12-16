@@ -353,6 +353,8 @@ pub fn build_for_profile(
     }
     validate_directories(&spec_path, &seen, &spec.directories)?;
     validate_tree_paths(&spec_path, &seen, &spec.trees)?;
+    let root_profile = Profile::load_relaxed(root, profile)?;
+    crate::addons::ensure_tls_ca_bundle(root, &root_profile)?;
     let workspace = Workspace::load(root)?;
     let packages: Vec<String> = spec
         .programs
@@ -422,6 +424,7 @@ pub(crate) fn build_sd_root(
     let workspace = Workspace::load(root)?;
 
     crate::initfs::build_profile_programs(&workspace, arch, &profile, release)?;
+    crate::addons::ensure_tls_ca_bundle(root, &profile)?;
 
     let mut seen = BTreeSet::new();
     for program in &profile.initfs.programs {

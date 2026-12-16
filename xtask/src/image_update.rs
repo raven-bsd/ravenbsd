@@ -231,11 +231,50 @@ fn plan_root_directories(spec: &crate::rootfs::RootSpec) -> BTreeMap<String, Pla
 }
 
 fn profile_layout_matches(old: &Profile, new: &Profile) -> bool {
-    old.initfs.programs == new.initfs.programs
+    if old.initfs.programs.len() != new.initfs.programs.len() {
+        return false;
+    }
+    let old_layout: BTreeMap<_, _> = old
+        .initfs
+        .programs
+        .iter()
+        .map(|program| {
+            (
+                program.path.as_str(),
+                (program.package.as_str(), program.mode & 0o7777),
+            )
+        })
+        .collect();
+    let new_layout: BTreeMap<_, _> = new
+        .initfs
+        .programs
+        .iter()
+        .map(|program| {
+            (
+                program.path.as_str(),
+                (program.package.as_str(), program.mode & 0o7777),
+            )
+        })
+        .collect();
+    old_layout == new_layout
         && old.initfs.release == new.initfs.release
         && old.initfs.dynamic == new.initfs.dynamic
         && old.image == new.image
         && old.boot == new.boot
+}
+
+fn changed_program_features(old: &Profile, new: &Profile, changed: &mut BTreeSet<String>) {
+    for program in &new.initfs.programs {
+        if let Some(previous) = old
+            .initfs
+            .programs
+            .iter()
+            .find(|candidate| candidate.path == program.path)
+            && previous.features != program.features
+        {
+            changed.insert(program.package.clone());
+        }
+    }
 }
 
 fn root_spec_layout_matches(old: &crate::rootfs::RootSpec, new: &crate::rootfs::RootSpec) -> bool {
@@ -259,6 +298,74 @@ fn catalog_source_paths(
         }
     }
     sources
+}
+
+#[derive(Deserialize)]
+struct Lockfile {
+    package: Vec<LockPackage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+struct LockPackage {
+    name: String,
+    version: String,
+    #[serde(default)]
+    checksum: Option<String>,
+    #[serde(default)]
+    dependencies: Vec<String>,
+}
+
+/// Classify a Cargo.lock change by the workspace packages whose resolved lock entries changed.
+///
+/// A workspace-only dependency edge change (for example a new path dependency) changes only the
+/// consumer's entry; external package version/checksum changes stay conservative and return all
+/// workspace package names. Parse errors also fall back to all packages.
+fn lockfile_changed_packages(
+    old: &str,
+    new: &str,
+    workspace_packages: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let all = || workspace_packages.clone();
+    let (Ok(old), Ok(new)) = (
+        toml::from_str::<Lockfile>(old),
+        toml::from_str::<Lockfile>(new),
+    ) else {
+        return all();
+    };
+    let map = |lock: Lockfile| {
+        let mut entries: BTreeMap<(String, String), LockPackage> = BTreeMap::new();
+        for package in lock.package {
+            entries.insert((package.name.clone(), package.version.clone()), package);
+        }
+        entries
+    };
+    let old = map(old);
+    let new = map(new);
+    for key in old.keys().chain(new.keys()) {
+        if workspace_packages.contains(&key.0) {
+            continue;
+        }
+        if old.get(key) != new.get(key) {
+            return all();
+        }
+    }
+    let mut changed = BTreeSet::new();
+    for package in workspace_packages {
+        let old_entries: Vec<_> = old
+            .iter()
+            .filter(|((name, _), _)| name == package)
+            .map(|(_, entry)| entry)
+            .collect();
+        let new_entries: Vec<_> = new
+            .iter()
+            .filter(|((name, _), _)| name == package)
+            .map(|(_, entry)| entry)
+            .collect();
+        if old_entries != new_entries {
+            changed.insert(package.clone());
+        }
+    }
+    changed
 }
 
 #[derive(Deserialize)]
@@ -871,7 +978,18 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     let mut inactive_profile_changed = BTreeSet::new();
     for path in changed.lines() {
         if path == "Cargo.lock" {
-            changed_packages.extend(workspace.packages.iter().map(|p| p.name.clone()));
+            let old_lock = git_bytes(&root, &["show", &format!("{previous}:Cargo.lock")])?;
+            let new_lock = fs::read(root.join("Cargo.lock"))?;
+            let workspace_names: BTreeSet<String> = workspace
+                .packages
+                .iter()
+                .map(|package| package.name.clone())
+                .collect();
+            changed_packages.extend(lockfile_changed_packages(
+                std::str::from_utf8(&old_lock).unwrap_or(""),
+                std::str::from_utf8(&new_lock).unwrap_or(""),
+                &workspace_names,
+            ));
         } else if let Some(package) = workspace
             .packages
             .iter()
@@ -952,6 +1070,12 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     let new_boot_files = plan_boot_files(&boot);
     let old_root_dirs = plan_root_directories(&old_spec);
     let new_root_dirs = plan_root_directories(&new_spec);
+    let mut feature_changed_packages = BTreeSet::new();
+    changed_program_features(&old_profile, &profile, &mut feature_changed_packages);
+    changed_program_features(&old_boot, &boot, &mut feature_changed_packages);
+    let libc_runtime_changed = changed.lines().any(|path| path.starts_with("libc/"))
+        || (changed.lines().any(|path| path == "Cargo.lock")
+            && changed_packages.contains("raven-libc"));
     for path in old_root_files.keys() {
         ensure!(
             new_root_files.contains_key(path),
@@ -971,9 +1095,11 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         );
     }
     let mut root_file_updates: BTreeMap<String, (PlannedFile, bool, bool)> = BTreeMap::new();
+    let mut root_file_additions: BTreeMap<String, PlannedFile> = BTreeMap::new();
     for (path, new) in &new_root_files {
         let Some(old) = old_root_files.get(path) else {
-            bail!("{path}: new root file requires full build");
+            root_file_additions.insert(path.clone(), new.clone());
+            continue;
         };
         let content_candidate = old.src != new.src
             || active_source_changed.contains(&new.src)
@@ -988,9 +1114,16 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         }
     }
     let mut root_dir_updates: BTreeMap<String, PlannedDirectory> = BTreeMap::new();
+    let mut root_dir_additions: BTreeMap<String, PlannedDirectory> = BTreeMap::new();
     for (path, new) in &new_root_dirs {
-        if old_root_dirs.get(path) != Some(new) {
-            root_dir_updates.insert(path.clone(), *new);
+        match old_root_dirs.get(path) {
+            None => {
+                root_dir_additions.insert(path.clone(), *new);
+            }
+            Some(old) if old != new => {
+                root_dir_updates.insert(path.clone(), *new);
+            }
+            Some(_) => {}
         }
     }
     let mut boot_file_updates: BTreeMap<String, (PlannedFile, bool)> = BTreeMap::new();
@@ -1010,18 +1143,23 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             }
         }
     }
-    let configured_changes = !active_config_changed.is_empty() || !active_source_changed.is_empty();
+    let configured_changes = !active_config_changed.is_empty()
+        || !active_source_changed.is_empty()
+        || !root_file_additions.is_empty()
+        || !root_dir_additions.is_empty()
+        || !root_file_updates.is_empty()
+        || !root_dir_updates.is_empty();
     let expected_root_size = crate::rootfs::incremental_root_size(&root, profile_name)?;
     let mut selected = profile.clone();
     selected
         .initfs
         .programs
-        .retain(|p| affected.contains(&p.package));
+        .retain(|p| affected.contains(&p.package) || feature_changed_packages.contains(&p.package));
     let mut selected_boot = boot.clone();
     selected_boot
         .initfs
         .programs
-        .retain(|p| affected.contains(&p.package));
+        .retain(|p| affected.contains(&p.package) || feature_changed_packages.contains(&p.package));
     let packages: BTreeSet<_> = selected
         .initfs
         .programs
@@ -1043,6 +1181,19 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         },
         packages.into_iter().collect::<Vec<_>>().join(",")
     );
+    if !feature_changed_packages.is_empty() {
+        println!(
+            "features={}",
+            feature_changed_packages
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
+    if libc_runtime_changed {
+        println!("dynamic_runtime=changed");
+    }
     if plan {
         return Ok(());
     }
@@ -1055,6 +1206,7 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             || !selected_boot.initfs.programs.is_empty()
             || kernel_changed
             || loader_changed
+            || libc_runtime_changed
             || configured_changes,
         "no installed artifacts affected"
     );
@@ -1094,6 +1246,8 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         profile.image.release && boot.initfs.release,
         "image-update requires release profiles; full build required"
     );
+    crate::addons::ensure_tls_ca_bundle(&root, &profile)?;
+    crate::addons::ensure_tls_ca_bundle(&root, &boot)?;
     let mut boot_files = BTreeMap::new();
     if kernel_changed {
         let code = build::run(&workspace, Component::Kernel, arch, true, &[], false)?;
@@ -1110,8 +1264,40 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         build::verify_artifact_profile(&loader, true)?;
         boot_files.insert("/EFI/BOOT/BOOTX64.EFI".into(), fs::read(loader)?);
     }
+    let mut runtime_sources: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut runtime_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    if libc_runtime_changed {
+        let out = root.join("build").join(arch.as_str());
+        let args = vec![
+            "--arch".to_string(),
+            arch.as_str().to_string(),
+            "--out".to_string(),
+            out.display().to_string(),
+        ];
+        ensure!(
+            crate::libc_pack::run(&root, &args)? == 0,
+            "libc-pack failed for incremental dynamic runtime"
+        );
+        ensure!(
+            crate::libc_link::run(&root, &args)? == 0,
+            "libc-link failed for incremental dynamic runtime"
+        );
+        for (path, name) in [
+            ("/lib/libc.so.1", "libc.so.1"),
+            ("/libexec/ld-elf.so.1", "ld-elf.so.1"),
+        ] {
+            let host = out.join(name);
+            ensure!(
+                host.is_file(),
+                "incremental dynamic runtime {name} was not staged"
+            );
+            let bytes = fs::read(&host)?;
+            runtime_sources.insert(path.to_string(), host);
+            runtime_files.insert(path.to_string(), bytes);
+        }
+    }
     // Existing build policy, including /init's static linkage; never run initfs/root mkfs or
-    // prerequisite builders here. Missing generated dependencies are explicit build failures.
+    // full prerequisite builders here. The dynamic runtime is patched only when libc changes.
     crate::initfs::build_profile_programs(&workspace, arch, &selected, true)?;
     crate::initfs::build_profile_programs(&workspace, arch, &selected_boot, true)?;
     let build_seconds = started.elapsed().as_secs_f64();
@@ -1165,6 +1351,50 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         let mut expected = old.clone();
         expected.sha256 = digest(&bytes);
         expected_root.insert(program.path.clone(), expected);
+    }
+    let mut runtime_changes = BTreeSet::new();
+    for (path, bytes) in &runtime_files {
+        let old = before
+            .get(path)
+            .with_context(|| format!("{path}: dynamic runtime absent from base"))?;
+        ensure!(
+            old.kind == "file",
+            "{path}: dynamic runtime entry is not a file"
+        );
+        if digest(bytes) == old.sha256 {
+            continue;
+        }
+        let source = runtime_sources
+            .get(path)
+            .with_context(|| format!("{path}: dynamic runtime source missing"))?;
+        let report = ufs_inject::put(
+            &candidate,
+            source,
+            path,
+            &ufs_inject::PutOptions {
+                mode: Some(old.mode),
+                uid: Some(old.uid),
+                gid: Some(old.gid),
+                mtime: Some(ufs_inject::Timespec {
+                    sec: old.mtime_sec,
+                    nsec: old.mtime_nsec,
+                }),
+                parents: false,
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        ensure!(
+            report.replaced && report.report.clean_after,
+            "{path}: dynamic runtime replacement/check failed"
+        );
+        ensure!(
+            ufs_inject::cat(&candidate, path).map_err(anyhow::Error::msg)? == *bytes,
+            "{path}: dynamic runtime UFS readback mismatch"
+        );
+        let mut expected = old.clone();
+        expected.sha256 = digest(bytes);
+        expected_root.insert(path.clone(), expected);
+        runtime_changes.insert(path.clone());
     }
     let mut metadata_updates: Vec<(String, ufs_inject::SetAttrOptions)> = Vec::new();
     for (path, (new, content_candidate, metadata_changed)) in &root_file_updates {
@@ -1276,9 +1506,104 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     if !metadata_updates.is_empty() {
         ufs_inject::setattr_many(&candidate, &metadata_updates).map_err(anyhow::Error::msg)?;
     }
+    let mut added_directories = BTreeSet::new();
+    let mut added_directory_metadata: BTreeMap<String, (u16, u32, u32)> = BTreeMap::new();
+    let mut directory_additions: Vec<_> = root_dir_additions.iter().collect();
+    directory_additions.sort_by_key(|(path, _)| path.matches('/').count());
+    for (path, directory) in directory_additions {
+        ensure!(
+            !before.contains_key(path),
+            "{path}: added directory already exists in base; full build required"
+        );
+        let parent = path
+            .rsplit_once('/')
+            .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
+            .context("added directory path is malformed")?;
+        let parent_exists = before
+            .get(parent)
+            .is_some_and(|record| record.kind == "directory")
+            || root_dir_additions.contains_key(parent);
+        ensure!(
+            parent_exists,
+            "{path}: parent directory `{parent}` is not present or declared; full build required"
+        );
+        let mode = u16::try_from(directory.mode & 0o7777)?;
+        ufs_inject::mkdir(
+            &candidate,
+            path,
+            &ufs_inject::MkdirOptions {
+                mode: Some(mode),
+                uid: Some(directory.uid),
+                gid: Some(directory.gid),
+                mtime: None,
+                parents: false,
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        added_directories.insert(path.clone());
+        added_directory_metadata.insert(path.clone(), (mode, directory.uid, directory.gid));
+    }
+    let mut added_files: BTreeSet<String> = BTreeSet::new();
+    let mut added_file_metadata: BTreeMap<String, (u16, u32, u32, String)> = BTreeMap::new();
+    for (path, file) in &root_file_additions {
+        ensure!(
+            !before.contains_key(path),
+            "{path}: added file already exists in base; full build required"
+        );
+        let parent = path
+            .rsplit_once('/')
+            .map(|(parent, _)| if parent.is_empty() { "/" } else { parent })
+            .context("added file path is malformed")?;
+        let parent_exists = before
+            .get(parent)
+            .is_some_and(|record| record.kind == "directory")
+            || added_directories.contains(parent);
+        ensure!(
+            parent_exists,
+            "{path}: parent directory `{parent}` is not present or declared; full build required"
+        );
+        let source = crate::initfs::source_path(&root, arch, &file.src);
+        let bytes = fs::read(&source).with_context(|| {
+            format!(
+                "{path}: cannot read added rootfs source {}",
+                source.display()
+            )
+        })?;
+        ensure!(
+            !bytes.starts_with(b"\x7fELF"),
+            "{path}: adding an executable file requires full build"
+        );
+        let mode = u16::try_from(file.mode & 0o7777)?;
+        let report = ufs_inject::put(
+            &candidate,
+            &source,
+            path,
+            &ufs_inject::PutOptions {
+                mode: Some(mode),
+                uid: Some(file.uid),
+                gid: Some(file.gid),
+                mtime: None,
+                parents: false,
+            },
+        )
+        .map_err(anyhow::Error::msg)?;
+        ensure!(
+            !report.replaced && report.report.clean_after,
+            "{path}: added root file creation/check failed"
+        );
+        ensure!(
+            ufs_inject::cat(&candidate, path).map_err(anyhow::Error::msg)? == bytes,
+            "{path}: added root file UFS readback mismatch"
+        );
+        added_files.insert(path.clone());
+        added_file_metadata.insert(path.clone(), (mode, file.uid, file.gid, digest(&bytes)));
+    }
     let mut replacements = BTreeMap::new();
     let mut initfs_modes = BTreeMap::new();
     let mut initfs_additions = BTreeMap::new();
+    for (path, bytes) in &runtime_files {
+        replacements.insert(path.clone(), bytes.clone());
+    }
     for program in &selected_boot.initfs.programs {
         let data = fs::read(build::artifact_path(
             &root,
@@ -1322,7 +1647,16 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         .collect();
     let mut after = BTreeMap::new();
     inventory(&candidate, "/", &mut after)?;
-    ensure!(before.keys().eq(after.keys()), "root namespace changed");
+    let expected_keys: BTreeSet<String> = before
+        .keys()
+        .cloned()
+        .chain(added_files.iter().cloned())
+        .chain(added_directories.iter().cloned())
+        .collect();
+    ensure!(
+        after.keys().eq(expected_keys.iter()),
+        "root namespace changed"
+    );
     for (path, old) in &before {
         let new = &after[path];
         if let Some(expected) = expected_root.get(path) {
@@ -1333,6 +1667,28 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         } else {
             ensure!(old == new, "{path}: untouched file or metadata changed");
         }
+    }
+    for (path, (mode, uid, gid, sha256)) in &added_file_metadata {
+        let new = after
+            .get(path)
+            .with_context(|| format!("{path}: added root file missing after update"))?;
+        ensure!(
+            new.kind == "file"
+                && new.mode == *mode
+                && new.uid == *uid
+                && new.gid == *gid
+                && new.sha256 == *sha256,
+            "{path}: added root file metadata/content mismatch"
+        );
+    }
+    for (path, (mode, uid, gid)) in &added_directory_metadata {
+        let new = after
+            .get(path)
+            .with_context(|| format!("{path}: added root directory missing after update"))?;
+        ensure!(
+            new.kind == "directory" && new.mode == *mode && new.uid == *uid && new.gid == *gid,
+            "{path}: added root directory metadata mismatch"
+        );
     }
     ensure!(
         ufs_inject::fsck(&candidate)
@@ -1376,7 +1732,11 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             "base_commit": base_commit, "previous_update": previous, "update_commit": head,
             "base_hashes": hashes, "root_programs": changed_paths,
             "root_files": root_file_changes,
+            "root_file_additions": added_files,
+            "root_directory_additions": added_directories,
             "root_metadata": root_metadata_changes,
+            "dynamic_runtime": runtime_changes,
+            "feature_changed_programs": feature_changed_packages,
             "unapplied_profile_files": inactive_profile_changed,
             "bootstrap_programs": boot_changed,
             "boot_files": boot_update.changed_files,

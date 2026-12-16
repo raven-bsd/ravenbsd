@@ -25,6 +25,10 @@ pub(crate) struct Profile {
 pub(crate) struct Initfs {
     #[serde(default)]
     pub(crate) programs: Vec<Program>,
+    /// Explicit replacements for programs already staged by this profile or its parent.
+    /// Missing targets, file targets and repeated replacements are errors.
+    #[serde(default)]
+    pub(crate) program_overrides: Vec<Program>,
     #[serde(default)]
     pub(crate) files: Vec<File>,
     /// Explicit replacements for files already staged by this profile or its parent.
@@ -77,6 +81,9 @@ pub(crate) struct Program {
     /// Defaults to `0o755`, so every existing program entry keeps its installed mode.
     #[serde(default = "default_program_mode")]
     pub(crate) mode: u32,
+    /// Optional Cargo features enabled for this package's image build.
+    #[serde(default)]
+    pub(crate) features: Vec<String>,
 }
 
 const fn default_program_mode() -> u32 {
@@ -272,6 +279,7 @@ struct EntrySet {
     files: Vec<File>,
     paths: BTreeMap<String, String>,
     overridden: BTreeMap<String, String>,
+    program_overridden: BTreeMap<String, String>,
     release: bool,
     dynamic: bool,
     image_release: bool,
@@ -314,6 +322,31 @@ impl EntrySet {
             }
             self.insert_path(&program.path, &source)?;
             self.programs.push(program);
+        }
+        for program in initfs.program_overrides {
+            if program.package.is_empty() {
+                bail!("{source}: initfs program override has an empty package");
+            }
+            validate_initfs_path(&program.path, &source)?;
+            if let Some(previous) = self.program_overridden.get(&program.path) {
+                bail!(
+                    "duplicate program override `{}` in {previous} and {source}",
+                    program.path
+                );
+            }
+            let Some(staged) = self
+                .programs
+                .iter_mut()
+                .find(|staged| staged.path == program.path)
+            else {
+                bail!(
+                    "{source}: cannot override unstaged program `{}`",
+                    program.path
+                );
+            };
+            self.program_overridden
+                .insert(program.path.clone(), source.clone());
+            *staged = program;
         }
         for file in initfs.files {
             self.insert_path(&file.path, &source)?;
@@ -388,6 +421,7 @@ impl EntrySet {
     fn into_initfs(self) -> Initfs {
         Initfs {
             programs: self.programs,
+            program_overrides: Vec::new(),
             files: self.files,
             file_overrides: Vec::new(),
             release: self.release,
