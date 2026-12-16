@@ -20,6 +20,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_http::{Client, Clock, Error as HttpError, RequestBuilder, Response, Transport};
+use raven_proto_fs::{MAX_PATH, normalize_absolute};
 
 /// Successful exit status.
 pub const EXIT_OK: i32 = 0;
@@ -341,6 +342,36 @@ pub fn https_http_url(url: &str) -> Result<String, ParseError> {
         "http://{}:{}{}",
         parsed.host, parsed.port, parsed.path
     ))
+}
+
+/// Resolve a local output path against `cwd` without losing the working-directory relative
+/// semantics of `wget -O FILE` and the URL basename default.
+///
+/// Absolute paths and scheme paths are returned unchanged. A relative path is joined to `cwd`
+/// and normalized, so a TLS-addon build cannot accidentally write `/index.html` instead of
+/// `./index.html` when the caller is unprivileged.
+#[must_use]
+pub fn resolve_local_output(cwd: &str, path: &str) -> String {
+    if path.starts_with('/') || has_scheme_path(path) {
+        return String::from(path);
+    }
+    let base = if cwd.is_empty() { "/" } else { cwd };
+    let joined = if base == "/" {
+        format!("/{path}")
+    } else {
+        format!("{base}/{path}")
+    };
+    let mut buffer = [0u8; MAX_PATH];
+    normalize_absolute(&joined, &mut buffer)
+        .map(String::from)
+        .unwrap_or(joined)
+}
+
+fn has_scheme_path(path: &str) -> bool {
+    match path.find(':') {
+        Some(index) => !path[..index].contains('/'),
+        None => false,
+    }
 }
 
 /// True when this build links the TLS add-on.

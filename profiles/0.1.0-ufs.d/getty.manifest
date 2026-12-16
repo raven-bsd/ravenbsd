@@ -12,7 +12,7 @@
 
 name = "getty"
 exec = "/bin/getty"
-needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty", "syslogd"]
 namespace = ["net", "resolv"]
 restart = "always"
 restart_delay_ms = 200

@@ -246,3 +246,21 @@ fn version_line_names_the_client() {
     assert!(VERSION_LINE.starts_with("curl "));
     assert!(VERSION_LINE.contains("(RavenBSD)"));
 }
+
+#[test]
+fn relative_output_paths_resolve_against_the_working_directory() {
+    assert_eq!(
+        resolve_local_output("/home/raven", "index.html"),
+        "/home/raven/index.html"
+    );
+    assert_eq!(
+        resolve_local_output("/home/raven", "sub/../page.txt"),
+        "/home/raven/page.txt"
+    );
+    assert_eq!(resolve_local_output("/home/raven", "/tmp/x"), "/tmp/x");
+    assert_eq!(
+        resolve_local_output("/home/raven", "file:/tmp/x"),
+        "file:/tmp/x"
+    );
+    assert_eq!(resolve_local_output("/", "index.html"), "/index.html");
+}

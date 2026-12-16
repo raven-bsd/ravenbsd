@@ -22,8 +22,9 @@ mod program {
     use raven_output::{ErrorEnvelope, JsonWriter};
     use raven_proto_fs::O_RDONLY;
     use raven_ps::{
-        Action, ProcessRow, format_json_status, format_posix_header, format_posix_row,
-        format_status, parse_args,
+        Action, ExtendedRow, ProcessRow, format_extended_header, format_extended_row,
+        format_json_status, format_posix_header, format_posix_row, format_status, parse_args,
+        process_state,
     };
     use raven_rt::entry;
 
@@ -86,7 +87,7 @@ mod program {
 
     fn command_name(words: &[u64; INFO_WORDS]) -> String {
         let mut bytes = Vec::new();
-        for word in &words[8..] {
+        for word in &words[8..41] {
             for byte in word.to_le_bytes() {
                 if byte == 0 {
                     return if bytes.is_empty() {
@@ -153,6 +154,63 @@ mod program {
                 cmd: command_name(words),
             };
             if format_posix_row(&row, &mut console).is_err() {
+                return 1;
+            }
+        }
+        0
+    }
+
+    fn passwd_names() -> String {
+        raven_rt::fs::read_to_vec("file:/etc/passwd")
+            .ok()
+            .and_then(|bytes| core::str::from_utf8(&bytes).ok().map(String::from))
+            .unwrap_or_default()
+    }
+
+    fn user_for(uid: u32, passwd: &str) -> String {
+        for line in passwd.lines() {
+            let mut fields = line.split(':');
+            let Some(name) = fields.next() else { continue };
+            if fields.next().is_none() {
+                continue;
+            }
+            let Some(id) = fields.next() else { continue };
+            if id.parse::<u32>().ok() == Some(uid) && !name.is_empty() {
+                return String::from(name);
+            }
+        }
+        format!("{uid}")
+    }
+
+    fn process_table() -> i32 {
+        let mut rows = Vec::new();
+        for pid in 1..=4096 {
+            let Ok(words) = pid_info(pid) else {
+                continue;
+            };
+            rows.push(words);
+        }
+        let passwd = passwd_names();
+        let mut console = Console;
+        if format_extended_header(&mut console).is_err() {
+            return 1;
+        }
+        for words in &rows {
+            let uid = u32::try_from(words[4]).unwrap_or(0);
+            let row = ExtendedRow {
+                user: user_for(uid, &passwd),
+                pid: i32::try_from(words[0]).unwrap_or(1),
+                ppid: i32::try_from(words[1]).unwrap_or(0),
+                pgid: i32::try_from(words[2]).unwrap_or(0),
+                sid: i32::try_from(words[3]).unwrap_or(0),
+                state: process_state(
+                    words[41],
+                    words[42] != 0,
+                    u32::try_from(words[46]).unwrap_or(0),
+                ),
+                cmd: command_name(words),
+            };
+            if format_extended_row(&row, &mut console).is_err() {
                 return 1;
             }
         }
@@ -236,6 +294,7 @@ mod program {
 
     fn main(args: raven_rt::Args) -> i32 {
         match parse_args(args.iter().skip(1)) {
+            Ok(Action::Process) => process_table(),
             Ok(Action::List) => list(false),
             Ok(Action::ListJson) => list(true),
             Ok(Action::Posix) => posix_table(false),

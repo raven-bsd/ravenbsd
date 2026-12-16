@@ -11,7 +11,6 @@
 #![allow(unsafe_code)] // asm, the C8 stack parser and the allocator; every block has SAFETY.
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[cfg(feature = "alloc")]
 extern crate alloc as alloc_crate;
 
 #[cfg(feature = "alloc")]
@@ -23,6 +22,8 @@ pub mod event;
 pub mod exec;
 #[cfg(feature = "alloc")]
 pub mod fs;
+#[cfg(target_os = "none")]
+pub mod help;
 pub mod initfs;
 pub mod pipe;
 pub mod print;
@@ -66,6 +67,10 @@ macro_rules! entry {
         #[allow(missing_docs)] // generated symbol, not public API
         #[unsafe(no_mangle)]
         pub extern "C" fn __raven_main(args: $crate::Args) -> i32 {
+            #[cfg(target_os = "none")]
+            if let Some(code) = $crate::help::maybe_help(args) {
+                return code;
+            }
             $main(args)
         }
     };

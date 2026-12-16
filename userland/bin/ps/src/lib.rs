@@ -17,6 +17,8 @@ use raven_output::{JsonWriter, Record};
 /// What the command line asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// List the extended process table (default, `ps aux`, `ps -ef`).
+    Process,
     /// List the services.
     List,
     /// List the services as NDJSON process records.
@@ -35,7 +37,9 @@ pub struct UsageError;
 
 impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("usage: ps [--json] | ps -e [--diag] | ps --selftest")
+        formatter.write_str(
+            "usage: ps [aux | -ef | -e | --diag | --services | --json | --selftest] [--help]",
+        )
     }
 }
 
@@ -66,6 +70,7 @@ pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, Usa
     let mut json = false;
     let mut selftest = false;
     let mut posix = false;
+    let mut process = false;
     let mut diag = false;
     let mut services = false;
     let mut ended = false;
@@ -75,26 +80,43 @@ pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, Usa
         }
         match argument {
             "--" => ended = true,
-            "--json" if !json && !selftest && !posix && !diag && !services => json = true,
-            "--selftest" if !selftest && !json && !posix && !diag && !services => selftest = true,
-            "-e" | "--all" | "--posix" if !posix && !diag && !json && !selftest && !services => {
+            "--json" if !json && !selftest && !posix && !process && !diag && !services => {
+                json = true;
+            }
+            "--selftest" if !selftest && !json && !posix && !process && !diag && !services => {
+                selftest = true;
+            }
+            "-e" | "--all" | "--posix"
+                if !posix && !process && !diag && !json && !selftest && !services =>
+            {
                 posix = true;
             }
-            "--diag" if !diag && !json && !selftest && !services => diag = true,
-            "--services" if !services && !json && !selftest && !posix && !diag => services = true,
+            "aux" | "-aux" | "-ef" | "--processes"
+                if !process && !posix && !diag && !json && !selftest && !services =>
+            {
+                process = true;
+            }
+            "--diag" if !diag && !json && !selftest && !process && !services => diag = true,
+            "--services" if !services && !json && !selftest && !posix && !process && !diag => {
+                services = true;
+            }
             _ => return Err(UsageError),
         }
     }
     Ok(if diag {
         Action::PosixDiag
+    } else if process {
+        Action::Process
     } else if posix {
         Action::Posix
     } else if json {
         Action::ListJson
     } else if selftest {
         Action::Selftest
-    } else {
+    } else if services {
         Action::List
+    } else {
+        Action::Process
     })
 }
 
@@ -164,6 +186,50 @@ pub fn format_posix_row(row: &ProcessRow, out: &mut impl fmt::Write) -> fmt::Res
         "{} {} {} {} {}",
         row.pid, row.ppid, row.uid, row.gid, row.cmd
     )
+}
+
+/// One extended process-table row used by the default view and `ps aux`/`ps -ef`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtendedRow {
+    /// Resolved user name, or the numeric uid when no account record exists.
+    pub user: String,
+    /// Process id.
+    pub pid: i32,
+    /// Parent process id.
+    pub ppid: i32,
+    /// Process group id.
+    pub pgid: i32,
+    /// Session id.
+    pub sid: i32,
+    /// One-letter state (R runnable, S sleeping/blocked, I created, Z exited).
+    pub state: char,
+    /// Command name.
+    pub cmd: String,
+}
+
+/// Format the extended process-table header.
+pub fn format_extended_header(out: &mut impl fmt::Write) -> fmt::Result {
+    writeln!(out, "USER PID PPID PGID SID STAT COMMAND")
+}
+
+/// Format one extended process-table row.
+pub fn format_extended_row(row: &ExtendedRow, out: &mut impl fmt::Write) -> fmt::Result {
+    writeln!(
+        out,
+        "{} {} {} {} {} {} {}",
+        row.user, row.pid, row.ppid, row.pgid, row.sid, row.state, row.cmd
+    )
+}
+
+/// Convert the kernel diagnostic state words into a compact ps state letter.
+#[must_use]
+pub const fn process_state(state: u64, runnable: bool, in_syscall: u32) -> char {
+    match state {
+        0 => 'I',
+        2 => 'Z',
+        _ if runnable && in_syscall == 0 => 'R',
+        _ => 'S',
+    }
 }
 
 /// The JSON record for one service-derived process entry.

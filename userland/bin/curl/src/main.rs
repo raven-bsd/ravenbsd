@@ -237,7 +237,26 @@ mod tls_program {
         run(&values)
     }
 
+    fn help_requested(args: &[&str]) -> Option<i32> {
+        let argv: Vec<&str> = args.iter().skip(1).copied().collect();
+        let spec = raven_help::invocation("curl", &argv)?;
+        let policy = raven_help::color_policy(&argv);
+        let no_color = curl::tls::env_value(b"NO_COLOR\0").is_some();
+        let term = curl::tls::env_value(b"TERM\0");
+        let term_dumb = term.as_deref() == Some("dumb");
+        let enabled = raven_help::color_enabled(policy, curl::tls::tty(1), no_color, term_dumb);
+        let palette =
+            raven_help::palette_from_env(curl::tls::env_value(b"RAVEN_PALETTE\0").as_deref());
+        let colorterm = curl::tls::env_value(b"COLORTERM\0");
+        let depth = raven_help::Depth::detect(colorterm.as_deref(), term.as_deref());
+        output(&raven_help::render(&spec, &palette, depth, enabled));
+        Some(0)
+    }
+
     fn run(args: &[&str]) -> i32 {
+        if let Some(code) = help_requested(args) {
+            return code;
+        }
         if curl::version_requested(args.iter().skip(1).copied()) {
             output(curl::VERSION_LINE);
             output("\n");

@@ -29,6 +29,9 @@ pub const STDERR_FD: i32 = 2;
 /// Environment variable that mirrors standard output/error to the debug console.
 pub const CONSOLE_MIRROR_ENV: &str = "RAVEN_CONSOLE_MIRROR";
 
+/// Wire kind byte for a terminal descriptor in the inherited `RFDM` table.
+const KIND_TTY: u8 = 2;
+
 /// `RFDM` magic.
 const FDMAP_MAGIC: [u8; 4] = *b"RFDM";
 /// Fixed `RFDM` header length.
@@ -373,6 +376,16 @@ pub fn write_fd(fd: i32, bytes: &[u8]) -> Result<(), Errno> {
         FdBinding::NoTable if fd == STDOUT_FD || fd == STDERR_FD => console_write(bytes),
         FdBinding::NoTable => Err(Errno::EBADF),
     }
+}
+
+/// Whether an inherited standard descriptor is attached to a terminal.
+///
+/// Static first-party tools have no libc `isatty`; the spawner's `RFDM` table records the
+/// open-file kind, where `2` is `OfdKind::Tty` (console or session PTY). Pipes and files are not
+/// terminals, so automatic help color stays plain when output is redirected.
+#[must_use]
+pub fn is_tty(fd: i32) -> bool {
+    matches!(inherited_fd(fd), Ok(Some(entry)) if entry.kind == KIND_TTY)
 }
 
 /// Write every byte to standard output (fd 1).

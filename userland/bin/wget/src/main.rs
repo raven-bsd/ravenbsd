@@ -88,9 +88,9 @@ mod program {
                 return EXIT_ERROR;
             }
         };
-        if write_output(&filename, &response.body).is_err() {
+        if let Err(error) = write_output(&filename, &response.body) {
             if !options.quiet {
-                raven_rt::eprintln!("wget: cannot write {filename}");
+                raven_rt::eprintln!("wget: cannot write {filename}: {}", error.description());
             }
             return EXIT_ERROR;
         }
@@ -225,7 +225,26 @@ mod tls_program {
         run(&values)
     }
 
+    fn help_requested(args: &[&str]) -> Option<i32> {
+        let argv: Vec<&str> = args.iter().skip(1).copied().collect();
+        let spec = raven_help::invocation("wget", &argv)?;
+        let policy = raven_help::color_policy(&argv);
+        let no_color = curl::tls::env_value(b"NO_COLOR\0").is_some();
+        let term = curl::tls::env_value(b"TERM\0");
+        let term_dumb = term.as_deref() == Some("dumb");
+        let enabled = raven_help::color_enabled(policy, curl::tls::tty(1), no_color, term_dumb);
+        let palette =
+            raven_help::palette_from_env(curl::tls::env_value(b"RAVEN_PALETTE\0").as_deref());
+        let colorterm = curl::tls::env_value(b"COLORTERM\0");
+        let depth = raven_help::Depth::detect(colorterm.as_deref(), term.as_deref());
+        output(&raven_help::render(&spec, &palette, depth, enabled));
+        Some(0)
+    }
+
     fn run(args: &[&str]) -> i32 {
+        if let Some(code) = help_requested(args) {
+            return code;
+        }
         let options = match parse(args.iter().skip(1).copied()) {
             Ok(options) => options,
             Err(error) => {
@@ -274,15 +293,20 @@ mod tls_program {
                 return EXIT_ERROR;
             }
         };
-        let written = if filename == "-" {
-            write_stdout(&response.body).map_err(|()| ())
+        let written: Result<(), Option<&'static str>> = if filename == "-" {
+            write_stdout(&response.body).map_err(|()| None)
         } else {
-            curl::tls::write_file(&filename, &response.body).map_err(|_| ())
+            curl::tls::write_file(&filename, &response.body)
+                .map_err(|error| Some(error.description()))
         };
-        if written.is_err() {
+        if let Err(reason) = written {
             if !options.quiet {
                 output("wget: cannot write ");
                 output(&filename);
+                if let Some(reason) = reason {
+                    output(": ");
+                    output(reason);
+                }
                 output("\n");
             }
             return EXIT_ERROR;

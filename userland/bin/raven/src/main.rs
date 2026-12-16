@@ -56,7 +56,7 @@ fn main() {
             stdout: &mut stdout,
             stderr: &mut stderr,
             is_tty,
-            no_color: true,
+            no_color: std::env::var_os("NO_COLOR").is_some(),
         };
         let exit = raven_cli::run(args, &mut io);
         std::process::exit(exit.code());

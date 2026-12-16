@@ -32,7 +32,7 @@ regex = '^\{"schema":1,"kind":"process","pid":null,"ppid":null,"uid":null,"gid":
 unordered = true
 
 [[expect]]
-regex = '^usage: ps \[--json\] \| ps --selftest$'
+regex = '^usage: ps \[aux \| -ef \| -e \| --diag \| --services \| --json \| --selftest\] \[--help]$'
 unordered = true
 
 [[expect]]
@@ -88,7 +88,7 @@ wait = '^raven# $'
 timeout_secs = 600
 
 [[step]]
-send = "ps\n"
+send = "ps --services\n"
 delay_ms = 100
 
 [[step]]
@@ -116,7 +116,7 @@ send = "ps --json --bogus\n"
 delay_ms = 100
 
 [[step]]
-wait = '^usage: ps \[--json\] \| ps --selftest$'
+wait = '^usage: ps \[aux \| -ef \| -e \| --diag \| --services \| --json \| --selftest\] \[--help\]$'
 timeout_secs = 30
 
 [[step]]

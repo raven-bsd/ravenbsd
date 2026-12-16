@@ -26,6 +26,8 @@ tls = ["dep:raven-tls", "dep:raven-scheme", "dep:raven-proto-net"]
 
 [dependencies]
 raven-http = { path = "../../../crates/raven-http" }
+raven-help = { path = "../../../crates/raven-help" }
+raven-theme = { path = "../../../crates/raven-theme", default-features = false }
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-tls = { path = "../../../crates/raven-tls", optional = true }

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Persistent system logging: drain the retained log: stream into /var/log/messages
+# and route auth/authpriv records to /var/log/auth.log. Started before getty so boot
+# and login records are available as soon as the administrator logs in.
+
+name = "syslogd"
+exec = "/sbin/syslogd"
+needs = ["logd", "vfsd", "scheme:ufs"]
+readiness = "none"
+restart = "on-failure"
+max_restarts = 3
+required = false

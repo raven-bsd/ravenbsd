@@ -20,7 +20,7 @@ mod program {
     use alloc::string::String;
     use core::sync::atomic::{AtomicBool, Ordering};
 
-    use login::tty::{Console, PtyPair, forward_console_to_pty};
+    use login::tty::{Console, PtyPair, forward_console_to_pty, set_forward_stop};
     use login::{
         Autologin, PasswdEntry, Profile, parse_autologin, parse_passwd, parse_profile,
         parse_root_passwd,
@@ -40,6 +40,9 @@ mod program {
 
     /// Set once the console-session milestone has been published.
     static CONSOLE_READY: AtomicBool = AtomicBool::new(false);
+
+    /// Stop flag for the session's pty-to-console output relay.
+    static OUTPUT_RELAY_STOP: AtomicBool = AtomicBool::new(false);
 
     /// Interactive priority for the console session.
     ///
@@ -64,7 +67,13 @@ mod program {
         }
 
         fn read_line(&mut self) -> Result<String, SessionError> {
-            self.console.read_line().map_err(|_| SessionError)
+            match self.console.read_line() {
+                Ok(line) => Ok(line),
+                // Ctrl-C discards the pending username and returns to the login prompt rather
+                // than ending getty and waiting for a service restart.
+                Err(raven_abi::errno::Errno::EINTR) => Ok(String::new()),
+                Err(_) => Err(SessionError),
+            }
         }
 
         fn run_login(&mut self, username: &str) -> Result<i32, SessionError> {
@@ -164,33 +173,52 @@ mod program {
             shell: &str,
             options: &SpawnOptions<'_>,
         ) -> Result<i32, SessionError> {
-            let relay = raven_rt::thread::spawn(
+            set_forward_stop(false);
+            OUTPUT_RELAY_STOP.store(false, Ordering::SeqCst);
+            let relay = match raven_rt::thread::spawn(
                 forward_console_to_pty,
                 pair.master().0 as usize,
                 RELAY_STACK,
-            );
-            if relay.is_err() {
-                raven_rt::console_eprintln!("getty: cannot start the console relay");
-                return Err(SessionError);
-            }
-            let output = raven_rt::thread::spawn(
+            ) {
+                Ok(thread) => thread,
+                Err(_) => {
+                    raven_rt::console_eprintln!("getty: cannot start the console relay");
+                    return Err(SessionError);
+                }
+            };
+            let output = match raven_rt::thread::spawn(
                 forward_pty_to_console,
                 pair.master().0 as usize,
                 RELAY_STACK,
-            );
-            if output.is_err() {
-                raven_rt::console_eprintln!("getty: cannot start the session output relay");
-                return Err(SessionError);
-            }
-            let process =
-                spawn_shell(&self.initfs, shell, options, pair.slave()).map_err(|error| {
+            ) {
+                Ok(thread) => thread,
+                Err(_) => {
+                    set_forward_stop(true);
+                    let _ = relay.join();
+                    raven_rt::console_eprintln!("getty: cannot start the session output relay");
+                    return Err(SessionError);
+                }
+            };
+            let process = match spawn_shell(&self.initfs, shell, options, pair.slave()) {
+                Ok(process) => process,
+                Err(error) => {
+                    set_forward_stop(true);
+                    OUTPUT_RELAY_STOP.store(true, Ordering::SeqCst);
+                    let _ = relay.join();
+                    let _ = output.join();
                     raven_rt::console_eprintln!("getty: cannot spawn session shell: {error:?}");
-                    SessionError
-                })?;
+                    return Err(SessionError);
+                }
+            };
             let mut code = 0i32;
             let waited = RtSys.proc_wait(process, &mut code);
             let _ = raven_rt::handle_close(process);
-            // `pair`, `relay` and `output` stay alive until the shell has exited.
+            // Stop and join both relays before returning. An old console reader left alive here
+            // would consume bytes from the shared tty:console queue belonging to the next login.
+            set_forward_stop(true);
+            OUTPUT_RELAY_STOP.store(true, Ordering::SeqCst);
+            let _ = relay.join();
+            let _ = output.join();
             waited.map(|()| code).map_err(|_| SessionError)
         }
     }
@@ -209,9 +237,10 @@ mod program {
         let Ok(console) = Console::open() else {
             return 1;
         };
-        // A previous getty may have exited with the console echo off; restore the prompt state
-        // before the first `login:` read, then the session pty owns echo while the shell runs.
-        console.set_echo(true);
+        // A previous getty may have exited while the console was raw (no ICRNL/ISIG/OPOST) or
+        // with echo off. Restore the complete sane canonical record before the first prompt.
+        let _ = console.reset_sane();
+        let _ = console.set_echo(true);
         let Ok(initfs) = raven_rt::sys::map_initfs_metadata() else {
             return 1;
         };
@@ -424,6 +453,9 @@ mod program {
                     }
                 }
                 Err(raven_abi::errno::Errno::EAGAIN) => {
+                    if OUTPUT_RELAY_STOP.load(Ordering::SeqCst) {
+                        return;
+                    }
                     let _ = raven_rt::nanosleep(10_000_000);
                 }
                 Err(raven_abi::errno::Errno::EINTR) => {}

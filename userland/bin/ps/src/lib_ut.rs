@@ -7,8 +7,40 @@ use super::*;
 use std::string::String;
 
 #[test]
-fn empty_args_lists() {
-    assert_eq!(parse_args([].into_iter()), Ok(Action::List));
+fn empty_args_lists_processes() {
+    assert_eq!(parse_args([].into_iter()), Ok(Action::Process));
+}
+
+#[test]
+fn bsd_and_sysv_aux_forms_select_processes() {
+    assert_eq!(parse_args(["aux"].into_iter()), Ok(Action::Process));
+    assert_eq!(parse_args(["-aux"].into_iter()), Ok(Action::Process));
+    assert_eq!(parse_args(["-ef"].into_iter()), Ok(Action::Process));
+    assert_eq!(parse_args(["--processes"].into_iter()), Ok(Action::Process));
+}
+
+#[test]
+fn extended_rows_and_state_format() {
+    let row = ExtendedRow {
+        user: "raven".to_string(),
+        pid: 7,
+        ppid: 1,
+        pgid: 7,
+        sid: 7,
+        state: 'R',
+        cmd: "ps".to_string(),
+    };
+    let mut out = String::new();
+    format_extended_header(&mut out).unwrap();
+    format_extended_row(&row, &mut out).unwrap();
+    assert_eq!(
+        out,
+        "USER PID PPID PGID SID STAT COMMAND\nraven 7 1 7 7 R ps\n"
+    );
+    assert_eq!(process_state(0, false, 0), 'I');
+    assert_eq!(process_state(1, true, 0), 'R');
+    assert_eq!(process_state(1, true, 1), 'S');
+    assert_eq!(process_state(2, false, 0), 'Z');
 }
 
 #[test]

@@ -25,6 +25,7 @@ tls = ["curl/tls"]
 [dependencies]
 curl = { path = "../curl", default-features = false }
 raven-http = { path = "../../../crates/raven-http" }
+raven-help = { path = "../../../crates/raven-help" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }

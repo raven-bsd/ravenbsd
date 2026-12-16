@@ -33,6 +33,10 @@ path = "/tmp"
 mode = 0o1777
 
 [[directories]]
+path = "/var/log"
+mode = 0o755
+
+[[directories]]
 path = "/addons"
 mode = 0o755
 

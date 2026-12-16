@@ -28,18 +28,28 @@ mod program {
         let Ok(console) = Console::open() else {
             return login::LOGIN_RETRY;
         };
-        if console.write(b"Password: ").is_err() {
+        // Hide the password before the prompt appears: if echo cannot be disabled, fail closed
+        // instead of exposing a typed password on the console.
+        if console.set_echo(false).is_err() {
+            let _ = console.set_echo(true);
             return login::LOGIN_RETRY;
         }
-        console.set_echo(false);
+        if console.write(b"Password: ").is_err() {
+            let _ = console.set_echo(true);
+            return login::LOGIN_RETRY;
+        }
         let password = match console.read_line() {
             Ok(line) => line,
-            Err(_) => {
-                console.set_echo(true);
+            Err(error) => {
+                let _ = console.set_echo(true);
+                let _ = console.write(b"\n");
+                // Ctrl-C/EOF aborts this attempt and returns to getty's login prompt; other
+                // read failures take the same clean retry path instead of hanging.
+                let _ = error;
                 return login::LOGIN_RETRY;
             }
         };
-        console.set_echo(true);
+        let _ = console.set_echo(true);
         let _ = console.write(b"\n");
         // getty starts the session shell after this process exits; discard any console bytes
         // buffered across the handoff so the first shell line is clean.
@@ -49,9 +59,13 @@ mod program {
         // Unknown accounts take the same path as a wrong password: one generic message, no
         // shell, and the retry status getty loops on.
         if login_status(shadow_text, username, password.trim_end()) != LOGIN_OK {
+            let record = alloc::format!("<38>login: authentication failed for {username}\n");
+            let _ = raven_rt::sys::log_write(record.as_bytes());
             let _ = console.write(b"Login incorrect\n");
             return login::LOGIN_RETRY;
         }
+        let record = alloc::format!("<38>login: accepted {username}\n");
+        let _ = raven_rt::sys::log_write(record.as_bytes());
         if let Ok(motd) = fs::read_to_vec("file:/etc/motd") {
             let _ = console.write(&motd);
         }

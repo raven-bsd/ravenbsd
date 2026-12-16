@@ -300,6 +300,7 @@ pub mod tty {
 
     use alloc::string::String;
     use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicBool, Ordering};
 
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
@@ -424,9 +425,18 @@ pub mod tty {
             }
         }
 
-        /// Switch the console echo bit in canonical mode; failures keep the previous setting.
-        pub fn set_echo(&self, echo: bool) {
-            let _ = self.set_mode(Mode::Canonical, echo);
+        /// Switch the console echo bit in canonical mode.
+        pub fn set_echo(&self, echo: bool) -> Result<(), Errno> {
+            self.set_mode(Mode::Canonical, echo)
+        }
+
+        /// Restore a complete canonical, echoing console line discipline.
+        ///
+        /// `set_echo` only toggles ECHO and ICANON; a previous session that died while the
+        /// console was raw could leave ICRNL/ISIG/OPOST cleared. A fresh getty prompt is a login
+        /// terminal, so restore the sane record before reading a username.
+        pub fn reset_sane(&self) -> Result<(), Errno> {
+            self.set_termios(&Termios::sane())
         }
 
         /// Put the console in raw, echo-free input mode while the session pty owns editing.
@@ -508,11 +518,26 @@ pub mod tty {
         }
     }
 
+    /// Stop flag owned by the getty session; a relay thread that is left alive after its shell
+    /// exits would steal the next login's input from the shared console queue.
+    static FORWARD_STOP: AtomicBool = AtomicBool::new(false);
+
+    /// Arm or disarm the session's console-to-pty relay.
+    pub fn set_forward_stop(stop: bool) {
+        FORWARD_STOP.store(stop, Ordering::SeqCst);
+    }
+
+    /// Whether the console-to-pty relay must stop.
+    pub fn forward_stopped() -> bool {
+        FORWARD_STOP.load(Ordering::SeqCst)
+    }
+
     /// Forward console input to a pty master until the console closes.
     ///
     /// Runs on a getty session thread. The console read is polled on `EAGAIN` (K536/K570) and
     /// every byte is copied unchanged; the shell reads the matching pty slave with the pty
-    /// server's blocking-read contract.
+    /// server's blocking-read contract. The getty session sets the stop flag and joins this
+    /// thread before returning to the next login, so a stale relay cannot consume user input.
     pub fn forward_console_to_pty(argument: usize) {
         let Ok(raw) = u32::try_from(argument) else {
             return;
@@ -523,12 +548,12 @@ pub mod tty {
         };
         let client = Client::new();
         let mut buffer = [0u8; 256];
-        loop {
+        while !forward_stopped() {
             match client.read(console.handle, 0, &mut buffer) {
                 Ok(0) => return,
                 Ok(count) => {
                     let mut offset = 0usize;
-                    while offset < count {
+                    while offset < count && !forward_stopped() {
                         let Some(chunk) = buffer.get(offset..count) else {
                             return;
                         };

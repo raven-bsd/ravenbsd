@@ -63,9 +63,6 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Usa
         }
         files.push(argument);
     }
-    if files.is_empty() {
-        return Err(UsageError::MissingFile);
-    }
     Ok(Options { page, files })
 }
 

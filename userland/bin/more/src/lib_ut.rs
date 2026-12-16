@@ -36,7 +36,7 @@ fn parses_page_and_files() {
     assert_eq!(options.page, 5);
     assert_eq!(options.files, vec!["a", "b"]);
     assert!(parse_args(["-n".into(), "0".into(), "a".into()]).is_err());
-    assert!(parse_args(Vec::<String>::new()).is_err());
+    assert!(parse_args(Vec::<String>::new()).is_ok());
 }
 
 #[test]

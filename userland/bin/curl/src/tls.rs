@@ -11,7 +11,7 @@
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use core::ffi::{c_int, c_long};
+use core::ffi::{CStr, c_char, c_int, c_long};
 use core::net::Ipv4Addr;
 
 use raven_abi::errno::Errno;
@@ -38,6 +38,45 @@ struct Timespec {
 
 unsafe extern "C" {
     fn nanosleep(request: *const Timespec, remaining: *mut Timespec) -> c_int;
+    fn getcwd(buffer: *mut c_char, size: usize) -> *mut c_char;
+    fn getenv(name: *const c_char) -> *mut c_char;
+    fn isatty(fd: c_int) -> c_int;
+}
+
+/// Read one process environment variable through libc for libc-linked add-on binaries.
+#[must_use]
+pub fn env_value(name: &[u8]) -> Option<String> {
+    // SAFETY: callers pass a NUL-terminated name literal.
+    let pointer = unsafe { getenv(name.as_ptr().cast::<c_char>()) };
+    if pointer.is_null() {
+        return None;
+    }
+    // SAFETY: getenv returns a NUL-terminated string owned by the process environment.
+    unsafe { CStr::from_ptr(pointer) }
+        .to_str()
+        .ok()
+        .map(String::from)
+}
+
+/// True when a standard descriptor is attached to a terminal.
+#[must_use]
+pub fn tty(fd: c_int) -> bool {
+    // SAFETY: isatty takes only a scalar descriptor number.
+    unsafe { isatty(fd) != 0 }
+}
+
+fn current_directory() -> Option<String> {
+    let mut buffer = [0u8; 4096];
+    // SAFETY: `buffer` is a writable buffer of the supplied length; getcwd returns either NULL
+    // or a NUL-terminated path inside it.
+    let result = unsafe { getcwd(buffer.as_mut_ptr().cast::<c_char>(), buffer.len()) };
+    if result.is_null() {
+        return None;
+    }
+    let end = buffer.iter().position(|byte| *byte == 0)?;
+    core::str::from_utf8(buffer.get(..end)?)
+        .ok()
+        .map(String::from)
 }
 
 fn sleep_ms(milliseconds: u32) {
@@ -408,12 +447,13 @@ fn tls_error_message(error: TlsError) -> &'static str {
 ///
 /// Returns the scheme error when the file cannot be opened, written or closed.
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), Errno> {
-    let absolute = if path.starts_with('/') {
-        String::from(path)
+    let cwd = current_directory().unwrap_or_else(|| String::from("/"));
+    let resolved = crate::resolve_local_output(&cwd, path);
+    let scheme = if resolved.contains(':') && !resolved.starts_with('/') {
+        resolved
     } else {
-        format!("/{path}")
+        format!("file:{resolved}")
     };
-    let scheme = format!("file:{absolute}");
     let flags = OpenFlags::from_linux(O_WRONLY | O_CREAT | O_TRUNC).map_err(|_| Errno::EINVAL)?;
     let client = Client::new();
     let handle = client.open_flags(&scheme, flags)?;

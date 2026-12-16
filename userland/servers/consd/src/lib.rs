@@ -17,7 +17,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use raven_tty_core::{Discipline, Event, Output, Settings, Termios};
+use raven_tty_core::{Discipline, Event, Mode, Output, Settings, Termios};
 
 /// Largest amount of backpressured output retained per sink.
 pub const MAX_PENDING: usize = 64 * 1024;
@@ -240,8 +240,21 @@ impl Multiplexer {
     }
 
     /// Move ready bytes into `buffer`.
+    ///
+    /// In canonical mode a single read returns at most one complete line. A reader that stops at
+    /// the first newline must not have the following line silently removed from the shared queue;
+    /// login/getty hand the console between processes, so a read spanning two lines would lose
+    /// the second line at that handoff. Raw mode still returns every available byte.
     pub fn take(&mut self, buffer: &mut [u8]) -> usize {
-        let count = buffer.len().min(self.ready.len());
+        let queued = if self.discipline.settings().mode == Mode::Canonical {
+            self.ready
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(self.ready.len(), |index| index.saturating_add(1))
+        } else {
+            self.ready.len()
+        };
+        let count = buffer.len().min(queued);
         for slot in buffer.iter_mut().take(count) {
             if let Some(byte) = self.ready.pop_front() {
                 *slot = byte;

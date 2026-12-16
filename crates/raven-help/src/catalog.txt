@@ -1,0 +1,1450 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# RavenBSD first-party extended help catalog.
+# Only commands built from RavenBSD first-party userland sources are listed here.
+# Third-party/upstream commands (uutils, OpenSSH, OpenDoas, brush) are intentionally absent.
+
+[dtrace]
+summary: inspect and capture RavenBSD DTrace probes and syscall records
+usage: dtrace [-l] [-e id] [-d id] [-p pid] [-t tid] [-f] [-r count] [-s] [-c] [-u] [-o file] [--debug-console] [--help]
+description: Control and read the kernel DTrace ring buffers. With no action the probe list is shown. Syscall tracing can filter by process, thread and direct children, optionally following a live target.
+description: The capture and report subcommands provide bounded boot/storage traces and offline serial-log reports.
+option: -l, --list | List registered probes
+option: -e, --enable ID | Enable one probe by numeric id
+option: -d, --disable ID | Disable one probe by numeric id
+option: -p, --pid PID | Restrict records to one process; 0 is the wildcard
+option: -t, --thread TID | Restrict records to one thread
+option: -f, --follow | Also match direct children of the target process
+option: -r, --read COUNT | Read up to COUNT records and print their consumer lines
+option: -s, --stats | Print per-CPU and global ring statistics
+option: -c, --clear | Clear the kernel rings
+option: -u, --usdt | List registered USDT marker sites
+option: -o FILE | Append consumer output to FILE instead of standard output
+option: --debug-console | Write consumer output to the kernel debug console explicitly
+option: -h | Print the compact usage synopsis
+option: --help | Show this extended help and exit
+subcommand: capture | Capture a bounded live trace (use 'dtrace capture --help')
+subcommand: report | Render an offline serial capture log (use 'dtrace report --help')
+example: dtrace -l
+example: dtrace -p 1 -r 20
+example: dtrace -s
+example: dtrace capture --pid 1 --seconds 5
+see: kstat(1), trace(1), dmesg(1)
+
+[dtrace capture]
+summary: capture a bounded live trace from a process or service scheme
+usage: dtrace capture (--pid PID [--follow] | --service SCHEME) [--seconds 1..60] [--serial] [--help]
+description: Capture live DTrace records for a bounded interval. A service capture selects a storage scheme (file, ufs, block, disk or initfs) so the trace path itself is exercised. The default duration is 10 seconds and is always bounded to 1..60 seconds.
+option: --pid PID | Capture records for PID
+option: --follow | Include direct children of the chosen PID
+option: --service SCHEME | Capture a storage-path trace for file, ufs, block, disk or initfs
+option: --seconds N | Capture duration in seconds, 1..60 (default 10)
+option: --serial | Emit the compact serial capture stream
+option: --help | Show this extended help and exit
+example: dtrace capture --pid 1 --seconds 5
+example: dtrace capture --service ufs --serial
+see: dtrace(1)
+
+[dtrace report]
+summary: render an offline DTrace serial capture log
+usage: dtrace report SERIAL_LOG [--root ROOT_ID] [--help]
+description: Decode a saved serial capture log into a human-readable report. --root selects the root correlation id when the log contains multiple capture sessions.
+option: --root ROOT_ID | Select one capture root correlation id
+option: --help | Show this extended help and exit
+argument: SERIAL_LOG | Capture log file produced by the serial capture path
+example: dtrace report capture.log
+see: dtrace(1), dtrace capture
+
+[cat]
+summary: concatenate files to standard output
+usage: cat [file ...]
+description: Copy each named file to standard output in order. Files are resolved through the process working directory and the file: scheme. An operational read error is reported as cat: path: reason and exits 1.
+option: --help | Show this extended help and exit
+argument: file | Input file; multiple files are joined in order
+example: cat /etc/motd
+example: cat first.txt second.txt
+see: more(1), less(1), cp(1)
+
+[wget]
+summary: save an HTTP or verified HTTPS response to a file
+usage: wget [-q] [-O FILE] [--max-time SECS] [--cacert FILE] URL
+description: Fetch one bounded HTTP or HTTPS URL and write its body to the URL basename or -O FILE. Relative output names are resolved against the current working directory. HTTPS verifies the certificate chain and host name using the installed CA bundle; there is no unverified fallback.
+option: -q | Suppress the summary and diagnostics
+option: -O FILE | Write to FILE; - means standard output
+option: --max-time SECS | Set the total request deadline in seconds (default 10)
+option: --cacert FILE | Trust exactly this PEM bundle instead of the default CA file
+option: --help | Show this extended help and exit
+argument: URL | Absolute http:// or https:// URL
+example: wget https://www.google.com
+example: wget -O page.html https://example.test/
+see: curl(1), fetch(1)
+
+[curl]
+summary: perform a bounded HTTP or verified HTTPS request
+usage: curl [-s] [-f] [-I] [-L] [-o FILE] [--max-time SECS] [-H 'Name: value'] [--cacert FILE] URL
+description: Perform one HTTP or HTTPS GET request. The body is written to standard output unless -o FILE is given. Redirects are followed only with -L and are bounded. HTTPS uses the verified OpenSSL transport and requires a trusted CA bundle.
+option: -s | Silent mode: suppress non-body diagnostics
+option: -f | Treat an HTTP [raven net]
+summary: inspect or apply network configuration
+usage: raven net <if|route|status> [--json] of 400 or above as failure
+option: -I | Print status line and headers instead of the response body
+option: -L | Follow a bounded redirect chain
+option: -o FILE | Write output to FILE; - means standard output
+option: --max-time SECS | Set the total request deadline in seconds (default 10)
+option: -H 'Name: value' | Add one request header
+option: --cacert FILE | Trust exactly this PEM bundle instead of the default CA file
+option: --help | Show this extended help and exit
+argument: URL | Absolute http:// or https:// URL
+example: curl -I https://example.test/
+example: curl -L -o page.html https://example.test/
+see: wget(1), fetch(1)
+
+[ps]
+summary: list processes with user, identity, state and command columns
+usage: ps [aux | -ef | -e | --diag | --services | --json | --selftest] [--help]
+description: With no arguments ps prints a process table. The BSD auxiliary form 'ps aux' and the System V form 'ps -ef' select the full process view. The legacy service listing remains available via --services; --json and --selftest retain the svc: diagnostics.
+option: -e | List the legacy PID PPID UID GID CMD process rows
+option: aux | Show the extended process table (USER PID PPID PGID SID STAT COMMAND)
+option: -ef | Show the extended process table
+option: --diag | Show kernel diagnostic words plus PID/PPID/PGID/SID/STATE/CMD
+option: --services | List svc: services as NAME STATE RESTARTS
+option: --json | Emit one NDJSON service record per service
+option: --selftest | Check svc: status records
+option: --help | Show this extended help and exit
+example: ps
+example: ps aux
+example: ps -ef
+example: ps --services
+see: svcctl(1), top(1)
+
+[more]
+summary: page text one screen at a time
+usage: more [-n lines] [file ...]
+description: Display files or standard input one screen at a time. On a terminal, space advances a page, Enter advances one line, and q or Q quits. When output is not a terminal, input is copied unchanged. Pager terminal settings are restored on exit and interruption.
+option: -n LINES | Set the page height in lines (default 24)
+option: --help | Show this extended help and exit
+argument: file | File to display; with no files, read standard input
+example: more /etc/motd
+example: ls -l | more
+see: less(1), man(1), cat(1)
+
+[less]
+summary: page text with forward/backward movement and search
+usage: less [file ...]
+description: Display files or standard input with forward and backward paging. Commands include space/b for a page, j/k or Down/Up for one line, g/G for start/end, /pattern to search forward, n for the next match, h for keys, and q to quit. Non-terminal output is copied unchanged and terminal settings are restored on exit.
+option: --help | Show this extended help and exit
+argument: file | File to display; with no files, read standard input
+example: less /etc/services.d/getty.toml
+example: grep -r raven /etc | less
+see: more(1), man(1), grep(1)
+
+[which]
+summary: locate executable commands in PATH
+usage: which [-a] [--] program ...
+description: Search the PATH environment variable for each named program and print the matching executable path. The exit status is 0 when every requested program was found and 1 otherwise.
+option: -a | Print every matching executable on PATH, not only the first
+option: --help | Show this extended help and exit
+argument: program | Command name to search for
+example: which ssh
+example: which -a sh
+see: env(1), brush(1)
+
+[doas]
+summary: execute a command as root after password authentication
+usage: doas [-n] command [argument ...]
+description: Execute a command with root credentials according to /etc/doas.conf. The installed policy permits the unprivileged raven account to run commands as root after authenticating with its own password. There is no nopass rule. The command is resolved through PATH and inherits the caller's standard descriptors.
+option: -n | Non-interactive mode; fail if password authentication is required
+option: --help | Show this extended help and exit
+argument: command | Command to execute as root
+argument: argument | Arguments passed unchanged to command
+example: doas id
+example: doas shutdown -h now
+see: su(1), passwd(1)
+
+[logger]
+summary: write a priority/tag record to the system log
+usage: logger [-p priority] [-t tag] [-f file] [message ...]
+description: Send one syslog-style record to logd, which persists system records through syslogd into /var/log/messages and /var/log/auth.log. The default priority is user.notice and the default tag is logger.
+option: -p PRIORITY | Set facility/severity (for example daemon.info)
+option: -t TAG | Set the record tag
+option: -f FILE | Log the contents of FILE instead of message operands
+option: --help | Show this extended help and exit
+argument: message | Message words joined with spaces
+example: logger hello from RavenBSD
+example: logger -p auth.notice -t login "console session opened"
+see: syslogd(8), logd(8), dmesg(1)
+
+[syslogd]
+summary: persist system and authentication logs under /var/log
+usage: syslogd [--help]
+description: Read retained native/logd records and append them to /var/log/messages or /var/log/auth.log. The log files are bounded by rotating to a single .1 backup at 1 MiB. Records are written with O_APPEND and no credentials or passwords are ever logged.
+option: --help | Show this extended help and exit
+example: syslogd
+see: logd(8), logger(1), dmesg(1)
+
+[man]
+summary: display RavenBSD manual pages
+usage: man [-hV] [--color=auto|always|never] [section] name
+description: Search the installed manual pages and render one with the mdoc layout engine. Output is colored with the Raven palette only on a terminal unless an explicit colour policy is given.
+option: --color POLICY | Colour policy: auto, always or never
+option: -h, --help | Show this extended help and exit
+option: -V, --version | Print the version line
+argument: section | Optional manual section 1..9
+argument: name | Manual page name
+example: man 1 ls
+example: man --color=always 1 raven
+see: more(1), less(1)
+
+[raven]
+summary: RavenBSD administration client
+usage: raven [OPTIONS] <COMMAND> [ARGUMENTS]
+description: Inspect and configure RavenBSD services, network settings, users, themes and diagnostics. Human output uses the Raven theme; JSON output is plain NDJSON with stable schema envelopes.
+option: --json | Emit NDJSON records
+option: --quiet | Suppress normal output
+option: --verbose | Extra diagnostics on standard error
+option: --color POL | Colour policy: auto, always or never
+option: --dry-run | Print a plan and change nothing
+option: --yes | Assume yes for a destructive action
+option: -h, --help | Show this extended help and exit
+option: -V, --version | Print version information
+subcommand: status | Show system and service status
+subcommand: doctor | Check system health
+subcommand: svc | Control and inspect services
+subcommand: net | Inspect network configuration
+subcommand: config | Read and validate configuration
+subcommand: users | Manage accounts
+subcommand: theme | Preview and apply the Raven palette
+subcommand: version | Print version, schema and target information
+subcommand: help | Show this help or help for a command
+subcommand: completion | Print a shell completion script
+subcommand: log | Reserved: log access
+subcommand: pkg | Reserved: package access
+subcommand: user | Reserved: user identities
+subcommand: image | Reserved: image management
+example: raven status
+example: raven --json svc list
+example: raven --help
+see: svcctl(1), ifconfig(1), raven-theme(1)
+
+[su]
+summary: authenticate as another account and start its shell
+usage: su [-] [-c command] [user]
+description: Verify the target account password against the shadow database when the caller is not root, switch credentials and start the target account's shell. The binary is installed setuid root.
+option: - | Start a login-style shell in the target home directory
+option: -c COMMAND | Run COMMAND through the target shell
+option: --help | Show this extended help and exit
+argument: user | Target account name (default root)
+example: su -c id
+see: doas(1), passwd(1), newgrp(1)
+
+[login]
+summary: RavenBSD console login and password verification
+usage: login USER
+description: Verify the password for USER against /etc/shadow, restore the console echo state and print the motd. getty starts the session shell after login exits successfully.
+option: --help | Show this extended help and exit
+argument: USER | Account name selected by getty
+see: getty(8), passwd(1)
+
+[getty]
+summary: RavenBSD console session launcher
+usage: getty [--help]
+description: Open the console, print the login prompt, run /bin/login and start the authenticated account's session shell on a PTY. A failed login retries at the prompt; relay threads are stopped before a new session begins.
+option: --help | Show this extended help and exit
+see: login(1), consd(8)
+
+[shutdown]
+summary: stop services and power off or reboot safely
+usage: shutdown -r|-h|-p now
+description: Quiesce the network, stop services, drain and sync writes, then halt, power off or reboot. The command ignores session-teardown signals so disconnecting SSH cannot abort an in-progress shutdown.
+option: -h | Halt the system
+option: -p | Power off the system
+option: -r | Reboot the system
+option: --help | Show this extended help and exit
+argument: now | Perform the operation immediately
+example: shutdown -h now
+example: shutdown -r now
+see: poweroff(8), reboot(8)
+
+[mount]
+summary: list and add file: mounts
+usage: mount | mount <scheme:> <path> | mount --selftest
+description: List the current mount table or attach one scheme provider at PATH. --selftest validates the mount-table view without changing mounts.
+option: --selftest | Validate the mount view
+option: --help | Show this extended help and exit
+example: mount
+example: mount file: /mnt
+see: umount(8), vfsd(8)
+
+[umount]
+summary: detach a file: mount
+usage: umount <path> | umount --selftest
+description: Detach the mount at PATH or validate the unmount view with --selftest.
+option: --selftest | Validate the unmount view
+option: --help | Show this extended help and exit
+argument: path | Mount point to detach
+example: umount /mnt
+see: mount(8), vfsd(8)
+
+[dmesg]
+summary: print retained kernel/system log records
+usage: dmesg | dmesg --selftest
+description: Read the retained log: ring from its oldest record. --selftest validates parsing of the retained records without changing them.
+option: --selftest | Validate log parsing
+option: --help | Show this extended help and exit
+example: dmesg
+see: logd(8), syslogd(8)
+
+[hostname]
+summary: print or set the system hostname
+usage: hostname [name] | hostname --selftest
+description: Read or update the sys: hostname record.
+option: --selftest | Validate the hostname interface
+option: --help | Show this extended help and exit
+argument: name | New hostname
+example: hostname
+see: uname(1), ifconfig(1)
+
+[date]
+summary: show the system clock or run a self-test
+usage: date | date --selftest
+description: Print the current date/time view from sys: or validate the clock interface.
+option: --selftest | Validate the date interface
+option: --help | Show this extended help and exit
+see: sleep(1), times(1)
+
+[sleep]
+summary: delay for a bounded number of seconds
+usage: sleep <seconds> | sleep --selftest
+description: Suspend execution for the requested number of seconds. The argument must be a valid bounded duration.
+option: --selftest | Validate the sleep interface
+option: --help | Show this extended help and exit
+argument: seconds | Non-negative number of seconds
+example: sleep 2
+see: date(1), time(1)
+
+[ping]
+summary: send ICMP echo requests to a host
+usage: ping [-c count] [-i seconds] [-w seconds] [-s bytes] host
+description: Resolve HOST and send bounded ICMP echo requests over the net: scheme.
+option: -c COUNT | Send COUNT requests and stop
+option: -i SECONDS | Interval between requests
+option: -w SECONDS | Overall deadline in seconds
+option: -s BYTES | Payload size in bytes
+option: --help | Show this extended help and exit
+argument: host | Host name or IPv4 address
+example: ping -c 3 10.0.2.15
+see: route(1), ifconfig(1), resolvd(8)
+
+[ifconfig]
+summary: inspect or change network interfaces
+usage: ifconfig [interface [address[/prefix] | up | down]]
+description: Show interface addresses and state, or configure one interface address/prefix and up/down state through the net: control channel.
+option: --help | Show this extended help and exit
+argument: interface | Network interface name
+argument: address[/prefix] | IPv4 address and optional prefix length
+example: ifconfig
+example: ifconfig vtnet0 up
+see: route(1), netstat(1), ping(1)
+
+[route]
+summary: inspect or change the routing table
+usage: route show | route add default <gateway> [iface] | route delete default
+description: Read or modify IPv4 routes through the net: control channel. Changes are explicit subcommands; show is read-only.
+option: --help | Show this extended help and exit
+subcommand: show | Print the current routing table
+subcommand: add | Add a default route through GATEWAY
+subcommand: delete | Remove the default route
+example: route show
+example: route add default 10.0.2.2 vtnet0
+see: ifconfig(1), netstat(1)
+
+[netstat]
+summary: print socket and interface statistics
+usage: netstat [-a] [-i | -s]
+description: Query net: for active sockets, interface counters or protocol statistics.
+option: -a | Include all sockets
+option: -i | Show interface statistics
+option: -s | Show protocol statistics
+option: --help | Show this extended help and exit
+example: netstat -i
+example: netstat -s
+see: ifconfig(1), route(1), ping(1)
+
+[grep]
+summary: search input for matching patterns
+usage: grep [-E|-F] [-i] [-n] [-v] [-c] [-l] [-q] [--color[=WHEN]] PATTERN [file ...]
+description: Match lines against basic, extended or fixed patterns and print or count matches. Colour defaults to always for human output and is controlled by --color, NO_COLOR and TERM=dumb.
+option: -E | Use extended regular expressions
+option: -F | Use fixed strings
+option: -i | Ignore case
+option: -n | Prefix matching lines with line numbers
+option: -v | Invert the match
+option: -c | Print only a count of matching lines
+option: -l | Print only names of files with matches
+option: -q | Quiet mode; set exit status only
+option: --color[=WHEN] | Match colour: always, never or auto
+option: --help | Show this extended help and exit
+argument: PATTERN | Search pattern
+argument: file | Input file; standard input when omitted
+example: grep raven /etc/profile
+example: grep -n -i error /tmp/sshd.log
+see: sed(1), awk(1), less(1)
+
+[ed]
+summary: POSIX line editor subset
+usage: ed [-s] [file]
+description: Edit a file line by line. Commands are read from the inherited standard input, so ed works in a terminal, pipe, redirection or SSH session. -s suppresses byte-count diagnostics.
+option: -s | Suppress diagnostic byte counts
+option: --help | Show this extended help and exit
+argument: file | File to open; otherwise start with an empty buffer
+example: ed /tmp/file
+see: sed(1), patch(1), cat(1)
+
+[mkdir]
+summary: create directories
+usage: mkdir [-p] directory ...
+description: Create each named directory. -p also creates missing parent directories and succeeds when the target already exists.
+option: -p | Create missing parents and ignore existing directories
+option: --help | Show this extended help and exit
+argument: directory | Directory to create
+example: mkdir /tmp/raven-build
+example: mkdir -p /tmp/a/b/c
+see: rmdir(1), rm(1), ls(1)
+
+[cp]
+summary: copy files and directories
+usage: cp [-r] source target
+description: Copy SOURCE to TARGET. With -r a directory tree is copied recursively.
+option: -r | Copy directories recursively
+option: --help | Show this extended help and exit
+argument: source | Existing source path
+argument: target | Destination path
+example: cp /etc/motd /tmp/motd
+see: mv(1), rm(1), ls(1)
+
+[mv]
+summary: rename or move files
+usage: mv source target
+description: Rename SOURCE to TARGET.
+option: --help | Show this extended help and exit
+argument: source | Existing path
+argument: target | New path
+example: mv /tmp/a /tmp/b
+see: cp(1), rm(1)
+
+[rm]
+summary: remove files and directories
+usage: rm [-r] [-f] path ...
+description: Remove paths. Directories require -r; -f suppresses missing-file errors.
+option: -r | Remove directories recursively
+option: -f | Ignore missing paths
+option: --help | Show this extended help and exit
+argument: path | Path to remove
+example: rm /tmp/file
+example: rm -r /tmp/tree
+see: rmdir(1), cp(1), mv(1)
+
+[rmdir]
+summary: remove empty directories
+usage: rmdir directory ...
+description: Remove each named empty directory.
+option: --help | Show this extended help and exit
+argument: directory | Empty directory to remove
+example: rmdir /tmp/empty
+see: mkdir(1), rm(1)
+
+[touch]
+summary: create files or update timestamps
+usage: touch file ...
+description: Create missing files, or update modification/access times of existing files.
+option: --help | Show this extended help and exit
+argument: file | File to create or touch
+example: touch /tmp/marker
+see: stat(1), ls(1)
+
+[stat]
+summary: display file metadata
+usage: stat path ...
+description: Print metadata for each path, including type, mode, ownership, size and timestamps.
+option: --help | Show this extended help and exit
+argument: path | Path to inspect
+example: stat /etc/motd
+see: ls(1), file(1)
+
+[find]
+summary: traverse a directory tree and match paths
+usage: find [path ...] [expression ...]
+description: Walk a directory tree and evaluate bounded name/type predicates, printing matching paths.
+option: --help | Show this extended help and exit
+argument: path | Starting directory (default .)
+example: find /etc -name '*.toml'
+see: ls(1), grep(1), xargs(1)
+
+[file]
+summary: classify files by content and type
+usage: file [-b] [-i] path ...
+description: Inspect files and print a short type description. -b omits the filename prefix; -i prints MIME-style classification.
+option: -b | Omit path prefixes
+option: -i | Print MIME-style descriptions
+option: --help | Show this extended help and exit
+argument: path | File to classify
+example: file /etc/motd
+see: stat(1), ls(1)
+
+[sed]
+summary: POSIX basic stream editor subset
+usage: sed [-n] [-e script] [-f script] file ...
+description: Apply a bounded set of stream-editing commands to input files or standard input.
+option: -n | Suppress automatic output of the pattern space
+option: -e SCRIPT | Add an editing script
+option: -f FILE | Read editing script from FILE
+option: --help | Show this extended help and exit
+argument: file | Input file
+example: sed -n '1,5p' /etc/profile
+see: awk(1), grep(1), ed(1)
+
+[awk]
+summary: bounded POSIX awk text processor
+usage: awk [-F fs] [-v name=value] [-f script] script file ...
+description: Evaluate a bounded awk program over input files or standard input.
+option: -F FS | Set the field separator
+option: -v NAME=VALUE | Set a variable before execution
+option: -f SCRIPT | Read the program from SCRIPT
+option: --help | Show this extended help and exit
+argument: script | Awk program text
+argument: file | Input file
+example: awk '{print $1}' /etc/mounts
+see: sed(1), grep(1)
+
+[tar]
+summary: create, list and extract POSIX ustar archives
+usage: tar -c|-t|-x [-v] -f archive [paths ...]
+description: Read or write ustar/pax archives in the file: namespace. Exactly one of -c, -t or -x is required.
+option: -c | Create an archive
+option: -t | List archive members
+option: -x | Extract archive members
+option: -v | Verbose member listing
+option: -f ARCHIVE | Archive path
+option: --help | Show this extended help and exit
+example: tar -cf /tmp/etc.tar /etc
+example: tar -tf /tmp/etc.tar
+see: pax(1), gzip(1), compress(1)
+
+[pax]
+summary: POSIX ustar/pax archive reader and writer
+usage: pax -w|-a|-r|-x|-t [-v] [-p] -f archive [paths ...]
+description: Create, append, read, extract or list archive members in ustar/pax format.
+option: -w | Write a new archive
+option: -a | Append to an archive
+option: -r | Read archive members
+option: -x | Extract archive members
+option: -t | List archive contents
+option: -v | Verbose listing
+option: -f ARCHIVE | Archive path
+option: --help | Show this extended help and exit
+example: pax -wf /tmp/etc.pax /etc
+example: pax -tf /tmp/etc.pax
+see: tar(1), cp(1)
+
+[ar]
+summary: create, list and extract POSIX archives
+usage: ar [r|t|x|s][vc] archive [members ...]
+description: Manage archives with replace, list, extract or symbol-table operations.
+option: -r | Replace or add members
+option: -t | List members
+option: -x | Extract members
+option: -s | Write an archive symbol table
+option: -v | Verbose output
+option: --help | Show this extended help and exit
+example: ar -t /tmp/lib.a
+see: nm(1), strip(1)
+
+[nm]
+summary: list ELF symbol tables
+usage: nm [-agunpr] file ...
+description: Print symbols from ELF32 or ELF64 objects.
+option: -a | Include all symbols
+option: -g | External symbols only
+option: -u | Undefined symbols only
+option: -n | Sort numerically
+option: -p | Do not sort
+option: -r | Reverse sort
+option: --help | Show this extended help and exit
+argument: file | ELF object or executable
+example: nm /bin/ps
+see: strip(1), ar(1)
+
+[strip]
+summary: remove symbol and debug sections from ELF files
+usage: strip [-g|-s] [-o outfile] file ...
+description: Strip debug or all symbol sections from ELF32/ELF64 objects. Without -o each input is updated in place.
+option: -g | Strip debug sections only
+option: -s | Strip all symbols
+option: -o OUTFILE | Write stripped output to OUTFILE
+option: --help | Show this extended help and exit
+argument: file | ELF input
+example: strip -o /tmp/prog /bin/prog
+see: nm(1), ar(1)
+
+[xargs]
+summary: build and run command lines from standard input
+usage: xargs [-0rtx] [-n max] [-I repl] [-s size] [command [argument ...]]
+description: Read items from standard input and execute a command in bounded batches.
+option: -0 | Input items are NUL-terminated
+option: -n MAX | Use at most MAX arguments per command
+option: -I REPL | Replace REPL with each input item
+option: -s SIZE | Bound the command line size
+option: -r | Do not run the command on empty input
+option: -t | Trace commands
+option: --help | Show this extended help and exit
+example: find /etc -name '*.conf' | xargs grep raven
+see: find(1), sh(1)
+
+[make]
+summary: bounded POSIX make utility
+usage: make [-f makefile] [-n] [-s] [target ...]
+description: Read make rules and update targets through the shell, with bounded dependency traversal.
+option: -f FILE | Read rules from FILE
+option: -n | Print commands without executing them
+option: -s | Silent mode
+option: --help | Show this extended help and exit
+argument: target | Build target (default first target)
+example: make -n
+see: sh(1), cc(1)
+
+[whoami]
+summary: print the effective user name
+usage: whoami
+description: Resolve the effective user id against /etc/passwd and print the account name.
+option: --help | Show this extended help and exit
+example: whoami
+see: id(1), su(1)
+
+[id]
+summary: print account and group identities
+usage: id [-u] [-g] [-G] [-n] [user]
+description: Print real/effective user and group identities and supplementary groups.
+option: -u | Print only the user id
+option: -g | Print only the primary group id
+option: -G | Print supplementary group ids
+option: -n | Print names instead of numeric ids
+option: --help | Show this extended help and exit
+argument: user | Account to inspect
+example: id
+example: id raven
+see: whoami(1), groups(1)
+
+[env]
+summary: run a command with a modified environment
+usage: env [-i] [name=value ...] [command [argument ...]]
+description: Print the environment, or run a command with NAME=VALUE overrides. -i starts from an empty environment.
+option: -i | Start with an empty environment
+option: --help | Show this extended help and exit
+argument: name=value | Environment assignment
+argument: command | Program to execute
+example: env PATH=/bin which sh
+see: which(1), sh(1)
+
+[echo]
+summary: write arguments to standard output
+usage: echo [argument ...]
+description: Print arguments separated by spaces followed by a newline.
+option: --help | Show this extended help and exit
+argument: argument | Text to print
+example: echo hello
+see: printf(1), cat(1)
+
+[asa]
+summary: interpret FORTRAN carriage-control characters
+usage: asa [file ...]
+description: Convert ASA carriage-control spacing into line-oriented output.
+option: --help | Show this extended help and exit
+argument: file | Input file; default standard input
+see: awk(1), sed(1)
+
+[strings]
+summary: print printable runs from files
+usage: strings [-a] [-n number] file ...
+description: Extract printable strings of at least the requested length from each input.
+option: -a | Scan the whole file
+option: -n NUMBER | Minimum string length
+option: --help | Show this extended help and exit
+argument: file | Input file
+example: strings /bin/ps
+see: nm(1), file(1)
+
+[cal]
+summary: print a Gregorian calendar
+usage: cal [-3 | -y] [month [year]]
+description: Display one month, a three-month span, or a full year.
+option: -3 | Show previous, current and next month
+option: -y | Show the whole year
+option: --help | Show this extended help and exit
+argument: month | Month 1..12
+argument: year | Four-digit year
+example: cal 12 2026
+see: date(1)
+
+[time]
+summary: report the real time of a utility
+usage: time [-p] utility [argument ...]
+description: Run a utility and print elapsed real time in POSIX or default format.
+option: -p | POSIX output format
+option: --help | Show this extended help and exit
+argument: utility | Program to run
+example: time -p sleep 1
+see: times(1), sleep(1)
+
+[times]
+summary: print POSIX process times
+usage: times
+description: Print accumulated self and child user/system times.
+option: --help | Show this extended help and exit
+example: times
+see: time(1), ps(1)
+
+[ulimit]
+summary: inspect or set process resource limits
+usage: ulimit [-HS] [-a] [-cdfnstv] [limit]
+description: Query or change soft/hard resource limits for the current process.
+option: -H | Operate on hard limits
+option: -S | Operate on soft limits
+option: -a | Show all limits
+option: -c | Core file size
+option: -d | Data size
+option: -f | File size
+option: -n | Open files
+option: -s | Stack size
+option: -t | CPU time
+option: -v | Virtual memory
+option: --help | Show this extended help and exit
+example: ulimit -a
+see: sh(1)
+
+[tput]
+summary: query ANSI terminal capabilities
+usage: tput [-T type] capname [parameters]
+description: Look up terminal capabilities and emit their escape values.
+option: -T TYPE | Terminal type
+option: --help | Show this extended help and exit
+argument: capname | Capability name
+example: tput clear
+see: stty(1), man(1)
+
+[getconf]
+summary: query POSIX configuration values
+usage: getconf [-a] [name ...]
+description: Print configuration values for the requested POSIX names, or list known names with -a.
+option: -a | List all configured names
+option: --help | Show this extended help and exit
+argument: name | Configuration name
+example: getconf ARG_MAX
+see: uname(1)
+
+[uname]
+summary: print system identification
+usage: uname [-amnoprsv]
+description: Print system name, node, release, version, machine and architecture fields.
+option: -a | Print all fields
+option: -m | Machine hardware
+option: -n | Node name
+option: -o | Operating system
+option: -r | Release
+option: -s | System name
+option: -v | Version
+option: --help | Show this extended help and exit
+example: uname -a
+see: hostname(1)
+
+[locale]
+summary: report POSIX locale categories
+usage: locale [-a | -m | -k] [category...]
+description: Show the active locale settings or available categories/codesets.
+option: -a | List available locales
+option: -m | List charmap/codeset names
+option: -k | Show category values
+option: --help | Show this extended help and exit
+see: localedef(1)
+
+[localedef]
+summary: compile a POSIX locale source
+usage: localedef -i input -f charmap [-c] [-o output] [name]
+description: Compile a bounded locale source and charmap into a runtime locale catalog.
+option: -i INPUT | Locale source file
+option: -f CHARMAP | Character map
+option: -c | Continue on non-fatal errors
+option: -o OUTPUT | Output path
+option: --help | Show this extended help and exit
+see: locale(1)
+
+[iconv]
+summary: convert text between character encodings
+usage: iconv -f from -t to [-o file] [file...]
+description: Convert UTF-8, ASCII and ISO-8859-1 text between the named encodings.
+option: -f FROM | Source encoding
+option: -t TO | Target encoding
+option: -o FILE | Output file instead of standard output
+option: --help | Show this extended help and exit
+example: iconv -f ISO-8859-1 -t UTF-8 file
+see: locale(1)
+
+[gencat]
+summary: compile a message catalog
+usage: gencat catalog source...
+description: Compile message-catalog source files into a catalog file.
+option: --help | Show this extended help and exit
+argument: catalog | Output catalog
+argument: source | Catalog source file
+see: locale(1)
+
+[lex]
+summary: bounded POSIX lexer generator
+usage: lex [-t] [-v] [-o output] [file]
+description: Generate a C lexer from a lex specification.
+option: -t | Write generated lexer to standard output
+option: -v | Verbose summary
+option: -o OUTPUT | Output file
+option: --help | Show this extended help and exit
+argument: file | Lex specification
+see: yacc(1), make(1)
+
+[yacc]
+summary: bounded POSIX LALR(1) parser generator
+usage: yacc [-d] [-v] [-o output] grammar
+description: Generate a C parser from a yacc grammar.
+option: -d | Also emit token header
+option: -v | Write verbose report
+option: -o OUTPUT | Output file
+option: --help | Show this extended help and exit
+argument: grammar | Grammar specification
+see: lex(1), make(1)
+
+[m4]
+summary: bounded POSIX macro processor
+usage: m4 [-D name[=value]] [-U name] [-I dir] [file ...]
+description: Process m4 macros from input files or standard input.
+option: -D NAME[=VALUE] | Define a macro
+option: -U NAME | Undefine a macro
+option: -I DIR | Add an include directory
+option: --help | Show this extended help and exit
+argument: file | Input file
+see: sh(1), sed(1)
+
+[bc]
+summary: bounded POSIX arbitrary-precision calculator
+usage: bc [-l] [file ...]
+description: Evaluate arithmetic expressions from files or standard input.
+option: -l | Load the math library
+option: --help | Show this extended help and exit
+argument: file | Program file
+see: awk(1)
+
+[patch]
+summary: apply unified diffs
+usage: patch [-Ruf] [-p strip] [-i patchfile] [patchfile ...]
+description: Apply unified-diff hunks to files with a bounded file-creation policy.
+option: -R | Reverse patches
+option: -u | Unified diff mode
+option: -f | Force mode
+option: -p N | Strip N path components
+option: -i FILE | Read patch from FILE
+option: --help | Show this extended help and exit
+argument: patchfile | Patch input file
+see: diff(1), ed(1)
+
+[diff]
+summary: compare files line by line
+usage: diff [-u] file1 file2
+description: Print line differences between two files, optionally in unified form.
+option: -u | Unified diff output
+option: --help | Show this extended help and exit
+argument: file1 | First file
+argument: file2 | Second file
+example: diff -u /etc/profile /tmp/profile
+see: cmp(1), patch(1)
+
+[cmp]
+summary: compare two files byte by byte
+usage: cmp [-l|-s] file1 file2
+description: Report the first difference, or list every differing byte with -l; -s is silent.
+option: -l | List differing bytes and values
+option: -s | Silent status only
+option: --help | Show this extended help and exit
+argument: file1 | First file
+argument: file2 | Second file
+see: diff(1)
+
+[compress]
+summary: compress or decompress .Z files
+usage: compress [-c] [-d] [-b bits] file ...
+description: Encode or decode historical LZW .Z streams.
+option: -c | Write to standard output
+option: -d | Decompress
+option: -b BITS | Maximum code width in bits
+option: --help | Show this extended help and exit
+argument: file | Input file
+see: uncompress(1), zcat(1)
+
+[uncompress]
+summary: decompress .Z streams
+usage: uncompress [-c] file ...
+description: Decode historical compress .Z files.
+option: -c | Write to standard output
+option: --help | Show this extended help and exit
+argument: file | Compressed file
+see: compress(1), zcat(1)
+
+[zcat]
+summary: decompress .Z streams to standard output
+usage: zcat file ...
+description: Decode each .Z input and write the result to standard output.
+option: --help | Show this extended help and exit
+argument: file | Compressed file
+see: compress(1), uncompress(1)
+
+[uudecode]
+summary: decode uuencoded files
+usage: uudecode [-o output] [input]
+description: Decode a begin/end uuencoded stream.
+option: -o OUTPUT | Write decoded data to OUTPUT
+option: --help | Show this extended help and exit
+argument: input | Encoded input file
+see: uuencode(1)
+
+[uuencode]
+summary: encode files in uuencode format
+usage: uuencode [input] output_name
+description: Encode INPUT to standard output with the given remote output name.
+option: --help | Show this extended help and exit
+argument: input | Input file (default standard input)
+argument: output_name | Name recorded in the begin line
+see: uudecode(1)
+
+[uucp]
+summary: copy files and queue local uucp jobs
+usage: uucp [-s system] source ... destination
+description: Perform bounded local file copies or queue a uucp spool job.
+option: -s SYSTEM | Select target system
+option: --help | Show this extended help and exit
+see: uustat(1), uux(1)
+
+[uustat]
+summary: inspect and cancel queued uucp jobs
+usage: uustat [-a] [-q] [-s system] [-u user] [-k job]
+description: List, summarize or cancel queued uucp jobs.
+option: -a | Show all jobs
+option: -q | Summary only
+option: -s SYSTEM | Filter by system
+option: -u USER | Filter by user
+option: -k JOB | Cancel job
+option: --help | Show this extended help and exit
+see: uucp(1), uux(1)
+
+[uux]
+summary: queue a bounded remote command
+usage: uux [-n] command ...
+description: Queue a bounded uucp remote execution request.
+option: -n | Do not notify on failure
+option: --help | Show this extended help and exit
+see: uucp(1), uustat(1)
+
+[mail]
+summary: read and send local mail
+usage: mail [-e] [-f file] [-s subject] [recipient]
+description: Read local mbox/Maildir mailboxes or send a local message.
+option: -e | Test whether mail exists
+option: -f FILE | Read mailbox FILE
+option: -s SUBJECT | Set subject when sending
+option: --help | Show this extended help and exit
+argument: recipient | Local recipient name
+see: mailx(1)
+
+[mailx]
+summary: read and send local mail
+usage: mailx [-e] [-f file] [-s subject] [recipient]
+description: Read local mbox/Maildir mailboxes or send a local message.
+option: -e | Test whether mail exists
+option: -f FILE | Read mailbox FILE
+option: -s SUBJECT | Set subject when sending
+option: --help | Show this extended help and exit
+argument: recipient | Local recipient name
+see: mail(1)
+
+[lp]
+summary: submit a POSIX print request
+usage: lp [-c] [-d dest] [-n copies] [-msw] [-o option]... [-t title] [file ...]
+description: Submit a file to the configured print destination.
+option: -c | Copy input before printing
+option: -d DEST | Destination printer
+option: -n COPIES | Number of copies
+option: -m | Notify on completion
+option: -s | Silent mode
+option: -w | Write request id to standard output
+option: -o OPTION | Printer option
+option: -t TITLE | Request title
+option: --help | Show this extended help and exit
+argument: file | File to print
+see: lpq(1), lprm(1)
+
+[mesg]
+summary: read or set terminal write permission
+usage: mesg [-t path] [y | n]
+description: Report whether other users may write to the terminal, or set write permission.
+option: -t PATH | Operate on PATH instead of the inherited terminal
+option: --help | Show this extended help and exit
+argument: y|n | Allow or deny terminal writes
+see: write(1), talk(1)
+
+[write]
+summary: send a message to another user's terminal
+usage: write user [tty]
+description: Send lines from standard input to another logged-in user's terminal.
+option: --help | Show this extended help and exit
+argument: user | Recipient account
+argument: tty | Optional recipient terminal path
+see: mesg(1), talk(1)
+
+[talk]
+summary: local two-way terminal session
+usage: talk [-l] address [terminal]
+description: Register or connect a bounded local two-way terminal session.
+option: -l | Listen/register instead of connecting
+option: --help | Show this extended help and exit
+argument: address | Peer address
+argument: terminal | Optional terminal path
+see: write(1), mesg(1)
+
+[mixer]
+summary: query or change audio mixer state
+usage: mixer volume PERCENT | mute | status
+description: Inspect or adjust the audio:out0 mixer.
+argument: volume|mute|status | Operation to perform
+option: --help | Show this extended help and exit
+example: mixer status
+see: play(1), beep(1)
+
+[play]
+summary: play a PCM16 WAV file
+usage: play file.wav
+description: Decode a bounded PCM16 WAV file to the audio: null sink.
+option: --help | Show this extended help and exit
+argument: file | WAV input file
+see: mixer(1), beep(1)
+
+[beep]
+summary: emit a short audio tone
+usage: beep [-f HZ] [-d MS]
+description: Emit a tone through the audio: null sink.
+option: -f HZ | Frequency in Hz
+option: -d MS | Duration in milliseconds
+option: --help | Show this extended help and exit
+see: play(1), mixer(1)
+
+[nice]
+summary: query or change a process nice value
+usage: nice [-n increment] [command [argument ...]]
+description: Run a command at a changed scheduling priority, or print the current nice value.
+option: -n INCREMENT | Priority adjustment
+option: --help | Show this extended help and exit
+example: nice -n 10 make
+see: renice(1), ps(1)
+
+[renice]
+summary: adjust process, group or user niceness
+usage: renice [-n] priority [-p|-g|-u] id ...
+description: Change niceness for selected processes, process groups or users.
+option: -n PRIORITY | New nice value
+option: -p | Treat ids as process ids
+option: -g | Treat ids as process groups
+option: -u | Treat ids as users
+option: --help | Show this extended help and exit
+example: renice 10 -p 123
+see: nice(1), ps(1)
+
+[kill]
+summary: send signals to processes and process groups
+usage: kill [-s signal | -signal] pid ... | -l [name | number]
+description: Send a signal to one or more process ids, or list signal names/numbers.
+option: -s SIGNAL | Signal name or number
+option: -l | List signals or translate one signal
+option: --help | Show this extended help and exit
+example: kill -15 123
+see: ps(1), proc(8)
+
+[kstat]
+summary: inspect typed kernel statistics
+usage: kstat [-n|--ndjson] [-h|--help] [module:instance:name]
+description: Print typed statistics snapshots, optionally filtered by name and formatted as NDJSON.
+option: -n, --ndjson | Emit one NDJSON record per statistic
+option: --help | Show this extended help and exit
+argument: module:instance:name | Optional statistic filter
+example: kstat
+see: dtrace(1), ps(1)
+
+[trace]
+summary: inspect cross-process trace spans
+usage: trace [--help]
+description: Read the trace span sink and print one request tree for diagnostic inspection.
+option: --help | Show this extended help and exit
+see: dtrace(1), kstat(1)
+
+[tcpdump]
+summary: decode, filter and dump pcap records
+usage: tcpdump [-r file] [-w file] [filter ...]
+description: Inspect or rewrite offline pcap captures.
+option: -r FILE | Read pcap from FILE
+option: -w FILE | Write pcap to FILE
+option: --help | Show this extended help and exit
+see: netstat(1), ifconfig(1)
+
+[gpart]
+summary: show GPT partitions
+usage: gpart show [block:0]
+description: Display GPT partition entries from a block device.
+option: --help | Show this extended help and exit
+argument: block | Block scheme device (default block:0)
+see: lsblk(1), newfs(8)
+
+[lsblk]
+summary: list block devices and partitions
+usage: lsblk [-n] [device ...]
+description: List block devices and GPT partitions from the block: scheme.
+option: -n | Omit headings
+option: --help | Show this extended help and exit
+argument: device | Optional block device
+see: gpart(8), newfs(8)
+
+[newfs]
+summary: create a UFS2 filesystem on a block device
+usage: newfs [-O 1|2] [-b block] [-f frag] [-s size] [-L label] [block:0]
+description: Format the selected block device as UFS. This is a destructive disk operation and requires explicit operator intent.
+option: -O 1|2 | UFS format version
+option: -b BLOCK | Block size
+option: -f FRAG | Fragment size
+option: -s SIZE | Filesystem size
+option: -L LABEL | Volume label
+option: --help | Show this extended help and exit
+argument: block | Block device to format
+see: gpart(8), fsck_ufs(8)
+
+[useradd]
+summary: create user account records
+usage: useradd [-m] [-d home] [-s shell] [-u uid] [-g group] [-G list] [-c gecos] name
+description: Add an account to the passwd/group/shadow database with validated fields.
+option: -m | Create the home directory
+option: -d HOME | Home directory
+option: -s SHELL | Login shell
+option: -u UID | Numeric user id
+option: -g GROUP | Primary group
+option: -G LIST | Supplementary groups
+option: -c GECOS | Comment field
+option: --help | Show this extended help and exit
+argument: name | Account name
+see: adduser(1), groupadd(1), passwd(1)
+
+[adduser]
+summary: interactive account creation front end
+usage: adduser [name]
+description: Interactively add a user over the account database.
+option: --help | Show this extended help and exit
+argument: name | Account name
+see: useradd(1), groupadd(1), passwd(1)
+
+[groupadd]
+summary: create a group record
+usage: groupadd [-g gid] [-r] name
+description: Add a group to /etc/group with optional explicit gid or system range.
+option: -g GID | Numeric group id
+option: -r | System group
+option: --help | Show this extended help and exit
+argument: name | Group name
+see: useradd(1), newgrp(1)
+
+[passwd]
+summary: replace, lock or unlock account hashes
+usage: passwd [-l|-u] [name]
+description: Change a password hash or lock/unlock an account record in the shadow database. Prompts never echo passwords.
+option: -l | Lock the account
+option: -u | Unlock the account
+option: --help | Show this extended help and exit
+argument: name | Account name (default caller)
+see: su(1), doas(1), login(1)
+
+[newgrp]
+summary: switch the real/effective group and start a shell
+usage: newgrp [-l] [group]
+description: Resolve group membership and start a shell with the selected primary group.
+option: -l | Start a login-style shell
+option: --help | Show this extended help and exit
+argument: group | Group name or gid
+see: su(1), id(1)
+
+[svcctl]
+summary: control and inspect svc: services
+usage: svcctl list | status <name> | start <name> | stop <name> | restart <name>
+description: Query service state or send control operations through the svc: scheme.
+option: --help | Show this extended help and exit
+subcommand: list | List all services
+subcommand: status | Show one service status
+subcommand: start | Start one service
+subcommand: stop | Stop one service
+subcommand: restart | Restart one service
+example: svcctl list
+see: raven(1), init(8)
+
+[pfctl]
+summary: parse, print and apply pf.conf policy
+usage: pfctl [-n] [-f file] | pfctl -s rules | pfctl -T table ...
+description: Validate and apply packet-filter configuration and table entries.
+option: -n | Parse and validate without applying
+option: -f FILE | Configuration file
+option: -s | Show rules/state
+option: --help | Show this extended help and exit
+see: ifconfig(1), netstat(1)
+
+[nc]
+summary: send or receive TCP/UDP data over net:
+usage: nc [-u] [-l [-p port]] [-b port] [-w secs] [-s text] [-n bytes] [-e] [host port]
+description: Connect, listen or transfer bounded payloads through the net: scheme.
+option: -u | UDP mode
+option: -l | Listen mode
+option: -p PORT | Port for listen mode
+option: -w SECS | Timeout in seconds
+option: -s TEXT | Send TEXT
+option: -n BYTES | Send/receive byte bound
+option: -e | Echo received data
+option: --help | Show this extended help and exit
+see: netstat(1), ping(1)
+
+[crontab]
+summary: manage a user crontab
+usage: crontab [-u user] [-l|-e|-r] [file]
+description: Validate, install, list or remove a per-user cron spool entry.
+option: -u USER | Select user crontab
+option: -l | List the crontab
+option: -e | Edit the crontab
+option: -r | Remove the crontab
+option: --help | Show this extended help and exit
+argument: file | New crontab file
+see: at(1), batch(1)
+
+[at]
+summary: queue a command for a later time
+usage: at time [command ...]
+description: Queue a bounded one-shot command in the at spool.
+option: --help | Show this extended help and exit
+see: batch(1), crontab(1)
+
+[batch]
+summary: queue a command for the idle at queue
+usage: batch [command ...]
+description: Queue a bounded command in the batch spool.
+option: --help | Show this extended help and exit
+see: at(1), crontab(1)
+
+[cflow]
+summary: print a C call graph
+usage: cflow [-r] [-o file] file...
+description: Analyze C source files and print a call graph.
+option: -r | Reverse the call graph
+option: -o FILE | Output file
+option: --help | Show this extended help and exit
+see: ctags(1), cxref(1)
+
+[ctags]
+summary: emit a tags file for C definitions
+usage: ctags [-x] [-f file] file...
+description: Index C definitions into a tags database.
+option: -x | Print an index instead of writing tags
+option: -f FILE | Tags output file
+option: --help | Show this extended help and exit
+see: cflow(1), cxref(1)
+
+[cxref]
+summary: print a C cross-reference table
+usage: cxref [-x] [-o file] file...
+description: Produce a C identifier cross-reference report.
+option: -x | Print cross-reference to standard output
+option: -o FILE | Output file
+option: --help | Show this extended help and exit
+see: cflow(1), ctags(1)
+
+[sysd]
+summary: RavenBSD system information service
+usage: sysd [--help]
+description: Serve sys: identity, version, uptime and hostname values used by raven, uname and hostname.
+option: --help | Show this extended help and exit
+see: uname(1), hostname(1)
+
+[logd]
+summary: RavenBSD in-memory system log server
+usage: logd [console=0] [--help]
+description: Expose the log: scheme over the retained native ring and active writers. Persistent files are produced by syslogd.
+option: console=0 | Do not mirror appended records to the debug console
+option: --help | Show this extended help and exit
+see: syslogd(8), logger(1), dmesg(1)
+
+[df]
+summary: report filesystem space usage
+usage: df
+description: Query mounted filesystem statistics and print free and used space for each mount. --selftest validates the filesystem statistics interface without changing mounts.
+option: --selftest | Validate the df interface
+option: --help | Show this extended help and exit
+example: df
+see: du(1), stat(1), mount(8)
+
+[ls]
+summary: list directory contents
+usage: ls [-a] [-l] [path ...]
+description: List directory entries. -a includes names beginning with a dot; -l prints the long metadata view. The product image stages the mature uutils implementation for /bin/ls; this catalog entry documents the compatible first-party utility.
+option: -a | Include hidden entries
+option: -l | Long listing format
+option: --help | Show this extended help and exit
+argument: path | Directory or file to list (default .)
+example: ls -lah /bin
+see: stat(1), find(1)
+
+[nohup]
+summary: run a command immune to hangups
+usage: nohup command [argument ...]
+description: Execute a command while ignoring hangup signals. In this non-terminal build the command is started with inherited standard descriptors and its status is preserved.
+option: --help | Show this extended help and exit
+argument: command | Command to execute
+argument: argument | Command arguments
+example: nohup sleep 5
+see: sh(1), sleep(1)
+
+[poweroff]
+summary: power off the system safely
+usage: poweroff
+description: Stop services, quiesce networking, sync storage and power off. Use shutdown -p now for the explicit managed path.
+option: --help | Show this extended help and exit
+example: poweroff
+see: shutdown(8), reboot(8)
+
+[reboot]
+summary: reboot the system safely
+usage: reboot
+description: Stop services, sync storage and reboot. Use shutdown -r now for the explicit managed path.
+option: --help | Show this extended help and exit
+example: reboot
+see: shutdown(8), poweroff(8)
+
+[rsh]
+summary: RavenBSD shell with line editing and builtins
+usage: rsh [--help]
+description: First-party interactive shell on tty:console with line editing, builtins and native spawned programs. The release console uses brush as the login shell; rsh remains available for minimal images.
+option: --help | Show this extended help and exit
+see: sh(1), ed(1)
+
+[raven status]
+summary: show system and service status
+usage: raven status [--json] [--quiet]
+description: Read sys: version/uptime and svc: status, reporting running and ready service counts. --json emits one schema-1 status record; --quiet returns only the core-service health status.
+option: --json | Emit one NDJSON status record
+option: --quiet | Suppress human output and return status only
+option: --help | Show this extended help and exit
+example: raven status
+see: raven(1), svcctl(1)
+
+[raven doctor]
+summary: run system health checks
+usage: raven doctor [--strict] [--json]
+description: Run read-only system, service and configuration checks. --strict makes warnings fail the command.
+option: --strict | Treat warnings as failures
+option: --json | Emit one NDJSON check record per check
+option: --help | Show this extended help and exit
+example: raven doctor
+see: raven(1)
+
+[raven svc]
+summary: inspect and control services
+usage: raven svc <list|status|start|stop|restart|enable|disable|logs> [name] [--json]
+description: Read or change svcd service state through the svc: scheme.
+option: --json | Emit NDJSON records
+option: --help | Show this extended help and exit
+subcommand: list | List services
+subcommand: status | Show one service status
+subcommand: logs | Read service logs
+example: raven svc list
+see: svcctl(1), raven(1)
+
+[raven net]
+summary: inspect or apply network configuration
+usage: raven net <if|route|status> [--json]
+description: Read interface, route and status information, or apply the configured network plan.
+option: --json | Emit NDJSON records
+option: --help | Show this extended help and exit
+example: raven net status
+see: ifconfig(1), route(1)
+
+[raven config]
+summary: read and validate RavenBSD configuration
+usage: raven config <check|show|get> [key]
+description: Validate /etc/raven configuration or print its effective values.
+option: --json | Emit NDJSON records
+option: --help | Show this extended help and exit
+example: raven config check
+see: raven(1)
+
+[raven users]
+summary: manage RavenBSD accounts
+usage: raven users <list|show|check> [name] [--json]
+description: Inspect accounts, validate the account database, and manage user records.
+option: --json | Emit NDJSON records
+option: --help | Show this extended help and exit
+example: raven users list
+see: useradd(1), passwd(1)
+
+[raven theme]
+summary: preview, set and apply the Raven terminal palette
+usage: raven theme <preview|set|apply|export> [options]
+description: Inspect the semantic Raven palette, validate a theme file or apply generated LS_COLORS/LESS_TERMCAP adapters.
+option: --json | Emit NDJSON records
+option: --help | Show this extended help and exit
+example: raven theme preview
+see: raven-theme(1)
+
+[raven version]
+summary: print version, schema and target information
+usage: raven version [--json]
+description: Print the administration client version, schema and build target.
+option: --json | Emit one NDJSON record
+option: --help | Show this extended help and exit
+see: raven(1)
+
+[raven completion]
+summary: generate shell completion scripts
+usage: raven completion <bash|zsh|fish>
+description: Print a completion script for the selected shell.
+option: --help | Show this extended help and exit
+see: raven(1)
+
+[raven log]
+summary: reserved log access
+usage: raven log
+description: This command is reserved; it exits 1 with EUNAVAILABLE in this build.
+option: --help | Show this extended help and exit
+see: raven(1), logger(1)
+
+[raven pkg]
+summary: reserved package access
+usage: raven pkg
+description: This command is reserved; it exits 1 with EUNAVAILABLE in this build.
+option: --help | Show this extended help and exit
+see: raven(1)
+
+[raven user]
+summary: reserved user access
+usage: raven user
+description: This command is reserved; it exits 1 with EUNAVAILABLE in this build.
+option: --help | Show this extended help and exit
+see: raven(1), users(1)
+
+[raven image]
+summary: reserved image management
+usage: raven image
+description: This command is reserved; it exits 1 with EUNAVAILABLE in this build.
+option: --help | Show this extended help and exit
+see: raven(1)

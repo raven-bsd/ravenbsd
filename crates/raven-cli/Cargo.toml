@@ -13,6 +13,7 @@ rust-version.workspace = true
 [dependencies]
 lexopt = "0.3"
 raven-config = { path = "../raven-config" }
+raven-help = { path = "../raven-help" }
 raven-output = { path = "../raven-output" }
 raven-theme = { path = "../raven-theme", features = ["config"] }
 

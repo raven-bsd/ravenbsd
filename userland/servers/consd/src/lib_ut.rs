@@ -144,7 +144,8 @@ fn both_inputs_feed_one_discipline_in_source_order() {
     console.add_output(output);
 
     console.pump();
-    assert_eq!(take(&mut console, 8), b"a\nb\n");
+    assert_eq!(take(&mut console, 8), b"a\n");
+    assert_eq!(take(&mut console, 8), b"b\n");
     console.flush_outputs().unwrap();
     assert_eq!(state.lock().unwrap().log, b"a\r\nb\r\n");
 }

@@ -4,12 +4,11 @@
 //! `raven help` and the `-h`/`--help` flags.
 
 use std::ffi::OsString;
-use std::fmt::Write as _;
 
 use raven_output::Exit;
 
 use crate::Context;
-use crate::commands::{COMMANDS, Command, CommandMeta};
+use crate::commands::{Command, CommandMeta};
 
 static HELP_META: CommandMeta = CommandMeta {
     name: "help",
@@ -43,57 +42,25 @@ impl Command for Help {
 /// Show general help or help for one command.
 pub(crate) fn show(context: &mut Context<'_>, command: Option<&str>) -> Exit {
     let Some(command) = command else {
-        return context.write_stdout(&general_help());
+        let color = context.color;
+        return context.write_stdout(&render_catalog("raven", color));
     };
     let Some(selected) = crate::command(command) else {
         let message = format!("unknown command `{command}`");
         return context.usage_context(&message, Some(("command", command)));
     };
-    context.write_stdout(&command_help(selected.meta()))
+    let key = format!("raven {}", selected.meta().name);
+    let color = context.color;
+    context.write_stdout(&render_catalog(&key, color))
 }
 
-fn general_help() -> String {
-    let mut text = String::new();
-    let _ = writeln!(text, "raven - RavenBSD administration client");
-    let _ = writeln!(text);
-    let _ = writeln!(text, "Usage: raven [OPTIONS] <COMMAND> [ARGUMENTS]");
-    let _ = writeln!(text);
-    let _ = writeln!(text, "Commands:");
-    for command in COMMANDS {
-        let meta = command.meta();
-        let _ = writeln!(text, "  {:<14}{}", meta.name, meta.summary);
+fn render_catalog(key: &str, color: bool) -> String {
+    if let Some(spec) = raven_help::lookup(key).or_else(|| raven_help::lookup("raven")) {
+        let palette = raven_theme::Palette::current();
+        let term = std::env::var("TERM").ok();
+        let colorterm = std::env::var("COLORTERM").ok();
+        let depth = raven_theme::Depth::detect(colorterm.as_deref(), term.as_deref());
+        return raven_help::render(&spec, &palette, depth, color);
     }
-    let _ = writeln!(text);
-    text.push_str(global_options());
-    text
-}
-
-fn command_help(meta: &CommandMeta) -> String {
-    let mut text = String::new();
-    let _ = writeln!(text, "Usage: {}", meta.usage);
-    let _ = writeln!(text);
-    let _ = writeln!(text, "{}", meta.summary);
-    if meta.reserved {
-        let _ = writeln!(text);
-        let _ = writeln!(
-            text,
-            "This command is reserved; it exits 1 with EUNAVAILABLE in this build."
-        );
-    }
-    let _ = writeln!(text);
-    text.push_str(global_options());
-    text
-}
-
-fn global_options() -> &'static str {
-    "Global options:
-  --json             emit NDJSON records
-  --quiet            suppress normal output
-  --verbose          extra diagnostics on stderr
-  --color=<policy>   auto, always or never (human output only)
-  --dry-run          print a plan and change nothing
-  --yes              assume yes for a destructive action
-  -h, --help         show this help
-  -V, --version      print the version
-"
+    String::new()
 }

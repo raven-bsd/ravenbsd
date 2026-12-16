@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Interactive first-party utility set and persistent syslog wiring.
+
+[[initfs.programs]]
+package = "more"
+path = "/bin/more"
+
+[[initfs.programs]]
+package = "less"
+path = "/bin/less"
+
+[[initfs.programs]]
+package = "which"
+path = "/bin/which"
+
+[[initfs.programs]]
+package = "raven-logger"
+path = "/bin/logger"
+
+[[initfs.programs]]
+package = "doas"
+path = "/bin/doas"
+mode = 0o4755
+
+[[initfs.programs]]
+package = "raven-syslogd"
+path = "/sbin/syslogd"
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/doas.conf"
+path = "/etc/doas.conf"
+mode = 0o600
+
+[[initfs.files]]
+src = "profiles/0.1.0-ufs.d/syslogd.service.manifest"
+path = "/etc/services.d/syslogd.toml"
+mode = 0o644

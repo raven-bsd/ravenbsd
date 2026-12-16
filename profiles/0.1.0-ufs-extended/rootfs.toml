@@ -38,6 +38,10 @@ src = "profiles/qemu-ufs.d/mounts"
 path = "/etc/mounts"
 mode = 0o644
 
+[[directories]]
+path = "/var/log"
+mode = 0o755
+
 [[trees]]
 src = "build/rc1/payload/usr/include"
 path = "/usr/include"

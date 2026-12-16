@@ -320,12 +320,14 @@ name = "curl"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-help",
  "raven-http",
  "raven-http-net",
  "raven-proto-fs",
  "raven-proto-net",
  "raven-rt",
  "raven-scheme",
+ "raven-theme",
  "raven-tls",
 ]
 
@@ -356,6 +358,17 @@ checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
+]
+
+[[package]]
+name = "doas"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-auth",
+ "raven-proto-fs",
+ "raven-rt",
+ "raven-userdb",
 ]
 
 [[package]]
@@ -584,6 +597,17 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "less"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-tty",
+ "raven-rt",
+ "raven-scheme",
+ "raven-tool-core",
+]
 
 [[package]]
 name = "lex"
@@ -824,7 +848,10 @@ dependencies = [
 name = "more"
 version = "0.1.0"
 dependencies = [
+ "raven-abi",
+ "raven-proto-tty",
  "raven-rt",
+ "raven-scheme",
  "raven-tool-core",
 ]
 
@@ -1453,6 +1480,7 @@ dependencies = [
  "lexopt",
  "raven-abi",
  "raven-config",
+ "raven-help",
  "raven-output",
  "raven-proto-fs",
  "raven-proto-net",
@@ -1889,6 +1917,13 @@ name = "raven-handles"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+]
+
+[[package]]
+name = "raven-help"
+version = "0.1.0"
+dependencies = [
+ "raven-theme",
 ]
 
 [[package]]
@@ -3532,6 +3567,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-elf",
+ "raven-help",
  "raven-initfs",
  "raven-proto-fs",
  "raven-proto-tty",
@@ -4078,6 +4114,15 @@ dependencies = [
  "raven-proto-fs",
  "raven-rt",
  "raven-scheme",
+]
+
+[[package]]
+name = "raven-syslogd"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-fs",
+ "raven-rt",
 ]
 
 [[package]]
@@ -5104,9 +5149,20 @@ version = "0.1.0"
 dependencies = [
  "curl",
  "raven-abi",
+ "raven-help",
  "raven-http",
  "raven-proto-fs",
  "raven-rt",
+]
+
+[[package]]
+name = "which"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-fs",
+ "raven-rt",
+ "raven-tool-core",
 ]
 
 [[package]]

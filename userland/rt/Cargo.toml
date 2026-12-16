@@ -25,6 +25,7 @@ raven-spawn = { path = "../../crates/raven-spawn" }
 raven-trace-core = { path = "../../crates/raven-trace-core" }
 
 [target.'cfg(target_os = "none")'.dependencies]
+raven-help = { path = "../../crates/raven-help" }
 raven-initfs = { path = "../../crates/raven-initfs" }
 
 [dev-dependencies]
