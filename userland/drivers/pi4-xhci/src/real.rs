@@ -70,8 +70,39 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         capability.max_slots,
         capability.max_ports
     );
-    controller.init().map_err(xhci_text)?;
-    let port = controller.wait_for_port(2000).map_err(xhci_text)?;
+    loop {
+        controller.init().map_err(xhci_text)?;
+        let port = wait_for_port(&mut controller)?;
+        if let Err(error) = run_keyboard_session(&mut controller, port) {
+            console_println!("pi4-xhci: keyboard session: {error}");
+            let _ = raven_rt::nanosleep(500_000_000);
+        }
+    }
+}
+
+/// Wait until a USB port reports a connected device, surviving an unplugged boot.
+fn wait_for_port(controller: &mut Controller<RealSeam>) -> Result<u8, String> {
+    let mut waiting = false;
+    loop {
+        match controller.wait_for_port(250) {
+            Ok(port) => {
+                console_println!("pi4-xhci: port={port} connected");
+                return Ok(port);
+            }
+            Err(XhciError::NoPort) => {
+                if !waiting {
+                    console_println!("pi4-xhci: waiting for keyboard");
+                    waiting = true;
+                }
+            }
+            Err(error) => return Err(xhci_text(error)),
+        }
+    }
+}
+
+/// Enumerate the device on `port`, configure its HID keyboard endpoint and serve keys until it
+/// disconnects or fails.
+fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Result<(), String> {
     let speed = controller.reset_port(port).map_err(xhci_text)?;
     let slot = controller.enable_slot().map_err(xhci_text)?;
     controller
@@ -81,71 +112,85 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
 
     let mut pool = AddressPool::new();
     let mut enumerator = Enumerator::new();
-    {
+    let info = {
         let mut transport = ControlAdapter {
-            controller: &mut controller,
+            controller: &mut *controller,
         };
         enumerator
             .enumerate(&mut transport, &mut pool)
             .map_err(usb_text)?;
-    }
-    let descriptor = enumerator.device().copied().ok_or("no device descriptor")?;
-    let configuration = enumerator
-        .configuration()
-        .ok_or("no active configuration")?;
-    let interface = configuration
-        .interfaces
-        .iter()
-        .find(|interface| interface.descriptor.class == 3 && interface.descriptor.protocol == 1)
-        .or_else(|| {
-            configuration
-                .interfaces
-                .iter()
-                .find(|interface| interface.descriptor.class == 3)
-        })
-        .ok_or("no HID interface")?;
-    let report_length = interface
-        .class_specific
-        .iter()
-        .find_map(|raw| {
-            (raw.get(1).copied() == Some(0x21))
-                .then(|| parse_hid_descriptor(raw).ok())
-                .flatten()
-                .map(|descriptor| descriptor.report_length)
-        })
-        .ok_or("no HID report descriptor")?;
-    let endpoint = interface
-        .endpoints
-        .iter()
-        .find(|endpoint| {
-            endpoint.address.direction == EndpointDirection::In
-                && endpoint.transfer_type() == Some(TransferType::Interrupt)
-        })
-        .ok_or("no interrupt IN endpoint")?;
-    controller
-        .configure_interrupt(
-            slot,
-            port,
-            speed,
+        let descriptor = enumerator.device().copied().ok_or("no device descriptor")?;
+        let configuration = enumerator
+            .configuration()
+            .ok_or("no active configuration")?;
+        let interface = configuration
+            .interfaces
+            .iter()
+            .find(|interface| interface.descriptor.class == 3 && interface.descriptor.protocol == 1)
+            .or_else(|| {
+                configuration
+                    .interfaces
+                    .iter()
+                    .find(|interface| interface.descriptor.class == 3)
+            })
+            .ok_or("no HID interface")?;
+        let report_length = interface
+            .class_specific
+            .iter()
+            .find_map(|raw| {
+                (raw.get(1).copied() == Some(0x21))
+                    .then(|| parse_hid_descriptor(raw).ok())
+                    .flatten()
+                    .map(|descriptor| descriptor.report_length)
+            })
+            .ok_or("no HID report descriptor")?;
+        let endpoint = interface
+            .endpoints
+            .iter()
+            .find(|endpoint| {
+                endpoint.address.direction == EndpointDirection::In
+                    && endpoint.transfer_type() == Some(TransferType::Interrupt)
+            })
+            .ok_or("no interrupt IN endpoint")?;
+        (
+            descriptor.vendor_id,
+            descriptor.product_id,
+            descriptor.class,
+            interface.descriptor.number,
+            report_length,
             endpoint.max_packet_size,
             endpoint.interval,
+            endpoint.address.to_byte(),
         )
+    };
+    let (
+        vendor_id,
+        product_id,
+        descriptor_class,
+        interface_number,
+        report_length,
+        max_packet_size,
+        interval,
+        endpoint_byte,
+    ) = info;
+    controller
+        .configure_interrupt(slot, port, speed, max_packet_size, interval)
         .map_err(xhci_text)?;
     console_println!(
         "pi4-xhci: device vendor={:#06x} product={:#06x} class={} hid={} report={} ep={:#04x}",
-        descriptor.vendor_id,
-        descriptor.product_id,
-        descriptor.class,
-        interface.descriptor.number,
+        vendor_id,
+        product_id,
+        descriptor_class,
+        interface_number,
         report_length,
-        endpoint.address.to_byte()
+        endpoint_byte
     );
 
     let setup = raven_usb_core::SetupPacket {
         request_type: 0x81,
         request: 6,
         value: 0x2200,
-        index: u16::from(interface.descriptor.number),
+        index: u16::from(interface_number),
         length: report_length,
     };
     let mut report = vec![0u8; usize::from(report_length)];
@@ -155,20 +200,40 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
     if got < report.len() {
         report.truncate(got);
     }
-    let transport = HidTransport { controller };
+    let transport = HidTransport {
+        controller: &mut *controller,
+    };
     let mut service = KeyboardService::new(transport);
     service.init(&report).map_err(hid_text)?;
     console_println!("pi4-xhci: keyboard boot protocol ok");
-    serve_console(&mut service)
+    let result = serve_console(&mut service, port);
+    let _ = service.detach();
+    result
 }
 
-/// Keep the keyboard service alive and push decoded ASCII bytes into the `kbd:` console queue.
-fn serve_console(service: &mut KeyboardService<HidTransport>) -> Result<(), String> {
+/// Keep the keyboard service alive and push decoded ASCII bytes into the `kbd:` console queue
+/// until the device disconnects.
+fn serve_console(service: &mut KeyboardService<HidTransport<'_>>, port: u8) -> Result<(), String> {
     const SERVE_TICK_NS: u64 = 10_000_000;
     console_println!("pi4-xhci: keyboard serving");
     let mut first = true;
     loop {
-        service.poll().map_err(hid_text)?;
+        let connected = service
+            .ring_mut()
+            .controller
+            .port_connected(port)
+            .unwrap_or(false);
+        if !connected {
+            console_println!("pi4-xhci: keyboard disconnected");
+            return Ok(());
+        }
+        if let Err(error) = service.poll() {
+            if matches!(error, HidError::NoDevice | HidError::NotInitialized) {
+                console_println!("pi4-xhci: keyboard interrupted");
+                return Ok(());
+            }
+            return Err(hid_text(error));
+        }
         let mut console = [0u8; 8];
         let count = service.read_console(&mut console);
         if count > 0 {
@@ -303,11 +368,11 @@ impl ControlTransport for ControlAdapter<'_> {
     }
 }
 
-struct HidTransport {
-    controller: Controller<RealSeam>,
+struct HidTransport<'a> {
+    controller: &'a mut Controller<RealSeam>,
 }
 
-impl TransferRing for HidTransport {
+impl TransferRing for HidTransport<'_> {
     fn control_out(&mut self, setup: HidSetup, data: &[u8]) -> Result<(), HidError> {
         let mut buffer = [0u8; 8];
         let take = data.len().min(buffer.len());

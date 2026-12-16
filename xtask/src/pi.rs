@@ -41,7 +41,7 @@ const FIRMWARE_FILES: [&str; 5] = [
 ];
 /// The boot configuration: the K35 contract lines, the real-Pi UART setup from `docs/pi4.md`
 /// (free the PL011 from Bluetooth and pin its 48 MHz clock), and the HDMI1 deterministic
-/// firmware display buffer. A fixed 1280x720 60 Hz CEA mode plus forced hotplug gives the same
+/// firmware display buffer. A fixed 1280x720 60 Hz DMT mode plus forced hotplug gives the same
 /// scanout with or without a monitor sensed at power-on; `enable_uart` stays on, so the UART
 /// boot/login gate is unchanged and remains the recovery console.
 const CONFIG_TXT: &str = "arm_64bit=1\n\
@@ -56,8 +56,8 @@ const CONFIG_TXT: &str = "arm_64bit=1\n\
     framebuffer_depth=32\n\
     framebuffer_ignore_alpha=1\n\
     hdmi_force_hotplug=1\n\
-    hdmi_group=1\n\
-    hdmi_mode=4\n\
+    hdmi_group=2\n\
+    hdmi_mode=85\n\
     disable_overscan=1\n";
 /// Overlays referenced by `config.txt`. `disable-bt` frees the PL011 for the serial console;
 /// `overlay_map.dtb` is the firmware's overlay dependency map that newer start4.elf revisions

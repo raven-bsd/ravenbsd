@@ -126,8 +126,8 @@ fn check_config(config: &str) -> Result<(), String> {
         "framebuffer_depth=32",
         "framebuffer_ignore_alpha=1",
         "hdmi_force_hotplug=1",
-        "hdmi_group=1",
-        "hdmi_mode=4",
+        "hdmi_group=2",
+        "hdmi_mode=85",
         "disable_overscan=1",
         // UART remains the recovery console and is never disabled by the HDMI mode.
         "enable_uart=1",

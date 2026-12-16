@@ -273,6 +273,19 @@ impl<S: Seam> Controller<S> {
         Err(XhciError::NoPort)
     }
 
+    /// Whether `port` currently reports a connected device (`PORTSC.CCS`).
+    ///
+    /// A host-polled driver uses this to notice an unplug during a keyboard session without
+    /// waiting for an interrupt endpoint completion.
+    ///
+    /// # Errors
+    ///
+    /// Returns an access error from the controller register read.
+    pub fn port_connected(&mut self, port: u8) -> Result<bool, XhciError> {
+        let status = self.seam.read32(self.port_offset(port))?;
+        Ok(status & PORTSC_CCS != 0)
+    }
+
     /// Reset the connected port and return its speed ID.
     ///
     /// # Errors
