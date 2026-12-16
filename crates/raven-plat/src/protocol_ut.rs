@@ -41,6 +41,20 @@ fn gpio_calls_encode_command_and_argument() {
 }
 
 #[test]
+fn xhci_reset_addresses_parse() {
+    assert_eq!(
+        parse_resource("xhci-reset/0x100000"),
+        Ok(Resource::XhciReset(0x0010_0000))
+    );
+    assert_eq!(
+        parse_resource("/xhci-reset/1048576"),
+        Ok(Resource::XhciReset(0x0010_0000))
+    );
+    assert_eq!(parse_resource("xhci-reset/"), Err(Errno::EINVAL));
+    assert_eq!(parse_resource("xhci-reset/xyz"), Err(Errno::EINVAL));
+}
+
+#[test]
 fn unknown_paths_are_enoent() {
     assert_eq!(parse_resource("nonsense"), Err(Errno::ENOENT));
     assert_eq!(parse_resource("gpio"), Err(Errno::ENOENT));

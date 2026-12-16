@@ -24,7 +24,13 @@ mod real;
 
 #[cfg(target_os = "none")]
 mod program {
+    use alloc::format;
     use raven_rt::entry;
+
+    fn log_error(message: &str) {
+        let text = format!("pi4-xhci: {message}\n");
+        let _ = raven_rt::debug_write(text.as_bytes());
+    }
 
     entry!(main);
 
@@ -33,7 +39,7 @@ mod program {
             return match super::fake::run() {
                 Ok(()) => 0,
                 Err(message) => {
-                    raven_rt::console_eprintln!("pi4-xhci: {message}");
+                    log_error(&message);
                     1
                 }
             };
@@ -41,7 +47,7 @@ mod program {
         match super::real::run(args) {
             Ok(()) => 0,
             Err(message) => {
-                raven_rt::console_eprintln!("pi4-xhci: {message}");
+                log_error(&message);
                 1
             }
         }

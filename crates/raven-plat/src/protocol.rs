@@ -33,6 +33,8 @@ pub enum Resource {
     Gpio(u8),
     /// Bounded RNG200 entropy.
     Rng,
+    /// Prompt the VideoCore to reload VL805 xHCI firmware for this PCI device address.
+    XhciReset(u32),
 }
 
 /// Parse a `plat:` suffix (`model`, `clock/12`, `gpio/17`, ...).
@@ -54,11 +56,28 @@ pub fn parse_resource(path: &str) -> Result<Resource, Errno> {
             } else if let Some(rest) = path.strip_prefix("gpio/") {
                 let pin = parse_id(rest, u32::from(crate::gpio::GPIO_PINS as u8))?;
                 Ok(Resource::Gpio(pin as u8))
+            } else if let Some(rest) = path.strip_prefix("xhci-reset/") {
+                let address = parse_pci_address(rest)?;
+                Ok(Resource::XhciReset(address))
             } else {
                 Err(Errno::ENOENT)
             }
         }
     }
+}
+
+fn parse_pci_address(text: &str) -> Result<u32, Errno> {
+    if text.is_empty() || text.len() > 10 {
+        return Err(Errno::EINVAL);
+    }
+    let (digits, radix) = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(rest) => (rest, 16),
+        None => (text, 10),
+    };
+    if digits.is_empty() {
+        return Err(Errno::EINVAL);
+    }
+    u32::from_str_radix(digits, radix).map_err(|_| Errno::EINVAL)
 }
 
 fn parse_id(text: &str, limit: u32) -> Result<u32, Errno> {

@@ -22,10 +22,17 @@ use raven_pci::bdf::Bdf;
 use raven_pci::config::{self, ConfigSpace, NO_DEVICE};
 use raven_pci::indirect::{EXT_CFG_DATA, EXT_CFG_INDEX, index_word};
 use raven_proto_dev::DeviceInfo;
+use raven_scheme::Client;
 
 const PAGE: usize = 4096;
 const VL805_VENDOR: u16 = 0x1106;
 const VL805_DEVICE: u16 = 0x3483;
+
+/// Direct serial diagnostic line, visible after the boot console handoff.
+pub fn trace(message: &str) {
+    let _ = raven_rt::debug_write(message.as_bytes());
+    let _ = raven_rt::debug_write(b"\n");
+}
 
 // BCM2711 PCIe controller registers (NetBSD bcm2838_pcie.h / FreeBSD bcm2838_pci.c).
 const RC_CLASS: u32 = 0x043c;
@@ -285,26 +292,45 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
                             }
                         }
                         Err(error) => {
-                            raven_rt::console_println!(
-                                "pcid: pi4 BAR {bar_index} on {}: {error}",
-                                bdf
-                            );
+                            trace(&format!("pcid: pi4 BAR {bar_index} on {}: {error}", bdf));
                         }
                     }
                     bar_index += 1;
                 }
                 // Refresh the raw BAR words after assigning BAR0.
                 device = read_device(&mut pcie, bdf, info)?;
-                let snapshot = read_config_page(&mut pcie, bdf);
                 if device.vendor == VL805_VENDOR && device.device == VL805_DEVICE {
-                    let fw = pcie.read32(bdf, 0x50) & 0x00ff_ffff;
-                    raven_rt::console_println!(
-                        "pcid: pi4 vl805 BAR0={:#x} firmware={:#x}",
+                    let mut raw = pcie.read32(bdf, 0x50);
+                    trace(&format!(
+                        "pcid: pi4 vl805 BAR0={:#x} fw_raw={:#x}",
                         device.bars[0] & !0xf,
-                        fw
-                    );
+                        raw
+                    ));
+                    if raw == 0 || raw == 0xffff_ffff {
+                        let address = (u32::from(bdf.bus()) << 20)
+                            | (u32::from(bdf.device()) << 15)
+                            | (u32::from(bdf.function()) << 12);
+                        trace(&format!(
+                            "pcid: pi4 vl805 firmware missing; requesting reset addr={address:#x}"
+                        ));
+                        match request_xhci_reset(address) {
+                            Ok(()) => {
+                                let mut tries = 0;
+                                while (raw == 0 || raw == 0xffff_ffff) && tries < 50 {
+                                    sleep_ms(10);
+                                    raw = pcie.read32(bdf, 0x50);
+                                    tries += 1;
+                                }
+                                trace(&format!("pcid: pi4 vl805 firmware after reset={:#x}", raw));
+                            }
+                            Err(error) => {
+                                trace(&format!("pcid: pi4 vl805 reset request failed: {error}"))
+                            }
+                        }
+                    }
                 }
-                raven_rt::console_println!(
+                let snapshot = read_config_page(&mut pcie, bdf);
+                trace(&format!(
                     "pcid: device {} vendor={:#06x} device={:#06x} class={:#04x} subclass={:#04x} irq_line={} irq_pin={}",
                     device.name(),
                     device.vendor,
@@ -313,7 +339,7 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
                     device.subclass,
                     device.interrupt_line,
                     device.interrupt_pin
-                );
+                ));
                 devices.push(device);
                 sizes.push(device_sizes);
                 configs.push(snapshot);
@@ -329,6 +355,31 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
         sizes,
         configs,
     })
+}
+
+fn request_xhci_reset(address: u32) -> Result<(), String> {
+    let client = Client::new();
+    let path = format!("plat:xhci-reset/0x{address:06x}");
+    let mut last = String::from("unavailable");
+    for _ in 0..100 {
+        match client.open(&path, 1) {
+            Ok(handle) => {
+                let mut reply = [0u8; 4];
+                let result = client.read(handle, 0, &mut reply);
+                let _ = client.close(handle);
+                return match result {
+                    Ok(4) => Ok(()),
+                    Ok(count) => Err(format!("short reply {count}")),
+                    Err(error) => Err(error.description().to_string()),
+                };
+            }
+            Err(error) => {
+                last = error.description().to_string();
+                sleep_ms(10);
+            }
+        }
+    }
+    Err(format!("plat open: {last}"))
 }
 
 fn aligned_base(base: u64, size: u64) -> Option<u64> {
@@ -453,12 +504,12 @@ impl Pi4Pcie {
         self.rmw(HARD_DEBUG, HARD_DEBUG_SERDES_IDDQ, 0)?;
         sleep_ms(100);
         let revision = self.read_reg(PCIE_REVISION);
-        raven_rt::console_println!(
+        trace(&format!(
             "pcid: pi4 pcie controller base={:#x} len={:#x} rev={:#x}",
             info.controller_base,
             info.controller_len,
             revision & 0xffff
-        );
+        ));
 
         // Inbound viewport: 4 GiB power-of-two window from PCI address 0 -> CPU memory 0.
         let mut misc = self.read_reg(MISC_CTRL);
@@ -511,7 +562,7 @@ impl Pi4Pcie {
                 "PCIe controller not in root-complex mode ({status:#x})"
             ));
         }
-        raven_rt::console_println!("pcid: pi4 pcie link up status={status:#x}");
+        trace(&format!("pcid: pi4 pcie link up status={status:#x}"));
 
         // Advertise L0s/L1, present the root port as a PCIe-PCIe bridge and gate CLKREQ#.
         self.rmw(RC_ASPM_CAP, 0x3 << 10, 0x3 << 10)?;

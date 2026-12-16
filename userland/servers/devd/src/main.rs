@@ -44,6 +44,11 @@ mod program {
     const OPEN_READ: u32 = 1;
     const DTB_PATH: &str = "/etc/pi4.dtb";
 
+    fn usb_diag(message: &str) {
+        let _ = raven_rt::debug_write(message.as_bytes());
+        let _ = raven_rt::debug_write(b"\n");
+    }
+
     fn main(args: raven_rt::Args) -> i32 {
         let executable = args.get(0).unwrap_or("devd");
         let mode = args.get(1).unwrap_or("serve");
@@ -72,6 +77,20 @@ mod program {
         let devices = devices(&client)?;
         raven_rt::console_println!("devd: devices={}", devices.len());
         let matched = match_drivers(&devices, &drivers);
+        if test && drivers.iter().any(|driver| driver.name == "pi4-xhci") {
+            usb_diag(&format!(
+                "devd: usb-xhci scan devices={} matched={}",
+                devices.len(),
+                matched.len()
+            ));
+            for entry in &matched {
+                usb_diag(&format!(
+                    "devd: usb-xhci match {} {}",
+                    entry.device.name(),
+                    entry.driver.name
+                ));
+            }
+        }
         if matched.is_empty() {
             raven_rt::console_println!("devd: no matching driver");
             if test {
@@ -130,6 +149,9 @@ mod program {
                 Ok(code) => code,
                 Err(error) => {
                     raven_rt::console_println!("devd: driver {} failed: {error}", driver.name);
+                    if driver.name == "pi4-xhci" {
+                        usb_diag(&format!("devd: usb-xhci launch failed: {error}"));
+                    }
                     return Err(error);
                 }
             };
@@ -140,6 +162,9 @@ mod program {
                 cycle,
                 code
             );
+            if driver.name == "pi4-xhci" {
+                usb_diag(&format!("devd: usb-xhci exit={code}"));
+            }
         }
         raven_rt::console_println!("devd: driver {} cycles={}", driver.name, cycles);
         Ok(())

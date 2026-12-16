@@ -24,7 +24,7 @@ pub use gpio::{Function, GPIO_PINS, GpioArbiter, PinConfig, Pull};
 pub use mailbox::{
     BoardInfo, FakeMailbox, MAX_PROPERTY_BYTES, Mailbox, TAG_GET_BOARD_MODEL,
     TAG_GET_BOARD_REVISION, TAG_GET_BOARDSERIAL, TAG_GET_CLOCKRATE, TAG_GET_MACADDRESS,
-    TAG_GET_POWERSTATE,
+    TAG_GET_POWERSTATE, TAG_NOTIFY_XHCI_RESET,
 };
 pub use platform::{FakePlatform, Platform};
 pub use protocol::{

@@ -17,7 +17,7 @@ use raven_plat::gpio::{PinConfig, Pull};
 use raven_plat::mailbox::{
     BoardInfo, MAX_PROPERTY_BYTES, TAG_GET_BOARD_MODEL, TAG_GET_BOARD_REVISION,
     TAG_GET_BOARDSERIAL, TAG_GET_CLOCKRATE, TAG_GET_MACADDRESS, TAG_GET_POWERSTATE,
-    decode_response, encode_request_with_response,
+    TAG_NOTIFY_XHCI_RESET, decode_response, encode_request_with_response,
 };
 use raven_plat::rng::{Registers, Rng, Rng200};
 
@@ -307,6 +307,14 @@ impl Platform for PiPlatform {
 
     fn gpio_level(&mut self, pin: u8) -> Result<bool, Errno> {
         self.gpio.level(pin)
+    }
+
+    fn notify_xhci_reset(&mut self, address: u32) -> Result<(), Errno> {
+        let mut values = [0u32; 1];
+        let _ = self
+            .mailbox
+            .query(TAG_NOTIFY_XHCI_RESET, &[address], &mut values)?;
+        Ok(())
     }
 }
 

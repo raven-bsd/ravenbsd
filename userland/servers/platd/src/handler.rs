@@ -106,6 +106,10 @@ impl<P: Platform> Handler for PlatHandler<P> {
                 *slot = u8::from(level);
                 Ok(1)
             }
+            Resource::XhciReset(address) => {
+                self.backend.notify_xhci_reset(address)?;
+                copy_u32(address, buffer)
+            }
         }
     }
 

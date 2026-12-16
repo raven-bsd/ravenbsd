@@ -120,10 +120,18 @@ mod program {
 
     fn main(_args: raven_rt::Args) -> i32 {
         let root = Handle::ROOT_DEVICE;
-        if let Some(dtb) = map_live_dtb(root)
-            && let Some(info) = pi4::discover(dtb)
-        {
-            return run_pi4(root, info);
+        if let Some(dtb) = map_live_dtb(root) {
+            if let Some(info) = pi4::discover(dtb) {
+                pi4::trace(&alloc::format!(
+                    "pcid: pi4 discovered base={:#x} outbound={:#x}->{:#x} size={:#x}",
+                    info.controller_base,
+                    info.outbound_pci_base,
+                    info.outbound_cpu_base,
+                    info.outbound_size
+                ));
+                return run_pi4(root, info);
+            }
+            pi4::trace("pcid: live DTB has no brcm,bcm2711-pcie node");
         }
         run_acpi(root)
     }
@@ -132,15 +140,15 @@ mod program {
         let (devices, sizes, configs) = match pi4::bring_up(root, &info) {
             Ok(found) => (found.devices, found.sizes, found.configs),
             Err(error) => {
-                raven_rt::console_eprintln!("pcid: pi4 pcie: {error}");
+                pi4::trace(&alloc::format!("pcid: pi4 pcie: {error}"));
                 (Vec::new(), Vec::new(), Vec::new())
             }
         };
-        raven_rt::console_println!("pcid: devices={}", devices.len());
+        pi4::trace(&alloc::format!("pcid: devices={}", devices.len()));
         let mut server = match Server::register_with(AttachKernel::default(), "pci") {
             Ok(server) => server,
             Err(error) => {
-                raven_rt::console_eprintln!("pcid: pci: {}", error.description());
+                pi4::trace(&alloc::format!("pcid: pci: {}", error.description()));
                 return 1;
             }
         };

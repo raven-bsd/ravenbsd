@@ -8,7 +8,9 @@ use raven_abi::errno::Errno;
 use alloc::boxed::Box;
 
 use crate::gpio::{GPIO_PINS, PinConfig};
-use crate::mailbox::{BoardInfo, FakeMailbox, Mailbox, TAG_GET_CLOCKRATE, TAG_GET_POWERSTATE};
+use crate::mailbox::{
+    BoardInfo, FakeMailbox, Mailbox, TAG_GET_CLOCKRATE, TAG_GET_POWERSTATE, TAG_NOTIFY_XHCI_RESET,
+};
 use crate::rng::{FakeRng, Rng};
 
 /// The operations `platd` exposes through the `plat:` scheme.
@@ -25,6 +27,8 @@ pub trait Platform {
     fn gpio_apply(&mut self, pin: u8, config: PinConfig) -> Result<(), Errno>;
     /// Read the current pin level.
     fn gpio_level(&mut self, pin: u8) -> Result<bool, Errno>;
+    /// Ask the VideoCore firmware to reload the VL805 xHCI firmware for `address`.
+    fn notify_xhci_reset(&mut self, address: u32) -> Result<(), Errno>;
 }
 
 /// The fake platform used by the host tests and the QEMU qtest.
@@ -89,6 +93,14 @@ impl Platform for FakePlatform {
         }
         Ok(pin.is_multiple_of(2))
     }
+
+    fn notify_xhci_reset(&mut self, address: u32) -> Result<(), Errno> {
+        let mut values = [0u32; 0];
+        let _ = self
+            .mailbox
+            .query(TAG_NOTIFY_XHCI_RESET, &[address], &mut values)?;
+        Ok(())
+    }
 }
 
 impl<T: Platform + ?Sized> Platform for Box<T> {
@@ -114,6 +126,10 @@ impl<T: Platform + ?Sized> Platform for Box<T> {
 
     fn gpio_level(&mut self, pin: u8) -> Result<bool, Errno> {
         (**self).gpio_level(pin)
+    }
+
+    fn notify_xhci_reset(&mut self, address: u32) -> Result<(), Errno> {
+        (**self).notify_xhci_reset(address)
     }
 }
 

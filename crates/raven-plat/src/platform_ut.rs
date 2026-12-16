@@ -40,4 +40,5 @@ fn the_fake_rng_and_gpio_are_bounded() {
         Err(Errno::EINVAL)
     );
     assert_eq!(platform.gpio_level(58), Err(Errno::EINVAL));
+    assert_eq!(platform.notify_xhci_reset(0x0010_0000), Ok(()));
 }

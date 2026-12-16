@@ -30,6 +30,8 @@ pub const TAG_GET_POWERSTATE: u32 = 0x0002_0001;
 pub const TAG_GET_CLOCKRATE: u32 = 0x0003_0002;
 /// `GET_FIRMWAREREV`.
 pub const TAG_GET_FIRMWAREREV: u32 = 0x0000_0001;
+/// Prompt the VideoCore to reload the VL805 xHCI firmware after a PCIe reset.
+pub const TAG_NOTIFY_XHCI_RESET: u32 = 0x0003_0058;
 
 /// Firmware clock id for EMMC2.
 pub const CLOCK_EMMC2: u32 = 12;
@@ -155,6 +157,7 @@ impl Mailbox for FakeMailbox {
                 response[1] = state;
                 Ok(2)
             }
+            TAG_NOTIFY_XHCI_RESET => Ok(0),
             _ => Err(Errno::ENODEV),
         }
     }

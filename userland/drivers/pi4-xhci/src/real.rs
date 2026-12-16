@@ -13,7 +13,6 @@ use alloc::vec;
 
 use raven_abi::types::Handle;
 use raven_driver::{ConfigRegion, DmaRegion, Irq, MmioRegion};
-use raven_rt::console_println;
 use raven_usb_core::descriptor::{Direction as EndpointDirection, TransferType};
 use raven_usb_core::{
     AddressPool, ControlError, ControlTransport, Enumerator, SetupPacket, UsbError,
@@ -27,7 +26,20 @@ const CONFIG_HANDLE: Handle = Handle::new(4, 0);
 const DMA_HANDLE: Handle = Handle::new(5, 0);
 const IRQ_HANDLE: Handle = Handle::new(6, 0);
 
+fn log_line(arguments: core::fmt::Arguments<'_>) {
+    let text = format!("{}", arguments);
+    let _ = raven_rt::debug_write(text.as_bytes());
+    let _ = raven_rt::debug_write(b"\n");
+}
+
+macro_rules! xlog {
+    ($($arg:tt)*) => {{
+        log_line(format_args!($($arg)*));
+    }};
+}
+
 pub fn run(args: raven_rt::Args) -> Result<(), String> {
+    xlog!("pi4-xhci: driver starting");
     let (bar_size, dma_size) = parse_args(args)?;
     if bar_size == 0 || dma_size < MIN_DMA_LEN {
         return Err("devd passed no usable BAR/DMA buffer".to_string());
@@ -53,7 +65,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         DmaRegion::new(dma_window, dma_info.bus_addr),
         Irq::new(IRQ_HANDLE),
     );
-    console_println!(
+    xlog!(
         "pi4-xhci: bar=0 size={} dma={} bus={:#x} vendor={:#06x} device={:#06x}",
         bar_size,
         dma_size,
@@ -64,7 +76,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
 
     let mut controller = Controller::new(seam).map_err(xhci_text)?;
     let capability = controller.capability();
-    console_println!(
+    xlog!(
         "pi4-xhci: version={:#06x} slots={} ports={}",
         capability.hci_version,
         capability.max_slots,
@@ -74,7 +86,7 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         controller.init().map_err(xhci_text)?;
         let port = wait_for_port(&mut controller)?;
         if let Err(error) = run_keyboard_session(&mut controller, port) {
-            console_println!("pi4-xhci: keyboard session: {error}");
+            xlog!("pi4-xhci: keyboard session: {error}");
             let _ = raven_rt::nanosleep(500_000_000);
         }
     }
@@ -86,12 +98,12 @@ fn wait_for_port(controller: &mut Controller<RealSeam>) -> Result<u8, String> {
     loop {
         match controller.wait_for_port(250) {
             Ok(port) => {
-                console_println!("pi4-xhci: port={port} connected");
+                xlog!("pi4-xhci: port={port} connected");
                 return Ok(port);
             }
             Err(XhciError::NoPort) => {
                 if !waiting {
-                    console_println!("pi4-xhci: waiting for keyboard");
+                    xlog!("pi4-xhci: waiting for keyboard");
                     waiting = true;
                 }
             }
@@ -108,7 +120,7 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
     controller
         .address_device(slot, port, speed, 8)
         .map_err(xhci_text)?;
-    console_println!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
+    xlog!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
 
     let mut pool = AddressPool::new();
     let mut enumerator = Enumerator::new();
@@ -176,7 +188,7 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
     controller
         .configure_interrupt(slot, port, speed, max_packet_size, interval)
         .map_err(xhci_text)?;
-    console_println!(
+    xlog!(
         "pi4-xhci: device vendor={:#06x} product={:#06x} class={} hid={} report={} ep={:#04x}",
         vendor_id,
         product_id,
@@ -205,7 +217,7 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
     };
     let mut service = KeyboardService::new(transport);
     service.init(&report).map_err(hid_text)?;
-    console_println!("pi4-xhci: keyboard boot protocol ok");
+    xlog!("pi4-xhci: keyboard boot protocol ok");
     let result = serve_console(&mut service, port);
     let _ = service.detach();
     result
@@ -215,7 +227,7 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
 /// until the device disconnects.
 fn serve_console(service: &mut KeyboardService<HidTransport<'_>>, port: u8) -> Result<(), String> {
     const SERVE_TICK_NS: u64 = 10_000_000;
-    console_println!("pi4-xhci: keyboard serving");
+    xlog!("pi4-xhci: keyboard serving");
     let mut first = true;
     loop {
         let connected = service
@@ -224,12 +236,12 @@ fn serve_console(service: &mut KeyboardService<HidTransport<'_>>, port: u8) -> R
             .port_connected(port)
             .unwrap_or(false);
         if !connected {
-            console_println!("pi4-xhci: keyboard disconnected");
+            xlog!("pi4-xhci: keyboard disconnected");
             return Ok(());
         }
         if let Err(error) = service.poll() {
             if matches!(error, HidError::NoDevice | HidError::NotInitialized) {
-                console_println!("pi4-xhci: keyboard interrupted");
+                xlog!("pi4-xhci: keyboard interrupted");
                 return Ok(());
             }
             return Err(hid_text(error));
@@ -238,7 +250,7 @@ fn serve_console(service: &mut KeyboardService<HidTransport<'_>>, port: u8) -> R
         let count = service.read_console(&mut console);
         if count > 0 {
             if first {
-                console_println!("pi4-xhci: first keyboard bytes len={count}");
+                xlog!("pi4-xhci: first keyboard bytes len={count}");
                 first = false;
             }
             crate::kbd::push(console.get(..count).unwrap_or(&[]));
