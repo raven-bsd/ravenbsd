@@ -1021,6 +1021,9 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             }
         }
     }
+    let libc_runtime_changed = changed.lines().any(|path| path.starts_with("libc/"))
+        || (changed.lines().any(|path| path == "Cargo.lock")
+            && changed_packages.contains("raven-libc"));
     let affected = dependency_closure(&dependency_map(&root)?, changed_packages);
     let component_changed = |component: Component| {
         workspace
