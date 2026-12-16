@@ -1292,14 +1292,18 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             "--out".to_string(),
             out.display().to_string(),
         ];
-        ensure!(
-            crate::libc_pack::run(&root, &args)? == 0,
-            "libc-pack failed for incremental dynamic runtime"
-        );
-        ensure!(
-            crate::libc_link::run(&root, &args)? == 0,
-            "libc-link failed for incremental dynamic runtime"
-        );
+        if !crate::initfs::libc_stamp_current(&root, arch)
+            || !crate::libc_link::dso_stamp_current(&root, arch.as_str())
+        {
+            ensure!(
+                crate::libc_pack::run(&root, &args)? == 0,
+                "libc-pack failed for incremental dynamic runtime"
+            );
+            ensure!(
+                crate::libc_link::run(&root, &args)? == 0,
+                "libc-link failed for incremental dynamic runtime"
+            );
+        }
         for (path, name) in [
             ("/lib/libc.so.1", "libc.so.1"),
             ("/libexec/ld-elf.so.1", "ld-elf.so.1"),
