@@ -57,6 +57,8 @@ pub enum AccessError {
 /// A writable device window.
 pub struct MmioRegion {
     window: &'static mut [u8],
+    base_offset: usize,
+    length: usize,
 }
 
 impl MmioRegion {
@@ -65,17 +67,42 @@ impl MmioRegion {
     /// The caller must pass a region the kernel mapped for this process and must never touch the
     /// underlying bytes through another alias while the region lives.
     pub fn new(window: &'static mut [u8]) -> Self {
-        Self { window }
+        let length = window.len();
+        Self {
+            window,
+            base_offset: 0,
+            length,
+        }
+    }
+
+    /// Wrap the `[offset, offset + length)` slice of a mapped window.
+    ///
+    /// The kernel's MMIO handles are page-rounded from the physical window base, so a driver whose
+    /// first register is not page-aligned wraps the shared window at its in-page offset.
+    pub fn with_offset(
+        window: &'static mut [u8],
+        offset: usize,
+        length: usize,
+    ) -> Result<Self, AccessError> {
+        let end = offset.checked_add(length).ok_or(AccessError::Bounds)?;
+        if end > window.len() {
+            return Err(AccessError::Bounds);
+        }
+        Ok(Self {
+            window,
+            base_offset: offset,
+            length,
+        })
     }
 
     /// Length of the window in bytes.
     pub fn len(&self) -> usize {
-        self.window.len()
+        self.length
     }
 
     /// True when the window is empty.
     pub fn is_empty(&self) -> bool {
-        self.window.is_empty()
+        self.length == 0
     }
 
     /// Read one byte.
@@ -169,8 +196,10 @@ impl MmioRegion {
     }
 
     fn pointer(&self, offset: usize, len: usize, align: usize) -> Result<*mut u8, AccessError> {
-        let base = self.window.as_ptr() as usize;
-        checked_pointer(base, self.window.len(), offset, len, align)
+        let base = (self.window.as_ptr() as usize)
+            .checked_add(self.base_offset)
+            .ok_or(AccessError::Bounds)?;
+        checked_pointer(base, self.length, offset, len, align)
     }
 }
 

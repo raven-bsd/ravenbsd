@@ -170,6 +170,44 @@ pub fn parse(blob: &[u8]) -> Result<Vec<DeviceSpec>, DtbError> {
     Ok(devices)
 }
 
+/// Add the synthetic `raven,pi4-platform` device that binds `platd`.
+///
+/// The live Pi 4 firmware tree has separate mailbox, GPIO and RNG200 nodes but no aggregate
+/// platform node. `platd` consumes those three windows as one multi-BAR device, so `devd` appends
+/// the aggregate entry when the live tree exposes all three windows.
+pub fn with_pi4_platform(mut devices: Vec<DeviceSpec>) -> Vec<DeviceSpec> {
+    if devices.iter().any(|device| {
+        device
+            .compatibles
+            .iter()
+            .any(|value| value == "raven,pi4-platform")
+    }) {
+        return devices;
+    }
+    let mailbox = find_reg(&devices, "/soc/mailbox@7e00b880", "brcm,bcm2835-mbox");
+    let gpio = find_reg(&devices, "/soc/gpio@7e200000", "brcm,bcm2711-gpio");
+    let rng = find_reg(&devices, "/soc/rng@7e104000", "brcm,bcm2711-rng200");
+    if let (Some(mailbox), Some(gpio), Some(rng)) = (mailbox, gpio, rng) {
+        devices.push(DeviceSpec {
+            path: String::from("/platd"),
+            compatibles: alloc::vec![String::from("raven,pi4-platform")],
+            regs: alloc::vec![mailbox, gpio, rng],
+            dma: Vec::new(),
+            interrupts: Vec::new(),
+        });
+    }
+    devices
+}
+
+fn find_reg(devices: &[DeviceSpec], path: &str, compatible: &str) -> Option<RegWindow> {
+    devices
+        .iter()
+        .find(|device| {
+            device.path == path || device.compatibles.iter().any(|value| value == compatible)
+        })
+        .and_then(DeviceSpec::first_reg)
+}
+
 /// Match `drivers.toml` entries to devices by their first equal `compatible` string.
 ///
 /// Entries without `compatible` are PCI entries and are ignored here. The first device in tree

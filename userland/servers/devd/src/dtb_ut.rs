@@ -109,6 +109,49 @@ fn fixture_lists_genet_emmc2_pwm1_and_rng200() {
 }
 
 #[test]
+fn appends_the_pi4_platform_device_from_live_windows() {
+    let reg = |base, size| RegWindow { base, size };
+    let device = |path: &str, compatible: &str, reg: RegWindow| DeviceSpec {
+        path: path.to_string(),
+        compatibles: alloc::vec![compatible.to_string()],
+        regs: alloc::vec![reg],
+        dma: alloc::vec![],
+        interrupts: alloc::vec![],
+    };
+    let devices = alloc::vec![
+        device(
+            "/soc/mailbox@7e00b880",
+            "brcm,bcm2835-mbox",
+            reg(0xfe00_b880, 0x40)
+        ),
+        device(
+            "/soc/gpio@7e200000",
+            "brcm,bcm2711-gpio",
+            reg(0xfe20_0000, 0xb4)
+        ),
+        device(
+            "/soc/rng@7e104000",
+            "brcm,bcm2711-rng200",
+            reg(0xfe10_4000, 0x28)
+        ),
+    ];
+    let augmented = with_pi4_platform(devices);
+    let platform = augmented
+        .iter()
+        .find(|device| device.compatible() == Some("raven,pi4-platform"))
+        .expect("platform device");
+    assert_eq!(
+        platform.regs,
+        alloc::vec![
+            reg(0xfe00_b880, 0x40),
+            reg(0xfe20_0000, 0xb4),
+            reg(0xfe10_4000, 0x28),
+        ]
+    );
+    assert!(platform.interrupts.is_empty());
+}
+
+#[test]
 fn drivers_match_by_compatible_string() {
     let devices = parse(&decode_hex(FIXTURE_HEX)).unwrap();
     let drivers = parse_drivers(

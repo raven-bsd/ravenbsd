@@ -220,11 +220,26 @@ mod program {
         let image = raven_rt::map_initfs().map_err(|error| error.description().to_string())?;
         let initfs = Initfs::parse(image).map_err(|error| alloc::format!("{error:?}"))?;
         let drivers = load_drivers(&initfs)?;
-        let Some(entry) = initfs.get(DTB_PATH) else {
-            return Err(alloc::format!("{DTB_PATH} is missing from the initfs"));
+        let devices = match live_dtb_devices() {
+            Ok(Some(devices)) => devices,
+            Ok(None) => {
+                let Some(entry) = initfs.get(DTB_PATH) else {
+                    return Err(alloc::format!("{DTB_PATH} is missing from the initfs"));
+                };
+                let devices = dtb::parse(entry.data)
+                    .map_err(|error| alloc::format!("{DTB_PATH}: {error}"))?;
+                dtb::with_pi4_platform(devices)
+            }
+            Err(error) => {
+                raven_rt::console_println!("devd: live dtb: {error}");
+                let Some(entry) = initfs.get(DTB_PATH) else {
+                    return Err(alloc::format!("{DTB_PATH} is missing from the initfs"));
+                };
+                let devices = dtb::parse(entry.data)
+                    .map_err(|error| alloc::format!("{DTB_PATH}: {error}"))?;
+                dtb::with_pi4_platform(devices)
+            }
         };
-        let devices =
-            dtb::parse(entry.data).map_err(|error| alloc::format!("{DTB_PATH}: {error}"))?;
         raven_rt::console_println!("devd: dtb devices={}", devices.len());
         for device in &devices {
             let reg = device.first_reg().map_or_else(
@@ -275,6 +290,40 @@ mod program {
         }
         raven_rt::console_println!("devd: dtb matched={}", matched.len());
         Ok(())
+    }
+
+    /// Read the live firmware DTB through the root-device `BOOT_BLOB` capability.
+    ///
+    /// Returns `Ok(None)` when the platform has no DTB blob (for example x86-64) or the process has
+    /// no root capability; the caller falls back to the initfs fixture.
+    fn live_dtb_devices() -> Result<Option<Vec<dtb::DeviceSpec>>, String> {
+        const DTB_BLOB: u32 = 2;
+        let blob = match raven_rt::boot_blob(Handle::ROOT_DEVICE, DTB_BLOB) {
+            Ok(handle) => handle,
+            Err(Errno::ENOENT | Errno::EPERM) => return Ok(None),
+            Err(error) => return Err(alloc::format!("boot blob: {}", error.description())),
+        };
+        let first = raven_rt::map_mmio(blob, 4096)
+            .map_err(|error| alloc::format!("boot blob map: {}", error.description()))?;
+        let header = first
+            .get(4..8)
+            .ok_or_else(|| "boot blob header is short".to_string())?;
+        let totalsize = u32::from_be_bytes(
+            header
+                .try_into()
+                .map_err(|_| "boot blob header is short".to_string())?,
+        ) as usize;
+        if !(40..=4 * 1024 * 1024).contains(&totalsize) {
+            return Err(alloc::format!("invalid DTB totalsize {totalsize}"));
+        }
+        let length = totalsize
+            .checked_add(4095)
+            .map(|value| value & !4095)
+            .ok_or_else(|| "DTB length overflow".to_string())?;
+        let image = raven_rt::map_mmio(blob, length)
+            .map_err(|error| alloc::format!("boot blob map: {}", error.description()))?;
+        let devices = dtb::parse(image).map_err(|error| alloc::format!("{error}"))?;
+        Ok(Some(dtb::with_pi4_platform(devices)))
     }
 
     /// A spawned platform driver and its devd-side process handle.

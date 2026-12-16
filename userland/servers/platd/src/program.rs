@@ -53,12 +53,17 @@ fn main(args: raven_rt::Args) -> i32 {
 }
 
 fn hardware_backend(args: &raven_rt::Args) -> Result<PiPlatform, Errno> {
-    let args: Vec<&str> = args.iter().collect();
+    // `devd` passes the driver name as argv[0]; the capability plan starts at argv[1].
+    let args: Vec<&str> = args.iter().skip(1).collect();
     let resources = resources::parse(&args).map_err(|error| {
         console_println!("platd: resource plan: {error}");
         Errno::EINVAL
     })?;
-    let mailbox = map_mmio(resources.mailbox.handle, resources.mailbox.len)?;
+    let mailbox = map_mmio_offset(
+        resources.mailbox.handle,
+        resources.mailbox.len,
+        resources.mailbox_offset,
+    )?;
     let gpio = map_mmio(resources.gpio.handle, resources.gpio.len)?;
     let rng = map_mmio(resources.rng.handle, resources.rng.len)?;
     let buffer = map_dma(resources.dma.handle, resources.dma.len)?;
@@ -68,6 +73,16 @@ fn hardware_backend(args: &raven_rt::Args) -> Result<PiPlatform, Errno> {
 fn map_mmio(handle: u32, length: usize) -> Result<raven_driver::MmioRegion, Errno> {
     let window = raven_rt::map_mmio_mut(Handle(handle), length)?;
     Ok(raven_driver::MmioRegion::new(window))
+}
+
+fn map_mmio_offset(
+    handle: u32,
+    length: usize,
+    offset: usize,
+) -> Result<raven_driver::MmioRegion, Errno> {
+    let total = offset.checked_add(length).ok_or(Errno::EINVAL)?;
+    let window = raven_rt::map_mmio_mut(Handle(handle), total)?;
+    raven_driver::MmioRegion::with_offset(window, offset, length).map_err(|_| Errno::EINVAL)
 }
 
 fn map_dma(handle: u32, length: usize) -> Result<raven_driver::DmaRegion, Errno> {

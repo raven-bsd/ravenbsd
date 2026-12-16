@@ -23,6 +23,8 @@ pub const RNG_LEN: usize = 0x28;
 pub const DMA_LEN: usize = 0x100;
 /// The first handle a fresh P8 child receives after self/initfs/namespace.
 const FIRST_GRANTED_HANDLE: u32 = 3;
+/// The kernel's MMIO mapping page size, bounding the in-page mailbox offset.
+const MMIO_PAGE_SIZE: usize = 0x1000;
 
 /// One mapped capability window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +46,8 @@ pub struct PlatResources {
     pub rng: Window,
     /// Mailbox property DMA buffer.
     pub dma: Window,
+    /// Page offset of the first MMIO window (the mailbox registers inside the mapped page).
+    pub mailbox_offset: usize,
 }
 
 /// Why a capability plan is unusable.
@@ -98,6 +102,7 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
     let mut gpio = None;
     let mut rng = None;
     let mut dma = None;
+    let mut mailbox_offset = 0usize;
 
     for argument in args {
         if let Some(value) = argument.strip_prefix("mailbox=") {
@@ -111,6 +116,15 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
             // capability declaration is `dma=<handle>:<length>`.
             if value.contains(':') {
                 dma = Some(parse_window("dma", value)?);
+            }
+        } else if let Some(value) = argument.strip_prefix("bar_offset=") {
+            mailbox_offset = value
+                .parse()
+                .map_err(|_| ResourceError::BadArgument(format!("bar_offset={value}")))?;
+            if mailbox_offset >= MMIO_PAGE_SIZE {
+                return Err(ResourceError::BadArgument(format!(
+                    "bar_offset={mailbox_offset}"
+                )));
             }
         } else if argument.starts_with("bar=")
             || argument.starts_with("bar_size=")
@@ -149,6 +163,7 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
         gpio,
         rng,
         dma,
+        mailbox_offset,
     })
 }
 

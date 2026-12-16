@@ -50,6 +50,7 @@ fn ignores_the_p8_launcher_and_fake_tokens() {
     let plan = parse(&[
         "bar=0",
         "bar_size=65536",
+        "bar_offset=2176",
         "dma=1048576",
         "irq=189",
         "fake",
@@ -61,6 +62,7 @@ fn ignores_the_p8_launcher_and_fake_tokens() {
     .expect("plan");
     assert_eq!(plan.dma.handle, 6);
     assert_eq!(plan.dma.len, DMA_LEN);
+    assert_eq!(plan.mailbox_offset, 2176);
 }
 
 #[test]
