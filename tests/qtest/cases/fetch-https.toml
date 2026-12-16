@@ -13,6 +13,7 @@ pre = ["sh tests/fixtures/fetch/build.sh https"]
 initfs = "build/fixtures/fetch/https-initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
