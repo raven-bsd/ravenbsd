@@ -346,20 +346,36 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
 /// TTBR0 root on the first context switch (S14c).
 #[cfg(target_arch = "aarch64")]
 pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P0 paging-entry");
     if data.info.hhdm_offset != HHDM_BASE {
         return Err(PagingError::HhdmMismatch);
     }
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P1 paging-before-copy-boot-data");
     copy_boot_data(data)?;
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P5 paging-copy-boot-data-ok");
     let kernel_offset = data
         .info
         .kernel_virt_base
         .checked_sub(data.info.kernel_phys_base)
         .ok_or(PagingError::BadKernelAddress)?;
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P6 paging-kernel-offset-ok");
 
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P7 paging-before-init-mair-tcr");
     crate::arch::mmu::init_mair_tcr();
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P8 paging-init-mair-tcr-ok");
 
     let root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P9 paging-root-alloc", root.0);
     let user_root = frame::alloc_zeroed_frame().ok_or(PagingError::OutOfFrames)?;
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P10 paging-user-root-alloc", user_root.0);
     let mut allocator = KernelFrameAllocator;
     let memory = KernelPhysMemory;
     let mut tlb = InactiveKernelTlb;
@@ -370,12 +386,23 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
         InactiveKernelTlb,
         raven_rmm::Aarch64Encoding,
     > = Mapper::with_encoding(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P11 paging-mapper-ready");
 
     let mut hhdm_bytes = 0u64;
     for region in data.memory_map {
         if region.len == 0 || region.kind() == Some(MemoryKind::BadMemory) {
             continue;
         }
+        #[cfg(raven_pi4)]
+        crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P12 map-start-base", region.base);
+        #[cfg(raven_pi4)]
+        crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P12 map-start-len", region.len);
+        #[cfg(raven_pi4)]
+        crate::arch::aarch64::serial::pi4_checkpoint_hex(
+            b"P4-P12 map-start-kind",
+            u64::from(region.kind),
+        );
         let virt = HHDM_BASE
             .checked_add(region.base)
             .ok_or(PagingError::Overflow)?;
@@ -393,12 +420,18 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
             flags,
         )?;
         hhdm_bytes = hhdm_bytes.saturating_add(region.len);
+        #[cfg(raven_pi4)]
+        crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P13 map-done-base", region.base);
     }
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P14 map-loop-done");
 
     // AAVMF does not describe the platform UART frame in the UEFI memory map, but the console is
     // reached through the HHDM: map it with device attributes when the map lacks it, exactly as
     // the S12 loader does before the handoff.
     const PL011_PHYS: u64 = 0x0900_0000;
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P15 pl011-check-before");
     let pl011_virt = HHDM_BASE
         .checked_add(PL011_PHYS)
         .ok_or(PagingError::Overflow)?;
@@ -411,25 +444,49 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
             PageSize::Size4K,
         )?;
     }
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P16 pl011-check-done");
 
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P19 map-kernel-image-enter");
     map_kernel_image(&mut mapper, kernel_offset)?;
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P20 map-kernel-image-done");
     // The switch runs in the kernel image mapping, which is identical in the old (loader) and new
     // tables, so instruction fetch cannot miss while the roots change.
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P21 activate-enter");
     activate(root, user_root);
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P22 activate-done");
     KERNEL_ROOT.store(root.0, Ordering::Release);
     EMPTY_USER_ROOT.store(user_root.0, Ordering::Release);
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P23 roots-stored");
 
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P24 wx-check-enter");
     if wx_violations() != 0 {
         return Err(PagingError::WxViolation);
     }
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P25 wx-check-done");
 
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P26 reclaim-enter");
     let reclaimed_frames = reclaim_loader();
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P27 reclaim-done", reclaimed_frames);
     let reclaimed_bytes = reclaimed_frames.saturating_mul(frame::PAGE_SIZE);
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P28 paging-log-before");
     kprintln!(
         "paging: kernel tables active (HHDM {} MiB, reclaimed {} MiB)",
         hhdm_bytes >> 20,
         reclaimed_bytes >> 20
     );
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P29 paging-return-ok");
     Ok(boot_info_ptr())
 }
 
@@ -790,6 +847,8 @@ fn walk_wx_aarch64(table: PageTable, memory: &KernelPhysMemory, count: &mut u64)
 }
 
 fn copy_boot_data(data: &BootData) -> Result<(), PagingError> {
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P2 copy-boot-data-enter");
     let cmdline_length = data.cmdline.len();
     if cmdline_length > CMDLINE_MAX {
         return Err(PagingError::CmdlineTooLong);
@@ -843,7 +902,11 @@ fn copy_boot_data(data: &BootData) -> Result<(), PagingError> {
         cmdline.get("frames_percpu"),
         Some("off" | "0" | "false" | "no")
     );
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P3 copy-boot-data-before-percpu");
     frame::set_percpu_enabled(frames_percpu);
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P4 copy-boot-data-after-percpu");
     if cmdline.get("frames_selftest").is_some() && !frame::selftest() {
         return Err(PagingError::FrameSelftest);
     }
@@ -866,6 +929,11 @@ fn reclaim_loader() -> u64 {
     let mut frames = 0u64;
     for region in memory_map() {
         if region.kind() == Some(MemoryKind::LoaderReclaimable) {
+            #[cfg(raven_pi4)]
+            crate::arch::aarch64::serial::pi4_checkpoint_hex(
+                b"P4-P26a reclaim-region",
+                region.base,
+            );
             frames = frames.saturating_add(frame::free_range(region.base, region.len));
         }
     }
@@ -912,7 +980,11 @@ fn map_kernel_image<T: TlbFlusher, E: raven_rmm::Encoding>(
         ),
     ];
     for (start, end, flags) in segments {
+        #[cfg(raven_pi4)]
+        crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P19a kernel-seg-start", start);
         map_segment(mapper, start, end, flags, kernel_offset)?;
+        #[cfg(raven_pi4)]
+        crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P19b kernel-seg-done", start);
     }
 
     // The boot stack lives inside `.bss` and is therefore covered by the writable data mapping.

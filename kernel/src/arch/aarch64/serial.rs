@@ -183,6 +183,82 @@ pub fn write_bytes(bytes: &[u8]) {
     }
 }
 
+/// Direct polled Pi 4 PL011 checkpoint for board-side boot isolation.
+///
+/// Deliberately bypasses the normal logger, formatting, locks and HDMI mirror: writes ASCII
+/// bytes straight to the PL011 registers through the HHDM mapping of `0xFE20_1000`.
+#[cfg(raven_pi4)]
+#[inline(never)]
+pub fn pi4_checkpoint(tag: &[u8]) {
+    const PI4_PL011: u64 = 0xFE20_1000;
+    const PI4_DR: u64 = 0x00;
+    const PI4_FR: u64 = 0x18;
+    const PI4_TXFF: u32 = 1 << 5;
+    let base = HHDM_BASE.wrapping_add(PI4_PL011);
+    let put = |byte: u8| {
+        for _ in 0..100_000u32 {
+            // SAFETY: the Pi 4 PL011 frame is mapped through the HHDM.
+            let flags = unsafe { ((base + PI4_FR) as *const u32).read_volatile() };
+            if flags & PI4_TXFF == 0 {
+                // SAFETY: transmit FIFO has room.
+                unsafe {
+                    ((base + PI4_DR) as *mut u32).write_volatile(u32::from(byte));
+                }
+                return;
+            }
+        }
+    };
+    for &byte in tag {
+        put(byte);
+    }
+    put(b'\r');
+    put(b'\n');
+}
+
+/// Direct polled Pi 4 PL011 checkpoint with a trailing hexadecimal value.
+#[cfg(raven_pi4)]
+#[inline(never)]
+pub fn pi4_checkpoint_hex(tag: &[u8], value: u64) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    const PI4_PL011: u64 = 0xFE20_1000;
+    const PI4_DR: u64 = 0x00;
+    const PI4_FR: u64 = 0x18;
+    const PI4_TXFF: u32 = 1 << 5;
+    let base = HHDM_BASE.wrapping_add(PI4_PL011);
+    let put = |byte: u8| {
+        for _ in 0..100_000u32 {
+            // SAFETY: the Pi 4 PL011 frame is mapped through the HHDM.
+            let flags = unsafe { ((base + PI4_FR) as *const u32).read_volatile() };
+            if flags & PI4_TXFF == 0 {
+                // SAFETY: transmit FIFO has room.
+                unsafe {
+                    ((base + PI4_DR) as *mut u32).write_volatile(u32::from(byte));
+                }
+                return;
+            }
+        }
+    };
+    for &byte in tag {
+        put(byte);
+    }
+    put(b'=');
+    put(b'0');
+    put(b'x');
+    let mut shift = 60u32;
+    loop {
+        let nibble = ((value >> shift) & 0xf) as usize;
+        if let Some(&byte) = HEX.get(nibble) {
+            put(byte);
+        }
+        if shift == 0 {
+            break;
+        }
+        shift = shift.wrapping_sub(4);
+    }
+    put(b'\r');
+    put(b'\n');
+}
+
 unsafe fn read32(base: u64, offset: u64) -> u32 {
     // SAFETY: the caller passes a mapped PL011 register address.
     unsafe { (base.saturating_add(offset) as *const u32).read_volatile() }

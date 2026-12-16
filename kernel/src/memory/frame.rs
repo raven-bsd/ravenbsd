@@ -483,6 +483,8 @@ pub fn init(hhdm_offset: u64, map: &[MemoryRegion]) -> Result<FrameStats, FrameI
         initial.free,
         initial.reserved
     );
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-F0 frames-logged");
 
     let percpu = PERCPU_ENABLED.load(Ordering::Acquire);
     let cache = Cache::new(
@@ -503,6 +505,8 @@ pub fn init(hhdm_offset: u64, map: &[MemoryRegion]) -> Result<FrameStats, FrameI
         percpu,
         usable_regions,
     });
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::serial::pi4_checkpoint(b"P4-F1 frame-init-returning");
     Ok(stats())
 }
 
