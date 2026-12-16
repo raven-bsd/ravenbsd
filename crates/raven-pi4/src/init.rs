@@ -277,7 +277,7 @@ impl Init {
                     return Err(InitError::NoRelativeAddress);
                 }
                 self.rca = rca;
-                Ok(self.send(SdCommand::Cmd9, u32::from(rca), InitPhase::Csd))
+                Ok(self.send(SdCommand::Cmd9, rca_argument(rca), InitPhase::Csd))
             }
             SdCommand::Cmd9 => {
                 let raw = match response {
@@ -289,7 +289,7 @@ impl Init {
                     Some(capacity) if capacity > 0 => self.csd = Some(csd),
                     _ => return Err(InitError::InvalidCapacity),
                 }
-                Ok(self.send(SdCommand::Cmd7, u32::from(self.rca), InitPhase::Select))
+                Ok(self.send(SdCommand::Cmd7, rca_argument(self.rca), InitPhase::Select))
             }
             SdCommand::Cmd7 => {
                 let status = match response {
@@ -297,7 +297,11 @@ impl Init {
                     _ => return Err(self.unexpected(command)),
                 };
                 require_card_ok(status, command)?;
-                Ok(self.send(SdCommand::Cmd55, u32::from(self.rca), InitPhase::BusWidth))
+                Ok(self.send(
+                    SdCommand::Cmd55,
+                    rca_argument(self.rca),
+                    InitPhase::BusWidth,
+                ))
             }
             SdCommand::Acmd6 => {
                 let status = match response {
@@ -348,6 +352,11 @@ impl Default for Init {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// CMD9, CMD7 and CMD55 carry the 16-bit RCA in argument bits 31:16.
+const fn rca_argument(rca: u16) -> u32 {
+    (rca as u32) << 16
 }
 
 fn require_card_ok(status: CardStatus, command: SdCommand) -> Result<(), InitError> {

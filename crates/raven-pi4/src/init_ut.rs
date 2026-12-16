@@ -93,14 +93,14 @@ fn the_full_sdhc_sequence_reaches_a_ready_card() {
     assert_eq!(command(step), (SdCommand::Cmd3, 0));
 
     let step = init.advance(Ok(r6(0x1234))).expect("rca accepted");
-    assert_eq!(command(step), (SdCommand::Cmd9, 0x1234));
+    assert_eq!(command(step), (SdCommand::Cmd9, 0x1234_0000));
     assert_eq!(init.phase(), InitPhase::Csd);
 
     let step = init.advance(Ok(csd_v2_words())).expect("csd accepted");
-    assert_eq!(command(step), (SdCommand::Cmd7, 0x1234));
+    assert_eq!(command(step), (SdCommand::Cmd7, 0x1234_0000));
 
     let step = init.advance(Ok(r1())).expect("card selected");
-    assert_eq!(command(step), (SdCommand::Cmd55, 0x1234));
+    assert_eq!(command(step), (SdCommand::Cmd55, 0x1234_0000));
     assert_eq!(init.phase(), InitPhase::BusWidth);
 
     let step = init.advance(Ok(r1_app())).expect("app cmd accepted");
@@ -130,13 +130,13 @@ fn an_sdxc_card_reaches_ready_with_two_tib_capacity() {
     let step = init.advance(Ok(cid_words())).expect("cid accepted");
     assert_eq!(command(step), (SdCommand::Cmd3, 0));
     let step = init.advance(Ok(r6(0x4567))).expect("rca accepted");
-    assert_eq!(command(step), (SdCommand::Cmd9, 0x4567));
+    assert_eq!(command(step), (SdCommand::Cmd9, 0x4567_0000));
     let step = init
         .advance(Ok(csd_v2_words_for(0x3f_ffff)))
         .expect("sdxc csd accepted");
-    assert_eq!(command(step), (SdCommand::Cmd7, 0x4567));
+    assert_eq!(command(step), (SdCommand::Cmd7, 0x4567_0000));
     let step = init.advance(Ok(r1())).expect("card selected");
-    assert_eq!(command(step), (SdCommand::Cmd55, 0x4567));
+    assert_eq!(command(step), (SdCommand::Cmd55, 0x4567_0000));
     let step = init.advance(Ok(r1_app())).expect("app cmd accepted");
     assert_eq!(command(step), (SdCommand::Acmd6, 2));
     let step = init.advance(Ok(r1())).expect("bus width accepted");
@@ -226,11 +226,11 @@ fn a_cmd8_timeout_uses_the_v1_card_path() {
     let step = init.advance(Ok(cid_words())).expect("cid accepted");
     assert_eq!(command(step), (SdCommand::Cmd3, 0));
     let step = init.advance(Ok(r6(0x2222))).expect("rca accepted");
-    assert_eq!(command(step), (SdCommand::Cmd9, 0x2222));
+    assert_eq!(command(step), (SdCommand::Cmd9, 0x2222_0000));
     let step = init.advance(Ok(csd_v1_words())).expect("csd accepted");
-    assert_eq!(command(step), (SdCommand::Cmd7, 0x2222));
+    assert_eq!(command(step), (SdCommand::Cmd7, 0x2222_0000));
     let step = init.advance(Ok(r1())).expect("card selected");
-    assert_eq!(command(step), (SdCommand::Cmd55, 0x2222));
+    assert_eq!(command(step), (SdCommand::Cmd55, 0x2222_0000));
     let step = init.advance(Ok(r1_app())).expect("app cmd accepted");
     assert_eq!(command(step), (SdCommand::Acmd6, 2));
     let step = init.advance(Ok(r1())).expect("bus width accepted");
