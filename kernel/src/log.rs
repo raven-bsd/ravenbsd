@@ -514,6 +514,16 @@ pub fn _print_line_emergency(args: fmt::Arguments<'_>) {
     let _ = serial.write_str("\n");
 }
 
+/// Write one unconditional plain serial line, even after the boot-console handoff.
+///
+/// Used for the C5 init-exit marker: finish_boot() silences routine diagnostics once getty owns
+/// the console, but the exit status line must remain visible to the harness.
+pub fn marker_line(args: fmt::Arguments<'_>) {
+    let mut serial = SERIAL.lock();
+    let _ = serial.write_fmt(args);
+    let _ = serial.write_str("\n");
+}
+
 /// Write one line when `level` is enabled.
 pub fn _print_level(level: LogLevel, args: fmt::Arguments<'_>) {
     if level_enabled(level) {

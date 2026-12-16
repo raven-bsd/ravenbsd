@@ -76,7 +76,7 @@ pub fn permitted(text: &str, user: &str) -> bool {
         if words.first().copied() != Some("permit") {
             continue;
         }
-        if words.iter().any(|word| *word == "nopass") {
+        if words.contains(&"nopass") {
             continue;
         }
         let mut index = 1usize;
