@@ -19,11 +19,15 @@ pub struct Options {
     pub files: Vec<String>,
 }
 
+/// The command line was not a valid `less` invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsageError;
+
 /// Parse `less [file ...]`.
 ///
 /// # Errors
 /// Unknown options are rejected; `--help` is handled by the shared Raven help layer.
-pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, ()> {
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, UsageError> {
     let mut files = Vec::new();
     let mut options = true;
     for argument in args {
@@ -32,7 +36,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, ()>
             continue;
         }
         if options && argument.starts_with('-') && argument.len() > 1 {
-            return Err(());
+            return Err(UsageError);
         }
         files.push(argument);
     }

@@ -149,7 +149,7 @@ mod program {
     fn main(args: raven_rt::Args) -> i32 {
         let options = match parse_args(args.iter().skip(1).map(ToString::to_string)) {
             Ok(options) => options,
-            Err(()) => {
+            Err(_) => {
                 raven_rt::eprintln!("usage: less [file ...]");
                 return EXIT_USAGE;
             }
