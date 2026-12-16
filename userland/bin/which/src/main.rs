@@ -63,7 +63,7 @@ mod program {
     fn search(name: &str, path: &str, all: bool) -> bool {
         if name.contains('/') {
             if executable(name) {
-                let _ = raven_rt::println!("{name}");
+                raven_rt::println!("{name}");
                 return true;
             }
             return false;
@@ -75,7 +75,7 @@ mod program {
             }
             let candidate = format!("{}/{}", directory.trim_end_matches('/'), name);
             if executable(&candidate) {
-                let _ = raven_rt::println!("{candidate}");
+                raven_rt::println!("{candidate}");
                 found = true;
                 if !all {
                     break;
