@@ -976,6 +976,7 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     let mut active_config_changed = BTreeSet::new();
     let mut active_source_changed = BTreeSet::new();
     let mut inactive_profile_changed = BTreeSet::new();
+    let mut brush_changed = false;
     for path in changed.lines() {
         if path == "Cargo.lock" {
             let old_lock = git_bytes(&root, &["show", &format!("{previous}:Cargo.lock")])?;
@@ -1001,6 +1002,8 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
                 changed_files.insert(canonical);
             }
         } else if path == "PROVENANCE.toml" {
+        } else if path.starts_with("userland/brush/") {
+            brush_changed = true;
         } else if active_config.contains(path) {
             active_config_changed.insert(path.to_string());
         } else if active_sources.contains(path) {
@@ -1076,9 +1079,6 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     let mut feature_changed_packages = BTreeSet::new();
     changed_program_features(&old_profile, &profile, &mut feature_changed_packages);
     changed_program_features(&old_boot, &boot, &mut feature_changed_packages);
-    let libc_runtime_changed = changed.lines().any(|path| path.starts_with("libc/"))
-        || (changed.lines().any(|path| path == "Cargo.lock")
-            && changed_packages.contains("raven-libc"));
     for path in old_root_files.keys() {
         ensure!(
             new_root_files.contains_key(path),
@@ -1106,7 +1106,8 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         };
         let content_candidate = old.src != new.src
             || active_source_changed.contains(&new.src)
-            || active_source_changed.contains(&old.src);
+            || active_source_changed.contains(&old.src)
+            || (brush_changed && new.src == "build/brush");
         let metadata_changed =
             (old.mode & 0o7777) != (new.mode & 0o7777) || old.uid != new.uid || old.gid != new.gid;
         if content_candidate || metadata_changed {
@@ -1138,7 +1139,8 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             Some(old) => {
                 let content_candidate = old.src != new.src
                     || active_source_changed.contains(&new.src)
-                    || active_source_changed.contains(&old.src);
+                    || active_source_changed.contains(&old.src)
+                    || (brush_changed && new.src == "build/brush");
                 let mode_changed = (old.mode & 0o7777) != (new.mode & 0o7777);
                 if content_candidate || mode_changed {
                     boot_file_updates.insert(path.clone(), (new.clone(), false));
@@ -1151,7 +1153,8 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
         || !root_file_additions.is_empty()
         || !root_dir_additions.is_empty()
         || !root_file_updates.is_empty()
-        || !root_dir_updates.is_empty();
+        || !root_dir_updates.is_empty()
+        || brush_changed;
     let expected_root_size = crate::rootfs::incremental_root_size(&root, profile_name)?;
     let mut selected = profile.clone();
     selected
@@ -1197,6 +1200,9 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
     if libc_runtime_changed {
         println!("dynamic_runtime=changed");
     }
+    if brush_changed {
+        println!("brush=changed");
+    }
     if plan {
         return Ok(());
     }
@@ -1210,6 +1216,7 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             || kernel_changed
             || loader_changed
             || libc_runtime_changed
+            || brush_changed
             || configured_changes,
         "no installed artifacts affected"
     );
@@ -1298,6 +1305,12 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             runtime_sources.insert(path.to_string(), host);
             runtime_files.insert(path.to_string(), bytes);
         }
+    }
+    if brush_changed {
+        ensure!(
+            crate::brush::build_for_arch(&root, arch)? == 0,
+            "brush build failed for incremental update"
+        );
     }
     // Existing build policy, including /init's static linkage; never run initfs/root mkfs or
     // full prerequisite builders here. The dynamic runtime is patched only when libc changes.
@@ -1740,6 +1753,7 @@ pub(crate) fn run_cli(args: &[String]) -> Result<()> {
             "root_metadata": root_metadata_changes,
             "dynamic_runtime": runtime_changes,
             "feature_changed_programs": feature_changed_packages,
+            "brush": if brush_changed { "updated" } else { "unchanged" },
             "unapplied_profile_files": inactive_profile_changed,
             "bootstrap_programs": boot_changed,
             "boot_files": boot_update.changed_files,
