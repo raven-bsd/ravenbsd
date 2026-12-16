@@ -249,9 +249,22 @@ mod program {
             if packet.packet.opcode == OPEN_OPCODE
                 && let Ok(path) = core::str::from_utf8(packet.packet.path_bytes())
             {
+                if handler.pi4.is_some() {
+                    pi4::trace(&alloc::format!(
+                        "pcid: open path={path:?} flags={:#x}",
+                        packet.packet.flags
+                    ));
+                }
                 handler.pending = Some((packet.packet.file_id, path.to_string()));
             }
-            let _ = server.dispatch(packet, handler);
+            if let Err(error) = server.dispatch(packet, handler)
+                && handler.pi4.is_some()
+            {
+                pi4::trace(&alloc::format!(
+                    "pcid: dispatch error {}",
+                    error.description()
+                ));
+            }
         }
     }
 
@@ -462,14 +475,31 @@ mod program {
             _mode: u32,
             _ctx: &Ctx,
         ) -> HandlerResult<Opened> {
+            if self.pi4.is_some() {
+                pi4::trace(&alloc::format!(
+                    "pcid: handler open path={path:?} flags={flags:#x} pending={}",
+                    self.pending.is_some()
+                ));
+            }
             let Some((file_id, expected)) = self.pending.take() else {
                 return Err(Errno::EINVAL.into());
             };
             if expected != path || flags & OPEN_READ == 0 {
+                if self.pi4.is_some() {
+                    pi4::trace(&alloc::format!(
+                        "pcid: open rejected expected={expected:?} path={path:?} flags={flags:#x}"
+                    ));
+                }
                 return Err(Errno::EINVAL.into());
             }
             if path.is_empty() || path == "/" {
                 let data = self.directory();
+                if self.pi4.is_some() {
+                    pi4::trace(&alloc::format!(
+                        "pcid: root directory served file={file_id} bytes={}",
+                        data.len()
+                    ));
+                }
                 self.files.insert(file_id, OpenFile { data, cursor: 0 });
                 return Ok(Opened::File(file_id));
             }

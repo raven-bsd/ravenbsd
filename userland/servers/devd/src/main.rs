@@ -60,6 +60,9 @@ mod program {
             Ok(()) => 0,
             Err(message) => {
                 raven_rt::console_eprintln!("devd: {message}");
+                if mode == "test" {
+                    usb_diag(&format!("devd: test error: {message}"));
+                }
                 1
             }
         }
@@ -74,6 +77,9 @@ mod program {
         let initfs = Initfs::parse(image).map_err(|error| alloc::format!("{error:?}"))?;
         let client = Client::new();
         let drivers = load_drivers(&initfs)?;
+        if test && drivers.iter().any(|driver| driver.name == "pi4-xhci") {
+            usb_diag("devd: usb-xhci test start");
+        }
         let devices = devices(&client)?;
         raven_rt::console_println!("devd: devices={}", devices.len());
         let matched = match_drivers(&devices, &drivers);
