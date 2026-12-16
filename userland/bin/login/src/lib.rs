@@ -466,7 +466,7 @@ pub mod tty {
     /// writer, as the BSD tty handoff does. `forward_console_to_pty` supplies the writer.
     pub struct PtyPair {
         master: Handle,
-        slave: Option<Handle>,
+        slave: Handle,
     }
 
     impl PtyPair {
@@ -496,10 +496,7 @@ pub mod tty {
             // stays enabled so normal commands still receive terminal-generated signals; the
             // TUI temporarily clears ISIG on this same terminal while it reads raw keys.
             let _ = client.call(slave, &encoded, &mut response);
-            Ok(Self {
-                master,
-                slave: Some(slave),
-            })
+            Ok(Self { master, slave })
         }
 
         /// The master side the console forwarder writes to.
@@ -508,16 +505,8 @@ pub mod tty {
         }
 
         /// The slave side handed to the session shell as fd 0.
-        pub fn slave(&self) -> Handle {
-            self.slave.unwrap_or(Handle::NONE)
-        }
-
-        /// Close our slave reference after the shell exits so the output relay's blocked master
-        /// read observes EIO instead of waiting forever for a peer that will never write again.
-        pub fn close_slave(&mut self) {
-            if let Some(slave) = self.slave.take() {
-                let _ = Client::new().close(slave);
-            }
+        pub const fn slave(&self) -> Handle {
+            self.slave
         }
     }
 
@@ -525,9 +514,7 @@ pub mod tty {
         fn drop(&mut self) {
             let client = Client::new();
             let _ = client.close(self.master);
-            if let Some(slave) = self.slave.take() {
-                let _ = client.close(slave);
-            }
+            let _ = client.close(self.slave);
         }
     }
 

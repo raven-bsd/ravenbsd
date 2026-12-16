@@ -114,7 +114,7 @@ mod program {
             let options = SpawnOptions { args, env };
             // The console scheme reports an idle read as EAGAIN; give the shell a pty slave
             // whose read waits for the writer and forward console input into the master.
-            let Ok(mut pair) = PtyPair::open() else {
+            let Ok(pair) = PtyPair::open() else {
                 // A profile without the pty service keeps the pre-S211 direct console session
                 // instead of failing to start the shell; say so on the console.
                 raven_rt::console_eprintln!("getty: pty unavailable; console stdin is the session");
@@ -145,7 +145,7 @@ mod program {
                     return Err(SessionError);
                 }
             };
-            let result = self.run_pty_shell(&mut pair, shell, &options);
+            let result = self.run_pty_shell(&pair, shell, &options);
             if let Err(error) = self.console.set_termios(&saved) {
                 raven_rt::console_eprintln!("getty: cannot restore console termios: {error:?}");
             }
@@ -169,7 +169,7 @@ mod program {
         /// Run the session shell on `pair`; the caller owns the console echo state.
         fn run_pty_shell(
             &self,
-            pair: &mut PtyPair,
+            pair: &PtyPair,
             shell: &str,
             options: &SpawnOptions<'_>,
         ) -> Result<i32, SessionError> {
@@ -213,15 +213,16 @@ mod program {
             let mut code = 0i32;
             let waited = RtSys.proc_wait(process, &mut code);
             let _ = raven_rt::handle_close(process);
-            // Stop and join both relays before returning. An old console reader left alive here
-            // would consume bytes from the shared tty:console queue belonging to the next login.
-            // Close our slave reference too: it wakes the output relay's deferred master read
-            // with EIO so the join cannot wait on a peer that will never write again.
+            // Tell both relays to stop, but do not join them here. A dead session can still have
+            // a deferred pty read whose kernel request keeps the open-file description alive,
+            // so the output relay's blocked master read does not complete until the pair is
+            // dropped; waiting for it would pin getty forever. Returning ends this getty process
+            // (svcd starts a fresh one), which tears down any remaining relay thread before the
+            // next login prompt; the stop flags keep an old console reader from draining input.
             set_forward_stop(true);
             OUTPUT_RELAY_STOP.store(true, Ordering::SeqCst);
-            let _ = relay.join();
-            pair.close_slave();
-            let _ = output.join();
+            let _relay = relay;
+            let _output = output;
             waited.map(|()| code).map_err(|_| SessionError)
         }
     }
