@@ -182,24 +182,37 @@ fn valid_udp_checksum(frame: &[u8], v6: bool) -> bool {
 }
 
 #[test]
-fn product_policy_allows_outbound_ssh_but_keeps_other_tcp_blocked() {
+fn product_policy_allows_outbound_ssh_and_fetch_but_keeps_other_tcp_blocked() {
     let policy =
         FilterPolicy::from_text(include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf")).unwrap();
     let mut device = FilterDevice::new(Wire::ethernet(), Some(policy), "eth0");
-    let ssh = tcp_frame([10, 0, 2, 15], 40_000, [192, 168, 122, 1], 22);
+    for (offset, port) in [(0u64, 22u16), (1, 80), (2, 443)] {
+        let frame = tcp_frame(
+            [10, 0, 2, 15],
+            40_000 + offset as u16,
+            [192, 168, 122, 1],
+            port,
+        );
+        device
+            .transmit(
+                Instant::from_millis(offset as i64),
+                frame.len(),
+                &mut |out| out.copy_from_slice(&frame),
+            )
+            .unwrap();
+        assert_eq!(
+            device.inner.tx.len() as u64,
+            offset + 1,
+            "outbound TCP port {port} must pass"
+        );
+    }
+    let other = tcp_frame([10, 0, 2, 15], 40_004, [192, 168, 122, 1], 23);
     device
-        .transmit(Instant::from_millis(0), ssh.len(), &mut |out| {
-            out.copy_from_slice(&ssh)
-        })
-        .unwrap();
-    assert_eq!(device.inner.tx.len(), 1, "outbound SSH port 22 must pass");
-    let other = tcp_frame([10, 0, 2, 15], 40_001, [192, 168, 122, 1], 23);
-    device
-        .transmit(Instant::from_millis(1), other.len(), &mut |out| {
+        .transmit(Instant::from_millis(3), other.len(), &mut |out| {
             out.copy_from_slice(&other)
         })
         .unwrap();
-    assert_eq!(device.inner.tx.len(), 1, "other outbound TCP stays blocked");
+    assert_eq!(device.inner.tx.len(), 3, "other outbound TCP stays blocked");
     assert_eq!(device.dropped(), 1);
 }
 
