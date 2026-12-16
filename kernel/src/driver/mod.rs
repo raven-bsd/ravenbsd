@@ -260,6 +260,10 @@ static GLOBAL_LIMIT: AtomicU64 = AtomicU64::new(0);
 /// Currently allocated DMA bytes across all processes.
 static GLOBAL_USED: AtomicU64 = AtomicU64::new(0);
 
+fn dma_fail(reason: &'static [u8]) {
+    crate::log::write_bytes(reason);
+}
+
 /// Live DMA bytes across all processes (S69 cleanup evidence).
 pub fn dma_in_use() -> u64 {
     GLOBAL_USED.load(Ordering::Acquire)
@@ -678,12 +682,14 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     } else {
         let device_limit = domain.max_bus_addr.min(bus_limit);
         let Some(max_phys_end) = device_limit.checked_sub(domain.bus_offset) else {
+            dma_fail(b"dma_alloc: bus offset underflow\r\n");
             return Err(Errno::ENOMEM);
         };
         max_phys_end / frame::PAGE_SIZE
     };
     let pages = len.checked_div(frame::PAGE_SIZE).ok_or(Errno::EINVAL)?;
     if pages > max_frame || max_frame == 0 {
+        dma_fail(b"dma_alloc: max frame budget\r\n");
         return Err(Errno::ENOMEM);
     }
 
@@ -694,7 +700,10 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
             used.checked_add(len)
                 .filter(|total| *total <= DMA_PER_PROCESS_LIMIT)
         })
-        .map_err(|_| Errno::ENOMEM)?;
+        .map_err(|_| {
+            dma_fail(b"dma_alloc: process quota\r\n");
+            Errno::ENOMEM
+        })?;
     GLOBAL_USED
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
             used.checked_add(len)
@@ -702,6 +711,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         })
         .map_err(|_| {
             quota.fetch_sub(len, Ordering::AcqRel);
+            dma_fail(b"dma_alloc: global quota\r\n");
             Errno::ENOMEM
         })?;
 
@@ -714,6 +724,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     let Some(physical) = physical else {
         quota.fetch_sub(len, Ordering::AcqRel);
         GLOBAL_USED.fetch_sub(len, Ordering::AcqRel);
+        dma_fail(b"dma_alloc: no contiguous frames\r\n");
         return Err(Errno::ENOMEM);
     };
 
@@ -743,6 +754,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
         quota.fetch_sub(len, Ordering::AcqRel);
         GLOBAL_USED.fetch_sub(len, Ordering::AcqRel);
+        dma_fail(b"dma_alloc: zeroing frames failed\r\n");
         return Err(Errno::ENOMEM);
     }
 

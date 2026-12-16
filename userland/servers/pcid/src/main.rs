@@ -543,14 +543,32 @@ mod program {
                         .iter()
                         .position(|candidate| candidate.name() == name)
                         .ok_or(Errno::ENOENT)?;
-                    let handle = raven_rt::dma_alloc(
+                    let handle = match raven_rt::dma_alloc(
                         self.root,
                         PAGE,
                         PAGE,
                         DRIVER_DMA_MASK_BITS,
                         self.dma_flags,
-                    )?;
-                    let window = raven_rt::map_mmio_mut(handle, PAGE)?;
+                    ) {
+                        Ok(handle) => handle,
+                        Err(error) => {
+                            pi4::trace(&alloc::format!(
+                                "pcid: config dma_alloc failed: {}",
+                                error.description()
+                            ));
+                            return Err(error.into());
+                        }
+                    };
+                    let window = match raven_rt::map_mmio_mut(handle, PAGE) {
+                        Ok(window) => window,
+                        Err(error) => {
+                            pi4::trace(&alloc::format!(
+                                "pcid: config dma map failed: {}",
+                                error.description()
+                            ));
+                            return Err(error.into());
+                        }
+                    };
                     window.fill(0);
                     if let Some(snapshot) = self.configs.get(position) {
                         let length = snapshot.len().min(window.len());
