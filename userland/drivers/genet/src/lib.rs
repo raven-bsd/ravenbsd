@@ -284,6 +284,40 @@ impl<S: Seam> Controller<S> {
         Ok(revision)
     }
 
+    /// Reset the GENET receive buffer and UMAC core before programming the MAC registers.
+    ///
+    /// Mirrors the FreeBSD `gen_reset()` sequence: toggle the RBUF flush reset bit, pulse the
+    /// UMAC software reset, and clear the MIB counters. The board firmware may leave the UMAC
+    /// in reset; writing `UMAC_MAC0`/`UMAC_MAC1` before this sequence raises an SError on the
+    /// Pi 4.
+    pub fn reset_core(&mut self) -> Result<(), DriverError> {
+        self.require(Stage::Probed)?;
+        let mut flush = self.seam.read32(regs::SYS_RBUF_FLUSH_CTRL)?;
+        flush |= regs::SYS_RBUF_FLUSH_RESET;
+        self.seam.write32(regs::SYS_RBUF_FLUSH_CTRL, flush)?;
+        self.seam.delay_us(10);
+        flush &= !regs::SYS_RBUF_FLUSH_RESET;
+        self.seam.write32(regs::SYS_RBUF_FLUSH_CTRL, flush)?;
+        self.seam.delay_us(10);
+        self.seam.write32(regs::SYS_RBUF_FLUSH_CTRL, 0)?;
+        self.seam.delay_us(10);
+
+        self.seam.write32(regs::UMAC_CMD, 0)?;
+        self.seam.write32(
+            regs::UMAC_CMD,
+            regs::UMAC_CMD_LCL_LOOP_EN | regs::UMAC_CMD_SW_RESET,
+        )?;
+        self.seam.delay_us(10);
+        self.seam.write32(regs::UMAC_CMD, 0)?;
+
+        self.seam.write32(
+            regs::UMAC_MIB_CTRL,
+            regs::UMAC_MIB_RESET_TX | regs::UMAC_MIB_RESET_RUNT | regs::UMAC_MIB_RESET_RX,
+        )?;
+        self.seam.write32(regs::UMAC_MIB_CTRL, 0)?;
+        Ok(())
+    }
+
     /// Program `UMAC_MAC0`/`UMAC_MAC1`.
     pub fn program_mac(&mut self, address: MacAddress) -> Result<(), DriverError> {
         self.require(Stage::Probed)?;

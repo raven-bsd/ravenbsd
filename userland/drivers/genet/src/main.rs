@@ -113,6 +113,9 @@ mod program {
         trace(b"P4-G3 probe-enter\n");
         let revision = controller.probe().map_err(describe)?;
         trace(b"P4-G4 probe-ok\n");
+        trace(b"P4-G4A reset-enter\n");
+        controller.reset_core().map_err(describe)?;
+        trace(b"P4-G4R reset-ok\n");
         controller.program_mac(mac).map_err(describe)?;
         trace(b"P4-G5 program-mac-ok\n");
         controller.program_rgmii(false).map_err(describe)?;

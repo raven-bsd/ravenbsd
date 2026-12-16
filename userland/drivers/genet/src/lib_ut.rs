@@ -225,6 +225,23 @@ fn programming_mac_before_probe_is_rejected() {
 }
 
 #[test]
+fn reset_core_runs_the_freebsd_reset_sequence() {
+    let mut controller = controller();
+    controller
+        .seam
+        .set_register(regs::SYS_REV_CTRL, 6 << regs::SYS_REV_MAJOR_SHIFT);
+    controller
+        .seam
+        .set_register(regs::SYS_RBUF_FLUSH_CTRL, 0x80);
+    controller.probe().expect("probe");
+    controller.reset_core().expect("reset");
+    assert_eq!(controller.stage(), Stage::Probed);
+    assert_eq!(controller.seam.register(regs::SYS_RBUF_FLUSH_CTRL), 0);
+    assert_eq!(controller.seam.register(regs::UMAC_CMD), 0);
+    assert_eq!(controller.seam.register(regs::UMAC_MIB_CTRL), 0);
+}
+
+#[test]
 fn the_full_sequence_programs_the_documented_registers() {
     let mut controller = controller();
     controller
