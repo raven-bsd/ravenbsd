@@ -1,0 +1,40 @@
+.\" SPDX-License-Identifier: BSD-3-Clause
+.\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+.Dd December 16, 2026
+.Dt LESS 1
+.Os RavenBSD
+.Sh NAME
+.Nm less
+.Nd page text with backward movement and search
+.Sh SYNOPSIS
+.Nm
+.Op Ar file ...
+.Sh DESCRIPTION
+.Nm
+displays files or standard input with forward and backward paging.
+Space and
+.Ql b
+page down and up; j, k or arrow keys move one line; g and G go to the beginning and end;
+.Ql / Ns Ar pattern
+searches forward and
+.Ql n
+repeats the search; h shows keys and
+.Ql q
+quits.
+.Pp
+When output is not a terminal,
+.Nm
+streams the input unchanged. Terminal settings are restored on exit.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl -help
+Show the extended help page.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr more 1 ,
+.Xr man 1 ,
+.Xr grep 1
+.Sh STANDARDS
+RavenBSD.

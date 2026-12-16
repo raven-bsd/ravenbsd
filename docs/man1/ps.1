@@ -5,17 +5,26 @@
 .Os RavenBSD
 .Sh NAME
 .Nm ps
-.Nd list services or process-table fields
+.Nd list processes or services
 .Sh SYNOPSIS
 .Nm
+.Op aux | Fl ef | Fl e | Fl -diag | Fl -services | Fl -json | Fl -selftest
 .Nm
-.Fl e
-.Nm
-.Fl -json
-.Nm
-.Fl -selftest
+.Fl -help
 .Sh DESCRIPTION
 .Nm
+without arguments scans the kernel pid registry and prints the extended process table:
+.Bd -literal -offset indent
+USER PID PPID PGID SID STAT COMMAND
+.Ed
+.Pp
+The BSD auxiliary form
+.Ql ps aux
+and the System V form
+.Ql ps -ef
+select the same extended process view.
+.Pp
+.Fl -services
 reads the directory
 .Pa svc:
 and each
@@ -57,8 +66,14 @@ line parses, and prints
 .Dq ps: selftest ok .
 .Sh OPTIONS
 .Bl -tag -width Ds
+.It Cm aux | Fl ef
+Select the extended process table.
+.It Fl -processes
+Select the extended process table (default).
+.It Fl -services
+Select the service view.
 .It Fl e
-Print the bounded process-table fields instead of the service view.
+Print the legacy POSIX process-table fields.
 .It Fl -json
 Print one NDJSON object per service instead of the aligned human lines.
 The object has the fixed envelope

@@ -1,0 +1,40 @@
+.\" SPDX-License-Identifier: BSD-3-Clause
+.\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+.Dd December 16, 2026
+.Dt SYSLOGD 8
+.Os RavenBSD
+.Sh NAME
+.Nm syslogd
+.Nd persist system and authentication logs under /var/log
+.Sh SYNOPSIS
+.Nm
+.Op Fl -help
+.Sh DESCRIPTION
+.Nm
+drains retained records from
+.Xr logd 8
+and appends them to
+.Pa /var/log/messages .
+Authentication and authpriv facility records are routed to
+.Pa /var/log/auth.log .
+.Pp
+Each file is bounded to 1 MiB and rotates to a single
+.Pa .1
+backup. Records are appended atomically and no passwords or credentials are logged.
+.Sh FILES
+.Bl -tag -width /etc/services.d/syslogd.toml -compact
+.It Pa /var/log/messages
+System log.
+.It Pa /var/log/auth.log
+Authentication log.
+.It Pa /etc/services.d/syslogd.toml
+Service manifest.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr logd 8 ,
+.Xr logger 1 ,
+.Xr dmesg 1
+.Sh STANDARDS
+RavenBSD.

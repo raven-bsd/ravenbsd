@@ -569,3 +569,28 @@ mode = 0o644
 src = "docs/man8/zerod.8"
 path = "/usr/share/man/man8/zerod.8"
 mode = 0o644
+
+[[initfs.files]]
+src = "docs/man1/more.1"
+path = "/usr/share/man/man1/more.1"
+mode = 0o644
+
+[[initfs.files]]
+src = "docs/man1/less.1"
+path = "/usr/share/man/man1/less.1"
+mode = 0o644
+
+[[initfs.files]]
+src = "docs/man1/which.1"
+path = "/usr/share/man/man1/which.1"
+mode = 0o644
+
+[[initfs.files]]
+src = "docs/man1/doas.1"
+path = "/usr/share/man/man1/doas.1"
+mode = 0o644
+
+[[initfs.files]]
+src = "docs/man8/syslogd.8"
+path = "/usr/share/man/man8/syslogd.8"
+mode = 0o644

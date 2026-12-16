@@ -217,6 +217,14 @@ fn no_arguments_print_general_help() {
 }
 
 #[test]
+fn explicit_color_styles_help_with_the_raven_palette() {
+    let (exit, stdout, _) = run_with(&["--color=always", "help"], false, false);
+    assert_eq!(exit, Exit::Success);
+    assert!(stdout.contains("\x1b["));
+    assert!(stdout.contains("Usage:"));
+}
+
+#[test]
 fn help_for_a_command_shows_its_usage() {
     let (exit, stdout, _) = run(&["help", "version"]);
     assert_eq!(exit, Exit::Success);

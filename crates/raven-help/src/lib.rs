@@ -392,6 +392,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_first_party_command_has_extended_help() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut checked = 0usize;
+        for entry in std::fs::read_dir(root.join("userland/bin")).expect("userland/bin") {
+            let path = entry.expect("entry").path();
+            if !path.join("Cargo.toml").is_file() {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .expect("command name");
+            let spec = lookup(name).unwrap_or_else(|| panic!("missing extended help for {name}"));
+            assert!(!spec.summary.is_empty(), "{name}: summary");
+            assert!(!spec.usage.is_empty(), "{name}: usage");
+            assert!(!spec.description.is_empty(), "{name}: description");
+            assert!(
+                spec.options
+                    .iter()
+                    .any(|option| option.syntax.contains("--help")),
+                "{name}: --help option"
+            );
+            checked += 1;
+        }
+        assert!(
+            checked >= 100,
+            "only checked {checked} first-party commands"
+        );
+    }
+
+    #[test]
     fn catalog_contains_key_commands() {
         for name in [
             "cat",

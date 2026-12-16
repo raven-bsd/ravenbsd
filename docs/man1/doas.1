@@ -1,0 +1,45 @@
+.\" SPDX-License-Identifier: BSD-3-Clause
+.\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+.Dd December 16, 2026
+.Dt DOAS 1
+.Os RavenBSD
+.Sh NAME
+.Nm doas
+.Nd execute a command as root after password authentication
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+is installed setuid root and checks
+.Pa /etc/doas.conf
+before running a command with root credentials.
+The installed policy permits the
+.Ql raven
+account to run commands as root after authenticating with its password.
+No
+.Ql nopass
+rule is permitted.
+.Pp
+The command is resolved through PATH and inherits standard input, output and error.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl n
+Non-interactive: fail if password authentication is required.
+.It Fl -help
+Show the extended help page.
+.El
+.Sh FILES
+.Bl -tag -width /etc/doas.conf -compact
+.It Pa /etc/doas.conf
+Root-owned policy file.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr su 1 ,
+.Xr passwd 1
+.Sh STANDARDS
+RavenBSD.

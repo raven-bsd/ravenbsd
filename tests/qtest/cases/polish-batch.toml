@@ -1,0 +1,231 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Product-image qualification for the release polish batch: first-party tools,
+# persistent /var/log, process-oriented ps, extended colored help, and the TLS
+# wget relative-output fix.
+
+name = "polish-batch"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 420
+pre = ["sh tests/fixtures/fetch/build.sh installed"]
+boot_cmdline = "console=ttyS0 loglevel=info"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/x86_64/0.1.0-ufs-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
+
+[[expect]]
+regex = '^RavenBSD kernel 0\.1 \(x86_64\)'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|command not found|wget: cannot write'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 180
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# $'
+timeout_secs = 180
+
+[[step]]
+send = "for f in /bin/more /bin/less /bin/which /bin/doas /bin/logger /sbin/syslogd; do [ -x $f ] || echo missing:$f; done; echo tools-present\n"
+delay_ms = 100
+
+[[step]]
+wait = '^tools-present$'
+timeout_secs = 30
+
+[[step]]
+send = "which sh; echo which-found=$?; which no-such-cmd || echo which-missing=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^/bin/sh$'
+timeout_secs = 30
+
+[[step]]
+wait = '^which-found=0$'
+timeout_secs = 30
+
+[[step]]
+wait = '^which-missing=1$'
+timeout_secs = 30
+
+[[step]]
+send = "ps aux | grep 'USER PID PPID PGID SID STAT COMMAND'; echo ps-aux=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^USER PID PPID PGID SID STAT COMMAND$'
+timeout_secs = 30
+
+[[step]]
+wait = '^ps-aux=0$'
+timeout_secs = 30
+
+[[step]]
+send = "ps -ef | grep 'USER PID PPID PGID SID STAT COMMAND'; echo ps-ef=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^USER PID PPID PGID SID STAT COMMAND$'
+timeout_secs = 30
+
+[[step]]
+wait = '^ps-ef=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/ps --services | grep 'consd running'; echo ps-services=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^ps-services=0$'
+timeout_secs = 30
+
+[[step]]
+send = "H=$(/bin/ps --help); case \"$H\" in *$'\\e['*) echo help-pipe=color;; *) echo help-pipe=plain;; esac; echo \"$H\" | grep '^Description:'; echo help-description=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^help-pipe=plain$'
+timeout_secs = 30
+
+[[step]]
+wait = '^Description:$'
+timeout_secs = 30
+
+[[step]]
+wait = '^help-description=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/dtrace --help | grep '^Examples:'; echo dtrace-help=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Examples:$'
+timeout_secs = 30
+
+[[step]]
+wait = '^dtrace-help=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/dtrace capture --help | grep '^Usage: dtrace capture'; echo dtrace-capture-help=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Usage: dtrace capture'
+timeout_secs = 30
+
+[[step]]
+wait = '^dtrace-capture-help=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/more --help | grep '^Options:'; echo more-help=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Options:$'
+timeout_secs = 30
+
+[[step]]
+wait = '^more-help=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/less --help | grep '^Examples:'; echo less-help=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Examples:$'
+timeout_secs = 30
+
+[[step]]
+wait = '^less-help=0$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/logger -t polish-batch polish-ok\n"
+delay_ms = 100
+
+[[step]]
+send = "sleep 1; grep 'polish-ok' /var/log/messages; echo logger-log=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^logger-log=0$'
+timeout_secs = 30
+
+[[step]]
+send = "grep 'login: accepted root' /var/log/auth.log; echo auth-log=$?\n"
+delay_ms = 100
+
+[[step]]
+wait = '^auth-log=0$'
+timeout_secs = 30
+
+[[step]]
+send = "cd /tmp && wget http://10.0.2.2:18082/known.txt; echo wget-relative=$?; cat /tmp/known.txt; echo; [ -e /known.txt ] && echo root-file || echo no-root-file\n"
+delay_ms = 100
+
+[[step]]
+wait = '^wget-relative=0$'
+timeout_secs = 60
+
+[[step]]
+wait = '^known-http-body$'
+timeout_secs = 30
+
+[[step]]
+wait = '^no-root-file$'
+timeout_secs = 30
+
+[[step]]
+send = "/bin/doas --help | grep '^Usage: doas'; echo doas-help=$?; ls -l /bin/doas\n"
+delay_ms = 100
+
+[[step]]
+wait = '^Usage: doas'
+timeout_secs = 30
+
+[[step]]
+wait = '^doas-help=0$'
+timeout_secs = 30
+
+[[step]]
+wait = '^-rwsr-xr-x .* /bin/doas$'
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+delay_ms = 100
+
+[[step]]
+wait = '^power: poweroff$'
+timeout_secs = 60

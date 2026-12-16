@@ -1,0 +1,33 @@
+.\" SPDX-License-Identifier: BSD-3-Clause
+.\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+.Dd December 16, 2026
+.Dt WHICH 1
+.Os RavenBSD
+.Sh NAME
+.Nm which
+.Nd locate executable commands in PATH
+.Sh SYNOPSIS
+.Nm
+.Op Fl a
+.Op Fl -
+.Ar program ...
+.Sh DESCRIPTION
+.Nm
+searches the
+.Ev PATH
+environment variable and prints the path of each executable program.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl a
+Print every match on PATH, not only the first.
+.It Fl -help
+Show the extended help page.
+.El
+.Sh EXIT STATUS
+.Ex -std
+A missing program makes the exit status non-zero.
+.Sh SEE ALSO
+.Xr env 1 ,
+.Xr sh 1
+.Sh STANDARDS
+RavenBSD.

@@ -1,34 +1,34 @@
 .\" SPDX-License-Identifier: BSD-3-Clause
 .\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-.Dd November 17, 2026
+.Dd December 16, 2026
 .Dt MORE 1
 .Os RavenBSD
 .Sh NAME
 .Nm more
-.Nd page text to a terminal
+.Nd page text one screen at a time
 .Sh SYNOPSIS
 .Nm
 .Op Fl n Ar lines
-.Ar file ...
+.Op Ar file ...
 .Sh DESCRIPTION
-The
 .Nm
-utility writes
-.Ar file
-contents to standard output, pausing after each page when the output is a
-terminal.
-Space advances one page, Enter advances one line and
+displays files or standard input. On a terminal, space advances a page, Enter advances one
+line, and
 .Ql q
-quits.
-A non-terminal output streams everything without paging.
-.Fl n
-sets the page height (default 24).
+quits. Non-terminal output is copied unchanged. Terminal settings are restored on exit.
 .Pp
-The target image has no generic standard-input stream; file operands are required.
+The options are:
+.Bl -tag -width Ds
+.It Fl n Ar lines
+Set the page height.
+.It Fl -help
+Show the extended help page.
+.El
 .Sh EXIT STATUS
 .Ex -std
 .Sh SEE ALSO
-.Xr cat 1 ,
-.Xr write 1
+.Xr less 1 ,
+.Xr man 1 ,
+.Xr cat 1
 .Sh STANDARDS
-RavenBSD implements the documented POSIX more subset.
+RavenBSD.
