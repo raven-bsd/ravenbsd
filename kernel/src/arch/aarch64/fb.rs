@@ -91,6 +91,19 @@ static STATE: StateCell = StateCell(UnsafeCell::new(None));
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static WRITING: AtomicBool = AtomicBool::new(false);
 static KERNEL_OFFSET: AtomicU64 = AtomicU64::new(0);
+static FRAMEBUFFER_PHYS: AtomicU64 = AtomicU64::new(0);
+static FRAMEBUFFER_LEN: AtomicU64 = AtomicU64::new(0);
+
+/// Physical display-buffer range handed over by the firmware, once `init` has succeeded.
+///
+/// The kernel's own page tables must map this range through the HHDM before the first logger
+/// write after the TTBR switch: the firmware may allocate the buffer inside the GPU memory hole
+/// that is outside the FDT /memory regions.
+pub fn framebuffer_range() -> Option<(u64, u64)> {
+    let base = FRAMEBUFFER_PHYS.load(Ordering::Acquire);
+    let len = FRAMEBUFFER_LEN.load(Ordering::Acquire);
+    (base != 0 && len != 0).then_some((base, len))
+}
 
 /// Record the kernel's virtual-to-physical offset.
 ///
@@ -178,6 +191,8 @@ pub fn init() {
         crate::kprintln!("fb: display buffer too large");
         return;
     };
+    FRAMEBUFFER_PHYS.store(u64::from(physical), Ordering::Release);
+    FRAMEBUFFER_LEN.store(u64::try_from(length).unwrap_or(u64::MAX), Ordering::Release);
     // SAFETY: the display buffer is inside the HHDM RAM window and the firmware has handed ownership
     // of the allocation to the ARM core.
     let pixels = unsafe { core::slice::from_raw_parts_mut(base, length) };

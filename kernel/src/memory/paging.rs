@@ -447,6 +447,29 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
     #[cfg(raven_pi4)]
     crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P16 pl011-check-done");
 
+    // The Pi firmware can place its display buffer in the GPU memory hole, outside the FDT
+    // /memory regions. Map that handoff range before the TTBR switch so the kernel logger's HDMI
+    // mirror remains valid in the new address space.
+    #[cfg(raven_pi4)]
+    if let Some((fb_base, fb_len)) = crate::arch::aarch64::fb::framebuffer_range() {
+        crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P17 fb-map-base", fb_base);
+        crate::arch::aarch64::serial::pi4_checkpoint_hex(b"P4-P17 fb-map-len", fb_len);
+        let start = page_align_down(fb_base);
+        let end = page_align_up(fb_base.checked_add(fb_len).ok_or(PagingError::Overflow)?)
+            .ok_or(PagingError::Overflow)?;
+        let virt = HHDM_BASE.checked_add(start).ok_or(PagingError::Overflow)?;
+        let virt = VirtAddr::new(virt).ok_or(MapError::NotCanonical)?;
+        if mapper.translate(virt).is_none() {
+            mapper.map_fresh_range(
+                virt,
+                rmm_phys(frame::PhysAddr(start)),
+                end.checked_sub(start).ok_or(PagingError::Overflow)?,
+                PageFlags::kernel_rw(),
+            )?;
+        }
+        crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P18 fb-map-done");
+    }
+
     #[cfg(raven_pi4)]
     crate::arch::aarch64::serial::pi4_checkpoint(b"P4-P19 map-kernel-image-enter");
     map_kernel_image(&mut mapper, kernel_offset)?;
