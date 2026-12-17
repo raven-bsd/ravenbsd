@@ -8,7 +8,7 @@
 //! entry stub sets `0xFE20_1000` at 48 MHz from its FDT.
 
 use core::fmt;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::HHDM_BASE;
 
@@ -58,13 +58,23 @@ static CLOCK_HZ: AtomicU32 = AtomicU32::new(QEMU_VIRT_CLOCK);
 /// A writer for the PL011. The type carries no state; use [`init`] once and then write through it.
 pub struct Serial;
 
+// Fatal output cannot enter the terminal lock or depend on a scheduled repaint worker.
+static EMERGENCY: AtomicBool = AtomicBool::new(false);
+
+/// Keep panic output on the direct recovery UART, including a panic inside the HDMI lock.
+pub fn enter_emergency() {
+    EMERGENCY.store(true, Ordering::Release);
+}
+
 impl fmt::Write for Serial {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         // HDMI1: mirror every kernel line to the HDMI console when it is live. The UART write
         // below is unconditional, so a missing/failed display console never changes the serial
         // transcript or the boot/login gate.
         #[cfg(raven_pi4)]
-        super::fb::write_text(text.as_bytes());
+        if !EMERGENCY.load(Ordering::Acquire) {
+            super::fb::write_text(text.as_bytes());
+        }
         for &byte in text.as_bytes() {
             if byte == b'\n' {
                 write_byte(b'\r');
@@ -176,7 +186,9 @@ pub fn write_bytes(bytes: &[u8]) {
     // FB1: the S14 DEBUG_WRITE path is how consd copies getty/login output. Mirror that stream
     // to the same HDMI text console as the kernel log; UART remains the unconditional sink.
     #[cfg(raven_pi4)]
-    super::fb::write_text(bytes);
+    if !EMERGENCY.load(Ordering::Acquire) {
+        super::fb::write_text(bytes);
+    }
     write_uart_bytes(bytes);
 }
 

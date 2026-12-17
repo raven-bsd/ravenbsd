@@ -146,6 +146,133 @@ pub fn present(
     Ok(changed)
 }
 
+/// Physical rectangle modified by a presentation (exclusive right/bottom edges).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    /// Left pixel.
+    pub x: u32,
+    /// Top pixel.
+    pub y: u32,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+}
+
+/// Present a stable snapshot using a logical RAM copy of the last displayed image.
+///
+/// Unlike [`present`], this never compares pixels by reading scanout. Unchanged logical rows
+/// are skipped with slice equality, then only each changed row's horizontal span is expanded.
+/// `valid = false` forces the first image; subsequent calls update `previous` on success.
+/// The returned rectangle bounds cache maintenance as well as writes.
+///
+/// Behaviour reference: FreeBSD sys/dev/vt/hw/fb/vt_fb.c::vt_fb_bitblt_text (BSD-2-Clause)
+/// skips glyphs using its RAM-resident vd_drawn/fg/bg history. Raven's existing terminal owns
+/// pixels, so the corresponding history here is logical pixels, before integer scaling.
+pub fn present_cached(
+    source: &ScreenBuffer<'_>,
+    previous: &mut [u8],
+    scanout: &mut ScreenBuffer<'_>,
+    layout: ConsoleLayout,
+    dirty: DirtyRows,
+    valid: bool,
+) -> Result<Option<DirtyRect>, TextError> {
+    let bpp = source.format.bytes_per_pixel();
+    let row_bytes = source.width as usize * bpp;
+    if source.format != scanout.format
+        || source.width == 0
+        || source.height == 0
+        || source.width != layout.width
+        || source.height != layout.height
+        || layout.scale == 0
+        || layout
+            .width
+            .checked_mul(layout.scale)
+            .and_then(|w| layout.x.checked_add(w))
+            .is_none_or(|x| x > scanout.width)
+        || layout
+            .height
+            .checked_mul(layout.scale)
+            .and_then(|h| layout.y.checked_add(h))
+            .is_none_or(|y| y > scanout.height)
+        || u64::from(source.pitch) < row_bytes as u64
+        || u64::from(scanout.pitch) < u64::from(scanout.width) * bpp as u64
+        || u64::from(source.pitch) * u64::from(source.height) > source.pixels.len() as u64
+        || u64::from(source.pitch) * u64::from(source.height) > previous.len() as u64
+        || u64::from(scanout.pitch) * u64::from(scanout.height) > scanout.pixels.len() as u64
+    {
+        return Err(TextError::ScreenTooSmall);
+    }
+    let scale = layout.scale as usize;
+    let mut changed: Option<DirtyRect> = None;
+    for y in dirty.first..=dirty.last.min(source.height.saturating_sub(1)) {
+        let start = y as usize * source.pitch as usize;
+        let row = &source.pixels[start..start + row_bytes];
+        let old = &mut previous[start..start + row_bytes];
+        if valid && row == old {
+            continue;
+        }
+        let (first, last) = if valid {
+            let first = row
+                .iter()
+                .zip(old.iter())
+                .position(|(a, b)| a != b)
+                .ok_or(TextError::ScreenTooSmall)?
+                / bpp;
+            let last = row
+                .iter()
+                .zip(old.iter())
+                .rposition(|(a, b)| a != b)
+                .ok_or(TextError::ScreenTooSmall)?
+                / bpp
+                + 1;
+            (first, last)
+        } else {
+            (0, source.width as usize)
+        };
+        let x = layout.x + first as u32 * layout.scale;
+        let physical_y = layout.y + y * layout.scale;
+        let width = (last - first) as u32 * layout.scale;
+        let start = physical_y as usize * scanout.pitch as usize + x as usize * bpp;
+        let length = width as usize * bpp;
+        let dst = &mut scanout.pixels[start..start + length];
+        let src = &row[first * bpp..last * bpp];
+        if scale == 1 {
+            dst.copy_from_slice(src);
+        } else {
+            for (pixel, block) in src.chunks_exact(bpp).zip(dst.chunks_exact_mut(bpp * scale)) {
+                for target in block.chunks_exact_mut(bpp) {
+                    target.copy_from_slice(pixel);
+                }
+            }
+        }
+        for repeat_y in 1..scale {
+            let destination = start + repeat_y * scanout.pitch as usize;
+            scanout
+                .pixels
+                .copy_within(start..start + length, destination);
+        }
+        old.copy_from_slice(row);
+        let rect = DirtyRect {
+            x,
+            y: physical_y,
+            width,
+            height: layout.scale,
+        };
+        match &mut changed {
+            None => changed = Some(rect),
+            Some(bounds) => {
+                let right = (bounds.x + bounds.width).max(rect.x + rect.width);
+                let bottom = rect.y + rect.height;
+                bounds.x = bounds.x.min(rect.x);
+                bounds.width = right - bounds.x;
+                bounds.height = bottom - bounds.y;
+            }
+        }
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 #[path = "present_ut.rs"]
 mod tests;

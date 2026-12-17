@@ -19,6 +19,8 @@
 //! inside an inset console area. Synchronized updates survive arbitrary transport splits.
 //! Changed scanout rows are cleaned before VideoCore reads them. This is a text
 //! console; there is no GPU command stream, DRM or mode-set beyond the firmware property call.
+//! After the boot enclosure drains, `fb_output` keeps parsing ordered while a sleeping worker
+//! snapshots completed updates and paints outside the terminal/IRQ lock, as in FreeBSD VT.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -46,7 +48,9 @@ mod text;
 use mailbox::DisplayRequest;
 use pixel::PixelFormat;
 use present::ConsoleLayout;
-use text::{DirtyRows, ScreenBuffer, TextConsole};
+#[path = "fb_output.rs"]
+mod output;
+pub use output::{begin_batch, end_batch, start_deferred, write_text};
 
 /// Pi 4 mailbox register window (peripheral base `0xFE00_0000` + `0xB880`).
 const MAILBOX_PHYS: u64 = 0xFE00_B880;
@@ -79,40 +83,14 @@ const _: () = assert!(core::mem::size_of::<AlignedBuffer>().is_multiple_of(CACHE
 
 struct BufferCell(UnsafeCell<AlignedBuffer>);
 
-// SAFETY: the buffer is used only under the kernel log lock or during single-threaded boot; the
-// HDMI console also rejects reentrant writes with an atomic guard.
+// SAFETY: only single-threaded mailbox initialization accesses this buffer.
 unsafe impl Sync for BufferCell {}
 
 static BUFFER: BufferCell = BufferCell(UnsafeCell::new(AlignedBuffer(
     [0; mailbox::MAX_PROPERTY_BYTES],
 )));
 
-struct Console {
-    base: *mut u8,
-    width: u32,
-    pitch: u32,
-    height: u32,
-    format: PixelFormat,
-    text: TextConsole,
-    layout: ConsoleLayout,
-    pending: Option<DirtyRows>,
-}
-
-// Reserved kernel BSS, never the small early heap or stack.
-struct ShadowCell(UnsafeCell<[u8; present::BUFFER_BYTES]>);
-// SAFETY: accessed only during single-threaded init or under WRITING, like STATE.
-unsafe impl Sync for ShadowCell {}
-static SHADOW: ShadowCell = ShadowCell(UnsafeCell::new([0; present::BUFFER_BYTES]));
-
-struct StateCell(UnsafeCell<Option<Console>>);
-
-// SAFETY: `write_text`/`init` are serialized by the atomic guard below; boot calls `init` once.
-unsafe impl Sync for StateCell {}
-
-static STATE: StateCell = StateCell(UnsafeCell::new(None));
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-static WRITING: AtomicBool = AtomicBool::new(false);
-static BATCHING: AtomicBool = AtomicBool::new(false);
 static KERNEL_OFFSET: AtomicU64 = AtomicU64::new(0);
 static FRAMEBUFFER_PHYS: AtomicU64 = AtomicU64::new(0);
 static FRAMEBUFFER_LEN: AtomicU64 = AtomicU64::new(0);
@@ -249,62 +227,20 @@ pub fn init() {
         crate::kprintln!("fb: no usable console area; UART only");
         return;
     };
-    let shadow_length = (layout.width * layout.height * 4) as usize;
-    // SAFETY: exclusive single-threaded init; layout bounds storage to BUFFER_BYTES.
-    let shadow = unsafe { &mut *SHADOW.0.get() };
-    let Some(pixels) = shadow.get_mut(..shadow_length) else {
-        return;
-    };
-    let mut screen = ScreenBuffer {
-        pixels,
-        width: layout.width,
-        height: layout.height,
-        pitch: layout.width * 4,
-        format,
-    };
-    let mut console = match TextConsole::new(&screen) {
-        Ok(console) => console,
-        Err(error) => {
-            crate::kprintln!("fb: console geometry rejected: {error:?}");
-            return;
-        }
-    };
-    let dirty = match console.clear(&mut screen) {
-        Ok(dirty) => dirty,
-        Err(error) => {
-            crate::kprintln!("fb: clear failed: {error:?}; UART only");
-            return;
-        }
-    };
-    // SAFETY: validated firmware allocation, exclusively owned during init.
-    let pixels = unsafe { core::slice::from_raw_parts_mut(base, length) };
-    let mut scanout = ScreenBuffer {
-        pixels,
-        width: info.width,
-        height: info.height,
-        pitch: info.pitch,
-        format,
-    };
-    match present::present(&screen, &mut scanout, layout, dirty) {
-        Ok(Some(rows)) => clean_rows(base, info.pitch, rows.first, rows.last),
-        Ok(None) => {}
-        Err(error) => {
-            crate::kprintln!("fb: presentation rejected: {error:?}; UART only");
-            return;
-        }
-    }
-    // SAFETY: `init` is the only writer of this cell and runs before log mirroring starts.
-    unsafe {
-        STATE.0.get().write(Some(Console {
-            base,
-            width: info.width,
-            pitch: info.pitch,
-            height: info.height,
+    // SAFETY: the firmware allocation and mapped bounds were checked above. Init runs once
+    // before ACTIVE is published and the output module owns scanout for the kernel lifetime.
+    if let Err(error) = unsafe {
+        output::init(
+            base as usize,
+            info.width,
+            info.height,
+            info.pitch,
             format,
-            text: console,
             layout,
-            pending: None,
-        }));
+        )
+    } {
+        crate::kprintln!("fb: presentation rejected: {error:?}; UART only");
+        return;
     }
     FRAMEBUFFER_WIDTH.store(info.width, Ordering::Release);
     FRAMEBUFFER_HEIGHT.store(info.height, Ordering::Release);
@@ -394,87 +330,25 @@ fn send_mailbox(offset: u64, length: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Begin one formatted boot diagnostic, under the kernel serial lock.
-///
-/// The boot formatter writes names and timestamps a character at a time. Its caller brackets
-/// the complete diagnostic under the serial lock so those fragments require only one present.
-pub fn begin_batch() {
-    BATCHING.store(true, Ordering::Release);
-}
-
-/// Finish a diagnostic batch. Shell synchronized-output state is independent of this batching.
-pub fn end_batch() {
-    BATCHING.store(false, Ordering::Release);
-    write_text(&[]);
-}
-
-/// Parse bytes into software storage, then present only a completed update.
-pub fn write_text(bytes: &[u8]) {
-    if !ACTIVE.load(Ordering::Acquire)
-        || WRITING
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-    {
+/// Clean only the horizontal span touched by the presenter, aligned by clean_dcache.
+fn clean_region(base: usize, pitch: u32, bpp: usize, region: present::DirtyRect) {
+    let Some(x) = (region.x as usize).checked_mul(bpp) else {
         return;
+    };
+    let Some(length) = (region.width as usize).checked_mul(bpp) else {
+        return;
+    };
+    for row in region.y..region.y.saturating_add(region.height) {
+        let Some(address) = (row as usize)
+            .checked_mul(pitch as usize)
+            .and_then(|offset| offset.checked_add(x))
+            .and_then(|offset| base.checked_add(offset))
+        else {
+            return;
+        };
+        clean_lines(address, length);
     }
-    // SAFETY: `ACTIVE` and `WRITING` make this the only accessor; the state is written once by
-    // `init` before `ACTIVE` becomes true.
-    let state = unsafe { &mut *STATE.0.get() };
-    let Some(console) = state.as_mut() else {
-        WRITING.store(false, Ordering::Release);
-        return;
-    };
-    if bytes.is_empty() && console.pending.is_none() {
-        WRITING.store(false, Ordering::Release);
-        return;
-    }
-    let Some(length) = u64::from(console.pitch)
-        .checked_mul(u64::from(console.height))
-        .and_then(|bytes| usize::try_from(bytes).ok())
-    else {
-        WRITING.store(false, Ordering::Release);
-        return;
-    };
-    // SAFETY: WRITING gives exclusive access to both STATE and the software buffer.
-    let shadow = unsafe { &mut *SHADOW.0.get() };
-    let shadow_length = (console.layout.width * console.layout.height * 4) as usize;
-    let Some(pixels) = shadow.get_mut(..shadow_length) else {
-        WRITING.store(false, Ordering::Release);
-        return;
-    };
-    let mut screen = ScreenBuffer {
-        pixels,
-        width: console.layout.width,
-        height: console.layout.height,
-        pitch: console.layout.width * 4,
-        format: console.format,
-    };
-    if let Ok(dirty) = console.text.write(&mut screen, bytes) {
-        let pending = console.pending.get_or_insert(dirty);
-        pending.first = pending.first.min(dirty.first);
-        pending.last = pending.last.max(dirty.last);
-        if console.text.presentation_ready() && !BATCHING.load(Ordering::Acquire) {
-            // SAFETY: validated in init, serialized by WRITING. No terminal operation ever
-            // paints directly into scanout: only the finished, scaled pixels are copied here.
-            let pixels = unsafe { core::slice::from_raw_parts_mut(console.base, length) };
-            let mut scanout = ScreenBuffer {
-                pixels,
-                width: console.width,
-                height: console.height,
-                pitch: console.pitch,
-                format: console.format,
-            };
-            match present::present(&screen, &mut scanout, console.layout, *pending) {
-                Ok(Some(rows)) => {
-                    clean_rows(console.base, console.pitch, rows.first, rows.last);
-                    console.pending = None;
-                }
-                Ok(None) => console.pending = None,
-                Err(_) => {} // Retain the dirty range for a later retry; never recurse into logs.
-            }
-        }
-    }
-    WRITING.store(false, Ordering::Release);
+    barrier();
 }
 
 fn clean_rows(base: *mut u8, pitch: u32, first: u32, last: u32) {
@@ -543,6 +417,14 @@ fn mailbox_call(address: u32) -> bool {
 
 /// Clean the data cache for `length` bytes at `address` to the point of coherency.
 fn clean_dcache(address: usize, length: usize) {
+    clean_lines(address, length);
+    barrier();
+}
+
+fn clean_lines(address: usize, length: usize) {
+    if length == 0 {
+        return;
+    }
     let start = address & !(CACHE_LINE - 1);
     let end = address
         .saturating_add(length)
@@ -557,7 +439,6 @@ fn clean_dcache(address: usize, length: usize) {
         }
         current = current.saturating_add(CACHE_LINE);
     }
-    barrier();
 }
 
 /// Invalidate the data cache for `length` bytes at `address` after firmware DMA.

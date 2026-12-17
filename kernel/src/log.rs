@@ -4,7 +4,8 @@
 //! Kernel logging, log levels and the panic handler.
 //!
 //! Pi boot output is queued for independent HDMI and UART consumers until `finish_boot` drains
-//! them. Interactive output uses the spin-locked synchronous writer. The macros never allocate;
+//! them. Interactive output parses synchronously, with coalesced HDMI painting and synchronous
+//! UART mirroring. The macros never allocate;
 //! the panic path writes directly to a fresh [`Serial`] so it cannot deadlock on a lock held by
 //! the panicking thread.
 
@@ -410,6 +411,9 @@ pub fn finish_boot() -> Result<(), raven_abi::errno::Errno> {
     #[cfg(raven_pi4)]
     {
         boot_output::finish()?;
+        // Parsing remains ordered and immediate; physical painting uses FreeBSD VT's
+        // coalesced snapshot-before-bitblt model from this point onward.
+        crate::arch::aarch64::fb::start_deferred()?;
         // Serialize the state change with synchronous producers too. Workers already emitted
         // and presented the closing separator; this copy only silences routine diagnostics.
         let _serial = SERIAL.lock();
@@ -668,6 +672,8 @@ macro_rules! kdebug {
 
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
+    #[cfg(target_arch = "aarch64")]
+    crate::arch::serial::enter_emergency();
     crate::arch::serial::init();
     let mut serial = Serial;
     let location = info.location();

@@ -183,3 +183,160 @@ fn oversize_or_incompatible_present_is_rejected() {
         Err(TextError::ScreenTooSmall)
     );
 }
+
+#[test]
+fn cached_present_reads_logical_history_and_writes_only_the_changed_rectangle() {
+    let layout = ConsoleLayout::new(1920, 1080).unwrap();
+    let mut shadow = vec![0; (layout.width * layout.height * 4) as usize];
+    let mut previous = shadow.clone();
+    let mut scanout = vec![0x42; 1920 * 1080 * 4];
+    let mut source = buffer(&mut shadow, layout.width, layout.height, layout.width * 4);
+    let mut text = TextConsole::new(&source).unwrap();
+    text.clear(&mut source).unwrap();
+    text.write(&mut source, b"\x1b[?25l").unwrap();
+    let mut target = buffer(&mut scanout, 1920, 1080, 1920 * 4);
+    let all = DirtyRows {
+        first: 0,
+        last: layout.height - 1,
+    };
+    present_cached(&source, &mut previous, &mut target, layout, all, false).unwrap();
+    let before = target.pixels.to_vec();
+    let dirty = text.write(&mut source, b"\x1b[15;50HA").unwrap();
+    let rect = present_cached(&source, &mut previous, &mut target, layout, dirty, true)
+        .unwrap()
+        .unwrap();
+    assert!(rect.width <= 16 && rect.height <= 32, "{rect:?}");
+    for y in 0..1080 {
+        for x in 0..1920 {
+            if x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height {
+                let off = (y * 1920 + x) as usize * 4;
+                assert_eq!(&target.pixels[off..off + 4], &before[off..off + 4]);
+            }
+        }
+    }
+    assert_eq!(
+        present_cached(&source, &mut previous, &mut target, layout, all, true).unwrap(),
+        None
+    );
+    assert_eq!(previous, source.pixels);
+}
+
+#[test]
+fn cached_present_matches_direct_scaling_for_all_formats_scales_and_padded_rows() {
+    for format in [PixelFormat::Rgb888, PixelFormat::Rgb565, PixelFormat::Indexed8] {
+        for scale in [1, 2, 4] {
+            let layout = ConsoleLayout {
+                width: 24,
+                height: 32,
+                x: 7,
+                y: 5,
+                scale,
+            };
+            let width = 24 * scale + 20;
+            let height = 32 * scale + 15;
+            let bpp = format.bytes_per_pixel();
+            let source_pitch = 24 * bpp as u32 + 16;
+            let pitch = width * bpp as u32 + 24;
+            let mut pixels = vec![0x31; (source_pitch * 32) as usize];
+            let mut previous = vec![0; pixels.len()];
+            let mut direct = vec![0x42; (pitch * height) as usize];
+            let mut cached = direct.clone();
+            for pass in 0..5 {
+                for (i, byte) in pixels.iter_mut().enumerate() {
+                    if (i + pass) % 17 == 0 {
+                        *byte = (i.wrapping_mul(13) + pass) as u8;
+                    }
+                }
+                let source = ScreenBuffer {
+                    pixels: &mut pixels,
+                    width: 24,
+                    height: 32,
+                    pitch: source_pitch,
+                    format,
+                };
+                let mut target = ScreenBuffer {
+                    pixels: &mut direct,
+                    width,
+                    height,
+                    pitch,
+                    format,
+                };
+                let dirty = DirtyRows { first: 0, last: 31 };
+                present(&source, &mut target, layout, dirty).unwrap();
+                let mut target = ScreenBuffer {
+                    pixels: &mut cached,
+                    width,
+                    height,
+                    pitch,
+                    format,
+                };
+                present_cached(
+                    &source,
+                    &mut previous,
+                    &mut target,
+                    layout,
+                    dirty,
+                    pass != 0,
+                )
+                .unwrap();
+                assert_eq!(
+                    cached, direct,
+                    "format={format:?} scale={scale} pass={pass}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cached_present_rejects_bad_history_and_never_uses_scanout_as_history() {
+    let layout = ConsoleLayout {
+        width: 8,
+        height: 16,
+        scale: 2,
+        x: 0,
+        y: 0,
+    };
+    let mut pixels = vec![0; 8 * 16 * 4];
+    let mut previous = pixels.clone();
+    let mut display = vec![0; 16 * 32 * 4];
+    let source = buffer(&mut pixels, 8, 16, 8 * 4);
+    let mut target = buffer(&mut display, 16, 32, 16 * 4);
+    let dirty = DirtyRows { first: 0, last: 15 };
+    assert_eq!(
+        present_cached(&source, &mut [], &mut target, layout, dirty, true),
+        Err(TextError::ScreenTooSmall)
+    );
+    target.pixels.fill(0x55);
+    assert_eq!(
+        present_cached(&source, &mut previous, &mut target, layout, dirty, true).unwrap(),
+        None
+    );
+    assert!(target.pixels.iter().all(|byte| *byte == 0x55));
+}
+
+#[test]
+fn cached_present_rejects_empty_logical_geometry() {
+    let mut empty = [];
+    let source = buffer(&mut empty, 8, 0, 32);
+    let mut pixels = vec![0; 16 * 32 * 4];
+    let mut target = buffer(&mut pixels, 16, 32, 64);
+    let layout = ConsoleLayout {
+        width: 8,
+        height: 0,
+        scale: 2,
+        x: 0,
+        y: 0,
+    };
+    assert_eq!(
+        present_cached(
+            &source,
+            &mut [],
+            &mut target,
+            layout,
+            DirtyRows { first: 0, last: 0 },
+            false
+        ),
+        Err(TextError::ScreenTooSmall)
+    );
+}
