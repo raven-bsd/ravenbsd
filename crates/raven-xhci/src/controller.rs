@@ -58,7 +58,7 @@ pub const MIN_DMA_LEN: usize = 0x8000;
 /// Scratchpad pointer array starts after the fixed keyboard layout.
 const SCRATCHPAD_OFFSET: usize = 0x7000;
 const DMA_PAGE: usize = 4096;
-const MAX_DEVICES: usize = 8;
+pub(crate) const MAX_DEVICES: usize = 8;
 // Extra devices use a private page: 2 KiB output context + 1 KiB EP0 ring.
 const DEVICE_PAGE: usize = 4096;
 
@@ -687,7 +687,7 @@ impl<S: Seam> Controller<S> {
         let topology = SlotTopology {
             hub_ports: ports,
             tt_think,
-            multi_tt: false,
+            multi_tt: self.speed != 3 && self.topology.multi_tt,
             ..self.topology
         }; // Alternate zero: single TT.
         let mut context = [0; MAX_INPUT_CONTEXT];

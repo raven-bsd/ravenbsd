@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Physical topology analogue: upstream hub port 3 -> keyboard's own hub -> keyboard on port 2.
+# QEMU hubs are full-speed; high-speed TT selection is additionally checked by host tests.
+name = "usb-keyboard-nested-hub"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 240
+pre = ["sh tests/fixtures/usb-keyboard/build.sh", "rm -f build/qtest/usb-keyboard.qmp"]
+initfs = "build/fixtures/usb-keyboard/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
+qemu_extra = [
+    "-cpu", "max",
+    "-device", "qemu-xhci,id=xhci",
+    "-device", "usb-hub,id=via,bus=xhci.0,port=1",
+    "-device", "usb-hub,id=apple,bus=xhci.0,port=1.3",
+    "-device", "usb-kbd,bus=xhci.0,port=1.3.2",
+    "-qmp", "unix:build/qtest/usb-keyboard.qmp,server=on,wait=off",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^devd: driver xhci dma bus=0x[0-9a-f]+ len=65536$'
+
+[[expect]]
+regex = '^xhci: device slot=1 vendor=0x0409 product=0x55aa class=9 configs=1 interfaces=1$'
+
+[[expect]]
+regex = '^xhci: USB2 hub slot=1 ports=8 single-TT think=0$'
+
+[[expect]]
+regex = '^xhci: hub slot=1 port=3 child slot=2 speed=1 route=0x3 tt=0:0$'
+
+[[expect]]
+regex = '^xhci: device slot=2 vendor=0x0409 product=0x55aa class=9 configs=1 interfaces=1$'
+
+[[expect]]
+regex = '^xhci: USB2 hub slot=2 ports=8 single-TT think=0$'
+
+[[expect]]
+regex = '^xhci: hub slot=2 port=2 child slot=3 speed=1 route=0x23 tt=0:0$'
+
+[[expect]]
+regex = '^xhci: device slot=3 vendor=0x0627 product=0x0001 class=0 configs=1 interfaces=1$'
+
+[[expect]]
+regex = '^xhci: hid interface=0 report=63 ep=0x81$'
+
+[[step]]
+wait = '^usb-keyboard: boot protocol ok$'
+send = '@qmp:build/qtest/usb-keyboard.qmp:h,i,shift,b,ret'
+delay_ms = 0
+
+[[expect]]
+regex = '^usb-keyboard: boot protocol ok$'
+
+[[expect]]
+regex = '^usb-keyboard: enumerated keys=4$'
+
+[[expect]]
+regex = '^usb-keyboard: console hex=\[68, 69, 42, 0a\]$'
+
+[[expect]]
+regex = '^usb-keyboard: ok$'
+
+[[expect]]
+regex = '^devd: driver xhci cycle 1 exit=0$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|xhci: .*failed|usb-keyboard: fail|usb-keyboard: enumerated keys=0|nested hubs unsupported'

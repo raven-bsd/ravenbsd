@@ -29,7 +29,7 @@ regex = '^xhci: device slot=1 vendor=0x0409 product=0x55aa class=9 configs=1 int
 regex = '^xhci: USB2 hub slot=1 ports=8 single-TT think=0$'
 
 [[expect]]
-regex = '^xhci: hub port=2 child slot=2 speed=[123] route=0x2 tt=0:0$'
+regex = '^xhci: hub slot=1 port=2 child slot=2 speed=[123] route=0x2 tt=0:0$'
 
 [[expect]]
 regex = '^xhci: device slot=2 vendor=0x0627 product=0x0001 class=0 configs=1 interfaces=1$'

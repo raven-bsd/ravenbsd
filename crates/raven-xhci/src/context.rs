@@ -32,28 +32,58 @@ pub struct SlotTopology {
 }
 
 impl SlotTopology {
-    /// Direct child of a USB 2 hub. Nested hubs are deliberately rejected by this bring-up path.
+    /// Number of downstream port nibbles already used.
     ///
     /// # Errors
-    /// Returns Unsupported for a nested/invalid port or unsupported speed.
+    /// Returns Unsupported for a route with holes or bits outside xHCI's 20-bit field.
+    pub fn depth(self) -> Result<usize, XhciError> {
+        if self.route > 0xfffff {
+            return Err(XhciError::Unsupported);
+        }
+        let mut route = self.route;
+        let mut depth = 0;
+        while route != 0 {
+            if route & 15 == 0 {
+                return Err(XhciError::Unsupported);
+            }
+            depth += 1;
+            route >>= 4;
+        }
+        Ok(depth)
+    }
+
+    /// Child of a USB 2 hub, retaining the root port and nearest high-speed translator.
+    ///
+    /// # Errors
+    /// Returns Unsupported for a full route, invalid port or unsupported speed transition.
     pub fn child(self, parent_slot: u8, port: u8, speed: u8) -> Result<Self, XhciError> {
-        if self.route != 0
+        let depth = self.depth()?;
+        if depth >= 5
+            || self.root_port == 0
             || port == 0
             || port > self.hub_ports
             || port > 15
             || parent_slot == 0
             || !(1..=3).contains(&speed)
+            || (speed == 3 && self.speed != 3)
         {
             return Err(XhciError::Unsupported);
         }
-        let translated = self.speed == 3 && speed != 3;
+        let (tt_slot, tt_port, multi_tt) = if speed == 3 {
+            (0, 0, false)
+        } else if self.speed == 3 {
+            (parent_slot, port, self.multi_tt)
+        } else {
+            // Full-speed hubs do not provide a translator: keep the original HS hub/port.
+            (self.tt_slot, self.tt_port, self.multi_tt)
+        };
         Ok(Self {
             root_port: self.root_port,
             speed,
-            route: u32::from(port),
-            tt_slot: if translated { parent_slot } else { 0 },
-            tt_port: if translated { port } else { 0 },
-            multi_tt: translated && self.multi_tt,
+            route: self.route | (u32::from(port) << (depth * 4)),
+            tt_slot,
+            tt_port,
+            multi_tt,
             ..Self::default()
         })
     }
@@ -74,6 +104,7 @@ pub fn encode_topology(
     if topology.root_port == 0 || topology.route > 0xfffff || topology.tt_think > 3 {
         return Err(XhciError::Unsupported);
     }
+    topology.depth()?;
     let old = u32::from_le_bytes(out[stride..stride + 4].try_into().unwrap());
     put_u32(
         out,

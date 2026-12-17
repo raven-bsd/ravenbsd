@@ -53,8 +53,7 @@ fn hid_class_requests_target_the_selected_interface() {
     let binding = KeyboardBinding {
         slot: 2,
         root_port: 1,
-        hub_slot: 1,
-        hub_port: 2,
+        path: HubPath::default().child(1, 2).unwrap(),
         device,
         interfaces: 2,
         interface: 2,
@@ -71,4 +70,112 @@ fn hid_class_requests_target_the_selected_interface() {
     ] {
         assert_eq!(binding.hid_setup(setup).index, 2);
     }
+}
+
+fn hub_node(slot: u8, path: HubPath) -> HubNode {
+    HubNode {
+        slot,
+        address: slot,
+        path,
+        seen: 0,
+        topology: SlotTopology {
+            root_port: 1,
+            speed: 3,
+            hub_ports: 4,
+            ..SlotTopology::default()
+        },
+    }
+}
+
+#[test]
+fn detached_hub_subtree_is_removed_deepest_first_despite_reused_indices() {
+    let mut tree = HubTree::new(hub_node(1, HubPath::default()));
+    let apple = HubPath::default().child(1, 3).unwrap();
+    // Simulate a low free index reused by a grandchild after its parent was installed.
+    tree.nodes[1] = Some(hub_node(3, apple.child(2, 2).unwrap()));
+    tree.nodes[4] = Some(hub_node(2, apple));
+    tree.nodes[2] = Some(hub_node(4, HubPath::default().child(1, 1).unwrap()));
+    let mut removed = alloc::vec::Vec::new();
+    let mut pool = AddressPool::new();
+    for address in 1..=4 {
+        assert_eq!(pool.assign().unwrap(), address);
+    }
+    tree.remove_branch(HubLink { slot: 1, port: 3 }, |node| {
+        removed.push((node.slot, node.address));
+        pool.release(node.address).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(removed, [(3, 3), (2, 2)]);
+    assert!(tree.nodes[1].is_none() && tree.nodes[4].is_none());
+    assert_eq!(tree.nodes[0].unwrap().slot, 1);
+    assert_eq!(tree.nodes[2].unwrap().slot, 4, "unrelated hub must survive");
+    assert!(pool.is_assigned(1) && pool.is_assigned(4));
+    assert!(!pool.is_assigned(2) && !pool.is_assigned(3));
+    tree.insert(hub_node(5, apple)).unwrap();
+    assert_eq!(tree.nodes[1].unwrap().slot, 5, "reuse only removed entries");
+}
+
+#[test]
+fn failed_hardware_detach_does_not_release_or_reuse_live_state() {
+    let mut tree = HubTree::new(hub_node(1, HubPath::default()));
+    tree.insert(hub_node(2, HubPath::default().child(1, 3).unwrap()))
+        .unwrap();
+    assert!(
+        tree.remove_branch(HubLink { slot: 1, port: 3 }, |_| Err(
+            "disable failed".into()
+        ))
+        .is_err()
+    );
+    assert_eq!(tree.nodes[1].unwrap().slot, 2);
+}
+
+#[test]
+fn ancestor_connection_is_checked_before_querying_descendants() {
+    let path = HubPath::default().child(1, 3).unwrap().child(2, 2).unwrap();
+    let mut queried = alloc::vec::Vec::new();
+    let connected = path
+        .connected(|link| {
+            queried.push(link.slot);
+            assert_eq!(link.slot, 1, "must not query removed Apple hub");
+            Ok(0)
+        })
+        .unwrap();
+    assert!(!connected);
+    assert_eq!(queried, [1]);
+    queried.clear();
+    assert!(
+        path.connected(|link| {
+            queried.push(link.slot);
+            Ok(3)
+        })
+        .unwrap()
+    );
+    assert_eq!(queried, [1, 2]);
+    assert!(
+        !path.connected(|_| Ok(3 | (1 << 16))).unwrap(),
+        "reattach invalidates slot identity"
+    );
+}
+
+#[test]
+fn hub_depth_and_total_device_capacity_are_bounded() {
+    let mut path = HubPath::default();
+    for slot in 1..=5 {
+        path = path.child(slot, 1).unwrap();
+    }
+    assert!(path.child(6, 1).is_err());
+    let mut tree = HubTree::new(hub_node(1, HubPath::default()));
+    assert!(
+        tree.insert(hub_node(2, path)).is_err(),
+        "no route room below a depth-five hub"
+    );
+    for slot in 2..=MAX_HUBS as u8 {
+        tree.insert(hub_node(slot, HubPath::default().child(1, slot).unwrap()))
+            .unwrap();
+    }
+    assert!(
+        tree.insert(hub_node(8, HubPath::default().child(1, 8).unwrap()))
+            .is_err()
+    );
 }

@@ -27,10 +27,94 @@ fn downstream_context_keeps_root_port_route_and_high_speed_tt() {
         assert_eq!((hs_child.tt_slot, hs_child.tt_port), (0, 0));
         assert!(
             child.child(8, 1, 2).is_err(),
-            "nested route is explicitly unsupported"
+            "a non-hub cannot have children"
         );
     }
     assert!(hub.child(7, 4, 1).is_err());
+}
+
+#[test]
+fn nested_high_speed_hubs_select_the_nearest_translator_and_append_route_nibbles() {
+    let via = SlotTopology {
+        root_port: 1,
+        speed: 3,
+        hub_ports: 4,
+        ..SlotTopology::default()
+    };
+    let apple = SlotTopology {
+        hub_ports: 3,
+        ..via.child(1, 3, 3).unwrap()
+    };
+    assert_eq!((apple.route, apple.tt_slot, apple.tt_port), (3, 0, 0));
+    let keyboard = apple.child(2, 2, 1).unwrap();
+    assert_eq!(
+        (
+            keyboard.root_port,
+            keyboard.route,
+            keyboard.tt_slot,
+            keyboard.tt_port
+        ),
+        (1, 0x23, 2, 2)
+    );
+    for stride in [32, 64] {
+        let mut bytes = [0; MAX_INPUT_CONTEXT];
+        encode_address_input(stride, 1, 1, 0x4_0611_a000, 8, &mut bytes).unwrap();
+        encode_topology(stride, keyboard, &mut bytes).unwrap();
+        assert_eq!(u32_at(&bytes, stride), (1 << 27) | (1 << 20) | 0x23);
+        assert_eq!(u32_at(&bytes, stride + 4), 1 << 16);
+        assert_eq!(u32_at(&bytes, stride + 8), 2 | (2 << 8));
+    }
+}
+
+#[test]
+fn full_speed_hubs_preserve_the_high_speed_ancestors_tt_slot_and_port() {
+    let root = SlotTopology {
+        root_port: 1,
+        speed: 3,
+        hub_ports: 4,
+        multi_tt: true,
+        ..SlotTopology::default()
+    };
+    let fs_hub = SlotTopology {
+        hub_ports: 3,
+        ..root.child(7, 3, 1).unwrap()
+    };
+    let keyboard = fs_hub.child(8, 2, 2).unwrap();
+    assert_eq!(
+        (
+            keyboard.route,
+            keyboard.tt_slot,
+            keyboard.tt_port,
+            keyboard.multi_tt
+        ),
+        (0x23, 7, 3, true)
+    );
+    assert!(
+        fs_hub.child(8, 1, 3).is_err(),
+        "FS hub cannot provide a high-speed child"
+    );
+}
+
+#[test]
+fn routing_stops_at_five_nibbles_and_rejects_malformed_paths() {
+    let mut hub = SlotTopology {
+        root_port: 1,
+        speed: 3,
+        hub_ports: 15,
+        ..SlotTopology::default()
+    };
+    for port in 1..=5 {
+        hub = SlotTopology {
+            hub_ports: 15,
+            ..hub.child(port, port, 3).unwrap()
+        };
+        assert_eq!(hub.depth().unwrap(), usize::from(port));
+    }
+    assert_eq!(hub.route, 0x54321);
+    assert!(hub.child(6, 1, 3).is_err());
+    for route in [0x10, 0x103, 0x100000] {
+        assert!(SlotTopology { route, ..hub }.depth().is_err());
+    }
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {

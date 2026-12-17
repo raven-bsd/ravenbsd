@@ -164,6 +164,23 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
     xlog!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
 
     let binding = keyboard::discover(controller, |message| xlog!("pi4-xhci: {message}"))?;
+    if let Err(error) = run_bound_keyboard(controller, binding) {
+        xlog!("pi4-xhci: keyboard session: {error}");
+        xlog!("pi4-xhci: failure state={:x?}", controller.state());
+        // The root may be a permanent upstream hub. Wait for the keyboard's actual
+        // attachment to change, not for that unrelated root device to be unplugged.
+        xlog!("pi4-xhci: waiting for keyboard detach before retry");
+        while binding.connected(controller).unwrap_or(false) {
+            let _ = raven_rt::nanosleep(250_000_000);
+        }
+    }
+    Ok(())
+}
+
+fn run_bound_keyboard(
+    controller: &mut Controller<RealSeam>,
+    binding: KeyboardBinding,
+) -> Result<(), String> {
     controller
         .configure_interrupt_endpoint(binding.endpoint, binding.max_packet, binding.interval)
         .map_err(xhci_text)?;

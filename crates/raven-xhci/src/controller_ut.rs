@@ -698,3 +698,72 @@ fn additional_device_bank_requires_extra_dma_without_touching_scratchpads() {
         );
     }
 }
+
+#[test]
+fn pi_scratchpads_and_three_live_devices_keep_independent_dma_and_nearest_tt() {
+    let mut seam = FakeSeam::new();
+    seam.regs[2] = 31 << 27;
+    seam.regs[4] = 1; // Live VL805: 32-byte contexts and high DMA addresses.
+    seam.dma = std::vec![0; 256 * 1024].into_boxed_slice();
+    let mut controller = Controller::new(seam).unwrap();
+    controller.init().unwrap();
+    let via = controller.enable_slot().unwrap();
+    controller.address_device(via, 1, 3, 64).unwrap();
+    controller.configure_hub(4, 3).unwrap();
+    let apple_location = controller.topology().child(via, 3, 3).unwrap();
+    let apple = controller.enable_slot().unwrap();
+    controller
+        .address_routed_device(apple, apple_location, 64)
+        .unwrap();
+    controller.configure_hub(3, 3).unwrap();
+    let keyboard_location = controller.topology().child(apple, 2, 1).unwrap();
+    let keyboard = controller.enable_slot().unwrap();
+    controller
+        .address_routed_device(keyboard, keyboard_location, 8)
+        .unwrap();
+    for (slot, output, ring) in [
+        (via, DEVICE_CONTEXT_OFFSET, EP0_RING_OFFSET),
+        (apple, 0x27000, 0x27800),
+        (keyboard, 0x28000, 0x28800),
+    ] {
+        controller.select_device(slot).unwrap();
+        assert_eq!((controller.output, controller.ep0.offset()), (output, ring));
+        assert_eq!(
+            controller.seam.dma_read_u64(usize::from(slot) * 8).unwrap(),
+            controller.seam.bus + output as u64
+        );
+        controller
+            .control_no_data([0, 9, 1, 0, 0, 0, 0, 0])
+            .unwrap();
+    }
+    for slot in [via, apple, keyboard] {
+        controller.select_device(slot).unwrap();
+        assert_eq!(controller.ep0.enqueue(), 2);
+    }
+    controller
+        .configure_interrupt_endpoint(0x81, 8, 10)
+        .unwrap();
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + 32)
+            .unwrap(),
+        (3 << 27) | (1 << 20) | 0x23
+    );
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + 40)
+            .unwrap(),
+        u32::from(apple) | (2 << 8)
+    );
+    for index in 0..31 {
+        assert_eq!(
+            controller
+                .seam
+                .dma_read_u64(SCRATCHPAD_OFFSET + index * 8)
+                .unwrap(),
+            controller.seam.bus + 0x8000 + index as u64 * 4096
+        );
+    }
+}

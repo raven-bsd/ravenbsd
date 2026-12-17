@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Bounded boot-keyboard discovery: direct device or one USB 2 hub tier.
+//! Bounded boot-keyboard discovery through a USB 2 hub tree.
 //!
 //! The USB core parses descriptors; this layer binds its requests to xHCI slots. Hub port
 //! power/reset/status follows USB 2 chapter 11 and BSD hub exploration. Alternate zero keeps
-//! high-speed hubs in single-TT mode. Nested and SuperSpeed hubs are reported, not misbound.
+//! high-speed hubs in single-TT mode. Five route nibbles and the controller's eight private
+//! device banks bound discovery. SuperSpeed hubs remain unsupported.
 
+use crate::context::SlotTopology;
+use crate::controller::MAX_DEVICES;
 use crate::{ControlDirection, Controller, Seam, XhciError};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -16,6 +19,106 @@ use raven_usb_core::{
 };
 use raven_usb_hid::parse_hid_descriptor;
 
+const MAX_HUB_DEPTH: usize = 5;
+const MAX_HUBS: usize = MAX_DEVICES - 1; // Reserve a device bank for a keyboard/probe.
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HubLink {
+    slot: u8,
+    port: u8,
+}
+
+/// Root-to-leaf attachments. Check upstream links before issuing requests to a downstream hub.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HubPath {
+    links: [HubLink; MAX_HUB_DEPTH],
+    len: usize,
+}
+
+impl HubPath {
+    fn child(mut self, slot: u8, port: u8) -> Result<Self, String> {
+        if self.len == MAX_HUB_DEPTH {
+            return Err("USB hub depth exceeds the five-nibble route limit".into());
+        }
+        self.links[self.len] = HubLink { slot, port };
+        self.len += 1;
+        Ok(self)
+    }
+
+    fn contains(self, link: HubLink) -> bool {
+        self.links[..self.len].contains(&link)
+    }
+
+    fn connected(
+        self,
+        mut status: impl FnMut(HubLink) -> Result<u32, String>,
+    ) -> Result<bool, String> {
+        for &link in &self.links[..self.len] {
+            let status = status(link)?;
+            // A reattached device or reset port is NOT the addressed child we bound earlier.
+            if status & 3 != 3 || status & ((1 << 16) | (1 << 17) | (1 << 20)) != 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HubNode {
+    slot: u8,
+    address: u8,
+    topology: SlotTopology,
+    path: HubPath,
+    seen: u16,
+}
+
+struct HubTree {
+    nodes: [Option<HubNode>; MAX_HUBS],
+}
+
+impl HubTree {
+    fn new(root: HubNode) -> Self {
+        let mut nodes = [None; MAX_HUBS];
+        nodes[0] = Some(root);
+        Self { nodes }
+    }
+
+    fn insert(&mut self, node: HubNode) -> Result<(), String> {
+        if node.path.len >= MAX_HUB_DEPTH {
+            return Err("hub has no remaining downstream route nibble".into());
+        }
+        let free = self
+            .nodes
+            .iter_mut()
+            .find(|node| node.is_none())
+            .ok_or("USB hub/device capacity exhausted")?;
+        *free = Some(node);
+        Ok(())
+    }
+
+    /// Hardware disable must succeed before removing state or recycling the virtual address.
+    /// Explicit depth ordering is necessary: reused node indices need not be topological.
+    fn remove_branch(
+        &mut self,
+        link: HubLink,
+        mut detach: impl FnMut(HubNode) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for depth in (1..MAX_HUB_DEPTH).rev() {
+            for entry in &mut self.nodes {
+                if let Some(node) = *entry
+                    && node.path.len == depth
+                    && node.path.contains(link)
+                {
+                    detach(node)?;
+                    *entry = None;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Descriptor-selected boot keyboard and its physical attachment.
 #[derive(Clone, Copy, Debug)]
 pub struct KeyboardBinding {
@@ -23,10 +126,7 @@ pub struct KeyboardBinding {
     pub slot: u8,
     /// Physical root port.
     pub root_port: u8,
-    /// Parent hub slot; zero for a direct keyboard.
-    pub hub_slot: u8,
-    /// Parent hub downstream port.
-    pub hub_port: u8,
+    path: HubPath,
     /// USB device identity.
     pub device: DeviceDescriptor,
     /// Number of interfaces in the selected configuration.
@@ -55,18 +155,20 @@ impl KeyboardBinding {
         {
             return Ok(false);
         }
-        if self.hub_slot == 0 {
+        if self.path.len == 0 {
             return Ok(true);
         }
-        controller
-            .select_device(self.hub_slot)
-            .map_err(|e| e.to_string())?;
-        let status = port_status(controller, self.hub_port);
+        let connected = self.path.connected(|link| {
+            controller
+                .select_device(link.slot)
+                .map_err(|e| e.to_string())?;
+            port_status(controller, link.port)
+        });
         let restored = controller
             .select_device(self.slot)
             .map_err(|e| e.to_string());
         restored?;
-        Ok(status? & 3 == 3)
+        connected
     }
 
     /// Rewrite interface-recipient HID requests from the transport-independent boot model.
@@ -82,16 +184,14 @@ impl KeyboardBinding {
 fn binding(
     controller: &Controller<impl Seam>,
     enumerator: &Enumerator,
-    hub_slot: u8,
-    hub_port: u8,
+    path: HubPath,
 ) -> Option<KeyboardBinding> {
     let configuration = enumerator.configuration()?;
     let (interface, endpoint, report_length) = select_boot_keyboard(configuration)?;
     Some(KeyboardBinding {
         slot: controller.slot(),
         root_port: controller.port(),
-        hub_slot,
-        hub_port,
+        path,
         device: *enumerator.device()?,
         interfaces: configuration.interfaces.len(),
         interface,
@@ -223,23 +323,142 @@ pub fn discover<S: Seam>(
 ) -> Result<KeyboardBinding, String> {
     let mut pool = AddressPool::new();
     let root = enumerate(controller, &mut pool, &mut log)?;
-    if let Some(keyboard) = binding(controller, &root, 0, 0) {
+    if let Some(keyboard) = binding(controller, &root, HubPath::default()) {
         return Ok(keyboard);
     }
-    let descriptor = *root.device().ok_or("no device descriptor")?;
-    let is_hub = descriptor.class == 9
-        || root
-            .configuration()
-            .is_some_and(|c| c.interfaces.iter().any(|i| i.descriptor.class == 9));
-    if !is_hub {
+    if !is_hub(&root) {
         return Err("device has no supported boot-keyboard interface".into());
     }
+    let root_port = controller.port();
+    let mut tree = HubTree::new(open_hub(controller, &root, HubPath::default(), &mut log)?);
+    loop {
+        if !controller
+            .port_connected(root_port)
+            .map_err(|e| e.to_string())?
+        {
+            return Err("hub disconnected".into());
+        }
+        // Parents always precede descendants, including when a freed low array index was reused.
+        // An unplugged ancestor is removed before we send any requests to its former children.
+        for depth in 0..MAX_HUB_DEPTH {
+            for index in 0..MAX_HUBS {
+                let Some(node) = tree.nodes[index].filter(|node| node.path.len == depth) else {
+                    continue;
+                };
+                for port in 1..=node.topology.hub_ports {
+                    controller
+                        .select_device(node.slot)
+                        .map_err(|e| e.to_string())?;
+                    let status = port_status(controller, port)?;
+                    let bit = 1u16 << (port - 1);
+                    let link = HubLink {
+                        slot: node.slot,
+                        port,
+                    };
+                    if status & 3 != 3 || status & ((1 << 16) | (1 << 17) | (1 << 20)) != 0 {
+                        tree.remove_branch(link, |removed| {
+                            controller
+                                .disable_slot(removed.slot)
+                                .map_err(|e| e.to_string())?;
+                            pool.release(removed.address).map_err(|e| e.to_string())?;
+                            log(&format!("hub slot={} detached", removed.slot));
+                            Ok(())
+                        })?;
+                        tree.nodes[index].as_mut().unwrap().seen &= !bit;
+                    }
+                    clear_changes(controller, port, status)?;
+                    if status & 1 == 0 {
+                        continue;
+                    }
+                    let seen = &mut tree.nodes[index].as_mut().unwrap().seen;
+                    if *seen & bit != 0 {
+                        continue;
+                    }
+                    *seen |= bit;
+                    let Some(speed) = reset_child_port(controller, port)? else {
+                        log(&format!("hub slot={} port={port} reset failed", node.slot));
+                        continue;
+                    };
+                    let location = node
+                        .topology
+                        .child(node.slot, port, speed)
+                        .map_err(|e| e.to_string())?;
+                    let path = node.path.child(node.slot, port)?;
+                    let child = controller.enable_slot().map_err(|e| e.to_string())?;
+                    log(&format!(
+                        "hub slot={} port={port} child slot={child} speed={speed} route={:#x} tt={}:{}",
+                        node.slot, location.route, location.tt_slot, location.tt_port
+                    ));
+                    let result = controller.address_routed_device(
+                        child,
+                        location,
+                        if speed == 3 { 64 } else { 8 },
+                    );
+                    if let Err(error) = result {
+                        controller.disable_slot(child).map_err(|e| e.to_string())?;
+                        log(&format!(
+                            "hub slot={} port={port} address failed: {error}",
+                            node.slot
+                        ));
+                        continue;
+                    }
+                    match enumerate(controller, &mut pool, &mut log) {
+                        Ok(mut enumerator) => {
+                            if let Some(keyboard) = binding(controller, &enumerator, path) {
+                                return Ok(keyboard);
+                            }
+                            if is_hub(&enumerator) {
+                                match open_hub(controller, &enumerator, path, &mut log)
+                                    .and_then(|hub| tree.insert(hub))
+                                {
+                                    Ok(()) => continue, // Keep hub slot, address and independent EP0 alive.
+                                    Err(error) => {
+                                        log(&format!("hub slot={child} unsupported: {error}"))
+                                    }
+                                }
+                            } else {
+                                log(&format!(
+                                    "hub slot={} port={port}: no boot keyboard",
+                                    node.slot
+                                ));
+                            }
+                            enumerator.release(&mut pool).map_err(|e| e.to_string())?;
+                        }
+                        Err(error) => log(&format!(
+                            "hub slot={} port={port} enumeration failed: {error}",
+                            node.slot
+                        )),
+                    }
+                    controller.disable_slot(child).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        controller.delay_ms(250);
+    }
+}
+
+fn is_hub(enumerator: &Enumerator) -> bool {
+    enumerator.device().is_some_and(|device| device.class == 9)
+        || enumerator.configuration().is_some_and(|config| {
+            config
+                .interfaces
+                .iter()
+                .any(|interface| interface.descriptor.class == 9)
+        })
+}
+
+fn open_hub<S: Seam>(
+    controller: &mut Controller<S>,
+    enumerator: &Enumerator,
+    path: HubPath,
+    log: &mut impl FnMut(&str),
+) -> Result<HubNode, String> {
     if controller.speed() > 3 {
         return Err("SuperSpeed hub discovery is not supported".into());
     }
-
-    let hub_slot = controller.slot();
-    let root_port = controller.port();
+    if path.len >= MAX_HUB_DEPTH {
+        return Err("hub exceeds downstream route depth".into());
+    }
     let mut header = [0; 7];
     let setup = SetupPacket {
         request_type: 0xa0,
@@ -262,104 +481,52 @@ pub fn discover<S: Seam>(
             },
         )
         .map_err(|e| format!("configure hub: {e}"))?;
-    let topology = controller.topology();
+    let node = HubNode {
+        slot: controller.slot(),
+        address: enumerator.address().ok_or("hub has no address")?,
+        topology: controller.topology(),
+        path,
+        seen: 0,
+    };
     log(&format!(
-        "USB2 hub slot={hub_slot} ports={} single-TT think={}",
-        hub.ports, hub.tt_think
+        "USB2 hub slot={} ports={} single-TT think={}",
+        node.slot, hub.ports, hub.tt_think
     ));
     for port in 1..=hub.ports {
         port_feature(controller, port, 3, 8)?;
     } // PORT_POWER
     controller.delay_ms(u32::from(hub.power_good) * 2 + 100);
-    let mut seen = 0u16;
-    loop {
-        if !controller
-            .port_connected(root_port)
-            .map_err(|e| e.to_string())?
-        {
-            return Err("hub disconnected".into());
+    Ok(node)
+}
+
+fn reset_child_port<S: Seam>(
+    controller: &mut Controller<S>,
+    port: u8,
+) -> Result<Option<u8>, String> {
+    controller.delay_ms(100); // Connection debounce.
+    if port_status(controller, port)? & 0x9 != 1 {
+        return Ok(None);
+    }
+    port_feature(controller, port, 3, 4)?; // PORT_RESET
+    for _ in 0..100 {
+        controller.delay_ms(10);
+        let status = port_status(controller, port)?;
+        if status & 1 == 0 {
+            return Ok(None);
         }
-        for port in 1..=hub.ports {
-            controller
-                .select_device(hub_slot)
-                .map_err(|e| e.to_string())?;
-            let status = port_status(controller, port)?;
-            let bit = 1u16 << (port - 1);
-            if status & 1 == 0 {
-                seen &= !bit;
-                clear_changes(controller, port, status)?;
-                continue;
-            }
-            if status & (1 << 16) != 0 {
-                seen &= !bit;
-            }
-            clear_changes(controller, port, status)?;
-            if seen & bit != 0 {
-                continue;
-            }
-            seen |= bit;
-            // Debounce connection before issuing reset; do not address an over-current port.
-            controller.delay_ms(100);
-            if port_status(controller, port)? & 0x9 != 1 {
-                continue;
-            }
-            port_feature(controller, port, 3, 4)?; // PORT_RESET
-            let mut ready = None;
-            for _ in 0..100 {
-                controller.delay_ms(10);
-                let status = port_status(controller, port)?;
-                if status & 1 == 0 {
-                    break;
-                }
-                if status & 0x13 == 3 && status & (1 << 20) != 0 {
-                    ready = Some(status);
-                    break;
-                }
-            }
-            let Some(status) = ready else {
-                log(&format!("hub port={port} reset failed"));
-                continue;
-            };
+        if status & 0x13 == 3 && status & (1 << 20) != 0 {
             clear_changes(controller, port, status)?;
             controller.delay_ms(10); // USB reset recovery.
-            let speed = if status & (1 << 9) != 0 {
+            return Ok(Some(if status & (1 << 9) != 0 {
                 2
             } else if status & (1 << 10) != 0 {
                 3
             } else {
                 1
-            };
-            let child = controller.enable_slot().map_err(|e| e.to_string())?;
-            let location = topology
-                .child(hub_slot, port, speed)
-                .map_err(|e| e.to_string())?;
-            log(&format!(
-                "hub port={port} child slot={child} speed={speed} route={:#x} tt={}:{}",
-                location.route, location.tt_slot, location.tt_port
-            ));
-            let result =
-                controller.address_routed_device(child, location, if speed == 3 { 64 } else { 8 });
-            if let Err(error) = result {
-                controller.disable_slot(child).map_err(|e| e.to_string())?;
-                log(&format!("hub port={port} address failed: {error}"));
-                continue;
-            }
-            match enumerate(controller, &mut pool, &mut log) {
-                Ok(mut enumerator) => {
-                    if let Some(keyboard) = binding(controller, &enumerator, hub_slot, port) {
-                        return Ok(keyboard);
-                    }
-                    log(&format!(
-                        "hub port={port}: no boot keyboard (nested hubs unsupported)"
-                    ));
-                    enumerator.release(&mut pool).map_err(|e| e.to_string())?;
-                }
-                Err(error) => log(&format!("hub port={port} enumeration failed: {error}")),
-            }
-            controller.disable_slot(child).map_err(|e| e.to_string())?;
+            }));
         }
-        controller.delay_ms(250);
     }
+    Ok(None)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
