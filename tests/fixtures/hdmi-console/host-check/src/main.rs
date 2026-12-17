@@ -6,12 +6,12 @@
 //! This program does not touch QEMU or a Pi. It proves the parts a QEMU serial transcript
 //! cannot show directly:
 //!
-//! * `xtask/src/pi.rs` leaves the HDMI mode to the monitor's EDID preferred timing and keeps the
-//!   32 bpp firmware framebuffer settings (no fixed `hdmi_group`/`hdmi_mode`/width/height);
+//! * `xtask/src/pi.rs` leaves the HDMI mode to firmware selection and keeps the 32 bpp firmware
+//!   framebuffer settings (no fixed `hdmi_group`/`hdmi_mode`/width/height);
 //! * the merged `raven-fb` blitter, visible cursor, extended colours and scroll produce exact
 //!   pixels, with 1280x720x32 as the fallback geometry artifact;
-//! * the mailbox codec rejects malformed/failed replies without panicking and parses EDID
-//!   preferred detailed timing;
+//! * the mailbox codec rejects malformed/failed replies without panicking, encodes explicit
+//!   zero virtual offsets and ignored alpha, and keeps the EDID parser covered;
 //! * the kernel `fb.rs` failure paths stay UART-only, and `serial.rs` still mirrors both
 //!   `write_str` and `write_bytes` to `fb::write_text`.
 //!

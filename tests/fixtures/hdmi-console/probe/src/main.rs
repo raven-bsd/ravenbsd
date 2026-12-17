@@ -4,9 +4,9 @@
 //! K386 target probe for the HDMI text console.
 //!
 //! The service reads the exact firmware `config.txt` text staged into the test initfs, checks
-//! that it leaves the display mode to EDID preferred timing, drives the merged `raven-fb`
-//! blitter on a small local display buffer, and proves the mailbox codec and EDID preferred
-//! timing parse return correct results/errors instead of panicking. It then prints the target
+//! that it leaves the display mode to firmware selection, drives the merged `raven-fb` blitter
+//! and VT editor repaint sequence on a small local display buffer, and proves the mailbox codec,
+//! geometry query and EDID parser return correct results/errors instead of panicking. It then prints the target
 //! styled boot screen through the same `DEBUG_WRITE` path whose Pi 4 kernel glue mirrors bytes
 //! to the HDMI console; the host check renders the same text to a 1280x720 fallback PPM.
 //!
@@ -41,7 +41,7 @@ fn main(_args: raven_rt::Args) -> i32 {
     let config = match read_config() {
         Some(config) => config,
         None => {
-            raven_rt::println!("hdmi-console: FAIL config unreadable");
+            emit("hdmi-console: FAIL config unreadable\n");
             return 1;
         }
     };
@@ -50,7 +50,7 @@ fn main(_args: raven_rt::Args) -> i32 {
         None => return fail("config depth"),
     };
     if depth != 32 {
-        raven_rt::println!("hdmi-console: FAIL depth {depth}");
+        emit("hdmi-console: FAIL depth\n");
         return 1;
     }
     for fixed in [
@@ -70,27 +70,38 @@ fn main(_args: raven_rt::Args) -> i32 {
     if PixelFormat::from_depth(depth) != Some(PixelFormat::Rgb888) {
         return fail("pixel format");
     }
-    raven_rt::println!("hdmi-console: mode edid/1280x720x32 ok");
+    emit("hdmi-console: mode firmware/1280x720x32 ok\n");
 
     if !blit_check() {
         return fail("blitter");
     }
-    raven_rt::println!("hdmi-console: blit ok");
+    emit("hdmi-console: blit ok\n");
     if !scroll_check() {
         return fail("scroll");
     }
-    raven_rt::println!("hdmi-console: scroll ok");
+    emit("hdmi-console: scroll ok\n");
+    if !terminal_check() {
+        return fail("terminal");
+    }
+    emit("hdmi-console: terminal ok\n");
     if !mailbox_check() {
         return fail("mailbox fallback");
     }
-    raven_rt::println!("hdmi-console: mailbox fallback ok");
+    emit("hdmi-console: mailbox fallback ok\n");
     if !edid_check() {
         return fail("edid preferred timing");
     }
-    raven_rt::println!("hdmi-console: edid ok");
+    emit("hdmi-console: edid ok\n");
     print_styled_screen();
-    raven_rt::println!("hdmi-console: done");
+    emit("hdmi-console: done\n");
     0
+}
+
+/// Emit one probe line directly through the debug console. Service stdout is `/dev/null`, while
+/// DEBUG_WRITE is the same serial/HDMI stream the getty console uses, so the qtest sees the raw
+/// marker without the boot-presentation timestamp wrapper.
+fn emit(text: &str) {
+    let _ = raven_rt::debug_write(text.as_bytes());
 }
 
 /// Print the target styled boot screen to the serial mirror.
@@ -99,20 +110,52 @@ fn main(_args: raven_rt::Args) -> i32 {
 /// still prints its concise boot report; K374 owns the live presentation. The marker keeps the
 /// probe's lines distinct from the init output while the login prompt remains getty's real one.
 fn print_styled_screen() {
-    raven_rt::println!("hdmi-console: styled screen");
-    raven_rt::println!("R A V E N   B S D");
-    raven_rt::println!("{RULE}");
-    raven_rt::println!("000.00  svcd                ok");
-    raven_rt::println!("000.00  consd               ok");
-    raven_rt::println!("000.00  getty               ok");
-    raven_rt::println!("{RULE}");
-    raven_rt::println!();
-    raven_rt::println!("Welcome to RavenBSD 0.1 {ARCH}");
+    emit("hdmi-console: styled screen\n");
+    emit("R A V E N   B S D\n");
+    emit(RULE);
+    emit("\n");
+    emit("000.00  svcd                ok\n");
+    emit("000.00  consd               ok\n");
+    emit("000.00  getty               ok\n");
+    emit(RULE);
+    emit("\n");
+    emit("\n");
+    emit("Welcome to RavenBSD 0.1 ");
+    emit(ARCH);
+    emit("\n");
 }
 
 fn fail(what: &str) -> i32 {
-    raven_rt::println!("hdmi-console: FAIL {what}");
+    emit("hdmi-console: FAIL ");
+    emit(what);
+    emit("\n");
     1
+}
+
+fn terminal_check() -> bool {
+    let mut pixels = [0u8; PIXELS];
+    let mut screen = screen(&mut pixels);
+    let mut console = match TextConsole::new(&screen) {
+        Ok(console) => console,
+        Err(_) => return false,
+    };
+    if console.clear(&mut screen).is_err() {
+        return false;
+    }
+    // The live VT editor's repaint shape: erase to end, draw, then carriage return + CUF.
+    let sequence = b"\r\x1b[Jraven$\r\x1b[6C\x1b[?25l";
+    if console.write(&mut screen, sequence).is_err() {
+        return false;
+    }
+    if console.cursor() != (6, 0) {
+        return false;
+    }
+    for (column, byte) in b"raven$".iter().copied().enumerate() {
+        if !cell_matches(&screen, column as u32, 0, byte) {
+            return false;
+        }
+    }
+    true
 }
 
 fn read_config() -> Option<&'static str> {
@@ -198,7 +241,21 @@ fn mailbox_check() -> bool {
         return false;
     };
     // An encoded request has code 0; decoding it is the failed-reply path.
-    mailbox::decode_response(&buffer[..length]) == Err(MailboxError::FirmwareError)
+    if mailbox::decode_response(&buffer[..length]) != Err(MailboxError::FirmwareError) {
+        return false;
+    }
+    let Ok(length) = mailbox::encode_geometry_request(&mut buffer) else {
+        return false;
+    };
+    if length != 32 {
+        return false;
+    }
+    // Simulate the firmware's successful GET_PHYSICAL_W_H response.
+    buffer[4..8].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+    buffer[16..20].copy_from_slice(&0x8000_0008u32.to_le_bytes());
+    buffer[20..24].copy_from_slice(&1280u32.to_le_bytes());
+    buffer[24..28].copy_from_slice(&720u32.to_le_bytes());
+    mailbox::decode_geometry_response(&buffer[..length]) == Ok((1280, 720))
 }
 
 fn edid_check() -> bool {

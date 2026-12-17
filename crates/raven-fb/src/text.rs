@@ -9,7 +9,10 @@
 //!
 //! The byte stream is interpreted like a terminal line: printable ASCII is drawn with the active
 //! foreground/background colours, CR/LF/BS/TAB move the cursor, and CSI escape sequences update
-//! the SGR colour state or move/erase the cursor without drawing their own bytes.
+//! the SGR colour state or move/erase the cursor without drawing their own bytes. The parser and
+//! the cursor follow the NetBSD `wsemul_vt100` and `rasops` behaviour: every CSI sequence
+//! finalises its last parameter before dispatch, a full row uses delayed wrap, backspace moves
+//! without erasing, and the cursor reverses the cell pixels so removing it restores the glyph.
 
 use super::font::{FONT_HEIGHT, FONT_WIDTH, glyph};
 use super::pixel::{Color, PixelFormat};
@@ -18,9 +21,17 @@ use super::pixel::{Color, PixelFormat};
 const STATE_GROUND: u8 = 0;
 const STATE_ESCAPE: u8 = 1;
 const STATE_CSI: u8 = 2;
+const STATE_STRING: u8 = 3;
+const STATE_STRING_ESCAPE: u8 = 4;
+const STATE_CHARSET: u8 = 5;
 
 /// Maximum CSI parameters retained for one sequence.
 const MAX_PARAMS: usize = 8;
+
+/// Number of text rows whose blank state is tracked for cheap erase skipping.
+const MAX_TRACKED_ROWS: usize = 512;
+/// Number of `u64` words in the per-row ink bitmap.
+const INK_WORDS: usize = MAX_TRACKED_ROWS / 64;
 
 /// A caller-owned linear display buffer.
 #[derive(Debug)]
@@ -65,6 +76,11 @@ impl DirtyRows {
         self.first = self.first.min(row);
         self.last = self.last.max(row);
     }
+
+    fn include_range(&mut self, first: u32, last: u32) {
+        self.include(first);
+        self.include(last);
+    }
 }
 
 /// An 8x16 colour text console over a [`ScreenBuffer`].
@@ -77,11 +93,27 @@ pub struct TextConsole {
     foreground: Color,
     background: Color,
     bold: bool,
+    reverse: bool,
+    underline: bool,
+    cursor_visible: bool,
+    cursor_drawn: bool,
+    autowrap: bool,
+    pending_wrap: bool,
     state: u8,
+    private_mode: bool,
     params: [u16; MAX_PARAMS],
     param_count: usize,
     param_value: u16,
     param_seen: bool,
+    saved_column: u32,
+    saved_row: u32,
+    saved_foreground: Color,
+    saved_background: Color,
+    saved_bold: bool,
+    saved_reverse: bool,
+    saved_underline: bool,
+    saved_valid: bool,
+    ink_rows: [u64; INK_WORDS],
 }
 
 impl TextConsole {
@@ -101,11 +133,27 @@ impl TextConsole {
             foreground: Color::White,
             background: Color::Black,
             bold: false,
+            reverse: false,
+            underline: false,
+            cursor_visible: true,
+            cursor_drawn: false,
+            autowrap: true,
+            pending_wrap: false,
             state: STATE_GROUND,
+            private_mode: false,
             params: [0; MAX_PARAMS],
             param_count: 0,
             param_value: 0,
             param_seen: false,
+            saved_column: 0,
+            saved_row: 0,
+            saved_foreground: Color::White,
+            saved_background: Color::Black,
+            saved_bold: false,
+            saved_reverse: false,
+            saved_underline: false,
+            saved_valid: false,
+            ink_rows: [0; INK_WORDS],
         })
     }
 
@@ -144,7 +192,7 @@ impl TextConsole {
         check_screen(screen)?;
         let color = screen.format.encode(Color::Black);
         fill(screen, color);
-        let dirty = DirtyRows {
+        let mut dirty = DirtyRows {
             first: 0,
             last: screen.height.saturating_sub(1),
         };
@@ -153,9 +201,22 @@ impl TextConsole {
         self.foreground = Color::White;
         self.background = Color::Black;
         self.bold = false;
+        self.reverse = false;
+        self.underline = false;
+        self.cursor_visible = true;
+        self.cursor_drawn = false;
+        self.autowrap = true;
+        self.pending_wrap = false;
         self.state = STATE_GROUND;
+        self.private_mode = false;
+        self.saved_valid = false;
+        self.ink_rows = [0; INK_WORDS];
         self.reset_params();
-        draw_cursor(screen, self.column, self.row, cursor_color(self.background));
+        if self.cursor_visible {
+            toggle_cell(screen, self.column, self.row);
+            self.cursor_drawn = true;
+            dirty.include_range(self.cursor_top(), self.cursor_bottom());
+        }
         Ok(dirty)
     }
 
@@ -169,54 +230,109 @@ impl TextConsole {
         if bytes.is_empty() {
             return Ok(DirtyRows::single(self.cursor_row()));
         }
-        let mut dirty = self.erase_cursor(screen);
+        let mut dirty = DirtyRows::single(self.cursor_row());
+        if self.cursor_drawn {
+            toggle_cell(screen, self.column, self.row);
+            self.cursor_drawn = false;
+            dirty.include_range(self.cursor_top(), self.cursor_bottom());
+        }
         for &byte in bytes {
             self.feed(screen, byte, &mut dirty);
         }
-        draw_cursor(screen, self.column, self.row, cursor_color(self.background));
-        dirty.include(self.cursor_row());
-        dirty.include(self.cursor_row().saturating_add(FONT_HEIGHT as u32 - 1));
+        if self.cursor_visible {
+            toggle_cell(screen, self.column, self.row);
+            self.cursor_drawn = true;
+            dirty.include_range(self.cursor_top(), self.cursor_bottom());
+        }
         Ok(dirty)
     }
 
     fn feed(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
         match self.state {
             STATE_GROUND => self.ground(screen, byte, dirty),
-            STATE_ESCAPE => {
-                self.state = match byte {
-                    b'[' => {
-                        self.reset_params();
-                        STATE_CSI
-                    }
-                    0x1b => STATE_ESCAPE,
-                    _ => STATE_GROUND,
-                };
-            }
+            STATE_ESCAPE => self.escape(screen, byte, dirty),
             STATE_CSI => self.csi(screen, byte, dirty),
+            STATE_STRING => {
+                if byte == 0x07 {
+                    self.state = STATE_GROUND;
+                } else if byte == 0x1b {
+                    self.state = STATE_STRING_ESCAPE;
+                }
+            }
+            STATE_STRING_ESCAPE => {
+                if byte == b'\\' {
+                    self.state = STATE_GROUND;
+                } else if byte != 0x1b {
+                    self.state = STATE_STRING;
+                }
+            }
+            STATE_CHARSET => self.state = STATE_GROUND,
             _ => self.state = STATE_GROUND,
+        }
+    }
+
+    fn escape(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
+        self.state = STATE_GROUND;
+        match byte {
+            b'[' => {
+                self.reset_params();
+                self.private_mode = false;
+                self.state = STATE_CSI;
+            }
+            b']' => self.state = STATE_STRING,
+            b'(' | b')' | b'*' | b'+' | b'-' | b'.' | b'/' => self.state = STATE_CHARSET,
+            b'7' => self.save_cursor(),
+            b'8' => self.restore_cursor(),
+            b'D' => {
+                self.pending_wrap = false;
+                let row = self.advance_row(screen, dirty);
+                dirty.include(row.saturating_mul(FONT_HEIGHT as u32));
+            }
+            b'E' => {
+                self.pending_wrap = false;
+                self.column = 0;
+                let row = self.advance_row(screen, dirty);
+                dirty.include(row.saturating_mul(FONT_HEIGHT as u32));
+            }
+            b'M' => {
+                self.pending_wrap = false;
+                if self.row > 0 {
+                    self.row -= 1;
+                } else {
+                    self.scroll_down(screen, dirty);
+                }
+            }
+            0x1b => self.state = STATE_ESCAPE,
+            _ => {}
         }
     }
 
     fn ground(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
         match byte {
-            0x1b => self.state = STATE_ESCAPE,
-            b'\r' => self.column = 0,
+            0x1b => {
+                self.state = STATE_ESCAPE;
+            }
+            0x07 => {}
+            b'\r' => {
+                self.column = 0;
+                self.pending_wrap = false;
+            }
             b'\n' => {
                 self.column = 0;
+                self.pending_wrap = false;
                 let row = self.advance_row(screen, dirty);
                 dirty.include(row.saturating_mul(FONT_HEIGHT as u32));
             }
             b'\t' => {
-                let spaces = 4 - (self.column % 4);
-                for _ in 0..spaces {
-                    self.put_character(screen, b' ', dirty);
-                }
+                self.pending_wrap = false;
+                let next = ((self.column / 8) + 1).saturating_mul(8);
+                self.column = next.min(self.last_column());
             }
             0x08 => {
                 if self.column > 0 {
                     self.column -= 1;
                 }
-                self.clear_cell(screen, self.column, self.row, dirty);
+                self.pending_wrap = false;
             }
             0x20..=0x7e => self.put_character(screen, byte, dirty),
             _ => {}
@@ -233,66 +349,103 @@ impl TextConsole {
                 self.param_seen = true;
             }
             b';' | b':' => self.push_param(),
-            b'?' | b'<' | b'=' | b'>' | 0x20..=0x2f => {}
-            b'A' => {
-                let count = self.count().max(1);
-                self.row = self.row.saturating_sub(count).min(self.last_row());
+            b'?' => self.private_mode = true,
+            b'<' | b'=' | b'>' | 0x20..=0x2f => {}
+            0x40..=0x7e => {
+                // NetBSD `wsemul_vt100_output_csi` increments `nargs` on every final byte,
+                // committing the pending numeric argument before the handler reads it.
+                self.finish_param();
+                self.dispatch_csi(screen, byte, dirty);
                 self.state = STATE_GROUND;
+            }
+            b'\x1b' => self.state = STATE_ESCAPE,
+            _ => self.state = STATE_GROUND,
+        }
+    }
+
+    fn dispatch_csi(
+        &mut self,
+        screen: &mut ScreenBuffer<'_>,
+        final_byte: u8,
+        dirty: &mut DirtyRows,
+    ) {
+        let private = self.private_mode;
+        match final_byte {
+            b'A' => {
+                let count = self.count();
+                self.row = self.row.saturating_sub(count).min(self.last_row());
+                self.pending_wrap = false;
             }
             b'B' => {
-                let count = self.count().max(1);
+                let count = self.count();
                 self.row = self.row.saturating_add(count).min(self.last_row());
-                self.state = STATE_GROUND;
+                self.pending_wrap = false;
             }
             b'C' => {
-                let count = self.count().max(1);
+                let count = self.count();
                 self.column = self.column.saturating_add(count).min(self.last_column());
-                self.state = STATE_GROUND;
+                self.pending_wrap = false;
             }
             b'D' => {
-                let count = self.count().max(1);
+                let count = self.count();
                 self.column = self.column.saturating_sub(count);
-                self.state = STATE_GROUND;
+                self.pending_wrap = false;
+            }
+            b'E' => {
+                let count = self.count();
+                self.row = self.row.saturating_add(count).min(self.last_row());
+                self.column = 0;
+                self.pending_wrap = false;
+            }
+            b'F' => {
+                let count = self.count();
+                self.row = self.row.saturating_sub(count).min(self.last_row());
+                self.column = 0;
+                self.pending_wrap = false;
             }
             b'G' => {
-                let count = self.count().max(1);
+                let count = self.count();
                 self.column = count.saturating_sub(1).min(self.last_column());
-                self.state = STATE_GROUND;
+                self.pending_wrap = false;
             }
             b'd' => {
-                let count = self.count().max(1);
+                let count = self.count();
                 self.row = count.saturating_sub(1).min(self.last_row());
-                self.state = STATE_GROUND;
+                self.pending_wrap = false;
             }
             b'H' | b'f' => {
                 let row = usize::from(self.param(0)).max(1) - 1;
                 let column = usize::from(self.param(1)).max(1) - 1;
                 self.row = (row as u32).min(self.last_row());
                 self.column = (column as u32).min(self.last_column());
-                self.state = STATE_GROUND;
+                self.pending_wrap = false;
             }
-            b'J' => {
-                self.erase_display(screen, self.param(0), dirty);
-                self.state = STATE_GROUND;
-            }
-            b'K' => {
-                self.erase_line(screen, self.param(0), dirty);
-                self.state = STATE_GROUND;
-            }
+            b'J' => self.erase_display(screen, self.param(0), dirty),
+            b'K' => self.erase_line(screen, self.param(0), dirty),
             b'X' => {
-                let count = self.count().max(1);
+                let count = self.count();
                 let end = self.column.saturating_add(count).min(self.columns);
-                self.erase_row(screen, self.row, self.column, end, dirty);
-                self.state = STATE_GROUND;
+                self.erase_row(screen, self.row, self.column, end, dirty, false);
             }
-            b'm' => {
-                self.finish_param();
-                self.apply_sgr();
-                self.state = STATE_GROUND;
+            b'm' => self.apply_sgr(),
+            b'h' | b'l' => {
+                let enable = final_byte == b'h';
+                if private {
+                    for index in 0..self.param_count {
+                        match self.param(index) {
+                            7 => self.autowrap = enable,
+                            25 => self.cursor_visible = enable,
+                            _ => {}
+                        }
+                    }
+                    if !self.cursor_visible {
+                        self.cursor_drawn = false;
+                    }
+                }
             }
-            0x40..=0x7e => self.state = STATE_GROUND,
-            0x1b => self.state = STATE_ESCAPE,
-            _ => self.state = STATE_GROUND,
+            b's' if !private => self.save_cursor(),
+            b'u' if !private => self.restore_cursor(),
+            _ => {}
         }
     }
 
@@ -313,9 +466,7 @@ impl TextConsole {
     }
 
     fn finish_param(&mut self) {
-        if self.param_seen || self.param_count > 0 {
-            self.push_param();
-        }
+        self.push_param();
     }
 
     fn param(&self, index: usize) -> u16 {
@@ -326,12 +477,37 @@ impl TextConsole {
         u32::from(self.param(0).max(1))
     }
 
+    fn save_cursor(&mut self) {
+        self.saved_column = self.column;
+        self.saved_row = self.row;
+        self.saved_foreground = self.foreground;
+        self.saved_background = self.background;
+        self.saved_bold = self.bold;
+        self.saved_reverse = self.reverse;
+        self.saved_underline = self.underline;
+        self.saved_valid = true;
+    }
+
+    fn restore_cursor(&mut self) {
+        if !self.saved_valid {
+            return;
+        }
+        self.column = self.saved_column.min(self.last_column());
+        self.row = self.saved_row.min(self.last_row());
+        self.foreground = self.saved_foreground;
+        self.background = self.saved_background;
+        self.bold = self.saved_bold;
+        self.reverse = self.saved_reverse;
+        self.underline = self.saved_underline;
+        self.pending_wrap = false;
+    }
+
     fn apply_sgr(&mut self) {
-        if self.param_count == 0 {
+        let count = self.param_count;
+        if count == 0 {
             self.reset_sgr();
             return;
         }
-        let count = self.param_count;
         let params = self.params;
         let mut index = 0usize;
         while index < count {
@@ -339,7 +515,11 @@ impl TextConsole {
             match code {
                 0 => self.reset_sgr(),
                 1 => self.bold = true,
+                4 => self.underline = true,
+                7 => self.reverse = true,
                 22 => self.bold = false,
+                24 => self.underline = false,
+                27 => self.reverse = false,
                 30..=37 => {
                     self.foreground = Color::ansi(code - 30, self.bold);
                 }
@@ -376,6 +556,16 @@ impl TextConsole {
         self.foreground = Color::White;
         self.background = Color::Black;
         self.bold = false;
+        self.reverse = false;
+        self.underline = false;
+    }
+
+    fn colors(&self) -> (Color, Color) {
+        if self.reverse {
+            (self.background, self.foreground)
+        } else {
+            (self.foreground, self.background)
+        }
     }
 
     fn erase_display(
@@ -386,27 +576,21 @@ impl TextConsole {
     ) {
         match argument {
             0 => {
-                let end = self.columns;
-                self.erase_row(screen, self.row, self.column, end, dirty);
+                self.erase_row(screen, self.row, self.column, self.columns, dirty, true);
                 for row in self.row.saturating_add(1)..self.rows {
-                    self.erase_row(screen, row, 0, self.columns, dirty);
+                    self.erase_row(screen, row, 0, self.columns, dirty, true);
                 }
             }
             1 => {
                 for row in 0..self.row {
-                    self.erase_row(screen, row, 0, self.columns, dirty);
+                    self.erase_row(screen, row, 0, self.columns, dirty, true);
                 }
-                self.erase_row(
-                    screen,
-                    self.row,
-                    0,
-                    self.column.saturating_add(1).min(self.columns),
-                    dirty,
-                );
+                let end = self.column.saturating_add(1).min(self.columns);
+                self.erase_row(screen, self.row, 0, end, dirty, false);
             }
             2 => {
                 for row in 0..self.rows {
-                    self.erase_row(screen, row, 0, self.columns, dirty);
+                    self.erase_row(screen, row, 0, self.columns, dirty, true);
                 }
             }
             _ => {}
@@ -415,15 +599,15 @@ impl TextConsole {
 
     fn erase_line(&mut self, screen: &mut ScreenBuffer<'_>, argument: u16, dirty: &mut DirtyRows) {
         match argument {
-            0 => self.erase_row(screen, self.row, self.column, self.columns, dirty),
-            1 => self.erase_row(
-                screen,
-                self.row,
-                0,
-                self.column.saturating_add(1).min(self.columns),
-                dirty,
-            ),
-            2 => self.erase_row(screen, self.row, 0, self.columns, dirty),
+            0 => {
+                let end = self.columns;
+                self.erase_row(screen, self.row, self.column, end, dirty, true);
+            }
+            1 => {
+                let end = self.column.saturating_add(1).min(self.columns);
+                self.erase_row(screen, self.row, 0, end, dirty, false);
+            }
+            2 => self.erase_row(screen, self.row, 0, self.columns, dirty, true),
             _ => {}
         }
     }
@@ -435,31 +619,44 @@ impl TextConsole {
         start: u32,
         end: u32,
         dirty: &mut DirtyRows,
+        whole_row: bool,
     ) {
         if row >= self.rows {
+            return;
+        }
+        let (_, bg) = self.colors();
+        let full = start == 0 && end >= self.columns;
+        if full && bg == Color::Black && !self.row_has_ink(row) {
             return;
         }
         let top = row.saturating_mul(FONT_HEIGHT as u32);
         let left = start.min(self.columns).saturating_mul(FONT_WIDTH as u32);
         let right = end.min(self.columns).saturating_mul(FONT_WIDTH as u32);
-        let bg = self.background;
+        let mut changed = false;
         for y in top..top.saturating_add(FONT_HEIGHT as u32) {
             for x in left..right {
-                set_pixel(screen, x, y, bg);
+                changed |= set_pixel(screen, x, y, bg);
             }
         }
-        if left < right {
-            dirty.include(top);
-            dirty.include(top.saturating_add(FONT_HEIGHT as u32 - 1));
+        if changed {
+            dirty.include_range(top, top.saturating_add(FONT_HEIGHT as u32 - 1));
+        }
+        if whole_row && full && bg == Color::Black {
+            self.set_row_ink(row, false);
         }
     }
 
     fn put_character(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
-        self.draw_cell(screen, self.column, self.row, byte, dirty);
-        self.column += 1;
-        if self.column >= self.columns {
+        if self.pending_wrap && self.autowrap {
             self.column = 0;
             self.advance_row(screen, dirty);
+            self.pending_wrap = false;
+        }
+        self.draw_cell(screen, self.column, self.row, byte, dirty);
+        if self.column < self.last_column() {
+            self.column += 1;
+        } else if self.autowrap {
+            self.pending_wrap = true;
         }
     }
 
@@ -472,7 +669,7 @@ impl TextConsole {
         self.row
     }
 
-    fn scroll(&self, screen: &mut ScreenBuffer<'_>, dirty: &mut DirtyRows) {
+    fn scroll(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut DirtyRows) {
         let height = FONT_HEIGHT;
         let pitch = usize::try_from(screen.pitch).unwrap_or(0);
         let rows = usize::try_from(self.rows).unwrap_or(0);
@@ -488,16 +685,19 @@ impl TextConsole {
             return;
         }
         screen.pixels.copy_within(src..src + len, 0);
-        let color = screen.format.encode(self.background);
+        let color = screen.format.encode(Color::Black);
         let start = rows.saturating_sub(1).saturating_mul(height);
         let y = u32::try_from(start).unwrap_or(screen.height);
         fill_rows(screen, y, screen.height, color);
+        // Rows moved upward; conservatively mark every tracked row as having ink so a later
+        // black erase cannot skip a row whose bitmap came from below.
+        self.ink_rows = [u64::MAX; INK_WORDS];
         dirty.first = 0;
         dirty.last = screen.height.saturating_sub(1);
     }
 
     fn draw_cell(
-        &self,
+        &mut self,
         screen: &mut ScreenBuffer<'_>,
         column: u32,
         row: u32,
@@ -507,68 +707,101 @@ impl TextConsole {
         let glyph = glyph(byte);
         let left = column.saturating_mul(FONT_WIDTH as u32);
         let top = row.saturating_mul(FONT_HEIGHT as u32);
-        let fg = self.foreground;
-        let bg = self.background;
+        let (fg, bg) = self.colors();
+        let mut changed = false;
         for (offset, bits) in glyph.data.iter().enumerate() {
             let y = top.saturating_add(u32::try_from(offset).unwrap_or(0));
             for x in 0..FONT_WIDTH {
                 let mask = 0x80u8 >> x;
                 let color = if *bits & mask != 0 { fg } else { bg };
-                set_pixel(
+                changed |= set_pixel(
                     screen,
                     left.saturating_add(u32::try_from(x).unwrap_or(0)),
                     y,
                     color,
                 );
             }
+            if self.underline && offset == FONT_HEIGHT - 1 {
+                for x in 0..FONT_WIDTH {
+                    changed |= set_pixel(
+                        screen,
+                        left.saturating_add(u32::try_from(x).unwrap_or(0)),
+                        y,
+                        fg,
+                    );
+                }
+            }
         }
-        dirty.include(top);
-        dirty.include(top.saturating_add(FONT_HEIGHT as u32 - 1));
+        if byte != b' ' || bg != Color::Black {
+            self.set_row_ink(row, true);
+        }
+        if changed {
+            dirty.include_range(top, top.saturating_add(FONT_HEIGHT as u32 - 1));
+        }
     }
 
-    fn clear_cell(
-        &self,
-        screen: &mut ScreenBuffer<'_>,
-        column: u32,
-        row: u32,
-        dirty: &mut DirtyRows,
-    ) {
-        let left = column.saturating_mul(FONT_WIDTH as u32);
-        let top = row.saturating_mul(FONT_HEIGHT as u32);
-        let bg = self.background;
-        for y in top..top.saturating_add(FONT_HEIGHT as u32) {
-            for x in left..left.saturating_add(FONT_WIDTH as u32) {
-                set_pixel(screen, x, y, bg);
-            }
+    fn scroll_down(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut DirtyRows) {
+        let height = FONT_HEIGHT;
+        let pitch = usize::try_from(screen.pitch).unwrap_or(0);
+        let rows = usize::try_from(self.rows).unwrap_or(0);
+        if height == 0 || pitch == 0 || rows <= 1 {
+            return;
         }
-        dirty.include(top);
-        dirty.include(top.saturating_add(FONT_HEIGHT as u32 - 1));
+        let src = 0usize;
+        let len = rows
+            .saturating_sub(1)
+            .saturating_mul(height)
+            .saturating_mul(pitch);
+        let dst = height.saturating_mul(pitch);
+        if dst.saturating_add(len) > screen.pixels.len() {
+            return;
+        }
+        screen.pixels.copy_within(src..src + len, dst);
+        let color = screen.format.encode(Color::Black);
+        let y = u32::try_from(height).unwrap_or(0);
+        fill_rows(screen, 0, y, color);
+        self.ink_rows = [u64::MAX; INK_WORDS];
+        dirty.first = 0;
+        dirty.last = screen.height.saturating_sub(1);
     }
 
-    fn erase_cursor(&self, screen: &mut ScreenBuffer<'_>) -> DirtyRows {
-        let left = self.column.saturating_mul(FONT_WIDTH as u32);
-        let top = self.row.saturating_mul(FONT_HEIGHT as u32);
-        let bg = self.background;
-        let bottom = top.saturating_add(FONT_HEIGHT as u32);
-        let right = left.saturating_add(FONT_WIDTH as u32);
-        for y in top..bottom {
-            for x in left..left.saturating_add(2) {
-                set_pixel(screen, x, y, bg);
-            }
+    fn row_has_ink(&self, row: u32) -> bool {
+        let index = usize::try_from(row).unwrap_or(usize::MAX);
+        if index >= MAX_TRACKED_ROWS {
+            return true;
         }
-        for y in top.saturating_add(FONT_HEIGHT as u32 - 2)..bottom {
-            for x in left.saturating_add(2)..right {
-                set_pixel(screen, x, y, bg);
-            }
+        self.ink_rows
+            .get(index / 64)
+            .is_none_or(|word| word & (1u64 << (index % 64)) != 0)
+    }
+
+    fn set_row_ink(&mut self, row: u32, ink: bool) {
+        let index = usize::try_from(row).unwrap_or(usize::MAX);
+        if index >= MAX_TRACKED_ROWS {
+            return;
         }
-        DirtyRows {
-            first: top,
-            last: bottom.saturating_sub(1),
+        if let Some(word) = self.ink_rows.get_mut(index / 64) {
+            let mask = 1u64 << (index % 64);
+            if ink {
+                *word |= mask;
+            } else {
+                *word &= !mask;
+            }
         }
     }
 
     fn cursor_row(&self) -> u32 {
         self.row.saturating_mul(FONT_HEIGHT as u32)
+    }
+
+    fn cursor_top(&self) -> u32 {
+        self.cursor_row()
+    }
+
+    fn cursor_bottom(&self) -> u32 {
+        self.cursor_row()
+            .saturating_add(FONT_HEIGHT as u32)
+            .saturating_sub(1)
     }
 
     fn last_column(&self) -> u32 {
@@ -607,31 +840,60 @@ fn extended_color(
     }
 }
 
-fn cursor_color(background: Color) -> Color {
-    if background.red() > 0x80 && background.green() > 0x80 && background.blue() > 0x80 {
-        Color::Black
-    } else {
-        Color::BrightWhite
+fn toggle_cell(screen: &mut ScreenBuffer<'_>, column: u32, row: u32) {
+    let left = column.saturating_mul(FONT_WIDTH as u32);
+    let top = row.saturating_mul(FONT_HEIGHT as u32);
+    let mask = match screen.format {
+        PixelFormat::Rgb888 => 0x00ff_ffff,
+        PixelFormat::Rgb565 => 0xffff,
+        PixelFormat::Indexed8 => 0xff,
+    };
+    for y in top..top.saturating_add(FONT_HEIGHT as u32) {
+        for x in left..left.saturating_add(FONT_WIDTH as u32) {
+            xor_pixel(screen, x, y, mask);
+        }
     }
 }
 
-fn draw_cursor(screen: &mut ScreenBuffer<'_>, column: u32, row: u32, color: Color) {
-    let left = column.saturating_mul(FONT_WIDTH as u32);
-    let top = row.saturating_mul(FONT_HEIGHT as u32);
-    let bottom = top.saturating_add(FONT_HEIGHT as u32);
-    let right = left.saturating_add(FONT_WIDTH as u32);
-    // A full-height left caret plus a bright underline stays visible on every cell and
-    // survives the fixed-pitch glyph background.
-    for y in top..bottom {
-        for x in left..left.saturating_add(2) {
-            set_pixel(screen, x, y, color);
-        }
+fn xor_pixel(screen: &mut ScreenBuffer<'_>, x: u32, y: u32, mask: u32) {
+    if x >= screen.width || y >= screen.height {
+        return;
     }
-    for y in top.saturating_add(FONT_HEIGHT as u32 - 2)..bottom {
-        for x in left.saturating_add(2)..right {
-            set_pixel(screen, x, y, color);
+    let bytes = screen.format.bytes_per_pixel();
+    let Some(offset) = pixel_offset(screen, x, y) else {
+        return;
+    };
+    let end = offset.saturating_add(bytes);
+    let Some(slot) = screen.pixels.get_mut(offset..end) else {
+        return;
+    };
+    match bytes {
+        4 => {
+            let value = mask.to_le_bytes();
+            for index in 0..3 {
+                slot[index] ^= value[index];
+            }
         }
+        2 => {
+            let value = (mask as u16).to_le_bytes();
+            slot[0] ^= value[0];
+            slot[1] ^= value[1];
+        }
+        _ => slot[0] ^= mask as u8,
     }
+}
+
+fn pixel_offset(screen: &ScreenBuffer<'_>, x: u32, y: u32) -> Option<usize> {
+    let bytes = screen.format.bytes_per_pixel();
+    usize::try_from(y)
+        .ok()
+        .and_then(|row| row.checked_mul(usize::try_from(screen.pitch).ok()?))
+        .and_then(|base| {
+            usize::try_from(x)
+                .ok()
+                .and_then(|column| column.checked_mul(bytes))
+                .and_then(|column| base.checked_add(column))
+        })
 }
 
 fn check_screen(screen: &ScreenBuffer<'_>) -> Result<(), TextError> {
@@ -654,32 +916,46 @@ fn check_screen(screen: &ScreenBuffer<'_>) -> Result<(), TextError> {
     Ok(())
 }
 
-fn set_pixel(screen: &mut ScreenBuffer<'_>, x: u32, y: u32, color: Color) {
+fn set_pixel(screen: &mut ScreenBuffer<'_>, x: u32, y: u32, color: Color) -> bool {
     if x >= screen.width || y >= screen.height {
-        return;
+        return false;
     }
     let bytes = screen.format.bytes_per_pixel();
-    let offset = usize::try_from(y)
-        .ok()
-        .and_then(|row| row.checked_mul(usize::try_from(screen.pitch).ok()?))
-        .and_then(|base| {
-            usize::try_from(x)
-                .ok()
-                .and_then(|column| column.checked_mul(bytes))
-                .and_then(|column| base.checked_add(column))
-        });
-    let Some(offset) = offset else {
-        return;
+    let Some(offset) = pixel_offset(screen, x, y) else {
+        return false;
     };
     let value = screen.format.encode(color);
     let end = offset.saturating_add(bytes);
     let Some(slot) = screen.pixels.get_mut(offset..end) else {
-        return;
+        return false;
     };
     match bytes {
-        4 => slot.copy_from_slice(&value.to_le_bytes()),
-        2 => slot.copy_from_slice(&(value as u16).to_le_bytes()),
-        _ => slot[0] = value as u8,
+        4 => {
+            let encoded = value.to_le_bytes();
+            if slot == encoded {
+                false
+            } else {
+                slot.copy_from_slice(&encoded);
+                true
+            }
+        }
+        2 => {
+            let encoded = (value as u16).to_le_bytes();
+            if slot == encoded {
+                false
+            } else {
+                slot.copy_from_slice(&encoded);
+                true
+            }
+        }
+        _ => {
+            if slot[0] == value as u8 {
+                false
+            } else {
+                slot[0] = value as u8;
+                true
+            }
+        }
     }
 }
 

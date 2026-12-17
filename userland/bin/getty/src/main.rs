@@ -145,6 +145,23 @@ mod program {
                 );
                 return Err(SessionError);
             }
+            // Size the session PTY to the active framebuffer's text grid (8x16 font) so the
+            // shell redraws and wraps at the geometry actually shown on HDMI. Without a
+            // framebuffer on another platform, use the conventional 80x24 text console size.
+            let (row, col, xpixel, ypixel) = match raven_rt::sys::fb_info() {
+                Ok(info) => {
+                    let cols = u16::try_from(info.width / 8).unwrap_or(u16::MAX).max(1);
+                    let rows = u16::try_from(info.height / 16).unwrap_or(u16::MAX).max(1);
+                    (
+                        rows,
+                        cols,
+                        u16::try_from(info.width).unwrap_or(u16::MAX),
+                        u16::try_from(info.height).unwrap_or(u16::MAX),
+                    )
+                }
+                Err(_) => (24, 80, 0, 0),
+            };
+            let _ = pair.set_winsize(row, col, xpixel, ypixel);
             // The session pty owns line editing and echo for the shell; a program that reads
             // `/dev/tty` disables it on the same terminal. The console is only the byte
             // transport, so it must be raw and echo-free: a canonical console would buffer
@@ -452,7 +469,10 @@ mod program {
             return;
         };
         let master = Handle(raw);
-        let mut buffer = [0u8; 256];
+        // Read a full console write (the kernel DEBUG_WRITE/consd burst is 4 KiB) so one
+        // shell repaint reaches the framebuffer renderer in a single chunk instead of being
+        // cleared and redrawn across two UART-blocked writes.
+        let mut buffer = [0u8; 4096];
         // Only the last few bytes matter for the prompt marker.
         let mut tail = alloc::vec::Vec::new();
         loop {

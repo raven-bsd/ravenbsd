@@ -316,6 +316,12 @@ pub const SYSTEM_LOG: usize = 0x0F;
 /// basic number and keeps the existing clock syscall intact.
 pub const SYSINFO: usize = 0x0A;
 
+/// `fb_info(out: *mut crate::fb::FbInfo) -> 0` reports the active linear framebuffer geometry.
+///
+/// Pi 4 HDMI uses this after `fb::init` so the console session can size its PTY to the
+/// framebuffer's 8x16 text grid. Platforms without a linear framebuffer return `EOPNOTSUPP`.
+pub const FB_INFO: usize = 0x98;
+
 /// `proc_chroot(path: *const u8, len: usize) -> 0` sets the calling process's root.
 ///
 /// Root-only (`euid == 0`); the path is resolved inside the current root, must name a directory

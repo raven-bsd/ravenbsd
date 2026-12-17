@@ -23,6 +23,8 @@ const EDID_DESCRIPTOR_BYTES: usize = 18;
 /// Number of 18-byte descriptors in an EDID base block.
 const EDID_DESCRIPTOR_COUNT: usize = 4;
 
+/// `GET_PHYSICAL_W_H` (request `0x00040003`); returns the firmware's current display size.
+pub const TAG_GET_PHYSICAL_WH: u32 = 0x0004_0003;
 /// `SET_PHYSICAL_W_H` (request `0x00048003`).
 pub const TAG_SET_PHYSICAL_WH: u32 = 0x0004_8003;
 /// `SET_VIRTUAL_W_H` (request `0x00048004`).
@@ -31,6 +33,10 @@ pub const TAG_SET_VIRTUAL_WH: u32 = 0x0004_8004;
 pub const TAG_SET_DEPTH: u32 = 0x0004_8005;
 /// `SET_PIXEL_ORDER` (request `0x00048006`).
 pub const TAG_SET_PIXEL_ORDER: u32 = 0x0004_8006;
+/// `SET_ALPHA_MODE` (request `0x00048007`).
+pub const TAG_SET_ALPHA_MODE: u32 = 0x0004_8007;
+/// `SET_VIRTUAL_OFFSET` (request `0x00048009`).
+pub const TAG_SET_VIRTUAL_OFFSET: u32 = 0x0004_8009;
 /// `GET_PITCH` (request `0x00040008`).
 pub const TAG_GET_PITCH: u32 = 0x0004_0008;
 /// `ALLOCATE_BUFFER` (request `0x00040001`); the response carries the base and size.
@@ -42,6 +48,8 @@ pub const TAG_GET_EDID_BLOCK: u32 = 0x0003_0020;
 pub const PIXEL_ORDER_BGR: u32 = 0;
 /// `SET_PIXEL_ORDER` value: red, green, blue bytes.
 pub const PIXEL_ORDER_RGB: u32 = 1;
+/// `SET_ALPHA_MODE` value: ignore the alpha byte (FreeBSD `BCM2835_MBOX_ALPHA_MODE_IGNORED`).
+pub const ALPHA_MODE_IGNORED: u32 = 2;
 
 /// VideoCore uncached SDRAM alias base for the legacy master view.
 pub const VCBUS_SDRAM_UNCACHED: u32 = 0xC000_0000;
@@ -81,7 +89,7 @@ const HEADER_BYTES: usize = 8;
 /// Size of one tag header.
 const TAG_HEADER_BYTES: usize = 12;
 /// Number of tags checked by [`decode_response`].
-const TAG_COUNT: u8 = 6;
+const TAG_COUNT: u8 = 8;
 
 /// A display request sent in one property message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +171,9 @@ pub fn encode_request(buffer: &mut [u8], request: &DisplayRequest) -> Result<usi
     writer.u32(0)?; // request code
     writer.tag(TAG_SET_PHYSICAL_WH, 8, 8, &[request.width, request.height])?;
     writer.tag(TAG_SET_VIRTUAL_WH, 8, 8, &[request.width, request.height])?;
+    writer.tag(TAG_SET_VIRTUAL_OFFSET, 8, 8, &[0, 0])?;
     writer.tag(TAG_SET_DEPTH, 4, 4, &[request.depth])?;
+    writer.tag(TAG_SET_ALPHA_MODE, 4, 4, &[ALPHA_MODE_IGNORED])?;
     writer.tag(TAG_SET_PIXEL_ORDER, 4, 4, &[request.pixel_order])?;
     writer.tag(TAG_ALLOCATE_BUFFER, 8, 4, &[request.alignment])?;
     writer.tag(TAG_GET_PITCH, 4, 0, &[])?;
@@ -171,6 +181,70 @@ pub fn encode_request(buffer: &mut [u8], request: &DisplayRequest) -> Result<usi
     let size = u32::try_from(writer.cursor).map_err(|_| MailboxError::BufferTooSmall)?;
     writer.set_u32(0, size)?;
     Ok(writer.cursor)
+}
+
+/// Encode a `GET_PHYSICAL_W_H` request; returns the message length in bytes.
+///
+/// FreeBSD `bcm2835_mbox_fb_get_w_h` asks the firmware for the geometry it has already
+/// configured before allocating the ARM-visible framebuffer. This keeps the kernel's pixel
+/// geometry equal to the active scanout instead of guessing from a separate EDID path.
+pub fn encode_geometry_request(buffer: &mut [u8]) -> Result<usize, MailboxError> {
+    let mut writer = Writer::new(buffer);
+    writer.u32(0)?; // size, patched below
+    writer.u32(0)?; // request code
+    writer.tag(TAG_GET_PHYSICAL_WH, 8, 0, &[0, 0])?;
+    writer.u32(0)?; // end tag
+    let size = u32::try_from(writer.cursor).map_err(|_| MailboxError::BufferTooSmall)?;
+    writer.set_u32(0, size)?;
+    Ok(writer.cursor)
+}
+
+/// Decode a `GET_PHYSICAL_W_H` response into `(width, height)`.
+pub fn decode_geometry_response(buffer: &[u8]) -> Result<(u32, u32), MailboxError> {
+    let size = usize::try_from(get_u32(buffer, 0)?).map_err(|_| MailboxError::MalformedResponse)?;
+    if size < HEADER_BYTES + 4 || size > buffer.len() || size > MAX_PROPERTY_BYTES {
+        return Err(MailboxError::MalformedResponse);
+    }
+    if get_u32(buffer, 4)? != RESPONSE_SUCCESS {
+        return Err(MailboxError::FirmwareError);
+    }
+    let mut cursor = HEADER_BYTES;
+    let mut geometry = None;
+    loop {
+        let tag = get_u32(buffer, cursor)?;
+        if tag == 0 {
+            break;
+        }
+        let buffer_bytes = usize::try_from(get_u32(buffer, cursor + 4)?)
+            .map_err(|_| MailboxError::MalformedResponse)?;
+        let response = get_u32(buffer, cursor + 8)?;
+        if response & RESPONSE_BIT == 0 {
+            return Err(MailboxError::TagFailed(tag));
+        }
+        let value_bytes = usize::try_from(response & !RESPONSE_BIT)
+            .map_err(|_| MailboxError::MalformedResponse)?;
+        if value_bytes > buffer_bytes || value_bytes < 8 {
+            return Err(MailboxError::MalformedResponse);
+        }
+        let values = cursor + TAG_HEADER_BYTES;
+        let end = values
+            .checked_add(buffer_bytes)
+            .ok_or(MailboxError::MalformedResponse)?;
+        if tag != TAG_GET_PHYSICAL_WH || geometry.is_some() || end > size {
+            return Err(MailboxError::MalformedResponse);
+        }
+        let width = get_u32(buffer, values)?;
+        let height = get_u32(buffer, values + 4)?;
+        if width == 0 || height == 0 {
+            return Err(MailboxError::MalformedResponse);
+        }
+        geometry = Some((width, height));
+        cursor = end;
+    }
+    if cursor + 4 > size {
+        return Err(MailboxError::MalformedResponse);
+    }
+    geometry.ok_or(MailboxError::MalformedResponse)
 }
 
 /// Encode one EDID block request; returns the message length in bytes.
@@ -299,7 +373,7 @@ pub fn decode_response(buffer: &[u8]) -> Result<DisplayInfo, MailboxError> {
     }
 
     let mut cursor = HEADER_BYTES;
-    let mut seen = 0u8;
+    let mut seen = 0u16;
     let mut info = DisplayInfo::default();
     loop {
         let tag = get_u32(buffer, cursor)?;
@@ -347,22 +421,34 @@ pub fn decode_response(buffer: &[u8]) -> Result<DisplayInfo, MailboxError> {
                 }
                 1 << 1
             }
+            TAG_SET_VIRTUAL_OFFSET => {
+                if value(0)? != 0 || value(1)? != 0 {
+                    return Err(MailboxError::MalformedResponse);
+                }
+                1 << 2
+            }
             TAG_SET_DEPTH => {
                 info.depth = value(0)?;
-                1 << 2
+                1 << 3
+            }
+            TAG_SET_ALPHA_MODE => {
+                if value(0)? != ALPHA_MODE_IGNORED {
+                    return Err(MailboxError::MalformedResponse);
+                }
+                1 << 4
             }
             TAG_SET_PIXEL_ORDER => {
                 info.pixel_order = value(0)?;
-                1 << 3
+                1 << 5
             }
             TAG_ALLOCATE_BUFFER => {
                 info.address = value(0)?;
                 info.size = value(1)?;
-                1 << 4
+                1 << 6
             }
             TAG_GET_PITCH => {
                 info.pitch = value(0)?;
-                1 << 5
+                1 << 7
             }
             _ => return Err(MailboxError::MalformedResponse),
         };
@@ -372,7 +458,7 @@ pub fn decode_response(buffer: &[u8]) -> Result<DisplayInfo, MailboxError> {
         seen |= bit;
         cursor = end;
     }
-    if cursor + 4 > size || seen != (1u8 << TAG_COUNT) - 1 {
+    if cursor + 4 > size || seen != (1u16 << TAG_COUNT) - 1 {
         return Err(MailboxError::MalformedResponse);
     }
     if info.pixel_order != PIXEL_ORDER_RGB && info.pixel_order != PIXEL_ORDER_BGR {

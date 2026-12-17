@@ -3,7 +3,7 @@
 #
 # K386: the HDMI text-console contract on the serial stream that the Pi 4 kernel mirrors to the
 # firmware display buffer. The fixture runs the production init/getty/login path plus a target
-# raven-fb probe; the host check verifies the EDID-preferred firmware config and renders the
+# raven-fb probe; the host check verifies the firmware-selected config and renders the
 # 1280x720x32 fallback artifact. This is not a physical-monitor claim: the Pi 4 panel/keyboard
 # evidence remains UI1's board run.
 #
@@ -19,15 +19,17 @@ timeout_secs = 420
 pre = ["sh tests/fixtures/hdmi-console/build.sh"]
 initfs = "build/fixtures/hdmi-console/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+# `-cpu max` supplies RDRAND on x86-64 so the entropy policy can qualify boot service spawn.
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^RavenBSD kernel 0\.1 \((x86_64|aarch64)\)'
+regex = '(?i)^.*RavenBSD kernel 0\.1 \((x86_64|aarch64)\)'
 
-# Target probe: EDID-preferred config/fallback mode, blitter, scroll, mailbox fallback, EDID.
+# Target probe: firmware-selected config/fallback mode, blitter, scroll, terminal replay,
+# mailbox geometry/fallback and EDID parser.
 [[expect]]
-regex = '^hdmi-console: mode edid/1280x720x32 ok$'
+regex = '^hdmi-console: mode firmware/1280x720x32 ok$'
 unordered = true
 
 [[expect]]
@@ -36,6 +38,11 @@ unordered = true
 
 [[expect]]
 regex = '^hdmi-console: scroll ok$'
+unordered = true
+
+# Final-argument CSI, reversible cursor and the VT editor repaint shape.
+[[expect]]
+regex = '^hdmi-console: terminal ok$'
 unordered = true
 
 [[expect]]

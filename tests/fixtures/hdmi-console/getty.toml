@@ -6,7 +6,7 @@
 name = "getty"
 exec = "/sbin/getty"
 args = []
-needs = ["consd", "vfsd", "ramfsd", "initfsd"]
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "hdmi-console"]
 grants = ["initfs"]
 readiness = "exit"
 restart = "never"

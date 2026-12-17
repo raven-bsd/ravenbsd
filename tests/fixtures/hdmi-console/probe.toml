@@ -6,6 +6,7 @@
 name = "hdmi-console"
 exec = "/sbin/hdmi-console-probe"
 needs = []
+grants = ["initfs"]
 readiness = "exit"
 restart = "never"
 max_restarts = 0

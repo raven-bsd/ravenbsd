@@ -3,12 +3,14 @@
 
 //! Raspberry Pi 4 HDMI display-console early glue.
 //!
-//! The boot path asks the VideoCore firmware for the monitor's preferred EDID detailed timing,
-//! then for a linear display buffer at that native pixel geometry over mailbox channel 8. If the
-//! EDID query or preferred timing is unavailable it falls back to 1280x720. The buffer is mapped
-//! through the existing HHDM, and every kernel log line is mirrored to it. The UART remains the
-//! primary/recovery console: a missing mailbox, a malformed property response or an unmapped
-//! buffer logs one fallback line and leaves serial output untouched.
+//! The boot path follows FreeBSD `bcm2835_fb`: it first asks the VideoCore firmware for the
+//! physical geometry the firmware has already configured for scanout (`GET_PHYSICAL_W_H`), then
+//! requests a linear display buffer at that geometry with virtual size equal to physical size,
+//! zero virtual offsets and ignored alpha over mailbox channel 8. If the geometry query is
+//! unavailable it falls back to 1280x720. The buffer is mapped through the existing HHDM, and
+//! every kernel log line is mirrored to it. The UART remains the primary/recovery console: a
+//! missing mailbox, a malformed property response or an unmapped buffer logs one fallback line
+//! and leaves serial output untouched.
 //!
 //! The message buffer and the display buffer are normal cacheable SDRAM. The CPU owns the buffer
 //! before the mailbox write and the firmware owns the display buffer after it is handed over, so
@@ -17,7 +19,7 @@
 //! console; there is no GPU command stream, DRM or mode-set beyond the firmware property call.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::HHDM_BASE;
 
@@ -95,6 +97,37 @@ static WRITING: AtomicBool = AtomicBool::new(false);
 static KERNEL_OFFSET: AtomicU64 = AtomicU64::new(0);
 static FRAMEBUFFER_PHYS: AtomicU64 = AtomicU64::new(0);
 static FRAMEBUFFER_LEN: AtomicU64 = AtomicU64::new(0);
+static FRAMEBUFFER_WIDTH: AtomicU32 = AtomicU32::new(0);
+static FRAMEBUFFER_HEIGHT: AtomicU32 = AtomicU32::new(0);
+static FRAMEBUFFER_PITCH: AtomicU32 = AtomicU32::new(0);
+static FRAMEBUFFER_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+/// Active HDMI framebuffer geometry reported by the firmware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Geometry {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Bytes between two scanlines.
+    pub pitch: u32,
+    /// Bits per pixel.
+    pub depth: u32,
+}
+
+/// Return the live framebuffer geometry, or `None` when the HDMI console is not active.
+pub fn geometry() -> Option<Geometry> {
+    let width = FRAMEBUFFER_WIDTH.load(Ordering::Acquire);
+    let height = FRAMEBUFFER_HEIGHT.load(Ordering::Acquire);
+    let pitch = FRAMEBUFFER_PITCH.load(Ordering::Acquire);
+    let depth = FRAMEBUFFER_DEPTH.load(Ordering::Acquire);
+    (width != 0 && height != 0 && pitch != 0 && depth != 0).then_some(Geometry {
+        width,
+        height,
+        pitch,
+        depth,
+    })
+}
 
 /// Physical display-buffer range handed over by the firmware, once `init` has succeeded.
 ///
@@ -117,9 +150,10 @@ pub fn set_kernel_offset(offset: u64) {
 
 /// Query the firmware display buffer and start mirroring kernel log output to it.
 ///
-/// The monitor's EDID preferred timing selects the native display geometry; an unavailable EDID
-/// falls back to the [`DisplayRequest::default`] 1280x720 mode. A mailbox or buffer failure is
-/// logged once and leaves the UART-only path in place.
+/// The firmware's configured physical geometry selects the display mode, as in FreeBSD
+/// `bcm2835_fb`; an unavailable geometry query falls back to the [`DisplayRequest::default`]
+/// 1280x720 mode. A mailbox or buffer failure is logged once and leaves the UART-only path in
+/// place.
 pub fn init() {
     if ACTIVE.load(Ordering::Acquire) {
         return;
@@ -129,18 +163,11 @@ pub fn init() {
         crate::kprintln!("fb: no Pi 4 kernel offset; UART only");
         return;
     }
-    let preferred = match query_edid(offset) {
-        Ok(mode) => mode,
-        Err(message) => {
-            crate::kprintln!("{message}");
-            return;
-        }
-    };
     let mut request = DisplayRequest::default();
-    let mode_source = if let Some((width, height)) = preferred {
+    let mode_source = if let Some((width, height)) = query_geometry(offset) {
         request.width = width;
         request.height = height;
-        "edid"
+        "firmware"
     } else {
         "fallback"
     };
@@ -229,12 +256,18 @@ pub fn init() {
             text: console,
         }));
     }
+    FRAMEBUFFER_WIDTH.store(info.width, Ordering::Release);
+    FRAMEBUFFER_HEIGHT.store(info.height, Ordering::Release);
+    FRAMEBUFFER_PITCH.store(info.pitch, Ordering::Release);
+    FRAMEBUFFER_DEPTH.store(info.depth, Ordering::Release);
     ACTIVE.store(true, Ordering::Release);
     crate::kprintln!(
-        "fb: {}x{}x{} pitch={} base=0x{:x} bus=0x{:x} mode={}",
+        "fb: {}x{}x{} {}x{}@0,0 pitch={} base=0x{:x} bus=0x{:x} mode={}",
         info.width,
         info.height,
         info.depth,
+        info.width,
+        info.height,
         info.pitch,
         physical,
         info.address,
@@ -242,37 +275,37 @@ pub fn init() {
     );
 }
 
-/// Ask the firmware for the first EDID block and return its preferred detailed timing.
+/// Ask the firmware for its configured physical display geometry.
 ///
-/// A malformed or timing-less EDID is not fatal: it returns `Ok(None)` so the caller can fall
-/// back to 1280x720. Mailbox transport failures return `Err` because the same interface is needed
-/// for the display allocation.
-fn query_edid(offset: u64) -> Result<Option<(u32, u32)>, &'static str> {
+/// FreeBSD `bcm2835_mbox_fb_get_w_h` treats a failed query as a probe failure; here it is
+/// non-fatal so the caller can fall back to 1280x720 and keep the UART console available.
+fn query_geometry(offset: u64) -> Option<(u32, u32)> {
     let length = {
         // SAFETY: boot calls `init` once before any other display-buffer user.
         let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
-        match mailbox::encode_edid_request(buffer, 0) {
+        match mailbox::encode_geometry_request(buffer) {
             Ok(length) => length,
             Err(error) => {
-                crate::kprintln!("fb: EDID encode failed: {error:?}; using fallback mode");
-                return Ok(None);
+                crate::kprintln!("fb: geometry encode failed: {error:?}; using fallback mode");
+                return None;
             }
         }
     };
-    send_mailbox(offset, length)?;
+    if let Err(message) = send_mailbox(offset, length) {
+        crate::kprintln!("{message}");
+        return None;
+    }
     // SAFETY: `send_mailbox` invalidated the property buffer after the firmware response.
     let buffer = unsafe { &(*BUFFER.0.get()).0 };
     let Some(response) = buffer.get(..length) else {
-        crate::kprintln!("fb: EDID property length out of range; using fallback mode");
-        return Ok(None);
+        crate::kprintln!("fb: geometry property length out of range; using fallback mode");
+        return None;
     };
-    match mailbox::decode_edid_response(response) {
-        Ok(mode) => Ok(Some(mode)),
+    match mailbox::decode_geometry_response(response) {
+        Ok(mode) => Some(mode),
         Err(error) => {
-            crate::kprintln!(
-                "fb: EDID preferred timing unavailable: {error:?}; using fallback mode"
-            );
-            Ok(None)
+            crate::kprintln!("fb: geometry query unavailable: {error:?}; using fallback mode");
+            None
         }
     }
 }

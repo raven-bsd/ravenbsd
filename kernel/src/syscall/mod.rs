@@ -19,6 +19,7 @@ pub mod dtrace;
 pub mod duplex;
 pub mod event;
 pub mod exec;
+pub mod fb_info;
 pub mod file_backing;
 pub mod futex;
 pub mod handle_xfer;
@@ -377,6 +378,10 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     // PG-21: SYSINFO (raw number 0x0A; 0x09 is S72's CLOCK_SET).
     if number == raven_abi::syscall::SYSINFO {
         return sysinfo::get(frame);
+    }
+    // Active linear framebuffer geometry (Pi 4 HDMI console session sizing).
+    if number == raven_abi::syscall::FB_INFO {
+        return fb_info::get(frame);
     }
     // DMA1-R01: raw 0x77 DMA_SYNC (contract C22) before the enum dispatch.
     if number == raven_abi::syscall::DMA_SYNC {

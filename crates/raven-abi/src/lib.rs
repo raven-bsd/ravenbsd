@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod errno;
+pub mod fb;
 pub mod layout;
 pub mod signal;
 pub mod syscall;

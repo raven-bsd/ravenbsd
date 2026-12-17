@@ -31,7 +31,9 @@ fn respond(buffer: &mut [u8], len: usize, info: &DisplayInfo) {
         let (response_len, values): (u32, &[u32]) = match tag {
             TAG_SET_PHYSICAL_WH => (8, &[info.width, info.height]),
             TAG_SET_VIRTUAL_WH => (8, &[info.width, info.height]),
+            TAG_SET_VIRTUAL_OFFSET => (8, &[0, 0]),
             TAG_SET_DEPTH => (4, &[info.depth]),
+            TAG_SET_ALPHA_MODE => (4, &[ALPHA_MODE_IGNORED]),
             TAG_SET_PIXEL_ORDER => (4, &[info.pixel_order]),
             TAG_ALLOCATE_BUFFER => (8, &[info.address, info.size]),
             TAG_GET_PITCH => (4, &[info.pitch]),
@@ -61,8 +63,8 @@ fn info() -> DisplayInfo {
 fn encodes_the_documented_tag_sequence() {
     let mut buffer = [0u8; MAX_PROPERTY_BYTES];
     let len = encode_request(&mut buffer, &DisplayRequest::default()).expect("encode");
-    assert_eq!(len, 120);
-    assert_eq!(read_u32(&buffer, 0), 120);
+    assert_eq!(len, 156);
+    assert_eq!(read_u32(&buffer, 0), 156);
     assert_eq!(read_u32(&buffer, 4), 0);
     assert_eq!(read_u32(&buffer, 8), TAG_SET_PHYSICAL_WH);
     assert_eq!(read_u32(&buffer, 12), 8);
@@ -163,6 +165,51 @@ fn rejects_a_zero_display_address() {
     let mut expected = info();
     expected.address = 0;
     respond(&mut buffer, len, &expected);
+    assert_eq!(
+        decode_response(&buffer[..len]),
+        Err(MailboxError::MalformedResponse)
+    );
+}
+
+#[test]
+fn encodes_and_decodes_the_firmware_geometry_query() {
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let len = encode_geometry_request(&mut buffer).expect("encode");
+    assert_eq!(len, 32);
+    assert_eq!(read_u32(&buffer, 0), 32);
+    assert_eq!(read_u32(&buffer, 8), TAG_GET_PHYSICAL_WH);
+    assert_eq!(read_u32(&buffer, 12), 8);
+    assert_eq!(read_u32(&buffer, 16), 0);
+    put_u32(&mut buffer, 4, RESPONSE_SUCCESS);
+    put_u32(&mut buffer, 16, RESPONSE_BIT | 8);
+    put_u32(&mut buffer, 20, 1920);
+    put_u32(&mut buffer, 24, 1080);
+    assert_eq!(decode_geometry_response(&buffer[..len]), Ok((1920, 1080)));
+}
+
+#[test]
+fn rejects_nonzero_virtual_offset_or_wrong_alpha() {
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let len = encode_request(&mut buffer, &DisplayRequest::default()).expect("encode");
+    let expected = info();
+    respond(&mut buffer, len, &expected);
+    // Locate TAG_SET_VIRTUAL_OFFSET and change its first value.
+    let mut cursor = HEADER_BYTES;
+    let mut found = false;
+    while cursor < len {
+        let tag = read_u32(&buffer, cursor);
+        if tag == 0 {
+            break;
+        }
+        let bytes = read_u32(&buffer, cursor + 4) as usize;
+        if tag == TAG_SET_VIRTUAL_OFFSET {
+            put_u32(&mut buffer, cursor + TAG_HEADER_BYTES, 4);
+            found = true;
+            break;
+        }
+        cursor += TAG_HEADER_BYTES + bytes;
+    }
+    assert!(found);
     assert_eq!(
         decode_response(&buffer[..len]),
         Err(MailboxError::MalformedResponse)

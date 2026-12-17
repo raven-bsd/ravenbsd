@@ -32,7 +32,7 @@ fn read_pixel(screen: &ScreenBuffer<'_>, x: u32, y: u32) -> u32 {
 
 fn cell_matches(screen: &ScreenBuffer<'_>, column: u32, row: u32, byte: u8) -> bool {
     let glyph = glyph(byte);
-    for (y, bits) in glyph.data.iter().enumerate().take(FONT_HEIGHT - 2) {
+    for (y, bits) in glyph.data.iter().enumerate().take(FONT_HEIGHT) {
         for x in 0..FONT_WIDTH {
             let expected = if *bits & (0x80 >> x) != 0 {
                 screen.format.encode(Color::White)
@@ -144,7 +144,7 @@ fn a_long_line_wraps() {
 }
 
 #[test]
-fn backspace_clears_the_previous_cell() {
+fn backspace_moves_without_erasing() {
     let mut pixels = screen32(80, 32);
     let mut screen = ScreenBuffer {
         pixels: &mut pixels,
@@ -155,22 +155,13 @@ fn backspace_clears_the_previous_cell() {
     };
     let mut console = TextConsole::new(&screen).expect("console");
     console.clear(&mut screen).expect("clear");
-    console.write(&mut screen, b"A\x08").expect("write");
+    // Hide the cursor after moving back so the cell shows its unmodified glyph; NetBSD
+    // `wsemul_vt100` BS only moves the column and clears the delayed-wrap flag.
+    console
+        .write(&mut screen, b"A\x08\x1b[?25l")
+        .expect("write");
     assert_eq!(console.cursor(), (0, 0));
-    // The cell is erased underneath the cursor that moved back onto it: everything outside
-    // the full-height left caret and bottom underline must be the black background.
-    let white = screen.format.encode(Color::BrightWhite);
-    for y in 0..FONT_HEIGHT as u32 {
-        for x in 0..FONT_WIDTH as u32 {
-            let cursor = x < 2 || y >= FONT_HEIGHT as u32 - 2;
-            let expected = if cursor { white } else { 0 };
-            assert_eq!(
-                read_pixel(&screen, x, y),
-                expected,
-                "backspaced cell pixel ({x},{y})"
-            );
-        }
-    }
+    assert!(cell_matches(&screen, 0, 0, b'A'));
 }
 
 #[test]
@@ -282,7 +273,7 @@ fn ansi_256_and_truecolour_sgr_drive_the_drawn_pixels() {
 }
 
 #[test]
-fn cursor_is_a_visible_caret_and_moves_with_output() {
+fn cursor_inverts_its_cell_and_restores_it_when_moved() {
     let mut pixels = screen32(80, 32);
     let mut screen = ScreenBuffer {
         pixels: &mut pixels,
@@ -294,12 +285,219 @@ fn cursor_is_a_visible_caret_and_moves_with_output() {
     let mut console = TextConsole::new(&screen).expect("console");
     console.clear(&mut screen).expect("clear");
     let white = screen.format.encode(Color::BrightWhite);
-    assert_eq!(read_pixel(&screen, 0, 0), white, "caret bar");
-    assert_eq!(read_pixel(&screen, 0, 14), white, "underline");
+    // Clearing leaves an empty black cell under the cursor; inversion makes it all white.
+    assert_eq!(read_pixel(&screen, 0, 0), white);
+    assert_eq!(
+        read_pixel(&screen, FONT_WIDTH as u32 - 1, FONT_HEIGHT as u32 - 1),
+        white
+    );
     console.write(&mut screen, b"A").expect("write");
-    assert_eq!(read_pixel(&screen, 0, 0), 0, "old cursor erased");
+    // The old cell is restored to the glyph and the new empty cell is inverted.
+    assert!(cell_matches(&screen, 0, 0, b'A'));
     assert_eq!(read_pixel(&screen, FONT_WIDTH as u32, 0), white);
-    assert_eq!(read_pixel(&screen, FONT_WIDTH as u32 + 7, 14), white);
+    assert_eq!(
+        read_pixel(&screen, FONT_WIDTH as u32 + 7, FONT_HEIGHT as u32 - 1),
+        white
+    );
+    // Hiding the cursor restores the underlying empty cell without clearing the glyph.
+    console
+        .write(&mut screen, b"\x1b[?25l")
+        .expect("hide cursor");
+    assert_eq!(read_pixel(&screen, FONT_WIDTH as u32, 0), 0);
+    assert_eq!(
+        read_pixel(&screen, FONT_WIDTH as u32 + 7, FONT_HEIGHT as u32 - 1),
+        0
+    );
+    assert!(cell_matches(&screen, 0, 0, b'A'));
+}
+
+fn screen_for(columns: u32, rows: u32) -> (Vec<u8>, u32, u32) {
+    let width = columns * FONT_WIDTH as u32;
+    let height = rows * FONT_HEIGHT as u32;
+    let pitch = width * 4;
+    (screen32(width, height), width, pitch)
+}
+
+fn read(console: &mut TextConsole, screen: &mut ScreenBuffer<'_>, bytes: &[u8]) {
+    console.write(screen, bytes).expect("write");
+}
+
+#[test]
+fn csi_final_arguments_move_by_the_requested_amount() {
+    let (mut pixels, width, pitch) = screen_for(20, 32);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 32 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[8G");
+    assert_eq!(console.cursor(), (7, 0), "CHA must commit its argument");
+    read(&mut console, &mut screen, b"\x1b[5D");
+    assert_eq!(console.cursor(), (2, 0), "CUB must move five cells left");
+    read(&mut console, &mut screen, b"\x1b[4C");
+    assert_eq!(console.cursor(), (6, 0), "CUF must move four cells right");
+    read(&mut console, &mut screen, b"\x1b[24;8H");
+    assert_eq!(
+        console.cursor(),
+        (7, 23),
+        "CUP must commit both coordinates"
+    );
+}
+
+#[test]
+fn erase_display_clears_from_the_cursor_without_touching_rows_above() {
+    let (mut pixels, width, pitch) = screen_for(20, 32);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 32 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(
+        &mut console,
+        &mut screen,
+        b"top\r\nkeep\r\nclear\x1b[2;3H\x1b[J",
+    );
+    assert!(cell_matches(&screen, 0, 0, b't'));
+    assert!(cell_matches(&screen, 0, 1, b'k'));
+    // Row 1 columns 2.. are erased, while the cursor restores its cell when hidden.
+    read(&mut console, &mut screen, b"\x1b[?25l");
+    let black = screen.format.encode(Color::Black);
+    for y in FONT_HEIGHT as u32..(2 * FONT_HEIGHT) as u32 {
+        for x in (2 * FONT_WIDTH) as u32..(4 * FONT_WIDTH) as u32 {
+            assert_eq!(read_pixel(&screen, x, y), black);
+        }
+    }
+}
+
+#[test]
+fn save_restore_and_private_cursor_modes_follow_vt100() {
+    let (mut pixels, width, pitch) = screen_for(20, 32);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 32 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(
+        &mut console,
+        &mut screen,
+        b"\x1b[31m\x1b7\x1b[2;5H\x1b[32m\x1b8",
+    );
+    assert_eq!(console.cursor(), (0, 0));
+    assert_eq!(console.foreground(), Color::Red);
+    read(&mut console, &mut screen, b"\x1b[?25l");
+    // Hidden cursor no longer marks the cell.
+    let black = screen.format.encode(Color::Black);
+    assert_eq!(read_pixel(&screen, 0, 0), black);
+    read(&mut console, &mut screen, b"\x1b[?25h");
+    assert_eq!(read_pixel(&screen, 0, 0), 0x00ff_ffff);
+}
+
+#[test]
+fn a_full_row_uses_delayed_wrap() {
+    let (mut pixels, width, pitch) = screen_for(10, 2);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 2 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"0123456789");
+    assert_eq!(
+        console.cursor(),
+        (9, 0),
+        "last cell holds the cursor until wrap"
+    );
+    read(&mut console, &mut screen, b"\x1b[?25l");
+    assert!(cell_matches(&screen, 9, 0, b'9'));
+    read(&mut console, &mut screen, b"A");
+    assert_eq!(console.cursor(), (1, 1));
+}
+
+#[test]
+fn vt_line_editor_repaint_replays_identically_whole_and_bytewise() {
+    let sequence: &[u8] =
+        b"\r\x1b[Jraven$ \x1b[38;5;183m/bin/uname\x1b[0m\x1b[90m \x1b[0m-a\r\x1b[20C";
+    let (mut pixels_a, width, pitch) = screen_for(40, 4);
+    let (mut pixels_b, _, _) = screen_for(40, 4);
+    let mut screen_a = ScreenBuffer {
+        pixels: &mut pixels_a,
+        width,
+        height: 4 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut screen_b = ScreenBuffer {
+        pixels: &mut pixels_b,
+        width,
+        height: 4 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console_a = TextConsole::new(&screen_a).expect("console");
+    let mut console_b = TextConsole::new(&screen_b).expect("console");
+    console_a.clear(&mut screen_a).expect("clear");
+    console_b.clear(&mut screen_b).expect("clear");
+    read(&mut console_a, &mut screen_a, sequence);
+    assert_eq!(console_a.cursor(), (20, 0));
+    for &byte in sequence {
+        console_b.write(&mut screen_b, &[byte]).expect("byte");
+    }
+    assert_eq!(console_a.cursor(), console_b.cursor());
+    assert_eq!(screen_a.pixels, screen_b.pixels);
+
+    // Replay the same editor shape without SGR, then check every visible cell and that the
+    // cursor reports the column the shell moved to.
+    let plain: &[u8] = b"\r\x1b[Jraven$ /bin/uname -a\r\x1b[20C\x1b[?25l";
+    let (mut pixels, width, pitch) = screen_for(40, 4);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 4 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, plain);
+    assert_eq!(console.cursor(), (20, 0));
+    for (column, byte) in b"raven$ /bin/uname -a".iter().copied().enumerate() {
+        assert!(
+            cell_matches(&screen, column as u32, 0, byte),
+            "cell {column} ({byte:?})"
+        );
+    }
+}
+
+#[test]
+fn csi_without_digits_still_produces_one_default_parameter() {
+    let (mut pixels, width, pitch) = screen_for(20, 4);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height: 4 * FONT_HEIGHT as u32,
+        pitch,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    read(&mut console, &mut screen, b"\x1b[J\x1b[m");
+    assert_eq!(console.foreground(), Color::White);
+    assert_eq!(console.background(), Color::Black);
 }
 
 #[test]

@@ -484,6 +484,19 @@ pub fn debug_write(bytes: &[u8]) -> Result<usize, Errno> {
     })
 }
 
+/// Query the active linear framebuffer geometry, if the platform has one.
+pub fn fb_info() -> Result<raven_abi::fb::FbInfo, Errno> {
+    let mut info = raven_abi::fb::FbInfo::default();
+    // SAFETY: FB_INFO writes one FbInfo into the valid `&mut info` pointer.
+    checked(unsafe {
+        syscall1(
+            raven_abi::syscall::FB_INFO,
+            &mut info as *mut raven_abi::fb::FbInfo as usize,
+        )
+    })?;
+    Ok(info)
+}
+
 /// Append one bounded record to native system logging, including before logd exists.
 pub fn log_write(bytes: &[u8]) -> Result<usize, Errno> {
     // SAFETY: SYSTEM_LOG op 0 reads exactly the live slice.

@@ -306,8 +306,9 @@ pub mod tty {
     use raven_abi::types::Handle;
     use raven_proto_fs::O_RDWR;
     use raven_proto_tty::{
-        CALL_LEN, Mode, Request, Settings, TERMIOS_LEN, Termios, decode_termios_response,
-        encode_get_termios_request, encode_request, encode_set_termios_request,
+        CALL_LEN, Mode, Request, Settings, TERMIOS_LEN, Termios, WINSIZE_LEN,
+        decode_termios_response, decode_winsize_response, encode_get_termios_request,
+        encode_request, encode_set_termios_request, encode_set_winsize_request,
     };
     use raven_rt::fs;
     use raven_scheme::Client;
@@ -507,6 +508,37 @@ pub mod tty {
         /// The slave side handed to the session shell as fd 0.
         pub const fn slave(&self) -> Handle {
             self.slave
+        }
+
+        /// Install the console window size shared by the pty master and slave.
+        ///
+        /// The protocol stores the BSD `winsize` record on the pty pair; the shell reads it
+        /// through `TIOCGWINSZ`/`tcgetwinsize` on its terminal descriptors. Returns `Errno`
+        /// when the pty server answers with an unexpected record.
+        pub fn set_winsize(
+            &self,
+            row: u16,
+            col: u16,
+            xpixel: u16,
+            ypixel: u16,
+        ) -> Result<(), Errno> {
+            let winsize = raven_proto_tty::Winsize {
+                row,
+                col,
+                xpixel,
+                ypixel,
+            };
+            let mut encoded = [0u8; WINSIZE_LEN];
+            encode_set_winsize_request(&winsize, &mut encoded);
+            let mut response = [0u8; WINSIZE_LEN];
+            let count = Client::new().call(self.slave, &encoded, &mut response)?;
+            let reply = decode_winsize_response(response.get(..count).ok_or(Errno::EPROTO)?)
+                .map_err(|_| Errno::EPROTO)?;
+            if reply == winsize {
+                Ok(())
+            } else {
+                Err(Errno::EPROTO)
+            }
         }
     }
 
