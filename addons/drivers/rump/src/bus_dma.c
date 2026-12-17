@@ -456,10 +456,11 @@ bus_dmamap_sync(bus_dma_tag_t tag, bus_dmamap_t map, bus_addr_t offset,
 			continue;
 		(void)sync_segment(map->dm_segs[i].ds_addr,
 		    map->dm_segs[i].ds_len, done, local_len, op);
-		rump_host_printf("rump-vioif: dma sync handle=%d "
-		    "offset=0x%lx len=%lu op=%s\n", window.handle,
-		    (unsigned long)(map->dm_segs[i].ds_addr - window.bus + done),
-		    (unsigned long)local_len, name);
+		if (rump_host_trace)
+			rump_host_printf("rump-vioif: dma sync handle=%d "
+			    "offset=0x%lx len=%lu op=%s\n", window.handle,
+			    (unsigned long)(map->dm_segs[i].ds_addr - window.bus + done),
+			    (unsigned long)local_len, name);
 	}
 }
 

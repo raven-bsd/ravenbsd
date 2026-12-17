@@ -119,6 +119,9 @@ host_fill_attach_args(struct pci_attach_args *pa, unsigned int bus,
 int
 main(int argc, char **argv)
 {
+	for (int i = 1; i < argc; i++)
+		if (strcmp(argv[i], "trace=1") == 0)
+			rump_host_trace = true;
 #ifdef RUMP_HOST_GENET
 	rump_host_printf("rump-host: GENET entry\n");
 	int error = rump_genet_main(argc, argv);

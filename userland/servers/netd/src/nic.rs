@@ -70,6 +70,9 @@ pub fn attach(
     static_config: Option<StaticConfig>,
     filter: Option<FilterPolicy>,
     tx_debug: bool,
+    reported_rx: bool,
+    reported_tx: bool,
+    reported_tx_error: bool,
 ) -> Result<NicConfig, String> {
     let (device, config) = NicDevice::open(mode, static_config.as_ref(), tx_debug)?;
     netd.attach_nic_with_filter(device, config, now_ms, filter);
@@ -145,6 +148,11 @@ impl NicDevice {
             tx_free.push_back(index);
         }
         write_control(&client, "nic:start")?;
+        raven_rt::console_println!(
+            "netd: nic ring mapped and started rx={} tx={}",
+            info.rx_count,
+            info.tx_count
+        );
         let config = match static_config {
             Some(static_config) => NicConfig::static_config(
                 info.mac.0,
@@ -169,6 +177,9 @@ impl NicDevice {
                 tx_inflight: VecDeque::new(),
                 tx_cons_seen: header.tx_cons,
                 tx_debug,
+                reported_rx: false,
+                reported_tx: false,
+                reported_tx_error: false,
                 mac: info.mac.0,
                 mtu: info.mtu,
             },
@@ -235,6 +246,10 @@ impl Device for NicDevice {
                 let _ = consumer.pop();
             }
             if length > 0 {
+                if !self.reported_rx {
+                    raven_rt::console_println!("netd: first RX consumed len={length}");
+                    self.reported_rx = true;
+                }
                 consume(&frame[..length]);
                 delivered = true;
             }
@@ -253,6 +268,10 @@ impl Device for NicDevice {
         }
         self.reclaim_tx();
         let Some(index) = self.tx_free.pop_front() else {
+            if !self.reported_tx_error {
+                raven_rt::console_eprintln!("netd: TX buffers exhausted");
+                self.reported_tx_error = true;
+            }
             if self.tx_debug {
                 let tx_cons = RingHeader::read_from(self.ring())
                     .map(|header| header.tx_cons)
@@ -283,12 +302,20 @@ impl Device for NicDevice {
             Ok(mut producer) => producer.push(descriptor),
             Err(_) => {
                 self.tx_free.push_front(index);
+                if !self.reported_tx_error {
+                    raven_rt::console_eprintln!("netd: TX ring layout rejected");
+                    self.reported_tx_error = true;
+                }
                 return Err(TxError::Down);
             }
         };
         match pushed {
             Ok(()) => {
                 self.tx_inflight.push_back(index);
+                if !self.reported_tx {
+                    raven_rt::console_println!("netd: first TX published len={len}");
+                    self.reported_tx = true;
+                }
                 if self.tx_debug {
                     let tx_cons = RingHeader::read_from(self.ring())
                         .map(|header| header.tx_cons)
@@ -306,6 +333,10 @@ impl Device for NicDevice {
             }
             Err(_) => {
                 self.tx_free.push_front(index);
+                if !self.reported_tx_error {
+                    raven_rt::console_eprintln!("netd: TX ring full");
+                    self.reported_tx_error = true;
+                }
                 Err(TxError::Busy)
             }
         }

@@ -36,3 +36,5 @@ regex = '^net-b: probe ok$'
 regex = '^init exited \(0\)$'
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|net-b: error:'
+[[forbid]]
+regex = 'rump-vioif: dma sync|rump-vioif: rx'

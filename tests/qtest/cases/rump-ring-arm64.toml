@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "rump-ring-arm64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 10
+pre = ["sh tests/rump-host/ring-guest/build.sh"]
+initfs = "build/fixtures/rump-ring-arm64/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+[[expect]]
+regex = 'rump-ring: ARM64 C/Rust DMA ring 1024 RX/TX exchanges passed'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

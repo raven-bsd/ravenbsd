@@ -24,6 +24,7 @@ struct FakeHost {
     argument: u32,
     acmd41_argument: Option<u32>,
     response: [u32; 4],
+    csd: Option<[u32; 4]>,
     normal: u16,
     error: u16,
     clock_control: u16,
@@ -49,6 +50,7 @@ impl FakeHost {
             argument: 0,
             acmd41_argument: None,
             response: [0; 4],
+            csd: None,
             normal: 0,
             error: 0,
             clock_control: 0,
@@ -113,7 +115,9 @@ impl FakeHost {
             2 => self.response = cid_words(),
             3 => self.response[0] = (u32::from(RCA) << 16) | (1 << 8),
             9 => {
-                self.response = if self.legacy {
+                self.response = if let Some(csd) = self.csd {
+                    csd
+                } else if self.legacy {
                     csd_v1_words()
                 } else {
                     csd_v2_words()
@@ -189,20 +193,19 @@ fn cid_words() -> [u32; 4] {
 fn csd_v2_words() -> [u32; 4] {
     let c_size = 0xffffu32;
     let mut words = [0u32; 4];
-    words[3] |= 1 << 30;
-    words[1] |= (c_size & 0xffff) << 16;
-    words[2] |= (c_size >> 16) & 0x3f;
-    words[2] |= 9 << 16;
+    words[3] |= 1 << 22;
+    words[1] |= c_size << 8;
+    words[2] |= 9 << 8;
     words
 }
 
 fn csd_v1_words() -> [u32; 4] {
     let c_size = 0xfffu32;
     let mut words = [0u32; 4];
-    words[1] |= (c_size & 0x3) << 30;
-    words[1] |= 7 << 15;
-    words[2] |= (c_size >> 2) & 0x3ff;
-    words[2] |= 9 << 16;
+    words[1] |= (c_size & 0x3ff) << 22;
+    words[1] |= 7 << 7;
+    words[2] |= (c_size >> 10) & 0x3;
+    words[2] |= 9 << 8;
     words
 }
 
@@ -325,6 +328,15 @@ fn init_card_retries_a_busy_acmd41() {
         host.acmd41_argument,
         Some(raven_pi4::init::ACMD41_HCS_ARGUMENT)
     );
+}
+
+#[test]
+fn init_card_reads_crc_stripped_sdhci_registers() {
+    let mut host = FakeHost::new(Some(50_000_000));
+    host.csd = Some([0x800a_4000, 0x0076_ed7f, 0x325b_5900, 0x0040_0e00]);
+    let ready = init_card(&mut host).expect("card init");
+    assert!(ready.card.high_capacity);
+    assert_eq!(ready.card.capacity_bytes / 512, 31_176_704);
 }
 
 #[test]

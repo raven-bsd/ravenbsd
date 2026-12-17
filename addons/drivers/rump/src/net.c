@@ -229,14 +229,16 @@ if_input(struct ifnet *ifp, struct mbuf *m)
 		    ((uint32_t)frame[39] << 16) |
 		    ((uint32_t)frame[40] << 8) | frame[41];
 	}
-	rump_host_printf("rump-vioif: rx %s len=%d ethertype=0x%04x",
-	    ifp->if_xname, length, captured.ether_type);
-	if (captured.ether_type == ETHERTYPE_ARP) {
-		rump_host_printf(" op=%d src=%s sender=0x%08x target=0x%08x",
-		    captured.arp_op, ether_sprintf(captured.source),
-		    captured.sender, captured.target);
+	if (rump_host_trace) {
+		rump_host_printf("rump-vioif: rx %s len=%d ethertype=0x%04x",
+		    ifp->if_xname, length, captured.ether_type);
+		if (captured.ether_type == ETHERTYPE_ARP) {
+			rump_host_printf(" op=%d src=%s sender=0x%08x target=0x%08x",
+			    captured.arp_op, ether_sprintf(captured.source),
+			    captured.sender, captured.target);
+		}
+		rump_host_printf("\n");
 	}
-	rump_host_printf("\n");
 	m_freem(m);
 }
 

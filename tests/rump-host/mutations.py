@@ -20,6 +20,10 @@ mutations = [
      "for (i = 0; i < window.clusters; i++)", "runtime.c"),
     ("tx-reservation", "bus_dma.c",
      "window.cluster_used[i] = 2;", "window.cluster_used[i] = 0;", "runtime.c"),
+    ("dma-console-flood", "bus_dma.c",
+     "if (rump_host_trace)", "if (true)", "runtime.c"),
+    ("rx-console-flood", "net.c",
+     "if (rump_host_trace)", "if (true)", "ethernet.c"),
 ]
 for name, source, before, after, test in mutations:
     text = (root / "addons/drivers/rump/src" / source).read_text()

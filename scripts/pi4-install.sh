@@ -258,8 +258,7 @@ EOF
         [ "$answer" = "YES" ] || fail "confirmation declined"
     fi
     echo "pi4-install: writing $image to $dev"
-    dd if="$image" of="$dev" bs=4M conv=fsync
-    sync
+    python3 "$root/scripts/pi4-deploy.py" "$image" "$dev"
     echo "pi4-install: flash complete (no board claim)"
 }
 

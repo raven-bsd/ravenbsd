@@ -17,6 +17,8 @@ static int ring_fault;
 static int ring_handle;
 static size_t window_len, ring_offset;
 static bool reported_rx, reported_tx;
+static bool reported_start, reported_status;
+static uint64_t started_us;
 static struct {
 	bool used;
 	uint64_t id;
@@ -170,6 +172,13 @@ dispatch(struct SchemePacket *request, struct SchemePacket *reply)
 		if (!files[i].kind)
 			return EBADF;
 		started = files[i].kind == 1;
+		if (started && !reported_start) {
+			struct timeval now;
+			getmicrouptime(&now);
+			started_us = (uint64_t)now.tv_sec * 1000000 + now.tv_usec;
+			rump_host_printf("rump-host: nic client started\n");
+			reported_start = true;
+		}
 		if (files[i].kind == 3)
 			quit = true;
 		reply->buffer_len = request->buffer_len;
@@ -293,6 +302,22 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 		rump_host_callout_run();
 		if (started && !ring_fault)
 			ring_fault = raven_nic_ring_transmit(&ring, transmit, ifp);
+		if (started && !reported_status) {
+			struct timeval now;
+			getmicrouptime(&now);
+			uint64_t us = (uint64_t)now.tv_sec * 1000000 + now.tv_usec;
+			if (us - started_us >= 5000000) {
+				struct raven_nic_header h;
+				memcpy(&h, ring.memory, sizeof(h));
+				rump_host_printf("rump-host: ring rx=%u/%u tx=%u/%u "
+				    "drops=%llu bad=%llu fault=%d\n", h.rx_prod, h.rx_cons,
+				    h.tx_prod, h.tx_cons,
+				    (unsigned long long)ring.rx_drops,
+				    (unsigned long long)ring.tx_bad,
+				    ring_fault);
+				reported_status = true;
+			}
+		}
 		rump_host_softint_run();
 		rump_host_workqueue_run();
 		if (ring_fault || quit) {

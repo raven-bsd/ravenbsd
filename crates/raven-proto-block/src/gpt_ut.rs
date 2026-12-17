@@ -11,6 +11,39 @@ const PRIMARY_ENTRIES: u64 = 2;
 const BACKUP_ENTRIES: u64 = 2015;
 const BACKUP_HEADER: u64 = 2047;
 
+#[test]
+fn deployed_image_on_larger_media_passes_the_production_scanner() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let directory = root.join(format!("build/pi4-deploy-test-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("scratch directory");
+    let source = directory.join("source.img");
+    let target = directory.join("card.img");
+    let image = valid_image();
+    let expected = scan(&image).expect("source GPT");
+    std::fs::write(&source, &image).expect("write source");
+    for total in [TOTAL, TOTAL + 1, TOTAL * 2] {
+        let file = std::fs::File::create(&target).expect("target");
+        file.set_len(total * GPT_SECTOR as u64)
+            .expect("target size");
+        drop(file);
+        let output = std::process::Command::new("python3")
+            .arg(root.join("scripts/pi4-deploy.py"))
+            .arg(&source)
+            .arg(&target)
+            .output()
+            .expect("deployment");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let deployed = std::fs::read(&target).expect("read deployed card");
+        let mut source = CountingSource::new(deployed, total);
+        assert_eq!(scan_device(&mut source), Ok(expected.clone()));
+    }
+    std::fs::remove_dir_all(directory).expect("remove scratch");
+}
+
 fn put_u32(data: &mut [u8], offset: usize, value: u32) {
     data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }

@@ -452,12 +452,12 @@ if [ -n "$flash_device" ]; then
         echo "pi4-release: --flash target is not a block device: $flash_device" >&2
         exit 1
     }
-    command -v dd >/dev/null 2>&1 || {
-        echo "pi4-release: dd is required for --flash" >&2
+    command -v python3 >/dev/null 2>&1 || {
+        echo "pi4-release: python3 is required for --flash" >&2
         exit 1
     }
     echo "pi4-release: writing $image to $flash_device"
-    dd if="$image" of="$flash_device" bs=4M conv=fsync
+    python3 "$root/scripts/pi4-deploy.py" "$image" "$flash_device"
 fi
 
 if [ "$have_device" -eq 1 ] && [ -z "$log" ]; then

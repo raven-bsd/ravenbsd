@@ -326,14 +326,10 @@ case "$mode" in
             read -r answer || true
             [ "$answer" = "$sd" ] || fail "aborted; device not confirmed"
         fi
-        command -v dd >/dev/null 2>&1 || fail "dd is required"
+        command -v python3 >/dev/null 2>&1 || fail "python3 is required"
         note "writing; this overwrites the whole device $sd"
-        dd if="$image" of="$sd" bs=4M conv=fsync
-        sync
-        read_sha=$(dd if="$sd" bs=1M count=$(( (image_size + 1048575) / 1048576 )) 2>/dev/null |
-            head -c "$image_size" | sha256sum | awk '{print $1}')
-        [ "$read_sha" = "$image_sha" ] || fail "read-back hash mismatch: wrote $image_sha, read $read_sha"
-        note "flash verified: read-back sha256 $read_sha"
+        python3 "$root/scripts/pi4-deploy.py" "$image" "$sd"
+        note "flash verified: image payload and card-sized GPT read back"
         if [ -n "$device" ]; then
             note "capture: scripts/pi4-release.sh --device $device -i $image -l build/pi4/$image_sha.log"
         else

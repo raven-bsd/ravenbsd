@@ -3593,6 +3593,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-rump-ring-guest"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-net",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-s08-init"
 version = "0.1.0"
 dependencies = [

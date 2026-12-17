@@ -4,8 +4,9 @@
 //! SD command responses: kind, decoding, card status, CID and CSD.
 //!
 //! The four SDHCI response registers hold a 32-bit response in register 0 or a 128-bit response
-//! spread over registers 0..3, always least-significant word first. [`RawLong::bits`] addresses
-//! the specification's bit numbers (bit 127 is the most significant bit of response register 3).
+//! spread over registers 0..3, always least-significant word first. SDHCI discards the low
+//! CRC/end byte of R2. [`RawLong::bits`] addresses the specification's bit numbers, accounting
+//! for that missing byte, while [`RawLong::registers`] preserves the controller words.
 
 /// Response kind a command expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +83,10 @@ impl RawLong {
         }
     }
 
-    /// The field spanning specification bits `high ..= low`, with bit 0 in register 0.
+    /// The field spanning specification bits `high ..= low`.
+    ///
+    /// Specification bit 8 is register-0 bit 0 (NetBSD `MMC_RSP_BITS` convention).
+    /// The discarded CRC/end bits 7:0 read as zero.
     ///
     /// Returns zero for an inverted or out-of-range field, or for a field wider than 64 bits.
     pub fn bits(&self, high: usize, low: usize) -> u64 {
@@ -99,6 +103,9 @@ impl RawLong {
     }
 
     fn bit(&self, index: usize) -> u32 {
+        let Some(index) = index.checked_sub(8) else {
+            return 0;
+        };
         let word = self.words[index / 32];
         (word >> (index % 32)) & 1
     }

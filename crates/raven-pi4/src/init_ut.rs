@@ -45,9 +45,8 @@ fn csd_v2_words() -> [u32; 4] {
 
 fn csd_v2_words_for(c_size: u32) -> [u32; 4] {
     let mut words = [0u32; 4];
-    words[3] |= 1 << 30;
-    words[1] |= (c_size & 0xffff) << 16;
-    words[2] |= (c_size >> 16) & 0x3f;
+    words[3] |= 1 << 22;
+    words[1] |= c_size << 8;
     words
 }
 
@@ -56,10 +55,10 @@ fn csd_v1_words() -> [u32; 4] {
     let c_size = 0xfffu32;
     let c_size_mult = 7u32;
     let mut words = [0u32; 4];
-    words[1] |= (c_size & 0x3) << 30;
-    words[1] |= (c_size_mult & 0x7) << 15;
-    words[2] |= (c_size >> 2) & 0x3ff;
-    words[2] |= (read_bl_len & 0xf) << 16;
+    words[1] |= (c_size & 0x3ff) << 22;
+    words[1] |= (c_size_mult & 0x7) << 7;
+    words[2] |= (c_size >> 10) & 0x3;
+    words[2] |= (read_bl_len & 0xf) << 8;
     words
 }
 
@@ -324,7 +323,7 @@ fn a_reserved_csd_structure_is_rejected() {
     let _ = init.advance(Ok(cid_words())).expect("cid accepted");
     let _ = init.advance(Ok(r6(0x1234))).expect("rca accepted");
     let mut reserved = [0u32; 4];
-    reserved[3] = 2 << 30;
+    reserved[3] = 2 << 22;
     assert_eq!(init.advance(Ok(reserved)), Err(InitError::InvalidCapacity));
 }
 

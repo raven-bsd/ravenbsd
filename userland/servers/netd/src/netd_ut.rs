@@ -24,6 +24,63 @@ const UDP_CLIENT: Endpoint = Endpoint {
 
 const NIC_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 2];
 
+#[test]
+fn platform_filtered_nic_emits_discover_on_its_first_poll() {
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+    use raven_netcore::{DeviceCaps, Instant, TxError};
+
+    struct Capture(Rc<RefCell<Vec<Vec<u8>>>>);
+    impl Device for Capture {
+        fn capabilities(&self) -> DeviceCaps {
+            Loopback::new(NIC_MAC).capabilities()
+        }
+
+        fn receive(&mut self, _: Instant, _: &mut dyn FnMut(&[u8])) -> bool {
+            false
+        }
+
+        fn transmit(
+            &mut self,
+            _: Instant,
+            len: usize,
+            fill: &mut dyn FnMut(&mut [u8]),
+        ) -> Result<(), TxError> {
+            let mut frame = alloc::vec![0; len];
+            fill(&mut frame);
+            self.0.borrow_mut().push(frame);
+            Ok(())
+        }
+    }
+
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    let mut netd = new_netd();
+    netd.attach_nic_with_filter(
+        Capture(Rc::clone(&frames)),
+        NicConfig::platform(NIC_MAC, 1500),
+        10_000,
+        None,
+    );
+    netd.poll(10_000);
+    assert!(netd.published_nic().is_none());
+    let frames = frames.borrow();
+    let discover = frames
+        .iter()
+        .find(|frame| {
+            frame.len() > 282 && frame[12..14] == [8, 0] && frame[34..38] == [0, 68, 0, 67]
+        })
+        .expect("DHCP DISCOVER queued to NIC");
+    assert_eq!(&discover[..6], &[255; 6]);
+    assert_eq!(&discover[6..12], &NIC_MAC);
+    assert_eq!(&discover[26..30], &[0; 4]);
+    assert_eq!(&discover[278..282], &[99, 130, 83, 99]);
+    assert!(
+        discover[282..]
+            .windows(3)
+            .any(|option| option == [53, 1, 1])
+    );
+}
+
 fn new_netd() -> Netd<Loopback> {
     Netd::new(Loopback::new(MAC), MAC, 0)
 }

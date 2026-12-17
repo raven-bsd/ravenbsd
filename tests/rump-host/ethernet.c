@@ -6,7 +6,8 @@
 #include <raven_nic.h>
 
 static uint8_t expected[1518];
-static unsigned delivered, allocations;
+static unsigned delivered, allocations, prints;
+bool rump_host_trace;
 void *kmem_zalloc(size_t n, int flags)
 {
 	(void)flags;
@@ -14,7 +15,7 @@ void *kmem_zalloc(size_t n, int flags)
 	return calloc(1, n);
 }
 void kmem_free(void *p, size_t n) { (void)n; allocations--; free(p); }
-void rump_host_printf(const char *fmt, ...) { (void)fmt; }
+void rump_host_printf(const char *fmt, ...) { (void)fmt; prints++; }
 void rump_dma_cluster_free(void *p) { (void)p; abort(); }
 void panic(const char *fmt, ...) { (void)fmt; abort(); }
 void rump_nic_input(const void *frame, size_t length)
@@ -45,9 +46,16 @@ int main(void)
 	memset(expected, 0x5a, sizeof(expected));
 	if_input(&interface, packet(1518));
 	assert(delivered == 1 && allocations == 0);
+	for (unsigned i = 0; i < 1024; i++)
+		if_input(&interface, packet(1518));
+	assert(delivered == 1025 && allocations == 0);
+	assert(prints == 0);
+	rump_host_trace = true;
+	if_input(&interface, packet(1518));
+	assert(delivered == 1026 && allocations == 0 && prints > 0);
 	if_input(&interface, packet(1519));
 	if_input(&interface, packet(13));
-	assert(delivered == 1 && allocations == 0);
+	assert(delivered == 1026 && allocations == 0);
 	puts("ethernet: complete fragmented frame delivered; oversized and short frames rejected");
 	return 0;
 }

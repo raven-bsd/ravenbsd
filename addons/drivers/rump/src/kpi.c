@@ -1042,6 +1042,8 @@ rump_host_config_size(void)
 	return host.config_size;
 }
 
+bool rump_host_trace;
+
 int
 rump_host_dma_sync(int handle, uint64_t offset, uint64_t len, int op)
 {

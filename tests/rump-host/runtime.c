@@ -8,7 +8,8 @@
 #include <sys/kernel.h>
 
 static uint64_t now;
-static unsigned calls;
+static unsigned calls, prints, syncs;
+bool rump_host_trace;
 static callout_t timer, cancelled;
 void getmicrouptime(struct timeval *tv)
 {
@@ -20,10 +21,10 @@ void *kmem_alloc(size_t n, int flags) { (void)flags; return malloc(n); }
 void *kmem_zalloc(size_t n, int flags) { (void)flags; return calloc(1, n); }
 void kmem_free(void *p, size_t n) { (void)n; free(p); }
 bool mutex_owned(kmutex_t *m) { (void)m; return true; }
-void rump_host_printf(const char *fmt, ...) { (void)fmt; }
+void rump_host_printf(const char *fmt, ...) { (void)fmt; prints++; }
 int rump_host_dma_sync(int h, uint64_t o, uint64_t n, int op)
 {
-	(void)h; (void)o; (void)n; (void)op; return 0;
+	(void)h; (void)o; (void)n; (void)op; syncs++; return 0;
 }
 static void fire(void *arg)
 {
@@ -101,6 +102,21 @@ int main(void)
 	rump_dma_cluster_free(tx[0]);
 	assert(rump_dma_cluster_alloc() == NULL);
 	assert(rump_dma_tx_cluster_alloc() == tx[0]);
+	bus_dmamap_t map;
+	bus_dma_tag_t tag;
+	assert(bus_dma_tag_create(NULL, 1, 0, 0, BUS_SPACE_MAXADDR, NULL, NULL,
+	    MCLBYTES, 1, MCLBYTES, 0, NULL, NULL, &tag) == 0);
+	assert(bus_dmamap_create(tag, MCLBYTES, 1, MCLBYTES, 0, 0, &map) == 0);
+	assert(bus_dmamap_load(tag, map, tx[0], MCLBYTES, NULL, 0) == 0);
+	for (unsigned i = 0; i < 1024; i++)
+		bus_dmamap_sync(NULL, map, 0, MCLBYTES, BUS_DMASYNC_POSTREAD);
+	assert(syncs == 1024);
+	assert(prints == 0);
+	rump_host_trace = true;
+	bus_dmamap_sync(NULL, map, 0, MCLBYTES, BUS_DMASYNC_POSTREAD);
+	assert(syncs == 1025 && prints == 1);
+	bus_dmamap_destroy(NULL, map);
+	bus_dma_tag_destroy(tag);
 	free(memory);
 	puts("runtime: timers, cancellation, DMA capacity/exhaustion/reuse passed");
 	return 0;

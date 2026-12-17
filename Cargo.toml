@@ -123,6 +123,7 @@ members = [
     "tests/fixtures/pi4-platd",
     "tests/fixtures/pi4-pcie",
     "tests/fixtures/device-dma",
+    "tests/rump-host/ring-guest",
     "tests/fixtures/proc",
     "tests/fixtures/proc-rlimit",
     "tests/fixtures/devfs",

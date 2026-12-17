@@ -562,6 +562,7 @@ void *rump_host_map(int handle, bus_size_t length, int write);
 void rump_host_write(const char *buf, size_t length);
 void rump_host_vprintf(const char *format, va_list ap);
 void rump_host_printf(const char *format, ...) __printflike(1, 2);
+extern bool rump_host_trace;
 int rump_host_attach_backend(const char *name, const char *bus,
     unsigned int device, unsigned int function, unsigned int irq_line,
     struct rump_host_bar *bar, void *config, bus_size_t config_size);

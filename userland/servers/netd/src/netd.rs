@@ -650,7 +650,16 @@ impl<D: Device> Netd<D> {
             );
         }
         if config.dhcp {
-            let _ = core.try_enable_dhcp();
+            let result = core.try_enable_dhcp();
+            #[cfg(target_os = "none")]
+            match result {
+                Ok(()) => raven_rt::console_println!("netd: DHCP client enabled"),
+                Err(error) => {
+                    raven_rt::console_eprintln!("netd: DHCP enable failed: {}", error.description())
+                }
+            }
+            #[cfg(not(target_os = "none"))]
+            let _ = result;
         }
         self.nic = Some(Box::new(core));
         self.register_late_wildcard_listeners();
