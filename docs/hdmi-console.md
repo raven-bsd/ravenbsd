@@ -3,10 +3,46 @@
 
 # Pi 4 HDMI text console (HDMI1)
 
-Status: **host codec/blitter, firmware configuration and the K386 qtest OBSERVED; the Pi 4
-board output is UNVERIFIED and handed to UI1.** This is a firmware linear display buffer
+Status: **the previous board images failed display acceptance (tiny text, clipped edges,
+damaged cursor and flicker). Host/QEMU results do not override those failures.** This is a firmware linear display buffer
 rendered as a text console. It is not GPU/DRM, has no acceleration and makes no claim about a
 monitor result.
+
+## Current display correction
+
+The current path differs from the original HDMI1 design described below:
+
+* Query the firmware's **configured physical geometry**, not a separately parsed EDID mode.
+  Keep physical/virtual sizes equal, explicitly set virtual offsets to zero and ignore alpha.
+* Render the existing NetBSD `bold8x16` font into reserved kernel BSS, never into scanout.
+  Integer replication makes the font 16x32 at 1920x1080 and 32x64 at 3840x2160. It introduces
+  no interpolating resampler. The console retains at least a 5% safe area at every edge and
+  centers whole cells: the bottom row cannot be a partial glyph.
+* `raven_fb::present::ConsoleLayout` is shared by the kernel and getty. The PTY receives the
+  **usable inset/scaled grid**, not `scanout_width / 8` and `scanout_height / 16`.
+* NetBSD VT100 semantics retain CSI counts, delayed wrapping, non-erasing backspace,
+  save/restore, erase ranges and a reversible cell-inversion cursor.
+* Brush brackets each VT redraw with DEC synchronized output (`CSI ?2026 h/l`).
+  The framebuffer parser retains this state across arbitrary writes, accumulating dirty rows.
+  Only after the end marker does the presenter compare/copy completed pixels to scanout.
+  This removes exposed erase/repaint states, but is **not a vsync/page-flip guarantee**.
+  A 64-KiB update limit prevents an unterminated writer from holding presentation forever.
+* The mailbox property buffer owns complete 64-byte cache lines; invalidating a response must
+  not discard dirty neighboring kernel state.
+
+Regression checks include exact scaling, intact margins/pitch padding/last cell, the real boot
+timestamp formatter and complete greeting, and no intermediate erased frame for 1-, 7-,
+256- and 4096-byte transport splits. Brush's actual renderer is replayed through `raven-fb`
+and compared pixel-by-pixel and cursor-by-cursor against its VT100 reference, including
+typing, movement, deletion, history-shaped replacement, completion and multi-row input.
+
+The host checker also emits synthetic 720p, 1080p and UHD PPMs using the same presentation code.
+These are not monitor captures. Physical readability, cropping and UART integrity still require
+board acceptance. Keep previous images and failed-board reports as evidence.
+
+**Sections below record the original HDMI1 implementation and donor research; where they
+describe fixed 8x16 physical cells, EDID-query selection, a direct blitter or a caret cursor,
+the current behavior above supersedes them.**
 
 ## 1. Scope and boundary
 

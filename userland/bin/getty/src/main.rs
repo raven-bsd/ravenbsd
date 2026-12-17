@@ -145,21 +145,24 @@ mod program {
                 );
                 return Err(SessionError);
             }
-            // Size the session PTY to the active framebuffer's text grid (8x16 font) so the
-            // shell redraws and wraps at the geometry actually shown on HDMI. Without a
+            // Size the session PTY to the inset, scaled text grid, not the physical scanout.
+            // The shell redraws and wraps at the geometry actually shown on HDMI. Without a
             // framebuffer on another platform, use the conventional 80x24 text console size.
-            let (row, col, xpixel, ypixel) = match raven_rt::sys::fb_info() {
-                Ok(info) => {
-                    let cols = u16::try_from(info.width / 8).unwrap_or(u16::MAX).max(1);
-                    let rows = u16::try_from(info.height / 16).unwrap_or(u16::MAX).max(1);
+            let layout = raven_rt::sys::fb_info()
+                .ok()
+                .and_then(|info| raven_fb::present::ConsoleLayout::new(info.width, info.height));
+            let (row, col, xpixel, ypixel) = match layout {
+                Some(layout) => {
+                    let cols = u16::try_from(layout.columns()).unwrap_or(u16::MAX).max(1);
+                    let rows = u16::try_from(layout.rows()).unwrap_or(u16::MAX).max(1);
                     (
                         rows,
                         cols,
-                        u16::try_from(info.width).unwrap_or(u16::MAX),
-                        u16::try_from(info.height).unwrap_or(u16::MAX),
+                        u16::try_from(layout.width * layout.scale).unwrap_or(u16::MAX),
+                        u16::try_from(layout.height * layout.scale).unwrap_or(u16::MAX),
                     )
                 }
-                Err(_) => (24, 80, 0, 0),
+                _ => (24, 80, 0, 0),
             };
             let _ = pair.set_winsize(row, col, xpixel, ypixel);
             // The session pty owns line editing and echo for the shell; a program that reads

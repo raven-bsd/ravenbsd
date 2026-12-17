@@ -1772,6 +1772,9 @@ dependencies = [
 [[package]]
 name = "raven-fb"
 version = "0.1.0"
+dependencies = [
+ "raven-boot-console",
+]
 
 [[package]]
 name = "raven-fbconsd"
@@ -1898,6 +1901,7 @@ version = "0.1.0"
 dependencies = [
  "login",
  "raven-abi",
+ "raven-fb",
  "raven-initfs",
  "raven-proto-fs",
  "raven-rt",

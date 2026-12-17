@@ -368,7 +368,11 @@ pub fn configure(cmdline: &CmdLine<'_>) {
 /// End boot diagnostics atomically with respect to console writes.
 pub fn finish_boot() {
     let mut serial = SERIAL.lock();
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::fb::begin_batch();
     let _ = PRESENTATION.lock().finish(&mut *serial);
+    #[cfg(raven_pi4)]
+    crate::arch::aarch64::fb::end_batch();
 }
 
 /// Retain a diagnostic regardless of its console destination.
@@ -377,10 +381,14 @@ pub fn diagnostic_bytes(level: LogLevel, body: &[u8]) {
     // wait on a ring lock held across slow UART I/O.
     {
         let mut serial = SERIAL.lock();
+        #[cfg(raven_pi4)]
+        crate::arch::aarch64::fb::begin_batch();
         let _ =
             PRESENTATION
                 .lock()
                 .diagnostic(&mut *serial, crate::time::now_ns() / 1_000_000, body);
+        #[cfg(raven_pi4)]
+        crate::arch::aarch64::fb::end_batch();
     }
     record_bytes(level, 0, body);
 }

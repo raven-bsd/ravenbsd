@@ -4,7 +4,9 @@
 //! Active linear framebuffer geometry returned by `FB_INFO`.
 //!
 //! The record lets a console session size its PTY to the text grid of the display the kernel
-//! actually drives (`width / 8` columns, `height / 16` rows for the 8x16 console font). It is a
+//! actually drives. `raven_fb::present::ConsoleLayout` computes the inset/scaled text grid
+//! from these physical dimensions; dividing the raw scanout dimensions by 8x16 is incorrect.
+//! It is a
 //! read-only query; non-display platforms return `EOPNOTSUPP`.
 
 /// Linear framebuffer geometry.

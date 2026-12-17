@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "raven-boot-console"
+version = "0.1.0"
+
+[[package]]
 name = "raven-fb"
 version = "0.1.0"
 
@@ -10,5 +14,6 @@ version = "0.1.0"
 name = "raven-hdmi-console-host-check"
 version = "0.1.0"
 dependencies = [
+ "raven-boot-console",
  "raven-fb",
 ]

@@ -17,3 +17,4 @@ path = "src/main.rs"
 
 [dependencies]
 raven-fb = { path = "../../../../crates/raven-fb" }
+raven-boot-console = { path = "../../../../crates/raven-boot-console" }

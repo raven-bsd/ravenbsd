@@ -174,6 +174,11 @@ impl VtRenderer {
         let columns = columns.max(1);
         let mut seq = String::new();
 
+        // DEC synchronized output: preserve one redraw across PTY/console transport splits.
+        // Terminals without this extension ignore it. Keep it on host builds as well so
+        // replay tests exercise exactly the byte stream shipped on RavenBSD.
+        seq.push_str("\x1b[?2026h");
+
         // Go back to where the prompt starts, and clear from there on.
         move_up(&mut seq, self.cursor_row);
         seq.push_str("\r\x1b[J");
@@ -186,9 +191,13 @@ impl VtRenderer {
                 .map_or(text, |(_, styled)| styled.as_str()),
         );
 
-        let shown_hint = hint.map(|hint| shown_text(hint, hint.len()).0).unwrap_or_default();
+        let shown_hint = hint
+            .map(|hint| shown_text(hint, hint.len()).0)
+            .unwrap_or_default();
         if !shown_hint.is_empty() {
-            let hint = nu_ansi_term::Style::new().dimmed().paint(shown_hint.as_ref());
+            let hint = nu_ansi_term::Style::new()
+                .dimmed()
+                .paint(shown_hint.as_ref());
             let _ = write!(seq, "{hint}");
         }
 
@@ -225,6 +234,7 @@ impl VtRenderer {
         }
 
         self.cursor_row = target_row;
+        seq.push_str("\x1b[?2026l");
         out.write_all(seq.as_bytes())?;
         out.flush()
     }
@@ -547,6 +557,10 @@ fn visible_text(s: &str) -> String {
     }
     visible
 }
+
+#[cfg(test)]
+#[path = "framebuffer_ut.rs"]
+mod framebuffer_tests;
 
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn, reason = "assertions in tests")]

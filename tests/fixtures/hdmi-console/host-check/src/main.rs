@@ -78,6 +78,9 @@ fn run() -> Result<(), String> {
     check_source_invariants(&root)?;
     check_mailbox()?;
     let summary = render_artifacts(width, height)?;
+    for (width, height) in [(1280, 720), (1920, 1080), (3840, 2160)] {
+        render_scaled_artifact(width, height)?;
+    }
     let log = format!(
         "hdmi-console-host-check: PASS\nmode={width}x{height}x{depth}\nrequest={}x{}x{}\n{summary}",
         request.width, request.height, request.depth
@@ -85,6 +88,76 @@ fn run() -> Result<(), String> {
     fs::write("build/fixtures/hdmi-console/host.log", &log)
         .map_err(|error| format!("cannot write host.log: {error}"))?;
     print!("{log}");
+    Ok(())
+}
+
+/// Render through the exact kernel layout/presentation implementation, including a complete
+/// timestamp at column zero and a glyph in the final cell. Synthetic evidence, not a board photo.
+fn render_scaled_artifact(width: u32, height: u32) -> Result<(), String> {
+    use raven_fb::present::{ConsoleLayout, present};
+    let layout = ConsoleLayout::new(width, height).ok_or("console layout")?;
+    let mut shadow = vec![0; (layout.width * layout.height * 4) as usize];
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    let mut source = ScreenBuffer {
+        pixels: &mut shadow,
+        width: layout.width,
+        height: layout.height,
+        pitch: layout.width * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut text = TextConsole::new(&source).map_err(|e| format!("{e:?}"))?;
+    let mut dirty = text.clear(&mut source).map_err(|e| format!("{e:?}"))?;
+    let mut transcript = String::new();
+    raven_boot_console::heading(&mut transcript, true).map_err(|e| e.to_string())?;
+    let mut boot = raven_boot_console::Console::new();
+    boot.ascii = true;
+    for (ms, body) in [
+        (120, &b"kernel: RavenBSD"[..]),
+        (670, &b"consd: ready"[..]),
+        (1230, &b"getty: ready"[..]),
+    ] {
+        boot.diagnostic(&mut transcript, ms, body)
+            .map_err(|e| e.to_string())?;
+    }
+    boot.finish(&mut transcript).map_err(|e| e.to_string())?;
+    transcript.push_str("\nWelcome to RavenBSD 0.1 aarch64\n\nlogin: ");
+    use std::fmt::Write as _;
+    write!(
+        transcript,
+        "\x1b[{};{}HZ\x1b[?25l",
+        layout.rows(),
+        layout.columns()
+    )
+    .map_err(|e| e.to_string())?;
+    let update = text
+        .write(&mut source, transcript.as_bytes())
+        .map_err(|e| format!("{e:?}"))?;
+    dirty.last = dirty.last.max(update.last);
+    let mut scanout = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height,
+        pitch: width * 4,
+        format: PixelFormat::Rgb888,
+    };
+    present(&source, &mut scanout, layout, dirty).map_err(|e| format!("{e:?}"))?;
+    let path = format!("build/qtest/hdmi-console-{width}x{height}.ppm");
+    let file = File::create(&path).map_err(|e| e.to_string())?;
+    let mut file = BufWriter::new(file);
+    write!(file, "P6\n{width} {height}\n255\n").map_err(|e| e.to_string())?;
+    for pixel in pixels.chunks_exact(4) {
+        file.write_all(&pixel[..3]).map_err(|e| e.to_string())?;
+    }
+    file.flush().map_err(|e| e.to_string())?;
+    println!(
+        "console={width}x{height} cells={}x{} font={}x{} origin={},{} artifact={path}",
+        layout.columns(),
+        layout.rows(),
+        8 * layout.scale,
+        16 * layout.scale,
+        layout.x,
+        layout.y
+    );
     Ok(())
 }
 

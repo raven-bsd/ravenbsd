@@ -573,6 +573,7 @@ dependencies = [
  "nu-ansi-term",
  "pretty_assertions",
  "radix_trie",
+ "raven-fb",
  "reedline",
  "thiserror 2.0.21",
  "tokio",
@@ -3492,6 +3493,10 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "raven-abi"
+version = "0.1.0"
+
+[[package]]
+name = "raven-fb"
 version = "0.1.0"
 
 [[package]]

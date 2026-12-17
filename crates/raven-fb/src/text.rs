@@ -99,6 +99,8 @@ pub struct TextConsole {
     cursor_drawn: bool,
     autowrap: bool,
     pending_wrap: bool,
+    synchronized: bool,
+    synchronized_bytes: usize,
     state: u8,
     private_mode: bool,
     params: [u16; MAX_PARAMS],
@@ -139,6 +141,8 @@ impl TextConsole {
             cursor_drawn: false,
             autowrap: true,
             pending_wrap: false,
+            synchronized: false,
+            synchronized_bytes: 0,
             state: STATE_GROUND,
             private_mode: false,
             params: [0; MAX_PARAMS],
@@ -175,6 +179,12 @@ impl TextConsole {
         (self.column, self.row)
     }
 
+    /// Whether a completed update may be copied from software storage to scanout.
+    #[must_use]
+    pub const fn presentation_ready(&self) -> bool {
+        !self.synchronized
+    }
+
     /// Active foreground colour.
     #[must_use]
     pub const fn foreground(&self) -> Color {
@@ -207,6 +217,8 @@ impl TextConsole {
         self.cursor_drawn = false;
         self.autowrap = true;
         self.pending_wrap = false;
+        self.synchronized = false;
+        self.synchronized_bytes = 0;
         self.state = STATE_GROUND;
         self.private_mode = false;
         self.saved_valid = false;
@@ -238,6 +250,13 @@ impl TextConsole {
         }
         for &byte in bytes {
             self.feed(screen, byte, &mut dirty);
+            if self.synchronized {
+                self.synchronized_bytes += 1;
+                // A broken writer must not suppress all subsequent console output forever.
+                if self.synchronized_bytes >= 65_536 {
+                    self.synchronized = false;
+                }
+            }
         }
         if self.cursor_visible {
             toggle_cell(screen, self.column, self.row);
@@ -435,6 +454,10 @@ impl TextConsole {
                         match self.param(index) {
                             7 => self.autowrap = enable,
                             25 => self.cursor_visible = enable,
+                            2026 => {
+                                self.synchronized = enable;
+                                self.synchronized_bytes = 0;
+                            }
                             _ => {}
                         }
                     }

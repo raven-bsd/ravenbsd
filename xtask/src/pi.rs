@@ -42,8 +42,9 @@ const FIRMWARE_FILES: [&str; 5] = [
 /// The boot configuration: the K35 contract lines, the real-Pi UART setup from `docs/pi4.md`
 /// (free the PL011 from Bluetooth and pin its 48 MHz clock), and the HDMI1 pixel-to-pixel
 /// display setup. No fixed `hdmi_group`/`hdmi_mode` or framebuffer width/height is forced: the
-/// firmware and the kernel's EDID preferred-timing query select the monitor's native mode, with
-/// 1280x720 as the kernel fallback. `enable_uart` stays on, so the UART boot/login gate is
+/// firmware selects scanout and the kernel queries its configured geometry, with 1280x720 as
+/// the kernel fallback. Console font scaling and safe margins do not change scanout.
+/// `enable_uart` stays on, so the UART boot/login gate is
 /// unchanged and remains the recovery console.
 const CONFIG_TXT: &str = "arm_64bit=1\n\
     kernel=kernel8.img\n\

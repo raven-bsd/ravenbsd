@@ -12,5 +12,8 @@ rust-version.workspace = true
 
 [dependencies]
 
+[dev-dependencies]
+raven-boot-console = { path = "../raven-boot-console" }
+
 [lints]
 workspace = true

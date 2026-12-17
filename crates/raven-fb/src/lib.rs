@@ -22,6 +22,7 @@ extern crate std;
 pub mod font;
 pub mod mailbox;
 pub mod pixel;
+pub mod present;
 pub mod text;
 
 pub use font::{FONT_HEIGHT, FONT_WIDTH, Glyph, glyph};
