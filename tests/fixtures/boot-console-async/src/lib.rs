@@ -154,6 +154,11 @@ mod arch {
         pub mod fb {
             use raven_fb::{PixelFormat, ScreenBuffer, TextConsole};
             use std::sync::{Mutex, OnceLock};
+            pub static COLUMNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            pub fn columns() -> Option<u32> {
+                let columns = COLUMNS.load(std::sync::atomic::Ordering::Acquire);
+                (columns != 0).then_some(columns)
+            }
             pub struct Display {
                 pub stream: Vec<u8>,
                 pub pixels: Vec<u8>,

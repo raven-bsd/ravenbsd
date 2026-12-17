@@ -237,3 +237,57 @@ fn cancelled_raw_writer_releases_admission_and_does_not_poison_handoff() {
     expected.extend_from_slice(separator.as_bytes());
     assert_eq!(fb::display().lock().unwrap().stream, expected);
 }
+
+fn plain(text: &[u8]) -> String {
+    let mut output = String::new();
+    let mut escape = false;
+    for ch in std::str::from_utf8(text).unwrap().chars() {
+        if ch == '\x1b' {
+            escape = true;
+        } else if escape {
+            if ch == 'm' {
+                escape = false;
+            }
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+}
+
+#[test]
+fn actual_hdmi_consumer_uses_detected_columns_without_changing_uart_or_raw_bytes() {
+    fb::COLUMNS.store(108, Ordering::Release);
+    boot_output::configure(false, true);
+    let body = format!("devd: {}", "x".repeat(100));
+    assert!(boot_output::diagnostic(1234, body.as_bytes()));
+    assert!(boot_output::raw(b"raw:\x1b[31munchanged\x1b[0m\n").unwrap());
+    boot_output::start().unwrap();
+    boot_output::finish().unwrap();
+    join_workers();
+    let display = fb::display().lock().unwrap();
+    let hdmi = plain(&display.stream);
+    let uart = plain(&serial::UART.lock().unwrap()).replace('\r', "");
+    let hdmi_lines: Vec<_> = hdmi.lines().collect();
+    let uart_lines: Vec<_> = uart.lines().collect();
+    assert_eq!(
+        hdmi_lines[0].len(),
+        108,
+        "HDMI still wraps at UART's 80 columns"
+    );
+    assert_eq!(hdmi_lines[1].len(), 48);
+    assert_eq!(uart_lines[0].len(), 80);
+    assert_eq!(uart_lines[1].len(), 76);
+    assert_eq!(*hdmi_lines.last().unwrap(), "-".repeat(108));
+    assert_eq!(*uart_lines.last().unwrap(), "-".repeat(80));
+    let raw = b"raw:\x1b[31munchanged\x1b[0m\n";
+    assert!(display.stream.windows(raw.len()).any(|part| part == raw));
+    let uart_raw = b"raw:\x1b[31munchanged\x1b[0m\r\n";
+    assert!(
+        serial::UART
+            .lock()
+            .unwrap()
+            .windows(uart_raw.len())
+            .any(|part| part == uart_raw)
+    );
+}

@@ -126,6 +126,12 @@ pub fn geometry() -> Option<Geometry> {
     })
 }
 
+/// Usable text columns after applying the accepted font scaling and inset margins.
+pub fn columns() -> Option<u32> {
+    let mode = geometry()?;
+    Some(ConsoleLayout::new(mode.width, mode.height)?.columns())
+}
+
 /// Physical display-buffer range handed over by the firmware, once `init` has succeeded.
 ///
 /// The kernel's own page tables must map this range through the HHDM before the first logger

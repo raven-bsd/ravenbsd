@@ -108,9 +108,9 @@ fn render_scaled_artifact(width: u32, height: u32) -> Result<(), String> {
     let mut text = TextConsole::new(&source).map_err(|e| format!("{e:?}"))?;
     let mut dirty = text.clear(&mut source).map_err(|e| format!("{e:?}"))?;
     let mut transcript = String::new();
-    raven_boot_console::heading(&mut transcript, true).map_err(|e| e.to_string())?;
-    let mut boot = raven_boot_console::Console::new();
+    let mut boot = raven_boot_console::Console::with_columns(layout.columns() as usize);
     boot.ascii = true;
+    boot.heading(&mut transcript).map_err(|e| e.to_string())?;
     for (ms, body) in [
         (120, &b"kernel: RavenBSD"[..]),
         (670, &b"consd: ready"[..]),

@@ -34,6 +34,38 @@ fn readable_cells_and_complete_safe_area_at_hd_and_uhd() {
 }
 
 #[test]
+fn boot_enclosure_uses_the_usable_grid_without_extra_autowrap_rows() {
+    for (width, height, columns) in [(1280, 720, 144), (1920, 1080, 108), (3840, 2160, 108)] {
+        let layout = ConsoleLayout::new(width, height).unwrap();
+        assert_eq!(layout.columns(), columns);
+        let mut pixels = vec![0; (layout.width * layout.height * 4) as usize];
+        let mut screen = buffer(&mut pixels, layout.width, layout.height, layout.width * 4);
+        let mut text = TextConsole::new(&screen).unwrap();
+        text.clear(&mut screen).unwrap();
+        let mut console = raven_boot_console::Console::with_columns(columns as usize);
+        console.ascii = true;
+        let mut transcript = std::string::String::new();
+        console.heading(&mut transcript).unwrap();
+        console
+            .diagnostic(
+                &mut transcript,
+                1234,
+                format!("devd: {}", "x".repeat(2 * (columns as usize - 28))).as_bytes(),
+            )
+            .unwrap();
+        console.finish(&mut transcript).unwrap();
+        for byte in transcript.bytes() {
+            text.write(&mut screen, &[byte]).unwrap();
+        }
+        assert_eq!(
+            text.cursor(),
+            (0, 5),
+            "unexpected extra wrap at {width}x{height}"
+        );
+    }
+}
+
+#[test]
 fn pixel_exact_scaling_keeps_borders_padding_and_last_cell_intact() {
     let (width, height, pitch) = (1920, 1080, 1920 * 4 + 64);
     let layout = ConsoleLayout::new(width, height).expect("layout");
@@ -223,7 +255,11 @@ fn cached_present_reads_logical_history_and_writes_only_the_changed_rectangle() 
 
 #[test]
 fn cached_present_matches_direct_scaling_for_all_formats_scales_and_padded_rows() {
-    for format in [PixelFormat::Rgb888, PixelFormat::Rgb565, PixelFormat::Indexed8] {
+    for format in [
+        PixelFormat::Rgb888,
+        PixelFormat::Rgb565,
+        PixelFormat::Indexed8,
+    ] {
         for scale in [1, 2, 4] {
             let layout = ConsoleLayout {
                 width: 24,

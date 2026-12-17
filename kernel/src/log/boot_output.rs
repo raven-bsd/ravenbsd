@@ -14,8 +14,8 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use raven_abi::errno::Errno;
-use raven_boot_console::Console;
 use raven_boot_console::queue::{BootQueue, Kind, MAX_PAYLOAD, Phase, QueueError, Sink, Wake};
+use raven_boot_console::{Console, DEFAULT_COLUMNS};
 
 use crate::arch::aarch64::{fb, serial};
 use crate::sched::{self, wait::WaitQueue};
@@ -218,7 +218,11 @@ fn uart_worker() {
 
 fn worker(sink: Sink, early: bool) {
     let config = CONFIG.load(Ordering::Acquire);
-    let mut console = Console::new();
+    let columns = match sink {
+        Sink::Display => fb::columns().map_or(DEFAULT_COLUMNS, |columns| columns as usize),
+        Sink::Uart => DEFAULT_COLUMNS,
+    };
+    let mut console = Console::with_columns(columns);
     console.debug = config & 1 != 0;
     console.ascii = config & 2 != 0;
     let mut body = [0; MAX_RAW];

@@ -71,6 +71,50 @@ fn long_messages_wrap_without_exceeding_eighty_columns() {
 }
 
 #[test]
+fn detected_width_controls_message_wrap_and_both_enclosure_rules() {
+    for columns in [29, 40, 80, 108, 144] {
+        for ascii in [false, true] {
+            let mut console = Console::with_columns(columns);
+            console.ascii = ascii;
+            let mut output = String::new();
+            console.heading(&mut output).unwrap();
+            let body = std::format!("devd: {}", "x".repeat(240));
+            console
+                .diagnostic(&mut output, 1234, body.as_bytes())
+                .unwrap();
+            console.finish(&mut output).unwrap();
+            let output = plain(&output);
+            let lines: std::vec::Vec<_> = output.lines().collect();
+            let rule = if ascii { "-" } else { "─" }.repeat(columns);
+            assert_eq!(lines[1], rule);
+            assert_eq!(*lines.last().unwrap(), rule);
+            let messages = &lines[2..lines.len() - 1];
+            assert_eq!(messages.len(), 240usize.div_ceil(columns - 28));
+            assert!(messages.iter().all(|line| line.chars().count() <= columns));
+            assert_eq!(messages[0].chars().count(), columns);
+            assert_eq!(
+                messages
+                    .iter()
+                    .flat_map(|line| line.chars())
+                    .filter(|ch| *ch == 'x')
+                    .count(),
+                240
+            );
+        }
+    }
+}
+
+#[test]
+fn unknown_or_unusable_width_retains_the_eighty_column_fallback() {
+    for columns in [0, 1, 28] {
+        let mut console = Console::with_columns(columns);
+        let mut output = String::new();
+        console.finish(&mut output).unwrap();
+        assert_eq!(plain(&output), std::format!("{}\n", "─".repeat(80)));
+    }
+}
+
+#[test]
 fn control_sequences_cannot_escape_the_enclosure() {
     let mut out = String::new();
     Console::new()

@@ -10,9 +10,15 @@ use core::fmt::{self, Write};
 
 pub mod queue;
 
+/// Width used when a sink has not supplied usable terminal geometry.
+pub const DEFAULT_COLUMNS: usize = 80;
+/// Timestamp, component field and separators occupy this many visible columns.
+const PREFIX_COLUMNS: usize = 28;
+
 /// Console presentation state, protected by the caller's console lock.
 pub struct Console {
     booting: bool,
+    columns: usize,
     /// Keep diagnostic output on the console after handoff.
     pub debug: bool,
     /// Use ASCII rules for terminals without UTF-8 support.
@@ -28,11 +34,31 @@ impl Default for Console {
 impl Console {
     /// Start a boot enclosure; the loader emits its heading.
     pub const fn new() -> Self {
+        Self::with_columns(DEFAULT_COLUMNS)
+    }
+
+    /// Use the sink's usable text columns, excluding margins and font scaling.
+    ///
+    /// Unknown widths, or widths that cannot fit the prefix plus one message character,
+    /// retain the 80-column fallback. Like NetBSD wsemul_vt100_init's `type->ncols`,
+    /// this is the display's text geometry, not its physical pixel width.
+    pub const fn with_columns(columns: usize) -> Self {
         Self {
             booting: true,
+            columns: if columns > PREFIX_COLUMNS {
+                columns
+            } else {
+                DEFAULT_COLUMNS
+            },
             debug: false,
             ascii: false,
         }
+    }
+
+    /// Print the title and opening rule at this sink's width.
+    pub fn heading(&self, out: &mut impl Write) -> fmt::Result {
+        out.write_str("\x1b[1;36mR A V E N   B S D\x1b[0m\n")?;
+        rule(out, self.ascii, self.columns)
     }
 
     /// Emit one diagnostic, or leave it exclusively in the retained log.
@@ -59,7 +85,7 @@ impl Console {
             let color = status_color(message);
             // Sanitized bytes are exactly one terminal column each. The retained log is never
             // sanitized or truncated; only its boot presentation is bounded.
-            let mut chunks = message.chunks(52).peekable();
+            let mut chunks = message.chunks(self.columns - PREFIX_COLUMNS).peekable();
             loop {
                 let part = chunks.next().unwrap_or_default();
                 let cs = ms.min(999_990) / 10;
@@ -98,7 +124,7 @@ impl Console {
             return Ok(());
         }
         self.booting = false;
-        rule(out, self.ascii)
+        rule(out, self.ascii, self.columns)
     }
 }
 
@@ -117,13 +143,14 @@ fn status_color(message: &[u8]) -> &'static str {
 
 /// Print the first lines of a boot.
 pub fn heading(out: &mut impl Write, ascii: bool) -> fmt::Result {
-    out.write_str("\x1b[1;36mR A V E N   B S D\x1b[0m\n")?;
-    rule(out, ascii)
+    let mut console = Console::new();
+    console.ascii = ascii;
+    console.heading(out)
 }
 
-fn rule(out: &mut impl Write, ascii: bool) -> fmt::Result {
+fn rule(out: &mut impl Write, ascii: bool, columns: usize) -> fmt::Result {
     out.write_str("\x1b[2m")?;
-    for _ in 0..80 {
+    for _ in 0..columns {
         out.write_str(if ascii { "-" } else { "─" })?;
     }
     out.write_str("\x1b[0m\n")
