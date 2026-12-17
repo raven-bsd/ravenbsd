@@ -7,6 +7,87 @@ use super::*;
 use crate::profiles::{Boot, File, Image, Initfs as InitfsSpec, Profile, Program};
 use raven_initfs::Initfs;
 
+#[test]
+fn pi4_release_stages_hosted_genet_and_its_licenses() {
+    assert_hosted_genet_profile("pi4-release");
+}
+
+#[test]
+fn pi4_rootfs_stages_hosted_genet_and_its_licenses() {
+    assert_hosted_genet_profile("pi4-rootfs");
+}
+
+fn assert_hosted_genet_profile(name: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profile = Profile::load(root, name).unwrap();
+    let driver_table = profile
+        .initfs
+        .files
+        .iter()
+        .find(|file| file.path == "/etc/drivers.toml")
+        .unwrap();
+    let table: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join(&driver_table.src)).unwrap()).unwrap();
+    let driver = table
+        .get("driver")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|driver| driver.get("name").and_then(toml::Value::as_str) == Some("genet"))
+        .unwrap();
+    assert_eq!(driver.get("exec").unwrap().as_str(), Some("/sbin/genet"));
+    let args = driver.get("args").unwrap().as_array().unwrap();
+    for token in [
+        "bar=0",
+        "resources=dma+irq",
+        "dma_size=1048576",
+        "slots=platform",
+        "phy=1",
+        "phy_mode=rgmii-rxid",
+    ] {
+        assert!(
+            args.iter().any(|arg| arg.as_str() == Some(token)),
+            "{token}"
+        );
+    }
+    assert!(!profile.initfs.programs.iter().any(|p| p.package == "genet"));
+    for (name, destination, mode) in [
+        ("bin/rump-host", "/sbin/genet", 0o755),
+        ("NOTICE", "/usr/share/licenses/rump-genet/NOTICE", 0o644),
+        (
+            "SOURCE-LICENSES.txt",
+            "/usr/share/licenses/rump-genet/SOURCE-LICENSES.txt",
+            0o644,
+        ),
+        (
+            "manifest.json",
+            "/usr/share/licenses/rump-genet/manifest.json",
+            0o644,
+        ),
+        (
+            "licenses/BSD-2-Clause.txt",
+            "/usr/share/licenses/rump-genet/licenses/BSD-2-Clause.txt",
+            0o644,
+        ),
+        (
+            "licenses/BSD-3-Clause.txt",
+            "/usr/share/licenses/rump-genet/licenses/BSD-3-Clause.txt",
+            0o644,
+        ),
+    ] {
+        assert!(
+            profile.initfs.files.iter().any(|f| {
+                f.src == format!("build/rump-host-aarch64-genet-dynamic/{name}")
+                    && f.path == destination
+                    && f.mode == mode
+                    && f.generated
+            }),
+            "{name}"
+        );
+    }
+}
+
 fn profile(files: &[(&str, &str)]) -> Profile {
     Profile {
         name: "test".to_string(),

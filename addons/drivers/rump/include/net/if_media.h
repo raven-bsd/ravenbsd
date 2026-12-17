@@ -39,14 +39,4 @@
 #define IFM_MAKEWORD(type, subtype, options, instance) \
 	((type) | (subtype) | (options) | ((instance) << IFM_ISHIFT))
 
-struct ifmediareq {
-	char ifm_name[IFNAMSIZ];
-	int ifm_current;
-	int ifm_mask;
-	int ifm_status;
-	int ifm_active;
-	int ifm_count;
-	int *ifm_ulist;
-};
-
 #endif /* _RUMP_NET_IF_MEDIA_H_ */

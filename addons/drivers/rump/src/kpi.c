@@ -25,15 +25,10 @@
 
 #define RUMP__CURLWP_PRIVATE 1
 #include <rump/rumpuser.h>
+#include <raven_host_syscall.h>
 
 #define RUMP_HOST_MAX_ATTACH 8
 
-#define RAVEN_SYSCALL_MAP 0x40
-#define RAVEN_SYSCALL_DEBUG_WRITE 0x03
-#define RAVEN_SYSCALL_NANOSLEEP 0x05
-#define RAVEN_SYSCALL_DMA_SYNC 0x77
-#define RAVEN_SYSCALL_IRQ_WAIT 0x75
-#define RAVEN_SYSCALL_IRQ_ACK 0x76
 #define RAVEN_SELF_PROC 0
 #define RAVEN_PROT_READ 1
 #define RAVEN_PROT_WRITE 2
@@ -72,47 +67,6 @@ extern struct cfattachinit cfattachinit[];
 /* ---------------------------------------------------------------------- */
 /* Raven syscalls                                                          */
 /* ---------------------------------------------------------------------- */
-
-static long
-raven_syscall1(long nr, long a0)
-{
-	long ret;
-
-	__asm__ __volatile__("syscall"
-	    : "=a"(ret)
-	    : "a"(nr), "D"(a0)
-	    : "rcx", "r11", "memory");
-	return ret;
-}
-
-static long
-raven_syscall2(long nr, long a0, long a1)
-{
-	long ret;
-
-	__asm__ __volatile__("syscall"
-	    : "=a"(ret)
-	    : "a"(nr), "D"(a0), "S"(a1)
-	    : "rcx", "r11", "memory");
-	return ret;
-}
-
-static long
-raven_syscall6(long nr, long a0, long a1, long a2, long a3, long a4,
-    long a5)
-{
-	register long r10 __asm__("r10") = a3;
-	register long r8 __asm__("r8") = a4;
-	register long r9 __asm__("r9") = a5;
-	long ret;
-
-	__asm__ __volatile__("syscall"
-	    : "=a"(ret)
-	    : "a"(nr), "D"(a0), "S"(a1), "d"(a2),
-	      "r"(r10), "r"(r8), "r"(r9)
-	    : "rcx", "r11", "memory");
-	return ret;
-}
 
 void *
 rump_host_map(int handle, bus_size_t length, int write)
@@ -459,7 +413,7 @@ mutex_owned(kmutex_t *mtx)
 int
 mutex_tryenter(kmutex_t *mtx)
 {
-	return rumpuser_mutex_tryenter(mtx->mtx_obj);
+	return rumpuser_mutex_tryenter(mtx->mtx_obj) == 0;
 }
 
 void
@@ -512,8 +466,14 @@ config_cfdriver_lookup(const char *name)
 	struct cfdriver *cd;
 	extern struct cfdriver mainbus_cd, pci_cd, rumpstub_cd, virtio_cd,
 	    vioif_cd;
+#ifdef RUMP_HOST_GENET
+	extern struct cfdriver genet_cd, brgphy_cd;
+#endif
 	struct cfdriver *const drivers[] = {
 		&mainbus_cd, &pci_cd, &rumpstub_cd, &virtio_cd, &vioif_cd,
+#ifdef RUMP_HOST_GENET
+		&genet_cd, &brgphy_cd,
+#endif
 		NULL
 	};
 	int i;
@@ -683,12 +643,44 @@ config_attach(device_t parent, cfdata_t cf, void *aux, cfprint_t print)
 	return dev;
 }
 
+int
+config_stdsubmatch(device_t parent, cfdata_t cf, const int *locs, void *aux)
+{
+	if (locs != NULL && cf->cf_loc != NULL &&
+	    cf->cf_loc[0] != -1 && cf->cf_loc[0] != locs[0])
+		return 0;
+	return config_match(parent, cf, aux);
+}
+
 device_t
-config_found(device_t parent, void *aux, cfprint_t print)
+config_found(device_t parent, void *aux, cfprint_t print,
+    const struct cfargs *args)
 {
 	cfdata_t cf;
 
-	cf = config_search(parent, aux, print);
+	if (args == NULL) {
+		cf = config_search(parent, aux, print);
+	} else {
+		cfdata_t best = NULL;
+		int priority = 0;
+		for (cf = all_cfdata; cf && cf->cf_name; cf++) {
+			if (cf->cf_fstate != FSTATE_NOTFOUND ||
+			    !config_parent_match(parent, cf->cf_pspec))
+				continue;
+			if (args->iattr != NULL &&
+			    (cf->cf_pspec->cfp_iattr == NULL ||
+			    strcmp(args->iattr, cf->cf_pspec->cfp_iattr) != 0))
+				continue;
+			int match = args->submatch ?
+			    args->submatch(parent, cf, args->locators, aux) :
+			    config_match(parent, cf, aux);
+			if (match > priority) {
+				best = cf;
+				priority = match;
+			}
+		}
+		cf = best;
+	}
 	if (cf != NULL)
 		return config_attach(parent, cf, aux, print);
 	if (print != NULL && (*print)(aux, device_xname(parent)) == UNCONF)
@@ -1073,6 +1065,16 @@ rump_host_set_irq_handle(int handle)
 }
 
 int
+rump_host_intr_establish(int (*func)(void *), void *arg)
+{
+	if (host.irq_handle < 0 || func == NULL || host.irq_func != NULL)
+		return EINVAL;
+	host.irq_func = func;
+	host.irq_arg = arg;
+	return 0;
+}
+
+int
 rump_host_intr_wait(int timeout_ns)
 {
 	long delivered;
@@ -1088,9 +1090,9 @@ rump_host_intr_wait(int timeout_ns)
 	}
 	if (delivered == 0)
 		return 0;
-	(void)raven_syscall1(RAVEN_SYSCALL_IRQ_ACK, host.irq_handle);
 	if (host.irq_func != NULL)
 		(void)(*host.irq_func)(host.irq_arg);
+	(void)raven_syscall1(RAVEN_SYSCALL_IRQ_ACK, host.irq_handle);
 	host.irq_count++;
 	return 1;
 }

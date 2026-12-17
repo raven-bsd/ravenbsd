@@ -58,6 +58,39 @@ m_free(struct mbuf *m)
 	return next;
 }
 
+struct mbuf *
+m_getcl(int how, int type, int flags)
+{
+	struct mbuf *m = rump_m_get((flags & M_PKTHDR) != 0, how);
+	if (m != NULL) {
+		m->m_type = type;
+		rump_m_clget(m);
+		if ((m->m_flags & M_EXT) == 0) {
+			m_free(m);
+			return NULL;
+		}
+	}
+	return m;
+}
+
+struct mbuf *
+rump_m_getcl_tx(void)
+{
+	struct mbuf *m = rump_m_get(1, M_NOWAIT);
+	if (m == NULL)
+		return NULL;
+	m->m_ext_buf = rump_dma_tx_cluster_alloc();
+	if (m->m_ext_buf == NULL) {
+		m_free(m);
+		return NULL;
+	}
+	m->m_type = MT_DATA;
+	m->m_ext_size = MCLBYTES;
+	m->m_data = m->m_ext_buf;
+	m->m_flags |= M_EXT | M_EXT_CLUSTER;
+	return m;
+}
+
 void
 m_freem(struct mbuf *m)
 {

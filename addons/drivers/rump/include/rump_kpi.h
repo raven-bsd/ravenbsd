@@ -25,8 +25,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
 
-#include <dev/pci/pcireg.h>
 
 #ifndef PRIuBUSSIZE
 #define PRIuBUSSIZE "zu"
@@ -83,6 +83,10 @@ static __inline uint64_t bswap64(uint64_t v) { return __builtin_bswap64(v); }
 #define __predict_false(x) __builtin_expect(!!(x), 0)
 #endif
 #define __diagused __unused
+#define CTASSERT(expr) _Static_assert((expr), #expr)
+#define EJUSTRETURN (-2)
+#define __SHIFTIN(value, mask) ((value) * ((mask) & (-(mask))))
+#define __SHIFTOUT(value, mask) (((value) & (mask)) / ((mask) & (-(mask))))
 
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -130,6 +134,7 @@ typedef struct device *device_t;
 typedef struct cfdata *cfdata_t;
 typedef struct cfdriver *cfdriver_t;
 typedef struct cfattach *cfattach_t;
+typedef struct pmf_qual pmf_qual_t;
 
 typedef enum devclass {
 	DV_DULL,
@@ -241,6 +246,12 @@ struct device {
 	devclass_t dv_class;
 	device_t dv_child;
 	device_t dv_sibling;
+	bool dv_inactive;
+	bool (*dv_suspend)(device_t, const pmf_qual_t *);
+	bool (*dv_resume)(device_t, const pmf_qual_t *);
+	struct rump_properties *dv_properties;
+	uint8_t dv_mac[6];
+	bool dv_has_mac;
 };
 
 typedef int (*cfprint_t)(void *, const char *);
@@ -256,7 +267,14 @@ typedef int (*cfprint_t)(void *, const char *);
 int config_match(device_t, cfdata_t, void *);
 int config_probe(device_t, cfdata_t, void *);
 cfdata_t config_search(device_t, void *, cfprint_t);
-device_t config_found(device_t, void *, cfprint_t);
+struct cfargs {
+	int (*submatch)(device_t, cfdata_t, const int *, void *);
+	const char *iattr;
+	const int *locators;
+};
+#define CFARGS(...) (&(const struct cfargs){__VA_ARGS__})
+int config_stdsubmatch(device_t, cfdata_t, const int *, void *);
+device_t config_found(device_t, void *, cfprint_t, const struct cfargs *);
 device_t config_attach(device_t, cfdata_t, void *, cfprint_t);
 device_t config_rootfound(const char *, void *);
 int config_detach(device_t, int);
@@ -310,7 +328,7 @@ device_get_softc(device_t dev)
 static __inline void *
 device_private(device_t dev)
 {
-	return dev->dv_private;
+	return dev == NULL ? NULL : dev->dv_private;
 }
 
 static __inline void
@@ -320,6 +338,9 @@ device_set_softc(device_t dev, void *softc)
 }
 
 int device_is_a(device_t, const char *);
+bool device_is_active(device_t);
+bool pmf_device_register(device_t, bool (*)(device_t, const pmf_qual_t *),
+    bool (*)(device_t, const pmf_qual_t *));
 void device_printf(device_t, const char *, ...) __printflike(2, 3);
 void aprint_normal(const char *, ...) __printflike(1, 2);
 void aprint_verbose(const char *, ...) __printflike(1, 2);
@@ -374,6 +395,8 @@ void mutex_enter(kmutex_t *);
 void mutex_exit(kmutex_t *);
 bool mutex_owned(kmutex_t *);
 int mutex_tryenter(kmutex_t *);
+kmutex_t *mutex_obj_alloc(int, int);
+void mutex_obj_free(kmutex_t *);
 #define MUTEX_DEFAULT 0
 #define MUTEX_SPIN 1
 
@@ -394,6 +417,8 @@ void wakeup(void *);
 
 typedef uint64_t bus_addr_t;
 typedef size_t bus_size_t;
+#define BUS_ADDR_LO32(addr) ((uint32_t)(addr))
+#define BUS_ADDR_HI32(addr) ((uint32_t)((uint64_t)(addr) >> 32))
 
 struct bus_space_tag;
 typedef struct bus_space_tag *bus_space_tag_t;
@@ -438,6 +463,8 @@ void bus_space_write_8(bus_space_tag_t, bus_space_handle_t, bus_size_t,
 /* ---------------------------------------------------------------------- */
 /* PCI                                                                     */
 /* ---------------------------------------------------------------------- */
+
+#include <dev/pci/pcireg.h>
 
 typedef uint32_t pcireg_t;
 typedef uint64_t pcitag_t;
@@ -544,6 +571,7 @@ volatile uint8_t *rump_host_config_base(void);
 bus_size_t rump_host_config_size(void);
 void rump_host_set_irq_handle(int handle);
 int rump_host_intr_wait(int timeout_ns);
+int rump_host_intr_establish(int (*)(void *), void *);
 int rump_host_interrupts(void);
 const char *rump_host_device_name(void);
 
@@ -554,6 +582,8 @@ int rump_host_dma_ready(void);
 int rump_host_dma_sync(int handle, uint64_t offset, uint64_t len, int op);
 int rump_dma_in_window(const void *pointer, bus_size_t length, uint64_t *bus);
 void *rump_dma_cluster_alloc(void);
+int rump_dma_reserve_tx(unsigned int);
+void *rump_dma_tx_cluster_alloc(void);
 void rump_dma_cluster_free(void *pointer);
 int rump_bus_dma_selftest(void *tag);
 

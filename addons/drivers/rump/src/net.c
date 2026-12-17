@@ -17,6 +17,8 @@
 #include <net/if_media.h>
 #include <net/bpf.h>
 #include <sys/sockio.h>
+#include <sys/intr.h>
+#include <raven_nic.h>
 
 static struct rump_capture captured;
 static unsigned int bpf_taps;
@@ -43,6 +45,7 @@ rump_host_capture(void)
 void
 if_attach(struct ifnet *ifp)
 {
+	mutex_init(&ifp->if_ioctl_lock, MUTEX_DEFAULT, IPL_NONE);
 	ifp->if_snd.ifq_head = NULL;
 	ifp->if_snd.ifq_tail = NULL;
 	ifp->if_snd.ifq_len = 0;
@@ -54,6 +57,7 @@ if_attach(struct ifnet *ifp)
 void
 ether_ifattach(struct ifnet *ifp, const uint8_t *mac)
 {
+	static const uint8_t broadcast[6] = {255, 255, 255, 255, 255, 255};
 	struct sockaddr_dl *sdl;
 
 	sdl = kmem_zalloc(sizeof(*sdl), KM_SLEEP);
@@ -65,6 +69,7 @@ ether_ifattach(struct ifnet *ifp, const uint8_t *mac)
 	sdl->sdl_alen = ETHER_ADDR_LEN;
 	memcpy(LLADDR(sdl), mac, ETHER_ADDR_LEN);
 	ifp->if_sadl = sdl;
+	ifp->if_broadcastaddr = broadcast;
 	ifp->if_type = IFT_ETHER;
 	ifp->if_addrlen = ETHER_ADDR_LEN;
 	ifp->if_hdrlen = ETHER_HDR_LEN;
@@ -123,7 +128,16 @@ if_link_state_change(struct ifnet *ifp, int state)
 	const char *name = state == LINK_STATE_UP ? "up" :
 	    state == LINK_STATE_DOWN ? "down" : "unknown";
 
+	ifp->if_link_state = state;
 	rump_host_printf("%s: link state %s\n", ifp->if_xname, name);
+}
+
+static void
+deferred_start(void *arg)
+{
+	struct ifnet *ifp = arg;
+	if (ifp->if_start != NULL && (ifp->if_flags & IFF_RUNNING))
+		ifp->if_start(ifp);
 }
 
 void
@@ -137,12 +151,16 @@ if_deferred_start_init(struct ifnet *ifp, void *callback)
 		panic("if_deferred_start_init: queue allocation failed");
 	queue->ifp = ifp;
 	ifp->if_percpuq = queue;
+	ifp->if_deferred_start = softint_establish(SOFTINT_NET,
+	    deferred_start, ifp);
+	if (ifp->if_deferred_start == NULL)
+		panic("if_deferred_start_init: softint allocation failed");
 }
 
 void
 if_schedule_deferred_start(struct ifnet *ifp)
 {
-	(void)ifp;
+	softint_schedule(ifp->if_deferred_start);
 }
 
 int
@@ -183,14 +201,18 @@ ifq_enqueue(struct ifnet *ifp, struct mbuf *m)
 void
 if_input(struct ifnet *ifp, struct mbuf *m)
 {
-	uint8_t frame[64];
+	uint8_t frame[1518];
 	int length;
 
 	length = m_length(m);
 	memset(frame, 0, sizeof(frame));
-	if (length > (int)sizeof(frame))
-		length = (int)sizeof(frame);
+	if (length < ETHER_HDR_LEN || length > (int)sizeof(frame)) {
+		if_statinc(ifp, if_ierrors);
+		m_freem(m);
+		return;
+	}
 	m_copydata(m, 0, length, frame);
+	rump_nic_input(frame, length);
 	captured.valid = 1;
 	captured.length = (size_t)length;
 	if (length >= ETHER_HDR_LEN) {

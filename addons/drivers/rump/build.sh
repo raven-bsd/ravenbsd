@@ -16,10 +16,20 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 
 arch=${RAVEN_QT_ARCH:-x86_64}
-if [ "$arch" != x86_64 ]; then
-    echo "rump-host: x86_64 only" >&2
-    exit 77
-fi
+driver=${RAVEN_RUMP_DRIVER:-vioif}
+dynamic=${RAVEN_RUMP_DYNAMIC:-0}
+case "$dynamic" in
+    0|1) ;;
+    *) echo "rump-host: RAVEN_RUMP_DYNAMIC must be 0 or 1" >&2; exit 2 ;;
+esac
+case "$driver" in
+    vioif|genet) ;;
+    *) echo "rump-host: unsupported driver component: $driver" >&2; exit 2 ;;
+esac
+case "$arch" in
+    x86_64|aarch64) ;;
+    *) echo "rump-host: unsupported architecture: $arch" >&2; exit 2 ;;
+esac
 
 donor=
 for candidate in \
@@ -54,6 +64,9 @@ if ! command -v ld.lld >/dev/null 2>&1; then
 fi
 
 out=$root/build/rump-host
+[ "$arch" = x86_64 ] || out=$root/build/rump-host-$arch
+[ "$driver" = vioif ] || out=$out-$driver
+[ "$dynamic" = 0 ] || out=$out-dynamic
 sysroot=$out/sysroot
 inc=$out/include
 src=$out/src
@@ -61,10 +74,11 @@ obj=$out/obj
 bin=$out/bin/rump-host
 
 echo "rump-host: refreshing libc"
-if [ -s "$root/build/x86_64/libc.a" ] && [ -s "$root/build/x86_64/crt1.o" ]; then
-    echo "rump-host: reusing $root/build/x86_64/libc.a"
+libc_dir=${RAVEN_LIBC_DIR:-$root/build/$arch}
+if [ -s "$libc_dir/libc.a" ] && [ -s "$libc_dir/crt1.o" ]; then
+    echo "rump-host: reusing $libc_dir/libc.a"
 else
-    cargo xtask libc-pack --arch x86_64 --out "$root/build/x86_64" >/dev/null
+    cargo xtask libc-pack --arch "$arch" --out "$libc_dir" >/dev/null
 fi
 
 rm -rf "$out"
@@ -72,12 +86,19 @@ mkdir -p "$sysroot/usr/include" "$sysroot/usr/lib" "$inc" "$src/rumpuser" \
     "$src/drivers" "$obj" "$out/bin" "$out/licenses"
 
 cp -a libc/ravenlibc/include/. "$sysroot/usr/include/"
-cp -a libc/ravenlibc/arch/x86_64/include/. "$sysroot/usr/include/"
+cp -a "libc/ravenlibc/arch/$arch/include/." "$sysroot/usr/include/"
 cp -a libc/ravenlibc/abi/generated/include/. "$sysroot/usr/include/"
-cp "$root/build/x86_64/libc.a" "$root/build/x86_64/crt1.o" \
-    "$root/build/x86_64/crti.o" "$root/build/x86_64/crtn.o" "$sysroot/usr/lib/"
-cp "$(clang --print-resource-dir)/lib/linux/libclang_rt.builtins-x86_64.a" \
-    "$sysroot/usr/lib/libclang_rt.builtins.a"
+cp "$libc_dir/libc.a" "$libc_dir/crt1.o" \
+    "$libc_dir/crti.o" "$libc_dir/crtn.o" "$sysroot/usr/lib/"
+if [ "$dynamic" = 1 ]; then
+    cp "$libc_dir/Scrt1.o" "$libc_dir/libc.so.1" "$sysroot/usr/lib/"
+fi
+builtins=${RAVEN_BUILTINS:-$(clang --print-resource-dir)/lib/linux/libclang_rt.builtins-$arch.a}
+if [ ! -f "$builtins" ]; then
+    echo "rump-host: missing compiler builtins: $builtins (set RAVEN_BUILTINS)" >&2
+    exit 2
+fi
+cp "$builtins" "$sysroot/usr/lib/libclang_rt.builtins.a"
 
 # The NetBSD runtime, taken as-is with its notices.
 for file in rumpuser.c rumpuser_mem.c rumpuser_file.c rumpuser_random.c \
@@ -91,6 +112,10 @@ mv "$inc/rumpuser.h.tmp" "$inc/rump/rumpuser.h"
 
 # The host shim headers and the unmodified PCI/virtio headers.
 cp -a addons/drivers/rump/include/. "$inc/"
+python3 addons/drivers/rump/gen-numbers.py crates/raven-abi/src/syscall.rs \
+    > "$inc/raven_host_numbers.h"
+python3 addons/drivers/rump/gen-wire.py kernel/src/ipc/protocol.rs \
+    > "$inc/raven_host_wire.h"
 mkdir -p "$inc/dev/pci"
 cp "$donor/sys/dev/pci/pcireg.h" "$inc/dev/pci/pcireg.h"
 cp "$donor/sys/dev/pci/pcidevs.h" "$inc/dev/pci/pcidevs.h"
@@ -108,18 +133,33 @@ cp "$root/LICENSE" "$out/licenses/BSD-3-Clause.txt"
 cp addons/drivers/rump/licenses/BSD-2-Clause.txt \
     "$out/licenses/BSD-2-Clause.txt"
 cp addons/drivers/rump/NOTICE "$out/NOTICE"
+if [ "$driver" = genet ]; then
+    python3 addons/drivers/rump/stage-genet.py "$donor" "$out"
+    cat addons/drivers/rump/licenses/GENET-ACKNOWLEDGEMENTS.txt >> "$out/NOTICE"
+fi
 
-target=x86_64-unknown-ravenbsd
+target=$arch-unknown-ravenbsd
 common="--target=$target --sysroot=$sysroot -std=gnu11 -O2 -g \
     -fno-stack-protector -fno-pic -fno-pie -ffunction-sections \
     -fdata-sections -Wno-macro-redefined -I$inc -I$src/rumpuser"
+[ "$dynamic" = 0 ] || common="$common -fPIC"
 rumpcflags="$common -DLIBRUMPUSER=1 -DRUMPUSER_CONFIG=1 -include stdbool.h \
     -include rumpuser_errno.h"
-kerncflags="$common -D_KERNEL=1 -include rump_kpi.h"
-ldflags="--target=$target --sysroot=$sysroot -fuse-ld=lld -nostdlib \
-    -nostartfiles -static -T$root/tests/libc/target/x86_64.ld \
-    -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
-    -Wl,--gc-sections $sysroot/usr/lib/crt1.o $sysroot/usr/lib/crti.o"
+kerncflags="$common -ffreestanding -D_KERNEL=1 -include rump_kpi.h"
+kerncflags="$kerncflags -Werror=implicit-function-declaration -Werror=incompatible-pointer-types"
+[ "$driver" = vioif ] || kerncflags="$kerncflags -DRUMP_HOST_GENET"
+linkscript=$root/tests/libc/target/x86_64.ld
+[ "$arch" = x86_64 ] || linkscript=$root/xtask/brush-aarch64.ld
+ldflags="-static -T$linkscript -z max-page-size=4096 \
+    -z common-page-size=4096 --gc-sections \
+    $sysroot/usr/lib/crt1.o $sysroot/usr/lib/crti.o"
+libc_link=-lc
+if [ "$dynamic" = 1 ]; then
+    ldflags="-pie --dynamic-linker=/libexec/ld-elf.so.1 --image-base=0x400000 \
+        -z max-page-size=4096 -z common-page-size=4096 --gc-sections \
+        $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o"
+    libc_link=-l:libc.so.1
+fi
 
 echo "rump-host: compile NetBSD lib/librumpuser"
 for file in rumpuser rumpuser_mem rumpuser_file rumpuser_random \
@@ -128,7 +168,7 @@ for file in rumpuser rumpuser_mem rumpuser_file rumpuser_random \
 done
 
 echo "rump-host: compile host shim and stub driver"
-for file in kpi bus_dma mbuf net host_services virtio_glue vioif_glue \
+for file in kpi bus_dma mbuf net nic_ring nic callout device_services platform host_services virtio_glue vioif_glue \
     ioconf mainbus pci host; do
     clang $kerncflags -c "addons/drivers/rump/src/$file.c" -o "$obj/$file.o"
 done
@@ -138,15 +178,24 @@ clang $kerncflags -c addons/drivers/rump/drivers/stub_pci.c \
 echo "rump-host: compile NetBSD virtqueue layer and vioif driver"
 clang $kerncflags -c "$src/drivers/virtio.c" -o "$obj/virtio.o"
 clang $kerncflags -c "$src/drivers/if_vioif.c" -o "$obj/if_vioif.o"
+if [ "$driver" = genet ]; then
+    clang $kerncflags -c addons/drivers/rump/src/genet_glue.c -o "$obj/genet_glue.o"
+    for file in "$src"/genet/*.c; do
+        clang $kerncflags -c "$file" -o "$obj/$(basename "$file" .c).o"
+    done
+fi
 
 echo "rump-host: link"
-clang $ldflags "$obj"/*.o -L"$sysroot/usr/lib" -lc \
+ld.lld $ldflags "$obj"/*.o -L"$sysroot/usr/lib" $libc_link \
     -lclang_rt.builtins "$sysroot/usr/lib/crtn.o" -o "$bin"
 
 echo "rump-host: donor revision $(git -C "$(readlink -f "$donor")" rev-parse HEAD 2>/dev/null || true)"
 sha256sum "$bin"
 
 RUMP_HOST_ROOT=$root RUMP_HOST_OUT=$out RUMP_HOST_DONOR=$donor \
+    RUMP_HOST_ARCH=$arch \
+    RUMP_HOST_DRIVER=$driver \
+    RUMP_HOST_DYNAMIC=$dynamic \
     python3 - <<'PY'
 import hashlib
 import json
@@ -178,6 +227,20 @@ def rel(path):
 
 
 inputs = []
+genet_inputs = os.path.join(out, "genet-inputs.json")
+if os.path.exists(genet_inputs):
+    with open(genet_inputs, encoding="utf-8") as handle:
+        for item in json.load(handle):
+            inputs.append(dict(item, kind="donor", source="donor", revision=revision))
+for name in (
+    "addons/drivers/rump/gen-numbers.py",
+    "addons/drivers/rump/include/raven_host_syscall.h",
+    "crates/raven-abi/src/syscall.rs",
+):
+    inputs.append({
+        "kind": "host", "source": "host", "path": name,
+        "sha256": sha256(os.path.join(root, name)), "revision": host_revision,
+    })
 for name in (
     "addons/drivers/rump/include/rump_kpi.h",
     "addons/drivers/rump/include/rumpuser_config.h",
@@ -278,19 +341,54 @@ for name in ("queue.h", "null.h"):
         "sha256": sha256(os.path.join(donor, "sys/sys", name)),
         "revision": revision,
     })
+# Include every host source/header/build recipe, including local dirty inputs.
+known = {item["path"] for item in inputs if item["source"] == "host"}
+for base, dirs, names in os.walk(os.path.join(root, "addons/drivers/rump")):
+    dirs[:] = [name for name in dirs if name != "__pycache__"]
+    for name in sorted(names):
+        path = os.path.join(base, name)
+        relative = rel(path)
+        if relative not in known:
+            inputs.append({"kind": "host", "source": "host", "path": relative,
+                           "sha256": sha256(path), "revision": host_revision})
+for name in ("kernel/src/ipc/protocol.rs", "crates/raven-proto-net/src/ring.rs"):
+    inputs.append({"kind": "host", "source": "host", "path": name,
+                   "sha256": sha256(os.path.join(root, name)), "revision": host_revision})
+for base, _, names in os.walk(os.path.join(out, "sysroot")):
+    for name in sorted(names):
+        path = os.path.join(base, name)
+        inputs.append({"kind": "toolchain", "source": "host", "path": rel(path),
+                       "sha256": sha256(path)})
 inputs.sort(key=lambda item: (item["kind"], item["path"]))
+
+# Ship every donor's complete notice, including the shared runtime and virtio.
+with open(os.path.join(out, "SOURCE-LICENSES.txt"), "wb") as licenses:
+    for item in inputs:
+        if item["source"] == "donor":
+            licenses.write(("\n=== " + item["path"] + " ===\n").encode())
+            with open(os.path.join(donor, item["path"]), "rb") as source:
+                licenses.write(source.read())
 
 files = []
 for name in ("bin/rump-host", "NOTICE", "licenses/BSD-2-Clause.txt",
-             "licenses/BSD-3-Clause.txt"):
+             "licenses/BSD-3-Clause.txt", "SOURCE-LICENSES.txt"):
     path = os.path.join(out, name)
     mode = stat.S_IMODE(os.stat(path).st_mode)
     files.append({"path": name, "mode": "%04o" % mode, "sha256": sha256(path)})
 files.sort(key=lambda item: item["path"])
+for base, _, names in os.walk(os.path.join(out, "licenses", "netbsd")):
+    for name in sorted(names):
+        path = os.path.join(base, name)
+        files.append({"path": os.path.relpath(path, out),
+                      "mode": "%04o" % stat.S_IMODE(os.stat(path).st_mode),
+                      "sha256": sha256(path)})
 
 manifest = {
     "schema": "ravenbsd-host-build/1",
     "package": "rump-host",
+    "arch": os.environ["RUMP_HOST_ARCH"],
+    "driver": os.environ["RUMP_HOST_DRIVER"],
+    "dynamic": os.environ["RUMP_HOST_DYNAMIC"] == "1",
     "host_revision": host_revision,
     "donor": {"project": "netbsd", "revision": revision,
               "path": rel(donor)},

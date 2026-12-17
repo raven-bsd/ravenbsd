@@ -27,6 +27,7 @@
 #define ETHERTYPE_ARP		0x0806
 
 #define ETHERCAP_VLAN_MTU	0x00000001
+#define ETHER_F_ALLMULTI	0x00000001
 
 struct ether_header {
 	uint8_t ether_dhost[ETHER_ADDR_LEN];
@@ -47,6 +48,8 @@ struct ether_multistep {
 struct ethercom {
 	struct ifnet ec_if;
 	u_int ec_capabilities;
+	u_int ec_flags;
+	struct mii_data *ec_mii;
 	struct mowner {
 		const char *mo_name;
 	} ec_rx_mowner;
@@ -66,5 +69,8 @@ void ether_ifattach(struct ifnet *, const uint8_t *);
 int ether_ioctl(struct ifnet *, u_long, void *);
 void ether_set_ifflags_cb(struct ethercom *, int (*)(struct ethercom *));
 const char *ether_sprintf(const uint8_t *);
+bool ether_getaddr(device_t, uint8_t *);
+int ether_mediachange(struct ifnet *);
+void ether_mediastatus(struct ifnet *, struct ifmediareq *);
 
 #endif /* _RUMP_NET_IF_ETHER_H_ */

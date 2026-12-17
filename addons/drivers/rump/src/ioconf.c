@@ -47,6 +47,11 @@ extern struct cfattach pci_ca;
 extern struct cfattach rumpstub_ca;
 extern struct cfattach virtio_ca;
 extern struct cfattach vioif_ca;
+#ifdef RUMP_HOST_GENET
+CFDRIVER_DECL(genet, DV_IFNET, NULL);
+CFDRIVER_DECL(brgphy, DV_DULL, NULL);
+extern struct cfattach genet_ca, brgphy_ca;
+#endif
 
 static struct cfattach *const mainbus_attachments[] = {
 	&mainbus_ca,
@@ -74,6 +79,10 @@ static struct cfattach *const vioif_attachments[] = {
 };
 
 struct cfattachinit cfattachinit[] = {
+#ifdef RUMP_HOST_GENET
+	{ "genet", (struct cfattach *const[]){ &genet_ca, NULL }, NULL },
+	{ "brgphy", (struct cfattach *const[]){ &brgphy_ca, NULL }, NULL },
+#endif
 	{ "mainbus", mainbus_attachments, NULL },
 	{ "pci", pci_attachments, NULL },
 	{ "rumpstub", rumpstub_attachments, NULL },
@@ -107,6 +116,12 @@ static const struct cfparent vioif_at_virtio = {
 };
 
 struct cfdata rump_cfdata[] = {
+#ifdef RUMP_HOST_GENET
+	{ "genet", "genet", 0, FSTATE_NOTFOUND, NULL, 0,
+	  &(const struct cfparent){ "platform", "mainbus", 0 } },
+	{ "brgphy", "brgphy", 0, FSTATE_NOTFOUND, NULL, 0,
+	  &(const struct cfparent){ "mii", "genet", 0 } },
+#endif
 	{ "mainbus", "mainbus", 0, FSTATE_NOTFOUND, NULL, 0, NULL },
 	{ "pci", "pcibus", 0, FSTATE_NOTFOUND, NULL, 0,
 	  &pci_at_mainbus },

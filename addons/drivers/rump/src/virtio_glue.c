@@ -353,7 +353,7 @@ rump_virtio_attach(device_t parent, device_t self, void *aux)
 		return;
 	memset(&va, 0, sizeof(va));
 	va.sc_childdevid = VIRTIO_DEVICE_ID_NETWORK;
-	(void)config_found(self, &va, NULL);
+	(void)config_found(self, &va, NULL, NULL);
 }
 
 CFATTACH_DECL_NEW(virtio, sizeof(struct virtio_softc),

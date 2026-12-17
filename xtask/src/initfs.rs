@@ -406,6 +406,7 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     if !plan.uutils.is_empty() {
         ensure_uutils(root, arch, profile)?;
     }
+    ensure_rump_host(root, arch, profile)?;
     crate::addons::ensure_tls_ca_bundle(root, profile)?;
     ensure_fixtures(root, arch, profile)?;
     crate::release_fixtures::build(root, arch, profile)?;
@@ -417,6 +418,32 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
             .any(|file| file.src.starts_with("build/fixtures/modern-admin/"))
     {
         build::build_dynamic_admin(root, arch)?;
+    }
+    Ok(())
+}
+
+fn ensure_rump_host(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
+    if !profile.initfs.files.iter().any(|file| {
+        file.src
+            .starts_with("build/rump-host-aarch64-genet-dynamic/")
+    }) {
+        return Ok(());
+    }
+    if arch != Arch::Aarch64 {
+        bail!("the hosted GENET profile requires aarch64");
+    }
+    ensure_libc(root, arch, true)?;
+    // Rebuild every time: donor and first-party sources are package inputs.
+    let status = std::process::Command::new("sh")
+        .arg("addons/drivers/rump/build.sh")
+        .env("RAVEN_QT_ARCH", arch.as_str())
+        .env("RAVEN_RUMP_DRIVER", "genet")
+        .env("RAVEN_RUMP_DYNAMIC", "1")
+        .current_dir(root)
+        .status()
+        .context("cannot build hosted GENET")?;
+    if !status.success() {
+        bail!("hosted GENET build failed ({status})");
     }
     Ok(())
 }

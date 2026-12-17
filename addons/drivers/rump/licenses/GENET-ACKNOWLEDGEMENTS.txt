@@ -1,0 +1,8 @@
+This product includes software developed by Bill Paul.
+
+This product includes software developed by Jonathan Stone
+and Jason R. Thorpe for the NetBSD Project.
+
+The complete upstream sources and licence terms accompany this package
+under licenses/netbsd/. Preserve these acknowledgements in advertising
+materials mentioning features or use of the affected BSD-4-Clause software.

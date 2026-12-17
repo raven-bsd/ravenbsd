@@ -13,6 +13,7 @@
 
 #include <rump_kpi.h>
 #include <sys/param.h>
+#include <sys/cpu.h>
 
 extern int ncpu;
 extern int cold;
@@ -28,6 +29,8 @@ int spllower(int);
 int kpreempt_disable_count(void);
 void kpreempt_disable(void);
 void kpreempt_enable(void);
+int kpause(const char *, bool, int, kmutex_t *);
+int copyout(const void *, void *, size_t);
 
 #define PRI_SOFTNET 3
 
@@ -49,7 +52,7 @@ extern struct lwp *curlwp;
 struct sysctllog;
 struct sysctlnode;
 
-int sysctl_createv(struct sysctllog **, int, const struct sysctlnode *,
+int sysctl_createv(struct sysctllog **, int, const struct sysctlnode **,
     const struct sysctlnode **, int, int, const char *, const char *, ...);
 void sysctl_teardown(struct sysctllog **);
 char *snprintb(char *, size_t, const char *, uint64_t);

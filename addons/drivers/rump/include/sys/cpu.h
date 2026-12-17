@@ -18,7 +18,7 @@
 static __inline int
 kpreempt_disabled(void)
 {
-	return 0;
+	return 1; /* Host callbacks are serialized and never preempt one another. */
 }
 
 #endif /* _RUMP_SYS_CPU_H_ */

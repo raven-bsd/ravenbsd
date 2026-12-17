@@ -44,26 +44,27 @@ static struct {
 	uint64_t bus;
 	struct dma_block blocks[RUMP_DMA_MAX_BLOCKS];
 	int nblocks;
-	uint8_t cluster_used[RUMP_DMA_MAX_BLOCKS];
+	uint8_t *cluster_used;
 	int clusters;
 } window;
 
 void
 rump_host_dma_configure(int handle, void *va, bus_size_t size, uint64_t bus)
 {
-	int i;
-
+	KASSERT(size != 0 && size <= 16 * 1024 * 1024);
+	KASSERT(size % MCLBYTES == 0);
+	KASSERT(bus <= UINT64_MAX - size);
+	KASSERT(!window.configured);
+	window.clusters = (int)(size / MCLBYTES);
+	window.cluster_used = kmem_zalloc(window.clusters, KM_SLEEP);
+	if (window.cluster_used == NULL)
+		panic("DMA cluster bookkeeping allocation failed");
 	window.configured = 1;
 	window.handle = handle;
 	window.va = va;
 	window.size = size;
 	window.bus = bus;
 	window.nblocks = 0;
-	for (i = 0; i < RUMP_DMA_MAX_BLOCKS; i++)
-		window.cluster_used[i] = 0;
-	window.clusters = (int)(size / MCLBYTES);
-	if (window.clusters > RUMP_DMA_MAX_BLOCKS)
-		window.clusters = RUMP_DMA_MAX_BLOCKS;
 }
 
 int
@@ -81,7 +82,7 @@ cluster_floor(void)
 {
 	int i;
 
-	for (i = 0; i < window.clusters; i++) {
+	for (i = window.clusters - 1; i >= 0; i--) {
 		if (window.cluster_used[i] != 0)
 			return window.size - (bus_size_t)(i + 1) * MCLBYTES;
 	}
@@ -133,6 +134,40 @@ rump_dma_cluster_alloc(void)
 	return NULL;
 }
 
+int
+rump_dma_reserve_tx(unsigned int count)
+{
+	unsigned int free_count = 0;
+	bus_size_t ceiling = mem_ceiling();
+	for (int i = 0; i < window.clusters; i++)
+		if (!window.cluster_used[i] &&
+		    window.size - (bus_size_t)(i + 1) * MCLBYTES >= ceiling)
+			free_count++;
+	if (free_count < count)
+		return ENOMEM;
+	for (int i = 0; i < window.clusters && count; i++) {
+		if (!window.cluster_used[i] &&
+		    window.size - (bus_size_t)(i + 1) * MCLBYTES >= ceiling) {
+			window.cluster_used[i] = 2; /* reserved, available to TX */
+			count--;
+		}
+	}
+	return 0;
+}
+
+void *
+rump_dma_tx_cluster_alloc(void)
+{
+	for (int i = 0; i < window.clusters; i++) {
+		if (window.cluster_used[i] == 2) {
+			window.cluster_used[i] = 3; /* reserved, in flight */
+			return (uint8_t *)window.va + window.size -
+			    (bus_size_t)(i + 1) * MCLBYTES;
+		}
+	}
+	return NULL;
+}
+
 void
 rump_dma_cluster_free(void *pointer)
 {
@@ -148,7 +183,7 @@ rump_dma_cluster_free(void *pointer)
 		return;
 	index = (int)((window.size - offset) / MCLBYTES) - 1;
 	if (index >= 0 && index < window.clusters)
-		window.cluster_used[index] = 0;
+		window.cluster_used[index] = window.cluster_used[index] == 3 ? 2 : 0;
 }
 
 int

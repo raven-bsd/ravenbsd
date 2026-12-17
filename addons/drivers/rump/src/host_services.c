@@ -331,13 +331,15 @@ kpreempt_enable(void)
 
 int
 sysctl_createv(struct sysctllog **log, int flags,
-    const struct sysctlnode *parent, const struct sysctlnode **node, int flags2,
+    const struct sysctlnode **parent, const struct sysctlnode **node, int flags2,
     int type, const char *name, const char *description, ...)
 {
 	(void)log;
 	(void)flags;
 	(void)parent;
 	(void)node;
+	if (node != NULL)
+		*node = NULL;
 	(void)flags2;
 	(void)type;
 	(void)name;

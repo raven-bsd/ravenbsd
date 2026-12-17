@@ -18,6 +18,11 @@
 #include <dev/pci/pcivar.h>
 
 #include <rump/rumpuser.h>
+#include <raven_host_syscall.h>
+#include <raven_nic.h>
+#ifdef RUMP_HOST_GENET
+#include <raven_platform.h>
+#endif
 
 #define RUMP_HOST_BAR_HANDLE 3
 #define RUMP_HOST_CONFIG_HANDLE 4
@@ -25,26 +30,12 @@
 #define RUMP_HOST_IRQ_HANDLE_NO_DMA 5
 #define RUMP_HOST_IRQ_HANDLE_DMA 6
 
-#define RAVEN_SYSCALL_DMA_INFO 0x73
-
 struct raven_dma_info {
 	uint64_t bus_addr;
 	uint64_t len;
 	uint32_t flags;
 	uint32_t pad;
 };
-
-static long
-raven_syscall2(long nr, long a0, long a1)
-{
-	long ret;
-
-	__asm__ __volatile__("syscall"
-	    : "=a"(ret)
-	    : "a"(nr), "D"(a0), "S"(a1)
-	    : "rcx", "r11", "memory");
-	return ret;
-}
 
 #define RUMP_HOST_CONFIG_SIZE 4096
 #define RUMP_HOST_CONF_PATH "/etc/rump-host.conf"
@@ -128,6 +119,9 @@ host_fill_attach_args(struct pci_attach_args *pa, unsigned int bus,
 int
 main(int argc, char **argv)
 {
+#ifdef RUMP_HOST_GENET
+	return rump_genet_main(argc, argv);
+#else
 	const char *device_text = host_argument(argc, argv, "device=");
 	const char *bar_text = host_argument(argc, argv, "bar_size=");
 	const char *bar_index_text = host_argument(argc, argv, "bar=");
@@ -243,7 +237,7 @@ main(int argc, char **argv)
 	pba.pba_pc = &rump_host_pc;
 	pba.pba_bus = (int)bus;
 	pba.pba_sub = (int)bus;
-	pci = config_found(mainbus, &pba, NULL);
+	pci = config_found(mainbus, &pba, NULL, NULL);
 	if (pci == NULL) {
 		rump_host_printf("rump-host: pci bus did not attach\n");
 		return 1;
@@ -254,13 +248,16 @@ main(int argc, char **argv)
 	pa.pa_dmat64 = dma_tag;
 	rump_host_printf("rump-host: pci id=0x%08x class=0x%08x\n", pa.pa_id,
 	    pa.pa_class);
-	attached = config_found(pci, &pa, NULL);
+	attached = config_found(pci, &pa, NULL, NULL);
 	if (attached == NULL) {
 		rump_host_printf("rump-host: driver did not attach\n");
 		return 1;
 	}
 	if (vioif_mode)
 		return rump_vioif_prove();
+	if (host_argument(argc, argv, "serve") != NULL && dma != NULL)
+		return rump_nic_serve(dma_tag, RUMP_HOST_DMA_HANDLE,
+		    dma_info.len, irq_handle, host_argument(argc, argv, "test=1") != NULL);
 	if (rump_host_interrupts() != 1) {
 		rump_host_printf("rump-host: interrupt count=%d\n",
 		    rump_host_interrupts());
@@ -268,4 +265,5 @@ main(int argc, char **argv)
 	}
 	rump_host_printf("rump-host: pass\n");
 	return 0;
+#endif
 }

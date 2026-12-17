@@ -18,5 +18,11 @@ typedef int modcmd_t;
 #define MODULE_CMD_FINI		1
 
 #define MODULE(class, name, deps)
+static inline int module_autoload(const char *name, int class)
+{
+	(void)name;
+	(void)class;
+	return ENOENT;
+}
 
 #endif /* _RUMP_SYS_MODULE_H_ */

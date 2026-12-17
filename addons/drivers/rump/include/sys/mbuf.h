@@ -74,6 +74,8 @@ struct mbuf {
 #define m_ext_size	m_ext.ext_size
 
 struct mbuf *rump_m_get(int pkthdr, int how);
+struct mbuf *m_getcl(int, int, int);
+struct mbuf *rump_m_getcl_tx(void);
 void rump_m_clget(struct mbuf *m);
 struct mbuf *m_free(struct mbuf *);
 void m_freem(struct mbuf *);

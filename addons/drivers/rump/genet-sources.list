@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+# Paths relative to the pinned NetBSD checkout. Copied verbatim at build time.
+sys/dev/ic/bcmgenet.c
+sys/dev/ic/bcmgenetreg.h
+sys/dev/ic/bcmgenetvar.h
+sys/dev/dev_verbose.h
+sys/dev/mii/mii.c
+sys/dev/mii/mii_physubr.c
+sys/dev/mii/mii_ethersubr.c
+sys/dev/mii/brgphy.c
+sys/dev/mii/mii.h
+sys/dev/mii/miivar.h
+sys/dev/mii/mii_verbose.h
+sys/dev/mii/miidevs.h
+sys/dev/mii/brgphyreg.h
+sys/dev/pci/if_bgereg.h
+sys/dev/pci/if_bnxreg.h
+sys/net/if_media.c
+sys/net/if_media.h
+sys/net/if_types.h
