@@ -70,9 +70,6 @@ pub fn attach(
     static_config: Option<StaticConfig>,
     filter: Option<FilterPolicy>,
     tx_debug: bool,
-    reported_rx: bool,
-    reported_tx: bool,
-    reported_tx_error: bool,
 ) -> Result<NicConfig, String> {
     let (device, config) = NicDevice::open(mode, static_config.as_ref(), tx_debug)?;
     netd.attach_nic_with_filter(device, config, now_ms, filter);
@@ -92,6 +89,9 @@ struct NicDevice {
     tx_inflight: VecDeque<usize>,
     tx_cons_seen: u32,
     tx_debug: bool,
+    reported_rx: bool,
+    reported_tx: bool,
+    reported_tx_error: bool,
     mac: [u8; 6],
     mtu: u16,
 }
