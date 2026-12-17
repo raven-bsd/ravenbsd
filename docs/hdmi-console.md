@@ -12,11 +12,13 @@ monitor result.
 
 The owner requires a monitor plugged into the Pi 4 to show boot/login text. HDMI1/FB1 deliver:
 
-* a deterministic firmware display buffer in `config.txt`;
-* `crates/raven-fb`, a host-tested mailbox property codec, pixel formats, 8x16 text blitter,
-  scrolling and cursor;
-* a Pi 4 kernel early console that asks the firmware for the display buffer, mirrors every kernel
-  log line to it and keeps the UART output unconditional;
+* a deterministic 32 bpp firmware display buffer in `config.txt`, with the display mode left
+  to the monitor's EDID preferred timing rather than a fixed 720p/1024x768 mode;
+* `crates/raven-fb`, a host-tested mailbox property codec (display allocation and EDID preferred
+  detailed timing), pixel formats including ANSI 256-colour and truecolour SGR, a crisp 1-bit
+  8x16 text blitter, scrolling and a visible full-height caret/underline cursor;
+* a Pi 4 kernel early console that queries the firmware for the EDID preferred timing and display
+  buffer, mirrors every kernel log line to it and keeps the UART output unconditional;
 * FB1's `DEBUG_WRITE` mirror: the consd UART sink used by getty/login also calls
   `arch::aarch64::serial::write_bytes`, which mirrors the same bytes to the HDMI text console
   before the unconditional UART write. This is the login-output path; no second console sink is
@@ -34,26 +36,27 @@ E-Ink keeps its `Canvas` terminology in `raven-eink`. The HDMI path uses **displ
 
 ## 2. `config.txt`
 
-`xtask/src/pi.rs` writes the boot partition configuration. HDMI1 adds the firmware's own
-`framebuffer_*` configuration keys (the firmware spelling; kept as data-sheet names):
+`xtask/src/pi.rs` writes the boot partition configuration. HDMI1 keeps only the firmware buffer
+depth/alpha and connector defaults and lets the monitor's EDID preferred timing choose the native
+pixel mode:
 
 ```
-framebuffer_width=1024
-framebuffer_height=768
 framebuffer_depth=32
 framebuffer_ignore_alpha=1
 hdmi_force_hotplug=1
-hdmi_group=2
-hdmi_mode=16
 disable_overscan=1
 ```
 
-`hdmi_group=2`, `hdmi_mode=16` is the DMT 1024x768 60 Hz mode, so the firmware mode and the
-display property request agree. `hdmi_force_hotplug=1` keeps the mode when no monitor is sensed at
-power-on. The existing `enable_uart=1`, `uart_2ndstage=1`, `dtoverlay=disable-bt`,
-`init_uart_clock=48000000` and `core_freq=250` lines are unchanged: UART remains the primary boot
-and recovery console. `hdmi_safe=1` is deliberately not used because it forces 640x480 and would
-contradict the fixed display request.
+There is deliberately no fixed `framebuffer_width`, `framebuffer_height`, `hdmi_group` or
+`hdmi_mode`: forcing a mode such as 1280x720 makes the monitor scale the framebuffer to its
+native panel resolution, which blurs the 1-bit 8x16 glyphs. The firmware selects the EDID
+preferred mode; the kernel queries the same preferred detailed timing through the mailbox and
+requests its framebuffer at that native geometry. If EDID is unavailable or has no detailed
+timing, the kernel falls back to 1280x720x32. `hdmi_force_hotplug=1` keeps the HDMI pipeline
+enabled when no monitor is sensed at power-on. The existing `enable_uart=1`, `uart_2ndstage=1`,
+`dtoverlay=disable-bt`, `init_uart_clock=48000000` and `core_freq=250` lines are unchanged: UART
+remains the primary boot and recovery console. `hdmi_safe=1` is deliberately not used because it
+forces 640x480.
 
 ## 3. Mailbox property flow
 
@@ -71,7 +74,18 @@ tag      tag id, value-buffer bytes, request bytes, values/padding
 end      0
 ```
 
-HDMI1 sends one message with this fixed order:
+HDMI1 first sends a 160-byte property message requesting EDID block 0. The tag payload is 136
+bytes: block number, firmware status and the 128-byte EDID base block. The kernel validates the
+EDID signature and checksum, skips monitor descriptors (zero pixel clock), and reads the first
+detailed timing descriptor's active width as `data[56] | (data[58] & 0xf0) << 4` and active
+height as `data[57] | (data[59] & 0xf0) << 4`. The resulting `(width, height)` becomes the
+display request geometry; a missing/malformed EDID or a timing-less EDID falls back to 1280x720.
+
+| Tag | Id | Request | Response |
+|---|---|---|---|
+| `GET_EDID_BLOCK` | `0x00030020` | block number 0, 136-byte payload | block/status plus 128 EDID bytes |
+
+It then reuses the same property buffer for the display allocation message with this fixed order:
 
 | Tag | Id | Request | Response |
 |---|---|---|---|
@@ -86,7 +100,8 @@ The firmware clears the header code to `0x8000_0000` and sets bit 31 of each tag
 A tag without bit 31 is a rejected tag; a malformed/duplicate/missing tag is rejected as a whole.
 `ALLOCATE_BUFFER` is the allocation form used here; it is the same property that older
 documentation calls `GET_FRAMEBUFFER`. The decoder also validates that `pitch * height` fits the
-returned allocation.
+returned allocation. The successful `fb:` log line includes `mode=edid` or `mode=fallback` so
+the selected geometry source is visible on UART.
 
 ## 4. Address mapping and cache/barrier rules
 
@@ -119,6 +134,7 @@ skipped.
 |---|---|
 | Missing mailbox response / timeout | `fb: mailbox timeout; UART only`, no panic |
 | Non-success or malformed property response | `fb: response rejected: ...`, no panic |
+| EDID missing, malformed or without detailed timing | `fb: EDID preferred timing unavailable: ...; using fallback mode`, then 1280x720 `mode=fallback` |
 | Unsupported depth | `fb: depth <n> unsupported`, no panic |
 | Buffer outside the HHDM RAM window | `fb: display buffer outside the mapped RAM window`, no panic |
 | Allocation smaller than pitch × height | `fb: response rejected: AllocationTooSmall`, no panic |
@@ -129,16 +145,16 @@ never a boot dependency.
 
 ## 6. Host evidence
 
-`cargo nextest run -p raven-fb` (21 tests):
+`cargo nextest run -p raven-fb` (33 tests):
 
 | Area | Assertions |
 |---|---|
-| mailbox encode | exact 120-byte sequence, tag ids, lengths, terminator |
-| mailbox decode | successful response, firmware error, missing response bit, missing tag, short allocation |
+| mailbox encode | exact 120-byte display sequence, tag ids, lengths, terminator; 160-byte EDID request with 136-byte payload |
+| mailbox decode | successful response, firmware error, missing response bit, missing tag, short allocation; EDID preferred timing, descriptor skip, high-nibble dimensions, bad checksum/status/no timing |
 | request validation | short buffer, unsupported depth |
-| pixels | depth→format, bytes per pixel, black/white per depth |
+| pixels | depth→format, bytes per pixel, black/white per depth, xterm 256-colour expansion, truecolour channels |
 | font | all printable ASCII cells, known glyph, `?` replacement |
-| text | clear, glyph, newline, scroll, wrap, backspace, 16/8-bit white, short screen |
+| text | clear, glyph, newline, scroll, wrap, backspace, extended SGR foreground/background pixel values, visible caret/underline cursor movement, 16/8-bit white, short screen |
 
 The Pi 4 kernel (`RAVEN_PI4=1 cargo check -p raven-kernel --target
 aarch64-unknown-none-softfloat`) compiles the shared crate sources through `#[path]`, so the kernel
@@ -151,8 +167,11 @@ has no new Cargo dependency and the host tests exercise the same files.
 2. Boot with an HDMI monitor attached and capture the UART transcript. Expect the usual
    `RavenBSD kernel`, `platform:`, `mem:` and login lines on UART.
 3. Expect the same kernel lines on the monitor after a short firmware hand-off, starting with the
-   `fb: 1024x768x32 pitch=...` line. Capture the monitor with a photo/video and record the panel
-   model, native resolution and cable.
+   `fb: <native-width>x<native-height>x32 pitch=... mode=edid` line (or `mode=fallback` with a
+   `fb: EDID preferred timing unavailable: ...` line if the monitor/EDID did not respond).
+   Capture the monitor with a photo/video and record the panel model, native resolution and cable.
+   On a native-mode panel the 1-bit 8x16 glyphs should be pixel-sharp, `dtrace --help`/shell
+   colours should match UART, and the login prompt should show the full-height cursor caret.
 4. Boot once without a monitor and once with a monitor hot-plugged after power-on; UART must be
    byte-identical in both cases and the boot/login gate must not regress.
 5. FB1's kernel `DEBUG_WRITE` mirror carries `login:`/getty output to HDMI; the real
@@ -180,8 +199,9 @@ donors; no CDDL/GPL code was read or copied. Donor revision: NetBSD
   screen through the target probe's serial mirror (marked `hdmi-console: styled screen`) and the
   host PPM; the live init's concise boot report remains in the same transcript and is not an
   HDMI-console gap.
-* Real-panel mode/timing evidence if the monitor rejects DMT 1024x768 60 Hz; the fallback is a
-  different fixed `hdmi_mode`.
+* Real-panel native-mode/EDID evidence: the kernel uses the EDID preferred detailed timing and
+  falls back to 1280x720 only when EDID is unavailable. A monitor whose EDID preferred timing is
+  rejected by the firmware would still need a board record; no fixed `hdmi_mode` is forced.
 * A real monitor photo, USB-keyboard login and panel/cable record belong to UI1; the K386 qtest
   never substitutes for them.
 
@@ -207,9 +227,9 @@ What the case proves:
 
 | Claim | Artifact |
 |---|---|
-| Firmware mode is 1024x768x32, from the actual `xtask/src/pi.rs` `CONFIG_TXT` literal | `build/fixtures/hdmi-console/config.txt`, `host.log` |
-| `raven-fb` renders the exact 8x16 glyph, scrolls and keeps the cursor | target `hdmi-console: blit/scroll ok`; host `build/qtest/hdmi-console.ppm` |
-| Malformed/failed mailbox replies return errors; the kernel's `fb.rs` failure paths stay `UART only` and contain no panic/unwrap | target `hdmi-console: mailbox fallback ok`; host `host.log` source checks |
+| Firmware config leaves mode to EDID preferred timing and keeps 32 bpp/ignore-alpha/hotplug/overscan, from the actual `xtask/src/pi.rs` `CONFIG_TXT` literal | `build/fixtures/hdmi-console/config.txt`, `host.log` |
+| `raven-fb` renders the exact 8x16 glyph, scrolls and keeps the visible cursor | target `hdmi-console: blit/scroll ok`; host `build/qtest/hdmi-console.ppm` |
+| Mailbox/EDID encode/decode return errors or preferred timing as specified; the kernel's `fb.rs` failure paths stay `UART only` and contain no panic/unwrap | target `hdmi-console: mailbox fallback ok`, `hdmi-console: edid ok`; host `host.log` source checks |
 | The styled screen (title, 80-column rules, timed rows, `Welcome`) is on the serial stream the Pi 4 kernel mirrors | target `hdmi-console: styled screen` block in `build/qtest/hdmi-console.log` |
 | Boot banner and the real `login:` prompt are on the same stream | `build/qtest/hdmi-console.log`, `hdmi-console.json` |
 | Login `root`/`raven`, shell prompt, one command and clean `init exited (0)` | same serial log |
@@ -217,8 +237,9 @@ What the case proves:
 The QEMU `virt` harness has no Pi 4 firmware mailbox and no panel, so there is no hardware
 framebuffer capture. The honest chain is: the serial log is the byte stream that
 `arch::aarch64::serial::{write_str,write_bytes}` mirrors to `fb::write_text` on a Pi 4 build;
-the target probe prints the styled screen and runs the same `raven-fb` blitter in the guest; and
-the host check renders that screen into `build/qtest/hdmi-console.ppm` at 1024x768x32. The
+the target probe prints the styled screen and runs the same `raven-fb` blitter and EDID parsing in
+the guest; and the host check renders that screen into `build/qtest/hdmi-console.ppm` at the
+1280x720x32 fallback geometry. The
 `hdmi-console: styled screen` marker separates the probe's lines from the init's concise boot
 report; the real getty owns `login:`. The PPM is a synthetic blitter render, not a photo of a
 monitor. A real monitor and USB keyboard login remain UI1 board evidence, and no

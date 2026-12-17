@@ -3,10 +3,12 @@
 
 //! Raspberry Pi 4 HDMI display-console early glue.
 //!
-//! The boot path asks the VideoCore firmware for a linear 1024x768x32 display buffer over mailbox
-//! channel 8, maps it through the existing HHDM, and mirrors every kernel log line to it. The
-//! UART remains the primary/recovery console: a missing mailbox, a malformed property response or
-//! an unmapped buffer logs one fallback line and leaves serial output untouched.
+//! The boot path asks the VideoCore firmware for the monitor's preferred EDID detailed timing,
+//! then for a linear display buffer at that native pixel geometry over mailbox channel 8. If the
+//! EDID query or preferred timing is unavailable it falls back to 1280x720. The buffer is mapped
+//! through the existing HHDM, and every kernel log line is mirrored to it. The UART remains the
+//! primary/recovery console: a missing mailbox, a malformed property response or an unmapped
+//! buffer logs one fallback line and leaves serial output untouched.
 //!
 //! The message buffer and the display buffer are normal cacheable SDRAM. The CPU owns the buffer
 //! before the mailbox write and the firmware owns the display buffer after it is handed over, so
@@ -115,7 +117,9 @@ pub fn set_kernel_offset(offset: u64) {
 
 /// Query the firmware display buffer and start mirroring kernel log output to it.
 ///
-/// A failure is logged once and leaves the UART-only path in place.
+/// The monitor's EDID preferred timing selects the native display geometry; an unavailable EDID
+/// falls back to the [`DisplayRequest::default`] 1280x720 mode. A mailbox or buffer failure is
+/// logged once and leaves the UART-only path in place.
 pub fn init() {
     if ACTIVE.load(Ordering::Acquire) {
         return;
@@ -125,42 +129,39 @@ pub fn init() {
         crate::kprintln!("fb: no Pi 4 kernel offset; UART only");
         return;
     }
-    let request = DisplayRequest::default();
-    // SAFETY: boot calls `init` once, before any other display-buffer user; the buffer is owned
-    // here.
-    let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
-    let length = match mailbox::encode_request(buffer, &request) {
-        Ok(length) => length,
-        Err(error) => {
-            crate::kprintln!("fb: encode failed: {error:?}");
+    let preferred = match query_edid(offset) {
+        Ok(mode) => mode,
+        Err(message) => {
+            crate::kprintln!("{message}");
             return;
         }
     };
-    let Some(buffer_phys) = (buffer.as_ptr() as u64).checked_sub(offset) else {
-        crate::kprintln!("fb: property buffer has no physical address");
-        return;
+    let mut request = DisplayRequest::default();
+    let mode_source = if let Some((width, height)) = preferred {
+        request.width = width;
+        request.height = height;
+        "edid"
+    } else {
+        "fallback"
     };
-    let Ok(buffer_phys) = u32::try_from(buffer_phys) else {
-        crate::kprintln!("fb: property buffer outside SDRAM");
-        return;
+    let length = {
+        // SAFETY: boot calls `init` once, before any other display-buffer user; the buffer is
+        // owned here and reused for the display allocation request.
+        let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
+        match mailbox::encode_request(buffer, &request) {
+            Ok(length) => length,
+            Err(error) => {
+                crate::kprintln!("fb: encode failed: {error:?}");
+                return;
+            }
+        }
     };
-    if buffer_phys == 0 {
-        crate::kprintln!("fb: property buffer has no physical address");
+    if let Err(message) = send_mailbox(offset, length) {
+        crate::kprintln!("{message}");
         return;
     }
-    // The firmware reads the property buffer through the VideoCore legacy master view, so the
-    // address written on channel 8 is the bus alias, not the ARM physical address.
-    let Some(buffer_bus) = mailbox::armc_to_vcbus(buffer_phys) else {
-        crate::kprintln!("fb: property buffer outside SDRAM");
-        return;
-    };
-    clean_dcache(buffer.as_ptr() as usize, length);
-    if !mailbox_call(buffer_bus) {
-        crate::kprintln!("fb: mailbox timeout; UART only");
-        return;
-    }
-    invalidate_dcache(buffer.as_ptr() as usize, length);
-
+    // SAFETY: the mailbox response is now invalidated and `init` owns the property buffer.
+    let buffer = unsafe { &(*BUFFER.0.get()).0 };
     let Some(response) = buffer.get(..length) else {
         crate::kprintln!("fb: property length out of range");
         return;
@@ -230,14 +231,76 @@ pub fn init() {
     }
     ACTIVE.store(true, Ordering::Release);
     crate::kprintln!(
-        "fb: {}x{}x{} pitch={} base=0x{:x} bus=0x{:x}",
+        "fb: {}x{}x{} pitch={} base=0x{:x} bus=0x{:x} mode={}",
         info.width,
         info.height,
         info.depth,
         info.pitch,
         physical,
-        info.address
+        info.address,
+        mode_source
     );
+}
+
+/// Ask the firmware for the first EDID block and return its preferred detailed timing.
+///
+/// A malformed or timing-less EDID is not fatal: it returns `Ok(None)` so the caller can fall
+/// back to 1280x720. Mailbox transport failures return `Err` because the same interface is needed
+/// for the display allocation.
+fn query_edid(offset: u64) -> Result<Option<(u32, u32)>, &'static str> {
+    let length = {
+        // SAFETY: boot calls `init` once before any other display-buffer user.
+        let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
+        match mailbox::encode_edid_request(buffer, 0) {
+            Ok(length) => length,
+            Err(error) => {
+                crate::kprintln!("fb: EDID encode failed: {error:?}; using fallback mode");
+                return Ok(None);
+            }
+        }
+    };
+    send_mailbox(offset, length)?;
+    // SAFETY: `send_mailbox` invalidated the property buffer after the firmware response.
+    let buffer = unsafe { &(*BUFFER.0.get()).0 };
+    let Some(response) = buffer.get(..length) else {
+        crate::kprintln!("fb: EDID property length out of range; using fallback mode");
+        return Ok(None);
+    };
+    match mailbox::decode_edid_response(response) {
+        Ok(mode) => Ok(Some(mode)),
+        Err(error) => {
+            crate::kprintln!(
+                "fb: EDID preferred timing unavailable: {error:?}; using fallback mode"
+            );
+            Ok(None)
+        }
+    }
+}
+
+/// Hand the encoded property buffer at `length` bytes to mailbox channel 8.
+fn send_mailbox(offset: u64, length: usize) -> Result<(), &'static str> {
+    // SAFETY: the property buffer is owned by the single-threaded boot init path.
+    let buffer = unsafe { &mut (*BUFFER.0.get()).0 };
+    let Some(buffer_phys) = (buffer.as_ptr() as u64).checked_sub(offset) else {
+        return Err("fb: property buffer has no physical address");
+    };
+    let Ok(buffer_phys) = u32::try_from(buffer_phys) else {
+        return Err("fb: property buffer outside SDRAM");
+    };
+    if buffer_phys == 0 {
+        return Err("fb: property buffer has no physical address");
+    }
+    // The firmware reads the property buffer through the VideoCore legacy master view, so the
+    // address written on channel 8 is the bus alias, not the ARM physical address.
+    let Some(buffer_bus) = mailbox::armc_to_vcbus(buffer_phys) else {
+        return Err("fb: property buffer outside SDRAM");
+    };
+    clean_dcache(buffer.as_ptr() as usize, length);
+    if !mailbox_call(buffer_bus) {
+        return Err("fb: mailbox timeout; UART only");
+    }
+    invalidate_dcache(buffer.as_ptr() as usize, length);
+    Ok(())
 }
 
 /// Mirror one formatted log string to the HDMI console, if it is live.

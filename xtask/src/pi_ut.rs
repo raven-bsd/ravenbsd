@@ -95,10 +95,25 @@ fn config_txt_contains_the_contract_and_pi_uart_lines() {
         "dtoverlay=disable-bt",
         "init_uart_clock=48000000",
         "core_freq=250",
+        "framebuffer_depth=32",
+        "framebuffer_ignore_alpha=1",
+        "hdmi_force_hotplug=1",
+        "disable_overscan=1",
     ] {
         assert!(
             CONFIG_TXT.lines().any(|item| item == line),
             "missing {line}"
+        );
+    }
+    for line in [
+        "framebuffer_width=",
+        "framebuffer_height=",
+        "hdmi_group=",
+        "hdmi_mode=",
+    ] {
+        assert!(
+            !CONFIG_TXT.lines().any(|item| item.starts_with(line)),
+            "unexpected fixed HDMI mode line {line}"
         );
     }
 }

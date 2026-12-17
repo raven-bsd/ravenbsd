@@ -43,9 +43,33 @@ pub enum Color {
     BrightCyan,
     /// ANSI bright white.
     BrightWhite,
+    /// Explicit 24-bit RGB colour (ANSI 256-colour palette expansion or truecolour SGR).
+    Rgb(u8, u8, u8),
+}
+
+const fn cube_level(value: u8) -> u8 {
+    if value == 0 { 0 } else { 55 + value * 40 }
 }
 
 impl Color {
+    /// Expand an xterm 256-colour index.
+    #[must_use]
+    pub const fn ansi256(index: u8) -> Self {
+        if index < 16 {
+            return Self::ansi((index & 7) as u16, index >= 8);
+        }
+        if index < 232 {
+            let cube = index - 16;
+            return Self::Rgb(
+                cube_level(cube / 36),
+                cube_level((cube % 36) / 6),
+                cube_level(cube % 6),
+            );
+        }
+        let gray = 8 + (index - 232) * 10;
+        Self::Rgb(gray, gray, gray)
+    }
+
     /// Map an ANSI 0..=7 colour index, optionally selecting the bright variant.
     #[must_use]
     pub const fn ansi(index: u16, bright: bool) -> Self {
@@ -81,6 +105,7 @@ impl Color {
             Self::Magenta | Self::BrightMagenta => 0xff,
             Self::Cyan | Self::BrightCyan => 0x00,
             Self::White | Self::BrightWhite => 0xff,
+            Self::Rgb(red, _, _) => red,
         }
     }
 
@@ -96,6 +121,7 @@ impl Color {
             Self::Magenta | Self::BrightMagenta => 0x00,
             Self::Cyan | Self::BrightCyan => 0xff,
             Self::White | Self::BrightWhite => 0xff,
+            Self::Rgb(_, green, _) => green,
         }
     }
 
@@ -111,6 +137,7 @@ impl Color {
             Self::Magenta | Self::BrightMagenta => 0xff,
             Self::Cyan | Self::BrightCyan => 0xff,
             Self::White | Self::BrightWhite => 0xff,
+            Self::Rgb(_, _, blue) => blue,
         }
     }
 }
@@ -179,6 +206,21 @@ impl PixelFormat {
                 Color::BrightBlue => 12,
                 Color::BrightMagenta => 13,
                 Color::BrightCyan => 14,
+                Color::Rgb(red, green, blue) => {
+                    let r = red >= 0x80;
+                    let g = green >= 0x80;
+                    let b = blue >= 0x80;
+                    match (r, g, b) {
+                        (false, false, false) => 0,
+                        (true, false, false) => 1,
+                        (false, true, false) => 2,
+                        (true, true, false) => 3,
+                        (false, false, true) => 4,
+                        (true, false, true) => 5,
+                        (false, true, true) => 6,
+                        (true, true, true) => 0xff,
+                    }
+                }
             },
         }
     }

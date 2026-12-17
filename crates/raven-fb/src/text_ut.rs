@@ -157,7 +157,20 @@ fn backspace_clears_the_previous_cell() {
     console.clear(&mut screen).expect("clear");
     console.write(&mut screen, b"A\x08").expect("write");
     assert_eq!(console.cursor(), (0, 0));
-    assert!(cell_matches(&screen, 0, 0, b' '));
+    // The cell is erased underneath the cursor that moved back onto it: everything outside
+    // the full-height left caret and bottom underline must be the black background.
+    let white = screen.format.encode(Color::BrightWhite);
+    for y in 0..FONT_HEIGHT as u32 {
+        for x in 0..FONT_WIDTH as u32 {
+            let cursor = x < 2 || y >= FONT_HEIGHT as u32 - 2;
+            let expected = if cursor { white } else { 0 };
+            assert_eq!(
+                read_pixel(&screen, x, y),
+                expected,
+                "backspaced cell pixel ({x},{y})"
+            );
+        }
+    }
 }
 
 #[test]
@@ -216,6 +229,77 @@ fn ansi_sgr_colours_are_parsed_without_printing_escape_bytes() {
         }
     }
     assert!(cell_matches(&screen, 1, 0, b'W'));
+}
+
+#[test]
+fn ansi_256_and_truecolour_sgr_drive_the_drawn_pixels() {
+    let mut pixels = screen32(80, 32);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: 80,
+        height: 32,
+        pitch: 320,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    console
+        .write(
+            &mut screen,
+            b"\x1b[38;5;183;48;5;16mA\x1b[38;2;80;250;123mB\x1b[0m",
+        )
+        .expect("write");
+    let accent = screen.format.encode(Color::ansi256(183));
+    let background = screen.format.encode(Color::ansi256(16));
+    let green = screen.format.encode(Color::Rgb(80, 250, 123));
+    let a = glyph(b'A');
+    let b = glyph(b'B');
+    for (y, bits) in a.data.iter().enumerate().take(FONT_HEIGHT) {
+        for x in 0..FONT_WIDTH {
+            let expected = if *bits & (0x80 >> x) != 0 {
+                accent
+            } else {
+                background
+            };
+            assert_eq!(
+                read_pixel(&screen, x as u32, y as u32),
+                expected,
+                "256-colour glyph pixel ({x},{y})"
+            );
+        }
+    }
+    for (y, bits) in b.data.iter().enumerate().take(FONT_HEIGHT - 2) {
+        for x in 0..FONT_WIDTH {
+            let expected = if *bits & (0x80 >> x) != 0 { green } else { 0 };
+            assert_eq!(
+                read_pixel(&screen, FONT_WIDTH as u32 + x as u32, y as u32),
+                expected,
+                "truecolour glyph pixel ({x},{y})"
+            );
+        }
+    }
+    assert_eq!(console.cursor(), (2, 0));
+}
+
+#[test]
+fn cursor_is_a_visible_caret_and_moves_with_output() {
+    let mut pixels = screen32(80, 32);
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: 80,
+        height: 32,
+        pitch: 320,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).expect("console");
+    console.clear(&mut screen).expect("clear");
+    let white = screen.format.encode(Color::BrightWhite);
+    assert_eq!(read_pixel(&screen, 0, 0), white, "caret bar");
+    assert_eq!(read_pixel(&screen, 0, 14), white, "underline");
+    console.write(&mut screen, b"A").expect("write");
+    assert_eq!(read_pixel(&screen, 0, 0), 0, "old cursor erased");
+    assert_eq!(read_pixel(&screen, FONT_WIDTH as u32, 0), white);
+    assert_eq!(read_pixel(&screen, FONT_WIDTH as u32 + 7, 14), white);
 }
 
 #[test]

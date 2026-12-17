@@ -10,7 +10,18 @@
 //! the physical address and the cache maintenance live in the kernel glue.
 
 /// Largest property buffer this codec builds or accepts.
-pub const MAX_PROPERTY_BYTES: usize = 128;
+pub const MAX_PROPERTY_BYTES: usize = 160;
+
+/// Size of one EDID base block in bytes.
+pub const EDID_BLOCK_BYTES: usize = 128;
+/// EDID base-block tag payload: block number, status and 128 EDID bytes.
+const EDID_TAG_PAYLOAD_BYTES: u32 = 136;
+/// Offset of the first 18-byte descriptor in an EDID base block.
+const EDID_DESCRIPTOR_START: usize = 54;
+/// Size of one EDID descriptor.
+const EDID_DESCRIPTOR_BYTES: usize = 18;
+/// Number of 18-byte descriptors in an EDID base block.
+const EDID_DESCRIPTOR_COUNT: usize = 4;
 
 /// `SET_PHYSICAL_W_H` (request `0x00048003`).
 pub const TAG_SET_PHYSICAL_WH: u32 = 0x0004_8003;
@@ -24,6 +35,8 @@ pub const TAG_SET_PIXEL_ORDER: u32 = 0x0004_8006;
 pub const TAG_GET_PITCH: u32 = 0x0004_0008;
 /// `ALLOCATE_BUFFER` (request `0x00040001`); the response carries the base and size.
 pub const TAG_ALLOCATE_BUFFER: u32 = 0x0004_0001;
+/// `GET_EDID_BLOCK` (request `0x00030020`); returns one 128-byte EDID block.
+pub const TAG_GET_EDID_BLOCK: u32 = 0x0003_0020;
 
 /// `SET_PIXEL_ORDER` value: blue, green, red bytes.
 pub const PIXEL_ORDER_BGR: u32 = 0;
@@ -158,6 +171,121 @@ pub fn encode_request(buffer: &mut [u8], request: &DisplayRequest) -> Result<usi
     let size = u32::try_from(writer.cursor).map_err(|_| MailboxError::BufferTooSmall)?;
     writer.set_u32(0, size)?;
     Ok(writer.cursor)
+}
+
+/// Encode one EDID block request; returns the message length in bytes.
+///
+/// The request carries the block number in the EDID tag payload and leaves room for the
+/// firmware's status word and 128-byte base block. It uses the same mailbox channel and cache
+/// rules as [`encode_request`].
+pub fn encode_edid_request(buffer: &mut [u8], block: u32) -> Result<usize, MailboxError> {
+    let mut writer = Writer::new(buffer);
+    writer.u32(0)?; // size, patched below
+    writer.u32(0)?; // request code
+    writer.tag(TAG_GET_EDID_BLOCK, EDID_TAG_PAYLOAD_BYTES, 4, &[block])?;
+    writer.u32(0)?; // end tag
+    let size = u32::try_from(writer.cursor).map_err(|_| MailboxError::BufferTooSmall)?;
+    writer.set_u32(0, size)?;
+    Ok(writer.cursor)
+}
+
+/// Decode the first preferred detailed timing from a 128-byte EDID base block.
+///
+/// NetBSD's `edid_parse` validates the EDID signature and checksum, then takes the first
+/// descriptor with a nonzero pixel clock as a detailed timing. The horizontal active width is
+/// `[2] | ([4] & 0xf0) << 4` and the vertical active height is `[5] | ([7] & 0xf0) << 4`
+/// relative to the 18-byte descriptor; monitor descriptors have a zero pixel clock and are
+/// skipped.
+#[must_use]
+pub fn preferred_timing(edid: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
+    let block = edid.get(..EDID_BLOCK_BYTES)?;
+    if block.get(..SIGNATURE.len()) != Some(&SIGNATURE[..]) {
+        return None;
+    }
+    let checksum = block.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    if checksum != 0 {
+        return None;
+    }
+    for index in 0..EDID_DESCRIPTOR_COUNT {
+        let start = EDID_DESCRIPTOR_START + index * EDID_DESCRIPTOR_BYTES;
+        let descriptor = block.get(start..start + EDID_DESCRIPTOR_BYTES)?;
+        if descriptor[0] == 0 && descriptor[1] == 0 {
+            continue;
+        }
+        let width = u32::from(descriptor[2]) | (u32::from(descriptor[4] & 0xf0) << 4);
+        let height = u32::from(descriptor[5]) | (u32::from(descriptor[7] & 0xf0) << 4);
+        if width > 0 && height > 0 {
+            return Some((width, height));
+        }
+    }
+    None
+}
+
+/// Decode an EDID block mailbox response into the monitor's preferred `(width, height)`.
+pub fn decode_edid_response(buffer: &[u8]) -> Result<(u32, u32), MailboxError> {
+    let size = usize::try_from(get_u32(buffer, 0)?).map_err(|_| MailboxError::MalformedResponse)?;
+    if size < HEADER_BYTES + 4 || size > buffer.len() || size > MAX_PROPERTY_BYTES {
+        return Err(MailboxError::MalformedResponse);
+    }
+    if get_u32(buffer, 4)? != RESPONSE_SUCCESS {
+        return Err(MailboxError::FirmwareError);
+    }
+    let mut cursor = HEADER_BYTES;
+    let mut timing = None;
+    loop {
+        let tag = get_u32(buffer, cursor)?;
+        if tag == 0 {
+            break;
+        }
+        let buffer_bytes = usize::try_from(get_u32(buffer, cursor + 4)?)
+            .map_err(|_| MailboxError::MalformedResponse)?;
+        let response = get_u32(buffer, cursor + 8)?;
+        if response & RESPONSE_BIT == 0 {
+            return Err(MailboxError::TagFailed(tag));
+        }
+        let value_bytes = usize::try_from(response & !RESPONSE_BIT)
+            .map_err(|_| MailboxError::MalformedResponse)?;
+        if value_bytes > buffer_bytes || !value_bytes.is_multiple_of(4) {
+            return Err(MailboxError::MalformedResponse);
+        }
+        let payload_bytes =
+            usize::try_from(EDID_TAG_PAYLOAD_BYTES).map_err(|_| MailboxError::MalformedResponse)?;
+        if tag != TAG_GET_EDID_BLOCK
+            || timing.is_some()
+            || buffer_bytes < payload_bytes
+            || value_bytes < payload_bytes
+        {
+            return Err(MailboxError::MalformedResponse);
+        }
+        let values = cursor + TAG_HEADER_BYTES;
+        let end = values
+            .checked_add(buffer_bytes)
+            .ok_or(MailboxError::MalformedResponse)?;
+        if end > size {
+            return Err(MailboxError::MalformedResponse);
+        }
+        let status = get_u32(buffer, values + 4)?;
+        if status != 0 {
+            return Err(MailboxError::FirmwareError);
+        }
+        let data_start = values + 8;
+        let data_end = data_start
+            .checked_add(EDID_BLOCK_BYTES)
+            .ok_or(MailboxError::MalformedResponse)?;
+        if data_end > end {
+            return Err(MailboxError::MalformedResponse);
+        }
+        let edid = buffer
+            .get(data_start..data_end)
+            .ok_or(MailboxError::MalformedResponse)?;
+        timing = Some(preferred_timing(edid).ok_or(MailboxError::MalformedResponse)?);
+        cursor = end;
+    }
+    if cursor + 4 > size {
+        return Err(MailboxError::MalformedResponse);
+    }
+    timing.ok_or(MailboxError::MalformedResponse)
 }
 
 /// Decode a firmware display response into [`DisplayInfo`].

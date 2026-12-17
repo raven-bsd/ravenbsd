@@ -155,7 +155,7 @@ impl TextConsole {
         self.bold = false;
         self.state = STATE_GROUND;
         self.reset_params();
-        draw_cursor(screen, self.column, self.row, Color::White);
+        draw_cursor(screen, self.column, self.row, cursor_color(self.background));
         Ok(dirty)
     }
 
@@ -173,7 +173,7 @@ impl TextConsole {
         for &byte in bytes {
             self.feed(screen, byte, &mut dirty);
         }
-        draw_cursor(screen, self.column, self.row, self.foreground);
+        draw_cursor(screen, self.column, self.row, cursor_color(self.background));
         dirty.include(self.cursor_row());
         dirty.include(self.cursor_row().saturating_add(FONT_HEIGHT as u32 - 1));
         Ok(dirty)
@@ -232,7 +232,7 @@ impl TextConsole {
                     .saturating_add(u16::from(byte - b'0'));
                 self.param_seen = true;
             }
-            b';' => self.push_param(),
+            b';' | b':' => self.push_param(),
             b'?' | b'<' | b'=' | b'>' | 0x20..=0x2f => {}
             b'A' => {
                 let count = self.count().max(1);
@@ -332,8 +332,10 @@ impl TextConsole {
             return;
         }
         let count = self.param_count;
-        for index in 0..count {
-            let code = self.params.get(index).copied().unwrap_or(0);
+        let params = self.params;
+        let mut index = 0usize;
+        while index < count {
+            let code = params.get(index).copied().unwrap_or(0);
             match code {
                 0 => self.reset_sgr(),
                 1 => self.bold = true,
@@ -352,8 +354,21 @@ impl TextConsole {
                 100..=107 => {
                     self.background = Color::ansi(code - 100, true);
                 }
+                38 | 48 => {
+                    let Some((color, next)) = extended_color(&params, count, index + 1) else {
+                        break;
+                    };
+                    if code == 38 {
+                        self.foreground = color;
+                    } else {
+                        self.background = color;
+                    }
+                    index = next;
+                    continue;
+                }
                 _ => {}
             }
+            index += 1;
         }
     }
 
@@ -533,16 +548,22 @@ impl TextConsole {
     fn erase_cursor(&self, screen: &mut ScreenBuffer<'_>) -> DirtyRows {
         let left = self.column.saturating_mul(FONT_WIDTH as u32);
         let top = self.row.saturating_mul(FONT_HEIGHT as u32);
-        let first = top.saturating_add(FONT_HEIGHT as u32 - 2);
         let bg = self.background;
-        for y in first..top.saturating_add(FONT_HEIGHT as u32) {
-            for x in left..left.saturating_add(FONT_WIDTH as u32) {
+        let bottom = top.saturating_add(FONT_HEIGHT as u32);
+        let right = left.saturating_add(FONT_WIDTH as u32);
+        for y in top..bottom {
+            for x in left..left.saturating_add(2) {
+                set_pixel(screen, x, y, bg);
+            }
+        }
+        for y in top.saturating_add(FONT_HEIGHT as u32 - 2)..bottom {
+            for x in left.saturating_add(2)..right {
                 set_pixel(screen, x, y, bg);
             }
         }
         DirtyRows {
-            first,
-            last: top.saturating_add(FONT_HEIGHT as u32 - 1),
+            first: top,
+            last: bottom.saturating_sub(1),
         }
     }
 
@@ -559,13 +580,55 @@ impl TextConsole {
     }
 }
 
+fn extended_color(
+    params: &[u16; MAX_PARAMS],
+    count: usize,
+    start: usize,
+) -> Option<(Color, usize)> {
+    let mode = params.get(start).copied()?;
+    match mode {
+        5 => {
+            if start + 1 >= count {
+                return None;
+            }
+            let index = u8::try_from(params.get(start + 1).copied()?).ok()?;
+            Some((Color::ansi256(index), start + 2))
+        }
+        2 => {
+            if start + 3 >= count {
+                return None;
+            }
+            let red = u8::try_from(params.get(start + 1).copied()?).ok()?;
+            let green = u8::try_from(params.get(start + 2).copied()?).ok()?;
+            let blue = u8::try_from(params.get(start + 3).copied()?).ok()?;
+            Some((Color::Rgb(red, green, blue), start + 4))
+        }
+        _ => None,
+    }
+}
+
+fn cursor_color(background: Color) -> Color {
+    if background.red() > 0x80 && background.green() > 0x80 && background.blue() > 0x80 {
+        Color::Black
+    } else {
+        Color::BrightWhite
+    }
+}
+
 fn draw_cursor(screen: &mut ScreenBuffer<'_>, column: u32, row: u32, color: Color) {
     let left = column.saturating_mul(FONT_WIDTH as u32);
-    let top = row
-        .saturating_mul(FONT_HEIGHT as u32)
-        .saturating_add(FONT_HEIGHT as u32 - 2);
-    for y in top..top.saturating_add(2) {
-        for x in left..left.saturating_add(FONT_WIDTH as u32) {
+    let top = row.saturating_mul(FONT_HEIGHT as u32);
+    let bottom = top.saturating_add(FONT_HEIGHT as u32);
+    let right = left.saturating_add(FONT_WIDTH as u32);
+    // A full-height left caret plus a bright underline stays visible on every cell and
+    // survives the fixed-pitch glyph background.
+    for y in top..bottom {
+        for x in left..left.saturating_add(2) {
+            set_pixel(screen, x, y, color);
+        }
+    }
+    for y in top.saturating_add(FONT_HEIGHT as u32 - 2)..bottom {
+        for x in left.saturating_add(2)..right {
             set_pixel(screen, x, y, color);
         }
     }

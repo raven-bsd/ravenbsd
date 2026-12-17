@@ -6,9 +6,12 @@
 //! This program does not touch QEMU or a Pi. It proves the parts a QEMU serial transcript
 //! cannot show directly:
 //!
-//! * `xtask/src/pi.rs` still configures the firmware display buffer at 1280x720x32;
-//! * the merged `raven-fb` blitter, cursor and scroll produce exact pixels at that mode;
-//! * the mailbox codec rejects malformed/failed replies without panicking;
+//! * `xtask/src/pi.rs` leaves the HDMI mode to the monitor's EDID preferred timing and keeps the
+//!   32 bpp firmware framebuffer settings (no fixed `hdmi_group`/`hdmi_mode`/width/height);
+//! * the merged `raven-fb` blitter, visible cursor, extended colours and scroll produce exact
+//!   pixels, with 1280x720x32 as the fallback geometry artifact;
+//! * the mailbox codec rejects malformed/failed replies without panicking and parses EDID
+//!   preferred detailed timing;
 //! * the kernel `fb.rs` failure paths stay UART-only, and `serial.rs` still mirrors both
 //!   `write_str` and `write_bytes` to `fb::write_text`.
 //!
@@ -49,18 +52,18 @@ fn run() -> Result<(), String> {
     let config = extract_config(&read(&root.join("xtask/src/pi.rs"))?)?;
     check_config(&config)?;
 
-    let width = config_value(&config, "framebuffer_width")?;
-    let height = config_value(&config, "framebuffer_height")?;
+    let width = WIDTH;
+    let height = HEIGHT;
     let depth = config_value(&config, "framebuffer_depth")?;
-    if (width, height, depth) != (WIDTH, HEIGHT, BITS) {
+    if depth != BITS {
         return Err(format!(
-            "config mode {width}x{height}x{depth} is not the console mode {WIDTH}x{HEIGHT}x{BITS}"
+            "config depth {depth} is not the console depth {BITS}"
         ));
     }
     let request = DisplayRequest::default();
-    if (request.width, request.height, request.depth) != (width, height, depth) {
+    if (request.width, request.height, request.depth) != (WIDTH, HEIGHT, BITS) {
         return Err(format!(
-            "DisplayRequest::default is {}x{}x{}, config is {width}x{height}x{depth}",
+            "DisplayRequest::default is {}x{}x{}, expected fallback {WIDTH}x{HEIGHT}x{BITS}",
             request.width, request.height, request.depth
         ));
     }
@@ -121,13 +124,9 @@ fn extract_config(source: &str) -> Result<String, String> {
 
 fn check_config(config: &str) -> Result<(), String> {
     for expected in [
-        "framebuffer_width=1280",
-        "framebuffer_height=720",
         "framebuffer_depth=32",
         "framebuffer_ignore_alpha=1",
         "hdmi_force_hotplug=1",
-        "hdmi_group=2",
-        "hdmi_mode=85",
         "disable_overscan=1",
         // UART remains the recovery console and is never disabled by the HDMI mode.
         "enable_uart=1",
@@ -135,6 +134,21 @@ fn check_config(config: &str) -> Result<(), String> {
     ] {
         if !config.lines().any(|line| line.trim() == expected) {
             return Err(format!("config.txt is missing `{expected}`"));
+        }
+    }
+    for forbidden in [
+        "framebuffer_width=",
+        "framebuffer_height=",
+        "hdmi_group=",
+        "hdmi_mode=",
+    ] {
+        if config
+            .lines()
+            .any(|line| line.trim().starts_with(forbidden))
+        {
+            return Err(format!(
+                "config.txt forces `{forbidden}`; EDID preferred mode must be selected"
+            ));
         }
     }
     Ok(())
@@ -205,6 +219,30 @@ fn check_mailbox() -> Result<(), String> {
     if mailbox::decode_response(&buffer[..length]) != Err(MailboxError::FirmwareError) {
         return Err("failed mailbox reply did not return FirmwareError".to_string());
     }
+    let edid_length = mailbox::encode_edid_request(&mut buffer, 0)
+        .map_err(|error| format!("valid EDID mailbox request failed: {error:?}"))?;
+    if edid_length != mailbox::MAX_PROPERTY_BYTES {
+        return Err(format!(
+            "EDID mailbox request is {edid_length} bytes, expected {}",
+            mailbox::MAX_PROPERTY_BYTES
+        ));
+    }
+    let mut edid = [0u8; mailbox::EDID_BLOCK_BYTES];
+    edid[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+    let descriptor = &mut edid[54..72];
+    descriptor[0] = 0x02;
+    descriptor[1] = 0x3a;
+    descriptor[2] = (1920 & 0xff) as u8;
+    descriptor[4] = (((1920 >> 8) & 0x0f) as u8) << 4;
+    descriptor[5] = (1080 & 0xff) as u8;
+    descriptor[7] = (((1080 >> 8) & 0x0f) as u8) << 4;
+    let sum = edid[..127]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    edid[127] = 0u8.wrapping_sub(sum);
+    if mailbox::preferred_timing(&edid) != Some((1920, 1080)) {
+        return Err("EDID preferred detailed timing did not decode to 1920x1080".to_string());
+    }
     Ok(())
 }
 
@@ -254,6 +292,9 @@ fn render_artifacts(width: u32, height: u32) -> Result<String, String> {
     }
     if !cell_matches(&screen, 80, 1, b' ', 16) {
         return Err("the rule is not 80 columns wide".to_string());
+    }
+    if pixel_at(&screen, 7 * 8, 8 * 16) != Some(Color::White) {
+        return Err("the cursor caret is not visible at the login prompt".to_string());
     }
 
     let mut scroll_pixels = vec![0u8; length];

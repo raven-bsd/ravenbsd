@@ -3,8 +3,9 @@
 #
 # K386: the HDMI text-console contract on the serial stream that the Pi 4 kernel mirrors to the
 # firmware display buffer. The fixture runs the production init/getty/login path plus a target
-# raven-fb probe; the host check renders the 1280x720x32 artifact. This is not a physical-monitor
-# claim: the Pi 4 panel/keyboard evidence remains UI1's board run.
+# raven-fb probe; the host check verifies the EDID-preferred firmware config and renders the
+# 1280x720x32 fallback artifact. This is not a physical-monitor claim: the Pi 4 panel/keyboard
+# evidence remains UI1's board run.
 #
 # The target probe prints the styled boot screen through DEBUG_WRITE, the same byte stream the
 # Pi 4 serial mirror also sends to fb::write_text: title, 80-column rules, timed rows and Welcome.
@@ -24,9 +25,9 @@ expect_exit = "success"
 [[expect]]
 regex = '^RavenBSD kernel 0\.1 \((x86_64|aarch64)\)'
 
-# Target probe: configured firmware mode, blitter, scroll and mailbox fallback.
+# Target probe: EDID-preferred config/fallback mode, blitter, scroll, mailbox fallback, EDID.
 [[expect]]
-regex = '^hdmi-console: mode 1280x720x32 ok$'
+regex = '^hdmi-console: mode edid/1280x720x32 ok$'
 unordered = true
 
 [[expect]]
@@ -39,6 +40,10 @@ unordered = true
 
 [[expect]]
 regex = '^hdmi-console: mailbox fallback ok$'
+unordered = true
+
+[[expect]]
+regex = '^hdmi-console: edid ok$'
 unordered = true
 
 [[expect]]

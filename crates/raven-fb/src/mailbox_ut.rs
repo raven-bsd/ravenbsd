@@ -169,6 +169,103 @@ fn rejects_a_zero_display_address() {
     );
 }
 
+fn edid_block_at(width: u32, height: u32, slot: usize) -> [u8; EDID_BLOCK_BYTES] {
+    let mut block = [0u8; EDID_BLOCK_BYTES];
+    block[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+    let start = EDID_DESCRIPTOR_START + slot * EDID_DESCRIPTOR_BYTES;
+    let descriptor = &mut block[start..start + EDID_DESCRIPTOR_BYTES];
+    descriptor[0] = 0x02;
+    descriptor[1] = 0x3a; // 148.5 MHz
+    descriptor[2] = (width & 0xff) as u8;
+    descriptor[4] = (((width >> 8) & 0x0f) as u8) << 4;
+    descriptor[5] = (height & 0xff) as u8;
+    descriptor[7] = (((height >> 8) & 0x0f) as u8) << 4;
+    let sum = block[..EDID_BLOCK_BYTES - 1]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    block[EDID_BLOCK_BYTES - 1] = 0u8.wrapping_sub(sum);
+    block
+}
+
+fn edid_block(width: u32, height: u32) -> [u8; EDID_BLOCK_BYTES] {
+    edid_block_at(width, height, 0)
+}
+
+fn respond_edid(buffer: &mut [u8], len: usize, edid: &[u8; EDID_BLOCK_BYTES], status: u32) {
+    put_u32(buffer, 4, RESPONSE_SUCCESS);
+    let mut cursor = HEADER_BYTES;
+    while cursor < len {
+        let tag = read_u32(buffer, cursor);
+        if tag == 0 {
+            break;
+        }
+        let buffer_bytes = read_u32(buffer, cursor + 4) as usize;
+        if tag == TAG_GET_EDID_BLOCK {
+            put_u32(buffer, cursor + 8, RESPONSE_BIT | EDID_TAG_PAYLOAD_BYTES);
+            put_u32(buffer, cursor + 12, 0);
+            put_u32(buffer, cursor + 16, status);
+            buffer[cursor + 20..cursor + 20 + EDID_BLOCK_BYTES].copy_from_slice(edid);
+        }
+        cursor += TAG_HEADER_BYTES + buffer_bytes;
+    }
+}
+
+#[test]
+fn encodes_an_edid_block_request_with_a_136_byte_payload() {
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let len = encode_edid_request(&mut buffer, 0).expect("encode");
+    assert_eq!(len, 160);
+    assert_eq!(read_u32(&buffer, 0), 160);
+    assert_eq!(read_u32(&buffer, 8), TAG_GET_EDID_BLOCK);
+    assert_eq!(read_u32(&buffer, 12), EDID_TAG_PAYLOAD_BYTES);
+    assert_eq!(read_u32(&buffer, 16), 4);
+    assert_eq!(read_u32(&buffer, 20), 0);
+    assert_eq!(read_u32(&buffer, len - 4), 0);
+}
+
+#[test]
+fn decodes_the_edid_preferred_timing_from_the_response() {
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let len = encode_edid_request(&mut buffer, 0).expect("encode");
+    let edid = edid_block(1920, 1080);
+    respond_edid(&mut buffer, len, &edid, 0);
+    assert_eq!(decode_edid_response(&buffer[..len]), Ok((1920, 1080)));
+}
+
+#[test]
+fn skips_monitor_descriptors_and_uses_the_next_detailed_timing() {
+    let edid = edid_block_at(2560, 1440, 1);
+    assert_eq!(preferred_timing(&edid), Some((2560, 1440)));
+}
+
+#[test]
+fn reads_high_nibble_active_dimension_bits() {
+    let edid = edid_block(3840, 2160);
+    assert_eq!(preferred_timing(&edid), Some((3840, 2160)));
+}
+
+#[test]
+fn rejects_an_edid_with_a_bad_checksum_or_status() {
+    let mut edid = edid_block(1920, 1080);
+    edid[20] ^= 0x01;
+    assert_eq!(preferred_timing(&edid), None);
+
+    let mut buffer = [0u8; MAX_PROPERTY_BYTES];
+    let len = encode_edid_request(&mut buffer, 0).expect("encode");
+    let good = edid_block(1920, 1080);
+    respond_edid(&mut buffer, len, &good, 1);
+    assert_eq!(
+        decode_edid_response(&buffer[..len]),
+        Err(MailboxError::FirmwareError)
+    );
+}
+
+#[test]
+fn rejects_an_edid_with_no_detailed_timing() {
+    let edid = edid_block(0, 0);
+    assert_eq!(preferred_timing(&edid), None);
+}
+
 #[test]
 fn rejects_a_short_buffer_and_unsupported_depth() {
     let mut small = [0u8; 16];

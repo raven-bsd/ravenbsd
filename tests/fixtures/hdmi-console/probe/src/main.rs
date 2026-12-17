@@ -4,10 +4,11 @@
 //! K386 target probe for the HDMI text console.
 //!
 //! The service reads the exact firmware `config.txt` text staged into the test initfs, checks
-//! the configured mode, drives the merged `raven-fb` blitter on a small local display buffer,
-//! and proves the mailbox codec error paths return instead of panicking. It then prints the
-//! target styled boot screen through the same `DEBUG_WRITE` path whose Pi 4 kernel glue mirrors
-//! bytes to the HDMI console; the host check renders the same text to a 1280x720 PPM.
+//! that it leaves the display mode to EDID preferred timing, drives the merged `raven-fb`
+//! blitter on a small local display buffer, and proves the mailbox codec and EDID preferred
+//! timing parse return correct results/errors instead of panicking. It then prints the target
+//! styled boot screen through the same `DEBUG_WRITE` path whose Pi 4 kernel glue mirrors bytes
+//! to the HDMI console; the host check renders the same text to a 1280x720 fallback PPM.
 //!
 //! The small local buffer is deliberate: the full 1280x720 artifact is rendered by the host
 //! check, while this target probe proves the same code paths compile and run in the guest.
@@ -44,30 +45,32 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     };
-    let width = match value(&config, "framebuffer_width").and_then(parse_u32) {
-        Some(width) => width,
-        None => return fail("config width"),
-    };
-    let height = match value(&config, "framebuffer_height").and_then(parse_u32) {
-        Some(height) => height,
-        None => return fail("config height"),
-    };
     let depth = match value(&config, "framebuffer_depth").and_then(parse_u32) {
         Some(depth) => depth,
         None => return fail("config depth"),
     };
-    if (width, height, depth) != (1280, 720, 32) {
-        raven_rt::println!("hdmi-console: FAIL mode {width}x{height}x{depth}");
+    if depth != 32 {
+        raven_rt::println!("hdmi-console: FAIL depth {depth}");
         return 1;
     }
+    for fixed in [
+        "framebuffer_width",
+        "framebuffer_height",
+        "hdmi_group",
+        "hdmi_mode",
+    ] {
+        if value(&config, fixed).is_some() {
+            return fail("fixed HDMI mode in config");
+        }
+    }
     let request = DisplayRequest::default();
-    if (request.width, request.height, request.depth) != (width, height, depth) {
-        return fail("display request mode");
+    if (request.width, request.height, request.depth) != (1280, 720, 32) {
+        return fail("display request fallback mode");
     }
     if PixelFormat::from_depth(depth) != Some(PixelFormat::Rgb888) {
         return fail("pixel format");
     }
-    raven_rt::println!("hdmi-console: mode {width}x{height}x{depth} ok");
+    raven_rt::println!("hdmi-console: mode edid/1280x720x32 ok");
 
     if !blit_check() {
         return fail("blitter");
@@ -81,6 +84,10 @@ fn main(_args: raven_rt::Args) -> i32 {
         return fail("mailbox fallback");
     }
     raven_rt::println!("hdmi-console: mailbox fallback ok");
+    if !edid_check() {
+        return fail("edid preferred timing");
+    }
+    raven_rt::println!("hdmi-console: edid ok");
     print_styled_screen();
     raven_rt::println!("hdmi-console: done");
     0
@@ -192,6 +199,30 @@ fn mailbox_check() -> bool {
     };
     // An encoded request has code 0; decoding it is the failed-reply path.
     mailbox::decode_response(&buffer[..length]) == Err(MailboxError::FirmwareError)
+}
+
+fn edid_check() -> bool {
+    let mut edid = [0u8; mailbox::EDID_BLOCK_BYTES];
+    edid[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+    let descriptor = &mut edid[54..72];
+    descriptor[0] = 0x02;
+    descriptor[1] = 0x3a;
+    descriptor[2] = 0x00; // 2560 = 0x0a00
+    descriptor[4] = 0xa0;
+    descriptor[5] = 0xa0; // 1440 = 0x05a0
+    descriptor[7] = 0x50;
+    let sum = edid[..127]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    edid[127] = 0u8.wrapping_sub(sum);
+    if mailbox::preferred_timing(&edid) != Some((2560, 1440)) {
+        return false;
+    }
+    let mut buffer = [0u8; mailbox::MAX_PROPERTY_BYTES];
+    matches!(
+        mailbox::encode_edid_request(&mut buffer, 0),
+        Ok(mailbox::MAX_PROPERTY_BYTES)
+    )
 }
 
 fn screen(pixels: &mut [u8; PIXELS]) -> ScreenBuffer<'_> {
