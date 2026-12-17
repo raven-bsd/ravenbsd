@@ -1092,7 +1092,13 @@ rump_host_intr_wait(int timeout_ns)
 		return 0;
 	if (host.irq_func != NULL)
 		(void)(*host.irq_func)(host.irq_arg);
-	(void)raven_syscall1(RAVEN_SYSCALL_IRQ_ACK, host.irq_handle);
+	long ack = raven_syscall1(RAVEN_SYSCALL_IRQ_ACK, host.irq_handle);
+	if (ack < 0)
+		rump_host_printf("rump-host: irq ack handle=%d rc=%ld\n",
+		    host.irq_handle, ack);
+	if (host.irq_count == 0)
+		rump_host_printf("rump-host: first IRQ dispatched handle=%d\n",
+		    host.irq_handle);
 	host.irq_count++;
 	return 1;
 }

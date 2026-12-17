@@ -382,6 +382,21 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
         align: u64,
         max_frame: u64,
     ) -> Result<u64, BuddyError> {
+        self.alloc_contiguous_range(count, align, 0, max_frame)
+    }
+
+    /// Allocate a run wholly within `[min_frame, max_frame)`.
+    ///
+    /// # Errors
+    ///
+    /// The same errors as [`Self::alloc_contiguous`]; an empty interval cannot allocate.
+    pub fn alloc_contiguous_range(
+        &mut self,
+        count: u64,
+        align: u64,
+        min_frame: u64,
+        max_frame: u64,
+    ) -> Result<u64, BuddyError> {
         if count == 0 {
             return Err(BuddyError::ZeroSize);
         }
@@ -390,11 +405,12 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
         }
         let managed_end = self.base_frame.saturating_add(self.frame_count);
         let limit = max_frame.min(managed_end);
-        if count > limit.saturating_sub(self.base_frame) {
+        let lower = min_frame.max(self.base_frame);
+        if count > limit.saturating_sub(lower) {
             self.alloc_fail = self.alloc_fail.saturating_add(1);
             return Err(BuddyError::OutOfFrames);
         }
-        let mut start = self.base_frame;
+        let mut start = lower;
         let misaligned = start % align;
         if misaligned != 0 {
             start = start

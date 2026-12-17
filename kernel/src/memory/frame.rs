@@ -796,6 +796,16 @@ fn drain_local_magazines() -> u64 {
 /// Allocate `pages` contiguous frames whose first frame is `align_pages`-aligned and whose last
 /// frame is below `max_frame` (the DMA mask expressed in frame numbers).
 pub fn alloc_contiguous(pages: u64, align_pages: u64, max_frame: u64) -> Option<PhysAddr> {
+    alloc_contiguous_range(pages, align_pages, 0, max_frame)
+}
+
+/// Allocate contiguous frames wholly within `[min_frame, max_frame)`.
+pub fn alloc_contiguous_range(
+    pages: u64,
+    align_pages: u64,
+    min_frame: u64,
+    max_frame: u64,
+) -> Option<PhysAddr> {
     // Return stranded local frames first so their physical space is visible to the contiguous
     // walk; the drain is bounded by the magazine capacity and CPU count.
     drain_local_magazines();
@@ -803,7 +813,7 @@ pub fn alloc_contiguous(pages: u64, align_pages: u64, max_frame: u64) -> Option<
     let state = state.as_mut()?;
     state
         .buddy
-        .alloc_contiguous(pages, align_pages, max_frame)
+        .alloc_contiguous_range(pages, align_pages, min_frame, max_frame)
         .ok()
         .map(|frame| PhysAddr(frame.saturating_mul(PAGE_SIZE)))
 }

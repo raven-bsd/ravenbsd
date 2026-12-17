@@ -73,8 +73,8 @@ fn a_synthetic_dma_ranges_window_reports_window() {
     let domain = window_domain(0xc000_0000, 0x0, 0x8000_0000);
     assert_eq!(domain.isolation, DmaIsolation::Window);
     assert_eq!(domain.isolation.info_flag(), DMA_INFO_WINDOW);
-    assert_eq!(domain.bus_offset, 0xc000_0000);
-    assert_eq!(domain.max_bus_addr, 0x1_4000_0000);
+    assert_eq!(domain.range.diagnostic_offset(), 0xc000_0000);
+    assert_eq!(domain.range.diagnostic_end(), 0x1_4000_0000);
     assert_eq!(domain.id, 0);
 }
 

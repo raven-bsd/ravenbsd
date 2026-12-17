@@ -4377,6 +4377,8 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     if process.torn_down.swap(true, Ordering::AcqRel) {
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    crate::driver::forget_dma_hint(process.id);
     if s194_trace() {
         kprintln!(
             "s194: teardown start pid={} own={}",

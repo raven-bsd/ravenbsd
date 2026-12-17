@@ -319,6 +319,27 @@ fn release_frees_reserved_and_allocated_frames() {
 }
 
 #[test]
+fn contiguous_range_enforces_lower_bound_and_rolls_back() {
+    buddy!(storage, allocator, 64);
+    allocator.reserve(18, 1).unwrap();
+    let before = allocator.stats().free;
+    assert_eq!(allocator.alloc_contiguous_range(4, 4, 17, 24), Ok(20));
+    for frame in 20..24 {
+        allocator.free(frame, 0).unwrap();
+    }
+    assert_eq!(
+        allocator.alloc_contiguous_range(4, 4, 17, 23),
+        Err(BuddyError::OutOfFrames)
+    );
+    assert_eq!(allocator.stats().free, before);
+    assert_eq!(allocator.state(16), Some(FrameState::Free));
+    assert_eq!(
+        allocator.alloc_contiguous_range(1, 1, 40, 30),
+        Err(BuddyError::OutOfFrames)
+    );
+}
+
+#[test]
 fn alloc_contiguous_places_an_aligned_run() {
     buddy!(storage, allocator, 64);
     // Make frame 0 reserved so the first aligned run is not trivially zero.

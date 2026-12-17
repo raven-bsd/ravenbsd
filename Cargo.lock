@@ -1622,6 +1622,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-device-dma"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-fdt-lite",
+ "raven-rt",
+]
+
+[[package]]
 name = "raven-df"
 version = "0.1.0"
 dependencies = [

@@ -17,7 +17,7 @@ clang $cflags -fsanitize=address,undefined tests/rump-host/nic_ring.c \
 clang -Itests/rump-host/include $cflags tests/rump-host/nic_control.c \
     -Wl,--gc-sections -o "$out/control"
 "$out/control"
-clang $cflags tests/rump-host/platform.c addons/drivers/rump/src/platform.c \
+clang -Itests/rump-host/include $cflags tests/rump-host/platform.c addons/drivers/rump/src/platform.c \
     -o "$out/platform"
 "$out/platform"
 clang $cflags tests/rump-host/ethernet.c addons/drivers/rump/src/net.c \

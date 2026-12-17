@@ -1,0 +1,19 @@
+name = "rump-platform"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 15
+pre = ["sh tests/rump-host/platform-guest.sh"]
+initfs = "build/fixtures/rump-platform/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
+expect_exit = "success"
+[[expect]]
+regex = '^platform-guest: delayed native MAC passed$'
+[[expect]]
+regex = '^platform-guest: immediate native MAC passed$'
+[[expect]]
+regex = '^platform-guest: close ownership passed$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|lookup error'

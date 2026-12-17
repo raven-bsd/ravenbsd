@@ -1,0 +1,25 @@
+[package]
+name = "raven-device-dma"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[package.metadata.raven]
+target = "none"
+
+[[bin]]
+name = "device-dma"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+raven-fdt-lite = { path = "../../../crates/raven-fdt-lite" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+raven-rt = { path = "../../../userland/rt", default-features = false, features = ["panic-handler", "alloc"] }
+
+[lints]
+workspace = true

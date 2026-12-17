@@ -16,6 +16,7 @@ static bool test_mode, quit;
 static int ring_fault;
 static int ring_handle;
 static size_t window_len, ring_offset;
+static bool reported_rx, reported_tx;
 static struct {
 	bool used;
 	uint64_t id;
@@ -30,6 +31,10 @@ rump_nic_input(const void *frame, size_t n)
 	if (!started || ring.memory == NULL || ring_fault)
 		return;
 	int error = raven_nic_ring_receive(&ring, frame, n);
+	if (!error && !reported_rx) {
+		rump_host_printf("rump-host: first RX delivered len=%zu\n", n);
+		reported_rx = true;
+	}
 	if (error == EPROTO)
 		ring_fault = error;
 }
@@ -48,6 +53,10 @@ transmit(void *context, const void *frame, size_t n)
 	int error = ifq_enqueue(ifp, m);
 	if (!error)
 		if_schedule_deferred_start(ifp);
+	if (!error && !reported_tx) {
+		rump_host_printf("rump-host: first TX accepted len=%zu\n", n);
+		reported_tx = true;
+	}
 	return error;
 }
 
@@ -244,12 +253,15 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 	if (error)
 		return error;
 	struct ifnet *ifp = rump_host_ifnet;
+	rump_host_printf("rump-host: %s interface init\n", ifp->if_xname);
 	IFNET_LOCK(ifp);
 	ifp->if_flags |= IFF_UP;
 	error = ifp->if_init(ifp);
 	IFNET_UNLOCK(ifp);
 	if (error)
 		return error;
+	rump_host_printf("rump-host: %s interface initialized; register nic:\n",
+	    ifp->if_xname);
 	long server = raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
 	    (long)"nic", 3, 0, 0, 0, 0);
 	if (server < 0)

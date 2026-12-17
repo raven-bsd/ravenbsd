@@ -126,20 +126,28 @@ rump_genet_main(int argc, char **argv)
 	    NULL, NULL, dma_size, 128, dma_size, 0, NULL, NULL, &platform.dmat);
 	if (error)
 		return error;
+	rump_host_printf("rump-host: GENET resources mmio=%lu dma=%lu bus=0x%lx phy=%lu mode=%s\n",
+	    mmio_size, dma_size, (unsigned long)info.bus, phy, platform.phy_mode);
 	/* Firmware's MAC is supplied by the existing platform service. */
+	rump_host_printf("rump-host: GENET MAC lookup\n");
 	error = rump_platform_mac(platform.mac);
 	if (error)
 		return error;
+	rump_host_printf("rump-host: GENET MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
+	    platform.mac[0], platform.mac[1], platform.mac[2],
+	    platform.mac[3], platform.mac[4], platform.mac[5]);
 	error = rump_host_attach_backend("genet", "platform", 0, 0, 0,
 	    &platform.mmio, NULL, 0);
 	if (error)
 		return error;
 	rump_host_set_irq_handle(5);
 	config_init(rump_cfdata);
+	rump_host_printf("rump-host: GENET donor attach\n");
 	device_t root = config_rootfound("mainbus", NULL);
 	if (root == NULL || config_found(root, &platform, NULL,
 	    CFARGS(.iattr = "platform")) == NULL || attach_error)
 		return attach_error ? attach_error : ENXIO;
+	rump_host_printf("rump-host: GENET donor attached\n");
 	return rump_nic_serve(platform.dmat, 4, dma_size, 5,
 	    argument(argc, argv, "test=1") != NULL);
 }

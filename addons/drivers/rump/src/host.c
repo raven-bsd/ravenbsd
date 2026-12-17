@@ -120,7 +120,10 @@ int
 main(int argc, char **argv)
 {
 #ifdef RUMP_HOST_GENET
-	return rump_genet_main(argc, argv);
+	rump_host_printf("rump-host: GENET entry\n");
+	int error = rump_genet_main(argc, argv);
+	rump_host_printf("rump-host: GENET exit error=%d\n", error);
+	return error;
 #else
 	const char *device_text = host_argument(argc, argv, "device=");
 	const char *bar_text = host_argument(argc, argv, "bar_size=");

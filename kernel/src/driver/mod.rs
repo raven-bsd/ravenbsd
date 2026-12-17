@@ -23,6 +23,13 @@ use crate::syscall::SyscallFrame;
 use crate::usercopy::copy_to_user;
 use raven_usercopy::UserSlice;
 
+#[cfg(target_arch = "aarch64")]
+mod dma_fdt;
+mod dma_range;
+use dma_range::DmaRange;
+#[cfg(target_arch = "aarch64")]
+use dma_range::{DmaHints, DmaSelection};
+
 /// `BOOT_BLOB` kind: the ACPI bundle.
 pub const BLOB_ACPI: u32 = 1;
 /// `BOOT_BLOB` kind: the device tree (absent on x86-64).
@@ -97,10 +104,8 @@ impl DmaIsolation {
 /// exposes no DTB) and stays identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmaDomain {
-    /// Added to physical addresses to produce bus addresses.
-    pub bus_offset: u64,
-    /// One past the largest valid bus address.
-    pub max_bus_addr: u64,
+    /// Validated CPU and bus interval for this allocation.
+    pub range: DmaRange,
     /// Device accesses are coherent with the CPU without cache maintenance.
     pub coherent: bool,
     /// The confinement class the live hardware enforces for this domain.
@@ -111,8 +116,7 @@ pub struct DmaDomain {
 
 /// The no-IOMMU identity domain.
 pub const DMA_DOMAIN_IDENTITY: DmaDomain = DmaDomain {
-    bus_offset: 0,
-    max_bus_addr: u64::MAX,
+    range: DmaRange::IDENTITY,
     coherent: true,
     isolation: DmaIsolation::None,
     id: 0,
@@ -125,8 +129,11 @@ pub const DMA_DOMAIN_IDENTITY: DmaDomain = DmaDomain {
 #[cfg(any(target_arch = "aarch64", test))]
 fn window_domain(bus_base: u64, cpu_base: u64, size: u64) -> DmaDomain {
     DmaDomain {
-        bus_offset: bus_base.wrapping_sub(cpu_base),
-        max_bus_addr: bus_base.saturating_add(size),
+        range: DmaRange::new(cpu_base, bus_base, size).unwrap_or(DmaRange {
+            cpu_base: 0,
+            bus_base: 0,
+            size: 0,
+        }),
         coherent: false,
         isolation: DmaIsolation::Window,
         id: 0,
@@ -144,25 +151,12 @@ static DMA_DOMAIN: Mutex<DmaDomain> = Mutex::new(DMA_DOMAIN_IDENTITY);
 /// no device argument on `DMA_ALLOC`, so, like the x86-64 VT-d device hint, the most recent
 /// `MMIO_CREATE` supplies the window for the caller's next allocation.
 #[cfg(target_arch = "aarch64")]
-static DMA_HINTS: Mutex<Vec<(u64, DmaDomain)>> = Mutex::new(Vec::new());
+static DMA_HINTS: Mutex<DmaHints> = Mutex::new(DmaHints::new());
 
+/// Retire the dead launcher's selection after all its threads have stopped.
 #[cfg(target_arch = "aarch64")]
-fn set_dma_hint(process_id: u64, domain: DmaDomain) {
-    let mut hints = DMA_HINTS.lock();
-    if let Some(slot) = hints.iter_mut().find(|(id, _)| *id == process_id) {
-        slot.1 = domain;
-    } else {
-        hints.push((process_id, domain));
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn dma_hint(process_id: u64) -> Option<DmaDomain> {
-    DMA_HINTS
-        .lock()
-        .iter()
-        .find(|(id, _)| *id == process_id)
-        .map(|(_, domain)| *domain)
+pub fn forget_dma_hint(process_id: u64) {
+    DMA_HINTS.lock().set(process_id, DmaSelection::Fallback);
 }
 
 /// The last PCI function whose MMIO region this process created.
@@ -184,6 +178,7 @@ pub struct DmaBuffer {
     len: u64,
     flags: u32,
     domain: DmaDomain,
+    bus: u64,
     quota: Arc<AtomicU64>,
     #[cfg(target_arch = "x86_64")]
     iova: Option<u64>,
@@ -192,18 +187,13 @@ pub struct DmaBuffer {
 }
 
 impl DmaBuffer {
-    /// Bus address of the first byte: the IOVA for a protected domain, otherwise
-    /// `phys + domain.bus_offset`.
+    /// Bus address validated at allocation; later device hints cannot change it.
     pub fn bus_addr(&self) -> u64 {
         #[cfg(target_arch = "x86_64")]
         if let Some(iova) = self.iova {
             return iova;
         }
-        self.frames
-            .first()
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(self.domain.bus_offset)
+        self.bus
     }
 
     /// Length in bytes.
@@ -243,9 +233,11 @@ impl Drop for DmaBuffer {
         if self.flags & DMA_FLAG_NON_CACHEABLE != 0 {
             // Return ownership to the cached allocator only after all NC mappings are gone.
             // Do not clean here: a stale cached line must never overwrite device/NC writes.
-            let address = frame::phys_to_virt(frame::PhysAddr(self.frames[0])) as u64;
-            // SAFETY: the buffer still owns this contiguous, page-aligned physical range.
-            unsafe { crate::arch::aarch64::mmu::dcache_invalidate_range(address, self.len) };
+            if let Some(first) = self.frames.first() {
+                let address = frame::phys_to_virt(frame::PhysAddr(*first)) as u64;
+                // SAFETY: the buffer still owns this contiguous, page-aligned physical range.
+                unsafe { crate::arch::aarch64::mmu::dcache_invalidate_range(address, self.len) };
+            }
         }
         #[cfg(target_arch = "x86_64")]
         if let (Some(iommu), Some(iova)) = (self.iommu.as_ref(), self.iova) {
@@ -270,41 +262,6 @@ static GLOBAL_USED: AtomicU64 = AtomicU64::new(0);
 
 fn dma_fail(reason: &'static [u8]) {
     crate::log::diagnostic_bytes(crate::cmdline::LogLevel::Error, reason);
-}
-
-fn dma_trace_value(label: &[u8], value: u64) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut line = [0u8; 64];
-    let mut at = 0usize;
-    for &byte in label {
-        if at < line.len() {
-            line[at] = byte;
-            at += 1;
-        }
-    }
-    for &byte in b"=0x" {
-        if at < line.len() {
-            line[at] = byte;
-            at += 1;
-        }
-    }
-    let mut shift = 60u32;
-    loop {
-        let nibble = ((value >> shift) & 0xf) as usize;
-        if at < line.len() {
-            line[at] = HEX[nibble];
-            at += 1;
-        }
-        if shift == 0 {
-            break;
-        }
-        shift = shift.saturating_sub(4);
-    }
-    if at < line.len() {
-        line[at] = b'\n';
-        at += 1;
-    }
-    crate::log::diagnostic_bytes(crate::cmdline::LogLevel::Error, &line[..at]);
 }
 
 /// Live DMA bytes across all processes (S69 cleanup evidence).
@@ -389,8 +346,8 @@ pub fn init() {
     kprintln!(
         "driver: dma class={} offset=0x{:x} max=0x{:x}",
         domain.isolation.as_str(),
-        domain.bus_offset,
-        domain.max_bus_addr
+        domain.range.diagnostic_offset(),
+        domain.range.diagnostic_end()
     );
 }
 
@@ -425,8 +382,8 @@ pub fn init_aarch64(gicd: u64, gicc: u64, uart: u64) {
     kprintln!(
         "driver: dma class={} offset=0x{:x} max=0x{:x}",
         domain.isolation.as_str(),
-        domain.bus_offset,
-        domain.max_bus_addr
+        domain.range.diagnostic_offset(),
+        domain.range.diagnostic_end()
     );
     let acpi = match crate::arch::pcie::acpi_boot_blob() {
         Some(bytes) => match MemObject::from_bytes(bytes) {
@@ -513,30 +470,29 @@ pub fn create_mmio(frame: &SyscallFrame) -> Result<usize, Errno> {
     {
         DEVICE_HINTS.lock().insert(caller.id, bdf);
     }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(device_window) = crate::arch::aarch64::fdt::pcie_dma_window(window.base, window.len)
-    {
-        set_dma_hint(
-            caller.id,
-            window_domain(
-                device_window.bus_base,
-                device_window.cpu_base,
-                device_window.size,
-            ),
-        );
-    }
-
     let region = Arc::new(MmioRegion::new(window.base, window.len, attrs));
     let rights = Rights::READ
         .union(Rights::WRITE)
         .union(Rights::MAP)
         .union(Rights::DUP)
         .union(Rights::TRANSFER);
-    Ok(caller
+    let handle = caller
         .handles
         .lock()
         .insert(Object::MmioRegion(region), rights)?
-        .0 as usize)
+        .0 as usize;
+    #[cfg(target_arch = "aarch64")]
+    {
+        let selection = crate::arch::aarch64::fdt::dtb_slice()
+            .and_then(|bytes| crate::fdt::Fdt::parse(bytes).ok())
+            .map_or(Ok(None), |fdt| {
+                dma_fdt::device_dma_ranges(&fdt, window.base, window.len)
+            });
+        DMA_HINTS
+            .lock()
+            .set(caller.id, DmaSelection::from_ranges(selection));
+    }
+    Ok(handle)
 }
 
 /// `boot_blob(root_dev, kind) -> Handle`.
@@ -696,8 +652,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     #[cfg(target_arch = "x86_64")]
     let domain = match &iommu {
         Some(iommu_domain) => DmaDomain {
-            bus_offset: 0,
-            max_bus_addr: iommu_domain.iova_end(),
+            range: DmaRange::IDENTITY,
             coherent: true,
             isolation: DmaIsolation::Iommu,
             id: iommu_domain.id(),
@@ -705,7 +660,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         None => *DMA_DOMAIN.lock(),
     };
     #[cfg(target_arch = "aarch64")]
-    let domain = dma_hint(caller.id).unwrap_or_else(|| *DMA_DOMAIN.lock());
+    let domain = *DMA_DOMAIN.lock();
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let domain = *DMA_DOMAIN.lock();
 
@@ -715,36 +670,19 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         require_isolated(domain.isolation)?;
     }
 
+    #[cfg(target_arch = "x86_64")]
     let bus_limit = if mask_bits >= 64 {
         u64::MAX
     } else {
         1u64 << mask_bits
     };
-    let max_frame = if domain.isolation == DmaIsolation::Iommu {
-        u64::MAX / frame::PAGE_SIZE
-    } else {
-        let device_limit = domain.max_bus_addr.min(bus_limit);
-        let Some(max_phys_end) = device_limit.checked_sub(domain.bus_offset) else {
-            dma_fail(b"dma_alloc: bus offset underflow\n");
-            #[cfg(target_arch = "aarch64")]
-            dma_fail(if dma_hint(caller.id).is_some() {
-                b"dma: source=hint\n"
-            } else {
-                b"dma: source=global\n"
-            });
-            dma_trace_value(b"dma: offset", domain.bus_offset);
-            dma_trace_value(b"dma: max", domain.max_bus_addr);
-            dma_trace_value(b"dma: limit", device_limit);
-            dma_trace_value(b"dma: mask", u64::from(mask_bits));
-            return Err(Errno::ENOMEM);
-        };
-        max_phys_end / frame::PAGE_SIZE
-    };
+    #[cfg(target_arch = "aarch64")]
+    let selection = DMA_HINTS.lock().get(caller.id);
+    #[cfg(target_arch = "aarch64")]
+    let ranges = selection.ranges(domain.range).ok_or(Errno::ENOMEM)?;
+    #[cfg(not(target_arch = "aarch64"))]
+    let ranges = [domain.range];
     let pages = len.checked_div(frame::PAGE_SIZE).ok_or(Errno::EINVAL)?;
-    if pages > max_frame || max_frame == 0 {
-        dma_fail(b"dma_alloc: max frame budget\r\n");
-        return Err(Errno::ENOMEM);
-    }
 
     // Per-process and global budgets are checked atomically before any frame is taken.
     let quota = Arc::clone(&caller.dma_bytes);
@@ -773,13 +711,60 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     } else {
         align / frame::PAGE_SIZE
     };
-    let physical = frame::alloc_contiguous(pages, align_pages, max_frame);
-    let Some(physical) = physical else {
+    let allocation = if domain.isolation == DmaIsolation::Iommu {
+        frame::alloc_contiguous(pages, 1, u64::MAX / frame::PAGE_SIZE)
+            .map(|physical| (physical, domain.range, 0))
+    } else {
+        ranges.iter().find_map(|range| {
+            let (min, max) = range.allocation_bounds(mask_bits, align)?;
+            let physical = frame::alloc_contiguous_range(pages, align_pages, min, max)?;
+            // Bounds guarantee translation, but free the entire run if that
+            // invariant is broken rather than leaking or returning bad DMA.
+            if let Some(bus) = range.translate(physical.0, len)
+                && bus.is_multiple_of(align)
+            {
+                return Some((physical, *range, bus));
+            }
+            for page in 0..pages {
+                let address = physical
+                    .0
+                    .saturating_add(page.saturating_mul(frame::PAGE_SIZE));
+                let _ = frame::free_frame(frame::PhysAddr(address));
+            }
+            None
+        })
+    };
+    let Some((physical, range, bus)) = allocation else {
         quota.fetch_sub(len, Ordering::AcqRel);
         GLOBAL_USED.fetch_sub(len, Ordering::AcqRel);
         dma_fail(b"dma_alloc: no contiguous frames\r\n");
         return Err(Errno::ENOMEM);
     };
+    #[cfg(target_arch = "aarch64")]
+    let domain = DmaDomain {
+        range,
+        coherent: false,
+        isolation: if matches!(selection, DmaSelection::Windows(_)) {
+            DmaIsolation::Window
+        } else if matches!(selection, DmaSelection::Identity) {
+            DmaIsolation::None
+        } else {
+            domain.isolation
+        },
+        id: 0,
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let domain = DmaDomain { range, ..domain };
+    #[cfg(target_arch = "aarch64")]
+    kprintln!(
+        "dma: pid={} cpu=0x{:x} bus=0x{:x} len={} window_cpu=0x{:x} window_bus=0x{:x}",
+        caller.id,
+        physical.0,
+        bus,
+        len,
+        range.cpu_base,
+        range.bus_base
+    );
 
     // Zero the whole buffer through the HHDM; fresh frames are not trusted to be clear.
     let mut frames = Vec::with_capacity(usize::try_from(pages).unwrap_or(0));
@@ -802,7 +787,10 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         page = page.saturating_add(1);
     }
     if failure {
-        for address in frames {
+        for page in 0..pages {
+            let address = physical
+                .0
+                .saturating_add(page.saturating_mul(frame::PAGE_SIZE));
             let _ = frame::free_frame(frame::PhysAddr(address));
         }
         quota.fetch_sub(len, Ordering::AcqRel);
@@ -847,6 +835,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
         len,
         flags,
         domain,
+        bus,
         quota,
         #[cfg(target_arch = "x86_64")]
         iova,
