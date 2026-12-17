@@ -269,7 +269,7 @@ static GLOBAL_LIMIT: AtomicU64 = AtomicU64::new(0);
 static GLOBAL_USED: AtomicU64 = AtomicU64::new(0);
 
 fn dma_fail(reason: &'static [u8]) {
-    crate::log::write_bytes(reason);
+    crate::log::diagnostic_bytes(crate::cmdline::LogLevel::Error, reason);
 }
 
 fn dma_trace_value(label: &[u8], value: u64) {
@@ -304,7 +304,7 @@ fn dma_trace_value(label: &[u8], value: u64) {
         line[at] = b'\n';
         at += 1;
     }
-    crate::log::write_bytes(&line[..at]);
+    crate::log::diagnostic_bytes(crate::cmdline::LogLevel::Error, &line[..at]);
 }
 
 /// Live DMA bytes across all processes (S69 cleanup evidence).
@@ -516,10 +516,6 @@ pub fn create_mmio(frame: &SyscallFrame) -> Result<usize, Errno> {
     #[cfg(target_arch = "aarch64")]
     if let Some(device_window) = crate::arch::aarch64::fdt::pcie_dma_window(window.base, window.len)
     {
-        dma_trace_value(b"dma_hint: phys", window.base);
-        dma_trace_value(b"dma_hint: bus", device_window.bus_base);
-        dma_trace_value(b"dma_hint: cpu", device_window.cpu_base);
-        dma_trace_value(b"dma_hint: size", device_window.size);
         set_dma_hint(
             caller.id,
             window_domain(

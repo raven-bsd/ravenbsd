@@ -102,3 +102,23 @@ fn explicit_debug_destination_survives_handoff() {
     console.diagnostic(&mut out, 999, b"netd: ready\n").unwrap();
     assert!(out.ends_with("netd: ready\n"));
 }
+
+#[test]
+fn keyboard_milestones_use_status_colors_without_changing_plain_text() {
+    for (body, color) in [
+        ("keyboard: Apple 05ac:021d ready (2 hubs)\n", "\x1b[32m"),
+        (
+            "keyboard: unavailable; hotplug remains active\n",
+            "\x1b[33m",
+        ),
+        ("keyboard: setup failed\n", "\x1b[31m"),
+    ] {
+        let mut output = String::new();
+        Console::new()
+            .diagnostic(&mut output, 2500, body.as_bytes())
+            .unwrap();
+        assert!(output.contains(color));
+        assert!(plain(&output).starts_with("002.50  keyboard"));
+        assert!(plain(&output).ends_with(body.split_once(": ").unwrap().1));
+    }
+}

@@ -144,6 +144,11 @@ pub struct KeyboardBinding {
 }
 
 impl KeyboardBinding {
+    /// Number of hubs on the bound attachment path.
+    #[must_use]
+    pub fn hub_count(&self) -> usize {
+        self.path.len
+    }
     /// Check the attachment, preserving a keyboard completion arriving during hub control traffic.
     ///
     /// # Errors
@@ -265,6 +270,7 @@ impl<S: Seam> ControlTransport for Adapter<'_, S> {
 fn enumerate<S: Seam>(
     controller: &mut Controller<S>,
     pool: &mut AddressPool,
+    trace: bool,
     log: &mut impl FnMut(&str),
 ) -> Result<Enumerator, String> {
     // Learn full-speed EP0 MPS with the standard eight-byte first read. The controller
@@ -286,26 +292,30 @@ fn enumerate<S: Seam>(
         .map_err(|e| e.to_string())?;
     let d = enumerator.device().ok_or("no device descriptor")?;
     let c = enumerator.configuration().ok_or("no configuration")?;
-    log(&format!(
-        "device slot={} vendor={:#06x} product={:#06x} class={} configs={} interfaces={}",
-        controller.slot(),
-        d.vendor_id,
-        d.product_id,
-        d.class,
-        d.num_configurations,
-        c.interfaces.len()
-    ));
-    for interface in &c.interfaces {
-        let i = &interface.descriptor;
+    if trace {
         log(&format!(
-            "interface={} alternate={} class={} subclass={} protocol={} endpoints={}",
-            i.number,
-            i.alternate,
-            i.class,
-            i.subclass,
-            i.protocol,
-            interface.endpoints.len()
+            "device slot={} vendor={:#06x} product={:#06x} class={} configs={} interfaces={}",
+            controller.slot(),
+            d.vendor_id,
+            d.product_id,
+            d.class,
+            d.num_configurations,
+            c.interfaces.len()
         ));
+    }
+    if trace {
+        for interface in &c.interfaces {
+            let i = &interface.descriptor;
+            log(&format!(
+                "interface={} alternate={} class={} subclass={} protocol={} endpoints={}",
+                i.number,
+                i.alternate,
+                i.class,
+                i.subclass,
+                i.protocol,
+                interface.endpoints.len()
+            ));
+        }
     }
     Ok(enumerator)
 }
@@ -319,10 +329,11 @@ fn enumerate<S: Seam>(
 /// Returns a descriptive topology/control failure, including unsupported direct devices.
 pub fn discover<S: Seam>(
     controller: &mut Controller<S>,
+    trace: bool,
     mut log: impl FnMut(&str),
 ) -> Result<KeyboardBinding, String> {
     let mut pool = AddressPool::new();
-    let root = enumerate(controller, &mut pool, &mut log)?;
+    let root = enumerate(controller, &mut pool, trace, &mut log)?;
     if let Some(keyboard) = binding(controller, &root, HubPath::default()) {
         return Ok(keyboard);
     }
@@ -330,7 +341,13 @@ pub fn discover<S: Seam>(
         return Err("device has no supported boot-keyboard interface".into());
     }
     let root_port = controller.port();
-    let mut tree = HubTree::new(open_hub(controller, &root, HubPath::default(), &mut log)?);
+    let mut tree = HubTree::new(open_hub(
+        controller,
+        &root,
+        HubPath::default(),
+        trace,
+        &mut log,
+    )?);
     loop {
         if !controller
             .port_connected(root_port)
@@ -361,7 +378,9 @@ pub fn discover<S: Seam>(
                                 .disable_slot(removed.slot)
                                 .map_err(|e| e.to_string())?;
                             pool.release(removed.address).map_err(|e| e.to_string())?;
-                            log(&format!("hub slot={} detached", removed.slot));
+                            if trace {
+                                log(&format!("hub slot={} detached", removed.slot));
+                            }
                             Ok(())
                         })?;
                         tree.nodes[index].as_mut().unwrap().seen &= !bit;
@@ -385,10 +404,12 @@ pub fn discover<S: Seam>(
                         .map_err(|e| e.to_string())?;
                     let path = node.path.child(node.slot, port)?;
                     let child = controller.enable_slot().map_err(|e| e.to_string())?;
-                    log(&format!(
-                        "hub slot={} port={port} child slot={child} speed={speed} route={:#x} tt={}:{}",
-                        node.slot, location.route, location.tt_slot, location.tt_port
-                    ));
+                    if trace {
+                        log(&format!(
+                            "hub slot={} port={port} child slot={child} speed={speed} route={:#x} tt={}:{}",
+                            node.slot, location.route, location.tt_slot, location.tt_port
+                        ));
+                    }
                     let result = controller.address_routed_device(
                         child,
                         location,
@@ -402,13 +423,13 @@ pub fn discover<S: Seam>(
                         ));
                         continue;
                     }
-                    match enumerate(controller, &mut pool, &mut log) {
+                    match enumerate(controller, &mut pool, trace, &mut log) {
                         Ok(mut enumerator) => {
                             if let Some(keyboard) = binding(controller, &enumerator, path) {
                                 return Ok(keyboard);
                             }
                             if is_hub(&enumerator) {
-                                match open_hub(controller, &enumerator, path, &mut log)
+                                match open_hub(controller, &enumerator, path, trace, &mut log)
                                     .and_then(|hub| tree.insert(hub))
                                 {
                                     Ok(()) => continue, // Keep hub slot, address and independent EP0 alive.
@@ -451,6 +472,7 @@ fn open_hub<S: Seam>(
     controller: &mut Controller<S>,
     enumerator: &Enumerator,
     path: HubPath,
+    trace: bool,
     log: &mut impl FnMut(&str),
 ) -> Result<HubNode, String> {
     if controller.speed() > 3 {
@@ -488,10 +510,12 @@ fn open_hub<S: Seam>(
         path,
         seen: 0,
     };
-    log(&format!(
-        "USB2 hub slot={} ports={} single-TT think={}",
-        node.slot, hub.ports, hub.tt_think
-    ));
+    if trace {
+        log(&format!(
+            "USB2 hub slot={} ports={} single-TT think={}",
+            node.slot, hub.ports, hub.tt_think
+        ));
+    }
     for port in 1..=hub.ports {
         port_feature(controller, port, 3, 8)?;
     } // PORT_POWER

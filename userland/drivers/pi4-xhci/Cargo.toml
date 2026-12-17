@@ -14,6 +14,9 @@ rust-version.workspace = true
 name = "pi4-xhci"
 path = "src/main.rs"
 
+[features]
+usb-debug = []
+
 [dependencies]
 raven-pi4-xhci = { path = "../../../crates/raven-pi4-xhci" }
 raven-usb-core = { path = "../../../crates/raven-usb-core" }

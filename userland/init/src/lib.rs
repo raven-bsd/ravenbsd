@@ -13,6 +13,8 @@
 
 extern crate alloc;
 
+#[cfg(any(test, target_os = "none"))]
+mod boot_order;
 pub mod boot_seeds;
 pub mod bootscreen;
 pub mod config;

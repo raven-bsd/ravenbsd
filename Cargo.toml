@@ -19,6 +19,7 @@ members = [
     "boot/loader",
     "boot/direct",
     "tests/fixtures/s08-init",
+    "tests/fixtures/usb-startup",
     "tests/fixtures/audio/client",
     "tests/fixtures/audio-tools/gen",
     "tests/fixtures/hw-sound/client",

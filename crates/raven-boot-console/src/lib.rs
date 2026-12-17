@@ -54,6 +54,7 @@ impl Console {
                 _ => (&b"kernel"[..], line),
             };
             let message = message.strip_prefix(b" ").unwrap_or(message);
+            let color = status_color(message);
             // Sanitized bytes are exactly one terminal column each. The retained log is never
             // sanitized or truncated; only its boot presentation is bounded.
             let mut chunks = message.chunks(52).peekable();
@@ -73,8 +74,12 @@ impl Console {
                     out.write_char(' ')?;
                 }
                 out.write_str("\x1b[0m  ")?;
+                out.write_str(color)?;
                 for byte in part {
                     out.write_char(printable(*byte))?;
+                }
+                if !color.is_empty() {
+                    out.write_str("\x1b[0m")?;
                 }
                 out.write_char('\n')?;
                 if chunks.peek().is_none() {
@@ -92,6 +97,19 @@ impl Console {
         }
         self.booting = false;
         rule(out, self.ascii)
+    }
+}
+
+fn status_color(message: &[u8]) -> &'static str {
+    let has = |needle: &[u8]| message.windows(needle.len()).any(|part| part == needle);
+    if has(b"failed") || has(b"error") {
+        "\x1b[31m"
+    } else if has(b"unavailable") || has(b"timeout") {
+        "\x1b[33m"
+    } else if has(b"ready") || message == b"ok" {
+        "\x1b[32m"
+    } else {
+        ""
     }
 }
 

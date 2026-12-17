@@ -133,16 +133,18 @@ mod program {
         let root = Handle::ROOT_DEVICE;
         if let Some(dtb) = map_live_dtb(root) {
             if let Some(info) = pi4::discover(dtb) {
-                pi4::trace(&alloc::format!(
-                    "pcid: pi4 discovered base={:#x} outbound={:#x}->{:#x} size={:#x}",
-                    info.controller_base,
-                    info.outbound_pci_base,
-                    info.outbound_cpu_base,
-                    info.outbound_size
-                ));
+                pi4::trace(|| {
+                    alloc::format!(
+                        "pcid: pi4 discovered base={:#x} outbound={:#x}->{:#x} size={:#x}",
+                        info.controller_base,
+                        info.outbound_pci_base,
+                        info.outbound_cpu_base,
+                        info.outbound_size
+                    )
+                });
                 return run_pi4(root, info);
             }
-            pi4::trace("pcid: live DTB has no brcm,bcm2711-pcie node");
+            raven_rt::console_eprintln!("pcie: BCM2711 controller absent");
         }
         run_acpi(root)
     }
@@ -151,19 +153,22 @@ mod program {
         let (devices, sizes, configs) = match pi4::bring_up(root, &info) {
             Ok(found) => (found.devices, found.sizes, found.configs),
             Err(error) => {
-                pi4::trace(&alloc::format!("pcid: pi4 pcie: {error}"));
+                raven_rt::console_eprintln!("pcie: initialization failed: {error}");
                 (Vec::new(), Vec::new(), Vec::new())
             }
         };
-        pi4::trace(&alloc::format!("pcid: devices={}", devices.len()));
+        pi4::trace(|| alloc::format!("pcid: devices={}", devices.len()));
+        if !devices.is_empty() {
+            raven_rt::console_println!("pcie: VL805 firmware ready");
+        }
         let mut server = match Server::register_with(AttachKernel::default(), "pci") {
             Ok(server) => server,
             Err(error) => {
-                pi4::trace(&alloc::format!("pcid: pci: {}", error.description()));
+                raven_rt::console_eprintln!("pcie: PCI service failed: {}", error.description());
                 return 1;
             }
         };
-        pi4::trace("pcid: pci scheme ready");
+        pi4::trace(|| "pcid: pci scheme ready".to_string());
         let mut handler = PcidHandler {
             root,
             devices,
@@ -265,20 +270,16 @@ mod program {
                 && let Ok(path) = core::str::from_utf8(packet.packet.path_bytes())
             {
                 if handler.pi4.is_some() {
-                    pi4::trace(&alloc::format!(
-                        "pcid: open path={path:?} flags={:#x}",
-                        packet.packet.flags
-                    ));
+                    pi4::trace(|| {
+                        alloc::format!("pcid: open path={path:?} flags={:#x}", packet.packet.flags)
+                    });
                 }
                 handler.pending = Some((packet.packet.file_id, path.to_string()));
             }
             if let Err(error) = server.dispatch(packet, handler)
                 && handler.pi4.is_some()
             {
-                pi4::trace(&alloc::format!(
-                    "pcid: dispatch error {}",
-                    error.description()
-                ));
+                raven_rt::console_eprintln!("pcid: dispatch error {}", error.description());
             }
         }
     }
@@ -491,29 +492,35 @@ mod program {
             _ctx: &Ctx,
         ) -> HandlerResult<Opened> {
             if self.pi4.is_some() {
-                pi4::trace(&alloc::format!(
-                    "pcid: handler open path={path:?} flags={flags:#x} pending={}",
-                    self.pending.is_some()
-                ));
+                pi4::trace(|| {
+                    alloc::format!(
+                        "pcid: handler open path={path:?} flags={flags:#x} pending={}",
+                        self.pending.is_some()
+                    )
+                });
             }
             let Some((file_id, expected)) = self.pending.take() else {
                 return Err(Errno::EINVAL.into());
             };
             if expected != path || flags & OPEN_READ == 0 {
                 if self.pi4.is_some() {
-                    pi4::trace(&alloc::format!(
-                        "pcid: open rejected expected={expected:?} path={path:?} flags={flags:#x}"
-                    ));
+                    pi4::trace(|| {
+                        alloc::format!(
+                            "pcid: open rejected expected={expected:?} path={path:?} flags={flags:#x}"
+                        )
+                    });
                 }
                 return Err(Errno::EINVAL.into());
             }
             if path.is_empty() || path == "/" {
                 let data = self.directory();
                 if self.pi4.is_some() {
-                    pi4::trace(&alloc::format!(
-                        "pcid: root directory served file={file_id} bytes={}",
-                        data.len()
-                    ));
+                    pi4::trace(|| {
+                        alloc::format!(
+                            "pcid: root directory served file={file_id} bytes={}",
+                            data.len()
+                        )
+                    });
                 }
                 self.files.insert(file_id, OpenFile { data, cursor: 0 });
                 return Ok(Opened::File(file_id));
@@ -567,20 +574,20 @@ mod program {
                     ) {
                         Ok(handle) => handle,
                         Err(error) => {
-                            pi4::trace(&alloc::format!(
+                            raven_rt::console_eprintln!(
                                 "pcid: config dma_alloc failed: {}",
                                 error.description()
-                            ));
+                            );
                             return Err(error.into());
                         }
                     };
                     let window = match raven_rt::map_mmio_mut(handle, PAGE) {
                         Ok(window) => window,
                         Err(error) => {
-                            pi4::trace(&alloc::format!(
+                            raven_rt::console_eprintln!(
                                 "pcid: config dma map failed: {}",
                                 error.description()
-                            ));
+                            );
                             return Err(error.into());
                         }
                     };
@@ -591,10 +598,12 @@ mod program {
                     }
                     let region = raven_driver::DmaRegion::new(window, 0);
                     region.publish();
-                    pi4::trace(&alloc::format!(
-                        "pcid: config mapped id={:#010x}",
-                        region.read_u32(0).unwrap_or(0)
-                    ));
+                    pi4::trace(|| {
+                        alloc::format!(
+                            "pcid: config mapped id={:#010x}",
+                            region.read_u32(0).unwrap_or(0)
+                        )
+                    });
                     return Ok(Opened::Attach(handle));
                 }
                 // One function's 4 KiB configuration page, attached read-only; the client maps it

@@ -3,11 +3,11 @@
 
 # Pi 4 VL805/xHCI keyboard service. `devd test` matches the PCI function, hands the
 # BAR/config/DMA/IRQ handles to pi4-xhci and stays with the long-lived keyboard service; it does
-# not register `dev` (the platform devd owns that scheme) and it never blocks boot if the keyboard
-# or PCIe bridge is absent.
+# not register `dev` (the platform devd owns that scheme). usb-boot bounds the keyboard wait;
+# the hardware service continues watching for hotplug after the login handoff.
 name = "usb-xhci"
 exec = "/sbin/devd"
-args = ["devd", "test"]
+args = ["devd", "test", "quiet"]
 needs = ["logd", "scheme:pci", "scheme:kbd"]
 readiness = "none"
 ready_timeout_ms = 60_000

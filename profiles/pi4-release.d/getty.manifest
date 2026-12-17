@@ -5,6 +5,6 @@
 # its `getty` binary, so the service is enabled and login is the release prompt.
 name = "getty"
 exec = "/bin/getty"
-needs = ["consd", "vfsd", "ramfsd", "initfsd"]
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "usb-boot"]
 restart = "on-failure"
 grants = ["initfs"]

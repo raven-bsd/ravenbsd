@@ -18,6 +18,7 @@ pub mod mouse_service;
 pub mod pointer;
 pub mod repeat;
 pub mod service;
+pub mod startup;
 
 pub use console::ConsoleInput;
 pub use mouse_service::MouseService;

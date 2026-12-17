@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# VL805 firmware reset uses the mailbox service: do not race the platform launcher.
+name = "pcid"
+exec = "/sbin/pcid"
+needs = ["scheme:plat"]
+provides = ["scheme:pci"]
+readiness = "scheme"
+ready_timeout_ms = 5_000
+required = false
+restart = "never"
+grants = ["root"]

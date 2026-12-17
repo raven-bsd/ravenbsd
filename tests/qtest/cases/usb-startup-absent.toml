@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "usb-startup-absent"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 90
+pre = ["sh tests/fixtures/usb-startup/build.sh absent"]
+initfs = "build/fixtures/usb-startup-absent/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+[[expect]]
+regex = '^\d+\.\d+\s+keyboard\s+unavailable; hotplug remains active$'
+[[expect]]
+regex = '^Welcome to RavenBSD 0\.1 x86_64$'
+[[expect]]
+regex = '^login:$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = 'MUST-STAY-LOG-ONLY|(?i:panic|EXCEPTION)'

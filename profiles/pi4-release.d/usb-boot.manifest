@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Complete a bounded keyboard assessment before the boot enclosure closes. devd/the hardware
+# driver stay alive if there is no keyboard; this helper does not wait for a keypress.
+name = "usb-boot"
+exec = "/sbin/pi4-xhci"
+args = ["pi4-xhci", "boot-wait"]
+needs = ["usb-xhci"]
+readiness = "exit"
+restart = "never"
+required = false

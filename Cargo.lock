@@ -4443,6 +4443,15 @@ name = "raven-usb-hid"
 version = "0.1.0"
 
 [[package]]
+name = "raven-usb-startup-fixture"
+version = "0.1.0"
+dependencies = [
+ "raven-rt",
+ "raven-scheme",
+ "usb-hid",
+]
+
+[[package]]
 name = "raven-user-image"
 version = "0.1.0"
 dependencies = [

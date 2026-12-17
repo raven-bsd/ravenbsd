@@ -10,6 +10,9 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[features]
+usb-debug = []
+
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-proto-dev = { path = "../../../crates/raven-proto-dev" }

@@ -14,8 +14,9 @@ The Pi 4 Model B Rev 1.4 has reached HDMI `login:` and enumerated the soldered V
 (`01:00.0`, `1106:3483`, firmware `0x138a1`). BAR capability reads report xHCI 1.0,
 32 slots, five ports and AC64. Image `6e2c0b9e8` verifies command/event DMA, port reset,
 Enable Slot and Address Device. Image `a10d4b604` additionally enumerates a VIA hub and its
-downstream Apple hub, but stops at its one-tier discovery limit.
-**Physical keyboard input is not yet verified**.
+downstream Apple hub, but stops at its one-tier discovery limit. Image `e19550574` completes
+both hub levels, enumerates the keyboard, accepts HDMI login as `raven`, and runs `uname -a`.
+**Physical keyboard input and HDMI login are verified on that image.**
 The older model-only evidence sections below are not physical-board success claims.
 
 The live firmware DMA window on this board is PCI `0x4_0000_0000` (16 GiB) to CPU zero,
@@ -39,11 +40,12 @@ The physical log now establishes the upstream topology:
 VL805 root port 1
   VIA hub 2109:3431 (high speed, four ports)
     port 3 -> Apple hub 05ac:1005 (high speed)
-      keyboard child not yet enumerated on hardware
+      port 2 -> Apple keyboard 05ac:021d (low speed, slot 3)
 ```
 
 The previous one-tier implementation disabled the Apple hub as unsupported instead of exploring
-it. Diagnostics print VID/PID/device class and every interface class/subclass/protocol before binding.
+it. The successful image reports route `0x23`, TT `2:2`, HID interface 0, endpoint `0x81` and a
+75-byte report descriptor. Interface 1 is non-boot HID and is not bound as the keyboard.
 
 `raven-xhci::keyboard` now provides the same discovery path for Pi 4 and the real QEMU driver:
 
@@ -75,9 +77,35 @@ it. Diagnostics print VID/PID/device class and every interface class/subclass/pr
 
 Real x86_64 QEMU covers a direct keyboard, one hub and two hubs. The nested test follows port 3
 then port 2, expects route `0x23` and three independent slots, and delivers four injected keys
-while checking both ancestor ports. QEMU hubs are full-speed; **high-speed TT routing remains
-host-tested, not QEMU- or board-verified**. The next Pi run must enumerate the child behind the
-Apple hub and establish HID setup and HDMI input before diagnostic removal.
+while checking both ancestor ports. QEMU hubs are full-speed; the physical Pi run separately
+verifies low-speed input through the Apple high-speed hub's TT. Dedicated interrupt delivery
+and cold/hotplug recovery still need separate hardware evidence.
+
+### Normal boot and debug policy
+
+The normal Pi image starts USB before login through the existing dependency graph:
+platform launcher (`plat:` ready) -> PCI firmware/`pci:` -> USB launch -> `usb-boot` -> getty.
+Independent services in the existing waves still run in parallel; generic UEFI manifests are
+unchanged. The small `usb-boot` helper polls `kbd:status` for up to five seconds after launch.
+Ready means HID initialization succeeded and input was queued, never a keypress. An absent
+keyboard prints an amber unavailable status and releases login without killing hotplug.
+Platform/PCI readiness have their own bounded deadlines.
+
+`kbd:status` is separate from console bytes, accepts complete root-only status updates, and is
+cleared on detach/reinitialization. A successful driver logs one identity/topology summary before
+publishing readiness. The pre-login check therefore completes before the final rule/banner.
+
+Normal milestones/errors use native retained logging and the kernel's elapsed-time/color renderer.
+After handoff they remain logged, not printed over `login:`. Temporary raw UART diagnostics,
+per-open duplication, DMA-hint dumps and the first-keystroke trace are removed. Pi PCI and xHCI
+detail tracing is off by default (`usb-debug` Cargo feature); disabled traces do not format strings
+or perform diagnostic-only register reads. Shared discovery likewise skips descriptor/topology
+formatting in the normal Pi path. The QEMU hardware fixtures explicitly request verbose discovery.
+`devd test quiet` suppresses resource chatter for the Pi launcher while preserving actionable errors.
+
+Tests cover ready/absent startup, real native `kbd:status` IPC, no-keypress readiness, ordered
+assessment/banner/login and suppression of post-handoff routine console output. A clean-image
+hardware recheck is required before pushing.
 
 The current correction follows donor behavior, with first-party Rust implementations:
 

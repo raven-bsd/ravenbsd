@@ -22,6 +22,7 @@ use raven_svc_manifest::{
     parse_overrides,
 };
 
+use crate::boot_order::boot_order;
 use crate::config::{self, Config};
 use crate::health::Health;
 use crate::state::{MergeError, Notice, StartRequest, Supervisor};
@@ -38,6 +39,16 @@ static FALLBACK_MS: AtomicU64 = AtomicU64::new(0);
 static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
 /// True once getty has been released: optional service lines must not follow the prompt.
 static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+#[test]
+fn console_is_quiet_after_the_getty_prompt() {
+    CONSOLE_QUIET.store(false, Ordering::Release);
+    assert!(!console_quiet());
+    CONSOLE_QUIET.store(true, Ordering::Release);
+    assert!(console_quiet());
+    CONSOLE_QUIET.store(false, Ordering::Release);
+}
 /// Priority for work started after the boot closure.
 ///
 /// The console session runs at the default priority; the optional daemons start at this lower
@@ -410,57 +421,6 @@ fn start_and_wait(
         }
         let _ = raven_rt::nanosleep(5_000_000);
     }
-}
-
-/// Run the full plan with the login service held back until everything else is up.
-///
-/// Split the plan into getty's transitive `needs` closure and the optional services.
-///
-/// The closure (getty and every dependency, directly or through a scheme provider) is started
-/// and awaited before the prompt. The optional list is started on its workers only after getty
-/// so a service that cannot start on this board never delays the login. This mirrors the
-/// FreeBSD rcorder/rc.d split between the login prerequisite graph and the remaining daemons.
-fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
-    let mut closure = alloc::vec![false; services.len()];
-    let mut stack = alloc::vec![getty];
-    while let Some(index) = stack.pop() {
-        if closure.get(index).copied().unwrap_or(false) {
-            continue;
-        }
-        if let Some(slot) = closure.get_mut(index) {
-            *slot = true;
-        }
-        let Some(service) = services.get(index) else {
-            continue;
-        };
-        for need in &service.needs {
-            let provider = if need.starts_with("scheme:") {
-                services.iter().position(|candidate| {
-                    candidate.enable
-                        && candidate
-                            .provides
-                            .iter()
-                            .any(|provide| provide.as_str() == need.as_str())
-                })
-            } else {
-                services
-                    .iter()
-                    .position(|candidate| candidate.enable && candidate.name == *need)
-            };
-            if let Some(provider) = provider {
-                stack.push(provider);
-            }
-        }
-    }
-    let optional = services
-        .iter()
-        .enumerate()
-        .filter(|(index, service)| {
-            service.enable && *index != getty && !closure.get(*index).copied().unwrap_or(false)
-        })
-        .map(|(index, _)| index)
-        .collect();
-    (closure, optional)
 }
 
 /// Wait for getty's console-session milestone, or give up at the bounded deadline.
@@ -1390,7 +1350,3 @@ pub(crate) fn describe_graph_error(error: &GraphError) -> String {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "boot_order_ut.rs"]
-mod boot_order_tests;

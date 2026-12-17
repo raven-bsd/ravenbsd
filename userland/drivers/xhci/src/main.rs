@@ -140,7 +140,7 @@ mod program {
             .map_err(xhci_text)?;
         console_println!("xhci: slot={slot} addressed");
 
-        let binding = keyboard::discover(&mut controller, |message| {
+        let binding = keyboard::discover(&mut controller, true, |message| {
             console_println!("xhci: {message}")
         })?;
         let descriptor = binding.device;

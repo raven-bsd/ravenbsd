@@ -31,11 +31,8 @@ fn every_getty_dependency_is_in_the_closure() {
     let services = graph();
     let getty = 4;
     let (closure, optional) = boot_order(&services, getty);
-    for index in 0..=getty {
-        assert!(
-            closure[index],
-            "dependency {index} is not in the getty closure"
-        );
+    for (index, member) in closure.iter().enumerate().take(getty + 1) {
+        assert!(member, "dependency {index} is not in the getty closure");
     }
     assert_eq!(optional, vec![5, 6]);
     assert!(optional.iter().all(|index| *index != getty));
@@ -57,15 +54,6 @@ fn ssh_services_are_optional_and_after_getty() {
     assert!(!closure[sshd] && !closure[hostkeys]);
     assert!(optional.contains(&sshd) && optional.contains(&hostkeys));
     assert!(optional.iter().all(|index| *index != getty));
-}
-
-#[test]
-fn console_is_quiet_after_the_getty_prompt() {
-    CONSOLE_QUIET.store(false, Ordering::Release);
-    assert!(!console_quiet());
-    CONSOLE_QUIET.store(true, Ordering::Release);
-    assert!(console_quiet());
-    CONSOLE_QUIET.store(false, Ordering::Release);
 }
 
 #[test]
@@ -108,4 +96,45 @@ fn product_getty_closure_excludes_network_and_ssh() {
         assert!(!closure[index], "{name} must follow getty");
         assert!(optional.contains(&index), "{name} must be optional");
     }
+}
+
+#[test]
+fn pi_keyboard_assessment_precedes_getty_and_pci_waits_for_the_mailbox() {
+    let parse = |text| Manifest::parse(text).unwrap();
+    let services = vec![
+        service("logd", &[], &[]),
+        service("consd", &[], &[]),
+        service("vfsd", &[], &[]),
+        service("ramfsd", &[], &[]),
+        service("initfsd", &[], &[]),
+        parse(include_str!("../../../profiles/pi4-rootfs.d/devd.manifest")),
+        parse(include_str!(
+            "../../../profiles/pi4-release.d/pcid.manifest"
+        )),
+        parse(include_str!(
+            "../../../profiles/pi4-release.d/usb-hid.manifest"
+        )),
+        parse(include_str!(
+            "../../../profiles/pi4-release.d/usb-xhci.manifest"
+        )),
+        parse(include_str!(
+            "../../../profiles/pi4-release.d/usb-boot.manifest"
+        )),
+        parse(include_str!(
+            "../../../profiles/pi4-release.d/getty.manifest"
+        )),
+        service("netd", &[], &["scheme:net"]),
+    ];
+    let (closure, optional) = boot_order(&services, 10);
+    assert!(closure[..=10].iter().all(|member| *member));
+    assert_eq!(optional, [11]);
+    assert_eq!(services[5].provides[0], "scheme:plat");
+    assert_eq!(services[6].needs, ["scheme:plat"]);
+    assert_eq!(services[9].readiness, raven_svc_manifest::Readiness::Exit);
+    assert!(!services[9].required);
+    assert_eq!(
+        services[8].readiness,
+        raven_svc_manifest::Readiness::None,
+        "timing out the boot check must not terminate hotplug"
+    );
 }

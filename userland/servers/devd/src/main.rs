@@ -44,15 +44,20 @@ mod program {
     const OPEN_READ: u32 = 1;
     const DTB_PATH: &str = "/etc/pi4.dtb";
 
-    fn usb_diag(message: &str) {
-        let _ = raven_rt::debug_write(message.as_bytes());
-        let _ = raven_rt::debug_write(b"\n");
+    static QUIET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    macro_rules! detail {
+        ($($arg:tt)*) => {
+            if !QUIET.load(core::sync::atomic::Ordering::Relaxed) {
+                raven_rt::console_println!($($arg)*);
+            }
+        };
     }
 
     fn main(args: raven_rt::Args) -> i32 {
         let executable = args.get(0).unwrap_or("devd");
         let mode = args.get(1).unwrap_or("serve");
         let action = args.get(2).unwrap_or("");
+        QUIET.store(action == "quiet", core::sync::atomic::Ordering::Relaxed);
         if executable == "dummy" || mode == "dummy" {
             return dummy_driver();
         }
@@ -60,9 +65,6 @@ mod program {
             Ok(()) => 0,
             Err(message) => {
                 raven_rt::console_eprintln!("devd: {message}");
-                if mode == "test" {
-                    usb_diag(&format!("devd: test error: {message}"));
-                }
                 1
             }
         }
@@ -77,28 +79,11 @@ mod program {
         let initfs = Initfs::parse(image).map_err(|error| alloc::format!("{error:?}"))?;
         let client = Client::new();
         let drivers = load_drivers(&initfs)?;
-        if test && drivers.iter().any(|driver| driver.name == "pi4-xhci") {
-            usb_diag("devd: usb-xhci test start");
-        }
         let devices = devices(&client)?;
-        raven_rt::console_println!("devd: devices={}", devices.len());
+        detail!("devd: devices={}", devices.len());
         let matched = match_drivers(&devices, &drivers);
-        if test && drivers.iter().any(|driver| driver.name == "pi4-xhci") {
-            usb_diag(&format!(
-                "devd: usb-xhci scan devices={} matched={}",
-                devices.len(),
-                matched.len()
-            ));
-            for entry in &matched {
-                usb_diag(&format!(
-                    "devd: usb-xhci match {} {}",
-                    entry.device.name(),
-                    entry.driver.name
-                ));
-            }
-        }
         if matched.is_empty() {
-            raven_rt::console_println!("devd: no matching driver");
+            detail!("devd: no matching driver");
             if test {
                 return Ok(());
             }
@@ -106,7 +91,7 @@ mod program {
         }
         for entry in &matched {
             let device = &entry.device;
-            raven_rt::console_println!(
+            detail!(
                 "devd: matched {} vendor={:#06x} device={:#06x} irq_line={} irq_pin={}",
                 device.name(),
                 device.vendor,
@@ -155,24 +140,13 @@ mod program {
                 Ok(code) => code,
                 Err(error) => {
                     raven_rt::console_println!("devd: driver {} failed: {error}", driver.name);
-                    if driver.name == "pi4-xhci" {
-                        usb_diag(&format!("devd: usb-xhci launch failed: {error}"));
-                    }
                     return Err(error);
                 }
             };
             cycle = cycle.saturating_add(1);
-            raven_rt::console_println!(
-                "devd: driver {} cycle {} exit={}",
-                driver.name,
-                cycle,
-                code
-            );
-            if driver.name == "pi4-xhci" {
-                usb_diag(&format!("devd: usb-xhci exit={code}"));
-            }
+            detail!("devd: driver {} cycle {} exit={}", driver.name, cycle, code);
         }
-        raven_rt::console_println!("devd: driver {} cycles={}", driver.name, cycles);
+        detail!("devd: driver {} cycles={}", driver.name, cycles);
         Ok(())
     }
 
@@ -689,7 +663,7 @@ mod program {
         }
         let _ = open_resource(client, &name, &alloc::format!("bar{}", options.bar), opened)?;
         let config = open_resource(client, &name, "config", opened)?;
-        raven_rt::console_println!(
+        detail!(
             "devd: driver {} bar={} size={}",
             driver.name,
             options.bar,
@@ -705,7 +679,7 @@ mod program {
             let handle = open_resource(client, &name, "dma", opened)?;
             let info = raven_rt::dma_info(handle)
                 .map_err(|error| format!("dma info: {}", error.description()))?;
-            raven_rt::console_println!(
+            detail!(
                 "devd: driver {} dma bus={:#x} len={}",
                 driver.name,
                 info.bus_addr,
@@ -721,7 +695,7 @@ mod program {
             match raven_rt::map_mmio_mut(config, platform::PLATFORM_PAGE_SIZE) {
                 Ok(view) => match msix_capability(view) {
                     Some(capability) => {
-                        raven_rt::console_println!(
+                        detail!(
                             "devd: driver {} msix capability table_bar={} table={:#x} entries={}",
                             driver.name,
                             capability.table_bar,
@@ -731,13 +705,10 @@ mod program {
                         msix = Some(capability);
                     }
                     None => {
-                        raven_rt::console_println!(
-                            "devd: driver {} msix capability absent",
-                            driver.name
-                        )
+                        detail!("devd: driver {} msix capability absent", driver.name)
                     }
                 },
-                Err(error) => raven_rt::console_println!(
+                Err(error) => detail!(
                     "devd: driver {} msix config map: {}",
                     driver.name,
                     error.description()
@@ -753,13 +724,13 @@ mod program {
                 let table_fits = table_kind == "memory"
                     && capability.table_offset.saturating_add(32) <= table_bar_size;
                 if capability.table_size < 2 {
-                    raven_rt::console_println!(
+                    detail!(
                         "devd: driver {} msix has {} entries; need 2",
                         driver.name,
                         capability.table_size
                     );
                 } else if !table_fits {
-                    raven_rt::console_println!(
+                    detail!(
                         "devd: driver {} msix table bar{} is {} size {}; table at {:#x} does not fit",
                         driver.name,
                         table_bar,
@@ -795,7 +766,7 @@ mod program {
                                         "msix_table={}",
                                         capability.table_offset
                                     ));
-                                    raven_rt::console_println!(
+                                    detail!(
                                         "devd: driver {} msix vector={} table={:#x} bar={}",
                                         driver.name,
                                         info.vector,
@@ -806,7 +777,7 @@ mod program {
                                 }
                                 Err(error) => {
                                     let _ = raven_rt::handle_close(table_handle);
-                                    raven_rt::console_println!(
+                                    detail!(
                                         "devd: driver {} msix unavailable: {}; using legacy irq",
                                         driver.name,
                                         error.description()
@@ -814,16 +785,15 @@ mod program {
                                 }
                             }
                         }
-                        Err(error) => raven_rt::console_println!(
-                            "devd: driver {} msix table open: {error}",
-                            driver.name
-                        ),
+                        Err(error) => {
+                            detail!("devd: driver {} msix table open: {error}", driver.name)
+                        }
                     }
                 }
             }
             if !msix_done {
                 let _ = open_resource(client, &name, "irq", opened)?;
-                raven_rt::console_println!(
+                detail!(
                     "devd: driver {} irq line={}",
                     driver.name,
                     device.interrupt_line

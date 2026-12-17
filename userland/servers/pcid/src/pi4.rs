@@ -29,10 +29,11 @@ const PAGE: usize = 4096;
 const VL805_VENDOR: u16 = 0x1106;
 const VL805_DEVICE: u16 = 0x3483;
 
-/// Direct serial diagnostic line, visible after the boot console handoff.
-pub fn trace(message: &str) {
-    let _ = raven_rt::debug_write(message.as_bytes());
-    let _ = raven_rt::debug_write(b"\n");
+/// Debug-only diagnostics. The closure avoids formatting and extra register reads when disabled.
+pub fn trace(message: impl FnOnce() -> String) {
+    if cfg!(feature = "usb-debug") {
+        raven_rt::console_println!("{}", message());
+    }
 }
 
 // BCM2711 PCIe controller registers (NetBSD bcm2838_pcie.h / FreeBSD bcm2838_pci.c).
@@ -271,7 +272,7 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
     // empty bus-1 slots here: BCM2711 config cycles for absent devices can stall the controller.
     let bdf = Bdf::new(1, 0, 0).map_err(|_| "invalid VL805 BDF".to_string())?;
     if config::identity(&mut pcie, bdf).is_none() {
-        trace("pcid: pi4 no device at 01:00.0");
+        trace(|| "pcid: pi4 no device at 01:00.0".to_string());
         return Ok(Pi4Enumeration {
             devices,
             sizes,
@@ -313,7 +314,7 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
                 }
             }
             Err(error) => {
-                trace(&format!("pcid: pi4 BAR {bar_index} on {}: {error}", bdf));
+                trace(|| format!("pcid: pi4 BAR {bar_index} on {}: {error}", bdf));
             }
         }
         bar_index += 1;
@@ -322,18 +323,20 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
     device = read_device(&mut pcie, bdf, info)?;
     if device.vendor == VL805_VENDOR && device.device == VL805_DEVICE {
         let mut raw = pcie.read32(bdf, 0x50);
-        trace(&format!(
-            "pcid: pi4 vl805 BAR0={:#x} fw_raw={:#x}",
-            device.bars[0] & !0xf,
-            raw
-        ));
+        trace(|| {
+            format!(
+                "pcid: pi4 vl805 BAR0={:#x} fw_raw={:#x}",
+                device.bars[0] & !0xf,
+                raw
+            )
+        });
         if raw == 0 || raw == 0xffff_ffff {
             let address = (u32::from(bdf.bus()) << 20)
                 | (u32::from(bdf.device()) << 15)
                 | (u32::from(bdf.function()) << 12);
-            trace(&format!(
-                "pcid: pi4 vl805 firmware missing; requesting reset addr={address:#x}"
-            ));
+            trace(|| {
+                format!("pcid: pi4 vl805 firmware missing; requesting reset addr={address:#x}")
+            });
             match request_xhci_reset(address) {
                 Ok(()) => {
                     let mut tries = 0;
@@ -342,9 +345,11 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
                         raw = pcie.read32(bdf, 0x50);
                         tries += 1;
                     }
-                    trace(&format!("pcid: pi4 vl805 firmware after reset={:#x}", raw));
+                    trace(|| format!("pcid: pi4 vl805 firmware after reset={:#x}", raw));
                 }
-                Err(error) => trace(&format!("pcid: pi4 vl805 reset request failed: {error}")),
+                Err(error) => {
+                    raven_rt::console_eprintln!("pcie: VL805 firmware reset failed: {error}")
+                }
             }
         }
         if raw == 0 || raw == u32::MAX {
@@ -373,20 +378,24 @@ pub fn bring_up(root: Handle, info: &Pi4Info) -> Result<Pi4Enumeration, String> 
         ));
     }
     let snapshot = read_config_page(&mut pcie, bdf);
-    trace(&format!(
-        "pcid: config snapshot id={:#010x} command={actual_command:#06x}",
-        u32::from_le_bytes([snapshot[0], snapshot[1], snapshot[2], snapshot[3]])
-    ));
-    trace(&format!(
-        "pcid: device {} vendor={:#06x} device={:#06x} class={:#04x} subclass={:#04x} irq_line={} irq_pin={}",
-        device.name(),
-        device.vendor,
-        device.device,
-        device.class,
-        device.subclass,
-        device.interrupt_line,
-        device.interrupt_pin
-    ));
+    trace(|| {
+        format!(
+            "pcid: config snapshot id={:#010x} command={actual_command:#06x}",
+            u32::from_le_bytes([snapshot[0], snapshot[1], snapshot[2], snapshot[3]])
+        )
+    });
+    trace(|| {
+        format!(
+            "pcid: device {} vendor={:#06x} device={:#06x} class={:#04x} subclass={:#04x} irq_line={} irq_pin={}",
+            device.name(),
+            device.vendor,
+            device.device,
+            device.class,
+            device.subclass,
+            device.interrupt_line,
+            device.interrupt_pin
+        )
+    });
     devices.push(device);
     sizes.push(device_sizes);
     configs.push(snapshot);
@@ -534,13 +543,14 @@ impl Pi4Pcie {
         sleep_ms(100);
         self.rmw(HARD_DEBUG, HARD_DEBUG_SERDES_IDDQ, 0)?;
         sleep_ms(100);
-        let revision = self.read_reg(PCIE_REVISION);
-        trace(&format!(
-            "pcid: pi4 pcie controller base={:#x} len={:#x} rev={:#x}",
-            info.controller_base,
-            info.controller_len,
-            revision & 0xffff
-        ));
+        trace(|| {
+            format!(
+                "pcid: pi4 pcie controller base={:#x} len={:#x} rev={:#x}",
+                info.controller_base,
+                info.controller_len,
+                self.read_reg(PCIE_REVISION) & 0xffff
+            )
+        });
 
         // Inbound viewport: program BAR2 from the live firmware dma-ranges window. On 4 GiB+
         // Pi 4 boards the firmware may move the PCI base above 4 GiB to avoid outbound memory;
@@ -554,16 +564,18 @@ impl Pi4Pcie {
                     info.inbound.pci_base, info.inbound.cpu_base, info.inbound.size
                 )
             })?;
-        trace(&format!(
-            "pcid: pi4 inbound pci={:#x} cpu={:#x} size={:#x} window={:#x} code={} bar_lo={:#x} bar_hi={:#x}",
-            inbound.pci_base,
-            info.inbound.cpu_base,
-            info.inbound.size,
-            inbound.window_size,
-            inbound.size_code,
-            inbound.bar_config_lo,
-            inbound.bar_config_hi
-        ));
+        trace(|| {
+            format!(
+                "pcid: pi4 inbound pci={:#x} cpu={:#x} size={:#x} window={:#x} code={} bar_lo={:#x} bar_hi={:#x}",
+                inbound.pci_base,
+                info.inbound.cpu_base,
+                info.inbound.size,
+                inbound.window_size,
+                inbound.size_code,
+                inbound.bar_config_lo,
+                inbound.bar_config_hi
+            )
+        });
         let mut misc = self.read_reg(MISC_CTRL);
         misc &= !MISC_MAX_BURST_MASK;
         misc &= !MISC_SCB0_SIZE_MASK;
@@ -589,12 +601,14 @@ impl Pi4Pcie {
         {
             return Err("PCIe inbound BAR2 readback mismatch".to_string());
         }
-        trace(&format!(
-            "pcid: inbound readback misc={:#x} bar_lo={:#x} bar_hi={:#x}",
-            self.read_reg(MISC_CTRL),
-            self.read_reg(RC_BAR2_CONFIG_LO),
-            self.read_reg(RC_BAR2_CONFIG_HI)
-        ));
+        trace(|| {
+            format!(
+                "pcid: inbound readback misc={:#x} bar_lo={:#x} bar_hi={:#x}",
+                self.read_reg(MISC_CTRL),
+                self.read_reg(RC_BAR2_CONFIG_LO),
+                self.read_reg(RC_BAR2_CONFIG_HI)
+            )
+        });
 
         // Outbound window 0 maps CPU address range to PCI memory space.
         let end = info
@@ -626,7 +640,7 @@ impl Pi4Pcie {
         if !link_ready(status) {
             return Err(format!(
                 "PCIe link not ready (status={status:#x} rev={:#x})",
-                revision & 0xffff
+                self.read_reg(PCIE_REVISION) & 0xffff
             ));
         }
         if status & PCIE_STATUS_ROOT_COMPLEX == 0 {
@@ -634,7 +648,7 @@ impl Pi4Pcie {
                 "PCIe controller not in root-complex mode ({status:#x})"
             ));
         }
-        trace(&format!("pcid: pi4 pcie link up status={status:#x}"));
+        trace(|| format!("pcid: pi4 pcie link up status={status:#x}"));
 
         // Advertise L0s/L1, present the root port as a PCIe-PCIe bridge and gate CLKREQ#.
         self.rmw(RC_ASPM_CAP, 0x3 << 10, 0x3 << 10)?;

@@ -184,7 +184,7 @@ src = "profiles/pi4-release.d/platd.manifest"
 path = "/etc/services.d/platd.toml"
 
 [[initfs.files]]
-src = "etc/services.d/pcid.toml"
+src = "profiles/pi4-release.d/pcid.manifest"
 path = "/etc/services.d/pcid.toml"
 
 [[initfs.files]]
@@ -210,6 +210,10 @@ path = "/etc/services.d/usb-hid.toml"
 [[initfs.files]]
 src = "profiles/pi4-release.d/usb-xhci.manifest"
 path = "/etc/services.d/usb-xhci.toml"
+
+[[initfs.files]]
+src = "profiles/pi4-release.d/usb-boot.manifest"
+path = "/etc/services.d/usb-boot.toml"
 
 [[initfs.files]]
 src = "etc/mounts"

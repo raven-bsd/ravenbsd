@@ -5,7 +5,7 @@
 //!
 //! The driver maps BAR0, the function configuration page, a DMA buffer and the legacy IRQ, then
 //! drives the standard xHCI controller through `raven-xhci`. BAR access,
-//! command/event DMA and root device addressing are board-verified; IRQ delivery and HID input are not.
+//! command/event DMA, nested-hub HID input and HDMI login are board-verified; dedicated IRQ delivery is not.
 //! The `pi4-usb` qtest uses the D1 model path; real hub traffic is covered by `usb-keyboard-hub`.
 
 use alloc::format;
@@ -25,17 +25,18 @@ const IRQ_HANDLE: Handle = Handle::new(6, 0);
 
 fn log_line(arguments: core::fmt::Arguments<'_>) {
     let text = format!("{}", arguments);
-    let _ = raven_rt::debug_write(text.as_bytes());
-    let _ = raven_rt::debug_write(b"\n");
+    let _ = raven_rt::sys::log_write(text.as_bytes());
+    let _ = raven_rt::sys::log_write(b"\n");
 }
 
 macro_rules! xlog {
     ($($arg:tt)*) => {{
-        log_line(format_args!($($arg)*));
+        if cfg!(feature = "usb-debug") { log_line(format_args!($($arg)*)); }
     }};
 }
 
 pub fn run(args: raven_rt::Args) -> Result<(), String> {
+    let _ = crate::kbd::status(usb_hid::startup::KeyboardStatus::default());
     xlog!("pi4-xhci: driver starting");
     let (bar_size, dma_size) = parse_args(args)?;
     if bar_size == 0 || dma_size < MIN_DMA_LEN {
@@ -100,14 +101,16 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         controller
             .init()
             .map_err(|error| format!("controller init: {error}"))?;
-        if let Err(error) = controller.no_op() {
-            xlog!("pi4-xhci: No-op state={:x?}", controller.state());
-            return Err(format!("No-op command: {error}"));
+        if cfg!(feature = "usb-debug") {
+            if let Err(error) = controller.no_op() {
+                xlog!("pi4-xhci: No-op state={:x?}", controller.state());
+                return Err(format!("No-op command: {error}"));
+            }
+            xlog!("pi4-xhci: command/event DMA verified");
         }
-        xlog!("pi4-xhci: command/event DMA verified");
         let port = wait_for_port(&mut controller)?;
         if let Err(error) = run_keyboard_session(&mut controller, port) {
-            xlog!("pi4-xhci: keyboard session: {error}");
+            raven_rt::console_eprintln!("keyboard: initialization failed: {error}");
             xlog!("pi4-xhci: failure state={:x?}", controller.state());
             // A stable unsupported device will not become a keyboard after another HC reset.
             xlog!("pi4-xhci: waiting for unplug before retry");
@@ -163,9 +166,12 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
         .map_err(|error| format!("address device slot={slot}: {error}"))?;
     xlog!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
 
-    let binding = keyboard::discover(controller, |message| xlog!("pi4-xhci: {message}"))?;
+    let binding = keyboard::discover(controller, cfg!(feature = "usb-debug"), |message| {
+        raven_rt::console_println!("usb: {message}")
+    })?;
     if let Err(error) = run_bound_keyboard(controller, binding) {
-        xlog!("pi4-xhci: keyboard session: {error}");
+        let _ = crate::kbd::status(usb_hid::startup::KeyboardStatus::default());
+        raven_rt::console_eprintln!("keyboard: setup failed: {error}");
         xlog!("pi4-xhci: failure state={:x?}", controller.state());
         // The root may be a permanent upstream hub. Wait for the keyboard's actual
         // attachment to change, not for that unrelated root device to be unplugged.
@@ -215,7 +221,25 @@ fn run_bound_keyboard(
     let mut service = KeyboardService::new(transport);
     service.init(&report).map_err(hid_text)?;
     xlog!("pi4-xhci: keyboard boot protocol ok");
+    raven_rt::console_println!(
+        "keyboard: {} {:04x}:{:04x} ready ({} hubs)",
+        if binding.device.vendor_id == 0x05ac {
+            "Apple"
+        } else {
+            "USB"
+        },
+        binding.device.vendor_id,
+        binding.device.product_id,
+        binding.hub_count()
+    );
+    crate::kbd::status(usb_hid::startup::KeyboardStatus {
+        ready: true,
+        vendor: binding.device.vendor_id,
+        product: binding.device.product_id,
+    })
+    .map_err(|e| format!("publish keyboard readiness: {}", e.description()))?;
     let result = serve_console(&mut service);
+    let _ = crate::kbd::status(usb_hid::startup::KeyboardStatus::default());
     let _ = service.detach();
     result
 }
@@ -225,7 +249,6 @@ fn run_bound_keyboard(
 fn serve_console(service: &mut KeyboardService<HidTransport<'_>>) -> Result<(), String> {
     const SERVE_TICK_NS: u64 = 10_000_000;
     xlog!("pi4-xhci: keyboard serving");
-    let mut first = true;
     let mut ticks = 0u32;
     loop {
         if ticks.is_multiple_of(25) {
@@ -246,10 +269,6 @@ fn serve_console(service: &mut KeyboardService<HidTransport<'_>>) -> Result<(), 
         let mut console = [0u8; 8];
         let count = service.read_console(&mut console);
         if count > 0 {
-            if first {
-                xlog!("pi4-xhci: first keyboard bytes len={count}");
-                first = false;
-            }
             crate::kbd::push(console.get(..count).unwrap_or(&[]));
         }
         let _ = raven_rt::nanosleep(SERVE_TICK_NS);
