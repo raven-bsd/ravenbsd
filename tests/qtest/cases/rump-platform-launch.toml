@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# The MAC adapter runs in a real devd child created before the real platd.
+name = "rump-platform-launch"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 15
+pre = ["sh tests/rump-host/platform-launch.sh"]
+initfs = "build/fixtures/rump-platform-launch/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^platform-launch: devd child MAC lookup$'
+[[expect]]
+regex = '^platform-launch: real platd MAC passed twice$'
+[[expect]]
+regex = '^pi4-platd: mac=02:00:00:00:00:01$'
+[[expect]]
+regex = '^pi4-platd: clock12=50000000$'
+[[expect]]
+regex = '^pi4-platd: done$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|MAC failed|readiness failed|crash loop|open error'

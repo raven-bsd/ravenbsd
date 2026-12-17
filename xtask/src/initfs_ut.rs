@@ -17,6 +17,37 @@ fn pi4_rootfs_stages_hosted_genet_and_its_licenses() {
     assert_hosted_genet_profile("pi4-rootfs");
 }
 
+#[test]
+fn pi4_driver_children_can_open_the_late_platform_scheme() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for name in ["pi4-release", "pi4-rootfs", "pi4-eink"] {
+        let profile = Profile::load(root, name).unwrap();
+        let launcher = profile
+            .initfs
+            .files
+            .iter()
+            .find(|file| file.path == "/etc/services.d/devd.toml")
+            .unwrap();
+        let manifest: toml::Value =
+            toml::from_str(&fs::read_to_string(root.join(&launcher.src)).unwrap()).unwrap();
+        assert!(
+            manifest
+                .get("namespace")
+                .and_then(toml::Value::as_array)
+                .is_some_and(|names| names.iter().any(|name| name.as_str() == Some("plat"))),
+            "{name}: devd children need an inherited grant for late plat:"
+        );
+        assert!(
+            !manifest["needs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|need| need.as_str() == Some("scheme:plat")),
+            "{name}: devd must launch its provider before waiting for plat:"
+        );
+    }
+}
+
 fn assert_hosted_genet_profile(name: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let profile = Profile::load(root, name).unwrap();

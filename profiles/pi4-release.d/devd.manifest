@@ -9,6 +9,8 @@ name = "devd"
 exec = "/sbin/devd"
 args = ["devd", "dtb", "launch"]
 needs = ["logd", "vfsd", "initfsd"]
+# Driver children open plat: after their sibling platd registers it.
+namespace = ["plat"]
 provides = ["scheme:plat", "scheme:dev", "scheme:nic"]
 readiness = "scheme"
 ready_timeout_ms = 60_000
