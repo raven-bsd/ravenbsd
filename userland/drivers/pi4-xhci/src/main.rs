@@ -31,7 +31,7 @@ mod program {
 
     fn log_error(message: &str) {
         let text = format!("pi4-xhci: {message}\n");
-        let _ = raven_rt::sys::log_write(text.as_bytes());
+        let _ = raven_rt::sys::debug_write(text.as_bytes());
     }
 
     entry!(main);

@@ -27,6 +27,7 @@ extern crate alloc;
 pub mod block;
 pub mod options;
 pub mod pattern;
+pub mod sdma;
 
 use raven_pi4::command::{Command, CommandFailure};
 use raven_pi4::fdt::DmaWindow;

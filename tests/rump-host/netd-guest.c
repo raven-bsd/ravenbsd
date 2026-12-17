@@ -1,0 +1,138 @@
+/* SPDX-License-Identifier: BSD-3-Clause
+ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+ *
+ * Run the image's netd against the production hosted NIC protocol, without
+ * hardware. The fixture replaces only the physical Ethernet transport.
+ */
+#include "../../addons/drivers/rump/src/nic.c"
+#include <time.h>
+
+static struct ifnet interface;
+struct ifnet *rump_host_ifnet = &interface;
+static unsigned discovers;
+
+void rump_host_printf(const char *format, ...)
+{
+	char text[512];
+	va_list ap;
+	va_start(ap, format);
+	int n = vsnprintf(text, sizeof(text), format, ap);
+	va_end(ap);
+	if (n > 0)
+		raven_syscall2(RAVEN_SYSCALL_DEBUG_WRITE, (long)text,
+		    MIN((size_t)n, sizeof(text) - 1));
+}
+
+void getmicrouptime(struct timeval *tv)
+{
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	tv->tv_sec = now.tv_sec;
+	tv->tv_usec = now.tv_nsec / 1000;
+}
+
+const char *ether_sprintf(const uint8_t *mac)
+{
+	(void)mac;
+	return "e4:5f:01:15:8e:d2";
+}
+
+static int inspect(void *context, const void *bytes, size_t length)
+{
+	(void)context;
+	const uint8_t *p = bytes;
+	if (length < 285 || memcmp(p, "\xff\xff\xff\xff\xff\xff", 6) ||
+	    memcmp(p + 6, "\xe4\x5f\x01\x15\x8e\xd2", 6) ||
+	    memcmp(p + 12, "\x08\x00", 2) ||
+	    memcmp(p + 34, "\x00\x44\x00\x43", 4) ||
+	    memcmp(p + 278, "\x63\x82\x53\x63", 4))
+		return EPROTO;
+	for (size_t i = 282; i + 2 < length; i++)
+		if (!memcmp(p + i, "\x35\x01\x01", 3)) {
+			discovers++;
+			rump_host_printf("netd-guest: DHCP DISCOVER accepted len=%zu\n",
+			    length);
+			return 0;
+		}
+	return EPROTO;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc == 2 && strcmp(argv[1], "proof") == 0) {
+		for (unsigned i = 0; i < 100; i++) {
+			long handle = raven_syscall6(RAVEN_SYSCALL_OPEN,
+			    (long)"proof:done", 10, 1, 0, 0, 0);
+			if (handle >= 0) {
+				raven_syscall1(RAVEN_SYSCALL_CLOSE, handle);
+				return 0;
+			}
+			struct timespec delay = {0, 50000000};
+			nanosleep(&delay, NULL);
+		}
+		return 20;
+	}
+	struct sockaddr_dl sdl = {0};
+	interface.if_sadl = &sdl;
+	interface.if_link_state = LINK_STATE_UP;
+	window_len = 1048576;
+	ring_offset = 4096;
+	long dma = raven_syscall6(RAVEN_SYSCALL_DMA_ALLOC, 3,
+	    window_len, 4096, 32, 0, 0);
+	if (dma < 0)
+		return 10;
+	ring_handle = dma;
+	long memory = raven_syscall6(RAVEN_SYSCALL_MAP, 0, dma,
+	    0, 0, window_len, 3);
+	if (memory < 0)
+		return 11;
+	raven_nic_ring_init(&ring, (void *)(memory + ring_offset));
+	long server = raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
+	    (long)"nic", 3, 0, 0, 0, 0);
+	long queue = raven_syscall1(RAVEN_SYSCALL_EVQ_CREATE, 0);
+	if (server < 0 || queue < 0 ||
+	    raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, server, 1, 1, 0) < 0)
+		return 12;
+	rump_host_printf("netd-guest: production NIC service ready\n");
+	int error = 0;
+	struct timeval begin, now;
+	getmicrouptime(&begin);
+	for (; !discovers && !error;) {
+		getmicrouptime(&now);
+		if (now.tv_sec - begin.tv_sec >= 12)
+			break;
+		struct { uint64_t cookie; uint32_t events, pad; } event;
+		long count = raven_syscall6(RAVEN_SYSCALL_EVQ_WAIT, queue,
+		    (long)&event, 1, 1000000, 0, 0);
+		if (count == 1)
+			error = serve_request();
+		else if (count < 0 && count != -EINTR)
+			error = -count;
+		if (started && !error)
+			error = raven_nic_ring_transmit(&ring, inspect, NULL);
+	}
+	struct raven_nic_header h;
+	memcpy(&h, ring.memory, sizeof(h));
+	rump_host_printf("netd-guest: ring rx=%u/%u tx=%u/%u error=%d\n",
+	    h.rx_prod, h.rx_cons, h.tx_prod, h.tx_cons, error);
+	if (!discovers || error)
+		return 16;
+	rump_host_printf("netd-guest: production netd to C NIC DHCP passed\n");
+	if (raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
+	    (long)"proof", 5, 0, 0, 0, 0) < 0)
+		return 19;
+	for (;;) {
+		struct SchemePacket request, reply;
+		long handle = raven_syscall2(RAVEN_SYSCALL_RECV, (long)&request,
+		    sizeof(request));
+		if (handle < 0)
+			return 21;
+		reply = request;
+		reply.status = request.opcode == 1 || request.opcode == 4 ? 0 : ENOSYS;
+		reply.server_cookie = request.file_id;
+		reply.buffer_len = reply.data_len = reply.attach_count = 0;
+		if (raven_syscall6(RAVEN_SYSCALL_SEND, handle, (long)&reply,
+		    sizeof(reply), 0, 0, 0) < 0)
+			return 22;
+	}
+}

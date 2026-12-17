@@ -26,6 +26,18 @@ const NIC_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 2];
 
 #[test]
 fn platform_filtered_nic_emits_discover_on_its_first_poll() {
+    assert_platform_discover(None);
+}
+
+#[test]
+fn shipped_ufs_policy_allows_platform_dhcp_discover() {
+    let policy =
+        crate::FilterPolicy::from_text(include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf"))
+            .expect("shipped policy");
+    assert_platform_discover(Some(policy));
+}
+
+fn assert_platform_discover(policy: Option<crate::FilterPolicy>) {
     use alloc::rc::Rc;
     use core::cell::RefCell;
     use raven_netcore::{DeviceCaps, Instant, TxError};
@@ -59,7 +71,7 @@ fn platform_filtered_nic_emits_discover_on_its_first_poll() {
         Capture(Rc::clone(&frames)),
         NicConfig::platform(NIC_MAC, 1500),
         10_000,
-        None,
+        policy,
     );
     netd.poll(10_000);
     assert!(netd.published_nic().is_none());

@@ -13,6 +13,43 @@ const CLIENT: [u8; 4] = [10, 0, 0, 5];
 const SERVER: [u8; 4] = [192, 0, 2, 10];
 const NATIP: [u8; 4] = [203, 0, 113, 7];
 
+#[test]
+fn shipped_policy_allows_only_the_dhcp_client_port_pair() {
+    let text = include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf");
+    // Broadcast discovery and unicast renewal use the same UDP port pair.
+    // Replies need their own rule: a broadcast request's reverse tuple does
+    // not describe a reply from the server's unicast address.
+    for (incoming, source, sport, destination, dport, allowed) in [
+        (false, [0; 4], 68, [255; 4], 67, true),
+        (false, CLIENT, 68, SERVER, 67, true),
+        (true, SERVER, 67, [255; 4], 68, true),
+        (true, SERVER, 67, CLIENT, 68, true),
+        (false, CLIENT, 69, SERVER, 67, false),
+        (true, SERVER, 69, CLIENT, 68, false),
+        (false, CLIENT, 68, SERVER, 69, false),
+        (true, SERVER, 67, CLIENT, 69, false),
+    ] {
+        let frame = udp_frame(source, sport, destination, dport);
+        let policy = FilterPolicy::from_text(text).expect("shipped policy");
+        let mut device = FilterDevice::new(Wire::ethernet(), Some(policy), "eth0");
+        if incoming {
+            device.inner.queue(frame.clone());
+            let mut delivered = Vec::new();
+            device.receive(Instant::from_millis(0), &mut |bytes| {
+                delivered.push(bytes.to_vec());
+            });
+            assert_eq!(delivered, if allowed { vec![frame] } else { vec![] });
+        } else {
+            device
+                .transmit(Instant::from_millis(0), frame.len(), &mut |bytes| {
+                    bytes.copy_from_slice(&frame);
+                })
+                .expect("filter transmission");
+            assert_eq!(device.inner.tx, if allowed { vec![frame] } else { vec![] });
+        }
+    }
+}
+
 struct Wire {
     caps: DeviceCaps,
     rx: VecDeque<Vec<u8>>,

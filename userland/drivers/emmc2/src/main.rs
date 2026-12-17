@@ -37,12 +37,10 @@ mod program {
     use raven_pi4::dma::{DmaError, plan_sdma};
     use raven_pi4::fdt::DmaWindow;
     use raven_pi4::registers::{
-        AccessWidth, ERROR_STATUS_MASK, ErrorInterrupt, NORMAL_CMD_COMPLETE,
-        NORMAL_ERROR_INTERRUPT, NORMAL_STATUS_MASK, NORMAL_TRANSFER_COMPLETE, NormalInterrupt,
-        Quirks, Register,
+        AccessWidth, ERROR_STATUS_MASK, NORMAL_STATUS_MASK, Quirks, Register,
     };
     use raven_pi4::timing::DmaMode;
-    use raven_pi4::transfer::{TransferErrorKind, TransferEvent};
+    use raven_pi4::transfer::TransferEvent;
     use raven_proto_block::{BlockInfo, Op, Request, encode_reply};
     use raven_proto_fs::OpenFlags;
     use raven_rt::entry;
@@ -221,17 +219,7 @@ mod program {
             Register::HostControl,
             u32::from(ready.timing.host_control(Quirks::PI4_EMMC2, DmaMode::Sdma)),
         );
-        let normal = NORMAL_CMD_COMPLETE | NORMAL_TRANSFER_COMPLETE | NORMAL_ERROR_INTERRUPT;
-        host.write(Register::NormalInterruptStatusEnable, u32::from(normal));
-        host.write(Register::NormalInterruptSignalEnable, u32::from(normal));
-        host.write(
-            Register::ErrorInterruptStatusEnable,
-            u32::from(ERROR_STATUS_MASK),
-        );
-        host.write(
-            Register::ErrorInterruptSignalEnable,
-            u32::from(ERROR_STATUS_MASK),
-        );
+        emmc2::sdma::enable_interrupts(&mut host);
         let dma_info = raven_rt::dma_info(options.dma)
             .map_err(|error| format!("dma info: {}", error.description()))?;
         let dma_map_len = options
@@ -500,18 +488,8 @@ mod program {
 
             let mut timeouts = 0u32;
             loop {
-                let normal = NormalInterrupt::from_raw(
-                    self.host.read(Register::NormalInterruptStatus) as u16,
-                );
-                let errors =
-                    ErrorInterrupt::from_raw(self.host.read(Register::ErrorInterruptStatus) as u16);
-                let event = state
-                    .poll(normal, errors)
-                    .map_err(|error| transfer_errno(error.kind))?;
-                self.host
-                    .write(Register::NormalInterruptStatus, u32::from(normal.raw()));
-                self.host
-                    .write(Register::ErrorInterruptStatus, u32::from(errors.raw()));
+                let event =
+                    emmc2::sdma::poll(&mut self.host, &mut state, sdma.bus_address, length)?;
                 if matches!(event, TransferEvent::Complete { .. }) {
                     break;
                 }
@@ -689,21 +667,6 @@ mod program {
             DmaError::MisalignedAddress { .. } | DmaError::MisalignedLength { .. } => Errno::EINVAL,
             DmaError::EmptyBuffer | DmaError::DescriptorLength { .. } => Errno::EINVAL,
             _ => Errno::EIO,
-        }
-    }
-
-    fn transfer_errno(kind: TransferErrorKind) -> Errno {
-        match kind {
-            TransferErrorKind::CommandTimeout | TransferErrorKind::DataTimeout => Errno::ETIMEDOUT,
-            TransferErrorKind::CommandCrc
-            | TransferErrorKind::CommandEndBit
-            | TransferErrorKind::CommandIndex
-            | TransferErrorKind::DataCrc
-            | TransferErrorKind::Adma
-            | TransferErrorKind::Dma
-            | TransferErrorKind::AutoCmd12
-            | TransferErrorKind::Other => Errno::EIO,
-            _ => Errno::EINVAL,
         }
     }
 }

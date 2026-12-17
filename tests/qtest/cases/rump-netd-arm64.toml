@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "rump-netd-arm64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 20
+pre = ["sh tests/rump-host/netd-guest.sh"]
+initfs = "build/fixtures/rump-netd-arm64/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+[[expect]]
+regex = 'pf loaded rules=11 nat=0'
+[[expect]]
+regex = 'netd-guest: DHCP DISCOVER accepted len=[0-9]+'
+[[expect]]
+regex = 'netd-guest: production netd to C NIC DHCP passed'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

@@ -2,6 +2,17 @@
 # One [[import]] table per copied file group. `make provenance` validates this file.
 
 [[import]]
+path = "userland/drivers/emmc2/src/sdma.rs"
+upstream = "netbsd"
+upstream_path = "sys/dev/sdmmc/sdhc.c"
+upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
+license = "BSD-3-Clause AND ISC"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "sdhc_transfer_data_dma single-contiguous-segment SDMA boundary continuation, completion priority and end-of-segment handling. Existing Raven interrupt polling and errno mapping retained; invalid DMA positions return EIO. Full Uwe Stuehler ISC notice retained."
+
+[[import]]
 path = "userland/rt/src/session.rs"
 upstream = "freebsd"
 upstream_path = "lib/libc/gen/readpassphrase.c"
