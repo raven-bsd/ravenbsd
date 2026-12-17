@@ -8,6 +8,33 @@ gate below is UNVERIFIED. The REL3d refresh rebuilt and checked the image on mas
 (section 2.2). The release session uses `/bin/rsh`; `/bin/login` and getty provide the login
 prompt. brush is staged but cannot spawn a session yet.
 
+## Pi rootfs interactive parity
+
+The installable `pi4-rootfs` image now carries the same interactive userland and login session
+as the QEMU `0.1.0-ufs` image, while retaining Pi hardware drivers and services. The profile
+comparison test requires every QEMU UFS staged path except the hardware-specific `virtio-net`
+provider to exist in `pi4-rootfs`.
+
+* `/etc/profile` is the UFS colour profile (`TERM=xterm-256color` unless `dumb`), and the rootfs
+  stages `/etc/brush/brushrc`, `/etc/brush/bobtheshell.sh` and `/etc/brush-compat.sh`.
+  `bobtheshell` shows coloured path/status segments, history, aliases, `LS_COLORS` and `$`/`#`
+  from the effective UID: `raven` gets `raven$ `, while `root` gets `raven# `.
+* The shared account files give both `root` and `raven` the `/bin/brush` login shell.
+* The QEMU UFS userland fragments are referenced directly where hardware-neutral: dtrace,
+  SSH/SCP/SFTP and TLS libraries, openrsync, disk tools (`lsblk`, `newfs`, `gpart`), grep, full
+  uutils slice, pagers/editors/man pages/locales, doas/su/logger/syslogd, pfctl, curl/wget with
+  CA certificates, `raven` administration, and shutdown/reboot/poweroff.
+* The Pi runtime policy is persistent rather than the QEMU one-shot test policy: `getty`
+  restarts after shell exit, resident services retain normal restart rules, and the Pi profile
+  does not stage `exit_when_exits`. `getty` still waits for the bounded pre-login USB readiness
+  helper, keeps `net`/`resolv` late-bound, and grants them to the login shell.
+* `/etc/raven/boot-quiet` is staged for the concise styled boot report.
+
+Host tests verify the profile path parity, getty policy, and persistent console policy. The
+aarch64 dtrace syscall-ring qtest passes; a manual aarch64 QEMU boot of the UFS image shows the
+coloured `raven#` prompt and working commands. The QEMU `usb-keyboard*` and `usb-startup-*`
+regressions remain green.
+
 ## 1. Profile
 
 `profiles/pi4-release.toml` extends `base` (the loader permits one level and `pi4` already extends
