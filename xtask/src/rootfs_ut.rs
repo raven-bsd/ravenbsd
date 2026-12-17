@@ -9,6 +9,58 @@ use std::os::unix::net::UnixListener;
 use super::*;
 
 #[test]
+fn pi4_rootfs_preserves_qemu_user_directory_metadata_and_shell() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let pi4 = load_spec(&root.join("profiles/pi4-rootfs/rootfs.toml")).unwrap();
+    let ufs = load_spec(&root.join("profiles/0.1.0-ufs/rootfs.toml")).unwrap();
+    for path in [
+        "/home/raven",
+        "/tmp",
+        "/var/log",
+        "/addons",
+        "/addons/etc",
+        "/addons/etc/ssl",
+        "/addons/etc/ssl/certs",
+    ] {
+        let expected = ufs
+            .directories
+            .iter()
+            .find(|entry| entry.path == path)
+            .unwrap_or_else(|| panic!("missing QEMU directory {path}"));
+        let actual = pi4
+            .directories
+            .iter()
+            .find(|entry| entry.path == path)
+            .unwrap_or_else(|| panic!("Pi rootfs missing directory {path}"));
+        assert_eq!(
+            (actual.mode, actual.uid, actual.gid),
+            (expected.mode, expected.uid, expected.gid),
+            "{path} metadata"
+        );
+    }
+    let sh = pi4
+        .files
+        .iter()
+        .find(|file| file.path == "/bin/sh")
+        .unwrap();
+    let ufs_sh = ufs
+        .files
+        .iter()
+        .find(|file| file.path == "/bin/sh")
+        .unwrap();
+    assert_eq!(
+        (sh.src.as_str(), sh.mode, sh.generated),
+        (ufs_sh.src.as_str(), ufs_sh.mode, true)
+    );
+    let keep = pi4
+        .files
+        .iter()
+        .find(|file| file.path == "/home/raven/.keep")
+        .unwrap();
+    assert_eq!((keep.uid, keep.gid), (1000, 1000));
+}
+
+#[test]
 fn release_root_journal_size_uses_donor_scale_clamps_and_block_alignment() {
     let mib = 1024 * 1024;
     let gib = 1024 * mib;

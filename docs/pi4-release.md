@@ -29,6 +29,9 @@ provider to exist in `pi4-rootfs`.
   does not stage `exit_when_exits`. `getty` still waits for the bounded pre-login USB readiness
   helper, keeps `net`/`resolv` late-bound, and grants them to the login shell.
 * `/etc/raven/boot-quiet` is staged for the concise styled boot report.
+* UFS root metadata matches the QEMU payload: `/home/raven` is owned by `1000:1000`,
+  `/tmp` is `1777`, `/var/log` and TLS certificate directories exist, and `/bin/sh` is
+  staged from brush. This lets the non-root shell load its profile and maintain history.
 * The appended Pi initfs limit is 128 MiB, shared by the pre-MMU probe, post-MMU validator and
   image builder. The parity initfs is roughly 66 MiB; the build refuses larger payloads instead
   of producing an image whose initfs early boot would ignore.
