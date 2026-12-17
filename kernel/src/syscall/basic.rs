@@ -87,7 +87,7 @@ fn debug_write(pointer: u64, length: u64) -> Result<usize, Errno> {
     let destination = buffer.get_mut(..length).ok_or(Errno::EINVAL)?;
     copy_from_user(destination, source)?;
     let written = buffer.get(..length).ok_or(Errno::EINVAL)?;
-    crate::log::write_bytes(written);
+    crate::log::write_bytes(written)?;
     Ok(length)
 }
 

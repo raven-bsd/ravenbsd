@@ -3,9 +3,10 @@
 
 //! Kernel logging, log levels and the panic handler.
 //!
-//! All output goes through one spin-locked COM1 writer. The macros never allocate; the panic path
-//! writes directly to a fresh [`Serial`] so it cannot deadlock on a lock held by the panicking
-//! thread.
+//! Pi boot output is queued for independent HDMI and UART consumers until `finish_boot` drains
+//! them. Interactive output uses the spin-locked synchronous writer. The macros never allocate;
+//! the panic path writes directly to a fresh [`Serial`] so it cannot deadlock on a lock held by
+//! the panicking thread.
 
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
@@ -16,6 +17,43 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use crate::arch::serial::Serial;
 use crate::cmdline::{CmdLine, LogLevel};
 use crate::sync::IrqSpinLock;
+
+#[cfg(target_arch = "aarch64")]
+#[cfg_attr(not(raven_pi4), allow(dead_code))]
+#[path = "log/boot_output.rs"]
+mod boot_output;
+
+/// Exercise the production consumers, wait queues, UART and drain fence on QEMU virt.
+/// The generic platform never initializes the Pi framebuffer; display acceptance is separate.
+#[cfg(all(target_arch = "aarch64", not(raven_pi4)))]
+pub fn boot_output_selftest() -> ! {
+    boot_output::configure(false, true);
+    for ms in 0..200 {
+        assert!(boot_output::diagnostic(ms, b"boot-async: ready"));
+    }
+    boot_output::start().expect("boot output workers");
+    // Let a consumer enter its ordinary open-boot sleep/wait path before closing admission.
+    crate::sched::yield_now();
+    assert!(boot_output::raw(b"boot-async: queued raw\n").expect("raw admission"));
+    boot_output::finish().expect("boot output handoff");
+    assert!(!boot_output::raw(b"Welcome").expect("synchronous admission"));
+    assert!(!boot_output::diagnostic(999, b"late boot output"));
+    boot_output::finish().expect("idempotent handoff");
+    crate::kprintln!("selftest: boot async ok");
+    crate::boot::exit_qemu(0x10)
+}
+
+/// Start the Pi boot consumers once scheduling and the generic timer are available.
+#[cfg(raven_pi4)]
+pub fn start_boot_workers() -> Result<(), raven_abi::errno::Errno> {
+    boot_output::start()
+}
+
+/// Preserve fatal Pi diagnostics when boot stops before the asynchronous workers are started.
+#[cfg(raven_pi4)]
+pub fn flush_early_boot() {
+    boot_output::flush_early();
+}
 
 /// Fixed kernel log ring size in bytes.
 pub const RING_SIZE: usize = 64 * 1024;
@@ -363,20 +401,35 @@ pub fn configure(cmdline: &CmdLine<'_>) {
     let mut presentation = PRESENTATION.lock();
     presentation.debug = cmdline.get("log_destination") == Some("console");
     presentation.ascii = cmdline.get("boot_border") == Some("ascii");
+    #[cfg(raven_pi4)]
+    boot_output::configure(presentation.debug, presentation.ascii);
 }
 
 /// End boot diagnostics atomically with respect to console writes.
-pub fn finish_boot() {
-    let mut serial = SERIAL.lock();
+pub fn finish_boot() -> Result<(), raven_abi::errno::Errno> {
     #[cfg(raven_pi4)]
-    crate::arch::aarch64::fb::begin_batch();
-    let _ = PRESENTATION.lock().finish(&mut *serial);
-    #[cfg(raven_pi4)]
-    crate::arch::aarch64::fb::end_batch();
+    {
+        boot_output::finish()?;
+        // Serialize the state change with synchronous producers too. Workers already emitted
+        // and presented the closing separator; this copy only silences routine diagnostics.
+        let _serial = SERIAL.lock();
+        let _ = PRESENTATION.lock().finish(&mut LineBuffer::new());
+    }
+    #[cfg(not(raven_pi4))]
+    {
+        let mut serial = SERIAL.lock();
+        let _ = PRESENTATION.lock().finish(&mut *serial);
+    }
+    Ok(())
 }
 
 /// Retain a diagnostic regardless of its console destination.
 pub fn diagnostic_bytes(level: LogLevel, body: &[u8]) {
+    #[cfg(raven_pi4)]
+    if boot_output::diagnostic(crate::time::now_ns() / 1_000_000, body) {
+        record_bytes(level, 0, body);
+        return;
+    }
     // Console first, then ring, with no overlapping locks: panic and readers must not
     // wait on a ring lock held across slow UART I/O.
     {
@@ -429,7 +482,14 @@ fn level_enabled(level: LogLevel) -> bool {
 /// Write raw bytes under the console lock, so a user `DEBUG_WRITE` cannot interleave with a kernel
 /// log line. Donor: FreeBSD `sys/kern/kern_cons.c:566 cnputsn` holds `cnputs_mtx` across the whole
 /// string (the same console-lock shape as [`_print_line`]).
-pub fn write_bytes(bytes: &[u8]) {
+pub fn write_bytes(bytes: &[u8]) -> Result<(), raven_abi::errno::Errno> {
+    #[cfg(raven_pi4)]
+    if boot_output::raw(bytes)? {
+        if test_write_enabled() {
+            record_bytes(LogLevel::Info, 0, bytes);
+        }
+        return Ok(());
+    }
     {
         let _guard = SERIAL.lock();
         crate::arch::serial::write_bytes(bytes);
@@ -439,6 +499,7 @@ pub fn write_bytes(bytes: &[u8]) {
     if test_write_enabled() {
         record_bytes(LogLevel::Info, 0, bytes);
     }
+    Ok(())
 }
 
 /// Write raw formatted output, without a trailing newline.

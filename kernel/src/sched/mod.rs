@@ -1964,7 +1964,10 @@ pub fn exit_thread(code: i32) -> ! {
     // `block_current`/`sleep_until` exit a terminal-process thread before the caller runs
     // `end_block`, so the timeout entry (which holds an `Arc<Thread>`) must be removed here.
     cancel_thread_sleepers(thread.id);
-    if thread.process.thread_exited() {
+    // The global kernel process also owns the uncounted idle contexts. FreeBSD's proc0
+    // retains those threads when kthread_exit drops a temporary worker. Raven must not run
+    // userspace process teardown just because its last *counted* kernel worker returned.
+    if thread.process.thread_exited() && thread.process.id != 0 {
         s920_trace_report(thread.process.id);
         crate::process::notify_exit(code);
     }

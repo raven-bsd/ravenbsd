@@ -20,8 +20,7 @@ fn output(frame: Frame) -> bool {
     let Some(line) = encode(frame) else {
         return false;
     };
-    crate::log::write_bytes(line.as_bytes());
-    true
+    crate::log::write_bytes(line.as_bytes()).is_ok()
 }
 
 pub(crate) fn start() {

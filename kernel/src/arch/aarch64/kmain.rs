@@ -134,6 +134,11 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
     // keeps interrupts masked until the APs have published their online state.
     crate::sched::smp::platform_init();
     stages.mark("smp");
+    #[cfg(raven_pi4)]
+    if let Err(error) = log::start_boot_workers() {
+        // Panic uses the direct recovery UART, not an unstarted consumer.
+        panic!("boot console: cannot start workers: {error:?}");
+    }
     kprintln!("time: generic timer {} MHz", frequency / 1_000_000);
     kprintln!("timer: {} Hz", timer::HZ);
 

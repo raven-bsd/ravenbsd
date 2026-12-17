@@ -259,6 +259,8 @@ pub(crate) fn exit_qemu_hlt_pending() -> bool {
 
 /// Signal a QEMU test result through the C5 exit protocol and halt.
 pub fn exit_qemu(code: u8) -> ! {
+    #[cfg(raven_pi4)]
+    crate::log::flush_early_boot();
     #[cfg(target_arch = "x86_64")]
     {
         // SAFETY: QEMU's isa-debug-exit device watches port 0xf4; on real hardware this is an

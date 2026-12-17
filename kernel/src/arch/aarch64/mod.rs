@@ -7,7 +7,8 @@ pub mod ap_start;
 pub mod boottime;
 #[allow(dead_code)] // `feed_byte`/diagnostic accessors are ready for the USB/kbd path.
 pub mod console;
-#[cfg(raven_pi4)]
+// QEMU's boot-consumer self-test uses a no-display sink, without linking Pi pixel storage.
+#[cfg_attr(not(raven_pi4), path = "fb_inactive.rs")]
 pub mod fb;
 pub mod fdt;
 pub mod fpu;

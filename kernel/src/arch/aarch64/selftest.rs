@@ -14,6 +14,9 @@ pub fn run(cmdline: &CmdLine) {
         Some("heap") => crate::memory::heap::selftest(),
         Some("timer") => crate::time::selftest(),
         Some("sched") => crate::sched::selftest::run(),
+        Some("kernel-worker-exit") => crate::sched::selftest::kernel_exit::run(),
+        #[cfg(not(raven_pi4))]
+        Some("boot-console-async") => crate::log::boot_output_selftest(),
         Some("user-return-retirement") => crate::sched::selftest::retirement::run(),
         Some("smp") => crate::sched::smp::selftest::run(),
         Some("cyclic-smp") => crate::time::cyclic_smp_selftest(),

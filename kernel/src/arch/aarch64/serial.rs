@@ -45,6 +45,8 @@ const RTIM: u32 = 1 << 6;
 const RXIFLSEL_SHORT: u32 = 0;
 /// Transmit FIFO full.
 const FR_TXFF: u32 = 1 << 5;
+/// Transmitter still owns bytes in its FIFO or shift register.
+const FR_BUSY: u32 = 1 << 3;
 /// Maximum polls per byte before dropping it.
 const TX_SPIN_LIMIT: u32 = 100_000;
 /// Default baud rate.
@@ -175,12 +177,42 @@ pub fn write_bytes(bytes: &[u8]) {
     // to the same HDMI text console as the kernel log; UART remains the unconditional sink.
     #[cfg(raven_pi4)]
     super::fb::write_text(bytes);
+    write_uart_bytes(bytes);
+}
+
+/// UART-only sink for the boot transmitter; never calls the HDMI parser.
+pub fn write_uart_bytes(bytes: &[u8]) {
     for &byte in bytes {
         if byte == b'\n' {
             write_byte(b'\r');
         }
         write_byte(byte);
     }
+}
+
+/// One FIFO attempt for the scheduled boot transmitter; never polls or waits.
+pub fn try_write_byte(byte: u8) -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    // SAFETY: the configured PL011 frame is mapped; FR reports FIFO capacity.
+    if unsafe { read32(base, FR_OFFSET) } & FR_TXFF != 0 {
+        return false;
+    }
+    // SAFETY: the transmit FIFO has room.
+    unsafe { write32(base, DR_OFFSET, u32::from(byte)) };
+    true
+}
+
+/// Wait for the final boot byte to leave the transmitter before console ownership changes.
+pub fn drain_tx() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    for _ in 0..TX_SPIN_LIMIT {
+        // SAFETY: the configured PL011 frame is mapped; FR is a read-only register.
+        if unsafe { read32(base, FR_OFFSET) } & FR_BUSY == 0 {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
 }
 
 unsafe fn read32(base: u64, offset: u64) -> u32 {

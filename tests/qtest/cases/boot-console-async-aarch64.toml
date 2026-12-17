@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "boot-console-async-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 15
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=boot-console-async"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^000\.00 +boot-async +ready$'
+
+[[expect]]
+regex = '^boot-async: queued raw$'
+
+[[expect]]
+regex = '^-{80}$'
+
+[[expect]]
+regex = '^.*selftest +boot async ok$'
+
+[[forbid]]
+regex = '(?i)panic|late boot output|EXCEPTION|timeout'

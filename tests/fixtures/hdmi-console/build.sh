@@ -41,6 +41,10 @@ echo "hdmi-console: host checks" >&2
 cargo run -q --release --manifest-path tests/fixtures/hdmi-console/host-check/Cargo.toml \
     --target-dir "$out/host-target"
 
+echo "hdmi-console: boot-only async consumers and synchronous handoff" >&2
+timeout 15s cargo nextest run --manifest-path tests/fixtures/boot-console-async/Cargo.toml \
+    --target-dir "$root/build/fixtures/boot-console-async/host-target"
+
 echo "hdmi-console: target services ($arch)" >&2
 cargo xtask build user --arch "$arch" --release \
     -p raven-init -p raven-rsh -p raven-consd -p raven-vfsd -p raven-ramfsd -p raven-initfsd \

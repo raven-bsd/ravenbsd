@@ -158,7 +158,7 @@ pub fn system_log(frame: &SyscallFrame) -> Result<usize, Errno> {
             Ok(len)
         }
         1 => {
-            crate::log::finish_boot();
+            crate::log::finish_boot()?;
             Ok(0)
         }
         2 => read_authorized(&SyscallFrame {

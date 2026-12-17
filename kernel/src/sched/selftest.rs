@@ -19,6 +19,10 @@ use crate::sync::IrqSpinLock;
 #[path = "retirement_selftest.rs"]
 pub mod retirement;
 
+#[cfg(target_arch = "aarch64")]
+#[path = "kernel_exit_selftest.rs"]
+pub mod kernel_exit;
+
 /// Iterations per worker.
 const ITERATIONS: u32 = 100;
 /// Requested sleep in nanoseconds.

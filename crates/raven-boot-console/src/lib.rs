@@ -8,6 +8,8 @@
 
 use core::fmt::{self, Write};
 
+pub mod queue;
+
 /// Console presentation state, protected by the caller's console lock.
 pub struct Console {
     booting: bool,
@@ -138,3 +140,7 @@ fn printable(byte: u8) -> char {
 #[cfg(test)]
 #[path = "lib_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "queue_ut.rs"]
+mod queue_tests;
