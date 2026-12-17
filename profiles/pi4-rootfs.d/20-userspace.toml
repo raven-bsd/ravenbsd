@@ -161,7 +161,7 @@ src = "etc/services.d/initfsd.toml"
 path = "/etc/services.d/initfsd.toml"
 
 [[initfs.files]]
-src = "etc/services.d/ramfsd.toml"
+src = "profiles/shell.d/ramfsd.service.manifest"
 path = "/etc/services.d/ramfsd.toml"
 
 
@@ -218,7 +218,7 @@ src = "profiles/pi4-release.d/usb-boot.manifest"
 path = "/etc/services.d/usb-boot.toml"
 
 [[initfs.files]]
-src = "etc/mounts"
+src = "profiles/pi4-rootfs.d/initfs-mounts"
 path = "/etc/mounts"
 
 [[initfs.files]]

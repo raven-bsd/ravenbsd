@@ -128,8 +128,14 @@ pub trait Session {
     fn run_login(&mut self, username: &str) -> Result<i32, SessionError>;
     /// Switch the session process to the authenticated account before spawning the shell.
     fn enter_session(&mut self, account: &Account) -> Result<(), SessionError>;
-    /// Run the session shell with `args` and the profile `env`.
-    fn run_shell(&mut self, shell: &str, args: &[&str], env: &[&str]) -> Result<i32, SessionError>;
+    /// Run the session shell with `args`, the profile `env`, and the account home as cwd.
+    fn run_shell(
+        &mut self,
+        shell: &str,
+        args: &[&str],
+        env: &[&str],
+        home: &str,
+    ) -> Result<i32, SessionError>;
     /// The session fields for an authenticated account.
     fn account(&mut self, username: &str) -> Option<Account>;
 }
@@ -147,7 +153,7 @@ pub fn profile_env(profile: &Profile, user: &str, home: &str, shell: &str) -> Ve
     env.push(format!("USER={user}"));
     env.push(format!("LOGNAME={user}"));
     env.push(format!("SHELL={shell}"));
-    env.push(String::from("PWD=/"));
+    env.push(format!("PWD={home}"));
     env
 }
 
@@ -245,7 +251,7 @@ fn run_user<S: Session + ?Sized>(
     }
     let env = profile_env(profile, user, home, shell);
     let env: Vec<&str> = env.iter().map(String::as_str).collect();
-    match session.run_shell(shell, shell_args(shell), &env) {
+    match session.run_shell(shell, shell_args(shell), &env, home) {
         Ok(status) => status,
         Err(_) => {
             let _ = session.write(SHELL_ERROR);

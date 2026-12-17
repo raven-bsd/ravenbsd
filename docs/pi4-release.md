@@ -31,7 +31,11 @@ provider to exist in `pi4-rootfs`.
 * `/etc/raven/boot-quiet` is staged for the concise styled boot report.
 * UFS root metadata matches the QEMU payload: `/home/raven` is owned by `1000:1000`,
   `/tmp` is `1777`, `/var/log` and TLS certificate directories exist, and `/bin/sh` is
-  staged from brush. This lets the non-root shell load its profile and maintain history.
+  staged from brush. Both the bootstrap and post-pivot mount tables mount the dedicated
+  1777 `tmpfs:` service at `/tmp` (with `ramfsd` ordered after `tmpfs`), so brush command
+  substitution and history can write there as `raven`. Getty launches each login shell with
+  that account's home directory as both cwd and `PWD`: root starts in `/root`, `raven` starts
+  in `/home/raven`, and other accounts use their passwd home.
 * The appended Pi initfs limit is 128 MiB, shared by the pre-MMU probe, post-MMU validator and
   image builder. The parity initfs is roughly 66 MiB; the build refuses larger payloads instead
   of producing an image whose initfs early boot would ignore.

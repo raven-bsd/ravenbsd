@@ -25,6 +25,7 @@ struct MockSession {
     entered: Vec<Account>,
     enter_result: Result<(), SessionError>,
     shell: Option<(String, Vec<String>, Vec<String>)>,
+    shell_cwd: Option<String>,
     accounts: Vec<(String, Account)>,
 }
 
@@ -46,6 +47,7 @@ impl MockSession {
             entered: Vec::new(),
             enter_result: Ok(()),
             shell: None,
+            shell_cwd: None,
             accounts: vec![(
                 String::from("root"),
                 Account {
@@ -101,12 +103,19 @@ impl Session for MockSession {
         self.enter_result
     }
 
-    fn run_shell(&mut self, shell: &str, args: &[&str], env: &[&str]) -> Result<i32, SessionError> {
+    fn run_shell(
+        &mut self,
+        shell: &str,
+        args: &[&str],
+        env: &[&str],
+        home: &str,
+    ) -> Result<i32, SessionError> {
         self.shell = Some((
             String::from(shell),
             args.iter().map(|arg| String::from(*arg)).collect(),
             env.iter().map(|value| String::from(*value)).collect(),
         ));
+        self.shell_cwd = Some(String::from(home));
         self.shell_status
     }
 
@@ -145,7 +154,8 @@ fn a_wrong_password_re_prompts_and_only_a_success_starts_the_shell() {
     assert!(env.contains(&String::from("USER=root")));
     assert!(env.contains(&String::from("LOGNAME=root")));
     assert!(env.contains(&String::from("SHELL=/bin/brush")));
-    assert!(env.contains(&String::from("PWD=/")));
+    assert!(env.contains(&String::from("PWD=/root")));
+    assert_eq!(session.shell_cwd.as_deref(), Some("/root"));
     assert!(
         !env.iter().any(|value| value.starts_with("RAVEN_PROMPT=")),
         "the interactive session must not force plain mode"
@@ -241,6 +251,8 @@ fn autologin_skips_the_prompt_and_runs_the_account_shell() {
     assert!(env.contains(&String::from("USER=musicbox")));
     assert!(env.contains(&String::from("LOGNAME=musicbox")));
     assert!(env.contains(&String::from("SHELL=/bin/tui-demo")));
+    assert!(env.contains(&String::from("PWD=/home/musicbox")));
+    assert_eq!(session.shell_cwd.as_deref(), Some("/home/musicbox"));
 }
 
 #[test]
@@ -270,6 +282,8 @@ fn an_authenticated_regular_account_uses_its_passwd_shell() {
     assert!(env.contains(&String::from("HOME=/home/alice")));
     assert!(env.contains(&String::from("USER=alice")));
     assert!(env.contains(&String::from("SHELL=/bin/tui-demo")));
+    assert!(env.contains(&String::from("PWD=/home/alice")));
+    assert_eq!(session.shell_cwd.as_deref(), Some("/home/alice"));
 }
 
 #[test]

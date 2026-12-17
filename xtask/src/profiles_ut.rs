@@ -613,6 +613,35 @@ fn pi4_rootfs_carries_the_qemu_ufs_userland_and_shell_environment() {
         .unwrap();
     let passwd = fs::read_to_string(root.join(&passwd.src)).unwrap();
     assert!(passwd.contains("raven:x:1000:1000:raven:/home/raven:/bin/brush"));
+    let mounts = pi4
+        .initfs
+        .files
+        .iter()
+        .find(|file| file.path == "/etc/mounts")
+        .unwrap();
+    assert_eq!(mounts.src, "profiles/pi4-rootfs.d/initfs-mounts");
+    assert!(
+        fs::read_to_string(root.join(&mounts.src))
+            .unwrap()
+            .contains("/tmp tmpfs:")
+    );
+    assert!(
+        fs::read_to_string(root.join("profiles/pi4-rootfs.d/rootfs-mounts"))
+            .unwrap()
+            .contains("/tmp tmpfs:")
+    );
+    let ramfsd = pi4
+        .initfs
+        .files
+        .iter()
+        .find(|file| file.path == "/etc/services.d/ramfsd.toml")
+        .unwrap();
+    assert_eq!(ramfsd.src, "profiles/shell.d/ramfsd.service.manifest");
+    assert!(
+        fs::read_to_string(root.join(&ramfsd.src))
+            .unwrap()
+            .contains("\"tmpfs\"")
+    );
 }
 
 #[test]

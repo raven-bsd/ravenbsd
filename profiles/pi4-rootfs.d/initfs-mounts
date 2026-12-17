@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Bootstrap initfs mount table for the Pi 4 UFS-root image. `/tmp` uses the
+# dedicated 1777 tmpfs service, matching the QEMU UFS payload.
+
+/ initfs:
+/tmp tmpfs:
+/dev/null null:
+/dev/zero zero:
+/dev/random rand:
+/dev/urandom rand:

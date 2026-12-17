@@ -33,7 +33,7 @@ mod program {
     use raven_rt::fs;
     use raven_rt::priority::{PRIO_PROCESS, setpriority};
     use raven_rt::proc;
-    use raven_rt::spawn::{RtSys, SpawnError, SpawnFd, SpawnOptions, spawn_image_with_fdmap};
+    use raven_rt::spawn::{RtSys, SpawnError, SpawnFd, SpawnOptions, spawn_image_with_fdmap_cwd};
 
     /// Stack for the console-to-pty forwarder thread.
     const RELAY_STACK: usize = 16 * 1024;
@@ -95,7 +95,7 @@ mod program {
                 args: &login_args,
                 env: &login_env,
             };
-            spawn_wait(&self.initfs, "/bin/login", &options)
+            spawn_wait(&self.initfs, "/bin/login", &options, b"/")
         }
 
         fn enter_session(&mut self, account: &Account) -> Result<(), SessionError> {
@@ -121,15 +121,17 @@ mod program {
             shell: &str,
             args: &[&str],
             env: &[&str],
+            home: &str,
         ) -> Result<i32, SessionError> {
             let options = SpawnOptions { args, env };
+            let cwd = home.as_bytes();
             // The console scheme reports an idle read as EAGAIN; give the shell a pty slave
             // whose read waits for the writer and forward console input into the master.
             let Ok(pair) = PtyPair::open() else {
                 // A profile without the pty service keeps the pre-S211 direct console session
                 // instead of failing to start the shell; say so on the console.
                 raven_rt::console_eprintln!("getty: pty unavailable; console stdin is the session");
-                return spawn_wait(&self.initfs, shell, &options);
+                return spawn_wait(&self.initfs, shell, &options, cwd);
             };
             // The session leader acquires the session pty as its controlling terminal, so the
             // shell and every program it starts resolve /dev/tty to the same terminal. This is
@@ -156,7 +158,7 @@ mod program {
                     return Err(SessionError);
                 }
             };
-            let result = self.run_pty_shell(&pair, shell, &options);
+            let result = self.run_pty_shell(&pair, shell, &options, cwd);
             if let Err(error) = self.console.set_termios(&saved) {
                 raven_rt::console_eprintln!("getty: cannot restore console termios: {error:?}");
             }
@@ -183,6 +185,7 @@ mod program {
             pair: &PtyPair,
             shell: &str,
             options: &SpawnOptions<'_>,
+            cwd: &[u8],
         ) -> Result<i32, SessionError> {
             set_forward_stop(false);
             OUTPUT_RELAY_STOP.store(false, Ordering::SeqCst);
@@ -210,7 +213,7 @@ mod program {
                     return Err(SessionError);
                 }
             };
-            let process = match spawn_shell(&self.initfs, shell, options, pair.slave()) {
+            let process = match spawn_shell(&self.initfs, shell, options, cwd, pair.slave()) {
                 Ok(process) => process,
                 Err(error) => {
                     set_forward_stop(true);
@@ -307,6 +310,7 @@ mod program {
         initfs: &Initfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
+        cwd: &[u8],
         terminal: Handle,
     ) -> Result<Handle, SpawnError> {
         let meta: alloc::vec::Vec<SpawnFd> = raven_getty::session_terminal_fds()
@@ -319,7 +323,7 @@ mod program {
                 event: 0,
             })
             .collect();
-        spawn_path(initfs, path, options, &meta)
+        spawn_path(initfs, path, options, cwd, &meta)
     }
 
     /// Spawn from the verified initfs, or from the mounted root after the root pivot.
@@ -331,16 +335,18 @@ mod program {
         initfs: &Initfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
+        cwd: &[u8],
         fdmap: &[SpawnFd],
     ) -> Result<Handle, SpawnError> {
-        match spawn_verified(initfs, path, options, fdmap) {
+        match spawn_verified(initfs, path, options, cwd, fdmap) {
             Ok(child) => Ok(child),
             Err(SpawnError::NotFound) => {
                 let image = raven_rt::spawn::read_file_image(path)?;
-                spawn_image_with_fdmap(
+                spawn_image_with_fdmap_cwd(
                     &image,
                     path,
                     options,
+                    cwd,
                     fdmap,
                     &mut raven_rt::spawn::NamedSys::new(path, options),
                 )
@@ -359,6 +365,7 @@ mod program {
         initfs: &Initfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
+        cwd: &[u8],
         fdmap: &[SpawnFd],
     ) -> Result<Handle, SpawnError> {
         let entry = initfs.find_metadata(path).ok_or(SpawnError::NotFound)?;
@@ -380,7 +387,7 @@ mod program {
                             libc,
                             path,
                             options,
-                            b"/",
+                            cwd,
                             fdmap,
                             &mut sys,
                         )
@@ -395,7 +402,7 @@ mod program {
                         libc,
                         path,
                         options,
-                        b"/",
+                        cwd,
                         fdmap,
                         &mut sys,
                     )
@@ -483,8 +490,9 @@ mod program {
         initfs: &Initfs<'_>,
         path: &str,
         options: &SpawnOptions<'_>,
+        cwd: &[u8],
     ) -> Result<i32, SessionError> {
-        let process = spawn_path(initfs, path, options, &[]).map_err(|_| SessionError)?;
+        let process = spawn_path(initfs, path, options, cwd, &[]).map_err(|_| SessionError)?;
         let mut code = 0i32;
         let waited = RtSys.proc_wait(process, &mut code);
         let _ = raven_rt::handle_close(process);
