@@ -4,8 +4,9 @@
 //! The real BAR/DMA/IRQ path for the Pi 4 xHCI function.
 //!
 //! The driver maps BAR0, the function configuration page, a DMA buffer and the legacy IRQ, then
-//! drives the standard xHCI controller through `raven-xhci`. The Pi 4 VL805 BAR/IRQ routing and
-//! every real enumeration result remain UNVERIFIED; the `pi4-usb` qtest uses the D1 model path.
+//! drives the standard xHCI controller through `raven-xhci`. BAR access,
+//! command/event DMA and root device addressing are board-verified; IRQ delivery and HID input are not.
+//! The `pi4-usb` qtest uses the D1 model path; real hub traffic is covered by `usb-keyboard-hub`.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -13,12 +14,8 @@ use alloc::vec;
 
 use raven_abi::types::Handle;
 use raven_driver::{ConfigRegion, DmaRegion, Irq, MmioRegion};
-use raven_usb_core::descriptor::{Direction as EndpointDirection, TransferType};
-use raven_usb_core::{
-    AddressPool, ControlError, ControlTransport, Enumerator, SetupPacket, UsbError,
-};
-use raven_usb_hid::parse_hid_descriptor;
-use raven_xhci::{ControlDirection, Controller, EP1_DCI, MIN_DMA_LEN, Seam, TrbType, XhciError};
+use raven_xhci::keyboard::{self, KeyboardBinding};
+use raven_xhci::{ControlDirection, Controller, MIN_DMA_LEN, Seam, TrbType, XhciError};
 use usb_hid::{Error as HidError, KeyboardService, SetupPacket as HidSetup, TransferRing};
 
 const BAR_HANDLE: Handle = Handle::new(3, 0);
@@ -112,7 +109,11 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         if let Err(error) = run_keyboard_session(&mut controller, port) {
             xlog!("pi4-xhci: keyboard session: {error}");
             xlog!("pi4-xhci: failure state={:x?}", controller.state());
-            let _ = raven_rt::nanosleep(500_000_000);
+            // A stable unsupported device will not become a keyboard after another HC reset.
+            xlog!("pi4-xhci: waiting for unplug before retry");
+            while controller.port_connected(port).unwrap_or(false) {
+                let _ = raven_rt::nanosleep(250_000_000);
+            }
         }
     }
 }
@@ -162,90 +163,28 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
         .map_err(|error| format!("address device slot={slot}: {error}"))?;
     xlog!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
 
-    let mut pool = AddressPool::new();
-    let mut enumerator = Enumerator::new();
-    let info = {
-        let mut transport = ControlAdapter {
-            controller: &mut *controller,
-        };
-        enumerator
-            .enumerate(&mut transport, &mut pool)
-            .map_err(usb_text)?;
-        let descriptor = enumerator.device().copied().ok_or("no device descriptor")?;
-        let configuration = enumerator
-            .configuration()
-            .ok_or("no active configuration")?;
-        let interface = configuration
-            .interfaces
-            .iter()
-            .find(|interface| interface.descriptor.class == 3 && interface.descriptor.protocol == 1)
-            .or_else(|| {
-                configuration
-                    .interfaces
-                    .iter()
-                    .find(|interface| interface.descriptor.class == 3)
-            })
-            .ok_or("no HID interface")?;
-        let report_length = interface
-            .class_specific
-            .iter()
-            .find_map(|raw| {
-                (raw.get(1).copied() == Some(0x21))
-                    .then(|| parse_hid_descriptor(raw).ok())
-                    .flatten()
-                    .map(|descriptor| descriptor.report_length)
-            })
-            .ok_or("no HID report descriptor")?;
-        let endpoint = interface
-            .endpoints
-            .iter()
-            .find(|endpoint| {
-                endpoint.address.direction == EndpointDirection::In
-                    && endpoint.transfer_type() == Some(TransferType::Interrupt)
-            })
-            .ok_or("no interrupt IN endpoint")?;
-        (
-            descriptor.vendor_id,
-            descriptor.product_id,
-            descriptor.class,
-            interface.descriptor.number,
-            report_length,
-            endpoint.max_packet_size,
-            endpoint.interval,
-            endpoint.address.to_byte(),
-        )
-    };
-    let (
-        vendor_id,
-        product_id,
-        descriptor_class,
-        interface_number,
-        report_length,
-        max_packet_size,
-        interval,
-        endpoint_byte,
-    ) = info;
+    let binding = keyboard::discover(controller, |message| xlog!("pi4-xhci: {message}"))?;
     controller
-        .configure_interrupt(slot, port, speed, max_packet_size, interval)
+        .configure_interrupt_endpoint(binding.endpoint, binding.max_packet, binding.interval)
         .map_err(xhci_text)?;
     xlog!(
         "pi4-xhci: device vendor={:#06x} product={:#06x} class={} hid={} report={} ep={:#04x}",
-        vendor_id,
-        product_id,
-        descriptor_class,
-        interface_number,
-        report_length,
-        endpoint_byte
+        binding.device.vendor_id,
+        binding.device.product_id,
+        binding.device.class,
+        binding.interface,
+        binding.report_length,
+        binding.endpoint
     );
 
     let setup = raven_usb_core::SetupPacket {
         request_type: 0x81,
         request: 6,
         value: 0x2200,
-        index: u16::from(interface_number),
-        length: report_length,
+        index: u16::from(binding.interface),
+        length: binding.report_length,
     };
-    let mut report = vec![0u8; usize::from(report_length)];
+    let mut report = vec![0u8; usize::from(binding.report_length)];
     let got = controller
         .control(setup.to_bytes(), &mut report, ControlDirection::In)
         .map_err(xhci_text)?;
@@ -254,31 +193,32 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
     }
     let transport = HidTransport {
         controller: &mut *controller,
+        binding,
     };
     let mut service = KeyboardService::new(transport);
     service.init(&report).map_err(hid_text)?;
     xlog!("pi4-xhci: keyboard boot protocol ok");
-    let result = serve_console(&mut service, port);
+    let result = serve_console(&mut service);
     let _ = service.detach();
     result
 }
 
 /// Keep the keyboard service alive and push decoded ASCII bytes into the `kbd:` console queue
 /// until the device disconnects.
-fn serve_console(service: &mut KeyboardService<HidTransport<'_>>, port: u8) -> Result<(), String> {
+fn serve_console(service: &mut KeyboardService<HidTransport<'_>>) -> Result<(), String> {
     const SERVE_TICK_NS: u64 = 10_000_000;
     xlog!("pi4-xhci: keyboard serving");
     let mut first = true;
+    let mut ticks = 0u32;
     loop {
-        let connected = service
-            .ring_mut()
-            .controller
-            .port_connected(port)
-            .unwrap_or(false);
-        if !connected {
-            xlog!("pi4-xhci: keyboard disconnected");
-            return Ok(());
+        if ticks.is_multiple_of(25) {
+            let transport = service.ring_mut();
+            if !transport.binding.connected(transport.controller)? {
+                xlog!("pi4-xhci: keyboard disconnected");
+                return Ok(());
+            }
         }
+        ticks = ticks.wrapping_add(1);
         if let Err(error) = service.poll() {
             if matches!(error, HidError::NoDevice | HidError::NotInitialized) {
                 xlog!("pi4-xhci: keyboard interrupted");
@@ -397,35 +337,9 @@ impl Seam for RealSeam {
     }
 }
 
-struct ControlAdapter<'a> {
-    controller: &'a mut Controller<RealSeam>,
-}
-
-impl ControlTransport for ControlAdapter<'_> {
-    fn control(&mut self, setup: SetupPacket, data: &mut [u8]) -> Result<usize, UsbError> {
-        if setup.request == 5 && setup.is_standard() {
-            return Ok(0);
-        }
-        let length = usize::from(setup.length);
-        if data.len() != length {
-            return Err(UsbError::Control(ControlError::LengthMismatch {
-                expected: length,
-                got: data.len(),
-            }));
-        }
-        let direction = match setup.direction() {
-            raven_usb_core::Direction::In => ControlDirection::In,
-            raven_usb_core::Direction::Out if length == 0 => ControlDirection::NoData,
-            raven_usb_core::Direction::Out => ControlDirection::Out,
-        };
-        self.controller
-            .control(setup.to_bytes(), data, direction)
-            .map_err(usb_control)
-    }
-}
-
 struct HidTransport<'a> {
     controller: &'a mut Controller<RealSeam>,
+    binding: KeyboardBinding,
 }
 
 impl TransferRing for HidTransport<'_> {
@@ -442,14 +356,22 @@ impl TransferRing for HidTransport<'_> {
             ControlDirection::Out
         };
         self.controller
-            .control(setup.encode(), &mut buffer[..take], direction)
+            .control(
+                self.binding.hid_setup(setup).encode(),
+                &mut buffer[..take],
+                direction,
+            )
             .map(|_| ())
             .map_err(|_| HidError::NoDevice)
     }
 
     fn control_in(&mut self, setup: HidSetup, data: &mut [u8]) -> Result<usize, HidError> {
         self.controller
-            .control(setup.encode(), data, ControlDirection::In)
+            .control(
+                self.binding.hid_setup(setup).encode(),
+                data,
+                ControlDirection::In,
+            )
             .map_err(|_| HidError::NoDevice)
     }
 
@@ -463,7 +385,10 @@ impl TransferRing for HidTransport<'_> {
     fn next_report(&mut self) -> Option<[u8; 8]> {
         loop {
             let event = self.controller.poll_event().ok().flatten()?;
-            if event.kind() != TrbType::TransferEvent || event.endpoint() != EP1_DCI {
+            if event.kind() != TrbType::TransferEvent
+                || event.endpoint() != self.controller.interrupt_dci()
+                || event.slot() != self.binding.slot
+            {
                 continue;
             }
             if event.completion_code() != 1 && event.completion_code() != 13 {
@@ -476,19 +401,7 @@ impl TransferRing for HidTransport<'_> {
     }
 }
 
-fn usb_control(error: XhciError) -> UsbError {
-    if error == XhciError::Completion(6) {
-        UsbError::Control(ControlError::Stall)
-    } else {
-        UsbError::Control(ControlError::Transport)
-    }
-}
-
 fn xhci_text(error: XhciError) -> String {
-    error.to_string()
-}
-
-fn usb_text(error: UsbError) -> String {
     error.to_string()
 }
 

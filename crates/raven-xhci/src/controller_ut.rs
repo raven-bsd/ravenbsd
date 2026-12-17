@@ -16,6 +16,8 @@ struct FakeSeam {
     transfers: usize,
     published: Cell<bool>,
     writes: std::vec::Vec<(usize, u32)>,
+    next_slot: u8,
+    transfer_indices: [usize; 32],
 }
 
 impl FakeSeam {
@@ -30,6 +32,8 @@ impl FakeSeam {
             transfers: 0,
             published: Cell::new(false),
             writes: std::vec::Vec::new(),
+            next_slot: 7,
+            transfer_indices: [0; 32],
         };
         seam.regs[0] = 0x40 | (0x0110 << 16);
         seam.regs[1] = 32 | (2 << 24);
@@ -69,6 +73,8 @@ impl Seam for FakeSeam {
                 self.commands = 0;
                 self.events = 0;
                 self.transfers = 0;
+                self.next_slot = 7;
+                self.transfer_indices = [0; 32];
             } else {
                 self.regs[0x44 / 4] = if value & USBCMD_RUN == 0 {
                     USBSTS_HCH
@@ -89,12 +95,23 @@ impl Seam for FakeSeam {
             assert!(self.published.get(), "doorbell before publishing DMA");
             let trb = crate::ring::read_trb(self, COMMAND_RING_OFFSET + self.commands * 16)?;
             let kind = (trb.control >> 10) & 0x3f;
+            let slot = if kind == 9 {
+                let slot = self.next_slot;
+                self.next_slot += 1;
+                slot
+            } else if kind == 23 {
+                0
+            } else {
+                trb.slot()
+            };
             if kind == 11 {
-                assert_eq!(
-                    self.dma_read_u64(7 * 8)?,
-                    self.bus + DEVICE_CONTEXT_OFFSET as u64,
-                    "Address Device requires DCBAA[returned slot]"
-                );
+                let output = (self.dma_read_u64(usize::from(slot) * 8)? - self.bus) as usize;
+                assert!(output + 32 * 64 <= self.dma.len());
+                let input = INPUT_CONTEXT_OFFSET + if self.regs[4] & 4 != 0 { 64 } else { 32 };
+                let stride = if self.regs[4] & 4 != 0 { 64 } else { 32 };
+                // Model the HC copying input slot + EP0 to its independent output context.
+                let context = self.dma[input..input + 2 * stride].to_vec();
+                self.dma[output..output + 2 * stride].copy_from_slice(&context);
             }
             crate::ring::write_trb(
                 self,
@@ -102,14 +119,18 @@ impl Seam for FakeSeam {
                 Trb {
                     parameter: self.bus + COMMAND_RING_OFFSET as u64 + self.commands as u64 * 16,
                     status: 1 << 24,
-                    control: (33 << 10) | (if kind == 23 { 0 } else { 7 << 24 }) | 1,
+                    control: (33 << 10) | (u32::from(slot) << 24) | 1,
                 },
             )?;
             self.commands += 1;
             self.events += 1;
-        } else if offset == 0x201c && value == u32::from(EP0_DCI) {
+        } else if (0x2004..0x2080).contains(&offset) && value == u32::from(EP0_DCI) {
             assert!(self.published.get());
-            let first = EP0_RING_OFFSET + self.transfers * 16;
+            let slot = (offset - 0x2000) / 4;
+            let output = (self.dma_read_u64(slot * 8)? - self.bus) as usize;
+            let stride = if self.regs[4] & 4 != 0 { 64 } else { 32 };
+            let ring = (self.dma_read_u64(output + stride + 8)? & !15) - self.bus;
+            let first = ring as usize + self.transfer_indices[slot] * 16;
             let setup = crate::ring::read_trb(self, first)?;
             let setup_bytes = setup.parameter.to_le_bytes();
             let length = usize::from(u16::from_le_bytes([setup_bytes[6], setup_bytes[7]]));
@@ -138,13 +159,14 @@ impl Seam for FakeSeam {
                 "Status DIR"
             );
             self.transfers += count;
+            self.transfer_indices[slot] += count;
             crate::ring::write_trb(
                 self,
                 EVENT_RING_OFFSET + self.events * 16,
                 Trb {
                     parameter: self.bus + first as u64 + (count - 1) as u64 * 16,
                     status: 1 << 24,
-                    control: (32 << 10) | (u32::from(EP0_DCI) << 16) | (7 << 24) | 1,
+                    control: (32 << 10) | (u32::from(EP0_DCI) << 16) | ((slot as u32) << 24) | 1,
                 },
             )?;
             self.events += 1;
@@ -482,4 +504,197 @@ fn transfers_preserve_setup_and_stage_directions_and_route_via_doorbells() {
             .writes
             .contains(&(0x201c, u32::from(EP1_DCI)))
     );
+}
+
+#[test]
+fn hub_and_child_keep_private_contexts_rings_and_descriptor_selected_endpoint() {
+    let mut controller = Controller::new(FakeSeam::new()).unwrap();
+    controller.init().unwrap();
+    let hub = controller.enable_slot().unwrap();
+    controller.address_device(hub, 1, 3, 64).unwrap();
+    controller.configure_hub(3, 2).unwrap();
+    let stride = controller.context_size();
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + stride)
+            .unwrap(),
+        (1 << 27) | (1 << 26) | (3 << 20)
+    );
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + stride + 4)
+            .unwrap(),
+        (3 << 24) | (1 << 16)
+    );
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + stride + 8)
+            .unwrap(),
+        2 << 16
+    );
+    let hub_topology = controller.topology();
+    let child = controller.enable_slot().unwrap();
+    assert_ne!(child, hub);
+    controller
+        .address_routed_device(child, hub_topology.child(hub, 2, 1).unwrap(), 8)
+        .unwrap();
+    assert_eq!(controller.output, MIN_DMA_LEN);
+    let child_ring = controller.ep0.offset();
+    assert_eq!(child_ring, MIN_DMA_LEN + 0x800);
+    assert_eq!(
+        controller.seam.dma_read_u64(usize::from(hub) * 8).unwrap(),
+        controller.seam.bus + DEVICE_CONTEXT_OFFSET as u64
+    );
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u64(usize::from(child) * 8)
+            .unwrap(),
+        controller.seam.bus + MIN_DMA_LEN as u64
+    );
+    controller
+        .control_no_data([0, 9, 1, 0, 0, 0, 0, 0])
+        .unwrap();
+    assert_eq!(controller.ep0.enqueue(), 2);
+    controller.select_device(hub).unwrap();
+    assert_eq!(controller.ep0.enqueue(), 0);
+    controller
+        .control_no_data([0, 9, 1, 0, 0, 0, 0, 0])
+        .unwrap();
+    controller.select_device(child).unwrap();
+    assert_eq!(controller.ep0.enqueue(), 2);
+    controller
+        .configure_interrupt_endpoint(0x83, 8, 10)
+        .unwrap();
+    assert_eq!(controller.interrupt_dci(), 7);
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + 4)
+            .unwrap(),
+        1 | (1 << 7)
+    );
+    let stride = controller.context_size();
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + stride)
+            .unwrap(),
+        (7 << 27) | (1 << 20) | 2
+    );
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u32(INPUT_CONTEXT_OFFSET + stride + 8)
+            .unwrap(),
+        u32::from(hub) | (2 << 8)
+    );
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u64(INPUT_CONTEXT_OFFSET + 8 * stride + 8)
+            .unwrap(),
+        (controller.seam.bus + EP1_RING_OFFSET as u64) | 1
+    );
+    controller.interrupt_in(8).unwrap();
+    assert!(
+        controller
+            .seam
+            .writes
+            .contains(&(0x2000 + usize::from(child) * 4, 7))
+    );
+    controller.disable_slot(child).unwrap();
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u64(usize::from(child) * 8)
+            .unwrap(),
+        0
+    );
+    assert!(controller.select_device(child).is_err());
+    controller.select_device(hub).unwrap();
+    assert_eq!(controller.ep0.enqueue(), 2);
+}
+
+#[test]
+fn hub_control_does_not_consume_a_pending_keyboard_completion() {
+    let mut controller = Controller::new(FakeSeam::new()).unwrap();
+    controller.init().unwrap();
+    let hub = controller.enable_slot().unwrap();
+    controller.address_device(hub, 1, 3, 64).unwrap();
+    controller.configure_hub(3, 0).unwrap();
+    let location = controller.topology().child(hub, 2, 1).unwrap();
+    let child = controller.enable_slot().unwrap();
+    controller
+        .address_routed_device(child, location, 8)
+        .unwrap();
+    controller
+        .configure_interrupt_endpoint(0x83, 8, 10)
+        .unwrap();
+    let event_offset = EVENT_RING_OFFSET + controller.seam.events * 16;
+    crate::ring::write_trb(
+        &mut controller.seam,
+        event_offset,
+        Trb {
+            parameter: 0,
+            status: 1 << 24,
+            control: (32 << 10) | (7 << 16) | (u32::from(child) << 24) | 1,
+        },
+    )
+    .unwrap();
+    controller.seam.events += 1;
+    controller.select_device(hub).unwrap();
+    controller
+        .control_no_data([0x23, 1, 16, 0, 2, 0, 0, 0])
+        .unwrap();
+    assert!(controller.deferred_interrupt.is_some());
+    controller.select_device(child).unwrap();
+    let event = controller.poll_event().unwrap().unwrap();
+    assert_eq!((event.slot(), event.endpoint()), (child, 7));
+    assert!(controller.poll_event().unwrap().is_none());
+}
+
+#[test]
+fn additional_device_bank_requires_extra_dma_without_touching_scratchpads() {
+    let mut seam = FakeSeam::new();
+    seam.regs[2] = 31 << 27;
+    seam.dma = std::vec![0; 159_744].into_boxed_slice();
+    let mut controller = Controller::new(seam).unwrap();
+    controller.init().unwrap();
+    let hub = controller.enable_slot().unwrap();
+    controller.address_device(hub, 1, 3, 64).unwrap();
+    controller.configure_hub(3, 0).unwrap();
+    let child = controller.enable_slot().unwrap();
+    assert_eq!(
+        controller.address_routed_device(child, controller.topology().child(hub, 1, 1).unwrap(), 8),
+        Err(XhciError::Length)
+    );
+    assert_eq!(controller.slot(), hub);
+    assert_eq!(
+        controller
+            .seam
+            .dma_read_u64(SCRATCHPAD_OFFSET + 30 * 8)
+            .unwrap(),
+        controller.seam.bus + 0x26000
+    );
+    let mut expanded = controller.seam.dma.to_vec();
+    expanded.resize(256 * 1024, 0xff);
+    controller.seam.dma = expanded.into_boxed_slice();
+    controller
+        .address_routed_device(child, controller.topology().child(hub, 1, 1).unwrap(), 8)
+        .unwrap();
+    assert_eq!(controller.output, 0x27000);
+    assert_eq!(controller.ep0.offset(), 0x27800);
+    for index in 0..31 {
+        assert_eq!(
+            controller
+                .seam
+                .dma_read_u64(SCRATCHPAD_OFFSET + index * 8)
+                .unwrap(),
+            controller.seam.bus + 0x8000 + index as u64 * 4096
+        );
+    }
 }

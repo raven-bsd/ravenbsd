@@ -4,11 +4,99 @@
 //! Input-context encoding for Address Device and Configure Endpoint.
 //!
 //! The structures follow the xHCI 1.1 input context: one input-control context stride followed by
-//! 32 device contexts whose size is 32 or 64 bytes (`HCCPARAMS1.CSZ`). Only slot 1, EP0 (DCI 1)
-//! and the interrupt IN endpoint (DCI 3) are used by the USB keyboard path. The encoding is pure
-//! and host-tested; the controller writes it into DMA.
+//! 32 device contexts whose size is 32 or 64 bytes (`HCCPARAMS1.CSZ`). Slot topology includes
+//! downstream routes and USB 2 transaction translators. The base interrupt encoder uses DCI 3;
+//! the controller relocates it to the descriptor-selected endpoint. Encoding is host-tested.
 
 use crate::error::XhciError;
+
+/// USB location and USB 2 transaction-translator information for a slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlotTopology {
+    /// Physical xHCI root port, also for downstream devices.
+    pub root_port: u8,
+    /// xHCI speed ID (1 full, 2 low, 3 high).
+    pub speed: u8,
+    /// Five downstream port nibbles.
+    pub route: u32,
+    /// High-speed hub slot supplying the translator, or zero.
+    pub tt_slot: u8,
+    /// Port on that high-speed hub, or zero.
+    pub tt_port: u8,
+    /// Multi-TT mode (only when the hub's selected alternate enables it).
+    pub multi_tt: bool,
+    /// Downstream port count, zero for non-hubs.
+    pub hub_ports: u8,
+    /// Hub TT think-time encoding from wHubCharacteristics.
+    pub tt_think: u8,
+}
+
+impl SlotTopology {
+    /// Direct child of a USB 2 hub. Nested hubs are deliberately rejected by this bring-up path.
+    ///
+    /// # Errors
+    /// Returns Unsupported for a nested/invalid port or unsupported speed.
+    pub fn child(self, parent_slot: u8, port: u8, speed: u8) -> Result<Self, XhciError> {
+        if self.route != 0
+            || port == 0
+            || port > self.hub_ports
+            || port > 15
+            || parent_slot == 0
+            || !(1..=3).contains(&speed)
+        {
+            return Err(XhciError::Unsupported);
+        }
+        let translated = self.speed == 3 && speed != 3;
+        Ok(Self {
+            root_port: self.root_port,
+            speed,
+            route: u32::from(port),
+            tt_slot: if translated { parent_slot } else { 0 },
+            tt_port: if translated { port } else { 0 },
+            multi_tt: translated && self.multi_tt,
+            ..Self::default()
+        })
+    }
+}
+
+/// Apply topology to an already encoded input context without changing endpoint entries.
+///
+/// # Errors
+/// Returns Length for a short buffer or Unsupported for invalid topology.
+pub fn encode_topology(
+    stride: usize,
+    topology: SlotTopology,
+    out: &mut [u8],
+) -> Result<(), XhciError> {
+    if !matches!(stride, 32 | 64) || out.len() < input_context_size(stride) {
+        return Err(XhciError::Length);
+    }
+    if topology.root_port == 0 || topology.route > 0xfffff || topology.tt_think > 3 {
+        return Err(XhciError::Unsupported);
+    }
+    let old = u32::from_le_bytes(out[stride..stride + 4].try_into().unwrap());
+    put_u32(
+        out,
+        stride,
+        (old & (0x1f << 27))
+            | topology.route
+            | (u32::from(topology.speed) << 20)
+            | (u32::from(topology.multi_tt) << 25)
+            | (u32::from(topology.hub_ports != 0 && topology.speed == 3) << 26),
+    )?;
+    put_u32(
+        out,
+        stride + 4,
+        (u32::from(topology.root_port) << 16) | (u32::from(topology.hub_ports) << 24),
+    )?;
+    put_u32(
+        out,
+        stride + 8,
+        u32::from(topology.tt_slot)
+            | (u32::from(topology.tt_port) << 8)
+            | (u32::from(topology.tt_think) << 16),
+    )
+}
 
 /// Largest input context: 33 64-byte context strides (including input control).
 pub const MAX_INPUT_CONTEXT: usize = 33 * 64;
@@ -94,7 +182,13 @@ pub fn encode_configure_input(
         (3 << 1) | (7 << 3) | (u32::from(max_packet) << 16),
     )?;
     put_u64(out, ep1 + 8, ep1_bus | 1)?;
-    put_u32(out, ep1 + 16, 8)?;
+    // Periodic bandwidth accounting requires Max ESIT Payload, also for FS/LS behind a TT.
+    // One transaction per interval is sufficient for the boot-keyboard path.
+    put_u32(
+        out,
+        ep1 + 16,
+        u32::from(max_packet) | (u32::from(max_packet) << 16),
+    )?;
     Ok(())
 }
 

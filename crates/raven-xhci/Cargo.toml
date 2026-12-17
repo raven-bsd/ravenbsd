@@ -12,6 +12,8 @@ rust-version.workspace = true
 
 [dependencies]
 raven-rp1-xhci = { path = "../raven-rp1-xhci" }
+raven-usb-core = { path = "../raven-usb-core" }
+raven-usb-hid = { path = "../raven-usb-hid" }
 
 [lints]
 workspace = true

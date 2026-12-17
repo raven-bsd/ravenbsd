@@ -13,7 +13,8 @@
 //! UNVERIFIED (R4). This model deliberately programs only the standard registers.
 
 use crate::context::{
-    MAX_INPUT_CONTEXT, encode_address_input, encode_configure_input, input_context_size,
+    MAX_INPUT_CONTEXT, SlotTopology, encode_address_input, encode_configure_input, encode_topology,
+    input_context_size,
 };
 use crate::error::XhciError;
 use crate::ring::{EventRing, ProducerRing};
@@ -34,7 +35,7 @@ pub const QEMU_XHCI_DEVICE: u16 = 0x000d;
 
 /// DMA offset of the device-context base address array.
 pub const DCBAAP_OFFSET: usize = 0x0000;
-/// DMA offset of the device context (slot 1).
+/// DMA offset of the first device's output context (not necessarily slot 1).
 pub const DEVICE_CONTEXT_OFFSET: usize = 0x0800;
 /// DMA offset of the input context.
 pub const INPUT_CONTEXT_OFFSET: usize = 0x1000;
@@ -57,6 +58,18 @@ pub const MIN_DMA_LEN: usize = 0x8000;
 /// Scratchpad pointer array starts after the fixed keyboard layout.
 const SCRATCHPAD_OFFSET: usize = 0x7000;
 const DMA_PAGE: usize = 4096;
+const MAX_DEVICES: usize = 8;
+// Extra devices use a private page: 2 KiB output context + 1 KiB EP0 ring.
+const DEVICE_PAGE: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct DeviceState {
+    slot: u8,
+    topology: SlotTopology,
+    output: usize,
+    ep0: ProducerRing,
+    max_packet: u16,
+}
 /// TRBs in the command/event/transfer rings.
 pub const RING_TRBS: u16 = 64;
 /// Control endpoint DCI.
@@ -153,6 +166,12 @@ pub struct Controller<S: Seam> {
     last_command_slot: u8,
     scratchpads: u16,
     ep0_max_packet: u16,
+    devices: [Option<DeviceState>; MAX_DEVICES],
+    topology: SlotTopology,
+    output: usize,
+    interrupt_dci: u8,
+    interrupt_slot: u8,
+    deferred_interrupt: Option<Trb>,
 }
 
 impl<S: Seam> Controller<S> {
@@ -213,6 +232,12 @@ impl<S: Seam> Controller<S> {
             last_command_slot: 0,
             scratchpads,
             ep0_max_packet: 0,
+            devices: [None; MAX_DEVICES],
+            topology: SlotTopology::default(),
+            output: DEVICE_CONTEXT_OFFSET,
+            interrupt_dci: EP1_DCI,
+            interrupt_slot: 0,
+            deferred_interrupt: None,
         })
     }
 
@@ -272,7 +297,7 @@ impl<S: Seam> Controller<S> {
         })
     }
 
-    /// Current slot, or zero before Enable Slot.
+    /// Currently selected addressed slot, or zero before Address Device.
     #[must_use]
     pub const fn slot(&self) -> u8 {
         self.slot
@@ -324,6 +349,12 @@ impl<S: Seam> Controller<S> {
         self.speed = 0;
         self.last_command_slot = 0;
         self.ep0_max_packet = 0;
+        self.devices = [None; MAX_DEVICES];
+        self.topology = SlotTopology::default();
+        self.output = DEVICE_CONTEXT_OFFSET;
+        self.interrupt_dci = EP1_DCI;
+        self.interrupt_slot = 0;
+        self.deferred_interrupt = None;
         if self.scratchpads != 0 {
             self.seam
                 .dma_write_u64(DCBAAP_OFFSET, self.dma(SCRATCHPAD_OFFSET))?;
@@ -461,7 +492,6 @@ impl<S: Seam> Controller<S> {
         if slot == 0 {
             return Err(XhciError::Slot(slot));
         }
-        self.slot = slot;
         Ok(slot)
     }
 
@@ -489,34 +519,207 @@ impl<S: Seam> Controller<S> {
         speed: u8,
         max_packet: u16,
     ) -> Result<(), XhciError> {
+        self.address_routed_device(
+            slot,
+            SlotTopology {
+                root_port: port,
+                speed,
+                ..SlotTopology::default()
+            },
+            max_packet,
+        )
+    }
+
+    /// Address a root device or a routed USB 2 child with private output context and EP0 ring.
+    ///
+    /// # Errors
+    /// Returns Length when the bounded device/DMA capacity is exhausted.
+    pub fn address_routed_device(
+        &mut self,
+        slot: u8,
+        topology: SlotTopology,
+        max_packet: u16,
+    ) -> Result<(), XhciError> {
         if slot == 0 || slot > self.cap.max_slots {
             return Err(XhciError::Slot(slot));
         }
-        // This keyboard-only layout has one output context, bound to the returned slot.
-        self.seam.dma_write_u64(
-            DCBAAP_OFFSET + usize::from(slot) * 8,
-            self.dma(DEVICE_CONTEXT_OFFSET),
-        )?;
+        if self
+            .devices
+            .iter()
+            .flatten()
+            .any(|device| device.slot == slot)
+        {
+            return Err(XhciError::Slot(slot));
+        }
+        let bank = self
+            .devices
+            .iter()
+            .position(Option::is_none)
+            .ok_or(XhciError::Length)?;
+        let (output, ring) = if bank == 0 {
+            (DEVICE_CONTEXT_OFFSET, EP0_RING_OFFSET)
+        } else {
+            let base = self.required_dma_len() + (bank - 1) * DEVICE_PAGE;
+            if base + DEVICE_PAGE > self.seam.dma_len() {
+                return Err(XhciError::Length);
+            }
+            (base, base + 0x800)
+        };
+        let ep0 = ProducerRing::new(ring, RING_TRBS)?;
+        for offset in (output..output + 32 * self.context_size).step_by(8) {
+            self.seam.dma_write_u64(offset, 0)?;
+        }
+        for offset in (ring..ring + usize::from(RING_TRBS) * 16).step_by(8) {
+            self.seam.dma_write_u64(offset, 0)?;
+        }
+        ep0.init(&mut self.seam)?;
+        self.seam
+            .dma_write_u64(DCBAAP_OFFSET + usize::from(slot) * 8, self.dma(output))?;
         let mut context = [0u8; MAX_INPUT_CONTEXT];
         let size = input_context_size(self.context_size);
         encode_address_input(
             self.context_size,
-            port,
-            speed,
-            self.dma(EP0_RING_OFFSET),
+            topology.root_port,
+            topology.speed,
+            self.dma(ring),
             max_packet,
             &mut context[..size],
         )?;
+        encode_topology(self.context_size, topology, &mut context[..size])?;
         self.seam
             .dma_write_bytes(INPUT_CONTEXT_OFFSET, &context[..size])?;
         let input = self.dma(INPUT_CONTEXT_OFFSET);
         let trb = Trb::address_device(slot, input).ok_or(XhciError::Slot(slot))?;
         self.command(trb)?;
+        self.save_device();
+        self.devices[bank] = Some(DeviceState {
+            slot,
+            topology,
+            output,
+            ep0,
+            max_packet,
+        });
         self.slot = slot;
-        self.port = port;
-        self.speed = speed;
+        self.port = topology.root_port;
+        self.speed = topology.speed;
         self.ep0_max_packet = max_packet;
+        self.output = output;
+        self.ep0 = ep0;
+        self.topology = topology;
         Ok(())
+    }
+
+    fn save_device(&mut self) {
+        if let Some(device) = self
+            .devices
+            .iter_mut()
+            .flatten()
+            .find(|d| d.slot == self.slot)
+        {
+            device.ep0 = self.ep0;
+            device.max_packet = self.ep0_max_packet;
+            device.topology = self.topology;
+        }
+    }
+
+    /// Switch the serialized control pipe to an already addressed device.
+    ///
+    /// # Errors
+    /// Returns Slot for an unknown slot.
+    pub fn select_device(&mut self, slot: u8) -> Result<(), XhciError> {
+        self.save_device();
+        let device = self
+            .devices
+            .iter()
+            .flatten()
+            .find(|d| d.slot == slot)
+            .copied()
+            .ok_or(XhciError::Slot(slot))?;
+        self.slot = slot;
+        self.topology = device.topology;
+        self.port = device.topology.root_port;
+        self.speed = device.topology.speed;
+        self.ep0 = device.ep0;
+        self.output = device.output;
+        self.ep0_max_packet = device.max_packet;
+        Ok(())
+    }
+
+    /// Disable a slot before reusing its private DMA bank.
+    ///
+    /// # Errors
+    /// Returns a controller error if Disable Slot fails.
+    pub fn disable_slot(&mut self, slot: u8) -> Result<(), XhciError> {
+        if slot == 0 || slot > self.cap.max_slots {
+            return Err(XhciError::Slot(slot));
+        }
+        self.command(Trb {
+            parameter: 0,
+            status: 0,
+            control: (10 << 10) | (u32::from(slot) << 24),
+        })?;
+        self.seam.dma_write_u64(usize::from(slot) * 8, 0)?;
+        if let Some(device) = self
+            .devices
+            .iter_mut()
+            .find(|d| d.is_some_and(|d| d.slot == slot))
+        {
+            *device = None;
+        }
+        if self.slot == slot {
+            self.slot = 0;
+        }
+        if self.interrupt_slot == slot {
+            self.interrupt_slot = 0;
+            self.deferred_interrupt = None;
+        }
+        Ok(())
+    }
+
+    /// Mark the current high-speed USB 2 hub and its TT before addressing children.
+    ///
+    /// # Errors
+    /// Returns Unsupported for SuperSpeed hubs or invalid port counts.
+    pub fn configure_hub(&mut self, ports: u8, tt_think: u8) -> Result<(), XhciError> {
+        if self.speed > 3 || ports == 0 || ports > 15 || tt_think > 3 {
+            return Err(XhciError::Unsupported);
+        }
+        let topology = SlotTopology {
+            hub_ports: ports,
+            tt_think,
+            multi_tt: false,
+            ..self.topology
+        }; // Alternate zero: single TT.
+        let mut context = [0; MAX_INPUT_CONTEXT];
+        context[4..8].copy_from_slice(&1u32.to_le_bytes());
+        self.seam.dma_read_bytes(
+            self.output,
+            &mut context[self.context_size..2 * self.context_size],
+        )?;
+        encode_topology(self.context_size, topology, &mut context)?;
+        self.seam.dma_write_bytes(
+            INPUT_CONTEXT_OFFSET,
+            &context[..input_context_size(self.context_size)],
+        )?;
+        self.command(Trb {
+            parameter: self.dma(INPUT_CONTEXT_OFFSET),
+            status: 0,
+            control: (12 << 10) | (u32::from(self.slot) << 24),
+        })?;
+        self.topology = topology;
+        self.save_device();
+        Ok(())
+    }
+
+    /// Location of the selected device.
+    #[must_use]
+    pub const fn topology(&self) -> SlotTopology {
+        self.topology
+    }
+
+    /// Bounded delay for USB power/debounce/reset recovery.
+    pub fn delay_ms(&mut self, millis: u32) {
+        self.seam.delay_us(millis.saturating_mul(1000));
     }
 
     fn update_ep0_packet_size(&mut self, max_packet: u16) -> Result<(), XhciError> {
@@ -531,7 +734,7 @@ impl<S: Seam> Controller<S> {
         let mut context = [0; MAX_INPUT_CONTEXT];
         let endpoint = 2 * self.context_size;
         self.seam.dma_read_bytes(
-            DEVICE_CONTEXT_OFFSET + self.context_size,
+            self.output + self.context_size,
             &mut context[endpoint..endpoint + self.context_size],
         )?;
         context[4..8].copy_from_slice(&2u32.to_le_bytes());
@@ -564,26 +767,54 @@ impl<S: Seam> Controller<S> {
         max_packet: u16,
         interval: u8,
     ) -> Result<(), XhciError> {
-        if slot == 0 || slot > self.cap.max_slots {
+        if slot != self.slot || port != self.port || speed != self.speed {
             return Err(XhciError::Slot(slot));
         }
+        self.configure_interrupt_endpoint(0x81, max_packet, interval)
+    }
+
+    /// Configure the descriptor-selected interrupt IN endpoint for the current device.
+    ///
+    /// # Errors
+    /// Returns Unsupported for invalid endpoint addresses or packet sizes.
+    pub fn configure_interrupt_endpoint(
+        &mut self,
+        endpoint: u8,
+        max_packet: u16,
+        interval: u8,
+    ) -> Result<(), XhciError> {
+        if endpoint & 0xf0 != 0x80 || endpoint & 15 == 0 || !(8..=1024).contains(&max_packet) {
+            return Err(XhciError::Unsupported);
+        }
+        let dci = (endpoint & 15) * 2 + 1;
         let mut context = [0u8; MAX_INPUT_CONTEXT];
         let size = input_context_size(self.context_size);
         encode_configure_input(
             self.context_size,
-            port,
-            speed,
-            self.dma(EP0_RING_OFFSET),
+            self.port,
+            self.speed,
+            self.dma(self.ep0.offset()),
             self.dma(EP1_RING_OFFSET),
             max_packet,
             interval,
             &mut context[..size],
         )?;
+        let stride = self.context_size;
+        context.copy_within(4 * stride..5 * stride, (usize::from(dci) + 1) * stride);
+        if dci != EP1_DCI {
+            context[4 * stride..5 * stride].fill(0);
+        }
+        // Add only slot + selected endpoint. Do not reset a live EP0 context.
+        context[4..8].copy_from_slice(&(1u32 | (1u32 << dci)).to_le_bytes());
+        context[stride..stride + 4].copy_from_slice(&(u32::from(dci) << 27).to_le_bytes());
+        encode_topology(stride, self.topology, &mut context[..size])?;
         self.seam
             .dma_write_bytes(INPUT_CONTEXT_OFFSET, &context[..size])?;
         let input = self.dma(INPUT_CONTEXT_OFFSET);
-        let trb = Trb::configure_endpoint(slot, input).ok_or(XhciError::Slot(slot))?;
+        let trb = Trb::configure_endpoint(self.slot, input).ok_or(XhciError::Slot(self.slot))?;
         self.command(trb)?;
+        self.interrupt_dci = dci;
+        self.interrupt_slot = self.slot;
         Ok(())
     }
 
@@ -627,7 +858,7 @@ impl<S: Seam> Controller<S> {
         }
         self.seam.publish();
         self.seam
-            .dma_write_u32(EP0_RING_OFFSET + usize::from(first) * 16 + 12, control)?;
+            .dma_write_u32(self.ep0.offset() + usize::from(first) * 16 + 12, control)?;
         self.ring_doorbell(self.slot, u32::from(EP0_DCI))?;
         let event = self.wait_transfer(EP0_DCI)?;
         let code = event.completion_code();
@@ -674,7 +905,7 @@ impl<S: Seam> Controller<S> {
     pub fn interrupt_in(&mut self, length: u8) -> Result<(), XhciError> {
         let trb = Trb::normal(self.dma(INTERRUPT_BUFFER_OFFSET), u16::from(length), true);
         self.ep1.push(&mut self.seam, trb)?;
-        self.ring_doorbell(self.slot, u32::from(EP1_DCI))
+        self.ring_doorbell(self.slot, u32::from(self.interrupt_dci))
     }
 
     /// Poll one event from the event ring.
@@ -683,6 +914,13 @@ impl<S: Seam> Controller<S> {
     ///
     /// Returns an [`XhciError`] when the DMA access fails.
     pub fn poll_event(&mut self) -> Result<Option<Trb>, XhciError> {
+        if let Some(event) = self.deferred_interrupt.take() {
+            return Ok(Some(event));
+        }
+        self.poll_hardware_event()
+    }
+
+    fn poll_hardware_event(&mut self) -> Result<Option<Trb>, XhciError> {
         let event = self.event.pop(&self.seam)?;
         if let Some(event) = event {
             let address = self.event.dequeue_address(self.seam.dma_bus());
@@ -719,17 +957,26 @@ impl<S: Seam> Controller<S> {
     /// Returns [`XhciError::Timeout`] when no EP1 transfer event arrives within the
     /// bounded wait, or the DMA error from the event ring.
     pub fn wait_interrupt(&mut self) -> Result<Trb, XhciError> {
-        self.wait_transfer(EP1_DCI)
+        self.wait_transfer(self.interrupt_dci)
     }
 
     /// Wait for a transfer event for `endpoint`.
     fn wait_transfer(&mut self, endpoint: u8) -> Result<Trb, XhciError> {
+        if endpoint == self.interrupt_dci
+            && self.slot == self.interrupt_slot
+            && let Some(event) = self.deferred_interrupt.take()
+        {
+            return Ok(event);
+        }
         for _ in 0..2000 {
-            if let Some(event) = self.poll_event()?
-                && event.kind() == TrbType::TransferEvent
-                && event.endpoint() == endpoint
-            {
-                return Ok(event);
+            if let Some(event) = self.poll_hardware_event()? {
+                if event.kind() == TrbType::TransferEvent
+                    && event.endpoint() == endpoint
+                    && event.slot() == self.slot
+                {
+                    return Ok(event);
+                }
+                self.defer_interrupt(event)?;
             }
             self.seam.wait_irq(1_000_000);
             self.seam.delay_us(500);
@@ -743,16 +990,16 @@ impl<S: Seam> Controller<S> {
         self.seam.publish();
         self.ring_doorbell(0, 0)?;
         for _ in 0..2000 {
-            if let Some(event) = self.poll_event()?
-                && event.kind() == TrbType::CommandCompletion
-                && event.parameter & !0xf == address
-            {
-                self.last_command_slot = event.slot();
-                let code = event.completion_code();
-                if code != 1 {
-                    return Err(XhciError::Completion(code));
+            if let Some(event) = self.poll_hardware_event()? {
+                if event.kind() == TrbType::CommandCompletion && event.parameter & !0xf == address {
+                    self.last_command_slot = event.slot();
+                    let code = event.completion_code();
+                    if code != 1 {
+                        return Err(XhciError::Completion(code));
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                self.defer_interrupt(event)?;
             }
             self.seam.wait_irq(1_000_000);
             self.seam.delay_us(500);
@@ -762,6 +1009,26 @@ impl<S: Seam> Controller<S> {
 
     fn last_command_slot(&self) -> u8 {
         self.last_command_slot
+    }
+
+    fn defer_interrupt(&mut self, event: Trb) -> Result<(), XhciError> {
+        if event.kind() == TrbType::TransferEvent
+            && event.slot() == self.interrupt_slot
+            && event.endpoint() == self.interrupt_dci
+        {
+            if self.deferred_interrupt.is_some() {
+                return Err(XhciError::Length);
+            }
+            // The boot-keyboard path permits exactly one outstanding interrupt transfer.
+            self.deferred_interrupt = Some(event);
+        }
+        Ok(())
+    }
+
+    /// Selected interrupt endpoint's xHCI DCI.
+    #[must_use]
+    pub const fn interrupt_dci(&self) -> u8 {
+        self.interrupt_dci
     }
 
     fn ring_doorbell(&mut self, slot: u8, target: u32) -> Result<(), XhciError> {

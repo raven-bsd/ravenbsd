@@ -6,6 +6,33 @@
 use super::*;
 use crate::error::XhciError;
 
+#[test]
+fn downstream_context_keeps_root_port_route_and_high_speed_tt() {
+    let hub = SlotTopology {
+        root_port: 1,
+        speed: 3,
+        hub_ports: 3,
+        tt_think: 2,
+        ..SlotTopology::default()
+    };
+    for stride in [32, 64] {
+        let child = hub.child(7, 2, 1).unwrap();
+        let mut bytes = [0; MAX_INPUT_CONTEXT];
+        encode_address_input(stride, 1, 1, 0x4_0611_a000, 8, &mut bytes).unwrap();
+        encode_topology(stride, child, &mut bytes).unwrap();
+        assert_eq!(u32_at(&bytes, stride), (1 << 27) | (1 << 20) | 2);
+        assert_eq!(u32_at(&bytes, stride + 4), 1 << 16);
+        assert_eq!(u32_at(&bytes, stride + 8), 7 | (2 << 8));
+        let hs_child = hub.child(7, 1, 3).unwrap();
+        assert_eq!((hs_child.tt_slot, hs_child.tt_port), (0, 0));
+        assert!(
+            child.child(8, 1, 2).is_err(),
+            "nested route is explicitly unsupported"
+        );
+    }
+    assert!(hub.child(7, 4, 1).is_err());
+}
+
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     let mut word = [0u8; 4];
     word.copy_from_slice(&bytes[offset..offset + 4]);
@@ -51,7 +78,7 @@ fn configure_endpoint_encodes_ep1_and_keeps_ep0() {
     assert_eq!(u32_at(&bytes, ep1), 6 << 16, "10 ms -> 64 microframes");
     assert_eq!(u32_at(&bytes, ep1 + 4), (3 << 1) | (7 << 3) | (8 << 16));
     assert_eq!(u64_at(&bytes, ep1 + 8), 0x9001);
-    assert_eq!(u32_at(&bytes, ep1 + 16), 8);
+    assert_eq!(u32_at(&bytes, ep1 + 16), (8 << 16) | 8);
 }
 
 #[test]

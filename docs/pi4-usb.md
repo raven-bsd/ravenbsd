@@ -12,8 +12,9 @@ interrupt wiring remain board integration work.
 
 The Pi 4 Model B Rev 1.4 has reached HDMI `login:` and enumerated the soldered VL805
 (`01:00.0`, `1106:3483`, firmware `0x138a1`). BAR capability reads report xHCI 1.0,
-32 slots, five ports and AC64. A connected keyboard is detected, but the previous image
-timed out before Address Device completed; **physical keyboard input is not yet verified**.
+32 slots, five ports and AC64. Image `6e2c0b9e8` verifies command/event DMA, port reset,
+Enable Slot and Address Device. Descriptor enumeration then rejects the upstream device with
+`no HID interface`; **physical keyboard input is not yet verified**.
 The older model-only evidence sections below are not physical-board success claims.
 
 The live firmware DMA window on this board is PCI `0x4_0000_0000` (16 GiB) to CPU zero,
@@ -26,7 +27,39 @@ The latest board run confirms config identity survives the DMA-backed handoff an
 current layout, exceeding the former 64 KiB grant. `pcid` now supplies 256 KiB on the Pi 4
 path only; ACPI retains 64 KiB. Initialization and driver diagnostics use the same required-size
 calculation, and tests cover rejection of 64 KiB and all 31 pointers within the larger grant.
-Command/event DMA and keyboard input remain unverified on the physical board.
+Matching No-op command completion and root-device addressing are now board-verified. This
+does not prove interrupt delivery: the driver also polls the event ring.
+
+### Keyboard topology correction
+
+The older Apple aluminum keyboard may expose its internal hub first. The failing image logged
+device identity only *after* finding HID, so its transcript cannot confirm that topology. New
+diagnostics print VID/PID/device class and every interface class/subclass/protocol before binding.
+
+`raven-xhci::keyboard` now provides the same discovery path for Pi 4 and the real QEMU driver:
+
+- Direct boot keyboard, or **one USB 2 hub tier**, up to 15 downstream ports; nested/SuperSpeed
+  hubs are explicitly unsupported, not treated as HID.
+- Read the first eight device bytes and evaluate EP0 MPS before requesting the full descriptor.
+- Hub descriptor, port power and power-good delay, debounce, reset/recovery and change-bit
+  clearing follow USB 2 chapter 11 and FreeBSD `usb_hub.c` behavior.
+- Private output contexts and EP0 rings per addressed slot; additional 4 KiB banks follow the
+  complete scratchpad region and are bounds-checked against the existing grant. Disable Slot
+  precedes reuse. The Pi grant remains 256 KiB; the ACPI grant remains 64 KiB.
+- Root port/route/TT slot and port follow FreeBSD `xhci_configure_device`. Alternate zero keeps
+  USB 2 high-speed hubs in single-TT mode. Periodic endpoints include Max ESIT Payload, following
+  the BSD endpoint encoder's bandwidth accounting.
+- Bind a boot-keyboard interface (class 3/subclass 1/protocol 1, alternate zero), not arbitrary HID.
+  Configure its actual endpoint/DCI and direct HID requests to its actual interface.
+- Poll empty hub ports without restarting the controller. Unsupported children are skipped until
+  connection changes. A stable unsupported root device is logged once and waits for unplug.
+- During service, periodically check the child connection; preserve the one outstanding keyboard
+  completion if it arrives during hub control traffic.
+
+`usb-keyboard` and `usb-keyboard-hub` both pass real x86_64 QEMU enumeration and four injected
+keystrokes. The latter uses a full-speed QEMU hub and port 2; **high-speed TT routing remains
+host-tested, not QEMU- or board-verified**. The next Pi run must establish the actual device
+identity, downstream topology, HID setup and HDMI input before diagnostic removal.
 
 The current correction follows donor behavior, with first-party Rust implementations:
 

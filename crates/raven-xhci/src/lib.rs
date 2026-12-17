@@ -15,9 +15,12 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod context;
 pub mod controller;
 pub mod error;
+pub mod keyboard;
 pub mod ring;
 
 pub use context::{

@@ -4549,6 +4549,8 @@ name = "raven-xhci"
 version = "0.1.0"
 dependencies = [
  "raven-rp1-xhci",
+ "raven-usb-core",
+ "raven-usb-hid",
 ]
 
 [[package]]
