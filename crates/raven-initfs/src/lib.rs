@@ -32,6 +32,12 @@ mod builder;
 #[cfg(test)]
 mod testutil;
 
+/// Largest initfs appended to the Pi 4 flattened `kernel8.img`.
+///
+/// Both the pre-MMU probe and the post-MMU boot validator use this limit, and the image builder
+/// rejects larger payloads before producing a boot image that the kernel would ignore.
+pub const MAX_PI4_APPENDED_INITFS: u64 = 128 * 1024 * 1024;
+
 pub use crc::crc32;
 pub use format::DEFAULT_EPOCH;
 pub use reader::{ArchiveId, Entry, Initfs, InitfsError, MetadataEntry, VerifiedInitfs};

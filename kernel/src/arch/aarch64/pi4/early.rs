@@ -389,7 +389,7 @@ fn appended_initfs_len(physical: u64) -> Option<u64> {
         length |= (byte & 0xff) << (index << 3);
         index = index.wrapping_add(1);
     }
-    if length >= 64 && length <= 64 * 1024 * 1024 {
+    if length >= 64 && length <= raven_initfs::MAX_PI4_APPENDED_INITFS {
         Some(length)
     } else {
         None

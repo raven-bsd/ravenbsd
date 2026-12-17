@@ -91,6 +91,7 @@ pub(crate) fn build(
     };
     let initfs =
         fs::read(&initfs_path).with_context(|| format!("cannot read {}", initfs_path.display()))?;
+    ensure_pi4_initfs_size(initfs.len())?;
     let kernel_elf = match kernel_override {
         Some(path) => {
             let path = resolve_override(root, path);
@@ -178,6 +179,17 @@ fn build_kernel_elf(root: &Path, workspace: &Workspace) -> Result<Vec<u8>> {
     }
     let artifact = target_dir.join(target).join("debug").join("raven-kernel");
     fs::read(&artifact).with_context(|| format!("cannot read {}", artifact.display()))
+}
+
+/// Reject an initfs that the Pi early boot would treat as absent.
+pub(crate) fn ensure_pi4_initfs_size(length: usize) -> Result<()> {
+    let length = u64::try_from(length).context("initfs length does not fit u64")?;
+    let limit = raven_initfs::MAX_PI4_APPENDED_INITFS;
+    ensure!(
+        length <= limit,
+        "Pi 4 initfs is {length} bytes, exceeding the {limit}-byte appended-initfs limit"
+    );
+    Ok(())
 }
 
 /// Flatten the ELF load segments at `0x80000`, page-align, and append the initfs.

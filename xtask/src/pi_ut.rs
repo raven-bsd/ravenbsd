@@ -76,6 +76,16 @@ fn fake_firmware(dir: &Path) {
 }
 
 #[test]
+fn pi4_initfs_limit_accepts_the_parity_image_and_rejects_oversize() {
+    let limit = usize::try_from(raven_initfs::MAX_PI4_APPENDED_INITFS).unwrap();
+    assert!(ensure_pi4_initfs_size(64 * 1024 * 1024).is_ok());
+    assert!(ensure_pi4_initfs_size(66 * 1024 * 1024).is_ok());
+    assert!(ensure_pi4_initfs_size(limit).is_ok());
+    let error = ensure_pi4_initfs_size(limit + 1).unwrap_err().to_string();
+    assert!(error.contains(&limit.to_string()), "{error}");
+}
+
+#[test]
 fn config_txt_contains_the_contract_and_pi_uart_lines() {
     for line in [
         "arm_64bit=1",

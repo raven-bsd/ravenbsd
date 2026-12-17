@@ -28,8 +28,8 @@ use super::serial;
 const KERNEL_BASE: u64 = 0xFFFF_FFFF_8020_0000;
 /// Maximum DTB accepted from firmware.
 const MAX_DTB: u64 = 4 * 1024 * 1024;
-/// Maximum appended initfs accepted.
-const MAX_INITFS: u64 = 64 * 1024 * 1024;
+/// Maximum appended initfs accepted (shared with the early probe and image builder).
+const MAX_INITFS: u64 = raven_initfs::MAX_PI4_APPENDED_INITFS;
 
 struct BootInfoCell(UnsafeCell<BootInfo>);
 

@@ -29,6 +29,9 @@ provider to exist in `pi4-rootfs`.
   does not stage `exit_when_exits`. `getty` still waits for the bounded pre-login USB readiness
   helper, keeps `net`/`resolv` late-bound, and grants them to the login shell.
 * `/etc/raven/boot-quiet` is staged for the concise styled boot report.
+* The appended Pi initfs limit is 128 MiB, shared by the pre-MMU probe, post-MMU validator and
+  image builder. The parity initfs is roughly 66 MiB; the build refuses larger payloads instead
+  of producing an image whose initfs early boot would ignore.
 
 Host tests verify the profile path parity, getty policy, and persistent console policy. The
 aarch64 dtrace syscall-ring qtest passes; a manual aarch64 QEMU boot of the UFS image shows the
