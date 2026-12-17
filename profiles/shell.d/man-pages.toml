@@ -36,6 +36,11 @@ path = "/usr/share/man/man1/dmesg.1"
 mode = 0o644
 
 [[initfs.files]]
+src = "docs/man1/dtrace.1"
+path = "/usr/share/man/man1/dtrace.1"
+mode = 0o644
+
+[[initfs.files]]
 src = "docs/man1/echo.1"
 path = "/usr/share/man/man1/echo.1"
 mode = 0o644

@@ -94,3 +94,27 @@ src = "build/aarch64/uutils/false"
 path = "/bin/false"
 mode = 0o755
 generated = true
+
+[[initfs.files]]
+src = "build/aarch64/uutils/du"
+path = "/bin/du"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/aarch64/uutils/id"
+path = "/bin/id"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/aarch64/uutils/wc"
+path = "/bin/wc"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/aarch64/uutils/tty"
+path = "/bin/tty"
+mode = 0o755
+generated = true

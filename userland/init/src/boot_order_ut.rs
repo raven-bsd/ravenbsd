@@ -137,4 +137,19 @@ fn pi_keyboard_assessment_precedes_getty_and_pci_waits_for_the_mailbox() {
         raven_svc_manifest::Readiness::None,
         "timing out the boot check must not terminate hotplug"
     );
+    let getty = Manifest::parse(include_str!(
+        "../../../profiles/pi4-release.d/getty.manifest"
+    ))
+    .unwrap();
+    assert_eq!(getty.restart, raven_svc_manifest::Restart::Always);
+    assert!(getty.needs.contains(&"usb-boot".to_string()));
+    assert!(getty.needs.contains(&"syslogd".to_string()));
+    assert!(!getty.needs.iter().any(|need| need == "scheme:net"));
+    let svcd = include_str!("../../../profiles/0.1.0-ufs.d/svcd.conf");
+    assert!(
+        svcd.lines()
+            .map(str::trim_start)
+            .filter(|line| !line.starts_with('#'))
+            .all(|line| !line.starts_with("exit_when_exits"))
+    );
 }

@@ -64,6 +64,10 @@ fn login_sessions_grant_late_net_and_resolv_schemes() {
             "0.1.0-ufs",
             include_str!("../../../profiles/0.1.0-ufs.d/getty.manifest"),
         ),
+        (
+            "pi4",
+            include_str!("../../../profiles/pi4-release.d/getty.manifest"),
+        ),
     ] {
         let getty = Manifest::parse(source).expect("getty manifest");
         assert!(

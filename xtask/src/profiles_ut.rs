@@ -547,6 +547,75 @@ fn release_runtime_is_not_staged_twice() {
 }
 
 #[test]
+fn pi4_rootfs_carries_the_qemu_ufs_userland_and_shell_environment() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let ufs = Profile::load(root, "0.1.0-ufs").unwrap();
+    let pi4 = Profile::load(root, "pi4-rootfs").unwrap();
+    let staged: BTreeSet<&str> = pi4
+        .initfs
+        .programs
+        .iter()
+        .map(|program| program.path.as_str())
+        .chain(pi4.initfs.files.iter().map(|file| file.path.as_str()))
+        .collect();
+    let mut missing = Vec::new();
+    for path in ufs
+        .initfs
+        .programs
+        .iter()
+        .map(|program| program.path.as_str())
+        .chain(ufs.initfs.files.iter().map(|file| file.path.as_str()))
+    {
+        // Pi supplies its own hardware network provider; virtio-net is intentionally omitted.
+        if path != "/sbin/virtio-net" && !staged.contains(path) {
+            missing.push(path.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Pi rootfs is missing QEMU UFS paths: {missing:?}"
+    );
+    for path in [
+        "/bin/dtrace",
+        "/usr/share/man/man1/dtrace.1",
+        "/etc/brush/brushrc",
+        "/etc/brush/bobtheshell.sh",
+        "/etc/brush-compat.sh",
+        "/bin/man",
+        "/bin/grep",
+        "/bin/ln",
+        "/bin/less",
+        "/bin/doas",
+        "/sbin/pfctl",
+        "/sbin/sshd",
+        "/usr/bin/openrsync",
+        "/usr/sbin/raven",
+    ] {
+        assert!(staged.contains(path), "Pi rootfs must stage {path}");
+    }
+    let profile = pi4
+        .initfs
+        .files
+        .iter()
+        .find(|file| file.path == "/etc/profile")
+        .unwrap();
+    assert_eq!(profile.src, "profiles/0.1.0-ufs.d/profile");
+    assert!(
+        fs::read_to_string(root.join(&profile.src))
+            .unwrap()
+            .contains("/etc/brush/brushrc")
+    );
+    let passwd = pi4
+        .initfs
+        .files
+        .iter()
+        .find(|file| file.path == "/etc/passwd")
+        .unwrap();
+    let passwd = fs::read_to_string(root.join(&passwd.src)).unwrap();
+    assert!(passwd.contains("raven:x:1000:1000:raven:/home/raven:/bin/brush"));
+}
+
+#[test]
 fn vfsd_probe_profile_keeps_its_static_fixture_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     assert!(!Profile::load(root, "vfsd-test").unwrap().initfs.dynamic);

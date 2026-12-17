@@ -156,6 +156,38 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
+send = "echo term=$TERM colors=${LS_COLORS:+set}; complete -p raven-test\n"
+delay_ms = 100
+
+[[step]]
+wait = '^term=xterm-256color colors=set$'
+timeout_secs = 30
+
+[[step]]
+wait = "^complete -W 'help exit' raven-test$"
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "dtrace -l\n"
+delay_ms = 100
+
+[[step]]
+wait = '^1 syscall entry$'
+timeout_secs = 30
+
+[[step]]
+wait = '^2 syscall return$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
 send = "/sbin/poweroff\n"
 delay_ms = 100
 

@@ -12,11 +12,11 @@ path = "/etc/raven/root-mode"
 mode = 0o644
 
 [[initfs.files]]
-src = "profiles/release.d/rc.conf"
+src = "profiles/pi4-rootfs.d/rc.conf"
 path = "/etc/rc.conf"
 mode = 0o644
 
 [[initfs.files]]
-src = "profiles/release.d/svcd.conf"
+src = "profiles/0.1.0-ufs.d/svcd.conf"
 path = "/etc/svcd.conf"
 mode = 0o644

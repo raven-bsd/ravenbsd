@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Device mount placeholders and editor parity with the shell/release profiles.
+
+[[initfs.programs]]
+package = "ed"
+path = "/bin/ed"
+
+[[initfs.files]]
+src = "profiles/shell.d/mounts"
+path = "/dev/null"
+
+[[initfs.files]]
+src = "profiles/shell.d/mounts"
+path = "/dev/zero"
+
+[[initfs.files]]
+src = "profiles/shell.d/mounts"
+path = "/dev/random"
+
+[[initfs.files]]
+src = "profiles/shell.d/mounts"
+path = "/dev/urandom"
+
+[[initfs.files]]
+src = "profiles/shell.d/mounts"
+path = "/dev/pts/.keep"
+
+[[initfs.files]]
+src = "profiles/shell.d/mounts"
+path = "/dev/tty"
+
+[[initfs.files]]
+src = "profiles/shell.d/tmpfs.service.manifest"
+path = "/etc/services.d/tmpfs.toml"
