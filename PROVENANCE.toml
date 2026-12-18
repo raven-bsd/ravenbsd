@@ -9796,6 +9796,72 @@ modified = false
 notes = "CTF binary ABI declarations from the same FreeBSD revision; original OpenBSD and FreeBSD notices are retained."
 
 [[import]]
+path = "addons/dtrace/freebsd/contrib/elftoolchain/libelf"
+upstream = "freebsd"
+upstream_path = "contrib/elftoolchain/libelf"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "FreeBSD's ELF Tool Chain libelf C sources, headers, and code generators for libctf and libdtrace. Only SPDX annotations were added."
+
+[[import]]
+path = "addons/dtrace/freebsd/contrib/elftoolchain/common/_elftc.h"
+upstream = "freebsd"
+upstream_path = "contrib/elftoolchain/common/_elftc.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause AND BSD-3-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "Support macros for libelf, including separately attributed Berkeley queue fallbacks. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/include/ar.h"
+upstream = "freebsd"
+upstream_path = "include/ar.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "Archive ABI header for the ELF Tool Chain reader; all original notices retained."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/sys/elf32.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/elf32.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "Exact ELF32 layout compatible with the imported libelf code generators."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/sys/elf64.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/elf64.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "Exact ELF64 layout compatible with the imported libelf code generators."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/sys/elf_common.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/elf_common.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "Exact common ELF declarations compatible with the imported libelf code generators."
+
+[[import]]
 path = "crates/raven-tty/src/lib.rs"
 upstream = "netbsd"
 upstream_path = "lib/libc/termios/cfmakeraw.c"

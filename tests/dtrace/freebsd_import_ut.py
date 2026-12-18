@@ -55,6 +55,18 @@ CTF_TREES = {
     f"{USERLAND}/lib/libctf/common": "bb1878e0490a6f4f4a1be398fa7699a02e24eb93",
 }
 
+ELF_TREES = {
+    "contrib/elftoolchain/libelf": "f1c73e389a22407d3f3b90290f1433190b1349c1",
+}
+
+ELF_HEADERS = {
+    "contrib/elftoolchain/common/_elftc.h": ("f964bf2ed8b851f13c9178185d8d48e09b9b8ed1", "BSD-2-Clause AND BSD-3-Clause"),
+    "include/ar.h": ("70bf8ca206b61a60c152a4e178f5f73e42c3c317", None),
+    "sys/sys/elf32.h": ("cc80e2f570619cf8767ed3d62cba5d349224a7af", None),
+    "sys/sys/elf64.h": ("c3951032d3ee80cb2daea656504916342f1acb50", None),
+    "sys/sys/elf_common.h": ("32621041cb449321418cf2b176e3a313728b03db", None),
+}
+
 CLI_BLOBS = {
     f"{USERLAND}/cmd/dtrace/dtrace.1": "ad639f337a72f3788dc32fc86ab5a64bc10a6c31",
     f"{USERLAND}/cmd/dtrace/dtrace.c": "162224478ec000582b07117b4df35a2ffce12c64",
@@ -93,14 +105,14 @@ class FreeBsdImportTest(unittest.TestCase):
                 source = self.upstream_bytes(ROOT / path, license_id)
                 self.assertEqual(git_id("blob", source).hexdigest(), expected)
 
-    def check_trees(self, trees, already_annotated=()):
+    def check_trees(self, trees, already_annotated=(), license_id="CDDL-1.0"):
         for path, expected in trees.items():
             with self.subTest(path=path):
                 tree = bytearray()
                 for entry in sorted((ROOT / path).iterdir()):
                     self.assertTrue(entry.is_file() and not entry.is_symlink(), entry)
-                    license_id = None if entry.name in already_annotated else "CDDL-1.0"
-                    blob = git_id("blob", self.upstream_bytes(entry, license_id))
+                    annotation = None if entry.name in already_annotated else license_id
+                    blob = git_id("blob", self.upstream_bytes(entry, annotation))
                     mode = "100755" if entry.stat().st_mode & stat.S_IXUSR else "100644"
                     tree += f"{mode} {entry.name}\0".encode() + blob.digest()
                 self.assertEqual(git_id("tree", tree).hexdigest(), expected)
@@ -123,6 +135,17 @@ class FreeBsdImportTest(unittest.TestCase):
         self.assertEqual(
             git_id("blob", header).hexdigest(), "1a724c842fef1dd0e0aabcdc7bdac7be69720a97"
         )
+
+    def test_libelf_matches_the_pinned_freebsd_sources(self):
+        self.check_trees(
+            ELF_TREES,
+            already_annotated=("gelf_chdr.c", "libelf_chdr.c"),
+            license_id="BSD-2-Clause",
+        )
+        for path, (expected, license_id) in ELF_HEADERS.items():
+            with self.subTest(path=path):
+                source = self.upstream_bytes(ROOT / path, license_id)
+                self.assertEqual(git_id("blob", source).hexdigest(), expected)
 
     def test_dtrace_cli_matches_the_pinned_freebsd_blobs(self):
         for path, expected in CLI_BLOBS.items():
