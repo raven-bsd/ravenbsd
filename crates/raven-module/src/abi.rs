@@ -11,6 +11,9 @@ pub const ABI_V1: u32 = 1;
 /// Deferred callback run in kernel thread context.
 pub type ModuleCalloutFn = unsafe extern "C" fn(argument: *mut c_void);
 
+/// Work item run on the deferred task worker.
+pub type ModuleTaskFn = unsafe extern "C" fn(argument: *mut c_void);
+
 /// Snapshot of the current process's real, effective and saved IDs.
 #[repr(C)]
 pub struct ModuleCredentials {
@@ -86,6 +89,18 @@ pub struct ModuleApiV1 {
     pub callout_drain: unsafe extern "C" fn(callout: *mut c_void),
     /// Publish at most 256 bytes. Levels 1 and 2 log info and warnings; 3 panics.
     pub diagnostic: unsafe extern "C" fn(level: u32, body: *const u8, len: usize),
+    /// Initialize suitably aligned, stable queue storage and start the worker as needed.
+    pub taskq_init: unsafe extern "C" fn(queue: *mut c_void) -> c_int,
+    /// Enqueue work, returning a nonzero task ID or zero if it was not accepted.
+    pub taskq_dispatch: unsafe extern "C" fn(
+        queue: *mut c_void,
+        wait: c_int,
+        function: ModuleTaskFn,
+        argument: *mut c_void,
+    ) -> u64,
+    /// Close a queue and wait for accepted work. Quiesce external dispatchers first;
+    /// the task worker itself must not call this entry.
+    pub taskq_destroy: unsafe extern "C" fn(queue: *mut c_void),
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

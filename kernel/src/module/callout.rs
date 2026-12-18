@@ -8,6 +8,7 @@ use core::{
 
 use raven_module::ModuleCalloutFn;
 
+use super::deferred::wait;
 use crate::{
     sched::{self, wait::WaitQueue},
     sync::{IrqSpinLock, Mutex},
@@ -151,7 +152,7 @@ pub(super) unsafe extern "C" fn drain(storage: *mut c_void) {
     }
     let key = node.addr().get() as u64;
     while QUEUE.lock().running == Some(node) {
-        wait(key, None, || QUEUE.lock().running == Some(node));
+        wait(&WAIT, key, None, || QUEUE.lock().running == Some(node));
     }
 }
 
@@ -190,21 +191,8 @@ fn worker() {
             continue;
         }
         let deadline = QUEUE.lock().deadline();
-        wait(WORK, deadline, || {
+        wait(&WAIT, WORK, deadline, || {
             QUEUE.lock().deadline() == deadline && deadline.is_none_or(|ns| ns > time::now_ns())
         });
     }
-}
-
-fn wait(key: u64, deadline: Option<u64>, sleeping: impl FnOnce() -> bool) {
-    let id = sched::current_thread().expect("module callout thread").id;
-    let token = sched::begin_block().expect("module callout wait token");
-    if WAIT.enqueue_if(0, key, || Ok(sleeping())) == Ok(true) {
-        if let Some(deadline) = deadline {
-            sched::add_sleep(token, deadline, 0);
-        }
-        let _ = sched::block_current();
-        WAIT.remove(0, key, id);
-    }
-    sched::end_block(token);
 }

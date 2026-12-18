@@ -21,6 +21,12 @@ struct raven_module_callout {
 };
 
 typedef void raven_module_callout_fn(void *);
+typedef void raven_module_task_fn(void *);
+
+/* Stable, opaque deferred task queue storage. Destroy before reclaiming it. */
+struct raven_module_taskq {
+	_Alignas(uint64_t) unsigned char storage[2 * sizeof(uint64_t)];
+};
 
 enum raven_module_diagnostic_level {
 	RAVEN_MODULE_LOG_INFO = 1,
@@ -86,6 +92,14 @@ struct raven_module_api_v1 {
 	/* Publish up to 256 readable bytes from a module buffer. The panic
 	 * level enters the kernel panic handler and does not return. */
 	void (*diagnostic)(uint32_t level, const char *body, size_t length);
+	/* A serial task queue for thread-context work. Dispatch returns a
+	 * nonzero task ID on success. A zero wait flag forbids heap growth. */
+	int (*taskq_init)(struct raven_module_taskq *);
+	uint64_t (*taskq_dispatch)(struct raven_module_taskq *, int,
+	    raven_module_task_fn *, void *);
+	/* Quiesce external dispatchers before destroy. Destroy closes the queue
+	 * and waits for queued and active callbacks. Call from outside the worker. */
+	void (*taskq_destroy)(struct raven_module_taskq *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

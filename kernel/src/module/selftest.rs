@@ -33,11 +33,11 @@ pub(crate) fn run() {
 
 fn monitor() {
     let deadline = time::now_ns().saturating_add(100_000_000);
-    while !super::callout::idle() {
+    while !super::callout::idle() || !super::taskq::idle() {
         let now = time::now_ns();
         assert!(
             now < deadline,
-            "signed module fixture callouts did not drain"
+            "signed module fixture deferred work did not drain"
         );
         sched::sleep_until(now.saturating_add(1_000_000));
     }

@@ -34,6 +34,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/cred.h>
 #include <sys/modctl.h>
 #include <sys/systm.h>
+#include <sys/taskq.h>
 
 static volatile uint64_t initialized = 0x726176656e;
 static volatile uint64_t uninitialized;
@@ -42,6 +43,23 @@ static struct callout cleaner;
 static struct callout cancelled;
 static unsigned callout_fires;
 static unsigned cancelled_fires;
+static taskq_t *fixture_tasks;
+static taskqid_t first_task_id;
+static taskqid_t second_task_id;
+static unsigned task_state;
+static unsigned task_order_error;
+
+static void
+fixture_task(void *argument)
+{
+	unsigned expected = *(const unsigned *)argument;
+	if (task_state != expected)
+		task_order_error = 1;
+	++task_state;
+}
+
+static const unsigned first_task = 0;
+static const unsigned second_task = 1;
 
 static void
 fixture_clean(void *argument)
@@ -349,14 +367,33 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 19;
 	}
 	opener = raven_dtrace_cred_clone(cred);
+	old.size = offsetof(struct raven_module_api_v1, taskq_init);
+	if (raven_dtrace_taskq_bind(&old) != ENOTSUP || raven_dtrace_taskq_bind(api) != 0)
+		goto taskq_error;
+	fixture_tasks = taskq_create("fixture tasks", 1, 0, 0, 0, 0);
+	if (fixture_tasks == NULL)
+		goto taskq_error;
+	first_task_id = taskq_dispatch(fixture_tasks, fixture_task, (void *)&first_task, TQ_SLEEP);
+	second_task_id = taskq_dispatch(fixture_tasks, fixture_task, (void *)&second_task, TQ_SLEEP);
 	*scratch = initialized;
 	uninitialized = initialized + 1;
 	return 0;
+
+taskq_error:
+	taskq_destroy(fixture_tasks);
+	callout_drain(&cleaner);
+	raven_dtrace_cred_free(opener);
+	api->release(scratch, sizeof (*scratch), 64);
+	return 21;
 }
 
 int32_t
 raven_module_fini(void)
 {
+	taskq_destroy(fixture_tasks);
+	if (first_task_id == 0 || second_task_id == 0 || first_task_id == second_task_id ||
+	    task_state != 2 || task_order_error != 0)
+		return 9;
 	callout_drain(&cleaner);
 	if (callout_fires != 2 || cancelled_fires != 0)
 		return 8;

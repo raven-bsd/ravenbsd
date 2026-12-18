@@ -20,7 +20,7 @@ use raven_usercopy::UserSlice;
 use sha2::{Digest, Sha256};
 
 use super::{HHDM_BASE, MODULE_BASE, PAGE};
-use super::{callout, cpu};
+use super::{callout, cpu, taskq};
 use crate::boot::BootData;
 use crate::cmdline::CmdLine;
 use crate::memory::{frame, heap, paging};
@@ -57,6 +57,9 @@ static API: ModuleApiV1 = ModuleApiV1 {
     callout_reset: callout::reset,
     callout_drain: callout::drain,
     diagnostic,
+    taskq_init: taskq::init,
+    taskq_dispatch: taskq::dispatch,
+    taskq_destroy: taskq::destroy,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {

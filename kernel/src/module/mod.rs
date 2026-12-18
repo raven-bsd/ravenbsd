@@ -10,7 +10,11 @@ mod callout;
 #[cfg(feature = "boot-modules")]
 mod cpu;
 #[cfg(feature = "boot-modules")]
+mod deferred;
+#[cfg(feature = "boot-modules")]
 mod selftest;
+#[cfg(feature = "boot-modules")]
+mod taskq;
 #[cfg(feature = "boot-modules")]
 pub(crate) use boot::{BootModule, prepare};
 #[cfg(feature = "boot-modules")]
