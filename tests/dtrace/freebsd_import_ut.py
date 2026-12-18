@@ -50,6 +50,11 @@ LIBRARY_TREES = {
     f"{USERLAND}/lib/libdtrace/i386": "0486878010fd5b6a38185f902b396da2027e1ff2",
 }
 
+CTF_TREES = {
+    f"{USERLAND}/common/ctf": "c5a6b64e33d172272e8584ac2c9fff1b9b199b88",
+    f"{USERLAND}/lib/libctf/common": "bb1878e0490a6f4f4a1be398fa7699a02e24eb93",
+}
+
 CLI_BLOBS = {
     f"{USERLAND}/cmd/dtrace/dtrace.1": "ad639f337a72f3788dc32fc86ab5a64bc10a6c31",
     f"{USERLAND}/cmd/dtrace/dtrace.c": "162224478ec000582b07117b4df35a2ffce12c64",
@@ -75,7 +80,7 @@ class FreeBsdImportTest(unittest.TestCase):
         marker = f"SPDX-License-Identifier: {license_id}".encode()
         if path.suffix == ".sh":
             header = b"# " + marker + b"\n"
-        elif path.suffix == ".1":
+        elif path.suffix in (".1", ".5"):
             header = b'.\\" ' + marker + b"\n"
         else:
             header = b"/* " + marker + b" */\n"
@@ -111,6 +116,13 @@ class FreeBsdImportTest(unittest.TestCase):
 
     def test_libdtrace_matches_the_pinned_freebsd_trees(self):
         self.check_trees(LIBRARY_TREES, already_annotated=("dt_oformat.h",))
+
+    def test_libctf_matches_the_pinned_freebsd_sources(self):
+        self.check_trees(CTF_TREES)
+        header = self.upstream_bytes(ROOT / "sys/sys/ctf.h", None)
+        self.assertEqual(
+            git_id("blob", header).hexdigest(), "1a724c842fef1dd0e0aabcdc7bdac7be69720a97"
+        )
 
     def test_dtrace_cli_matches_the_pinned_freebsd_blobs(self):
         for path, expected in CLI_BLOBS.items():

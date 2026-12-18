@@ -9763,6 +9763,39 @@ modified = true
 notes = "Original DTrace command and manual, matched to the imported libdtrace. Only SPDX annotations were added."
 
 [[import]]
+path = "addons/dtrace/freebsd/cddl/contrib/opensolaris/common/ctf"
+upstream = "freebsd"
+upstream_path = "cddl/contrib/opensolaris/common/ctf"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Matching CTF parser, type lookup, and construction shared by FreeBSD libctf. Only SPDX annotations were added."
+
+[[import]]
+path = "addons/dtrace/freebsd/cddl/contrib/opensolaris/lib/libctf/common"
+upstream = "freebsd"
+upstream_path = "cddl/contrib/opensolaris/lib/libctf/common"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Matching libctf userland source and CTF format manual. Only SPDX annotations were added."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/sys/ctf.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/ctf.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "ISC"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "CTF binary ABI declarations from the same FreeBSD revision; original OpenBSD and FreeBSD notices are retained."
+
+[[import]]
 path = "crates/raven-tty/src/lib.rs"
 upstream = "netbsd"
 upstream_path = "lib/libc/termios/cfmakeraw.c"
