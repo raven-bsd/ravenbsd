@@ -56,26 +56,13 @@ use crate::process;
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     crate::sched::s920_note_syscall();
     let start = crate::time::now_ns();
-    // Route Linux before inspecting native syscall numbers or firing C probes.
-    let linux = crate::sched::with_current_thread(|thread| {
-        thread.process.personality.lock().personality == Personality::Linux
-    })
-    .unwrap_or(false);
-    let linux_caller = if linux { process::current() } else { None };
     #[cfg(feature = "boot-modules")]
-    let trace_native = linux_caller.is_none() && !dtrace::is_control(frame.rax as usize);
-    #[cfg(feature = "boot-modules")]
-    if trace_native {
-        crate::module::syscall_probes::entry(frame);
-    }
-    let result = if let Some(caller) = linux_caller {
-        match linux::trap(&caller, frame) {
-            Ok(value) => Ok(value as usize),
-            Err(error) => process::exit_process(error.to_ret() as i32),
-        }
-    } else {
-        dispatch_native(frame)
-    };
+    let mut trace_native = false;
+    let result = dispatch_inner(
+        frame,
+        #[cfg(feature = "boot-modules")]
+        &mut trace_native,
+    );
     #[cfg(feature = "boot-modules")]
     {
         crate::module::record_syscall_result(&result);
@@ -120,8 +107,28 @@ pub struct SyscallFrame {
     pub r9: u64,
 }
 
-/// Dispatch a Raven ABI syscall after personality routing.
-fn dispatch_native(frame: &SyscallFrame) -> Result<usize, Errno> {
+/// Dispatch one syscall frame and return its raw result.
+fn dispatch_inner(
+    frame: &SyscallFrame,
+    #[cfg(feature = "boot-modules")] trace_native: &mut bool,
+) -> Result<usize, Errno> {
+    // S41: a Linux-personality process never enters the native table. Route the
+    // raw number to the process handler before interpreting any native meaning;
+    // in particular Linux `write` (1) must not reach native `EXIT`.
+    //
+    // The native fast path only needs the personality bit, so it reads it through the per-CPU
+    // current-thread shortcut. The owning process reference is resolved inside the Linux branch,
+    // where the handler may block and the temporary reference is dropped by the normal unwind.
+    let linux = crate::sched::with_current_thread(|thread| {
+        thread.process.personality.lock().personality == Personality::Linux
+    })
+    .unwrap_or(false);
+    if linux && let Some(caller) = process::current() {
+        return match linux::trap(&caller, frame) {
+            Ok(value) => Ok(value as usize),
+            Err(error) => process::exit_process(error.to_ret() as i32),
+        };
+    }
     let number = usize::try_from(frame.rax).unwrap_or(usize::MAX);
     if number == raven_abi::syscall::DTRACE_ENGINE_CONTROL {
         #[cfg(feature = "boot-modules")]
@@ -133,6 +140,13 @@ fn dispatch_native(frame: &SyscallFrame) -> Result<usize, Errno> {
     // themselves; every other native call fires the syscall-entry probe first.
     if dtrace::is_control(number) {
         return dtrace::dispatch(number, frame);
+    }
+    #[cfg(feature = "boot-modules")]
+    {
+        // The handler may change the caller's personality. Match the return
+        // probe to the dispatch path chosen on entry.
+        *trace_native = true;
+        crate::module::syscall_probes::entry(frame);
     }
     dtrace::syscall_probe(frame);
     if number == raven_abi::syscall::SYSTEM_LOG {
