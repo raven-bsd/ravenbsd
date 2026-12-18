@@ -1,0 +1,59 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Defer destructive signal actions to the tracee's native user-return path.
+
+--- dtrace.c
++++ dtrace.c
+@@ -120,6 +120,7 @@
+ #include <sys/kdb.h>
+ #include <sys/jail.h>
+ #include <sys/kernel.h>
++#include <signal.h>
+ #include <sys/lock.h>
+ #include <sys/mutex.h>
+ #include <sys/random.h>
+@@ -7030,12 +7031,12 @@
+ 	if (dtrace_destructive_disallow)
+ 		return;
+ 
++#ifdef illumos
+ 	if (sig >= NSIG) {
+ 		DTRACE_CPUFLAG_SET(CPU_DTRACE_ILLOP);
+ 		return;
+ 	}
+ 
+-#ifdef illumos
+ 	/*
+ 	 * raise() has a queue depth of 1 -- we ignore all subsequent
+ 	 * invocations of the raise() action.
+@@ -7046,10 +7047,11 @@
+ 	curthread->t_sig_check = 1;
+ 	aston(curthread);
+ #else
+-	struct proc *p = curproc;
+-	PROC_LOCK(p);
+-	kern_psignal(p, sig);
+-	PROC_UNLOCK(p);
++	int error = raven_dtrace_post_signal(sig);
++	if (error == EINVAL)
++		DTRACE_CPUFLAG_SET(CPU_DTRACE_ILLOP);
++	else if (error != 0 && error != ESRCH)
++		DTRACE_CPUFLAG_SET(CPU_DTRACE_DROP);
+ #endif
+ }
+ 
+@@ -7067,12 +7069,9 @@
+ 		aston(curthread);
+ 	}
+ #else
+-	struct proc *p = curproc;
+-	PROC_LOCK(p);
+-	kern_psignal(p, SIGSTOP);
+-	PROC_UNLOCK(p);
++	dtrace_action_raise(SIGSTOP);
+ #endif
+ }
+ 
+ static void
+ dtrace_action_chill(dtrace_mstate_t *mstate, hrtime_t val)

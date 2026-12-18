@@ -72,6 +72,7 @@ fn check_ancestry() {
     let parent = new_empty_process().expect("create ancestry root");
     let child = new_forked_process(&parent).expect("fork ancestry child");
     let grandchild = new_forked_process(&child).expect("fork ancestry grandchild");
+    check_signal_mailbox(&grandchild);
     assert_eq!(trace_is_progeny_of(grandchild.id, parent.id), Ok(true));
     assert_eq!(trace_is_progeny_of(parent.id, grandchild.id), Ok(false));
     reap_unstarted(&child).expect("release ancestry child");
@@ -80,6 +81,42 @@ fn check_ancestry() {
     reap_unstarted(&grandchild).expect("release ancestry grandchild");
     // The test root is PID 1; the normal exit path would stop the guest before module fini.
     unregister_pid(parent.id);
+}
+
+fn check_signal_mailbox(process: &Arc<crate::process::Process>) {
+    use crate::process::{signal_bit, status};
+    use crate::sched::thread::{PRIORITY_DEFAULT, Thread};
+    use core::sync::atomic::Ordering;
+
+    let root = process
+        .address_space
+        .lock()
+        .as_ref()
+        .expect("fixture address space")
+        .root();
+    let thread = Thread::new_user(
+        "module-signal-selftest".into(),
+        Arc::clone(process),
+        0,
+        0,
+        0,
+        root.0,
+        PRIORITY_DEFAULT,
+    )
+    .expect("fixture user thread");
+    for signo in [
+        status::SIGSTOP,
+        status::SIGUSR1,
+        status::SIGUSR1,
+        status::SIGCONT,
+    ] {
+        super::signals::queue(&thread, signo).expect("queue trace signal");
+    }
+    assert_eq!(
+        thread.module_signals.load(Ordering::Acquire),
+        signal_bit(status::SIGUSR1) | signal_bit(status::SIGCONT)
+    );
+    assert_eq!(process.pending_snapshot(Some(&thread)), (0, 0));
 }
 
 /// Run the signed fixture's fini check against a real user page-table root.

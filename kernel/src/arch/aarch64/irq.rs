@@ -143,6 +143,10 @@ pub fn dispatch(from_user: bool, frame: &mut TrapFrame) {
 /// that never makes a syscall.
 fn deliver_cpu_limit(frame: &mut TrapFrame) {
     match sched::cpu_limit_due(crate::time::now_ns()) {
+        #[cfg(feature = "boot-modules")]
+        status::CpuLimitAction::None if crate::module::signals::pending_current() => {
+            deliver_signal(frame);
+        }
         status::CpuLimitAction::None => {}
         status::CpuLimitAction::Signal => {
             let Some(process) = crate::process::current() else {

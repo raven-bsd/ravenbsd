@@ -354,6 +354,10 @@ fn timer_interrupt_inner(frame: &mut TrapFrame, from_user: bool) {
 /// syscalls.
 fn deliver_cpu_limit(frame: &mut TrapFrame) {
     match crate::sched::cpu_limit_due(time::now_ns()) {
+        #[cfg(feature = "boot-modules")]
+        status::CpuLimitAction::None if crate::module::signals::pending_current() => {
+            crate::arch::x86_64::syscall::deliver_signal(frame);
+        }
         status::CpuLimitAction::None => {}
         status::CpuLimitAction::Signal => {
             let Some(process) = crate::process::current() else {

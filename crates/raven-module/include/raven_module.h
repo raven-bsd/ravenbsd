@@ -187,6 +187,8 @@ struct raven_module_api_v1 {
 	int (*current_progeny_of)(int32_t ancestor, bool *matches);
 	/* Monotonic kernel thread identity independent of the reusable user TID. */
 	uint64_t (*current_thread_sequence)(void);
+	/* Queue a standard process signal for the current thread's user return. */
+	int (*post_trace_signal)(uint64_t signo);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

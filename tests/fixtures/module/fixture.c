@@ -260,7 +260,10 @@ check_dif_process_context(void)
 		return 0;
 	bool matches = false;
 	if (raven_dtrace_progeny_of(0, &matches) != 0 || !matches ||
-	    raven_dtrace_progeny_of(-1, &matches) != 0 || matches) {
+	    raven_dtrace_progeny_of(-1, &matches) != 0 || matches ||
+	    raven_dtrace_post_signal(UINT64_C(1) << 32) != EINVAL ||
+	    raven_dtrace_post_signal(0) != EINVAL ||
+	    raven_dtrace_post_signal(17) != ESRCH) {
 		raven_dtrace_cpu_fini();
 		return 0;
 	}

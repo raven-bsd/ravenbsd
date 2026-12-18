@@ -82,6 +82,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     current_syscall_errno,
     current_progeny_of,
     current_thread_sequence,
+    post_trace_signal: super::signals::post,
 };
 
 extern "C" fn current_thread_sequence() -> u64 {

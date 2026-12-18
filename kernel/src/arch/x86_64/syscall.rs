@@ -707,6 +707,8 @@ pub extern "C" fn syscall_exit_check(frame: &TrapFrame) {
 /// Called after the syscall result is in the frame and before `sysretq`, so
 /// the saved context is exactly the interrupted user state.
 pub fn deliver_signal(frame: &mut TrapFrame) {
+    #[cfg(feature = "boot-modules")]
+    crate::module::signals::deliver_current();
     // S752-4a: a user page fault at RIP 0 is a control transfer to address zero. When it happens
     // on the return from a syscall, the frame already names the bad RIP; record the process and
     // the syscall it was returning from before the assembly hands the frame back to `sysretq`.

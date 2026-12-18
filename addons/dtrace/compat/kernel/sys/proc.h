@@ -21,5 +21,6 @@ int raven_dtrace_copy_exec(bool, uint8_t *, size_t, size_t *);
 uint32_t raven_dtrace_errno(void);
 int raven_dtrace_progeny_of(int32_t, bool *);
 uint64_t raven_dtrace_thread_sequence(void);
+int raven_dtrace_post_signal(uint64_t);
 
 #endif

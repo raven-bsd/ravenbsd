@@ -549,6 +549,8 @@ pub struct Thread {
     pub(crate) module_runtime: crate::module::vtime::ThreadRuntime,
     #[cfg(feature = "boot-modules")]
     pub(crate) module_syscall_errno: AtomicU32,
+    #[cfg(feature = "boot-modules")]
+    pub(crate) module_signals: AtomicU64,
     /// Kernel-wide thread-bound reservation (K527); released when the thread object drops.
     _thread_slot: ThreadSlot,
 }
@@ -734,6 +736,8 @@ impl Thread {
             module_runtime: crate::module::vtime::ThreadRuntime::new(),
             #[cfg(feature = "boot-modules")]
             module_syscall_errno: AtomicU32::new(0),
+            #[cfg(feature = "boot-modules")]
+            module_signals: AtomicU64::new(0),
             _thread_slot: slot,
         });
         Ok(thread)
@@ -867,6 +871,8 @@ impl Thread {
             module_runtime: crate::module::vtime::ThreadRuntime::new(),
             #[cfg(feature = "boot-modules")]
             module_syscall_errno: AtomicU32::new(0),
+            #[cfg(feature = "boot-modules")]
+            module_signals: AtomicU64::new(0),
             _thread_slot: ThreadSlot::idle(),
         });
         remember_thread(&thread);
@@ -942,6 +948,8 @@ impl Thread {
             module_runtime: crate::module::vtime::ThreadRuntime::new(),
             #[cfg(feature = "boot-modules")]
             module_syscall_errno: AtomicU32::new(0),
+            #[cfg(feature = "boot-modules")]
+            module_signals: AtomicU64::new(0),
             _thread_slot: ThreadSlot::idle(),
         });
         remember_thread(&thread);

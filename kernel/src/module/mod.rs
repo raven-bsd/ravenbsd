@@ -24,6 +24,8 @@ mod runtime;
 #[cfg(feature = "boot-modules")]
 mod selftest;
 #[cfg(feature = "boot-modules")]
+pub(crate) mod signals;
+#[cfg(feature = "boot-modules")]
 mod taskq;
 #[cfg(feature = "boot-modules")]
 pub(crate) mod vtime;

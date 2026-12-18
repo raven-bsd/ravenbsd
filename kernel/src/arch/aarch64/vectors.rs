@@ -805,6 +805,8 @@ fn enter_signal(
 /// Called after the `svc` result is in `x0` and before the vector restores the
 /// EL0 frame, so the saved context is the interrupted user state.
 pub fn deliver_signal(frame: &mut TrapFrame) {
+    #[cfg(feature = "boot-modules")]
+    crate::module::signals::deliver_current();
     if deliver_kernel_signal(frame) {
         return;
     }

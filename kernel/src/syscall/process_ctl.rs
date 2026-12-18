@@ -1848,6 +1848,11 @@ fn signal_one(caller: &Arc<Process>, target: &Arc<Process>, signo: u32) -> Resul
     signal_one_info(caller, target, signo, process::SI_USER_CODE, 0, 0)
 }
 
+#[cfg(feature = "boot-modules")]
+pub(crate) fn deliver_module_signal(target: &Arc<Process>, signo: u32) {
+    let _ = signal_one(target, target, signo);
+}
+
 /// Deliver one signal with an explicit queued record (`sigqueue`).
 fn signal_one_info(
     caller: &Arc<Process>,

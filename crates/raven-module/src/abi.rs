@@ -195,6 +195,8 @@ pub struct ModuleApiV1 {
     pub current_progeny_of: unsafe extern "C" fn(ancestor: i32, matches: *mut bool) -> c_int,
     /// Kernel thread sequence independent of the reusable user TID.
     pub current_thread_sequence: extern "C" fn() -> u64,
+    /// Queue a standard process signal for the current thread's user return.
+    pub post_trace_signal: extern "C" fn(signo: u64) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

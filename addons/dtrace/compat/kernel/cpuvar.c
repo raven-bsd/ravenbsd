@@ -120,6 +120,16 @@ raven_dtrace_thread_sequence(void)
 	return kernel_api->current_thread_sequence();
 }
 
+int
+raven_dtrace_post_signal(uint64_t signal)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, post_trace_signal) +
+	    sizeof(kernel_api->post_trace_signal) || kernel_api->post_trace_signal == NULL)
+		return ENOTSUP;
+	return kernel_api->post_trace_signal(signal);
+}
+
 uintptr_t
 dtrace_interrupt_disable(void)
 {
