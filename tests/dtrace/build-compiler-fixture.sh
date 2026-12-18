@@ -33,6 +33,7 @@ cc=("${CC:-clang}" --target="$arch-unknown-linux-gnu" --sysroot="$sysroot"
     -I"$donor/lib/libproc" -I"$donor/lib/librtld_db" -I"$source/lib/libctf/common"
     -I"$donor/contrib/elftoolchain/libelf")
 "${cc[@]}" -c -O2 -Itests/dtrace/offline-include "$lib/dt_proc.c" -o "$out/dt_proc.o"
+"${OBJCOPY:-llvm-objcopy}" --redefine-sym main=dtrace_cli_main "$out/dtrace.o" "$out/dtrace-cli.o"
 
 # Only the fixture links with empty discovery and a trap for unsupported
 # process operations. Do not mask unexpected linker failures.
@@ -52,7 +53,7 @@ fi
 
 "${cc[@]}" -fuse-ld=lld -nostdlib -static -Wl,-z,max-page-size=4096 \
     "${platform_stops[@]}" "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \
-    tests/dtrace/compiler_smoke.c "$out/dt_proc.o" "$out/dtrace-frontend.a" \
+    tests/dtrace/compiler_smoke.c "$out/dtrace-cli.o" "$out/dt_proc.o" "$out/dtrace-frontend.a" \
     "$out/libctf.a" "$out/libelf.a" "$out/libxo.a" "$zlib/lib/libz.a" \
     "$sysroot/usr/lib/libc.a" "$sysroot/usr/lib/crtn.o" -o "$out/compiler-smoke"
 chmod +x "$out/compiler-smoke"

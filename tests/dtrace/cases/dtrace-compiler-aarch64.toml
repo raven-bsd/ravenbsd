@@ -13,3 +13,6 @@ initfs = "build/fixtures/dtrace-compiler/aarch64/initfs.img"
 
 [[expect]]
 regex = 'dtrace-compiler: DOF emitted and malformed D rejected'
+
+[[expect]]
+regex = 'dtrace-compiler: original CLI compiled the clause'

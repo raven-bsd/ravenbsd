@@ -9738,7 +9738,7 @@ license = "CDDL-1.0"
 tier = "B"
 copied = "2026-12-18"
 modified = true
-notes = "Matching D compiler and consumer, including complete common, AArch64, and x86 source subtrees. Only SPDX annotations were added. The BSD-2-Clause output header has a separate entry."
+notes = "Matching D compiler and consumer, including complete common, AArch64, and x86 source subtrees. Only SPDX annotations were added to the import. The Raven build copies use the native netdb interface and leave module activation to boot policy. The BSD-2-Clause output header has a separate entry."
 
 [[import]]
 path = "addons/dtrace/freebsd/cddl/contrib/opensolaris/lib/libdtrace/common/dt_oformat.h"

@@ -1,0 +1,33 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Only the Raven boot policy may enable the signed tracing module.
+Keep the original open error for the normal diagnostic and offline fallback.
+
+--- dt_open.c
++++ dt_open.c
+@@ -1117,24 +1117,4 @@
+ 	dtfd = open("/dev/dtrace/dtrace", O_RDWR | O_CLOEXEC);
+ 	err = dtfd == -1 ? errno : 0; /* save errno from opening dtfd */
+-#if defined(__FreeBSD__)
+-	/*
+-	 * Automatically load the 'dtraceall' module if we couldn't open the
+-	 * char device.
+-	 */
+-	if (err == ENOENT && modfind("dtraceall") < 0) {
+-		kldload("dtraceall"); /* ignore the error */
+-#if __SIZEOF_LONG__ == 8
+-		if (modfind("linux64elf") >= 0)
+-			kldload("systrace_linux");
+-		if (modfind("linuxelf") >= 0)
+-			kldload("systrace_linux32");
+-#else
+-		if (modfind("linuxelf") >= 0)
+-			kldload("systrace_linux");
+-#endif
+-		dtfd = open("/dev/dtrace/dtrace", O_RDWR | O_CLOEXEC);
+-		err = errno;
+-	}
+-#endif
+ #ifdef illumos
+ 	ftfd = open("/dev/dtrace/provider/fasttrap", O_RDWR);

@@ -7,6 +7,8 @@
 #include <string.h>
 #include <sys/linker.h>
 
+extern int dtrace_cli_main(int, char **);
+
 /* The boot fixture runs before the standard descriptors are configured. */
 static void
 report(const char *text)
@@ -112,5 +114,16 @@ main(void)
 	}
 	dtrace_close(handle);
 	report("dtrace-compiler: DOF emitted and malformed D rejected\n");
+
+	char name[] = "dtrace";
+	char compile[] = "-e";
+	char nolibs[] = "-xnolibs";
+	char zero_matches[] = "-Z";
+	char probe[] = "-n";
+	char clause[] = "dtrace:::BEGIN { trace(42); }";
+	char *argv[] = { name, compile, nolibs, zero_matches, probe, clause, NULL };
+	if (dtrace_cli_main(6, argv) != 0)
+		return 1;
+	report("dtrace-compiler: original CLI compiled the clause\n");
 	return 0;
 }
