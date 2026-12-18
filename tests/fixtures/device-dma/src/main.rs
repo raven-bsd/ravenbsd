@@ -25,6 +25,7 @@ mod guest {
         let root = Handle::ROOT_DEVICE;
         for (name, mmio, low, high, mask) in [
             ("pcie", 0xfd500000, 0x100000000, 0x120000000, 64),
+            ("pci-bar", 0x600000000, 0x100000000, 0x120000000, 64),
             ("genet", 0xfd580000, 0x40000000, 0x60000000, 32),
             ("emmc", 0xfe340000, 0xc0000000, 0xe0000000, 32),
             ("identity", 0xfe400000, 0x40000000, 0x60000000, 32),

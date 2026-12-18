@@ -1,12 +1,40 @@
-// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+//
+// PCI ranges decoding adapted from NetBSD bcm2838_pcie.c, bcmstb_config:
+// Copyright (c) 2020 The NetBSD Foundation, Inc.
+// All rights reserved.
+//
+// This code is derived from software contributed to The NetBSD Foundation
+// by Michael van Elst
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions
+// are met:
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+// ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+// TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+// BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
 
 //! Device DMA ranges selected from translated MMIO resources.
 //! NetBSD dev/fdt/fdtbus.c fdt_get_dma_tag retains the bus range list.
 
 extern crate alloc;
 use super::dma_range::DmaRange;
-use crate::fdt::{Fdt, Node};
+use crate::fdt::{Fdt, Node, translate_address};
 use alloc::vec::Vec;
 
 /// None: no device/declaration; empty: explicit identity; Err: invalid declaration.
@@ -16,8 +44,9 @@ pub fn device_dma_ranges(fdt: &Fdt<'_>, phys: u64, len: u64) -> Result<Option<Ve
     let Some(node) = matching_node(root, phys, end, 0)? else {
         return Ok(None);
     };
-    // pcid maps the PCIe controller itself before allocating its child DMA.
-    let mut bus = if node.compatible_with("brcm,bcm2711-pcie") {
+    // Both the host controller's registers and its child BAR apertures belong
+    // to this PCI DMA domain. Mapping a BAR must not discard that association.
+    let mut bus = if is_pci(node) {
         Some(node)
     } else {
         node.parent()
@@ -57,7 +86,59 @@ fn matching_node<'a>(
             return Ok(Some(node));
         }
     }
+    if is_pci(node) && pci_aperture_contains(node, phys, end)? {
+        return Ok(Some(node));
+    }
     Ok(None)
+}
+
+fn is_pci(node: Node<'_>) -> bool {
+    node.property_str("device_type") == Some("pci") || node.compatible_with("brcm,bcm2711-pcie")
+}
+
+fn pci_aperture_contains(node: Node<'_>, phys: u64, end: u64) -> Result<bool, ()> {
+    let Some(value) = node.property("ranges") else {
+        return Ok(false);
+    };
+    if value.is_empty() {
+        return Ok(false);
+    }
+    let parent = node.parent().ok_or(())?.address_cells();
+    let size = node.size_cells();
+    if node.address_cells() != 3 || !(1..=2).contains(&parent) || !(1..=2).contains(&size) {
+        return Err(());
+    }
+    let stride = parent
+        .checked_add(3)
+        .and_then(|cells| cells.checked_add(size))
+        .and_then(|cells| cells.checked_mul(4))
+        .ok_or(())? as usize;
+    if !value.len().is_multiple_of(stride) {
+        return Err(());
+    }
+    let mut cells = node.cells("ranges", 4);
+    let mut found = false;
+    for _ in value.chunks_exact(stride) {
+        let flags = cells.next().ok_or(())?;
+        let child_base = read_cells(&mut cells, 2)?;
+        let parent_base = read_cells(&mut cells, parent)?;
+        let length = read_cells(&mut cells, size)?;
+        // Only memory BARs are mapped through MMIO_CREATE, never config/IO.
+        if !matches!((flags >> 24) & 3, 2 | 3) || length == 0 {
+            continue;
+        }
+        child_base.checked_add(length).ok_or(())?;
+        let last = parent_base
+            .checked_add(length.checked_sub(1).ok_or(())?)
+            .ok_or(())?;
+        let base = translate_address(&node, parent_base).ok_or(())?;
+        let limit = base.checked_add(length).ok_or(())?;
+        if translate_address(&node, last) != limit.checked_sub(1) {
+            return Err(());
+        }
+        found |= phys >= base && end <= limit;
+    }
+    Ok(found)
 }
 
 fn parse_ranges(node: Node<'_>, value: &[u8]) -> Result<Vec<DmaRange>, ()> {

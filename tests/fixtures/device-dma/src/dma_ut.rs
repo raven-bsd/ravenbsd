@@ -6,6 +6,111 @@ use super::dma_range::DmaRange;
 use raven_fdt_lite::Fdt;
 
 #[test]
+fn shipped_pci_bar_uses_the_same_domain_as_its_host_controller() {
+    let bytes = std::env::var("RAVEN_TEST_PI4_DTB")
+        .map(|path| std::fs::read(path).unwrap())
+        .unwrap_or_else(|_| tree(false, false, false));
+    let fdt = Fdt::parse(&bytes).unwrap();
+    let controller = device_dma_ranges(&fdt, 0xfd500000, 0xa000)
+        .unwrap()
+        .expect("PCI host controller");
+    let bar = device_dma_ranges(&fdt, 0x600000000, 4096)
+        .unwrap()
+        .expect("PCI BAR aperture");
+    assert_eq!(bar, controller);
+}
+
+#[test]
+fn pci_bar_mapping_keeps_the_bridge_dma_domain() {
+    use super::dma_range::{DmaHints, DmaSelection};
+    let bytes = tree(false, false, false);
+    let fdt = Fdt::parse(&bytes).unwrap();
+    let fallback = DmaRange::new(0, 0xc0000000, 0x40000000).unwrap();
+    let mut hints = DmaHints::new();
+    // pcid first maps the host controller, then opens the translated xHCI BAR
+    // for devd, then allocates the config snapshot and device DMA.
+    for (phys, len) in [(0xfd500000, 0xa000), (0x600000000, 4096)] {
+        hints.set(
+            22,
+            DmaSelection::from_ranges(device_dma_ranges(&fdt, phys, len)),
+        );
+        let ranges = hints.get(22).ranges(fallback).unwrap();
+        assert_eq!(
+            ranges[0].translate(0x08cf1000, 262144),
+            Some(0x108cf1000),
+            "MMIO {phys:#x}: xHCI DMA must use the PCI bridge, not the SoC alias",
+        );
+    }
+}
+
+#[test]
+fn pci_apertures_use_parent_translation_and_whole_memory_windows() {
+    let bytes = pci_tree(&[
+        0x02000000, 0, 0xf8000000, 5, 0, 0, 0x04000000, 0x43000000, 2, 0, 5, 0x04000000, 0,
+        0x02000000, 0x01000000, 0, 0, 5, 0x06000000, 0, 0x10000,
+    ]);
+    let fdt = Fdt::parse(&bytes).unwrap();
+    for (phys, length) in [
+        (0x600000000, 4096),
+        (0x603fff000, 4096),
+        (0x604000000, 4096),
+        (0x605fff000, 4096),
+    ] {
+        let ranges = device_dma_ranges(&fdt, phys, length).unwrap().unwrap();
+        assert_eq!(ranges[0].translate(0x08cf1000, 262144), Some(0x108cf1000));
+    }
+    for (phys, length) in [
+        (0x5fffff000, 4096), // before the aperture
+        (0x603fff000, 8192), // straddles two apertures
+        (0x606000000, 4096), // IO window, not MMIO
+        (0x500000000, 4096), // untranslated parent address
+        (0xf8000000, 4096),  // PCI bus address, not CPU physical address
+    ] {
+        assert_eq!(device_dma_ranges(&fdt, phys, length), Ok(None));
+    }
+}
+
+#[test]
+fn malformed_pci_apertures_fail_closed() {
+    for ranges in [
+        vec![0x02000000, 0, 0xf8000000, 5, 0, 0], // truncated entry
+        vec![0x02000000, 0, 0, u32::MAX, 0xfffff000, 0, 0x2000], // parent overflow
+        vec![0x03000000, u32::MAX, 0xfffff000, 5, 0, 0, 0x2000], // child overflow
+        vec![0x02000000, 0, 0, 5, 0x07fff000, 0, 0x2000], // crosses parent range
+    ] {
+        let bytes = pci_tree(&ranges);
+        let fdt = Fdt::parse(&bytes).unwrap();
+        assert_eq!(device_dma_ranges(&fdt, 0x600000000, 4096), Err(()));
+    }
+    for ranges in [&[][..], &[0x02000000, 0, 0, 5, 0, 0, 0][..]] {
+        let bytes = pci_tree(ranges);
+        let fdt = Fdt::parse(&bytes).unwrap();
+        assert_eq!(device_dma_ranges(&fdt, 0x600000000, 4096), Ok(None));
+    }
+}
+
+fn pci_tree(ranges: &[u32]) -> Vec<u8> {
+    let mut b = Builder::default();
+    b.begin("");
+    b.cells("#address-cells", &[2]);
+    b.cells("#size-cells", &[2]);
+    b.begin("bus");
+    b.cells("#address-cells", &[2]);
+    b.cells("#size-cells", &[2]);
+    b.cells("ranges", &[5, 0, 6, 0, 0, 0x08000000]);
+    b.begin("pci");
+    b.prop("device_type", b"pci\0");
+    b.cells("#address-cells", &[3]);
+    b.cells("#size-cells", &[2]);
+    b.cells("ranges", ranges);
+    b.cells("dma-ranges", &[0x02000000, 1, 0, 0, 0, 0, 0xc0000000]);
+    b.end();
+    b.end();
+    b.end();
+    b.finish()
+}
+
+#[test]
 fn shipped_genet_uses_scb_ram_not_soc_alias() {
     let bytes = std::env::var("RAVEN_TEST_PI4_DTB")
         .map(|path| std::fs::read(path).unwrap())
@@ -147,6 +252,7 @@ fn tree(reverse: bool, malformed: bool, empty: bool) -> Vec<u8> {
     b.cells("#address-cells", &[3]);
     b.cells("#size-cells", &[2]);
     b.cells("reg", &[0, 0xfd500000, 0x9310]);
+    b.cells("ranges", &[0x02000000, 0, 0xf8000000, 6, 0, 0, 0x04000000]);
     b.cells("dma-ranges", &[0x02000000, 1, 0, 0, 0, 0, 0xc0000000]);
     b.end();
     b.end();

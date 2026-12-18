@@ -19,6 +19,14 @@ mutants = [
      "if selection == DmaSelection::Fallback { return; }\nself.0.retain(|(id, _)| *id != pid);"),
     ("first-range-only", "dma_fdt.rs",
      "Ok(ranges)\n}", "Ok(ranges.into_iter().take(1).collect())\n}"),
+    ("pci-reg-only", "dma_fdt.rs",
+     "if is_pci(node) && pci_aperture_contains", "if false && pci_aperture_contains"),
+    ("pci-partial-map", "dma_fdt.rs",
+     "phys >= base && end <= limit", "phys >= base && phys < limit"),
+    ("pci-untranslated", "dma_fdt.rs",
+     "translate_address(&node, parent_base).ok_or(())?", "parent_base"),
+    ("pci-io-as-memory", "dma_fdt.rs",
+     "matches!((flags >> 24) & 3, 2 | 3)", "matches!((flags >> 24) & 3, 1 | 2 | 3)"),
 ]
 for name, filename, old, new in mutants:
     with tempfile.TemporaryDirectory(prefix=f"device-dma-{name}-", dir=scratch) as tmp:
@@ -33,7 +41,7 @@ for name, filename, old, new in mutants:
         (work / "src/dma_ut.rs").write_text((root / "tests/fixtures/device-dma/src/dma_ut.rs").read_text())
         (work / "src/lib.rs").write_text(
             "//! Isolated regression mutation.\n"
-            "#![cfg(test)]\nmod fdt { pub use raven_fdt_lite::{Fdt,Node}; }\n"
+            "#![cfg(test)]\nmod fdt { pub use raven_fdt_lite::{Fdt,Node,translate_address}; }\n"
             "mod dma_range; mod dma_fdt; mod dma_ut;\n")
         (work / "Cargo.toml").write_text(
             '[workspace]\n[package]\nname="device-dma-mutant"\nversion="0.0.0"\nedition="2024"\n'
@@ -42,6 +50,6 @@ for name, filename, old, new in mutants:
             ["cargo", "nextest", "run", "--manifest-path", str(work / "Cargo.toml")],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             timeout=12, env=dict(os.environ, CARGO_TARGET_DIR=str(root / "build/device-dma-mutants")))
-        if result.returncode == 0 or "FAIL" not in result.stdout:
+        if result.returncode != 100 or "FAIL" not in result.stdout:
             raise SystemExit(f"{name}: not killed by assertions\n{result.stdout}")
         print(f"{name}: killed by production-test assertions", flush=True)

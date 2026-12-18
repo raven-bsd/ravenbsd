@@ -2,6 +2,17 @@
 # One [[import]] table per copied file group. `make provenance` validates this file.
 
 [[import]]
+path = "kernel/src/driver/dma_fdt.rs"
+upstream = "netbsd"
+upstream_path = "sys/arch/arm/broadcom/bcm2838_pcie.c"
+upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
+license = "BSD-3-Clause AND BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "bcmstb_config PCI ranges cell decoding and MEM32/MEM64 discrimination adapted to resolve mapped child BARs to their bridge's existing DMA ranges. Reuses Raven parent-address translation and validates whole mappings, lengths and overflow. NetBSD Foundation/Michael van Elst notice retained."
+
+[[import]]
 path = "userland/drivers/emmc2/src/sdma.rs"
 upstream = "netbsd"
 upstream_path = "sys/dev/sdmmc/sdhc.c"

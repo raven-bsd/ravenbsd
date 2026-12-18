@@ -18,6 +18,25 @@ fn pi4_rootfs_stages_hosted_genet_and_its_licenses() {
 }
 
 #[test]
+fn pi4_ufs_service_selects_root_after_the_firmware_boot_partition() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let profile = Profile::load(root, "pi4-rootfs").unwrap();
+    let staged = profile
+        .initfs
+        .files
+        .iter()
+        .find(|file| file.path == "/etc/services.d/fsd-ufs.toml")
+        .expect("staged UFS service");
+    let manifest: toml::Value =
+        toml::from_str(&fs::read_to_string(root.join(&staged.src)).unwrap()).unwrap();
+    // image::build_pi4_sd puts FAT BOOT first and UFS ROOT second.
+    // blockd exposes GPT entry numbers starting at one; zero is the entire disk.
+    assert_eq!(manifest["env"]["FSD_UFS_DEVICE"].as_str(), Some("block:0"));
+    assert_eq!(manifest["env"]["FSD_UFS_PARTITION"].as_str(), Some("2"));
+    assert_eq!(manifest["env"]["FSD_UFS_READ_ONLY"].as_str(), Some("0"));
+}
+
+#[test]
 fn pi4_driver_children_can_open_the_late_platform_scheme() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     for name in ["pi4-release", "pi4-rootfs", "pi4-eink"] {

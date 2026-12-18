@@ -23,7 +23,7 @@ timeout 12 qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -m 512M \
     -kernel "$out/kernel8.img" -dtb "$out/devices.dtb" > "$out/serial.raw.log" 2>&1 || result=$?
 tr -d '\r' < "$out/serial.raw.log" > "$out/serial.log"
 test "${result:-0}" = 33
-for name in pcie genet emmc identity fallback; do
+for name in pcie pci-bar genet emmc identity fallback; do
     grep -Eq "^device-dma: $name passed$" "$out/serial.log"
 done
 grep -Eq '^device-dma: done$' "$out/serial.log"

@@ -13,7 +13,7 @@
 #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 // The shared source is audited and linted in raven-fdt-lite's own host build.
 mod imp;
-pub use imp::{DmaWindow, Fdt, Node};
+pub use imp::{DmaWindow, Fdt, Node, translate_address};
 
 #[path = "../../../../crates/raven-bootinfo-fdt/src/imp.rs"]
 #[allow(dead_code)] // Shared crate source includes helpers used by its own host tests.

@@ -57,6 +57,7 @@ root[2].append([b"pcie@fd500000", {
     b"compatible": b"brcm,bcm2711-pcie\0", b"device_type": b"pci\0",
     b"#address-cells": cells(3), b"#size-cells": cells(2),
     b"reg": cells(0, 0xfd500000, 0, 0x10000),
+    b"ranges": cells(0x02000000, 0, 0xf8000000, 6, 0, 0, 0x04000000),
     b"dma-ranges": cells(0x02000000, 1, 0, 0, 0x40000000, 0, 0x20000000)}, []])
 
 structure = bytearray()

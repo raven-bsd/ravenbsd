@@ -5,7 +5,7 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg(test)]
 mod fdt {
-    pub use raven_fdt_lite::{Fdt, Node};
+    pub use raven_fdt_lite::{Fdt, Node, translate_address};
 }
 #[path = "../../../../kernel/src/driver/dma_fdt.rs"]
 mod dma_fdt;
