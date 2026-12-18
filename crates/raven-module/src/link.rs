@@ -17,7 +17,10 @@ const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
 const R_X86_64_PLT32: u32 = 4;
 const R_AARCH64_ABS64: u32 = 257;
+const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
+const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
 const R_AARCH64_CALL26: u32 = 283;
+const R_AARCH64_LDST64_ABS_LO12_NC: u32 = 286;
 
 /// One region's writable staging buffer and the address at which it will execute or be accessed.
 pub struct Mapping<'a> {
@@ -67,6 +70,9 @@ enum Operation {
     Address64,
     Pc32,
     ArmCall,
+    ArmPage,
+    ArmAddLow12,
+    ArmLoadStore64Low12,
 }
 
 impl Operation {
@@ -77,6 +83,9 @@ impl Operation {
             }
             (Machine::X86_64, R_X86_64_PC32 | R_X86_64_PLT32) => Ok(Self::Pc32),
             (Machine::Aarch64, R_AARCH64_CALL26) => Ok(Self::ArmCall),
+            (Machine::Aarch64, R_AARCH64_ADR_PREL_PG_HI21) => Ok(Self::ArmPage),
+            (Machine::Aarch64, R_AARCH64_ADD_ABS_LO12_NC) => Ok(Self::ArmAddLow12),
+            (Machine::Aarch64, R_AARCH64_LDST64_ABS_LO12_NC) => Ok(Self::ArmLoadStore64Low12),
             _ => Err(LinkError::UnsupportedRelocation(kind)),
         }
     }
@@ -84,7 +93,11 @@ impl Operation {
     fn width(self) -> usize {
         match self {
             Self::Address64 => 8,
-            Self::Pc32 | Self::ArmCall => 4,
+            Self::Pc32
+            | Self::ArmCall
+            | Self::ArmPage
+            | Self::ArmAddLow12
+            | Self::ArmLoadStore64Low12 => 4,
         }
     }
 
@@ -107,13 +120,8 @@ impl Operation {
                 Ok(Write::Word(delta.to_le_bytes()))
             }
             Self::ArmCall => {
-                let instruction = target
-                    .bytes
-                    .get(offset..offset + 4)
-                    .and_then(|bytes| <&[u8; 4]>::try_from(bytes).ok())
-                    .ok_or(LinkError::InvalidInstruction)?;
-                let instruction = u32::from_le_bytes(*instruction);
-                if place & 3 != 0 || instruction & 0xfc00_0000 != 0x9400_0000 {
+                let instruction = arm_instruction(target, offset, place)?;
+                if instruction & 0xfc00_0000 != 0x9400_0000 {
                     return Err(LinkError::InvalidInstruction);
                 }
                 if delta & 3 != 0 || !(-(1 << 27)..(1 << 27)).contains(&delta) {
@@ -122,8 +130,52 @@ impl Operation {
                 let immediate = ((delta >> 2) as u32) & 0x03ff_ffff;
                 Ok(Write::Word((0x9400_0000 | immediate).to_le_bytes()))
             }
+            Self::ArmPage => {
+                let instruction = arm_instruction(target, offset, place)?;
+                if instruction & 0x9f00_0000 != 0x9000_0000 {
+                    return Err(LinkError::InvalidInstruction);
+                }
+                // This is the instruction's architectural 4 KiB page, independent of the MMU.
+                let pages = i128::from(address >> 12) - i128::from(place >> 12);
+                if !(-(1 << 20)..(1 << 20)).contains(&pages) {
+                    return Err(LinkError::Displacement);
+                }
+                let immediate = pages as u32;
+                let low = (immediate & 3) << 29;
+                let high = ((immediate >> 2) & 0x7ffff) << 5;
+                Ok(Write::Word(
+                    ((instruction & !0x60ff_ffe0) | low | high).to_le_bytes(),
+                ))
+            }
+            Self::ArmAddLow12 | Self::ArmLoadStore64Low12 => {
+                let instruction = arm_instruction(target, offset, place)?;
+                let scale = match self {
+                    Self::ArmAddLow12 if instruction & 0x7fc0_0000 == 0x1100_0000 => 0,
+                    Self::ArmLoadStore64Low12 if instruction & 0xfb00_0000 == 0xf900_0000 => 3,
+                    _ => return Err(LinkError::InvalidInstruction),
+                };
+                if address & ((1 << scale) - 1) != 0 {
+                    return Err(LinkError::Displacement);
+                }
+                let immediate = ((address as u32 & 0xfff) >> scale) << 10;
+                Ok(Write::Word(
+                    ((instruction & !0x003f_fc00) | immediate).to_le_bytes(),
+                ))
+            }
         }
     }
+}
+
+fn arm_instruction(target: Placement<'_>, offset: usize, place: u64) -> Result<u32, LinkError> {
+    if place & 3 != 0 {
+        return Err(LinkError::InvalidInstruction);
+    }
+    let instruction = target
+        .bytes
+        .get(offset..offset + 4)
+        .and_then(|bytes| <&[u8; 4]>::try_from(bytes).ok())
+        .ok_or(LinkError::InvalidInstruction)?;
+    Ok(u32::from_le_bytes(*instruction))
 }
 
 enum Write {

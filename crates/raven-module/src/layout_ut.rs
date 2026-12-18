@@ -277,3 +277,50 @@ fn linking_rejects_misaligned_or_overlapping_final_addresses() {
     );
     assert!(text.iter().all(|&byte| byte == 0xdc));
 }
+
+#[test]
+fn links_aarch64_page_relative_load_and_address_materialization() {
+    let mut object = object_with_symbols(183);
+    put_section(&mut object, 1, 1, 6, 4, (1600, 12));
+    for (offset, template) in [
+        (1600, 0x9000_0008u32),
+        (1604, 0xf940_0108),
+        (1608, 0x9100_0108),
+    ] {
+        object[offset..offset + 4].copy_from_slice(&template.to_le_bytes());
+    }
+    put_section(&mut object, 9, 4, 0, 8, (1680, 72));
+    let header = section(&mut object, 9);
+    header[40..44].copy_from_slice(&7u32.to_le_bytes());
+    header[44..48].copy_from_slice(&1u32.to_le_bytes());
+    header[56..64].copy_from_slice(&24u64.to_le_bytes());
+    relocation(&mut object[1680..1704], 0, 1, 275, 0); // ADR_PREL_PG_HI21
+    relocation(&mut object[1704..1728], 4, 1, 286, 0); // LDST64_ABS_LO12_NC
+    relocation(&mut object[1728..1752], 8, 1, 277, 0); // ADD_ABS_LO12_NC
+    relocation(&mut object[1464..1488], 0, 2, 257, 0);
+
+    let image = Image::parse(&object, Machine::Aarch64, PAGE).unwrap();
+    let (mut rodata, mut data, mut text) = ([0; PAGE], [0; PAGE], [0; PAGE]);
+    image
+        .link(mappings(&mut rodata, &mut data, &mut text), |_| {
+            Some(0x32_128)
+        })
+        .unwrap();
+    // The ADRP and LDR words are also produced by lld --no-relax with these addresses.
+    for (offset, expected) in [(0, 0xd000_0108u32), (4, 0xf940_9508), (8, 0x9104_a108)] {
+        assert_eq!(&text[offset..offset + 4], &expected.to_le_bytes());
+    }
+
+    assert_eq!(
+        image.link(mappings(&mut rodata, &mut data, &mut text), |_| Some(
+            0x32_129
+        )),
+        Err(LinkError::Displacement)
+    );
+    assert_eq!(
+        image.link(mappings(&mut rodata, &mut data, &mut text), |_| Some(
+            0x1_0001_0000
+        )),
+        Err(LinkError::Displacement)
+    );
+}
