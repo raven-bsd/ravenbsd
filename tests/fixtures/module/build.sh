@@ -14,9 +14,15 @@ case "$arch" in
 esac
 out="$root/build/fixtures/module/$arch"
 mkdir -p "$out"
-clang --target="$arch-unknown-none" "$cpu_flag" -O2 -ffreestanding -fPIE \
+dtrace=addons/dtrace
+engine=$dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/common/dtrace
+sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
+"${CC:-clang}" --target="$arch-unknown-none" "$cpu_flag" -O2 -ffreestanding -fPIE \
     -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
-    -c tests/fixtures/module/fixture.c -o "$out/fixture.o"
+    -I"$dtrace/compat/kernel" -I"$engine" -c tests/fixtures/module/fixture.c \
+    -o "$out/fixture-entry.o"
+"${LD_LLD:-ld.lld}" -r -o "$out/fixture.o" "$out/fixture-entry.o" \
+    "$out/dtrace_xoroshiro128_plus.o"
 
 # RFC 8032 test vector 1. This public seed has no production authority.
 python3 - "$out" <<'PY'

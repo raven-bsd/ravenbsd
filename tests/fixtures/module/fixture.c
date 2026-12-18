@@ -2,11 +2,30 @@
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
 #include "../../../crates/raven-module/include/raven_module.h"
+#include "dtrace_xoroshiro128_plus.h"
 
 static volatile uint64_t initialized = 0x726176656e;
 static volatile uint64_t uninitialized;
 static const struct raven_module_api_v1 *kernel;
 static uint64_t *scratch;
+
+static int
+check_dtrace_rand(void)
+{
+	uint64_t state[2] = { 1, 2 };
+	uint64_t jumped[2] = { 0, 0 };
+
+	if (dtrace_xoroshiro128_plus_next(state) != 3 ||
+	    state[0] != UINT64_C(0x008000000000c003) ||
+	    state[1] != UINT64_C(0x0000003000000000))
+		return 0;
+	state[0] = 1;
+	state[1] = 2;
+	dtrace_xoroshiro128_plus_jump(state, jumped);
+	return jumped[0] == UINT64_C(0x814146b67b285f30) &&
+	    jumped[1] == UINT64_C(0x7f6ff236623b4e25) &&
+	    dtrace_xoroshiro128_plus_next(jumped) == UINT64_C(0x00b138ecdd63ad55);
+}
 
 int32_t
 raven_module_init(const struct raven_module_api_v1 *api)
@@ -29,6 +48,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 8;
 	if (initialized != 0x726176656e || uninitialized != 0)
 		return 2;
+	if (!check_dtrace_rand())
+		return 9;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);
