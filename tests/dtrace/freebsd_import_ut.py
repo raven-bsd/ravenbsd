@@ -73,8 +73,18 @@ CLI_BLOBS = {
 }
 
 COMPILER_HEADERS = {
+    "cddl/compat/opensolaris/include/libproc.h": ("9c153cd817e9297b46e9d50a5727e2cd454d8a27", "BSD-2-Clause"),
+    "cddl/lib/libdtrace/libproc_compat.h": ("1df758bc6b87615538b79984e90f0dd4ae180f5c", "BSD-2-Clause"),
     "lib/libproc/libproc.h": ("a77bdbb35b59f572f0f699bdf2c5964b26f32ced", None),
     "lib/librtld_db/rtld_db.h": ("41aa7409fbf36b114261268f3f4d0dd3faa385ea", None),
+    f"{KERNEL}/sys/isa_defs.h": ("2e4281d959a816a77e07a5ac8e9d3f1b3571ee63", "CDDL-1.0"),
+    f"{KERNEL}/sys/fasttrap.h": ("1d3d5a3bafd7c798d3e62f2058ca5d919d464871", "CDDL-1.0"),
+    f"{KERNEL.rsplit('/', 1)[0]}/aarch64/sys/fasttrap_isa.h": (
+        "d85426edb417a4c6a83cf6b1ff4174ecab95bf87", "CDDL-1.0",
+    ),
+    f"{KERNEL.rsplit('/', 1)[0]}/intel/sys/fasttrap_isa.h": (
+        "9fee8cdb6be06c29bec9a0ba1d5dd66e555f483b", "CDDL-1.0",
+    ),
     "sys/cddl/compat/opensolaris/sys/objfs.h": ("3904f4c1ee3ead99a50fc445de1b44c681163cd9", "CDDL-1.0"),
     "sys/contrib/openzfs/include/sys/bitmap.h": ("145c11a9399672999a4b18e5fe72034438344590", None),
 }

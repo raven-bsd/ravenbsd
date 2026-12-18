@@ -13,5 +13,8 @@
 #ifndef P2ROUNDUP
 #define P2ROUNDUP(value, align) roundup2(value, align)
 #endif
+#ifndef ABS
+#define ABS(value) ((value) < 0 ? -(value) : (value))
+#endif
 
 #endif

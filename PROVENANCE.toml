@@ -9906,6 +9906,72 @@ modified = false
 notes = "The bitmap macros selected by FreeBSD's libdtrace build. No OpenZFS runtime code is required by this header."
 
 [[import]]
+path = "addons/dtrace/freebsd/cddl/compat/opensolaris/include/libproc.h"
+upstream = "freebsd"
+upstream_path = "cddl/compat/opensolaris/include/libproc.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "FreeBSD's Solaris type-name compatibility header for libproc. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/cddl/lib/libdtrace/libproc_compat.h"
+upstream = "freebsd"
+upstream_path = "cddl/lib/libdtrace/libproc_compat.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "FreeBSD libdtrace's compatibility names for process inspection. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/common/sys/isa_defs.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/contrib/opensolaris/uts/common/sys/isa_defs.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "ISA and data model definitions used by the pinned DTrace compiler. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/common/sys/fasttrap.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/contrib/opensolaris/uts/common/sys/fasttrap.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Fasttrap control interface declarations used by libdtrace. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/aarch64/sys/fasttrap_isa.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/contrib/opensolaris/uts/aarch64/sys/fasttrap_isa.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "FreeBSD's AArch64 fasttrap interface declarations. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/intel/sys/fasttrap_isa.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/contrib/opensolaris/uts/intel/sys/fasttrap_isa.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "FreeBSD's x86 fasttrap interface declarations. Only a SPDX annotation was added."
+
+[[import]]
 path = "addons/dtrace/freebsd/contrib/libxo"
 upstream = "freebsd"
 upstream_path = "contrib/libxo"
