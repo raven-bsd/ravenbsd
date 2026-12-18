@@ -30,6 +30,11 @@ use raven_usercopy::{UserSlice, is_user_address};
 /// Length of one fixup table entry: `(start_ip, end_ip, fixup_ip)`.
 const FIXUP_ENTRY_BYTES: u64 = 24;
 
+// Zero means unarmed; a validated user address can never equal the armed sentinel.
+#[cfg(feature = "boot-modules")]
+static PROBE_FAULTS: [AtomicU64; crate::sched::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::sched::MAX_CPUS];
+
 /// Copy length bucket upper bounds, in bytes. The final bucket is everything above the last
 /// bound.
 const HIST_BOUNDS: [usize; 10] = [8, 16, 32, 64, 128, 256, 512, 1024, 4096, 65536];
@@ -476,6 +481,125 @@ pub(crate) unsafe fn copy_to_user_raw(
     }
 }
 
+/// Probe-context transfer: hold the current VM stable without blocking and
+/// never service a user page fault while the VM lock is held.
+#[cfg(feature = "boot-modules")]
+pub(crate) unsafe extern "C" fn probe_copy(
+    user: u64,
+    kernel: *mut u8,
+    length: usize,
+    write: bool,
+    string: bool,
+    fault: *mut u64,
+) -> core::ffi::c_int {
+    if length == 0 {
+        return 0;
+    }
+    if fault.is_null() || kernel.is_null() {
+        return core::ffi::c_int::from(Errno::EINVAL.0);
+    }
+    let result = crate::sched::with_current_thread_nosleep(|thread| {
+        let range = UserSlice::new(user, length as u64).map_err(|error| (error, user))?;
+        let mut space = thread
+            .process
+            .address_space
+            .try_lock()
+            .ok_or((Errno::EAGAIN, user))?;
+        let space = space
+            .as_mut()
+            .filter(|space| space.root().0 == crate::sched::context::read_cr3())
+            .ok_or((Errno::EFAULT, user))?;
+
+        let cpu = crate::sched::smp::percpu::this_cpu();
+        let fixup = PROBE_FAULTS.get(cpu).ok_or((Errno::EFAULT, user))?;
+        fixup
+            .compare_exchange(0, u64::MAX, Ordering::Relaxed, Ordering::Relaxed)
+            .map_err(|_| (Errno::EAGAIN, user))?;
+        // SAFETY: the module supplies the kernel buffer, the active user root is
+        // pinned by the space lock, and this CPU's probe fixup slot is armed.
+        let result = unsafe { transfer_probe_pages(space, range, kernel, write, string) };
+        let fault_address = fixup.swap(0, Ordering::Relaxed);
+        result.map_err(|address| {
+            let address = if fault_address == u64::MAX {
+                address
+            } else {
+                fault_address
+            };
+            (Errno::EFAULT, address)
+        })
+    })
+    .unwrap_or(Err((Errno::EFAULT, user)));
+    match result {
+        Ok(()) => 0,
+        Err((error, address)) => {
+            // SAFETY: the module supplies aligned writable storage for the address.
+            unsafe { fault.write(address) };
+            core::ffi::c_int::from(error.0)
+        }
+    }
+}
+
+#[cfg(feature = "boot-modules")]
+unsafe fn transfer_probe_pages(
+    space: &mut crate::memory::uspace::UserAddressSpace,
+    range: UserSlice,
+    kernel: *mut u8,
+    write: bool,
+    string: bool,
+) -> Result<(), u64> {
+    const PAGE: u64 = raven_vma::PAGE_SIZE;
+    let mut offset = 0u64;
+    while offset < range.length() {
+        let address = range.address().saturating_add(offset);
+        if !space.probe_user_page(address, write) {
+            return Err(address);
+        }
+        let page_end = offset.saturating_add(PAGE.saturating_sub(address % PAGE));
+        let chunk_end = range.length().min(page_end);
+        let mut shape = CopyShape::default();
+        while offset < chunk_end {
+            let user = range.address().saturating_add(offset);
+            let length = if string {
+                1
+            } else {
+                chunk_end.saturating_sub(offset)
+            };
+            // SAFETY: the module supplies the entire buffer, the chunk is within
+            // a validated user page, and the assembly fixup is armed for faults.
+            unsafe {
+                let byte = kernel.add(offset as usize);
+                let status = if write {
+                    copy_to_user_asm(user as *mut u8, byte, length as usize, &mut shape)
+                } else {
+                    copy_from_user_asm(byte, user as *const u8, length as usize, &mut shape)
+                };
+                if status < 0 {
+                    return Err(user);
+                }
+                if string && byte.read() == 0 {
+                    return Ok(());
+                }
+            }
+            offset = offset.saturating_add(length);
+        }
+    }
+    Ok(())
+}
+
+/// Record a probe fault before the normal write-side COW handler can run.
+#[inline]
+fn probe_fault(address: u64) -> bool {
+    #[cfg(feature = "boot-modules")]
+    if let Some(slot) = PROBE_FAULTS.get(crate::sched::smp::percpu::this_cpu())
+        && slot.load(Ordering::Relaxed) != 0
+    {
+        slot.store(address, Ordering::Relaxed);
+        return true;
+    }
+    let _ = address;
+    false
+}
+
 /// Copy a NUL-terminated user string into `buffer`, returning the UTF-8 view.
 #[allow(dead_code)] // Path-taking syscalls added after S08 use this helper.
 pub fn copy_cstr_from_user(address: u64, buffer: &mut [u8]) -> Result<&str, Errno> {
@@ -560,7 +684,7 @@ pub fn handle_page_fault(frame: &mut TrapFrame, cr2: u64) -> bool {
     let Some((fixup, access)) = fixup_for(frame.rip) else {
         return false;
     };
-    if access == Access::Write && crate::process::handle_page_fault(cr2) {
+    if !probe_fault(cr2) && access == Access::Write && crate::process::handle_page_fault(cr2) {
         // RIP is unchanged: the store/rep movsb retries against the now-private page.
         return true;
     }
@@ -580,7 +704,10 @@ pub fn handle_fault_aarch64(frame: &mut TrapFrame) -> bool {
     let Some((fixup, access)) = fixup_for(frame.elr) else {
         return false;
     };
-    if access == Access::Write && crate::process::handle_page_fault(frame.far) {
+    if !probe_fault(frame.far)
+        && access == Access::Write
+        && crate::process::handle_page_fault(frame.far)
+    {
         return true;
     }
     frame.elr = fixup;

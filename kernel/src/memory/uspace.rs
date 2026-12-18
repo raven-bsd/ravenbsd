@@ -1082,6 +1082,27 @@ impl UserAddressSpace {
         })
     }
 
+    /// Check one page for a nonblocking, non-device trace access.
+    #[cfg(feature = "boot-modules")]
+    pub(crate) fn probe_user_page(&mut self, address: u64, write: bool) -> bool {
+        let permission = if write { prot::WRITE } else { prot::READ } as u8;
+        if !self
+            .vmas
+            .find(address)
+            .is_some_and(|vma| vma.prot() & permission != 0)
+        {
+            return false;
+        }
+        let (Ok(mut mapper), Some(virt)) = (self.aspace.mapper(), VirtAddr::new(address)) else {
+            return false;
+        };
+        mapper.translate(virt).is_some_and(|(_, flags, _)| {
+            flags.is_user()
+                && (!write || flags.is_writable())
+                && !flags.contains(PageFlags::from_bits(raven_rmm::page::CACHE_DISABLE))
+        })
+    }
+
     /// Read `out.len()` bytes at `address` from this address space's present pages.
     ///
     /// The credential constructor uses this to inspect the C8 start stack of a threadless child.

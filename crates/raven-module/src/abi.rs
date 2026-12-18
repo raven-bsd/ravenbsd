@@ -212,6 +212,15 @@ pub struct ModuleApiV1 {
     /// Walk or count up to `capacity` kernel frames from a validated starting frame.
     pub kernel_stack:
         unsafe extern "C" fn(frame: usize, skip: usize, pcs: *mut usize, capacity: usize) -> usize,
+    /// Copy present user memory without paging or copy-on-write. Reports the failed user address.
+    pub probe_usercopy: unsafe extern "C" fn(
+        user: u64,
+        kernel: *mut u8,
+        length: usize,
+        write: bool,
+        string: bool,
+        fault: *mut u64,
+    ) -> c_int,
 }
 
 /// A process token borrowed from the caller and its numeric identifier.

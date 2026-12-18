@@ -126,11 +126,20 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
     const BASE: u64 = 0x400000;
     let mut space = UserAddressSpace::new(AddressSpace::new().expect("module selftest user root"));
     space
+        .map_anonymous(BASE + 3 * PAGE, PAGE, (prot::READ | prot::WRITE) as u8)
+        .expect("module selftest COW page");
+    let mut cow = UserAddressSpace::new(AddressSpace::new().expect("module selftest COW root"));
+    cow.fork_clone_from(&mut space)
+        .expect("module selftest shared COW page");
+    space
         .map_anonymous(BASE, PAGE, (prot::READ | prot::WRITE) as u8)
         .expect("module selftest writable page");
     space
         .map_anonymous(BASE + 2 * PAGE, PAGE, prot::READ as u8)
         .expect("module selftest read-only page");
+    space
+        .map_mmio(BASE + 5 * PAGE, PAGE, 0x1000, true)
+        .expect("module selftest device page");
 
     #[cfg(target_arch = "aarch64")]
     let boot_root = paging::empty_user_root();
@@ -170,15 +179,35 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
     };
 
     super::record_syscall_result(&Err(Errno::EINVAL));
+    let root = space.root();
+    let saved_space = process.address_space.lock().replace(space);
     // SAFETY: the monitor is pinned to the BSP and holds a critical guard.
     // The fixture only runs on this CPU. Both roots and the RX module remain
     // live throughout; restore the native kernel root before dropping `space`.
     let result = unsafe {
-        activate_user_root(space.root().0, 0);
+        activate_user_root(root.0, 0);
+        {
+            let _held = process.address_space.lock();
+            let mut byte = 0xff;
+            let mut fault = 0;
+            let error = crate::usercopy::probe_copy(BASE, &mut byte, 1, false, false, &mut fault);
+            assert_eq!(error, i32::from(Errno::EAGAIN.0), "busy probe VM");
+            assert_eq!((byte, fault), (0xff, BASE));
+        }
         let result = finish_with_registers(fini);
         activate_user_root(boot_root.0, 0);
         result
     };
+    let space = core::mem::replace(&mut *process.address_space.lock(), saved_space);
+    drop(space);
+    let mut original = [0xff; 8];
+    cow.read_user(BASE + 3 * PAGE, &mut original)
+        .expect("fixture COW sibling still readable");
+    assert_eq!(
+        original, [0; 8],
+        "trace traffic must not modify the sibling"
+    );
+    drop(cow);
     super::record_syscall_result(&Ok(0));
     assert_eq!(
         current_syscall_errno(),

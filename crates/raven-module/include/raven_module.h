@@ -208,6 +208,11 @@ struct raven_module_api_v1 {
 	/* Walk the current kernel stack from a frame address. A NULL output only
 	 * counts frames. The returned count is bounded by the supplied capacity. */
 	size_t (*kernel_stack)(uintptr_t frame, size_t skip, uintptr_t *pcs, size_t capacity);
+	/* Copy only present ordinary user pages. No paging or copy-on-write.
+	 * String transfers stop at and include the first NUL. Failure may leave
+	 * a prefix copied; *fault receives the offending user address. */
+	int (*probe_usercopy)(uint64_t user, uint8_t *kernel, size_t length,
+	    bool write, bool string, uint64_t *fault);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

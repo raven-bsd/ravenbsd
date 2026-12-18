@@ -90,6 +90,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     process_watch: process_hooks::watch,
     process_unwatch: process_hooks::unwatch,
     kernel_stack: super::kernel_stack::walk,
+    probe_usercopy: crate::usercopy::probe_copy,
 };
 
 unsafe extern "C" fn current_process_identity(out: *mut ModuleProcessIdentity) -> c_int {

@@ -59,6 +59,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include <sys/smp.h>
 #include "engine_lifecycle.h"
 #include "kernel_stack.h"
+#include "probe_usercopy.h"
 #include "preload.h"
 #include <sys/modctl.h>
 #include <sys/systm.h>
@@ -628,6 +629,58 @@ check_dtrace_usercopy(void)
 	return 0;
 }
 
+static int
+check_probe_usercopy(void)
+{
+	if (raven_dtrace_cpu_init(kernel) != 0)
+		return 0;
+	uintptr_t cookie;
+	if (!raven_dtrace_probe_enter(false, &cookie)) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
+	cpu_core_t *cpu = &cpu_core[curcpu];
+	volatile uint16_t *flags = &cpu->cpuc_dtrace_flags;
+	const uintptr_t rw = 0x400000, hole = 0x401000, ro = 0x402000, cow = 0x403000;
+	const uint64_t value = UINT64_C(0x0380fd4477665511);
+	uint64_t received = 0;
+	dtrace_copyout((uintptr_t)&value, rw, sizeof(value), flags);
+	dtrace_copyin(rw, (uintptr_t)&received, sizeof(received), flags);
+	int ok = *flags == 0 && received == value &&
+	    dtrace_fuword8((void *)rw) == 0x11 &&
+	    dtrace_fuword16((void *)(rw + 1)) == 0x6655 &&
+	    dtrace_fuword32((void *)(rw + 2)) == UINT32_C(0xfd447766) &&
+	    dtrace_fuword64((void *)rw) == value;
+
+	char text[5] = "zzzz";
+	dtrace_copyoutstr((uintptr_t)"A", hole - 2, sizeof(text), flags);
+	dtrace_copyinstr(hole - 2, (uintptr_t)text, sizeof(text), flags);
+	ok = ok && *flags == 0 && __builtin_memcmp(text, "A\0zz", 5) == 0;
+
+	*flags = CPU_DTRACE_NOFAULT;
+	received = dtrace_fuword64((void *)(hole - 4));
+	ok = ok && received == 0 && *flags == (CPU_DTRACE_NOFAULT | CPU_DTRACE_BADADDR) &&
+	    cpu->cpuc_dtrace_illval == hole;
+
+	const uintptr_t refused[] = { ro, cow, UINTPTR_MAX - 2 };
+	for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+		*flags = 0;
+		dtrace_copyout((uintptr_t)&value, refused[i], sizeof(value), flags);
+		ok = ok && *flags == CPU_DTRACE_BADADDR &&
+		    cpu->cpuc_dtrace_illval == refused[i];
+	}
+	*flags = 0;
+	ok = ok && dtrace_fuword64((void *)cow) == 0 && *flags == 0;
+	uintptr_t device = 0x405000;
+	ok = ok && dtrace_fuword8((void *)device) == 0 &&
+	    *flags == CPU_DTRACE_BADADDR && cpu->cpuc_dtrace_illval == device;
+	raven_dtrace_probe_exit(cookie);
+	raven_dtrace_cpu_fini();
+	/* Ordinary copyout still resolves COW once outside the probe. */
+	return ok && copyout(&value, (void *)cow, sizeof(value)) == 0 &&
+	    copyin((void *)cow, &received, sizeof(received)) == 0 && received == value;
+}
+
 static uint32_t
 last_cpu_slot(void)
 {
@@ -939,6 +992,8 @@ raven_module_fini(void)
 	int error = check_dtrace_usercopy();
 	if (error != 0)
 		return error;
+	if (!check_probe_usercopy())
+		return 38;
 	if (!check_dif_registers())
 		return 33;
 	if (!check_dif_kernel_stack())
