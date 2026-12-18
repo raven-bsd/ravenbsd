@@ -21,7 +21,7 @@ use raven_usercopy::UserSlice;
 use sha2::{Digest, Sha256};
 
 use super::{HHDM_BASE, MODULE_BASE, PAGE};
-use super::{callout, cpu, events, taskq};
+use super::{callout, cpu, events, process_hooks, taskq};
 use crate::boot::BootData;
 use crate::cmdline::CmdLine;
 use crate::memory::{frame, heap, paging};
@@ -84,6 +84,11 @@ static API: ModuleApiV1 = ModuleApiV1 {
     current_thread_sequence,
     post_trace_signal: super::signals::post,
     current_process_identity,
+    process_helper_get: process_hooks::helper_get,
+    process_helper_set: process_hooks::helper_set,
+    process_pid: process_hooks::pid,
+    process_watch: process_hooks::watch,
+    process_unwatch: process_hooks::unwatch,
 };
 
 unsafe extern "C" fn current_process_identity(out: *mut ModuleProcessIdentity) -> c_int {
@@ -641,6 +646,7 @@ impl BootModule {
         // offset in boot context so the callback never maps devices or logs.
         crate::time::boot_realtime_ns();
         events::prepare_boot();
+        process_hooks::prepare();
         // SAFETY: both the API and executable mapping remain live through the call.
         let status = unsafe { init(&API) };
         if status != 0 {
@@ -683,6 +689,7 @@ impl BootModule {
     }
 
     fn release(&self, mapped: bool) {
+        process_hooks::clear();
         events::clear_boot();
         paging::with_kernel_mapper(|mapper| {
             if mapped {

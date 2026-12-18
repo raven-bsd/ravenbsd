@@ -1726,6 +1726,8 @@ pub struct Process {
     /// Trace-visible image basename and initial argv, owned by this exec image.
     #[cfg(feature = "boot-modules")]
     pub(crate) exec_metadata: Mutex<Arc<crate::module::exec_metadata::ExecMetadata>>,
+    #[cfg(feature = "boot-modules")]
+    pub(crate) module_helper: AtomicPtr<core::ffi::c_void>,
     /// POSIX nice value (`-20..19`); inherited by `PROC_FORK` and preserved by exec.
     pub nice: AtomicI32,
     /// Controlling terminal acquired by this process, if any.
@@ -2177,6 +2179,8 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
             b"/kernel",
             &[],
         ))),
+        #[cfg(feature = "boot-modules")]
+        module_helper: AtomicPtr::new(core::ptr::null_mut()),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(None),
@@ -2283,6 +2287,8 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
             b"child",
             &[],
         ))),
+        #[cfg(feature = "boot-modules")]
+        module_helper: AtomicPtr::new(core::ptr::null_mut()),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(Some(user_address_space)),
@@ -2367,6 +2373,8 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         command: Mutex::new(source.command.lock().clone()),
         #[cfg(feature = "boot-modules")]
         exec_metadata: Mutex::new(Arc::clone(&source.exec_metadata.lock())),
+        #[cfg(feature = "boot-modules")]
+        module_helper: AtomicPtr::new(core::ptr::null_mut()),
         nice: AtomicI32::new(source.nice()),
         ctty: Mutex::new(source.ctty.lock().clone()),
         address_space: Mutex::new(Some(UserAddressSpace::new(address_space))),
@@ -2515,6 +2523,8 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
     crate::memory::uspace::copy_mem_aliases(source.id, child.id);
     *child.namespace.lock() = source.namespace.lock().clone();
     child.inherit_exec_authority(source);
+    #[cfg(feature = "boot-modules")]
+    crate::module::process_hooks::fork(source, &child);
     register_pid(&child);
     Ok(child)
 }
@@ -3442,6 +3452,8 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         exec_metadata: Mutex::new(Arc::new(crate::module::exec_metadata::ExecMetadata::new(
             path_bytes, &argv,
         ))),
+        #[cfg(feature = "boot-modules")]
+        module_helper: AtomicPtr::new(core::ptr::null_mut()),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(Some(user_address_space)),
@@ -4454,6 +4466,8 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     if process.torn_down.swap(true, Ordering::AcqRel) {
         return;
     }
+    #[cfg(feature = "boot-modules")]
+    crate::module::process_hooks::retire(process);
     #[cfg(target_arch = "aarch64")]
     crate::driver::forget_dma_hint(process.id);
     if s194_trace() {
@@ -5510,9 +5524,9 @@ const _: () = {
     const _: () = {
         #[cfg(not(feature = "boot-modules"))]
         assert!(core::mem::size_of::<Process>() <= 1552);
-        // The signed-module build adds one mutex-protected Arc, leaving its metadata off stack.
+        // The signed-module build adds a metadata Arc and one opaque helper pointer.
         #[cfg(feature = "boot-modules")]
-        assert!(core::mem::size_of::<Process>() <= 1568);
+        assert!(core::mem::size_of::<Process>() <= 1576);
     };
 };
 

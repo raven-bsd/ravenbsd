@@ -80,6 +80,7 @@ fn check_ancestry() {
     assert_eq!(trace_is_progeny_of(grandchild.id, child.id), Ok(false));
     reap_unstarted(&grandchild).expect("release ancestry grandchild");
     // The test root is PID 1; the normal exit path would stop the guest before module fini.
+    super::process_hooks::retire(&parent);
     unregister_pid(parent.id);
 }
 

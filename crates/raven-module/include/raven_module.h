@@ -196,6 +196,15 @@ struct raven_module_api_v1 {
 	int (*post_trace_signal)(uint64_t signo);
 	/* Borrow the current process's opaque identity and PID during this call. */
 	int (*current_process_identity)(struct raven_module_process_identity *identity);
+	/* Helper storage is private to the module and serialized by its engine.
+	 * Process tokens are borrowed for a call and must not be retained. */
+	void *(*process_helper_get)(const void *process);
+	void (*process_helper_set)(const void *process, void *helper);
+	uint64_t (*process_pid)(const void *process);
+	/* child != NULL for fork; otherwise retire the process image's helpers
+	 * on exec or exit. Watchers must clear helpers before unwatching. */
+	int (*process_watch)(void (*change)(const void *process, const void *child));
+	void (*process_unwatch)(void);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

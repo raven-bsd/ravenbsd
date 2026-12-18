@@ -16,6 +16,8 @@ mod events;
 #[cfg(feature = "boot-modules")]
 pub(crate) mod exec_metadata;
 #[cfg(feature = "boot-modules")]
+pub(crate) mod process_hooks;
+#[cfg(feature = "boot-modules")]
 pub(crate) mod registers;
 #[cfg(feature = "boot-modules")]
 pub(crate) mod rendezvous;

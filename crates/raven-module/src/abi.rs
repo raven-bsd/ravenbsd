@@ -199,6 +199,16 @@ pub struct ModuleApiV1 {
     pub post_trace_signal: extern "C" fn(signo: u64) -> c_int,
     /// Borrow the current process identity for this kernel call.
     pub current_process_identity: unsafe extern "C" fn(*mut ModuleProcessIdentity) -> c_int,
+    /// Read the module's helper pointer for a borrowed process.
+    pub process_helper_get: unsafe extern "C" fn(process: *const c_void) -> *mut c_void,
+    /// Publish or clear the module's helper pointer for a borrowed process.
+    pub process_helper_set: unsafe extern "C" fn(process: *const c_void, helper: *mut c_void),
+    /// Read a borrowed process's numeric identity.
+    pub process_pid: unsafe extern "C" fn(process: *const c_void) -> u64,
+    /// Observe process fork and image retirement events.
+    pub process_watch: extern "C" fn(change: ModuleProcessChangeFn) -> c_int,
+    /// Stop new process notifications and wait for entered callbacks.
+    pub process_unwatch: extern "C" fn(),
 }
 
 /// A process token borrowed from the caller and its numeric identifier.
@@ -209,6 +219,9 @@ pub struct ModuleProcessIdentity {
     /// The process's current numeric identity.
     pub pid: u64,
 }
+
+/// Notify with a child on fork and without one on exec or exit.
+pub type ModuleProcessChangeFn = unsafe extern "C" fn(process: *const c_void, child: *const c_void);
 
 /// Return zero on success, or undo any partial setup and return an error.
 pub type ModuleInit = unsafe extern "C" fn(api: *const ModuleApiV1) -> i32;

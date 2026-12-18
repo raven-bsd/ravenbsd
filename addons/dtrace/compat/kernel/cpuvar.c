@@ -12,6 +12,7 @@ solaris_cpu_t solaris_cpu[MAXCPU];
 kmutex_t cpu_lock;
 static const struct raven_module_api_v1 *kernel_api;
 static processorid_t online_cpus;
+static bool watching_processes;
 
 int
 raven_dtrace_cpu_init(const struct raven_module_api_v1 *api)
@@ -154,6 +155,57 @@ raven_dtrace_helper_owner(int32_t pid, proc_t **owner)
 		return ENOTSUP;
 	*owner = (proc_t *)(uintptr_t)identity.token;
 	return 0;
+}
+
+proc_t *
+raven_dtrace_current_process(void)
+{
+	struct raven_module_process_identity identity;
+	if (raven_dtrace_process_identity(&identity) != 0)
+		return NULL;
+	return (proc_t *)(uintptr_t)identity.token;
+}
+
+void *
+raven_dtrace_helpers(const proc_t *process)
+{
+	return process == NULL ? NULL : kernel_api->process_helper_get(process);
+}
+
+void
+raven_dtrace_set_helpers(const proc_t *process, void *helper)
+{
+	kernel_api->process_helper_set(process, helper);
+}
+
+uint64_t
+raven_dtrace_process_pid(const proc_t *process)
+{
+	return kernel_api->process_pid(process);
+}
+
+int
+raven_dtrace_process_watch(void (*change)(const void *, const void *))
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, process_unwatch) +
+	    sizeof(kernel_api->process_unwatch) || kernel_api->process_watch == NULL ||
+	    kernel_api->process_unwatch == NULL || kernel_api->process_helper_get == NULL ||
+	    kernel_api->process_helper_set == NULL || kernel_api->process_pid == NULL)
+		return ENOTSUP;
+	int error = kernel_api->process_watch(change);
+	if (error == 0)
+		watching_processes = true;
+	return error;
+}
+
+void
+raven_dtrace_process_unwatch(void)
+{
+	if (watching_processes) {
+		kernel_api->process_unwatch();
+		watching_processes = false;
+	}
 }
 
 uintptr_t

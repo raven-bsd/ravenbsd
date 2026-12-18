@@ -194,6 +194,8 @@ pub fn replace_image_from_user(
         }
     });
 
+    #[cfg(feature = "boot-modules")]
+    crate::module::process_hooks::retire(caller);
     let new_root = new_space.root();
     let old = {
         let mut slot = caller.address_space.lock();

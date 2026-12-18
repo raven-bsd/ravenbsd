@@ -108,6 +108,29 @@ static int cross_call_ok;
 static unsigned task_order_error;
 static linker_file_t loaded_file;
 static unsigned unload_attempts;
+static unsigned process_forks, process_retires, process_callback_error;
+static uint64_t process_marker;
+
+static void
+fixture_process_change(const void *process, const void *child)
+{
+	void *state = kernel->process_helper_get(process);
+	if (child != NULL) {
+		if (process_forks == 0 && state == NULL) {
+			kernel->process_helper_set(process, &process_marker);
+			state = kernel->process_helper_get(process);
+		}
+		if (state != &process_marker || kernel->process_helper_get(child) != NULL)
+			process_callback_error = 1;
+		kernel->process_helper_set(child, &process_marker);
+		process_forks++;
+	} else if (state != NULL) {
+		if (state != &process_marker)
+			process_callback_error = 1;
+		kernel->process_helper_set(process, NULL);
+		process_retires++;
+	}
+}
 static unsigned debugger_messages;
 static unsigned engine_starts;
 static unsigned engine_stops;
@@ -860,6 +883,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	if (raven_dtrace_event_bind(&old) != ENOTSUP || raven_dtrace_event_bind(api) != 0 ||
 	    raven_dtrace_event_watch(fixture_loaded, fixture_unload_try) != 0)
 		goto taskq_error;
+	if (api->process_watch(fixture_process_change) != 0)
+		goto taskq_error;
 	first_task_id = taskq_dispatch(fixture_tasks, fixture_task, (void *)&first_task, TQ_SLEEP);
 	second_task_id = taskq_dispatch(fixture_tasks, fixture_task, (void *)&second_task, TQ_SLEEP);
 	*scratch = initialized;
@@ -878,6 +903,9 @@ int32_t
 raven_module_fini(void)
 {
 	raven_dtrace_event_unwatch();
+	kernel->process_unwatch();
+	if (process_forks != 2 || process_retires != 3 || process_callback_error != 0)
+		return 36;
 	if (loaded_file == NULL || unload_attempts != 2)
 		return 10;
 	taskq_destroy(fixture_tasks);

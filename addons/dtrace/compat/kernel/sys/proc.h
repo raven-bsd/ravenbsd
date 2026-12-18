@@ -25,5 +25,11 @@ uint64_t raven_dtrace_thread_sequence(void);
 int raven_dtrace_post_signal(uint64_t);
 int raven_dtrace_process_identity(struct raven_module_process_identity *);
 int raven_dtrace_helper_owner(int32_t, proc_t **);
+proc_t *raven_dtrace_current_process(void);
+void *raven_dtrace_helpers(const proc_t *);
+void raven_dtrace_set_helpers(const proc_t *, void *);
+uint64_t raven_dtrace_process_pid(const proc_t *);
+int raven_dtrace_process_watch(void (*)(const void *, const void *));
+void raven_dtrace_process_unwatch(void);
 
 #endif

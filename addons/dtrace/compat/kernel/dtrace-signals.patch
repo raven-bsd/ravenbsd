@@ -57,3 +57,22 @@ Defer destructive signal actions to the tracee's native user-return path.
  
  static void
  dtrace_action_chill(dtrace_mstate_t *mstate, hrtime_t val)
+--- sys/dtrace_impl.h
++++ sys/dtrace_impl.h
+@@ -53,7 +53,6 @@
+ 
+ #ifndef illumos
+ typedef vm_offset_t		pc_t;
+-typedef	u_long			greg_t;
+ #endif
+ 
+ /*
+@@ -1274,7 +1273,7 @@
+ } dtrace_toxrange_t;
+ 
+ extern uint64_t dtrace_getarg(int, int);
+-extern greg_t dtrace_getfp(void);
++extern uintptr_t dtrace_getfp(void);
+ extern int dtrace_getipl(void);
+ extern uintptr_t dtrace_caller(int);
+ extern uint32_t dtrace_cas32(uint32_t *, uint32_t, uint32_t);

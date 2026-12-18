@@ -1,0 +1,196 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Store helper state in the owning Raven process and run the original helper
+duplication and destruction on fork, exec and exit. Drain process callbacks
+before dismantling the engine's locks.
+
+--- dtrace.c
++++ dtrace.c
+@@ -7612,7 +7612,8 @@
+ 				}
+ 
+ 				if (DTRACE_USTACK_STRSIZE(rec->dtrd_arg) != 0 &&
+-				    curproc->p_dtrace_helpers != NULL) {
++				    raven_dtrace_helpers(raven_dtrace_current_process()) !=
++				    NULL) {
+ 					/*
+ 					 * This is the slow path -- we have
+ 					 * allocated string space, and we're
+@@ -15569,7 +15570,8 @@
+ 	uint64_t sarg0 = mstate->dtms_arg[0];
+ 	uint64_t sarg1 = mstate->dtms_arg[1];
+ 	uint64_t rval = 0;
+-	dtrace_helpers_t *helpers = curproc->p_dtrace_helpers;
++	dtrace_helpers_t *helpers =
++	    raven_dtrace_helpers(raven_dtrace_current_process());
+ 	dtrace_helper_action_t *helper;
+ 	dtrace_vstate_t *vstate;
+ 	dtrace_difo_t *pred;
+@@ -15674,12 +15676,12 @@
+ static int
+ dtrace_helper_destroygen(dtrace_helpers_t *help, int gen)
+ {
+-	proc_t *p = curproc;
++	proc_t *p = raven_dtrace_current_process();
+ 	dtrace_vstate_t *vstate;
+ 	int i;
+ 
+ 	if (help == NULL)
+-		help = p->p_dtrace_helpers;
++		help = raven_dtrace_helpers(p);
+ 
+ 	ASSERT(MUTEX_HELD(&dtrace_lock));
+ 
+@@ -15750,7 +15752,7 @@
+ 		if (dtrace_meta_pid != NULL) {
+ 			ASSERT(dtrace_deferred_pid == NULL);
+ 			dtrace_helper_provider_remove(&prov->dthp_prov,
+-			    p->p_pid);
++			    raven_dtrace_process_pid(p));
+ 		}
+ 		mutex_exit(&dtrace_meta_lock);
+ 
+@@ -15873,7 +15875,7 @@
+ 		if (help->dthps_next == NULL && help->dthps_prev == NULL &&
+ 		    dtrace_deferred_pid != help) {
+ 			help->dthps_deferred = 1;
+-			help->dthps_pid = p->p_pid;
++			help->dthps_pid = raven_dtrace_process_pid(p);
+ 			help->dthps_next = dtrace_deferred_pid;
+ 			help->dthps_prev = NULL;
+ 			if (dtrace_deferred_pid != NULL)
+@@ -15892,7 +15894,7 @@
+ 
+ 		mutex_exit(&dtrace_lock);
+ 
+-		dtrace_helper_provide(dofhp, p->p_pid);
++		dtrace_helper_provide(dofhp, raven_dtrace_process_pid(p));
+ 
+ 	} else {
+ 		/*
+@@ -15905,7 +15907,7 @@
+ 
+ 		for (i = 0; i < help->dthps_nprovs; i++) {
+ 			dtrace_helper_provide(&help->dthps_provs[i]->dthp_prov,
+-			    p->p_pid);
++			    raven_dtrace_process_pid(p));
+ 		}
+ 	}
+ 
+@@ -16237,7 +16239,7 @@
+ 
+ 	ASSERT(MUTEX_HELD(&dtrace_lock));
+ 
+-	if ((help = p->p_dtrace_helpers) == NULL)
++	if ((help = raven_dtrace_helpers(p)) == NULL)
+ 		help = dtrace_helpers_create(p);
+ 
+ 	vstate = &help->dthps_vstate;
+@@ -16335,13 +16337,13 @@
+ 	dtrace_helpers_t *help;
+ 
+ 	ASSERT(MUTEX_HELD(&dtrace_lock));
+-	ASSERT(p->p_dtrace_helpers == NULL);
++	ASSERT(raven_dtrace_helpers(p) == NULL);
+ 
+ 	help = kmem_zalloc(sizeof (dtrace_helpers_t), KM_SLEEP);
+ 	help->dthps_actions = kmem_zalloc(sizeof (dtrace_helper_action_t *) *
+ 	    DTRACE_NHELPER_ACTIONS, KM_SLEEP);
+ 
+-	p->p_dtrace_helpers = help;
++	raven_dtrace_set_helpers(p, help);
+ 	dtrace_helpers++;
+ 
+ 	return (help);
+@@ -16362,16 +16364,18 @@
+ 
+ 	mutex_enter(&dtrace_lock);
+ 
+-	ASSERT(p->p_dtrace_helpers != NULL);
++	help = raven_dtrace_helpers(p);
++	if (help == NULL) {
++		mutex_exit(&dtrace_lock);
++		return;
++	}
+ 	ASSERT(dtrace_helpers > 0);
+-
+-	help = p->p_dtrace_helpers;
+ 	vstate = &help->dthps_vstate;
+ 
+ 	/*
+ 	 * We're now going to lose the help from this process.
+ 	 */
+-	p->p_dtrace_helpers = NULL;
++	raven_dtrace_set_helpers(p, NULL);
+ 	dtrace_sync();
+ 
+ 	/*
+@@ -16399,7 +16403,8 @@
+ 
+ 			for (i = 0; i < help->dthps_nprovs; i++) {
+ 				dtrace_helper_provider_remove(
+-				    &help->dthps_provs[i]->dthp_prov, p->p_pid);
++				    &help->dthps_provs[i]->dthp_prov,
++				    raven_dtrace_process_pid(p));
+ 			}
+ 		} else {
+ 			mutex_enter(&dtrace_lock);
+@@ -16457,12 +16462,14 @@
+ 	int i, j, sz, hasprovs = 0;
+ 
+ 	mutex_enter(&dtrace_lock);
+-	ASSERT(from->p_dtrace_helpers != NULL);
++	help = raven_dtrace_helpers(from);
++	if (help == NULL) {
++		mutex_exit(&dtrace_lock);
++		return;
++	}
+ 	ASSERT(dtrace_helpers > 0);
+-
+-	help = from->p_dtrace_helpers;
+ 	newhelp = dtrace_helpers_create(to);
+-	ASSERT(to->p_dtrace_helpers != NULL);
++	ASSERT(raven_dtrace_helpers(to) != NULL);
+ 
+ 	newhelp->dthps_generation = help->dthps_generation;
+ 	vstate = &newhelp->dthps_vstate;
+@@ -18289,6 +18296,16 @@
+ 
+ #include "engine_lifecycle.h"
+ 
++static void
++raven_dtrace_process_change(const void *process, const void *child)
++{
++	proc_t *owner = (proc_t *)(uintptr_t)process;
++	if (child != NULL)
++		dtrace_helpers_duplicate(owner, (proc_t *)(uintptr_t)child);
++	else
++		dtrace_helpers_destroy(owner);
++}
++
+ static int
+ raven_dtrace_engine_start(void)
+ {
+@@ -18297,6 +18314,11 @@
+ 	int error = dtrace_load();
+ 	if (error != 0)
+ 		return (error);
++	error = raven_dtrace_process_watch(raven_dtrace_process_change);
++	if (error != 0) {
++		VERIFY(dtrace_unload() == 0);
++		return (error);
++	}
+ 	dtrace_anon_init(NULL);
+ 	raven_cdev_enable(&dtrace_devices);
+ 	return (0);
+--- dtrace_unload.c
++++ dtrace_unload.c
+@@ -102,6 +102,7 @@
+ 	mutex_exit(&dtrace_provider_lock);
+ 
+ 	/* The observer and its queued work can acquire the engine locks. */
++	raven_dtrace_process_unwatch();
+ 	raven_dtrace_event_unwatch();
+ 	taskq_destroy(dtrace_taskq);
+ 	dtrace_taskq = NULL;
