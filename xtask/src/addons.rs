@@ -42,7 +42,15 @@ pub(crate) fn build_rtop(root: &Path, arch: Arch) -> Result<()> {
             ],
             root,
         )
-        .env("RUSTFLAGS", crate::brush::link_plan(root, arch))
+        // Raven libc poll queries the live terminal. Its epoll registrations do not
+        // watch scheme-backed TTY input.
+        .env(
+            "RUSTFLAGS",
+            format!(
+                "{} --cfg mio_unsupported_force_poll_poll",
+                crate::brush::link_plan(root, arch)
+            ),
+        )
         .env_remove("CARGO_ENCODED_RUSTFLAGS"),
     )?;
     if code != 0 {

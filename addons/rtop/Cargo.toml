@@ -17,11 +17,6 @@ ratatui = "0.30.2"
 ratatui-glamour = "=0.9.0"
 raven-dtrace-user = { path = "../../crates/raven-dtrace-user" }
 
-[target.'cfg(target_os = "ravenbsd")'.dependencies]
-# The native poll path queries the live terminal. Scheme-backed ttys do not
-# expose an event source suitable for mio's kqueue registration.
-crossterm = { version = "0.29", features = ["use-dev-tty"] }
-
 [dev-dependencies]
 raven-dtrace-core = { path = "../../crates/raven-dtrace-core" }
 
