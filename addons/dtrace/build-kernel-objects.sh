@@ -3,13 +3,14 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 set -eu
-if [ "$#" -ne 2 ]; then
-    echo "usage: $0 ARCH OUTPUT_DIR" >&2
+if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
+    echo "usage: $0 ARCH OUTPUT_DIR [ENGINE_SYSROOT]" >&2
     exit 2
 fi
 
 target=$1-unknown-none
 out=$2
+sysroot=${3:-}
 case "$1" in
     x86_64) set -- -mno-red-zone ;;
     aarch64) set -- -mgeneral-regs-only -mno-outline-atomics ;;
@@ -17,11 +18,33 @@ case "$1" in
 esac
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 compat=$here/compat/kernel
-engine=$here/freebsd/sys/cddl/contrib/opensolaris/uts/common/dtrace
+donor=$here/freebsd/sys
+uts=$donor/cddl/contrib/opensolaris/uts
+engine=$uts/common/dtrace
+driver=$donor/cddl/dev/dtrace
+libc=$here/../../libc/ravenlibc/include
 mkdir -p "$out"
 
-for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c"; do
-    "${CC:-clang}" --target="$target" "$@" -std=c11 -O2 -ffreestanding -fPIE \
+compile() {
+    unit=$1
+    shift
+    "${CC:-clang}" --target="$target" -std=c11 -O2 -ffreestanding -fPIE \
         -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
-        -Werror=atomic-alignment -I"$compat" -c "$unit" -o "$out/$(basename "$unit" .c).o"
+        -Werror=atomic-alignment -Werror=implicit-function-declaration -I"$compat" \
+        "$@" -c "$unit" -o "$out/$(basename "$unit" .c).o"
+}
+
+for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c"; do
+    compile "$unit" "$@" -idirafter "$libc"
 done
+
+if [ -n "$sysroot" ]; then
+    staged=$(mktemp -d "$out/.dtrace-kernel.XXXXXXXX")
+    trap 'rm -rf -- "$staged"' EXIT
+    cp "$engine/dtrace.c" "$driver/dtrace_ioctl.c" "$driver/dtrace_load.c" \
+        "$driver/dtrace_unload.c" "$staged/"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-cdev.patch"
+    compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" -D_KERNEL -D__FreeBSD__=15 \
+        -isystem "$sysroot/usr/include" -I"$staged" -I"$engine" -I"$driver" \
+        -I"$donor" -I"$uts/common"
+fi

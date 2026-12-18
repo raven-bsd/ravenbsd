@@ -1,0 +1,98 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the module's two-device registry and an explicit open description.
+Retain the original engine's open, ioctl and destruction methods.
+
+--- dtrace.c
++++ dtrace.c
+@@ -14669,8 +14669,6 @@
+ 	state = ddi_get_soft_state(dtrace_softstate, minor);
+ #else
+-	if (dev != NULL) {
++	if (dev != NULL)
+ 		cr = dev->si_cred;
+-		m = dev2unit(dev);
+-	}
+
+ 	/* Allocate memory for the state. */
+@@ -17341,5 +17339,9 @@
+ #else
+ 	state = dtrace_state_create(dev, NULL);
+-	devfs_set_cdevpriv(state, dtrace_dtr);
++	if (state != NULL && raven_cdev_setpriv(dev, state, dtrace_dtr) != 0) {
++		dtrace_state_destroy(state);
++		kmem_free(state, 0);
++		state = NULL;
++	}
+ #endif
+
+@@ -18478,6 +18480,4 @@
+ static void		dtrace_load(void *);
+ static int		dtrace_unload(void);
+-static struct cdev	*dtrace_dev;
+-static struct cdev	*helper_dev;
+
+ void dtrace_invop_init(void);
+@@ -18495,4 +18495,9 @@
+ 	.d_ioctl	= dtrace_ioctl_helper,
+ 	.d_name		= "helper",
++};
++
++struct raven_dtrace_devices dtrace_devices = {
++	.control	= &dtrace_cdevsw,
++	.helper		= &helper_cdevsw,
+ };
+
+--- dtrace_ioctl.c
++++ dtrace_ioctl.c
+@@ -96,10 +96,9 @@
+     int flags __unused, struct thread *td)
+ {
+-	dtrace_state_t *state;
+-	devfs_get_cdevpriv((void **) &state);
+-
++	void *private_data;
++	if (raven_cdev_getpriv(dev, &private_data) != 0)
++		return (EINVAL);
++	dtrace_state_t *state = private_data;
+ 	int error = 0;
+-	if (state == NULL)
+-		return (EINVAL);
+
+ 	if (state->dts_anon) {
+--- dtrace_load.c
++++ dtrace_load.c
+@@ -163,7 +163,4 @@
+ 	mutex_exit(&cpu_lock);
+
+-	dtrace_dev = make_dev(&dtrace_cdevsw, 0, UID_ROOT, GID_WHEEL, 0600,
+-	    "dtrace/dtrace");
+-	helper_dev = make_dev(&helper_cdevsw, 0, UID_ROOT, GID_WHEEL, 0660,
+-	    "dtrace/helper");
++	raven_cdev_enable(&dtrace_devices);
+ }
+--- dtrace_unload.c
++++ dtrace_unload.c
+@@ -28,6 +28,7 @@
+ 	int error = 0;
+
+-	destroy_dev(dtrace_dev);
+-	destroy_dev(helper_dev);
++	error = raven_cdev_disable(&dtrace_devices);
++	if (error != 0)
++		return (error);
+
+ 	mutex_enter(&dtrace_provider_lock);
+@@ -41,4 +42,5 @@
+ 		mutex_exit(&dtrace_lock);
+ 		mutex_exit(&dtrace_provider_lock);
++		raven_cdev_enable(&dtrace_devices);
+ 		return (EBUSY);
+ 	}
+@@ -48,4 +50,5 @@
+ 		mutex_exit(&dtrace_lock);
+ 		mutex_exit(&dtrace_provider_lock);
++		raven_cdev_enable(&dtrace_devices);
+ 		return (EBUSY);
+ 	}
