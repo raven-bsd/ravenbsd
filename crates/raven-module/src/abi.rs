@@ -221,6 +221,8 @@ pub struct ModuleApiV1 {
         string: bool,
         fault: *mut u64,
     ) -> c_int,
+    /// Read an aligned word confined to the current thread's kernel stack.
+    pub kernel_stack_word: unsafe extern "C" fn(address: usize, value: *mut u64) -> c_int,
 }
 
 /// A process token borrowed from the caller and its numeric identifier.

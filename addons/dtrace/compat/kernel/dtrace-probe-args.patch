@@ -1,0 +1,23 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+The ERROR pseudo-probe has a sixth scalar argument supplied by the
+architecture shim in FreeBSD. Carry it in the current probe CPU's scoped
+state so it is available without reading an implicit compiler stack slot.
+
+--- dtrace.c
++++ dtrace.c
+@@ -3366,6 +3366,13 @@
+ 			dtrace_provider_t *pv;
+ 			uint64_t val;
+ 
++			if (ndx == 5 && mstate->dtms_probe->dtpr_id == dtrace_probeid_error)
++				return (cpu_core[curcpu].cpuc_dtrace_error_value);
++			if (ndx > INT_MAX) {
++				DTRACE_CPUFLAG_SET(CPU_DTRACE_ILLOP);
++				return (0);
++			}
++
+ 			pv = mstate->dtms_probe->dtpr_provider;
+ 			if (pv->dtpv_pops.dtps_getargval != NULL)
+ 				val = pv->dtpv_pops.dtps_getargval(pv->dtpv_arg,

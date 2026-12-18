@@ -235,7 +235,17 @@ unsafe fn finish_with_registers(fini: ModuleFini) -> i32 {
         user.rsp = 0x4000f0;
         user.rip = 0x404040;
     }
-    let probe = register_fixture(0x200);
+    let stack = [0x4321u64, 0x1234];
+    let mut probe = register_fixture(0x200);
+    #[cfg(target_arch = "aarch64")]
+    {
+        probe.sp = stack.as_ptr().wrapping_add(1) as u64;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        probe.rsp = stack.as_ptr() as u64;
+        probe.rdi = 0x211;
+    }
     let result = with_user_frame(&mut user, |return_frame| {
         *return_frame = probe;
         with_frame(FrameBank::User, &probe, || {
@@ -250,6 +260,7 @@ unsafe fn finish_with_registers(fini: ModuleFini) -> i32 {
         assert_register(true, Ok(0x100));
         result
     });
+    core::hint::black_box(&stack);
     assert_register(true, Err(Errno::ENOENT));
     result
 }

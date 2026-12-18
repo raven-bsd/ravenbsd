@@ -219,6 +219,16 @@ raven_dtrace_kernel_stack(uintptr_t frame, size_t skip, uintptr_t *pcs, size_t c
 	return kernel_api->kernel_stack(frame, skip, pcs, capacity);
 }
 
+int
+raven_dtrace_kernel_stack_word(uintptr_t address, uint64_t *value)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, kernel_stack_word) +
+	    sizeof(kernel_api->kernel_stack_word) || kernel_api->kernel_stack_word == NULL)
+		return ENOTSUP;
+	return kernel_api->kernel_stack_word(address, value);
+}
+
 uintptr_t
 dtrace_interrupt_disable(void)
 {

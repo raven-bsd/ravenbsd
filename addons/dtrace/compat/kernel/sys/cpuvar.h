@@ -17,6 +17,7 @@ typedef struct cpu_core {
 	_Alignas(CPU_CACHE_COHERENCE_SIZE) uint16_t cpuc_dtrace_flags;
 	uint16_t cpuc_dtrace_depth;
 	uintptr_t cpuc_dtrace_illval;
+	uintptr_t cpuc_dtrace_error_value;
 } cpu_core_t;
 
 typedef struct {

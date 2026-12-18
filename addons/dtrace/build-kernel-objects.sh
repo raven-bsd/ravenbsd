@@ -50,6 +50,7 @@ for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cde
 done
 compile "$compat/registers.c" "$@" -I"$driver/$regisa" -idirafter "$libc"
 compile "$compat/user_stack.c" "$@" -I"$driver/$regisa" -idirafter "$libc"
+compile "$compat/probe_args.c" "$@" -I"$driver/$regisa" -idirafter "$libc"
 cp "$here/freebsd/stand/libsa/printf.c" "$staged/"
 patch -s --batch -F 0 -d "$staged" -p0 < "$compat/printf.patch"
 compile "$staged/printf.c" "$@" -D_KERNEL -I"$donor" -idirafter "$libc"
@@ -92,6 +93,7 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-signals.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-helper-owner.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-helper-lifecycle.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-probe-args.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
         -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE -DEARLY_AP_STARTUP \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \

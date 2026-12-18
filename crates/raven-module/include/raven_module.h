@@ -213,6 +213,8 @@ struct raven_module_api_v1 {
 	 * a prefix copied; *fault receives the offending user address. */
 	int (*probe_usercopy)(uint64_t user, uint8_t *kernel, size_t length,
 	    bool write, bool string, uint64_t *fault);
+	/* Read an aligned word confined to the current thread's kernel stack. */
+	int (*kernel_stack_word)(uintptr_t address, uint64_t *value);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

@@ -59,6 +59,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include <sys/smp.h>
 #include "engine_lifecycle.h"
 #include "kernel_stack.h"
+#include "probe_args.h"
 #include "probe_usercopy.h"
 #include "user_stack.h"
 #include "preload.h"
@@ -243,6 +244,54 @@ check_dif_registers(void)
 #endif
 	ok = ok && raven_dtrace_dif_register(true, out_of_range) == 0 &&
 	    cpu->cpuc_dtrace_flags == CPU_DTRACE_ILLOP;
+	raven_dtrace_cpu_fini();
+	return ok;
+}
+
+/* The fixture links the probe argument adapter without the engine entry. */
+uint32_t dtrace_probeid_error = 1234;
+static int error_probe_seen;
+
+void
+dtrace_probe(uint32_t id, uintptr_t state, uintptr_t epid, uintptr_t which,
+    uintptr_t fault, uintptr_t offset)
+{
+	uintptr_t cookie;
+	if (!raven_dtrace_probe_enter(id == dtrace_probeid_error, &cookie))
+		return;
+	error_probe_seen = state == 0x1122 && epid == 0x3344 && which == 9 &&
+	    fault == 2 && offset == (uintptr_t)-1 &&
+	    cpu_core[curcpu].cpuc_dtrace_error_value == 0x7890;
+	raven_dtrace_probe_exit(cookie);
+}
+
+static int
+check_probe_arguments(void)
+{
+	if (raven_dtrace_cpu_init(kernel) != 0)
+		return 0;
+	uintptr_t cookie;
+	if (!raven_dtrace_probe_enter(false, &cookie)) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
+	cpu_core_t *cpu = &cpu_core[curcpu];
+#if defined(__aarch64__)
+	int ok = dtrace_getarg(0, 0) == 0x200 && dtrace_getarg(8, 0) == 0x1234;
+#else
+	int ok = dtrace_getarg(0, 0) == 0x211 && dtrace_getarg(6, 0) == 0x1234;
+#endif
+	ok = ok && cpu->cpuc_dtrace_flags == 0;
+	ok = ok && dtrace_getarg(-1, 0) == 0 &&
+	    cpu->cpuc_dtrace_flags == CPU_DTRACE_ILLOP;
+	cpu->cpuc_dtrace_flags = 0;
+	ok = ok && dtrace_getarg(INT32_MAX, 0) == 0 &&
+	    cpu->cpuc_dtrace_flags == CPU_DTRACE_BADADDR;
+	cpu->cpuc_dtrace_error_value = 0x1234;
+	dtrace_probe_error((struct dtrace_state *)0x1122, 0x3344, 9, 2, -1, 0x7890);
+	ok = ok && error_probe_seen && cpu->cpuc_dtrace_error_value == 0x1234 &&
+	    cpu->cpuc_dtrace_depth == 1;
+	raven_dtrace_probe_exit(cookie);
 	raven_dtrace_cpu_fini();
 	return ok;
 }
@@ -1062,6 +1111,8 @@ raven_module_fini(void)
 		return 39;
 	if (!check_dif_registers())
 		return 33;
+	if (!check_probe_arguments())
+		return 40;
 	if (!check_dif_kernel_stack())
 		return 37;
 	if (!check_dif_vtime())
