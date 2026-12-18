@@ -52,6 +52,17 @@ pub struct ModuleCredentials {
     pub sgid: u32,
 }
 
+/// Identity of the running thread and its process, with no retained pointers.
+#[repr(C)]
+pub struct ModuleThreadIds {
+    /// Process ID (zero for the kernel process).
+    pub pid: u64,
+    /// Parent process ID.
+    pub ppid: u64,
+    /// Stable thread ID reported by THREAD_SELF.
+    pub tid: u64,
+}
+
 /// Read-only API table passed to the module's entry point.
 #[repr(C)]
 pub struct ModuleApiV1 {
@@ -140,6 +151,8 @@ pub struct ModuleApiV1 {
         unsafe extern "C" fn(cpu: c_int, action: Option<ModuleCpuFn>, arg: *mut c_void) -> c_int,
     /// Take a nonblocking owner snapshot of a live module mutex.
     pub mutex_owner: unsafe extern "C" fn(mutex: *const c_void, owner: *mut *const c_void) -> c_int,
+    /// Take a nonblocking snapshot of the calling context's numeric identities.
+    pub current_thread_ids: unsafe extern "C" fn(out: *mut ModuleThreadIds) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

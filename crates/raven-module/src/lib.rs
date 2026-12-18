@@ -20,7 +20,7 @@ mod link;
 mod trust;
 pub use abi::{
     ABI_V1, ModuleApiV1, ModuleCalloutFn, ModuleCpuFn, ModuleCredentials, ModuleFini,
-    ModuleIdentity, ModuleInit, ModuleLoadedFn, ModuleTaskFn, ModuleUnloadTryFn,
+    ModuleIdentity, ModuleInit, ModuleLoadedFn, ModuleTaskFn, ModuleThreadIds, ModuleUnloadTryFn,
 };
 pub use entry::{EntryError, EntryPoints};
 pub use link::{LinkError, Mapping, Mappings};

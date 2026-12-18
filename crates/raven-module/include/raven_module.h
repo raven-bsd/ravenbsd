@@ -51,6 +51,10 @@ struct raven_module_credentials {
 	uint32_t gid, egid, sgid;
 };
 
+struct raven_module_thread_ids {
+	uint64_t pid, ppid, tid;
+};
+
 /* ABI v1 resolves memcpy, memmove, memset, and memcmp for freestanding code.
  * Current kernels also resolve memchr, strcmp, strcpy, strlcat, strlen,
  * strncmp, and strncpy. These routines operate on module-owned buffers;
@@ -133,6 +137,9 @@ struct raven_module_api_v1 {
 	 * On success, owner is NULL or a thread identity, not an owned reference.
 	 * On error, the output is unchanged. */
 	int (*mutex_owner)(const struct raven_module_mutex *, const void **owner);
+	/* Copy the current PID, parent PID, and THREAD_SELF ID. Does not wait
+	 * for the scheduler or process. On error the output is unchanged. */
+	int (*current_thread_ids)(struct raven_module_thread_ids *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

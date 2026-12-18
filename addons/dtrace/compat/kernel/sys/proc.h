@@ -10,4 +10,7 @@ typedef struct proc proc_t;
 typedef struct thread kthread_t;
 struct trapframe;
 
+struct raven_module_thread_ids;
+int raven_dtrace_thread_ids(struct raven_module_thread_ids *);
+
 #endif

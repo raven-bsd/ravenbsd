@@ -5,6 +5,7 @@
 #include <raven_module.h>
 #include <sys/cred.h>
 #include <sys/kmem.h>
+#include <sys/proc.h>
 
 static const struct raven_module_api_v1 *kernel_api;
 
@@ -48,6 +49,16 @@ raven_dtrace_cred_current(cred_t *out)
 		.cr_svgid = ids.sgid,
 	};
 	return out;
+}
+
+int
+raven_dtrace_thread_ids(struct raven_module_thread_ids *out)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, current_thread_ids) +
+	    sizeof(kernel_api->current_thread_ids))
+		return ENOTSUP;
+	return kernel_api->current_thread_ids(out);
 }
 
 cred_t *

@@ -12,8 +12,8 @@ use raven_elf::Machine;
 use raven_initfs::Initfs;
 use raven_module::{
     ABI_V1, AllowedModule, EntryError, Image, Layout, LayoutError, LinkError, Mapping, Mappings,
-    ModuleApiV1, ModuleCredentials, ModuleFini, ModuleInit, ModuleTrust, Permission, TrustError,
-    TrustedKey, VerifiedModule,
+    ModuleApiV1, ModuleCredentials, ModuleFini, ModuleInit, ModuleThreadIds, ModuleTrust,
+    Permission, TrustError, TrustedKey, VerifiedModule,
 };
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_usercopy::UserSlice;
@@ -66,6 +66,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     online_cpus: cpu::online_cpus,
     cpu_call: super::rendezvous::call,
     mutex_owner: cpu::mutex_owner,
+    current_thread_ids,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
@@ -110,6 +111,31 @@ pub(super) unsafe extern "C" fn current_credentials(out: *mut ModuleCredentials)
             0
         }
         Err(error) => c_int::from(error.0),
+    }
+}
+
+unsafe extern "C" fn current_thread_ids(out: *mut ModuleThreadIds) -> c_int {
+    if out.is_null() {
+        return c_int::from(Errno::EINVAL.0);
+    }
+    let Some(result) = crate::sched::with_current_thread_nosleep(|thread| {
+        let process = &thread.process;
+        let ids = process.ids.try_lock().ok_or(Errno::EAGAIN)?;
+        Ok(ModuleThreadIds {
+            pid: process.id,
+            ppid: ids.ppid,
+            tid: u64::from(thread.tid),
+        })
+    }) else {
+        return c_int::from(Errno::ESRCH.0);
+    };
+    match result {
+        Ok(snapshot) => {
+            // SAFETY: the module supplies writable, aligned storage for one snapshot.
+            unsafe { out.write(snapshot) };
+            0
+        }
+        Err(Errno(error)) => c_int::from(error),
     }
 }
 

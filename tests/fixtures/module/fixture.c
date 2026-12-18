@@ -53,6 +53,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include <sys/kernel.h>
 #include <sys/kmem.h>
 #include <sys/lock.h>
+#include <sys/proc.h>
 #include <sys/smp.h>
 #include "engine_lifecycle.h"
 #include <sys/modctl.h>
@@ -557,6 +558,14 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	cred_t *cred = CRED();
 	if (!raven_dtrace_cred_is_root(cred) || raven_dtrace_cred_is_root(NULL))
 		return 18;
+	struct raven_module_thread_ids thread_ids;
+	struct raven_module_thread_ids repeated;
+	if (api->current_thread_ids(NULL) != EINVAL ||
+	    raven_dtrace_thread_ids(&thread_ids) != 0 ||
+	    api->current_thread_ids(&repeated) != 0 ||
+	    thread_ids.pid != 0 || thread_ids.ppid != 0 || thread_ids.tid == 0 ||
+	    __builtin_memcmp(&thread_ids, &repeated, sizeof (thread_ids)) != 0)
+		return 28;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

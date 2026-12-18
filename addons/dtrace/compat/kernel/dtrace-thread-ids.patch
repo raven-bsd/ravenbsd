@@ -1,0 +1,80 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Read native numeric identifiers in DIF and probe records without using
+FreeBSD process pointers. A contended snapshot cannot produce a record.
+
+--- dtrace.c
++++ dtrace.c
+@@ -3334,6 +3334,28 @@
+ 	return (ret);
+ }
+ 
++#ifndef illumos
++static uint64_t
++dtrace_thread_id(uint64_t variable)
++{
++	struct raven_module_thread_ids ids;
++
++	if (raven_dtrace_thread_ids(&ids) != 0) {
++		DTRACE_CPUFLAG_SET(CPU_DTRACE_DROP);
++		return (0);
++	}
++
++	switch (variable) {
++	case DIF_VAR_PID:
++		return (ids.pid);
++	case DIF_VAR_PPID:
++		return (ids.ppid);
++	default:
++		return (ids.tid);
++	}
++}
++#endif
++
+ /*
+  * This function implements the DIF emulator's variable lookups.  The emulator
+  * passes a reserved variable identifier and optional built-in array index.
+@@ -3585,7 +3607,7 @@
+ 		 */
+ 		return ((uint64_t)curthread->t_procp->p_pidp->pid_id);
+ #else
+-		return ((uint64_t)curproc->p_pid);
++		return (dtrace_thread_id(DIF_VAR_PID));
+ #endif
+ 
+ 	case DIF_VAR_PPID:
+@@ -3607,10 +3629,7 @@
+ 		 */
+ 		return ((uint64_t)curthread->t_procp->p_ppid);
+ #else
+-		if (curproc->p_pid == proc0.p_pid)
+-			return (curproc->p_pid);
+-		else
+-			return (curproc->p_pptr->p_pid);
++		return (dtrace_thread_id(DIF_VAR_PPID));
+ #endif
+ 
+ 	case DIF_VAR_TID:
+@@ -3620,9 +3639,10 @@
+ 		 */
+ 		if (DTRACE_ANCHORED(mstate->dtms_probe) && CPU_ON_INTR(CPU))
+ 			return (0);
++		return ((uint64_t)curthread->t_tid);
++#else
++		return (dtrace_thread_id(DIF_VAR_TID));
+ #endif
+-
+-		return ((uint64_t)curthread->t_tid);
+ 
+ 	case DIF_VAR_EXECARGS: {
+ 		struct pargs *p_args = curthread->td_proc->p_args;
+@@ -7812,7 +7832,7 @@
+ #ifdef illumos
+ 				    valoffs, (uint64_t)pid->pid_id);
+ #else
+-				    valoffs, (uint64_t) curproc->p_pid);
++				    valoffs, dtrace_thread_id(DIF_VAR_PID));
+ #endif
+ 				DTRACE_STORE(uint64_t, tomax,
+ 				    valoffs + sizeof (uint64_t), val);

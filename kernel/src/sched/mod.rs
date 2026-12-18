@@ -681,13 +681,27 @@ fn lookup_current_thread_slow() -> Option<Arc<Thread>> {
 /// switching away while `f` runs, and the per-CPU slot's `current` field keeps the same thread
 /// alive until that switch. Callers that need an owning reference use [`current_thread`].
 pub fn with_current_thread<R>(f: impl FnOnce(&Thread) -> R) -> Option<R> {
+    with_current_thread_inner(f, true)
+}
+
+/// Read the published current thread without falling back to the CPU-slot lock.
+#[cfg(feature = "boot-modules")]
+pub(crate) fn with_current_thread_nosleep<R>(f: impl FnOnce(&Thread) -> R) -> Option<R> {
+    with_current_thread_inner(f, false)
+}
+
+fn with_current_thread_inner<R>(f: impl FnOnce(&Thread) -> R, allow_fallback: bool) -> Option<R> {
     if !INITIALIZED.load(Ordering::Acquire) {
         return None;
     }
     let _guard = sync::critical();
     let pointer = published_current_thread(this_cpu());
     if pointer == 0 {
-        return lookup_current_thread_slow().map(|thread| f(&thread));
+        return if allow_fallback {
+            lookup_current_thread_slow().map(|thread| f(&thread))
+        } else {
+            None
+        };
     }
     s920_note_fast();
     // SAFETY: while this CPU holds the scheduler critical section it cannot switch away, and
