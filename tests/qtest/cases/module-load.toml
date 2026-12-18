@@ -5,6 +5,7 @@ name = "module-load"
 arch = "x86_64"
 profile = "base"
 timeout_secs = 60
+qemu_extra = ["-rtc", "base=2025-01-02T03:04:05"]
 boot_cmdline = "console=ttyS0 test-exit=1 selftest=module-load boot-module=fixture"
 expect_exit = "success"
 pre = ["sh tests/fixtures/module/build.sh x86_64"]

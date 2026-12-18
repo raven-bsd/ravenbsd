@@ -642,15 +642,27 @@ pub fn uptime() -> (u64, u32) {
 /// Returns zero when the platform has no usable RTC, which keeps `CLOCK_REALTIME` at zero rather
 /// than blocking boot. The RTC transcript is printed once, on the first call.
 pub fn boot_realtime_ns() -> u64 {
+    ensure_realtime();
+    BOOT_REALTIME_NS.load(Ordering::Acquire)
+}
+
+fn ensure_realtime() {
     if !REALTIME_READ.load(Ordering::Acquire) {
         read_rtc_once();
     }
-    BOOT_REALTIME_NS.load(Ordering::Acquire)
 }
 
 /// Wall-clock nanoseconds since the Unix epoch (`boot_realtime_ns()` plus monotonic elapsed).
 pub fn realtime_ns() -> u64 {
-    boot_realtime_ns().saturating_add(now_ns())
+    ensure_realtime();
+    realtime_ns_cached()
+}
+
+/// Read the published wall-clock offset without initializing or accessing the RTC.
+pub(crate) fn realtime_ns_cached() -> u64 {
+    BOOT_REALTIME_NS
+        .load(Ordering::Acquire)
+        .saturating_add(now_ns())
 }
 
 /// Set the wall clock to `ns` (the `CLOCK_SET` syscall).

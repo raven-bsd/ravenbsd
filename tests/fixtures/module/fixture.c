@@ -87,6 +87,11 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	}
 	if (elapsed < 100000)
 		return 8;
+	/* Both qtests start QEMU's RTC at 2025-01-02 03:04:05 UTC. */
+	uint64_t realtime = api->realtime_ns();
+	if (realtime < UINT64_C(1735787045000000000) ||
+	    realtime >= UINT64_C(1735787105000000000))
+		return 12;
 	if (initialized != 0x726176656e || uninitialized != 0)
 		return 2;
 	if (!check_dtrace_rand())

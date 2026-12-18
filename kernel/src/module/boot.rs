@@ -34,6 +34,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     allocate,
     release,
     monotonic_ns,
+    realtime_ns,
 };
 
 unsafe extern "C" {
@@ -58,6 +59,10 @@ fn resolve_runtime_symbol_v1(symbol: &str) -> Option<u64> {
 
 extern "C" fn monotonic_ns() -> u64 {
     crate::time::now_ns()
+}
+
+extern "C" fn realtime_ns() -> u64 {
+    crate::time::realtime_ns_cached()
 }
 
 extern "C" fn allocate(size: usize, alignment: usize) -> *mut c_void {
@@ -356,6 +361,9 @@ impl BootModule {
                 ),
             )
         };
+        // A probe may read the cached clock with interrupts masked. Prime the
+        // offset in boot context so the callback never maps devices or logs.
+        crate::time::boot_realtime_ns();
         // SAFETY: both the API and executable mapping remain live through the call.
         let status = unsafe { init(&API) };
         if status != 0 {

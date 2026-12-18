@@ -5,6 +5,7 @@ name = "module-load-aarch64"
 arch = "aarch64"
 profile = "base"
 timeout_secs = 90
+qemu_extra = ["-rtc", "base=2025-01-02T03:04:05"]
 boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=module-load boot-module=fixture"
 expect_exit = "success"
 pre = ["sh tests/fixtures/module/build.sh aarch64"]

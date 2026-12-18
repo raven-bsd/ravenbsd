@@ -21,6 +21,8 @@ pub struct ModuleApiV1 {
     pub release: unsafe extern "C" fn(address: *mut c_void, size: usize, alignment: usize),
     /// Nanoseconds on Raven's monotonic clock.
     pub monotonic_ns: extern "C" fn() -> u64,
+    /// Nanoseconds since the Unix epoch, using the kernel's cached clock.
+    pub realtime_ns: extern "C" fn() -> u64,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.
