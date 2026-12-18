@@ -5,7 +5,7 @@
 // history, CPU meters, viewport process sorting and the compact display panels.
 // The Raven collector and terminal capability fallback are local to this addon.
 
-use crate::model::{Process, Snapshot};
+use crate::model::{Process, Snapshot, rates};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -28,6 +28,8 @@ pub(crate) enum Sort {
     Memory,
     Pid,
     Name,
+    Network,
+    Io,
 }
 
 pub(crate) struct View {
@@ -37,9 +39,13 @@ pub(crate) struct View {
     pub(crate) filter: String,
     pub(crate) filtering: bool,
     pub(crate) detail: bool,
+    pub(crate) trace: Option<crate::trace::TraceSummary>,
+    pub(crate) show_trace: bool,
     snapshot: Snapshot,
     cpu_history: BTreeMap<String, VecDeque<f32>>,
     process_cpu: BTreeMap<(u32, u64), f32>,
+    process_net: BTreeMap<(u32, u64), (f64, f64)>,
+    process_io: BTreeMap<(u32, u64), (f64, f64)>,
     net_rates: BTreeMap<String, (f64, f64)>,
 }
 
@@ -52,9 +58,13 @@ impl View {
             filter: String::new(),
             filtering: false,
             detail: false,
+            trace: None,
+            show_trace: false,
             snapshot: Snapshot::default(),
             cpu_history: BTreeMap::new(),
             process_cpu: BTreeMap::new(),
+            process_net: BTreeMap::new(),
+            process_io: BTreeMap::new(),
             net_rates: BTreeMap::new(),
         }
     }
@@ -96,21 +106,32 @@ impl View {
         self.net_rates = snapshot
             .net
             .iter()
-            .filter_map(|(name, &(rx, tx))| {
-                let &(old_rx, old_tx) = self.snapshot.net.get(name)?;
-                let seconds = elapsed.as_secs_f64();
-                if seconds == 0.0 {
-                    return None;
-                }
+            .filter_map(|(name, &now)| {
                 Some((
                     name.clone(),
-                    (
-                        rx.checked_sub(old_rx)? as f64 / seconds,
-                        tx.checked_sub(old_tx)? as f64 / seconds,
-                    ),
+                    rates(now, *self.snapshot.net.get(name)?, elapsed)?,
                 ))
             })
             .collect();
+        self.process_net.clear();
+        self.process_io.clear();
+        for process in &snapshot.processes {
+            let Some(current) = &process.io else { continue };
+            let Some(previous) = old_processes
+                .get(&process.key())
+                .and_then(|old| old.io.as_ref())
+            else {
+                continue;
+            };
+            if let Some(rate) = rates(current.logical, previous.logical, elapsed) {
+                self.process_io.insert(process.key(), rate);
+            }
+            if let Some((now, before)) = current.network.zip(previous.network)
+                && let Some(rate) = rates(now, before, elapsed)
+            {
+                self.process_net.insert(process.key(), rate);
+            }
+        }
         self.snapshot = snapshot;
         self.select_delta(0);
     }
@@ -137,6 +158,8 @@ impl View {
                 Sort::Memory => b.resident_pages.cmp(&a.resident_pages),
                 Sort::Pid => a.pid.cmp(&b.pid),
                 Sort::Name => a.command.cmp(&b.command),
+                Sort::Network => compare_rates(&self.process_net, a, b),
+                Sort::Io => compare_rates(&self.process_io, a, b),
             };
             order.then_with(|| a.pid.cmp(&b.pid))
         });
@@ -201,8 +224,12 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
             )
         },
     );
-    let mut resource_lines = vec![Line::raw(mem)];
-    for (name, (rx, tx)) in view.net_rates.iter().take(2) {
+    let disk = view.snapshot.root_disk.map_or_else(
+        || "Disk /  n/a".to_owned(),
+        |(size, used)| format!("Disk /  {} / {}", bytes(used), bytes(size)),
+    );
+    let mut resource_lines = vec![Line::raw(mem), Line::raw(disk)];
+    for (name, (rx, tx)) in view.net_rates.iter().take(1) {
         resource_lines.push(Line::raw(format!(
             "{} RX {}/s TX {}/s",
             clean(name, view.ascii),
@@ -219,14 +246,39 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
     );
 
     let rows = view.rows();
-    if view.detail
+    if view.show_trace
+        && let Some(trace) = &view.trace
+    {
+        let lines = trace.rows.iter().map(|row| {
+            Line::raw(format!(
+                "{:>7}  {:#04x}  {:>5}  {:>5}  {:>9.2}  {:>9.2}",
+                row.pid,
+                row.syscall,
+                row.completed,
+                row.errors,
+                row.total_ns as f64 / row.completed as f64 / 1000.0,
+                row.max_ns as f64 / 1000.0,
+            ))
+        });
+        let lines: Vec<_> = std::iter::once(Line::raw(
+            "    PID  CALL  COUNT  ERROR     AVG us     MAX us",
+        ))
+        .chain(lines)
+        .take(usize::from(tasks.height.saturating_sub(2)))
+        .collect();
+        let title = format!("Recorded DTrace ({:?})", trace.health);
+        frame.render_widget(
+            Paragraph::new(lines).block(panel(&title, view.ascii)),
+            tasks,
+        );
+    } else if view.detail
         && let Some(process) = rows.iter().find(|row| Some(row.key()) == view.selected)
     {
         let state = format!(
             "PID {}  PPID {}  {}  threads {}",
             process.pid, process.parent, process.state, process.threads
         );
-        let lines = vec![
+        let mut lines = vec![
             Line::raw(clean(&process.command, view.ascii)),
             Line::raw(state),
             Line::raw(format!(
@@ -239,13 +291,55 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
                 process.minor_faults, process.major_faults
             )),
         ];
+        if let Some(io) = &process.io {
+            lines.push(Line::raw(format!(
+                "Logical I/O: read {} / written {}",
+                bytes(io.logical.0),
+                bytes(io.logical.1)
+            )));
+            if let Some((rx, tx)) = io.network {
+                lines.push(Line::raw(format!(
+                    "Socket payload: received {} / sent {}",
+                    bytes(rx),
+                    bytes(tx)
+                )));
+            }
+        }
         frame.render_widget(
             Paragraph::new(lines).block(panel("Process details", view.ascii)),
             tasks,
         );
     } else {
         let selected = rows.iter().position(|row| Some(row.key()) == view.selected);
+        let rate_table = match view.sort {
+            Sort::Network => Some((
+                &view.process_net,
+                "RX/s",
+                "TX/s",
+                "TCP/UDP payload by process",
+            )),
+            Sort::Io => Some((
+                &view.process_io,
+                "READ/s",
+                "WRITE/s",
+                "Logical I/O by process",
+            )),
+            _ => None,
+        };
         let rows = rows.into_iter().map(|row| {
+            if let Some((rates, ..)) = rate_table {
+                let (read, write) = rates.get(&row.key()).map_or_else(
+                    || ("--".to_owned(), "--".to_owned()),
+                    |&(read, write)| (bytes(read as u64), bytes(write as u64)),
+                );
+                return Row::new([
+                    Cell::from(row.pid.to_string()),
+                    Cell::from(row.state.to_string()),
+                    Cell::from(read),
+                    Cell::from(write),
+                    Cell::from(clean(&row.command, view.ascii)),
+                ]);
+            }
             let cpu = view
                 .process_cpu
                 .get(&row.key())
@@ -258,22 +352,26 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
                 Cell::from(clean(&row.command, view.ascii)),
             ])
         });
+        let (first, second, title, first_width) = rate_table.map_or(
+            ("%CPU", "RSS", "Processes", 7),
+            |(_, first, second, title)| (first, second, title, 10),
+        );
         let table = Table::new(
             rows,
             [
                 Constraint::Length(7),
                 Constraint::Length(2),
-                Constraint::Length(7),
+                Constraint::Length(first_width),
                 Constraint::Length(10),
                 Constraint::Min(4),
             ],
         )
         .header(
-            Row::new(["PID", "S", "%CPU", "RSS", "COMMAND"])
+            Row::new(["PID", "S", first, second, "COMMAND"])
                 .style(Style::default().fg(Color::Cyan)),
         )
         .row_highlight_style(Style::default().bg(Color::DarkGray).fg(Color::White))
-        .block(panel("Processes", view.ascii));
+        .block(panel(title, view.ascii));
         frame.render_stateful_widget(
             table,
             tasks,
@@ -286,9 +384,19 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
             clean(&view.filter, view.ascii)
         )
     } else {
-        "q quit   / filter   c CPU   m memory   p PID   n name   Enter details".to_owned()
+        if view.trace.is_some() {
+            "q quit  / filter  c CPU  m RAM  x net  i I/O  t trace  Enter details".to_owned()
+        } else {
+            "q quit  / filter  c CPU  m RAM  x network  i I/O  p PID  n name  Enter details"
+                .to_owned()
+        }
     };
     frame.render_widget(Paragraph::new(hints), footer);
+}
+
+fn compare_rates(rates: &BTreeMap<(u32, u64), (f64, f64)>, a: &Process, b: &Process) -> Ordering {
+    let total = |process: &Process| rates.get(&process.key()).map(|&(read, write)| read + write);
+    total(b).partial_cmp(&total(a)).unwrap_or(Ordering::Equal)
 }
 
 fn cpu_panel(frame: &mut Frame<'_>, area: Rect, view: &View) {

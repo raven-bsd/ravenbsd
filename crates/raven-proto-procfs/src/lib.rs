@@ -24,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 
-use raven_abi::observe::{CpuStats, PROC_HZ, ProcessStats, SystemStats};
+use raven_abi::observe::{CpuStats, IoStats, PROC_HZ, ProcessStats, SystemStats};
 use raven_proto_fs::{DT_DIR, DT_REG, DirEntry, DirEntryHeader, ProtoError};
 
 /// Identity words the kernel writes for `PROC_PID_INFO` with a 41-word buffer.
@@ -41,6 +41,10 @@ pub const COMM_LEN: usize = 15;
 
 /// Inode reserved for `/proc/meminfo`.
 pub const MEMINFO_INO: u64 = SELF_INO - 1;
+/// Inode for `/proc/net`.
+pub const NET_INO: u64 = SELF_INO - 5;
+/// Inode for `/proc/net/dev`.
+pub const NET_DEV_INO: u64 = SELF_INO - 6;
 
 /// System-wide procfs records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +81,8 @@ pub enum Kind {
     Stat,
     /// `/proc/<pid>/status`.
     Status,
+    /// `/proc/<pid>/io`.
+    Io,
 }
 
 /// One parsed request path, relative to the `/proc` mount root.
@@ -86,6 +92,10 @@ pub enum Request {
     Root,
     /// One system-wide metrics file.
     System(SystemFile),
+    /// `/proc/net`.
+    Net,
+    /// `/proc/net/dev`.
+    NetDev,
     /// `/proc/self` as a directory.
     SelfDir,
     /// `/proc/self/stat` or `/proc/self/status`.
@@ -114,6 +124,13 @@ pub fn parse(path: &str) -> Option<Request> {
     if parts.next().is_some() {
         return None;
     }
+    if first == "net" {
+        return match second {
+            None => Some(Request::Net),
+            Some("dev") => Some(Request::NetDev),
+            _ => None,
+        };
+    }
     if second.is_none()
         && let Some((kind, _)) = SYSTEM_FILES.iter().find(|(_, name)| *name == first)
     {
@@ -132,11 +149,11 @@ pub fn parse(path: &str) -> Option<Request> {
                 Some(Request::PidDir(pid?))
             }
         }
-        Some("stat") | Some("status") => {
-            let kind = if second == Some("stat") {
-                Kind::Stat
-            } else {
-                Kind::Status
+        Some("stat" | "status" | "io") => {
+            let kind = match second {
+                Some("stat") => Kind::Stat,
+                Some("status") => Kind::Status,
+                _ => Kind::Io,
             };
             if self_dir {
                 Some(Request::SelfFile(kind))
@@ -430,6 +447,76 @@ pub fn loadavg_text(stats: &SystemStats) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Render logical I/O and network application payload. Disk-block bytes are not inferred.
+#[must_use]
+pub fn io_text(stats: &IoStats) -> Vec<u8> {
+    alloc::format!(
+        "rchar: {}\nwchar: {}\nsyscr: {}\nsyscw: {}\nnet_rx_bytes: {}\nnet_tx_bytes: {}\n",
+        stats.read_bytes,
+        stats.write_bytes,
+        stats.read_calls,
+        stats.write_calls,
+        stats.net_rx_bytes,
+        stats.net_tx_bytes,
+    )
+    .into_bytes()
+}
+
+/// Interface frame counters provided by netd.
+pub struct InterfaceStats {
+    /// Interface name.
+    pub name: String,
+    /// Received frame bytes.
+    pub rx_bytes: u64,
+    /// Received frames.
+    pub rx_packets: u64,
+    /// Receive errors.
+    pub rx_errors: u64,
+    /// Receive drops.
+    pub rx_drops: u64,
+    /// Transmitted frame bytes.
+    pub tx_bytes: u64,
+    /// Transmitted frames.
+    pub tx_packets: u64,
+    /// Transmit errors.
+    pub tx_errors: u64,
+    /// Transmit drops.
+    pub tx_drops: u64,
+}
+
+/// Render network interface frame counters using the Linux device-table positions.
+#[must_use]
+pub fn net_dev_text(interfaces: &[InterfaceStats]) -> Vec<u8> {
+    let mut out = String::from(
+        "Inter-|   Receive                                                |  Transmit\n\
+         face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n",
+    );
+    for row in interfaces {
+        let _ = writeln!(
+            out,
+            "{:>6}: {} {} {} {} 0 0 0 0 {} {} {} {} 0 0 0 0",
+            row.name,
+            row.rx_bytes,
+            row.rx_packets,
+            row.rx_errors,
+            row.rx_drops,
+            row.tx_bytes,
+            row.tx_packets,
+            row.tx_errors,
+            row.tx_drops,
+        );
+    }
+    out.into_bytes()
+}
+
+/// Packed directory listing for `/proc/net`.
+#[must_use]
+pub fn net_directory() -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = append_entry(&mut out, NET_DEV_INO, DT_REG, b"dev");
+    out
+}
+
 fn narrow(word: u64) -> u32 {
     u32::try_from(word).unwrap_or(u32::MAX)
 }
@@ -503,6 +590,7 @@ pub fn root_directory(pids: &[u32]) -> Vec<u8> {
     for (kind, name) in SYSTEM_FILES {
         let _ = append_entry(&mut out, kind.inode(), DT_REG, name.as_bytes());
     }
+    let _ = append_entry(&mut out, NET_INO, DT_DIR, b"net");
     for pid in pids {
         let mut name = [0u8; 10];
         let text = write_pid(&mut name, *pid);
@@ -515,14 +603,20 @@ pub fn root_directory(pids: &[u32]) -> Vec<u8> {
 #[must_use]
 pub fn pid_directory(ino: u64) -> Vec<u8> {
     let mut out = Vec::new();
-    let _ = append_entry(&mut out, ino.wrapping_mul(2), DT_REG, b"stat");
-    let _ = append_entry(
-        &mut out,
-        ino.wrapping_mul(2).wrapping_add(1),
-        DT_REG,
-        b"status",
-    );
+    for (kind, name) in [
+        (Kind::Stat, b"stat".as_slice()),
+        (Kind::Status, b"status"),
+        (Kind::Io, b"io"),
+    ] {
+        let _ = append_entry(&mut out, pid_file_inode(ino as u32, kind), DT_REG, name);
+    }
     out
+}
+
+/// A process-file inode disjoint from PID-directory and global-file inodes.
+#[must_use]
+pub const fn pid_file_inode(pid: u32, kind: Kind) -> u64 {
+    (1 << 32) + pid as u64 * 4 + kind as u64
 }
 
 /// Inode number reserved for the `self` entry.

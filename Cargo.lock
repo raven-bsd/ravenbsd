@@ -1003,6 +1003,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-proto-fs",
+ "raven-proto-net",
  "raven-proto-procfs",
  "raven-rt",
  "raven-scheme",

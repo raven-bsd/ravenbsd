@@ -512,6 +512,48 @@ mod program {
                 .map_err(HandlerError::Errno)
         }
 
+        fn read_with(
+            &mut self,
+            file: u64,
+            offset: u64,
+            buffer: &mut [u8],
+            ctx: &Ctx,
+        ) -> HandlerResult<usize> {
+            let count = self.read(file, offset, buffer)?;
+            let _ = raven_rt::observe::net_account(ctx.request, count, 0);
+            Ok(count)
+        }
+
+        fn write_with(
+            &mut self,
+            file: u64,
+            offset: u64,
+            buffer: &[u8],
+            ctx: &Ctx,
+        ) -> HandlerResult<usize> {
+            let count = self.write(file, offset, buffer)?;
+            let _ = raven_rt::observe::net_account(ctx.request, 0, count);
+            Ok(count)
+        }
+
+        fn call_with(
+            &mut self,
+            file: u64,
+            request: &[u8],
+            response: &mut [u8],
+            ctx: &Ctx,
+        ) -> HandlerResult<CallReply> {
+            let reply = self.call_attach(file, request, response)?;
+            // Interface-control messages have their own codec and do not transfer app payload.
+            if self.netd.socket_interface(file).is_some()
+                && let Some(data) = response.get(..reply.written)
+                && let Some((rx, tx)) = netd::account::typed_payload(request, data)
+            {
+                let _ = raven_rt::observe::net_account(ctx.request, rx, tx);
+            }
+            Ok(reply)
+        }
+
         fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
             if let Ok(SocketRequest::Call(Call::Accept)) = SocketRequest::decode(request) {
                 self.rearm.insert(file);

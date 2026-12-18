@@ -26,7 +26,8 @@ mod program {
     use raven_abi::types::Handle;
     use raven_abi::types::creation;
     use raven_proto_fs::{OpenFlags, Stat};
-    use raven_proto_procfs::{PID_INFO_WORDS, PidInfo, creation_context_pid};
+    use raven_proto_net::{IfaceRequest, IfaceResponse};
+    use raven_proto_procfs::{InterfaceStats, PID_INFO_WORDS, PidInfo, creation_context_pid};
     use raven_rt::entry;
     use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, Opened, Server};
 
@@ -88,6 +89,62 @@ mod program {
         fn cpu_stats(&self) -> Result<Vec<raven_abi::observe::CpuStats>, Errno> {
             raven_rt::observe::cpus()
         }
+
+        fn io_stats(&self, pid: u32) -> Result<raven_abi::observe::IoStats, Errno> {
+            raven_rt::observe::io(pid)
+        }
+
+        fn interfaces(&self) -> Result<Vec<InterfaceStats>, Errno> {
+            let client = raven_scheme::Client::new();
+            let control = client.open("net:", 3)?;
+            let result = read_interfaces(&client, control);
+            let _ = client.close(control);
+            result
+        }
+    }
+
+    fn read_interfaces(
+        client: &raven_scheme::Client,
+        control: Handle,
+    ) -> Result<Vec<InterfaceStats>, Errno> {
+        let mut request = [0; 64];
+        let mut response = [0; 4096];
+        let len = IfaceRequest::List
+            .encode(&mut request)
+            .map_err(|_| Errno::EPROTO)?;
+        let read = client.call(control, &request[..len], &mut response)?;
+        let interfaces =
+            IfaceResponse::decode_interface_list(response.get(..read).ok_or(Errno::EPROTO)?)
+                .map_err(|_| Errno::EPROTO)?;
+        let mut counters = Vec::new();
+        for interface in interfaces {
+            let len = (IfaceRequest::Counters {
+                name: interface.name,
+            })
+            .encode(&mut request)
+            .map_err(|_| Errno::EPROTO)?;
+            let read = client.call(control, &request[..len], &mut response)?;
+            let reply = IfaceResponse::decode(response.get(..read).ok_or(Errno::EPROTO)?)
+                .map_err(|_| Errno::EPROTO)?;
+            let stats = match reply {
+                IfaceResponse::Counters(stats) => stats,
+                IfaceResponse::Err(Errno::EOPNOTSUPP | Errno::ENODEV) => continue,
+                IfaceResponse::Err(error) => return Err(error),
+                _ => return Err(Errno::EPROTO),
+            };
+            counters.push(InterfaceStats {
+                name: alloc::string::String::from(interface.name.as_str()),
+                rx_bytes: stats.rx_bytes,
+                rx_packets: stats.rx_packets,
+                rx_errors: stats.rx_errors,
+                rx_drops: stats.rx_drops,
+                tx_bytes: stats.tx_bytes,
+                tx_packets: stats.tx_packets,
+                tx_errors: stats.tx_errors,
+                tx_drops: stats.tx_drops,
+            });
+        }
+        Ok(counters)
     }
 
     struct ProcHandler {

@@ -85,6 +85,34 @@ impl Kernel for FakeKernel {
             },
         ])
     }
+
+    fn io_stats(&self, pid: u32) -> Result<raven_abi::observe::IoStats, Errno> {
+        if !self.pids.contains_key(&pid) {
+            return Err(Errno::ESRCH);
+        }
+        Ok(raven_abi::observe::IoStats {
+            read_bytes: 4096,
+            write_bytes: 32,
+            read_calls: 2,
+            write_calls: 1,
+            net_rx_bytes: 19,
+            net_tx_bytes: 11,
+        })
+    }
+
+    fn interfaces(&self) -> Result<Vec<model::InterfaceStats>, Errno> {
+        Ok(vec![model::InterfaceStats {
+            name: "eth0".into(),
+            rx_bytes: 4096,
+            rx_packets: 13,
+            rx_errors: 1,
+            rx_drops: 2,
+            tx_bytes: 2048,
+            tx_packets: 8,
+            tx_errors: 0,
+            tx_drops: 3,
+        }])
+    }
 }
 
 fn info(pid: u32, command: &[u8]) -> PidInfo {
@@ -136,10 +164,24 @@ fn root_lists_self_then_live_pids() {
             b"stat".to_vec(),
             b"uptime".to_vec(),
             b"loadavg".to_vec(),
+            b"net".to_vec(),
             b"1".to_vec(),
             b"42".to_vec()
         ]
     );
+}
+
+#[test]
+fn net_directory_exposes_interface_bytes_separately_from_process_payload() {
+    let mut server = server(42);
+    let net = server.open("/net", OpenFlags::READ, Handle(9)).unwrap();
+    assert_eq!(names(&read_all(&mut server, net)), vec![b"dev".to_vec()]);
+    let file = server.open("/net/dev", OpenFlags::READ, Handle(9)).unwrap();
+    let bytes = read_all(&mut server, file);
+    let text = core::str::from_utf8(&bytes).unwrap();
+    let fields: Vec<_> = text.lines().last().unwrap().split_whitespace().collect();
+    assert_eq!(fields[..6], ["eth0:", "4096", "13", "1", "2", "0"]);
+    assert_eq!(fields[9..13], ["2048", "8", "0", "3"]);
 }
 
 #[test]
@@ -214,7 +256,10 @@ fn pid_directory_lists_stat_and_status() {
         .open("/42", OpenFlags::READ, Handle(1))
         .expect("open");
     let packed = read_all(&mut server, file);
-    assert_eq!(names(&packed), vec![b"stat".to_vec(), b"status".to_vec()]);
+    assert_eq!(
+        names(&packed),
+        vec![b"stat".to_vec(), b"status".to_vec(), b"io".to_vec()]
+    );
 }
 
 #[test]
@@ -245,7 +290,17 @@ fn self_resolves_to_the_request_client_pid() {
         .expect("open");
     assert_eq!(
         names(&read_all(&mut server, dir)),
-        vec![b"stat".to_vec(), b"status".to_vec()]
+        vec![b"stat".to_vec(), b"status".to_vec(), b"io".to_vec()]
+    );
+}
+
+#[test]
+fn io_uses_the_callers_pid_and_keeps_network_and_logical_io_distinct() {
+    let mut server = server(42);
+    let file = server.open("/self/io", OpenFlags::READ, Handle(9)).unwrap();
+    assert_eq!(
+        read_all(&mut server, file),
+        b"rchar: 4096\nwchar: 32\nsyscr: 2\nsyscw: 1\nnet_rx_bytes: 19\nnet_tx_bytes: 11\n"
     );
 }
 
@@ -299,7 +354,10 @@ fn fstat_reports_directory_and_read_only_file_modes() {
     let stat = server.fstat(file).expect("fstat");
     assert_eq!(stat.mode & 0o7777, 0o444);
     assert_eq!(stat.mode & S_IFREG, S_IFREG);
-    assert_eq!(stat.size, b"42 (brush)\n".len() as u64);
+    assert_eq!(
+        stat.size, 0,
+        "synthetic stat files have no persistent length"
+    );
 }
 
 #[test]
@@ -338,11 +396,7 @@ fn lstat_of_the_stat_file_is_a_regular_file() {
     match reply {
         CallResponse::Stat { status: 0, stat } => {
             assert_eq!(stat.mode & S_IFREG, S_IFREG);
-            assert_eq!(
-                stat.size,
-                b"Name:\tbrush\nTgid:\t42\nPid:\t42\nPPid:\t1\nUid:\t0\t0\nGid:\t0\t0\n".len()
-                    as u64
-            );
+            assert_eq!(stat.size, 0);
         }
         other => panic!("unexpected reply {other:?}"),
     }

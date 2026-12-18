@@ -17,7 +17,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
-use raven_abi::observe::{CpuStats, ProcessStats, SystemStats};
+use raven_abi::observe::{CpuStats, IoStats, ProcessStats, SystemStats};
 use raven_abi::types::Handle;
 use raven_proto_fs::{Call, CallRequest, CallResponse, OpenFlags, S_IFDIR, S_IFREG, Stat};
 use raven_proto_procfs::{self as model, Kind, PidInfo, Request, SystemFile};
@@ -43,6 +43,10 @@ pub trait Kernel {
     fn system_stats(&self) -> Result<SystemStats, Errno>;
     /// Timer-sampled CPU usage.
     fn cpu_stats(&self) -> Result<Vec<CpuStats>, Errno>;
+    /// Logical I/O and application network payload counters.
+    fn io_stats(&self, pid: u32) -> Result<IoStats, Errno>;
+    /// Read network interface frame counters.
+    fn interfaces(&self) -> Result<Vec<model::InterfaceStats>, Errno>;
 }
 
 /// One open `/proc` object.
@@ -62,6 +66,8 @@ enum Node {
     Root,
     /// System-wide metrics.
     System(SystemFile),
+    Net,
+    NetDev,
     /// `/proc/<pid>`.
     Dir(u32),
     /// `/proc/<pid>/stat` or `/proc/<pid>/status`.
@@ -265,6 +271,8 @@ impl<K: Kernel> ProcFs<K> {
         let node = match parsed {
             Request::Root => Node::Root,
             Request::System(kind) => Node::System(kind),
+            Request::Net => Node::Net,
+            Request::NetDev => Node::NetDev,
             Request::PidDir(pid) => Node::Dir(pid),
             Request::PidFile(pid, kind) => Node::File(pid, kind),
             Request::SelfDir => Node::Dir(self.kernel.request_pid(request)?),
@@ -275,7 +283,7 @@ impl<K: Kernel> ProcFs<K> {
 
     fn require(&self, node: Node) -> Result<(), Errno> {
         match node {
-            Node::Root | Node::System(_) => Ok(()),
+            Node::Root | Node::System(_) | Node::Net | Node::NetDev => Ok(()),
             Node::Dir(pid) | Node::File(pid, _) => self.pid(pid).map(|_| ()),
         }
     }
@@ -304,6 +312,18 @@ impl<K: Kernel> ProcFs<K> {
                 nlink: 1,
                 ..Stat::default()
             }),
+            Node::Net => Ok(Stat {
+                ino: model::NET_INO,
+                mode: S_IFDIR | 0o555,
+                nlink: 2,
+                ..Stat::default()
+            }),
+            Node::NetDev => Ok(Stat {
+                ino: model::NET_DEV_INO,
+                mode: S_IFREG | 0o444,
+                nlink: 1,
+                ..Stat::default()
+            }),
             Node::Dir(pid) => {
                 let info = self.pid(pid)?;
                 Ok(Stat {
@@ -317,15 +337,13 @@ impl<K: Kernel> ProcFs<K> {
             }
             Node::File(pid, kind) => {
                 let info = self.pid(pid)?;
-                let size = self.pid_text(info, kind)?.len();
                 Ok(Stat {
-                    ino: u64::from(pid) * 2 + file_ino(kind),
-                    size: size as u64,
+                    ino: model::pid_file_inode(pid, kind),
                     mode: S_IFREG | 0o444,
                     nlink: 1,
                     uid: info.uid,
                     gid: info.gid,
-                    ..Stat::default()
+                    ..Stat::default() // Generated files are sampled at read, not during lookup.
                 })
             }
         }
@@ -334,6 +352,8 @@ impl<K: Kernel> ProcFs<K> {
     fn render(&self, node: Node) -> Result<Vec<u8>, Errno> {
         match node {
             Node::Root => Ok(model::root_directory(&self.kernel.pids()?)),
+            Node::Net => Ok(model::net_directory()),
+            Node::NetDev => Ok(model::net_dev_text(&self.kernel.interfaces()?)),
             Node::System(kind) => {
                 let stats = self.kernel.system_stats()?;
                 Ok(match kind {
@@ -352,6 +372,19 @@ impl<K: Kernel> ProcFs<K> {
     }
 
     fn pid_text(&self, info: PidInfo, kind: Kind) -> Result<Vec<u8>, Errno> {
+        if kind == Kind::Io {
+            return self
+                .kernel
+                .io_stats(info.pid)
+                .map(|stats| model::io_text(&stats))
+                .map_err(|error| {
+                    if error == Errno::ESRCH {
+                        Errno::ENOENT
+                    } else {
+                        error
+                    }
+                });
+        }
         match (kind, self.kernel.process_stats(info.pid)) {
             (Kind::Stat, Ok(stats)) => Ok(info.stat_with_usage(&stats)),
             (Kind::Status, Ok(stats)) => Ok(info.status_with_usage(&stats)),
@@ -359,14 +392,8 @@ impl<K: Kernel> ProcFs<K> {
             (Kind::Status, Err(Errno::ENOSYS)) => Ok(info.status_text()),
             (_, Err(Errno::ESRCH)) => Err(Errno::ENOENT),
             (_, Err(error)) => Err(error),
+            (Kind::Io, Ok(_)) => unreachable!(),
         }
-    }
-}
-
-const fn file_ino(kind: Kind) -> u64 {
-    match kind {
-        Kind::Stat => 1,
-        Kind::Status => 2,
     }
 }
 

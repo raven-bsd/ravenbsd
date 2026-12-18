@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 mod model;
+mod trace;
 mod ui;
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -22,24 +23,35 @@ mod tests;
 fn main() -> io::Result<()> {
     let mut ascii = cfg!(target_os = "ravenbsd");
     let mut once = false;
-    for arg in std::env::args().skip(1) {
+    let mut trace_log = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--ascii" => ascii = true,
             "--unicode" => ascii = false,
             "--once" => once = true,
+            "--trace-log" => {
+                let path = args.next().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "--trace-log needs a file")
+                })?;
+                trace_log = Some(path);
+            }
             "-h" | "--help" => {
-                println!("Usage: rtop [--ascii | --unicode] [--once]");
+                println!("Usage: rtop [--ascii | --unicode] [--once] [--trace-log FILE]");
                 return Ok(());
             }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "expected --ascii, --unicode or --once",
+                    "expected --ascii, --unicode, --once or --trace-log",
                 ));
             }
         }
     }
     let mut view = View::new(ascii);
+    if let Some(path) = trace_log {
+        view.trace = Some(trace::load(Path::new(&path))?);
+    }
     if once {
         let snapshot = model::snapshot(Path::new("/proc"))?;
         let count = snapshot.processes.len();
@@ -83,6 +95,11 @@ fn main() -> io::Result<()> {
                         KeyCode::Char('m') => view.sort = Sort::Memory,
                         KeyCode::Char('p') => view.sort = Sort::Pid,
                         KeyCode::Char('n') => view.sort = Sort::Name,
+                        KeyCode::Char('x') => view.sort = Sort::Network,
+                        KeyCode::Char('i') => view.sort = Sort::Io,
+                        KeyCode::Char('t') if view.trace.is_some() => {
+                            view.show_trace = !view.show_trace
+                        }
                         KeyCode::Enter => view.detail = !view.detail,
                         KeyCode::Down => view.select_delta(1),
                         KeyCode::Up => view.select_delta(-1),

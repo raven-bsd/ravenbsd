@@ -54,6 +54,48 @@ pub(crate) struct Process {
     pub(crate) threads: u32,
     pub(crate) minor_faults: u64,
     pub(crate) major_faults: u64,
+    pub(crate) io: Option<Io>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Io {
+    pub(crate) logical: (u64, u64),
+    pub(crate) network: Option<(u64, u64)>,
+}
+
+impl Io {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let fields: BTreeMap<_, _> = text
+            .lines()
+            .filter_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                Some((key, value.trim().parse::<u64>().ok()?))
+            })
+            .collect();
+        let network = fields
+            .get("net_rx_bytes")
+            .copied()
+            .zip(fields.get("net_tx_bytes").copied());
+        Some(Self {
+            logical: (*fields.get("rchar")?, *fields.get("wchar")?),
+            network,
+        })
+    }
+}
+
+pub(crate) fn rates(
+    current: (u64, u64),
+    previous: (u64, u64),
+    elapsed: Duration,
+) -> Option<(f64, f64)> {
+    let seconds = elapsed.as_secs_f64();
+    if seconds == 0.0 {
+        return None;
+    }
+    Some((
+        current.0.checked_sub(previous.0)? as f64 / seconds,
+        current.1.checked_sub(previous.1)? as f64 / seconds,
+    ))
 }
 
 impl Process {
@@ -80,6 +122,7 @@ impl Process {
             threads: cols.get(17)?.parse().ok()?,
             minor_faults: cols.get(7)?.parse().ok()?,
             major_faults: cols.get(9)?.parse().ok()?,
+            io: None,
         })
     }
 
@@ -105,6 +148,24 @@ pub(crate) struct Snapshot {
     pub(crate) load: Option<[f32; 3]>,
     pub(crate) uptime: Option<u64>,
     pub(crate) net: BTreeMap<String, (u64, u64)>,
+    pub(crate) root_disk: Option<(u64, u64)>,
+}
+
+fn root_capacity() -> Option<(u64, u64)> {
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `/` is NUL terminated; libc fills the writable record on success.
+    let status = unsafe { libc::statvfs(c"/".as_ptr(), info.as_mut_ptr()) };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned success.
+    let info = unsafe { info.assume_init() };
+    let block_size = info.f_frsize as u64;
+    let used_blocks = info.f_blocks.saturating_sub(info.f_bfree);
+    Some((
+        (info.f_blocks as u64).checked_mul(block_size)?,
+        (used_blocks as u64).checked_mul(block_size)?,
+    ))
 }
 
 pub(crate) fn snapshot(root: &Path) -> io::Result<Snapshot> {
@@ -120,7 +181,10 @@ pub(crate) fn snapshot(root: &Path) -> io::Result<Snapshot> {
         let Ok(line) = fs::read_to_string(item.path().join("stat")) else {
             continue;
         };
-        if let Some(process) = Process::parse(&line).filter(|row| row.pid == pid) {
+        if let Some(mut process) = Process::parse(&line).filter(|row| row.pid == pid) {
+            process.io = fs::read_to_string(item.path().join("io"))
+                .ok()
+                .and_then(|text| Io::parse(&text));
             processes.push(process);
         }
     }
@@ -187,5 +251,6 @@ pub(crate) fn snapshot(root: &Path) -> io::Result<Snapshot> {
         load,
         uptime,
         net,
+        root_disk: root_capacity(),
     })
 }

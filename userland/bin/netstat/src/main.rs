@@ -18,7 +18,7 @@ mod program {
 
     use raven_abi::types::Handle;
     use raven_netstat::{Options, state_text, transport_text};
-    use raven_proto_net::{IfName, IfaceRequest, IfaceResponse};
+    use raven_proto_net::{IfaceRequest, IfaceResponse};
     use raven_rt::entry;
     use raven_scheme::Client;
 
@@ -88,19 +88,10 @@ mod program {
 
     fn counters(client: &Client, control: Handle) -> Result<(), String> {
         let response = request(client, control, IfaceRequest::List)?;
-        let count = count(&response)?;
-        let mut offset = 8usize;
-        for _ in 0..count {
-            let length = iface_len(&response, offset)?;
-            let record = response
-                .get(offset..offset + length)
-                .ok_or("short interface record")?;
-            let decoded = IfaceResponse::decode(record)
-                .map_err(|_| String::from("interface record decode failed"))?;
-            let IfaceResponse::Iface(info) = decoded else {
-                return Err(String::from("unexpected interface record"));
-            };
-            let name = IfName::new(info.name.as_str()).ok_or("invalid interface name")?;
+        let interfaces = IfaceResponse::decode_interface_list(&response)
+            .map_err(|_| String::from("interface list decode failed"))?;
+        for info in interfaces {
+            let name = info.name;
             let response = request(client, control, IfaceRequest::Counters { name })?;
             match IfaceResponse::decode(&response) {
                 Ok(IfaceResponse::Counters(values)) => print_counters(info.name.as_str(), &values),
@@ -111,12 +102,6 @@ mod program {
                 ),
                 _ => return Err(String::from("unexpected counter response")),
             }
-            offset = offset
-                .checked_add(length)
-                .ok_or("interface offset overflow")?;
-        }
-        if offset != response.len() {
-            return Err(String::from("trailing interface response bytes"));
         }
         Ok(())
     }
@@ -140,13 +125,6 @@ mod program {
             IfaceResponse::Count { count } => Ok(count),
             _ => Err(String::from("list did not return a count")),
         }
-    }
-
-    fn iface_len(response: &[u8], offset: usize) -> Result<usize, String> {
-        let name_len = usize::from(*response.get(offset + 6).ok_or("short interface name")?);
-        21usize
-            .checked_add(name_len)
-            .ok_or_else(|| String::from("interface length overflow"))
     }
 
     fn socket_entry_len(response: &[u8], offset: usize) -> Result<usize, String> {

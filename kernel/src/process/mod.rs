@@ -944,6 +944,10 @@ pub fn command_from_argv(argv: &[alloc::vec::Vec<u8>], path: &[u8]) -> String {
 /// compile-time bound below pins that stack frame. The counters are updated from fault and
 /// scheduler paths on every CPU, so each field is atomic.
 pub struct UsageCounters {
+    /// Completed logical I/O (read bytes, write bytes, successful read/write calls).
+    pub io: [AtomicU64; 4],
+    /// TCP/UDP application payload bytes delivered and accepted by netd.
+    pub net: [AtomicU64; 2],
     /// Minor (no I/O) page faults (`l_ru.ru_minflt`).
     pub minflt: AtomicU64,
     /// Major (I/O) page faults (`l_ru.ru_majflt`).
@@ -966,6 +970,8 @@ impl UsageCounters {
     /// Zeroed counters for a new process.
     pub const fn new() -> Self {
         Self {
+            io: [const { AtomicU64::new(0) }; 4],
+            net: [const { AtomicU64::new(0) }; 2],
             minflt: AtomicU64::new(0),
             majflt: AtomicU64::new(0),
             nvcsw: AtomicU64::new(0),

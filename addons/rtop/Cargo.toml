@@ -12,8 +12,13 @@ path = "src/main.rs"
 
 [dependencies]
 crossterm = "0.29"
+libc = "0.2"
 ratatui = "0.30.2"
 ratatui-glamour = "=0.9.0"
+raven-dtrace-user = { path = "../../crates/raven-dtrace-user" }
+
+[dev-dependencies]
+raven-dtrace-core = { path = "../../crates/raven-dtrace-core" }
 
 [patch.crates-io]
 libc = { path = "../../toolchain/vendor/libc" }

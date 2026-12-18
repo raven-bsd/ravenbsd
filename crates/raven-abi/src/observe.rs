@@ -13,6 +13,10 @@ pub const PROCESS_V1: usize = 1;
 pub const SYSTEM_V1: usize = 2;
 /// Read per-CPU [`CpuStats`] records, starting at CPU index `key`.
 pub const CPU_V1: usize = 3;
+/// Read a process's [`IoStats`] for the PID in `key`.
+pub const IO_V1: usize = 4;
+/// `observe(NET_ACCOUNT, request, rx, tx)`: netd-only successful payload accounting.
+pub const NET_ACCOUNT: usize = 5;
 /// Maximum PID records in one call.
 pub const PID_BATCH: usize = 128;
 /// Maximum CPU records returned by a single observation.
@@ -96,6 +100,25 @@ pub struct CpuStats {
     pub idle_ns: u64,
 }
 
+/// Logical I/O counters, distinct from disk-block or interface-byte counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct IoStats {
+    /// Bytes returned by successful read operations.
+    pub read_bytes: u64,
+    /// Bytes accepted by successful write operations.
+    pub write_bytes: u64,
+    /// Successful read operations.
+    pub read_calls: u64,
+    /// Successful write operations.
+    pub write_calls: u64,
+    /// TCP/UDP application payload received through netd.
+    pub net_rx_bytes: u64,
+    /// TCP/UDP application payload accepted by netd.
+    pub net_tx_bytes: u64,
+}
+
 const _: () = assert!(core::mem::size_of::<ProcessStats>() == 17 * 8);
 const _: () = assert!(core::mem::size_of::<SystemStats>() == 10 * 8);
 const _: () = assert!(core::mem::size_of::<CpuStats>() == 4 * 8);
+const _: () = assert!(core::mem::size_of::<IoStats>() == 6 * 8);

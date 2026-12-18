@@ -13,6 +13,7 @@
 
 extern crate alloc;
 
+pub mod account;
 mod filter;
 mod loopback;
 mod netd;

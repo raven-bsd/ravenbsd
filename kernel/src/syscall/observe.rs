@@ -8,8 +8,8 @@ use core::sync::atomic::Ordering;
 
 use raven_abi::errno::Errno;
 use raven_abi::observe::{
-    CPU_BATCH, CPU_V1, CpuStats, PID_BATCH, PID_LIST, PROCESS_V1, ProcessStats, SYSTEM_V1,
-    SystemStats,
+    CPU_BATCH, CPU_V1, CpuStats, IO_V1, IoStats, NET_ACCOUNT, PID_BATCH, PID_LIST, PROCESS_V1,
+    ProcessStats, SYSTEM_V1, SystemStats,
 };
 use raven_usercopy::UserSlice;
 
@@ -130,6 +130,78 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
             }
             Ok(count)
         }
+        IO_V1 if frame.r10 == 1 => {
+            let target = process::lookup_pid(frame.rsi)
+                .filter(|p| p.id != 0)
+                .ok_or(Errno::ESRCH)?;
+            let [read_bytes, write_bytes, read_calls, write_calls] =
+                core::array::from_fn(|i| target.usage.io[i].load(Ordering::Relaxed));
+            let [net_rx_bytes, net_tx_bytes] =
+                core::array::from_fn(|i| target.usage.net[i].load(Ordering::Relaxed));
+            let stats = IoStats {
+                read_bytes,
+                write_bytes,
+                read_calls,
+                write_calls,
+                net_rx_bytes,
+                net_tx_bytes,
+            };
+            // SAFETY: IoStats is an initialized repr(C) record with no padding.
+            let bytes = unsafe {
+                core::slice::from_raw_parts(
+                    core::ptr::from_ref(&stats).cast(),
+                    size_of::<IoStats>(),
+                )
+            };
+            copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, bytes)?;
+            Ok(1)
+        }
+        NET_ACCOUNT => account_net(frame),
         _ => Err(Errno::EINVAL),
     }
+}
+
+/// The request capability identifies the actual caller, even on a passed or inherited socket.
+/// Only the live `net` provider may report transfers, and only on a request it is serving.
+fn account_net(frame: &SyscallFrame) -> Result<usize, Errno> {
+    use crate::ipc::protocol::Opcode;
+    use crate::process::handle::Object;
+    use raven_abi::types::{Handle, Rights};
+
+    let server = process::current().ok_or(Errno::ESRCH)?;
+    let handle = Handle(u32::try_from(frame.rsi).map_err(|_| Errno::EBADF)?);
+    let object = server.handles.lock().get(handle, Rights::WRITE).cloned()?;
+    let Object::SchemeRequest(request) = object else {
+        return Err(Errno::EBADF);
+    };
+    let provider = crate::ipc::registry::provider(&server, "net")?;
+    if request.server.id != server.id
+        || !request
+            .file
+            .as_ref()
+            .is_some_and(|file| file.provider == provider)
+    {
+        return Err(Errno::EPERM);
+    }
+    if request.done.load(Ordering::Acquire) || request.cancelled.load(Ordering::Acquire) {
+        return Err(Errno::ESRCH);
+    }
+    let (rx, tx) = (frame.rdx, frame.r10);
+    let packet = request.packet.lock();
+    let valid = match request.opcode {
+        Opcode::Read => rx != 0 && tx == 0 && rx <= packet.buffer_len,
+        Opcode::Write => rx == 0 && tx != 0 && tx <= packet.buffer_len,
+        Opcode::Call => match (rx, tx) {
+            (0, tx) => tx != 0 && tx <= packet.buffer_len,
+            (rx, 0) => rx <= packet.response_len,
+            _ => false,
+        },
+        _ => false,
+    };
+    if !valid {
+        return Err(Errno::EINVAL);
+    }
+    request.client.usage.net[0].fetch_add(rx, Ordering::Relaxed);
+    request.client.usage.net[1].fetch_add(tx, Ordering::Relaxed);
+    Ok(0)
 }

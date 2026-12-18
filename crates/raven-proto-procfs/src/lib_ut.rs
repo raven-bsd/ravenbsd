@@ -147,6 +147,7 @@ fn root_directory_starts_with_self_then_live_pids() {
             b"stat".to_vec(),
             b"uptime".to_vec(),
             b"loadavg".to_vec(),
+            b"net".to_vec(),
             b"1".to_vec(),
             b"42".to_vec()
         ]
@@ -159,7 +160,10 @@ fn pid_directory_lists_stat_and_status() {
     let names: Vec<Vec<u8>> = DirEntryIter::new(&packed)
         .map(|entry| entry.expect("valid entry").name.to_vec())
         .collect();
-    assert_eq!(names, vec![b"stat".to_vec(), b"status".to_vec()]);
+    assert_eq!(
+        names,
+        vec![b"stat".to_vec(), b"status".to_vec(), b"io".to_vec()]
+    );
 }
 
 #[test]

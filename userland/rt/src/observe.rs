@@ -6,8 +6,8 @@
 use crate::alloc_crate::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_abi::observe::{
-    CPU_BATCH, CPU_V1, CpuStats, OBSERVE, PID_BATCH, PID_LIST, PROCESS_V1, ProcessStats, SYSTEM_V1,
-    SystemStats,
+    CPU_BATCH, CPU_V1, CpuStats, IO_V1, IoStats, NET_ACCOUNT, OBSERVE, PID_BATCH, PID_LIST,
+    PROCESS_V1, ProcessStats, SYSTEM_V1, SystemStats,
 };
 
 /// Enumerate the kernel PID registry using bounded pages.
@@ -84,4 +84,31 @@ pub fn cpus() -> Result<Vec<CpuStats>, Errno> {
         unsafe { crate::sys::syscall4(OBSERVE, CPU_V1, 0, rows.as_mut_ptr() as usize, rows.len()) };
     let count = Errno::from_ret(raw)?;
     Ok(rows.get(..count).ok_or(Errno::EPROTO)?.to_vec())
+}
+
+/// Read logical I/O counters for one process.
+pub fn io(pid: u32) -> Result<IoStats, Errno> {
+    let mut stats = IoStats::default();
+    // SAFETY: stats is a live writable record with the IO_V1 layout.
+    let raw = unsafe {
+        crate::sys::syscall4(
+            OBSERVE,
+            IO_V1,
+            pid as usize,
+            core::ptr::from_mut(&mut stats) as usize,
+            1,
+        )
+    };
+    Errno::from_ret(raw)?;
+    Ok(stats)
+}
+
+/// Record payload transferred by this server on a live TCP/UDP request.
+pub fn net_account(request: raven_abi::types::Handle, rx: usize, tx: usize) -> Result<(), Errno> {
+    if rx == 0 && tx == 0 {
+        return Ok(());
+    }
+    // SAFETY: by-value scalars; the kernel validates request ownership and bounds.
+    let raw = unsafe { crate::sys::syscall4(OBSERVE, NET_ACCOUNT, request.0 as usize, rx, tx) };
+    Errno::from_ret(raw).map(|_| ())
 }

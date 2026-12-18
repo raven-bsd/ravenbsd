@@ -6,6 +6,105 @@ use ratatui::{Terminal, backend::TestBackend};
 use std::time::Duration;
 
 #[test]
+fn trace_metrics_only_pair_matching_complete_syscalls_and_keep_loss_visible() {
+    use raven_dtrace_core::capture::CaptureRecord;
+    use raven_dtrace_user::capture_report::{Capture, Health};
+
+    let rows = vec![
+        CaptureRecord {
+            kind: 1,
+            pid: 7,
+            tid: 4,
+            id: 20,
+            op: 0x62,
+            ns: 100,
+            ..CaptureRecord::EMPTY
+        },
+        CaptureRecord {
+            kind: 2,
+            pid: 99,
+            tid: 4,
+            id: 20,
+            op: 0x62,
+            ns: 120,
+            ..CaptureRecord::EMPTY
+        },
+        CaptureRecord {
+            kind: 2,
+            pid: 7,
+            tid: 4,
+            id: 20,
+            op: 0x62,
+            ns: 150,
+            status: 5,
+            ..CaptureRecord::EMPTY
+        },
+        CaptureRecord {
+            kind: 1,
+            pid: 7,
+            tid: 4,
+            id: 21,
+            op: 0x62,
+            ns: 200,
+            ..CaptureRecord::EMPTY
+        },
+    ];
+    let capture = Capture {
+        begin: None,
+        end: None,
+        records: rows,
+        health: Health::Lossy,
+        sequence_holes: Some(1),
+        accounted_holes: Some(1),
+        missing_in_transcript: Some(0),
+        clipped: 0,
+        malformed_lines: 0,
+    };
+    let result = super::trace::summary(capture);
+    assert_eq!(result.health, Health::Lossy);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].pid, 7);
+    assert_eq!(result.rows[0].completed, 1);
+    assert_eq!(result.rows[0].errors, 1);
+    assert_eq!(result.rows[0].max_ns, 50);
+}
+
+#[test]
+fn ranks_network_by_the_process_that_transferred_payload() {
+    let mut snapshot = Snapshot::default();
+    let mut client =
+        Process::parse("42 (client) S 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 90 8192 2").unwrap();
+    let mut netd =
+        Process::parse("5 (netd) S 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 90 8192 2").unwrap();
+    client.io =
+        super::model::Io::parse("rchar: 100\nwchar: 25\nnet_rx_bytes: 0\nnet_tx_bytes: 5\n");
+    netd.io = super::model::Io::parse("rchar: 300\nwchar: 200\nnet_rx_bytes: 0\nnet_tx_bytes: 0\n");
+    snapshot.processes = vec![client.clone(), netd.clone()];
+    let mut view = View::new(true);
+    view.apply(snapshot, Duration::ZERO);
+
+    client.io =
+        super::model::Io::parse("rchar: 400\nwchar: 125\nnet_rx_bytes: 128\nnet_tx_bytes: 69\n");
+    netd.io = super::model::Io::parse("rchar: 700\nwchar: 700\nnet_rx_bytes: 0\nnet_tx_bytes: 0\n");
+    let mut snapshot = Snapshot::default();
+    snapshot.processes = vec![client, netd];
+    view.apply(snapshot, Duration::from_secs(2));
+    view.sort = super::ui::Sort::Network;
+    let mut terminal = Terminal::new(TestBackend::new(108, 30)).unwrap();
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    let rendered: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(rendered.find("client").unwrap() < rendered.find("netd").unwrap());
+    assert!(rendered.contains("64.0 B"));
+    assert!(rendered.contains("32.0 B"));
+}
+
+#[test]
 fn parses_parentheses_and_uses_start_time_to_reject_pid_reuse() {
     let old =
         Process::parse("8193 (job ) (helper) R 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 90 8192 2")
@@ -35,6 +134,7 @@ fn renders_a_compact_ascii_monitor_without_missing_numbers_as_zero() {
     let mut view = View::new(true);
     let mut snapshot = Snapshot::default();
     snapshot.memory = Some((128 * 1024 * 1024, 64 * 1024 * 1024));
+    snapshot.root_disk = Some((1024 * 1024 * 1024, 512 * 1024 * 1024));
     snapshot.processes.push(
         Process::parse("42 (worker) S 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 90 8192 2").unwrap(),
     );
@@ -46,5 +146,6 @@ fn renders_a_compact_ascii_monitor_without_missing_numbers_as_zero() {
     let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("worker"));
     assert!(rendered.contains("64.0"));
+    assert!(rendered.contains("512.0 MiB / 1.0 GiB"));
     assert!(rendered.contains("n/a"));
 }

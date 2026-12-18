@@ -127,7 +127,7 @@ pub(crate) fn verify_load_plan(path: &Path, arch: Arch) -> Result<()> {
     const USER_END: u64 = 0x0000_7FFF_FFFF_F000;
     const PAGE: u64 = 4096;
     let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read brush artifact {}", path.display()))?;
+        .with_context(|| format!("cannot read user artifact {}", path.display()))?;
     let elf = Elf::parse(&bytes, machine_for(arch), 0..USER_END)
         .map_err(|error| anyhow::anyhow!("{}: ELF parse failed: {error:?}", path.display()))?;
     let plan = plan_load(&elf, PAGE, LoadMode::Copy)

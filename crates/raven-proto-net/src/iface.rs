@@ -860,6 +860,31 @@ pub enum IfaceResponse {
 }
 
 impl IfaceResponse {
+    /// Decode the count plus interface records returned by `IfaceRequest::List`.
+    pub fn decode_interface_list(buffer: &[u8]) -> Result<alloc::vec::Vec<IfaceInfo>, DecodeError> {
+        let Self::Count { count } = Self::decode(buffer.get(..8).ok_or_else(DecodeError::length)?)?
+        else {
+            return Err(DecodeError::tag());
+        };
+        let mut reader = Reader::new(buffer.get(8..).ok_or_else(DecodeError::length)?);
+        let mut interfaces = alloc::vec::Vec::new();
+        for _ in 0..count {
+            if reader.get_u16().map_err(DecodeError::from)? != PROTOCOL_VERSION {
+                return Err(DecodeError::version());
+            }
+            if reader.get_u16().map_err(DecodeError::from)? != 0
+                || reader.get_u16().map_err(DecodeError::from)? != TAG_IFACE
+            {
+                return Err(DecodeError::malformed());
+            }
+            interfaces.push(IfaceInfo::read(&mut reader)?);
+        }
+        if !reader.is_empty() {
+            return Err(DecodeError::trailing());
+        }
+        Ok(interfaces)
+    }
+
     /// Build an error response.
     pub const fn error(errno: Errno) -> Self {
         Self::Err(errno)
