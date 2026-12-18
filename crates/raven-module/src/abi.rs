@@ -8,6 +8,9 @@ use core::ffi::{c_int, c_void};
 /// Version understood by the kernel loader.
 pub const ABI_V1: u32 = 1;
 
+/// Deferred callback run in kernel thread context.
+pub type ModuleCalloutFn = unsafe extern "C" fn(argument: *mut c_void);
+
 /// Snapshot of the current process's real, effective and saved IDs.
 #[repr(C)]
 pub struct ModuleCredentials {
@@ -66,6 +69,21 @@ pub struct ModuleApiV1 {
     pub allocation_failed: extern "C" fn(size: usize, alignment: usize) -> !,
     /// Copy the current process credentials, returning a positive errno on failure.
     pub current_credentials: unsafe extern "C" fn(out: *mut ModuleCredentials) -> c_int,
+    /// Rate used by relative callout deadlines, in ticks per second.
+    pub timer_hz: u32,
+    /// Start the deferred callout service, or return a positive errno.
+    pub callout_prepare: extern "C" fn() -> c_int,
+    /// Initialize suitably aligned, stable callout storage.
+    pub callout_init: unsafe extern "C" fn(callout: *mut c_void),
+    /// Schedule or replace a deferred callback; returns one if it replaced a pending call.
+    pub callout_reset: unsafe extern "C" fn(
+        callout: *mut c_void,
+        ticks: c_int,
+        function: ModuleCalloutFn,
+        argument: *mut c_void,
+    ) -> c_int,
+    /// Cancel and quiesce a callout, rejecting resets until it is initialized again.
+    pub callout_drain: unsafe extern "C" fn(callout: *mut c_void),
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

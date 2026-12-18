@@ -1,0 +1,50 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the native timer rate and drain both callouts before tearing down
+any engine state their callbacks can reach.
+
+--- sys/dtrace_impl.h
++++ sys/dtrace_impl.h
+@@ -50,6 +50,7 @@
+ 
+ #include <sys/dtrace.h>
+ #include <sys/file.h>
++#include <sys/callout.h>
+ 
+ #ifndef illumos
+ typedef vm_offset_t		pc_t;
+--- dtrace.c
++++ dtrace.c
+@@ -306,6 +306,7 @@
+ #define	ipaddr_t	in_addr_t
+ #define mod_modname	pathname
+ #define vuprintf	vprintf
++#define hz		(raven_dtrace_callout_hz())
+ #ifndef crgetzoneid
+ #define crgetzoneid(_a)        0
+ #endif
+@@ -15459,6 +15460,11 @@
+ 
+ 	ASSERT(MUTEX_HELD(&dtrace_lock));
+ 	ASSERT(MUTEX_HELD(&cpu_lock));
++#ifndef illumos
++	/* The callbacks access consumer buffers and may rearm themselves. */
++	callout_drain(&state->dts_cleaner);
++	callout_drain(&state->dts_deadman);
++#endif
+ 
+ 	/*
+ 	 * First, retract any retained enablings for this state.
+@@ -15533,11 +15539,6 @@
+ 
+ 	if (state->dts_deadman != CYCLIC_NONE)
+ 		cyclic_remove(state->dts_deadman);
+-#else
+-	callout_stop(&state->dts_cleaner);
+-	callout_drain(&state->dts_cleaner);
+-	callout_stop(&state->dts_deadman);
+-	callout_drain(&state->dts_deadman);
+ #endif
+ 
+ 	dtrace_dstate_fini(&vstate->dtvs_dynvars);

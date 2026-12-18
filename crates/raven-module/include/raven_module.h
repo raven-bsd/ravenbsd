@@ -15,6 +15,13 @@ struct raven_module_mutex {
 	_Alignas(uint64_t) unsigned char storage[sizeof(uint64_t)];
 };
 
+/* Stable, opaque deferred timer storage. Drain before reclaiming it. */
+struct raven_module_callout {
+	_Alignas(uint64_t) unsigned char storage[6 * sizeof(uint64_t)];
+};
+
+typedef void raven_module_callout_fn(void *);
+
 struct raven_module_credentials {
 	uint32_t uid, euid, suid;
 	uint32_t gid, egid, sgid;
@@ -59,6 +66,17 @@ struct raven_module_api_v1 {
 	/* Copy a coherent snapshot of the current process's IDs. Return zero
 	 * or positive errno, leaving the output unchanged on failure. */
 	int (*current_credentials)(struct raven_module_credentials *);
+	uint32_t timer_hz;
+	/* Prepare the kernel worker once before using any callouts. */
+	int (*callout_prepare)(void);
+	void (*callout_init)(struct raven_module_callout *);
+	/* Schedule in thread context after at least one timer tick. Returns
+	 * one if replacing a pending callback, zero otherwise. */
+	int (*callout_reset)(struct raven_module_callout *, int,
+	    raven_module_callout_fn *, void *);
+	/* Cancel pending work and wait for an in-flight callback. No further
+	 * resets are accepted until the owner initializes the storage again. */
+	void (*callout_drain)(struct raven_module_callout *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

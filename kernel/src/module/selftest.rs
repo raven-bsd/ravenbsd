@@ -17,6 +17,13 @@ use crate::process::ProcessIds;
 
 /// Run the signed fixture's fini check against a real user page-table root.
 pub(super) fn finish(fini: ModuleFini) -> i32 {
+    // The fixture arms and replaces a timer, whose first callback rearms it
+    // once. Exercise the worker's dispatch path before boot unmasks the timer.
+    for _ in 0..2 {
+        crate::time::delay_ns(2_000_000);
+        super::callout::run_ready();
+    }
+
     // Keep in sync with tests/fixtures/module/fixture.c.
     const BASE: u64 = 0x400000;
     let mut space = UserAddressSpace::new(AddressSpace::new().expect("module selftest user root"));

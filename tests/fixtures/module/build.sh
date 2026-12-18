@@ -34,7 +34,7 @@ sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
 "${LD_LLD:-ld.lld}" -r -o "$out/fixture.o" "$out/fixture-entry.o" \
     "$out/dtrace_xoroshiro128_plus.o" "$out/atomic.o" "$out/cdev.o" "$out/cdev-test.o" \
     "$out/usercopy.o" "$out/cpuvar.o" "$out/kmem.o" "$out/kmem-test.o" "$out/modctl.o" \
-    "$out/cred.o"
+     "$out/cred.o" "$out/callout.o"
 
 # RFC 8032 test vector 1. This public seed has no production authority.
 python3 - "$out" <<'PY'

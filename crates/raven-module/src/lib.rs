@@ -18,7 +18,7 @@ mod abi;
 mod entry;
 mod link;
 mod trust;
-pub use abi::{ABI_V1, ModuleApiV1, ModuleCredentials, ModuleFini, ModuleInit};
+pub use abi::{ABI_V1, ModuleApiV1, ModuleCalloutFn, ModuleCredentials, ModuleFini, ModuleInit};
 pub use entry::{EntryError, EntryPoints};
 pub use link::{LinkError, Mapping, Mappings};
 pub use trust::{

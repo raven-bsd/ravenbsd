@@ -28,6 +28,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <bits/errno.h>
 #include <sys/_mutex.h>
 #include <sys/atomic.h>
+#include <sys/callout.h>
 #include <sys/cpuvar.h>
 #include <sys/cred.h>
 #include <sys/modctl.h>
@@ -36,6 +37,26 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 static volatile uint64_t initialized = 0x726176656e;
 static volatile uint64_t uninitialized;
 static const struct raven_module_api_v1 *kernel;
+static struct callout cleaner;
+static struct callout cancelled;
+static unsigned callout_fires;
+static unsigned cancelled_fires;
+
+static void
+fixture_clean(void *argument)
+{
+	unsigned *fires = argument;
+	++*fires;
+	if (*fires == 1)
+		callout_reset(&cleaner, 1, fixture_clean, fires);
+}
+
+static void
+fixture_cancelled(void *argument)
+{
+	unsigned *fires = argument;
+	++*fires;
+}
 static uint64_t *scratch;
 static cred_t *opener;
 
@@ -297,6 +318,23 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 5;
 	}
 	kernel = api;
+	old.size = offsetof(struct raven_module_api_v1, timer_hz);
+	if (raven_dtrace_callout_bind(&old) != ENOTSUP ||
+	    raven_dtrace_callout_bind(api) != 0 ||
+	    raven_dtrace_callout_hz() != api->timer_hz) {
+		api->release(scratch, sizeof (*scratch), 64);
+		return 19;
+	}
+	callout_init(&cleaner, 1);
+	callout_init(&cancelled, 1);
+	callout_reset(&cancelled, 1, fixture_cancelled, &cancelled_fires);
+	callout_drain(&cancelled);
+	callout_reset(&cleaner, 60000, fixture_clean, &callout_fires);
+	if (callout_reset(&cleaner, 1, fixture_clean, &callout_fires) != 1) {
+		callout_drain(&cleaner);
+		api->release(scratch, sizeof (*scratch), 64);
+		return 19;
+	}
 	opener = raven_dtrace_cred_clone(cred);
 	*scratch = initialized;
 	uninitialized = initialized + 1;
@@ -306,6 +344,9 @@ raven_module_init(const struct raven_module_api_v1 *api)
 int32_t
 raven_module_fini(void)
 {
+	callout_drain(&cleaner);
+	if (callout_fires != 2 || cancelled_fires != 0)
+		return 8;
 	if (uninitialized != 0x726176656f || *scratch != initialized)
 		return 1;
 	int error = check_dtrace_usercopy();

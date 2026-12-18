@@ -19,8 +19,8 @@ use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_usercopy::UserSlice;
 use sha2::{Digest, Sha256};
 
-use super::cpu;
 use super::{HHDM_BASE, MODULE_BASE, PAGE};
+use super::{callout, cpu};
 use crate::boot::BootData;
 use crate::cmdline::CmdLine;
 use crate::memory::{frame, heap, paging};
@@ -51,6 +51,11 @@ static API: ModuleApiV1 = ModuleApiV1 {
     allocate_nosleep,
     allocation_failed,
     current_credentials,
+    timer_hz: crate::arch::timer::HZ,
+    callout_prepare: callout::prepare,
+    callout_init: callout::init,
+    callout_reset: callout::reset,
+    callout_drain: callout::drain,
 };
 
 pub(super) unsafe extern "C" fn current_credentials(out: *mut ModuleCredentials) -> c_int {

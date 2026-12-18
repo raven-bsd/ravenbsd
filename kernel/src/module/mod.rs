@@ -6,6 +6,8 @@
 #[cfg(feature = "boot-modules")]
 mod boot;
 #[cfg(feature = "boot-modules")]
+mod callout;
+#[cfg(feature = "boot-modules")]
 mod cpu;
 #[cfg(feature = "boot-modules")]
 mod selftest;

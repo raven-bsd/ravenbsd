@@ -39,7 +39,7 @@ compile() {
 
 for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c" \
     "$compat/usercopy.c" "$compat/cpuvar.c" "$compat/kmem.c" "$compat/modctl.c" \
-    "$compat/cred.c"; do
+    "$compat/cred.c" "$compat/callout.c"; do
     compile "$unit" "$@" -idirafter "$libc"
 done
 
@@ -48,10 +48,13 @@ if [ -n "$sysroot" ]; then
     trap 'rm -rf -- "$staged"' EXIT
     cp "$engine/dtrace.c" "$driver/dtrace_ioctl.c" "$driver/dtrace_load.c" \
         "$driver/dtrace_unload.c" "$staged/"
+    mkdir "$staged/sys"
+    cp "$uts/common/sys/dtrace_impl.h" "$staged/sys/"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-cdev.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-modctl.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-cred.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-mutex.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-callout.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
         -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \
