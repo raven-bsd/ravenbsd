@@ -344,6 +344,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -426,6 +427,7 @@ dependencies = [
  "ed25519",
  "sha2 0.10.9",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -2914,6 +2916,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-modsign"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "raven-module",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "raven-module"
 version = "0.1.0"
 dependencies = [
@@ -5373,6 +5385,12 @@ dependencies = [
  "raven-rt",
  "raven-tool-core",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zmij"

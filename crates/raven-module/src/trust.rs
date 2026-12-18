@@ -3,11 +3,13 @@
 
 //! Authentication of module bytes against a boot-authenticated keyring and allowlist.
 
+use alloc::vec::Vec;
 use core::{ops::RangeInclusive, str};
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"RVNMOD1\0";
+const PACKAGE_MAGIC: &[u8; 8] = b"RVNPKG1\0";
 const HEADER_BYTES: usize = 84;
 const MAX_NAME: usize = 64;
 const MAX_DEPENDENCIES: u16 = 32;
@@ -47,9 +49,25 @@ pub struct ModuleTrust<'a> {
     pub build: [u8; 32],
 }
 
+/// Metadata used by the offline signer to bind an image to its intended kernel.
+pub struct ModuleMetadata<'a> {
+    /// Exact module name.
+    pub name: &'a str,
+    /// Canonically ordered list of other modules required by this image.
+    pub dependencies: &'a [&'a str],
+    /// Required Raven module ABI version.
+    pub abi: u32,
+    /// Identifier of the signing key.
+    pub key: u32,
+    /// Target kernel build identity.
+    pub build: [u8; 32],
+}
+
 /// A rejected module's admission error, with no confidential data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrustError {
+    /// Missing or invalid package framing.
+    Package,
     /// Incorrect manifest encoding or name.
     Manifest,
     /// No signature was supplied.
@@ -70,6 +88,70 @@ pub enum TrustError {
     NotAllowed,
     /// The supplied image does not match the authenticated digest.
     ImageHash,
+    /// Insufficient memory to construct the manifest.
+    NoMemory,
+}
+
+/// Bundle manifest bytes, a signature and the ELF object for staging in the boot archive.
+pub fn pack_signed_module(
+    signed: &[u8],
+    signature: &[u8; 64],
+    image: &[u8],
+) -> Result<Vec<u8>, TrustError> {
+    Manifest::parse(signed)?;
+    if image.is_empty() {
+        return Err(TrustError::Package);
+    }
+    let len = (12 + signed.len() + signature.len())
+        .checked_add(image.len())
+        .ok_or(TrustError::NoMemory)?;
+    let mut package = Vec::new();
+    package
+        .try_reserve_exact(len)
+        .map_err(|_| TrustError::NoMemory)?;
+    package.extend_from_slice(PACKAGE_MAGIC);
+    package.extend_from_slice(&(signed.len() as u32).to_le_bytes());
+    package.extend_from_slice(signed);
+    package.extend_from_slice(signature);
+    package.extend_from_slice(image);
+    Ok(package)
+}
+
+impl ModuleMetadata<'_> {
+    /// Encode the canonical manifest bytes to sign, including the image's SHA-256 digest.
+    pub fn encode(&self, image: &[u8]) -> Result<Vec<u8>, TrustError> {
+        let count = u16::try_from(self.dependencies.len()).map_err(|_| TrustError::Manifest)?;
+        if count > MAX_DEPENDENCIES
+            || self.name.len() > MAX_NAME
+            || self.dependencies.iter().any(|name| name.len() > MAX_NAME)
+        {
+            return Err(TrustError::Manifest);
+        }
+        let dependencies = self
+            .dependencies
+            .iter()
+            .map(|name| 1 + name.len())
+            .sum::<usize>();
+        let size = HEADER_BYTES + self.name.len() + dependencies;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_| TrustError::NoMemory)?;
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&self.abi.to_le_bytes());
+        bytes.extend_from_slice(&self.key.to_le_bytes());
+        bytes.extend_from_slice(&(self.name.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(&self.build);
+        bytes.extend_from_slice(&Sha256::digest(image));
+        bytes.extend_from_slice(self.name.as_bytes());
+        for dependency in self.dependencies {
+            bytes.push(dependency.len() as u8);
+            bytes.extend_from_slice(dependency.as_bytes());
+        }
+        Manifest::parse(&bytes)?;
+        Ok(bytes)
+    }
 }
 
 /// An ELF image and metadata that passed signature, allowlist and hash checks.
@@ -104,6 +186,23 @@ impl<'a> VerifiedModule<'a> {
 }
 
 impl ModuleTrust<'_> {
+    /// Authenticate a complete package from an untrusted source.
+    pub fn verify_package<'a>(&self, bytes: &'a [u8]) -> Result<VerifiedModule<'a>, TrustError> {
+        let (magic, bytes) = bytes.split_first_chunk::<8>().ok_or(TrustError::Package)?;
+        if magic != PACKAGE_MAGIC {
+            return Err(TrustError::Package);
+        }
+        let (length, rest) = bytes.split_first_chunk::<4>().ok_or(TrustError::Package)?;
+        let length =
+            usize::try_from(u32::from_le_bytes(*length)).map_err(|_| TrustError::Package)?;
+        let (signed, rest) = rest.split_at_checked(length).ok_or(TrustError::Package)?;
+        let (signature, image) = rest.split_first_chunk::<64>().ok_or(TrustError::Package)?;
+        if image.is_empty() {
+            return Err(TrustError::Package);
+        }
+        self.verify(signed, signature, image)
+    }
+
     /// Authenticate a package without allocation or any ELF parsing or mapping.
     ///
     /// The Ed25519 signature covers the canonical little-endian manifest,

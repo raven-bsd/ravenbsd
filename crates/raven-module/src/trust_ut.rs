@@ -3,7 +3,9 @@
 
 extern crate std;
 
-use super::{AllowedModule, ModuleTrust, TrustError, TrustedKey};
+use super::{
+    AllowedModule, ModuleMetadata, ModuleTrust, TrustError, TrustedKey, pack_signed_module,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use std::vec::Vec;
@@ -159,5 +161,67 @@ fn rejects_malformed_and_policy_mismatched_metadata() {
     assert_eq!(
         verify(&manifest(b"other", &[])),
         Some(TrustError::NotAllowed)
+    );
+}
+
+#[test]
+fn manifest_builder_matches_the_signed_wire_format() {
+    let mut metadata = ModuleMetadata {
+        name: "dtrace",
+        dependencies: &["profile", "sdt"],
+        abi: 1,
+        key: 9,
+        build: BUILD,
+    };
+    assert_eq!(
+        metadata.encode(IMAGE).unwrap(),
+        manifest(b"dtrace", &[b"profile", b"sdt"])
+    );
+    metadata.dependencies = &["sdt", "profile"];
+    assert_eq!(metadata.encode(IMAGE), Err(TrustError::Manifest));
+    metadata.dependencies = &["sdt", "sdt"];
+    assert_eq!(metadata.encode(IMAGE), Err(TrustError::Manifest));
+    metadata.dependencies = &["dtrace"];
+    assert_eq!(metadata.encode(IMAGE), Err(TrustError::Manifest));
+    metadata.dependencies = &["p"; 33];
+    assert_eq!(metadata.encode(IMAGE), Err(TrustError::Manifest));
+    metadata.dependencies = &[];
+    metadata.name = "DTrace";
+    assert_eq!(metadata.encode(IMAGE), Err(TrustError::Manifest));
+}
+
+#[test]
+fn packages_keep_the_manifest_signature_and_elf_together() {
+    let signer = SigningKey::from_bytes(&[0x38; 32]);
+    let keys = [trusted_key(&signer)];
+    let allowed = [allow()];
+    let trust = ModuleTrust {
+        keys: &keys,
+        allowed: &allowed,
+        abi: 1,
+        build: BUILD,
+    };
+    let bytes = manifest(b"dtrace", &[]);
+    let signature = signer.sign(&bytes).to_bytes();
+    let package = pack_signed_module(&bytes, &signature, IMAGE).unwrap();
+    assert_eq!(&package[..8], b"RVNPKG1\0");
+    assert_eq!(&package[8..12], &(bytes.len() as u32).to_le_bytes());
+    assert_eq!(&package[12..12 + bytes.len()], bytes);
+    assert_eq!(trust.verify_package(&package).unwrap().image(), IMAGE);
+
+    for len in 0..package.len() {
+        assert!(trust.verify_package(&package[..len]).is_err());
+    }
+    let mut extended = package.clone();
+    extended.push(0);
+    assert_eq!(
+        trust.verify_package(&extended).err(),
+        Some(TrustError::ImageHash)
+    );
+    let mut bad_length = package.clone();
+    bad_length[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        trust.verify_package(&bad_length).err(),
+        Some(TrustError::Package)
     );
 }

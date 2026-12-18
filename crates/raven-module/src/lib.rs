@@ -19,7 +19,10 @@ mod link;
 mod trust;
 pub use entry::{EntryError, EntryPoints};
 pub use link::{LinkError, Mapping, Mappings};
-pub use trust::{AllowedModule, ModuleTrust, TrustError, TrustedKey, VerifiedModule};
+pub use trust::{
+    AllowedModule, ModuleMetadata, ModuleTrust, TrustError, TrustedKey, VerifiedModule,
+    pack_signed_module,
+};
 
 const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
