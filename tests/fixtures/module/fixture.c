@@ -253,6 +253,26 @@ check_dif_vtime(void)
 	return ok;
 }
 
+static int
+check_dif_exec_metadata(void)
+{
+	if (raven_dtrace_cpu_init(kernel) != 0)
+		return 0;
+	uint8_t buffer[32];
+	size_t written = 0;
+	__builtin_memset(buffer, 0x5a, sizeof(buffer));
+	int ok = raven_dtrace_copy_exec(true, buffer, 1, &written) == ENOSPC &&
+	    written == 0 && buffer[0] == 0x5a &&
+	    raven_dtrace_copy_exec(false, buffer, 5, &written) == 0 &&
+	    written == 5 && __builtin_memcmp(buffer, "fixt", written) == 0 &&
+	    buffer[written] == 0x5a &&
+	    raven_dtrace_copy_exec(true, buffer, sizeof(buffer), &written) == 0 &&
+	    written == sizeof("alias\0a\0\0z") &&
+	    __builtin_memcmp(buffer, "alias\0a\0\0z", written) == 0;
+	raven_dtrace_cpu_fini();
+	return ok;
+}
+
 static void
 fixture_debugger(const char *reason, const char *message)
 {
@@ -852,6 +872,8 @@ raven_module_fini(void)
 		return 33;
 	if (!check_dif_vtime())
 		return 34;
+	if (!check_dif_exec_metadata())
+		return 35;
 	/* The boot selftest changed all but the real UID before calling fini. */
 	cred_t *cred = CRED();
 	if (cred == NULL || raven_dtrace_cred_is_root(cred) ||

@@ -182,6 +182,13 @@ pub struct ModuleApiV1 {
     pub current_runtime_ns: extern "C" fn() -> u64,
     /// Pause or resume the current thread's clock with local interrupts masked.
     pub trace_runtime_pause: extern "C" fn(pause: bool),
+    /// Copy the current executable's basename or its packed exec argv.
+    pub copy_exec_metadata: unsafe extern "C" fn(
+        arguments: bool,
+        dest: *mut u8,
+        capacity: usize,
+        written: *mut usize,
+    ) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

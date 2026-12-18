@@ -1691,6 +1691,9 @@ pub struct Process {
     pub path: String,
     /// Command name shown to `ps` (argv[0], replaced by exec and copied by fork).
     pub command: Mutex<String>,
+    /// Trace-visible image basename and initial argv, owned by this exec image.
+    #[cfg(feature = "boot-modules")]
+    pub(crate) exec_metadata: Mutex<Arc<crate::module::exec_metadata::ExecMetadata>>,
     /// POSIX nice value (`-20..19`); inherited by `PROC_FORK` and preserved by exec.
     pub nice: AtomicI32,
     /// Controlling terminal acquired by this process, if any.
@@ -2137,6 +2140,11 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         umask: AtomicU32::new(raven_abi::types::umask::CMASK),
         path: String::from("/kernel"),
         command: Mutex::new(String::from("/kernel")),
+        #[cfg(feature = "boot-modules")]
+        exec_metadata: Mutex::new(Arc::new(crate::module::exec_metadata::ExecMetadata::new(
+            b"/kernel",
+            &[],
+        ))),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(None),
@@ -2238,6 +2246,11 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         umask: AtomicU32::new(umask),
         path: String::from("child"),
         command: Mutex::new(String::from("child")),
+        #[cfg(feature = "boot-modules")]
+        exec_metadata: Mutex::new(Arc::new(crate::module::exec_metadata::ExecMetadata::new(
+            b"child",
+            &[],
+        ))),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(Some(user_address_space)),
@@ -2320,6 +2333,8 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         umask: AtomicU32::new(source.umask()),
         path: source.path.clone(),
         command: Mutex::new(source.command.lock().clone()),
+        #[cfg(feature = "boot-modules")]
+        exec_metadata: Mutex::new(Arc::clone(&source.exec_metadata.lock())),
         nice: AtomicI32::new(source.nice()),
         ctty: Mutex::new(source.ctty.lock().clone()),
         address_space: Mutex::new(Some(UserAddressSpace::new(address_space))),
@@ -3391,6 +3406,10 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         umask: AtomicU32::new(raven_abi::types::umask::CMASK),
         path: String::from(path),
         command: Mutex::new(String::from(path)),
+        #[cfg(feature = "boot-modules")]
+        exec_metadata: Mutex::new(Arc::new(crate::module::exec_metadata::ExecMetadata::new(
+            path_bytes, &argv,
+        ))),
         nice: AtomicI32::new(0),
         ctty: Mutex::new(None),
         address_space: Mutex::new(Some(user_address_space)),
@@ -5457,7 +5476,11 @@ const _: () = {
     // frame towards the guard. FreeBSD keeps this state in the heap-allocated `struct proc`
     // (`proc_alloc`), so pin the bound at compile time as well as in the spawn-loop qtest.
     const _: () = {
+        #[cfg(not(feature = "boot-modules"))]
         assert!(core::mem::size_of::<Process>() <= 1552);
+        // The signed-module build adds one mutex-protected Arc, leaving its metadata off stack.
+        #[cfg(feature = "boot-modules")]
+        assert!(core::mem::size_of::<Process>() <= 1568);
     };
 };
 

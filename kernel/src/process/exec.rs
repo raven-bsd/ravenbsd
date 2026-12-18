@@ -270,6 +270,13 @@ pub fn replace_image_from_user(
     caller.exec_done.store(true, Ordering::Release);
     let command = super::command_from_argv(argv, path);
     *caller.command.lock() = command;
+    #[cfg(feature = "boot-modules")]
+    {
+        let snapshot = Arc::new(crate::module::exec_metadata::ExecMetadata::new(
+            path, &argv_refs,
+        ));
+        *caller.exec_metadata.lock() = snapshot;
+    }
     // The new image owns a fresh heap: the break restarts at the first page after the main
     // image, discarding the old image's heap (NetBSD `exec` rebuilds `vm_daddr`/`vm_dsize`).
     caller.reset_program_break(image_end);

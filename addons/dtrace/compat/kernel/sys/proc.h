@@ -4,6 +4,10 @@
 #ifndef RAVEN_DTRACE_SYS_PROC_H
 #define RAVEN_DTRACE_SYS_PROC_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 /* Preserve the process and thread pointer types in the pinned DTrace
  * declarations without exposing the Rust scheduler's object layouts. */
 typedef struct proc proc_t;
@@ -13,5 +17,6 @@ struct trapframe;
 struct raven_module_thread_ids;
 int raven_dtrace_thread_ids(struct raven_module_thread_ids *);
 kthread_t *raven_dtrace_current_thread(void);
+int raven_dtrace_copy_exec(bool, uint8_t *, size_t, size_t *);
 
 #endif

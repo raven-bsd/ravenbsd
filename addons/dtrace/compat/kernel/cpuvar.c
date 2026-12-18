@@ -80,6 +80,16 @@ raven_dtrace_current_thread(void)
 	return (kthread_t *)(uintptr_t)kernel_api->current_thread_tag();
 }
 
+int
+raven_dtrace_copy_exec(bool args, uint8_t *dest, size_t capacity, size_t *written)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, copy_exec_metadata) +
+	    sizeof(kernel_api->copy_exec_metadata) || kernel_api->copy_exec_metadata == NULL)
+		return ENOTSUP;
+	return kernel_api->copy_exec_metadata(args, dest, capacity, written);
+}
+
 uintptr_t
 dtrace_interrupt_disable(void)
 {

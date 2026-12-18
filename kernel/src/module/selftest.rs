@@ -3,6 +3,7 @@
 
 use core::mem::MaybeUninit;
 
+use alloc::sync::Arc;
 use raven_abi::{errno::Errno, types::prot};
 use raven_module::ModuleFini;
 
@@ -81,6 +82,12 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
     let boot_root = boot_root.expect("module selftest boot root");
 
     let process = crate::sched::current_process().expect("module selftest process");
+    // Keep in sync with tests/fixtures/module/fixture.c.
+    let exec = Arc::new(super::exec_metadata::ExecMetadata::new(
+        b"/usr/bin/fixture",
+        &[b"alias", b"a", b"", b"z"],
+    ));
+    let saved_exec = core::mem::replace(&mut *process.exec_metadata.lock(), exec);
     let saved_ids = {
         let mut ids = process.ids.lock();
         let mut snapshot = MaybeUninit::uninit();
@@ -115,6 +122,7 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
         result
     };
     *process.ids.lock() = saved_ids;
+    *process.exec_metadata.lock() = saved_exec;
     result
 }
 

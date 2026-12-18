@@ -66,6 +66,8 @@ struct raven_module_boot_file {
  * strncmp, and strncpy. These routines operate on module-owned buffers;
  * use the usercopy callbacks for addresses in user space. */
 
+#define RAVEN_MODULE_EXECNAME_CAPACITY 20
+
 struct raven_module_api_v1 {
 	uint32_t version;
 	uint32_t size;
@@ -172,6 +174,12 @@ struct raven_module_api_v1 {
 	uint64_t (*current_runtime_ns)(void);
 	/* Pause/resume its clock around the outer trace probe with IRQs masked. */
 	void (*trace_runtime_pause)(bool pause);
+	/* Copy the current executable basename or the packed, NUL-separated
+	 * exec argv. The name is truncated to fit. An argv that does not fit
+	 * returns ENOSPC. Missing argv returns ENOENT. No bytes are copied on
+	 * error. */
+	int (*copy_exec_metadata)(bool arguments, uint8_t *dest, size_t capacity,
+	    size_t *written);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

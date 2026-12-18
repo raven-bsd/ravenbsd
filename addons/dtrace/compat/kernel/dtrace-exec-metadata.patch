@@ -1,0 +1,108 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Copy the executable name and cached argv to DIF scratch storage. The Raven
+process retains ownership and no process-layout field enters the engine.
+
+--- dtrace.c
++++ dtrace.c
+@@ -3303,43 +3303,43 @@
+ 	return (ret);
+ }
+ 
+-/*
+- * Return a string from a memoy address which is known to have one or
+- * more concatenated, individually zero terminated, sub-strings.
+- * In the event that the user lacks the privilege to access
+- * arbitrary kernel memory, we copy the string out to scratch memory so that we
+- * don't fail access checking.
+- *
+- * dtrace_dif_variable() uses this routine as a helper for various
+- * builtin values such as 'execargs'.
+- */
++/* Copy either executable string into the DIF scratch region. */
+ static uintptr_t
+-dtrace_dif_varstrz(uintptr_t addr, size_t strsz, dtrace_state_t *state,
++dtrace_dif_exec_string(bool arguments, dtrace_state_t *state,
+     dtrace_mstate_t *mstate)
+ {
+-	char *p;
+-	size_t i;
+-	uintptr_t ret;
++	uintptr_t ret = mstate->dtms_scratch_ptr;
++	size_t capacity = mstate->dtms_scratch_base + mstate->dtms_scratch_size - ret;
++	uint64_t strsize = state->dts_options[DTRACEOPT_STRSIZE];
++	uint8_t name[RAVEN_MODULE_EXECNAME_CAPACITY];
++	uint8_t *text = arguments ? (uint8_t *)ret : name;
++	size_t limit = arguments ? capacity : sizeof(name);
++	size_t written;
+ 
+-	if (mstate->dtms_scratch_ptr + strsz >
+-	    mstate->dtms_scratch_base + mstate->dtms_scratch_size) {
+-		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOSCRATCH);
++	if (!arguments && (mstate->dtms_access & DTRACE_ACCESS_KERNEL) == 0 &&
++	    strsize < limit)
++		limit = (size_t)strsize + 1;
++	int error = raven_dtrace_copy_exec(arguments, text, limit, &written);
++	if (error != 0) {
++		if (error == ENOSPC)
++			DTRACE_CPUFLAG_SET(CPU_DTRACE_NOSCRATCH);
+ 		return (0);
+ 	}
+ 
+-	dtrace_bcopy((const void *)addr, (void *)mstate->dtms_scratch_ptr,
+-	    strsz);
+-
+-	/* Replace sub-string termination characters with a space. */
+-	for (p = (char *) mstate->dtms_scratch_ptr, i = 0; i < strsz - 1;
+-	    p++, i++)
+-		if (*p == '\0')
+-			*p = ' ';
+-
+-	ret = mstate->dtms_scratch_ptr;
+-	mstate->dtms_scratch_ptr += strsz;
++	if (written > capacity) {
++		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOSCRATCH);
++		return (0);
++	}
++	if (arguments) {
++		for (size_t i = 0; i + 1 < written; i++)
++			if (text[i] == '\0')
++				text[i] = ' ';
++	} else {
++		dtrace_bcopy(name, (void *)ret, written);
++	}
++	mstate->dtms_scratch_ptr += written;
+ 	return (ret);
+ }
+ 
+ #ifndef illumos
+ static uint64_t
+@@ -3635,15 +3634,8 @@
+ 		return (dtrace_thread_id(DIF_VAR_TID));
+ #endif
+ 
+-	case DIF_VAR_EXECARGS: {
+-		struct pargs *p_args = curthread->td_proc->p_args;
+-
+-		if (p_args == NULL)
+-			return(0);
+-
+-		return (dtrace_dif_varstrz(
+-		    (uintptr_t) p_args->ar_args, p_args->ar_length, state, mstate));
+-	}
++	case DIF_VAR_EXECARGS:
++		return (dtrace_dif_exec_string(true, state, mstate));
+ 
+ 	case DIF_VAR_EXECNAME:
+ #ifdef illumos
+@@ -3662,8 +3650,7 @@
+ 		    (uintptr_t)curthread->t_procp->p_user.u_comm,
+ 		    state, mstate));
+ #else
+-		return (dtrace_dif_varstr(
+-		    (uintptr_t) curthread->td_proc->p_comm, state, mstate));
++		return (dtrace_dif_exec_string(false, state, mstate));
+ #endif
+ 
+ 	case DIF_VAR_ZONENAME:
