@@ -18,6 +18,8 @@ pub const SHT_PROGBITS: u32 = 1;
 pub const SHT_SYMTAB: u32 = 2;
 /// Section type: string table.
 pub const SHT_STRTAB: u32 = 3;
+/// Section type: relocations with explicit addends.
+pub const SHT_RELA: u32 = 4;
 /// Section type: uninitialized data.
 pub const SHT_NOBITS: u32 = 8;
 /// Section type: dynamic symbol table.
@@ -171,6 +173,27 @@ pub struct SymbolTable<'a> {
     entsize: usize,
 }
 
+/// One ELF64 relocation with an explicit addend.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rela {
+    /// Byte offset in the target section for a relocatable object.
+    pub offset: u64,
+    /// Index into the relocation section's linked symbol table.
+    pub symbol: u32,
+    /// Architecture-specific relocation type.
+    pub kind: u32,
+    /// Signed addend from the file.
+    pub addend: i64,
+}
+
+/// Validated bounds and links for a relocatable ELF64 `SHT_RELA` section.
+#[derive(Clone, Copy, Debug)]
+pub struct RelaTable<'a> {
+    entries: &'a [[u8; 24]],
+    target: Section<'a>,
+    symbols: SymbolTable<'a>,
+}
+
 impl<'a> Object<'a> {
     /// Parse the file header and section table of a relocatable ELF64 object.
     ///
@@ -303,13 +326,10 @@ impl<'a> Object<'a> {
             object.shstr = object.name_table()?;
         } else if shstrndx != 0 {
             let names = object.section(shstrndx).ok_or(ElfError::BadSection)?;
-            let data = names.data();
-            if names.section_type() != SHT_STRTAB
-                || u64::try_from(data.len()).ok() != Some(names.size())
-            {
+            if names.section_type() != SHT_STRTAB {
                 return Err(ElfError::BadSection);
             }
-            object.shstr = data;
+            object.shstr = names.checked_data().ok_or(ElfError::BadSection)?;
         }
         Ok(object)
     }
@@ -399,7 +419,7 @@ impl<'a> Object<'a> {
     /// undefined symbol, rather than to the combined [`Self::symbols`] iterator.
     pub fn symbol_table(&self, index: usize) -> Result<SymbolTable<'a>, ElfError> {
         let table = self.section(index).ok_or(ElfError::BadSection)?;
-        let data = table.data();
+        let data = table.checked_data().ok_or(ElfError::BadSection)?;
         let entsize = match self.class {
             Class::Elf32 => SYM32_SIZE,
             Class::Elf64 => SYM64_SIZE,
@@ -408,16 +428,14 @@ impl<'a> Object<'a> {
             || table.entsize() != entsize as u64
             || data.is_empty()
             || !data.len().is_multiple_of(entsize)
-            || data.len() as u64 != table.size()
         {
             return Err(ElfError::BadSection);
         }
         let strings = self
             .section(table.link() as usize)
             .ok_or(ElfError::BadSection)?;
-        let strtab = strings.data();
+        let strtab = strings.checked_data().ok_or(ElfError::BadSection)?;
         if strings.section_type() != SHT_STRTAB
-            || strtab.len() as u64 != strings.size()
             || strtab.first() != Some(&0)
             || strtab.last() != Some(&0)
         {
@@ -429,6 +447,38 @@ impl<'a> Object<'a> {
             strtab,
             entsize,
         })
+    }
+
+    /// Validate relocation records, the target section and the linked symbol table.
+    ///
+    /// The caller still has to validate the architecture-specific relocation type
+    /// and the full byte range it will write.
+    pub fn rela_table(&self, index: usize) -> Result<RelaTable<'a>, ElfError> {
+        if self.class != Class::Elf64 || self.e_type != ET_REL {
+            return Err(ElfError::BadType);
+        }
+        let section = self.section(index).ok_or(ElfError::BadSection)?;
+        if section.section_type() != SHT_RELA || section.entsize() != 24 {
+            return Err(ElfError::BadSection);
+        }
+        let data = section.checked_data().ok_or(ElfError::BadSection)?;
+        let (entries, tail) = data.as_chunks::<24>();
+        if !tail.is_empty() || section.info() == 0 {
+            return Err(ElfError::BadSection);
+        }
+        let table = RelaTable {
+            entries,
+            target: self
+                .section(section.info() as usize)
+                .ok_or(ElfError::BadSection)?,
+            symbols: self.symbol_table(section.link() as usize)?,
+        };
+        if table.entries().any(|entry| {
+            entry.symbol as usize >= table.symbols.len() || entry.offset > table.target.size()
+        }) {
+            return Err(ElfError::BadSection);
+        }
+        Ok(table)
     }
 
     /// Iterate every symbol in the `.symtab` sections, in table order.
@@ -524,16 +574,41 @@ impl<'a> Section<'a> {
     /// Section contents; an invalid range yields an empty slice.
     #[must_use]
     pub fn data(&self) -> &'a [u8] {
-        let Ok(start) = usize::try_from(self.offset) else {
-            return &[];
-        };
-        let Ok(len) = usize::try_from(self.size) else {
-            return &[];
-        };
-        let Some(end) = start.checked_add(len) else {
-            return &[];
-        };
-        self.data.get(start..end).unwrap_or(&[])
+        self.checked_data().unwrap_or(&[])
+    }
+
+    fn checked_data(&self) -> Option<&'a [u8]> {
+        let start = usize::try_from(self.offset).ok()?;
+        let len = usize::try_from(self.size).ok()?;
+        self.data.get(start..start.checked_add(len)?)
+    }
+}
+
+impl<'a> RelaTable<'a> {
+    /// The section to which the relocations apply.
+    #[must_use]
+    pub fn target(&self) -> Section<'a> {
+        self.target
+    }
+
+    /// The symbol table referenced by the entries.
+    #[must_use]
+    pub fn symbols(&self) -> SymbolTable<'a> {
+        self.symbols
+    }
+
+    /// Decode the records in file order.
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = Rela> + '_ {
+        self.entries.iter().map(|entry| {
+            let (words, _) = entry.as_chunks::<8>();
+            let info = u64::from_le_bytes(words[1]);
+            Rela {
+                offset: u64::from_le_bytes(words[0]),
+                symbol: (info >> 32) as u32,
+                kind: info as u32,
+                addend: i64::from_le_bytes(words[2]),
+            }
+        })
     }
 }
 

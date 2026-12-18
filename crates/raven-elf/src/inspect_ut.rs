@@ -406,6 +406,84 @@ fn indexed_symbol_table_rejects_bad_entry_shape_and_linked_string_table() {
     assert_eq!(object.symbol_table(3).err(), Some(ElfError::BadSection));
 }
 
+fn elf_with_relocations() -> Vec<u8> {
+    let mut image = elf64();
+    put16(&mut image, 60, 6);
+    let rela = 0x40 + 5 * 64;
+    put32(&mut image, rela + 4, 4); // SHT_RELA
+    put64(&mut image, rela + 24, 0x320);
+    put64(&mut image, rela + 32, 48);
+    put32(&mut image, rela + 40, 3); // sh_link: .symtab
+    put32(&mut image, rela + 44, 2); // sh_info: .text
+    put64(&mut image, rela + 56, 24);
+    put64(&mut image, 0x320, 4); // r_offset
+    put64(&mut image, 0x328, (2 << 32) | 4); // symbol 2, R_X86_64_PLT32
+    put64(&mut image, 0x330, (-4_i64) as u64);
+    put64(&mut image, 0x338, 0);
+    put64(&mut image, 0x340, (1 << 32) | 1); // symbol 1, R_X86_64_64
+    image
+}
+
+#[test]
+fn relocations_reference_the_linked_symbol_table_and_target() {
+    let image = elf_with_relocations();
+    let object = Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap();
+    let table = object.rela_table(5).unwrap();
+    assert_eq!(table.target().index(), 2);
+    assert_eq!(table.symbols().get(2).unwrap().name(), Some("bar"));
+    let records: Vec<_> = table.entries().collect();
+    assert_eq!(
+        records,
+        [
+            Rela {
+                offset: 4,
+                symbol: 2,
+                kind: 4,
+                addend: -4
+            },
+            Rela {
+                offset: 0,
+                symbol: 1,
+                kind: 1,
+                addend: 0
+            },
+        ]
+    );
+}
+
+#[test]
+fn relocations_reject_bad_table_links_entry_width_and_target_offsets() {
+    let mut image = elf_with_relocations();
+    let rela = 0x40 + 5 * 64;
+    for (field, invalid, valid) in [(56, 16, 24), (32, 47, 48), (24, 0x3ff, 0x320)] {
+        put64(&mut image, rela + field, invalid);
+        assert_eq!(
+            Object::parse(&image).unwrap().rela_table(5).err(),
+            Some(ElfError::BadSection)
+        );
+        put64(&mut image, rela + field, valid);
+    }
+    for (field, invalid, valid) in [(40, 4, 3), (44, 6, 2), (44, 0, 2)] {
+        put32(&mut image, rela + field, invalid);
+        assert_eq!(
+            Object::parse(&image).unwrap().rela_table(5).err(),
+            Some(ElfError::BadSection)
+        );
+        put32(&mut image, rela + field, valid);
+    }
+    put64(&mut image, 0x328, (3 << 32) | 4); // The linked table has only three entries.
+    assert_eq!(
+        Object::parse(&image).unwrap().rela_table(5).err(),
+        Some(ElfError::BadSection)
+    );
+    put64(&mut image, 0x328, (2 << 32) | 4);
+    put64(&mut image, 0x320, 9); // .text has eight bytes.
+    assert_eq!(
+        Object::parse(&image).unwrap().rela_table(5).err(),
+        Some(ElfError::BadSection)
+    );
+}
+
 fn object_section(data: &[u8], index: usize) -> Section<'_> {
     Object::parse(data)
         .expect("valid object")
