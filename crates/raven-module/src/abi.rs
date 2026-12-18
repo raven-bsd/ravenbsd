@@ -19,6 +19,8 @@ pub struct ModuleApiV1 {
     pub allocate: extern "C" fn(size: usize, alignment: usize) -> *mut c_void,
     /// Return a live allocation using its exact original size and alignment.
     pub release: unsafe extern "C" fn(address: *mut c_void, size: usize, alignment: usize),
+    /// Nanoseconds on Raven's monotonic clock.
+    pub monotonic_ns: extern "C" fn() -> u64,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

@@ -13,6 +13,20 @@ raven_module_init(const struct raven_module_api_v1 *api)
 {
 	if (api->version != RAVEN_MODULE_ABI_V1 || api->size < sizeof(*api))
 		return 1;
+	uint64_t start = api->monotonic_ns();
+	uint64_t elapsed = 0;
+	if (start == 0)
+		return 6;
+	for (unsigned i = 0; i < 1000000; i++) {
+		uint64_t now = api->monotonic_ns();
+		if (now < start)
+			return 7;
+		elapsed = now - start;
+		if (elapsed >= 100000)
+			break;
+	}
+	if (elapsed < 100000)
+		return 8;
 	if (initialized != 0x726176656e || uninitialized != 0)
 		return 2;
 	if (api->allocate(1, 24) != NULL)

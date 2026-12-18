@@ -96,10 +96,6 @@ pub extern "C" fn kmain(boot: *const raven_bootinfo::BootInfo) -> ! {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }
-    #[cfg(feature = "boot-modules")]
-    if let Some(module) = boot_module {
-        module.start(cmdline::CmdLine::parse(memory::paging::cmdline()));
-    }
     initfs::init();
     crate::driver::init();
     if let Err(error) = sched::init() {
@@ -122,6 +118,10 @@ pub extern "C" fn kmain(boot: *const raven_bootinfo::BootInfo) -> ! {
     if let Err(error) = arch::timer::init() {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
+    }
+    #[cfg(feature = "boot-modules")]
+    if let Some(module) = boot_module {
+        module.start(cmdline::CmdLine::parse(memory::paging::cmdline()));
     }
     arch::enable_interrupts();
 

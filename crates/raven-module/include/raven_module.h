@@ -16,6 +16,8 @@ struct raven_module_api_v1 {
 	void *(*allocate)(size_t size, size_t alignment);
 	/* Release with the original size and alignment. NULL is accepted. */
 	void (*release)(void *address, size_t size, size_t alignment);
+	/* Nanoseconds on Raven's monotonic clock. */
+	uint64_t (*monotonic_ns)(void);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

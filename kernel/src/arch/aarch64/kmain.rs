@@ -94,10 +94,6 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
         boot::exit_qemu(0x11);
     }
     stages.mark("heap");
-    #[cfg(feature = "boot-modules")]
-    if let Some(module) = boot_module {
-        module.start(CmdLine::parse(memory::paging::cmdline()));
-    }
     // The Pi device windows are mapped only after the kernel's own tables and MMIO window exist.
     #[cfg(raven_pi4)]
     {
@@ -149,6 +145,11 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
         boot::exit_qemu(0x11);
     }
     stages.mark("timer");
+    #[cfg(feature = "boot-modules")]
+    if let Some(module) = boot_module {
+        module.start(CmdLine::parse(memory::paging::cmdline()));
+        stages.mark("module");
+    }
     // Start the application processors after the GIC, timer and scheduler are ready. The BSP
     // keeps interrupts masked until the APs have published their online state.
     crate::sched::smp::platform_init();

@@ -33,7 +33,12 @@ static API: ModuleApiV1 = ModuleApiV1 {
     size: core::mem::size_of::<ModuleApiV1>() as u32,
     allocate,
     release,
+    monotonic_ns,
 };
+
+extern "C" fn monotonic_ns() -> u64 {
+    crate::time::now_ns()
+}
 
 extern "C" fn allocate(size: usize, alignment: usize) -> *mut c_void {
     let Ok(layout) = AllocLayout::from_size_align(size, alignment) else {
