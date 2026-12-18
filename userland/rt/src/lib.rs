@@ -25,6 +25,8 @@ pub mod fs;
 #[cfg(target_os = "none")]
 pub mod help;
 pub mod initfs;
+#[cfg(feature = "alloc")]
+pub mod observe;
 pub mod pipe;
 pub mod print;
 pub mod priority;

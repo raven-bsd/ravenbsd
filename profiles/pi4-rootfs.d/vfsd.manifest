@@ -5,7 +5,7 @@
 # names, so the root mount and the merged `/root/etc/services.d` plan can use it.
 name = "vfsd"
 exec = "/sbin/vfsd"
-needs = ["logd", "initfsd", "ramfsd", "fsd-ufs", "scheme:tmpfs", "scheme:null", "scheme:zero", "scheme:rand"]
+needs = ["logd", "initfsd", "ramfsd", "fsd-ufs", "scheme:proc", "scheme:tmpfs", "scheme:null", "scheme:zero", "scheme:rand"]
 provides = ["scheme:file"]
 readiness = "scheme"
 ready_timeout_ms = 60_000

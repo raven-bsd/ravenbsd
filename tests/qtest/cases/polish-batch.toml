@@ -74,11 +74,11 @@ wait = '^which-missing=1$'
 timeout_secs = 30
 
 [[step]]
-send = "ps aux | grep 'USER PID PPID PGID SID STAT COMMAND'; echo ps-aux=$?\n"
+send = "ps aux | grep 'USER .*PID .*%CPU .*%MEM .*VSZ .*RSS .*TTY .*STAT .*START .*TIME COMMAND'; echo ps-aux=$?\n"
 delay_ms = 100
 
 [[step]]
-wait = '^USER PID PPID PGID SID STAT COMMAND$'
+wait = '^USER +PID +%CPU +%MEM +VSZ +RSS +TTY +STAT +START +TIME +COMMAND$'
 timeout_secs = 30
 
 [[step]]

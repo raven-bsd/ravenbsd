@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[[initfs.files]]
+src = "build/{arch}/rtop"
+path = "/bin/rtop"
+mode = 493
+generated = true
+
+[[initfs.files]]
+src = "addons/rtop/LICENSE"
+path = "/usr/share/licenses/rtop/LICENSE"

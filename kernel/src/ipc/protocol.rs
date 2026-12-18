@@ -430,6 +430,32 @@ pub fn reply_result(
     Ok(result)
 }
 
+/// Return a provider's staged TCP/UDP payload only if the reply confirms success.
+///
+/// Typed socket calls include protocol bytes in their reply length. netd validates the
+/// typed record before staging the payload; the kernel checks the transport reply.
+pub fn accounted_payload(
+    opcode: Opcode,
+    status: i32,
+    result: u64,
+    payload: [u64; 2],
+) -> Option<[u64; 2]> {
+    if status != 0 || result == 0 {
+        return None;
+    }
+    let valid = match opcode {
+        Opcode::Read => payload == [result, 0],
+        Opcode::Write => payload == [0, result],
+        Opcode::Call => match payload {
+            [rx, 0] => rx != 0 && rx <= result,
+            [0, _] => true,
+            _ => false,
+        },
+        _ => false,
+    };
+    valid.then_some(payload)
+}
+
 /// Why a packet could not be decoded or validated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PacketError {

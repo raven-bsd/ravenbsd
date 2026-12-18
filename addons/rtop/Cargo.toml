@@ -1,0 +1,40 @@
+[package]
+name = "raven-rtop"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[[bin]]
+name = "rtop"
+path = "src/main.rs"
+
+[workspace]
+
+[dependencies]
+crossterm = "0.29"
+libc = "0.2"
+ratatui = "0.30.2"
+ratatui-glamour = "=0.9.0"
+raven-dtrace-user = { path = "../../crates/raven-dtrace-user" }
+raven-theme = { path = "../../crates/raven-theme" }
+unicode-width = "0.2"
+
+[target.'cfg(target_os = "ravenbsd")'.dependencies]
+# Use level-triggered terminal readiness through Raven libc's poll.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
+
+[dev-dependencies]
+raven-dtrace-core = { path = "../../crates/raven-dtrace-core" }
+raven-fb = { path = "../../crates/raven-fb" }
+
+[patch.crates-io]
+libc = { path = "../../toolchain/vendor/libc" }
+mio = { path = "../../userland/brush/vendor/mio" }
+rustix = { path = "../../userland/brush/vendor/rustix" }
+
+[profile.release]
+panic = "abort"
+strip = "symbols"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("ravenbsd"))'] }

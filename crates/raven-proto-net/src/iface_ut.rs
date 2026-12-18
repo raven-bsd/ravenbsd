@@ -5,6 +5,24 @@
 
 use super::*;
 
+#[test]
+fn interface_list_decoder_rejects_trailing_or_missing_records() {
+    let mut packed = [0; 32];
+    let len = (IfaceResponse::Count { count: 0 })
+        .encode(&mut packed)
+        .unwrap();
+    assert!(
+        IfaceResponse::decode_interface_list(&packed[..len])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(IfaceResponse::decode_interface_list(&packed[..len + 1]).is_err());
+    let len = (IfaceResponse::Count { count: 1 })
+        .encode(&mut packed)
+        .unwrap();
+    assert!(IfaceResponse::decode_interface_list(&packed[..len]).is_err());
+}
+
 fn encode(request: IfaceRequest) -> Vec<u8> {
     let mut buffer = [0u8; 128];
     let length = request.encode(&mut buffer).unwrap();

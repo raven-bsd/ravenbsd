@@ -944,6 +944,10 @@ pub fn command_from_argv(argv: &[alloc::vec::Vec<u8>], path: &[u8]) -> String {
 /// compile-time bound below pins that stack frame. The counters are updated from fault and
 /// scheduler paths on every CPU, so each field is atomic.
 pub struct UsageCounters {
+    /// Completed logical I/O (read bytes, write bytes, successful read/write calls).
+    pub io: [AtomicU64; 4],
+    /// TCP/UDP application payload bytes delivered and accepted by netd.
+    pub net: [AtomicU64; 2],
     /// Minor (no I/O) page faults (`l_ru.ru_minflt`).
     pub minflt: AtomicU64,
     /// Major (I/O) page faults (`l_ru.ru_majflt`).
@@ -966,6 +970,8 @@ impl UsageCounters {
     /// Zeroed counters for a new process.
     pub const fn new() -> Self {
         Self {
+            io: [const { AtomicU64::new(0) }; 4],
+            net: [const { AtomicU64::new(0) }; 2],
             minflt: AtomicU64::new(0),
             majflt: AtomicU64::new(0),
             nvcsw: AtomicU64::new(0),
@@ -2005,6 +2011,26 @@ pub fn processes() -> alloc::vec::Vec<Arc<Process>> {
         .values()
         .filter_map(Weak::upgrade)
         .collect()
+}
+
+/// Copy a bounded page of live registry IDs in ascending order.
+pub fn list_pids_after(after: u32, out: &mut [u32]) -> usize {
+    use core::ops::Bound::{Excluded, Unbounded};
+
+    let registry = PID_REGISTRY.lock();
+    let ids = registry
+        .range((Excluded(u64::from(after)), Unbounded))
+        .filter(|(_, weak)| weak.strong_count() != 0)
+        .map_while(|(&pid, _)| u32::try_from(pid).ok());
+    out.iter_mut()
+        .zip(ids)
+        .map(|(slot, pid)| *slot = pid)
+        .count()
+}
+
+/// Most recently allocated PID, for the procfs load average record.
+pub fn last_allocated_pid() -> u64 {
+    NEXT_ID.load(Ordering::Relaxed).saturating_sub(1)
 }
 
 /// Non-blocking [`processes`] for the metrics-thread census.

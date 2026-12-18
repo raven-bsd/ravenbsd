@@ -33,6 +33,86 @@ impl Kernel for FakeKernel {
     fn pid_info(&self, pid: u32) -> Result<PidInfo, Errno> {
         self.pids.get(&pid).copied().ok_or(Errno::ESRCH)
     }
+
+    fn pids(&self) -> Result<Vec<u32>, Errno> {
+        Ok(self.pids.keys().copied().collect())
+    }
+
+    fn process_stats(&self, pid: u32) -> Result<raven_abi::observe::ProcessStats, Errno> {
+        if pid != 8193 {
+            return Err(Errno::ENOSYS);
+        }
+        Ok(raven_abi::observe::ProcessStats {
+            state: u64::from(b'S'),
+            threads: 2,
+            user_ns: 240_000_000,
+            system_ns: 60_000_000,
+            start_ns: 1_240_000_000,
+            resident_bytes: 4096 * 3,
+            virtual_bytes: 4096 * 9,
+            minor_faults: 17,
+            major_faults: 3,
+            ..Default::default()
+        })
+    }
+
+    fn system_stats(&self) -> Result<raven_abi::observe::SystemStats, Errno> {
+        Ok(raven_abi::observe::SystemStats {
+            uptime_ns: 127_500_000_000,
+            boot_time_ns: 1_700_000_000_000_000_000,
+            total_memory_bytes: 4096 * 1024,
+            free_memory_bytes: 4096 * 512,
+            load_hundredths: [125, 64, 5],
+            runnable_threads: 2,
+            live_threads: 7,
+            last_pid: 8193,
+        })
+    }
+
+    fn cpu_stats(&self) -> Result<Vec<raven_abi::observe::CpuStats>, Errno> {
+        Ok(vec![
+            raven_abi::observe::CpuStats {
+                index: 0,
+                user_ns: 15_110_000_000,
+                system_ns: 2_500_000_000,
+                idle_ns: 100_000_000_000,
+            },
+            raven_abi::observe::CpuStats {
+                index: 2,
+                user_ns: 25_060_000_000,
+                system_ns: 1_020_000_000,
+                idle_ns: 90_400_000_000,
+            },
+        ])
+    }
+
+    fn io_stats(&self, pid: u32) -> Result<raven_abi::observe::IoStats, Errno> {
+        if !self.pids.contains_key(&pid) {
+            return Err(Errno::ESRCH);
+        }
+        Ok(raven_abi::observe::IoStats {
+            read_bytes: 4096,
+            write_bytes: 32,
+            read_calls: 2,
+            write_calls: 1,
+            net_rx_bytes: 19,
+            net_tx_bytes: 11,
+        })
+    }
+
+    fn interfaces(&self) -> Result<Vec<model::InterfaceStats>, Errno> {
+        Ok(vec![model::InterfaceStats {
+            name: "eth0".into(),
+            rx_bytes: 4096,
+            rx_packets: 13,
+            rx_errors: 1,
+            rx_drops: 2,
+            tx_bytes: 2048,
+            tx_packets: 8,
+            tx_errors: 0,
+            tx_drops: 3,
+        }])
+    }
 }
 
 fn info(pid: u32, command: &[u8]) -> PidInfo {
@@ -78,8 +158,105 @@ fn root_lists_self_then_live_pids() {
     let packed = read_all(&mut server, file);
     assert_eq!(
         names(&packed),
-        vec![b"self".to_vec(), b"1".to_vec(), b"42".to_vec()]
+        vec![
+            b"self".to_vec(),
+            b"meminfo".to_vec(),
+            b"stat".to_vec(),
+            b"uptime".to_vec(),
+            b"loadavg".to_vec(),
+            b"processes".to_vec(),
+            b"net".to_vec(),
+            b"1".to_vec(),
+            b"42".to_vec()
+        ]
     );
+}
+
+#[test]
+fn batched_process_file_streams_stat_and_io_together() {
+    let mut server = ProcFs::new(FakeKernel::new(8193, &[(8193, b"worker ) x")]));
+    let stat = server
+        .open("/8193/stat", OpenFlags::READ, Handle(9))
+        .unwrap();
+    let stat = read_all(&mut server, stat);
+    let batch = server
+        .open("/processes", OpenFlags::READ, Handle(9))
+        .unwrap();
+    assert_eq!(server.fstat(batch).unwrap().mode, S_IFREG | 0o444);
+    let mut expected = stat.strip_suffix(b"\n").unwrap().to_vec();
+    expected.extend_from_slice(b"\t4096 32 19 11\n");
+    assert_eq!(read_all(&mut server, batch), expected);
+}
+
+#[test]
+fn net_directory_exposes_interface_bytes_separately_from_process_payload() {
+    let mut server = server(42);
+    let net = server.open("/net", OpenFlags::READ, Handle(9)).unwrap();
+    assert_eq!(names(&read_all(&mut server, net)), vec![b"dev".to_vec()]);
+    let file = server.open("/net/dev", OpenFlags::READ, Handle(9)).unwrap();
+    let bytes = read_all(&mut server, file);
+    let text = core::str::from_utf8(&bytes).unwrap();
+    let fields: Vec<_> = text.lines().last().unwrap().split_whitespace().collect();
+    assert_eq!(fields[..6], ["eth0:", "4096", "13", "1", "2", "0"]);
+    assert_eq!(fields[9..13], ["2048", "8", "0", "3"]);
+}
+
+#[test]
+fn cpu_idle_uptime_and_load_are_rendered_in_their_own_units() {
+    let mut server = server(42);
+    for (path, expected) in [
+        (
+            "/stat",
+            "cpu  4017 0 352 19040 0 0 0 0 0 0\ncpu0 1511 0 250 10000 0 0 0 0 0 0\ncpu2 2506 0 102 9040 0 0 0 0 0 0\nbtime 1700000000\nprocs_running 2\n",
+        ),
+        ("/uptime", "127.50 190.40\n"),
+        ("/loadavg", "1.25 0.64 0.05 2/7 8193\n"),
+    ] {
+        let file = server.open(path, OpenFlags::READ, Handle(9)).unwrap();
+        assert_eq!(read_all(&mut server, file), expected.as_bytes());
+    }
+}
+
+#[test]
+fn meminfo_is_listed_as_a_read_only_file_and_uses_measured_values() {
+    let mut server = server(42);
+    let file = server.open("/meminfo", OpenFlags::READ, Handle(9)).unwrap();
+    assert_eq!(server.fstat(file).unwrap().mode, S_IFREG | 0o444);
+    assert_eq!(
+        read_all(&mut server, file),
+        b"MemTotal:           4096 kB\nMemFree:            2048 kB\n"
+    );
+}
+
+#[test]
+fn lists_high_pids_and_exposes_linux_stat_positions() {
+    let mut server = ProcFs::new(FakeKernel::new(8193, &[(8193, b"worker")]));
+    let root = server.open("/", OpenFlags::READ, Handle(1)).unwrap();
+    assert!(names(&read_all(&mut server, root)).contains(&b"8193".to_vec()));
+
+    let stat = server
+        .open("/self/stat", OpenFlags::READ, Handle(1))
+        .unwrap();
+    let bytes = read_all(&mut server, stat);
+    let fields: Vec<_> = core::str::from_utf8(&bytes)
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert_eq!(fields[0..4], ["8193", "(worker)", "S", "1"]);
+    assert_eq!(fields[9], "17");
+    assert_eq!(fields[11], "3");
+    assert_eq!(fields[13..15], ["24", "6"]);
+    assert_eq!(fields[19], "2");
+    assert_eq!(fields[21..24], ["124", "36864", "3"]);
+
+    let status = server
+        .open("/8193/status", OpenFlags::READ, Handle(1))
+        .unwrap();
+    let bytes = read_all(&mut server, status);
+    let text = core::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains("VmSize:\t36 kB\n"));
+    assert!(text.contains("VmRSS:\t12 kB\n"));
+    assert!(text.contains("Threads:\t2\n"));
 }
 
 #[test]
@@ -96,7 +273,10 @@ fn pid_directory_lists_stat_and_status() {
         .open("/42", OpenFlags::READ, Handle(1))
         .expect("open");
     let packed = read_all(&mut server, file);
-    assert_eq!(names(&packed), vec![b"stat".to_vec(), b"status".to_vec()]);
+    assert_eq!(
+        names(&packed),
+        vec![b"stat".to_vec(), b"status".to_vec(), b"io".to_vec()]
+    );
 }
 
 #[test]
@@ -127,7 +307,17 @@ fn self_resolves_to_the_request_client_pid() {
         .expect("open");
     assert_eq!(
         names(&read_all(&mut server, dir)),
-        vec![b"stat".to_vec(), b"status".to_vec()]
+        vec![b"stat".to_vec(), b"status".to_vec(), b"io".to_vec()]
+    );
+}
+
+#[test]
+fn io_uses_the_callers_pid_and_keeps_network_and_logical_io_distinct() {
+    let mut server = server(42);
+    let file = server.open("/self/io", OpenFlags::READ, Handle(9)).unwrap();
+    assert_eq!(
+        read_all(&mut server, file),
+        b"rchar: 4096\nwchar: 32\nsyscr: 2\nsyscw: 1\nnet_rx_bytes: 19\nnet_tx_bytes: 11\n"
     );
 }
 
@@ -143,7 +333,7 @@ fn an_exited_pid_is_absent() {
 #[test]
 fn paths_outside_the_contract_are_absent() {
     let mut server = server(7);
-    for path in ["/loadavg", "/uptime", "/0", "/007", "/42/maps"] {
+    for path in ["/loadavg/extra", "/uptime/extra", "/0", "/007", "/42/maps"] {
         assert_eq!(
             server.open(path, OpenFlags::READ, Handle(1)),
             Err(Errno::ENOENT),
@@ -181,7 +371,10 @@ fn fstat_reports_directory_and_read_only_file_modes() {
     let stat = server.fstat(file).expect("fstat");
     assert_eq!(stat.mode & 0o7777, 0o444);
     assert_eq!(stat.mode & S_IFREG, S_IFREG);
-    assert_eq!(stat.size, b"42 (brush)\n".len() as u64);
+    assert_eq!(
+        stat.size, 0,
+        "synthetic stat files have no persistent length"
+    );
 }
 
 #[test]
@@ -220,11 +413,7 @@ fn lstat_of_the_stat_file_is_a_regular_file() {
     match reply {
         CallResponse::Stat { status: 0, stat } => {
             assert_eq!(stat.mode & S_IFREG, S_IFREG);
-            assert_eq!(
-                stat.size,
-                b"Name:\tbrush\nTgid:\t42\nPid:\t42\nPPid:\t1\nUid:\t0\t0\nGid:\t0\t0\n".len()
-                    as u64
-            );
+            assert_eq!(stat.size, 0);
         }
         other => panic!("unexpected reply {other:?}"),
     }
@@ -234,7 +423,7 @@ fn lstat_of_the_stat_file_is_a_regular_file() {
 fn lstat_of_an_absent_path_returns_a_negative_errno() {
     let mut server = server(42);
     let root = server.open("/", OpenFlags::READ, Handle(1)).expect("root");
-    let request = CallRequest::new(Call::Lstat { path: b"loadavg" });
+    let request = CallRequest::new(Call::Lstat { path: b"unknown" });
     let mut encoded = [0u8; 64];
     let length = request.encode(&mut encoded).expect("encode");
     let mut response = [0u8; 128];

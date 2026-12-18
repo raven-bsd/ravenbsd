@@ -162,7 +162,12 @@ static CLEANED: AtomicUsize = AtomicUsize::new(0);
 static PANIC_IN_CLEAN: AtomicBool = AtomicBool::new(false);
 static PAUSE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
-fn clean_region(_: usize, _: u32, bpp: usize, region: present::DirtyRect) {
+fn clean_region(base: usize, pitch: u32, bpp: usize, region: present::DirtyRect) {
+    clean_region_lines(base, pitch, bpp, region);
+    barrier();
+}
+
+fn clean_region_lines(_: usize, _: u32, bpp: usize, region: present::DirtyRect) {
     if PANIC_IN_CLEAN.swap(false, Ordering::SeqCst) {
         // Model entry to log::panic while this thread already holds the terminal IRQ lock.
         // The real Serial implementation must still reach PL011 without re-entering HDMI.
@@ -178,6 +183,9 @@ fn clean_region(_: usize, _: u32, bpp: usize, region: present::DirtyRect) {
         (region.width * region.height) as usize * bpp,
         Ordering::SeqCst,
     );
+}
+
+fn barrier() {
     PAINTS.fetch_add(1, Ordering::SeqCst);
     let pause = PAUSE.0.lock().unwrap();
     drop(PAUSE.1.wait_while(pause, |pause| *pause).unwrap());

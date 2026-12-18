@@ -2030,10 +2030,33 @@ pub(crate) fn copy_attributes(
         };
         #[cfg(not(unix))]
         let no_open = dest.is_symlink();
-        if no_open {
-            filetime::set_symlink_file_times(dest, atime, mtime)?;
-        } else {
-            filetime::set_file_times(dest, atime, mtime)?;
+        #[cfg(target_os = "ravenbsd")]
+        {
+            use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
+
+            // Raven's Rust std does not expose file timestamp setters yet.
+            let timespec = |time: FileTime| Timespec {
+                tv_sec: time.unix_seconds(),
+                tv_nsec: time.nanoseconds().into(),
+            };
+            let times = Timestamps {
+                last_access: timespec(atime),
+                last_modification: timespec(mtime),
+            };
+            let flags = if no_open {
+                AtFlags::SYMLINK_NOFOLLOW
+            } else {
+                AtFlags::empty()
+            };
+            utimensat(CWD, dest, &times, flags).map_err(io::Error::from)?;
+        }
+        #[cfg(not(target_os = "ravenbsd"))]
+        {
+            if no_open {
+                filetime::set_symlink_file_times(dest, atime, mtime)?;
+            } else {
+                filetime::set_file_times(dest, atime, mtime)?;
+            }
         }
 
         Ok(())

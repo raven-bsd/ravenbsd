@@ -12,7 +12,7 @@ profile = "0.1.0-ufs"
 timeout_secs = 420
 pre = ["PROCFS_PS=1 sh tests/fixtures/procfs/stage.sh"]
 image = "build/qtest/procfs-esp.img"
-boot_cmdline = "console=ttyS0 loglevel=info"
+boot_cmdline = "console=ttyS0 loglevel=info log_destination=console"
 qemu_extra = [
     "-cpu", "qemu64,+rdrand",
     "-nic", "none",
@@ -24,7 +24,7 @@ qemu_extra = [
 expect_exit = "any"
 
 [[expect]]
-regex = '^loader: RavenBSD loader 0\.1 \(x86_64\)$'
+regex = '^(?:loader: |\d+\.\d+\s+loader\s+)RavenBSD loader 0\.1 \(x86_64\)$'
 
 [[expect]]
 regex = '^RavenBSD kernel 0\.1 \(x86_64\)'

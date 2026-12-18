@@ -326,6 +326,26 @@ fn typing_cleans_only_the_changed_cells_not_full_width_rows() {
 }
 
 #[test]
+fn disjoint_synchronized_edits_do_not_clean_the_space_between_them() {
+    let (_, _) = setup();
+    start();
+    let before = CLEANED.load(Ordering::SeqCst);
+    let frame = b"\x1b[?25l\x1b[?2026h\x1b[2;3HA\x1b[25;97HA\x1b[?2026l";
+    output::write_text(frame);
+    until(|| output::stats().completed_bytes == frame.len() as u64);
+    let changed = CLEANED.load(Ordering::SeqCst) - before;
+    assert!(
+        changed > 0 && changed <= 3 * 16 * 32 * 4,
+        "cleaned {changed} bytes"
+    );
+    let before = CLEANED.load(Ordering::SeqCst);
+    let repeated = b"\x1b[?2026h\x1b[2;3HA\x1b[25;97HA\x1b[?2026l";
+    output::write_text(repeated);
+    until(|| output::stats().completed_bytes == (frame.len() + repeated.len()) as u64);
+    assert_eq!(CLEANED.load(Ordering::SeqCst), before);
+}
+
+#[test]
 fn handoff_during_an_open_synchronized_update_waits_for_its_completed_image() {
     let (scanout, layout) = setup();
     let before = scanout.image();

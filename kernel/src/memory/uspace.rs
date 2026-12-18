@@ -2634,33 +2634,30 @@ impl UserAddressSpace {
         }
     }
 
-    /// Count the present user pages in this address space (K449 test-only metric).
+    /// Total user virtual size, excluding the kernel-owned capture window.
+    pub fn virtual_bytes(&self) -> u64 {
+        self.vmas
+            .iter()
+            .filter(|vma| !overlaps_capture_window(vma.start(), vma.len()))
+            .fold(0u64, |total, vma| total.saturating_add(vma.len()))
+    }
+
+    /// Count the present user pages in this address space.
     ///
-    /// Walks every VMA and counts translated 4 KiB leaves, including initfs and memory-object
+    /// Walks the page tables over each VMA, including initfs and memory-object
     /// pages. The kernel-owned capture window is skipped. This is diagnostic and changes no
     /// mapping.
     pub fn mapped_pages(&mut self) -> u64 {
-        let vmas: Vec<Vma> = self.vmas.iter().copied().collect();
-        let mut pages = 0u64;
-        if let Ok(mut mapper) = self.aspace.mapper() {
-            for vma in vmas {
-                if overlaps_capture_window(vma.start(), vma.len()) {
-                    continue;
-                }
-                let count = pages_in(vma.len()).unwrap_or(0);
-                let mut page = 0u64;
-                while page < count {
-                    let address = vma.start().saturating_add(page.saturating_mul(PAGE_SIZE));
-                    if let Some(virt) = VirtAddr::new(address)
-                        && mapper.translate(virt).is_some()
-                    {
-                        pages = pages.saturating_add(1);
-                    }
-                    page = page.saturating_add(1);
-                }
-            }
-        }
-        pages
+        let Ok(mapper) = self.aspace.mapper() else {
+            return 0;
+        };
+        self.vmas
+            .iter()
+            .filter(|vma| !overlaps_capture_window(vma.start(), vma.len()))
+            .filter_map(|vma| {
+                Some(mapper.count_mapped_pages(VirtAddr::new(vma.start())?, vma.len()))
+            })
+            .sum()
     }
 
     /// Free every data frame owned by this address space and clear the VMA tree.

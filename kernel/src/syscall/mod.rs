@@ -30,6 +30,7 @@ pub mod klog;
 /// Linux-personality trap routing to the per-process userspace handler (S41).
 pub mod linux;
 pub mod memory_ctl;
+mod observe;
 mod path_ctl;
 pub mod pipe;
 pub mod priority;
@@ -378,6 +379,9 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
     // PG-21: SYSINFO (raw number 0x0A; 0x09 is S72's CLOCK_SET).
     if number == raven_abi::syscall::SYSINFO {
         return sysinfo::get(frame);
+    }
+    if number == raven_abi::observe::OBSERVE {
+        return observe::get(frame);
     }
     // Active linear framebuffer geometry (Pi 4 HDMI console session sizing).
     if number == raven_abi::syscall::FB_INFO {

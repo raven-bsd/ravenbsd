@@ -8,9 +8,9 @@ name = "procfs-self-aarch64"
 arch = "aarch64"
 profile = "0.1.0-ufs"
 timeout_secs = 420
-pre = ["sh tests/fixtures/procfs/stage.sh"]
-image = "build/qtest/procfs-esp.img"
-boot_cmdline = "console=ttyAMA0 loglevel=info"
+pre = ["PROCFS_NET_ACCOUNT=1 sh tests/fixtures/procfs/stage.sh"]
+image = "build/qtest/procfs-esp-aarch64.img"
+boot_cmdline = "console=ttyAMA0 loglevel=info log_destination=console"
 qemu_extra = [
     # The 0.1.0-ufs aarch64 board has no RNDR; the kernel qemu_rng driver is the qualified
     # entropy source (K600-AARCH64-UFS-LOGIN), and brush's getrandom backend blocks without it.
@@ -19,16 +19,16 @@ qemu_extra = [
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
-    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/procfs-root.img",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/procfs-root-aarch64.img",
     "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
 ]
 expect_exit = "any"
 
 [[expect]]
-regex = '^loader: RavenBSD loader 0\.1 \(aarch64\)$'
+regex = '^(?:loader: |\d+\.\d+\s+loader\s+)RavenBSD loader 0\.1 \(aarch64\)$'
 
 [[expect]]
-regex = '^RavenBSD kernel 0\.1 \(aarch64\)'
+regex = '^(?:\d+\.\d+\s+kernel\s+)?RavenBSD kernel 0\.1 \(aarch64\)'
 
 [[expect]]
 regex = '^svcd: root pivoted to UFS at /$'
@@ -84,7 +84,95 @@ send = "cat /proc/self/stat\n"
 delay_ms = 100
 
 [[step]]
-wait = '^[0-9]+ \([^)]*\)$'
+wait = '^[0-9]+ \([^)]*\) [RSZI] (?:-?[0-9]+ ){20}-?[0-9]+$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "read -r p rest </proc/self/stat; test \"$p\" = \"$$\" && echo self-pid-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^self-pid-ok$'
+timeout_secs = 15
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "ps uax\n"
+delay_ms = 100
+
+[[step]]
+wait = '^USER +PID +%CPU +%MEM +VSZ +RSS +TTY +STAT +START +TIME +COMMAND$'
+timeout_secs = 30
+
+[[step]]
+wait = '^root +1 +[0-9]+\.[0-9] +[0-9]+\.[0-9] +[1-9][0-9]* +[1-9][0-9]* .+$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "rtop --once\n"
+delay_ms = 100
+
+[[step]]
+wait = '^rtop: [1-9][0-9]* processes, [1-9][0-9]* CPUs$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "rtop; printf '\\nrtop-exit=%s\\n' \"$?\"\n"
+delay_ms = 100
+
+[[step]]
+send = "x"
+delay_ms = 3000
+
+[[step]]
+send = "q\n"
+delay_ms = 2000
+
+[[step]]
+wait = '^rtop-exit=0$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "cat /proc/self/io; cat /proc/net/dev\n"
+delay_ms = 100
+
+[[step]]
+wait = '^net_tx_bytes: [0-9]+$'
+timeout_secs = 30
+
+[[step]]
+wait = '^\s*lo:\s+[0-9]+'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/bin/procfs-net-account\n"
+delay_ms = 100
+
+[[step]]
+wait = '^procfs-net: inherited TCP payload attributed to the actual reader and writer$'
 timeout_secs = 30
 
 [[step]]

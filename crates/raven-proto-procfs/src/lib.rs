@@ -5,9 +5,8 @@
 //!
 //! The server is a userspace S11 scheme server mounted at `/proc` by `vfsd`; this crate owns the
 //! parts that must not drift: the path surface, the kernel process-info snapshot decode and the
-//! Linux field order for `stat`/`status`.  The kernel exposes pid identity, parent/group/session,
-//! credentials and the command name through `PROC_PID_INFO`; it exposes no state, CPU-time,
-//! memory or start-time counter, so those Linux fields are omitted here rather than zero-filled.
+//! Linux field order for `stat`/`status`. Process identity and resource counters are read
+//! through the native read-only observation interfaces.
 //!
 //! Donor behaviour (read for outcome only, no expression copied): FreeBSD
 //! `sys/fs/procfs/procfs.c` and NetBSD `sys/miscfs/procfs` render the process table from the
@@ -23,7 +22,9 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
+use raven_abi::observe::{CpuStats, IoStats, PROC_HZ, ProcessStats, SystemStats};
 use raven_proto_fs::{DT_DIR, DT_REG, DirEntry, DirEntryHeader, ProtoError};
 
 /// Identity words the kernel writes for `PROC_PID_INFO` with a 41-word buffer.
@@ -38,14 +39,48 @@ pub const COMMAND_BYTES: usize = (PID_INFO_WORDS - 8) * 8;
 /// Linux `TASK_COMM_LEN`, including the terminator, caps `comm` in `/proc/<pid>/stat`.
 pub const COMM_LEN: usize = 15;
 
-/// Highest pid the `/proc` directory enumerates.
-///
-/// The kernel pid allocator (`kernel/src/process/mod.rs` `NEXT_ID`) is an unbounded counter and
-/// exposes no enumeration syscall, so a userspace server can only probe pids.  The bound matches
-/// the native `ps -e` registry scan (`userland/bin/ps/src/main.rs:110`), which is the established
-/// product convention for a userspace process listing.  A kernel `PROC_PID_LIST` replaces the
-/// bound; until then a pid above it is absent from the listing, never invented.
-pub const MAX_PID: u32 = 4096;
+/// Inode reserved for `/proc/meminfo`.
+pub const MEMINFO_INO: u64 = SELF_INO - 1;
+/// Inode for `/proc/net`.
+pub const NET_INO: u64 = SELF_INO - 5;
+/// Inode for `/proc/net/dev`.
+pub const NET_DEV_INO: u64 = SELF_INO - 6;
+
+/// System-wide procfs records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemFile {
+    /// Physical memory.
+    MemInfo,
+    /// Aggregate and per-CPU times.
+    Stat,
+    /// Elapsed and CPU idle times.
+    Uptime,
+    /// Runnable-thread averages.
+    LoadAvg,
+    /// One `/proc/<pid>/stat` line per process, followed by a tab and either four
+    /// space-separated byte counters (read, written, network RX, network TX) or
+    /// an empty field when I/O accounting is unavailable.
+    Processes,
+}
+
+const SYSTEM_FILES: [(SystemFile, &str); 5] = [
+    (SystemFile::MemInfo, "meminfo"),
+    (SystemFile::Stat, "stat"),
+    (SystemFile::Uptime, "uptime"),
+    (SystemFile::LoadAvg, "loadavg"),
+    (SystemFile::Processes, "processes"),
+];
+
+impl SystemFile {
+    /// Stable inode distinct from every PID and per-process file.
+    #[must_use]
+    pub const fn inode(self) -> u64 {
+        match self {
+            Self::Processes => NET_DEV_INO - 1,
+            _ => MEMINFO_INO - self as u64,
+        }
+    }
+}
 
 /// The record kind inside one `/proc/<pid>` directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +89,8 @@ pub enum Kind {
     Stat,
     /// `/proc/<pid>/status`.
     Status,
+    /// `/proc/<pid>/io`.
+    Io,
 }
 
 /// One parsed request path, relative to the `/proc` mount root.
@@ -61,6 +98,12 @@ pub enum Kind {
 pub enum Request {
     /// The `/proc` directory itself.
     Root,
+    /// One system-wide metrics file.
+    System(SystemFile),
+    /// `/proc/net`.
+    Net,
+    /// `/proc/net/dev`.
+    NetDev,
     /// `/proc/self` as a directory.
     SelfDir,
     /// `/proc/self/stat` or `/proc/self/status`.
@@ -74,9 +117,8 @@ pub enum Request {
 /// Parse one mount-relative path.
 ///
 /// `path` is the S11 suffix after `proc:` and therefore normally starts with `/`.  Exactly the
-/// contracted surface is accepted: the root, `self`, `<pid>` and their `stat`/`status` files.
-/// Any other name is absent; the optional `/proc/loadavg` and `/proc/uptime` are deliberately
-/// absent because the kernel exposes no load-average or boot-relative uptime counter.
+/// contracted surface is accepted: the root, system files, `self`, `<pid>` and their
+/// `stat`/`status` files.
 #[must_use]
 pub fn parse(path: &str) -> Option<Request> {
     let trimmed = path.trim_end_matches('/');
@@ -89,6 +131,18 @@ pub fn parse(path: &str) -> Option<Request> {
     let second = parts.next();
     if parts.next().is_some() {
         return None;
+    }
+    if first == "net" {
+        return match second {
+            None => Some(Request::Net),
+            Some("dev") => Some(Request::NetDev),
+            _ => None,
+        };
+    }
+    if second.is_none()
+        && let Some((kind, _)) = SYSTEM_FILES.iter().find(|(_, name)| *name == first)
+    {
+        return Some(Request::System(*kind));
     }
     let (self_dir, pid) = if first == "self" {
         (true, None)
@@ -103,11 +157,11 @@ pub fn parse(path: &str) -> Option<Request> {
                 Some(Request::PidDir(pid?))
             }
         }
-        Some("stat") | Some("status") => {
-            let kind = if second == Some("stat") {
-                Kind::Stat
-            } else {
-                Kind::Status
+        Some("stat" | "status" | "io") => {
+            let kind = match second {
+                Some("stat") => Kind::Stat,
+                Some("status") => Kind::Status,
+                _ => Kind::Io,
             };
             if self_dir {
                 Some(Request::SelfFile(kind))
@@ -227,6 +281,39 @@ impl PidInfo {
         text.into_bytes()
     }
 
+    /// Render Linux-positioned fields through RSS. Device number and kernel flags have no
+    /// compatible encoding here and are reported as zero, as for redacted stat fields.
+    #[must_use]
+    pub fn stat_with_usage(&self, stats: &ProcessStats) -> Vec<u8> {
+        let mut text = String::new();
+        let _ = write!(text, "{} (", self.pid);
+        push_comm(&mut text, self.comm());
+        let _ = writeln!(
+            text,
+            ") {} {} {} {} 0 {} 0 {} {} {} {} {} {} {} {} {} {} {} 0 {} {} {}",
+            state_letter(stats),
+            self.ppid,
+            self.pgid,
+            self.sid,
+            stats.foreground_group,
+            stats.minor_faults,
+            stats.child_minor_faults,
+            stats.major_faults,
+            stats.child_major_faults,
+            ticks(stats.user_ns),
+            ticks(stats.system_ns),
+            ticks(stats.child_user_ns),
+            ticks(stats.child_system_ns),
+            20 + stats.nice,
+            stats.nice,
+            stats.threads,
+            ticks(stats.start_ns),
+            stats.virtual_bytes,
+            stats.resident_bytes / raven_abi::PAGE_SIZE as u64,
+        );
+        text.into_bytes()
+    }
+
     /// Render the `/proc/<pid>/status` lines that the kernel can source truthfully.
     #[must_use]
     pub fn status_text(&self) -> Vec<u8> {
@@ -255,6 +342,187 @@ impl PidInfo {
         text.push('\n');
         text.into_bytes()
     }
+
+    /// Append the measured process resource fields to the identity status.
+    #[must_use]
+    pub fn status_with_usage(&self, stats: &ProcessStats) -> Vec<u8> {
+        let mut text = String::from_utf8(self.status_text()).unwrap_or_default();
+        let _ = writeln!(
+            text,
+            "State:\t{}\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{}\nvoluntary_ctxt_switches:\t{}\nnonvoluntary_ctxt_switches:\t{}",
+            state_letter(stats),
+            stats.virtual_bytes / 1024,
+            stats.resident_bytes / 1024,
+            stats.threads,
+            stats.voluntary_switches,
+            stats.involuntary_switches,
+        );
+        text.into_bytes()
+    }
+}
+
+fn state_letter(stats: &ProcessStats) -> char {
+    match stats.state as u8 {
+        letter @ (b'I' | b'R' | b'S' | b'Z') => char::from(letter),
+        _ => '?',
+    }
+}
+
+fn ticks(ns: u64) -> u64 {
+    ns / (1_000_000_000 / PROC_HZ)
+}
+
+/// Render physical memory counters in Linux's kB units.
+#[must_use]
+pub fn meminfo_text(stats: &SystemStats) -> Vec<u8> {
+    alloc::format!(
+        "MemTotal:       {:>8} kB\nMemFree:        {:>8} kB\n",
+        stats.total_memory_bytes / 1024,
+        stats.free_memory_bytes / 1024,
+    )
+    .into_bytes()
+}
+
+/// Render per-CPU and aggregate stat counters using Linux's positional format. Categories
+/// Raven does not account separately are included in user/system/idle as appropriate.
+#[must_use]
+pub fn cpu_stat_text(cpus: &[CpuStats], stats: &SystemStats) -> Vec<u8> {
+    let mut out = String::new();
+    let totals = cpus.iter().fold(CpuStats::default(), |mut sum, cpu| {
+        sum.user_ns = sum.user_ns.saturating_add(cpu.user_ns);
+        sum.system_ns = sum.system_ns.saturating_add(cpu.system_ns);
+        sum.idle_ns = sum.idle_ns.saturating_add(cpu.idle_ns);
+        sum
+    });
+    write_cpu(&mut out, "cpu ", &totals);
+    for cpu in cpus {
+        let label = alloc::format!("cpu{}", cpu.index);
+        write_cpu(&mut out, &label, cpu);
+    }
+    let _ = writeln!(
+        out,
+        "btime {}\nprocs_running {}",
+        stats.boot_time_ns / 1_000_000_000,
+        stats.runnable_threads
+    );
+    out.into_bytes()
+}
+
+fn write_cpu(out: &mut String, label: &str, stats: &CpuStats) {
+    let _ = writeln!(
+        out,
+        "{label} {} 0 {} {} 0 0 0 0 0 0",
+        ticks(stats.user_ns),
+        ticks(stats.system_ns),
+        ticks(stats.idle_ns)
+    );
+}
+
+/// Render monotonic uptime and the sum of idle CPU time.
+#[must_use]
+pub fn uptime_text(cpus: &[CpuStats], stats: &SystemStats) -> Vec<u8> {
+    let idle = cpus
+        .iter()
+        .fold(0u64, |sum, cpu| sum.saturating_add(cpu.idle_ns));
+    let uptime = stats.uptime_ns / 10_000_000;
+    let idle = idle / 10_000_000;
+    alloc::format!(
+        "{}.{:02} {}.{:02}\n",
+        uptime / 100,
+        uptime % 100,
+        idle / 100,
+        idle % 100
+    )
+    .into_bytes()
+}
+
+/// Render BSD runnable-thread load averages in the Linux procfs layout.
+#[must_use]
+pub fn loadavg_text(stats: &SystemStats) -> Vec<u8> {
+    let [one, five, fifteen] = stats.load_hundredths;
+    alloc::format!(
+        "{}.{:02} {}.{:02} {}.{:02} {}/{} {}\n",
+        one / 100,
+        one % 100,
+        five / 100,
+        five % 100,
+        fifteen / 100,
+        fifteen % 100,
+        stats.runnable_threads,
+        stats.live_threads,
+        stats.last_pid,
+    )
+    .into_bytes()
+}
+
+/// Render logical I/O and network application payload. Disk-block bytes are not inferred.
+#[must_use]
+pub fn io_text(stats: &IoStats) -> Vec<u8> {
+    alloc::format!(
+        "rchar: {}\nwchar: {}\nsyscr: {}\nsyscw: {}\nnet_rx_bytes: {}\nnet_tx_bytes: {}\n",
+        stats.read_bytes,
+        stats.write_bytes,
+        stats.read_calls,
+        stats.write_calls,
+        stats.net_rx_bytes,
+        stats.net_tx_bytes,
+    )
+    .into_bytes()
+}
+
+/// Interface frame counters provided by netd.
+pub struct InterfaceStats {
+    /// Interface name.
+    pub name: String,
+    /// Received frame bytes.
+    pub rx_bytes: u64,
+    /// Received frames.
+    pub rx_packets: u64,
+    /// Receive errors.
+    pub rx_errors: u64,
+    /// Receive drops.
+    pub rx_drops: u64,
+    /// Transmitted frame bytes.
+    pub tx_bytes: u64,
+    /// Transmitted frames.
+    pub tx_packets: u64,
+    /// Transmit errors.
+    pub tx_errors: u64,
+    /// Transmit drops.
+    pub tx_drops: u64,
+}
+
+/// Render network interface frame counters using the Linux device-table positions.
+#[must_use]
+pub fn net_dev_text(interfaces: &[InterfaceStats]) -> Vec<u8> {
+    let mut out = String::from(
+        "Inter-|   Receive                                                |  Transmit\n\
+         face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n",
+    );
+    for row in interfaces {
+        let _ = writeln!(
+            out,
+            "{:>6}: {} {} {} {} 0 0 0 0 {} {} {} {} 0 0 0 0",
+            row.name,
+            row.rx_bytes,
+            row.rx_packets,
+            row.rx_errors,
+            row.rx_drops,
+            row.tx_bytes,
+            row.tx_packets,
+            row.tx_errors,
+            row.tx_drops,
+        );
+    }
+    out.into_bytes()
+}
+
+/// Packed directory listing for `/proc/net`.
+#[must_use]
+pub fn net_directory() -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = append_entry(&mut out, NET_DEV_INO, DT_REG, b"dev");
+    out
 }
 
 fn narrow(word: u64) -> u32 {
@@ -322,11 +590,15 @@ pub fn append_entry(out: &mut Vec<u8>, ino: u64, kind: u8, name: &[u8]) -> bool 
     }
 }
 
-/// The `/proc` directory listing: `self` followed by every scanned live pid.
+/// The `/proc` directory listing: fixed entries followed by the live PIDs.
 #[must_use]
 pub fn root_directory(pids: &[u32]) -> Vec<u8> {
     let mut out = Vec::new();
     let _ = append_entry(&mut out, SELF_INO, DT_DIR, b"self");
+    for (kind, name) in SYSTEM_FILES {
+        let _ = append_entry(&mut out, kind.inode(), DT_REG, name.as_bytes());
+    }
+    let _ = append_entry(&mut out, NET_INO, DT_DIR, b"net");
     for pid in pids {
         let mut name = [0u8; 10];
         let text = write_pid(&mut name, *pid);
@@ -339,14 +611,20 @@ pub fn root_directory(pids: &[u32]) -> Vec<u8> {
 #[must_use]
 pub fn pid_directory(ino: u64) -> Vec<u8> {
     let mut out = Vec::new();
-    let _ = append_entry(&mut out, ino.wrapping_mul(2), DT_REG, b"stat");
-    let _ = append_entry(
-        &mut out,
-        ino.wrapping_mul(2).wrapping_add(1),
-        DT_REG,
-        b"status",
-    );
+    for (kind, name) in [
+        (Kind::Stat, b"stat".as_slice()),
+        (Kind::Status, b"status"),
+        (Kind::Io, b"io"),
+    ] {
+        let _ = append_entry(&mut out, pid_file_inode(ino as u32, kind), DT_REG, name);
+    }
     out
+}
+
+/// A process-file inode disjoint from PID-directory and global-file inodes.
+#[must_use]
+pub const fn pid_file_inode(pid: u32, kind: Kind) -> u64 {
+    (1 << 32) + pid as u64 * 4 + kind as u64
 }
 
 /// Inode number reserved for the `self` entry.

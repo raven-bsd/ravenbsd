@@ -39,8 +39,12 @@ pub fn dispatch(call: raven_abi::syscall::Syscall, frame: &SyscallFrame) -> Resu
     match call {
         raven_abi::syscall::Syscall::SCHEME_REGISTER => register(&caller, frame),
         raven_abi::syscall::Syscall::OPEN => open(&caller, frame),
-        raven_abi::syscall::Syscall::READ => read(&caller, frame),
-        raven_abi::syscall::Syscall::WRITE => write(&caller, frame),
+        raven_abi::syscall::Syscall::READ => {
+            read(&caller, frame).inspect(|&bytes| account_io(&caller, false, bytes))
+        }
+        raven_abi::syscall::Syscall::WRITE => {
+            write(&caller, frame).inspect(|&bytes| account_io(&caller, true, bytes))
+        }
         raven_abi::syscall::Syscall::CLOSE => close(&caller, frame),
         raven_abi::syscall::Syscall::DUP => dup(&caller, frame),
         raven_abi::syscall::Syscall::FSTAT => fstat(&caller, frame),
@@ -50,6 +54,14 @@ pub fn dispatch(call: raven_abi::syscall::Syscall, frame: &SyscallFrame) -> Resu
         raven_abi::syscall::Syscall::SEND => send(&caller, frame),
         _ => Err(Errno::ENOSYS),
     }
+}
+
+fn account_io(caller: &Process, write: bool, bytes: usize) {
+    use core::sync::atomic::Ordering;
+
+    let direction = usize::from(write);
+    caller.usage.io[direction].fetch_add(bytes as u64, Ordering::Relaxed);
+    caller.usage.io[direction + 2].fetch_add(1, Ordering::Relaxed);
 }
 
 fn scheme_info(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -247,6 +259,7 @@ pub fn pread(frame: &SyscallFrame) -> Result<usize, Errno> {
     crate::process::tty::check_access(&caller, &file, false)?;
     fault_in_read_buffer(frame.rsi, frame.rdx);
     router::pread(&caller, &file, frame.rsi, frame.rdx, frame.r10)
+        .inspect(|&bytes| account_io(&caller, false, bytes))
 }
 
 /// `pwrite(handle, buffer, len, offset) -> bytes` (PG-22).
@@ -256,6 +269,7 @@ pub fn pwrite(frame: &SyscallFrame) -> Result<usize, Errno> {
     let file = ipc::file_from_handle(&caller, handle, Rights::WRITE)?;
     crate::process::tty::check_access(&caller, &file, true)?;
     router::pwrite(&caller, &file, frame.rsi, frame.rdx, frame.r10)
+        .inspect(|&bytes| account_io(&caller, true, bytes))
 }
 
 /// `seek(handle, offset: i64, whence) -> new_offset` (PG-22).

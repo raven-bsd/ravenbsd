@@ -22,9 +22,9 @@ mod program {
     use raven_output::{ErrorEnvelope, JsonWriter};
     use raven_proto_fs::O_RDONLY;
     use raven_ps::{
-        Action, ExtendedRow, ProcessRow, format_extended_header, format_extended_row,
-        format_json_status, format_posix_header, format_posix_row, format_status, parse_args,
-        process_state,
+        Action, AuxRow, ExtendedRow, ProcessRow, format_aux_header, format_aux_row,
+        format_extended_header, format_extended_row, format_json_status, format_posix_header,
+        format_posix_row, format_status, parse_args, process_state,
     };
     use raven_rt::entry;
 
@@ -107,13 +107,10 @@ mod program {
     }
 
     fn posix_table(diag: bool) -> i32 {
-        let mut rows = Vec::new();
-        for pid in 1..=4096 {
-            let Ok(words) = pid_info(pid) else {
-                continue;
-            };
-            rows.push(words);
-        }
+        let rows = match identity_rows() {
+            Ok(rows) => rows,
+            Err(error) => return observation_error(error),
+        };
         if diag {
             raven_rt::println!(
                 "PID PPID PGID SID STATE RUN SYS PC WAIT INSYS SUB RECV SEND WN WKEY CMD"
@@ -183,13 +180,10 @@ mod program {
     }
 
     fn process_table() -> i32 {
-        let mut rows = Vec::new();
-        for pid in 1..=4096 {
-            let Ok(words) = pid_info(pid) else {
-                continue;
-            };
-            rows.push(words);
-        }
+        let rows = match identity_rows() {
+            Ok(rows) => rows,
+            Err(error) => return observation_error(error),
+        };
         let passwd = passwd_names();
         let mut console = Console;
         if format_extended_header(&mut console).is_err() {
@@ -215,6 +209,113 @@ mod program {
             }
         }
         0
+    }
+
+    fn identity_rows() -> Result<Vec<[u64; INFO_WORDS]>, Errno> {
+        let mut rows = Vec::new();
+        for pid in raven_rt::observe::pids()? {
+            let Ok(pid) = i32::try_from(pid) else {
+                continue;
+            };
+            match pid_info(pid) {
+                Ok(words) => rows.push(words),
+                Err(Errno::ESRCH) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(rows)
+    }
+
+    fn observation_error(error: Errno) -> i32 {
+        raven_rt::eprintln!("{TOOL}: process observation: {}", error.description());
+        1
+    }
+
+    fn aux_table() -> Result<(), Errno> {
+        let mut samples = Vec::new();
+        for words in identity_rows()? {
+            match raven_rt::observe::process(words[0] as u32) {
+                Ok(stats) => samples.push((words, stats)),
+                Err(Errno::ESRCH) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let system = raven_rt::observe::system()?;
+        let passwd = passwd_names();
+        let mut out = Console;
+        format_aux_header(&mut out).map_err(|_| Errno::EIO)?;
+        for (words, stats) in samples {
+            let mut state = String::new();
+            state.push(match stats.state as u8 {
+                value @ (b'I' | b'R' | b'S' | b'Z') => char::from(value),
+                _ => '?',
+            });
+            if stats.nice < 0 {
+                state.push('<');
+            } else if stats.nice > 0 {
+                state.push('N');
+            }
+            if words[0] == words[3] {
+                state.push('s');
+            }
+            if stats.threads > 1 {
+                state.push('l');
+            }
+            if stats.foreground_group > 0 && stats.foreground_group as u64 == words[2] {
+                state.push('+');
+            }
+            let user = user_for(words[5] as u32, &passwd);
+            let mut command = command_name(&words);
+            command = command
+                .chars()
+                .map(|ch| if ch.is_control() { '?' } else { ch })
+                .collect();
+            let start = start_label(system, stats.start_ns);
+            format_aux_row(
+                &AuxRow {
+                    user: &user,
+                    pid: words[0] as u32,
+                    uptime_ns: system.uptime_ns,
+                    start_ns: stats.start_ns,
+                    cpu_ns: stats.user_ns.saturating_add(stats.system_ns),
+                    resident_bytes: stats.resident_bytes,
+                    virtual_bytes: stats.virtual_bytes,
+                    total_memory_bytes: system.total_memory_bytes,
+                    tty: "?",
+                    state: &state,
+                    start: &start,
+                    command: &command,
+                },
+                &mut out,
+            )
+            .map_err(|_| Errno::EIO)?;
+        }
+        Ok(())
+    }
+
+    fn start_label(system: raven_abi::observe::SystemStats, start_ns: u64) -> String {
+        if system.boot_time_ns == 0 {
+            return String::from("?");
+        }
+        let start = system.boot_time_ns.saturating_add(start_ns) / 1_000_000_000;
+        let now = system.boot_time_ns.saturating_add(system.uptime_ns) / 1_000_000_000;
+        let Ok(start) = raven_libc_time::tz::convert::gmtime_r(start as i64) else {
+            return String::from("?");
+        };
+        let Ok(now) = raven_libc_time::tz::convert::gmtime_r(now as i64) else {
+            return String::from("?");
+        };
+        if start.tm_year != now.tm_year {
+            format!("{:04}", start.tm_year + 1900)
+        } else if start.tm_yday != now.tm_yday {
+            const MONTH: [&str; 12] = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            let month = MONTH.get(start.tm_mon as usize).unwrap_or(&"???");
+            format!("{month}{:02}", start.tm_mday)
+        } else {
+            format!("{:02}:{:02}", start.tm_hour, start.tm_min)
+        }
     }
 
     fn json_error(code: &str, message: &str, name: Option<&str>) {
@@ -295,6 +396,7 @@ mod program {
     fn main(args: raven_rt::Args) -> i32 {
         match parse_args(args.iter().skip(1)) {
             Ok(Action::Process) => process_table(),
+            Ok(Action::Aux) => aux_table().map_or_else(observation_error, |()| 0),
             Ok(Action::List) => list(false),
             Ok(Action::ListJson) => list(true),
             Ok(Action::Posix) => posix_table(false),

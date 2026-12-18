@@ -22,8 +22,13 @@ The current path differs from the original HDMI1 design described below:
   **usable inset/scaled grid**, not `scanout_width / 8` and `scanout_height / 16`.
 * NetBSD VT100 semantics retain CSI counts, delayed wrapping, non-erasing backspace,
   save/restore, erase ranges and a reversible cell-inversion cursor.
-* Brush brackets each VT redraw with DEC synchronized output (`CSI ?2026 h/l`).
-  The framebuffer parser retains this state across arbitrary writes, accumulating dirty rows.
+* Brush and `rtop` bracket VT redraws with DEC synchronized output (`CSI ?2026 h/l`).
+  The framebuffer parser retains this state and partial UTF-8 across arbitrary writes.
+  The wsfont-style glyph map covers the dashboard's fixed-width box drawing, blocks, braille,
+  arrows and Powerline separators. The alternate screen preserves the shell pixels and cursor.
+* After early boot, the text cache compares glyphs and attributes before rasterization, as in
+  FreeBSD `vtbuf_putchar` and `vt_fb_bitblt_text`. The deferred worker snapshots only dirty row
+  bands; it writes and cleans changed spans with one barrier per completed presentation.
   Only after the end marker does the presenter compare/copy completed pixels to scanout.
   This removes exposed erase/repaint states, but is **not a vsync/page-flip guarantee**.
   A 64-KiB update limit prevents an unterminated writer from holding presentation forever.

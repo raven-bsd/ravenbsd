@@ -5,6 +5,7 @@
 # dedicated 1777 tmpfs service, matching the QEMU UFS payload.
 
 / initfs:
+/proc proc:
 /tmp tmpfs:
 /dev/null null:
 /dev/zero zero:

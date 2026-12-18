@@ -103,7 +103,8 @@ pub fn dispatch(from_user: bool, frame: &mut TrapFrame) {
         return;
     }
 
-    if id == TIMER_IRQ.load(Ordering::Acquire) {
+    let timer_irq = id == TIMER_IRQ.load(Ordering::Acquire);
+    if timer_irq {
         if sched::smp::percpu::this_cpu() == 0 {
             timer::handle();
         } else {
@@ -126,7 +127,7 @@ pub fn dispatch(from_user: bool, frame: &mut TrapFrame) {
 
     gic::eoi(raw);
     if sched::initialized() {
-        sched::tick();
+        sched::tick(timer_irq.then_some(from_user));
         if from_user {
             deliver_cpu_limit(frame);
         }

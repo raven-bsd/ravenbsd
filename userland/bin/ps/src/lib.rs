@@ -17,8 +17,10 @@ use raven_output::{JsonWriter, Record};
 /// What the command line asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// List the extended process table (default, `ps aux`, `ps -ef`).
+    /// List the original Raven process table (default, `ps -ef`).
     Process,
+    /// List the BSD user-oriented process table (`ps aux`, `ps uax`).
+    Aux,
     /// List the services.
     List,
     /// List the services as NDJSON process records.
@@ -38,7 +40,7 @@ pub struct UsageError;
 impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            "usage: ps [aux | -ef | -e | --diag | --services | --json | --selftest] [--help]",
+            "usage: ps [aux | uax | -ef | -e | --diag | --services | --json | --selftest] [--help]",
         )
     }
 }
@@ -67,6 +69,14 @@ const STATES: [&str; 6] = [
 /// `--json` and `--selftest` are mutually exclusive; `--` ends option parsing. A positional
 /// argument, a repeated flag or an unknown flag is a usage error.
 pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, UsageError> {
+    let mut args = args.peekable();
+    if matches!(args.peek(), Some(&("aux" | "uax" | "-aux" | "-uax"))) {
+        args.next();
+        return match (args.next(), args.next()) {
+            (None | Some("--"), None) => Ok(Action::Aux),
+            _ => Err(UsageError),
+        };
+    }
     let mut json = false;
     let mut selftest = false;
     let mut posix = false;
@@ -91,7 +101,7 @@ pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, Usa
             {
                 posix = true;
             }
-            "aux" | "-aux" | "-ef" | "--processes"
+            "-ef" | "--processes"
                 if !process && !posix && !diag && !json && !selftest && !services =>
             {
                 process = true;
@@ -188,7 +198,7 @@ pub fn format_posix_row(row: &ProcessRow, out: &mut impl fmt::Write) -> fmt::Res
     )
 }
 
-/// One extended process-table row used by the default view and `ps aux`/`ps -ef`.
+/// One extended process-table row used by the default view and `ps -ef`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtendedRow {
     /// Resolved user name, or the numeric uid when no account record exists.
@@ -218,6 +228,73 @@ pub fn format_extended_row(row: &ExtendedRow, out: &mut impl fmt::Write) -> fmt:
         out,
         "{} {} {} {} {} {} {}",
         row.user, row.pid, row.ppid, row.pgid, row.sid, row.state, row.cmd
+    )
+}
+
+/// One row of the Linux procps BSD-user format, with unrounded source counters.
+pub struct AuxRow<'a> {
+    /// Effective user name or numeric uid.
+    pub user: &'a str,
+    /// Process ID.
+    pub pid: u32,
+    /// Current monotonic timestamp since boot.
+    pub uptime_ns: u64,
+    /// Monotonic timestamp at process creation.
+    pub start_ns: u64,
+    /// Cumulative user plus system CPU time.
+    pub cpu_ns: u64,
+    /// Resident memory in bytes.
+    pub resident_bytes: u64,
+    /// Virtual size in bytes.
+    pub virtual_bytes: u64,
+    /// Managed physical memory in bytes.
+    pub total_memory_bytes: u64,
+    /// Controlling terminal name or `?` when unavailable.
+    pub tty: &'a str,
+    /// State letter plus available BSD state modifiers.
+    pub state: &'a str,
+    /// Formatted wall-clock start time.
+    pub start: &'a str,
+    /// Command and arguments, as recorded by the process registry.
+    pub command: &'a str,
+}
+
+/// Format the BSD-user header used by Linux procps.
+pub fn format_aux_header(out: &mut impl fmt::Write) -> fmt::Result {
+    writeln!(
+        out,
+        "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND"
+    )
+}
+
+/// Format lifetime percentage, KiB, and CPU minutes/seconds using procps units.
+pub fn format_aux_row(row: &AuxRow<'_>, out: &mut impl fmt::Write) -> fmt::Result {
+    fn tenths(value: u64, total: u64) -> u128 {
+        (u128::from(value) * 1000)
+            .checked_div(u128::from(total))
+            .unwrap_or(0)
+    }
+
+    let cpu = tenths(row.cpu_ns, row.uptime_ns.saturating_sub(row.start_ns));
+    let mem = tenths(row.resident_bytes, row.total_memory_bytes);
+    let cpu_time = row.cpu_ns / 1_000_000_000;
+    let cpu = alloc::format!("{}.{}", cpu / 10, cpu % 10);
+    let mem = alloc::format!("{}.{}", mem / 10, mem % 10);
+    let time = alloc::format!("{}:{:02}", cpu_time / 60, cpu_time % 60);
+    writeln!(
+        out,
+        "{:<8} {:>7} {:>4} {:>4} {:>6} {:>5} {:<8} {:<4} {:<5} {:>6} {}",
+        row.user,
+        row.pid,
+        cpu,
+        mem,
+        row.virtual_bytes / 1024,
+        row.resident_bytes / 1024,
+        row.tty,
+        row.state,
+        row.start,
+        time,
+        row.command,
     )
 }
 

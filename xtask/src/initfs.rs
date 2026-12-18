@@ -403,6 +403,14 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     if plan.brush {
         ensure_brush(root, arch, profile)?;
     }
+    if profile
+        .initfs
+        .files
+        .iter()
+        .any(|file| file.src == "build/{arch}/rtop")
+    {
+        crate::addons::build_rtop(root, arch)?;
+    }
     if !plan.uutils.is_empty() {
         ensure_uutils(root, arch, profile)?;
     }

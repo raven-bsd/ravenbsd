@@ -16,7 +16,46 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 
 use crate::build::Arch;
+use crate::process::{CommandSpec, run as run_command};
 use crate::profiles::Profile;
+
+/// Compile the optional monitor when the resolved image profile requests it.
+pub(crate) fn build_rtop(root: &Path, arch: Arch) -> Result<()> {
+    let target = crate::brush::target_for(arch);
+    let target_dir = root
+        .join("build/cargo")
+        .join(format!("rtop-{}", arch.as_str()));
+    let code = run_command(
+        &CommandSpec::new(
+            "cargo",
+            vec![
+                "+ravenbsd".into(),
+                "build".into(),
+                "--locked".into(),
+                "--release".into(),
+                "--manifest-path".into(),
+                "addons/rtop/Cargo.toml".into(),
+                "--target".into(),
+                target.into(),
+                "--target-dir".into(),
+                target_dir.display().to_string(),
+            ],
+            root,
+        )
+        .env("RUSTFLAGS", crate::brush::link_plan(root, arch))
+        .env_remove("CARGO_ENCODED_RUSTFLAGS"),
+    )?;
+    if code != 0 {
+        bail!("rtop addon build failed with exit code {code}");
+    }
+    let stage = root.join("build").join(arch.as_str()).join("rtop");
+    fs::copy(target_dir.join(target).join("release/rtop"), &stage)
+        .with_context(|| format!("stage rtop at {}", stage.display()))?;
+    if arch == Arch::Aarch64 {
+        crate::build::patch_aarch64_textrel(&stage)?;
+    }
+    crate::brush::verify_load_plan(&stage, arch)
+}
 
 /// The addon name in a staged source such as `build/ssh/x86_64/bin/sshd`, if any.
 #[must_use]

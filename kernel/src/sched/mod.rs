@@ -40,6 +40,7 @@
 mod block;
 pub mod context;
 pub mod idle;
+pub(crate) mod observe;
 pub mod runqueue;
 pub mod selftest;
 pub mod sleep;
@@ -1104,7 +1105,7 @@ fn schedule_locked(reason: SwitchReason) {
 }
 
 /// Timer tick: wake this CPU's expired sleepers, account the slice and steal work when idle.
-pub fn tick() {
+pub fn tick(timer_from_user: Option<bool>) {
     if !INITIALIZED.load(Ordering::Acquire) {
         return;
     }
@@ -1135,6 +1136,9 @@ pub fn tick() {
         let Some(current) = state.current.clone() else {
             return;
         };
+        if let Some(from_user) = timer_from_user {
+            observe::tick(cpu, now, from_user, current.idle, || state.runqueue.len());
+        }
         let remaining = current.slice_ticks.load(Ordering::Relaxed);
         if remaining > 1 {
             current

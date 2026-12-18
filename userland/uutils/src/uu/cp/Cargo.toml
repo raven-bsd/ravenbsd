@@ -41,7 +41,7 @@ uucore = { workspace = true, features = ["fsxattr"] }
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 selinux = { workspace = true, optional = true }
 
-[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "wasi"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "ravenbsd", target_os = "wasi"))'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(unix)'.dependencies]

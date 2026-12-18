@@ -122,12 +122,12 @@ fn machine_for(arch: Arch) -> Machine {
 /// The kernel exec path and `raven-spawn` both plan with `LoadMode::Copy`: a valid image may
 /// end a file-backed segment in a partial page, which the loader copies and zero-fills. The
 /// planner must match that contract, not the stricter `Strict` mode.
-fn verify_load_plan(path: &Path, arch: Arch) -> Result<()> {
+pub(crate) fn verify_load_plan(path: &Path, arch: Arch) -> Result<()> {
     // Mirrors raven-abi's user end; spawn parses at `0..USER_END`.
     const USER_END: u64 = 0x0000_7FFF_FFFF_F000;
     const PAGE: u64 = 4096;
     let bytes = std::fs::read(path)
-        .with_context(|| format!("cannot read brush artifact {}", path.display()))?;
+        .with_context(|| format!("cannot read user artifact {}", path.display()))?;
     let elf = Elf::parse(&bytes, machine_for(arch), 0..USER_END)
         .map_err(|error| anyhow::anyhow!("{}: ELF parse failed: {error:?}", path.display()))?;
     let plan = plan_load(&elf, PAGE, LoadMode::Copy)

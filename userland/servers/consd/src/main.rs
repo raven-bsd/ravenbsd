@@ -55,14 +55,17 @@ mod program {
     /// drains its own burst under the console lock; this bounds leftovers a full sink rejected
     /// or a burst above the kernel `DEBUG_WRITE` cap.
     const FLUSH_BUDGET: usize = 64;
-    /// Flusher idle sleep when no output is queued.
-    const FLUSH_IDLE_NS: u64 = 1_000_000;
+    /// Retry delay only while a sink with pending output is backpressured.
+    const FLUSH_RETRY_NS: u64 = 1_000_000;
 
     const OPEN_READ: u32 = 1;
     const OPEN_WRITE: u32 = 2;
 
     /// Wakes a blocked `READ` whenever the console state changes.
     static SEQ: AtomicU32 = AtomicU32::new(0);
+
+    /// Wakes the flusher when a writer leaves a backlog or loses the framebuffer sink.
+    static OUTPUT_SEQ: AtomicU32 = AtomicU32::new(0);
 
     static CONSOLE: Mutex<Multiplexer> = Mutex::new(Multiplexer::new());
 
@@ -73,6 +76,30 @@ mod program {
     fn publish() {
         SEQ.fetch_add(1, Ordering::Release);
         let _ = raven_rt::futex_wake(&SEQ, u32::MAX);
+    }
+
+    fn needs_uart_fallback(console: &Multiplexer) -> bool {
+        attach_uart_fallback(console.output_count(), UART_OUTPUT.load(Ordering::Acquire))
+    }
+
+    fn with_output<R>(action: impl FnOnce(&mut Multiplexer) -> R) -> R {
+        let (result, needs_flush) = {
+            let mut console = CONSOLE.lock();
+            let result = action(&mut console);
+            let needs_flush = console.pending_len() != 0 || needs_uart_fallback(&console);
+            (result, needs_flush)
+        };
+        if needs_flush {
+            OUTPUT_SEQ.fetch_add(1, Ordering::Release);
+            let _ = raven_rt::futex_wake(&OUTPUT_SEQ, 1);
+        }
+        result
+    }
+
+    fn feed_input(bytes: &[u8]) {
+        if with_output(|console| console.feed(bytes)) {
+            publish();
+        }
     }
 
     /// UART debug input.
@@ -145,10 +172,7 @@ mod program {
                 Ok(count) => {
                     io_retries = 0;
                     let count = count.min(buffer.len());
-                    let changed = CONSOLE.lock().feed(&buffer[..count]);
-                    if changed {
-                        publish();
-                    }
+                    feed_input(&buffer[..count]);
                 }
                 Err(InputError::WouldBlock) => {
                     io_retries = 0;
@@ -186,12 +210,7 @@ mod program {
         let mut buffer = [0u8; READ_CHUNK];
         loop {
             match input.read(&mut buffer) {
-                Ok(count) => {
-                    let changed = CONSOLE.lock().feed(&buffer[..count]);
-                    if changed {
-                        publish();
-                    }
-                }
+                Ok(count) => feed_input(&buffer[..count]),
                 Err(InputError::WouldBlock) => {
                     let _ = raven_rt::nanosleep(KBD_POLL_DELAY_NS);
                 }
@@ -204,24 +223,29 @@ mod program {
     /// (a full sink, a burst above the kernel `DEBUG_WRITE` cap, or echo backlog), independent
     /// of the scheme `WRITE` round trip.
     ///
-    /// The userspace `fb:console` provider is the normal sink. If it dies, the next pass sees no
-    /// live output and attaches the UART sink, so recovery output continues without a reboot.
+    /// The userspace `fb:console` provider is the normal sink. When a write detects its loss, the
+    /// flusher attaches the UART sink, so recovery output continues without a reboot.
     fn output_flusher(_argument: usize) {
         loop {
-            let (more, ok) = {
+            // Read the sequence before checking the queue. A concurrent writer either
+            // leaves visible work or changes the word so FUTEX_WAIT cannot miss its wake.
+            let seq = OUTPUT_SEQ.load(Ordering::Acquire);
+            let outcome = {
                 let mut console = CONSOLE.lock();
-                if attach_uart_fallback(console.output_count(), UART_OUTPUT.load(Ordering::Acquire))
-                {
+                if needs_uart_fallback(&console) {
                     console.add_output(Box::new(UartOutput));
                     UART_OUTPUT.store(true, Ordering::Release);
                 }
-                match console.flush_outputs_budget(FLUSH_BUDGET) {
-                    Ok(more) => (more, true),
-                    Err(_) => (true, false),
-                }
+                console.flush_outputs_budget(FLUSH_BUDGET)
             };
-            if !ok || !more {
-                let _ = raven_rt::nanosleep(FLUSH_IDLE_NS);
+            match outcome {
+                Ok(false) => {
+                    let _ = raven_rt::futex_wait(&OUTPUT_SEQ, seq, None);
+                }
+                Err(OutputError::Full) => {
+                    let _ = raven_rt::nanosleep(FLUSH_RETRY_NS);
+                }
+                Ok(true) | Err(OutputError::Closed | OutputError::Io) => {}
             }
         }
     }
@@ -303,7 +327,7 @@ mod program {
             if !self.file(file)?.writable {
                 return Err(Errno::EACCES.into());
             }
-            match CONSOLE.lock().write_all(buffer) {
+            match with_output(|console| console.write_all(buffer)) {
                 Ok(count) => Ok(count),
                 Err(OutputError::Full) => Err(Errno::EAGAIN.into()),
                 Err(OutputError::Closed | OutputError::Io) => Err(Errno::EIO.into()),

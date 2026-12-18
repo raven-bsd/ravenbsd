@@ -37,7 +37,7 @@ mod prctl;
 #[cfg(not(any(target_os = "fuchsia", target_os = "vita", target_os = "wasi")))]
 // WASI doesn't have [gs]etpriority.
 mod priority;
-#[cfg(freebsdlike)]
+#[cfg(all(freebsdlike, not(target_os = "ravenbsd")))]
 mod procctl;
 #[cfg(not(any(
     target_os = "espidf",
@@ -98,7 +98,7 @@ pub use pivot_root::*;
 pub use prctl::*;
 #[cfg(not(any(target_os = "fuchsia", target_os = "vita", target_os = "wasi")))]
 pub use priority::*;
-#[cfg(freebsdlike)]
+#[cfg(all(freebsdlike, not(target_os = "ravenbsd")))]
 pub use procctl::*;
 #[cfg(not(any(
     target_os = "espidf",
