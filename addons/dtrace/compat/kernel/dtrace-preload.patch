@@ -1,0 +1,160 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Keep the FreeBSD dtrace -A property format. Borrow it from the verified
+Raven boot archive, and use the same allocator as dtrace_dof_destroy.
+
+--- dtrace.c
++++ dtrace.c
+@@ -139,6 +139,7 @@
+ #include "dtrace_cddl.h"
+ #include "clock.h"
+ #include "dif_arithmetic.h"
++#include "preload.h"
+ #include "dtrace_debug.inc"
+ #endif
+ 
+@@ -13356,120 +13357,37 @@
+ 	return (dof);
+ }
+ 
+-static __inline uchar_t
+-dtrace_dof_char(char c)
+-{
+-
+-	switch (c) {
+-	case '0':
+-	case '1':
+-	case '2':
+-	case '3':
+-	case '4':
+-	case '5':
+-	case '6':
+-	case '7':
+-	case '8':
+-	case '9':
+-		return (c - '0');
+-	case 'A':
+-	case 'B':
+-	case 'C':
+-	case 'D':
+-	case 'E':
+-	case 'F':
+-		return (c - 'A' + 10);
+-	case 'a':
+-	case 'b':
+-	case 'c':
+-	case 'd':
+-	case 'e':
+-	case 'f':
+-		return (c - 'a' + 10);
+-	}
+-	/* Should not reach here. */
+-	return (UCHAR_MAX);
+-}
+ #endif /* __FreeBSD__ */
+ 
+ static dof_hdr_t *
+ dtrace_dof_property(const char *name)
+ {
+ #ifdef __FreeBSD__
+-	uint8_t *dofbuf;
+-	u_char *data, *eol;
+-	caddr_t doffile;
+-	size_t bytes, len, i;
+-	dof_hdr_t *dof;
+-	u_char c1, c2;
+-
+-	dof = NULL;
+-
+-	doffile = preload_search_by_type("dtrace_dof");
+-	if (doffile == NULL)
++	struct raven_dtrace_hex property;
++	dof_hdr_t header, *dof;
++
++	int error = raven_dtrace_dof_hex(name, &property);
++	if (error == ENOENT)
+ 		return (NULL);
+-
+-	data = preload_fetch_addr(doffile);
+-	len = preload_fetch_size(doffile);
+-	for (;;) {
+-		/* Look for the end of the line. All lines end in a newline. */
+-		eol = memchr(data, '\n', len);
+-		if (eol == NULL)
+-			return (NULL);
+-
+-		if (strncmp(name, data, strlen(name)) == 0)
+-			break;
+-
+-		eol++; /* skip past the newline */
+-		len -= eol - data;
+-		data = eol;
+-	}
+-
+-	/* We've found the data corresponding to the specified key. */
+-
+-	data += strlen(name) + 1; /* skip past the '=' */
+-	len = eol - data;
+-	if (len % 2 != 0) {
+-		dtrace_dof_error(NULL, "invalid DOF encoding length");
+-		goto doferr;
+-	}
+-	bytes = len / 2;
+-	if (bytes < sizeof(dof_hdr_t)) {
+-		dtrace_dof_error(NULL, "truncated header");
+-		goto doferr;
+-	}
+-
+-	/*
+-	 * Each byte is represented by the two ASCII characters in its hex
+-	 * representation.
+-	 */
+-	dofbuf = malloc(bytes, M_SOLARIS, M_WAITOK);
+-	for (i = 0; i < bytes; i++) {
+-		c1 = dtrace_dof_char(data[i * 2]);
+-		c2 = dtrace_dof_char(data[i * 2 + 1]);
+-		if (c1 == UCHAR_MAX || c2 == UCHAR_MAX) {
+-			dtrace_dof_error(NULL, "invalid hex char in DOF");
+-			goto doferr;
+-		}
+-		dofbuf[i] = c1 * 16 + c2;
+-	}
+-
+-	dof = (dof_hdr_t *)dofbuf;
+-	if (bytes < dof->dofh_loadsz) {
+-		dtrace_dof_error(NULL, "truncated DOF");
+-		goto doferr;
+-	}
+-
+-	if (dof->dofh_loadsz >= dtrace_dof_maxsize) {
+-		dtrace_dof_error(NULL, "oversized DOF");
+-		goto doferr;
+-	}
+-
++	if (error != 0 || raven_dtrace_hex_decode(&property, &header,
++	    sizeof (header)) != 0) {
++		dtrace_dof_error(NULL, "invalid boot DOF property");
++		return (NULL);
++	}
++	if (header.dofh_loadsz < sizeof (header) ||
++	    header.dofh_loadsz > property.bytes ||
++	    header.dofh_loadsz >= dtrace_dof_maxsize) {
++		dtrace_dof_error(&header, "invalid boot DOF load size");
++		return (NULL);
++	}
++
++	/* dtrace_dof_destroy() owns exactly the loadable portion. */
++	dof = kmem_alloc(header.dofh_loadsz, KM_SLEEP);
++	if (raven_dtrace_hex_decode(&property, dof, header.dofh_loadsz) != 0) {
++		kmem_free(dof, header.dofh_loadsz);
++		return (NULL);
++	}
+ 	return (dof);
+-
+-doferr:
+-	free(dof, M_SOLARIS);
+-	return (NULL);
+ #else /* __FreeBSD__ */
+ 	uchar_t *buf;
+ 	uint64_t loadsz;

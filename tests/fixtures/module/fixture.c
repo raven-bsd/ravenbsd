@@ -56,6 +56,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include <sys/proc.h>
 #include <sys/smp.h>
 #include "engine_lifecycle.h"
+#include "preload.h"
 #include <sys/modctl.h>
 #include <sys/systm.h>
 #include <sys/taskq.h>
@@ -566,6 +567,18 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	    thread_ids.pid != 0 || thread_ids.ppid != 0 || thread_ids.tid == 0 ||
 	    __builtin_memcmp(&thread_ids, &repeated, sizeof (thread_ids)) != 0)
 		return 28;
+	struct raven_dtrace_hex property;
+	uint8_t bytes[7] = { 0 };
+	if (raven_dtrace_preload_bind(api) != 0 ||
+	    raven_dtrace_dof_hex("dof-data-0", &property) != 0 ||
+	    property.bytes != 6 ||
+	    raven_dtrace_hex_decode(&property, bytes, 6) != 0 ||
+	    __builtin_memcmp(bytes, "\x7f" "DOF\xa5\x02", sizeof (bytes)) != 0 ||
+	    raven_dtrace_hex_decode(&property, bytes, 7) != EINVAL ||
+	    raven_dtrace_dof_hex("dof-data-1", &property) != EINVAL ||
+	    raven_dtrace_dof_hex("dof-data-2", &property) != EINVAL ||
+	    raven_dtrace_dof_hex("dof-data-3", &property) != ENOENT)
+		return 29;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

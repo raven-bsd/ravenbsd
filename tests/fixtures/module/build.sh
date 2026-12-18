@@ -36,7 +36,7 @@ sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
     "$out/dtrace_xoroshiro128_plus.o" "$out/atomic.o" "$out/cdev.o" "$out/cdev-test.o" \
     "$out/usercopy.o" "$out/cpuvar.o" "$out/kmem.o" "$out/kmem-test.o" "$out/modctl.o" \
      "$out/cred.o" "$out/callout.o" "$out/diagnostic.o" "$out/printf.o" "$out/taskq.o" \
-     "$out/eventhandler.o" "$out/engine_lifecycle.o"
+     "$out/eventhandler.o" "$out/preload.o" "$out/engine_lifecycle.o"
 
 # RFC 8032 test vector 1. This public seed has no production authority.
 python3 - "$out" <<'PY'
@@ -58,7 +58,8 @@ rm -f -- "$out/fixture.rko"
 cargo run -q --locked -p raven-modsign -- \
     fixture 1 "$build_hash" 1 "$out/seed" "$out/fixture.o" "$out/fixture.rko"
 cargo run -q --locked -p raven-initfs --features std --example mkinitfs -- \
-    "$out/initfs.img" /boot/modules/fixture.rko="$out/fixture.rko"
+    "$out/initfs.img" /boot/modules/fixture.rko="$out/fixture.rko" \
+    /boot/dtrace.dof=tests/fixtures/module/anonymous.dof
 python3 - "$out" <<'PY'
 import pathlib
 import sys

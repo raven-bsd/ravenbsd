@@ -55,6 +55,11 @@ struct raven_module_thread_ids {
 	uint64_t pid, ppid, tid;
 };
 
+struct raven_module_boot_file {
+	const uint8_t *data;
+	size_t size;
+};
+
 /* ABI v1 resolves memcpy, memmove, memset, and memcmp for freestanding code.
  * Current kernels also resolve memchr, strcmp, strcpy, strlcat, strlen,
  * strncmp, and strncpy. These routines operate on module-owned buffers;
@@ -140,6 +145,9 @@ struct raven_module_api_v1 {
 	/* Copy the current PID, parent PID, and THREAD_SELF ID. Does not wait
 	 * for the scheduler or process. On error the output is unchanged. */
 	int (*current_thread_ids)(struct raven_module_thread_ids *);
+	/* Read-only view of an exact /boot/ path in the verified initfs. The
+	 * bytes remain live for the lifetime of the kernel. */
+	int (*boot_file)(const char *path, size_t length, struct raven_module_boot_file *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

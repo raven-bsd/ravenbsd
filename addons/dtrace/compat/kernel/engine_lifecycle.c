@@ -11,6 +11,7 @@
 #include <sys/systm.h>
 #include <sys/taskq.h>
 #include "engine_lifecycle.h"
+#include "preload.h"
 
 static int active;
 
@@ -33,6 +34,7 @@ raven_dtrace_activate(const struct raven_module_api_v1 *api, int (*start)(void))
 	    (error = raven_dtrace_diagnostic_bind(api)) != 0 ||
 	    (error = raven_dtrace_event_bind(api)) != 0 ||
 	    (error = raven_dtrace_taskq_bind(api)) != 0 ||
+	    (error = raven_dtrace_preload_bind(api)) != 0 ||
 	    (error = raven_dtrace_kmem_init(api)) != 0)
 		return error;
 

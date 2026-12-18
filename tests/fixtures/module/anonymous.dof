@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+# Deliberately small properties for the signed adapter test, not loadable DOF.
+dof-data-00=dead
+dof-data-0=7f444f46A502
+dof-data-1=0x
+dof-data-2=abc

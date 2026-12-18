@@ -12,8 +12,8 @@ use raven_elf::Machine;
 use raven_initfs::Initfs;
 use raven_module::{
     ABI_V1, AllowedModule, EntryError, Image, Layout, LayoutError, LinkError, Mapping, Mappings,
-    ModuleApiV1, ModuleCredentials, ModuleFini, ModuleInit, ModuleThreadIds, ModuleTrust,
-    Permission, TrustError, TrustedKey, VerifiedModule,
+    ModuleApiV1, ModuleBootFile, ModuleCredentials, ModuleFini, ModuleInit, ModuleThreadIds,
+    ModuleTrust, Permission, TrustError, TrustedKey, VerifiedModule,
 };
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_usercopy::UserSlice;
@@ -67,6 +67,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     cpu_call: super::rendezvous::call,
     mutex_owner: cpu::mutex_owner,
     current_thread_ids,
+    boot_file,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
@@ -137,6 +138,31 @@ unsafe extern "C" fn current_thread_ids(out: *mut ModuleThreadIds) -> c_int {
         }
         Err(Errno(error)) => c_int::from(error),
     }
+}
+
+unsafe extern "C" fn boot_file(path: *const u8, length: usize, out: *mut ModuleBootFile) -> c_int {
+    if path.is_null() || out.is_null() || length > isize::MAX as usize {
+        return c_int::from(Errno::EINVAL.0);
+    }
+    // SAFETY: the module supplies a readable length-delimited path.
+    let bytes = unsafe { core::slice::from_raw_parts(path, length) };
+    let Ok(path) = core::str::from_utf8(bytes) else {
+        return c_int::from(Errno::EINVAL.0);
+    };
+    if !path.starts_with("/boot/") {
+        return c_int::from(Errno::EINVAL.0);
+    }
+    let Some(entry) = crate::initfs::lookup(path) else {
+        return c_int::from(Errno::ENOENT.0);
+    };
+    // SAFETY: the archive is reserved and the module supplies writable output storage.
+    unsafe {
+        out.write(ModuleBootFile {
+            data: entry.data.as_ptr(),
+            size: entry.data.len(),
+        });
+    }
+    0
 }
 
 unsafe extern "C" {

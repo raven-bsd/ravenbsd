@@ -63,6 +63,15 @@ pub struct ModuleThreadIds {
     pub tid: u64,
 }
 
+/// Read-only bytes in the verified boot initfs.
+#[repr(C)]
+pub struct ModuleBootFile {
+    /// Borrowed for the lifetime of the kernel.
+    pub data: *const u8,
+    /// Length of the file in bytes.
+    pub size: usize,
+}
+
 /// Read-only API table passed to the module's entry point.
 #[repr(C)]
 pub struct ModuleApiV1 {
@@ -153,6 +162,8 @@ pub struct ModuleApiV1 {
     pub mutex_owner: unsafe extern "C" fn(mutex: *const c_void, owner: *mut *const c_void) -> c_int,
     /// Take a nonblocking snapshot of the calling context's numeric identities.
     pub current_thread_ids: unsafe extern "C" fn(out: *mut ModuleThreadIds) -> c_int,
+    /// Borrow a file by its exact path under `/boot/` in the verified initfs.
+    pub boot_file: unsafe extern "C" fn(*const u8, usize, *mut ModuleBootFile) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.
