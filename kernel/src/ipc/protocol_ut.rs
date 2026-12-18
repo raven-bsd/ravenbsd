@@ -5,6 +5,16 @@
 
 use super::*;
 
+#[test]
+fn network_accounting_requires_a_successful_reply_and_valid_length() {
+    assert_eq!(accounted_payload(Opcode::Write, 0, 3, [0, 3]), Some([0, 3]));
+    assert_eq!(accounted_payload(Opcode::Write, 0, 2, [0, 3]), None);
+    assert_eq!(accounted_payload(Opcode::Read, 5, 3, [3, 0]), None);
+    assert_eq!(accounted_payload(Opcode::Call, 0, 20, [3, 0]), Some([3, 0]));
+    assert_eq!(accounted_payload(Opcode::Call, 0, 2, [3, 0]), None);
+    assert_eq!(accounted_payload(Opcode::Call, 0, 0, [0, 3]), None);
+}
+
 fn sample() -> SchemePacket {
     let mut packet = SchemePacket::request(Opcode::Open, 0x1122_3344_5566_7788, 0x99aa);
     packet.flags = 3;

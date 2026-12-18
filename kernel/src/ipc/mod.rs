@@ -243,7 +243,7 @@ pub struct PendingRequest {
     pub done: AtomicBool,
     /// Serializes completion so two contenders (a reply and a cancellation/death) produce one
     /// terminal status, one copy-back and one capture release.
-    completion: Mutex<()>,
+    completion: Mutex<Option<[u64; 2]>>,
     /// Set when the client exited while the request was in flight.
     pub cancelled: AtomicBool,
     /// Provider authority recorded by `BIND_OFD` for a nested `FORWARD`.
@@ -340,7 +340,7 @@ impl PendingRequest {
             buffers: Mutex::new(buffers),
             response: Mutex::new(SchemePacket::default()),
             done: AtomicBool::new(false),
-            completion: Mutex::new(()),
+            completion: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             binding: Mutex::new(None),
             fsnode_attach: Mutex::new(None),
@@ -388,6 +388,19 @@ impl PendingRequest {
         self.complete_at(status, result_len, response, 0);
     }
 
+    /// Stage one network payload report for the reply that completes this request.
+    pub fn stage_net_payload(&self, payload: [u64; 2]) -> Result<(), Errno> {
+        let mut pending = self.completion.lock();
+        if self.done.load(Ordering::Acquire) || self.cancelled.load(Ordering::Acquire) {
+            return Err(Errno::ESRCH);
+        }
+        if pending.is_some() {
+            return Err(Errno::EALREADY);
+        }
+        *pending = Some(payload);
+        Ok(())
+    }
+
     /// Complete with the actual sender TID; the existing claim remains the single winner.
     pub fn complete_at(
         &self,
@@ -397,7 +410,7 @@ impl PendingRequest {
         sender: u32,
     ) {
         {
-            let _claim = self.completion.lock();
+            let mut payload = self.completion.lock();
             if self.done.load(Ordering::Acquire) {
                 return;
             }
@@ -416,6 +429,15 @@ impl PendingRequest {
                 self.buffers.lock().release();
             }
             let cancelled = self.cancelled.load(Ordering::Acquire);
+            if let Some(reported) = payload.take()
+                && !cancelled
+                && response.is_some()
+                && let Some([rx, tx]) =
+                    protocol::accounted_payload(self.opcode, status, result_len, reported)
+            {
+                self.client.usage.net[0].fetch_add(rx, Ordering::Relaxed);
+                self.client.usage.net[1].fetch_add(tx, Ordering::Relaxed);
+            }
             crate::syscall::dtrace::context::request_event(
                 self.dtrace,
                 if cancelled { 7 } else { 6 },
