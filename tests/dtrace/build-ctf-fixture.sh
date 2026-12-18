@@ -12,6 +12,7 @@ zlib=$world/zlib/dest/usr
 sysroot=build/$arch/sysroot
 out=build/fixtures/dtrace-ctf/$arch
 donor=addons/dtrace/freebsd
+source=$donor/cddl/contrib/opensolaris
 compat=addons/dtrace/compat/userland
 
 sh addons/dtrace/build-libs.sh "$arch" "$sysroot" "$zlib" "$out"
@@ -21,7 +22,8 @@ sh addons/dtrace/build-libs.sh "$arch" "$sysroot" "$zlib" "$out"
     -I"$donor/sys" -I"$donor/sys/cddl/contrib/opensolaris/uts/common" \
     -I"$donor/contrib/elftoolchain/libelf" -I"$donor/contrib/libxo" -I"$zlib/include" \
     "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \
-    tests/dtrace/ctf_smoke.c "$out/libctf.a" "$out/libelf.a" "$out/libxo.a" "$zlib/lib/libz.a" \
+    tests/dtrace/ctf_smoke.c "$source/lib/libgen/common/gmatch.c" \
+    "$out/libctf.a" "$out/libelf.a" "$out/libxo.a" "$zlib/lib/libz.a" \
     "$sysroot/usr/lib/libc.a" "$sysroot/usr/lib/crtn.o" \
     -o "$out/ctf-smoke"
 chmod +x "$out/ctf-smoke"

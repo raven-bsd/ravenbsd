@@ -5,6 +5,11 @@
 #define RAVEN_DTRACE_SYS_PARAM_H
 
 #include_next <sys/param.h>
+#include <stdint.h>
+
+#ifndef ALIGNED_POINTER
+#define ALIGNED_POINTER(pointer, type) (((uintptr_t)(pointer) & (sizeof(type) - 1)) == 0)
+#endif
 
 /* Both interfaces require a power-of-two alignment. */
 #ifndef roundup2

@@ -9906,6 +9906,50 @@ modified = false
 notes = "The bitmap macros selected by FreeBSD's libdtrace build. No OpenZFS runtime code is required by this header."
 
 [[import]]
+path = "addons/dtrace/freebsd/sys/cddl/dev/kinst/kinst.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/dev/kinst/kinst.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Provider ioctl declarations for libdtrace. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/sys/linker.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/linker.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "FreeBSD kernel linker declarations used by libdtrace's symbol and module reader."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/sys/module.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/module.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "FreeBSD module enumeration declarations required by libdtrace."
+
+[[import]]
+path = "addons/dtrace/freebsd/cddl/contrib/opensolaris/lib/libgen/common/gmatch.c"
+upstream = "freebsd"
+upstream_path = "cddl/contrib/opensolaris/lib/libgen/common/gmatch.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "The glob matcher built into FreeBSD libdtrace. Only a SPDX annotation was added."
+
+[[import]]
 path = "addons/dtrace/freebsd/cddl/compat/opensolaris/include/libproc.h"
 upstream = "freebsd"
 upstream_path = "cddl/compat/opensolaris/include/libproc.h"

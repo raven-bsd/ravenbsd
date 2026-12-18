@@ -17,3 +17,6 @@ regex = 'ctf-smoke: ELF and compressed CTF ok'
 
 [[expect]]
 regex = 'ctf-smoke: JSON output ok'
+
+[[expect]]
+regex = 'ctf-smoke: DTrace glob matching ok'

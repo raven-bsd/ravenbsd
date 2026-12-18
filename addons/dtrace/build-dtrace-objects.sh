@@ -11,8 +11,8 @@ if [ "$#" -ne 3 ]; then
 fi
 
 case "$1" in
-    x86_64) target=x86_64-unknown-none; isa=intel ;;
-    aarch64) target=aarch64-unknown-none; isa=aarch64 ;;
+    x86_64) target=x86_64-unknown-none; isa=intel; libisa=i386; kernisa=x86 ;;
+    aarch64) target=aarch64-unknown-none; isa=aarch64; libisa=aarch64; kernisa=aarch64 ;;
     *) echo "unsupported architecture: $1" >&2; exit 2 ;;
 esac
 sysroot=$2
@@ -43,6 +43,8 @@ sh "$common/mkerrtags.sh" < "$common/dt_errtags.h" > "$tmp/dt_errtags.c"
 sh "$common/mknames.sh" < "$uts/common/sys/dtrace.h" > "$tmp/dt_names.c"
 
 compile() {
+    unit_source=$1
+    shift
     "${CC:-clang}" --target="$target" --sysroot="$sysroot" -std=c11 -O2 -fPIC \
         -D_DEFAULT_SOURCE -D__FreeBSD__=15 \
         -Werror=implicit-function-declaration -Werror=incompatible-pointer-types \
@@ -52,19 +54,26 @@ compile() {
         -I"$uts/common" -I"$uts/$isa" -I"$donor/sys" -I"$donor/contrib/elftoolchain/libelf" \
         -I"$donor/cddl/compat/opensolaris/include" -I"$donor/cddl/lib/libdtrace" \
         -I"$donor/contrib/libxo" \
+        -I"$donor/sys/cddl/dev/kinst" -I"$donor/sys/cddl/dev/dtrace/$kernisa" \
         -I"$donor/lib/libproc" -I"$donor/lib/librtld_db" \
-        -c "$1" -o "$tmp/$(basename "$1" .c).o"
+        "$@" -c "$unit_source" -o "$tmp/$(basename "$unit_source" .c).o"
 }
 
 for generated in "$tmp"/*.c; do
     compile "$generated"
 done
 for unit in aggregate as buf cc cg consume decl dis dof error handle ident inttab link list map \
-    options parser pcb pq pragma print program regset string strtab subr sugar work xlator; do
+    module open options parser pcb pid pq pragma print program provider regset string strtab \
+    subr sugar work xlator; do
     compile "$common/dt_$unit.c"
 done
 patch -s -F 0 -o "$tmp/dt_printf.c" "$common/dt_printf.c" "$compat/dt_printf.patch"
 compile "$tmp/dt_printf.c"
+compile "$source/lib/libgen/common/gmatch.c"
+compile "$source/lib/libdtrace/$libisa/dt_isadep.c"
+if [ "$1" = x86_64 ]; then
+    compile "$donor/sys/cddl/dev/dtrace/x86/dis_tables.c" -DDIS_MEM
+fi
 
 "${AR:-llvm-ar}" rcs "$tmp/dtrace-frontend.a" "$tmp"/*.o
 compile "$source/cmd/dtrace/dtrace.c"

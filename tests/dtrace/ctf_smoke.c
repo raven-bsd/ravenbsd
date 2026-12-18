@@ -19,6 +19,8 @@ _Static_assert(DTRACEIOC_ENABLE == 0xc0107806UL, "DTrace ENABLE ioctl");
 _Static_assert(DTRACEIOC_CONF == 0x4030780aUL, "DTrace CONF ioctl");
 _Static_assert(DTRACEIOC_STATUS == 0x4058780bUL, "DTrace STATUS ioctl");
 
+extern int gmatch(const char *, const char *);
+
 /* The boot fixture runs before the standard descriptors are configured. */
 static void
 report(const char *text)
@@ -175,5 +177,11 @@ main(void)
 		return 1;
 	}
 	report("ctf-smoke: JSON output ok\n");
+	if (!gmatch("read", "r[ae]ad") || gmatch("write", "r[ae]ad") ||
+	    !gmatch("entry", "ent*") || gmatch("entry", "entry[")) {
+		report("ctf-smoke: DTrace glob matching failed\n");
+		return 1;
+	}
+	report("ctf-smoke: DTrace glob matching ok\n");
 	return 0;
 }

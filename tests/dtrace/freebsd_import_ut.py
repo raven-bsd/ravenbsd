@@ -77,6 +77,10 @@ COMPILER_HEADERS = {
     "cddl/lib/libdtrace/libproc_compat.h": ("1df758bc6b87615538b79984e90f0dd4ae180f5c", "BSD-2-Clause"),
     "lib/libproc/libproc.h": ("a77bdbb35b59f572f0f699bdf2c5964b26f32ced", None),
     "lib/librtld_db/rtld_db.h": ("41aa7409fbf36b114261268f3f4d0dd3faa385ea", None),
+    "sys/cddl/dev/kinst/kinst.h": ("f0811a4a88d8fec71549296ad674096b5c7be577", "CDDL-1.0"),
+    "sys/sys/linker.h": ("f8a5dda065124d3b9a4dced28ec16b30dfd57114", None),
+    "sys/sys/module.h": ("b03b37f9308e7b1d192ff5a555052fe28a031a10", None),
+    f"{USERLAND}/lib/libgen/common/gmatch.c": ("ae65019d3e9f1902cd91d2d07ef452441f77b23a", "CDDL-1.0"),
     f"{KERNEL}/sys/isa_defs.h": ("2e4281d959a816a77e07a5ac8e9d3f1b3571ee63", "CDDL-1.0"),
     f"{KERNEL}/sys/fasttrap.h": ("1d3d5a3bafd7c798d3e62f2058ca5d919d464871", "CDDL-1.0"),
     f"{KERNEL.rsplit('/', 1)[0]}/aarch64/sys/fasttrap_isa.h": (
