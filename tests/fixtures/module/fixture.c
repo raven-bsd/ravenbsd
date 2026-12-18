@@ -221,6 +221,38 @@ check_dif_registers(void)
 	return ok;
 }
 
+static int
+check_dif_vtime(void)
+{
+	if (raven_dtrace_cpu_init(kernel) != 0)
+		return 0;
+	if (!raven_dtrace_vtime_supported()) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
+	uintptr_t cookie;
+	if (!raven_dtrace_probe_enter(false, &cookie)) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
+
+	raven_dtrace_vtime_pause();
+	uint64_t before = raven_dtrace_vtime_ns();
+	uint64_t deadline = kernel->monotonic_ns() + 500000;
+	while (kernel->monotonic_ns() < deadline)
+		;
+	int ok = before != 0 && raven_dtrace_vtime_ns() == before;
+	raven_dtrace_vtime_resume();
+	deadline = kernel->monotonic_ns() + 500000;
+	while (kernel->monotonic_ns() < deadline)
+		;
+	ok = ok && raven_dtrace_vtime_ns() - before >= 500000;
+
+	raven_dtrace_probe_exit(cookie);
+	raven_dtrace_cpu_fini();
+	return ok;
+}
+
 static void
 fixture_debugger(const char *reason, const char *message)
 {
@@ -818,6 +850,8 @@ raven_module_fini(void)
 		return error;
 	if (!check_dif_registers())
 		return 33;
+	if (!check_dif_vtime())
+		return 34;
 	/* The boot selftest changed all but the real UID before calling fini. */
 	cred_t *cred = CRED();
 	if (cred == NULL || raven_dtrace_cred_is_root(cred) ||

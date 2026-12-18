@@ -178,6 +178,10 @@ pub struct ModuleApiV1 {
     pub current_thread_tag: extern "C" fn() -> *const c_void,
     /// Read a native DTrace regset index from the current user or provider frame.
     pub current_register: unsafe extern "C" fn(user: bool, index: u32, value: *mut u64) -> c_int,
+    /// Time charged to the current thread, excluding time off CPU.
+    pub current_runtime_ns: extern "C" fn() -> u64,
+    /// Pause or resume the current thread's clock with local interrupts masked.
+    pub trace_runtime_pause: extern "C" fn(pause: bool),
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

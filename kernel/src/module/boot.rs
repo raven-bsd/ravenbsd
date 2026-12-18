@@ -75,6 +75,8 @@ static API: ModuleApiV1 = ModuleApiV1 {
     kernel_panicking: crate::log::panicking,
     current_thread_tag,
     current_register: super::registers::current_register,
+    current_runtime_ns: super::vtime::current_runtime_ns,
+    trace_runtime_pause: super::vtime::trace_runtime_pause,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {

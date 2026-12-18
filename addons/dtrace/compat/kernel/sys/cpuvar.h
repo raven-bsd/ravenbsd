@@ -49,6 +49,10 @@ bool raven_dtrace_probe_enter(bool, uintptr_t *);
 void raven_dtrace_probe_exit(uintptr_t);
 int raven_dtrace_read_register(bool, uint32_t, uint64_t *);
 uint64_t raven_dtrace_dif_register(bool, uint64_t);
+bool raven_dtrace_vtime_supported(void);
+uint64_t raven_dtrace_vtime_ns(void);
+void raven_dtrace_vtime_pause(void);
+void raven_dtrace_vtime_resume(void);
 
 #define curcpu (getcpuid())
 

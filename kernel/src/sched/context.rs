@@ -305,6 +305,8 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
         }
     }
 
+    #[cfg(feature = "boot-modules")]
+    crate::module::vtime::switch(from, to);
     let next_rsp = to.saved_rsp();
     // SAFETY: the frame layout was prepared by `prepare_stack` or by a previous `sched_switch`;
     // the caller keeps both threads alive across the switch.
@@ -359,6 +361,8 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
         fpu::restore(to.fpu_area_const_ptr());
     }
 
+    #[cfg(feature = "boot-modules")]
+    crate::module::vtime::switch(from, to);
     let next_sp = to.saved_rsp();
     // SAFETY: the frame layout was prepared by `prepare_stack` or by a previous `sched_switch`;
     // the caller keeps both threads alive across the switch.

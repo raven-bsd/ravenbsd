@@ -124,6 +124,33 @@ raven_dtrace_read_register(bool user, uint32_t index, uint64_t *value)
 	return kernel_api->current_register(user, index, value);
 }
 
+bool
+raven_dtrace_vtime_supported(void)
+{
+	return kernel_api != NULL &&
+	    kernel_api->size >= offsetof(struct raven_module_api_v1, trace_runtime_pause) +
+	    sizeof(kernel_api->trace_runtime_pause) &&
+	    kernel_api->current_runtime_ns != NULL && kernel_api->trace_runtime_pause != NULL;
+}
+
+uint64_t
+raven_dtrace_vtime_ns(void)
+{
+	return kernel_api->current_runtime_ns();
+}
+
+void
+raven_dtrace_vtime_pause(void)
+{
+	kernel_api->trace_runtime_pause(true);
+}
+
+void
+raven_dtrace_vtime_resume(void)
+{
+	kernel_api->trace_runtime_pause(false);
+}
+
 void
 mutex_init(kmutex_t *lock, const char *name, int type, void *attributes)
 {

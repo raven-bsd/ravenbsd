@@ -1,0 +1,126 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+The Raven scheduler charges CPU intervals to their owning thread. Pause the
+clock for the outermost DTrace probe so a nested ERROR sees the same timestamp.
+
+--- dtrace.c
++++ dtrace.c
+@@ -3428,5 +3428,5 @@
+ 	case DIF_VAR_VTIMESTAMP:
+ 		ASSERT(dtrace_vtime_references != 0);
+-		return (curthread->t_dtrace_vtime);
++		return (raven_dtrace_vtime_ns());
+ 
+ 	case DIF_VAR_WALLTIMESTAMP:
+@@ -7401,10 +7401,10 @@
+ 
+ 	now = mstate.dtms_timestamp = dtrace_gethrtime();
+ 	mstate.dtms_present = DTRACE_MSTATE_TIMESTAMP;
+-	vtime = dtrace_vtime_references != 0;
+-
+-	if (vtime && curthread->t_dtrace_start)
+-		curthread->t_dtrace_vtime += now - curthread->t_dtrace_start;
++	vtime = dtrace_vtime_references != 0 &&
++	    cpu_core[cpuid].cpuc_dtrace_depth == 1;
++	if (vtime)
++		raven_dtrace_vtime_pause();
+ 
+ 	mstate.dtms_difo = NULL;
+ 	mstate.dtms_probe = probe;
+@@ -8000,16 +8001,6 @@
+ 				continue;
+ 			}
+ 
+-			if (vtime) {
+-				/*
+-				 * Before recursing on dtrace_probe(), we
+-				 * need to explicitly clear out our start
+-				 * time to prevent it from being accumulated
+-				 * into t_dtrace_vtime.
+-				 */
+-				curthread->t_dtrace_start = 0;
+-			}
+-
+ 			/*
+ 			 * Iterate over the actions to figure out which action
+ 			 * we were processing when we experienced the error.
+@@ -8035,7 +8025,7 @@
+ 	}
+ 
+ 	if (vtime)
+-		curthread->t_dtrace_start = dtrace_gethrtime();
++		raven_dtrace_vtime_resume();
+ 
+ 	dtrace_probe_exit(cookie);
+ }
+@@ -18347,6 +18337,8 @@
+ static int
+ raven_dtrace_engine_start(void)
+ {
++	if (!raven_dtrace_vtime_supported())
++		return (ENOTSUP);
+ 	int error = dtrace_load();
+ 	if (error != 0)
+ 		return (error);
+--- dtrace_load.c
++++ dtrace_load.c
+@@ -75,9 +75,6 @@
+ 	/* Hook into the trap handler. */
+ 	dtrace_trap_func = dtrace_trap;
+ 
+-	/* Hang our hook for thread switches. */
+-	dtrace_vtime_switch_func = dtrace_vtime_switch;
+-
+ 	/* Hang our hook for exceptions. */
+ 	dtrace_invop_init();
+ 
+--- dtrace_unload.c
++++ dtrace_unload.c
+@@ -113,11 +113,6 @@
+ 	dtrace_invop_uninit();
+ 
+-	/*
+-	 * Reset our hook for thread switches, but ensure that vtime isn't
+-	 * active first.
+-	 */
+-	dtrace_vtime_active = 0;
+-	dtrace_vtime_switch_func = NULL;
++	dtrace_vtime_active = DTRACE_VTIME_INACTIVE;
+ 
+ 	/* Unhook from the trap handler. */
+ 	dtrace_trap_func = NULL;
+--- dtrace_vtime.c
++++ dtrace_vtime.c
+@@ -25,6 +25,8 @@
+  * Use is subject to license terms.
+  */
+ 
++int dtrace_vtime_active;
++
+ void
+ dtrace_vtime_enable(void)
+ {
+@@ -79,22 +81,3 @@
+ 	    state, nstate) != state);
+ }
+ 
+-void
+-dtrace_vtime_switch(kthread_t *next)
+-{
+-	dtrace_icookie_t cookie;
+-	hrtime_t ts;
+-
+-	cookie = dtrace_interrupt_disable();
+-	ts = dtrace_gethrtime();
+-
+-	if (curthread->t_dtrace_start != 0) {
+-		curthread->t_dtrace_vtime += ts - curthread->t_dtrace_start;
+-		curthread->t_dtrace_start = 0;
+-	}
+-
+-	if (next != NULL)
+-		next->t_dtrace_start = ts;
+-
+-	dtrace_interrupt_enable(cookie);
+-}

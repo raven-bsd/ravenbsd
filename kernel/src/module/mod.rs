@@ -24,6 +24,8 @@ mod selftest;
 #[cfg(feature = "boot-modules")]
 mod taskq;
 #[cfg(feature = "boot-modules")]
+pub(crate) mod vtime;
+#[cfg(feature = "boot-modules")]
 pub(crate) use boot::{BootModule, prepare};
 #[cfg(feature = "boot-modules")]
 pub(crate) use selftest::run as run_signed_selftest;

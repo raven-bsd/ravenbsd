@@ -42,6 +42,15 @@ fn monitor() {
         );
         sched::sleep_until(now.saturating_add(1_000_000));
     }
+    let before = super::vtime::current_runtime_ns();
+    let start = time::now_ns();
+    sched::sleep_until(start.saturating_add(20_000_000));
+    let wall = time::now_ns().saturating_sub(start);
+    let charged = super::vtime::current_runtime_ns().saturating_sub(before);
+    assert!(
+        wall >= 20_000_000 && charged < wall / 2,
+        "sleep charged to vtime"
+    );
     let (module, fini) = DEFERRED.lock().take().expect("signed module fixture");
     assert_eq!(
         super::events::boot_unload_try(),

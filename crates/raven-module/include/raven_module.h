@@ -168,6 +168,10 @@ struct raven_module_api_v1 {
 	 * Return ENOENT for no frame, EINVAL for an unsupported index, and leave
 	 * the output unchanged on error. No trap-frame pointer crosses the ABI. */
 	int (*current_register)(bool user, uint32_t index, uint64_t *value);
+	/* Read time charged to the current thread, excluding off-CPU time. */
+	uint64_t (*current_runtime_ns)(void);
+	/* Pause/resume its clock around the outer trace probe with IRQs masked. */
+	void (*trace_runtime_pause)(bool pause);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

@@ -545,6 +545,8 @@ pub struct Thread {
     /// Register snapshots published by this thread's active tracing scopes.
     #[cfg(feature = "boot-modules")]
     pub(crate) module_registers: crate::module::registers::FrameSlots,
+    #[cfg(feature = "boot-modules")]
+    pub(crate) module_runtime: crate::module::vtime::ThreadRuntime,
     /// Kernel-wide thread-bound reservation (K527); released when the thread object drops.
     _thread_slot: ThreadSlot,
 }
@@ -726,6 +728,8 @@ impl Thread {
             dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
             #[cfg(feature = "boot-modules")]
             module_registers: crate::module::registers::FrameSlots::new(),
+            #[cfg(feature = "boot-modules")]
+            module_runtime: crate::module::vtime::ThreadRuntime::new(),
             _thread_slot: slot,
         });
         Ok(thread)
@@ -855,6 +859,8 @@ impl Thread {
             dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
             #[cfg(feature = "boot-modules")]
             module_registers: crate::module::registers::FrameSlots::new(),
+            #[cfg(feature = "boot-modules")]
+            module_runtime: crate::module::vtime::ThreadRuntime::new(),
             _thread_slot: ThreadSlot::idle(),
         });
         remember_thread(&thread);
@@ -926,6 +932,8 @@ impl Thread {
             dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
             #[cfg(feature = "boot-modules")]
             module_registers: crate::module::registers::FrameSlots::new(),
+            #[cfg(feature = "boot-modules")]
+            module_runtime: crate::module::vtime::ThreadRuntime::new(),
             _thread_slot: ThreadSlot::idle(),
         });
         remember_thread(&thread);

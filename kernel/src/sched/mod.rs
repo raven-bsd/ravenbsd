@@ -495,6 +495,8 @@ pub fn init() -> Result<(), Errno> {
     let kernel_process = crate::process::new_kernel_process()?;
     let kernel_cr3 = context::read_cr3();
     let idle = Thread::new_idle(Arc::clone(&kernel_process), context::read_rsp(), kernel_cr3);
+    #[cfg(feature = "boot-modules")]
+    idle.module_runtime.start(crate::time::now_ns());
     // SAFETY: the scheduler has not been published yet; this is the only writer.
     unsafe {
         GLOBAL.0.get().write(Some(Global {
@@ -569,6 +571,8 @@ pub fn ap_main(cpu: usize) -> ! {
         slot.as_ref().map(|state| Arc::clone(&state.idle))
     };
     if let Some(idle) = idle {
+        #[cfg(feature = "boot-modules")]
+        idle.module_runtime.start(crate::time::now_ns());
         smp::percpu::set_current_thread(Arc::as_ptr(&idle) as u64);
         smp::percpu::set_kernel_rsp(idle.kernel_stack_top);
     }
