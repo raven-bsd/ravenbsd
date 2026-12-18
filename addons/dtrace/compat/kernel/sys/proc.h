@@ -15,6 +15,7 @@ typedef struct thread kthread_t;
 struct trapframe;
 
 struct raven_module_thread_ids;
+struct raven_module_process_identity;
 int raven_dtrace_thread_ids(struct raven_module_thread_ids *);
 kthread_t *raven_dtrace_current_thread(void);
 int raven_dtrace_copy_exec(bool, uint8_t *, size_t, size_t *);
@@ -22,5 +23,7 @@ uint32_t raven_dtrace_errno(void);
 int raven_dtrace_progeny_of(int32_t, bool *);
 uint64_t raven_dtrace_thread_sequence(void);
 int raven_dtrace_post_signal(uint64_t);
+int raven_dtrace_process_identity(struct raven_module_process_identity *);
+int raven_dtrace_helper_owner(int32_t, proc_t **);
 
 #endif

@@ -130,6 +130,32 @@ raven_dtrace_post_signal(uint64_t signal)
 	return kernel_api->post_trace_signal(signal);
 }
 
+int
+raven_dtrace_process_identity(struct raven_module_process_identity *identity)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, current_process_identity) +
+	    sizeof(kernel_api->current_process_identity) || kernel_api->current_process_identity == NULL)
+		return ENOTSUP;
+	return kernel_api->current_process_identity(identity);
+}
+
+int
+raven_dtrace_helper_owner(int32_t pid, proc_t **owner)
+{
+	*owner = NULL;
+	if (pid < 0)
+		return EINVAL;
+	struct raven_module_process_identity identity;
+	int error = raven_dtrace_process_identity(&identity);
+	if (error != 0)
+		return error;
+	if ((uint64_t)pid != identity.pid)
+		return ENOTSUP;
+	*owner = (proc_t *)(uintptr_t)identity.token;
+	return 0;
+}
+
 uintptr_t
 dtrace_interrupt_disable(void)
 {

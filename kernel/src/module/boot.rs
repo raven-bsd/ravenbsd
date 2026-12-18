@@ -13,8 +13,8 @@ use raven_elf::Machine;
 use raven_initfs::Initfs;
 use raven_module::{
     ABI_V1, AllowedModule, EntryError, Image, Layout, LayoutError, LinkError, Mapping, Mappings,
-    ModuleApiV1, ModuleBootFile, ModuleCredentials, ModuleFini, ModuleInit, ModuleThreadIds,
-    ModuleTrust, Permission, TrustError, TrustedKey, VerifiedModule,
+    ModuleApiV1, ModuleBootFile, ModuleCredentials, ModuleFini, ModuleInit, ModuleProcessIdentity,
+    ModuleThreadIds, ModuleTrust, Permission, TrustError, TrustedKey, VerifiedModule,
 };
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_usercopy::UserSlice;
@@ -83,7 +83,26 @@ static API: ModuleApiV1 = ModuleApiV1 {
     current_progeny_of,
     current_thread_sequence,
     post_trace_signal: super::signals::post,
+    current_process_identity,
 };
+
+unsafe extern "C" fn current_process_identity(out: *mut ModuleProcessIdentity) -> c_int {
+    if out.is_null() {
+        return c_int::from(Errno::EINVAL.0);
+    }
+    let Some(identity) =
+        crate::sched::with_current_thread_nosleep(|thread| ModuleProcessIdentity {
+            token: alloc::sync::Arc::as_ptr(&thread.process).cast(),
+            pid: thread.process.id,
+        })
+    else {
+        return c_int::from(Errno::ESRCH.0);
+    };
+    // SAFETY: the module supplies writable storage for the identity. The current thread
+    // owns the process for this kernel call, including if the engine sleeps.
+    unsafe { out.write(identity) };
+    0
+}
 
 extern "C" fn current_thread_sequence() -> u64 {
     crate::sched::with_current_thread_nosleep(|thread| thread.id).unwrap_or(0)

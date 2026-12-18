@@ -1,0 +1,114 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Borrow the current process for same-process DOF registration. A remote
+registration requires a stopped tracee owned by the caller; Raven has no
+native ptrace relationship to validate or use for that copy.
+
+--- dtrace.c
++++ dtrace.c
+@@ -13250,58 +13250,6 @@
+ 	return (dof);
+ }
+ 
+-#ifdef __FreeBSD__
+-static dof_hdr_t *
+-dtrace_dof_copyin_proc(struct proc *p, uintptr_t uarg, int *errp)
+-{
+-	dof_hdr_t hdr, *dof;
+-	struct thread *td;
+-	size_t loadsz;
+-
+-	ASSERT(!MUTEX_HELD(&dtrace_lock));
+-
+-	td = curthread;
+-
+-	/*
+-	 * First, we're going to copyin() the sizeof (dof_hdr_t).
+-	 */
+-	if (proc_readmem(td, p, uarg, &hdr, sizeof(hdr)) != sizeof(hdr)) {
+-		dtrace_dof_error(NULL, "failed to copyin DOF header");
+-		*errp = EFAULT;
+-		return (NULL);
+-	}
+-
+-	/*
+-	 * Now we'll allocate the entire DOF and copy it in -- provided
+-	 * that the length isn't outrageous.
+-	 */
+-	if (hdr.dofh_loadsz >= dtrace_dof_maxsize) {
+-		dtrace_dof_error(&hdr, "load size exceeds maximum");
+-		*errp = E2BIG;
+-		return (NULL);
+-	}
+-	loadsz = (size_t)hdr.dofh_loadsz;
+-
+-	if (loadsz < sizeof (hdr)) {
+-		dtrace_dof_error(&hdr, "invalid load size");
+-		*errp = EINVAL;
+-		return (NULL);
+-	}
+-
+-	dof = kmem_alloc(loadsz, KM_SLEEP);
+-
+-	if (proc_readmem(td, p, uarg, dof, loadsz) != loadsz ||
+-	    dof->dofh_loadsz != loadsz) {
+-		kmem_free(dof, hdr.dofh_loadsz);
+-		*errp = EFAULT;
+-		return (NULL);
+-	}
+-
+-	return (dof);
+-}
+-
+-#endif /* __FreeBSD__ */
+-
+ static dof_hdr_t *
+ dtrace_dof_property(const char *name)
+ {
+--- dtrace_ioctl.c
++++ dtrace_ioctl.c
+@@ -43,29 +43,12 @@
+ 	case DTRACEHIOC_ADDDOF:
+ 		dhp = (dof_helper_t *)addr;
+ 		addr = (caddr_t)(uintptr_t)dhp->dofhp_dof;
+-		p = curproc;
+-		if (p->p_pid == dhp->dofhp_pid) {
+-			dof = dtrace_dof_copyin((uintptr_t)addr, &rval);
+-		} else {
+-			p = pfind(dhp->dofhp_pid);
+-			if (p == NULL)
+-				return (EINVAL);
+-			if (!P_SHOULDSTOP(p) ||
+-			    (p->p_flag & (P_TRACED | P_WEXIT)) != P_TRACED ||
+-			    p->p_pptr != curproc) {
+-				PROC_UNLOCK(p);
+-				return (EINVAL);
+-			}
+-			_PHOLD(p);
+-			PROC_UNLOCK(p);
+-			dof = dtrace_dof_copyin_proc(p, (uintptr_t)addr, &rval);
+-		}
+-
+-		if (dof == NULL) {
+-			if (p != curproc)
+-				PRELE(p);
++		rval = raven_dtrace_helper_owner(dhp->dofhp_pid, &p);
++		if (rval != 0)
++			return (rval);
++		dof = dtrace_dof_copyin((uintptr_t)addr, &rval);
++		if (dof == NULL)
+ 			break;
+-		}
+ 
+ 		mutex_enter(&dtrace_lock);
+ 		if ((rval = dtrace_helper_slurp(dof, dhp, p)) != -1) {
+@@ -75,8 +58,6 @@
+ 			rval = EINVAL;
+ 		}
+ 		mutex_exit(&dtrace_lock);
+-		if (p != curproc)
+-			PRELE(p);
+ 		break;
+ 	case DTRACEHIOC_REMOVE:
+ 		mutex_enter(&dtrace_lock);

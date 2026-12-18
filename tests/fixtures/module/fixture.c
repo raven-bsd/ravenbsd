@@ -259,11 +259,17 @@ check_dif_process_context(void)
 	if (raven_dtrace_cpu_init(kernel) != 0)
 		return 0;
 	bool matches = false;
+	struct raven_module_thread_ids ids;
+	struct proc *owner = NULL;
 	if (raven_dtrace_progeny_of(0, &matches) != 0 || !matches ||
 	    raven_dtrace_progeny_of(-1, &matches) != 0 || matches ||
 	    raven_dtrace_post_signal(UINT64_C(1) << 32) != EINVAL ||
 	    raven_dtrace_post_signal(0) != EINVAL ||
-	    raven_dtrace_post_signal(17) != ESRCH) {
+	    raven_dtrace_post_signal(17) != ESRCH ||
+	    raven_dtrace_thread_ids(&ids) != 0 ||
+	    raven_dtrace_helper_owner((int32_t)ids.pid, &owner) != 0 || owner == NULL ||
+	    raven_dtrace_helper_owner((int32_t)ids.pid + 1, &owner) != ENOTSUP ||
+	    owner != NULL || raven_dtrace_helper_owner(-1, &owner) != EINVAL) {
 		raven_dtrace_cpu_fini();
 		return 0;
 	}

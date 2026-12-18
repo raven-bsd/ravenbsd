@@ -68,6 +68,11 @@ struct raven_module_boot_file {
 
 #define RAVEN_MODULE_EXECNAME_CAPACITY 20
 
+struct raven_module_process_identity {
+	const void *token;
+	uint64_t pid;
+};
+
 struct raven_module_api_v1 {
 	uint32_t version;
 	uint32_t size;
@@ -189,6 +194,8 @@ struct raven_module_api_v1 {
 	uint64_t (*current_thread_sequence)(void);
 	/* Queue a standard process signal for the current thread's user return. */
 	int (*post_trace_signal)(uint64_t signo);
+	/* Borrow the current process's opaque identity and PID during this call. */
+	int (*current_process_identity)(struct raven_module_process_identity *identity);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

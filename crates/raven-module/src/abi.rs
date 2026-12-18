@@ -197,6 +197,17 @@ pub struct ModuleApiV1 {
     pub current_thread_sequence: extern "C" fn() -> u64,
     /// Queue a standard process signal for the current thread's user return.
     pub post_trace_signal: extern "C" fn(signo: u64) -> c_int,
+    /// Borrow the current process identity for this kernel call.
+    pub current_process_identity: unsafe extern "C" fn(*mut ModuleProcessIdentity) -> c_int,
+}
+
+/// A process token borrowed from the caller and its numeric identifier.
+#[repr(C)]
+pub struct ModuleProcessIdentity {
+    /// Opaque process object, valid for the duration of the current kernel call.
+    pub token: *const c_void,
+    /// The process's current numeric identity.
+    pub pid: u64,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.
