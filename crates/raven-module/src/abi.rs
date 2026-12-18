@@ -172,6 +172,8 @@ pub struct ModuleApiV1 {
     pub interrupt_disable: extern "C" fn() -> u64,
     /// Restore a cookie returned on this CPU, in reverse order for nested calls.
     pub interrupt_restore: extern "C" fn(cookie: u64),
+    /// True once any CPU has entered the kernel panic handler.
+    pub kernel_panicking: extern "C" fn() -> bool,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

@@ -4,6 +4,7 @@
 #ifndef RAVEN_DTRACE_SYS_CMN_ERR_H
 #define RAVEN_DTRACE_SYS_CMN_ERR_H
 
+#include <stdbool.h>
 #include <stdarg.h>
 #include <stddef.h>
 
@@ -19,6 +20,7 @@ int raven_dtrace_diagnostic_bind(const struct raven_module_api_v1 *);
 void cmn_err(int, const char *, ...) __attribute__((format(printf, 2, 3)));
 void vcmn_err(int, const char *, va_list) __attribute__((format(printf, 2, 0)));
 void dtrace_vpanic(const char *, va_list);
+bool raven_dtrace_kernel_panicking(void);
 
 int printf(const char *, ...) __attribute__((format(printf, 1, 2)));
 int vprintf(const char *, va_list) __attribute__((format(printf, 1, 0)));

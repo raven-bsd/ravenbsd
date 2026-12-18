@@ -1,0 +1,43 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the signed add-on's unit allocator. An exhausted arena must not turn
+the donor's negative error into an unsigned probe or aggregation index.
+
+--- dtrace.c
++++ dtrace.c
+@@ -124,6 +124,7 @@
+ #include <sys/lock.h>
+ #include <sys/mutex.h>
+ #include <sys/random.h>
++#include <sys/unr.h>
+ 
+ 
+ #include <sys/mount.h>
+@@ -9190,7 +9191,13 @@
+ 	id = (dtrace_id_t)(uintptr_t)vmem_alloc(dtrace_arena, 1,
+ 	    VM_BESTFIT | VM_SLEEP);
+ #else
+-	id = alloc_unr(dtrace_arena);
++	int unit = alloc_unr(dtrace_arena);
++	if (unit < 0) {
++		if (provider != dtrace_provider)
++			mutex_exit(&dtrace_lock);
++		return (DTRACE_IDNONE);
++	}
++	id = (dtrace_id_t)unit;
+ #endif
+ 	probe = kmem_zalloc(sizeof (dtrace_probe_t), KM_SLEEP);
+ 
+@@ -11470,7 +11477,10 @@
+ 	aggid = (dtrace_aggid_t)(uintptr_t)vmem_alloc(state->dts_aggid_arena, 1,
+ 	    VM_BESTFIT | VM_SLEEP);
+ #else
+-	aggid = alloc_unr(state->dts_aggid_arena);
++	int unit = alloc_unr(state->dts_aggid_arena);
++	if (unit < 0)
++		goto err;
++	aggid = (dtrace_aggid_t)unit;
+ #endif
+ 
+ 	if (aggid - 1 >= state->dts_naggregations) {

@@ -41,6 +41,7 @@ _Static_assert(P2PHASEUP(0x1234, 0x100, 0x10) == 0x1310 &&
 _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
     ISP2(0) && ISP2(8) && !ISP2(9), "DOF donor alignment predicates");
 #include <bits/errno.h>
+#include <limits.h>
 #include <sys/_mutex.h>
 #include <sys/atomic.h>
 #include <sys/callout.h>
@@ -61,6 +62,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include <sys/modctl.h>
 #include <sys/systm.h>
 #include <sys/taskq.h>
+#include <sys/unr.h>
 
 #define _KERNEL
 #include <sys/ctype.h>
@@ -112,9 +114,41 @@ static unsigned engine_stops;
 static const struct raven_module_api_v1 *engine_fixture_api;
 
 static int
+check_engine_units(void)
+{
+	struct mtx lock;
+	raven_dtrace_mtx_init(&lock, "test unit arena");
+	struct unrhdr *arena = new_unrhdr(INT_MAX - 5, INT_MAX, &lock);
+	if (arena == NULL) {
+		mtx_destroy(&lock);
+		return 0;
+	}
+	const int low = INT_MAX - 5;
+	int ok = 1;
+	for (int offset = 0; offset < 6; offset++)
+		ok = (alloc_unr(arena) == low + offset) && ok;
+	ok = (alloc_unr(arena) == -1) && ok;
+	free_unr(arena, low + 3);
+	free_unr(arena, low + 1);
+	free_unr(arena, low + 2);
+	ok = (alloc_unr(arena) == low + 1) && ok;
+	ok = (alloc_unr(arena) == low + 2) && ok;
+	ok = (alloc_unr(arena) == low + 3) && ok;
+	for (int offset = 0; offset < 6; offset++)
+		free_unr(arena, low + offset);
+	ok = (alloc_unr(arena) == low) && ok;
+	free_unr(arena, low);
+	delete_unrhdr(arena);
+	mtx_destroy(&lock);
+	return ok;
+}
+
+static int
 fixture_engine_start(void)
 {
 	if (hz == 0 || mp_ncpus != 4 || MUTEX_HELD(&cpu_lock))
+		return EINVAL;
+	if (!check_engine_units())
 		return EINVAL;
 	uint64_t before = engine_fixture_api->monotonic_ns();
 	uint64_t monotonic = dtrace_gethrtime();
@@ -158,15 +192,26 @@ fixture_debugger(const char *reason, const char *message)
 		++debugger_messages;
 }
 
+static bool
+fixture_panicking(void)
+{
+	return true;
+}
+
 static int
 check_optional_debugger(const struct raven_module_api_v1 *api)
 {
+	if (raven_dtrace_kernel_panicking())
+		return 0;
 	kdb_enter(KDB_WHY_DTRACE, "breakpoint action");
 	if (debugger_messages != 0)
 		return 0;
 	struct raven_module_api_v1 with_debugger = *api;
 	with_debugger.debugger_enter = fixture_debugger;
+	with_debugger.kernel_panicking = fixture_panicking;
 	if (raven_dtrace_diagnostic_bind(&with_debugger) != 0)
+		return 0;
+	if (!raven_dtrace_kernel_panicking())
 		return 0;
 	kdb_enter(KDB_WHY_DTRACE, "breakpoint action");
 	with_debugger.size = offsetof(struct raven_module_api_v1, debugger_enter);

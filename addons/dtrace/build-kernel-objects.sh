@@ -43,7 +43,7 @@ compile() {
 for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c" \
     "$compat/usercopy.c" "$compat/cpuvar.c" "$compat/kmem.c" "$compat/modctl.c" \
     "$compat/cred.c" "$compat/callout.c" "$compat/diagnostic.c" "$compat/taskq.c" \
-    "$compat/eventhandler.c" "$compat/preload.c" "$compat/random.c" \
+    "$compat/eventhandler.c" "$compat/preload.c" "$compat/random.c" "$compat/unr.c" \
     "$compat/engine_lifecycle.c"; do
     compile "$unit" "$@" -idirafter "$libc"
 done
@@ -53,7 +53,7 @@ compile "$staged/printf.c" "$@" -D_KERNEL -I"$donor" -idirafter "$libc"
 
 if [ -n "$sysroot" ]; then
     cp "$engine/dtrace.c" "$driver/dtrace_ioctl.c" "$driver/dtrace_load.c" \
-        "$driver/dtrace_unload.c" "$staged/"
+        "$driver/dtrace_unload.c" "$driver/dtrace_vtime.c" "$staged/"
     mkdir "$staged/sys"
     cp "$uts/common/sys/dtrace_impl.h" "$staged/sys/"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-cdev.patch"
@@ -75,6 +75,8 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-buffer-limit.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-probe-context.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-sysctl.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-panic.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-unr.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
         -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE -DEARLY_AP_STARTUP \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \

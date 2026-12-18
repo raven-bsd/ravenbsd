@@ -4,6 +4,7 @@
 #ifndef RAVEN_MODULE_H
 #define RAVEN_MODULE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -157,6 +158,8 @@ struct raven_module_api_v1 {
 	 * Restore nested cookies in reverse order. */
 	uintptr_t (*interrupt_disable)(void);
 	void (*interrupt_restore)(uintptr_t cookie);
+	/* Atomic panic-state snapshot, including from probe context. */
+	bool (*kernel_panicking)(void);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

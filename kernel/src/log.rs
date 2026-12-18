@@ -670,8 +670,19 @@ macro_rules! kdebug {
     };
 }
 
+#[cfg(feature = "boot-modules")]
+static PANICKING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Read the panic state without consulting the logger or taking a lock.
+#[cfg(feature = "boot-modules")]
+pub(crate) extern "C" fn panicking() -> bool {
+    PANICKING.load(core::sync::atomic::Ordering::Acquire)
+}
+
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
+    #[cfg(feature = "boot-modules")]
+    PANICKING.store(true, core::sync::atomic::Ordering::Release);
     #[cfg(target_arch = "aarch64")]
     crate::arch::serial::enter_emergency();
     crate::arch::serial::init();

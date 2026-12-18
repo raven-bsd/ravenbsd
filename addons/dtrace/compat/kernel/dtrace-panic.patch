@@ -1,0 +1,96 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the native module diagnostic for a fatal DTrace error and keep new
+probes out of Raven's panic path. Report verbose DIF diagnostics via the
+same kernel logger as DOF diagnostics.
+
+--- dtrace.c
++++ dtrace.c
+@@ -649,11 +649,7 @@
+ 	va_list alist;
+ 
+ 	va_start(alist, format);
+-#ifdef __FreeBSD__
+-	vpanic(format, alist);
+-#else
+ 	dtrace_vpanic(format, alist);
+-#endif
+ 	va_end(alist);
+ }
+ 
+@@ -7359,7 +7355,7 @@
+ 	volatile uint16_t *flags;
+ 	hrtime_t now;
+ 
+-	if (KERNEL_PANICKED())
++	if (raven_dtrace_kernel_panicking())
+ 		return;
+ 
+ #ifdef illumos
+@@ -7390,7 +7386,7 @@
+ #ifdef illumos
+ 	if (panic_quiesce) {
+ #else
+-	if (KERNEL_PANICKED()) {
++	if (raven_dtrace_kernel_panicking()) {
+ #endif
+ 		/*
+ 		 * We don't trace anything if we're panicking.
+@@ -8364,7 +8360,7 @@
+ 		goto out;
+ 	}
+ 
+-	panic("dtrace: undersized error hash");
++	dtrace_panic("dtrace: undersized error hash");
+ out:
+ 	mutex_exit(&dtrace_errlock);
+ }
+@@ -9044,7 +9040,7 @@
+ 			prev = prev->dtpv_next;
+ 
+ 		if (prev == NULL) {
+-			panic("attempt to unregister non-existent "
++			dtrace_panic("attempt to unregister non-existent "
+ 			    "dtrace provider %p\n", (void *)id);
+ 		}
+ 
+@@ -9759,7 +9755,7 @@
+ 	if (old == dtrace_meta_pid) {
+ 		pp = &dtrace_meta_pid;
+ 	} else {
+-		panic("attempt to unregister non-existent "
++		dtrace_panic("attempt to unregister non-existent "
+ 		    "dtrace meta-provider %p\n", (void *)old);
+ 	}
+ 
+@@ -9790,7 +9786,7 @@
+ 	if (dtrace_err_verbose) {
+ 		va_list alist;
+ 
+-		(void) uprintf("dtrace DIF object error: [%u]: ", pc);
++		(void) printf("dtrace DIF object error: [%u]: ", pc);
+ 		va_start(alist, format);
+ 		(void) vuprintf(format, alist);
+ 		va_end(alist);
+
+--- dtrace_vtime.c
++++ dtrace_vtime.c
+@@ -44,7 +44,7 @@
+ 
+ 		case DTRACE_VTIME_ACTIVE:
+ 		case DTRACE_VTIME_ACTIVE_TNF:
+-			panic("DTrace virtual time already enabled");
++			dtrace_panic("DTrace virtual time already enabled");
+ 			/*NOTREACHED*/
+ 		}
+ 
+@@ -71,7 +71,7 @@
+ 
+ 		case DTRACE_VTIME_INACTIVE:
+ 		case DTRACE_VTIME_INACTIVE_TNF:
+-			panic("DTrace virtual time already disabled");
++			dtrace_panic("DTrace virtual time already disabled");
+ 			/*NOTREACHED*/
+ 		}
+ 

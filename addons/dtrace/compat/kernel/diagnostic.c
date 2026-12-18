@@ -19,6 +19,14 @@ raven_dtrace_diagnostic_bind(const struct raven_module_api_v1 *api)
 	return 0;
 }
 
+bool
+raven_dtrace_kernel_panicking(void)
+{
+	return kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, kernel_panicking) +
+	    sizeof(kernel_api->kernel_panicking) || kernel_api->kernel_panicking();
+}
+
 void
 kdb_enter(const char *reason, const char *message)
 {
