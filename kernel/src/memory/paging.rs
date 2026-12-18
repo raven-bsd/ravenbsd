@@ -326,7 +326,10 @@ pub fn with_kernel_mapper<R>(
 /// Must be called after [`crate::memory::frame::init`]. Returns the pointer to the copied
 /// `BootInfo` that later boot stages must use.
 #[cfg(target_arch = "x86_64")]
-pub fn init(data: &BootData, module_range: Option<PhysRange>) -> Result<*const BootInfo, PagingError> {
+pub fn init(
+    data: &BootData,
+    module_range: Option<PhysRange>,
+) -> Result<*const BootInfo, PagingError> {
     if data.info.hhdm_offset != HHDM_BASE {
         return Err(PagingError::HhdmMismatch);
     }
@@ -374,7 +377,10 @@ pub fn init(data: &BootData, module_range: Option<PhysRange>) -> Result<*const B
 /// a zeroed table that stays the kernel's empty user root; user processes install their own
 /// TTBR0 root on the first context switch (S14c).
 #[cfg(target_arch = "aarch64")]
-pub fn init(data: &BootData, module_range: Option<PhysRange>) -> Result<*const BootInfo, PagingError> {
+pub fn init(
+    data: &BootData,
+    module_range: Option<PhysRange>,
+) -> Result<*const BootInfo, PagingError> {
     if data.info.hhdm_offset != HHDM_BASE {
         return Err(PagingError::HhdmMismatch);
     }

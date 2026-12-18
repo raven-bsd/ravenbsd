@@ -173,7 +173,7 @@ pub(crate) fn scan_content(rel_path: &str, text: &str) -> Vec<Violation> {
                 "RUSTC_BOOTSTRAP is forbidden",
             ));
         }
-        if !is_doc && is_compiler_flag_file(rel_path) && line.contains("-Z") {
+        if !is_doc && is_compiler_flag_file(rel_path) && has_nightly_flag(line) {
             violations.push(Violation::new(
                 rel_path,
                 number,
@@ -232,6 +232,14 @@ fn is_doc(rel_path: &str) -> bool {
     rel_path.ends_with(".md") || rel_path.starts_with("docs/")
 }
 
+fn has_nightly_flag(line: &str) -> bool {
+    line.match_indices("-Z").any(|(index, _)| {
+        line[..index].chars().next_back().is_none_or(|previous| {
+            previous.is_ascii_whitespace() || "='\"`\\,;([{&|<>".contains(previous)
+        })
+    })
+}
+
 fn is_script_or_makefile(rel_path: &str) -> bool {
     rel_path.starts_with("scripts/") || file_name(rel_path) == Some("Makefile")
 }
@@ -268,6 +276,10 @@ fn valid_version(value: &str) -> bool {
         .iter()
         .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
+
+#[cfg(test)]
+#[path = "guard_ut.rs"]
+mod token_tests;
 
 #[cfg(test)]
 mod tests {

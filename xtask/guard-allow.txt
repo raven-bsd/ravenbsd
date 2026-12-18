@@ -7,6 +7,7 @@ xtask/tests/guard/bootstrap_positive.sh
 xtask/tests/guard/bootstrap_negative.sh
 xtask/tests/guard/zflag_positive.sh
 xtask/tests/guard/zflag_negative.sh
+xtask/tests/guard/zflag_token_boundaries.sh
 xtask/tests/guard/nightly_positive.sh
 xtask/tests/guard/nightly_negative.sh
 xtask/tests/guard/toolchain_nightly_positive.toml
