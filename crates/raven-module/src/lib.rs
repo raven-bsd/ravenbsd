@@ -14,6 +14,9 @@ use raven_elf::{
     inspect::{Object, SHT_NOBITS, SHT_PROGBITS},
 };
 
+mod link;
+pub use link::{LinkError, Mapping, Mappings};
+
 const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
 const SHF_EXECINSTR: u64 = 0x4;
@@ -72,6 +75,8 @@ struct Placement<'a> {
 /// mapping are separate and must succeed before any code is called.
 #[derive(Debug)]
 pub struct Image<'a> {
+    object: Object<'a>,
+    machine: Machine,
     regions: [Region; 3],
     sections: Vec<Option<Placement<'a>>>,
 }
@@ -143,7 +148,12 @@ impl<'a> Image<'a> {
         for region in &mut regions {
             region.size = align_up(region.size, page_size)?;
         }
-        Ok(Self { regions, sections })
+        Ok(Self {
+            object,
+            machine,
+            regions,
+            sections,
+        })
     }
 
     /// Look up the size and base alignment for a permission class.

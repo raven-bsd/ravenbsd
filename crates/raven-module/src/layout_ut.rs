@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use super::{Image, LayoutError, Permission};
+extern crate std;
+
+use super::{Image, LayoutError, LinkError, Mapping, Mappings, Permission};
 use raven_elf::{ElfError, Machine};
+use std::vec;
+use std::vec::Vec;
 
 const PAGE: usize = 4096;
 const SECTION_TABLE: usize = 64;
 
 fn section(image: &mut [u8], index: usize) -> &mut [u8] {
-    let start = SECTION_TABLE + index * 64;
+    let table = u64::from_le_bytes(image[40..48].try_into().unwrap()) as usize;
+    let start = table + index * 64;
     &mut image[start..start + 64]
 }
 
@@ -35,7 +40,7 @@ fn module(machine: u16) -> [u8; 536] {
     image[16..18].copy_from_slice(&1u16.to_le_bytes()); // ET_REL
     image[18..20].copy_from_slice(&machine.to_le_bytes());
     image[20..24].copy_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
-    image[40..48].copy_from_slice(&64u64.to_le_bytes());
+    image[40..48].copy_from_slice(&(SECTION_TABLE as u64).to_le_bytes());
     image[52..54].copy_from_slice(&64u16.to_le_bytes());
     image[58..60].copy_from_slice(&64u16.to_le_bytes());
     image[60..62].copy_from_slice(&7u16.to_le_bytes());
@@ -142,4 +147,133 @@ fn populate_rejects_the_wrong_region_size_before_modifying_the_destination() {
         Err(LayoutError::RegionSize)
     );
     assert!(destination.iter().all(|&byte| byte == 0xab));
+}
+
+fn relocation(target: &mut [u8], offset: u64, symbol: u32, kind: u32, addend: i64) {
+    target[..8].copy_from_slice(&offset.to_le_bytes());
+    target[8..12].copy_from_slice(&kind.to_le_bytes());
+    target[12..16].copy_from_slice(&symbol.to_le_bytes());
+    target[16..24].copy_from_slice(&addend.to_le_bytes());
+}
+
+fn object_with_symbols(machine: u16) -> Vec<u8> {
+    let mut object = vec![0; 1792];
+    object[..536].copy_from_slice(&module(machine));
+    object.copy_within(64..512, 640);
+    object[40..48].copy_from_slice(&640u64.to_le_bytes());
+    object[60..62].copy_from_slice(&11u16.to_le_bytes());
+    put_section(&mut object, 7, 2, 0, 8, (1344, 72)); // .symtab
+    section(&mut object, 7)[40..44].copy_from_slice(&8u32.to_le_bytes());
+    section(&mut object, 7)[56..64].copy_from_slice(&24u64.to_le_bytes());
+    put_section(&mut object, 8, 3, 0, 1, (1416, 14)); // .strtab
+    object[1416..1430].copy_from_slice(b"\0remote\0local\0");
+    // Undefined external function and a definition in the second text section.
+    object[1368..1372].copy_from_slice(&1u32.to_le_bytes());
+    object[1372] = 0x12; // STB_GLOBAL, STT_FUNC
+    object[1392..1396].copy_from_slice(&8u32.to_le_bytes());
+    object[1396] = 0x12;
+    object[1398..1400].copy_from_slice(&5u16.to_le_bytes());
+    object[1408..1416].copy_from_slice(&4u64.to_le_bytes());
+    for (index, target, offset) in [(9, 1u32, 1440u64), (10, 3, 1464)] {
+        put_section(&mut object, index, 4, 0, 8, (offset, 24)); // SHT_RELA
+        let header = section(&mut object, index);
+        header[40..44].copy_from_slice(&7u32.to_le_bytes());
+        header[44..48].copy_from_slice(&target.to_le_bytes());
+        header[56..64].copy_from_slice(&24u64.to_le_bytes());
+    }
+    put_section(&mut object, 3, 1, 3, 4, (520, 8));
+    object
+}
+
+fn mappings<'a>(rodata: &'a mut [u8], data: &'a mut [u8], text: &'a mut [u8]) -> Mappings<'a> {
+    Mappings {
+        rodata: Mapping {
+            address: 0x20_000,
+            bytes: rodata,
+        },
+        data: Mapping {
+            address: 0x30_000,
+            bytes: data,
+        },
+        text: Mapping {
+            address: 0x10_000,
+            bytes: text,
+        },
+    }
+}
+
+#[test]
+fn links_external_calls_and_local_pointers_for_each_architecture() {
+    for (number, machine, call, absolute, addend, instruction, expected) in [
+        (62, Machine::X86_64, 4, 1, -4, 0, 0xfc),
+        (183, Machine::Aarch64, 283, 257, 0, 0x9400_0000, 0x9400_0040),
+    ] {
+        let mut object = object_with_symbols(number);
+        object[512..516].copy_from_slice(&u32::to_le_bytes(instruction));
+        relocation(&mut object[1440..1464], 0, 1, call, addend);
+        relocation(&mut object[1464..1488], 0, 2, absolute, 0);
+        let image = Image::parse(&object, machine, PAGE).unwrap();
+        let (mut rodata, mut data, mut text) = ([0; PAGE], [0; PAGE], [0; PAGE]);
+        image
+            .link(mappings(&mut rodata, &mut data, &mut text), |name| {
+                (name == "remote").then_some(0x10_100)
+            })
+            .unwrap();
+        assert_eq!(&text[..4], &u32::to_le_bytes(expected));
+        assert_eq!(&text[8..12], b"MORE");
+        assert_eq!(&data[..8], &0x10_008u64.to_le_bytes());
+        assert_eq!(&rodata[..4], b"only");
+    }
+}
+
+#[test]
+fn linking_errors_leave_every_mapping_untouched() {
+    let mut object = object_with_symbols(62);
+    relocation(&mut object[1440..1464], 0, 1, 4, -4);
+    let (mut rodata, mut data, mut text) = ([0xda; PAGE], [0xdb; PAGE], [0xdc; PAGE]);
+    for (kind, offset, target, error) in [
+        (1, 0, None, LinkError::UndefinedSymbol),
+        (1, 2, Some(0x10_100), LinkError::TargetRange),
+        (1, 0, Some(0x8_0000_0000), LinkError::Displacement),
+        (67, 0, Some(0x10_100), LinkError::UnsupportedRelocation(67)),
+    ] {
+        relocation(&mut object[1464..1488], offset, 1, kind, 0);
+        if error == LinkError::UndefinedSymbol || error == LinkError::Displacement {
+            relocation(&mut object[1464..1488], 0, 1, 2, 0);
+        }
+        let image = Image::parse(&object, Machine::X86_64, PAGE).unwrap();
+        let mut requested = 0;
+        let result = image.link(mappings(&mut rodata, &mut data, &mut text), |_| {
+            requested += 1;
+            if requested == 1 {
+                Some(0x10_100)
+            } else {
+                target
+            }
+        });
+        assert_eq!(result, Err(error));
+        assert!(rodata.iter().all(|&byte| byte == 0xda));
+        assert!(data.iter().all(|&byte| byte == 0xdb));
+        assert!(text.iter().all(|&byte| byte == 0xdc));
+    }
+}
+
+#[test]
+fn linking_rejects_misaligned_or_overlapping_final_addresses() {
+    let object = module(183);
+    let image = Image::parse(&object, Machine::Aarch64, PAGE).unwrap();
+    let (mut rodata, mut data, mut text) = ([0xda; PAGE], [0xdb; PAGE], [0xdc; PAGE]);
+    let mut regions = mappings(&mut rodata, &mut data, &mut text);
+    regions.rodata.address += PAGE as u64; // Aligned to a page, but not to this ELF region.
+    assert_eq!(
+        image.link(regions, |_| None),
+        Err(LinkError::InvalidMapping)
+    );
+    let mut regions = mappings(&mut rodata, &mut data, &mut text);
+    regions.data.address = regions.text.address;
+    assert_eq!(
+        image.link(regions, |_| None),
+        Err(LinkError::InvalidMapping)
+    );
+    assert!(text.iter().all(|&byte| byte == 0xdc));
 }
