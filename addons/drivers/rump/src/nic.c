@@ -33,7 +33,7 @@ rump_nic_input(const void *frame, size_t n)
 	if (!started || ring.memory == NULL || ring_fault)
 		return;
 	int error = raven_nic_ring_receive(&ring, frame, n);
-	if (!error && !reported_rx) {
+	if (rump_host_trace && !error && !reported_rx) {
 		rump_host_printf("rump-host: first RX delivered len=%zu\n", n);
 		reported_rx = true;
 	}
@@ -55,7 +55,7 @@ transmit(void *context, const void *frame, size_t n)
 	int error = ifq_enqueue(ifp, m);
 	if (!error)
 		if_schedule_deferred_start(ifp);
-	if (!error && !reported_tx) {
+	if (rump_host_trace && !error && !reported_tx) {
 		rump_host_printf("rump-host: first TX accepted len=%zu\n", n);
 		reported_tx = true;
 	}
@@ -176,7 +176,8 @@ dispatch(struct SchemePacket *request, struct SchemePacket *reply)
 			struct timeval now;
 			getmicrouptime(&now);
 			started_us = (uint64_t)now.tv_sec * 1000000 + now.tv_usec;
-			rump_host_printf("rump-host: nic client started\n");
+			if (rump_host_trace)
+				rump_host_printf("rump-host: nic client started\n");
 			reported_start = true;
 		}
 		if (files[i].kind == 3)
@@ -262,15 +263,17 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 	if (error)
 		return error;
 	struct ifnet *ifp = rump_host_ifnet;
-	rump_host_printf("rump-host: %s interface init\n", ifp->if_xname);
+	if (rump_host_trace)
+		rump_host_printf("rump-host: %s interface init\n", ifp->if_xname);
 	IFNET_LOCK(ifp);
 	ifp->if_flags |= IFF_UP;
 	error = ifp->if_init(ifp);
 	IFNET_UNLOCK(ifp);
 	if (error)
 		return error;
-	rump_host_printf("rump-host: %s interface initialized; register nic:\n",
-	    ifp->if_xname);
+	if (rump_host_trace)
+		rump_host_printf("rump-host: %s interface initialized; register nic:\n",
+		    ifp->if_xname);
 	long server = raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
 	    (long)"nic", 3, 0, 0, 0, 0);
 	if (server < 0)
@@ -302,7 +305,7 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 		rump_host_callout_run();
 		if (started && !ring_fault)
 			ring_fault = raven_nic_ring_transmit(&ring, transmit, ifp);
-		if (started && !reported_status) {
+		if (rump_host_trace && started && !reported_status) {
 			struct timeval now;
 			getmicrouptime(&now);
 			uint64_t us = (uint64_t)now.tv_sec * 1000000 + now.tv_usec;

@@ -35,8 +35,12 @@ pub struct UfsView<D: BlockIo> {
 impl<D: BlockIo> UfsView<D> {
     /// Mount `disk` with the requested read-only policy.
     pub fn mount(disk: D, read_only: bool) -> Result<Self, UfsError> {
+        let mut ufs = Ufs::mount(disk, MountOptions { read_only })?;
+        // Bound userspace memory while retaining executable/library working sets.
+        // The portable core's small default is intended for standalone tools.
+        ufs.set_block_cache_budget(8 * 1024 * 1024)?;
         Ok(Self {
-            ufs: Ufs::mount(disk, MountOptions { read_only })?,
+            ufs,
             read_only,
             write_failed: false,
         })

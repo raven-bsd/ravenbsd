@@ -24,6 +24,32 @@ fn join_workers() {
 }
 
 #[test]
+fn post_separator_allocation_and_concurrent_diagnostics_stay_retained() {
+    boot_output::configure(false, true);
+    boot_output::start().unwrap();
+    boot_output::finish().unwrap();
+    join_workers();
+    let before = serial::UART.lock().unwrap().clone();
+    // fb::start_deferred allocates after queue completion, before log::finish_boot
+    // closes its synchronous Console. A false result would present this diagnostic.
+    assert!(boot_output::diagnostic(7940, b"heap-grow: mapped=8388608"));
+    let producers: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(|| {
+                for _ in 0..100 {
+                    assert!(boot_output::diagnostic(8000, b"driver: late diagnostic"));
+                }
+            })
+        })
+        .collect();
+    for producer in producers {
+        producer.join().unwrap();
+    }
+    assert_eq!(*serial::UART.lock().unwrap(), before);
+    assert!(!boot_output::raw(b"Welcome\nlogin: ").unwrap());
+}
+
+#[test]
 fn actual_consumers_are_independent_and_welcome_is_synchronous_after_the_fence() {
     boot_output::configure(false, true);
     *serial::STALL.0.lock().unwrap() = true;
@@ -108,8 +134,18 @@ fn actual_consumers_are_independent_and_welcome_is_synchronous_after_the_fence()
     assert!(fb::display().lock().unwrap().stream.ends_with(welcome));
     assert_eq!(fb::display().lock().unwrap().frames, frames + 1);
     boot_output::finish().unwrap(); // Idempotent; no live worker remains.
-    assert!(!boot_output::diagnostic(999, b"after handoff"));
+    assert!(boot_output::diagnostic(999, b"after handoff"));
     assert!(!boot_output::raw(b"interactive edit").unwrap());
+}
+
+#[test]
+fn explicit_debug_destination_keeps_synchronous_diagnostics() {
+    boot_output::configure(true, true);
+    boot_output::start().unwrap();
+    boot_output::finish().unwrap();
+    join_workers();
+    assert!(!boot_output::diagnostic(999, b"debug: after handoff"));
+    assert!(!boot_output::raw(b"interactive").unwrap());
 }
 
 #[test]

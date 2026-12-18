@@ -8,6 +8,7 @@ static struct ifnet interface;
 struct ifnet *rump_host_ifnet = &interface;
 static long duplicated = -1;
 static unsigned prints;
+bool rump_host_trace;
 void rump_host_printf(const char *fmt, ...) { (void)fmt; prints++; }
 void getmicrouptime(struct timeval *tv) { tv->tv_sec = 10; tv->tv_usec = 0; }
 long raven_syscall2(long nr, long h, long rights)
@@ -63,9 +64,13 @@ int main(void)
 	request.opcode = 3;
 	request.buffer_len = 1;
 	assert(dispatch(&request, &reply) == 0 && started);
-	assert(prints == 1 && started_us == 10000000);
+	assert(prints == 0 && started_us == 10000000);
 	for (unsigned i = 0; i < 1024; i++)
 		assert(dispatch(&request, &reply) == 0 && started);
+	assert(prints == 0);
+	rump_host_trace = true;
+	reported_start = false;
+	assert(dispatch(&request, &reply) == 0 && started);
 	assert(prints == 1);
 	request.opcode = 4;
 	assert(dispatch(&request, &reply) == 0);

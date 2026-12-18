@@ -165,12 +165,25 @@ impl InodeCache {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct BlockCache {
     entries: Vec<CachedBlock>,
+    capacity: usize,
     hits: u64,
     misses: u64,
     invalidations: u64,
+}
+
+impl Default for BlockCache {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            capacity: BLOCK_CACHE_SIZE,
+            hits: 0,
+            misses: 0,
+            invalidations: 0,
+        }
+    }
 }
 
 impl BlockCache {
@@ -186,15 +199,10 @@ impl BlockCache {
         self.entries.last()
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(crate) fn remove(&mut self, index: usize) -> CachedBlock {
-        self.entries.remove(index)
-    }
-
     pub(crate) fn push(&mut self, entry: CachedBlock) {
+        if self.entries.len() >= self.capacity {
+            self.entries.remove(0);
+        }
         self.entries.push(entry);
     }
 
@@ -437,6 +445,26 @@ impl<D: BlockIo> Ufs<D> {
         ffs_vfsops::statfs(&self.fs)
     }
 
+    /// Set the maximum cached block-data bytes for this mount.
+    ///
+    /// Like NetBSD's buffer-memory budget, this is a caller policy. Allocation remains
+    /// lazy and writes keep the existing write-through invalidation. The minimum retains
+    /// enough blocks for the bounded contiguous-read window; shrinking evicts oldest data.
+    pub fn set_block_cache_budget(&mut self, bytes: usize) -> Result<(), UfsError> {
+        let capacity = bytes
+            .checked_div(self.fs.bsize as usize)
+            .ok_or(UfsError::Invalid)?;
+        if capacity < BLOCK_CACHE_SIZE {
+            return Err(UfsError::Invalid);
+        }
+        self.blocks.capacity = capacity;
+        if self.blocks.entries.len() > capacity {
+            let excess = self.blocks.entries.len() - capacity;
+            self.blocks.entries.drain(..excess);
+        }
+        Ok(())
+    }
+
     /// Current metadata-cache and directory-scan counters.
     pub fn cache_stats(&self) -> CacheStats {
         CacheStats {
@@ -581,7 +609,10 @@ impl<D: BlockIo> Ufs<D> {
         }
         self.fs = ffs_vfsops::probe(&mut self.disk)?;
         self.cs = ffs_vfsops::load_summaries(&mut self.disk, &self.fs)?;
-        self.blocks = BlockCache::default();
+        self.blocks = BlockCache {
+            capacity: self.blocks.capacity,
+            ..BlockCache::default()
+        };
         self.inodes = InodeCache::default();
         self.dirty_cgs.clear();
         Ok(())
@@ -765,9 +796,6 @@ impl<D: BlockIo> Ufs<D> {
         }
         let mut data = vec![0u8; self.fs.bsize as usize];
         self.read_disk_at(offset, &mut data)?;
-        if self.blocks.len() >= BLOCK_CACHE_SIZE {
-            self.blocks.remove(0);
-        }
         self.blocks.push(CachedBlock { frag, data });
         match self.blocks.last() {
             Some(entry) => Ok(Some(entry.data.as_slice())),
@@ -815,3 +843,7 @@ impl<D: BlockIo> core::fmt::Debug for Ufs<D> {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+#[path = "ufs_cache_ut.rs"]
+mod cache_tests;

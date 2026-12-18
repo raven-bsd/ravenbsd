@@ -24,9 +24,9 @@ const DMA_HANDLE: Handle = Handle::new(5, 0);
 const IRQ_HANDLE: Handle = Handle::new(6, 0);
 
 fn log_line(arguments: core::fmt::Arguments<'_>) {
-    // Startup/failure checkpoints must remain visible after the login handoff.
+    // Retain hotplug and failure diagnostics without interrupting the terminal owner.
     let text = format!("{arguments}\n");
-    let _ = raven_rt::sys::debug_write(text.as_bytes());
+    let _ = raven_rt::sys::log_write(text.as_bytes());
 }
 
 macro_rules! xlog {
@@ -36,7 +36,7 @@ macro_rules! xlog {
 }
 
 pub fn run(args: raven_rt::Args) -> Result<(), String> {
-    log_line(format_args!("pi4-xhci: driver starting"));
+    xlog!("pi4-xhci: driver starting");
     let _ = crate::kbd::status(usb_hid::startup::KeyboardStatus::default());
     let (bar_size, dma_size) = parse_args(args)?;
     if bar_size == 0 || dma_size < MIN_DMA_LEN {
@@ -68,10 +68,14 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         DmaRegion::new(dma_window, dma_info.bus_addr),
         Irq::new(IRQ_HANDLE),
     );
-    log_line(format_args!(
+    xlog!(
         "pi4-xhci: bar=0 size={} dma={} bus={:#x} vendor={:#06x} device={:#06x}",
-        bar_size, dma_size, dma_info.bus_addr, vendor, device
-    ));
+        bar_size,
+        dma_size,
+        dma_info.bus_addr,
+        vendor,
+        device
+    );
 
     let mut controller = Controller::new(seam).map_err(xhci_text)?;
     let capability = controller.capability();
@@ -94,11 +98,11 @@ pub fn run(args: raven_rt::Args) -> Result<(), String> {
         ));
     }
     loop {
-        log_line(format_args!("pi4-xhci: controller initializing"));
+        xlog!("pi4-xhci: controller initializing");
         controller
             .init()
             .map_err(|error| format!("controller init: {error}"))?;
-        log_line(format_args!("pi4-xhci: controller running"));
+        xlog!("pi4-xhci: controller running");
         if cfg!(feature = "usb-debug") {
             if let Err(error) = controller.no_op() {
                 xlog!("pi4-xhci: No-op state={:x?}", controller.state());
@@ -125,7 +129,7 @@ fn wait_for_port(controller: &mut Controller<RealSeam>) -> Result<u8, String> {
     loop {
         match controller.wait_for_port(250) {
             Ok(port) => {
-                log_line(format_args!("pi4-xhci: port={port} connected"));
+                xlog!("pi4-xhci: port={port} connected");
                 return Ok(port);
             }
             Err(XhciError::NoPort) => {
@@ -162,9 +166,7 @@ fn run_keyboard_session(controller: &mut Controller<RealSeam>, port: u8) -> Resu
             },
         )
         .map_err(|error| format!("address device slot={slot}: {error}"))?;
-    log_line(format_args!(
-        "pi4-xhci: port={port} speed={speed} slot={slot} addressed"
-    ));
+    xlog!("pi4-xhci: port={port} speed={speed} slot={slot} addressed");
 
     let binding = keyboard::discover(controller, cfg!(feature = "usb-debug"), |message| {
         raven_rt::console_println!("usb: {message}")

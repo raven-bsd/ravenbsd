@@ -23,3 +23,6 @@ clang -Itests/rump-host/include $cflags tests/rump-host/platform.c addons/driver
 clang $cflags tests/rump-host/ethernet.c addons/drivers/rump/src/net.c \
     addons/drivers/rump/src/mbuf.c -Wl,--gc-sections -o "$out/ethernet"
 "$out/ethernet"
+clang -D_KERNEL=1 -Itests/rump-host/include $cflags tests/rump-host/logging.c \
+    addons/drivers/rump/src/kpi.c -Wl,--gc-sections -o "$out/logging"
+"$out/logging"

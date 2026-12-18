@@ -57,7 +57,13 @@ mod program {
         let executable = args.get(0).unwrap_or("devd");
         let mode = args.get(1).unwrap_or("serve");
         let action = args.get(2).unwrap_or("");
-        QUIET.store(action == "quiet", core::sync::atomic::Ordering::Relaxed);
+        QUIET.store(
+            action == "quiet"
+                || (mode == "dtb"
+                    && action == "launch"
+                    && args.env_get("RAVEN_BOOT_TRACE") != Some("1")),
+            core::sync::atomic::Ordering::Relaxed,
+        );
         if executable == "dummy" || mode == "dummy" {
             return dummy_driver();
         }
@@ -251,7 +257,7 @@ mod program {
                 || "none".to_string(),
                 |reg| alloc::format!("{:#x}+{:#x}", reg.base, reg.size),
             );
-            raven_rt::console_println!(
+            detail!(
                 "devd: dtb device {} compatible={} reg={} dma={} irq={}",
                 device.path,
                 device.compatible().unwrap_or("none"),
@@ -263,7 +269,7 @@ mod program {
         let matched = virtio_mmio::match_drivers(&devices, &drivers, probe_virtio_mmio)
             .map_err(|error| alloc::format!("/etc/drivers.toml: {error}"))?;
         for (device, driver) in &matched {
-            raven_rt::console_println!(
+            detail!(
                 "devd: dtb driver {} compatible={} device={}",
                 driver.name,
                 driver.compatible.as_deref().unwrap_or("none"),

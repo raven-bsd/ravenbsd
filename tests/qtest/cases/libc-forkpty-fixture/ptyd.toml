@@ -12,3 +12,6 @@ readiness = "scheme"
 ready_timeout_ms = 30_000
 restart = "never"
 max_restarts = 0
+
+[env]
+RAVEN_BOOT_TRACE = "1"

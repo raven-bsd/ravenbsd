@@ -84,8 +84,8 @@ rump_host_map(int handle, bus_size_t length, int write)
 void
 rump_host_write(const char *buf, size_t length)
 {
-	(void)raven_syscall2(RAVEN_SYSCALL_DEBUG_WRITE, (long)buf,
-	    (long)length);
+	(void)raven_syscall6(RAVEN_SYSCALL_SYSTEM_LOG, 0, (long)buf,
+	    (long)length, 0, 0, 0);
 }
 
 void
@@ -1098,7 +1098,7 @@ rump_host_intr_wait(int timeout_ns)
 	if (ack < 0)
 		rump_host_printf("rump-host: irq ack handle=%d rc=%ld\n",
 		    host.irq_handle, ack);
-	if (host.irq_count == 0)
+	if (rump_host_trace && host.irq_count == 0)
 		rump_host_printf("rump-host: first IRQ dispatched handle=%d\n",
 		    host.irq_handle);
 	host.irq_count++;

@@ -41,14 +41,8 @@ static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
 static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
-#[test]
-fn console_is_quiet_after_the_getty_prompt() {
-    CONSOLE_QUIET.store(false, Ordering::Release);
-    assert!(!console_quiet());
-    CONSOLE_QUIET.store(true, Ordering::Release);
-    assert!(console_quiet());
-    CONSOLE_QUIET.store(false, Ordering::Release);
-}
+#[path = "boot_runtime_ut.rs"]
+mod tests;
 /// Priority for work started after the boot closure.
 ///
 /// The console session runs at the default priority; the optional daemons start at this lower
@@ -252,10 +246,12 @@ pub fn run() -> i32 {
         let selected = bootstrap_selection(core.lock().supervisor.services(), pivot_requested());
         {
             let guard = core.lock();
-            raven_rt::console_println!(
-                "svcd: bootstrap plan: {}",
-                plan_text(&guard.supervisor, Some(&selected))
-            );
+            if guard.config.boot_trace {
+                raven_rt::console_println!(
+                    "svcd: bootstrap plan: {}",
+                    plan_text(&guard.supervisor, Some(&selected))
+                );
+            }
         }
         if let Some(code) = run_waves(&core, Some(&selected), false, false, None) {
             return code;
@@ -599,7 +595,7 @@ fn print_boot_report(core: &Arc<Mutex<Core>>, skip: usize) {
         let guard = core.lock();
         let mut rows = Vec::new();
         for (index, service) in guard.supervisor.services().iter().enumerate() {
-            if !service.enable || index == skip {
+            if !guard.config.boot_trace || !service.enable || index == skip {
                 continue;
             }
             let state = guard
@@ -816,8 +812,10 @@ fn activate_mounted_root(core: &Arc<Mutex<Core>>, root: &str) -> Result<(), Stri
             guard.root_exec[index] = true;
         }
     }
-    raven_rt::console_println!("svcd: root services={} added={}", root_count, added);
-    raven_rt::console_println!("svcd: service plan: {}", plan_text(&guard.supervisor, None));
+    if guard.config.boot_trace {
+        raven_rt::console_println!("svcd: root services={} added={}", root_count, added);
+        raven_rt::console_println!("svcd: service plan: {}", plan_text(&guard.supervisor, None));
+    }
     Ok(())
 }
 
@@ -994,13 +992,11 @@ pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
     }
 }
 
-/// Print the standard per-unit timing line.
-///
-/// The lifecycle lines (`svcd: <name> up`) stay byte-exact because the qtests anchor them with
-/// `^...$`; this line follows them and carries the unit name plus the four release-critical
-/// stamps (`start`, `spawn`, `first-ready`, `ready`) in monotonic milliseconds. It is standard on
-/// every image, including the quiet release profile, so the release image measures itself.
+/// Print per-unit timing when boot tracing is explicitly enabled.
 fn emit_ready_timing(guard: &Core, index: usize, finish_label: &str) {
+    if !guard.config.boot_trace {
+        return;
+    }
     let Some(service) = guard.supervisor.services().get(index) else {
         return;
     };

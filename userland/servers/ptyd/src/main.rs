@@ -745,7 +745,7 @@ mod program {
         Ok(raven_proto_tty::CALL_LEN)
     }
 
-    fn main(_args: raven_rt::Args) -> i32 {
+    fn main(args: raven_rt::Args) -> i32 {
         let mut server = match Server::register("pty") {
             Ok(server) => server,
             Err(error) => {
@@ -767,11 +767,13 @@ mod program {
             raven_rt::console_eprintln!("ptyd: timer spawn failed");
             return 1;
         }
-        let (user, system) = cpu_times();
-        raven_rt::console_eprintln!("ptyd: files=0 pairs=0");
-        raven_rt::console_eprintln!("ptyd: timer-wakes=0");
-        raven_rt::console_eprintln!("ptyd: user-ns={user}");
-        raven_rt::console_eprintln!("ptyd: system-ns={system}");
+        if args.env_get("RAVEN_BOOT_TRACE") == Some("1") {
+            let (user, system) = cpu_times();
+            raven_rt::console_eprintln!("ptyd: files=0 pairs=0");
+            raven_rt::console_eprintln!("ptyd: timer-wakes=0");
+            raven_rt::console_eprintln!("ptyd: user-ns={user}");
+            raven_rt::console_eprintln!("ptyd: system-ns={system}");
+        }
         loop {
             if let Some(packet) = server.poll(None) {
                 let _ = server.dispatch(packet, &mut handler);

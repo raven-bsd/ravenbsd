@@ -85,7 +85,10 @@ pub fn diagnostic(ms: u64, body: &[u8]) -> bool {
     let result = {
         let mut state = OUTPUT.lock();
         if state.queue.phase() == Phase::Synchronous {
-            return false;
+            // Both separators are already visible. Keep ordinary diagnostics in klog,
+            // including allocations during framebuffer handoff before PRESENTATION closes.
+            // Only the explicit debug destination may resume synchronous diagnostics.
+            return CONFIG.load(Ordering::Acquire) & 1 == 0;
         }
         if state.closing {
             // Retained by the caller in klog, not admitted behind the closing separator.

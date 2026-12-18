@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use common::VecDisk;
 use ufs_core::check::{Recovery, recover};
-use ufs_core::mkfs::{MkfsOptions, format};
+use ufs_core::mkfs::{MkfsOptions, format, format_journaled};
 use ufs_core::{BlockIo, IoError};
 
 const MIB: u64 = 1024 * 1024;
@@ -105,4 +105,64 @@ fn dirty_superblock_still_scans() {
         "dirty mount only read {} bytes",
         *read_bytes.borrow()
     );
+}
+
+#[test]
+fn clean_journal_mount_only_reads_superblock_and_journal_headers() {
+    let size = 256 * MIB;
+    let opts = MkfsOptions {
+        size,
+        version: 2,
+        block_size: 4096,
+        fragment_size: 512,
+        bytes_per_inode: 4096,
+        minfree: 5,
+        label: "clean-log",
+        timestamp: 1_767_225_600,
+    };
+    let disk = VecDisk::new(vec![0; size as usize]);
+    let disk = format_journaled(disk, &opts, MIB)
+        .unwrap()
+        .unmount()
+        .unwrap();
+    for read_only in [false, true] {
+        let reads = Rc::new(RefCell::new(0));
+        let read_bytes = Rc::new(RefCell::new(0));
+        let mut counting = CountingDisk {
+            inner: VecDisk::new(disk.data.clone()),
+            reads: Rc::clone(&reads),
+            read_bytes: Rc::clone(&read_bytes),
+        };
+        assert_eq!(recover(&mut counting, read_only).unwrap(), Recovery::Clean);
+        eprintln!(
+            "clean journal: ro={read_only} reads={} bytes={}",
+            reads.borrow(),
+            read_bytes.borrow()
+        );
+        assert!(
+            *reads.borrow() <= 8 && *read_bytes.borrow() <= 64 * 1024,
+            "clean journal mount scanned: reads={} bytes={}",
+            reads.borrow(),
+            read_bytes.borrow()
+        );
+    }
+    // A configured but empty journal does not make an unclean superblock trustworthy.
+    let mut dirty = CountingDisk {
+        inner: VecDisk::new(disk.data.clone()),
+        reads: Rc::new(RefCell::new(0)),
+        read_bytes: Rc::new(RefCell::new(0)),
+    };
+    dirty.inner.data[SBLOCK + O_CLEAN] = 0;
+    recover(&mut dirty, true).unwrap();
+    assert!(*dirty.read_bytes.borrow() > 1000 * 4096);
+
+    // A clean superblock must never bypass journal validation.
+    let mut corrupt = disk;
+    let start = u64::from_le_bytes(corrupt.data[SBLOCK + 872..SBLOCK + 880].try_into().unwrap())
+        as usize
+        * 512;
+    corrupt.data[start..start + 1024].fill(0xff);
+    for read_only in [false, true] {
+        assert!(recover(&mut corrupt, read_only).is_err());
+    }
 }

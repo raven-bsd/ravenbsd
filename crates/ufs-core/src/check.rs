@@ -249,18 +249,19 @@ impl Recovery {
 /// reports findings.
 ///
 /// A dirty WAPBL journal is replayed first on a writable mount; a read-only mount refuses it with
-/// [`UfsError::Unsupported`]. The read-only [`check`] then runs; a clean image mounts. A dirty
+/// [`UfsError::Unsupported`]. A clean superblock with no replay needed mounts after journal
+/// validation. Otherwise the read-only [`check`] runs; a clean image mounts. A dirty
 /// read-write mount runs the existing [`Mode::Repair`] preen pass and mounts only when the
 /// follow-up verification is clean; otherwise it is refused with the residual count. This is the
 /// policy that keeps `fsd-ufs` from serving a known-dirty image.
 pub fn recover<D: BlockIo>(disk: &mut D, read_only: bool) -> Result<Recovery, UfsError> {
     let replayed = replay_journal(disk, read_only)?;
     if !replayed {
-        // NetBSD `ffs_mountfs` trusts a clean superblock without a journal and leaves
-        // the exhaustive inode/bitmap scan to fsck. The product root is checked by
-        // fsd-ufs on every boot; scanning 4300+ blocks here dominated the boot budget.
+        // NetBSD `ffs_mountfs` validates/replays WAPBL before trusting fs_clean;
+        // it does not run fsck just because a clean journal is configured.
+        // replay_journal has already validated the journal headers here.
         let fs = ffs_vfsops::probe(disk)?;
-        if fs.is_clean() && !fs.has_journal() {
+        if fs.is_clean() {
             return Ok(Recovery::Clean);
         }
     }

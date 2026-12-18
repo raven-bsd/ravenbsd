@@ -396,7 +396,7 @@ pub fn init() -> Result<(), paging::PagingError> {
     kprintln!("heap: {} KiB", INITIAL_HEAP_SIZE >> 10);
     let (calls, frames, wait, hold) = crate::memory::frame::batch_stats();
     let mapping = raven_rmm::mapping_stats();
-    kprintln!(
+    crate::kdebug!(
         "heap-batch: mapped={} high-water={} calls={} frames={} lock-wait={} lock-hold={} \
          fresh={} single={} protect={} remove={} page-flush={} range-flush={}",
         INITIAL_HEAP_SIZE,
@@ -1038,7 +1038,7 @@ fn grow(size: usize, align: usize) -> GrowOutcome {
     GROW_FAIL.store(0, Ordering::Release);
     let high_water = high_water();
     let (calls, frames, wait, hold) = crate::memory::frame::batch_stats();
-    kprintln!(
+    crate::kdebug!(
         "heap-grow: mapped={next} high-water={high_water} calls={calls} frames={frames} \
          lock-wait={wait} lock-hold={hold}"
     );

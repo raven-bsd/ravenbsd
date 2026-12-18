@@ -180,7 +180,7 @@ pub fn map_platform_devices() {
         match fdt::map_node_regs(&node, &mut mapped) {
             Ok(count) => {
                 for reg in mapped.iter().take(count) {
-                    kprintln!(
+                    crate::kdebug!(
                         "platform: {label} reg 0x{:x}+0x{:x} -> 0x{:x}",
                         reg.physical,
                         reg.length,
@@ -201,7 +201,7 @@ pub fn map_platform_devices() {
             Err(error) => kprintln!("platform: {label} map failed: {error:?}"),
         }
         if let Some(window) = fdt.dma_window_for(path) {
-            kprintln!(
+            crate::kdebug!(
                 "platform: {label} dma bus=0x{:x} cpu=0x{:x} size=0x{:x}",
                 window.bus_base,
                 window.cpu_base,

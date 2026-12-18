@@ -17,6 +17,8 @@ pub struct Config {
     pub exit_when_exits: Option<String>,
     /// Print `svcd: settled` and exit once every service is up or has given up.
     pub exit_when_settled: bool,
+    /// Include service plans, state dumps and per-service timing in the boot log.
+    pub boot_trace: bool,
 }
 
 /// Parse `/etc/svcd.conf` into a [`Config`] and a list of human-readable warnings.
@@ -60,6 +62,13 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                     "line {line}: exit_when_settled must be true or false"
                 )),
             },
+            "boot_trace" => match value.as_str() {
+                "true" => config.boot_trace = true,
+                "false" => config.boot_trace = false,
+                _ => warnings.push(alloc::format!(
+                    "line {line}: boot_trace must be true or false"
+                )),
+            },
             other => warnings.push(alloc::format!("unknown key {other}")),
         }
     }
@@ -77,78 +86,5 @@ fn unquote(value: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_file_uses_defaults() {
-        let (config, warnings) = parse("");
-        assert_eq!(config, Config::default());
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn parses_both_keys() {
-        let (config, warnings) = parse("exit_when_exits = shell\nexit_when_settled = true\n");
-        assert_eq!(config.exit_when_exits.as_deref(), Some("shell"));
-        assert!(config.exit_when_settled);
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn quoted_values_are_accepted() {
-        let (config, warnings) =
-            parse("exit_when_exits = \"rsh\"\nexit_when_settled = \"false\"\n");
-        assert_eq!(config.exit_when_exits.as_deref(), Some("rsh"));
-        assert!(!config.exit_when_settled);
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn comments_and_blank_lines_are_ignored() {
-        let (config, warnings) = parse("# comment\n\n  exit_when_settled = true  # trailing\n");
-        assert!(config.exit_when_settled);
-        assert!(warnings.is_empty());
-    }
-
-    #[test]
-    fn unknown_keys_are_warned_and_ignored() {
-        let (config, warnings) = parse("colour = blue\nexit_when_settled = true\n");
-        assert!(config.exit_when_settled);
-        assert_eq!(warnings, ["unknown key colour"]);
-    }
-
-    #[test]
-    fn bad_booleans_are_warnings() {
-        let (config, warnings) = parse("exit_when_settled = yes\n");
-        assert!(!config.exit_when_settled);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("true or false"));
-    }
-
-    #[test]
-    fn invalid_service_names_are_warnings() {
-        let (config, warnings) = parse("exit_when_exits = Not A Name\n");
-        assert!(config.exit_when_exits.is_none());
-        assert_eq!(warnings.len(), 1);
-    }
-
-    #[test]
-    fn malformed_lines_are_warnings() {
-        let (_, warnings) = parse("this is not a setting\n= value\nkey =\n");
-        assert_eq!(warnings.len(), 3);
-    }
-
-    #[test]
-    fn duplicate_keys_use_the_last_value() {
-        let (config, _) = parse("exit_when_settled = true\nexit_when_settled = false\n");
-        assert!(!config.exit_when_settled);
-    }
-
-    #[test]
-    fn unmatched_quotes_fall_back_to_the_literal() {
-        let (config, warnings) = parse("exit_when_exits = \"shell\n");
-        assert!(config.exit_when_exits.is_none());
-        assert_eq!(warnings.len(), 1);
-    }
-}
+#[path = "config_ut.rs"]
+mod tests;

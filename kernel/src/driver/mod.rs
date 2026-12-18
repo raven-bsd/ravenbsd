@@ -756,7 +756,7 @@ pub fn dma_alloc(frame: &SyscallFrame) -> Result<usize, Errno> {
     #[cfg(not(target_arch = "aarch64"))]
     let domain = DmaDomain { range, ..domain };
     #[cfg(target_arch = "aarch64")]
-    kprintln!(
+    crate::kdebug!(
         "dma: pid={} cpu=0x{:x} bus=0x{:x} len={} window_cpu=0x{:x} window_bus=0x{:x}",
         caller.id,
         physical.0,

@@ -66,12 +66,6 @@ use crate::types::FileType;
 use crate::ufs::{CachedBlock, Ufs};
 use crate::ufs_bmap;
 
-/// Block-cache capacity, mirroring `ufs.rs` `BLOCK_CACHE_SIZE`.
-///
-/// A coalesced run inserts blocks directly, so it evicts with the same bound as
-/// `Ufs::block_data`; the cache stays bounded and write-through invalidation is unchanged.
-const BLOCK_CACHE_ENTRIES: usize = 32;
-
 /// Blocks prefetched after a request that itself covers a whole forward block range.
 ///
 /// Bounded well below the block cache so a prefetch never flushes the metadata a read needs.
@@ -226,9 +220,6 @@ impl<D: BlockIo> Ufs<D> {
                 usize::try_from(bsize).map_err(|_| UfsError::Corrupt("block size"))?;
             for within in 0..blocks {
                 let block_frag = run_frag(frag, stride, start + within)?;
-                if self.blocks.len() >= BLOCK_CACHE_ENTRIES {
-                    self.blocks.remove(0);
-                }
                 let from = usize::try_from(within)
                     .map_err(|_| UfsError::Corrupt("block index"))?
                     .checked_mul(block_bytes)
