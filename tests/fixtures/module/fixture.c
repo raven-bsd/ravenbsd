@@ -254,10 +254,16 @@ check_dif_vtime(void)
 }
 
 static int
-check_dif_exec_metadata(void)
+check_dif_process_context(void)
 {
 	if (raven_dtrace_cpu_init(kernel) != 0)
 		return 0;
+	bool matches = false;
+	if (raven_dtrace_progeny_of(0, &matches) != 0 || !matches ||
+	    raven_dtrace_progeny_of(-1, &matches) != 0 || matches) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
 	uint8_t buffer[32];
 	size_t written = 0;
 	__builtin_memset(buffer, 0x5a, sizeof(buffer));
@@ -873,7 +879,7 @@ raven_module_fini(void)
 		return 33;
 	if (!check_dif_vtime())
 		return 34;
-	if (!check_dif_exec_metadata())
+	if (!check_dif_process_context())
 		return 35;
 	/* The boot selftest changed all but the real UID before calling fini. */
 	cred_t *cred = CRED();

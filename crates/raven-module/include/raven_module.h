@@ -182,6 +182,9 @@ struct raven_module_api_v1 {
 	    size_t *written);
 	/* Most recent native syscall error on the current thread, or zero. */
 	uint32_t (*current_syscall_errno)(void);
+	/* Includes the current process itself. Return an errno if a bounded,
+	 * nonblocking lookup cannot determine the answer. */
+	int (*current_progeny_of)(int32_t ancestor, bool *matches);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

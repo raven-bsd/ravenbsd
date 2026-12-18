@@ -1,0 +1,34 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the native process ancestry index. Drop the record if probe context
+cannot obtain a bounded snapshot.
+
+--- dtrace.c
++++ dtrace.c
+@@ -4643,9 +4643,10 @@
+ 
+ 	case DIF_SUBR_PROGENYOF: {
+ 		pid_t pid = tupregs[0].dttk_value;
++#ifdef illumos
+ 		proc_t *p;
+ 		int rval = 0;
+ 
+ 		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOFAULT);
+ 
+ 		for (p = curthread->t_procp; p != NULL; p = p->p_parent) {
+@@ -4661,8 +4662,14 @@
+ 
+ 		DTRACE_CPUFLAG_CLEAR(CPU_DTRACE_NOFAULT);
+ 
+ 		regs[rd] = rval;
++#else
++		bool found = false;
++		if (raven_dtrace_progeny_of(pid, &found) != 0)
++			DTRACE_CPUFLAG_SET(CPU_DTRACE_DROP);
++		regs[rd] = found;
++#endif
+ 		break;
+ 	}
+ 
+ 	case DIF_SUBR_SPECULATION:

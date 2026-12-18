@@ -191,6 +191,8 @@ pub struct ModuleApiV1 {
     ) -> c_int,
     /// Most recent native syscall error on the current thread, or zero.
     pub current_syscall_errno: extern "C" fn() -> u32,
+    /// Determine whether the current process is or descends from a PID.
+    pub current_progeny_of: unsafe extern "C" fn(ancestor: i32, matches: *mut bool) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

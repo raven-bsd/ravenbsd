@@ -80,7 +80,30 @@ static API: ModuleApiV1 = ModuleApiV1 {
     trace_runtime_pause: super::vtime::trace_runtime_pause,
     copy_exec_metadata: super::exec_metadata::copy_exec_metadata,
     current_syscall_errno,
+    current_progeny_of,
 };
+
+unsafe extern "C" fn current_progeny_of(ancestor: i32, matches: *mut bool) -> c_int {
+    if matches.is_null() {
+        return c_int::from(Errno::EINVAL.0);
+    }
+    let result = if let Ok(ancestor) = u64::try_from(ancestor) {
+        crate::sched::with_current_thread_nosleep(|thread| {
+            crate::process::trace_is_progeny_of(thread.process.id, ancestor)
+        })
+        .unwrap_or(Err(Errno::ESRCH))
+    } else {
+        Ok(false)
+    };
+    match result {
+        Ok(found) => {
+            // SAFETY: the module supplies writable storage for the result Boolean.
+            unsafe { matches.write(found) };
+            0
+        }
+        Err(error) => c_int::from(error.0),
+    }
+}
 
 pub(super) extern "C" fn current_syscall_errno() -> u32 {
     crate::sched::with_current_thread_nosleep(|thread| {

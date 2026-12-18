@@ -85,6 +85,7 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-vtime.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-exec-metadata.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-errno.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-ancestry.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
         -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE -DEARLY_AP_STARTUP \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \

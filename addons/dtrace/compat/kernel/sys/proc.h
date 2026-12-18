@@ -19,5 +19,6 @@ int raven_dtrace_thread_ids(struct raven_module_thread_ids *);
 kthread_t *raven_dtrace_current_thread(void);
 int raven_dtrace_copy_exec(bool, uint8_t *, size_t, size_t *);
 uint32_t raven_dtrace_errno(void);
+int raven_dtrace_progeny_of(int32_t, bool *);
 
 #endif

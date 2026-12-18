@@ -52,6 +52,7 @@ fn monitor() {
         wall >= 20_000_000 && charged < wall / 2,
         "sleep charged to vtime"
     );
+    check_ancestry();
     let (module, fini) = DEFERRED.lock().take().expect("signed module fixture");
     assert_eq!(
         super::events::boot_unload_try(),
@@ -61,6 +62,24 @@ fn monitor() {
     assert_eq!(super::events::boot_unload_try(), 0, "fixture unload retry");
     module.finish_selftest(fini);
     crate::boot::exit_qemu(0x10);
+}
+
+fn check_ancestry() {
+    use crate::process::{
+        new_empty_process, new_forked_process, reap_unstarted, trace_is_progeny_of, unregister_pid,
+    };
+
+    let parent = new_empty_process().expect("create ancestry root");
+    let child = new_forked_process(&parent).expect("fork ancestry child");
+    let grandchild = new_forked_process(&child).expect("fork ancestry grandchild");
+    assert_eq!(trace_is_progeny_of(grandchild.id, parent.id), Ok(true));
+    assert_eq!(trace_is_progeny_of(parent.id, grandchild.id), Ok(false));
+    reap_unstarted(&child).expect("release ancestry child");
+    assert_eq!(trace_is_progeny_of(grandchild.id, parent.id), Ok(true));
+    assert_eq!(trace_is_progeny_of(grandchild.id, child.id), Ok(false));
+    reap_unstarted(&grandchild).expect("release ancestry grandchild");
+    // The test root is PID 1; the normal exit path would stop the guest before module fini.
+    unregister_pid(parent.id);
 }
 
 /// Run the signed fixture's fini check against a real user page-table root.

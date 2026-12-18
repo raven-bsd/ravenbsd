@@ -539,6 +539,9 @@ struct ProcessIndex {
     children: BTreeMap<u64, BTreeSet<u64>>,
     groups: BTreeMap<u64, BTreeSet<u64>>,
     sessions: BTreeMap<u64, BTreeSet<u64>>,
+    // Probe-context ancestry needs an allocation-free lookup by child PID.
+    #[cfg(feature = "boot-modules")]
+    parents: BTreeMap<u64, u64>,
 }
 
 impl ProcessIndex {
@@ -547,6 +550,8 @@ impl ProcessIndex {
             children: BTreeMap::new(),
             groups: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            #[cfg(feature = "boot-modules")]
+            parents: BTreeMap::new(),
         }
     }
 
@@ -554,12 +559,16 @@ impl ProcessIndex {
         index_insert(&mut self.children, ids.ppid, id);
         index_insert(&mut self.groups, ids.pgid, id);
         index_insert(&mut self.sessions, ids.sid, id);
+        #[cfg(feature = "boot-modules")]
+        self.parents.insert(id, ids.ppid);
     }
 
     fn remove(&mut self, id: u64, ids: &ProcessIds) {
         index_remove(&mut self.children, ids.ppid, id);
         index_remove(&mut self.groups, ids.pgid, id);
         index_remove(&mut self.sessions, ids.sid, id);
+        #[cfg(feature = "boot-modules")]
+        self.parents.remove(&id);
     }
 }
 
@@ -630,7 +639,30 @@ pub(crate) fn move_session(pid: u64, old: u64, new: u64) {
 
 /// Move `pid` to `new` in the parent index.
 pub(crate) fn move_parent(pid: u64, old: u64, new: u64) {
-    index_move(&mut PROCESS_INDEX.lock().children, old, new, pid);
+    let mut index = PROCESS_INDEX.lock();
+    index_move(&mut index.children, old, new, pid);
+    #[cfg(feature = "boot-modules")]
+    index.parents.insert(pid, new);
+}
+
+/// Walk one coherent ancestry snapshot with no allocation or wait in probe context.
+#[cfg(feature = "boot-modules")]
+pub(crate) fn trace_is_progeny_of(mut pid: u64, ancestor: u64) -> Result<bool, Errno> {
+    if pid == ancestor {
+        return Ok(true);
+    }
+    let index = PROCESS_INDEX.try_lock().ok_or(Errno::EAGAIN)?;
+    // Cap the cost while the engine holds local interrupts masked.
+    for _ in 0..128 {
+        if pid == 0 {
+            return Ok(false);
+        }
+        pid = *index.parents.get(&pid).ok_or(Errno::EAGAIN)?;
+        if pid == ancestor {
+            return Ok(true);
+        }
+    }
+    Err(Errno::EOVERFLOW)
 }
 
 /// Process lifecycle state.

@@ -100,6 +100,16 @@ raven_dtrace_errno(void)
 	return kernel_api->current_syscall_errno();
 }
 
+int
+raven_dtrace_progeny_of(int32_t pid, bool *matches)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, current_progeny_of) +
+	    sizeof(kernel_api->current_progeny_of) || kernel_api->current_progeny_of == NULL)
+		return ENOTSUP;
+	return kernel_api->current_progeny_of(pid, matches);
+}
+
 uintptr_t
 dtrace_interrupt_disable(void)
 {
