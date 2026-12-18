@@ -58,15 +58,7 @@ fn monitor() {
 }
 
 fn check_fixture() {
-    let deadline = time::now_ns().saturating_add(100_000_000);
-    while !super::callout::idle() || !super::taskq::idle() {
-        let now = time::now_ns();
-        assert!(
-            now < deadline,
-            "signed module fixture deferred work did not drain"
-        );
-        sched::sleep_until(now.saturating_add(1_000_000));
-    }
+    wait_for_work();
     let before = super::vtime::current_runtime_ns();
     let start = time::now_ns();
     sched::sleep_until(start.saturating_add(20_000_000));
@@ -77,11 +69,24 @@ fn check_fixture() {
         "sleep charged to vtime"
     );
     check_ancestry();
+    wait_for_work();
     assert_eq!(
         super::events::boot_unload_try(),
         i32::from(Errno::EBUSY.0),
         "fixture's unload veto"
     );
+}
+
+fn wait_for_work() {
+    let deadline = time::now_ns().saturating_add(100_000_000);
+    while !super::callout::idle() || !super::taskq::idle() {
+        let now = time::now_ns();
+        assert!(
+            now < deadline,
+            "signed module fixture deferred work did not drain"
+        );
+        sched::sleep_until(now.saturating_add(1_000_000));
+    }
 }
 
 fn check_ancestry() {

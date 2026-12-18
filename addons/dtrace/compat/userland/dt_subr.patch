@@ -1,0 +1,67 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the native engine transport and the actual number of online CPUs.
+
+--- dt_subr.c
++++ dt_subr.c
+@@ -51,6 +51,7 @@
+ #include <stdint.h>
+ 
+ #include <dt_impl.h>
++#include "engine_control.h"
+ #include <dt_oformat.h>
+ 
+ static const struct {
+@@ -467,6 +468,7 @@
+ int
+ dt_cpu_maxid(dtrace_hdl_t *dtp)
+ {
++#ifdef illumos
+ 	size_t len;
+ 	u_int count;
+ 	int error;
+@@ -476,6 +478,12 @@
+ 	if (error != 0)
+ 		return (dt_set_errno(dtp, errno));
+ 	return (count);
++#else
++	long count = dt_sysconf(dtp, _SC_NPROCESSORS_ONLN);
++	if (count <= 0 || count > INT_MAX)
++		return (dt_set_errno(dtp, count == -1 ? errno : ERANGE));
++	return ((int)count - 1);
++#endif
+ }
+ 
+ /*PRINTFLIKE1*/
+@@ -509,9 +517,13 @@
+ 	if (v != NULL)
+ 		return (v->dtv_ioctl(dtp->dt_varg, val, arg));
+ 
+ 	if (dtp->dt_fd >= 0)
++#ifdef illumos
+ 		return (ioctl(dtp->dt_fd, val, arg));
++#else
++		return (raven_dtrace_ioctl(dtp->dt_fd, val, arg));
++#endif
+ 
+ 	errno = EBADF;
+ 	return (-1);
+ }
+@@ -525,14 +537,10 @@
+ #ifdef illumos
+ 		return (p_online(cpu, P_STATUS));
+ #else
+-		int maxid = 0;
+-		size_t len = sizeof(maxid);
+-		if (sysctlbyname("kern.smp.maxid", &maxid, &len, NULL, 0) != 0)
+-			return (cpu == 0 ? 1 : -1);
+-		else
+-			return (cpu <= maxid ? 1 : -1);
++		int maxid = dt_cpu_maxid(dtp);
++		return (cpu >= 0 && cpu <= maxid ? 1 : -1);
+ #endif
+ 	}
+ 
+ 	return (v->dtv_status(dtp->dt_varg, cpu));
+ }

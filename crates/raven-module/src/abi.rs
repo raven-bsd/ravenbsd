@@ -228,7 +228,20 @@ pub struct ModuleApiV1 {
     /// Copy kernel memory through a dedicated fault fixup.
     pub kernel_read:
         unsafe extern "C" fn(address: usize, target: *mut c_void, length: usize) -> c_int,
+    /// Publish or unpublish the authenticated DTrace control callbacks.
+    pub dtrace_device: extern "C" fn(
+        Option<ModuleDtraceOpen>,
+        Option<ModuleDtraceIoctl>,
+        Option<ModuleDtraceClose>,
+    ) -> c_int,
 }
+
+/// Create a module-owned open description.
+pub type ModuleDtraceOpen = unsafe extern "C" fn(u32, *mut *mut c_void) -> c_int;
+/// Process an aligned BSD ioctl payload staged by the kernel.
+pub type ModuleDtraceIoctl = unsafe extern "C" fn(*mut c_void, u32, *mut c_void, usize) -> c_int;
+/// Release a description after its last handle and in-flight request.
+pub type ModuleDtraceClose = unsafe extern "C" fn(*mut c_void);
 
 /// A process token borrowed from the caller and its numeric identifier.
 #[repr(C)]

@@ -219,6 +219,10 @@ struct raven_module_api_v1 {
 	 * fixup, so an unmapped address still fails even in an allowed range. */
 	bool (*kernel_range)(uintptr_t address, size_t length);
 	int (*kernel_read)(uintptr_t address, void *target, size_t length);
+	/* Publish the engine's control endpoints. NULL callbacks unpublish;
+	 * unpublish returns EBUSY while requests or open descriptions remain. */
+	int (*dtrace_device)(int (*open)(uint32_t, void **),
+	    int (*ioctl)(void *, uint32_t, void *, size_t), void (*close)(void *));
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

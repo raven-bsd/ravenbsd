@@ -116,6 +116,12 @@ fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
         };
     }
     let number = usize::try_from(frame.rax).unwrap_or(usize::MAX);
+    if number == raven_abi::syscall::DTRACE_ENGINE_CONTROL {
+        #[cfg(feature = "boot-modules")]
+        return crate::module::dtrace_device::control(frame);
+        #[cfg(not(feature = "boot-modules"))]
+        return Err(Errno::ENOSYS);
+    }
     // S57: DTrace control calls are dispatched before the native table and are not traced
     // themselves; every other native call fires the syscall-entry probe first.
     if dtrace::is_control(number) {

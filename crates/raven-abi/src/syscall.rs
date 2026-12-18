@@ -415,6 +415,12 @@ pub const PROC_CTTY_SET_FG: usize = 0x1e2;
 /// terminal. A raw constant, not a [`Syscall`] variant.
 pub const PROC_CTTY_HANDLE: usize = 0x1e3;
 
+/// Control the authenticated C DTrace engine; independent of the Rust exporter.
+/// Operation 0 opens endpoint 0 (control) or 1 (helper) and returns a token
+/// private to this process image. Operation 1 takes the token, BSD ioctl command
+/// and user argument pointer. Operation 2 closes the token.
+pub const DTRACE_ENGINE_CONTROL: usize = 0x210;
+
 /// `proc_creation_context(request: Handle, mode: u32, out: *mut Context, len: usize) -> 0` (raw 0x83).
 ///
 /// Returns the kernel-authenticated creation context of the scheme request the caller is serving.

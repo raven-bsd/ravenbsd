@@ -15,6 +15,11 @@ esac
 sysroot=build/$arch/sysroot
 zlib=${DTRACE_WORLD:-build/dtrace-world}/$arch/zlib/dest/usr
 out=build/fixtures/dtrace-compiler/$arch
+live=()
+if [ "${DTRACE_LIVE_SMOKE:-0}" = 1 ]; then
+    out=build/fixtures/dtrace-live/$arch
+    live=(-DRAVEN_DTRACE_LIVE_SMOKE)
+fi
 donor=addons/dtrace/freebsd
 source=$donor/cddl/contrib/opensolaris
 lib=$source/lib/libdtrace/common
@@ -32,7 +37,7 @@ cc=("${CC:-clang}" --target="$arch-unknown-linux-gnu" --sysroot="$sysroot"
     -I"$donor/cddl/compat/opensolaris/include" -I"$donor/cddl/lib/libdtrace"
     -I"$donor/lib/libproc" -I"$donor/lib/librtld_db" -I"$source/lib/libctf/common"
     -I"$donor/contrib/elftoolchain/libelf")
-"${cc[@]}" -c -O2 -Itests/dtrace/offline-include "$lib/dt_proc.c" -o "$out/dt_proc.o"
+"${cc[@]}" -c -O2 "$lib/dt_proc.c" -o "$out/dt_proc.o"
 "${OBJCOPY:-llvm-objcopy}" --redefine-sym main=dtrace_cli_main "$out/dtrace.o" "$out/dtrace-cli.o"
 
 # Only the fixture links with empty discovery and a trap for unsupported
@@ -53,7 +58,7 @@ fi
 
 "${cc[@]}" -fuse-ld=lld -nostdlib -static -Wl,-z,max-page-size=4096 \
     -Wl,--wrap=sysctlbyname \
-    "${platform_stops[@]}" "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \
+    "${platform_stops[@]}" "${live[@]}" "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \
     tests/dtrace/compiler_smoke.c "$out/dtrace-cli.o" "$out/dt_proc.o" "$out/dtrace-frontend.a" \
     "$out/libctf.a" "$out/libelf.a" "$out/libxo.a" "$zlib/lib/libz.a" \
     "$sysroot/usr/lib/libc.a" "$sysroot/usr/lib/crtn.o" -o "$out/compiler-smoke"

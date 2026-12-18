@@ -51,7 +51,15 @@ const MAX_READ_RECORDS: usize = 1024;
 pub fn is_control(number: usize) -> bool {
     matches!(
         number,
-        PROBE_LIST | ENABLE | DISABLE | READ | STATS | CLEAR | TARGET | capture_abi::CAPTURE
+        PROBE_LIST
+            | ENABLE
+            | DISABLE
+            | READ
+            | STATS
+            | CLEAR
+            | TARGET
+            | capture_abi::CAPTURE
+            | raven_abi::syscall::DTRACE_ENGINE_CONTROL
     )
 }
 

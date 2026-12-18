@@ -94,6 +94,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     kernel_stack_word: super::kernel_stack::read_word,
     kernel_range: super::kernel_memory::range,
     kernel_read: super::kernel_memory::read,
+    dtrace_device: super::dtrace_device::publish,
 };
 
 unsafe extern "C" fn current_process_identity(out: *mut ModuleProcessIdentity) -> c_int {

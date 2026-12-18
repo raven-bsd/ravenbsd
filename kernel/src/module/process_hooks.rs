@@ -3,6 +3,7 @@
 
 //! Process image lifetime notifications for the signed tracing engine.
 
+use alloc::{boxed::Box, sync::Arc};
 use core::{
     ffi::{c_int, c_void},
     ptr,
@@ -12,7 +13,7 @@ use core::{
 use raven_abi::errno::Errno;
 use raven_module::ModuleProcessChangeFn;
 
-use super::deferred::wait;
+use super::{deferred::wait, dtrace_device, taskq};
 use crate::{process::Process, sched::wait::WaitQueue, sync::IrqSpinLock};
 
 struct Watch {
@@ -20,6 +21,7 @@ struct Watch {
     callback: Option<ModuleProcessChangeFn>,
     active: usize,
     closing: bool,
+    attaching: bool,
 }
 
 static WATCH: IrqSpinLock<Watch> = IrqSpinLock::new(Watch {
@@ -27,8 +29,12 @@ static WATCH: IrqSpinLock<Watch> = IrqSpinLock::new(Watch {
     callback: None,
     active: 0,
     closing: false,
+    attaching: false,
 });
 static QUIESCENT: WaitQueue = WaitQueue::new();
+// The watch lifecycle serializes init and destroy. The native taskq worker
+// serializes use of this queue's initialized storage.
+static mut RETIRE_QUEUE: [u64; 2] = [0; 2];
 
 pub(super) fn prepare() {
     WATCH.lock().accepting = true;
@@ -40,18 +46,32 @@ pub(super) fn clear() {
 }
 
 pub(super) extern "C" fn watch(change: ModuleProcessChangeFn) -> c_int {
+    {
+        let mut watch = WATCH.lock();
+        if !watch.accepting {
+            return c_int::from(Errno::ENXIO.0);
+        }
+        if watch.callback.is_some() || watch.closing || watch.attaching {
+            return c_int::from(Errno::EBUSY.0);
+        }
+        watch.attaching = true;
+    }
+    // SAFETY: this watch owns the aligned storage until unwatch has drained it.
+    let error = unsafe { taskq::init((&raw mut RETIRE_QUEUE).cast()) };
     let mut watch = WATCH.lock();
-    if !watch.accepting {
-        return c_int::from(Errno::ENXIO.0);
+    if error == 0 {
+        watch.callback = Some(change);
     }
-    if watch.callback.is_some() || watch.closing {
-        return c_int::from(Errno::EBUSY.0);
-    }
-    watch.callback = Some(change);
-    0
+    watch.attaching = false;
+    drop(watch);
+    QUIESCENT.wake(0, 0, usize::MAX);
+    error
 }
 
 pub(super) extern "C" fn unwatch() {
+    while WATCH.lock().attaching {
+        wait(&QUIESCENT, 0, None, || WATCH.lock().attaching);
+    }
     let owns_close = {
         let mut watch = WATCH.lock();
         if watch.callback.is_none() {
@@ -70,6 +90,9 @@ pub(super) extern "C" fn unwatch() {
     while WATCH.lock().active != 0 {
         wait(&QUIESCENT, 0, None, || WATCH.lock().active != 0);
     }
+    // SAFETY: no publisher can enter while closing, and pending work is
+    // counted as active from submission through the end of its callback.
+    unsafe { taskq::destroy((&raw mut RETIRE_QUEUE).cast()) };
     {
         let mut watch = WATCH.lock();
         watch.callback = None;
@@ -82,28 +105,70 @@ pub(crate) fn fork(process: &Process, child: &Process) {
     publish(process, ptr::from_ref(child).cast());
 }
 
-pub(crate) fn retire(process: &Process) {
-    publish(process, ptr::null());
+pub(crate) fn retire(process: &Arc<Process>) {
+    if !process.exiting.load(Acquire) {
+        dtrace_device::retire(process.id);
+        if !process.module_helper.load(Acquire).is_null() {
+            publish(process, ptr::null());
+        }
+        return;
+    }
+    if process.module_helper.load(Acquire).is_null() && !dtrace_device::has_sessions(process.id) {
+        return;
+    }
+    let Some(callback) = enter() else {
+        return;
+    };
+    let retired = Box::new((Arc::clone(process), callback));
+    // SAFETY: the work owns a process reference and holds the watch active
+    // until it has closed the sessions and destroyed helper state.
+    let task = unsafe {
+        taskq::dispatch(
+            (&raw mut RETIRE_QUEUE).cast(),
+            1,
+            finish_retirement,
+            Box::into_raw(retired).cast(),
+        )
+    };
+    assert_ne!(task, 0, "active process watch lost retirement");
+}
+
+unsafe extern "C" fn finish_retirement(data: *mut c_void) {
+    // SAFETY: dispatch passed this unique Box to the worker.
+    let (process, callback) =
+        *unsafe { Box::from_raw(data.cast::<(Arc<Process>, ModuleProcessChangeFn)>()) };
+    dtrace_device::retire(process.id);
+    if !process.module_helper.load(Acquire).is_null() {
+        // SAFETY: the active watch and the Arc keep the callback and process live.
+        unsafe { callback(ptr::from_ref(process.as_ref()).cast(), ptr::null()) };
+    }
+    leave();
 }
 
 fn publish(process: &Process, child: *const c_void) {
-    let callback = {
-        let mut watch = WATCH.lock();
-        if watch.closing || !watch.accepting {
-            return;
-        }
-        let Some(callback) = watch.callback else {
-            return;
-        };
-        watch.active = watch
-            .active
-            .checked_add(1)
-            .expect("process callback overflow");
-        callback
+    let Some(callback) = enter() else {
+        return;
     };
     // SAFETY: the watch pins the callback until it returns, and the processes are
     // borrowed by the kernel fork, exec or exit path for the duration of this call.
     unsafe { callback(ptr::from_ref(process).cast(), child) };
+    leave();
+}
+
+fn enter() -> Option<ModuleProcessChangeFn> {
+    let mut watch = WATCH.lock();
+    if watch.closing || !watch.accepting {
+        return None;
+    }
+    let callback = watch.callback?;
+    watch.active = watch
+        .active
+        .checked_add(1)
+        .expect("process callback overflow");
+    Some(callback)
+}
+
+fn leave() {
     let done = {
         let mut watch = WATCH.lock();
         watch.active = watch

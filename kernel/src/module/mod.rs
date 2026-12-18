@@ -12,6 +12,8 @@ mod cpu;
 #[cfg(feature = "boot-modules")]
 mod deferred;
 #[cfg(feature = "boot-modules")]
+pub(crate) mod dtrace_device;
+#[cfg(feature = "boot-modules")]
 mod events;
 #[cfg(feature = "boot-modules")]
 pub(crate) mod exec_metadata;

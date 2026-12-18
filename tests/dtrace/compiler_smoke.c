@@ -5,9 +5,13 @@
 #include <errno.h>
 #include <rtld_db.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioccom.h>
 #include <sys/linker.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "engine_control.h"
 
 extern int dtrace_cli_main(int, char **);
 
@@ -132,6 +136,113 @@ check_dof(const dof_hdr_t *dof)
 	return saw_dif && saw_integer;
 }
 
+#ifdef RAVEN_DTRACE_LIVE_SMOKE
+static int
+check_session_retirement(void)
+{
+	int token = raven_dtrace_open(0);
+	if (token == -1)
+		return 0;
+	pid_t child = fork();
+	if (child == 0) {
+		dtrace_conf_t conf;
+		int rejected = raven_dtrace_ioctl(token, DTRACEIOC_CONF, &conf) == -1 &&
+		    errno == EBADF;
+		/* The kernel must close this description after the child exits. */
+		_Exit(rejected && raven_dtrace_open(0) != -1 ? 0 : 1);
+	}
+	int status;
+	int ok = child > 0 && waitpid(child, &status, 0) == child &&
+	    WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	return raven_dtrace_close(token) == 0 && ok;
+}
+
+static int
+live_record(const dtrace_probedata_t *probe, const dtrace_recdesc_t *record, void *count)
+{
+	if (record != NULL && record->dtrd_size == sizeof(uint64_t)) {
+		uint64_t actual;
+		memcpy(&actual, probe->dtpda_data, sizeof(actual));
+		if (actual == 42 && strcmp(probe->dtpda_pdesc->dtpd_name, "BEGIN") == 0)
+			++*(unsigned int *)count;
+	}
+	return DTRACE_CONSUME_NEXT;
+}
+
+static int
+check_live_engine(void)
+{
+	int token = raven_dtrace_open(0);
+	if (token == -1) {
+		report("dtrace-live: control open failed\n");
+		return 0;
+	}
+	dtrace_conf_t conf;
+	dof_hdr_t invalid = { 0 };
+	dtrace_enable_io_t malformed = { .dof = &invalid };
+	int ok = raven_dtrace_ioctl(token, DTRACEIOC_CONF, &conf) == 0 &&
+	    conf.dtc_difversion == DIF_VERSION &&
+	    raven_dtrace_ioctl(token, _IOR('w', 1, dtrace_conf_t), &conf) == -1 &&
+	    errno == ENOTTY &&
+	    raven_dtrace_ioctl(token, DTRACEIOC_CONF, (void *)1) == -1 &&
+	    errno == EFAULT &&
+	    raven_dtrace_ioctl(token, DTRACEIOC_ENABLE, &malformed) == -1 &&
+	    errno == EINVAL;
+	ok = raven_dtrace_close(token) == 0 && ok;
+	if (!ok || raven_dtrace_ioctl(token, DTRACEIOC_CONF, &conf) != -1 || errno != EBADF) {
+		report("dtrace-live: control validation failed\n");
+		return 0;
+	}
+	report("dtrace-live: rejected bad group, pointer, DOF, and closed token\n");
+	if (!check_session_retirement()) {
+		report("dtrace-live: child session failed\n");
+		return 0;
+	}
+
+	int error = 0;
+	dtrace_hdl_t *handle = dtrace_open(DTRACE_VERSION, 0, &error);
+	if (handle == NULL) {
+		report(dtrace_errmsg(NULL, error));
+		report("\n");
+		return 0;
+	}
+	dtrace_prog_t *program = dtrace_program_strcompile(handle,
+	    "dtrace:::BEGIN { trace((uint64_t)42); }", DTRACE_PROBESPEC_NAME,
+	    DTRACE_C_NOLIBS, 0, NULL);
+	dtrace_proginfo_t info;
+	unsigned int records = 0;
+	const char *step = NULL;
+	if (program == NULL)
+		step = "compile";
+	else if (dtrace_setopt(handle, "bufsize", "64k") != 0)
+		step = "set bufsize";
+	else if (dtrace_program_exec(handle, program, &info) != 0)
+		step = "enable";
+	else if (info.dpi_matches != 1)
+		step = "match BEGIN";
+	else if (dtrace_go(handle) != 0)
+		step = "go";
+	else if (dtrace_stop(handle) != 0)
+		step = "stop";
+	else if (dtrace_consume(handle, stdout, NULL, live_record, &records) != 0)
+		step = "consume";
+	else if (records != 1)
+		step = "count BEGIN records";
+	ok = step == NULL;
+	if (!ok) {
+		report("dtrace-live: ");
+		report(step);
+		report(": ");
+		report(dtrace_errmsg(handle, dtrace_errno(handle)));
+		report("\n");
+	}
+	dtrace_close(handle);
+	if (ok)
+		report("dtrace-live: original C engine recorded BEGIN value=42\n");
+	return ok;
+}
+#endif
+
 int
 main(void)
 {
@@ -179,5 +290,9 @@ main(void)
 	if (dtrace_cli_main(6, argv) != 0)
 		return 1;
 	report("dtrace-compiler: original CLI compiled the clause\n");
+#ifdef RAVEN_DTRACE_LIVE_SMOKE
+	if (!check_live_engine())
+		return 1;
+#endif
 	return 0;
 }

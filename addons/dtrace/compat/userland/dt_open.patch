@@ -7,6 +7,14 @@ Raven providers register with the engine independently of device opening.
 
 --- dt_open.c
 +++ dt_open.c
+@@ -55,6 +55,7 @@
+ #undef	_POSIX_PTHREAD_SEMANTICS
+ 
+ #include <dt_impl.h>
++#include "engine_control.h"
+ #include <dt_program.h>
+ #include <dt_module.h>
+ #include <dt_printf.h>
 @@ -851,6 +851,7 @@
  	return (NULL);
  }
@@ -31,13 +39,18 @@ Raven providers register with the engine independently of device opening.
  	/*
  	 * Get the device path of each of the providers.  We hold them open
  	 * in the df.df_fds list until we open the DTrace driver itself,
-@@ -1113,29 +1116,10 @@
+@@ -1113,34 +1117,19 @@
  	 * now that they have registered with the framework.
  	 */
  	dt_provmod_open(&provmod, &df);
 +#endif
  
- 	dtfd = open("/dev/dtrace/dtrace", O_RDWR | O_CLOEXEC);
+-	dtfd = open("/dev/dtrace/dtrace", O_RDWR | O_CLOEXEC);
++#ifdef illumos
++	dtfd = open("/dev/dtrace/dtrace", O_RDWR | O_CLOEXEC);
++#else
++	dtfd = raven_dtrace_open(0);
++#endif
  	err = dtfd == -1 ? errno : 0; /* save errno from opening dtfd */
 -#if defined(__FreeBSD__)
 -	/*
@@ -62,3 +75,53 @@ Raven providers register with the engine independently of device opening.
  #ifdef illumos
  	ftfd = open("/dev/dtrace/provider/fasttrap", O_RDWR);
  #else
+-	ftfd = open("/dev/dtrace/fasttrap", O_RDWR | O_CLOEXEC);
++	errno = ENOTSUP;
+ #endif
+ 	fterr = ftfd == -1 ? errno : 0; /* save errno from open ftfd */
+ 
+ 	while (df.df_ents-- != 0)
+@@ -1156,6 +1144,8 @@
+ 	if (dtfd == -1) {
+ 		dt_provmod_destroy(&provmod);
+ 		switch (err) {
++		case ENOSYS:
++		case ENXIO:
+ 		case ENOENT:
+ 			err = EDT_NOENT;
+ 			break;
+@@ -1172,6 +1162,10 @@
+ alloc:
+ 	if ((dtp = malloc(sizeof (dtrace_hdl_t))) == NULL) {
+ 	        dt_provmod_destroy(&provmod);
++#ifndef illumos
++		if (dtfd != -1)
++			(void) raven_dtrace_close(dtfd);
++#endif
+ 		return (set_open_errno(dtp, errp, EDT_NOMEM));
+ 	}
+ 
+@@ -1683,7 +1677,11 @@
+ 		dt_provider_destroy(dtp, pvp);
+ 
+ 	if (dtp->dt_fd != -1)
++#ifdef illumos
+ 		(void) close(dtp->dt_fd);
++#else
++		(void) raven_dtrace_close(dtp->dt_fd);
++#endif
+ 	if (dtp->dt_ftfd != -1)
+ 		(void) close(dtp->dt_ftfd);
+ 	if (dtp->dt_kinstfd != -1)
+@@ -1753,5 +1751,11 @@
+ int
+ dtrace_ctlfd(dtrace_hdl_t *dtp)
+ {
++#ifdef illumos
+ 	return (dtp->dt_fd);
++#else
++	(void)dtp;
++	errno = ENOTSUP;
++	return (-1);
++#endif
+ }
