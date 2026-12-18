@@ -352,6 +352,65 @@ fn links_aarch64_page_relative_load_and_address_materialization() {
     );
 }
 
+#[test]
+fn links_aarch64_tail_branches_and_unsigned_offset_loads() {
+    let mut object = object_with_symbols(183);
+    relocation(&mut object[1464..1488], 0, 2, 257, 0);
+    let (mut rodata, mut data, mut text) = ([0; PAGE], [0; PAGE], [0; PAGE]);
+
+    for (kind, template, target, expected) in [
+        (282, 0x1400_0000u32, 0x0ff00, 0x17ff_ffc0u32), // B, not BL
+        (278, 0x3940_0000, 0x32130, 0x3944_c000),       // LDRB
+        (284, 0x7940_0000, 0x32130, 0x7942_6000),       // LDRH
+        (285, 0xb940_0000, 0x32130, 0xb941_3000),       // LDR W
+        (286, 0xf940_0000, 0x32130, 0xf940_9800),       // LDR X
+        (299, 0x3dc0_0000, 0x32130, 0x3dc0_4c00),       // LDR Q
+    ] {
+        object[512..516].copy_from_slice(&template.to_le_bytes());
+        relocation(&mut object[1440..1464], 0, 1, kind, 0);
+        let image = Image::parse(&object, Machine::Aarch64, PAGE).unwrap();
+        image
+            .link(mappings(&mut rodata, &mut data, &mut text), |_| {
+                Some(target)
+            })
+            .unwrap_or_else(|error| panic!("relocation {kind}: {error:?}"));
+        assert_eq!(&text[..4], &expected.to_le_bytes());
+    }
+
+    // LDST128 cannot patch a byte load; its immediate scales differently.
+    object[512..516].copy_from_slice(&0x3940_0000u32.to_le_bytes());
+    let image = Image::parse(&object, Machine::Aarch64, PAGE).unwrap();
+    assert_eq!(
+        image.link(mappings(&mut rodata, &mut data, &mut text), |_| Some(
+            0x32130
+        )),
+        Err(LinkError::InvalidInstruction)
+    );
+}
+
+#[test]
+fn links_x86_absolute_32_bit_values_with_the_required_extension() {
+    let mut object = object_with_symbols(62);
+    relocation(&mut object[1440..1464], 0, 2, 4, -4);
+    let (mut rodata, mut data, mut text) = ([0; PAGE], [0; PAGE], [0; PAGE]);
+    let high_kernel_address = 0xffff_ffff_8123_4567;
+    for (kind, target, expected) in [
+        (10, 0xff23_4567, Ok(0xff23_4567u32)),
+        (10, high_kernel_address, Err(LinkError::Displacement)),
+        (11, high_kernel_address, Ok(0x8123_4567)),
+        (11, 0x8123_4567, Err(LinkError::Displacement)),
+    ] {
+        relocation(&mut object[1464..1488], 0, 1, kind, 0);
+        let image = Image::parse(&object, Machine::X86_64, PAGE).unwrap();
+        let actual = image
+            .link(mappings(&mut rodata, &mut data, &mut text), |_| {
+                Some(target)
+            })
+            .map(|()| u32::from_le_bytes(data[..4].try_into().unwrap()));
+        assert_eq!(actual, expected);
+    }
+}
+
 fn object_with_entry_points() -> Vec<u8> {
     let mut object = object_with_symbols(183);
     let strings = b"\0raven_module_init\0raven_module_fini\0";

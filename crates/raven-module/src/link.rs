@@ -16,11 +16,18 @@ const SHT_REL: u32 = 9;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
 const R_X86_64_PLT32: u32 = 4;
+const R_X86_64_32: u32 = 10;
+const R_X86_64_32S: u32 = 11;
 const R_AARCH64_ABS64: u32 = 257;
 const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
 const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
+const R_AARCH64_LDST8_ABS_LO12_NC: u32 = 278;
+const R_AARCH64_JUMP26: u32 = 282;
 const R_AARCH64_CALL26: u32 = 283;
+const R_AARCH64_LDST16_ABS_LO12_NC: u32 = 284;
+const R_AARCH64_LDST32_ABS_LO12_NC: u32 = 285;
 const R_AARCH64_LDST64_ABS_LO12_NC: u32 = 286;
+const R_AARCH64_LDST128_ABS_LO12_NC: u32 = 299;
 
 /// One region's writable staging buffer and the address at which it will execute or be accessed.
 pub struct Mapping<'a> {
@@ -68,11 +75,13 @@ pub enum LinkError {
 #[derive(Clone, Copy)]
 enum Operation {
     Address64,
+    Address32,
+    SignedAddress32,
     Pc32,
-    ArmCall,
+    ArmBranch(u32),
     ArmPage,
     ArmAddLow12,
-    ArmLoadStore64Low12,
+    ArmLoadStoreLow12(u32),
 }
 
 impl Operation {
@@ -82,10 +91,17 @@ impl Operation {
                 Ok(Self::Address64)
             }
             (Machine::X86_64, R_X86_64_PC32 | R_X86_64_PLT32) => Ok(Self::Pc32),
-            (Machine::Aarch64, R_AARCH64_CALL26) => Ok(Self::ArmCall),
+            (Machine::X86_64, R_X86_64_32) => Ok(Self::Address32),
+            (Machine::X86_64, R_X86_64_32S) => Ok(Self::SignedAddress32),
+            (Machine::Aarch64, R_AARCH64_JUMP26) => Ok(Self::ArmBranch(0x1400_0000)),
+            (Machine::Aarch64, R_AARCH64_CALL26) => Ok(Self::ArmBranch(0x9400_0000)),
             (Machine::Aarch64, R_AARCH64_ADR_PREL_PG_HI21) => Ok(Self::ArmPage),
             (Machine::Aarch64, R_AARCH64_ADD_ABS_LO12_NC) => Ok(Self::ArmAddLow12),
-            (Machine::Aarch64, R_AARCH64_LDST64_ABS_LO12_NC) => Ok(Self::ArmLoadStore64Low12),
+            (Machine::Aarch64, R_AARCH64_LDST8_ABS_LO12_NC) => Ok(Self::ArmLoadStoreLow12(0)),
+            (Machine::Aarch64, R_AARCH64_LDST16_ABS_LO12_NC) => Ok(Self::ArmLoadStoreLow12(1)),
+            (Machine::Aarch64, R_AARCH64_LDST32_ABS_LO12_NC) => Ok(Self::ArmLoadStoreLow12(2)),
+            (Machine::Aarch64, R_AARCH64_LDST64_ABS_LO12_NC) => Ok(Self::ArmLoadStoreLow12(3)),
+            (Machine::Aarch64, R_AARCH64_LDST128_ABS_LO12_NC) => Ok(Self::ArmLoadStoreLow12(4)),
             _ => Err(LinkError::UnsupportedRelocation(kind)),
         }
     }
@@ -93,11 +109,13 @@ impl Operation {
     fn width(self) -> usize {
         match self {
             Self::Address64 => 8,
-            Self::Pc32
-            | Self::ArmCall
+            Self::Address32
+            | Self::SignedAddress32
+            | Self::Pc32
+            | Self::ArmBranch(_)
             | Self::ArmPage
             | Self::ArmAddLow12
-            | Self::ArmLoadStore64Low12 => 4,
+            | Self::ArmLoadStoreLow12(_) => 4,
         }
     }
 
@@ -115,20 +133,28 @@ impl Operation {
         let delta = i128::from(address) - i128::from(place);
         match self {
             Self::Address64 => Ok(Write::Quad(address.to_le_bytes())),
+            Self::Address32 => {
+                let address = u32::try_from(address).map_err(|_| LinkError::Displacement)?;
+                Ok(Write::Word(address.to_le_bytes()))
+            }
+            Self::SignedAddress32 => {
+                let address = i32::try_from(address as i64).map_err(|_| LinkError::Displacement)?;
+                Ok(Write::Word(address.to_le_bytes()))
+            }
             Self::Pc32 => {
                 let delta = i32::try_from(delta).map_err(|_| LinkError::Displacement)?;
                 Ok(Write::Word(delta.to_le_bytes()))
             }
-            Self::ArmCall => {
+            Self::ArmBranch(opcode) => {
                 let instruction = arm_instruction(target, offset, place)?;
-                if instruction & 0xfc00_0000 != 0x9400_0000 {
+                if instruction & 0xfc00_0000 != opcode {
                     return Err(LinkError::InvalidInstruction);
                 }
                 if delta & 3 != 0 || !(-(1 << 27)..(1 << 27)).contains(&delta) {
                     return Err(LinkError::Displacement);
                 }
                 let immediate = ((delta >> 2) as u32) & 0x03ff_ffff;
-                Ok(Write::Word((0x9400_0000 | immediate).to_le_bytes()))
+                Ok(Write::Word((opcode | immediate).to_le_bytes()))
             }
             Self::ArmPage => {
                 let instruction = arm_instruction(target, offset, place)?;
@@ -147,11 +173,15 @@ impl Operation {
                     ((instruction & !0x60ff_ffe0) | low | high).to_le_bytes(),
                 ))
             }
-            Self::ArmAddLow12 | Self::ArmLoadStore64Low12 => {
+            Self::ArmAddLow12 | Self::ArmLoadStoreLow12(_) => {
                 let instruction = arm_instruction(target, offset, place)?;
                 let scale = match self {
                     Self::ArmAddLow12 if instruction & 0x7fc0_0000 == 0x1100_0000 => 0,
-                    Self::ArmLoadStore64Low12 if instruction & 0xfb00_0000 == 0xf900_0000 => 3,
+                    Self::ArmLoadStoreLow12(scale)
+                        if unsigned_offset_scale(instruction) == Some(scale) =>
+                    {
+                        scale
+                    }
                     _ => return Err(LinkError::InvalidInstruction),
                 };
                 if address & ((1 << scale) - 1) != 0 {
@@ -163,6 +193,20 @@ impl Operation {
                 ))
             }
         }
+    }
+}
+
+fn unsigned_offset_scale(instruction: u32) -> Option<u32> {
+    if instruction & 0x3b00_0000 != 0x3900_0000 {
+        return None;
+    }
+    let size = instruction >> 30;
+    let opcode = (instruction >> 22) & 3;
+    let vector = instruction & (1 << 26) != 0;
+    match (vector, size, opcode) {
+        (true, 0, 2 | 3) => Some(4), // 128-bit vector transfers use the otherwise unused size encoding.
+        (true, _, 0 | 1) | (false, 0 | 1, _) | (false, 2 | 3, 0..=2) => Some(size),
+        _ => None,
     }
 }
 
