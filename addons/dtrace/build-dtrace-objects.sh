@@ -33,6 +33,7 @@ donor=$here/freebsd
 source=$donor/cddl/contrib/opensolaris
 common=$source/lib/libdtrace/common
 uts=$donor/sys/cddl/contrib/opensolaris/uts
+d_lib=$donor/cddl/lib/libdtrace
 mkdir -p "$output"
 tmp=$(mktemp -d "$output/.dtrace-objects.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
@@ -52,7 +53,7 @@ compile() {
         -I"$tmp" -I"$common" -I"$source/lib/libctf/common" \
         -I"$donor/sys/contrib/openzfs/include" -I"$donor/sys/cddl/compat/opensolaris" \
         -I"$uts/common" -I"$uts/$isa" -I"$donor/sys" -I"$donor/contrib/elftoolchain/libelf" \
-        -I"$donor/cddl/compat/opensolaris/include" -I"$donor/cddl/lib/libdtrace" \
+        -I"$donor/cddl/compat/opensolaris/include" -I"$d_lib" \
         -I"$donor/contrib/libxo" \
         -I"$donor/sys/cddl/dev/kinst" -I"$donor/sys/cddl/dev/dtrace/$kernisa" \
         -I"$donor/lib/libproc" -I"$donor/lib/librtld_db" \
@@ -77,4 +78,13 @@ fi
 
 "${AR:-llvm-ar}" rcs "$tmp/dtrace-frontend.a" "$tmp"/*.o
 compile "$source/cmd/dtrace/dtrace.c"
+
+# Keep the donor's bindings and string tables. FreeBSD's negative kernel
+# control results are not Raven syscall errno values.
+private_errno='ERESTART|EJUSTRETURN|ENOIOCTL|EDIRIOCTL|ERELOOKUP'
+sed -E "/^(inline int |#pragma D binding \"[0-9.]+\" |[[:space:]]*errno == )($private_errno)( |$)/d" \
+    "$d_lib/errno.d" > "$tmp/errno.d"
+cp "$d_lib/signal.d" "$tmp/signal.d"
+mkdir -p "$output/d"
+mv "$tmp/errno.d" "$tmp/signal.d" "$output/d/"
 mv "$tmp/dtrace-frontend.a" "$tmp/dtrace.o" "$output/"

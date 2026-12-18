@@ -72,6 +72,11 @@ CLI_BLOBS = {
     f"{USERLAND}/cmd/dtrace/dtrace.c": "162224478ec000582b07117b4df35a2ffce12c64",
 }
 
+D_LIBRARY_BLOBS = {
+    "cddl/lib/libdtrace/errno.d": "2045e3a7433d63bb65ad94e92699eb64e29c9db4",
+    "cddl/lib/libdtrace/signal.d": "0f9b2567cc0d409e0f8550aea7eb72dc77b3ca99",
+}
+
 COMPILER_HEADERS = {
     "cddl/compat/opensolaris/include/libproc.h": ("9c153cd817e9297b46e9d50a5727e2cd454d8a27", "BSD-2-Clause"),
     "cddl/lib/libdtrace/libproc_compat.h": ("1df758bc6b87615538b79984e90f0dd4ae180f5c", "BSD-2-Clause"),
@@ -181,6 +186,12 @@ class FreeBsdImportTest(unittest.TestCase):
 
     def test_dtrace_cli_matches_the_pinned_freebsd_blobs(self):
         for path, expected in CLI_BLOBS.items():
+            with self.subTest(path=path):
+                source = self.upstream_bytes(ROOT / path, "CDDL-1.0")
+                self.assertEqual(git_id("blob", source).hexdigest(), expected)
+
+    def test_d_library_matches_the_pinned_freebsd_blobs(self):
+        for path, expected in D_LIBRARY_BLOBS.items():
             with self.subTest(path=path):
                 source = self.upstream_bytes(ROOT / path, "CDDL-1.0")
                 self.assertEqual(git_id("blob", source).hexdigest(), expected)

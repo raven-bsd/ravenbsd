@@ -9950,6 +9950,28 @@ modified = true
 notes = "The glob matcher built into FreeBSD libdtrace. Only a SPDX annotation was added."
 
 [[import]]
+path = "addons/dtrace/freebsd/cddl/lib/libdtrace/errno.d"
+upstream = "freebsd"
+upstream_path = "cddl/lib/libdtrace/errno.d"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Only a SPDX annotation was added. The build copy omits FreeBSD-private negative errno constants and their string cases."
+
+[[import]]
+path = "addons/dtrace/freebsd/cddl/lib/libdtrace/signal.d"
+upstream = "freebsd"
+upstream_path = "cddl/lib/libdtrace/signal.d"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "D language signal constants, signal names and child status names. Only a SPDX annotation was added."
+
+[[import]]
 path = "addons/dtrace/freebsd/cddl/compat/opensolaris/include/libproc.h"
 upstream = "freebsd"
 upstream_path = "cddl/compat/opensolaris/include/libproc.h"
