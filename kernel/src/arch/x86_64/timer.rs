@@ -325,6 +325,17 @@ fn spurious_isr_address() -> u64 {
 #[unsafe(no_mangle)]
 extern "C" fn timer_interrupt(frame: &mut TrapFrame) {
     let from_user = frame.cs & 3 == 3;
+    #[cfg(feature = "boot-modules")]
+    if from_user {
+        crate::module::registers::with_user_frame(frame, |frame| {
+            timer_interrupt_inner(frame, from_user);
+        });
+        return;
+    }
+    timer_interrupt_inner(frame, from_user);
+}
+
+fn timer_interrupt_inner(frame: &mut TrapFrame, from_user: bool) {
     time::on_tick();
     crate::sched::tick(Some(from_user));
     if from_user {

@@ -14,6 +14,8 @@ mod deferred;
 #[cfg(feature = "boot-modules")]
 mod events;
 #[cfg(feature = "boot-modules")]
+pub(crate) mod registers;
+#[cfg(feature = "boot-modules")]
 pub(crate) mod rendezvous;
 #[cfg(feature = "boot-modules")]
 mod runtime;

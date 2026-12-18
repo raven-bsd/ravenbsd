@@ -1,0 +1,37 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Read DIF registers through the native scalar callback. Keep the process
+privilege check and distinguish the provider frame from the user frame.
+
+--- dtrace.c
++++ dtrace.c
+@@ -3393,26 +3393,12 @@
+ 		return (mstate->dtms_arg[ndx]);
+ 
+ 	case DIF_VAR_REGS:
+-	case DIF_VAR_UREGS: {
+-		struct trapframe *tframe;
+-
++	case DIF_VAR_UREGS:
+ 		if (!dtrace_priv_proc(state))
+ 			return (0);
+ 
+-		if (v == DIF_VAR_REGS)
+-			tframe = curthread->t_dtrace_trapframe;
+-		else
+-			tframe = curthread->td_frame;
+-
+-		if (tframe == NULL) {
+-			DTRACE_CPUFLAG_SET(CPU_DTRACE_BADADDR);
+-			cpu_core[curcpu].cpuc_dtrace_illval = 0;
+-			return (0);
+-		}
+-
+-		return (dtrace_getreg(tframe, ndx));
+-	}
++		return (raven_dtrace_dif_register(v == DIF_VAR_UREGS, ndx));
+ 
+ 	case DIF_VAR_CURTHREAD:
+ 		if (!dtrace_priv_proc(state))
+ 			return (0);

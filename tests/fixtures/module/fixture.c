@@ -184,6 +184,43 @@ check_engine_lifecycle(const struct raven_module_api_v1 *api)
 	    engine_starts == 2 && engine_stops == 2;
 }
 
+static int
+check_dif_registers(void)
+{
+	if (raven_dtrace_cpu_init(kernel) != 0)
+		return 0;
+	cpu_core_t *cpu = &cpu_core[curcpu];
+#if defined(__aarch64__)
+	const uint64_t out_of_range = UINT64_C(1) << 32;
+	int ok = raven_dtrace_dif_register(true, 0) == 0x100 &&
+	    raven_dtrace_dif_register(true, 1) == 0 &&
+	    raven_dtrace_dif_register(true, 29) == 0x129 &&
+	    raven_dtrace_dif_register(false, 30) == 0x230 &&
+	    raven_dtrace_dif_register(true, 31) == 0x131 &&
+	    raven_dtrace_dif_register(false, 32) == 0x232 &&
+	    cpu->cpuc_dtrace_flags == 0;
+#else
+	const uint64_t out_of_range = (UINT64_C(1) << 32) + 19;
+	/* Exercise both the legacy indices and the extended AMD64 indices. */
+	int ok = raven_dtrace_dif_register(true, 11) == 0x114 &&
+	    raven_dtrace_dif_register(true, 19 + 14) == 0x114 &&
+	    raven_dtrace_dif_register(true, 19 + 8) == 0 &&
+	    raven_dtrace_dif_register(false, 19) == 0x200 &&
+	    raven_dtrace_dif_register(true, 7) == 0x124 &&
+	    raven_dtrace_dif_register(true, 17) == 0x124 &&
+	    raven_dtrace_dif_register(false, 14) == 0x221 &&
+	    cpu->cpuc_dtrace_flags == 0;
+	/* Raven's frame does not save segment selectors other than CS and SS. */
+	ok = ok && raven_dtrace_dif_register(true, 0) == 0 &&
+	    cpu->cpuc_dtrace_flags == CPU_DTRACE_ILLOP;
+	cpu->cpuc_dtrace_flags = 0;
+#endif
+	ok = ok && raven_dtrace_dif_register(true, out_of_range) == 0 &&
+	    cpu->cpuc_dtrace_flags == CPU_DTRACE_ILLOP;
+	raven_dtrace_cpu_fini();
+	return ok;
+}
+
 static void
 fixture_debugger(const char *reason, const char *message)
 {
@@ -513,6 +550,15 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 		raven_dtrace_cpu_fini();
 		return 0;
 	}
+	cpu_core_t *core = &cpu_core[curcpu];
+	core->cpuc_dtrace_illval = 42;
+	if (raven_dtrace_dif_register(false, 0) != 0 ||
+	    core->cpuc_dtrace_flags != CPU_DTRACE_BADADDR ||
+	    core->cpuc_dtrace_illval != 0) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
+	core->cpuc_dtrace_flags = 0;
 
 	int ok = 0;
 	kmutex_t state_lock;
@@ -770,6 +816,8 @@ raven_module_fini(void)
 	int error = check_dtrace_usercopy();
 	if (error != 0)
 		return error;
+	if (!check_dif_registers())
+		return 33;
 	/* The boot selftest changed all but the real UID before calling fini. */
 	cred_t *cred = CRED();
 	if (cred == NULL || raven_dtrace_cred_is_root(cred) ||

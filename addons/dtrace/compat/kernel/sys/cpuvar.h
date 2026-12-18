@@ -47,6 +47,8 @@ uintptr_t dtrace_interrupt_disable(void);
 void dtrace_interrupt_enable(uintptr_t);
 bool raven_dtrace_probe_enter(bool, uintptr_t *);
 void raven_dtrace_probe_exit(uintptr_t);
+int raven_dtrace_read_register(bool, uint32_t, uint64_t *);
+uint64_t raven_dtrace_dif_register(bool, uint64_t);
 
 #define curcpu (getcpuid())
 

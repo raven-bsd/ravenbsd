@@ -40,6 +40,7 @@ const TRAP_FRAME_BYTES: usize = 288;
 /// The field order and offsets are fixed by the assembly in this module; the const assertions
 /// below fail the build when the Rust layout drifts from the save sequence.
 #[repr(C)]
+#[cfg_attr(feature = "boot-modules", derive(Clone, Copy))]
 pub struct TrapFrame {
     /// `x0` to `x30`; `x30` is the link register.
     pub x: [u64; 31],
@@ -292,6 +293,19 @@ pub extern "C" fn aarch64_restore_user_tls() {
 /// unhandled slot prints the trap frame and exits the test with failure.
 #[unsafe(no_mangle)]
 pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
+    // SAFETY: the vector stub owns this initialized frame on the current stack.
+    let frame = unsafe { &mut *frame };
+    #[cfg(feature = "boot-modules")]
+    if matches!(slot, 8..=11) {
+        crate::module::registers::with_user_frame(frame, |frame| {
+            exception_dispatch_inner(slot, frame);
+        });
+        return;
+    }
+    exception_dispatch_inner(slot, frame);
+}
+
+fn exception_dispatch_inner(slot: u64, frame: &mut TrapFrame) {
     // Lower-EL slots enter with the user's `TPIDR_EL0` live; capture it before any handler can
     // switch threads or use the registered signal context area.
     if slot >= 8 {
@@ -306,15 +320,9 @@ pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
     // interrupted EL0, which is what enables return-to-user preemption (x86-64's
     // `timer_return(from_user)` policy).
     if matches!(slot, 1 | 5 | 9 | 13) {
-        // SAFETY: `__exception_vectors` built this frame on the current kernel stack and passes
-        // its address; it is exclusively owned by this handler for the duration of the call.
-        let frame = unsafe { &mut *frame };
         crate::arch::irq::dispatch(matches!(slot, 9 | 13), frame);
         return;
     }
-    // SAFETY: `__exception_vectors` built this frame on the current kernel stack and passes its
-    // address; it is exclusively owned by this handler for the duration of the call.
-    let frame = unsafe { &mut *frame };
     let esr = Esr::new(frame.esr);
     let ec = esr.ec();
 

@@ -542,6 +542,9 @@ pub struct Thread {
     pub trace_id: AtomicU64,
     /// Private native DTrace scalars; never inherited or authority for process operations.
     pub dtrace: spin::Mutex<crate::syscall::dtrace::ThreadTrace>,
+    /// Register snapshots published by this thread's active tracing scopes.
+    #[cfg(feature = "boot-modules")]
+    pub(crate) module_registers: crate::module::registers::FrameSlots,
     /// Kernel-wide thread-bound reservation (K527); released when the thread object drops.
     _thread_slot: ThreadSlot,
 }
@@ -721,6 +724,8 @@ impl Thread {
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
             dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
+            #[cfg(feature = "boot-modules")]
+            module_registers: crate::module::registers::FrameSlots::new(),
             _thread_slot: slot,
         });
         Ok(thread)
@@ -848,6 +853,8 @@ impl Thread {
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
             dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
+            #[cfg(feature = "boot-modules")]
+            module_registers: crate::module::registers::FrameSlots::new(),
             _thread_slot: ThreadSlot::idle(),
         });
         remember_thread(&thread);
@@ -917,6 +924,8 @@ impl Thread {
             resend: AtomicBool::new(false),
             trace_id: AtomicU64::new(0),
             dtrace: spin::Mutex::new(crate::syscall::dtrace::ThreadTrace::default()),
+            #[cfg(feature = "boot-modules")]
+            module_registers: crate::module::registers::FrameSlots::new(),
             _thread_slot: ThreadSlot::idle(),
         });
         remember_thread(&thread);

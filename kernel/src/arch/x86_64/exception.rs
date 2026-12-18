@@ -172,8 +172,19 @@ pub extern "C" fn exception_exit_check(frame: &TrapFrame) {
 /// Rust side of the exception stubs.
 #[unsafe(no_mangle)]
 pub extern "C" fn exception_dispatch(frame: &mut TrapFrame) {
-    let vector = frame.vector as usize;
     let from_user = frame.cs & 3 == 3;
+    #[cfg(feature = "boot-modules")]
+    if from_user {
+        crate::module::registers::with_user_frame(frame, |frame| {
+            exception_dispatch_inner(frame, from_user);
+        });
+        return;
+    }
+    exception_dispatch_inner(frame, from_user);
+}
+
+fn exception_dispatch_inner(frame: &mut TrapFrame, from_user: bool) {
+    let vector = frame.vector as usize;
     if from_user && crate::sched::current_thread_retiring() {
         crate::sched::exit_thread(0);
     }

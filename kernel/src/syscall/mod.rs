@@ -534,6 +534,14 @@ fn apply_exec_context(
 #[cfg(target_arch = "x86_64")]
 #[unsafe(no_mangle)]
 pub extern "C" fn syscall_dispatch(frame: &mut crate::arch::x86_64::trapframe::TrapFrame) {
+    #[cfg(feature = "boot-modules")]
+    crate::module::registers::with_user_frame(frame, syscall_dispatch_inner);
+    #[cfg(not(feature = "boot-modules"))]
+    syscall_dispatch_inner(frame);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn syscall_dispatch_inner(frame: &mut crate::arch::x86_64::trapframe::TrapFrame) {
     // B21a: the Linux trap carries the full user frame; a handler may resume the thread at a
     // different RIP/RSP. The compact `dispatch` path remains for native calls. The native fast
     // path reads only the personality bit through the per-CPU shortcut; the owning process

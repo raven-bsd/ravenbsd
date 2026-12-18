@@ -12,8 +12,8 @@ target=$1-unknown-none
 out=$2
 sysroot=${3:-}
 case "$1" in
-    x86_64) set -- -mno-red-zone ;;
-    aarch64) set -- -mgeneral-regs-only -mno-outline-atomics ;;
+    x86_64) regisa=x86; set -- -mno-red-zone ;;
+    aarch64) regisa=aarch64; set -- -mgeneral-regs-only -mno-outline-atomics ;;
     *) echo "unsupported architecture: $1" >&2; exit 2 ;;
 esac
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -47,6 +47,7 @@ for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cde
     "$compat/engine_lifecycle.c"; do
     compile "$unit" "$@" -idirafter "$libc"
 done
+compile "$compat/registers.c" "$@" -I"$driver/$regisa" -idirafter "$libc"
 cp "$here/freebsd/stand/libsa/printf.c" "$staged/"
 patch -s --batch -F 0 -d "$staged" -p0 < "$compat/printf.patch"
 compile "$staged/printf.c" "$@" -D_KERNEL -I"$donor" -idirafter "$libc"
@@ -80,6 +81,7 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-thread-tag.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-module-events.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-owner.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-registers.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
         -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE -DEARLY_AP_STARTUP \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \

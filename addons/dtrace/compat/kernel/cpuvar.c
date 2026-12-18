@@ -114,6 +114,16 @@ raven_dtrace_probe_exit(uintptr_t cookie)
 	dtrace_interrupt_enable(cookie);
 }
 
+int
+raven_dtrace_read_register(bool user, uint32_t index, uint64_t *value)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, current_register) +
+	    sizeof(kernel_api->current_register))
+		return ENOENT;
+	return kernel_api->current_register(user, index, value);
+}
+
 void
 mutex_init(kmutex_t *lock, const char *name, int type, void *attributes)
 {

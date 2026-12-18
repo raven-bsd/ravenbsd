@@ -176,6 +176,8 @@ pub struct ModuleApiV1 {
     pub kernel_panicking: extern "C" fn() -> bool,
     /// Opaque running-thread identity in the same representation as mutex_owner.
     pub current_thread_tag: extern "C" fn() -> *const c_void,
+    /// Read a native DTrace regset index from the current user or provider frame.
+    pub current_register: unsafe extern "C" fn(user: bool, index: u32, value: *mut u64) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

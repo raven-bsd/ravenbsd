@@ -163,6 +163,11 @@ struct raven_module_api_v1 {
 	/* Compare-only token for the running thread, or NULL if unpublished.
 	 * It matches mutex_owner and conveys no reference or readable layout. */
 	const void *(*current_thread_tag)(void);
+	/* Copy one scalar from the current thread's user or provider frame.
+	 * Use native DTrace regset indices, after translating legacy x86 indices.
+	 * Return ENOENT for no frame, EINVAL for an unsupported index, and leave
+	 * the output unchanged on error. No trap-frame pointer crosses the ABI. */
+	int (*current_register)(bool user, uint32_t index, uint64_t *value);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

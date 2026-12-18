@@ -7,6 +7,7 @@ use raven_abi::{errno::Errno, types::prot};
 use raven_module::ModuleFini;
 
 use super::boot::current_credentials;
+use super::registers::{FrameBank, current_register, with_frame, with_user_frame};
 use super::{BootModule, PAGE};
 use crate::memory::{
     aspace::AddressSpace,
@@ -100,10 +101,75 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
     // live throughout; restore the native kernel root before dropping `space`.
     let result = unsafe {
         activate_user_root(space.root().0, 0);
-        let result = fini();
+        let result = finish_with_registers(fini);
         activate_user_root(boot_root.0, 0);
         result
     };
     *process.ids.lock() = saved_ids;
     result
+}
+
+unsafe fn finish_with_registers(fini: ModuleFini) -> i32 {
+    let mut user = register_fixture(0x100);
+    let probe = register_fixture(0x200);
+    let result = with_user_frame(&mut user, |return_frame| {
+        *return_frame = probe;
+        with_frame(FrameBank::User, &probe, || {
+            assert_register(true, Ok(0x200));
+        });
+        assert_register(true, Ok(0x100));
+        let result = with_frame(FrameBank::Probe, &probe, || {
+            // SAFETY: the signed fixture and its active user root remain live.
+            unsafe { fini() }
+        });
+        assert_register(false, Err(Errno::ENOENT));
+        assert_register(true, Ok(0x100));
+        result
+    });
+    assert_register(true, Err(Errno::ENOENT));
+    result
+}
+
+fn assert_register(user: bool, expected: Result<u64, Errno>) {
+    let mut value = u64::MAX;
+    // SAFETY: `value` is writable and aligned for the ABI scalar.
+    let status = unsafe { current_register(user, 0, &mut value) };
+    match expected {
+        Ok(expected) => {
+            assert_eq!(status, 0, "module register status");
+            assert_eq!(value, expected, "module register value");
+        }
+        Err(error) => {
+            assert_eq!(status, i32::from(error.0), "module register fault");
+            assert_eq!(value, u64::MAX, "module fault preserves the output");
+        }
+    }
+}
+
+// Keep these test frame values in sync with tests/fixtures/module/fixture.c.
+#[cfg(target_arch = "aarch64")]
+fn register_fixture(base: u64) -> crate::arch::aarch64::vectors::TrapFrame {
+    let mut x = [0; 31];
+    x[0] = base;
+    x[29] = base | 0x29;
+    x[30] = base | 0x30;
+    crate::arch::aarch64::vectors::TrapFrame {
+        x,
+        sp: base | 0x31,
+        elr: base | 0x32,
+        spsr: 0,
+        esr: 0,
+        far: 0,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn register_fixture(base: u64) -> crate::arch::x86_64::trapframe::TrapFrame {
+    crate::arch::x86_64::trapframe::TrapFrame {
+        r15: base,
+        rax: base | 0x14,
+        rip: base | 0x21,
+        rsp: base | 0x24,
+        ..Default::default()
+    }
 }
