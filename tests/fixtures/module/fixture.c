@@ -32,6 +32,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/cmn_err.h>
 #include <sys/cpuvar.h>
 #include <sys/cred.h>
+#include <sys/eventhandler.h>
 #include <sys/modctl.h>
 #include <sys/systm.h>
 #include <sys/taskq.h>
@@ -77,6 +78,29 @@ static taskqid_t first_task_id;
 static taskqid_t second_task_id;
 static unsigned task_state;
 static unsigned task_order_error;
+static linker_file_t loaded_file;
+static unsigned unload_attempts;
+
+static void
+fixture_loaded(void *argument, linker_file_t file)
+{
+	(void)argument;
+	if (file->name_length == 7 && __builtin_memcmp(file->name, "fixture", 7) == 0 &&
+	    file->nenabled == 0)
+		loaded_file = file;
+}
+
+static void
+fixture_unload_try(void *argument, linker_file_t file, int *error)
+{
+	(void)argument;
+	if (file != loaded_file) {
+		*error = EINVAL;
+		return;
+	}
+	if (++unload_attempts == 1)
+		*error = EBUSY;
+}
 
 static void
 fixture_task(void *argument)
@@ -404,6 +428,10 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	fixture_tasks = taskq_create("fixture tasks", 1, 0, 0, 0, 0);
 	if (fixture_tasks == NULL)
 		goto taskq_error;
+	old.size = offsetof(struct raven_module_api_v1, module_watch);
+	if (raven_dtrace_event_bind(&old) != ENOTSUP || raven_dtrace_event_bind(api) != 0 ||
+	    raven_dtrace_event_watch(fixture_loaded, fixture_unload_try) != 0)
+		goto taskq_error;
 	first_task_id = taskq_dispatch(fixture_tasks, fixture_task, (void *)&first_task, TQ_SLEEP);
 	second_task_id = taskq_dispatch(fixture_tasks, fixture_task, (void *)&second_task, TQ_SLEEP);
 	*scratch = initialized;
@@ -421,6 +449,9 @@ taskq_error:
 int32_t
 raven_module_fini(void)
 {
+	raven_dtrace_event_unwatch();
+	if (loaded_file == NULL || unload_attempts != 2)
+		return 10;
 	taskq_destroy(fixture_tasks);
 	if (first_task_id == 0 || second_task_id == 0 || first_task_id == second_task_id ||
 	    task_state != 2 || task_order_error != 0)

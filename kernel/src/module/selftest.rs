@@ -42,6 +42,12 @@ fn monitor() {
         sched::sleep_until(now.saturating_add(1_000_000));
     }
     let (module, fini) = DEFERRED.lock().take().expect("signed module fixture");
+    assert_eq!(
+        super::events::boot_unload_try(),
+        i32::from(Errno::EBUSY.0),
+        "fixture's unload veto"
+    );
+    assert_eq!(super::events::boot_unload_try(), 0, "fixture unload retry");
     module.finish_selftest(fini);
     crate::boot::exit_qemu(0x10);
 }

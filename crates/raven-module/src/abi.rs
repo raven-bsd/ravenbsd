@@ -14,6 +14,24 @@ pub type ModuleCalloutFn = unsafe extern "C" fn(argument: *mut c_void);
 /// Work item run on the deferred task worker.
 pub type ModuleTaskFn = unsafe extern "C" fn(argument: *mut c_void);
 
+/// Stable identity passed to module lifecycle observers.
+#[repr(C)]
+pub struct ModuleIdentity {
+    /// Length-delimited module name owned by the loader.
+    pub name: *const u8,
+    /// Number of bytes in the exact module name.
+    pub name_length: usize,
+    /// Enabled probe count, maintained by the provider under the engine's lock.
+    pub nenabled: u32,
+}
+
+/// Called once the authenticated module has initialized.
+pub type ModuleLoadedFn = unsafe extern "C" fn(argument: *mut c_void, module: *mut ModuleIdentity);
+
+/// Called before teardown, with a writable zero-initialized errno to veto it.
+pub type ModuleUnloadTryFn =
+    unsafe extern "C" fn(argument: *mut c_void, module: *mut ModuleIdentity, error: *mut c_int);
+
 /// Snapshot of the current process's real, effective and saved IDs.
 #[repr(C)]
 pub struct ModuleCredentials {
@@ -101,6 +119,14 @@ pub struct ModuleApiV1 {
     /// Close a queue and wait for accepted work. Quiesce external dispatchers first;
     /// the task worker itself must not call this entry.
     pub taskq_destroy: unsafe extern "C" fn(queue: *mut c_void),
+    /// Register the module lifecycle observer, or return a positive errno.
+    pub module_watch: extern "C" fn(
+        argument: *mut c_void,
+        loaded: ModuleLoadedFn,
+        unload_try: ModuleUnloadTryFn,
+    ) -> c_int,
+    /// Remove the observer using the same argument and wait for its callbacks.
+    pub module_unwatch: extern "C" fn(argument: *mut c_void),
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

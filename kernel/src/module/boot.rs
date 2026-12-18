@@ -20,7 +20,7 @@ use raven_usercopy::UserSlice;
 use sha2::{Digest, Sha256};
 
 use super::{HHDM_BASE, MODULE_BASE, PAGE};
-use super::{callout, cpu, taskq};
+use super::{callout, cpu, events, taskq};
 use crate::boot::BootData;
 use crate::cmdline::CmdLine;
 use crate::memory::{frame, heap, paging};
@@ -60,6 +60,8 @@ static API: ModuleApiV1 = ModuleApiV1 {
     taskq_init: taskq::init,
     taskq_dispatch: taskq::dispatch,
     taskq_destroy: taskq::destroy,
+    module_watch: events::watch,
+    module_unwatch: events::unwatch,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
@@ -370,6 +372,7 @@ impl BootModule {
         let mut mapped = false;
         match self.load(&mut mapped) {
             Ok(fini) => {
+                events::publish_boot(name);
                 crate::kprintln!("module: {name} init ok");
                 if cmdline.get("selftest") != Some("module-load") {
                     return;
@@ -481,6 +484,7 @@ impl BootModule {
         // A probe may read the cached clock with interrupts masked. Prime the
         // offset in boot context so the callback never maps devices or logs.
         crate::time::boot_realtime_ns();
+        events::prepare_boot();
         // SAFETY: both the API and executable mapping remain live through the call.
         let status = unsafe { init(&API) };
         if status != 0 {
@@ -523,6 +527,7 @@ impl BootModule {
     }
 
     fn release(&self, mapped: bool) {
+        events::clear_boot();
         paging::with_kernel_mapper(|mapper| {
             if mapped {
                 for offset in (0..self.range.len).step_by(PAGE as usize) {

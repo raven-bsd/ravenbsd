@@ -34,6 +34,17 @@ enum raven_module_diagnostic_level {
 	RAVEN_MODULE_LOG_PANIC = 3,
 };
 
+/* The loader keeps this record and its length-delimited name live through
+ * unload. Subscribers may account for enabled probes in nenabled. */
+struct raven_module_identity {
+	const char *name;
+	size_t name_length;
+	uint32_t nenabled;
+};
+
+typedef void raven_module_loaded_fn(void *, struct raven_module_identity *);
+typedef void raven_module_unload_try_fn(void *, struct raven_module_identity *, int *);
+
 struct raven_module_credentials {
 	uint32_t uid, euid, suid;
 	uint32_t gid, egid, sgid;
@@ -100,6 +111,11 @@ struct raven_module_api_v1 {
 	/* Quiesce external dispatchers before destroy. Destroy closes the queue
 	 * and waits for queued and active callbacks. Call from outside the worker. */
 	void (*taskq_destroy)(struct raven_module_taskq *);
+	/* Register one observer of authenticated module lifecycle events. An
+	 * unload callback may veto by setting the supplied positive errno. */
+	int (*module_watch)(void *, raven_module_loaded_fn *, raven_module_unload_try_fn *);
+	/* Unregister and quiesce the matching observer, outside its callbacks. */
+	void (*module_unwatch)(void *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

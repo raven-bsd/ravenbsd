@@ -12,6 +12,8 @@ mod cpu;
 #[cfg(feature = "boot-modules")]
 mod deferred;
 #[cfg(feature = "boot-modules")]
+mod events;
+#[cfg(feature = "boot-modules")]
 mod selftest;
 #[cfg(feature = "boot-modules")]
 mod taskq;

@@ -6,7 +6,7 @@
 
 #include <sys/linker.h>
 
-typedef struct linker_file modctl_t;
+typedef struct raven_module_identity modctl_t;
 
 /* Copy a length-delimited Raven module name as a C string. On error the
  * destination is unchanged. The source and destination must not overlap. */

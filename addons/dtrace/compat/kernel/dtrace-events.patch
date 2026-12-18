@@ -1,0 +1,96 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Observe the authenticated Raven loader's module events. Preserve the
+unload veto as a native errno. Quiesce observers and drain their tasks
+after releasing the locks they acquire, before destroying those locks.
+
+--- dtrace.c
++++ dtrace.c
+@@ -116,7 +116,7 @@
+ #include <sys/callout.h>
+ #include <sys/ctype.h>
+ #include <sys/eventhandler.h>
+-#include <sys/limits.h>
++#include <limits.h>
+ #include <sys/linker.h>
+ #include <sys/kdb.h>
+ #include <sys/jail.h>
+@@ -262,8 +262,6 @@
+ static int		dtrace_dynvar_failclean; /* dynvars failed to clean */
+ #ifndef illumos
+ static struct mtx	dtrace_unr_mtx;
+-static eventhandler_tag	dtrace_kld_load_tag;
+-static eventhandler_tag	dtrace_kld_unload_try_tag;
+ #endif
+ 
+ /*
+@@ -16849,7 +16847,7 @@
+ 		/* Don't allow unloads if a probe is enabled. */
+ 		mutex_exit(&dtrace_provider_lock);
+ 		mutex_exit(&dtrace_lock);
+-		*error = -1;
++		*error = EBUSY;
+ 		printf(
+ 	"kldunload: attempt to unload module that has DTrace probes enabled\n");
+ 		return;
+--- dtrace_load.c
++++ dtrace_load.c
+@@ -65,6 +65,12 @@
+ 	dtrace_taskq = taskq_create("dtrace_taskq", 1, 0, 0, 0, 0);
+ 	if (dtrace_taskq == NULL)
+ 		return (ENOMEM);
++	int error = raven_dtrace_event_watch(dtrace_kld_load, dtrace_kld_unload_try);
++	if (error != 0) {
++		taskq_destroy(dtrace_taskq);
++		dtrace_taskq = NULL;
++		return (error);
++	}
+ 
+ 	/* Hook into the trap handler. */
+ 	dtrace_trap_func = dtrace_trap;
+@@ -78,12 +84,6 @@
+ 	raven_dtrace_mtx_init(&dtrace_unr_mtx, "dtrace ID arenas");
+ 	dtrace_arena = new_unrhdr(1, INT_MAX, &dtrace_unr_mtx);
+ 
+-	/* Register callbacks for linker file load and unload events. */
+-	dtrace_kld_load_tag = EVENTHANDLER_REGISTER(kld_load,
+-	    dtrace_kld_load, NULL, EVENTHANDLER_PRI_ANY);
+-	dtrace_kld_unload_try_tag = EVENTHANDLER_REGISTER(kld_unload_try,
+-	    dtrace_kld_unload_try, NULL, EVENTHANDLER_PRI_ANY);
+-
+ 	/*
+ 	 * Initialise the mutexes without 'witness' because the dtrace
+ 	 * code is mostly written to wait for memory. To have the
+--- dtrace_unload.c
++++ dtrace_unload.c
+@@ -54,8 +54,6 @@
+ 	}
+ 
+ 	dtrace_provider = NULL;
+-	EVENTHANDLER_DEREGISTER(kld_load, dtrace_kld_load_tag);
+-	EVENTHANDLER_DEREGISTER(kld_unload_try, dtrace_kld_unload_try_tag);
+ 
+ 	if ((state = dtrace_anon_grab()) != NULL) {
+ 		/*
+@@ -103,6 +101,11 @@
+ 	mutex_exit(&dtrace_lock);
+ 	mutex_exit(&dtrace_provider_lock);
+ 
++	/* The observer and its queued work can acquire the engine locks. */
++	raven_dtrace_event_unwatch();
++	taskq_destroy(dtrace_taskq);
++	dtrace_taskq = NULL;
++
+ 	mutex_destroy(&dtrace_meta_lock);
+ 	mutex_destroy(&dtrace_provider_lock);
+ 	mutex_destroy(&dtrace_lock);
+@@ -110,8 +113,6 @@
+ 	mutex_destroy(&dtrace_errlock);
+ #endif
+ 
+-	taskq_destroy(dtrace_taskq);
+-
+ 	/* Reset our hook for exceptions. */
+ 	dtrace_invop_uninit();
+ 
