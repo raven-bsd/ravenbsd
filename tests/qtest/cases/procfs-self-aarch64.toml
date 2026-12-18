@@ -132,7 +132,7 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "rtop\n"
+send = "rtop; printf '\\nrtop-exit=%s\\n' \"$?\"\n"
 delay_ms = 100
 
 [[step]]
@@ -142,10 +142,6 @@ delay_ms = 3000
 [[step]]
 send = "q\n"
 delay_ms = 2000
-
-[[step]]
-send = "printf '\\nrtop-exit=%s\\n' \"$?\"\n"
-delay_ms = 1000
 
 [[step]]
 wait = '^rtop-exit=0$'
