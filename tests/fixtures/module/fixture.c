@@ -2,12 +2,31 @@
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
 #include "../../../crates/raven-module/include/raven_module.h"
+#include "atomic.h"
 #include "dtrace_xoroshiro128_plus.h"
 
 static volatile uint64_t initialized = 0x726176656e;
 static volatile uint64_t uninitialized;
 static const struct raven_module_api_v1 *kernel;
 static uint64_t *scratch;
+
+static int
+check_dtrace_atomics(void)
+{
+	uint32_t value = 42;
+	void *pointer = &value;
+
+	dtrace_membar_producer();
+	if (dtrace_cas32(&value, 42, 43) != 42 || value != 43 ||
+	    dtrace_cas32(&value, 42, 44) != 43 || value != 43)
+		return 0;
+	if (dtrace_casptr(&pointer, NULL, &pointer) != &value ||
+	    pointer != &value ||
+	    dtrace_casptr(&pointer, &value, &pointer) != &value)
+		return 0;
+	dtrace_membar_consumer();
+	return pointer == &pointer;
+}
 
 static int
 check_dtrace_rand(void)
@@ -50,6 +69,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 2;
 	if (!check_dtrace_rand())
 		return 9;
+	if (!check_dtrace_atomics())
+		return 10;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

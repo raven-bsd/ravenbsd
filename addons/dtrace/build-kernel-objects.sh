@@ -8,19 +8,20 @@ if [ "$#" -ne 2 ]; then
     exit 2
 fi
 
-case "$1" in
-    x86_64) cpu_flag=-mno-red-zone ;;
-    aarch64) cpu_flag=-mgeneral-regs-only ;;
-    *) echo "unsupported architecture: $1" >&2; exit 2 ;;
-esac
 target=$1-unknown-none
 out=$2
+case "$1" in
+    x86_64) set -- -mno-red-zone ;;
+    aarch64) set -- -mgeneral-regs-only -mno-outline-atomics ;;
+    *) echo "unsupported architecture: $1" >&2; exit 2 ;;
+esac
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+compat=$here/compat/kernel
 engine=$here/freebsd/sys/cddl/contrib/opensolaris/uts/common/dtrace
 mkdir -p "$out"
 
-# Build the DIF rand() backend for linking into a signed kernel module.
-"${CC:-clang}" --target="$target" "$cpu_flag" -std=c11 -O2 -ffreestanding -fPIE \
-    -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
-    -I"$here/compat/kernel" -c "$engine/dtrace_xoroshiro128_plus.c" \
-    -o "$out/dtrace_xoroshiro128_plus.o"
+for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c"; do
+    "${CC:-clang}" --target="$target" "$@" -std=c11 -O2 -ffreestanding -fPIE \
+        -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
+        -Werror=atomic-alignment -I"$compat" -c "$unit" -o "$out/$(basename "$unit" .c).o"
+done
