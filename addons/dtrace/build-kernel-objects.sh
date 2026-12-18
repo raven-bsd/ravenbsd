@@ -49,6 +49,7 @@ for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cde
     compile "$unit" "$@" -idirafter "$libc"
 done
 compile "$compat/registers.c" "$@" -I"$driver/$regisa" -idirafter "$libc"
+compile "$compat/user_stack.c" "$@" -I"$driver/$regisa" -idirafter "$libc"
 cp "$here/freebsd/stand/libsa/printf.c" "$staged/"
 patch -s --batch -F 0 -d "$staged" -p0 < "$compat/printf.patch"
 compile "$staged/printf.c" "$@" -D_KERNEL -I"$donor" -idirafter "$libc"

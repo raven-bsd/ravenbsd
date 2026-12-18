@@ -60,6 +60,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include "engine_lifecycle.h"
 #include "kernel_stack.h"
 #include "probe_usercopy.h"
+#include "user_stack.h"
 #include "preload.h"
 #include <sys/modctl.h>
 #include <sys/systm.h>
@@ -219,9 +220,9 @@ check_dif_registers(void)
 	const uint64_t out_of_range = UINT64_C(1) << 32;
 	int ok = raven_dtrace_dif_register(true, 0) == 0x100 &&
 	    raven_dtrace_dif_register(true, 1) == 0 &&
-	    raven_dtrace_dif_register(true, 29) == 0x129 &&
+	    raven_dtrace_dif_register(true, 29) == 0x400100 &&
 	    raven_dtrace_dif_register(false, 30) == 0x230 &&
-	    raven_dtrace_dif_register(true, 31) == 0x131 &&
+	    raven_dtrace_dif_register(true, 31) == 0x4000f0 &&
 	    raven_dtrace_dif_register(false, 32) == 0x232 &&
 	    cpu->cpuc_dtrace_flags == 0;
 #else
@@ -231,8 +232,8 @@ check_dif_registers(void)
 	    raven_dtrace_dif_register(true, 19 + 14) == 0x114 &&
 	    raven_dtrace_dif_register(true, 19 + 8) == 0 &&
 	    raven_dtrace_dif_register(false, 19) == 0x200 &&
-	    raven_dtrace_dif_register(true, 7) == 0x124 &&
-	    raven_dtrace_dif_register(true, 17) == 0x124 &&
+	    raven_dtrace_dif_register(true, 7) == 0x4000f0 &&
+	    raven_dtrace_dif_register(true, 17) == 0x4000f0 &&
 	    raven_dtrace_dif_register(false, 14) == 0x221 &&
 	    cpu->cpuc_dtrace_flags == 0;
 	/* Raven's frame does not save segment selectors other than CS and SS. */
@@ -681,6 +682,69 @@ check_probe_usercopy(void)
 	    copyin((void *)cow, &received, sizeof(received)) == 0 && received == value;
 }
 
+static int
+check_dif_user_stack(void)
+{
+	const uint64_t caller = 0x404080;
+	const uint64_t first[] = { 0x400120, 0x4040c0 };
+	const uint64_t second[] = { 0, 0x404100 };
+	if (copyout(&caller, (void *)0x4000f0, sizeof(caller)) != 0 ||
+	    copyout(first, (void *)0x400100, sizeof(first)) != 0 ||
+	    copyout(second, (void *)0x400120, sizeof(second)) != 0 ||
+	    raven_dtrace_cpu_init(kernel) != 0)
+		return 0;
+	uintptr_t cookie;
+	if (!raven_dtrace_probe_enter(false, &cookie)) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
+
+	cpu_core_t *cpu = &cpu_core[curcpu];
+	uint64_t pcs[7] = { 0, 0, 0, 0, 0, 0, UINT64_MAX };
+	uint64_t fps[6] = { 0, 0, 0, 0, 0, UINT64_MAX };
+	const uint64_t expected[] = { 0, 0x404040, 0x4040c0, 0x404100, 0, 0 };
+	dtrace_getupcstack(pcs, 6);
+	int ok = __builtin_memcmp(pcs, expected, sizeof(expected)) == 0 &&
+	    pcs[6] == UINT64_MAX && dtrace_getustackdepth() == 3;
+
+	cpu->cpuc_dtrace_flags = CPU_DTRACE_ENTRY;
+	dtrace_getufpstack(pcs, fps, 6);
+	const uint64_t entry_pcs[] = { 0, 0x404040, 0x404080, 0x4040c0, 0x404100, 0 };
+	const uint64_t entry_fps[] = { 0, 0x400100, 0x400120, 0, 0 };
+	ok = ok && __builtin_memcmp(pcs, entry_pcs, sizeof(entry_pcs)) == 0 &&
+	    __builtin_memcmp(fps, entry_fps, sizeof(entry_fps)) == 0 &&
+	    pcs[6] == UINT64_MAX && fps[5] == UINT64_MAX &&
+	    dtrace_getustackdepth() == 4 && cpu->cpuc_dtrace_flags == CPU_DTRACE_ENTRY;
+	raven_dtrace_probe_exit(cookie);
+
+	const uint64_t missing = 0x401000;
+	if (copyout(&missing, (void *)0x400100, sizeof(missing)) != 0 ||
+	    !raven_dtrace_probe_enter(false, &cookie)) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
+	cpu->cpuc_dtrace_flags = CPU_DTRACE_NOFAULT;
+	cpu->cpuc_dtrace_illval = 42;
+	dtrace_getupcstack(pcs, 6);
+	ok = ok && cpu->cpuc_dtrace_flags == CPU_DTRACE_NOFAULT &&
+	    cpu->cpuc_dtrace_illval == 42 && pcs[2] == 0x4040c0 && pcs[3] == 0;
+	raven_dtrace_probe_exit(cookie);
+
+	const uint64_t cycle = 0x400100;
+	if (copyout(&cycle, (void *)0x400100, sizeof(cycle)) != 0 ||
+	    !raven_dtrace_probe_enter(false, &cookie)) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
+	cpu->cpuc_dtrace_flags = 0;
+	dtrace_getupcstack(pcs, 6);
+	ok = ok && cpu->cpuc_dtrace_flags == CPU_DTRACE_BADSTACK &&
+	    cpu->cpuc_dtrace_illval == cycle && pcs[1] == 0x404040 && pcs[2] == 0;
+	raven_dtrace_probe_exit(cookie);
+	raven_dtrace_cpu_fini();
+	return ok;
+}
+
 static uint32_t
 last_cpu_slot(void)
 {
@@ -994,6 +1058,8 @@ raven_module_fini(void)
 		return error;
 	if (!check_probe_usercopy())
 		return 38;
+	if (!check_dif_user_stack())
+		return 39;
 	if (!check_dif_registers())
 		return 33;
 	if (!check_dif_kernel_stack())

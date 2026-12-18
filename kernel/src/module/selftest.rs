@@ -221,6 +221,20 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
 
 unsafe fn finish_with_registers(fini: ModuleFini) -> i32 {
     let mut user = register_fixture(0x100);
+    // Keep these frames in sync with check_dif_user_stack() in the signed fixture.
+    #[cfg(target_arch = "aarch64")]
+    {
+        user.x[29] = 0x400100;
+        user.x[30] = 0x404080;
+        user.sp = 0x4000f0;
+        user.elr = 0x404040;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        user.rbp = 0x400100;
+        user.rsp = 0x4000f0;
+        user.rip = 0x404040;
+    }
     let probe = register_fixture(0x200);
     let result = with_user_frame(&mut user, |return_frame| {
         *return_frame = probe;

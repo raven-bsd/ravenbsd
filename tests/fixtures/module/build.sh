@@ -38,7 +38,7 @@ sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
     "$out/usercopy.o" "$out/cpuvar.o" "$out/kmem.o" "$out/kmem-test.o" "$out/modctl.o" \
      "$out/cred.o" "$out/callout.o" "$out/diagnostic.o" "$out/printf.o" "$out/taskq.o" \
      "$out/eventhandler.o" "$out/preload.o" "$out/random.o" "$out/unr.o" \
-      "$out/registers.o" "$out/engine_lifecycle.o" "$out/kernel_stack.o"
+      "$out/registers.o" "$out/engine_lifecycle.o" "$out/kernel_stack.o" "$out/user_stack.o"
 
 # RFC 8032 test vector 1. This public seed has no production authority.
 python3 - "$out" <<'PY'
