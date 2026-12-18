@@ -1,0 +1,131 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the native credential snapshot for owner checks and effective IDs.
+Keep Solaris privilege grants inside the original Solaris policy branch.
+
+--- dtrace.c
++++ dtrace.c
+@@ -1503,13 +1503,16 @@
+ static int
+ dtrace_priv_proc_common_user(dtrace_state_t *state)
+ {
+-	cred_t *cr, *s_cr = state->dts_cred.dcr_cred;
++	cred_t *s_cr = state->dts_cred.dcr_cred;
+ 
+ 	/*
+ 	 * We should always have a non-NULL state cred here, since if cred
+ 	 * is null (anonymous tracing), we fast-path bypass this routine.
+ 	 */
+ 	ASSERT(s_cr != NULL);
++
++#ifdef illumos
++	cred_t *cr;
+ 
+ 	if ((cr = CRED()) != NULL &&
+ 	    s_cr->cr_uid == cr->cr_uid &&
+@@ -1521,6 +1524,9 @@
+ 		return (1);
+ 
+ 	return (0);
++#else
++	return (raven_dtrace_cred_owns(s_cr, CRED()));
++#endif
+ }
+ 
+ /*
+@@ -1556,6 +1562,7 @@
+ static int
+ dtrace_priv_proc_common_nocd(void)
+ {
++#ifdef illumos
+ 	proc_t *proc;
+ 
+ 	if ((proc = ttoproc(curthread)) != NULL &&
+@@ -1563,6 +1570,10 @@
+ 		return (1);
+ 
+ 	return (0);
++#else
++	/* FreeBSD uses SNOCD == 0; a Raven thread always owns a process. */
++	return (raven_dtrace_current_thread() != NULL);
++#endif
+ }
+ 
+ static int
+@@ -1697,21 +1708,8 @@
+ 	 * above will ensure that we're examining a user context.
+ 	 */
+ 	if (ecb->dte_cond & DTRACE_COND_OWNER) {
+-		cred_t *cr;
+-		cred_t *s_cr = state->dts_cred.dcr_cred;
+-		proc_t *proc;
+-
+-		ASSERT(s_cr != NULL);
+-
+-		if ((cr = CRED()) == NULL ||
+-		    s_cr->cr_uid != cr->cr_uid ||
+-		    s_cr->cr_uid != cr->cr_ruid ||
+-		    s_cr->cr_uid != cr->cr_suid ||
+-		    s_cr->cr_gid != cr->cr_gid ||
+-		    s_cr->cr_gid != cr->cr_rgid ||
+-		    s_cr->cr_gid != cr->cr_sgid ||
+-		    (proc = ttoproc(curthread)) == NULL ||
+-		    (proc->p_flag & SNOCD)) {
++		if (!dtrace_priv_proc_common_user(state) ||
++		    !dtrace_priv_proc_common_nocd()) {
+ 			if (mode & DTRACE_MODE_NOPRIV_DROP)
+ 				return (0);
+ 
+@@ -3350,6 +3348,17 @@
+ 		return (ids.tid);
+ 	}
+ }
++
++static uint64_t
++dtrace_effective_id(bool group)
++{
++	cred_t *cred = CRED();
++	if (cred == NULL) {
++		DTRACE_CPUFLAG_SET(CPU_DTRACE_DROP);
++		return (0);
++	}
++	return (group ? crgetgid(cred) : crgetuid(cred));
++}
+ #endif
+ 
+ /*
+@@ -3739,7 +3748,7 @@
+ 		 */
+ 		return ((uint64_t)curthread->t_procp->p_cred->cr_uid);
+ #else
+-		return ((uint64_t)curthread->td_ucred->cr_uid);
++		return (dtrace_effective_id(false));
+ #endif
+ 
+ 	case DIF_VAR_GID:
+@@ -3764,7 +3773,7 @@
+ 		 */
+ 		return ((uint64_t)curthread->t_procp->p_cred->cr_gid);
+ #else
+-		return ((uint64_t)curthread->td_ucred->cr_gid);
++		return (dtrace_effective_id(true));
+ #endif
+ 
+ 	case DIF_VAR_ERRNO: {
+@@ -14613,6 +14622,7 @@
+ 		state->dts_cred.dcr_cred = raven_dtrace_cred_clone(cr);
+ #endif
+ 
++#ifdef illumos
+ 		/*
+ 		 * CRA_PROC means "we have *some* privilege for dtrace" and
+ 		 * unlocks the use of variables like pid, zonename, etc.
+@@ -14721,6 +14731,7 @@
+ 				state->dts_cred.dcr_action |=
+ 				    DTRACE_CRA_PROC_DESTRUCTIVE_ALLZONE;
+ 		}
++#endif
+ 	}
+ 
+ 	return (state);

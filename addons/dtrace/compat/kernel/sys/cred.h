@@ -22,6 +22,7 @@ typedef struct ucred {
 int raven_dtrace_cred_init(const struct raven_module_api_v1 *);
 void raven_dtrace_cred_fini(void);
 bool raven_dtrace_cred_is_root(const cred_t *);
+bool raven_dtrace_cred_owns(const cred_t *consumer, const cred_t *target);
 
 /* A borrowed snapshot in the caller's block, or NULL if unavailable. */
 cred_t *raven_dtrace_cred_current(cred_t *);

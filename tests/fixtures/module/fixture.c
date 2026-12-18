@@ -650,6 +650,19 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	cred_t *cred = CRED();
 	if (!raven_dtrace_cred_is_root(cred) || raven_dtrace_cred_is_root(NULL))
 		return 18;
+	cred_t consumer = { .cr_uid = 101, .cr_gid = 202 };
+	cred_t owner = { .cr_uid = 101, .cr_ruid = 101, .cr_svuid = 101,
+	    .cr_gid = 202, .cr_rgid = 202, .cr_svgid = 202 };
+	if (!raven_dtrace_cred_owns(&consumer, &owner) ||
+	    raven_dtrace_cred_owns(&consumer, NULL))
+		return 32;
+	owner.cr_svuid = 0;
+	if (raven_dtrace_cred_owns(&consumer, &owner))
+		return 32;
+	owner.cr_svuid = 101;
+	owner.cr_rgid = 0;
+	if (raven_dtrace_cred_owns(&consumer, &owner))
+		return 32;
 	struct raven_module_thread_ids thread_ids;
 	struct raven_module_thread_ids repeated;
 	if (api->current_thread_ids(NULL) != EINVAL ||

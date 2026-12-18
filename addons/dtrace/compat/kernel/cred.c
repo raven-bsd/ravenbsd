@@ -34,6 +34,18 @@ raven_dtrace_cred_is_root(const cred_t *cred)
 	return cred != NULL && crgetuid(cred) == 0;
 }
 
+bool
+raven_dtrace_cred_owns(const cred_t *consumer, const cred_t *target)
+{
+	return consumer != NULL && target != NULL &&
+	    consumer->cr_uid == target->cr_uid &&
+	    consumer->cr_uid == target->cr_ruid &&
+	    consumer->cr_uid == target->cr_svuid &&
+	    consumer->cr_gid == target->cr_gid &&
+	    consumer->cr_gid == target->cr_rgid &&
+	    consumer->cr_gid == target->cr_svgid;
+}
+
 cred_t *
 raven_dtrace_cred_current(cred_t *out)
 {
