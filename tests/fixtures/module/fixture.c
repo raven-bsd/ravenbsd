@@ -10,6 +10,28 @@ static volatile uint64_t uninitialized;
 static const struct raven_module_api_v1 *kernel;
 static uint64_t *scratch;
 
+extern void *memcpy(void *, const void *, size_t);
+extern void *memmove(void *, const void *, size_t);
+extern void *memset(void *, int, size_t);
+extern int memcmp(const void *, const void *, size_t);
+
+static int
+check_freestanding_imports(void)
+{
+	const unsigned char input[] = { 'a', 'b', 'c', 'd' };
+	const unsigned char moved[] = { 'a', 'a', 'b', 'c' };
+	unsigned char bytes[sizeof(input)];
+
+	if (memset(bytes, 'x', sizeof(bytes)) != bytes ||
+	    bytes[0] != 'x' || bytes[3] != 'x' ||
+	    memcpy(bytes, input, sizeof(bytes)) != bytes ||
+	    memcmp(bytes, input, sizeof(bytes)) != 0)
+		return 0;
+	return memmove(bytes + 1, bytes, sizeof(bytes) - 1) == bytes + 1 &&
+	    memcmp(bytes, moved, sizeof(bytes)) == 0 &&
+	    memcmp(bytes, input, sizeof(bytes)) < 0;
+}
+
 static int
 check_dtrace_atomics(void)
 {
@@ -71,6 +93,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 9;
 	if (!check_dtrace_atomics())
 		return 10;
+	if (!check_freestanding_imports())
+		return 11;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

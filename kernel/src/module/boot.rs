@@ -4,7 +4,7 @@
 //! Authentication, reservation and lifecycle of the opt-in boot module.
 
 use alloc::alloc::{Layout as AllocLayout, alloc_zeroed, dealloc};
-use core::ffi::c_void;
+use core::ffi::{c_int, c_void};
 
 use raven_bootinfo::{MemoryKind, PhysRange};
 use raven_elf::Machine;
@@ -35,6 +35,26 @@ static API: ModuleApiV1 = ModuleApiV1 {
     release,
     monotonic_ns,
 };
+
+unsafe extern "C" {
+    fn memcpy(destination: *mut c_void, source: *const c_void, size: usize) -> *mut c_void;
+    fn memmove(destination: *mut c_void, source: *const c_void, size: usize) -> *mut c_void;
+    fn memset(destination: *mut c_void, value: c_int, size: usize) -> *mut c_void;
+    fn memcmp(left: *const c_void, right: *const c_void, size: usize) -> c_int;
+}
+
+fn resolve_runtime_symbol_v1(symbol: &str) -> Option<u64> {
+    // Clang can emit these calls even in freestanding code. No other kernel
+    // symbols are visible to modules; use the versioned callbacks for OS services.
+    let address = match symbol {
+        "memcpy" => memcpy as *const (),
+        "memmove" => memmove as *const (),
+        "memset" => memset as *const (),
+        "memcmp" => memcmp as *const (),
+        _ => return None,
+    };
+    Some(address as u64)
+}
 
 extern "C" fn monotonic_ns() -> u64 {
     crate::time::now_ns()
@@ -286,7 +306,9 @@ impl BootModule {
                     text: mapping(text),
                 }
             };
-            image.link(mappings, |_| None).map_err(Error::Link)?;
+            image
+                .link(mappings, resolve_runtime_symbol_v1)
+                .map_err(Error::Link)?;
         }
 
         #[cfg(target_arch = "aarch64")]

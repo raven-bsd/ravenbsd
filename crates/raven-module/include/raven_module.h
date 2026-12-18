@@ -9,6 +9,9 @@
 
 #define RAVEN_MODULE_ABI_V1 1
 
+/* ABI v1 also resolves the usual C memcpy, memmove, memset, and memcmp
+ * symbols for freestanding compiler-generated calls. */
+
 struct raven_module_api_v1 {
 	uint32_t version;
 	uint32_t size;
