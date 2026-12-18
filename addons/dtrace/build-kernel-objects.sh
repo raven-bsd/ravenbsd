@@ -26,6 +26,8 @@ driver=$donor/cddl/dev/dtrace
 libc=$here/../../libc/ravenlibc/include
 module=$here/../../crates/raven-module/include
 mkdir -p "$out"
+staged=$(mktemp -d "$out/.dtrace-kernel.XXXXXXXX")
+trap 'rm -rf -- "$staged"' EXIT
 
 compile() {
     unit=$1
@@ -39,13 +41,14 @@ compile() {
 
 for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c" \
     "$compat/usercopy.c" "$compat/cpuvar.c" "$compat/kmem.c" "$compat/modctl.c" \
-    "$compat/cred.c" "$compat/callout.c"; do
+    "$compat/cred.c" "$compat/callout.c" "$compat/diagnostic.c"; do
     compile "$unit" "$@" -idirafter "$libc"
 done
+cp "$here/freebsd/stand/libsa/printf.c" "$staged/"
+patch -s --batch -F 0 -d "$staged" -p0 < "$compat/printf.patch"
+compile "$staged/printf.c" "$@" -idirafter "$libc"
 
 if [ -n "$sysroot" ]; then
-    staged=$(mktemp -d "$out/.dtrace-kernel.XXXXXXXX")
-    trap 'rm -rf -- "$staged"' EXIT
     cp "$engine/dtrace.c" "$driver/dtrace_ioctl.c" "$driver/dtrace_load.c" \
         "$driver/dtrace_unload.c" "$staged/"
     mkdir "$staged/sys"

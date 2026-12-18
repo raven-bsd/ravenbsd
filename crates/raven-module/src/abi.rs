@@ -84,6 +84,8 @@ pub struct ModuleApiV1 {
     ) -> c_int,
     /// Cancel and quiesce a callout, rejecting resets until it is initialized again.
     pub callout_drain: unsafe extern "C" fn(callout: *mut c_void),
+    /// Publish at most 256 bytes. Levels 1 and 2 log info and warnings; 3 panics.
+    pub diagnostic: unsafe extern "C" fn(level: u32, body: *const u8, len: usize),
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

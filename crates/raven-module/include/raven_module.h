@@ -22,6 +22,12 @@ struct raven_module_callout {
 
 typedef void raven_module_callout_fn(void *);
 
+enum raven_module_diagnostic_level {
+	RAVEN_MODULE_LOG_INFO = 1,
+	RAVEN_MODULE_LOG_WARNING = 2,
+	RAVEN_MODULE_LOG_PANIC = 3,
+};
+
 struct raven_module_credentials {
 	uint32_t uid, euid, suid;
 	uint32_t gid, egid, sgid;
@@ -77,6 +83,9 @@ struct raven_module_api_v1 {
 	/* Cancel pending work and wait for an in-flight callback. No further
 	 * resets are accepted until the owner initializes the storage again. */
 	void (*callout_drain)(struct raven_module_callout *);
+	/* Publish up to 256 readable bytes from a module buffer. The panic
+	 * level enters the kernel panic handler and does not return. */
+	void (*diagnostic)(uint32_t level, const char *body, size_t length);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

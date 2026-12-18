@@ -29,6 +29,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/_mutex.h>
 #include <sys/atomic.h>
 #include <sys/callout.h>
+#include <sys/cmn_err.h>
 #include <sys/cpuvar.h>
 #include <sys/cred.h>
 #include <sys/modctl.h>
@@ -301,6 +302,18 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 16;
 	if (!check_dtrace_modctl())
 		return 17;
+	char formatted[12];
+	if (snprintf(formatted, sizeof (formatted), "%s %zu", "Raven", (size_t)42) != 8 ||
+	    __builtin_memcmp(formatted, "Raven 42", 9) != 0 ||
+	    snprintf(formatted, 5, "%jd", (intmax_t)INT64_MIN) != 20 ||
+	    __builtin_memcmp(formatted, "-922", 5) != 0 ||
+	    snprintf(NULL, 0, "%08x", 31U) != 8)
+		return 20;
+	old.size = offsetof(struct raven_module_api_v1, diagnostic);
+	if (raven_dtrace_diagnostic_bind(&old) != ENOTSUP ||
+	    raven_dtrace_diagnostic_bind(api) != 0)
+		return 20;
+	cmn_err(CE_WARN, "dtrace fixture: %s %zu", "Raven", (size_t)42);
 	old.size = offsetof(struct raven_module_api_v1, current_credentials);
 	if (CRED() != NULL || raven_dtrace_cred_init(&old) != ENOTSUP ||
 	    raven_dtrace_cred_init(api) != 0)

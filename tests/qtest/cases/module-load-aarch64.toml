@@ -13,6 +13,9 @@ initfs = "build/fixtures/module/aarch64/initfs.img"
 loader_kernel = "build/fixtures/module/aarch64/target/aarch64-unknown-none-softfloat/debug/raven-kernel"
 
 [[expect]]
+regex = 'dtrace fixture(?:: | +)Raven 42$'
+
+[[expect]]
 regex = '\bmodule(?:: | +)fixture init ok$'
 
 [[expect]]

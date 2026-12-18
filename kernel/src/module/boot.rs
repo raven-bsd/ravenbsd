@@ -56,7 +56,27 @@ static API: ModuleApiV1 = ModuleApiV1 {
     callout_init: callout::init,
     callout_reset: callout::reset,
     callout_drain: callout::drain,
+    diagnostic,
 };
+
+unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
+    use crate::cmdline::LogLevel;
+
+    if len > 256 || body.is_null() {
+        return;
+    }
+    // SAFETY: the module supplies a readable byte buffer for the duration of this call.
+    let message = unsafe { core::slice::from_raw_parts(body, len) };
+    match level {
+        1 => crate::log::diagnostic_bytes(LogLevel::Info, message),
+        2 => crate::log::diagnostic_bytes(LogLevel::Warn, message),
+        3 => panic!(
+            "module: {}",
+            core::str::from_utf8(message).unwrap_or("non-UTF-8 panic message")
+        ),
+        _ => {}
+    }
+}
 
 pub(super) unsafe extern "C" fn current_credentials(out: *mut ModuleCredentials) -> c_int {
     let Some(result) = crate::sched::with_current_thread(|thread| -> Result<_, Errno> {

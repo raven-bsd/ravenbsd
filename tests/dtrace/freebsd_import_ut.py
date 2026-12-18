@@ -26,6 +26,7 @@ KERNEL_BLOBS = {
 }
 
 KERNEL_GLUE_BLOBS = {
+    "stand/libsa/printf.c": ("053b54d31effca73e824da43ed3748454ebe80ad", "BSD-3-Clause"),
     "sys/cddl/compat/opensolaris/sys/cpuvar_defs.h": ("1bcc721b7c15cc81af4868c010d7e77278e817cd", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_anon.c": ("8c525f528ed9531f86872525e951830d92571531", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_cddl.h": ("c151c8cf96606625495eea93a8cb01a22fbf448e", "CDDL-1.0"),
