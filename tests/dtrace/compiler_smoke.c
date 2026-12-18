@@ -169,6 +169,91 @@ live_record(const dtrace_probedata_t *probe, const dtrace_recdesc_t *record, voi
 	return DTRACE_CONSUME_NEXT;
 }
 
+static long
+native_call(unsigned long number, unsigned long first, unsigned long sixth)
+{
+#if defined(__aarch64__)
+	register unsigned long result __asm__("x0") = first;
+	register unsigned long arg1 __asm__("x1") = 0;
+	register unsigned long arg5 __asm__("x5") = sixth;
+	register unsigned long call __asm__("x8") = number;
+	__asm__ volatile("svc #0" : "+r"(result) :
+	    "r"(call), "r"(arg1), "r"(arg5) : "memory");
+#else
+	register unsigned long result __asm__("rax") = number;
+	register unsigned long arg5 __asm__("r9") = sixth;
+	__asm__ volatile("syscall" : "+a"(result) :
+	    "D"(first), "S"(0UL), "r"(arg5) : "rcx", "r11", "memory");
+#endif
+	return (long)result;
+}
+
+static int
+syscall_record(const dtrace_probedata_t *probe, const dtrace_recdesc_t *record, void *count)
+{
+	if (record != NULL && record->dtrd_size == sizeof(uint64_t)) {
+		uint64_t actual;
+		memcpy(&actual, probe->dtpda_data, sizeof(actual));
+		if (actual >= 1 && actual <= 5)
+			++((unsigned int *)count)[actual - 1];
+	}
+	return DTRACE_CONSUME_NEXT;
+}
+
+static int
+check_live_syscalls(void)
+{
+	/* Native Raven numbers: YIELD=2, CLOCK_GET=4. 0x7fff is unassigned. */
+	static const char clauses[] =
+	    "syscall:raven:yield:entry "
+	    "/arg0 == 73 && arg5 == 91 && args[5] == 91 && arg6 == 2/ "
+	    "{ trace((uint64_t)1); }\n"
+	    "syscall:raven:yield:return "
+	    "/(int64_t)arg0 == 0 && arg1 == 0 && arg2 == 2 && errno == 0/ "
+	    "{ trace((uint64_t)2); }\n"
+	    "syscall:raven:clock_get:return "
+	    "/(int64_t)arg0 == -22 && arg1 == 22 && arg2 == 4 && errno == 22/ "
+	    "{ trace((uint64_t)3); }\n"
+	    "syscall:raven:raw:return "
+	    "/arg2 == 0x7fff && (int64_t)arg0 == -78 && arg1 == 78/ "
+	    "{ trace((uint64_t)4); }\n"
+	    "syscall:raven:raw:entry /arg6 == 0x210/ { trace((uint64_t)5); }\n";
+	int error = 0;
+	dtrace_hdl_t *handle = dtrace_open(DTRACE_VERSION, 0, &error);
+	if (handle == NULL) {
+		report("dtrace-syscall: open failed\n");
+		return 0;
+	}
+	dtrace_prog_t *program = dtrace_program_strcompile(handle, clauses,
+	    DTRACE_PROBESPEC_NAME, DTRACE_C_NOLIBS, 0, NULL);
+	dtrace_proginfo_t info;
+	unsigned int records[5] = { 0 };
+	int ok = program != NULL &&
+	    dtrace_setopt(handle, "bufsize", "64k") == 0 &&
+	    dtrace_program_exec(handle, program, &info) == 0 &&
+	    info.dpi_matches == 5 &&
+	    dtrace_go(handle) == 0 &&
+	    native_call(2, 73, 91) == 0 &&
+	    native_call(4, UINT32_MAX, 0) == -EINVAL &&
+	    native_call(0x7fff, 0, 0) == -ENOSYS &&
+	    dtrace_stop(handle) == 0 &&
+	    dtrace_consume(handle, stdout, NULL, syscall_record, records) == 0 &&
+	    records[0] == 1 && records[1] == 1 && records[2] == 1 && records[3] == 1 &&
+	    records[4] == 0;
+	if (!ok) {
+		char detail[120];
+		snprintf(detail, sizeof(detail), "dtrace-syscall: records=%u,%u,%u,%u; control=%u: ",
+		    records[0], records[1], records[2], records[3], records[4]);
+		report(detail);
+		report(dtrace_errmsg(handle, dtrace_errno(handle)));
+		report("\n");
+	}
+	dtrace_close(handle);
+	if (ok)
+		report("dtrace-syscall: matched sixth argument, success, EINVAL and ENOSYS; no control records\n");
+	return ok;
+}
+
 static int
 check_live_engine(void)
 {
@@ -291,7 +376,7 @@ main(void)
 		return 1;
 	report("dtrace-compiler: original CLI compiled the clause\n");
 #ifdef RAVEN_DTRACE_LIVE_SMOKE
-	if (!check_live_engine())
+	if (!check_live_engine() || !check_live_syscalls())
 		return 1;
 #endif
 	return 0;

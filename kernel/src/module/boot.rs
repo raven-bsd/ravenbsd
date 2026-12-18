@@ -95,6 +95,8 @@ static API: ModuleApiV1 = ModuleApiV1 {
     kernel_range: super::kernel_memory::range,
     kernel_read: super::kernel_memory::read,
     dtrace_device: super::dtrace_device::publish,
+    syscall_name: super::syscall_probes::name,
+    syscall_hook: super::syscall_probes::hook,
 };
 
 unsafe extern "C" fn current_process_identity(out: *mut ModuleProcessIdentity) -> c_int {
@@ -701,6 +703,7 @@ impl BootModule {
     }
 
     fn release(&self, mapped: bool) {
+        super::syscall_probes::clear();
         process_hooks::clear();
         events::clear_boot();
         paging::with_kernel_mapper(|mapper| {

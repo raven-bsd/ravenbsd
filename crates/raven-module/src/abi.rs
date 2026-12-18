@@ -234,7 +234,38 @@ pub struct ModuleApiV1 {
         Option<ModuleDtraceIoctl>,
         Option<ModuleDtraceClose>,
     ) -> c_int,
+    /// Enumerate named native syscall table entries.
+    pub syscall_name: unsafe extern "C" fn(index: usize, out: *mut ModuleSyscallName) -> c_int,
+    /// Publish or clear one phase of the synchronous syscall provider.
+    pub syscall_hook: extern "C" fn(returning: bool, probe: Option<ModuleSyscallProbe>),
 }
+
+/// One named native syscall, with an immutable kernel string bounded by length.
+#[repr(C)]
+pub struct ModuleSyscallName {
+    /// Raven ABI syscall number.
+    pub number: u64,
+    /// Pointer to the name used by the native syscall table.
+    pub name: *const u8,
+    /// Bytes in the name.
+    pub length: usize,
+}
+
+/// One synchronous native syscall event; all values are scalar snapshots.
+#[repr(C)]
+pub struct ModuleSyscallEvent {
+    /// Raven ABI syscall number.
+    pub number: u64,
+    /// Raw argument slots in native ABI order.
+    pub arguments: [u64; 6],
+    /// Native signed return word; zero on entry.
+    pub result: i64,
+    /// Positive errno on a failed return, zero otherwise.
+    pub error: u32,
+}
+
+/// Nonblocking per-phase syscall callback, with a borrowed event.
+pub type ModuleSyscallProbe = unsafe extern "C" fn(*const ModuleSyscallEvent);
 
 /// Create a module-owned open description.
 pub type ModuleDtraceOpen = unsafe extern "C" fn(u32, *mut *mut c_void) -> c_int;

@@ -56,9 +56,33 @@ use crate::process;
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     crate::sched::s920_note_syscall();
     let start = crate::time::now_ns();
-    let result = dispatch_inner(frame);
+    // Route Linux before inspecting native syscall numbers or firing C probes.
+    let linux = crate::sched::with_current_thread(|thread| {
+        thread.process.personality.lock().personality == Personality::Linux
+    })
+    .unwrap_or(false);
+    let linux_caller = if linux { process::current() } else { None };
     #[cfg(feature = "boot-modules")]
-    crate::module::record_syscall_result(&result);
+    let trace_native = linux_caller.is_none() && !dtrace::is_control(frame.rax as usize);
+    #[cfg(feature = "boot-modules")]
+    if trace_native {
+        crate::module::syscall_probes::entry(frame);
+    }
+    let result = if let Some(caller) = linux_caller {
+        match linux::trap(&caller, frame) {
+            Ok(value) => Ok(value as usize),
+            Err(error) => process::exit_process(error.to_ret() as i32),
+        }
+    } else {
+        dispatch_native(frame)
+    };
+    #[cfg(feature = "boot-modules")]
+    {
+        crate::module::record_syscall_result(&result);
+        if trace_native {
+            crate::module::syscall_probes::returned(frame, &result);
+        }
+    }
     // S57/K660: the return probe observes the same result the caller receives. A call that never
     // returns (process or thread exit) never reaches this point and has no return record.
     dtrace::syscall_return_probe(frame, &result);
@@ -96,25 +120,8 @@ pub struct SyscallFrame {
     pub r9: u64,
 }
 
-/// Dispatch one syscall frame and return its raw result.
-fn dispatch_inner(frame: &SyscallFrame) -> Result<usize, Errno> {
-    // S41: a Linux-personality process never enters the native table. Route the
-    // raw number to the process handler before interpreting any native meaning;
-    // in particular Linux `write` (1) must not reach native `EXIT`.
-    //
-    // The native fast path only needs the personality bit, so it reads it through the per-CPU
-    // current-thread shortcut. The owning process reference is resolved inside the Linux branch,
-    // where the handler may block and the temporary reference is dropped by the normal unwind.
-    let linux = crate::sched::with_current_thread(|thread| {
-        thread.process.personality.lock().personality == Personality::Linux
-    })
-    .unwrap_or(false);
-    if linux && let Some(caller) = process::current() {
-        return match linux::trap(&caller, frame) {
-            Ok(value) => Ok(value as usize),
-            Err(error) => process::exit_process(error.to_ret() as i32),
-        };
-    }
+/// Dispatch a Raven ABI syscall after personality routing.
+fn dispatch_native(frame: &SyscallFrame) -> Result<usize, Errno> {
     let number = usize::try_from(frame.rax).unwrap_or(usize::MAX);
     if number == raven_abi::syscall::DTRACE_ENGINE_CONTROL {
         #[cfg(feature = "boot-modules")]

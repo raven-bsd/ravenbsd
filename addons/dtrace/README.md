@@ -35,6 +35,20 @@ point `DTRACE_LIBC_SO` at the matching Raven libc shared object. The CLI
 supports the C engine's built-in probes. Process and runtime-linker debugging,
 kernel symbol discovery, and fasttrap are not available yet.
 
+The native `syscall:raven:<name>:entry` and `:return` probes use the
+lowercase names in Raven's `Syscall` table. Calls outside that table appear
+as `syscall:raven:raw:entry` and `:return`. Entry exposes the six native
+argument words (`arg0` through `arg5`) and the syscall number (`arg6`).
+Return exposes the signed native result (`arg0`), positive errno or zero
+(`arg1`), and the syscall number (`arg2`). These are scalar ABI words, so
+unused entry slots have no defined meaning. Trace-control calls and Linux
+personality calls are excluded. Handlers that never return to the dispatcher
+emit only entry.
+
+```sh
+/bin/dtrace-c -n 'syscall:raven:read:return { trace((int64_t)arg0); }'
+```
+
 ## Pi 4 installation
 
 Build the kernel objects with `build-kernel-objects.sh`, link them with

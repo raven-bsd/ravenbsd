@@ -73,6 +73,21 @@ struct raven_module_process_identity {
 	uint64_t pid;
 };
 
+struct raven_module_syscall_name {
+	uint64_t number;
+	const char *name;
+	size_t length;
+};
+
+struct raven_module_syscall_event {
+	uint64_t number;
+	uint64_t arguments[6];
+	int64_t result;
+	uint32_t error;
+};
+
+typedef void raven_module_syscall_probe_fn(const struct raven_module_syscall_event *);
+
 struct raven_module_api_v1 {
 	uint32_t version;
 	uint32_t size;
@@ -223,6 +238,14 @@ struct raven_module_api_v1 {
 	 * unpublish returns EBUSY while requests or open descriptions remain. */
 	int (*dtrace_device)(int (*open)(uint32_t, void **),
 	    int (*ioctl)(void *, uint32_t, void *, size_t), void (*close)(void *));
+	/* Enumerate the named native syscall table; ENOENT ends the walk.
+	 * The returned name is immutable and bounded by length. */
+	int (*syscall_name)(size_t index, struct raven_module_syscall_name *);
+	/* Publish an entry or return hook, or clear that hook with NULL.
+	 * The synchronous callback borrows the event until it returns, runs
+	 * with interrupts masked, and must not sleep. After clearing, use a
+	 * CPU rendezvous before freeing any storage visible to the callback. */
+	void (*syscall_hook)(bool returning, raven_module_syscall_probe_fn *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

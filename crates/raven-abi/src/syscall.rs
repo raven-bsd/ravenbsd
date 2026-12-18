@@ -27,6 +27,13 @@ macro_rules! syscalls {
             /// All defined syscalls, in declaration order.
             pub const ALL: &'static [Syscall] = &[$(Syscall::$name,)*];
 
+            /// Identifier used by the native syscall table.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$name => stringify!($name),)*
+                }
+            }
+
             /// Convert a raw number from user space.
             pub const fn from_usize(n: usize) -> Option<Syscall> {
                 match n {

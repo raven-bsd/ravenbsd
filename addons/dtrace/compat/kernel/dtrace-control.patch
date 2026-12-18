@@ -6,22 +6,29 @@ teardown, and restore it if the original engine refuses to unload.
 
 --- dtrace.c
 +++ dtrace.c
-@@ -18324,6 +18324,7 @@
+@@ -18324,6 +18324,8 @@
  dtrace_cacheid_t dtrace_predcache_id = DTRACE_CACHEIDNONE;
  
  #include "engine_lifecycle.h"
 +#include "dtrace_control.h"
++#include "syscall_provider.h"
  
  static void
  raven_dtrace_process_change(const void *process, const void *child)
-@@ -18354,20 +18355,40 @@
+@@ -18354,20 +18356,53 @@
  		VERIFY(dtrace_unload() == 0);
  		return (error);
  	}
 -	dtrace_anon_init(NULL);
++	error = raven_dtrace_syscalls_attach();
++	if (error != 0) {
++		VERIFY(dtrace_unload() == 0);
++		return (error);
++	}
  	raven_cdev_enable(&dtrace_devices);
 +	error = raven_dtrace_control_publish();
 +	if (error != 0) {
++		VERIFY(raven_dtrace_syscalls_detach() == 0);
 +		VERIFY(dtrace_unload() == 0);
 +		return (error);
 +	}
@@ -35,7 +42,12 @@ teardown, and restore it if the original engine refuses to unload.
 +	int error = raven_dtrace_control_unpublish();
 +	if (error != 0)
 +		return (error);
-+	error = dtrace_unload();
++	error = raven_dtrace_syscalls_detach();
++	if (error == 0) {
++		error = dtrace_unload();
++		if (error != 0)
++			VERIFY(raven_dtrace_syscalls_attach() == 0);
++	}
 +	if (error != 0)
 +		VERIFY(raven_dtrace_control_publish() == 0);
 +	return (error);
@@ -45,6 +57,8 @@ teardown, and restore it if the original engine refuses to unload.
  raven_module_init(const struct raven_module_api_v1 *api)
  {
 +	int error = raven_dtrace_control_bind(api);
++	if (error == 0)
++		error = raven_dtrace_syscalls_bind(api);
 +	if (error != 0)
 +		return (error);
  	return (raven_dtrace_activate(api, raven_dtrace_engine_start));

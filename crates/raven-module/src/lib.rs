@@ -21,8 +21,8 @@ mod trust;
 pub use abi::{
     ABI_V1, ModuleApiV1, ModuleBootFile, ModuleCalloutFn, ModuleCpuFn, ModuleCredentials,
     ModuleDtraceClose, ModuleDtraceIoctl, ModuleDtraceOpen, ModuleFini, ModuleIdentity, ModuleInit,
-    ModuleLoadedFn, ModuleProcessChangeFn, ModuleProcessIdentity, ModuleTaskFn, ModuleThreadIds,
-    ModuleUnloadTryFn,
+    ModuleLoadedFn, ModuleProcessChangeFn, ModuleProcessIdentity, ModuleSyscallEvent,
+    ModuleSyscallName, ModuleSyscallProbe, ModuleTaskFn, ModuleThreadIds, ModuleUnloadTryFn,
 };
 pub use entry::{EntryError, EntryPoints};
 pub use link::{LinkError, Mapping, Mappings};
