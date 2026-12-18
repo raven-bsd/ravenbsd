@@ -9697,6 +9697,39 @@ modified = true
 notes = "Matching upstream DTrace internal engine definitions. Only a SPDX annotation was added; the original notices and CDDL licence are retained."
 
 [[import]]
+path = "addons/dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/common/sys/ctf_api.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/contrib/opensolaris/uts/common/sys/ctf_api.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Matching CTF API used by the engine and libdtrace. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/cddl/dev/dtrace"
+upstream = "freebsd"
+upstream_path = "sys/cddl/dev/dtrace/{aarch64,amd64,x86,dtrace_anon.c,dtrace_cddl.h,dtrace_ioctl.c,dtrace_load.c,dtrace_modevent.c,dtrace_sysctl.c,dtrace_unload.c,dtrace_vtime.c}"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Pinned FreeBSD architecture and kernel interface code for the DTrace engine. Only SPDX annotations were added, and all original notices and the CDDL licence are retained."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/sys/dtrace_bsd.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/dtrace_bsd.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "FreeBSD kernel declarations used by the DTrace engine and its architecture code; original copyright and complete BSD notice retained."
+
+[[import]]
 path = "addons/dtrace/freebsd/cddl/contrib/opensolaris/lib/libdtrace"
 upstream = "freebsd"
 upstream_path = "cddl/contrib/opensolaris/lib/libdtrace/{common,aarch64,i386}"

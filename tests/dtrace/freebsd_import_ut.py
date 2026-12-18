@@ -13,6 +13,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2] / "addons" / "dtrace" / "freebsd"
 KERNEL = "sys/cddl/contrib/opensolaris/uts/common"
 ENGINE = KERNEL + "/dtrace"
+FREEBSD_KERNEL = "sys/cddl/dev/dtrace"
 USERLAND = "cddl/contrib/opensolaris"
 
 KERNEL_BLOBS = {
@@ -22,6 +23,25 @@ KERNEL_BLOBS = {
     f"{KERNEL}/sys/dtrace.h": ("c322071c6193f385e9704a47d266eebd5cd05c25", "CDDL-1.0"),
     f"{KERNEL}/sys/dtrace_impl.h": ("88d3d88ddfcb7a220baf2c7825928d7dbcd57638", "CDDL-1.0"),
     f"{USERLAND}/OPENSOLARIS.LICENSE": ("da23621dc843ef762a04d3e9937be4ef485adc9d", None),
+}
+
+KERNEL_GLUE_BLOBS = {
+    f"{FREEBSD_KERNEL}/dtrace_anon.c": ("8c525f528ed9531f86872525e951830d92571531", "CDDL-1.0"),
+    f"{FREEBSD_KERNEL}/dtrace_cddl.h": ("c151c8cf96606625495eea93a8cb01a22fbf448e", "CDDL-1.0"),
+    f"{FREEBSD_KERNEL}/dtrace_ioctl.c": ("01d51197fde89eb2f4c84888c8f46da0f7ab4b26", "CDDL-1.0"),
+    f"{FREEBSD_KERNEL}/dtrace_load.c": ("115e6d0a8ed7ba376b3e577c033a3350c625ae5d", "CDDL-1.0"),
+    f"{FREEBSD_KERNEL}/dtrace_modevent.c": ("aeb237be31a0ab42e437eee0001403ff6d0564d7", "CDDL-1.0"),
+    f"{FREEBSD_KERNEL}/dtrace_sysctl.c": ("d617fbd93973227d852417da1232de1407fa7636", "CDDL-1.0"),
+    f"{FREEBSD_KERNEL}/dtrace_unload.c": ("48261787f3744896f54e4e4dbf8ee4dd0319e92c", "CDDL-1.0"),
+    f"{FREEBSD_KERNEL}/dtrace_vtime.c": ("c766ba910691bf09a70fefd0e0f7a9c21341e476", "CDDL-1.0"),
+    f"{KERNEL}/sys/ctf_api.h": ("6b7ab01b69296b0179ab5a91801c29b1344b9fe3", "CDDL-1.0"),
+    "sys/sys/dtrace_bsd.h": ("4d5f9d827728166fc56ca08de00cb5a59fad27f9", None),
+}
+
+KERNEL_ISA_TREES = {
+    f"{FREEBSD_KERNEL}/aarch64": "35ae6e8aff81115b3f0d345cab6728a3e1bc0140",
+    f"{FREEBSD_KERNEL}/amd64": "64c333f860ba8753f03af5ba4660e74e40572b43",
+    f"{FREEBSD_KERNEL}/x86": "1bca1c3c9dd6032f6de7c3cfddbfb61ab161f114",
 }
 
 LIBRARY_TREES = {
@@ -68,17 +88,29 @@ class FreeBsdImportTest(unittest.TestCase):
                 source = self.upstream_bytes(ROOT / path, license_id)
                 self.assertEqual(git_id("blob", source).hexdigest(), expected)
 
-    def test_libdtrace_matches_the_pinned_freebsd_trees(self):
-        for path, expected in LIBRARY_TREES.items():
+    def check_trees(self, trees, already_annotated=()):
+        for path, expected in trees.items():
             with self.subTest(path=path):
                 tree = bytearray()
                 for entry in sorted((ROOT / path).iterdir()):
                     self.assertTrue(entry.is_file() and not entry.is_symlink(), entry)
-                    license_id = None if entry.name == "dt_oformat.h" else "CDDL-1.0"
+                    license_id = None if entry.name in already_annotated else "CDDL-1.0"
                     blob = git_id("blob", self.upstream_bytes(entry, license_id))
                     mode = "100755" if entry.stat().st_mode & stat.S_IXUSR else "100644"
                     tree += f"{mode} {entry.name}\0".encode() + blob.digest()
                 self.assertEqual(git_id("tree", tree).hexdigest(), expected)
+
+    def test_kernel_glue_matches_the_pinned_freebsd_blobs(self):
+        for path, (expected, license_id) in KERNEL_GLUE_BLOBS.items():
+            with self.subTest(path=path):
+                source = self.upstream_bytes(ROOT / path, license_id)
+                self.assertEqual(git_id("blob", source).hexdigest(), expected)
+
+    def test_kernel_isa_matches_the_pinned_freebsd_trees(self):
+        self.check_trees(KERNEL_ISA_TREES)
+
+    def test_libdtrace_matches_the_pinned_freebsd_trees(self):
+        self.check_trees(LIBRARY_TREES, already_annotated=("dt_oformat.h",))
 
     def test_dtrace_cli_matches_the_pinned_freebsd_blobs(self):
         for path, expected in CLI_BLOBS.items():
