@@ -6,12 +6,14 @@
 
 import hashlib
 import pathlib
+import stat
 import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2] / "addons" / "dtrace" / "freebsd"
 KERNEL = "sys/cddl/contrib/opensolaris/uts/common"
 ENGINE = KERNEL + "/dtrace"
+USERLAND = "cddl/contrib/opensolaris"
 
 KERNEL_BLOBS = {
     f"{ENGINE}/dtrace.c": ("11d499953c853bb0daf0d83d9b5eba88ce1a2c23", "CDDL-1.0"),
@@ -19,22 +21,70 @@ KERNEL_BLOBS = {
     f"{ENGINE}/dtrace_xoroshiro128_plus.h": ("73b17226428fcb2952141bbf03f87523a5088c88", "BSD-2-Clause"),
     f"{KERNEL}/sys/dtrace.h": ("c322071c6193f385e9704a47d266eebd5cd05c25", "CDDL-1.0"),
     f"{KERNEL}/sys/dtrace_impl.h": ("88d3d88ddfcb7a220baf2c7825928d7dbcd57638", "CDDL-1.0"),
-    "cddl/contrib/opensolaris/OPENSOLARIS.LICENSE": ("da23621dc843ef762a04d3e9937be4ef485adc9d", None),
+    f"{USERLAND}/OPENSOLARIS.LICENSE": ("da23621dc843ef762a04d3e9937be4ef485adc9d", None),
+}
+
+LIBRARY_TREES = {
+    f"{USERLAND}/lib/libdtrace/aarch64": "7d07d84fd807c42c3e2a635bd4eaeeb06ed6902e",
+    f"{USERLAND}/lib/libdtrace/common": "e4ffa22c9ade5b1d1dd52b240c4f9d680d249890",
+    f"{USERLAND}/lib/libdtrace/i386": "0486878010fd5b6a38185f902b396da2027e1ff2",
+}
+
+CLI_BLOBS = {
+    f"{USERLAND}/cmd/dtrace/dtrace.1": "ad639f337a72f3788dc32fc86ab5a64bc10a6c31",
+    f"{USERLAND}/cmd/dtrace/dtrace.c": "162224478ec000582b07117b4df35a2ffce12c64",
 }
 
 
+def git_id(kind, data):
+    return hashlib.sha1(f"{kind} {len(data)}\0".encode() + data)
+
+
 class FreeBsdImportTest(unittest.TestCase):
+    def upstream_bytes(self, path, license_id):
+        source = path.read_bytes()
+        if license_id is None:
+            return source
+        # Remove exactly one provenance annotation, preserving shebangs and parser syntax.
+        if path.suffix in (".y", ".l", ".sh"):
+            first, _, source = source.partition(b"\n")
+            anchor = first + b"\n"
+            self.assertEqual(first, b"#!/bin/sh" if path.suffix == ".sh" else b"%{")
+        else:
+            anchor = b""
+        marker = f"SPDX-License-Identifier: {license_id}".encode()
+        if path.suffix == ".sh":
+            header = b"# " + marker + b"\n"
+        elif path.suffix == ".1":
+            header = b'.\\" ' + marker + b"\n"
+        else:
+            header = b"/* " + marker + b" */\n"
+        self.assertTrue(source.startswith(header), path)
+        return anchor + source[len(header):]
+
     def test_kernel_engine_and_license_match_the_pinned_freebsd_blobs(self):
         for path, (expected, license_id) in KERNEL_BLOBS.items():
             with self.subTest(path=path):
-                source = (ROOT / path).read_bytes()
-                if license_id is not None:
-                    # Strip only the SPDX annotation added for Raven's provenance checker.
-                    header = f"/* SPDX-License-Identifier: {license_id} */\n".encode()
-                    self.assertTrue(source.startswith(header))
-                    source = source[len(header):]
-                blob = f"blob {len(source)}\0".encode() + source
-                self.assertEqual(hashlib.sha1(blob).hexdigest(), expected)
+                source = self.upstream_bytes(ROOT / path, license_id)
+                self.assertEqual(git_id("blob", source).hexdigest(), expected)
+
+    def test_libdtrace_matches_the_pinned_freebsd_trees(self):
+        for path, expected in LIBRARY_TREES.items():
+            with self.subTest(path=path):
+                tree = bytearray()
+                for entry in sorted((ROOT / path).iterdir()):
+                    self.assertTrue(entry.is_file() and not entry.is_symlink(), entry)
+                    license_id = None if entry.name == "dt_oformat.h" else "CDDL-1.0"
+                    blob = git_id("blob", self.upstream_bytes(entry, license_id))
+                    mode = "100755" if entry.stat().st_mode & stat.S_IXUSR else "100644"
+                    tree += f"{mode} {entry.name}\0".encode() + blob.digest()
+                self.assertEqual(git_id("tree", tree).hexdigest(), expected)
+
+    def test_dtrace_cli_matches_the_pinned_freebsd_blobs(self):
+        for path, expected in CLI_BLOBS.items():
+            with self.subTest(path=path):
+                source = self.upstream_bytes(ROOT / path, "CDDL-1.0")
+                self.assertEqual(git_id("blob", source).hexdigest(), expected)
 
 
 if __name__ == "__main__":

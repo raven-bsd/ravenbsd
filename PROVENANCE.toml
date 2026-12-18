@@ -9697,6 +9697,39 @@ modified = true
 notes = "Matching upstream DTrace internal engine definitions. Only a SPDX annotation was added; the original notices and CDDL licence are retained."
 
 [[import]]
+path = "addons/dtrace/freebsd/cddl/contrib/opensolaris/lib/libdtrace"
+upstream = "freebsd"
+upstream_path = "cddl/contrib/opensolaris/lib/libdtrace/{common,aarch64,i386}"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Matching D compiler and consumer, including complete common, AArch64, and x86 source subtrees. Only SPDX annotations were added. The BSD-2-Clause output header has a separate entry."
+
+[[import]]
+path = "addons/dtrace/freebsd/cddl/contrib/opensolaris/lib/libdtrace/common/dt_oformat.h"
+upstream = "freebsd"
+upstream_path = "cddl/contrib/opensolaris/lib/libdtrace/common/dt_oformat.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "Unmodified libxo interface used by FreeBSD libdtrace; original copyright and full BSD notice retained."
+
+[[import]]
+path = "addons/dtrace/freebsd/cddl/contrib/opensolaris/cmd/dtrace"
+upstream = "freebsd"
+upstream_path = "cddl/contrib/opensolaris/cmd/dtrace/{dtrace.c,dtrace.1}"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Original DTrace command and manual, matched to the imported libdtrace. Only SPDX annotations were added."
+
+[[import]]
 path = "crates/raven-tty/src/lib.rs"
 upstream = "netbsd"
 upstream_path = "lib/libc/termios/cfmakeraw.c"
