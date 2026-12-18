@@ -26,8 +26,8 @@ mkdir -p "$root/build/qtest"
 
 echo "procfs-stage: image $arch"
 case "$arch" in
-    aarch64) console=ttyAMA0 ;;
-    *) console=ttyS0 ;;
+    aarch64) console=ttyAMA0; emulation=aarch64linux ;;
+    *) console=ttyS0; emulation=elf_x86_64 ;;
 esac
 cargo xtask image --arch "$arch" --profile 0.1.0-ufs \
     --cmdline "console=$console loglevel=info log_destination=console" --output "$esp"
@@ -43,10 +43,10 @@ offset=$((34 * 512))
 size=268435456
 if [ "${PROCFS_NET_ACCOUNT:-0}" = 1 ]; then
     sysroot=$root/build/$arch/sysroot
-    probe=$root/build/qtest/procfs-net-account
+    probe=$root/build/qtest/procfs-net-account$suffix
     clang --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld \
         -D__ravenbsd__=1 -D__unix__=1 -O1 -Wall -Wextra -fPIE \
-        -nostdlib -nostartfiles -pie -Wl,--dynamic-linker,/libexec/ld-elf.so.1 \
+        -nostdlib -nostartfiles -pie -Wl,-m,"$emulation" -Wl,--dynamic-linker,/libexec/ld-elf.so.1 \
         -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
         "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" \
         "$root/tests/fixtures/procfs/net-account.c" -L"$sysroot/lib" -L"$sysroot/usr/lib" \
