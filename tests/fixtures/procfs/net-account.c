@@ -40,10 +40,13 @@ int main(void)
         .sin_port = htons(28735),
         .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
     };
+    struct sockaddr_in source = local;
+    source.sin_port = htons(28736);
     int receiver = socket(AF_INET, SOCK_DGRAM, 0);
     int sender = socket(AF_INET, SOCK_DGRAM, 0);
     if (receiver < 0 || sender < 0 ||
-        bind(receiver, (struct sockaddr *)&local, sizeof(local)) < 0) {
+        bind(receiver, (struct sockaddr *)&local, sizeof(local)) < 0 ||
+        bind(sender, (struct sockaddr *)&source, sizeof(source)) < 0) {
         perror("procfs-net: setup");
         return 1;
     }
