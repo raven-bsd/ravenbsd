@@ -21,7 +21,7 @@ raven_dtrace_cpu_init(const struct raven_module_api_v1 *api)
 
 	__builtin_memset(cpu_core, 0, sizeof(cpu_core));
 	__builtin_memset(solaris_cpu, 0, sizeof(solaris_cpu));
-	for (int cpu = 0; cpu < MAXCPU; cpu++)
+	for (processorid_t cpu = 0; cpu < MAXCPU; cpu++)
 		solaris_cpu[cpu].cpuid = cpu;
 	kernel_api = api;
 	mutex_init(&cpu_lock, "dtrace CPU state", MUTEX_DEFAULT, NULL);
@@ -35,10 +35,10 @@ raven_dtrace_cpu_fini(void)
 	kernel_api = NULL;
 }
 
-int
+processorid_t
 raven_dtrace_current_cpu(void)
 {
-	return (int)kernel_api->current_cpu();
+	return (processorid_t)kernel_api->current_cpu();
 }
 
 void

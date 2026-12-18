@@ -6,6 +6,7 @@
 
 #include <sys/cpuvar_defs.h>
 #include <sys/mutex.h>
+#include <sys/processor.h>
 
 /* Also used by the pinned engine's fixed-size arrays. Checked at init. */
 #define MAXCPU 64
@@ -17,7 +18,7 @@ typedef struct cpu_core {
 } cpu_core_t;
 
 typedef struct {
-	_Alignas(CPU_CACHE_COHERENCE_SIZE) int cpuid;
+	_Alignas(CPU_CACHE_COHERENCE_SIZE) processorid_t cpuid;
 	uint32_t cpu_intr_actv;
 	uintptr_t cpu_dtrace_caller;
 	int64_t cpu_dtrace_chillmark;
@@ -40,8 +41,6 @@ extern kmutex_t cpu_lock __attribute__((visibility("hidden")));
 int raven_dtrace_cpu_init(const struct raven_module_api_v1 *);
 void raven_dtrace_cpu_fini(void);
 
-/* The probe or trap entry must prevent migration while using a CPU slot. */
-int raven_dtrace_current_cpu(void);
-#define curcpu (raven_dtrace_current_cpu())
+#define curcpu (getcpuid())
 
 #endif

@@ -15,6 +15,14 @@ _Static_assert(INT64_MIN == -INT64_MAX - 1 &&
 _Static_assert(sizeof(uintptr_t) == sizeof(void *) && sizeof(uintptr_t) == 8 &&
     UINTPTR_MAX == UINT64_MAX && SIZE_MAX == UINTPTR_MAX, "Raven LP64 ABI");
 
+#include <sys/processor.h>
+#include <sys/ioccom.h>
+
+_Static_assert((processorid_t)-1 < 0, "DTrace all-CPU sentinel must stay signed");
+_Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
+    _IOWR('x', 13, processorid_t) == 0xc004780dUL,
+    "DTrace GO and STOP ioctl CPU payloads");
+
 #include "../../../crates/raven-module/include/raven_module.h"
 #include "atomic.h"
 #include "dtrace_xoroshiro128_plus.h"
@@ -175,8 +183,10 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 	test_api.current_cpu = last_cpu_slot;
 	if (raven_dtrace_cpu_init(&test_api) != 0)
 		return 0;
+	processorid_t cpu = getcpuid();
 	cpu_core[curcpu].cpuc_dtrace_illval = 42;
-	int selected = cpu_core[MAXCPU - 1].cpuc_dtrace_illval == 42 &&
+	int selected = cpu == MAXCPU - 1 &&
+	    cpu_core[MAXCPU - 1].cpuc_dtrace_illval == 42 &&
 	    cpu_core[0].cpuc_dtrace_illval == 0;
 	raven_dtrace_cpu_fini();
 	if (!selected || raven_dtrace_cpu_init(api) != 0)
@@ -185,7 +195,8 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 	int ok = 0;
 	kmutex_t state_lock;
 	mutex_init(&state_lock, "fixture state", MUTEX_DEFAULT, NULL);
-	if (curcpu != 0 || MUTEX_HELD(&cpu_lock) || MUTEX_HELD(&state_lock) ||
+	if (getcpuid() != 0 || curcpu != 0 ||
+	    MUTEX_HELD(&cpu_lock) || MUTEX_HELD(&state_lock) ||
 	    (uintptr_t)cpu_core % 64 != 0 || (uintptr_t)solaris_cpu % 64 != 0 ||
 	    sizeof(cpu_core[0]) % 64 != 0 || sizeof(solaris_cpu[0]) % 64 != 0)
 		goto done;
