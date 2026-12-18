@@ -9631,6 +9631,28 @@ modified = true
 notes = "OpenSSL 3.5.0 source tree for the C add-on (DR-45); crypto, build and API source are unmodified. Upstream apps/demos/doc/fuzz/test private-key fixtures (286 files) are excluded because GitHub push protection rejects them; the build uses no-tests and does not need them. The build is out of tree against the RavenBSD libc clang sysroot; the only compatibility code is addons/tls/compat/tls_compat.c."
 
 [[import]]
+path = "addons/rtop/src"
+upstream = "sysinspect"
+upstream_path = "src/ui/{systop,title,wgt,palette}.rs"
+upstream_rev = "f8fb6a7041baa1a17b26991a11d9ca5a72a14f74"
+license = "Apache-2.0"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "Separate Apache-2.0 rtop add-on. The terminal dashboard in src/ui.rs adapts SysInspect layout, title, widgets and colours; the Raven snapshot, theme integration and tests are local. LICENSE retains the upstream Apache-2.0 text."
+
+[[import]]
+path = "addons/rtop/Cargo.toml"
+upstream = "sysinspect"
+upstream_path = "src/ui/{systop,title,wgt,palette}.rs"
+upstream_rev = "f8fb6a7041baa1a17b26991a11d9ca5a72a14f74"
+license = "Apache-2.0"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "Local package manifest for the Apache-2.0 dashboard adaptation in addons/rtop/src."
+
+[[import]]
 path = "addons/ssh/openssh"
 upstream = "openssh-portable"
 upstream_path = "."
