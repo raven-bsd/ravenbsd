@@ -14,6 +14,9 @@ pub type ModuleCalloutFn = unsafe extern "C" fn(argument: *mut c_void);
 /// Work item run on the deferred task worker.
 pub type ModuleTaskFn = unsafe extern "C" fn(argument: *mut c_void);
 
+/// Bounded, nonblocking action run with local interrupts masked on a target CPU.
+pub type ModuleCpuFn = unsafe extern "C" fn(argument: *mut c_void);
+
 /// Stable identity passed to module lifecycle observers.
 #[repr(C)]
 pub struct ModuleIdentity {
@@ -131,6 +134,10 @@ pub struct ModuleApiV1 {
     pub debugger_enter: Option<unsafe extern "C" fn(reason: *const c_char, message: *const c_char)>,
     /// Number of online CPUs, whose logical slots are dense from zero.
     pub online_cpus: extern "C" fn() -> u32,
+    /// Run synchronously on one CPU or all CPUs (-1). No callbacks remain
+    /// pending on return, including when a delivery fails.
+    pub cpu_call:
+        unsafe extern "C" fn(cpu: c_int, action: Option<ModuleCpuFn>, arg: *mut c_void) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

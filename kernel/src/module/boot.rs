@@ -64,6 +64,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     module_unwatch: events::unwatch,
     debugger_enter: None,
     online_cpus: cpu::online_cpus,
+    cpu_call: super::rendezvous::call,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {

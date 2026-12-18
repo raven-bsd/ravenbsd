@@ -13,6 +13,7 @@ mod cpu;
 mod deferred;
 #[cfg(feature = "boot-modules")]
 mod events;
+pub(crate) mod rendezvous;
 #[cfg(feature = "boot-modules")]
 mod selftest;
 #[cfg(feature = "boot-modules")]

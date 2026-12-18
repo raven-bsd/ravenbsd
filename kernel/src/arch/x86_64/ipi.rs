@@ -224,6 +224,8 @@ extern "C" fn nmi_tlb_interrupt(_rsp: u64) {
 #[unsafe(no_mangle)]
 extern "C" fn call_interrupt(_rsp: u64) {
     smp::call::handle();
+    #[cfg(feature = "boot-modules")]
+    crate::module::rendezvous::handle_ipi();
     apic::eoi();
 }
 

@@ -22,6 +22,7 @@ struct raven_module_callout {
 
 typedef void raven_module_callout_fn(void *);
 typedef void raven_module_task_fn(void *);
+typedef void raven_module_cpu_fn(void *);
 
 /* Stable, opaque deferred task queue storage. Destroy before reclaiming it. */
 struct raven_module_taskq {
@@ -121,6 +122,11 @@ struct raven_module_api_v1 {
 	/* Number of online CPU slots after boot-time SMP bring-up. Slots are
 	 * numbered from zero with no holes and stay fixed for this boot. */
 	uint32_t (*online_cpus)(void);
+	/* Run a bounded, nonblocking action on one CPU or all (-1), with
+	 * local interrupts masked on each target. Call from thread context
+	 * without spinlocks. Zero means all targets completed; a positive
+	 * errno can mean partial execution, but no action remains pending. */
+	int (*cpu_call)(int cpu, raven_module_cpu_fn *, void *argument);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

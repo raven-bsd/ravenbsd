@@ -63,6 +63,7 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-taskq.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-includes.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-events.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-xcall.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
         -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \

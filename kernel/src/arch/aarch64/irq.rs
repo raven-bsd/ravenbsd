@@ -96,7 +96,8 @@ pub fn dispatch(from_user: bool, frame: &mut TrapFrame) {
                 return;
             }
             1 => sched::smp::shootdown::handle_ipi(),
-            // SGI 2 is reserved for the cross-CPU probe; the first slice does not use it.
+            #[cfg(feature = "boot-modules")]
+            2 => crate::module::rendezvous::handle_ipi(),
             _ => {}
         }
         gic::eoi(raw);

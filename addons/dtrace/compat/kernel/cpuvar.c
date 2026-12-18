@@ -17,9 +17,9 @@ raven_dtrace_cpu_init(const struct raven_module_api_v1 *api)
 	if (kernel_api != NULL)
 		return EBUSY;
 	if (api == NULL || api->version != RAVEN_MODULE_ABI_V1 ||
-	    api->size < offsetof(struct raven_module_api_v1, online_cpus) +
-	    sizeof(api->online_cpus) || api->cpu_capacity != MAXCPU ||
-	    api->online_cpus == NULL)
+	    api->size < offsetof(struct raven_module_api_v1, cpu_call) +
+	    sizeof(api->cpu_call) || api->cpu_capacity != MAXCPU ||
+	    api->online_cpus == NULL || api->cpu_call == NULL)
 		return ENOTSUP;
 	uint32_t count = api->online_cpus();
 	if (count == 0 || count > api->cpu_capacity)
@@ -47,6 +47,12 @@ processorid_t
 raven_dtrace_online_cpus(void)
 {
 	return online_cpus;
+}
+
+int
+raven_dtrace_cpu_call(processorid_t cpu, raven_module_cpu_fn *action, void *arg)
+{
+	return kernel_api->cpu_call(cpu, action, arg);
 }
 
 processorid_t

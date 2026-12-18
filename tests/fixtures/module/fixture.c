@@ -81,6 +81,7 @@ static taskq_t *fixture_tasks;
 static taskqid_t first_task_id;
 static taskqid_t second_task_id;
 static unsigned task_state;
+static int cross_call_ok;
 static unsigned task_order_error;
 static linker_file_t loaded_file;
 static unsigned unload_attempts;
@@ -131,12 +132,38 @@ fixture_unload_try(void *argument, linker_file_t file, int *error)
 		*error = EBUSY;
 }
 
+struct cross_call_visits {
+	unsigned mask;
+	unsigned completed;
+};
+
+static void
+fixture_cross_call(void *argument)
+{
+	struct cross_call_visits *visits = argument;
+	__atomic_fetch_or(&visits->mask, 1U << kernel->current_cpu(), __ATOMIC_RELAXED);
+	__atomic_fetch_add(&visits->completed, 1, __ATOMIC_RELAXED);
+}
+
 static void
 fixture_task(void *argument)
 {
 	unsigned expected = *(const unsigned *)argument;
 	if (task_state != expected)
 		task_order_error = 1;
+	if (expected == 0 && raven_dtrace_cpu_init(kernel) == 0) {
+		struct cross_call_visits visits = {0};
+		int invalid = raven_dtrace_cpu_call(4, fixture_cross_call, &visits);
+		int missing = raven_dtrace_cpu_call(0, NULL, &visits);
+		int remote = raven_dtrace_cpu_call(3, fixture_cross_call, &visits);
+		cross_call_ok = invalid == ENXIO && missing == EINVAL && remote == 0 &&
+		    visits.mask == 0x8 && visits.completed == 1;
+		visits = (struct cross_call_visits){0};
+		int all = raven_dtrace_cpu_call(-1, fixture_cross_call, &visits);
+		cross_call_ok = cross_call_ok && all == 0 &&
+		    visits.mask == 0xf && visits.completed == 4;
+		raven_dtrace_cpu_fini();
+	}
 	++task_state;
 }
 
@@ -297,7 +324,7 @@ static int
 check_dtrace_cpu(const struct raven_module_api_v1 *api)
 {
 	struct raven_module_api_v1 test_api = *api;
-	test_api.size = offsetof(struct raven_module_api_v1, online_cpus);
+	test_api.size = offsetof(struct raven_module_api_v1, cpu_call);
 	if (raven_dtrace_cpu_init(&test_api) != ENOTSUP)
 		return 0;
 	test_api.size = api->size;
@@ -500,6 +527,8 @@ raven_module_fini(void)
 	if (loaded_file == NULL || unload_attempts != 2)
 		return 10;
 	taskq_destroy(fixture_tasks);
+	if (!cross_call_ok)
+		return 11;
 	if (first_task_id == 0 || second_task_id == 0 || first_task_id == second_task_id ||
 	    task_state != 2 || task_order_error != 0)
 		return 9;
