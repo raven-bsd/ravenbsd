@@ -19,9 +19,9 @@ sh addons/dtrace/build-libs.sh "$arch" "$sysroot" "$zlib" "$out"
     -nostdlib -static -Wl,-z,max-page-size=4096 -D_DEFAULT_SOURCE \
     -I"$compat" -include "$compat/solaris_types.h" -isystem "$sysroot/usr/include" \
     -I"$donor/sys" -I"$donor/sys/cddl/contrib/opensolaris/uts/common" \
-    -I"$donor/contrib/elftoolchain/libelf" -I"$zlib/include" \
+    -I"$donor/contrib/elftoolchain/libelf" -I"$donor/contrib/libxo" -I"$zlib/include" \
     "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \
-    tests/dtrace/ctf_smoke.c "$out/libctf.a" "$out/libelf.a" "$zlib/lib/libz.a" \
+    tests/dtrace/ctf_smoke.c "$out/libctf.a" "$out/libelf.a" "$out/libxo.a" "$zlib/lib/libz.a" \
     "$sysroot/usr/lib/libc.a" "$sysroot/usr/lib/crtn.o" \
     -o "$out/ctf-smoke"
 chmod +x "$out/ctf-smoke"

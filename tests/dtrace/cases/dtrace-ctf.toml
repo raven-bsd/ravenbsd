@@ -14,3 +14,6 @@ initfs = "build/fixtures/dtrace-ctf/x86_64/initfs.img"
 
 [[expect]]
 regex = 'ctf-smoke: ELF and compressed CTF ok'
+
+[[expect]]
+regex = 'ctf-smoke: JSON output ok'

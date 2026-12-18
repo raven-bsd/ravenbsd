@@ -79,6 +79,17 @@ COMPILER_HEADERS = {
     "sys/contrib/openzfs/include/sys/bitmap.h": ("145c11a9399672999a4b18e5fe72034438344590", None),
 }
 
+XO_BLOBS = {
+    "contrib/libxo/Copyright": ("94ba75e4ffa2b02fd626ed2313e9d2a0a5318c56", None),
+    "contrib/libxo/LICENSE": ("874da7b2d8a8ded0b113931d7156c8c21aeae7b3", None),
+    "contrib/libxo/libxo/libxo.c": ("916a111f5af2d658072af8f1cb50baa4e433b32a", "BSD-2-Clause"),
+    "contrib/libxo/libxo/xo.h": ("7f37b469b54e279e2e345173098ded7456c9dec2", "BSD-2-Clause"),
+    "contrib/libxo/libxo/xo_buf.h": ("c97f722959c5915d13e633be05e73231d371320e", "BSD-2-Clause"),
+    "contrib/libxo/libxo/xo_encoder.c": ("5d195e06a2a812fcc922789bb0fb45e4acf81d07", "BSD-2-Clause"),
+    "contrib/libxo/libxo/xo_encoder.h": ("bb57194ab03010a9e75c072c694745521001cb93", "BSD-2-Clause"),
+    "contrib/libxo/libxo/xo_explicit.h": ("2611cf13ce723720c20dea8c7ac4a0c4ee196693", "BSD-2-Clause"),
+}
+
 
 def git_id(kind, data):
     return hashlib.sha1(f"{kind} {len(data)}\0".encode() + data)
@@ -162,6 +173,12 @@ class FreeBsdImportTest(unittest.TestCase):
 
     def test_compiler_headers_match_the_pinned_freebsd_blobs(self):
         for path, (expected, license_id) in COMPILER_HEADERS.items():
+            with self.subTest(path=path):
+                source = self.upstream_bytes(ROOT / path, license_id)
+                self.assertEqual(git_id("blob", source).hexdigest(), expected)
+
+    def test_libxo_matches_the_pinned_freebsd_blobs(self):
+        for path, (expected, license_id) in XO_BLOBS.items():
             with self.subTest(path=path):
                 source = self.upstream_bytes(ROOT / path, license_id)
                 self.assertEqual(git_id("blob", source).hexdigest(), expected)

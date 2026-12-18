@@ -9906,6 +9906,17 @@ modified = false
 notes = "The bitmap macros selected by FreeBSD's libdtrace build. No OpenZFS runtime code is required by this header."
 
 [[import]]
+path = "addons/dtrace/freebsd/contrib/libxo"
+upstream = "freebsd"
+upstream_path = "contrib/libxo"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = true
+notes = "FreeBSD libxo formatting library used by the DTrace consumer. Only SPDX annotations were added. The original Copyright and LICENSE files are included; Raven libc supplies number formatting and character widths."
+
+[[import]]
 path = "crates/raven-tty/src/lib.rs"
 upstream = "netbsd"
 upstream_path = "lib/libc/termios/cfmakeraw.c"

@@ -13,9 +13,9 @@ userland build adapters are in `compat/userland/`. The matching CDDL licence is
 Build the Raven libc sysroot and stage the `zlib` row from `libc/ravenlibc/world.toml`
 with `libc-world` for the target architecture. The test expects the resulting
 prefix at `build/dtrace-world/<arch>/zlib/dest/usr`; set `DTRACE_WORLD` to use
-another staging root. The test compiles the original libelf and libctf, links
-them against Raven libc and the staged zlib, and reads ELF and both valid and
-damaged compressed CTF in the guest.
+another staging root. The test builds the original libelf, libctf, and libxo
+formatting code against Raven libc and the staged zlib. The guest reads ELF
+metadata, checks valid and damaged compressed CTF, and verifies JSON output.
 
 ```sh
 cargo xtask qtest --case tests/dtrace/cases/dtrace-ctf.toml --arch x86_64

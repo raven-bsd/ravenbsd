@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the FreeBSD ELF and CTF libraries against the Raven userland sysroot.
+# Build the FreeBSD ELF, CTF, and output libraries against the Raven userland sysroot.
 
 set -eu
 if [ "$#" -ne 4 ]; then
@@ -32,6 +32,7 @@ donor=$here/freebsd
 common=$donor/cddl/contrib/opensolaris/common/ctf
 libctf=$donor/cddl/contrib/opensolaris/lib/libctf/common
 elf=$donor/contrib/elftoolchain/libelf
+xo=$donor/contrib/libxo/libxo
 mkdir -p "$output"
 tmp=$(mktemp -d "$output/.dtrace-libs.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
@@ -48,7 +49,7 @@ compile() {
         "$@" -c "$source" -o "$object"
 }
 
-mkdir "$tmp/elf" "$tmp/ctf"
+mkdir "$tmp/elf" "$tmp/ctf" "$tmp/xo"
 for generator in libelf_convert libelf_fsize libelf_msize; do
     "${M4:-m4}" -D "SRCDIR=$elf" "$elf/$generator.m4" > "$tmp/$generator.c"
 done
@@ -61,7 +62,11 @@ for source in "$common"/ctf_*.c "$libctf"/ctf_*.c; do
         -DCTF_OLD_VERSIONS -I"$zlib/include" -I"$common" \
         -I"$donor/sys/cddl/contrib/opensolaris/uts/common"
 done
+for source in "$xo"/*.c; do
+    compile "$source" "$tmp/xo/$(basename "$source" .c).o" -D_XOPEN_SOURCE=700
+done
 
 "${AR:-llvm-ar}" rcs "$tmp/libelf.a" "$tmp/elf"/*.o
 "${AR:-llvm-ar}" rcs "$tmp/libctf.a" "$tmp/ctf"/*.o
-mv "$tmp/libelf.a" "$tmp/libctf.a" "$output/"
+"${AR:-llvm-ar}" rcs "$tmp/libxo.a" "$tmp/xo"/*.o
+mv "$tmp/libelf.a" "$tmp/libctf.a" "$tmp/libxo.a" "$output/"

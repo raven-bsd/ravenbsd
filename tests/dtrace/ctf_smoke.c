@@ -2,6 +2,7 @@
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
 #include <gelf.h>
+#include <libxo/xo.h>
 #include <stddef.h>
 #include <string.h>
 #include <sys/ctf_api.h>
@@ -128,6 +129,35 @@ check_compressed_ctf(void)
 	return strcmp(ctf_errmsg(error), "Failed to decompress CTF data") == 0;
 }
 
+static xo_ssize_t
+capture_output(void *context, const char *part)
+{
+	char *buffer = context;
+	size_t used = strlen(buffer);
+	size_t length = strlen(part);
+	if (length >= 128 - used)
+		return -1;
+	memcpy(buffer + used, part, length + 1);
+	return (xo_ssize_t)length;
+}
+
+static int
+check_output(void)
+{
+	char json[128] = { 0 };
+	xo_handle_t *output = xo_create(XO_STYLE_JSON, 0);
+	if (output == NULL)
+		return 0;
+	xo_set_writer(output, json, capture_output, NULL, NULL);
+	int ok = xo_open_container_h(output, "probe") >= 0 &&
+	    xo_emit_h(output, "{:id/%d}", 42) >= 0 &&
+	    xo_close_container_h(output, "probe") >= 0 &&
+	    xo_finish_h(output) >= 0;
+	xo_destroy(output);
+	return ok && strstr(json, "\"probe\":") != NULL &&
+	    strstr(json, "\"id\":42") != NULL;
+}
+
 int
 main(void)
 {
@@ -140,5 +170,10 @@ main(void)
 		return 1;
 	}
 	report("ctf-smoke: ELF and compressed CTF ok\n");
+	if (!check_output()) {
+		report("ctf-smoke: JSON output failed\n");
+		return 1;
+	}
+	report("ctf-smoke: JSON output ok\n");
 	return 0;
 }
