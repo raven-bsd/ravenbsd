@@ -595,7 +595,7 @@ pub(crate) fn test_kill_current_process_group() -> io::Result<()> {
     unsafe { ret(c::kill(0, 0)) }
 }
 
-#[cfg(freebsdlike)]
+#[cfg(all(freebsdlike, not(target_os = "ravenbsd")))]
 #[inline]
 pub(crate) unsafe fn procctl(
     idtype: c::idtype_t,
