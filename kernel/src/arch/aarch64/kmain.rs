@@ -145,15 +145,15 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
         boot::exit_qemu(0x11);
     }
     stages.mark("timer");
+    // The BSP keeps interrupts masked until the APs have published their
+    // online state. Module initialization sees the completed topology.
+    crate::sched::smp::platform_init();
+    stages.mark("smp");
     #[cfg(feature = "boot-modules")]
     if let Some(module) = boot_module {
         module.start(CmdLine::parse(memory::paging::cmdline()));
         stages.mark("module");
     }
-    // Start the application processors after the GIC, timer and scheduler are ready. The BSP
-    // keeps interrupts masked until the APs have published their online state.
-    crate::sched::smp::platform_init();
-    stages.mark("smp");
     #[cfg(raven_pi4)]
     if let Err(error) = log::start_boot_workers() {
         // Panic uses the direct recovery UART, not an unstarted consumer.

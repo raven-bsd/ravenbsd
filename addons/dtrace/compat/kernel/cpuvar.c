@@ -3,11 +3,13 @@
 
 #include <bits/errno.h>
 #include <sys/cpuvar.h>
+#include <sys/smp.h>
 
 cpu_core_t cpu_core[MAXCPU];
 solaris_cpu_t solaris_cpu[MAXCPU];
 kmutex_t cpu_lock;
 static const struct raven_module_api_v1 *kernel_api;
+static processorid_t online_cpus;
 
 int
 raven_dtrace_cpu_init(const struct raven_module_api_v1 *api)
@@ -15,10 +17,15 @@ raven_dtrace_cpu_init(const struct raven_module_api_v1 *api)
 	if (kernel_api != NULL)
 		return EBUSY;
 	if (api == NULL || api->version != RAVEN_MODULE_ABI_V1 ||
-	    api->size < offsetof(struct raven_module_api_v1, mutex_owned) +
-	    sizeof(api->mutex_owned) || api->cpu_capacity != MAXCPU)
+	    api->size < offsetof(struct raven_module_api_v1, online_cpus) +
+	    sizeof(api->online_cpus) || api->cpu_capacity != MAXCPU ||
+	    api->online_cpus == NULL)
+		return ENOTSUP;
+	uint32_t count = api->online_cpus();
+	if (count == 0 || count > api->cpu_capacity)
 		return ENOTSUP;
 
+	online_cpus = (processorid_t)count;
 	__builtin_memset(cpu_core, 0, sizeof(cpu_core));
 	__builtin_memset(solaris_cpu, 0, sizeof(solaris_cpu));
 	for (processorid_t cpu = 0; cpu < MAXCPU; cpu++)
@@ -33,6 +40,13 @@ raven_dtrace_cpu_fini(void)
 {
 	mutex_destroy(&cpu_lock);
 	kernel_api = NULL;
+	online_cpus = 0;
+}
+
+processorid_t
+raven_dtrace_online_cpus(void)
+{
+	return online_cpus;
 }
 
 processorid_t

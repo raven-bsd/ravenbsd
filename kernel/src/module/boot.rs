@@ -63,6 +63,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     module_watch: events::watch,
     module_unwatch: events::unwatch,
     debugger_enter: None,
+    online_cpus: cpu::online_cpus,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
@@ -367,7 +368,7 @@ impl BootModule {
         self.range
     }
 
-    /// Link and call the authenticated image while only the boot CPU is active.
+    /// Link and call the authenticated image on the boot CPU after SMP bring-up.
     pub(crate) fn start(self, cmdline: CmdLine<'_>) {
         let name = self.verified.name();
         let mut mapped = false;
@@ -416,8 +417,9 @@ impl BootModule {
         let text = self.layout.region(Permission::ReadExecute);
         let text_base = MODULE_BASE.saturating_add(text.offset as u64);
         {
-            // SAFETY: only the boot CPU can access these staging pages. Layout guarantees that
-            // the three non-empty slices are disjoint and lie inside the mapped reservation.
+            // SAFETY: no module entry point or reference to its unpublished
+            // staging pages is available to other CPUs. The slices lie in
+            // disjoint ranges of the mapped reservation.
             let mappings = unsafe {
                 let mapping = |region: raven_module::Region| {
                     let address = MODULE_BASE.saturating_add(region.offset as u64);

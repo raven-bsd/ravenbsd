@@ -36,6 +36,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/jail.h>
 #include <sys/kdb.h>
 #include <sys/kernel.h>
+#include <sys/smp.h>
 #include <sys/modctl.h>
 #include <sys/systm.h>
 #include <sys/taskq.h>
@@ -296,7 +297,7 @@ static int
 check_dtrace_cpu(const struct raven_module_api_v1 *api)
 {
 	struct raven_module_api_v1 test_api = *api;
-	test_api.size = offsetof(struct raven_module_api_v1, current_cpu);
+	test_api.size = offsetof(struct raven_module_api_v1, online_cpus);
 	if (raven_dtrace_cpu_init(&test_api) != ENOTSUP)
 		return 0;
 	test_api.size = api->size;
@@ -315,6 +316,17 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 	raven_dtrace_cpu_fini();
 	if (!selected || raven_dtrace_cpu_init(api) != 0)
 		return 0;
+
+	unsigned seen = 0;
+	int cpu_index;
+	CPU_FOREACH(cpu_index)
+		seen |= 1U << cpu_index;
+	int topology_ok = seen == 0xf && !CPU_ABSENT(0) && !CPU_ABSENT(3) &&
+	    CPU_ABSENT(-1) && CPU_ABSENT(4) && mp_maxid == 3 && mp_ncpus == 4;
+	if (!topology_ok) {
+		raven_dtrace_cpu_fini();
+		return 0;
+	}
 
 	int ok = 0;
 	kmutex_t state_lock;
@@ -361,6 +373,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 {
 	if (api->version != RAVEN_MODULE_ABI_V1 || api->size < sizeof(*api))
 		return 1;
+	if (api->online_cpus() != 4)
+		return 25;
 	struct raven_module_api_v1 old = *api;
 	old.size = offsetof(struct raven_module_api_v1, copy_from_user);
 	if (raven_dtrace_bind_usercopy(&old) != ENOTSUP ||

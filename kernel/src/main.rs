@@ -119,6 +119,7 @@ pub extern "C" fn kmain(boot: *const raven_bootinfo::BootInfo) -> ! {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }
+    sched::smp::platform_init();
     #[cfg(feature = "boot-modules")]
     if let Some(module) = boot_module {
         module.start(cmdline::CmdLine::parse(memory::paging::cmdline()));

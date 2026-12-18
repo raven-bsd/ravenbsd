@@ -118,6 +118,9 @@ struct raven_module_api_v1 {
 	void (*module_unwatch)(void *);
 	/* Optional kernel debugger entry. NULL when no backend is configured. */
 	void (*debugger_enter)(const char *reason, const char *message);
+	/* Number of online CPU slots after boot-time SMP bring-up. Slots are
+	 * numbered from zero with no holes and stay fixed for this boot. */
+	uint32_t (*online_cpus)(void);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

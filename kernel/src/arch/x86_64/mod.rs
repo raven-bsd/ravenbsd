@@ -27,11 +27,9 @@ pub mod vector;
 
 /// Enable maskable interrupts.
 ///
-/// Must only be called after the timer and spurious IDT gates are installed and the legacy PIC is
-/// masked. This is the last point at which the BSP has the local APIC, timer and scheduler ready
-/// with interrupts still off, so it is also where the application processors are brought online.
+/// Must only be called after the timer and spurious IDT gates are installed,
+/// the legacy PIC is masked, and application processor bring-up has completed.
 pub fn enable_interrupts() {
-    crate::sched::smp::platform_init();
     // SAFETY: `sti` is a ring-0 instruction that only sets IF; all interrupt gates are installed
     // by the caller before this point.
     unsafe {

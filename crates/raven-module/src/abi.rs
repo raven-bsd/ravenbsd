@@ -129,6 +129,8 @@ pub struct ModuleApiV1 {
     pub module_unwatch: extern "C" fn(argument: *mut c_void),
     /// Optional debugger entry with two NUL-terminated strings.
     pub debugger_enter: Option<unsafe extern "C" fn(reason: *const c_char, message: *const c_char)>,
+    /// Number of online CPUs, whose logical slots are dense from zero.
+    pub online_cpus: extern "C" fn() -> u32,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

@@ -40,8 +40,8 @@ pub(crate) fn set_online(count: usize) {
 
 /// Bring up the application processors and install the IPI gates.
 ///
-/// Called once from the architecture interrupt-enable hook, after the BSP local APIC and timer
-/// are initialised and before `sti`. A failure leaves the system running on the boot processor.
+/// Called once during boot, after the BSP local APIC and timer are initialised
+/// and before `sti`. A failure leaves the system running on the boot processor.
 pub fn platform_init() {
     bringup::platform_init();
 }

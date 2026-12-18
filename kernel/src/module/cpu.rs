@@ -15,6 +15,10 @@ pub(super) extern "C" fn current_cpu() -> u32 {
     crate::sched::smp::percpu::this_cpu() as u32
 }
 
+pub(super) extern "C" fn online_cpus() -> u32 {
+    crate::sched::smp::online_cpus() as u32
+}
+
 pub(super) unsafe extern "C" fn mutex_init(storage: *mut c_void) {
     // SAFETY: the module supplies exclusive, aligned storage for a new mutex.
     unsafe { storage.cast::<Mutex<()>>().write(Mutex::new(())) };

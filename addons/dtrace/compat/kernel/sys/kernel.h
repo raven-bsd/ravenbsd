@@ -5,6 +5,7 @@
 #define RAVEN_DTRACE_SYS_KERNEL_H
 
 #include <sys/callout.h>
+#include <sys/smp.h>
 
 /* FreeBSD's callout tick frequency, from the signed module ABI. */
 #define hz (raven_dtrace_callout_hz())
