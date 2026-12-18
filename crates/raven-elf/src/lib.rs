@@ -125,6 +125,16 @@ pub enum Machine {
     Riscv64,
 }
 
+impl Machine {
+    const fn elf_id(self) -> u16 {
+        match self {
+            Self::X86_64 => EM_X86_64,
+            Self::Aarch64 => EM_AARCH64,
+            Self::Riscv64 => EM_RISCV,
+        }
+    }
+}
+
 /// Why an ELF file was rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElfError {
@@ -138,8 +148,10 @@ pub enum ElfError {
     NotLittleEndian,
     /// `e_machine` does not match the requested [`Machine`].
     BadMachine,
-    /// `e_type` is not `ET_EXEC` or `ET_DYN`.
+    /// `e_type` is not supported by this parser.
     BadType,
+    /// A fixed ELF header field is malformed.
+    BadHeader,
     /// A program header or ELF header field is malformed.
     BadPhdr,
     /// The section-header table, a section name or a symbol entry is malformed.
@@ -166,7 +178,8 @@ impl core::fmt::Display for ElfError {
             Self::NotElf64 => "not a 64-bit ELF",
             Self::NotLittleEndian => "not a little-endian ELF",
             Self::BadMachine => "ELF machine does not match",
-            Self::BadType => "ELF type is not ET_EXEC or ET_DYN",
+            Self::BadType => "unsupported ELF type",
+            Self::BadHeader => "malformed ELF header",
             Self::BadPhdr => "malformed ELF header or program header",
             Self::BadSection => "malformed ELF section or symbol table",
             Self::SegmentOutOfBounds => "segment file range outside the file",
@@ -275,12 +288,7 @@ impl<'a> Elf<'a> {
         if e_type != ET_EXEC && e_type != ET_DYN {
             return Err(ElfError::BadType);
         }
-        let expected_machine = match machine {
-            Machine::X86_64 => EM_X86_64,
-            Machine::Aarch64 => EM_AARCH64,
-            Machine::Riscv64 => EM_RISCV,
-        };
-        if e_machine != expected_machine {
+        if e_machine != machine.elf_id() {
             return Err(ElfError::BadMachine);
         }
         if e_ehsize as usize != EHDR_SIZE {

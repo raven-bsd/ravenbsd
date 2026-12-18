@@ -8,7 +8,7 @@
 //! never trusts an offset or count: every section, string and symbol range is checked against
 //! the input slice. The API borrows the original bytes and allocates nothing.
 
-use super::ElfError;
+use super::{ElfError, Machine};
 
 /// Section type: inactive header.
 pub const SHT_NULL: u32 = 0;
@@ -72,6 +72,7 @@ const SHDR32_SIZE: usize = 40;
 const SHDR64_SIZE: usize = 64;
 const SYM32_SIZE: usize = 16;
 const SYM64_SIZE: usize = 24;
+const SHN_LORESERVE: usize = 0xff00;
 
 /// The ELF class, which fixes every width in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,12 +163,25 @@ pub struct Symbols<'a> {
 }
 
 impl<'a> Object<'a> {
+    /// Parse the file header and section table of a relocatable ELF64 object.
+    ///
+    /// Kernel module objects use the current ELF version, no program headers, and
+    /// ordinary section numbering. This only validates the header and section table;
+    /// loading also requires checking section contents, symbols and relocations.
+    pub fn parse_relocatable(data: &'a [u8], machine: Machine) -> Result<Self, ElfError> {
+        Self::parse_impl(data, Some(machine))
+    }
+
     /// Parse an ELF32/ELF64 little-endian object's section table.
     ///
     /// Only the section table and its name string table are validated here; program headers are
     /// deliberately not required, because `ET_REL` objects have none. Symbols are parsed lazily
     /// by [`symbols`](Self::symbols).
     pub fn parse(data: &'a [u8]) -> Result<Self, ElfError> {
+        Self::parse_impl(data, None)
+    }
+
+    fn parse_impl(data: &'a [u8], relocatable: Option<Machine>) -> Result<Self, ElfError> {
         if data.len() < EHDR32_SIZE {
             return Err(ElfError::TooShort);
         }
@@ -194,6 +208,25 @@ impl<'a> Object<'a> {
             return Err(ElfError::BadType);
         }
         let machine = read_u16_at(data, 18)?;
+        if let Some(expected) = relocatable {
+            if class != Class::Elf64 {
+                return Err(ElfError::NotElf64);
+            }
+            if data[6] != 1
+                || read_u32_at(data, 20)? != 1
+                || usize::from(read_u16_at(data, 52)?) != EHDR64_SIZE
+                || read_u64_at(data, 32)? != 0
+                || read_u16_at(data, 56)? != 0
+            {
+                return Err(ElfError::BadHeader);
+            }
+            if e_type != ET_REL {
+                return Err(ElfError::BadType);
+            }
+            if machine != expected.elf_id() {
+                return Err(ElfError::BadMachine);
+            }
+        }
         let (shoff, shentsize, shnum, shstrndx) = match class {
             Class::Elf32 => (
                 usize::try_from(read_u32_at(data, 0x20)?).map_err(|_| ElfError::BadSection)?,
@@ -209,6 +242,11 @@ impl<'a> Object<'a> {
             ),
         };
         let expected_size = section_header_size(class);
+        if relocatable.is_some()
+            && (shoff < header_size || shnum == 0 || shnum >= SHN_LORESERVE || shstrndx >= shnum)
+        {
+            return Err(ElfError::BadSection);
+        }
         if shnum == 0 && shoff != 0 {
             // Extended numbering: section 0's sh_size is the real count.
             let first = raw_section(data, class, shoff, 0, shentsize)?;
@@ -252,7 +290,18 @@ impl<'a> Object<'a> {
             shstrndx,
             shstr: &[],
         };
-        object.shstr = object.name_table()?;
+        if relocatable.is_none() {
+            object.shstr = object.name_table()?;
+        } else if shstrndx != 0 {
+            let names = object.section(shstrndx).ok_or(ElfError::BadSection)?;
+            let data = names.data();
+            if names.section_type() != SHT_STRTAB
+                || u64::try_from(data.len()).ok() != Some(names.size())
+            {
+                return Err(ElfError::BadSection);
+            }
+            object.shstr = data;
+        }
         Ok(object)
     }
 

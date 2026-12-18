@@ -269,6 +269,99 @@ fn section_data_is_bounded() {
     assert!(section.data().is_empty());
 }
 
+#[test]
+fn relocatable_checks_the_target_machine_and_object_kind() {
+    let mut image = elf64();
+    assert!(Object::parse_relocatable(&image, crate::Machine::X86_64).is_ok());
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::Aarch64).unwrap_err(),
+        ElfError::BadMachine
+    );
+
+    put16(&mut image, 18, 183); // EM_AARCH64
+    assert!(Object::parse_relocatable(&image, crate::Machine::Aarch64).is_ok());
+    assert_eq!(
+        Object::parse_relocatable(&elf32(), crate::Machine::X86_64).unwrap_err(),
+        ElfError::NotElf64
+    );
+
+    for kind in [2, 3] {
+        put16(&mut image, 16, kind);
+        assert!(Object::parse(&image).is_ok());
+        assert_eq!(
+            Object::parse_relocatable(&image, crate::Machine::Aarch64).unwrap_err(),
+            ElfError::BadType
+        );
+    }
+}
+
+#[test]
+fn relocatable_requires_current_versions_and_a_section_only_header() {
+    let mut image = elf64();
+    image[6] = 0; // EI_VERSION
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadHeader
+    );
+    image[6] = 1;
+    put32(&mut image, 20, 2); // e_version
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadHeader
+    );
+    put32(&mut image, 20, 1);
+    put16(&mut image, 52, 63); // e_ehsize
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadHeader
+    );
+    put16(&mut image, 52, 64);
+    put16(&mut image, 56, 1); // e_phnum
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadHeader
+    );
+    put16(&mut image, 56, 0);
+    put64(&mut image, 32, 64); // e_phoff
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadHeader
+    );
+}
+
+#[test]
+fn relocatable_requires_a_bounded_section_table_and_valid_name_index() {
+    let mut image = elf64();
+    assert_eq!(
+        Object::parse_relocatable(&image[..0x100], crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadSection
+    );
+    put64(&mut image, 40, 0);
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadSection
+    );
+    put64(&mut image, 40, 0x40);
+    put16(&mut image, 60, 0); // No ordinary section count
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadSection
+    );
+    put16(&mut image, 60, 5);
+    put16(&mut image, 62, 5);
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadSection
+    );
+    put16(&mut image, 62, 2); // .text is not a name table
+    assert_eq!(
+        Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap_err(),
+        ElfError::BadSection
+    );
+    put16(&mut image, 62, 0); // A name table is optional
+    assert!(Object::parse_relocatable(&image, crate::Machine::X86_64).is_ok());
+}
+
 fn object_section(data: &[u8], index: usize) -> Section<'_> {
     Object::parse(data)
         .expect("valid object")
