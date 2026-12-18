@@ -225,6 +225,7 @@ impl BlockCache {
 pub struct Ufs<D: BlockIo> {
     pub(crate) disk: D,
     pub(crate) fs: Superblock,
+    pub(crate) clock: Option<fn() -> i64>,
     pub(crate) read_only: bool,
     pub(crate) cs: Vec<Csum32>,
     pub(crate) dirty_cgs: Vec<u32>,
@@ -263,6 +264,7 @@ impl<D: BlockIo> Ufs<D> {
             return Ok(Self {
                 disk,
                 fs,
+                clock: None,
                 read_only: true,
                 cs: Vec::new(),
                 dirty_cgs: Vec::new(),
@@ -302,6 +304,7 @@ impl<D: BlockIo> Ufs<D> {
         let mut ufs = Self {
             disk,
             fs,
+            clock: None,
             read_only: false,
             cs,
             dirty_cgs: Vec::new(),
@@ -443,6 +446,12 @@ impl<D: BlockIo> Ufs<D> {
     /// Filesystem statistics.
     pub fn statfs(&self) -> StatFs {
         ffs_vfsops::statfs(&self.fs)
+    }
+
+    /// Supply wall time for file mutations. Standalone image tools keep their deterministic
+    /// superblock-based clock when no source is supplied.
+    pub fn set_clock(&mut self, clock: fn() -> i64) {
+        self.clock = Some(clock);
     }
 
     /// Set the maximum cached block-data bytes for this mount.

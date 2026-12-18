@@ -41,6 +41,58 @@ fn running() -> Supervisor {
 }
 
 #[test]
+fn pi_shutdown_keeps_the_providers_mounted_under_dev() {
+    let vfsd =
+        Manifest::parse(include_str!("../../../profiles/pi4-rootfs.d/vfsd.manifest")).unwrap();
+    let services = alloc::vec![
+        vfsd,
+        service("logd", &[], &[]),
+        service("initfsd", &[], &[]),
+        service("ramfsd", &[], &[]),
+        service("fsd-ufs", &[], &[]),
+        service("tmpfs", &[], &["scheme:tmpfs"]),
+        service("nulld", &[], &["scheme:null"]),
+        service("zerod", &[], &["scheme:zero"]),
+        service("randd", &[], &["scheme:rand"]),
+    ];
+    let mut supervisor = Supervisor::new(services).unwrap();
+    for index in 0..supervisor.len() {
+        let generation = supervisor.start(index, 0).unwrap();
+        supervisor.spawned(index, generation, Handle(index as u32 + 10), 0);
+        supervisor.ready(index, generation, 0);
+    }
+    assert_eq!(
+        supervisor.prepare_shutdown().unwrap(),
+        (ShutdownState::Ready, Vec::new())
+    );
+}
+
+#[test]
+fn aborted_shutdown_restarts_stopped_services_in_dependency_order() {
+    let mut supervisor = running();
+    assert_eq!(supervisor.prepare_shutdown().unwrap().1, [Handle(16)]);
+    supervisor.exited(6, supervisor.runtime[6].generation, 0, 1);
+    assert_eq!(supervisor.prepare_shutdown().unwrap().1, [Handle(15)]);
+
+    supervisor.abort_shutdown();
+    assert!(!supervisor.shutting_down());
+    assert!(supervisor.resume_shutdown_services(2).is_empty());
+    supervisor.exited(5, supervisor.runtime[5].generation, 0, 3);
+    let first = supervisor.resume_shutdown_services(3);
+    assert_eq!(
+        first.iter().map(|start| start.index).collect::<Vec<_>>(),
+        [5]
+    );
+    supervisor.spawned(5, first[0].generation, Handle(99), 4);
+    let second = supervisor.resume_shutdown_services(4);
+    assert_eq!(
+        second.iter().map(|start| start.index).collect::<Vec<_>>(),
+        [6]
+    );
+    assert!(supervisor.resume_shutdown_services(5).is_empty());
+}
+
+#[test]
 fn storage_closure_is_retained_and_consumers_stop_in_reverse_dependency_order() {
     let mut supervisor = running();
     let (state, handles) = supervisor.prepare_shutdown().unwrap();

@@ -7,11 +7,20 @@ use super::*;
 struct Model {
     events: Vec<&'static str>,
     fail: Option<Phase>,
+    preflight_fail: bool,
     storage_alive: bool,
     consumers_alive: bool,
 }
 
 impl Backend for Model {
+    fn preflight(&mut self) -> Result<(), Errno> {
+        self.events.push("preflight");
+        if self.preflight_fail {
+            return Err(Errno::ENOENT);
+        }
+        Ok(())
+    }
+
     fn quiesce(&mut self) -> Result<(), Errno> {
         self.events.push("quiesce");
         if self.fail == Some(Phase::Quiesce) {
@@ -50,7 +59,7 @@ fn all_power_kinds_use_quiesce_then_sync_then_power() {
             ..Model::default()
         };
         assert_eq!(execute(&mut model, 0, kind), Ok(()));
-        assert_eq!(model.events, ["quiesce", "sync", "power"]);
+        assert_eq!(model.events, ["preflight", "quiesce", "sync", "power"]);
         assert!(model.storage_alive);
     }
 }
@@ -67,12 +76,30 @@ fn no_phase_can_turn_its_failure_into_a_power_action() {
         let failed = execute(&mut model, 0, Kind::Reboot).unwrap_err();
         assert_eq!(failed.phase, phase);
         match phase {
-            Phase::Quiesce => assert_eq!(model.events, ["quiesce"]),
-            Phase::Sync => assert_eq!(model.events, ["quiesce", "sync"]),
-            Phase::Power => assert_eq!(model.events, ["quiesce", "sync", "power"]),
+            Phase::Quiesce => assert_eq!(model.events, ["preflight", "quiesce"]),
+            Phase::Sync => assert_eq!(model.events, ["preflight", "quiesce", "sync"]),
+            Phase::Power => assert_eq!(model.events, ["preflight", "quiesce", "sync", "power"]),
             Phase::Authorize => unreachable!(),
         }
     }
+}
+
+#[test]
+fn missing_mount_provider_leaves_consumers_running_and_refuses_power() {
+    let mut model = Model {
+        preflight_fail: true,
+        consumers_alive: true,
+        ..Model::default()
+    };
+    assert_eq!(
+        execute(&mut model, 0, Kind::Halt),
+        Err(Failure {
+            phase: Phase::Sync,
+            error: Errno::ENOENT
+        }),
+    );
+    assert_eq!(model.events, ["preflight"]);
+    assert!(model.consumers_alive);
 }
 
 #[test]

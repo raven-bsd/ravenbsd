@@ -916,6 +916,8 @@ pub(crate) fn service_root_exec(core: &Arc<Mutex<Core>>, index: usize) -> bool {
 pub(crate) fn pump(core: &Arc<Mutex<Core>>) {
     let (starts, terminations) = {
         let mut guard = core.lock();
+        let recovered = guard.supervisor.resume_shutdown_services(now_ms());
+        guard.pending_starts.extend(recovered);
         (
             core::mem::take(&mut guard.pending_starts),
             core::mem::take(&mut guard.pending_terminations),

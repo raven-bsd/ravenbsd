@@ -16,6 +16,24 @@ use super::*;
 use crate::handler::FileSystem;
 
 #[test]
+fn create_uses_the_mounted_wall_clock_for_inode_and_parent() {
+    let mut view = rw_view();
+    view.set_clock(|| 1_798_000_000);
+    let ino = view
+        .create_file(b"/clock-test", 0o644, 0, 0, false)
+        .unwrap();
+    let attr = view.ufs.getattr(ino).unwrap();
+    assert_eq!(
+        (attr.atime.sec, attr.mtime.sec, attr.ctime.sec),
+        (1_798_000_000, 1_798_000_000, 1_798_000_000)
+    );
+    assert_eq!(
+        view.ufs.getattr(view.ufs.root()).unwrap().mtime.sec,
+        1_798_000_000
+    );
+}
+
+#[test]
 fn commit_failures_map_to_eio_and_make_the_view_read_only() {
     for error in [
         UfsError::Io,

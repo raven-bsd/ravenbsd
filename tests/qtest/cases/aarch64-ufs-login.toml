@@ -132,6 +132,42 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
+send = "man ls\n"
+delay_ms = 100
+
+[[step]]
+wait = '-- less 1 --'
+timeout_secs = 30
+
+[[step]]
+send = "j"
+delay_ms = 100
+
+[[step]]
+wait = '-- less 2 --'
+timeout_secs = 30
+
+[[step]]
+send = "q"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "man ls > /tmp/ls.manual && grep -q 'list directory' /tmp/ls.manual && echo redirected-man-ok\n"
+delay_ms = 100
+
+[[step]]
+wait = '^redirected-man-ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
 send = "curl\n"
 delay_ms = 100
 

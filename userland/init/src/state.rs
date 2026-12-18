@@ -213,6 +213,7 @@ pub struct Supervisor {
     plan: Plan,
     boot_complete: bool,
     shutdown: Option<Shutdown>,
+    shutdown_recovery: Vec<usize>,
 }
 
 #[derive(Debug)]
@@ -220,6 +221,7 @@ struct Shutdown {
     keep: Vec<bool>,
     order: Vec<usize>,
     cursor: usize,
+    was_active: Vec<usize>,
 }
 
 impl Supervisor {
@@ -237,6 +239,7 @@ impl Supervisor {
             plan,
             boot_complete: false,
             shutdown: None,
+            shutdown_recovery: Vec::new(),
         })
     }
 
@@ -863,6 +866,9 @@ impl Supervisor {
     /// existing workers' native PROC_WAIT, not inferred from a terminate request.
     pub fn prepare_shutdown(&mut self) -> Result<(ShutdownState, Vec<Handle>), &'static str> {
         if self.shutdown.is_none() {
+            if !self.shutdown_recovery.is_empty() {
+                return Err("supervision is recovering from an aborted shutdown");
+            }
             let mut keep = alloc::vec![false; self.services.len()];
             for (index, service) in self.services.iter().enumerate() {
                 let runtime = &self.runtime[index];
@@ -889,10 +895,26 @@ impl Supervisor {
             }
             order.reverse();
             order.retain(|&index| !keep[index]);
+            let was_active = self
+                .plan
+                .waves
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|&index| {
+                    let runtime = &self.runtime[index];
+                    (!runtime.stop_requested || runtime.restart_after_stop)
+                        && matches!(
+                            runtime.state,
+                            State::Starting | State::Running | State::Restarting
+                        )
+                })
+                .collect();
             self.shutdown = Some(Shutdown {
                 keep,
                 order,
                 cursor: 0,
+                was_active,
             });
         }
         let shutdown = self.shutdown.as_ref().unwrap();
@@ -942,6 +964,59 @@ impl Supervisor {
             }
             return Ok((ShutdownState::Pending, handles));
         }
+    }
+
+    /// Cancel shutdown and allow supervision to resume.
+    pub fn abort_shutdown(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            for index in shutdown.was_active {
+                let runtime = &mut self.runtime[index];
+                if runtime.handle.is_some() && !runtime.stop_requested {
+                    continue;
+                }
+                if !runtime.spawn_in_progress && runtime.handle.is_none() {
+                    // Pending starts were withdrawn and restart workers may already have left.
+                    runtime.state = State::Stopped;
+                    runtime.restart_at_ms = None;
+                    runtime.generation = runtime.generation.wrapping_add(1);
+                }
+                self.shutdown_recovery.push(index);
+            }
+        }
+    }
+
+    /// Schedule services stopped by an aborted shutdown.
+    pub fn resume_shutdown_services(&mut self, now: u64) -> Vec<StartRequest> {
+        let mut starts = Vec::new();
+        for index in core::mem::take(&mut self.shutdown_recovery) {
+            let runtime = &self.runtime[index];
+            if !runtime.stop_requested
+                && (runtime.spawn_in_progress
+                    || matches!(runtime.state, State::Starting | State::Running))
+            {
+                continue;
+            }
+            let deps_ready =
+                self.dependency_closure(index)
+                    .iter()
+                    .enumerate()
+                    .all(|(dep, needed)| {
+                        let runtime = &self.runtime[dep];
+                        !needed
+                            || dep == index
+                            || (!runtime.stop_requested
+                                && (runtime.state == State::Running
+                                    || (self.services[dep].readiness == Readiness::Exit
+                                        && runtime.state == State::Stopped
+                                        && runtime.ever_ready)))
+                    });
+            if deps_ready && let Some(start) = self.request_start(index, now) {
+                starts.push(start);
+            } else {
+                self.shutdown_recovery.push(index);
+            }
+        }
+        starts
     }
 
     /// True once the irreversible preparation barrier has frozen supervision.

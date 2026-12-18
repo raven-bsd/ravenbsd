@@ -277,7 +277,7 @@ mod tls_program {
                     }
                     if let Some(message) = transport.last_error() {
                         output("wget: TLS: ");
-                        output(message);
+                        output(&alloc::format!("{message}"));
                         output("\n");
                     }
                 }

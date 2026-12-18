@@ -607,6 +607,7 @@ dependencies = [
  "raven-rt",
  "raven-scheme",
  "raven-tool-core",
+ "raven-tty-core",
 ]
 
 [[package]]
@@ -1593,6 +1594,7 @@ name = "raven-date"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-libc-time",
  "raven-rt",
 ]
 
@@ -4004,7 +4006,6 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-proto-fs",
- "raven-proto-net",
  "raven-proto-svc",
  "raven-rt",
  "raven-scheme",
@@ -4079,6 +4080,17 @@ dependencies = [
 [[package]]
 name = "raven-sntp"
 version = "0.1.0"
+
+[[package]]
+name = "raven-sntpd"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-net",
+ "raven-rt",
+ "raven-scheme",
+ "resolvd",
+]
 
 [[package]]
 name = "raven-spawn"

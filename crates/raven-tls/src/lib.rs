@@ -18,7 +18,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use core::ffi::{c_char, c_int, c_long, c_void};
+use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 
 mod ffi {
     use super::*;
@@ -92,6 +92,10 @@ mod ffi {
         pub(crate) fn SSL_read(ssl: *mut Ssl, buffer: *mut c_void, length: c_int) -> c_int;
         pub(crate) fn SSL_get_error(ssl: *const Ssl, ret: c_int) -> c_int;
         pub(crate) fn SSL_shutdown(ssl: *mut Ssl) -> c_int;
+        pub(crate) fn ERR_clear_error();
+        pub(crate) fn ERR_peek_last_error() -> c_ulong;
+        pub(crate) fn ERR_reason_error_string(error: c_ulong) -> *const c_char;
+        pub(crate) fn X509_verify_cert_error_string(error: c_long) -> *const c_char;
 
         pub(crate) fn BIO_meth_new(type_: c_int, name: *const c_char) -> *mut BioMethod;
         pub(crate) fn BIO_meth_free(method: *mut BioMethod);
@@ -143,10 +147,56 @@ pub enum Error {
     Bio,
     /// TLS handshake failed.
     Handshake,
+    /// OpenSSL stopped during the handshake without a certificate verification error.
+    Protocol {
+        /// `SSL_get_error` category.
+        category: c_int,
+        /// Last error in the OpenSSL error queue, or zero when it was empty.
+        reason: c_ulong,
+    },
     /// The peer certificate did not verify.
     Verify(c_long),
     /// A read or write failed.
     Io,
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::HostTooLong => out.write_str("host name too long"),
+            Self::CaPathTooLong => out.write_str("CA path too long"),
+            Self::Context => out.write_str("OpenSSL context failed"),
+            Self::CaBundle => out.write_str("CA bundle missing or malformed"),
+            Self::Bio => out.write_str("OpenSSL BIO failed"),
+            Self::Handshake => out.write_str("TLS hostname setup failed"),
+            Self::Io => out.write_str("TLS I/O failed"),
+            Self::Verify(code) => {
+                write!(out, "certificate verification failed ({code})")?;
+                // SAFETY: OpenSSL returns a pointer to a static NUL-terminated description.
+                let detail = unsafe { ffi::X509_verify_cert_error_string(code) };
+                write_detail(out, detail)
+            }
+            Self::Protocol { category, reason } => {
+                write!(
+                    out,
+                    "TLS handshake failed (OpenSSL category {category}, reason {reason:#x})"
+                )?;
+                // SAFETY: OpenSSL returns NULL or a static NUL-terminated description.
+                let detail = unsafe { ffi::ERR_reason_error_string(reason) };
+                write_detail(out, detail)
+            }
+        }
+    }
+}
+
+fn write_detail(out: &mut core::fmt::Formatter<'_>, detail: *const c_char) -> core::fmt::Result {
+    if !detail.is_null() {
+        // SAFETY: both callers pass an OpenSSL static C string.
+        if let Ok(text) = unsafe { core::ffi::CStr::from_ptr(detail) }.to_str() {
+            write!(out, ": {text}")?;
+        }
+    }
+    Ok(())
 }
 
 /// One verified TLS connection.
@@ -285,12 +335,22 @@ pub fn connect(
         }
         ffi::BIO_set_data(bio, holder.cast());
         ffi::SSL_set_bio(ssl, bio, bio);
-        if ffi::SSL_connect(ssl) != 1 {
+        ffi::ERR_clear_error();
+        let connected = ffi::SSL_connect(ssl);
+        if connected != 1 {
+            // SSL_get_error must run on this thread before any other OpenSSL call.
+            let category = ffi::SSL_get_error(ssl, connected);
+            let reason = ffi::ERR_peek_last_error();
+            let verified = ffi::SSL_get_verify_result(ssl);
             ffi::SSL_free(ssl);
             ffi::SSL_CTX_free(ctx);
             ffi::BIO_meth_free(bio_method);
             drop(Box::from_raw(holder));
-            return Err(Error::Handshake);
+            return Err(if verified != ffi::X509_V_OK {
+                Error::Verify(verified)
+            } else {
+                Error::Protocol { category, reason }
+            });
         }
         let verified = ffi::SSL_get_verify_result(ssl);
         if verified != ffi::X509_V_OK {

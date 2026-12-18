@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[[initfs.programs]]
+package = "raven-sntpd"
+path = "/sbin/sntpd"
+
+[[initfs.files]]
+src = "profiles/pi4-rootfs.d/sntpd.manifest"
+path = "/etc/services.d/sntpd.toml"

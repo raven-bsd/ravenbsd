@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "sntpd"
+exec = "/sbin/sntpd"
+args = ["sntpd", "time.cloudflare.com", "time.google.com"]
+needs = ["scheme:net", "scheme:resolv"]
+restart = "on-failure"

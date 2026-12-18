@@ -39,3 +39,10 @@ fn uptime_format_is_stable() {
     format_uptime(3600, &mut text).unwrap();
     assert_eq!(text, "up 3600s");
 }
+
+#[test]
+fn utc_format_uses_wall_time_and_handles_leap_days() {
+    let mut text = String::new();
+    format_utc(1_709_164_800, &mut text).unwrap();
+    assert_eq!(text, "2024-02-29 00:00:00 UTC");
+}

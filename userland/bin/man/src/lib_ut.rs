@@ -109,6 +109,14 @@ fn pager_splits_commands_and_resolves_bare_names() {
 }
 
 #[test]
+fn terminal_defaults_to_less_and_redirection_disables_paging() {
+    assert_eq!(select_pager(None, None, true), Some("less"));
+    assert_eq!(select_pager(Some("cat"), Some("more"), true), Some("cat"));
+    assert_eq!(select_pager(Some(" "), Some("more"), true), Some("more"));
+    assert_eq!(select_pager(Some("cat"), None, false), None);
+}
+
+#[test]
 fn colour_needs_a_tty_for_auto_but_always_overrides() {
     assert!(color_enabled(Decision::Auto, true, false, false));
     assert!(!color_enabled(Decision::Auto, true, true, false));

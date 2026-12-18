@@ -163,7 +163,13 @@ pub(crate) struct RootSpec {
 
 /// Create a deterministic UFS2 root image from a staging directory.
 pub fn build_ufs_root(staging_dir: &Path, size: u64, out: &Path) -> Result<()> {
-    build_ufs_root_with_metadata(staging_dir, size, out, &BTreeMap::new())
+    build_ufs_root_with_metadata(
+        staging_dir,
+        size,
+        out,
+        &BTreeMap::new(),
+        crate::image::source_date_epoch().unwrap_or(0),
+    )
 }
 
 fn build_ufs_root_with_metadata(
@@ -171,12 +177,9 @@ fn build_ufs_root_with_metadata(
     size: u64,
     out: &Path,
     metadata: &BTreeMap<String, SetAttrOptions>,
+    timestamp: i64,
 ) -> Result<()> {
     let journal_size = root_journal_size(size)?;
-    let timestamp = std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(0);
     let options = MkfsOptions {
         size,
         version: 2,
@@ -398,7 +401,13 @@ pub fn build_for_profile(
     stage_trees(root, arch, &spec_path, &spec.trees, &staging)?;
 
     let ufs = root.join("build").join(arch.as_str()).join("rootfs.ufs");
-    build_ufs_root_with_metadata(&staging, spec.size, &ufs, &metadata)?;
+    build_ufs_root_with_metadata(
+        &staging,
+        spec.size,
+        &ufs,
+        &metadata,
+        crate::image::source_date_epoch().unwrap_or(0),
+    )?;
     let disk = root.join("build").join(arch.as_str()).join("blockd.img");
     build_root_disk(&ufs, &disk)?;
     Ok(Some(disk))
@@ -531,7 +540,9 @@ pub(crate) fn build_sd_root(
         }
     }
     let ufs = root.join("build").join(arch.as_str()).join("rootfs.ufs");
-    build_ufs_root_with_metadata(&staging, spec.size, &ufs, &metadata)?;
+    let timestamp =
+        i64::try_from(crate::initfs::image_epoch(root)).context("invalid image epoch")?;
+    build_ufs_root_with_metadata(&staging, spec.size, &ufs, &metadata, timestamp)?;
     Ok(ufs)
 }
 

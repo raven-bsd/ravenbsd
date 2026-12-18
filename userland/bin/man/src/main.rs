@@ -22,23 +22,23 @@ mod program {
     use core::sync::atomic::{AtomicU32, Ordering};
 
     use man::{Action, Invocation};
-    use raven_proto_fs::{O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY};
+    use raven_proto_fs::{O_CREAT, O_EXCL, O_RDONLY, O_WRONLY};
     use raven_rt::entry;
     use raven_rt::fs;
-    use raven_rt::spawn::{RtSys, SpawnOptions, spawn_image};
+    use raven_rt::spawn::{RtSys, SpawnFd, SpawnOptions, spawn_image_with_fdmap};
     use raven_rt::sync::Mutex;
     use raven_rt::thread;
 
     entry!(main);
 
     const MAX_PAGE: usize = 4 * 1024 * 1024;
-    const PAGE_FILE: &str = "/tmp/man.page";
     const PAGER_STACK: usize = 256 * 1024;
 
     struct PagerJob {
         program: String,
         extra: Vec<String>,
         image: Vec<u8>,
+        page_file: String,
     }
 
     static PAGER_JOB: Mutex<Option<PagerJob>> = Mutex::new(None);
@@ -102,7 +102,7 @@ mod program {
         let palette = man::palette_from_env_spec(args.env_get("RAVEN_PALETTE"));
         let term = args.env_get("TERM");
         let term_dumb = term == Some("dumb");
-        let is_tty = term.is_some_and(|value| !value.is_empty());
+        let is_tty = raven_rt::stdio::is_tty(1);
         let enabled = man::color_enabled(
             invocation.color,
             is_tty,
@@ -124,11 +124,11 @@ mod program {
             }
         };
 
-        let pager = args
-            .env_get("MANPAGER")
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| args.env_get("PAGER"))
-            .filter(|value| !value.trim().is_empty());
+        let pager = man::select_pager(
+            args.env_get("MANPAGER"),
+            args.env_get("PAGER"),
+            is_tty && raven_rt::stdio::is_tty(0) && !term_dumb,
+        );
         if let Some(pager) = pager
             && let Some(argv) = man::pager(Some(pager))
         {
@@ -149,25 +149,38 @@ mod program {
         0
     }
 
+    struct PageFile {
+        directory: String,
+        path: String,
+    }
+
+    impl Drop for PageFile {
+        fn drop(&mut self) {
+            let _ = fs::unlink(&self.path);
+            let _ = fs::rmdir(&self.directory);
+        }
+    }
+
     fn page_through(program: &str, extra: &[String], output: &str) -> Result<(), String> {
-        write_file(PAGE_FILE, output)?;
-        let image = match read_bytes(program) {
-            Ok(image) => image,
-            Err(error) => {
-                let _ = fs::unlink(&scheme(PAGE_FILE));
-                return Err(error);
-            }
+        let image = read_bytes(program)?;
+        let stamp = raven_rt::clock_get(1).map_err(|error| error.description().to_string())?;
+        let directory = format!("/tmp/man.{}.{:09}", stamp.tv_sec, stamp.tv_nsec);
+        fs::mkdir(&directory, 0o700).map_err(|error| error.description().to_string())?;
+        let page = PageFile {
+            path: format!("{directory}/page"),
+            directory,
         };
+        write_file(&page.path, output)?;
         *PAGER_JOB.lock() = Some(PagerJob {
             program: program.to_string(),
             extra: extra.to_vec(),
             image,
+            page_file: page.path.clone(),
         });
         PAGER_DONE.store(0, Ordering::Release);
         let thread = match thread::spawn(pager_thread, 0, PAGER_STACK) {
             Ok(thread) => thread,
             Err(error) => {
-                let _ = fs::unlink(&scheme(PAGE_FILE));
                 return Err(error.description().to_string());
             }
         };
@@ -176,7 +189,6 @@ mod program {
         }
         let code = PAGER_CODE.lock().take().unwrap_or(1);
         drop(thread);
-        let _ = fs::unlink(&scheme(PAGE_FILE));
         if code == 0 {
             Ok(())
         } else {
@@ -198,14 +210,26 @@ mod program {
         let mut arguments: Vec<&str> = Vec::with_capacity(job.extra.len() + 2);
         arguments.push(job.program.as_str());
         arguments.extend(job.extra.iter().map(String::as_str));
-        arguments.push(PAGE_FILE);
-        let process = match spawn_image(
+        arguments.push(&job.page_file);
+        let fdmap: Vec<_> = (0..=2)
+            .filter_map(|fd| raven_rt::stdio::inherited_fd(fd).ok().flatten())
+            .map(|entry| SpawnFd {
+                fd: entry.fd,
+                handle: entry.handle.0,
+                kind: entry.kind,
+                status: entry.status,
+                event: entry.event.map_or(0, |event| event.0),
+            })
+            .collect();
+        let process = match spawn_image_with_fdmap(
             &job.image,
             &job.program,
             &SpawnOptions {
                 args: &arguments,
                 env: &[],
             },
+            &fdmap,
+            &mut RtSys,
         ) {
             Ok(process) => process,
             Err(error) => {
@@ -249,7 +273,7 @@ mod program {
     }
 
     fn write_file(path: &str, text: &str) -> Result<(), String> {
-        let mut file = fs::open(&scheme(path), O_WRONLY | O_CREAT | O_TRUNC)
+        let mut file = fs::open(&scheme(path), O_WRONLY | O_CREAT | O_EXCL)
             .map_err(|error| format!("{path}: {}", error.description()))?;
         let result = write_all(&mut file, text.as_bytes());
         let _ = file.close();

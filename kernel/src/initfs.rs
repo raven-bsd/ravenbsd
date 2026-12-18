@@ -55,6 +55,13 @@ pub fn lookup(path: &str) -> Option<Entry<'static>> {
     unsafe { (*INITFS.0.get()).and_then(|initfs| initfs.get(path)) }
 }
 
+/// Reproducible image build time, for boards without a hardware wall clock.
+#[cfg(all(target_arch = "aarch64", raven_pi4))]
+pub fn image_epoch() -> Option<u64> {
+    // SAFETY: the verified initfs is immutable after single-CPU setup.
+    unsafe { (*INITFS.0.get()).map(|initfs| initfs.image_epoch()) }
+}
+
 /// Length in bytes of the strictly validated boot archive.
 ///
 /// The verified witness is the mapping authority: a subrange is accepted only when the complete

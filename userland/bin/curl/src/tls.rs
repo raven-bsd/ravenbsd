@@ -318,7 +318,7 @@ pub struct TlsTransport {
     stream: Option<Stream>,
     ca_file: String,
     tls: bool,
-    last_error: Option<&'static str>,
+    last_error: Option<TlsError>,
 }
 
 impl TlsTransport {
@@ -337,7 +337,7 @@ impl TlsTransport {
 
     /// The last TLS failure, if the previous `connect` failed in the handshake or verification.
     #[must_use]
-    pub fn last_error(&self) -> Option<&'static str> {
+    pub fn last_error(&self) -> Option<TlsError> {
         self.last_error
     }
 
@@ -384,7 +384,7 @@ impl HttpTransport for TlsTransport {
             match raven_tls::connect(Box::new(stream), host, &self.ca_file) {
                 Ok(connection) => self.stream = Some(Stream::Tls(connection)),
                 Err(error) => {
-                    self.last_error = Some(tls_error_message(error));
+                    self.last_error = Some(error);
                     return Err(HttpTransportError::Io);
                 }
             }
@@ -422,19 +422,6 @@ impl HttpTransport for TlsTransport {
 impl Drop for TlsTransport {
     fn drop(&mut self) {
         self.close_stream();
-    }
-}
-
-fn tls_error_message(error: TlsError) -> &'static str {
-    match error {
-        TlsError::HostTooLong => "host name too long",
-        TlsError::CaPathTooLong => "CA path too long",
-        TlsError::Context => "OpenSSL context failed",
-        TlsError::CaBundle => "CA bundle missing or malformed",
-        TlsError::Bio => "OpenSSL BIO failed",
-        TlsError::Handshake => "TLS handshake failed",
-        TlsError::Verify(_) => "certificate verification failed",
-        TlsError::Io => "TLS I/O failed",
     }
 }
 

@@ -749,7 +749,9 @@ impl<D: BlockIo> Ufs<D> {
     }
 
     pub(crate) fn next_time(&mut self) -> i64 {
-        let now = self.fs.time.saturating_add(1);
+        let now = self
+            .clock
+            .map_or_else(|| self.fs.time.saturating_add(1), |clock| clock());
         self.fs.set_time_raw(now);
         now
     }

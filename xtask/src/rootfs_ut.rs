@@ -197,7 +197,7 @@ fn explicit_rootfs_metadata_is_written_to_the_ufs_image() {
         ),
     ]);
     let image_path = root.join("root.ufs");
-    build_ufs_root_with_metadata(&staging, 4 * 1024 * 1024, &image_path, &metadata).unwrap();
+    build_ufs_root_with_metadata(&staging, 4 * 1024 * 1024, &image_path, &metadata, 0).unwrap();
     let image = ufs_inject::Image::new(&image_path, 0, 0);
     let directory = ufs_inject::stat(&image, "/home/raven").unwrap();
     assert_eq!(
@@ -244,7 +244,7 @@ fn implicit_staging_directories_ignore_a_restrictive_umask() {
         },
     )]);
     let image_path = root.join("root.ufs");
-    build_ufs_root_with_metadata(&staging, 4 * 1024 * 1024, &image_path, &metadata).unwrap();
+    build_ufs_root_with_metadata(&staging, 4 * 1024 * 1024, &image_path, &metadata, 0).unwrap();
     let image = ufs_inject::Image::new(&image_path, 0, 0);
     for path in ["/", "/bin", "/dev", "/etc", "/etc/services.d"] {
         let stat = ufs_inject::stat(&image, path).unwrap();

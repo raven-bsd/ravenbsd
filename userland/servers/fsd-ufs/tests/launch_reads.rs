@@ -7,13 +7,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fsd_ufs::{FileSystem, UfsView};
-use ufs_core::mkfs::{MkfsOptions, format};
+use ufs_core::mkfs::{MkfsOptions, format_journaled};
 use ufs_core::{BlockIo, IoError};
 
 struct Disk {
     data: Vec<u8>,
     reads: Rc<Cell<u64>>,
     bytes: Rc<Cell<u64>>,
+    writes: Rc<Cell<u64>>,
 }
 
 impl BlockIo for Disk {
@@ -37,6 +38,7 @@ impl BlockIo for Disk {
             .get_mut(start..end)
             .ok_or(IoError)?
             .copy_from_slice(buffer);
+        self.writes.set(self.writes.get() + 1);
         Ok(())
     }
 
@@ -54,6 +56,7 @@ fn image() -> Disk {
             data: vec![0; size],
             reads: Rc::new(Cell::new(0)),
             bytes: Rc::new(Cell::new(0)),
+            writes: Rc::new(Cell::new(0)),
         };
         let opts = MkfsOptions {
             size: size as u64,
@@ -65,7 +68,7 @@ fn image() -> Disk {
             label: "launch",
             timestamp: 0,
         };
-        let mut ufs = format(disk, &opts).unwrap();
+        let mut ufs = format_journaled(disk, &opts, 1024 * 1024).unwrap();
         let root = ufs.root();
         for (dir, name, size) in [
             (b"bin".as_slice(), b"true".as_slice(), 832 * 1024),
@@ -83,6 +86,7 @@ fn image() -> Disk {
         data,
         reads: Rc::new(Cell::new(0)),
         bytes: Rc::new(Cell::new(0)),
+        writes: Rc::new(Cell::new(0)),
     }
 }
 
@@ -147,4 +151,24 @@ fn warm_executable_cache_observes_write_truncate_and_reextension() {
     expected.truncate(4096);
     expected.resize(8192, 0);
     assert_eq!(launch(&mut view)[0], expected);
+}
+
+#[test]
+fn warm_touch_creation_stages_metadata_until_explicit_sync() {
+    let disk = image();
+    let (reads, writes) = (disk.reads.clone(), disk.writes.clone());
+    let mut view = UfsView::mount(disk, false).unwrap();
+    assert!(view.is_journaled());
+    let parent = view.resolve(b"/bin").unwrap();
+    reads.set(0);
+    writes.set(0);
+    let ino = view
+        .create_file_at(parent, b".touch-probe", 0o644, 0, 0, true)
+        .unwrap();
+    assert_eq!(view.stat(ino).unwrap().size, 0);
+    eprintln!("create: reads={} writes={}", reads.get(), writes.get());
+    assert_eq!(writes.get(), 0);
+    view.sync().unwrap();
+    eprintln!("create+sync: reads={} writes={}", reads.get(), writes.get());
+    assert!(writes.get() > 0);
 }

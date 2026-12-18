@@ -85,7 +85,7 @@ mod program {
             );
             return 1;
         }
-        let view = match UfsView::mount(disk, read_only) {
+        let mut view = match UfsView::mount(disk, read_only) {
             Ok(view) => view,
             Err(error) => {
                 raven_rt::console_eprintln!("fsd-ufs: mount {device}: {error}");
@@ -115,6 +115,7 @@ mod program {
                 "none"
             }
         );
+        view.set_clock(wall_clock);
         let mut handler = fsd_ufs::FsHandler::with_clock(view, wall_clock);
         let mut server = match Server::register(scheme) {
             Ok(server) => server,

@@ -101,7 +101,7 @@ send = "curl --cacert /tls-untrusted.pem https://10.0.2.2:24443/known.txt; echo 
 delay_ms = 100
 
 [[step]]
-wait = '^curl: TLS: TLS handshake failed$'
+wait = '^curl: TLS: certificate verification failed \([0-9]+\): .+$'
 timeout_secs = 60
 
 [[step]]

@@ -3,6 +3,7 @@
 
 use super::*;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use raven_pi4::command::DataDirection;
 use raven_pi4::fdt::DmaWindow;
 
@@ -140,4 +141,60 @@ fn dma_at_the_end_waits_for_completion_without_resuming() {
         poll(&mut host, &mut transfer, BASE, 16384),
         Ok(TransferEvent::Complete { .. })
     ));
+}
+
+#[test]
+fn level_irq_is_cleared_before_rearming_on_command_and_transfer_completion() {
+    struct LevelHost<'a>(&'a Cell<u16>);
+    impl Host for LevelHost<'_> {
+        fn read(&mut self, register: Register) -> u32 {
+            if register == Register::NormalInterruptStatus {
+                u32::from(self.0.get())
+            } else {
+                0
+            }
+        }
+        fn write(&mut self, register: Register, value: u32) {
+            if register == Register::NormalInterruptStatus {
+                self.0.set(self.0.get() & !(value as u16));
+            }
+        }
+        fn now_ns(&mut self) -> u64 {
+            0
+        }
+        fn clock_hz(&mut self) -> Option<u32> {
+            None
+        }
+        fn dma_window(&self) -> DmaWindow {
+            controller().dma_window()
+        }
+    }
+    let status = Cell::new(0);
+    let waits = Cell::new(0);
+    let rearms = Cell::new(0);
+    let mut host = LevelHost(&status);
+    let mut transfer = MultiBlockTransfer::new(DataDirection::Write, 2, 512, 2).unwrap();
+    transfer.start().unwrap();
+    wait_complete(
+        &mut host,
+        &mut transfer,
+        BASE,
+        1024,
+        || {
+            status.set(if waits.get() == 0 {
+                NORMAL_CMD_COMPLETE
+            } else {
+                NORMAL_TRANSFER_COMPLETE
+            });
+            waits.set(waits.get() + 1);
+            Ok(1)
+        },
+        || {
+            assert_eq!(status.get(), 0, "rearmed a still-asserted interrupt");
+            rearms.set(rearms.get() + 1);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!((waits.get(), rearms.get()), (2, 2));
 }

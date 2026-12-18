@@ -228,6 +228,22 @@ pub fn pager(value: Option<&str>) -> Option<Vec<String>> {
     if argv.is_empty() { None } else { Some(argv) }
 }
 
+/// Choose the pager for this invocation.
+#[must_use]
+pub fn select_pager<'a>(
+    manpager: Option<&'a str>,
+    pager: Option<&'a str>,
+    interactive: bool,
+) -> Option<&'a str> {
+    if !interactive {
+        return None;
+    }
+    manpager
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| pager.filter(|value| !value.trim().is_empty()))
+        .or(Some("less"))
+}
+
 /// Resolve the pager program through `/bin` and `/sbin` when it is a bare name.
 #[must_use]
 pub fn resolve_pager(argv: &[String], exists: impl Fn(&str) -> bool) -> Option<String> {

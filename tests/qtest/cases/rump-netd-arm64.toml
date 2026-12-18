@@ -10,7 +10,7 @@ boot_cmdline = "console=ttyAMA0 test-exit=1"
 qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 [[expect]]
-regex = 'pf loaded rules=11 nat=0'
+regex = 'pf loaded rules=12 nat=0'
 [[expect]]
 regex = 'netd-guest: DHCP DISCOVER accepted len=[0-9]+'
 [[expect]]

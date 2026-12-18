@@ -4,7 +4,7 @@
 [package]
 name = "raven-date"
 version = "0.1.0"
-description = "RavenBSD date utility: uptime until a wall clock exists."
+description = "RavenBSD date utility: report the current UTC wall clock."
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -12,6 +12,7 @@ rust-version.workspace = true
 
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
+raven-libc-time = { path = "../../../libc/ravenlibc/crates/raven-libc-time" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 raven-rt = { path = "../../../userland/rt" }

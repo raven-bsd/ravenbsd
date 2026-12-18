@@ -125,6 +125,15 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
     };
     irq::set_timer(platform.timer_ppi);
     time::init(frequency, timer::read_counter());
+    // Like NetBSD's todr_set_systime, use a known filesystem epoch as the
+    // initial estimate on a board without an RTC. SNTP corrects it after boot.
+    #[cfg(raven_pi4)]
+    if let Some(seconds) = crate::initfs::image_epoch().filter(|s| *s >= 946_684_800)
+        && let Some(nanos) = seconds.checked_mul(1_000_000_000)
+    {
+        time::set_realtime_ns(nanos);
+        kprintln!("rtc: unavailable; wall clock seeded from image epoch {seconds}s");
+    }
     if let Err(error) = gic::enable(platform.timer_ppi) {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);

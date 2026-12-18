@@ -19,8 +19,8 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
     use raven_proto_tty::{
-        TERMIOS_LEN, Termios, decode_termios_response, encode_get_termios_request,
-        encode_set_termios_request,
+        TERMIOS_LEN, Termios, WINSIZE_LEN, decode_termios_response, decode_winsize_response,
+        encode_get_termios_request, encode_get_winsize_request, encode_set_termios_request,
     };
     use raven_rt::entry;
     use raven_rt::fs;
@@ -44,8 +44,8 @@ mod program {
             let mut response = [0u8; TERMIOS_LEN];
             let count = Client::new().call(handle, &request, &mut response).ok()?;
             let saved = decode_termios_response(response.get(..count)?).ok()?;
-            let mut raw = saved;
-            raw.make_raw();
+            let guard = Self { handle, saved };
+            let raw = less::terminal_settings(saved);
             let mut request = [0u8; TERMIOS_LEN];
             encode_set_termios_request(&raw, &mut request);
             let mut response = [0u8; TERMIOS_LEN];
@@ -54,7 +54,7 @@ mod program {
             if applied != raw {
                 return None;
             }
-            Some(Self { handle, saved })
+            Some(guard)
         }
     }
 
@@ -67,7 +67,21 @@ mod program {
         }
     }
 
-    struct TerminalPager;
+    struct TerminalPager {
+        rows: usize,
+    }
+
+    fn terminal_rows() -> Option<usize> {
+        let output = raven_rt::stdio::inherited_fd(1).ok().flatten()?;
+        let mut request = [0; WINSIZE_LEN];
+        let mut response = [0; WINSIZE_LEN];
+        encode_get_winsize_request(&mut request);
+        let count = Client::new()
+            .call(output.handle, &request, &mut response)
+            .ok()?;
+        let size = decode_winsize_response(response.get(..count)?).ok()?;
+        (size.row > 1).then(|| usize::from(size.row))
+    }
 
     impl TerminalPager {
         fn read_byte(&self) -> Option<u8> {
@@ -102,7 +116,7 @@ mod program {
 
     impl Pager for TerminalPager {
         fn rows(&self) -> usize {
-            23
+            self.rows
         }
 
         fn is_tty(&self) -> bool {
@@ -181,9 +195,15 @@ mod program {
                 }
             }
         }
-        let guard = TerminalGuard::enable();
+        let guard = if raven_rt::stdio::is_tty(1) {
+            TerminalGuard::enable()
+        } else {
+            None
+        };
         if guard.is_some() {
-            let mut pager = TerminalPager;
+            let mut pager = TerminalPager {
+                rows: terminal_rows().unwrap_or(23),
+            };
             run(&text, &mut pager);
             drop(guard);
         } else {

@@ -44,6 +44,8 @@ pub struct Failure {
 
 /// Platform seam used by both the real commands and ordered failure controls.
 pub trait Backend {
+    /// Detect storage failures while all services are still available.
+    fn preflight(&mut self) -> Result<(), Errno>;
     /// Prepare a stable service graph and await real consumer exits.
     fn quiesce(&mut self) -> Result<(), Errno>;
     /// Flush all mounted filesystems and managed backing state.
@@ -60,6 +62,10 @@ pub fn execute(backend: &mut impl Backend, euid: u32, kind: Kind) -> Result<(), 
             error: Errno::EPERM,
         });
     }
+    backend.preflight().map_err(|error| Failure {
+        phase: Phase::Sync,
+        error,
+    })?;
     backend.quiesce().map_err(|error| Failure {
         phase: Phase::Quiesce,
         error,
@@ -78,8 +84,7 @@ pub fn execute(backend: &mut impl Backend, euid: u32, kind: Kind) -> Result<(), 
 mod program {
     use super::{Backend, Errno, Kind, execute};
     use core::sync::atomic::{AtomicU32, Ordering};
-    use raven_abi::types::clock;
-    use raven_proto_net::{IfaceRequest, IfaceResponse};
+    use raven_abi::types::{Handle, clock};
     use raven_proto_svc::{PREPARE_SHUTDOWN, ShutdownState};
     use raven_scheme::Client;
 
@@ -87,7 +92,6 @@ mod program {
     // Keep the existing five-second service-stop bound. Sync has its own
     // bounded thirty-second budget rather than an unbounded inline fallback.
     const QUIESCE_MS: u64 = 5_000;
-    const NETWORK_QUIESCE_MS: u64 = 1_000;
     const SYNC_MS: u64 = 30_000;
     const SIGHUP: u32 = 1;
     const SIGTERM: u32 = 15;
@@ -106,55 +110,27 @@ mod program {
         Ok(())
     }
 
-    /// Ask netd to reset live TCP sessions and drain its final frames.
-    fn network_quiesce() -> Result<(), Errno> {
+    fn quiesce(handle: Handle) -> Result<(), Errno> {
         let client = Client::new();
-        let handle = client.open("net:", 1)?;
-        let result = (|| {
-            let mut request = [0u8; 16];
-            let length = IfaceRequest::Quiesce
-                .encode(&mut request)
-                .map_err(|_| Errno::EIO)?;
-            let mut response = [0u8; 64];
-            let read = client.call(handle, &request[..length], &mut response)?;
-            match IfaceResponse::decode(response.get(..read).ok_or(Errno::EPROTO)?)
+        loop {
+            let mut response = [0; 1];
+            let length = client.call(handle, &[PREPARE_SHUTDOWN], &mut response)?;
+            match ShutdownState::decode(response.get(..length).ok_or(Errno::EPROTO)?)
                 .map_err(|_| Errno::EPROTO)?
             {
-                IfaceResponse::Ok | IfaceResponse::Count { .. } => Ok(()),
-                IfaceResponse::Err(error) => Err(error),
-                _ => Err(Errno::EPROTO),
-            }
-        })();
-        let _ = client.close(handle);
-        result
-    }
-
-    fn quiesce() -> Result<(), Errno> {
-        let client = Client::new();
-        let handle = client.open("svc:", 1)?;
-        let result = (|| {
-            loop {
-                let mut response = [0; 1];
-                let length = client.call(handle, &[PREPARE_SHUTDOWN], &mut response)?;
-                match ShutdownState::decode(response.get(..length).ok_or(Errno::EPROTO)?)
-                    .map_err(|_| Errno::EPROTO)?
-                {
-                    ShutdownState::Ready => return Ok(()),
-                    ShutdownState::Pending => {
-                        let _ = raven_rt::nanosleep(10_000_000);
-                    }
+                ShutdownState::Ready => return Ok(()),
+                ShutdownState::Pending => {
+                    let _ = raven_rt::nanosleep(10_000_000);
                 }
             }
-        })();
-        let _ = client.close(handle);
-        result
+        }
     }
 
-    fn phase_thread(phase: usize) {
-        let result = match phase {
-            0 => quiesce(),
-            1 => raven_rt::fs::sync(),
-            _ => network_quiesce(),
+    fn phase_thread(handle: usize) {
+        let result = if handle == 0 {
+            raven_rt::fs::sync()
+        } else {
+            quiesce(Handle((handle - 1) as u32))
         };
         RESULT.store(
             result.err().map_or(0, |error| u32::from(error.0)),
@@ -191,19 +167,35 @@ mod program {
         Errno::from_ret(-(RESULT.load(Ordering::Acquire) as isize)).map(|_| ())
     }
 
-    struct Platform;
+    #[derive(Default)]
+    struct Platform {
+        shutdown: Option<Handle>,
+    }
+
+    impl Drop for Platform {
+        fn drop(&mut self) {
+            if let Some(handle) = self.shutdown.take() {
+                let _ = Client::new().close(handle);
+            }
+        }
+    }
+
     impl Backend for Platform {
+        fn preflight(&mut self) -> Result<(), Errno> {
+            // Detect a failing storage path before disrupting any service. A final sync after
+            // quiescence is still required: consumers can write before they actually exit.
+            bounded_phase(0, SYNC_MS)
+        }
+
         fn quiesce(&mut self) -> Result<(), Errno> {
-            raven_rt::console_println!("shutdown: resetting network sessions");
-            // Best effort: a missing netd must not prevent an otherwise valid shutdown. The
-            // bounded helper prevents a wedged network service from blocking the power path.
-            let _ = bounded_phase(2, NETWORK_QUIESCE_MS);
+            let handle = Client::new().open("svc:", 1)?;
+            self.shutdown = Some(handle);
             raven_rt::console_println!("shutdown: quiescing consumers; storage retained");
-            bounded_phase(0, QUIESCE_MS)
+            bounded_phase(handle.0 as usize + 1, QUIESCE_MS)
         }
         fn sync(&mut self) -> Result<(), Errno> {
             raven_rt::console_println!("shutdown: syncing filesystems");
-            bounded_phase(1, SYNC_MS)?;
+            bounded_phase(0, SYNC_MS)?;
             raven_rt::console_println!("shutdown: filesystems synced");
             Ok(())
         }
@@ -237,7 +229,8 @@ mod program {
             );
             return 1;
         }
-        match execute(&mut Platform, credentials.euid, kind) {
+        let result = execute(&mut Platform::default(), credentials.euid, kind);
+        match result {
             Ok(()) => 1, // The real power action cannot return successfully.
             Err(failure) => {
                 raven_rt::eprintln!(

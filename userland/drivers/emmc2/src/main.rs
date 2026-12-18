@@ -40,7 +40,6 @@ mod program {
         AccessWidth, ERROR_STATUS_MASK, NORMAL_STATUS_MASK, Quirks, Register,
     };
     use raven_pi4::timing::DmaMode;
-    use raven_pi4::transfer::TransferEvent;
     use raven_proto_block::{BlockInfo, Op, Request, encode_reply};
     use raven_proto_fs::OpenFlags;
     use raven_rt::entry;
@@ -486,26 +485,14 @@ mod program {
             self.host
                 .write(Register::Command, u32::from(encoded.command));
 
-            let mut timeouts = 0u32;
-            loop {
-                let event =
-                    emmc2::sdma::poll(&mut self.host, &mut state, sdma.bus_address, length)?;
-                if matches!(event, TransferEvent::Complete { .. }) {
-                    break;
-                }
-                match self.irq.wait(1_000_000_000) {
-                    Ok(0) => {
-                        timeouts = timeouts.saturating_add(1);
-                        if timeouts >= 3 {
-                            return Err(Errno::ETIMEDOUT);
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(_) => return Err(Errno::EIO),
-                }
-                self.irq.ack().map_err(|_| Errno::EIO)?;
-            }
-            Ok(())
+            emmc2::sdma::wait_complete(
+                &mut self.host,
+                &mut state,
+                sdma.bus_address,
+                length,
+                || self.irq.wait(1_000_000_000).map_err(|_| Errno::EIO),
+                || self.irq.ack().map_err(|_| Errno::EIO),
+            )
         }
     }
 

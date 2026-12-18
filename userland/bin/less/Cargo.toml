@@ -20,6 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 raven-tool-core = { path = "../../../crates/raven-tool-core" }
+raven-tty-core = { path = "../../../crates/raven-tty-core" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }

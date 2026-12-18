@@ -51,6 +51,7 @@ fn serve() {
         core,
         files: BTreeMap::new(),
         pending: None,
+        shutdown_owner: None,
     };
     loop {
         let Some(packet) = server.poll(None) else {
@@ -69,6 +70,7 @@ struct SvcHandler {
     core: Arc<Mutex<Core>>,
     files: BTreeMap<u64, OpenFile>,
     pending: Option<(u64, String)>,
+    shutdown_owner: Option<u64>,
 }
 
 impl SvcHandler {
@@ -169,6 +171,10 @@ impl Handler for SvcHandler {
     }
 
     fn close(&mut self, file: u64) -> HandlerResult<()> {
+        if self.shutdown_owner == Some(file) {
+            self.shutdown_owner = None;
+            self.core.lock().supervisor.abort_shutdown();
+        }
         self.files
             .remove(&file)
             .map(|_| ())
@@ -274,6 +280,10 @@ impl Handler for SvcHandler {
             crate::state::ShutdownControlError::NotDirectory => Errno::ENOTDIR,
             crate::state::ShutdownControlError::ShortReply => Errno::E2BIG,
         })?;
+        if self.shutdown_owner.is_some_and(|owner| owner != file) {
+            return Err(Errno::EBUSY.into());
+        }
+        self.shutdown_owner = Some(file);
         let mut guard = self.core.lock();
         let (state, handles) = guard
             .supervisor

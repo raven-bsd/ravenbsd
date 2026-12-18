@@ -48,6 +48,39 @@ pub fn enable_interrupts(host: &mut impl Host) {
     );
 }
 
+/// Wait for all SDMA phases of one submitted command.
+///
+/// # Errors
+/// Returns a device or interrupt failure, or `ETIMEDOUT` for a stalled command.
+pub fn wait_complete(
+    host: &mut impl Host,
+    state: &mut MultiBlockTransfer,
+    bus: u32,
+    length: usize,
+    mut wait: impl FnMut() -> Result<usize, Errno>,
+    mut rearm: impl FnMut() -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    let mut timeouts = 0;
+    loop {
+        let notified = wait()? != 0;
+        // The level interrupt is masked by the kernel on delivery. Clear the
+        // controller's status before IRQ_ACK unmasks it, including on completion.
+        let event = poll(host, state, bus, length);
+        if notified {
+            rearm()?;
+        }
+        if matches!(event?, TransferEvent::Complete { .. }) {
+            return Ok(());
+        }
+        if !notified {
+            timeouts += 1;
+            if timeouts == 3 {
+                return Err(Errno::ETIMEDOUT);
+            }
+        }
+    }
+}
+
 /// Consume and acknowledge one controller status snapshot.
 ///
 /// # Errors
@@ -60,11 +93,11 @@ pub fn poll(
 ) -> Result<TransferEvent, Errno> {
     let normal = NormalInterrupt::from_raw(host.read(Register::NormalInterruptStatus) as u16);
     let errors = ErrorInterrupt::from_raw(host.read(Register::ErrorInterruptStatus) as u16);
+    host.write(Register::NormalInterruptStatus, u32::from(normal.raw()));
+    host.write(Register::ErrorInterruptStatus, u32::from(errors.raw()));
     let event = state
         .poll(normal, errors)
         .map_err(|error| transfer_errno(error.kind))?;
-    host.write(Register::NormalInterruptStatus, u32::from(normal.raw()));
-    host.write(Register::ErrorInterruptStatus, u32::from(errors.raw()));
     // Completion wins over a simultaneous boundary interrupt. Otherwise SDMA
     // pauses at the programmed boundary until its current address is written
     // back, even when the next bytes belong to the same contiguous mapping.

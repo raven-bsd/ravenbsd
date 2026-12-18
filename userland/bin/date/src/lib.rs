@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Pure argument parsing and uptime formatting for `date`.
+//! Pure argument parsing and formatting for `date`.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -12,7 +12,7 @@ use core::fmt;
 /// What the command line asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Print seconds since boot.
+    /// Print current wall time.
     Print,
     /// Check the clock against the kernel.
     Selftest,
@@ -44,9 +44,24 @@ pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, Usa
     Ok(action)
 }
 
-/// Write `up <seconds>s` (no wall clock exists in protocol version 1).
+/// Write a monotonic uptime sample.
 pub fn format_uptime(seconds: u64, out: &mut impl fmt::Write) -> fmt::Result {
     write!(out, "up {seconds}s")
+}
+
+/// Write an ISO-style UTC timestamp using the BSD calendar conversion shared with libc.
+pub fn format_utc(seconds: i64, out: &mut impl fmt::Write) -> fmt::Result {
+    let t = raven_libc_time::tz::convert::gmtime_r(seconds).map_err(|_| fmt::Error)?;
+    write!(
+        out,
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        i64::from(t.tm_year) + 1900,
+        t.tm_mon + 1,
+        t.tm_mday,
+        t.tm_hour,
+        t.tm_min,
+        t.tm_sec
+    )
 }
 
 #[cfg(test)]

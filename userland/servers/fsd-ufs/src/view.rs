@@ -51,6 +51,11 @@ impl<D: BlockIo> UfsView<D> {
         self.ufs.is_journaled()
     }
 
+    /// Use the same live clock for implicit inode timestamps and `UTIME_NOW`.
+    pub fn set_clock(&mut self, clock: fn() -> i64) {
+        self.ufs.set_clock(clock);
+    }
+
     /// Read the target bytes of `ino`.
     fn readlink_bytes(&mut self, ino: Ino) -> Result<Vec<u8>, UfsError> {
         let mut buffer = vec![0u8; MAX_SYMLINK_BYTES + 1];

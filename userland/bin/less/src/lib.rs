@@ -11,6 +11,22 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use raven_tty_core::{ONLCR, OPOST, Termios, VMIN, VTIME};
+
+/// Terminal settings used while accepting pager commands.
+#[must_use]
+pub fn terminal_settings(mut settings: Termios) -> Termios {
+    settings.make_raw();
+    // NetBSD less's set_termio_flags keeps newline translation for the screen.
+    settings.oflag |= OPOST | ONLCR;
+    settings.cc[VMIN] = 1;
+    settings.cc[VTIME] = 0;
+    settings
+}
+
+#[cfg(test)]
+#[path = "terminal_ut.rs"]
+mod terminal_tests;
 
 /// Parsed command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,7 +196,7 @@ impl View {
         for line in self.lines.iter().skip(self.top).take(page) {
             out.push_str(line);
             if !line.ends_with('\n') {
-                out.push_str("\r\n");
+                out.push('\n');
             }
         }
         out

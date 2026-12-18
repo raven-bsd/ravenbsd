@@ -22,7 +22,6 @@ test = false
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
-raven-proto-net = { path = "../../../crates/raven-proto-net" }
 raven-proto-svc = { path = "../../../crates/raven-proto-svc" }
 raven-scheme = { path = "../../../crates/raven-scheme" }
 
