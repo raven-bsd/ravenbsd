@@ -719,6 +719,25 @@ mod program {
             Ok(self.table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone())
         }
 
+        /// Bind procfs's caller-relative directory before a broker hop or a directory open.
+        fn bind_proc_self(
+            &self,
+            mut path: Vec<u8>,
+            request: Option<Handle>,
+        ) -> Result<Vec<u8>, Errno> {
+            if !path.split(|byte| *byte == b'/').any(|name| name == b"self") {
+                return Ok(path);
+            }
+            let (id, suffix) = self.mount_of(&path)?;
+            let mount = self.table.get(id).ok_or(Errno::ENOENT)?;
+            if mount.scheme == "proc:" && (suffix == b"self" || suffix.starts_with(b"self/")) {
+                let pid = raven_rt::observe::request_pid(request.ok_or(Errno::EINVAL)?)?;
+                let start = path.len() - suffix.len();
+                path.splice(start..start + b"self".len(), pid.to_string().bytes());
+            }
+            Ok(path)
+        }
+
         fn check_traverse(
             &self,
             mount: MountId,
@@ -1057,12 +1076,14 @@ mod program {
             path: &[u8],
             follow: bool,
             creds: &Credentials,
+            request: Option<Handle>,
         ) -> Result<Vec<u8>, Errno> {
             let mut resolver = RootResolver {
                 table: &self.table,
                 creds,
             };
-            crate::walk::resolve(&mut resolver, root, base, path, follow, MAX_PATH)
+            let path = crate::walk::resolve(&mut resolver, root, base, path, follow, MAX_PATH)?;
+            self.bind_proc_self(path, request)
         }
 
         fn forward_one(
@@ -1087,7 +1108,7 @@ mod program {
                 Call::Utimens { follow, .. } => *follow,
                 _ => true,
             };
-            let path = self.call_path(root, base, raw, follow, creds)?;
+            let path = self.call_path(root, base, raw, follow, creds, request_handle)?;
             let (mount_id, suffix) = self.mount_of(&path)?;
             let mut creating = false;
             match call {
@@ -1823,9 +1844,8 @@ mod program {
                     MAX_PATH,
                 )?
             };
-            path = core::str::from_utf8(&resolved)
-                .map_err(|_| Errno::EINVAL)?
-                .to_string();
+            let resolved = self.bind_proc_self(resolved, Some(ctx.request))?;
+            path = String::from_utf8(resolved).map_err(|_| Errno::EINVAL)?;
             let (mount_id, suffix) = self.mount_of(path.as_bytes())?;
             let scheme = self.scheme_of(mount_id)?;
             let suffix = core::str::from_utf8(&suffix).map_err(|_| Errno::EINVAL)?;
@@ -2622,7 +2642,8 @@ mod program {
                     )? {
                         return Ok(written);
                     }
-                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let resolved =
+                        self.call_path(root.as_bytes(), &base, path, false, creds, request_handle)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final(
@@ -2671,9 +2692,17 @@ mod program {
                     )? {
                         return Ok(written);
                     }
-                    let path = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let path =
+                        self.call_path(root.as_bytes(), &base, path, false, creds, request_handle)?;
                     // FreeBSD `sys_link` passes AT_SYMLINK_FOLLOW for the source name.
-                    let target = self.call_path(root.as_bytes(), &base, target, true, creds)?;
+                    let target = self.call_path(
+                        root.as_bytes(),
+                        &base,
+                        target,
+                        true,
+                        creds,
+                        request_handle,
+                    )?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final_pair(
@@ -2717,8 +2746,10 @@ mod program {
                     )? {
                         return Ok(written);
                     }
-                    let from = self.call_path(root.as_bytes(), &base, from, false, creds)?;
-                    let to = self.call_path(root.as_bytes(), &base, to, false, creds)?;
+                    let from =
+                        self.call_path(root.as_bytes(), &base, from, false, creds, request_handle)?;
+                    let to =
+                        self.call_path(root.as_bytes(), &base, to, false, creds, request_handle)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final_pair(
@@ -2762,7 +2793,8 @@ mod program {
                     )? {
                         return Ok(written);
                     }
-                    let path = self.call_path(root.as_bytes(), &base, path, true, creds)?;
+                    let path =
+                        self.call_path(root.as_bytes(), &base, path, true, creds, request_handle)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final(
@@ -2814,7 +2846,8 @@ mod program {
                     )? {
                         return Ok(written);
                     }
-                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let resolved =
+                        self.call_path(root.as_bytes(), &base, path, false, creds, request_handle)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final(
@@ -2872,7 +2905,14 @@ mod program {
                     )? {
                         return Ok(written);
                     }
-                    let resolved = self.call_path(root.as_bytes(), &base, path, follow, creds)?;
+                    let resolved = self.call_path(
+                        root.as_bytes(),
+                        &base,
+                        path,
+                        follow,
+                        creds,
+                        request_handle,
+                    )?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final(
@@ -2932,7 +2972,8 @@ mod program {
                     )? {
                         return Ok(written);
                     }
-                    let resolved = self.call_path(root.as_bytes(), &base, path, false, creds)?;
+                    let resolved =
+                        self.call_path(root.as_bytes(), &base, path, false, creds, request_handle)?;
                     let path_root = self.path_root(root_proxy)?;
                     if let Some(handle) = request_handle {
                         match crate::pinned::path_final(

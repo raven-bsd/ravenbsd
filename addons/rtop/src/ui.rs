@@ -233,8 +233,8 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
         resource_lines.push(Line::raw(format!(
             "{} RX {}/s TX {}/s",
             clean(name, view.ascii),
-            bytes(*rx as u64),
-            bytes(*tx as u64)
+            byte_value(*rx),
+            byte_value(*tx)
         )));
     }
     if view.net_rates.is_empty() {
@@ -330,7 +330,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
             if let Some((rates, ..)) = rate_table {
                 let (read, write) = rates.get(&row.key()).map_or_else(
                     || ("--".to_owned(), "--".to_owned()),
-                    |&(read, write)| (bytes(read as u64), bytes(write as u64)),
+                    |&(read, write)| (byte_value(read), byte_value(write)),
                 );
                 return Row::new([
                     Cell::from(row.pid.to_string()),
@@ -471,8 +471,11 @@ fn clean(value: &str, ascii: bool) -> String {
 }
 
 fn bytes(count: u64) -> String {
+    byte_value(count as f64)
+}
+
+fn byte_value(mut value: f64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = count as f64;
     for (i, unit) in UNITS.iter().enumerate() {
         if value < 1024.0 || i == UNITS.len() - 1 {
             return format!("{value:.1} {unit}");

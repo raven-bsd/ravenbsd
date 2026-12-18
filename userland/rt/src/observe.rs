@@ -9,6 +9,31 @@ use raven_abi::observe::{
     CPU_BATCH, CPU_V1, CpuStats, IO_V1, IoStats, NET_ACCOUNT, OBSERVE, PID_BATCH, PID_LIST,
     PROCESS_V1, ProcessStats, SYSTEM_V1, SystemStats,
 };
+use raven_abi::types::{Handle, creation};
+
+/// Read the kernel-authenticated immediate client of a live OPEN or CALL request.
+pub fn request_pid(request: Handle) -> Result<u32, Errno> {
+    let mut record = [0u8; creation::SIZE];
+    // SAFETY: record is writable for exactly the ABI record length. The kernel checks that
+    // the request is live and served by this process.
+    let raw = unsafe {
+        crate::sys::syscall4(
+            raven_abi::syscall::PROC_CREATION_CONTEXT,
+            request.0 as usize,
+            0,
+            record.as_mut_ptr() as usize,
+            record.len(),
+        )
+    };
+    Errno::from_ret(raw)?;
+    let offset = core::mem::offset_of!(creation::Context, pid);
+    let pid = u64::from_le_bytes(
+        record[offset..][..8]
+            .try_into()
+            .map_err(|_| Errno::EPROTO)?,
+    );
+    u32::try_from(pid).map_err(|_| Errno::ESRCH)
+}
 
 /// Enumerate the kernel PID registry using bounded pages.
 pub fn pids() -> Result<Vec<u32>, Errno> {

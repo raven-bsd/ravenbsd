@@ -86,7 +86,7 @@ fn ranks_network_by_the_process_that_transferred_payload() {
     view.apply(snapshot, Duration::ZERO);
 
     client.io =
-        super::model::Io::parse("rchar: 400\nwchar: 125\nnet_rx_bytes: 128\nnet_tx_bytes: 69\n");
+        super::model::Io::parse("rchar: 400\nwchar: 125\nnet_rx_bytes: 128\nnet_tx_bytes: 70\n");
     netd.io = super::model::Io::parse("rchar: 700\nwchar: 700\nnet_rx_bytes: 0\nnet_tx_bytes: 0\n");
     let snapshot = Snapshot {
         processes: vec![client, netd],
@@ -105,7 +105,40 @@ fn ranks_network_by_the_process_that_transferred_payload() {
         .collect();
     assert!(rendered.find("client").unwrap() < rendered.find("netd").unwrap());
     assert!(rendered.contains("64.0 B"));
-    assert!(rendered.contains("32.0 B"));
+    assert!(rendered.contains("32.5 B"));
+
+    let mut restarted =
+        Process::parse("42 (restarted) S 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 91 8192 2")
+            .unwrap();
+    restarted.io =
+        super::model::Io::parse("rchar: 500\nwchar: 500\nnet_rx_bytes: 500\nnet_tx_bytes: 500\n");
+    view.apply(
+        Snapshot {
+            processes: vec![restarted],
+            ..Snapshot::default()
+        },
+        Duration::from_secs(2),
+    );
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    let rendered: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(rendered.contains("--         --         restarted"));
+}
+
+#[test]
+fn io_rates_distinguish_reset_or_missing_data_from_idle() {
+    use super::model::{Io, rates};
+
+    let elapsed = Duration::from_secs(1);
+    assert_eq!(rates((0, 0), (0, 0), elapsed), Some((0.0, 0.0)));
+    assert_eq!(rates((0, 5), (1, 0), elapsed), None);
+    assert_eq!(rates((5, 5), (0, 0), Duration::ZERO), None);
+    assert!(Io::parse("rchar: 1\nwchar: 2\n").unwrap().network.is_none());
 }
 
 #[test]

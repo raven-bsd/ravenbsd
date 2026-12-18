@@ -7,6 +7,8 @@
 name = "procfsd"
 exec = "/sbin/procfsd"
 needs = ["logd"]
+# Allow later netd registration without making networking a boot dependency of /proc.
+namespace = ["net"]
 provides = ["scheme:proc"]
 # Optional for login, but a live mounted provider must remain available while
 # VFS classifies and syncs its mount set. Do not add it to getty's boot closure.

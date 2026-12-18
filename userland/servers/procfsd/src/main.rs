@@ -24,10 +24,9 @@ mod program {
     use procfsd::{Kernel, ProcFs};
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
-    use raven_abi::types::creation;
     use raven_proto_fs::{OpenFlags, Stat};
     use raven_proto_net::{IfaceRequest, IfaceResponse};
-    use raven_proto_procfs::{InterfaceStats, PID_INFO_WORDS, PidInfo, creation_context_pid};
+    use raven_proto_procfs::{InterfaceStats, PID_INFO_WORDS, PidInfo};
     use raven_rt::entry;
     use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, Opened, Server};
 
@@ -35,27 +34,11 @@ mod program {
 
     /// Raw `proc_pid_info(pid, out, count)` (P2a).
     const PROC_PID_INFO: usize = 0x3A;
-    /// Raw `proc_creation_context(request, mode, out, len)` (S731).
-    const PROC_CREATION_CONTEXT: usize = 0x83;
-
     struct KernelSource;
 
     impl Kernel for KernelSource {
         fn request_pid(&self, request: Handle) -> Result<u32, Errno> {
-            let mut record = [0u8; creation::SIZE];
-            // SAFETY: `record` is a live 120-byte array; the kernel validates the request handle
-            // and the length against `creation::SIZE` before copying exactly that many bytes.
-            let raw = unsafe {
-                raven_rt::sys::syscall4(
-                    PROC_CREATION_CONTEXT,
-                    request.0 as usize,
-                    0,
-                    record.as_mut_ptr() as usize,
-                    creation::SIZE,
-                )
-            };
-            Errno::from_ret(raw)?;
-            creation_context_pid(&record).ok_or(Errno::ESRCH)
+            raven_rt::observe::request_pid(request)
         }
 
         fn pid_info(&self, pid: u32) -> Result<PidInfo, Errno> {

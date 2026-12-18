@@ -21,7 +21,12 @@ disk=$root/build/qtest/procfs-root.img
 mkdir -p "$root/build/qtest"
 
 echo "procfs-stage: image $arch"
-cargo xtask image --arch "$arch" --profile 0.1.0-ufs --output "$esp"
+case "$arch" in
+    aarch64) console=ttyAMA0 ;;
+    *) console=ttyS0 ;;
+esac
+cargo xtask image --arch "$arch" --profile 0.1.0-ufs \
+    --cmdline "console=$console loglevel=info log_destination=console" --output "$esp"
 
 source_disk=$root/build/$arch/0.1.0-ufs-root.img
 if [ ! -f "$source_disk" ]; then
