@@ -3,7 +3,7 @@
 
 //! Authentication, reservation and lifecycle of the opt-in boot module.
 
-use alloc::alloc::{Layout as AllocLayout, alloc_zeroed, dealloc};
+use alloc::alloc::{Layout as AllocLayout, alloc_zeroed, dealloc, handle_alloc_error};
 use core::ffi::{c_int, c_void};
 
 use raven_abi::errno::Errno;
@@ -23,7 +23,7 @@ use super::cpu;
 use super::{HHDM_BASE, MODULE_BASE, PAGE};
 use crate::boot::BootData;
 use crate::cmdline::CmdLine;
-use crate::memory::{frame, paging};
+use crate::memory::{frame, heap, paging};
 use crate::usercopy::{copy_from_user_raw, copy_to_user_raw};
 
 const POLICY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot-module-policy"));
@@ -48,6 +48,8 @@ static API: ModuleApiV1 = ModuleApiV1 {
     mutex_enter: cpu::mutex_enter,
     mutex_exit: cpu::mutex_exit,
     mutex_owned: cpu::mutex_owned,
+    allocate_nosleep,
+    allocation_failed,
 };
 
 unsafe extern "C" {
@@ -87,6 +89,20 @@ extern "C" fn allocate(size: usize, alignment: usize) -> *mut c_void {
     }
     // SAFETY: the layout is valid and nonempty. The loader calls init after heap startup.
     unsafe { alloc_zeroed(layout) }.cast()
+}
+
+extern "C" fn allocate_nosleep(size: usize, alignment: usize) -> *mut c_void {
+    let Ok(layout) = AllocLayout::from_size_align(size, alignment) else {
+        return core::ptr::null_mut();
+    };
+    heap::try_alloc_zeroed(layout).map_or(core::ptr::null_mut(), |pointer| pointer.cast())
+}
+
+extern "C" fn allocation_failed(size: usize, alignment: usize) -> ! {
+    let Ok(layout) = AllocLayout::from_size_align(size, alignment) else {
+        panic!("invalid required module allocation: size {size}, alignment {alignment}");
+    };
+    handle_alloc_error(layout)
 }
 
 unsafe extern "C" fn release(address: *mut c_void, size: usize, alignment: usize) {

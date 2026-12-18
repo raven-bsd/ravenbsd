@@ -18,6 +18,7 @@ extern void *memmove(void *, const void *, size_t);
 extern void *memset(void *, int, size_t);
 extern int memcmp(const void *, const void *, size_t);
 extern int check_dtrace_cdev(void);
+extern int check_dtrace_kmem(const struct raven_module_api_v1 *);
 
 static int
 check_freestanding_imports(void)
@@ -205,6 +206,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 13;
 	if (!check_dtrace_cpu(api))
 		return 15;
+	if (!check_dtrace_kmem(api))
+		return 16;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

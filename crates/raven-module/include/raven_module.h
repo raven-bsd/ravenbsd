@@ -46,6 +46,11 @@ struct raven_module_api_v1 {
 	void (*mutex_enter)(struct raven_module_mutex *);
 	void (*mutex_exit)(struct raven_module_mutex *);
 	int (*mutex_owned)(const struct raven_module_mutex *);
+	/* Zeroed allocation from the mapped heap, or NULL. Never grows the
+	 * heap or waits for the allocator lock. Release with the original layout. */
+	void *(*allocate_nosleep)(size_t size, size_t alignment);
+	/* Enter Raven's allocation-error handler. This callback never returns. */
+	void (*allocation_failed)(size_t size, size_t alignment);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

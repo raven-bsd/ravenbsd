@@ -43,6 +43,10 @@ pub struct ModuleApiV1 {
     pub mutex_exit: unsafe extern "C" fn(mutex: *mut c_void),
     /// Test whether the current thread owns a mutex.
     pub mutex_owned: unsafe extern "C" fn(mutex: *const c_void) -> c_int,
+    /// Attempt a zeroed allocation without heap growth or waiting on the allocator lock.
+    pub allocate_nosleep: extern "C" fn(size: usize, alignment: usize) -> *mut c_void,
+    /// Enter the kernel's allocation-error handler.
+    pub allocation_failed: extern "C" fn(size: usize, alignment: usize) -> !,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

@@ -38,7 +38,7 @@ compile() {
 }
 
 for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c" \
-    "$compat/usercopy.c" "$compat/cpuvar.c"; do
+    "$compat/usercopy.c" "$compat/cpuvar.c" "$compat/kmem.c"; do
     compile "$unit" "$@" -idirafter "$libc"
 done
 

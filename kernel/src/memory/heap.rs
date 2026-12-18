@@ -377,6 +377,21 @@ pub struct Allocator;
 #[global_allocator]
 static GLOBAL: Allocator = Allocator;
 
+/// Try the mapped heap once without waiting for its lock or growing it.
+#[cfg(feature = "boot-modules")]
+pub(crate) fn try_alloc_zeroed(layout: Layout) -> Option<*mut u8> {
+    let address = HEAP
+        .try_lock()?
+        .as_mut()?
+        .heap
+        .alloc(layout.size(), layout.align())
+        .ok()?;
+    let pointer = address as *mut u8;
+    // SAFETY: this allocation is exclusive to the caller. The heap lock has been released.
+    unsafe { pointer.write_bytes(0, layout.size()) };
+    Some(pointer)
+}
+
 /// Map the initial heap and install the allocator.
 pub fn init() -> Result<(), paging::PagingError> {
     if HEAP.lock().is_some() {
