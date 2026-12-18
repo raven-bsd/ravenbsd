@@ -19,7 +19,6 @@ use raven_plat::mailbox::{
     TAG_GET_BOARDSERIAL, TAG_GET_CLOCKRATE, TAG_GET_MACADDRESS, TAG_GET_POWERSTATE,
     TAG_NOTIFY_XHCI_RESET, decode_response, encode_request_with_response,
 };
-use raven_plat::rng::{Registers, Rng, Rng200};
 
 const MBOX_READ: usize = 0x00;
 const MBOX_STATUS: usize = 0x18;
@@ -210,46 +209,24 @@ fn delay() {
     }
 }
 
-/// `Registers` adapter for the RNG200 window.
-pub struct MmioRegisters {
-    region: MmioRegion,
-}
-
-impl Registers for MmioRegisters {
-    fn read32(&mut self, offset: usize) -> Result<u32, Errno> {
-        self.region.read_u32(offset).map_err(|_| Errno::EIO)
-    }
-
-    fn write32(&mut self, offset: usize, value: u32) -> Result<(), Errno> {
-        self.region.write_u32(offset, value).map_err(|_| Errno::EIO)
-    }
-}
-
 /// The Pi 4 platform backend.
 pub struct PiPlatform {
     mailbox: HardwareMailbox,
     gpio: HardwareGpio,
-    rng: Rng200<MmioRegisters>,
 }
 
 impl PiPlatform {
-    /// Build the backend from mapped mailbox, GPIO and RNG windows plus a mailbox DMA buffer.
+    /// Build the backend from mapped mailbox and GPIO windows plus a mailbox DMA buffer.
     pub fn new(
         mailbox: MmioRegion,
         mailbox_buffer: DmaRegion,
         mailbox_handle: Handle,
         gpio: MmioRegion,
-        rng: MmioRegion,
-    ) -> Result<Self, Errno> {
-        let mut rng = Rng200::new(MmioRegisters { region: rng });
-        // S790-R02: the early kernel seeds from this window and then stops the RBG before the
-        // scheduler starts; this init is the single-owner handoff point for `platd`.
-        rng.init()?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             mailbox: HardwareMailbox::new(mailbox, mailbox_buffer, mailbox_handle),
             gpio: HardwareGpio::new(gpio),
-            rng,
-        })
+        }
     }
 }
 
@@ -298,7 +275,7 @@ impl Platform for PiPlatform {
     }
 
     fn rng_fill(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
-        self.rng.fill(out)
+        raven_rt::sys::getrandom_nonblock(out)
     }
 
     fn gpio_apply(&mut self, pin: u8, config: PinConfig) -> Result<(), Errno> {

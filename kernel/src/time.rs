@@ -47,22 +47,17 @@ mod rtc;
 #[path = "../../crates/raven-entropy/src/lib.rs"]
 mod raven_entropy;
 
-/// The pure RNG200 register/health state machine, compiled from the same source as the
-/// host-tested `raven-plat` crate. Only the Pi 4 early seed consumes it in the kernel; `platd`
-/// owns the same device after boot.
+/// The Pi 4 kernel owns RNG200 for boot seeding and runtime reseeding. The register/health
+/// state machine is compiled from the same source as the host-tested `raven-plat` crate.
 #[cfg(all(target_arch = "aarch64", raven_pi4))]
 #[path = "../../crates/raven-plat/src/rng.rs"]
 #[allow(dead_code)]
-// The kernel seeds once; the host-tested `FakeRng` and detach helpers stay crate-only.
 mod rng200;
 
 /// The QEMU `virt` virtio-rng seed source. The Pi 4 board keeps its RNG200 path instead.
 #[cfg(all(target_arch = "aarch64", not(raven_pi4)))]
 #[path = "arch/aarch64/qemu_rng.rs"]
 mod qemu_rng;
-
-#[cfg(all(target_arch = "aarch64", raven_pi4))]
-use rng200::Rng as _;
 
 use raven_abi::errno::Errno;
 
@@ -811,29 +806,30 @@ static ENTROPY_POOL: IrqSpinLock<Option<raven_entropy::Pool>> = IrqSpinLock::new
 /// Whether the boot seed pass has run.
 static ENTROPY_INIT: AtomicBool = AtomicBool::new(false);
 
-/// The qualified Pi 4 RNG200 boot seed, before [`entropy_init`] consumes it.
 #[cfg(all(target_arch = "aarch64", raven_pi4))]
-static RNG200_SEED: IrqSpinLock<Option<([u8; raven_entropy::SEED_SIZE], EntropySource)>> =
-    IrqSpinLock::new(None);
-/// Whether the kernel has finished with the RNG200 window; after this only `platd` owns it.
+struct PiEntropySource {
+    boot_seed: Option<[u8; raven_entropy::SEED_SIZE]>,
+    hardware: rng200::Rng200Seed<Rng200Registers, { raven_entropy::SEED_SIZE }>,
+}
+
+/// One owner of the live FIFO. Runtime collection performs one bounded register poll.
 #[cfg(all(target_arch = "aarch64", raven_pi4))]
-static RNG200_HANDOFF: AtomicBool = AtomicBool::new(false);
+static RNG200_SOURCE: IrqSpinLock<Option<PiEntropySource>> = IrqSpinLock::new(None);
 
 /// Bounded 1 s poll for the RNG200 seed. The Pi 4 RNG200 needs more than 10 ms to produce its
 /// first FIFO words after reset; normal boots return as soon as the seed is filled.
 #[cfg(all(target_arch = "aarch64", raven_pi4))]
 const RNG200_SEED_TIMEOUT_DIVISOR: u64 = 1;
 
-/// Seed the pool from the Pi 4 RNG200 before the first cryptographic consumer, then hand the
-/// device to `platd`.
+/// Start the Pi 4 RNG200 and collect the first seed before the first cryptographic consumer.
 ///
 /// `base`/`len` are the device-nGnRE mapping of `/soc/rng@7e104000` from
 /// `fdt::map_node_regs`. NetBSD `rng200_reset`/`rng200_get` run through `raven_plat::rng` with a
-/// bounded poll; a health failure or timeout installs no seed and returns `false`. The RBG is
-/// stopped before returning, so the kernel and `platd` never access the window at the same time.
+/// bounded boot poll. A health fault or timeout yields no boot seed, but later requests can
+/// collect from the same controller. Never wait for new FIFO data while holding an IRQ lock.
 #[cfg(all(target_arch = "aarch64", raven_pi4))]
 pub fn seed_rng200(base: usize, len: usize) -> bool {
-    if RNG200_HANDOFF.swap(true, Ordering::AcqRel) {
+    if entropy_disabled() {
         return false;
     }
     let mut rng = rng200::Rng200::new(Rng200Registers { base, len });
@@ -843,36 +839,27 @@ pub fn seed_rng200(base: usize, len: usize) -> bool {
     }
     let timeout = (arch_timer::frequency() / RNG200_SEED_TIMEOUT_DIVISOR).max(1);
     let deadline = arch_timer::read_counter().saturating_add(timeout);
-    let mut seed = [0u8; raven_entropy::SEED_SIZE];
-    let mut filled = 0usize;
-    while filled < seed.len() {
-        let take = (seed.len() - filled).min(64);
-        let Some(chunk) = seed.get_mut(filled..filled.saturating_add(take)) else {
-            break;
-        };
-        match rng.fill(chunk) {
-            Ok(written) if written > 0 => filled = filled.saturating_add(written),
-            Ok(_) | Err(Errno::EAGAIN) => {
-                if arch_timer::read_counter() >= deadline {
-                    let _ = rng.stop();
-                    kprintln!("entropy: rng200 timeout");
-                    return false;
-                }
-                core::hint::spin_loop();
+    let mut hardware = rng200::Rng200Seed::new(rng);
+    let boot_seed = loop {
+        match hardware.poll() {
+            Ok(Some(seed)) => break Some(seed),
+            Ok(None) if arch_timer::read_counter() < deadline => core::hint::spin_loop(),
+            Ok(None) => {
+                kprintln!("entropy: rng200 timeout");
+                break None;
             }
             Err(error) => {
-                let _ = rng.stop();
                 kprintln!("entropy: rng200 failed {error:?}");
-                return false;
+                break None;
             }
         }
-    }
-    if rng.stop().is_err() {
-        kprintln!("entropy: rng200 stop failed");
-        return false;
-    }
-    *RNG200_SEED.lock() = Some((seed, EntropySource::Rng200));
-    true
+    };
+    let seeded = boot_seed.is_some();
+    *RNG200_SOURCE.lock() = Some(PiEntropySource {
+        boot_seed,
+        hardware,
+    });
+    seeded
 }
 
 /// The RNG200 register window as a `raven_plat::rng::Registers` backend.
@@ -1099,11 +1086,16 @@ fn seed_source() -> Option<(
     Some((seed, EntropySource::Jitter, Some(stats)))
 }
 
-/// Take a qualified hardware seed: the Pi 4 RNG200 boot seed once, then the architectural probe.
+/// Take a qualified seed from the platform hardware or the architectural probe.
 fn qualified_seed() -> Option<([u8; raven_entropy::SEED_SIZE], EntropySource)> {
     #[cfg(all(target_arch = "aarch64", raven_pi4))]
-    if let Some(seed) = RNG200_SEED.lock().take() {
-        return Some(seed);
+    if let Some(source) = RNG200_SOURCE.lock().as_mut()
+        && let Some(seed) = source
+            .boot_seed
+            .take()
+            .or_else(|| source.hardware.poll().ok().flatten())
+    {
+        return Some((seed, EntropySource::Rng200));
     }
     #[cfg(all(target_arch = "aarch64", not(raven_pi4)))]
     if let Some(seed) = qemu_rng::seed() {

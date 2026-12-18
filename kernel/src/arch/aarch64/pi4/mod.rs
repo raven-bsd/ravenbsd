@@ -187,8 +187,7 @@ pub fn map_platform_devices() {
                         reg.virtual_address as usize
                     );
                 }
-                // S790-R02: seed the pool from RNG200 before `platd` owns the device. The seed
-                // path stops the RBG before returning, so the handoff has no double owner.
+                // The kernel keeps RNG200 for boot seeding and later reseeds.
                 if label == "rng200" {
                     if let Some(reg) = mapped.first()
                         && let Ok(length) = usize::try_from(reg.length)

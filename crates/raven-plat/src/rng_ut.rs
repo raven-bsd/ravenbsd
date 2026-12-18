@@ -38,6 +38,7 @@ impl Registers for TestRegisters {
             RNG_DATA => {
                 let value = self.data.get(self.next).copied().unwrap_or(0);
                 self.next = self.next.saturating_add(1);
+                self.count = self.count.saturating_sub(1);
                 Ok(value)
             }
             RNG_RBG_RESET | RNG_RNG_RESET => Ok(0),
@@ -93,8 +94,7 @@ fn init_follows_the_donor_reset_pulse() {
     );
 }
 
-// S790-R02: FreeBSD `bcm2835_rng_stop` clears only the enable bit; the early kernel uses it to
-// leave the device idle before `platd` becomes its owner.
+// S790-R02: FreeBSD `bcm2835_rng_stop` clears only the enable bit.
 #[test]
 fn stop_disables_the_rbg_and_preserves_the_rest_of_control() {
     let mut rng = Rng200::new(TestRegisters::new(0));
@@ -130,6 +130,32 @@ fn an_empty_fifo_returns_eagain() {
     let mut rng = Rng200::new(TestRegisters::new(0));
     let mut bytes = [0u8; 8];
     assert_eq!(rng.fill(&mut bytes), Err(Errno::EAGAIN));
+}
+
+#[test]
+fn complete_seeds_can_be_collected_repeatedly_from_one_controller() {
+    let mut source = Rng200Seed::<_, 8>::new(Rng200::new(TestRegisters::new(1)));
+    source.rng.registers.data[3] = 0x100f_0e0d;
+    assert_eq!(source.poll(), Ok(None));
+    assert_eq!(source.poll(), Ok(None));
+    source.rng.registers.count = 1;
+    assert_eq!(source.poll(), Ok(Some([1, 2, 3, 4, 5, 6, 7, 8])));
+    source.rng.registers.count = 2;
+    assert_eq!(source.poll(), Ok(Some([9, 10, 11, 12, 13, 14, 15, 16])));
+    assert_eq!(source.bytes, [0; 8]);
+}
+
+#[test]
+fn a_health_fault_discards_an_incomplete_seed() {
+    let mut source = Rng200Seed::<_, 8>::new(Rng200::new(TestRegisters::new(1)));
+    assert_eq!(source.poll(), Ok(None));
+    source.rng.registers.status = STATUS_MASTER_FAIL;
+    assert_eq!(source.poll(), Err(Errno::EIO));
+    assert_eq!(source.bytes, [0; 8]);
+
+    source.rng.registers.status = 0;
+    source.rng.registers.count = 2;
+    assert_eq!(source.poll(), Ok(Some([5, 6, 7, 8, 9, 10, 11, 12])));
 }
 
 #[test]

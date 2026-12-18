@@ -8,12 +8,12 @@ use alloc::string::ToString;
 
 use super::*;
 
-fn valid() -> [&'static str; 4] {
-    ["mailbox=3:64", "gpio=4:180", "rng=5:40", "dma=6:256"]
+fn valid() -> [&'static str; 3] {
+    ["mailbox=3:64", "gpio=4:180", "dma=5:256"]
 }
 
 #[test]
-fn parses_the_four_declared_windows() {
+fn hardware_plan_does_not_require_the_kernel_rng_window() {
     let plan = parse(&valid()).expect("plan");
     assert_eq!(
         plan.mailbox,
@@ -30,16 +30,9 @@ fn parses_the_four_declared_windows() {
         }
     );
     assert_eq!(
-        plan.rng,
-        Window {
-            handle: 5,
-            len: RNG_LEN
-        }
-    );
-    assert_eq!(
         plan.dma,
         Window {
-            handle: 6,
+            handle: 5,
             len: DMA_LEN
         }
     );
@@ -56,18 +49,17 @@ fn ignores_the_p8_launcher_and_fake_tokens() {
         "fake",
         "mailbox=3:64",
         "gpio=4:180",
-        "rng=5:40",
-        "dma=6:256",
+        "dma=5:256",
     ])
     .expect("plan");
-    assert_eq!(plan.dma.handle, 6);
+    assert_eq!(plan.dma.handle, 5);
     assert_eq!(plan.dma.len, DMA_LEN);
     assert_eq!(plan.mailbox_offset, 2176);
 }
 
 #[test]
 fn rejects_each_missing_window() {
-    let cases = [("mailbox", 0), ("gpio", 1), ("rng", 2), ("dma", 3)];
+    let cases = [("mailbox", 0), ("gpio", 1), ("dma", 2)];
     for (name, index) in cases {
         let mut args = valid().to_vec();
         args.remove(index);
@@ -81,16 +73,14 @@ fn rejects_short_windows() {
     let plan = [
         ("mailbox=3:63", "mailbox", 63, MAILBOX_LEN),
         ("gpio=4:179", "gpio", 179, GPIO_LEN),
-        ("rng=5:39", "rng", 39, RNG_LEN),
-        ("dma=6:255", "dma", 255, DMA_LEN),
+        ("dma=5:255", "dma", 255, DMA_LEN),
     ];
     for (replacement, name, len, minimum) in plan {
         let mut args = valid();
         let slot = match name {
             "mailbox" => 0,
             "gpio" => 1,
-            "rng" => 2,
-            _ => 3,
+            _ => 2,
         };
         args[slot] = replacement;
         assert_eq!(
@@ -103,7 +93,7 @@ fn rejects_short_windows() {
 #[test]
 fn rejects_duplicate_handles() {
     assert_eq!(
-        parse(&["mailbox=3:64", "gpio=3:180", "rng=5:40", "dma=6:256"]).expect_err("duplicate"),
+        parse(&["mailbox=3:64", "gpio=3:180", "dma=5:256"]).expect_err("duplicate"),
         ResourceError::DuplicateHandle(3)
     );
 }
@@ -112,7 +102,7 @@ fn rejects_duplicate_handles() {
 fn rejects_reserved_handles() {
     for handle in 0..FIRST_GRANTED_HANDLE {
         let value = format!("mailbox={handle}:64");
-        let args = [value.as_str(), "gpio=4:180", "rng=5:40", "dma=6:256"];
+        let args = [value.as_str(), "gpio=4:180", "dma=5:256"];
         assert_eq!(
             parse(&args).expect_err("reserved"),
             ResourceError::ReservedHandle(handle)
@@ -123,14 +113,7 @@ fn rejects_reserved_handles() {
 #[test]
 fn rejects_unknown_arguments() {
     assert_eq!(
-        parse(&[
-            "mailbox=3:64",
-            "gpio=4:180",
-            "rng=5:40",
-            "dma=6:256",
-            "clock=12",
-        ])
-        .expect_err("unknown"),
+        parse(&["mailbox=3:64", "gpio=4:180", "dma=5:256", "clock=12",]).expect_err("unknown"),
         ResourceError::Unknown("clock=12".to_string())
     );
 }
@@ -141,7 +124,7 @@ fn rejects_malformed_values() {
         ("mailbox=3", 0),
         ("mailbox=x:64", 0),
         ("mailbox=3:x", 0),
-        ("dma=6:0", 3),
+        ("dma=5:0", 2),
     ];
     for (value, slot) in cases {
         let mut args = valid();

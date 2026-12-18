@@ -3,7 +3,7 @@
 
 //! Platform capability argument plan for `platd`'s hardware backend.
 //!
-//! The supervisor passes the mailbox, GPIO, RNG and DMA handles as
+//! The supervisor passes the mailbox, GPIO and DMA handles as
 //! `name=handle:length` arguments. The P8 platform launcher also adds its
 //! `bar=`, `bar_size=`, `dma=<length>` and `irq=` tokens; those describe the
 //! launcher grant and are not `platd` handle names. The parser ignores those
@@ -17,8 +17,6 @@ use alloc::string::String;
 pub const MAILBOX_LEN: usize = 0x40;
 /// Minimum GPIO window: the BCM2711 GPFSEL/GPLEV registers.
 pub const GPIO_LEN: usize = 0xb4;
-/// Minimum RNG200 window: control, status and FIFO.
-pub const RNG_LEN: usize = 0x28;
 /// Minimum DMA buffer: one mailbox property message.
 pub const DMA_LEN: usize = 0x100;
 /// The first handle a fresh P8 child receives after self/initfs/namespace.
@@ -35,15 +33,13 @@ pub struct Window {
     pub len: usize,
 }
 
-/// The four capabilities the hardware backend consumes.
+/// The capabilities the hardware backend consumes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlatResources {
     /// VideoCore mailbox registers.
     pub mailbox: Window,
     /// BCM2711 GPIO registers.
     pub gpio: Window,
-    /// RNG200 registers.
-    pub rng: Window,
     /// Mailbox property DMA buffer.
     pub dma: Window,
     /// Page offset of the first MMIO window (the mailbox registers inside the mapped page).
@@ -100,7 +96,6 @@ impl core::fmt::Display for ResourceError {
 pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
     let mut mailbox = None;
     let mut gpio = None;
-    let mut rng = None;
     let mut dma = None;
     let mut mailbox_offset = 0usize;
 
@@ -109,8 +104,6 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
             mailbox = Some(parse_window("mailbox", value)?);
         } else if let Some(value) = argument.strip_prefix("gpio=") {
             gpio = Some(parse_window("gpio", value)?);
-        } else if let Some(value) = argument.strip_prefix("rng=") {
-            rng = Some(parse_window("rng", value)?);
         } else if let Some(value) = argument.strip_prefix("dma=") {
             // The P8 launcher's `dma=<length>` token has no colon; the
             // capability declaration is `dma=<handle>:<length>`.
@@ -140,15 +133,13 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
 
     let mailbox = mailbox.ok_or(ResourceError::Missing("mailbox"))?;
     let gpio = gpio.ok_or(ResourceError::Missing("gpio"))?;
-    let rng = rng.ok_or(ResourceError::Missing("rng"))?;
     let dma = dma.ok_or(ResourceError::Missing("dma"))?;
 
     check_minimum("mailbox", mailbox, MAILBOX_LEN)?;
     check_minimum("gpio", gpio, GPIO_LEN)?;
-    check_minimum("rng", rng, RNG_LEN)?;
     check_minimum("dma", dma, DMA_LEN)?;
 
-    let handles = [mailbox.handle, gpio.handle, rng.handle, dma.handle];
+    let handles = [mailbox.handle, gpio.handle, dma.handle];
     for (index, handle) in handles.iter().enumerate() {
         if *handle < FIRST_GRANTED_HANDLE {
             return Err(ResourceError::ReservedHandle(*handle));
@@ -161,7 +152,6 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
     Ok(PlatResources {
         mailbox,
         gpio,
-        rng,
         dma,
         mailbox_offset,
     })

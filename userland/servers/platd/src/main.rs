@@ -3,13 +3,13 @@
 
 //! RavenBSD Raspberry Pi 4 platform server (`plat:` scheme).
 //!
-//! `platd` owns the VideoCore mailbox, the GPIO/pinmux arbiter and the RNG200. It is the only
-//! server that touches those platform registers, so EMMC2, GENET and audio clients ask it instead
-//! of poking the same blocks. The QEMU/host path uses the deterministic fake backend; the
-//! hardware path accepts mapped MMIO/DMA capabilities from the supervisor.
+//! `platd` owns the VideoCore mailbox and the GPIO/pinmux arbiter. The Pi kernel owns RNG200
+//! and supplies `plat:` entropy requests through its qualified random pool. The QEMU/host
+//! path uses the deterministic fake backend; the hardware path accepts mapped MMIO/DMA
+//! capabilities from the supervisor.
 //!
 //! The crate is `#![forbid(unsafe_code)]`: register access goes through `raven-driver`'s bounded
-//! `MmioRegion`/`DmaRegion`, and the RNG/mailbox codecs are pure `raven-plat` code.
+//! `MmioRegion`/`DmaRegion`, and the mailbox codec is pure `raven-plat` code.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]

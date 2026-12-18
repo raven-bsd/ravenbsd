@@ -24,8 +24,3 @@ exec = "/sbin/emmc2"
 name = "pwm1"
 compatible = "brcm,bcm2835-pwm"
 exec = "/sbin/pwm"
-
-[[driver]]
-name = "rng200"
-compatible = "brcm,bcm2711-rng200"
-exec = "/sbin/rng200"

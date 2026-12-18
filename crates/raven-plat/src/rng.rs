@@ -40,8 +40,8 @@
 //!
 //! The hardware block is polled, never blocked on: a request is bounded by
 //! [`MAX_RNG_BYTES`], the status bits are checked before each read, and an empty FIFO returns
-//! `EAGAIN` instead of spinning in the server loop. `platd` implements [`Registers`] over the
-//! mapped MMIO capability; the fake backend implements [`Rng`] directly.
+//! `EAGAIN` instead of spinning. The Pi kernel implements [`Registers`] over the mapped RNG200
+//! window; the fake backend implements [`Rng`] directly.
 
 use raven_abi::errno::Errno;
 
@@ -169,6 +169,43 @@ impl<R: Registers> Rng for Rng200<R> {
         } else {
             Ok(written)
         }
+    }
+}
+
+/// Collect a complete seed across bounded polls of an initialized controller.
+pub struct Rng200Seed<R, const N: usize> {
+    rng: Rng200<R>,
+    bytes: [u8; N],
+    filled: usize,
+}
+
+impl<R: Registers, const N: usize> Rng200Seed<R, N> {
+    /// Keep the controller available after the first seed so it can also supply reseeds.
+    pub const fn new(rng: Rng200<R>) -> Self {
+        Self {
+            rng,
+            bytes: [0; N],
+            filled: 0,
+        }
+    }
+
+    /// Read available words. Return only complete seeds and discard staged bytes on a fault.
+    pub fn poll(&mut self) -> Result<Option<[u8; N]>, Errno> {
+        let remaining = self.bytes.get_mut(self.filled..).ok_or(Errno::EIO)?;
+        match self.rng.fill(remaining) {
+            Ok(written) => self.filled += written,
+            Err(Errno::EAGAIN) => return Ok(None),
+            Err(error) => {
+                self.bytes.fill(0);
+                self.filled = 0;
+                return Err(error);
+            }
+        }
+        if self.filled != N {
+            return Ok(None);
+        }
+        self.filled = 0;
+        Ok(Some(core::mem::replace(&mut self.bytes, [0; N])))
     }
 }
 

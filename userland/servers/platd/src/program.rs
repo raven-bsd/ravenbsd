@@ -65,9 +65,13 @@ fn hardware_backend(args: &raven_rt::Args) -> Result<PiPlatform, Errno> {
         resources.mailbox_offset,
     )?;
     let gpio = map_mmio(resources.gpio.handle, resources.gpio.len)?;
-    let rng = map_mmio(resources.rng.handle, resources.rng.len)?;
     let buffer = map_dma(resources.dma.handle, resources.dma.len)?;
-    PiPlatform::new(mailbox, buffer, Handle(resources.dma.handle), gpio, rng)
+    Ok(PiPlatform::new(
+        mailbox,
+        buffer,
+        Handle(resources.dma.handle),
+        gpio,
+    ))
 }
 
 fn page_len(length: usize) -> Result<usize, Errno> {

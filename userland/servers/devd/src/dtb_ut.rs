@@ -142,13 +142,24 @@ fn appends_the_pi4_platform_device_from_live_windows() {
         .expect("platform device");
     assert_eq!(
         platform.regs,
-        alloc::vec![
-            reg(0xfe00_b880, 0x40),
-            reg(0xfe20_0000, 0xb4),
-            reg(0xfe10_4000, 0x28),
-        ]
+        alloc::vec![reg(0xfe00_b880, 0x40), reg(0xfe20_0000, 0xb4)]
     );
     assert!(platform.interrupts.is_empty());
+
+    for config in [
+        include_str!("../../../init/pi4-rootfs-drivers.conf"),
+        include_str!("../../../../profiles/pi4-release.d/drivers.conf"),
+        include_str!("../../../../profiles/pi4-eink.d/drivers.conf"),
+    ] {
+        let drivers = parse_drivers(config).expect("shipped driver table");
+        let platd = drivers
+            .iter()
+            .find(|driver| driver.name == "platd")
+            .expect("platd");
+        let plan = crate::platform::plan(platform, &platd.args).expect("platd launch plan");
+        assert!(plan.rest.iter().any(|arg| arg == "dma=5:256"));
+        assert!(!drivers.iter().any(|driver| driver.name == "rng200"));
+    }
 }
 
 #[test]

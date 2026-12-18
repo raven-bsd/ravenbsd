@@ -13,6 +13,22 @@ use raven_abi::uname::Uname;
 
 use crate::sync::Mutex;
 
+/// Read from the kernel's qualified random pool without waiting for entropy.
+pub fn getrandom_nonblock(out: &mut [u8]) -> Result<usize, Errno> {
+    const GETRANDOM: usize = 0x08;
+    const GRND_NONBLOCK: usize = 1;
+    // SAFETY: GETRANDOM writes at most `out.len()` bytes to the supplied live buffer.
+    let result = unsafe {
+        syscall3(
+            GETRANDOM,
+            out.as_mut_ptr() as usize,
+            out.len(),
+            GRND_NONBLOCK,
+        )
+    };
+    Errno::from_ret(result)
+}
+
 /// Raw syscall with no arguments.
 ///
 /// # Safety

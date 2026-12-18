@@ -25,7 +25,7 @@ regex = '^devd: dtb device /platd@fd580000 compatible=raven,pi4-platform reg=0xf
 regex = '^devd: dtb driver platd compatible=raven,pi4-platform device=/platd@fd580000$'
 
 [[expect]]
-regex = '^devd: dtb launch platd bars=3 bar=0 size=0x1000 dma=4096 irq=0$'
+regex = '^devd: dtb launch platd bars=2 bar=0 size=0x1000 dma=4096 irq=0$'
 
 [[expect]]
 regex = '^platd: ready backend=fake$'

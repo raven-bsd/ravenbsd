@@ -111,9 +111,7 @@ mod program {
 
     fn exchange(client: &Client, socket: Handle, peer: Endpoint) -> Result<Timespec, Errno> {
         let mut origin = [0; 8];
-        // SAFETY: GETRANDOM fills the writable array, with nonblocking entropy semantics.
-        let raw = unsafe { raven_rt::sys::syscall3(0x08, origin.as_mut_ptr() as usize, 8, 1) };
-        if Errno::from_ret(raw)? != origin.len() || origin == [0; 8] {
+        if raven_rt::sys::getrandom_nonblock(&mut origin)? != origin.len() || origin == [0; 8] {
             return Err(Errno::EIO);
         }
         let mut response = [0; 256];
