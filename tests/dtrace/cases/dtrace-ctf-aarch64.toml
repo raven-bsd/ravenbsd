@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+# Requires the staged Raven zlib package.
+
+name = "dtrace-ctf-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 120
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
+expect_exit = "success"
+pre = ["sh tests/dtrace/build-ctf-fixture.sh aarch64"]
+initfs = "build/fixtures/dtrace-ctf/aarch64/initfs.img"
+
+[[expect]]
+regex = 'ctf-smoke: ELF and compressed CTF ok'

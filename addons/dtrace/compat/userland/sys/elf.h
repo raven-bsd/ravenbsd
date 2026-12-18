@@ -4,6 +4,7 @@
 #ifndef RAVEN_DTRACE_SYS_ELF_H
 #define RAVEN_DTRACE_SYS_ELF_H
 
-#include <elf.h>
+#include <sys/elf32.h>
+#include <sys/elf64.h>
 
 #endif
