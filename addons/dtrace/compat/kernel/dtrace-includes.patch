@@ -4,6 +4,7 @@ Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 The Solaris zone interfaces are used only inside illumos branches. The
 FreeBSD code includes its jail interface separately.
 Use the public IPv6 address bytes from the Raven SDK.
+Use the global jail identity for Raven's host processes.
 
 --- dtrace.c
 +++ dtrace.c
@@ -28,6 +29,23 @@ Use the public IPv6 address bytes from the Raven SDK.
  #endif
  
  #include "dtrace_xoroshiro128_plus.h"
+@@ -3696,14 +3696,14 @@
+ 			return (0);
+ 
+ 		return (dtrace_dif_varstr(
+-		    (uintptr_t)curthread->td_ucred->cr_prison->pr_name,
++		    (uintptr_t)RAVEN_DTRACE_GLOBAL_JAIL_NAME,
+ 		    state, mstate));
+ 
+ 	case DIF_VAR_JID:
+ 		if (!dtrace_priv_kernel(state))
+ 			return (0);
+ 
+-		return ((uint64_t)curthread->td_ucred->cr_prison->pr_id);
++		return ((uint64_t)RAVEN_DTRACE_GLOBAL_JAIL_ID);
+ #else
+ 		return (0);
+ #endif
 @@ -5940,7 +5940,7 @@
  #ifdef illumos
  				if (ip6._S6_un._S6_u8[i] == 0 &&

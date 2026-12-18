@@ -4,6 +4,7 @@
 #include <bits/errno.h>
 #include <raven_module.h>
 #include <sys/cmn_err.h>
+#include <sys/kdb.h>
 
 static const struct raven_module_api_v1 *kernel_api;
 
@@ -16,6 +17,15 @@ raven_dtrace_diagnostic_bind(const struct raven_module_api_v1 *api)
 		return ENOTSUP;
 	kernel_api = api;
 	return 0;
+}
+
+void
+kdb_enter(const char *reason, const char *message)
+{
+	/* FreeBSD's kdb_enter also returns when no backend is configured. */
+	if (kernel_api->size >= offsetof(struct raven_module_api_v1, debugger_enter) +
+	    sizeof(kernel_api->debugger_enter) && kernel_api->debugger_enter != NULL)
+		kernel_api->debugger_enter(reason, message);
 }
 
 static int

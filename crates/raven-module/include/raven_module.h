@@ -116,6 +116,8 @@ struct raven_module_api_v1 {
 	int (*module_watch)(void *, raven_module_loaded_fn *, raven_module_unload_try_fn *);
 	/* Unregister and quiesce the matching observer, outside its callbacks. */
 	void (*module_unwatch)(void *);
+	/* Optional kernel debugger entry. NULL when no backend is configured. */
+	void (*debugger_enter)(const char *reason, const char *message);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

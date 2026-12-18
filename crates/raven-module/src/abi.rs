@@ -3,7 +3,7 @@
 
 //! Rust declarations matching the module lifecycle C ABI in `include/raven_module.h`.
 
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 
 /// Version understood by the kernel loader.
 pub const ABI_V1: u32 = 1;
@@ -127,6 +127,8 @@ pub struct ModuleApiV1 {
     ) -> c_int,
     /// Remove the observer using the same argument and wait for its callbacks.
     pub module_unwatch: extern "C" fn(argument: *mut c_void),
+    /// Optional debugger entry with two NUL-terminated strings.
+    pub debugger_enter: Option<unsafe extern "C" fn(reason: *const c_char, message: *const c_char)>,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

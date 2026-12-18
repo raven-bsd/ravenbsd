@@ -62,6 +62,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     taskq_destroy: taskq::destroy,
     module_watch: events::watch,
     module_unwatch: events::unwatch,
+    debugger_enter: None,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {

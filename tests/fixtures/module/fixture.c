@@ -33,6 +33,8 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/cpuvar.h>
 #include <sys/cred.h>
 #include <sys/eventhandler.h>
+#include <sys/jail.h>
+#include <sys/kdb.h>
 #include <sys/modctl.h>
 #include <sys/systm.h>
 #include <sys/taskq.h>
@@ -80,6 +82,31 @@ static unsigned task_state;
 static unsigned task_order_error;
 static linker_file_t loaded_file;
 static unsigned unload_attempts;
+static unsigned debugger_messages;
+
+static void
+fixture_debugger(const char *reason, const char *message)
+{
+	if (__builtin_memcmp(reason, "dtrace", sizeof ("dtrace")) == 0 &&
+	    __builtin_memcmp(message, "breakpoint action", sizeof ("breakpoint action")) == 0)
+		++debugger_messages;
+}
+
+static int
+check_optional_debugger(const struct raven_module_api_v1 *api)
+{
+	kdb_enter(KDB_WHY_DTRACE, "breakpoint action");
+	if (debugger_messages != 0)
+		return 0;
+	struct raven_module_api_v1 with_debugger = *api;
+	with_debugger.debugger_enter = fixture_debugger;
+	if (raven_dtrace_diagnostic_bind(&with_debugger) != 0)
+		return 0;
+	kdb_enter(KDB_WHY_DTRACE, "breakpoint action");
+	with_debugger.size = offsetof(struct raven_module_api_v1, debugger_enter);
+	kdb_enter(KDB_WHY_DTRACE, "breakpoint action");
+	return raven_dtrace_diagnostic_bind(api) == 0 && debugger_messages == 1;
+}
 
 static void
 fixture_loaded(void *argument, linker_file_t file)
@@ -387,6 +414,11 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	    raven_dtrace_diagnostic_bind(api) != 0)
 		return 20;
 	cmn_err(CE_WARN, "dtrace fixture: %s %zu", "Raven", (size_t)42);
+	if (!check_optional_debugger(api))
+		return 23;
+	if (RAVEN_DTRACE_GLOBAL_JAIL_ID != 0 ||
+	    __builtin_memcmp(RAVEN_DTRACE_GLOBAL_JAIL_NAME, "0", sizeof ("0")) != 0)
+		return 24;
 	old.size = offsetof(struct raven_module_api_v1, current_credentials);
 	if (CRED() != NULL || raven_dtrace_cred_init(&old) != ENOTSUP ||
 	    raven_dtrace_cred_init(api) != 0)
