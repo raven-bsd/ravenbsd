@@ -166,6 +166,8 @@ pub struct ModuleApiV1 {
     pub boot_file: unsafe extern "C" fn(*const u8, usize, *mut ModuleBootFile) -> c_int,
     /// Write 16 bytes from the qualified kernel entropy pool, or return an errno.
     pub random_seed: unsafe extern "C" fn(output: *mut u8) -> c_int,
+    /// Total physical bytes tracked by the frame allocator.
+    pub managed_memory_bytes: extern "C" fn() -> u64,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

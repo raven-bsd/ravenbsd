@@ -69,6 +69,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     current_thread_ids,
     boot_file,
     random_seed,
+    managed_memory_bytes,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
@@ -180,6 +181,10 @@ unsafe extern "C" fn random_seed(out: *mut u8) -> c_int {
         Ok(_) => c_int::from(Errno::EIO.0),
         Err(error) => c_int::from(error.0),
     }
+}
+
+extern "C" fn managed_memory_bytes() -> u64 {
+    frame::stats().total_bytes
 }
 
 unsafe extern "C" {

@@ -151,6 +151,8 @@ struct raven_module_api_v1 {
 	/* Copy 16 bytes of qualified kernel entropy in thread context.
 	 * On error the output is unchanged. */
 	int (*random_seed)(uint8_t *seed);
+	/* Total physical bytes managed by Raven, for thread-context budgets. */
+	uint64_t (*managed_memory_bytes)(void);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

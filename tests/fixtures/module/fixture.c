@@ -588,6 +588,13 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	    raven_dtrace_random_seed(next_seed) != 0 ||
 	    __builtin_memcmp(seed, next_seed, sizeof (seed)) == 0)
 		return 30;
+	uint64_t managed_bytes = api->managed_memory_bytes();
+	const uint64_t limit = raven_dtrace_buffer_limit(128);
+	const uint64_t invalid_limit = raven_dtrace_buffer_limit(0);
+	if (managed_bytes < (UINT64_C(32) << 20) ||
+	    limit != managed_bytes / (128 * 4) ||
+	    invalid_limit != 0)
+		return 31;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

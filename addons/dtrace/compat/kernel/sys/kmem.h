@@ -5,6 +5,7 @@
 #define RAVEN_DTRACE_SYS_KMEM_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 struct raven_module_api_v1;
 typedef struct kmem_cache kmem_cache_t;
@@ -17,6 +18,7 @@ typedef struct vmem vmem_t;
 /* Bind once before engine allocation. The API table lives with the module. */
 int raven_dtrace_kmem_init(const struct raven_module_api_v1 *);
 void raven_dtrace_kmem_fini(void);
+uint64_t raven_dtrace_buffer_limit(int);
 
 /* KM_SLEEP can grow Raven's heap and follows its allocation-error policy.
  * KM_NOSLEEP tries the mapped heap and returns NULL on failure. */

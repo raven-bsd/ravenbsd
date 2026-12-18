@@ -1,0 +1,27 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Apply the donor's physical-memory and online-CPU buffer limit using the
+native frame allocator. Keep the original ENOMEM and autoresize paths.
+
+--- dtrace.c
++++ dtrace.c
+@@ -12240,17 +12240,8 @@
+ 	int i;
+ 
+ 	*factor = 1;
+-#if defined(__aarch64__) || defined(__amd64__) || defined(__arm__) || \
+-    defined(__mips__) || defined(__powerpc__) || defined(__riscv)
+-	/*
+-	 * FreeBSD isn't good at limiting the amount of memory we
+-	 * ask to malloc, so let's place a limit here before trying
+-	 * to do something that might well end in tears at bedtime.
+-	 */
+-	int bufsize_percpu_frac = dtrace_bufsize_max_frac * mp_ncpus;
+-	if (size > physmem * PAGE_SIZE / bufsize_percpu_frac)
++	if (size > raven_dtrace_buffer_limit(dtrace_bufsize_max_frac))
+ 		return (ENOMEM);
+-#endif
+ 
+ 	ASSERT(MUTEX_HELD(&dtrace_lock));
+ 	CPU_FOREACH(i) {

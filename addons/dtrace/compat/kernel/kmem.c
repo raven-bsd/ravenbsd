@@ -40,6 +40,19 @@ raven_dtrace_kmem_fini(void)
 	kernel_api = NULL;
 }
 
+uint64_t
+raven_dtrace_buffer_limit(int fraction)
+{
+	if (fraction <= 0 ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, managed_memory_bytes) +
+	    sizeof(kernel_api->managed_memory_bytes))
+		return 0;
+	uint32_t cpus = kernel_api->online_cpus();
+	if (cpus == 0)
+		return 0;
+	return kernel_api->managed_memory_bytes() / (uint64_t)fraction / cpus;
+}
+
 static _Noreturn void
 allocation_failed(size_t size, size_t alignment)
 {
