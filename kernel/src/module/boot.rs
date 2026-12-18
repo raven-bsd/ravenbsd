@@ -121,14 +121,14 @@ unsafe extern "C" {
 }
 
 fn resolve_runtime_symbol_v1(symbol: &str) -> Option<u64> {
-    // Clang can emit these calls even in freestanding code. No other kernel
-    // symbols are visible to modules; use the versioned callbacks for OS services.
+    // Only the freestanding C runtime is visible by name. OS services go
+    // through the versioned callbacks.
     let address = match symbol {
         "memcpy" => memcpy as *const (),
         "memmove" => memmove as *const (),
         "memset" => memset as *const (),
         "memcmp" => memcmp as *const (),
-        _ => return None,
+        _ => super::runtime::resolve_string_symbol(symbol)?,
     };
     Some(address as u64)
 }

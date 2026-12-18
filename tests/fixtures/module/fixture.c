@@ -238,6 +238,13 @@ extern void *memcpy(void *, const void *, size_t);
 extern void *memmove(void *, const void *, size_t);
 extern void *memset(void *, int, size_t);
 extern int memcmp(const void *, const void *, size_t);
+extern void *memchr(const void *, int, size_t);
+extern size_t strlen(const char *);
+extern char *strcpy(char *, const char *);
+extern char *strncpy(char *, const char *, size_t);
+extern size_t strlcat(char *, const char *, size_t);
+extern int strcmp(const char *, const char *);
+extern int strncmp(const char *, const char *, size_t);
 extern int check_dtrace_cdev(void);
 extern int check_dtrace_kmem(const struct raven_module_api_v1 *);
 
@@ -492,6 +499,16 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 10;
 	if (!check_freestanding_imports())
 		return 11;
+	char copied[8];
+	char joined[5] = "Ra";
+	if (strcpy(copied, "Raven") != copied || strlen(copied) != 5 ||
+	    strcmp(copied, "Raven") != 0 || strncmp(copied, "Ravel", 4) != 0 ||
+	    memchr(copied, 'v', 5) != copied + 2 ||
+	    strncpy(copied, "BSD", sizeof (copied)) != copied ||
+	    __builtin_memcmp(copied, "BSD\0\0\0\0", sizeof (copied)) != 0 ||
+	    strlcat(joined, "venBSD", sizeof (joined)) != 8 ||
+	    __builtin_memcmp(joined, "Rave", sizeof (joined)) != 0)
+		return 27;
 	if (!check_dtrace_cdev())
 		return 13;
 	if (!check_dtrace_cpu(api))

@@ -51,8 +51,10 @@ struct raven_module_credentials {
 	uint32_t gid, egid, sgid;
 };
 
-/* ABI v1 also resolves the usual C memcpy, memmove, memset, and memcmp
- * symbols for freestanding compiler-generated calls. */
+/* ABI v1 resolves memcpy, memmove, memset, and memcmp for freestanding code.
+ * Current kernels also resolve memchr, strcmp, strcpy, strlcat, strlen,
+ * strncmp, and strncpy. These routines operate on module-owned buffers;
+ * use the usercopy callbacks for addresses in user space. */
 
 struct raven_module_api_v1 {
 	uint32_t version;

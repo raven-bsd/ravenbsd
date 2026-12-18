@@ -5,6 +5,9 @@
 #define RAVEN_DTRACE_SYS_SYSTM_H
 
 #include <stddef.h>
+#ifdef _KERNEL
+#include <string.h>
+#endif
 
 struct raven_module_api_v1;
 

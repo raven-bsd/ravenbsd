@@ -21,7 +21,7 @@ path = "src/main.rs"
 # this same cfg, so no second feature flag is needed.
 default = ["lockstat"]
 lockstat = []
-boot-modules = ["dep:raven-module", "dep:sha2"]
+boot-modules = ["dep:raven-libc-str", "dep:raven-module", "dep:sha2"]
 
 [dependencies]
 raven-boot-console = { path = "../crates/raven-boot-console" }
@@ -33,6 +33,7 @@ raven-handles = { path = "../crates/raven-handles" }
 raven-initfs = { path = "../crates/raven-initfs" }
 raven-ipiq = { path = "../crates/raven-ipiq" }
 raven-kmem = { path = "../crates/raven-kmem" }
+raven-libc-str = { path = "../libc/ravenlibc/crates/raven-libc-str", optional = true }
 raven-module = { path = "../crates/raven-module", optional = true }
 raven-pager = { path = "../crates/raven-pager" }
 raven-pci = { path = "../crates/raven-pci" }

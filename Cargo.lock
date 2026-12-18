@@ -2271,6 +2271,7 @@ dependencies = [
  "raven-iommu",
  "raven-ipiq",
  "raven-kmem",
+ "raven-libc-str",
  "raven-mem",
  "raven-module",
  "raven-pager",
