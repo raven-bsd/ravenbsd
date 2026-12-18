@@ -530,6 +530,10 @@ pub(crate) fn build_sd_root(
     metadata.extend(stage_directories(&spec_path, &spec.directories, &staging)?);
     stage_trees(root, arch, &spec_path, &spec.trees, &staging)?;
 
+    if let Some(directory) = std::env::var_os("RAVEN_DTRACE_CLI_DIR") {
+        stage_dtrace_cli(root, arch, &staging, &spec_path, Path::new(&directory))?;
+    }
+
     if profile.initfs.dynamic {
         for entry in scan_tree(&staging)? {
             if matches!(entry.kind, TreeEntryKind::File { .. }) {
@@ -544,6 +548,64 @@ pub(crate) fn build_sd_root(
         i64::try_from(crate::initfs::image_epoch(root)).context("invalid image epoch")?;
     build_ufs_root_with_metadata(&staging, spec.size, &ufs, &metadata, timestamp)?;
     Ok(ufs)
+}
+
+fn stage_dtrace_cli(
+    root: &Path,
+    arch: Arch,
+    staging: &Path,
+    spec: &Path,
+    directory: &Path,
+) -> Result<()> {
+    ensure!(
+        std::env::var_os("RAVEN_BOOT_MODULE_POLICY").is_some(),
+        "RAVEN_DTRACE_CLI_DIR requires RAVEN_BOOT_MODULE_POLICY"
+    );
+    for (source, destination, mode) in [
+        (directory.join("dtrace"), "/bin/dtrace-c", 0o755),
+        (
+            directory.join("d/errno.d"),
+            "/usr/lib/dtrace/errno.d",
+            0o644,
+        ),
+        (
+            directory.join("d/signal.d"),
+            "/usr/lib/dtrace/signal.d",
+            0o644,
+        ),
+        (
+            root.join("NOTICE"),
+            "/usr/share/licenses/dtrace/NOTICE",
+            0o644,
+        ),
+        (
+            root.join("PROVENANCE.toml"),
+            "/usr/share/licenses/dtrace/PROVENANCE.toml",
+            0o644,
+        ),
+        (
+            root.join("addons/dtrace/freebsd/cddl/contrib/opensolaris/OPENSOLARIS.LICENSE"),
+            "/usr/share/licenses/dtrace/OPENSOLARIS.LICENSE",
+            0o644,
+        ),
+    ] {
+        let destination_path = staging_path(spec, destination, staging)?;
+        ensure!(
+            !destination_path.exists(),
+            "DTrace would replace the existing {destination}"
+        );
+        stage_root_file(
+            root,
+            arch,
+            staging,
+            spec,
+            &source.to_string_lossy(),
+            destination,
+            mode,
+            false,
+        )?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

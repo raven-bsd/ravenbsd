@@ -747,6 +747,9 @@ pub(crate) fn run_pi4_kernel(root: &Path, release: bool) -> Result<PathBuf> {
     if release {
         args.push("--release".to_string());
     }
+    if std::env::var_os("RAVEN_BOOT_MODULE_POLICY").is_some() {
+        args.extend(["--features".to_string(), "boot-modules".to_string()]);
+    }
     let mut spec = CommandSpec::new("cargo", args, root)
         .env("RUSTFLAGS", flags)
         .env("RAVEN_PI4", "1")

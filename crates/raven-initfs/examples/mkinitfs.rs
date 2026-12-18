@@ -3,7 +3,7 @@
 
 //! Build an initfs image from host files.
 //!
-//! Usage: `mkinitfs <out.img> <path-in-image>=<host-file>[:<octal-mode>]...`
+//! Usage: `mkinitfs <out.img> [--base <initfs.img>] <path-in-image>=<host-file>[:<octal-mode>]...`
 //! The default mode is `0755` under `/init`, `/bin/` and `/sbin/`, and `0644` elsewhere.
 
 #![forbid(unsafe_code)]
@@ -13,7 +13,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use raven_initfs::InitfsBuilder;
+use raven_initfs::{InitfsBuilder, VerifiedInitfs};
 
 fn main() -> ExitCode {
     match run() {
@@ -26,16 +26,31 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
     let output = args.next().ok_or_else(usage)?;
-    let specs: Vec<String> = args.collect();
-    if specs.is_empty() {
+    let base = if args.peek().is_some_and(|arg| arg == "--base") {
+        args.next();
+        let path = args.next().ok_or_else(usage)?;
+        Some(fs::read(&path).map_err(|error| format!("{path}: {error}"))?)
+    } else {
+        None
+    };
+    if args.peek().is_none() {
         return Err(usage());
     }
 
     let mut builder = InitfsBuilder::new();
-    for spec in &specs {
-        let (path, host, mode) = parse_spec(spec)?;
+    if let Some(base) = base.as_deref() {
+        let base = VerifiedInitfs::parse(base).map_err(|error| format!("base image: {error:?}"))?;
+        builder = builder.with_image_epoch(base.image_epoch());
+        for entry in base.entries() {
+            builder
+                .add_file_bytes_with_mtime(entry.path, entry.data, entry.mode, entry.mtime)
+                .map_err(|error| format!("{:?}: {error}", entry.path))?;
+        }
+    }
+    for spec in args {
+        let (path, host, mode) = parse_spec(&spec)?;
         let data = fs::read(&host).map_err(|error| format!("{}: {error}", host.display()))?;
         builder
             .add_file_bytes(&path, &data, mode)
@@ -47,7 +62,7 @@ fn run() -> Result<(), String> {
 
 fn usage() -> String {
     String::from(
-        "usage: mkinitfs <out.img> <path-in-image>=<host-file>[:<octal-mode>]...\n\
+        "usage: mkinitfs <out.img> [--base <initfs.img>] <path-in-image>=<host-file>[:<octal-mode>]...\n\
          path-in-image may be hex:<hex-bytes> for a non-UTF-8 name",
     )
 }

@@ -29,5 +29,30 @@ scanner, error tags, and DIF subroutine names, then compiles those, the portable
 libdtrace code, and the original CLI object against the Raven sysroot. It uses
 Berkeley yacc (`YACC` to override) and Flex (`LEX` to override).
 
-The kernel tracing engine and complete `libdtrace` and `dtrace` CLI are still
-being ported.
+`build-cli.sh ARCH SYSROOT ZLIB_PREFIX OUTPUT_DIR` links the original CLI and
+libdtrace against Raven libc. For a dynamic image, set `DTRACE_DYNAMIC=1` and
+point `DTRACE_LIBC_SO` at the matching Raven libc shared object. The CLI
+supports the C engine's built-in probes. Process and runtime-linker debugging,
+kernel symbol discovery, and fasttrap are not available yet.
+
+## Pi 4 installation
+
+Build the kernel objects with `build-kernel-objects.sh`, link them with
+`ld.lld -r`, and sign the linked object as `dtrace` with `raven-modsign`.
+Use an authorized deployment key and the SHA-256 of the release build ID
+(the clean tree's short revision). Set `RAVEN_BOOT_MODULE_POLICY` to the
+kernel's policy file: little-endian 32-bit key ID, 32-byte Ed25519 public key,
+32-byte SHA-256 digest of the linked object, and the ASCII name `dtrace`.
+
+Add the signed package at `/boot/modules/dtrace.rko` using
+`mkinitfs --base` and pass that archive to `cargo xtask image` with
+`--platform pi4 --profile pi4-rootfs --initfs <archive>`. Append
+`boot-module=dtrace` to the profile's boot command line. Set
+`RAVEN_DTRACE_CLI_DIR` to the dynamic CLI output directory to install
+`/bin/dtrace-c` and its D bindings and notices on the UFS root.
+
+As root, a minimal live check is:
+
+```sh
+/bin/dtrace-c -q -xnolibs -n 'dtrace:::BEGIN { trace((uint64_t)42); exit(0); }'
+```
