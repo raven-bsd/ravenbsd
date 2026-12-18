@@ -4,6 +4,7 @@
 #ifndef RAVEN_DTRACE_SYS_CPUVAR_H
 #define RAVEN_DTRACE_SYS_CPUVAR_H
 
+#include <stdbool.h>
 #include <sys/cpuvar_defs.h>
 #include <sys/mutex.h>
 #include <sys/processor.h>
@@ -14,6 +15,7 @@
 
 typedef struct cpu_core {
 	_Alignas(CPU_CACHE_COHERENCE_SIZE) uint16_t cpuc_dtrace_flags;
+	uint16_t cpuc_dtrace_depth;
 	uintptr_t cpuc_dtrace_illval;
 } cpu_core_t;
 
@@ -40,6 +42,11 @@ extern kmutex_t cpu_lock __attribute__((visibility("hidden")));
 /* Bind before engine setup, unbind only after users and probes quiesce. */
 int raven_dtrace_cpu_init(const struct raven_module_api_v1 *);
 void raven_dtrace_cpu_fini(void);
+
+uintptr_t dtrace_interrupt_disable(void);
+void dtrace_interrupt_enable(uintptr_t);
+bool raven_dtrace_probe_enter(bool, uintptr_t *);
+void raven_dtrace_probe_exit(uintptr_t);
 
 #define curcpu (getcpuid())
 

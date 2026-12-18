@@ -18,9 +18,10 @@ raven_dtrace_cpu_init(const struct raven_module_api_v1 *api)
 	if (kernel_api != NULL)
 		return EBUSY;
 	if (api == NULL || api->version != RAVEN_MODULE_ABI_V1 ||
-	    api->size < offsetof(struct raven_module_api_v1, mutex_owner) +
-	    sizeof(api->mutex_owner) || api->cpu_capacity != MAXCPU ||
-	    api->online_cpus == NULL || api->cpu_call == NULL || api->mutex_owner == NULL)
+	    api->size < offsetof(struct raven_module_api_v1, interrupt_restore) +
+	    sizeof(api->interrupt_restore) || api->cpu_capacity != MAXCPU ||
+	    api->online_cpus == NULL || api->cpu_call == NULL || api->mutex_owner == NULL ||
+	    api->interrupt_disable == NULL || api->interrupt_restore == NULL)
 		return ENOTSUP;
 	uint32_t count = api->online_cpus();
 	if (count == 0 || count > api->cpu_capacity)
@@ -66,6 +67,40 @@ processorid_t
 raven_dtrace_current_cpu(void)
 {
 	return (processorid_t)kernel_api->current_cpu();
+}
+
+uintptr_t
+dtrace_interrupt_disable(void)
+{
+	return kernel_api->interrupt_disable();
+}
+
+void
+dtrace_interrupt_enable(uintptr_t cookie)
+{
+	kernel_api->interrupt_restore(cookie);
+}
+
+bool
+raven_dtrace_probe_enter(bool error_probe, uintptr_t *out)
+{
+	uintptr_t cookie = dtrace_interrupt_disable();
+	cpu_core_t *cpu = &cpu_core[curcpu];
+	if (cpu->cpuc_dtrace_depth != 0 &&
+	    (!error_probe || cpu->cpuc_dtrace_depth != 1)) {
+		dtrace_interrupt_enable(cookie);
+		return false;
+	}
+	cpu->cpuc_dtrace_depth++;
+	*out = cookie;
+	return true;
+}
+
+void
+raven_dtrace_probe_exit(uintptr_t cookie)
+{
+	cpu_core[curcpu].cpuc_dtrace_depth--;
+	dtrace_interrupt_enable(cookie);
 }
 
 void

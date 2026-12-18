@@ -70,6 +70,8 @@ static API: ModuleApiV1 = ModuleApiV1 {
     boot_file,
     random_seed,
     managed_memory_bytes,
+    interrupt_disable: crate::sync::disable_interrupts,
+    interrupt_restore: crate::sync::restore_interrupts,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {

@@ -30,7 +30,7 @@ const RFLAGS_IF: u64 = 1 << 9;
 /// Disable interrupts and return the previous state.
 #[cfg(target_arch = "x86_64")]
 #[inline]
-fn disable_interrupts() -> u64 {
+pub(crate) extern "C" fn disable_interrupts() -> u64 {
     let flags: u64;
     // SAFETY: cli is ring-0 only and we run in the kernel.
     unsafe {
@@ -48,7 +48,7 @@ fn disable_interrupts() -> u64 {
 /// Disable interrupts and return the previous state.
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn disable_interrupts() -> u64 {
+pub(crate) extern "C" fn disable_interrupts() -> u64 {
     let flags: u64;
     // SAFETY: DAIF is an EL1 system register; masking all asynchronous exceptions is the
     // architectural equivalent of `cli`.
@@ -66,7 +66,7 @@ fn disable_interrupts() -> u64 {
 /// Restore the interrupt state captured by [`disable_interrupts`].
 #[cfg(target_arch = "x86_64")]
 #[inline]
-fn restore_interrupts(flags: u64) {
+pub(crate) extern "C" fn restore_interrupts(flags: u64) {
     // SAFETY: sti/cli are ring-0 only; the caller passes flags captured by `disable_interrupts`.
     unsafe {
         if flags & RFLAGS_IF != 0 {
@@ -80,7 +80,7 @@ fn restore_interrupts(flags: u64) {
 /// Restore the interrupt state captured by [`disable_interrupts`].
 #[cfg(target_arch = "aarch64")]
 #[inline]
-fn restore_interrupts(flags: u64) {
+pub(crate) extern "C" fn restore_interrupts(flags: u64) {
     // SAFETY: DAIF is an EL1 system register; the value was captured by `disable_interrupts`.
     unsafe {
         core::arch::asm!("msr daif, {}", in(reg) flags, options(nomem, nostack));

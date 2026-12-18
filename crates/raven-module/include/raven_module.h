@@ -153,6 +153,10 @@ struct raven_module_api_v1 {
 	int (*random_seed)(uint8_t *seed);
 	/* Total physical bytes managed by Raven, for thread-context budgets. */
 	uint64_t (*managed_memory_bytes)(void);
+	/* Mask interrupts locally and restore the saved state on the same CPU.
+	 * Restore nested cookies in reverse order. */
+	uintptr_t (*interrupt_disable)(void);
+	void (*interrupt_restore)(uintptr_t cookie);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

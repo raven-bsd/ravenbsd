@@ -1,0 +1,63 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Keep the probe CPU pinned and restore its IRQ state until the outer
+probe exits. The single nested ERROR level may not unmark that probe.
+
+--- dtrace.c
++++ dtrace.c
+@@ -7300,42 +7300,11 @@
+ 	*valoffsp = valoffs;
+ }
+ 
+-/*
+- * Disables interrupts and sets the per-thread inprobe flag. When DEBUG is
+- * defined, we also assert that we are not recursing unless the probe ID is an
+- * error probe.
+- */
+-static dtrace_icookie_t
+-dtrace_probe_enter(dtrace_id_t id)
+-{
+-	dtrace_icookie_t cookie;
+-
+-	cookie = dtrace_interrupt_disable();
+-
+-	/*
+-	 * Unless this is an ERROR probe, we are not allowed to recurse in
+-	 * dtrace_probe(). Recursing into DTrace probe usually means that a
+-	 * function is instrumented that should not have been instrumented or
+-	 * that the ordering guarantee of the records will be violated,
+-	 * resulting in unexpected output. If there is an exception to this
+-	 * assertion, a new case should be added.
+-	 */
+-	ASSERT(curthread->t_dtrace_inprobe == 0 ||
+-	    id == dtrace_probeid_error);
+-	curthread->t_dtrace_inprobe = 1;
+-
+-	return (cookie);
+-}
+-
+-/*
+- * Clears the per-thread inprobe flag and enables interrupts.
+- */
++/* Raven keeps probe recursion state on the CPU while interrupts are masked. */
+ static void
+ dtrace_probe_exit(dtrace_icookie_t cookie)
+ {
+-
+-	curthread->t_dtrace_inprobe = 0;
+-	dtrace_interrupt_enable(cookie);
++	raven_dtrace_probe_exit(cookie);
+ }
+ 
+ /*
+@@ -7372,7 +7341,8 @@
+ 		return;
+ #endif
+ 
+-	cookie = dtrace_probe_enter(id);
++	if (!raven_dtrace_probe_enter(id == dtrace_probeid_error, &cookie))
++		return;
+ 	probe = dtrace_probes[id - 1];
+ 	cpuid = curcpu;
+ 	onintr = CPU_ON_INTR(CPU);

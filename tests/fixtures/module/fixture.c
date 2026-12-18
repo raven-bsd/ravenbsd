@@ -208,6 +208,48 @@ fixture_cross_call(void *argument)
 	__atomic_fetch_add(&visits->completed, 1, __ATOMIC_RELAXED);
 }
 
+static int
+check_probe_context(void)
+{
+#if defined(__aarch64__)
+	const uintptr_t irq_bit = 1U << 7;
+	const uintptr_t enabled = 0;
+#else
+	const uintptr_t irq_bit = 1U << 9;
+	const uintptr_t enabled = irq_bit;
+#endif
+	uintptr_t baseline = dtrace_interrupt_disable();
+	dtrace_interrupt_enable(baseline);
+	uintptr_t outer;
+	if (!raven_dtrace_probe_enter(0, &outer))
+		return 0;
+	uintptr_t rejected;
+	int ok = (outer & irq_bit) == enabled && (baseline & irq_bit) == enabled;
+	if (raven_dtrace_probe_enter(0, &rejected)) {
+		ok = 0;
+		raven_dtrace_probe_exit(rejected);
+	}
+	uintptr_t inner;
+	if (raven_dtrace_probe_enter(1, &inner)) {
+		ok = ok && (inner & irq_bit) != enabled;
+		if (raven_dtrace_probe_enter(1, &rejected)) {
+			ok = 0;
+			raven_dtrace_probe_exit(rejected);
+		}
+		raven_dtrace_probe_exit(inner);
+	} else {
+		ok = 0;
+	}
+	if (raven_dtrace_probe_enter(0, &rejected)) {
+		ok = 0;
+		raven_dtrace_probe_exit(rejected);
+	}
+	raven_dtrace_probe_exit(outer);
+	uintptr_t restored = dtrace_interrupt_disable();
+	dtrace_interrupt_enable(restored);
+	return ok && (restored & irq_bit) == (baseline & irq_bit);
+}
+
 static void
 fixture_task(void *argument)
 {
@@ -215,6 +257,8 @@ fixture_task(void *argument)
 	if (task_state != expected)
 		task_order_error = 1;
 	if (expected == 0 && raven_dtrace_cpu_init(kernel) == 0) {
+		if (!check_probe_context())
+			task_order_error = 1;
 		struct cross_call_visits visits = {0};
 		int invalid = raven_dtrace_cpu_call(4, fixture_cross_call, &visits);
 		int missing = raven_dtrace_cpu_call(0, NULL, &visits);

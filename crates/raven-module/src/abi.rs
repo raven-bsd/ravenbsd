@@ -168,6 +168,10 @@ pub struct ModuleApiV1 {
     pub random_seed: unsafe extern "C" fn(output: *mut u8) -> c_int,
     /// Total physical bytes tracked by the frame allocator.
     pub managed_memory_bytes: extern "C" fn() -> u64,
+    /// Mask local interrupts and return a cookie for the previous state.
+    pub interrupt_disable: extern "C" fn() -> u64,
+    /// Restore a cookie returned on this CPU, in reverse order for nested calls.
+    pub interrupt_restore: extern "C" fn(cookie: u64),
 }
 
 /// Return zero on success, or undo any partial setup and return an error.
