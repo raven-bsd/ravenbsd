@@ -20,6 +20,7 @@ typedef struct ucred {
 #define crgetgid(cred) ((cred)->cr_gid)
 
 int raven_dtrace_cred_init(const struct raven_module_api_v1 *);
+void raven_dtrace_cred_fini(void);
 bool raven_dtrace_cred_is_root(const cred_t *);
 
 /* A borrowed snapshot in the caller's block, or NULL if unavailable. */

@@ -16,6 +16,7 @@ typedef struct vmem vmem_t;
 
 /* Bind once before engine allocation. The API table lives with the module. */
 int raven_dtrace_kmem_init(const struct raven_module_api_v1 *);
+void raven_dtrace_kmem_fini(void);
 
 /* KM_SLEEP can grow Raven's heap and follows its allocation-error policy.
  * KM_NOSLEEP tries the mapped heap and returns NULL on failure. */

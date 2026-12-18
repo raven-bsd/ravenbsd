@@ -1,0 +1,54 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Invoke the original engine's load, anonymous enabling, and unload in order
+from the signed module entry points. Publish the control devices last.
+
+--- dtrace.c
++++ dtrace.c
+@@ -18501,14 +18501,31 @@
+ #include <dtrace_load.c>
+-#include <dtrace_modevent.c>
+ #include <dtrace_sysctl.c>
+ #include <dtrace_unload.c>
+ #include <dtrace_vtime.c>
+ #include <dtrace_hacks.c>
+ 
+-SYSUNINIT(dtrace_unload, SI_SUB_DTRACE, SI_ORDER_FIRST, dtrace_unload, NULL);
+-SYSINIT(dtrace_anon_init, SI_SUB_DTRACE_ANON, SI_ORDER_FIRST, dtrace_anon_init, NULL);
++#include "engine_lifecycle.h"
+ 
+-DEV_MODULE(dtrace, dtrace_modevent, NULL);
+-MODULE_VERSION(dtrace, 1);
+-MODULE_DEPEND(dtrace, opensolaris, 1, 1, 1);
++static int
++raven_dtrace_engine_start(void)
++{
++	int error = dtrace_load();
++	if (error != 0)
++		return (error);
++	dtrace_anon_init(NULL);
++	raven_cdev_enable(&dtrace_devices);
++	return (0);
++}
++
++int32_t
++raven_module_init(const struct raven_module_api_v1 *api)
++{
++	return (raven_dtrace_activate(api, raven_dtrace_engine_start));
++}
++
++int32_t
++raven_module_fini(void)
++{
++	return (raven_dtrace_deactivate(dtrace_unload));
++}
+ #endif
+--- dtrace_load.c
++++ dtrace_load.c
+@@ -165,5 +165,4 @@
+ 	mutex_exit(&cpu_lock);
+ 
+-	raven_cdev_enable(&dtrace_devices);
+ 	return (0);
+ }

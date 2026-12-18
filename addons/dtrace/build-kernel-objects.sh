@@ -43,7 +43,7 @@ compile() {
 for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c" \
     "$compat/usercopy.c" "$compat/cpuvar.c" "$compat/kmem.c" "$compat/modctl.c" \
     "$compat/cred.c" "$compat/callout.c" "$compat/diagnostic.c" "$compat/taskq.c" \
-    "$compat/eventhandler.c"; do
+    "$compat/eventhandler.c" "$compat/engine_lifecycle.c"; do
     compile "$unit" "$@" -idirafter "$libc"
 done
 cp "$here/freebsd/stand/libsa/printf.c" "$staged/"
@@ -64,8 +64,9 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-includes.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-events.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-xcall.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-lifecycle.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
-        -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE \
+        -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE -DEARLY_AP_STARTUP \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \
         -include solaris_types.h -I"$staged" -I"$engine" -I"$driver" \
         -I"$donor" -I"$uts/common" -I"$util"

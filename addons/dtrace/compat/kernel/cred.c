@@ -21,6 +21,12 @@ raven_dtrace_cred_init(const struct raven_module_api_v1 *api)
 	return 0;
 }
 
+void
+raven_dtrace_cred_fini(void)
+{
+	kernel_api = NULL;
+}
+
 bool
 raven_dtrace_cred_is_root(const cred_t *cred)
 {

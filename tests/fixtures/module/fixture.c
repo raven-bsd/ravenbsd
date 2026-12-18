@@ -36,7 +36,9 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/jail.h>
 #include <sys/kdb.h>
 #include <sys/kernel.h>
+#include <sys/kmem.h>
 #include <sys/smp.h>
+#include "engine_lifecycle.h"
 #include <sys/modctl.h>
 #include <sys/systm.h>
 #include <sys/taskq.h>
@@ -86,6 +88,39 @@ static unsigned task_order_error;
 static linker_file_t loaded_file;
 static unsigned unload_attempts;
 static unsigned debugger_messages;
+static unsigned engine_starts;
+static unsigned engine_stops;
+
+static int
+fixture_engine_start(void)
+{
+	if (hz == 0 || mp_ncpus != 4 || MUTEX_HELD(&cpu_lock))
+		return EINVAL;
+	void *object = kmem_alloc(16, KM_SLEEP);
+	kmem_free(object, 16);
+	return ++engine_starts == 1 ? EAGAIN : 0;
+}
+
+static int
+fixture_engine_stop(void)
+{
+	if (mp_ncpus != 4 || CRED() == NULL)
+		return EINVAL;
+	return ++engine_stops == 1 ? EBUSY : 0;
+}
+
+static int
+check_engine_lifecycle(const struct raven_module_api_v1 *api)
+{
+	return raven_dtrace_activate(api, fixture_engine_start) == EAGAIN &&
+	    raven_dtrace_deactivate(fixture_engine_stop) == ENXIO &&
+	    raven_dtrace_activate(api, fixture_engine_start) == 0 &&
+	    raven_dtrace_deactivate(fixture_engine_stop) == EBUSY &&
+	    raven_dtrace_activate(api, fixture_engine_start) == EBUSY &&
+	    raven_dtrace_deactivate(fixture_engine_stop) == 0 &&
+	    raven_dtrace_deactivate(fixture_engine_stop) == ENXIO &&
+	    engine_starts == 2 && engine_stops == 2;
+}
 
 static void
 fixture_debugger(const char *reason, const char *message)
@@ -402,6 +437,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 1;
 	if (api->online_cpus() != 4)
 		return 25;
+	if (!check_engine_lifecycle(api))
+		return 26;
 	struct raven_module_api_v1 old = *api;
 	old.size = offsetof(struct raven_module_api_v1, copy_from_user);
 	if (raven_dtrace_bind_usercopy(&old) != ENOTSUP ||

@@ -34,6 +34,12 @@ raven_dtrace_kmem_init(const struct raven_module_api_v1 *api)
 	return 0;
 }
 
+void
+raven_dtrace_kmem_fini(void)
+{
+	kernel_api = NULL;
+}
+
 static _Noreturn void
 allocation_failed(size_t size, size_t alignment)
 {
