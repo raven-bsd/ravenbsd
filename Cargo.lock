@@ -2861,6 +2861,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-module"
+version = "0.1.0"
+dependencies = [
+ "raven-elf",
+]
+
+[[package]]
 name = "raven-mount"
 version = "0.1.0"
 dependencies = [
