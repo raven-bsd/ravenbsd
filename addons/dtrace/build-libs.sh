@@ -44,7 +44,8 @@ compile() {
     "${CC:-clang}" --target="$target" --sysroot="$sysroot" -std=c11 -O2 -fPIC \
         -D_DEFAULT_SOURCE -Werror=implicit-function-declaration \
         -Werror=incompatible-pointer-types -Wno-pointer-sign \
-        -isystem "$sysroot/usr/include" -I"$compat" -include "$compat/solaris_types.h" \
+        -isystem "$sysroot/usr/include" -I"$compat" -I"$here/compat/common" \
+        -include string.h -include solaris_types.h \
         -I"$donor/sys" -I"$donor/include" -I"$elf" \
         "$@" -c "$source" -o "$object"
 }

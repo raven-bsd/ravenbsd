@@ -49,7 +49,8 @@ compile() {
     "${CC:-clang}" --target="$target" --sysroot="$sysroot" -std=c11 -O2 -fPIC \
         -D_DEFAULT_SOURCE -D__FreeBSD__=15 \
         -Werror=implicit-function-declaration -Werror=incompatible-pointer-types \
-        -isystem "$sysroot/usr/include" -I"$compat" -include "$compat/solaris_types.h" \
+        -isystem "$sysroot/usr/include" -I"$compat" -I"$here/compat/common" \
+        -include string.h -include solaris_types.h \
         -I"$tmp" -I"$common" -I"$source/lib/libctf/common" \
         -I"$donor/sys/contrib/openzfs/include" -I"$donor/sys/cddl/compat/opensolaris" \
         -I"$uts/common" -I"$uts/$isa" -I"$donor/sys" -I"$donor/contrib/elftoolchain/libelf" \

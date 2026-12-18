@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
+
+#ifndef RAVEN_DTRACE_SYS_PROC_H
+#define RAVEN_DTRACE_SYS_PROC_H
+
+/* Preserve the process and thread pointer types in the pinned DTrace
+ * declarations without exposing the Rust scheduler's object layouts. */
+typedef struct proc proc_t;
+typedef struct thread kthread_t;
+struct trapframe;
+
+#endif

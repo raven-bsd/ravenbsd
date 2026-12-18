@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
-#ifndef RAVEN_DTRACE_SYS_TYPES_H
-#define RAVEN_DTRACE_SYS_TYPES_H
+#ifndef RAVEN_DTRACE_CTF_SYS__TYPES_H
+#define RAVEN_DTRACE_CTF_SYS__TYPES_H
 
 #include <stdint.h>
 

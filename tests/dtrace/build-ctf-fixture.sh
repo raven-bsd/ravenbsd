@@ -18,7 +18,8 @@ compat=addons/dtrace/compat/userland
 sh addons/dtrace/build-libs.sh "$arch" "$sysroot" "$zlib" "$out"
 "${CC:-clang}" --target="$arch-unknown-linux-gnu" --sysroot="$sysroot" -fuse-ld=lld \
     -nostdlib -static -Wl,-z,max-page-size=4096 -D_DEFAULT_SOURCE \
-    -I"$compat" -include "$compat/solaris_types.h" -isystem "$sysroot/usr/include" \
+    -I"$compat" -Iaddons/dtrace/compat/common -include string.h -include solaris_types.h \
+    -isystem "$sysroot/usr/include" \
     -I"$donor/sys" -I"$donor/sys/cddl/contrib/opensolaris/uts/common" \
     -I"$donor/contrib/elftoolchain/libelf" -I"$donor/contrib/libxo" -I"$zlib/include" \
     "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \

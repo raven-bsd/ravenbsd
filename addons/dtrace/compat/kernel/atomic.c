@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
-#include "atomic.h"
+#include <sys/atomic.h>
 
 /* The engine passes slots holding several different object pointer types. */
 typedef void *opaque_pointer __attribute__((may_alias));

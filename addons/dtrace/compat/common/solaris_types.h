@@ -5,7 +5,6 @@
 #define RAVEN_DTRACE_SOLARIS_TYPES_H
 
 #include <stdint.h>
-#include <string.h>
 #include <sys/types.h>
 
 typedef unsigned char uchar_t;

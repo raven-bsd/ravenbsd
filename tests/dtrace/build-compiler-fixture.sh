@@ -26,7 +26,7 @@ sh addons/dtrace/build-libs.sh "$arch" "$sysroot" "$zlib" "$out"
 
 cc=("${CC:-clang}" --target="$arch-unknown-linux-gnu" --sysroot="$sysroot"
     -D_DEFAULT_SOURCE -D__FreeBSD__=15 -isystem "$sysroot/usr/include"
-    -I"$compat" -include "$compat/solaris_types.h" -I"$lib"
+    -I"$compat" -Iaddons/dtrace/compat/common -include string.h -include solaris_types.h -I"$lib"
     -I"$uts/common" -I"$uts/$isa" -I"$donor/sys"
     -I"$donor/sys/contrib/openzfs/include" -I"$donor/sys/cddl/compat/opensolaris"
     -I"$donor/cddl/compat/opensolaris/include" -I"$donor/cddl/lib/libdtrace"

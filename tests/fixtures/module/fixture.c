@@ -24,10 +24,10 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
     "DTrace GO and STOP ioctl CPU payloads");
 
 #include "../../../crates/raven-module/include/raven_module.h"
-#include "atomic.h"
 #include "dtrace_xoroshiro128_plus.h"
 #include <bits/errno.h>
 #include <sys/_mutex.h>
+#include <sys/atomic.h>
 #include <sys/cpuvar.h>
 #include <sys/cred.h>
 #include <sys/modctl.h>
