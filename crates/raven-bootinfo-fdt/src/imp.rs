@@ -17,6 +17,10 @@ use raven_bootinfo::{
 
 use crate::fdt::{Fdt, Node};
 
+#[path = "spin_table.rs"]
+mod spin_table;
+pub use spin_table::pi4_spin_table;
+
 /// Maximum memory-map entries a caller must provide.
 pub const MAX_REGIONS: usize = 64;
 /// Maximum command-line bytes a caller must provide.
@@ -332,6 +336,18 @@ pub fn build_into(
         return Err(Error::NoMemory);
     }
 
+    // Keep the firmware release page reachable through the direct map. Other
+    // firmware reservations remain absent from the kernel's map.
+    let spin_table = pi4_spin_table(fdt).unwrap_or_default();
+    let release_pages = spin_table.map(|slot| {
+        let page = slot? & !(PAGE_SIZE - 1);
+        intervals
+            .iter()
+            .take(count)
+            .any(|range| range.start <= page && page.saturating_add(PAGE_SIZE) <= range.end)
+            .then_some(page)
+    });
+
     // Every reservation is carved out of the usable ranges first.
     for (base, size) in fdt.reservations() {
         subtract(&mut intervals, &mut count, base, size)?;
@@ -366,6 +382,27 @@ pub fn build_into(
         if size != 0 {
             add_interval(&mut intervals, &mut count, base, size, kind)?;
         }
+    }
+    for (index, page) in release_pages.iter().copied().enumerate() {
+        let Some(page) = page else { continue };
+        if release_pages
+            .iter()
+            .take(index)
+            .any(|previous| *previous == Some(page))
+            || intervals
+                .iter()
+                .take(count)
+                .any(|range| range.start < page.saturating_add(PAGE_SIZE) && page < range.end)
+        {
+            continue;
+        }
+        add_interval(
+            &mut intervals,
+            &mut count,
+            page,
+            PAGE_SIZE,
+            MemoryKind::Reserved,
+        )?;
     }
     add_device_ranges(
         fdt,
@@ -719,6 +756,8 @@ mod tests {
     use alloc::vec::Vec;
     use raven_bootinfo::{BOOTINFO_MAGIC, BOOTINFO_VERSION, MemoryKind, arch, validate_memory_map};
     use raven_fdt_lite::{FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_MAGIC, FDT_PROP};
+
+    include!("spin_table_ut.rs");
 
     const HHDM: u64 = 0xFFFF_8000_0000_0000;
     const KERNEL: u64 = 0xFFFF_FFFF_8020_0000;

@@ -802,6 +802,13 @@ pub mod selftest {
         }
         kprintln!("aarch64-smp: fpu ok rounds={FPU_ROUNDS}");
         let online = super::online_cpus();
+        for cpu in 0..online {
+            if sched::observe::read(cpu).is_none() {
+                kprintln!("aarch64-smp: timer failed on cpu {cpu}");
+                crate::boot::exit_qemu(0x11);
+            }
+        }
+        kprintln!("aarch64-smp: timer ticks observed on {online} cpus");
         tlb_shootdown_proof(online);
         if crate::cmdline::CmdLine::parse(crate::memory::paging::cmdline())
             .flag("s932-asid-rollover")
@@ -814,7 +821,7 @@ pub mod selftest {
         {
             crate::boot::exit_qemu(0x11);
         }
-        let mut cpu = 1usize;
+        let mut cpu = 0usize;
         while cpu < online {
             let seen = SEEN
                 .get(cpu)

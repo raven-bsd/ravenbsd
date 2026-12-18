@@ -36,7 +36,7 @@ const ID_SPURIOUS: u32 = 1020;
 /// First shared peripheral interrupt (SPIs); below this are banked SGIs/PPIs.
 const FIRST_SPI: u32 = 32;
 /// Priority used for every enabled interrupt (0xa0 is the middle of the 8-bit field).
-const PRIORITY: u8 = 0xa0;
+pub(super) const PRIORITY: u8 = 0xa0;
 
 static GICD: AtomicU64 = AtomicU64::new(0);
 static GICC: AtomicU64 = AtomicU64::new(0);

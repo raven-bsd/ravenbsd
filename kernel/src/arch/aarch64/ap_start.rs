@@ -3,12 +3,12 @@
 
 //! aarch64 application-processor bring-up.
 //!
-//! PSCI starts a secondary CPU at a **physical** entry point with the MMU off. The stub below
-//! runs from the image's physical address, builds a translation regime from the kernel roots,
+//! PSCI and the Pi 4 firmware's spin table start secondary CPUs at a physical
+//! entry point with the MMU off. The stub below installs the kernel roots,
 //! enables the MMU while its own code page is identity-mapped by a dedicated TTBR0 root, then
 //! branches to the high-half [`ap_entry`].
 //!
-//! The identity root is built once on the BSP before the first `CPU_ON` and only maps the 2 MiB
+//! The identity root is built once on the BSP before the first release and only maps the 2 MiB
 //! block containing the stub. `ap_entry` immediately installs the shared empty user root, so the
 //! low identity mapping never survives into a user address space.
 
@@ -60,13 +60,14 @@ core::arch::global_asm!(
     r#"
     .section .text
 
-    /* x0 = PSCI context id (the CPU index).
+    /* x0 = logical CPU index, from PSCI or the Pi spin-table entry.
      *
      * The physical code page is identity-mapped by AP_MAILBOX[MAIL_IDENTITY]; the high-half
      * kernel root is TTBR1. After the MMU is on, SP is moved to the high-half stack and the
      * high-half ap_entry is entered. No stack access occurs between the MMU enable and the SP
      * switch.
      */
+    .p2align 8
     .global secondary_start
     .type secondary_start, %function
 secondary_start:
@@ -81,13 +82,13 @@ secondary_start:
     ldr x9, .Lself_virt
     sub x10, x9, x10
 
-    /* SP = physical(AP_STACKS) + (cpu + 1) * STACK_SIZE - 16 */
+    /* SP = aligned top of this CPU's physical startup stack. */
     ldr x9, .Lap_stacks
     sub x9, x9, x10
     mov x11, #16384
     madd x9, x19, x11, x9
-    add sp, x9, x11
-    sub sp, sp, #16
+    add x9, x9, x11
+    and sp, x9, #-16
 
     /* Mailbox physical address. */
     ldr x12, .Lap_mailbox
@@ -105,6 +106,8 @@ secondary_start:
     msr ttbr0_el1, x3
     msr ttbr1_el1, x1
     dsb sy
+    tlbi vmalle1
+    dsb sy
     isb
 
     /* MMU on, caches on. The next fetch is the identity-mapped physical page. */
@@ -121,6 +124,8 @@ secondary_start:
     msr vbar_el1, x8
     isb
     br x7
+    /* With stage 1 off, literal loads must be naturally aligned. */
+    .p2align 3
 .Lself_virt:
     .quad secondary_start
 .Lap_stacks:
@@ -133,13 +138,62 @@ secondary_start:
 "#
 );
 
+#[cfg(raven_pi4)]
+core::arch::global_asm!(
+    r#"
+    .section .text
+    .global pi4_secondary_start
+    .type pi4_secondary_start, %function
+pi4_secondary_start:
+    msr daifset, #0xf
+    mrs x0, mpidr_el1
+    and x0, x0, #0xff
+    cbz x0, .Lpi_ap_park
+    cmp x0, #4
+    b.hs .Lpi_ap_park
+
+    mrs x9, currentel
+    cmp x9, #4
+    b.eq secondary_start
+    cmp x9, #8
+    b.ne .Lpi_ap_park
+
+    /* A spin table supplies no PSCI context and can enter at EL2. */
+    mov x10, #1
+    lsl x10, x10, #31
+    msr hcr_el2, x10
+    mov x10, #0x32ff
+    msr cptr_el2, x10
+    mov x10, #3
+    msr cnthctl_el2, x10
+    msr cntvoff_el2, xzr
+    /* AArch64 EL1, MMU and caches off until secondary_start installs the roots. */
+    movz x10, #0x0800
+    movk x10, #0x30d0, lsl #16
+    msr sctlr_el1, x10
+    mov x10, #0x3c5
+    msr spsr_el2, x10
+    adr x10, .Lpi_ap_el1
+    msr elr_el2, x10
+    isb
+    eret
+.Lpi_ap_el1:
+    b secondary_start
+.Lpi_ap_park:
+    wfe
+    b .Lpi_ap_park
+    .size pi4_secondary_start, . - pi4_secondary_start
+"#
+);
+
 unsafe extern "C" {
     fn secondary_start();
+    #[cfg(raven_pi4)]
+    fn pi4_secondary_start();
 }
 
 fn write_mailbox(index: usize, value: u64) {
-    // SAFETY: only the BSP writes the mailbox before CPU_ON; the APs read it after the release
-    // store in `STARTED`/`CPU_ON`.
+    // SAFETY: only the BSP writes the mailbox, before it releases any AP.
     unsafe {
         let slot = core::ptr::addr_of_mut!(AP_MAILBOX).cast::<u64>().add(index);
         core::ptr::write_volatile(slot, value);
@@ -147,8 +201,8 @@ fn write_mailbox(index: usize, value: u64) {
 }
 
 fn read_mailbox(index: usize) -> u64 {
-    // SAFETY: `ap_entry` runs after the BSP published every slot; reads are volatile because the
-    // write happened on another CPU before PSCI started this one.
+    // SAFETY: `ap_entry` runs after the BSP published every slot and the
+    // mailbox remains immutable for the remainder of boot.
     unsafe { core::ptr::read_volatile(core::ptr::addr_of!(AP_MAILBOX).cast::<u64>().add(index)) }
 }
 
@@ -180,81 +234,146 @@ pub fn bring_up() -> usize {
     }
     percpu::install(0);
     percpu::mark_online(0);
-    // SAFETY: called once from the boot processor after paging and the frame allocator exist.
     #[cfg(raven_pi4)]
-    {
-        // The Pi 4 uses a spin-table release, not PSCI; the board run stays UNVERIFIED.
+    let spin_table = match pi4_release_words() {
+        Ok(slots) => Some(slots),
+        Err(error) => {
+            kprintln!("smp: Pi 4 spin table: {error}");
+            return 1;
+        }
+    };
+    #[cfg(not(raven_pi4))]
+    let spin_table: Option<[Option<u64>; 4]> = None;
+    if spin_table.is_some_and(|slots| slots.iter().all(Option::is_none)) {
+        kprintln!("smp: no spin-table secondaries declared");
         return 1;
     }
-    #[cfg(not(raven_pi4))]
-    {
-        let Some(root) = paging::kernel_root() else {
-            kprintln!("smp: no kernel root; running on the boot processor");
-            return 1;
-        };
-        let Some(user_root) = paging::empty_user_root() else {
-            kprintln!("smp: no user root; running on the boot processor");
-            return 1;
-        };
-        let stub = secondary_start as *const () as usize as u64;
-        // SAFETY: paging published the copied BootInfo before the scheduler/AP bring-up.
-        let boot = unsafe { &*crate::memory::paging::boot_info_ptr() };
-        let offset = boot.kernel_virt_base.wrapping_sub(boot.kernel_phys_base);
-        let stub_phys = stub.wrapping_sub(offset);
-        let Some(identity) = identity_root(stub_phys) else {
-            kprintln!("smp: no identity root; running on the boot processor");
-            return 1;
-        };
-        let mair = raven_rmm::arch::aarch64::MAIR_EL1;
-        let tcr = raven_rmm::arch::aarch64::tcr_el1(crate::arch::mmu::physical_bits());
-        write_mailbox(MAIL_ROOT, root.0);
-        write_mailbox(MAIL_USER_ROOT, user_root.0);
-        write_mailbox(MAIL_IDENTITY, identity);
-        write_mailbox(MAIL_MAIR, mair);
-        write_mailbox(MAIL_TCR, tcr);
-        write_mailbox(MAIL_ENTRY, ap_entry as *const () as usize as u64);
+    let Some(stub_phys) = prepare_mailbox() else {
+        kprintln!("smp: cannot prepare secondary page tables");
+        return 1;
+    };
 
-        let mut online = 1usize;
-        let mut cpu = 1usize;
-        while cpu < MAX_CPUS {
-            let idle = match sched::new_ap_idle() {
-                Ok(idle) => idle,
-                Err(_) => break,
-            };
-            if sched::init_cpu(cpu, idle).is_err() {
-                break;
-            }
-            if psci::cpu_on(cpu as u64, stub_phys, cpu as u64).is_err() {
-                break;
-            }
-            // One accepted CPU_ON is never re-sent. PSCI has already committed the AP to the
-            // stub, so the only correct action is to wait for it: S200 fixed the same defect on
-            // x86-64 by replacing a short per-attempt budget with one 1 s wait, and the aarch64
-            // donor never abandons a started AP at all.
-            let started = time::now_ns();
-            let deadline = started.saturating_add(AP_START_WAIT_NS);
-            while !percpu::is_online(cpu) {
-                if time::now_ns() > deadline {
-                    break;
-                }
-                core::hint::spin_loop();
-            }
-            let waited = time::now_ns().saturating_sub(started);
-            if !percpu::is_online(cpu) {
-                kprintln!(
-                    "smp: cpu {cpu} did not start after {} ms",
-                    waited / 1_000_000
-                );
-                break;
-            }
-            if waited >= AP_START_SLOW_NS {
-                kprintln!("smp: cpu {cpu} started after {} ms", waited / 1_000_000);
-            }
-            online = cpu.saturating_add(1);
-            cpu = cpu.saturating_add(1);
+    let mut online = 1usize;
+    for cpu in 1..spin_table.as_ref().map_or(MAX_CPUS, |slots| slots.len()) {
+        let word = spin_table
+            .as_ref()
+            .and_then(|slots| slots.get(cpu))
+            .copied()
+            .flatten();
+        if spin_table.is_some() && word.is_none() {
+            break; // The scheduler publishes CPU slots as a dense prefix.
         }
-        kprintln!("smp: {online} cpus online");
-        online
+        let Ok(idle) = sched::new_ap_idle() else {
+            kprintln!("smp: cannot allocate idle thread for cpu {cpu}");
+            break;
+        };
+        if let Err(error) = sched::init_cpu(cpu, idle) {
+            kprintln!("smp: cannot initialize scheduler on cpu {cpu}: {error:?}");
+            break;
+        }
+        if let Some(word) = word {
+            #[cfg(raven_pi4)]
+            release_pi4_cpu(word);
+            #[cfg(not(raven_pi4))]
+            let _ = word;
+        } else if psci::cpu_on(cpu as u64, stub_phys, cpu as u64).is_err() {
+            break;
+        }
+        let started = time::now_ns();
+        let deadline = started.saturating_add(AP_START_WAIT_NS);
+        while !percpu::is_online(cpu) {
+            if time::now_ns() > deadline {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        let waited = time::now_ns().saturating_sub(started);
+        if !percpu::is_online(cpu) {
+            if word.is_some() {
+                // Firmware can still release this core after the timeout. A
+                // running kernel must not omit it from the online topology.
+                panic!("smp: Pi 4 cpu {cpu} did not acknowledge start");
+            }
+            kprintln!(
+                "smp: cpu {cpu} did not start after {} ms",
+                waited / 1_000_000
+            );
+            break;
+        }
+        if waited >= AP_START_SLOW_NS {
+            kprintln!("smp: cpu {cpu} started after {} ms", waited / 1_000_000);
+        }
+        online = cpu.saturating_add(1);
+    }
+    kprintln!("smp: {online} cpus online");
+    online
+}
+
+fn kernel_physical(address: u64) -> u64 {
+    // SAFETY: paging published the copied BootInfo before the scheduler/AP bring-up.
+    let boot = unsafe { &*paging::boot_info_ptr() };
+    let offset = boot.kernel_virt_base.wrapping_sub(boot.kernel_phys_base);
+    address.wrapping_sub(offset)
+}
+
+fn prepare_mailbox() -> Option<u64> {
+    let root = paging::kernel_root()?;
+    let user_root = paging::empty_user_root()?;
+    let stub_phys = kernel_physical(secondary_start as *const () as usize as u64);
+    let identity = identity_root(stub_phys)?;
+    write_mailbox(MAIL_ROOT, root.0);
+    write_mailbox(MAIL_USER_ROOT, user_root.0);
+    write_mailbox(MAIL_IDENTITY, identity);
+    write_mailbox(MAIL_MAIR, raven_rmm::arch::aarch64::MAIR_EL1);
+    write_mailbox(
+        MAIL_TCR,
+        raven_rmm::arch::aarch64::tcr_el1(crate::arch::mmu::physical_bits()),
+    );
+    write_mailbox(MAIL_ENTRY, ap_entry as *const () as usize as u64);
+    // SAFETY: the mailbox is in the mapped kernel data segment. Release can
+    // start a CPU with its caches off, so publish these bytes to PoC first.
+    unsafe {
+        crate::arch::mmu::dcache_clean_range(
+            core::ptr::addr_of!(AP_MAILBOX) as u64,
+            core::mem::size_of::<[u64; 6]>() as u64,
+        );
+    }
+    Some(stub_phys)
+}
+
+#[cfg(raven_pi4)]
+fn pi4_release_words() -> Result<[Option<u64>; 4], &'static str> {
+    use raven_bootinfo::MemoryKind;
+
+    // SAFETY: paging published the copied BootInfo before AP bring-up.
+    let info = unsafe { &*paging::boot_info_ptr() };
+    let tree = super::fdt::dtb(info.dtb.base, info.dtb.len).ok_or("missing device tree")?;
+    let slots = super::fdt::pi4_spin_table(&tree).map_err(|_| "invalid release slots")?;
+    for word in slots.iter().flatten().copied() {
+        let end = word.saturating_add(8);
+        let reserved = paging::memory_map().iter().any(|region| {
+            region.kind() == Some(MemoryKind::Reserved)
+                && region.base <= word
+                && end <= region.base.saturating_add(region.len)
+        });
+        if !reserved || (word < info.dtb.base.saturating_add(info.dtb.len) && info.dtb.base < end) {
+            return Err("release word outside mapped firmware reservation");
+        }
+    }
+    Ok(slots)
+}
+
+#[cfg(raven_pi4)]
+fn release_pi4_cpu(word: u64) {
+    let entry = kernel_physical(pi4_secondary_start as *const () as usize as u64);
+    let address = crate::arch::HHDM_BASE.wrapping_add(word);
+    // SAFETY: discovery checked that the aligned firmware word is in the
+    // reserved direct map. Clean it to PoC for the firmware's MMU-off load;
+    // the clean helper completes with DSB before waking the core.
+    unsafe {
+        core::ptr::write_volatile(address as *mut u64, entry.to_le());
+        crate::arch::mmu::dcache_clean_range(address, 8);
+        core::arch::asm!("sev", options(nostack, preserves_flags));
     }
 }
 
@@ -263,15 +382,19 @@ pub fn bring_up() -> usize {
 extern "C" fn ap_entry(cpu: u64) -> ! {
     let cpu = usize::try_from(cpu).unwrap_or(0);
     percpu::install(cpu);
-    let _ = gic::init_cpu();
-    // SAFETY: the BSP published the empty user root before CPU_ON; switching from the identity
-    // root to the shared empty root is the ARMv8-A break-before-make sequence.
+    if gic::init_cpu().is_err() {
+        crate::arch::halt();
+    }
+    // The BSP published the empty user root before releasing this CPU.
     crate::arch::mmu::switch_ttbr0(read_mailbox(MAIL_USER_ROOT), 0);
     let timer_irq = crate::arch::aarch64::irq::timer_irq();
-    if timer_irq != 0 {
-        let _ = crate::arch::aarch64::timer::init(timer_irq);
-        let _ = gic::enable(timer_irq);
+    if timer_irq == 0
+        || gic::set_priority(timer_irq, gic::PRIORITY).is_err()
+        || gic::enable(timer_irq).is_err()
+    {
+        crate::arch::halt();
     }
+    crate::arch::aarch64::timer::rearm();
     // `ap_main` publishes the idle thread, marks the CPU online and enables interrupts after the
     // per-CPU scheduler slot is the current context.
     sched::ap_main(cpu)

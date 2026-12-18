@@ -20,7 +20,7 @@ pub use imp::{DmaWindow, Fdt, Node, translate_address};
 #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 mod bootinfo;
 #[cfg(raven_pi4)]
-pub use bootinfo::{CMDLINE_MAX, MAX_REGIONS, Params, build_into};
+pub use bootinfo::{CMDLINE_MAX, MAX_REGIONS, Params, build_into, pi4_spin_table};
 pub use bootinfo::{Platform, platform as platform_from_fdt};
 
 use raven_rmm::MapError;
@@ -79,9 +79,8 @@ pub fn map_node_regs(node: &Node<'_>, out: &mut [MappedReg]) -> Result<usize, Ma
 
 /// PSCI conduit selected by the device tree.
 ///
-/// `psci.method = "hvc"` (QEMU `virt` under AAVMF) returns true; `"smc"` (Pi 4 firmware)
-/// returns false. A missing DTB or `psci` node defaults to HVC, which is the QEMU path; the Pi 4
-/// secondary bring-up is gated off and stays UNVERIFIED.
+/// `psci.method = "hvc"` (QEMU `virt` under AAVMF) returns true; `"smc"`
+/// returns false. Without a PSCI node the default remains HVC.
 #[must_use]
 pub fn psci_hvc() -> bool {
     // SAFETY: paging published the copied BootInfo during init and it is immutable afterwards.

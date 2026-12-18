@@ -15,33 +15,41 @@ qemu_extra = ["-smp", "4"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^smp: [1-9][0-9]* cpus online$'
+regex = '\bsmp(?:: | +)4 cpus online$'
 
 [[expect]]
-regex = '^aarch64-smp: online cpus=4$'
+regex = '\baarch64-smp(?:: | +)online cpus=4$'
 
 # Every application processor ran its kernel worker and kept resuming after its timer IRQs.
 [[expect]]
-regex = '^aarch64-smp: worker cpu=1 runs=[1-9][0-9]*$'
+regex = '\baarch64-smp(?:: | +)worker cpu=0 runs=[1-9][0-9]*$'
 unordered = true
 
 [[expect]]
-regex = '^aarch64-smp: worker cpu=2 runs=[1-9][0-9]*$'
+regex = '\baarch64-smp(?:: | +)worker cpu=1 runs=[1-9][0-9]*$'
 unordered = true
 
 [[expect]]
-regex = '^aarch64-smp: worker cpu=3 runs=[1-9][0-9]*$'
+regex = '\baarch64-smp(?:: | +)worker cpu=2 runs=[1-9][0-9]*$'
 unordered = true
 
 [[expect]]
-regex = '^aarch64-smp: fpu ok rounds=200$'
+regex = '\baarch64-smp(?:: | +)worker cpu=3 runs=[1-9][0-9]*$'
+unordered = true
+
+[[expect]]
+regex = '\baarch64-smp(?:: | +)fpu ok rounds=200$'
+
+# A timer IRQ, rather than a voluntary yield, must account time on each CPU.
+[[expect]]
+regex = '\baarch64-smp(?:: | +)timer ticks observed on 4 cpus$'
 
 # The kernel-thread TLB shootdown proof: 8 rounds, every AP acknowledged every SGI.
 [[expect]]
-regex = '^aarch64-smp: tlb shootdowns=8 ipis=[1-9][0-9]* acked=[1-9][0-9]* timeouts=0$'
+regex = '\baarch64-smp(?:: | +)tlb shootdowns=8 ipis=24 acked=24 timeouts=0$'
 
 [[expect]]
-regex = '^aarch64-smp: ok cpus=4 counter=8000$'
+regex = '\baarch64-smp(?:: | +)ok cpus=4 counter=8000$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|aarch64-smp: .*failed|aarch64-smp: timeout'
+regex = '(?i)panic|EXCEPTION|aarch64-smp(?:: | +)(.*failed|timeout)'
