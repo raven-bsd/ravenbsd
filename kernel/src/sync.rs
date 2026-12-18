@@ -583,6 +583,28 @@ impl Mutex<()> {
         TURNSTILES.lock().as_ref()?.graph.owner(id)
     }
 
+    /// Return an identity snapshot without waiting or retaining the owner.
+    pub(crate) fn try_owner_address(&self) -> Result<*const Thread, raven_abi::errno::Errno> {
+        use raven_abi::errno::Errno;
+
+        let id = self.object.load(Ordering::Acquire);
+        if id == 0 {
+            return Ok(core::ptr::null());
+        }
+        let guard = TURNSTILES.try_lock().ok_or(Errno::EAGAIN)?;
+        let Some(kernel) = guard.as_ref() else {
+            return Ok(core::ptr::null());
+        };
+        let Some(owner) = kernel.graph.owner(id) else {
+            return Ok(core::ptr::null());
+        };
+        kernel
+            .threads
+            .get(&owner)
+            .map(Weak::as_ptr)
+            .ok_or(Errno::ESRCH)
+    }
+
     pub(crate) fn owned_by_current_thread(&self) -> bool {
         self.owner().is_some_and(|owner| {
             crate::sched::with_current_thread(|thread| thread.tid == owner).unwrap_or(false)

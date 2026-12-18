@@ -1,0 +1,168 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Resolve lock queries through Raven's nonblocking owner snapshot. The
+engine can recognize its own live mutexes without dereferencing an
+arbitrary address as a native lock object.
+
+--- dtrace.c
++++ dtrace.c
+@@ -124,11 +124,8 @@
+ #include <sys/kernel.h>
+ #include <sys/lock.h>
+ #include <sys/mutex.h>
+-#include <sys/ptrace.h>
+ #include <sys/random.h>
+-#include <sys/rwlock.h>
+-#include <sys/sx.h>
+ #include <sys/sysctl.h>
+ 
+ 
+ #include <sys/mount.h>
+@@ -4280,11 +4280,5 @@
+ 		uintptr_t rw;
+ 	} r;
+-#else
+-	struct thread *lowner;
+-	union {
+-		struct lock_object *li;
+-		uintptr_t lx;
+-	} l;
+ #endif
+ 
+ 	switch (subr) {
+@@ -4382,95 +4376,49 @@
+ 
+ #else /* !illumos */
+-	case DIF_SUBR_MUTEX_OWNED:
+-		if (!dtrace_canload(tupregs[0].dttk_value,
+-			sizeof (struct lock_object), mstate, vstate)) {
+-			regs[rd] = 0;
+-			break;
+-		}
+-		l.lx = dtrace_loadptr((uintptr_t)&tupregs[0].dttk_value);
+-		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOFAULT);
+-		regs[rd] = LOCK_CLASS(l.li)->lc_owner(l.li, &lowner);
+-		DTRACE_CPUFLAG_CLEAR(CPU_DTRACE_NOFAULT);
+-		break;
+-
+-	case DIF_SUBR_MUTEX_OWNER:
+-		if (!dtrace_canload(tupregs[0].dttk_value,
+-			sizeof (struct lock_object), mstate, vstate)) {
+-			regs[rd] = 0;
+-			break;
+-		}
+-		l.lx = dtrace_loadptr((uintptr_t)&tupregs[0].dttk_value);
+-		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOFAULT);
+-		LOCK_CLASS(l.li)->lc_owner(l.li, &lowner);
+-		DTRACE_CPUFLAG_CLEAR(CPU_DTRACE_NOFAULT);
+-		regs[rd] = (uintptr_t)lowner;
+-		break;
+-
+-	case DIF_SUBR_MUTEX_TYPE_ADAPTIVE:
+-		if (!dtrace_canload(tupregs[0].dttk_value, sizeof (struct mtx),
+-		    mstate, vstate)) {
+-			regs[rd] = 0;
+-			break;
+-		}
+-		l.lx = dtrace_loadptr((uintptr_t)&tupregs[0].dttk_value);
+-		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOFAULT);
+-		regs[rd] = (LOCK_CLASS(l.li)->lc_flags & LC_SLEEPLOCK) != 0;
+-		DTRACE_CPUFLAG_CLEAR(CPU_DTRACE_NOFAULT);
+-		break;
+-
+-	case DIF_SUBR_MUTEX_TYPE_SPIN:
+-		if (!dtrace_canload(tupregs[0].dttk_value, sizeof (struct mtx),
+-		    mstate, vstate)) {
+-			regs[rd] = 0;
+-			break;
+-		}
+-		l.lx = dtrace_loadptr((uintptr_t)&tupregs[0].dttk_value);
+-		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOFAULT);
+-		regs[rd] = (LOCK_CLASS(l.li)->lc_flags & LC_SPINLOCK) != 0;
+-		DTRACE_CPUFLAG_CLEAR(CPU_DTRACE_NOFAULT);
+-		break;
+-
+-	case DIF_SUBR_RW_READ_HELD: 
+-	case DIF_SUBR_SX_SHARED_HELD: 
+-		if (!dtrace_canload(tupregs[0].dttk_value, sizeof (uintptr_t),
+-		    mstate, vstate)) {
+-			regs[rd] = 0;
+-			break;
+-		}
+-		l.lx = dtrace_loadptr((uintptr_t)&tupregs[0].dttk_value);
+-		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOFAULT);
+-		regs[rd] = LOCK_CLASS(l.li)->lc_owner(l.li, &lowner) &&
+-		    lowner == NULL;
+-		DTRACE_CPUFLAG_CLEAR(CPU_DTRACE_NOFAULT);
+-		break;
+-
++	case DIF_SUBR_MUTEX_OWNED:
++	case DIF_SUBR_MUTEX_OWNER:
++	case DIF_SUBR_MUTEX_TYPE_ADAPTIVE:
++	case DIF_SUBR_MUTEX_TYPE_SPIN: {
++		uintptr_t addr = tupregs[0].dttk_value;
++		const kmutex_t *lock = (const kmutex_t *)addr;
++		const void *owner;
++
++		regs[rd] = 0;
++		if (!dtrace_canload(addr, sizeof (*lock), mstate, vstate))
++			break;
++		if (lock != &cpu_lock && lock != &dtrace_lock &&
++		    lock != &dtrace_provider_lock && lock != &dtrace_meta_lock &&
++#ifdef DEBUG
++		    lock != &dtrace_errlock &&
++#endif
++		    lock != &dtrace_unr_mtx.native) {
++			*flags |= CPU_DTRACE_BADADDR;
++			*illval = addr;
++			break;
++		}
++		if (raven_dtrace_lock_owner(lock, &owner) != 0) {
++			*flags |= CPU_DTRACE_DROP;
++			break;
++		}
++		if (subr == DIF_SUBR_MUTEX_OWNER)
++			regs[rd] = (uintptr_t)owner;
++		else if (subr == DIF_SUBR_MUTEX_OWNED)
++			regs[rd] = owner != NULL;
++		else
++			regs[rd] = subr == DIF_SUBR_MUTEX_TYPE_ADAPTIVE;
++		break;
++	}
++
++	case DIF_SUBR_RW_READ_HELD:
++	case DIF_SUBR_SX_SHARED_HELD:
+ 	case DIF_SUBR_RW_WRITE_HELD:
+ 	case DIF_SUBR_SX_EXCLUSIVE_HELD:
+-		if (!dtrace_canload(tupregs[0].dttk_value, sizeof (uintptr_t),
+-		    mstate, vstate)) {
+-			regs[rd] = 0;
+-			break;
+-		}
+-		l.lx = dtrace_loadptr(tupregs[0].dttk_value);
+-		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOFAULT);
+-		regs[rd] = LOCK_CLASS(l.li)->lc_owner(l.li, &lowner) &&
+-		    lowner != NULL;
+-		DTRACE_CPUFLAG_CLEAR(CPU_DTRACE_NOFAULT);
+-		break;
+-
+ 	case DIF_SUBR_RW_ISWRITER:
+ 	case DIF_SUBR_SX_ISEXCLUSIVE:
+-		if (!dtrace_canload(tupregs[0].dttk_value, sizeof (uintptr_t),
+-		    mstate, vstate)) {
+-			regs[rd] = 0;
+-			break;
+-		}
+-		l.lx = dtrace_loadptr(tupregs[0].dttk_value);
+-		DTRACE_CPUFLAG_SET(CPU_DTRACE_NOFAULT);
+-		LOCK_CLASS(l.li)->lc_owner(l.li, &lowner);
+-		DTRACE_CPUFLAG_CLEAR(CPU_DTRACE_NOFAULT);
+-		regs[rd] = (lowner == curthread);
++		/* No Raven provider supplies a FreeBSD rwlock or sx object. */
++		regs[rd] = 0;
++		*flags |= CPU_DTRACE_ILLOP;
+ 		break;
+ #endif /* illumos */
+ 
+ 	case DIF_SUBR_BCOPY: {

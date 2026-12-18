@@ -138,6 +138,8 @@ pub struct ModuleApiV1 {
     /// pending on return, including when a delivery fails.
     pub cpu_call:
         unsafe extern "C" fn(cpu: c_int, action: Option<ModuleCpuFn>, arg: *mut c_void) -> c_int,
+    /// Take a nonblocking owner snapshot of a live module mutex.
+    pub mutex_owner: unsafe extern "C" fn(mutex: *const c_void, owner: *mut *const c_void) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

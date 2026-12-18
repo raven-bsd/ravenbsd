@@ -3,6 +3,8 @@
 
 use core::ffi::{c_int, c_void};
 
+use raven_abi::errno::Errno;
+
 use crate::sync::Mutex;
 
 // Keep the opaque storage in raven_module.h large and aligned enough.
@@ -49,4 +51,23 @@ pub(super) unsafe extern "C" fn mutex_exit(storage: *mut c_void) {
 pub(super) unsafe extern "C" fn mutex_owned(storage: *const c_void) -> c_int {
     // SAFETY: the module supplies a live mutex.
     c_int::from(unsafe { &*storage.cast::<Mutex<()>>() }.owned_by_current_thread())
+}
+
+pub(super) unsafe extern "C" fn mutex_owner(
+    storage: *const c_void,
+    out: *mut *const c_void,
+) -> c_int {
+    if storage.is_null() || out.is_null() {
+        return c_int::from(Errno::EINVAL.0);
+    }
+    // SAFETY: the module supplies a known live mutex, kept stable through the call.
+    let mutex = unsafe { &*storage.cast::<Mutex<()>>() };
+    match mutex.try_owner_address() {
+        Ok(owner) => {
+            // SAFETY: the module supplies a writable pointer-sized output.
+            unsafe { out.write(owner.cast()) };
+            0
+        }
+        Err(error) => c_int::from(error.0),
+    }
 }

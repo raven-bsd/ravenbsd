@@ -37,6 +37,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/kdb.h>
 #include <sys/kernel.h>
 #include <sys/kmem.h>
+#include <sys/lock.h>
 #include <sys/smp.h>
 #include "engine_lifecycle.h"
 #include <sys/modctl.h>
@@ -395,6 +396,11 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 	struct mtx unr_lock;
 	mutex_init(&state_lock, "fixture state", MUTEX_DEFAULT, NULL);
 	raven_dtrace_mtx_init(&unr_lock, "fixture ID arena");
+	const void *state_owner;
+	const void *arena_owner;
+	if (raven_dtrace_lock_owner(&state_lock, &state_owner) != 0 ||
+	    state_owner != NULL)
+		goto done;
 	if (getcpuid() != 0 || curcpu != 0 ||
 	    MUTEX_HELD(&cpu_lock) || MUTEX_HELD(&state_lock) || mtx_owned(&unr_lock) ||
 	    (uintptr_t)cpu_core % 64 != 0 || (uintptr_t)solaris_cpu % 64 != 0 ||
@@ -409,6 +415,9 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 	solaris_cpu[curcpu].cpu_dtrace_chilled = 19;
 	ok = MUTEX_HELD(&cpu_lock) && MUTEX_HELD(&state_lock) &&
 	    mtx_owned(&unr_lock) &&
+	    raven_dtrace_lock_owner(&state_lock, &state_owner) == 0 &&
+	    raven_dtrace_lock_owner(&unr_lock.native, &arena_owner) == 0 &&
+	    state_owner != NULL && state_owner == arena_owner &&
 	    cpu_core[0].cpuc_dtrace_flags == CPU_DTRACE_NOFAULT &&
 	    cpu_core[0].cpuc_dtrace_illval == 42 &&
 	    solaris_cpu[0].cpu_dtrace_chilled == 19 &&
@@ -421,6 +430,8 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 	ok = ok && !mtx_owned(&unr_lock) && MUTEX_HELD(&state_lock);
 	mutex_exit(&state_lock);
 	ok = ok && MUTEX_HELD(&cpu_lock) && !MUTEX_HELD(&state_lock);
+	ok = ok && raven_dtrace_lock_owner(&state_lock, &state_owner) == 0 &&
+	    state_owner == NULL;
 	mutex_exit(&cpu_lock);
 	ok = ok && !MUTEX_HELD(&cpu_lock);
 done:

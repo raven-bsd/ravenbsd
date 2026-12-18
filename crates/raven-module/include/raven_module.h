@@ -127,6 +127,10 @@ struct raven_module_api_v1 {
 	 * without spinlocks. Zero means all targets completed; a positive
 	 * errno can mean partial execution, but no action remains pending. */
 	int (*cpu_call)(int cpu, raven_module_cpu_fn *, void *argument);
+	/* Inspect a live module mutex without waiting for the turnstile lock.
+	 * On success, owner is NULL or a thread identity, not an owned reference.
+	 * On error, the output is unchanged. */
+	int (*mutex_owner)(const struct raven_module_mutex *, const void **owner);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

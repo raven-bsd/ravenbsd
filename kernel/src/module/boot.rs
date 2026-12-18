@@ -65,6 +65,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     debugger_enter: None,
     online_cpus: cpu::online_cpus,
     cpu_call: super::rendezvous::call,
+    mutex_owner: cpu::mutex_owner,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
