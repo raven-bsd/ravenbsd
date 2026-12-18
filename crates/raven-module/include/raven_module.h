@@ -160,6 +160,9 @@ struct raven_module_api_v1 {
 	void (*interrupt_restore)(uintptr_t cookie);
 	/* Atomic panic-state snapshot, including from probe context. */
 	bool (*kernel_panicking)(void);
+	/* Compare-only token for the running thread, or NULL if unpublished.
+	 * It matches mutex_owner and conveys no reference or readable layout. */
+	const void *(*current_thread_tag)(void);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

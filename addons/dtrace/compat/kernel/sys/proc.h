@@ -12,5 +12,6 @@ struct trapframe;
 
 struct raven_module_thread_ids;
 int raven_dtrace_thread_ids(struct raven_module_thread_ids *);
+kthread_t *raven_dtrace_current_thread(void);
 
 #endif

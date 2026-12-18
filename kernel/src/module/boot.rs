@@ -73,6 +73,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     interrupt_disable: crate::sync::disable_interrupts,
     interrupt_restore: crate::sync::restore_interrupts,
     kernel_panicking: crate::log::panicking,
+    current_thread_tag,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
@@ -188,6 +189,11 @@ unsafe extern "C" fn random_seed(out: *mut u8) -> c_int {
 
 extern "C" fn managed_memory_bytes() -> u64 {
     frame::stats().total_bytes
+}
+
+extern "C" fn current_thread_tag() -> *const c_void {
+    crate::sched::with_current_thread_nosleep(|thread| core::ptr::from_ref(thread).cast())
+        .unwrap_or(core::ptr::null())
 }
 
 unsafe extern "C" {

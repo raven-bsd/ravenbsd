@@ -4,6 +4,7 @@
 #include <bits/errno.h>
 #include <sys/cpuvar.h>
 #include <sys/lock.h>
+#include <sys/proc.h>
 #include <sys/smp.h>
 
 cpu_core_t cpu_core[MAXCPU];
@@ -67,6 +68,16 @@ processorid_t
 raven_dtrace_current_cpu(void)
 {
 	return (processorid_t)kernel_api->current_cpu();
+}
+
+kthread_t *
+raven_dtrace_current_thread(void)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, current_thread_tag) +
+	    sizeof(kernel_api->current_thread_tag))
+		return NULL;
+	return (kthread_t *)(uintptr_t)kernel_api->current_thread_tag();
 }
 
 uintptr_t

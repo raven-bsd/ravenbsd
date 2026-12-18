@@ -174,6 +174,8 @@ pub struct ModuleApiV1 {
     pub interrupt_restore: extern "C" fn(cookie: u64),
     /// True once any CPU has entered the kernel panic handler.
     pub kernel_panicking: extern "C" fn() -> bool,
+    /// Opaque running-thread identity in the same representation as mutex_owner.
+    pub current_thread_tag: extern "C" fn() -> *const c_void,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

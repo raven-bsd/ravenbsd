@@ -1,0 +1,37 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+The queued match observes native taskqueue ordering. A tick spent in the
+loader notification cannot guarantee worker progress. Keep the donor's
+disabled initial predicate-cache ID without its FreeBSD privilege stub.
+
+--- dtrace.c
++++ dtrace.c
+@@ -16789,17 +16789,5 @@
+ 
+ 	mutex_exit(&dtrace_lock);
+-
+-	/*
+-	 * And now, for a little heuristic sleaze:  in general, we want to
+-	 * match modules as soon as they load.  However, we cannot guarantee
+-	 * this, because it would lead us to the lock ordering violation
+-	 * outlined above.  The common case, of course, is that cpu_lock is
+-	 * _not_ held -- so we delay here for a clock tick, hoping that that's
+-	 * long enough for the task queue to do its work.  If it's not, it's
+-	 * not a serious problem -- it just means that the module that we
+-	 * just loaded may not be immediately instrumentable.
+-	 */
+-	delay(1);
+ }
+ 
+ static void
+@@ -18503,7 +18492,8 @@
+ #include <dtrace_load.c>
+ #include <dtrace_unload.c>
+ #include <dtrace_vtime.c>
+-#include <dtrace_hacks.c>
++
++dtrace_cacheid_t dtrace_predcache_id = DTRACE_CACHEIDNONE;
+ 
+ #include "engine_lifecycle.h"
+ 

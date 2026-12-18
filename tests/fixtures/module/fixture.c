@@ -541,6 +541,7 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 	    raven_dtrace_lock_owner(&state_lock, &state_owner) == 0 &&
 	    raven_dtrace_lock_owner(&unr_lock.native, &arena_owner) == 0 &&
 	    state_owner != NULL && state_owner == arena_owner &&
+	    state_owner == raven_dtrace_current_thread() &&
 	    cpu_core[0].cpuc_dtrace_flags == CPU_DTRACE_NOFAULT &&
 	    cpu_core[0].cpuc_dtrace_illval == 42 &&
 	    solaris_cpu[0].cpu_dtrace_chilled == 19 &&

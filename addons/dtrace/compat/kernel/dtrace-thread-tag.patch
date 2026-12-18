@@ -1,0 +1,52 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+The current thread is an opaque token on Raven. Do not grant the
+FreeBSD process-structure reads for which Raven has no compatible layout.
+
+--- dtrace.c
++++ dtrace.c
+@@ -953,6 +953,7 @@
+ 		return (1);
+ 	}
+ 
++#ifdef illumos
+ 	if (vstate->dtvs_state != NULL &&
+ 	    dtrace_priv_proc(vstate->dtvs_state)) {
+ 		proc_t *p;
+@@ -1014,6 +1015,7 @@
+ #endif
+ 	}
+ 
++#endif
+ #ifdef illumos
+ 	if ((fp = mstate->dtms_getf) != NULL) {
+ 		uintptr_t psz = sizeof (void *);
+@@ -3416,7 +3418,7 @@
+ 	case DIF_VAR_CURTHREAD:
+ 		if (!dtrace_priv_proc(state))
+ 			return (0);
+-		return ((uint64_t)(uintptr_t)curthread);
++		return ((uint64_t)(uintptr_t)raven_dtrace_current_thread());
+ 
+ 	case DIF_VAR_TIMESTAMP:
+ 		if (!(mstate->dtms_present & DTRACE_MSTATE_TIMESTAMP)) {
+@@ -7012,7 +7014,8 @@
+ 	if (dtrace_panicked != NULL)
+ 		return;
+ 
+-	if (dtrace_casptr(&dtrace_panicked, NULL, curthread) != NULL)
++	kthread_t *thread = raven_dtrace_current_thread();
++	if (thread == NULL || dtrace_casptr(&dtrace_panicked, NULL, thread) != NULL)
+ 		return;
+ 
+ 	/*
+@@ -8346,7 +8349,7 @@
+ 
+ 	mutex_enter(&dtrace_errlock);
+ 	dtrace_errlast = str;
+-	dtrace_errthread = curthread;
++	dtrace_errthread = raven_dtrace_current_thread();
+ 
+ 	while (occupied++ < DTRACE_ERRHASHSZ) {
+ 		if (dtrace_errhash[hval].dter_msg == str) {
