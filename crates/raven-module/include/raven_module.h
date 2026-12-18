@@ -4,6 +4,7 @@
 #ifndef RAVEN_MODULE_H
 #define RAVEN_MODULE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define RAVEN_MODULE_ABI_V1 1
@@ -11,6 +12,10 @@
 struct raven_module_api_v1 {
 	uint32_t version;
 	uint32_t size;
+	/* Zeroed allocation, or NULL if the request cannot be satisfied. */
+	void *(*allocate)(size_t size, size_t alignment);
+	/* Release with the original size and alignment. NULL is accepted. */
+	void (*release)(void *address, size_t size, size_t alignment);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

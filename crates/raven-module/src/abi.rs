@@ -3,6 +3,8 @@
 
 //! Rust declarations matching the module lifecycle C ABI in `include/raven_module.h`.
 
+use core::ffi::c_void;
+
 /// Version understood by the kernel loader.
 pub const ABI_V1: u32 = 1;
 
@@ -13,6 +15,10 @@ pub struct ModuleApiV1 {
     pub version: u32,
     /// Size in bytes, including any fields appended in this version.
     pub size: u32,
+    /// Attempt a zeroed allocation with the given size and alignment.
+    pub allocate: extern "C" fn(size: usize, alignment: usize) -> *mut c_void,
+    /// Return a live allocation using its exact original size and alignment.
+    pub release: unsafe extern "C" fn(address: *mut c_void, size: usize, alignment: usize),
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

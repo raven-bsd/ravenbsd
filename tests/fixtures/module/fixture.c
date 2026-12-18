@@ -5,14 +5,27 @@
 
 static volatile uint64_t initialized = 0x726176656e;
 static volatile uint64_t uninitialized;
+static const struct raven_module_api_v1 *kernel;
+static uint64_t *scratch;
 
 int32_t
 raven_module_init(const struct raven_module_api_v1 *api)
 {
-	if (api->version != RAVEN_MODULE_ABI_V1 || api->size != sizeof(*api))
+	if (api->version != RAVEN_MODULE_ABI_V1 || api->size < sizeof(*api))
 		return 1;
 	if (initialized != 0x726176656e || uninitialized != 0)
 		return 2;
+	if (api->allocate(1, 24) != NULL)
+		return 3;
+	scratch = api->allocate(sizeof (*scratch), 64);
+	if (scratch == NULL)
+		return 4;
+	if ((uintptr_t)scratch % 64 != 0 || *scratch != 0) {
+		api->release(scratch, sizeof (*scratch), 64);
+		return 5;
+	}
+	kernel = api;
+	*scratch = initialized;
 	uninitialized = initialized + 1;
 	return 0;
 }
@@ -20,5 +33,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 int32_t
 raven_module_fini(void)
 {
-	return uninitialized != 0x726176656f;
+	if (uninitialized != 0x726176656f || *scratch != initialized)
+		return 1;
+	kernel->release(scratch, sizeof (*scratch), 64);
+	return 0;
 }

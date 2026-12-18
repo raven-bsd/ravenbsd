@@ -3,6 +3,9 @@
 
 //! Authentication, reservation and lifecycle of the opt-in boot module.
 
+use alloc::alloc::{Layout as AllocLayout, alloc_zeroed, dealloc};
+use core::ffi::c_void;
+
 use raven_bootinfo::{MemoryKind, PhysRange};
 use raven_elf::Machine;
 use raven_initfs::Initfs;
@@ -24,6 +27,36 @@ const MAX_IMAGE: usize = 16 << 20;
 const PREFIX: &[u8] = b"/boot/modules/";
 const SUFFIX: &[u8] = b".rko";
 const MAX_NAME: usize = 64;
+
+static API: ModuleApiV1 = ModuleApiV1 {
+    version: ABI_V1,
+    size: core::mem::size_of::<ModuleApiV1>() as u32,
+    allocate,
+    release,
+};
+
+extern "C" fn allocate(size: usize, alignment: usize) -> *mut c_void {
+    let Ok(layout) = AllocLayout::from_size_align(size, alignment) else {
+        return core::ptr::null_mut();
+    };
+    if layout.size() == 0 {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: the layout is valid and nonempty. The loader calls init after heap startup.
+    unsafe { alloc_zeroed(layout) }.cast()
+}
+
+unsafe extern "C" fn release(address: *mut c_void, size: usize, alignment: usize) {
+    let Ok(layout) = AllocLayout::from_size_align(size, alignment) else {
+        return;
+    };
+    if !address.is_null() && layout.size() != 0 {
+        // SAFETY: the module's release entry requires a live allocation with the original layout.
+        unsafe {
+            dealloc(address.cast(), layout);
+        }
+    }
+}
 
 #[cfg(target_arch = "aarch64")]
 const MACHINE: Machine = Machine::Aarch64;
@@ -284,10 +317,6 @@ impl BootModule {
         #[cfg(target_arch = "aarch64")]
         crate::arch::mmu::icache_invalidate_all();
 
-        static API: ModuleApiV1 = ModuleApiV1 {
-            version: ABI_V1,
-            size: core::mem::size_of::<ModuleApiV1>() as u32,
-        };
         // SAFETY: the signed module declares this ABI. Entry symbol validation proved both
         // offsets are inside the executable image, which was published with RX permissions.
         let (init, fini) = unsafe {
