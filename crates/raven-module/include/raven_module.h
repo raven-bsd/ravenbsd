@@ -23,6 +23,12 @@ struct raven_module_api_v1 {
 	uint64_t (*monotonic_ns)(void);
 	/* Nanoseconds since the Unix epoch, using the kernel's cached clock. */
 	uint64_t (*realtime_ns)(void);
+	/* Copy against the active user address space in thread context. Return
+	 * zero or positive errno. Zero bytes touch neither pointer; a fault can
+	 * leave a partial copy. The kernel buffer must be valid for the copy.
+	 * Check size before using these appended fields. */
+	int (*copy_from_user)(const void *user, void *kernel, size_t size);
+	int (*copy_to_user)(const void *kernel, void *user, size_t size);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

@@ -6,6 +6,8 @@
 #[cfg(feature = "boot-modules")]
 mod boot;
 #[cfg(feature = "boot-modules")]
+mod selftest;
+#[cfg(feature = "boot-modules")]
 pub(crate) use boot::{BootModule, prepare};
 
 use raven_bootinfo::PhysRange;

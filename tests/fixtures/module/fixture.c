@@ -4,6 +4,8 @@
 #include "../../../crates/raven-module/include/raven_module.h"
 #include "atomic.h"
 #include "dtrace_xoroshiro128_plus.h"
+#include <bits/errno.h>
+#include <sys/systm.h>
 
 static volatile uint64_t initialized = 0x726176656e;
 static volatile uint64_t uninitialized;
@@ -69,11 +71,48 @@ check_dtrace_rand(void)
 	    dtrace_xoroshiro128_plus_next(jumped) == UINT64_C(0x00b138ecdd63ad55);
 }
 
+static int
+check_dtrace_usercopy(void)
+{
+	/* Mapped read/write, unmapped, and mapped read-only by the boot selftest. */
+	void *rw = (void *)0x400000;
+	void *hole = (void *)0x401000;
+	void *ro = (void *)0x402000;
+	void *last = (void *)0x400fff;
+	const uint32_t value = UINT32_C(0x12345678);
+	uint32_t received;
+
+	if (copyin(NULL, NULL, 0) != 0 || copyout(NULL, NULL, 0) != 0 ||
+	    copyin(&value, &received, sizeof(received)) != EFAULT ||
+	    copyout(&value, &received, sizeof(value)) != EFAULT ||
+	    copyin((void *)(UINTPTR_MAX - 1), &received, sizeof(received)) != EFAULT)
+		return 2;
+	if (copyout(&value, rw, sizeof(value)) != 0 ||
+	    copyin(rw, &received, sizeof(received)) != 0 || received != value)
+		return 3;
+	if (copyin(hole, &received, sizeof(received)) != EFAULT ||
+	    copyout(&value, hole, sizeof(value)) != EFAULT ||
+	    copyin(last, &received, sizeof(received)) != EFAULT ||
+	    copyout(&value, last, sizeof(value)) != EFAULT)
+		return 4;
+	if (copyout(&value, ro, sizeof(value)) != EFAULT ||
+	    copyin(ro, &received, sizeof(received)) != 0 || received != 0)
+		return 5;
+	if (copyin(rw, &received, sizeof(received)) != 0 || received != value)
+		return 6;
+	return 0;
+}
+
 int32_t
 raven_module_init(const struct raven_module_api_v1 *api)
 {
 	if (api->version != RAVEN_MODULE_ABI_V1 || api->size < sizeof(*api))
 		return 1;
+	struct raven_module_api_v1 old = *api;
+	old.size = offsetof(struct raven_module_api_v1, copy_from_user);
+	if (raven_dtrace_bind_usercopy(&old) != ENOTSUP ||
+	    raven_dtrace_bind_usercopy(api) != 0)
+		return 14;
 	uint64_t start = api->monotonic_ns();
 	uint64_t elapsed = 0;
 	if (start == 0)
@@ -123,6 +162,9 @@ raven_module_fini(void)
 {
 	if (uninitialized != 0x726176656f || *scratch != initialized)
 		return 1;
+	int error = check_dtrace_usercopy();
+	if (error != 0)
+		return error;
 	kernel->release(scratch, sizeof (*scratch), 64);
 	return 0;
 }

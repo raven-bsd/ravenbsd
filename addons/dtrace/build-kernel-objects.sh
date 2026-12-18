@@ -23,6 +23,7 @@ uts=$donor/cddl/contrib/opensolaris/uts
 engine=$uts/common/dtrace
 driver=$donor/cddl/dev/dtrace
 libc=$here/../../libc/ravenlibc/include
+module=$here/../../crates/raven-module/include
 mkdir -p "$out"
 
 compile() {
@@ -34,8 +35,9 @@ compile() {
         "$@" -c "$unit" -o "$out/$(basename "$unit" .c).o"
 }
 
-for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c"; do
-    compile "$unit" "$@" -idirafter "$libc"
+for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c" \
+    "$compat/usercopy.c"; do
+    compile "$unit" "$@" -I"$module" -idirafter "$libc"
 done
 
 if [ -n "$sysroot" ]; then

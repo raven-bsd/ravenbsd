@@ -3,7 +3,7 @@
 
 //! Rust declarations matching the module lifecycle C ABI in `include/raven_module.h`.
 
-use core::ffi::c_void;
+use core::ffi::{c_int, c_void};
 
 /// Version understood by the kernel loader.
 pub const ABI_V1: u32 = 1;
@@ -23,6 +23,12 @@ pub struct ModuleApiV1 {
     pub monotonic_ns: extern "C" fn() -> u64,
     /// Nanoseconds since the Unix epoch, using the kernel's cached clock.
     pub realtime_ns: extern "C" fn() -> u64,
+    /// Copy from the active user address space into a valid writable kernel buffer.
+    pub copy_from_user:
+        unsafe extern "C" fn(user: *const c_void, kernel: *mut c_void, size: usize) -> c_int,
+    /// Copy from a valid readable kernel buffer into the active user address space.
+    pub copy_to_user:
+        unsafe extern "C" fn(kernel: *const c_void, user: *mut c_void, size: usize) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

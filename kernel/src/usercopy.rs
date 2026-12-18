@@ -388,6 +388,21 @@ pub fn copy_from_user(destination: &mut [u8], source: UserSlice) -> Result<(), E
     if length > destination.len() {
         return Err(Errno::EINVAL);
     }
+    // SAFETY: the slice contains at least `length` writable bytes.
+    unsafe { copy_from_user_raw(destination.as_mut_ptr(), source, length) }
+}
+
+/// Copy into a kernel buffer that can contain uninitialized bytes.
+///
+/// # Safety
+///
+/// `destination` must be writable for `length` bytes and `length` must equal
+/// the validated source length. A fault can leave the destination partly written.
+pub(crate) unsafe fn copy_from_user_raw(
+    destination: *mut u8,
+    source: UserSlice,
+    length: usize,
+) -> Result<(), Errno> {
     if length == 0 {
         return Ok(());
     }
@@ -410,7 +425,7 @@ pub fn copy_from_user(destination: &mut [u8], source: UserSlice) -> Result<(), E
     // redirects it to `copy_from_user_fault`.
     let result = unsafe {
         copy_from_user_asm(
-            destination.as_mut_ptr(),
+            destination,
             source.address() as *const u8,
             length,
             &mut shape,
@@ -429,21 +444,31 @@ pub fn copy_to_user(destination: UserSlice, source: &[u8]) -> Result<(), Errno> 
     if u64::try_from(source.len()).map_err(|_| Errno::EINVAL)? > destination.length() {
         return Err(Errno::EINVAL);
     }
-    if source.is_empty() {
+    // SAFETY: the slice contains `source.len()` readable bytes.
+    unsafe { copy_to_user_raw(destination, source.as_ptr(), source.len()) }
+}
+
+/// Copy from a kernel buffer without forming a Rust reference to it.
+///
+/// # Safety
+///
+/// `source` must be readable for `length` bytes and `length` must not exceed the
+/// validated destination length. The caller must only expose bytes safe to
+/// disclose to userspace, including any padding in the source.
+pub(crate) unsafe fn copy_to_user_raw(
+    destination: UserSlice,
+    source: *const u8,
+    length: usize,
+) -> Result<(), Errno> {
+    if length == 0 {
         return Ok(());
     }
     let mut shape = CopyShape::default();
     // SAFETY: the destination range was validated by `UserSlice`; the write can fault and is
     // redirected by the fixup table to `copy_to_user_fault`.
-    let result = unsafe {
-        copy_to_user_asm(
-            destination.address() as *mut u8,
-            source.as_ptr(),
-            source.len(),
-            &mut shape,
-        )
-    };
-    record_copy(source.len(), (result >= 0).then_some(&shape));
+    let result =
+        unsafe { copy_to_user_asm(destination.address() as *mut u8, source, length, &mut shape) };
+    record_copy(length, (result >= 0).then_some(&shape));
     if result < 0 {
         Err(Errno::EFAULT)
     } else {

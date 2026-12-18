@@ -6,6 +6,7 @@
 use alloc::alloc::{Layout as AllocLayout, alloc_zeroed, dealloc};
 use core::ffi::{c_int, c_void};
 
+use raven_abi::errno::Errno;
 use raven_bootinfo::{MemoryKind, PhysRange};
 use raven_elf::Machine;
 use raven_initfs::Initfs;
@@ -15,12 +16,14 @@ use raven_module::{
     VerifiedModule,
 };
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
+use raven_usercopy::UserSlice;
 use sha2::{Digest, Sha256};
 
 use super::{HHDM_BASE, MODULE_BASE, PAGE};
 use crate::boot::BootData;
 use crate::cmdline::CmdLine;
 use crate::memory::{frame, paging};
+use crate::usercopy::{copy_from_user_raw, copy_to_user_raw};
 
 const POLICY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot-module-policy"));
 const MAX_IMAGE: usize = 16 << 20;
@@ -35,6 +38,8 @@ static API: ModuleApiV1 = ModuleApiV1 {
     release,
     monotonic_ns,
     realtime_ns,
+    copy_from_user,
+    copy_to_user,
 };
 
 unsafe extern "C" {
@@ -86,6 +91,34 @@ unsafe extern "C" fn release(address: *mut c_void, size: usize, alignment: usize
             dealloc(address.cast(), layout);
         }
     }
+}
+
+unsafe extern "C" fn copy_from_user(
+    user: *const c_void,
+    kernel: *mut c_void,
+    size: usize,
+) -> c_int {
+    if size == 0 {
+        return 0;
+    }
+    let Ok(source) = UserSlice::new(user as u64, size as u64) else {
+        return c_int::from(Errno::EFAULT.0);
+    };
+    // SAFETY: the signed module supplies a writable kernel buffer of exactly `size` bytes.
+    unsafe { copy_from_user_raw(kernel.cast(), source, size) }
+        .map_or_else(|error| c_int::from(error.0), |()| 0)
+}
+
+unsafe extern "C" fn copy_to_user(kernel: *const c_void, user: *mut c_void, size: usize) -> c_int {
+    if size == 0 {
+        return 0;
+    }
+    let Ok(destination) = UserSlice::new(user as u64, size as u64) else {
+        return c_int::from(Errno::EFAULT.0);
+    };
+    // SAFETY: the signed module supplies `size` readable bytes safe to disclose.
+    unsafe { copy_to_user_raw(destination, kernel.cast(), size) }
+        .map_or_else(|error| c_int::from(error.0), |()| 0)
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -262,8 +295,7 @@ impl BootModule {
                 if cmdline.get("selftest") != Some("module-load") {
                     return;
                 }
-                // SAFETY: the verified image is still mapped RX, and no consumer has acquired it.
-                let result = unsafe { fini() };
+                let result = super::selftest::finish(fini);
                 assert_eq!(result, 0, "module selftest fini");
                 self.release(mapped);
                 crate::kprintln!("module: {name} fini ok");
