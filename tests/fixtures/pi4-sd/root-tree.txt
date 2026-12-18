@@ -7,7 +7,7 @@
 /bin/brush
 /bin/ls
 /bin/uname
-/bin/ping
+/sbin/ping
 /sbin/netd
 /sbin/vfsd
 /sbin/initfsd
