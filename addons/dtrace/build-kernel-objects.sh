@@ -51,6 +51,7 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-cdev.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-modctl.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-cred.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-mutex.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" -D_KERNEL -D__FreeBSD__=15 \
         -isystem "$sysroot/usr/include" -I"$staged" -I"$engine" -I"$driver" \
         -I"$donor" -I"$uts/common"

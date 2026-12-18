@@ -1,0 +1,34 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+The module loader runs no FreeBSD SYSINIT records. Initialize the
+shared ID-arena mutex before creating an arena, and destroy it after
+the probe and aggregation arenas are gone.
+
+--- dtrace.c
++++ dtrace.c
+@@ -263,5 +263,4 @@
+ #ifndef illumos
+ static struct mtx	dtrace_unr_mtx;
+-MTX_SYSINIT(dtrace_unr_mtx, &dtrace_unr_mtx, "Unique resource identifier", MTX_DEF);
+ static eventhandler_tag	dtrace_kld_load_tag;
+ static eventhandler_tag	dtrace_kld_unload_try_tag;
+--- dtrace_load.c
++++ dtrace_load.c
+@@ -74,5 +74,6 @@
+ 	dtrace_taskq = taskq_create("dtrace_taskq", 1, maxclsyspri, 0, 0, 0);
+ 
++	raven_dtrace_mtx_init(&dtrace_unr_mtx, "dtrace ID arenas");
+ 	dtrace_arena = new_unrhdr(1, INT_MAX, &dtrace_unr_mtx);
+ 
+ 	/* Register callbacks for linker file load and unload events. */
+--- dtrace_unload.c
++++ dtrace_unload.c
+@@ -84,6 +84,7 @@
+ 	kmem_cache_destroy(dtrace_state_cache);
+ 
+ 	delete_unrhdr(dtrace_arena);
++	mtx_destroy(&dtrace_unr_mtx);
+ 
+ 	if (dtrace_toxrange != NULL) {
+ 		kmem_free(dtrace_toxrange, 0);

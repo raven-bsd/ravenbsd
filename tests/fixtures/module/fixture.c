@@ -27,6 +27,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include "atomic.h"
 #include "dtrace_xoroshiro128_plus.h"
 #include <bits/errno.h>
+#include <sys/_mutex.h>
 #include <sys/cpuvar.h>
 #include <sys/cred.h>
 #include <sys/modctl.h>
@@ -196,19 +197,23 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 
 	int ok = 0;
 	kmutex_t state_lock;
+	struct mtx unr_lock;
 	mutex_init(&state_lock, "fixture state", MUTEX_DEFAULT, NULL);
+	raven_dtrace_mtx_init(&unr_lock, "fixture ID arena");
 	if (getcpuid() != 0 || curcpu != 0 ||
-	    MUTEX_HELD(&cpu_lock) || MUTEX_HELD(&state_lock) ||
+	    MUTEX_HELD(&cpu_lock) || MUTEX_HELD(&state_lock) || mtx_owned(&unr_lock) ||
 	    (uintptr_t)cpu_core % 64 != 0 || (uintptr_t)solaris_cpu % 64 != 0 ||
 	    sizeof(cpu_core[0]) % 64 != 0 || sizeof(solaris_cpu[0]) % 64 != 0)
 		goto done;
 
 	mutex_enter(&cpu_lock);
 	mutex_enter(&state_lock);
+	mtx_lock(&unr_lock);
 	cpu_core[curcpu].cpuc_dtrace_flags = CPU_DTRACE_NOFAULT;
 	cpu_core[curcpu].cpuc_dtrace_illval = 42;
 	solaris_cpu[curcpu].cpu_dtrace_chilled = 19;
 	ok = MUTEX_HELD(&cpu_lock) && MUTEX_HELD(&state_lock) &&
+	    mtx_owned(&unr_lock) &&
 	    cpu_core[0].cpuc_dtrace_flags == CPU_DTRACE_NOFAULT &&
 	    cpu_core[0].cpuc_dtrace_illval == 42 &&
 	    solaris_cpu[0].cpu_dtrace_chilled == 19 &&
@@ -217,11 +222,14 @@ check_dtrace_cpu(const struct raven_module_api_v1 *api)
 	    cpu_core[1].cpuc_dtrace_flags == 0 &&
 	    cpu_core[1].cpuc_dtrace_illval == 0 &&
 	    solaris_cpu[1].cpu_dtrace_chilled == 0;
+	mtx_unlock(&unr_lock);
+	ok = ok && !mtx_owned(&unr_lock) && MUTEX_HELD(&state_lock);
 	mutex_exit(&state_lock);
 	ok = ok && MUTEX_HELD(&cpu_lock) && !MUTEX_HELD(&state_lock);
 	mutex_exit(&cpu_lock);
 	ok = ok && !MUTEX_HELD(&cpu_lock);
 done:
+	mtx_destroy(&unr_lock);
 	mutex_destroy(&state_lock);
 	raven_dtrace_cpu_fini();
 	return ok;
