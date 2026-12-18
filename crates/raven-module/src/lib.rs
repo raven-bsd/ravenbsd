@@ -14,7 +14,9 @@ use raven_elf::{
     inspect::{Object, SHT_NOBITS, SHT_PROGBITS},
 };
 
+mod entry;
 mod link;
+pub use entry::{EntryError, EntryPoints};
 pub use link::{LinkError, Mapping, Mappings};
 
 const SHF_WRITE: u64 = 0x1;

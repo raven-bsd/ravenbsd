@@ -3,7 +3,9 @@
 
 extern crate std;
 
-use super::{Image, LayoutError, LinkError, Mapping, Mappings, Permission};
+use super::{
+    EntryError, EntryPoints, Image, LayoutError, LinkError, Mapping, Mappings, Permission,
+};
 use raven_elf::{ElfError, Machine};
 use std::vec;
 use std::vec::Vec;
@@ -323,4 +325,48 @@ fn links_aarch64_page_relative_load_and_address_materialization() {
         )),
         Err(LinkError::Displacement)
     );
+}
+
+fn object_with_entry_points() -> Vec<u8> {
+    let mut object = object_with_symbols(183);
+    let strings = b"\0raven_module_init\0raven_module_fini\0";
+    put_section(&mut object, 8, 3, 0, 1, (1512, strings.len() as u64));
+    object[1512..1512 + strings.len()].copy_from_slice(strings);
+    // Both definitions are global functions, in the first and second text sections.
+    object[1374..1376].copy_from_slice(&1u16.to_le_bytes());
+    object[1384..1392].copy_from_slice(&4u64.to_le_bytes());
+    object[1392..1396].copy_from_slice(&19u32.to_le_bytes());
+    object
+}
+
+#[test]
+fn entry_points_translate_two_global_function_definitions_to_text_offsets() {
+    let object = object_with_entry_points();
+    let image = Image::parse(&object, Machine::Aarch64, PAGE).unwrap();
+    assert_eq!(image.entry_points(), Ok(EntryPoints { init: 0, fini: 8 }));
+}
+
+#[test]
+fn entry_points_reject_undefined_duplicate_non_text_and_outside_functions() {
+    let mut object = object_with_entry_points();
+    let entries = |object: &[u8]| {
+        Image::parse(object, Machine::Aarch64, PAGE)
+            .unwrap()
+            .entry_points()
+    };
+    object[1374..1376].copy_from_slice(&0u16.to_le_bytes());
+    assert_eq!(entries(&object), Err(EntryError::InvalidEntry));
+    object[1374..1376].copy_from_slice(&3u16.to_le_bytes());
+    assert_eq!(entries(&object), Err(EntryError::InvalidEntry));
+    object[1374..1376].copy_from_slice(&1u16.to_le_bytes());
+    object[1376..1384].copy_from_slice(&4u64.to_le_bytes());
+    assert_eq!(entries(&object), Err(EntryError::InvalidEntry));
+    object[1376..1384].copy_from_slice(&0u64.to_le_bytes());
+    object[1372] = 0x11; // STB_GLOBAL, STT_OBJECT
+    assert_eq!(entries(&object), Err(EntryError::InvalidEntry));
+    object[1372] = 0x12;
+    object[1392..1396].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(entries(&object), Err(EntryError::DuplicateEntry));
+    object[1392..1396].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(entries(&object), Err(EntryError::MissingEntry));
 }
