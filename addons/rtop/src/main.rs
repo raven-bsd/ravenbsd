@@ -2,10 +2,14 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 mod model;
+mod theme;
 mod trace;
 mod ui;
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
+};
 use std::{
     io,
     path::Path,
@@ -21,7 +25,7 @@ use model::{Cpu, Process, Snapshot};
 mod tests;
 
 fn main() -> io::Result<()> {
-    let mut ascii = cfg!(target_os = "ravenbsd");
+    let mut ascii = std::env::var("TERM").is_ok_and(|term| term == "dumb");
     let mut once = false;
     let mut trace_log = None;
     let mut args = std::env::args().skip(1);
@@ -48,10 +52,9 @@ fn main() -> io::Result<()> {
             }
         }
     }
-    let mut view = View::new(ascii);
-    if let Some(path) = trace_log {
-        view.trace = Some(trace::load(Path::new(&path))?);
-    }
+    let trace = trace_log
+        .map(|path| trace::load(Path::new(&path)))
+        .transpose()?;
     if once {
         let snapshot = model::snapshot(Path::new("/proc"))?;
         let count = snapshot.processes.len();
@@ -59,13 +62,19 @@ fn main() -> io::Result<()> {
         println!("rtop: {count} processes, {cores} CPUs");
         return Ok(());
     }
+    let mut view = View::new(ascii, theme::DashboardTheme::load());
+    view.trace = trace;
     let mut terminal = ratatui::try_init()?;
     let result = (|| {
         let interval = Duration::from_secs(1);
         let mut refreshed = Instant::now();
         view.apply(model::snapshot(Path::new("/proc"))?, Duration::ZERO);
         loop {
-            terminal.draw(|frame| render(frame, &view))?;
+            crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+            let draw = terminal.draw(|frame| render(frame, &view)).map(|_| ());
+            let flush = crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate);
+            draw?;
+            flush?;
             if event::poll(interval.saturating_sub(refreshed.elapsed()))?
                 && let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
@@ -91,12 +100,13 @@ fn main() -> io::Result<()> {
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
                         KeyCode::Char('/') => view.filtering = true,
-                        KeyCode::Char('c') => view.sort = Sort::Cpu,
-                        KeyCode::Char('m') => view.sort = Sort::Memory,
-                        KeyCode::Char('p') => view.sort = Sort::Pid,
-                        KeyCode::Char('n') => view.sort = Sort::Name,
-                        KeyCode::Char('x') => view.sort = Sort::Network,
-                        KeyCode::Char('i') => view.sort = Sort::Io,
+                        KeyCode::Char('c') => view.sort_by(Sort::Cpu),
+                        KeyCode::Char('m') => view.sort_by(Sort::Memory),
+                        KeyCode::Char('p') => view.sort_by(Sort::Pid),
+                        KeyCode::Char('n') => view.sort_by(Sort::Name),
+                        KeyCode::Char('x') => view.sort_by(Sort::Network),
+                        KeyCode::Char('i') => view.sort_by(Sort::Io),
+                        KeyCode::Char('g') => view.line_chart = !view.line_chart,
                         KeyCode::Char('t') if view.trace.is_some() => {
                             view.show_trace = !view.show_trace
                         }

@@ -2,8 +2,138 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 use super::{Cpu, Process, Snapshot, View, render};
+use crate::theme::DashboardTheme;
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::Duration;
+
+#[test]
+fn default_dashboard_uses_sysinspect_pink_rules_and_panel_order() {
+    let view = View::new(false, DashboardTheme::default());
+    let mut terminal = Terminal::new(TestBackend::new(120, 34)).unwrap();
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    for label in ["System top", "CPU", "Mem", "Disks", "Net", "Proc"] {
+        assert!(text.contains(label), "missing {label}");
+    }
+    let rule_colors: std::collections::BTreeSet<_> = buffer
+        .content()
+        .iter()
+        .filter(|cell| cell.symbol() == "/")
+        .map(|cell| format!("{:?}", cell.fg))
+        .collect();
+    assert!(rule_colors.len() > 2, "expected a multi-colour rule");
+}
+
+#[test]
+fn theme_precedence_prefers_session_roles_then_user_and_system_files() {
+    use ratatui::style::Color;
+    use raven_theme::{Palette, Rgb, Role};
+    use std::{fs, path::Path};
+
+    let system = Path::new("../../etc/raven/theme.toml");
+    let dir = std::env::temp_dir().join(format!("rtop-theme-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let user = dir.join("theme.toml");
+    let missing = dir.join("absent.toml");
+    let no_theme = DashboardTheme::resolve(None, DashboardTheme::configured(&missing, &missing));
+    assert_eq!(no_theme.primary, Color::Indexed(200));
+    let system_theme = DashboardTheme::configured(&missing, system).unwrap();
+    assert_eq!(system_theme.name, "raven-violet");
+    fs::write(&user, "[theme]\nname = 'mono'\nbackground = '#101112'\n").unwrap();
+    let configured = DashboardTheme::configured(&user, system).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(configured.name, "mono");
+    let mut env = Palette::raven_violet();
+    env.set(Role::Accent, Rgb::new(0x10, 0xab, 0xf0));
+    let theme = DashboardTheme::resolve(Some(env), Some(configured));
+    assert_eq!(theme.primary, Color::Rgb(0x10, 0xab, 0xf0));
+    assert_eq!(theme.surface, Color::Rgb(0x10, 0x11, 0x12));
+}
+
+#[test]
+fn crossterm_dashboard_replays_through_the_hdmi_framebuffer_and_restores_shell() {
+    use crossterm::{execute, terminal};
+    use ratatui::{TerminalOptions, Viewport, backend::CrosstermBackend, layout::Rect};
+    use raven_fb::{PixelFormat, ScreenBuffer, TextConsole, text::CellStorage};
+
+    let (columns, rows) = (108, 30);
+    let area = Rect::new(0, 0, columns, rows);
+    let mut backend = CrosstermBackend::new(Vec::new());
+    execute!(
+        backend,
+        terminal::EnterAlternateScreen,
+        crossterm::cursor::Hide
+    )
+    .unwrap();
+    let mut terminal = Terminal::with_options(
+        backend,
+        TerminalOptions {
+            viewport: Viewport::Fixed(area),
+        },
+    )
+    .unwrap();
+    let mut view = View::new(false, DashboardTheme::default());
+    view.apply(
+        Snapshot {
+            cpus: vec![
+                Cpu::parse("cpu 10 0 0 10 0 0 0 0").unwrap(),
+                Cpu::parse("cpu0 10 0 0 10 0 0 0 0").unwrap(),
+            ],
+            ..Snapshot::default()
+        },
+        Duration::ZERO,
+    );
+    view.apply(
+        Snapshot {
+            cpus: vec![
+                Cpu::parse("cpu 100 0 0 20 0 0 0 0").unwrap(),
+                Cpu::parse("cpu0 100 0 0 20 0 0 0 0").unwrap(),
+            ],
+            ..Snapshot::default()
+        },
+        Duration::from_secs(1),
+    );
+    execute!(terminal.backend_mut(), terminal::BeginSynchronizedUpdate).unwrap();
+    terminal.draw(|frame| render(frame, &view)).unwrap();
+    execute!(terminal.backend_mut(), terminal::EndSynchronizedUpdate).unwrap();
+    let commands = terminal.backend().writer();
+
+    let (width, height) = (u32::from(columns) * 8, u32::from(rows) * 16);
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width,
+        height,
+        pitch: width * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).unwrap();
+    console
+        .enable_cell_tracking(CellStorage::allocate(width, height, screen.pixels.len()).unwrap());
+    console.clear(&mut screen).unwrap();
+    console
+        .write(&mut screen, b"\x1b[?25lRavenBSD shell")
+        .unwrap();
+    let shell = screen.pixels.to_vec();
+    for data in commands.chunks(7) {
+        console.write(&mut screen, data).unwrap();
+    }
+    assert!(console.presentation_ready());
+    assert_ne!(screen.pixels, shell);
+    let has_color = |index| {
+        let rgba = screen
+            .format
+            .encode(raven_fb::Color::ansi256(index))
+            .to_le_bytes();
+        screen.pixels.chunks_exact(4).any(|pixel| pixel == rgba)
+    };
+    assert!(has_color(235), "SysInspect panel background");
+    assert!(has_color(92), "SysInspect pink title gradient");
+    assert!(has_color(216) || has_color(222), "CPU flame");
+    console.write(&mut screen, b"\x1b[?1049l").unwrap();
+    assert_eq!(screen.pixels, shell);
+}
 
 #[test]
 fn trace_metrics_only_pair_matching_complete_syscalls_and_keep_loss_visible() {
@@ -82,7 +212,7 @@ fn ranks_network_by_the_process_that_transferred_payload() {
         processes: vec![client.clone(), netd.clone()],
         ..Snapshot::default()
     };
-    let mut view = View::new(true);
+    let mut view = View::new(true, DashboardTheme::default());
     view.apply(snapshot, Duration::ZERO);
 
     client.io =
@@ -127,7 +257,13 @@ fn ranks_network_by_the_process_that_transferred_payload() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(rendered.contains("--         --         restarted"));
+    let row = rendered
+        .as_bytes()
+        .chunks(108)
+        .map(|row| std::str::from_utf8(row).unwrap())
+        .find(|row| row.contains("restarted"))
+        .unwrap();
+    assert_eq!(row.matches("--").count(), 2);
 }
 
 #[test]
@@ -168,7 +304,7 @@ fn cpu_usage_handles_idle_samples_and_counter_resets() {
 
 #[test]
 fn renders_a_compact_ascii_monitor_without_missing_numbers_as_zero() {
-    let mut view = View::new(true);
+    let mut view = View::new(true, DashboardTheme::default());
     let snapshot = Snapshot {
         memory: Some((128 * 1024 * 1024, 64 * 1024 * 1024)),
         root_disk: Some((1024 * 1024 * 1024, 512 * 1024 * 1024)),
