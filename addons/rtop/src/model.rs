@@ -160,11 +160,11 @@ fn root_capacity() -> Option<(u64, u64)> {
     }
     // SAFETY: statvfs returned success.
     let info = unsafe { info.assume_init() };
-    let block_size = info.f_frsize as u64;
+    let block_size = info.f_frsize;
     let used_blocks = info.f_blocks.saturating_sub(info.f_bfree);
     Some((
-        (info.f_blocks as u64).checked_mul(block_size)?,
-        (used_blocks as u64).checked_mul(block_size)?,
+        info.f_blocks.checked_mul(block_size)?,
+        used_blocks.checked_mul(block_size)?,
     ))
 }
 

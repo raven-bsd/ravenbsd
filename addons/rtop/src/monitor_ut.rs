@@ -71,7 +71,6 @@ fn trace_metrics_only_pair_matching_complete_syscalls_and_keep_loss_visible() {
 
 #[test]
 fn ranks_network_by_the_process_that_transferred_payload() {
-    let mut snapshot = Snapshot::default();
     let mut client =
         Process::parse("42 (client) S 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 90 8192 2").unwrap();
     let mut netd =
@@ -79,15 +78,20 @@ fn ranks_network_by_the_process_that_transferred_payload() {
     client.io =
         super::model::Io::parse("rchar: 100\nwchar: 25\nnet_rx_bytes: 0\nnet_tx_bytes: 5\n");
     netd.io = super::model::Io::parse("rchar: 300\nwchar: 200\nnet_rx_bytes: 0\nnet_tx_bytes: 0\n");
-    snapshot.processes = vec![client.clone(), netd.clone()];
+    let snapshot = Snapshot {
+        processes: vec![client.clone(), netd.clone()],
+        ..Snapshot::default()
+    };
     let mut view = View::new(true);
     view.apply(snapshot, Duration::ZERO);
 
     client.io =
         super::model::Io::parse("rchar: 400\nwchar: 125\nnet_rx_bytes: 128\nnet_tx_bytes: 69\n");
     netd.io = super::model::Io::parse("rchar: 700\nwchar: 700\nnet_rx_bytes: 0\nnet_tx_bytes: 0\n");
-    let mut snapshot = Snapshot::default();
-    snapshot.processes = vec![client, netd];
+    let snapshot = Snapshot {
+        processes: vec![client, netd],
+        ..Snapshot::default()
+    };
     view.apply(snapshot, Duration::from_secs(2));
     view.sort = super::ui::Sort::Network;
     let mut terminal = Terminal::new(TestBackend::new(108, 30)).unwrap();
@@ -132,12 +136,15 @@ fn cpu_usage_handles_idle_samples_and_counter_resets() {
 #[test]
 fn renders_a_compact_ascii_monitor_without_missing_numbers_as_zero() {
     let mut view = View::new(true);
-    let mut snapshot = Snapshot::default();
-    snapshot.memory = Some((128 * 1024 * 1024, 64 * 1024 * 1024));
-    snapshot.root_disk = Some((1024 * 1024 * 1024, 512 * 1024 * 1024));
-    snapshot.processes.push(
-        Process::parse("42 (worker) S 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 90 8192 2").unwrap(),
-    );
+    let snapshot = Snapshot {
+        memory: Some((128 * 1024 * 1024, 64 * 1024 * 1024)),
+        root_disk: Some((1024 * 1024 * 1024, 512 * 1024 * 1024)),
+        processes: vec![
+            Process::parse("42 (worker) S 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 90 8192 2")
+                .unwrap(),
+        ],
+        ..Snapshot::default()
+    };
     view.apply(snapshot, Duration::from_secs(1));
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal.draw(|frame| render(frame, &view)).unwrap();

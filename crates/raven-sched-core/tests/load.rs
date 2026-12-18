@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
+//! Regression coverage for the BSD fixed-point load averages.
+
 use raven_sched_core::load::LoadAverage;
 
 #[test]
