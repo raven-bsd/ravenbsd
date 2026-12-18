@@ -338,6 +338,11 @@ fn send_mailbox(offset: u64, length: usize) -> Result<(), &'static str> {
 
 /// Clean only the horizontal span touched by the presenter, aligned by clean_dcache.
 fn clean_region(base: usize, pitch: u32, bpp: usize, region: present::DirtyRect) {
+    clean_region_lines(base, pitch, bpp, region);
+    barrier();
+}
+
+fn clean_region_lines(base: usize, pitch: u32, bpp: usize, region: present::DirtyRect) {
     let Some(x) = (region.x as usize).checked_mul(bpp) else {
         return;
     };
@@ -354,7 +359,6 @@ fn clean_region(base: usize, pitch: u32, bpp: usize, region: present::DirtyRect)
         };
         clean_lines(address, length);
     }
-    barrier();
 }
 
 fn clean_rows(base: *mut u8, pitch: u32, first: u32, last: u32) {

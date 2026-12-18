@@ -7,15 +7,18 @@
 //! performs any cache maintenance for the returned rows. A row index is a pixel row of the
 //! screen, so the kernel can clean only the display-buffer bytes it changed.
 //!
-//! The byte stream is interpreted like a terminal line: printable ASCII is drawn with the active
+//! The byte stream is interpreted like a terminal line: UTF-8 is drawn with the active
 //! foreground/background colours, CR/LF/BS/TAB move the cursor, and CSI escape sequences update
 //! the SGR colour state or move/erase the cursor without drawing their own bytes. The parser and
 //! the cursor follow the NetBSD `wsemul_vt100` and `rasops` behaviour: every CSI sequence
 //! finalises its last parameter before dispatch, a full row uses delayed wrap, backspace moves
 //! without erasing, and the cursor reverses the cell pixels so removing it restores the glyph.
 
-use super::font::{FONT_HEIGHT, FONT_WIDTH, glyph};
+extern crate alloc;
+
+use super::font::{FONT_HEIGHT, FONT_WIDTH, glyph_row};
 use super::pixel::{Color, PixelFormat};
+use alloc::{collections::TryReserveError, vec::Vec};
 
 /// Parser state between writes.
 const STATE_GROUND: u8 = 0;
@@ -26,7 +29,7 @@ const STATE_STRING_ESCAPE: u8 = 4;
 const STATE_CHARSET: u8 = 5;
 
 /// Maximum CSI parameters retained for one sequence.
-const MAX_PARAMS: usize = 8;
+const MAX_PARAMS: usize = 16;
 
 /// Number of text rows whose blank state is tracked for cheap erase skipping.
 const MAX_TRACKED_ROWS: usize = 512;
@@ -65,11 +68,10 @@ pub struct DirtyRows {
 }
 
 impl DirtyRows {
-    fn single(row: u32) -> Self {
-        Self {
-            first: row,
-            last: row,
-        }
+    /// No pixel rows changed.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.first > self.last
     }
 
     fn include(&mut self, row: u32) {
@@ -83,8 +85,103 @@ impl DirtyRows {
     }
 }
 
-/// An 8x16 colour text console over a [`ScreenBuffer`].
+/// Damage accumulated in text-row bands, allowing disjoint updates to be
+/// snapshotted without copying the untouched rows between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowDamage {
+    bounds: DirtyRows,
+    bands: [u64; INK_WORDS],
+}
+
+impl RowDamage {
+    /// No damage in a screen of `height` pixel rows.
+    pub const fn empty(height: u32) -> Self {
+        Self {
+            bounds: DirtyRows {
+                first: height,
+                last: 0,
+            },
+            bands: [0; INK_WORDS],
+        }
+    }
+
+    /// Invalidate the entire screen.
+    pub fn all(height: u32) -> Self {
+        let mut damage = Self::empty(height);
+        if height != 0 {
+            damage.include_range(0, height - 1);
+        }
+        damage
+    }
+
+    /// A bounding range for the early presenter and existing text clients.
+    pub const fn bounds(self) -> DirtyRows {
+        self.bounds
+    }
+
+    /// Accumulate another ordered terminal write.
+    pub fn merge(&mut self, other: Self) {
+        if !other.bounds.is_empty() {
+            self.bounds
+                .include_range(other.bounds.first, other.bounds.last);
+            for (here, incoming) in self.bands.iter_mut().zip(other.bands) {
+                *here |= incoming;
+            }
+        }
+    }
+
+    /// Iterate over adjacent changed text rows, skipping untouched bands.
+    pub fn ranges(&self) -> impl Iterator<Item = DirtyRows> + '_ {
+        let step = FONT_HEIGHT as u32;
+        let mut row = self.bounds.first / step;
+        let last = self.bounds.last / step;
+        let covered = |row: u32| {
+            let row = row as usize;
+            self.bands
+                .get(row / 64)
+                .is_none_or(|word| word & (1 << (row % 64)) != 0)
+        };
+        core::iter::from_fn(move || {
+            if self.bounds.is_empty() {
+                return None;
+            }
+            // Untracked geometry is uncommon; even there, never lose damage.
+            if last as usize >= MAX_TRACKED_ROWS {
+                let result = (row <= last).then_some(self.bounds);
+                row = last + 1;
+                return result;
+            }
+            while row <= last && !covered(row) {
+                row += 1;
+            }
+            if row > last {
+                return None;
+            }
+            let first = row * step;
+            row += 1;
+            while row <= last && covered(row) {
+                row += 1;
+            }
+            Some(DirtyRows {
+                first: first.max(self.bounds.first),
+                last: (row * step - 1).min(self.bounds.last),
+            })
+        })
+    }
+
+    fn include_range(&mut self, first: u32, last: u32) {
+        self.bounds.include_range(first, last);
+        let step = FONT_HEIGHT as u32;
+        let end = (last / step).min(MAX_TRACKED_ROWS as u32 - 1);
+        for row in first / step..=end {
+            let row = row as usize;
+            self.bands[row / 64] |= 1 << (row % 64);
+        }
+    }
+}
+
+/// An 8x16 colour text console over a [`ScreenBuffer`].
+#[derive(Debug, PartialEq, Eq)]
 pub struct TextConsole {
     columns: u32,
     rows: u32,
@@ -116,6 +213,64 @@ pub struct TextConsole {
     saved_underline: bool,
     saved_valid: bool,
     ink_rows: [u64; INK_WORDS],
+    utf8: [u8; 4],
+    utf8_len: usize,
+    utf8_expected: usize,
+    cells: Vec<Option<PaintCell>>,
+    primary_pixels: Vec<u8>,
+    primary: Option<PrimaryState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PaintCell {
+    character: char,
+    foreground: u32,
+    background: u32,
+    underline: bool,
+}
+
+/// Runtime storage for character/attribute comparisons and primary-screen preservation.
+pub struct CellStorage {
+    cells: Vec<Option<PaintCell>>,
+    primary_pixels: Vec<u8>,
+}
+
+impl CellStorage {
+    /// Reserve storage for a screen before taking the console lock.
+    pub fn allocate(width: u32, height: u32, pixel_bytes: usize) -> Result<Self, TryReserveError> {
+        let cells = width as usize / FONT_WIDTH * (height as usize / FONT_HEIGHT);
+        let mut storage = Self {
+            cells: Vec::new(),
+            primary_pixels: Vec::new(),
+        };
+        storage.cells.try_reserve_exact(cells)?;
+        storage.primary_pixels.try_reserve_exact(pixel_bytes)?;
+        storage.cells.resize(cells, None);
+        storage.primary_pixels.resize(pixel_bytes, 0);
+        Ok(storage)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PrimaryState {
+    column: u32,
+    row: u32,
+    foreground: Color,
+    background: Color,
+    bold: bool,
+    reverse: bool,
+    underline: bool,
+    cursor_visible: bool,
+    autowrap: bool,
+    pending_wrap: bool,
+    saved: SavedCursor,
+    ink_rows: [u64; INK_WORDS],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SavedCursor {
+    position: (u32, u32),
+    attributes: Option<(Color, Color, bool, bool, bool)>,
 }
 
 impl TextConsole {
@@ -158,7 +313,20 @@ impl TextConsole {
             saved_underline: false,
             saved_valid: false,
             ink_rows: [0; INK_WORDS],
+            utf8: [0; 4],
+            utf8_len: 0,
+            utf8_expected: 0,
+            cells: Vec::new(),
+            primary_pixels: Vec::new(),
+            primary: None,
         })
+    }
+
+    /// Reserve mutable terminal storage after the kernel heap is available.
+    /// Early boot can draw without it, and starting tracking does not erase the image.
+    pub fn enable_cell_tracking(&mut self, storage: CellStorage) {
+        self.cells = storage.cells;
+        self.primary_pixels = storage.primary_pixels;
     }
 
     /// Number of text columns.
@@ -223,6 +391,9 @@ impl TextConsole {
         self.private_mode = false;
         self.saved_valid = false;
         self.ink_rows = [0; INK_WORDS];
+        self.utf8_len = 0;
+        self.primary = None;
+        self.cells.fill(None);
         self.reset_params();
         if self.cursor_visible {
             toggle_cell(screen, self.column, self.row);
@@ -238,11 +409,25 @@ impl TextConsole {
         screen: &mut ScreenBuffer<'_>,
         bytes: &[u8],
     ) -> Result<DirtyRows, TextError> {
+        self.write_damage(screen, bytes).map(RowDamage::bounds)
+    }
+
+    /// Write bytes and retain disjoint damage for deferred presentation.
+    pub fn write_damage(
+        &mut self,
+        screen: &mut ScreenBuffer<'_>,
+        bytes: &[u8],
+    ) -> Result<RowDamage, TextError> {
         check_screen(screen)?;
-        if bytes.is_empty() {
-            return Ok(DirtyRows::single(self.cursor_row()));
+        if self.columns > screen.width / FONT_WIDTH as u32
+            || self.rows > screen.height / FONT_HEIGHT as u32
+        {
+            return Err(TextError::ScreenTooSmall);
         }
-        let mut dirty = DirtyRows::single(self.cursor_row());
+        let mut dirty = RowDamage::empty(screen.height);
+        if bytes.is_empty() {
+            return Ok(dirty);
+        }
         if self.cursor_drawn {
             toggle_cell(screen, self.column, self.row);
             self.cursor_drawn = false;
@@ -266,7 +451,7 @@ impl TextConsole {
         Ok(dirty)
     }
 
-    fn feed(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
+    fn feed(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut RowDamage) {
         match self.state {
             STATE_GROUND => self.ground(screen, byte, dirty),
             STATE_ESCAPE => self.escape(screen, byte, dirty),
@@ -290,7 +475,7 @@ impl TextConsole {
         }
     }
 
-    fn escape(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
+    fn escape(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut RowDamage) {
         self.state = STATE_GROUND;
         match byte {
             b'[' => {
@@ -304,14 +489,12 @@ impl TextConsole {
             b'8' => self.restore_cursor(),
             b'D' => {
                 self.pending_wrap = false;
-                let row = self.advance_row(screen, dirty);
-                dirty.include(row.saturating_mul(FONT_HEIGHT as u32));
+                self.advance_row(screen, dirty);
             }
             b'E' => {
                 self.pending_wrap = false;
                 self.column = 0;
-                let row = self.advance_row(screen, dirty);
-                dirty.include(row.saturating_mul(FONT_HEIGHT as u32));
+                self.advance_row(screen, dirty);
             }
             b'M' => {
                 self.pending_wrap = false;
@@ -326,7 +509,26 @@ impl TextConsole {
         }
     }
 
-    fn ground(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
+    fn ground(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut RowDamage) {
+        // FreeBSD teken_input_byte: retain the partial scalar across console writes.
+        // Validate the completed sequence and let a control/ASCII byte interrupt it.
+        if self.utf8_len != 0 {
+            if byte & 0xc0 == 0x80 {
+                self.utf8[self.utf8_len] = byte;
+                self.utf8_len += 1;
+                if self.utf8_len == self.utf8_expected {
+                    let character = core::str::from_utf8(&self.utf8[..self.utf8_len])
+                        .ok()
+                        .and_then(|text| text.chars().next())
+                        .unwrap_or('\u{fffd}');
+                    self.utf8_len = 0;
+                    self.put_character(screen, character, dirty);
+                }
+                return;
+            }
+            self.utf8_len = 0;
+            self.put_character(screen, '\u{fffd}', dirty);
+        }
         match byte {
             0x1b => {
                 self.state = STATE_ESCAPE;
@@ -339,8 +541,7 @@ impl TextConsole {
             b'\n' => {
                 self.column = 0;
                 self.pending_wrap = false;
-                let row = self.advance_row(screen, dirty);
-                dirty.include(row.saturating_mul(FONT_HEIGHT as u32));
+                self.advance_row(screen, dirty);
             }
             b'\t' => {
                 self.pending_wrap = false;
@@ -353,12 +554,22 @@ impl TextConsole {
                 }
                 self.pending_wrap = false;
             }
-            0x20..=0x7e => self.put_character(screen, byte, dirty),
+            0x20..=0x7e => self.put_character(screen, char::from(byte), dirty),
+            0xc2..=0xf4 => {
+                self.utf8[0] = byte;
+                self.utf8_len = 1;
+                self.utf8_expected = match byte {
+                    0xc2..=0xdf => 2,
+                    0xe0..=0xef => 3,
+                    _ => 4,
+                };
+            }
+            0x80..=0xff => self.put_character(screen, '\u{fffd}', dirty),
             _ => {}
         }
     }
 
-    fn csi(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
+    fn csi(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut RowDamage) {
         match byte {
             b'0'..=b'9' => {
                 self.param_value = self
@@ -386,7 +597,7 @@ impl TextConsole {
         &mut self,
         screen: &mut ScreenBuffer<'_>,
         final_byte: u8,
-        dirty: &mut DirtyRows,
+        dirty: &mut RowDamage,
     ) {
         let private = self.private_mode;
         match final_byte {
@@ -454,6 +665,8 @@ impl TextConsole {
                         match self.param(index) {
                             7 => self.autowrap = enable,
                             25 => self.cursor_visible = enable,
+                            1049 if enable => self.enter_alternate(screen, dirty),
+                            1049 => self.leave_alternate(screen, dirty),
                             2026 => {
                                 self.synchronized = enable;
                                 self.synchronized_bytes = 0;
@@ -583,6 +796,76 @@ impl TextConsole {
         self.underline = false;
     }
 
+    fn enter_alternate(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
+        if self.primary.is_some() || self.primary_pixels.len() != screen.pixels.len() {
+            return;
+        }
+        self.primary_pixels.copy_from_slice(screen.pixels);
+        self.primary = Some(PrimaryState {
+            column: self.column,
+            row: self.row,
+            foreground: self.foreground,
+            background: self.background,
+            bold: self.bold,
+            reverse: self.reverse,
+            underline: self.underline,
+            cursor_visible: self.cursor_visible,
+            autowrap: self.autowrap,
+            pending_wrap: self.pending_wrap,
+            saved: SavedCursor {
+                position: (self.saved_column, self.saved_row),
+                attributes: self.saved_valid.then_some((
+                    self.saved_foreground,
+                    self.saved_background,
+                    self.saved_bold,
+                    self.saved_reverse,
+                    self.saved_underline,
+                )),
+            },
+            ink_rows: self.ink_rows,
+        });
+        self.column = 0;
+        self.row = 0;
+        self.pending_wrap = false;
+        self.saved_valid = false;
+        self.ink_rows.fill(0);
+        self.cells.fill(None);
+        fill(screen, screen.format.encode(self.colors().1));
+        if self.colors().1 != Color::Black {
+            self.ink_rows.fill(u64::MAX);
+        }
+        dirty.include_range(0, screen.height - 1);
+    }
+
+    fn leave_alternate(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
+        let Some(primary) = self.primary.take() else {
+            return;
+        };
+        screen.pixels.copy_from_slice(&self.primary_pixels);
+        self.column = primary.column;
+        self.row = primary.row;
+        self.foreground = primary.foreground;
+        self.background = primary.background;
+        self.bold = primary.bold;
+        self.reverse = primary.reverse;
+        self.underline = primary.underline;
+        self.cursor_visible = primary.cursor_visible;
+        self.autowrap = primary.autowrap;
+        self.pending_wrap = primary.pending_wrap;
+        (self.saved_column, self.saved_row) = primary.saved.position;
+        self.saved_valid = primary.saved.attributes.is_some();
+        if let Some((foreground, background, bold, reverse, underline)) = primary.saved.attributes {
+            self.saved_foreground = foreground;
+            self.saved_background = background;
+            self.saved_bold = bold;
+            self.saved_reverse = reverse;
+            self.saved_underline = underline;
+        }
+        self.ink_rows = primary.ink_rows;
+        self.cells.fill(None);
+        dirty.include_range(0, screen.height - 1);
+    }
+
     fn colors(&self) -> (Color, Color) {
         if self.reverse {
             (self.background, self.foreground)
@@ -595,7 +878,7 @@ impl TextConsole {
         &mut self,
         screen: &mut ScreenBuffer<'_>,
         argument: u16,
-        dirty: &mut DirtyRows,
+        dirty: &mut RowDamage,
     ) {
         match argument {
             0 => {
@@ -620,7 +903,7 @@ impl TextConsole {
         }
     }
 
-    fn erase_line(&mut self, screen: &mut ScreenBuffer<'_>, argument: u16, dirty: &mut DirtyRows) {
+    fn erase_line(&mut self, screen: &mut ScreenBuffer<'_>, argument: u16, dirty: &mut RowDamage) {
         match argument {
             0 => {
                 let end = self.columns;
@@ -641,7 +924,7 @@ impl TextConsole {
         row: u32,
         start: u32,
         end: u32,
-        dirty: &mut DirtyRows,
+        dirty: &mut RowDamage,
         whole_row: bool,
     ) {
         if row >= self.rows {
@@ -652,30 +935,58 @@ impl TextConsole {
         if full && bg == Color::Black && !self.row_has_ink(row) {
             return;
         }
-        let top = row.saturating_mul(FONT_HEIGHT as u32);
-        let left = start.min(self.columns).saturating_mul(FONT_WIDTH as u32);
-        let right = end.min(self.columns).saturating_mul(FONT_WIDTH as u32);
-        let mut changed = false;
-        for y in top..top.saturating_add(FONT_HEIGHT as u32) {
-            for x in left..right {
-                changed |= set_pixel(screen, x, y, bg);
-            }
-        }
-        if changed {
-            dirty.include_range(top, top.saturating_add(FONT_HEIGHT as u32 - 1));
+        for column in start..end.min(self.columns) {
+            self.raster_cell(
+                screen,
+                column,
+                row,
+                PaintCell {
+                    character: ' ',
+                    foreground: screen.format.encode(bg),
+                    background: screen.format.encode(bg),
+                    underline: false,
+                },
+                dirty,
+            );
         }
         if whole_row && full && bg == Color::Black {
             self.set_row_ink(row, false);
         }
     }
 
-    fn put_character(&mut self, screen: &mut ScreenBuffer<'_>, byte: u8, dirty: &mut DirtyRows) {
+    fn put_character(
+        &mut self,
+        screen: &mut ScreenBuffer<'_>,
+        character: char,
+        dirty: &mut RowDamage,
+    ) {
         if self.pending_wrap && self.autowrap {
             self.column = 0;
             self.advance_row(screen, dirty);
             self.pending_wrap = false;
         }
-        self.draw_cell(screen, self.column, self.row, byte, dirty);
+        let (fg, bg) = self.colors();
+        if character != ' ' || bg != Color::Black || self.underline {
+            self.set_row_ink(self.row, true);
+        }
+        self.raster_cell(
+            screen,
+            self.column,
+            self.row,
+            PaintCell {
+                character,
+                foreground: screen
+                    .format
+                    .encode(if character == ' ' && !self.underline {
+                        bg
+                    } else {
+                        fg
+                    }),
+                background: screen.format.encode(bg),
+                underline: self.underline,
+            },
+            dirty,
+        );
         if self.column < self.last_column() {
             self.column += 1;
         } else if self.autowrap {
@@ -683,16 +994,15 @@ impl TextConsole {
         }
     }
 
-    fn advance_row(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut DirtyRows) -> u32 {
+    fn advance_row(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
         self.row += 1;
         if self.row >= self.rows {
             self.scroll(screen, dirty);
             self.row = self.rows.saturating_sub(1);
         }
-        self.row
     }
 
-    fn scroll(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut DirtyRows) {
+    fn scroll(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
         let height = FONT_HEIGHT;
         let pitch = usize::try_from(screen.pitch).unwrap_or(0);
         let rows = usize::try_from(self.rows).unwrap_or(0);
@@ -715,55 +1025,59 @@ impl TextConsole {
         // Rows moved upward; conservatively mark every tracked row as having ink so a later
         // black erase cannot skip a row whose bitmap came from below.
         self.ink_rows = [u64::MAX; INK_WORDS];
-        dirty.first = 0;
-        dirty.last = screen.height.saturating_sub(1);
+        self.cells.fill(None);
+        *dirty = RowDamage::all(screen.height);
     }
 
-    fn draw_cell(
+    fn raster_cell(
         &mut self,
         screen: &mut ScreenBuffer<'_>,
         column: u32,
         row: u32,
-        byte: u8,
-        dirty: &mut DirtyRows,
+        cell: PaintCell,
+        dirty: &mut RowDamage,
     ) {
-        let glyph = glyph(byte);
+        // FreeBSD vtbuf_putchar/vt_fb_bitblt_text: a repeated glyph and attributes
+        // have no bitmap work, even when an application rewrites the same cell.
+        let index = row as usize * self.columns as usize + column as usize;
+        if let Some(previous) = self.cells.get_mut(index) {
+            if *previous == Some(cell) {
+                return;
+            }
+            *previous = Some(cell);
+        }
         let left = column.saturating_mul(FONT_WIDTH as u32);
         let top = row.saturating_mul(FONT_HEIGHT as u32);
-        let (fg, bg) = self.colors();
+        let fg = cell.foreground.to_le_bytes();
+        let bg = cell.background.to_le_bytes();
+        let bpp = screen.format.bytes_per_pixel();
         let mut changed = false;
-        for (offset, bits) in glyph.data.iter().enumerate() {
-            let y = top.saturating_add(u32::try_from(offset).unwrap_or(0));
-            for x in 0..FONT_WIDTH {
-                let mask = 0x80u8 >> x;
-                let color = if *bits & mask != 0 { fg } else { bg };
-                changed |= set_pixel(
-                    screen,
-                    left.saturating_add(u32::try_from(x).unwrap_or(0)),
-                    y,
-                    color,
-                );
-            }
-            if self.underline && offset == FONT_HEIGHT - 1 {
-                for x in 0..FONT_WIDTH {
-                    changed |= set_pixel(
-                        screen,
-                        left.saturating_add(u32::try_from(x).unwrap_or(0)),
-                        y,
-                        fg,
-                    );
+        for offset in 0..FONT_HEIGHT {
+            let bits = if cell.underline && offset == FONT_HEIGHT - 1 {
+                u8::MAX
+            } else {
+                glyph_row(cell.character, offset)
+            };
+            let start = (top as usize + offset) * screen.pitch as usize + left as usize * bpp;
+            let pixels = &mut screen.pixels[start..start + FONT_WIDTH * bpp];
+            for (x, pixel) in pixels.chunks_exact_mut(bpp).enumerate() {
+                let color = if bits & (0x80 >> x) != 0 {
+                    &fg[..bpp]
+                } else {
+                    &bg[..bpp]
+                };
+                if pixel != color {
+                    pixel.copy_from_slice(color);
+                    changed = true;
                 }
             }
-        }
-        if byte != b' ' || bg != Color::Black {
-            self.set_row_ink(row, true);
         }
         if changed {
             dirty.include_range(top, top.saturating_add(FONT_HEIGHT as u32 - 1));
         }
     }
 
-    fn scroll_down(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut DirtyRows) {
+    fn scroll_down(&mut self, screen: &mut ScreenBuffer<'_>, dirty: &mut RowDamage) {
         let height = FONT_HEIGHT;
         let pitch = usize::try_from(screen.pitch).unwrap_or(0);
         let rows = usize::try_from(self.rows).unwrap_or(0);
@@ -784,8 +1098,8 @@ impl TextConsole {
         let y = u32::try_from(height).unwrap_or(0);
         fill_rows(screen, 0, y, color);
         self.ink_rows = [u64::MAX; INK_WORDS];
-        dirty.first = 0;
-        dirty.last = screen.height.saturating_sub(1);
+        self.cells.fill(None);
+        *dirty = RowDamage::all(screen.height);
     }
 
     fn row_has_ink(&self, row: u32) -> bool {
@@ -937,49 +1251,6 @@ fn check_screen(screen: &ScreenBuffer<'_>) -> Result<(), TextError> {
         return Err(TextError::ScreenTooSmall);
     }
     Ok(())
-}
-
-fn set_pixel(screen: &mut ScreenBuffer<'_>, x: u32, y: u32, color: Color) -> bool {
-    if x >= screen.width || y >= screen.height {
-        return false;
-    }
-    let bytes = screen.format.bytes_per_pixel();
-    let Some(offset) = pixel_offset(screen, x, y) else {
-        return false;
-    };
-    let value = screen.format.encode(color);
-    let end = offset.saturating_add(bytes);
-    let Some(slot) = screen.pixels.get_mut(offset..end) else {
-        return false;
-    };
-    match bytes {
-        4 => {
-            let encoded = value.to_le_bytes();
-            if slot == encoded {
-                false
-            } else {
-                slot.copy_from_slice(&encoded);
-                true
-            }
-        }
-        2 => {
-            let encoded = (value as u16).to_le_bytes();
-            if slot == encoded {
-                false
-            } else {
-                slot.copy_from_slice(&encoded);
-                true
-            }
-        }
-        _ => {
-            if slot[0] == value as u8 {
-                false
-            } else {
-                slot[0] = value as u8;
-                true
-            }
-        }
-    }
 }
 
 fn fill(screen: &mut ScreenBuffer<'_>, value: u32) {

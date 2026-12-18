@@ -7,6 +7,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
+use crate::glyph;
 
 fn screen32(width: u32, height: u32) -> Vec<u8> {
     vec![0u8; usize::try_from(width * height * 4).expect("screen bytes")]
@@ -511,4 +512,58 @@ fn a_short_screen_is_rejected() {
         format: PixelFormat::Rgb888,
     };
     assert_eq!(TextConsole::new(&screen), Err(TextError::ScreenTooSmall));
+}
+#[test]
+fn streamed_utf8_and_alternate_screen_keep_the_primary_image() {
+    let mut pixels = [0; 32 * 32 * 4];
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: 32,
+        height: 32,
+        pitch: 32 * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).unwrap();
+    console.enable_cell_tracking(CellStorage::allocate(32, 32, screen.pixels.len()).unwrap());
+    console.clear(&mut screen).unwrap();
+    console.write(&mut screen, b"\x1b[?25lA").unwrap();
+    let primary = screen.pixels.to_vec();
+    console.write(&mut screen, b"\x1b[?1049h").unwrap();
+    for byte in "█⠁".bytes() {
+        console.write(&mut screen, &[byte]).unwrap();
+    }
+    assert_eq!(console.cursor(), (2, 0));
+    assert_eq!(
+        &screen.pixels[..4],
+        &screen.format.encode(Color::White).to_le_bytes()
+    );
+    console.write(&mut screen, b"\x1b[?1049l").unwrap();
+    assert_eq!(console.cursor(), (1, 0));
+    assert_eq!(screen.pixels, primary);
+}
+
+#[test]
+fn repeated_cells_and_nonprinting_updates_do_not_damage_hidden_cursor_screen() {
+    let mut pixels = [0; 32 * 32 * 4];
+    let mut screen = ScreenBuffer {
+        pixels: &mut pixels,
+        width: 32,
+        height: 32,
+        pitch: 32 * 4,
+        format: PixelFormat::Rgb888,
+    };
+    let mut console = TextConsole::new(&screen).unwrap();
+    console.enable_cell_tracking(CellStorage::allocate(32, 32, screen.pixels.len()).unwrap());
+    console.clear(&mut screen).unwrap();
+    console.write(&mut screen, b"\x1b[?25l\x1b[2;3HA").unwrap();
+    let dirty = console.write(&mut screen, b"\x1b[2;3HA\x1b[32m").unwrap();
+    assert!(dirty.is_empty());
+    let dirty = console.write(&mut screen, b"\x1b[2;3HA").unwrap();
+    assert_eq!(
+        dirty,
+        DirtyRows {
+            first: 16,
+            last: 31
+        }
+    );
 }

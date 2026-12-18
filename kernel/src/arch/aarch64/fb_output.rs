@@ -16,7 +16,7 @@ use raven_abi::errno::Errno;
 
 use super::pixel::PixelFormat;
 use super::present::{self, ConsoleLayout, DirtyRect};
-use super::text::{DirtyRows, ScreenBuffer, TextConsole, TextError};
+use super::text::{RowDamage, ScreenBuffer, TextConsole, TextError};
 use crate::sched::{self, wait::WaitQueue};
 use crate::sync::IrqSpinLock;
 
@@ -33,7 +33,8 @@ struct Console {
     format: PixelFormat,
     layout: ConsoleLayout,
     text: TextConsole,
-    pending: Option<DirtyRows>,
+    pending: Option<RowDamage>,
+    painting: bool,
     stats: Stats,
 }
 
@@ -144,6 +145,7 @@ pub unsafe fn init(
         layout,
         text,
         pending: None,
+        painting: false,
         stats: Stats::default(),
     });
     Ok(())
@@ -184,7 +186,7 @@ pub fn write_text(bytes: &[u8]) {
     };
     if !bytes.is_empty() {
         let start = crate::time::now_ns();
-        let Ok(dirty) = console.text.write(&mut screen, bytes) else {
+        let Ok(dirty) = console.text.write_damage(&mut screen, bytes) else {
             return;
         };
         console.stats.parse_ns = console
@@ -193,14 +195,20 @@ pub fn write_text(bytes: &[u8]) {
             .saturating_add(crate::time::now_ns().saturating_sub(start));
         console.stats.bytes = console.stats.bytes.saturating_add(bytes.len() as u64);
         console.stats.writes = console.stats.writes.saturating_add(1);
-        let pending = console.pending.get_or_insert(dirty);
-        pending.first = pending.first.min(dirty.first);
-        pending.last = pending.last.max(dirty.last);
+        if !dirty.bounds().is_empty() {
+            console
+                .pending
+                .get_or_insert(RowDamage::empty(screen.height))
+                .merge(dirty);
+        }
     }
     let ready = console.pending.is_some()
         && console.text.presentation_ready()
         && !BATCHING.load(Ordering::Acquire);
     if DEFERRED.load(Ordering::Acquire) {
+        if console.pending.is_none() && !console.painting && console.text.presentation_ready() {
+            console.stats.completed_bytes = console.stats.bytes;
+        }
         READY.store(ready, Ordering::Release);
         drop(state);
         if ready {
@@ -221,7 +229,7 @@ pub fn write_text(bytes: &[u8]) {
             format: console.format,
         };
         if let Some(dirty) = console.pending {
-            match present::present(&screen, &mut target, console.layout, dirty) {
+            match present::present(&screen, &mut target, console.layout, dirty.bounds()) {
                 Ok(Some(rows)) => {
                     super::clean_region(
                         console.base,
@@ -269,6 +277,22 @@ pub fn start_deferred() -> Result<(), Errno> {
             .map_err(|_| Errno::ENOMEM)?;
         snapshot.resize(length, 0);
         previous.resize(length, 0);
+        // Allocate console cells and alternate-screen storage outside the IRQ lock.
+        let (width, height) = {
+            let state = STATE.lock();
+            let console = state.as_ref().ok_or(Errno::ENODEV)?;
+            (console.layout.width, console.layout.height)
+        };
+        let buffers =
+            super::text::CellStorage::allocate(width, height, length).map_err(|_| Errno::ENOMEM)?;
+        {
+            let mut state = STATE.lock();
+            state
+                .as_mut()
+                .ok_or(Errno::ENODEV)?
+                .text
+                .enable_cell_tracking(buffers);
+        }
         *IMAGES.lock() = Some(Images { snapshot, previous });
         sched::spawn_kernel("fb-repaint", repaint_worker)?;
         Ok(())
@@ -290,7 +314,7 @@ struct Frame {
     shadow_pitch: u32,
     format: PixelFormat,
     layout: ConsoleLayout,
-    dirty: DirtyRows,
+    dirty: RowDamage,
     bytes: u64,
 }
 
@@ -304,13 +328,16 @@ fn snapshot(out: &mut [u8]) -> Option<Frame> {
     let dirty = console.pending?;
     let start = crate::time::now_ns();
     let stride = console.shadow_pitch as usize;
-    let first = (dirty.first as usize).checked_mul(stride)?;
-    let end = (dirty.last as usize).checked_add(1)?.checked_mul(stride)?;
     // SAFETY: the snapshot holds STATE; writers cannot change SHADOW during the copy.
     let shadow = unsafe { &*SHADOW.0.get() };
-    out.get_mut(first..end)?
-        .copy_from_slice(shadow.get(first..end)?);
+    for band in dirty.ranges() {
+        let first = band.first as usize * stride;
+        let end = (band.last as usize + 1) * stride;
+        out.get_mut(first..end)?
+            .copy_from_slice(shadow.get(first..end)?);
+    }
     console.pending = None;
+    console.painting = true;
     READY.store(false, Ordering::Release);
     console.stats.snapshot_ns = console
         .stats
@@ -354,10 +381,7 @@ fn repaint_worker() {
         } else {
             // An open synchronized update has not yet reached scanout. Wait for its close,
             // then initialize the complete displayed history from a stable snapshot.
-            console.pending = Some(DirtyRows {
-                first: 0,
-                last: console.layout.height.saturating_sub(1),
-            });
+            console.pending = Some(RowDamage::all(console.layout.height));
         }
         DEFERRED.store(true, Ordering::Release);
         READY.store(
@@ -393,36 +417,40 @@ fn repaint_worker() {
             pitch: frame.pitch,
             format: frame.format,
         };
-        let result = present::present_cached(
-            &source,
-            &mut images.previous,
-            &mut target,
-            frame.layout,
-            frame.dirty,
-            valid,
-        );
-        let changed = matches!(result, Ok(Some(_)));
-        if let Ok(Some(region)) = result {
-            super::clean_region(
-                frame.base,
-                frame.pitch,
-                frame.format.bytes_per_pixel(),
-                region,
-            );
+        let mut changed = false;
+        let result = frame.dirty.ranges().try_for_each(|band| {
+            present::present_cached_spans(
+                &source,
+                &mut images.previous,
+                &mut target,
+                frame.layout,
+                band,
+                valid,
+                |region| {
+                    changed = true;
+                    super::clean_region_lines(
+                        frame.base,
+                        frame.pitch,
+                        frame.format.bytes_per_pixel(),
+                        region,
+                    );
+                },
+            )
+        });
+        if changed {
+            super::barrier();
         }
         let elapsed = crate::time::now_ns().saturating_sub(start);
         let mut state = STATE.lock();
         if let Some(console) = state.as_mut() {
+            console.painting = false;
             console.stats.paint_ns = console.stats.paint_ns.saturating_add(elapsed);
             if changed {
                 console.stats.presents = console.stats.presents.saturating_add(1);
             }
             if result.is_err() {
                 // Retry a full snapshot, including any terminal changes since this frame.
-                console.pending = Some(DirtyRows {
-                    first: 0,
-                    last: console.layout.height.saturating_sub(1),
-                });
+                console.pending = Some(RowDamage::all(console.layout.height));
                 READY.store(
                     console.text.presentation_ready() && !BATCHING.load(Ordering::Acquire),
                     Ordering::Release,
@@ -430,7 +458,12 @@ fn repaint_worker() {
                 valid = false;
             } else {
                 valid = true;
-                console.stats.completed_bytes = frame.bytes;
+                console.stats.completed_bytes =
+                    if console.pending.is_none() && console.text.presentation_ready() {
+                        console.stats.bytes
+                    } else {
+                        frame.bytes
+                    };
             }
         }
     }

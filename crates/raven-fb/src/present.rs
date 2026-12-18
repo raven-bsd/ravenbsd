@@ -177,6 +177,39 @@ pub fn present_cached(
     dirty: DirtyRows,
     valid: bool,
 ) -> Result<Option<DirtyRect>, TextError> {
+    let mut changed: Option<DirtyRect> = None;
+    present_cached_spans(
+        source,
+        previous,
+        scanout,
+        layout,
+        dirty,
+        valid,
+        |rect| match &mut changed {
+            None => changed = Some(rect),
+            Some(bounds) => {
+                let right = (bounds.x + bounds.width).max(rect.x + rect.width);
+                let bottom = rect.y + rect.height;
+                bounds.x = bounds.x.min(rect.x);
+                bounds.width = right - bounds.x;
+                bounds.height = bottom - bounds.y;
+            }
+        },
+    )?;
+    Ok(changed)
+}
+
+/// Like [`present_cached`], but report each changed horizontal run so unrelated
+/// scanout cache lines do not need to be cleaned.
+pub fn present_cached_spans(
+    source: &ScreenBuffer<'_>,
+    previous: &mut [u8],
+    scanout: &mut ScreenBuffer<'_>,
+    layout: ConsoleLayout,
+    dirty: DirtyRows,
+    valid: bool,
+    mut changed: impl FnMut(DirtyRect),
+) -> Result<(), TextError> {
     let bpp = source.format.bytes_per_pixel();
     let row_bytes = source.width as usize * bpp;
     if source.format != scanout.format
@@ -204,7 +237,6 @@ pub fn present_cached(
         return Err(TextError::ScreenTooSmall);
     }
     let scale = layout.scale as usize;
-    let mut changed: Option<DirtyRect> = None;
     for y in dirty.first..=dirty.last.min(source.height.saturating_sub(1)) {
         let start = y as usize * source.pitch as usize;
         let row = &source.pixels[start..start + row_bytes];
@@ -212,65 +244,56 @@ pub fn present_cached(
         if valid && row == old {
             continue;
         }
-        let (first, last) = if valid {
-            let first = row
-                .iter()
-                .zip(old.iter())
-                .position(|(a, b)| a != b)
-                .ok_or(TextError::ScreenTooSmall)?
-                / bpp;
-            let last = row
-                .iter()
-                .zip(old.iter())
-                .rposition(|(a, b)| a != b)
-                .ok_or(TextError::ScreenTooSmall)?
-                / bpp
-                + 1;
-            (first, last)
-        } else {
-            (0, source.width as usize)
-        };
-        let x = layout.x + first as u32 * layout.scale;
-        let physical_y = layout.y + y * layout.scale;
-        let width = (last - first) as u32 * layout.scale;
-        let start = physical_y as usize * scanout.pitch as usize + x as usize * bpp;
-        let length = width as usize * bpp;
-        let dst = &mut scanout.pixels[start..start + length];
-        let src = &row[first * bpp..last * bpp];
-        if scale == 1 {
-            dst.copy_from_slice(src);
-        } else {
-            for (pixel, block) in src.chunks_exact(bpp).zip(dst.chunks_exact_mut(bpp * scale)) {
-                for target in block.chunks_exact_mut(bpp) {
-                    target.copy_from_slice(pixel);
+        let mut first = 0;
+        while first < row_bytes {
+            let last = if valid {
+                while first < row_bytes && row[first..first + bpp] == old[first..first + bpp] {
+                    first += bpp;
+                }
+                if first == row_bytes {
+                    break;
+                }
+                let mut end = first + bpp;
+                while end < row_bytes && row[end..end + bpp] != old[end..end + bpp] {
+                    end += bpp;
+                }
+                end
+            } else {
+                row_bytes
+            };
+            let x = layout.x + (first / bpp) as u32 * layout.scale;
+            let physical_y = layout.y + y * layout.scale;
+            let width = ((last - first) / bpp) as u32 * layout.scale;
+            let start = physical_y as usize * scanout.pitch as usize + x as usize * bpp;
+            let length = width as usize * bpp;
+            let dst = &mut scanout.pixels[start..start + length];
+            let src = &row[first..last];
+            if scale == 1 {
+                dst.copy_from_slice(src);
+            } else {
+                for (pixel, block) in src.chunks_exact(bpp).zip(dst.chunks_exact_mut(bpp * scale)) {
+                    for target in block.chunks_exact_mut(bpp) {
+                        target.copy_from_slice(pixel);
+                    }
                 }
             }
-        }
-        for repeat_y in 1..scale {
-            let destination = start + repeat_y * scanout.pitch as usize;
-            scanout
-                .pixels
-                .copy_within(start..start + length, destination);
-        }
-        old.copy_from_slice(row);
-        let rect = DirtyRect {
-            x,
-            y: physical_y,
-            width,
-            height: layout.scale,
-        };
-        match &mut changed {
-            None => changed = Some(rect),
-            Some(bounds) => {
-                let right = (bounds.x + bounds.width).max(rect.x + rect.width);
-                let bottom = rect.y + rect.height;
-                bounds.x = bounds.x.min(rect.x);
-                bounds.width = right - bounds.x;
-                bounds.height = bottom - bounds.y;
+            for repeat_y in 1..scale {
+                let destination = start + repeat_y * scanout.pitch as usize;
+                scanout
+                    .pixels
+                    .copy_within(start..start + length, destination);
             }
+            old[first..last].copy_from_slice(src);
+            changed(DirtyRect {
+                x,
+                y: physical_y,
+                width,
+                height: layout.scale,
+            });
+            first = last;
         }
     }
-    Ok(changed)
+    Ok(())
 }
 
 #[cfg(test)]

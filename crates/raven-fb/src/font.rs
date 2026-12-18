@@ -49,6 +49,76 @@ pub fn glyph(character: u8) -> Glyph {
     }
 }
 
+/// Map the fixed-cell UI glyphs onto the same bitmap format as NetBSD wsfont.
+/// The geometric glyphs are generated directly so their strokes join at cell edges.
+pub(crate) fn glyph_row(character: char, row: usize) -> u8 {
+    let vertical = 0x18;
+    let horizontal = (7..=8).contains(&row);
+    match character {
+        ' '..='~' => glyph(character as u8).data[row],
+        '─' => {
+            if horizontal {
+                u8::MAX
+            } else {
+                0
+            }
+        }
+        '│' => vertical,
+        '╭' => match row {
+            7 => 0x1f,
+            8 => 0x3f,
+            9 => 0x38,
+            10.. => vertical,
+            _ => 0,
+        },
+        '╮' => glyph_row('╭', row).reverse_bits(),
+        '╰' => glyph_row('╭', FONT_HEIGHT - 1 - row),
+        '╯' => glyph_row('╮', FONT_HEIGHT - 1 - row),
+        '█' => u8::MAX,
+        '░' => [0x88, 0x00, 0x22, 0x00][row % 4],
+        '▒' => [0xaa, 0x55][row % 2],
+        '▓' => [0xee, 0xbb][row % 2],
+        '▁'..='▇' => {
+            let rows = (character as usize - '▁' as usize + 1) * 2;
+            if row >= FONT_HEIGHT - rows {
+                u8::MAX
+            } else {
+                0
+            }
+        }
+        '■' if (5..11).contains(&row) => 0x7e,
+        '■' => 0,
+        '…' if row == 12 => 0x54,
+        '…' => 0,
+        '·' if horizontal => vertical,
+        '·' => 0,
+        '▲' => match row {
+            4 => 0x18,
+            5..=6 => 0x3c,
+            7..=8 => 0x7e,
+            9..=10 => u8::MAX,
+            _ => 0,
+        },
+        '▼' => glyph_row('▲', FONT_HEIGHT - 1 - row),
+        '▶' => {
+            let height = row.abs_diff(7);
+            if height <= 5 { 0xff << (height + 1) } else { 0 }
+        }
+        '\u{e0b0}' => 0xff << row.abs_diff(7).min(row.abs_diff(8)),
+        '\u{e0b2}' => glyph_row('\u{e0b0}', row).reverse_bits(),
+        '\u{2800}'..='\u{28ff}' => {
+            let dots = (character as u32 - 0x2800) as u8;
+            if row % 4 >= 2 {
+                return 0;
+            }
+            let pair = [(0, 3), (1, 4), (2, 5), (6, 7)][row / 4];
+            u8::from((dots & (1 << pair.0)) != 0) * 0x60
+                | u8::from((dots & (1 << pair.1)) != 0) * 0x06
+        }
+        _ => glyph(REPLACEMENT).data[row],
+    }
+}
+
 const BLANK: [u8; FONT_HEIGHT] = [0; FONT_HEIGHT];
 
 /// Printable ASCII glyph rows, index `character - 0x20`.
