@@ -6,6 +6,7 @@
 #include <sys/lock.h>
 #include <sys/proc.h>
 #include <sys/smp.h>
+#include "kernel_stack.h"
 
 cpu_core_t cpu_core[MAXCPU];
 solaris_cpu_t solaris_cpu[MAXCPU];
@@ -206,6 +207,16 @@ raven_dtrace_process_unwatch(void)
 		kernel_api->process_unwatch();
 		watching_processes = false;
 	}
+}
+
+size_t
+raven_dtrace_kernel_stack(uintptr_t frame, size_t skip, uintptr_t *pcs, size_t capacity)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, kernel_stack) +
+	    sizeof(kernel_api->kernel_stack) || kernel_api->kernel_stack == NULL)
+		return 0;
+	return kernel_api->kernel_stack(frame, skip, pcs, capacity);
 }
 
 uintptr_t

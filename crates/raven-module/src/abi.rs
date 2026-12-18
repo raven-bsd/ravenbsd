@@ -209,6 +209,9 @@ pub struct ModuleApiV1 {
     pub process_watch: extern "C" fn(change: ModuleProcessChangeFn) -> c_int,
     /// Stop new process notifications and wait for entered callbacks.
     pub process_unwatch: extern "C" fn(),
+    /// Walk or count up to `capacity` kernel frames from a validated starting frame.
+    pub kernel_stack:
+        unsafe extern "C" fn(frame: usize, skip: usize, pcs: *mut usize, capacity: usize) -> usize,
 }
 
 /// A process token borrowed from the caller and its numeric identifier.

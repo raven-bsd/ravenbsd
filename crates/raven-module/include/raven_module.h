@@ -205,6 +205,9 @@ struct raven_module_api_v1 {
 	 * on exec or exit. Watchers must clear helpers before unwatching. */
 	int (*process_watch)(void (*change)(const void *process, const void *child));
 	void (*process_unwatch)(void);
+	/* Walk the current kernel stack from a frame address. A NULL output only
+	 * counts frames. The returned count is bounded by the supplied capacity. */
+	size_t (*kernel_stack)(uintptr_t frame, size_t skip, uintptr_t *pcs, size_t capacity);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

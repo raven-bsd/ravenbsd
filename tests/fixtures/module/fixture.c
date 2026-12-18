@@ -58,6 +58,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include <sys/random.h>
 #include <sys/smp.h>
 #include "engine_lifecycle.h"
+#include "kernel_stack.h"
 #include "preload.h"
 #include <sys/modctl.h>
 #include <sys/systm.h>
@@ -240,6 +241,22 @@ check_dif_registers(void)
 #endif
 	ok = ok && raven_dtrace_dif_register(true, out_of_range) == 0 &&
 	    cpu->cpuc_dtrace_flags == CPU_DTRACE_ILLOP;
+	raven_dtrace_cpu_fini();
+	return ok;
+}
+
+static int
+check_dif_kernel_stack(void)
+{
+	if (raven_dtrace_cpu_init(kernel) != 0)
+		return 0;
+	uintptr_t pcs[3] = {UINTPTR_MAX, UINTPTR_MAX, UINTPTR_MAX};
+	dtrace_getpcstack(pcs, 2, 0, NULL);
+	int ok = pcs[0] != 0 && pcs[1] != 0 && pcs[0] != pcs[1] &&
+	    pcs[2] == UINTPTR_MAX && dtrace_getstackdepth(0) >= 2 &&
+	    dtrace_caller(0) == UINTPTR_MAX;
+	dtrace_getpcstack(pcs, 2, INT32_MAX, NULL);
+	ok = ok && pcs[0] == 0 && pcs[1] == 0 && pcs[2] == UINTPTR_MAX;
 	raven_dtrace_cpu_fini();
 	return ok;
 }
@@ -924,6 +941,8 @@ raven_module_fini(void)
 		return error;
 	if (!check_dif_registers())
 		return 33;
+	if (!check_dif_kernel_stack())
+		return 37;
 	if (!check_dif_vtime())
 		return 34;
 	if (!check_dif_process_context())

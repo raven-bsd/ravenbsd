@@ -18,6 +18,7 @@ dtrace=addons/dtrace
 engine=$dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/common/dtrace
 sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
 "${CC:-clang}" --target="$arch-unknown-none" "$cpu_flag" -O2 -ffreestanding -fPIE \
+    -fno-omit-frame-pointer -fno-optimize-sibling-calls \
     -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
     -I"$dtrace/compat/kernel" -I"$engine" -I"$dtrace/freebsd/sys/cddl/compat/opensolaris" \
     -I"$dtrace/freebsd/sys" -I"$dtrace/freebsd/sys/cddl/contrib/opensolaris/common/util" \
@@ -37,7 +38,7 @@ sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
     "$out/usercopy.o" "$out/cpuvar.o" "$out/kmem.o" "$out/kmem-test.o" "$out/modctl.o" \
      "$out/cred.o" "$out/callout.o" "$out/diagnostic.o" "$out/printf.o" "$out/taskq.o" \
      "$out/eventhandler.o" "$out/preload.o" "$out/random.o" "$out/unr.o" \
-     "$out/registers.o" "$out/engine_lifecycle.o"
+      "$out/registers.o" "$out/engine_lifecycle.o" "$out/kernel_stack.o"
 
 # RFC 8032 test vector 1. This public seed has no production authority.
 python3 - "$out" <<'PY'

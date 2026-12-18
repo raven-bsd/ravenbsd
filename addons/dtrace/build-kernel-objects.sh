@@ -34,6 +34,7 @@ compile() {
     unit=$1
     shift
     "${CC:-clang}" --target="$target" -std=c11 -O2 -ffreestanding -fPIE \
+        -fno-omit-frame-pointer -fno-optimize-sibling-calls \
         -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
         -Werror=atomic-alignment -Werror=implicit-function-declaration \
         -I"$compat" -I"$module" -I"$opensolaris" \
@@ -44,7 +45,7 @@ for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cde
     "$compat/usercopy.c" "$compat/cpuvar.c" "$compat/kmem.c" "$compat/modctl.c" \
     "$compat/cred.c" "$compat/callout.c" "$compat/diagnostic.c" "$compat/taskq.c" \
     "$compat/eventhandler.c" "$compat/preload.c" "$compat/random.c" "$compat/unr.c" \
-    "$compat/engine_lifecycle.c"; do
+    "$compat/engine_lifecycle.c" "$compat/kernel_stack.c"; do
     compile "$unit" "$@" -idirafter "$libc"
 done
 compile "$compat/registers.c" "$@" -I"$driver/$regisa" -idirafter "$libc"

@@ -9,7 +9,7 @@
 extern crate alloc;
 
 mod arch;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", feature = "boot-modules"))]
 mod backtrace;
 mod boot;
 mod cmdline;
