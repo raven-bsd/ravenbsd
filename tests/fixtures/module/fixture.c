@@ -24,6 +24,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
     "DTrace GO and STOP ioctl CPU payloads");
 
 #include "../../../crates/raven-module/include/raven_module.h"
+#include "clock.h"
 #include "dtrace_xoroshiro128_plus.h"
 #include <bits/errno.h>
 #include <sys/_mutex.h>
@@ -91,11 +92,19 @@ static unsigned unload_attempts;
 static unsigned debugger_messages;
 static unsigned engine_starts;
 static unsigned engine_stops;
+static const struct raven_module_api_v1 *engine_fixture_api;
 
 static int
 fixture_engine_start(void)
 {
 	if (hz == 0 || mp_ncpus != 4 || MUTEX_HELD(&cpu_lock))
+		return EINVAL;
+	uint64_t before = engine_fixture_api->monotonic_ns();
+	uint64_t monotonic = dtrace_gethrtime();
+	uint64_t realtime = dtrace_gethrestime();
+	if (monotonic < before || monotonic > engine_fixture_api->monotonic_ns() ||
+	    realtime < UINT64_C(1735787045000000000) ||
+	    realtime >= UINT64_C(1735787105000000000))
 		return EINVAL;
 	void *object = kmem_alloc(16, KM_SLEEP);
 	kmem_free(object, 16);
@@ -113,6 +122,7 @@ fixture_engine_stop(void)
 static int
 check_engine_lifecycle(const struct raven_module_api_v1 *api)
 {
+	engine_fixture_api = api;
 	return raven_dtrace_activate(api, fixture_engine_start) == EAGAIN &&
 	    raven_dtrace_deactivate(fixture_engine_stop) == ENXIO &&
 	    raven_dtrace_activate(api, fixture_engine_start) == 0 &&
