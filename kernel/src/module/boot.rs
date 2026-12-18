@@ -19,6 +19,7 @@ use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_usercopy::UserSlice;
 use sha2::{Digest, Sha256};
 
+use super::cpu;
 use super::{HHDM_BASE, MODULE_BASE, PAGE};
 use crate::boot::BootData;
 use crate::cmdline::CmdLine;
@@ -40,6 +41,13 @@ static API: ModuleApiV1 = ModuleApiV1 {
     realtime_ns,
     copy_from_user,
     copy_to_user,
+    cpu_capacity: crate::sched::MAX_CPUS as u32,
+    current_cpu: cpu::current_cpu,
+    mutex_init: cpu::mutex_init,
+    mutex_destroy: cpu::mutex_destroy,
+    mutex_enter: cpu::mutex_enter,
+    mutex_exit: cpu::mutex_exit,
+    mutex_owned: cpu::mutex_owned,
 };
 
 unsafe extern "C" {

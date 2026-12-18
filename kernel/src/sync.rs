@@ -576,6 +576,28 @@ impl<T> Mutex<T> {
     }
 }
 
+#[cfg(feature = "boot-modules")]
+impl Mutex<()> {
+    pub(crate) fn owner(&self) -> Option<ThreadId> {
+        let id = self.object.load(Ordering::Acquire);
+        TURNSTILES.lock().as_ref()?.graph.owner(id)
+    }
+
+    pub(crate) fn owned_by_current_thread(&self) -> bool {
+        self.owner().is_some_and(|owner| {
+            crate::sched::with_current_thread(|thread| thread.tid == owner).unwrap_or(false)
+        })
+    }
+
+    pub(crate) fn unlock_for_module(&self) {
+        assert!(
+            self.owned_by_current_thread(),
+            "module mutex unlock by nonowner"
+        );
+        self.unlock();
+    }
+}
+
 /// The guard returned by [`Mutex::lock`].
 #[allow(dead_code)] // L3 primitive; consumers (L5 lockstat, L6 IPC donation) arrive later.
 pub struct MutexGuard<'a, T> {

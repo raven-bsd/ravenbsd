@@ -9708,6 +9708,17 @@ modified = true
 notes = "Matching CTF API used by the engine and libdtrace. Only a SPDX annotation was added."
 
 [[import]]
+path = "addons/dtrace/freebsd/sys/cddl/compat/opensolaris/sys/cpuvar_defs.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/compat/opensolaris/sys/cpuvar_defs.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Matching DTrace per-CPU fault flag definitions. Only a SPDX annotation was added; the original notices and the add-on's CDDL license are retained."
+
+[[import]]
 path = "addons/dtrace/freebsd/sys/cddl/dev/dtrace"
 upstream = "freebsd"
 upstream_path = "sys/cddl/dev/dtrace/{aarch64,amd64,x86,dtrace_anon.c,dtrace_cddl.h,dtrace_ioctl.c,dtrace_load.c,dtrace_modevent.c,dtrace_sysctl.c,dtrace_unload.c,dtrace_vtime.c}"

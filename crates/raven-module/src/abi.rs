@@ -29,6 +29,20 @@ pub struct ModuleApiV1 {
     /// Copy from a valid readable kernel buffer into the active user address space.
     pub copy_to_user:
         unsafe extern "C" fn(kernel: *const c_void, user: *mut c_void, size: usize) -> c_int,
+    /// Maximum number of slots in the kernel's per-CPU tables.
+    pub cpu_capacity: u32,
+    /// Slot of the CPU executing the call.
+    pub current_cpu: extern "C" fn() -> u32,
+    /// Initialize suitably aligned opaque mutex storage.
+    pub mutex_init: unsafe extern "C" fn(mutex: *mut c_void),
+    /// Destroy an idle mutex after all users have quiesced.
+    pub mutex_destroy: unsafe extern "C" fn(mutex: *mut c_void),
+    /// Acquire a nonrecursive mutex in thread context.
+    pub mutex_enter: unsafe extern "C" fn(mutex: *mut c_void),
+    /// Release a mutex owned by the current thread.
+    pub mutex_exit: unsafe extern "C" fn(mutex: *mut c_void),
+    /// Test whether the current thread owns a mutex.
+    pub mutex_owned: unsafe extern "C" fn(mutex: *const c_void) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

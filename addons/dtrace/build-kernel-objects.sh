@@ -19,6 +19,7 @@ esac
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 compat=$here/compat/kernel
 donor=$here/freebsd/sys
+opensolaris=$donor/cddl/compat/opensolaris
 uts=$donor/cddl/contrib/opensolaris/uts
 engine=$uts/common/dtrace
 driver=$donor/cddl/dev/dtrace
@@ -31,13 +32,14 @@ compile() {
     shift
     "${CC:-clang}" --target="$target" -std=c11 -O2 -ffreestanding -fPIE \
         -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
-        -Werror=atomic-alignment -Werror=implicit-function-declaration -I"$compat" \
+        -Werror=atomic-alignment -Werror=implicit-function-declaration \
+        -I"$compat" -I"$module" -I"$opensolaris" \
         "$@" -c "$unit" -o "$out/$(basename "$unit" .c).o"
 }
 
 for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c" \
-    "$compat/usercopy.c"; do
-    compile "$unit" "$@" -I"$module" -idirafter "$libc"
+    "$compat/usercopy.c" "$compat/cpuvar.c"; do
+    compile "$unit" "$@" -idirafter "$libc"
 done
 
 if [ -n "$sysroot" ]; then

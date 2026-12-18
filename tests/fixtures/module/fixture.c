@@ -5,6 +5,7 @@
 #include "atomic.h"
 #include "dtrace_xoroshiro128_plus.h"
 #include <bits/errno.h>
+#include <sys/cpuvar.h>
 #include <sys/systm.h>
 
 static volatile uint64_t initialized = 0x726176656e;
@@ -103,6 +104,66 @@ check_dtrace_usercopy(void)
 	return 0;
 }
 
+static uint32_t
+last_cpu_slot(void)
+{
+	return MAXCPU - 1;
+}
+
+static int
+check_dtrace_cpu(const struct raven_module_api_v1 *api)
+{
+	struct raven_module_api_v1 test_api = *api;
+	test_api.size = offsetof(struct raven_module_api_v1, current_cpu);
+	if (raven_dtrace_cpu_init(&test_api) != ENOTSUP)
+		return 0;
+	test_api.size = api->size;
+	test_api.cpu_capacity--;
+	if (raven_dtrace_cpu_init(&test_api) != ENOTSUP)
+		return 0;
+	test_api.cpu_capacity = api->cpu_capacity;
+	test_api.current_cpu = last_cpu_slot;
+	if (raven_dtrace_cpu_init(&test_api) != 0)
+		return 0;
+	cpu_core[curcpu].cpuc_dtrace_illval = 42;
+	int selected = cpu_core[MAXCPU - 1].cpuc_dtrace_illval == 42 &&
+	    cpu_core[0].cpuc_dtrace_illval == 0;
+	raven_dtrace_cpu_fini();
+	if (!selected || raven_dtrace_cpu_init(api) != 0)
+		return 0;
+
+	int ok = 0;
+	kmutex_t state_lock;
+	mutex_init(&state_lock, "fixture state", MUTEX_DEFAULT, NULL);
+	if (curcpu != 0 || MUTEX_HELD(&cpu_lock) || MUTEX_HELD(&state_lock) ||
+	    (uintptr_t)cpu_core % 64 != 0 || (uintptr_t)solaris_cpu % 64 != 0 ||
+	    sizeof(cpu_core[0]) % 64 != 0 || sizeof(solaris_cpu[0]) % 64 != 0)
+		goto done;
+
+	mutex_enter(&cpu_lock);
+	mutex_enter(&state_lock);
+	cpu_core[curcpu].cpuc_dtrace_flags = CPU_DTRACE_NOFAULT;
+	cpu_core[curcpu].cpuc_dtrace_illval = 42;
+	solaris_cpu[curcpu].cpu_dtrace_chilled = 19;
+	ok = MUTEX_HELD(&cpu_lock) && MUTEX_HELD(&state_lock) &&
+	    cpu_core[0].cpuc_dtrace_flags == CPU_DTRACE_NOFAULT &&
+	    cpu_core[0].cpuc_dtrace_illval == 42 &&
+	    solaris_cpu[0].cpu_dtrace_chilled == 19 &&
+	    solaris_cpu[MAXCPU - 1].cpuid == MAXCPU - 1 &&
+	    cpu_core[MAXCPU - 1].cpuc_dtrace_illval == 0 &&
+	    cpu_core[1].cpuc_dtrace_flags == 0 &&
+	    cpu_core[1].cpuc_dtrace_illval == 0 &&
+	    solaris_cpu[1].cpu_dtrace_chilled == 0;
+	mutex_exit(&state_lock);
+	ok = ok && MUTEX_HELD(&cpu_lock) && !MUTEX_HELD(&state_lock);
+	mutex_exit(&cpu_lock);
+	ok = ok && !MUTEX_HELD(&cpu_lock);
+done:
+	mutex_destroy(&state_lock);
+	raven_dtrace_cpu_fini();
+	return ok;
+}
+
 int32_t
 raven_module_init(const struct raven_module_api_v1 *api)
 {
@@ -142,6 +203,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 11;
 	if (!check_dtrace_cdev())
 		return 13;
+	if (!check_dtrace_cpu(api))
+		return 15;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

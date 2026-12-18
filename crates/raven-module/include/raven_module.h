@@ -9,6 +9,12 @@
 
 #define RAVEN_MODULE_ABI_V1 1
 
+/* Opaque storage for a kernel mutex, initialized by mutex_init. Its address
+ * must stay stable until mutex_destroy, and destroy requires quiescence. */
+struct raven_module_mutex {
+	_Alignas(uint64_t) unsigned char storage[sizeof(uint64_t)];
+};
+
 /* ABI v1 also resolves the usual C memcpy, memmove, memset, and memcmp
  * symbols for freestanding compiler-generated calls. */
 
@@ -29,6 +35,17 @@ struct raven_module_api_v1 {
 	 * Check size before using these appended fields. */
 	int (*copy_from_user)(const void *user, void *kernel, size_t size);
 	int (*copy_to_user)(const void *kernel, void *user, size_t size);
+	/* Maximum CPU slots and the current CPU's slot. The caller must prevent
+	 * migration across any operation that uses a returned slot. */
+	uint32_t cpu_capacity;
+	uint32_t (*current_cpu)(void);
+	/* Nonrecursive blocking mutexes for thread context. These callbacks
+	 * never pin the owner to its current CPU. */
+	void (*mutex_init)(struct raven_module_mutex *);
+	void (*mutex_destroy)(struct raven_module_mutex *);
+	void (*mutex_enter)(struct raven_module_mutex *);
+	void (*mutex_exit)(struct raven_module_mutex *);
+	int (*mutex_owned)(const struct raven_module_mutex *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

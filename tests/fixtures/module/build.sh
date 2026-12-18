@@ -19,7 +19,8 @@ engine=$dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/common/dtrace
 sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
 "${CC:-clang}" --target="$arch-unknown-none" "$cpu_flag" -O2 -ffreestanding -fPIE \
     -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
-    -I"$dtrace/compat/kernel" -I"$engine" -idirafter libc/ravenlibc/include \
+    -I"$dtrace/compat/kernel" -I"$engine" -I"$dtrace/freebsd/sys/cddl/compat/opensolaris" \
+    -Icrates/raven-module/include -idirafter libc/ravenlibc/include \
     -c tests/fixtures/module/fixture.c \
     -o "$out/fixture-entry.o"
 "${CC:-clang}" --target="$arch-unknown-none" "$cpu_flag" -O2 -ffreestanding -fPIE \
@@ -28,7 +29,7 @@ sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
     -c tests/fixtures/module/cdev.c -o "$out/cdev-test.o"
 "${LD_LLD:-ld.lld}" -r -o "$out/fixture.o" "$out/fixture-entry.o" \
     "$out/dtrace_xoroshiro128_plus.o" "$out/atomic.o" "$out/cdev.o" "$out/cdev-test.o" \
-    "$out/usercopy.o"
+    "$out/usercopy.o" "$out/cpuvar.o"
 
 # RFC 8032 test vector 1. This public seed has no production authority.
 python3 - "$out" <<'PY'
