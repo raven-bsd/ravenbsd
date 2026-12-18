@@ -2007,6 +2007,26 @@ pub fn processes() -> alloc::vec::Vec<Arc<Process>> {
         .collect()
 }
 
+/// Copy a bounded page of live registry IDs in ascending order.
+pub fn list_pids_after(after: u32, out: &mut [u32]) -> usize {
+    use core::ops::Bound::{Excluded, Unbounded};
+
+    let registry = PID_REGISTRY.lock();
+    let ids = registry
+        .range((Excluded(u64::from(after)), Unbounded))
+        .filter(|(_, weak)| weak.strong_count() != 0)
+        .map_while(|(&pid, _)| u32::try_from(pid).ok());
+    out.iter_mut()
+        .zip(ids)
+        .map(|(slot, pid)| *slot = pid)
+        .count()
+}
+
+/// Most recently allocated PID, for the procfs load average record.
+pub fn last_allocated_pid() -> u64 {
+    NEXT_ID.load(Ordering::Relaxed).saturating_sub(1)
+}
+
 /// Non-blocking [`processes`] for the metrics-thread census.
 pub fn processes_try() -> Option<alloc::vec::Vec<Arc<Process>>> {
     let registry = PID_REGISTRY.try_lock()?;

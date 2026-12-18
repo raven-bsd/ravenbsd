@@ -75,6 +75,18 @@ static ALL_THREADS: Mutex<Vec<alloc::sync::Weak<Thread>>> = Mutex::new(Vec::new(
 /// Prune dead weak entries once the registry reaches this length.
 const ALL_THREADS_PRUNE: usize = 256;
 
+/// Whether at least one of the process's threads is running or ready.
+pub(crate) fn process_runnable(pid: u64) -> bool {
+    ALL_THREADS
+        .lock()
+        .iter()
+        .filter_map(|weak| weak.upgrade())
+        .any(|thread| {
+            thread.process.id == pid
+                && matches!(thread.state(), ThreadState::Ready | ThreadState::Running)
+        })
+}
+
 fn remember_thread(thread: &Arc<Thread>) {
     let mut registry = ALL_THREADS.lock();
     // A Weak keeps the ArcInner allocation alive after the value is dropped. The diagnostic

@@ -17,9 +17,10 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
+use raven_abi::observe::{CpuStats, ProcessStats, SystemStats};
 use raven_abi::types::Handle;
 use raven_proto_fs::{Call, CallRequest, CallResponse, OpenFlags, S_IFDIR, S_IFREG, Stat};
-use raven_proto_procfs::{self as model, Kind, MAX_PID, PidInfo, Request};
+use raven_proto_procfs::{self as model, Kind, PidInfo, Request, SystemFile};
 
 /// The kernel facts one procfs server needs.
 pub trait Kernel {
@@ -34,6 +35,14 @@ pub trait Kernel {
     /// # Errors
     /// `ESRCH` when no live process has that pid.
     fn pid_info(&self, pid: u32) -> Result<PidInfo, Errno>;
+    /// Enumerate process IDs in ascending order.
+    fn pids(&self) -> Result<Vec<u32>, Errno>;
+    /// Resource counters, or `ENOSYS` for an identity-only process source.
+    fn process_stats(&self, pid: u32) -> Result<ProcessStats, Errno>;
+    /// Global memory and clock counters.
+    fn system_stats(&self) -> Result<SystemStats, Errno>;
+    /// Timer-sampled CPU usage.
+    fn cpu_stats(&self) -> Result<Vec<CpuStats>, Errno>;
 }
 
 /// One open `/proc` object.
@@ -51,6 +60,8 @@ struct OpenFile {
 enum Node {
     /// The `/proc` directory.
     Root,
+    /// System-wide metrics.
+    System(SystemFile),
     /// `/proc/<pid>`.
     Dir(u32),
     /// `/proc/<pid>/stat` or `/proc/<pid>/status`.
@@ -253,6 +264,7 @@ impl<K: Kernel> ProcFs<K> {
         };
         let node = match parsed {
             Request::Root => Node::Root,
+            Request::System(kind) => Node::System(kind),
             Request::PidDir(pid) => Node::Dir(pid),
             Request::PidFile(pid, kind) => Node::File(pid, kind),
             Request::SelfDir => Node::Dir(self.kernel.request_pid(request)?),
@@ -263,7 +275,7 @@ impl<K: Kernel> ProcFs<K> {
 
     fn require(&self, node: Node) -> Result<(), Errno> {
         match node {
-            Node::Root => Ok(()),
+            Node::Root | Node::System(_) => Ok(()),
             Node::Dir(pid) | Node::File(pid, _) => self.pid(pid).map(|_| ()),
         }
     }
@@ -286,6 +298,12 @@ impl<K: Kernel> ProcFs<K> {
                 nlink: 2,
                 ..Stat::default()
             }),
+            Node::System(kind) => Ok(Stat {
+                ino: kind.inode(),
+                mode: S_IFREG | 0o444,
+                nlink: 1,
+                ..Stat::default()
+            }),
             Node::Dir(pid) => {
                 let info = self.pid(pid)?;
                 Ok(Stat {
@@ -299,10 +317,7 @@ impl<K: Kernel> ProcFs<K> {
             }
             Node::File(pid, kind) => {
                 let info = self.pid(pid)?;
-                let size = match kind {
-                    Kind::Stat => info.stat_text().len(),
-                    Kind::Status => info.status_text().len(),
-                };
+                let size = self.pid_text(info, kind)?.len();
                 Ok(Stat {
                     ino: u64::from(pid) * 2 + file_ino(kind),
                     size: size as u64,
@@ -318,21 +333,32 @@ impl<K: Kernel> ProcFs<K> {
 
     fn render(&self, node: Node) -> Result<Vec<u8>, Errno> {
         match node {
-            Node::Root => {
-                let mut pids = Vec::new();
-                for pid in 1..=MAX_PID {
-                    if self.kernel.pid_info(pid).is_ok() {
-                        pids.push(pid);
-                    }
-                }
-                Ok(model::root_directory(&pids))
+            Node::Root => Ok(model::root_directory(&self.kernel.pids()?)),
+            Node::System(kind) => {
+                let stats = self.kernel.system_stats()?;
+                Ok(match kind {
+                    SystemFile::MemInfo => model::meminfo_text(&stats),
+                    SystemFile::Stat => model::cpu_stat_text(&self.kernel.cpu_stats()?, &stats),
+                    SystemFile::Uptime => model::uptime_text(&self.kernel.cpu_stats()?, &stats),
+                    SystemFile::LoadAvg => model::loadavg_text(&stats),
+                })
             }
             Node::Dir(pid) => {
                 let _ = self.pid(pid)?;
                 Ok(model::pid_directory(u64::from(pid)))
             }
-            Node::File(pid, Kind::Stat) => Ok(self.pid(pid)?.stat_text()),
-            Node::File(pid, Kind::Status) => Ok(self.pid(pid)?.status_text()),
+            Node::File(pid, kind) => self.pid_text(self.pid(pid)?, kind),
+        }
+    }
+
+    fn pid_text(&self, info: PidInfo, kind: Kind) -> Result<Vec<u8>, Errno> {
+        match (kind, self.kernel.process_stats(info.pid)) {
+            (Kind::Stat, Ok(stats)) => Ok(info.stat_with_usage(&stats)),
+            (Kind::Status, Ok(stats)) => Ok(info.status_with_usage(&stats)),
+            (Kind::Stat, Err(Errno::ENOSYS)) => Ok(info.stat_text()),
+            (Kind::Status, Err(Errno::ENOSYS)) => Ok(info.status_text()),
+            (_, Err(Errno::ESRCH)) => Err(Errno::ENOENT),
+            (_, Err(error)) => Err(error),
         }
     }
 }

@@ -3343,6 +3343,7 @@ dependencies = [
 name = "raven-proto-procfs"
 version = "0.1.0"
 dependencies = [
+ "raven-abi",
  "raven-proto-fs",
 ]
 
@@ -3377,6 +3378,7 @@ name = "raven-ps"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-libc-time",
  "raven-output",
  "raven-proto-fs",
  "raven-rt",

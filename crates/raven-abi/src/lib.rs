@@ -14,6 +14,7 @@
 pub mod errno;
 pub mod fb;
 pub mod layout;
+pub mod observe;
 pub mod signal;
 pub mod syscall;
 pub mod sysinfo;

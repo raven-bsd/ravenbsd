@@ -6,6 +6,7 @@
 # pivot; the UFS payload ships this file so `mount` and `df` report UFS on `/`.
 
 / ufs:
+/proc proc:
 /tmp tmpfs:
 /dev/null null:
 /dev/zero zero:

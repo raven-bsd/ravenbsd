@@ -122,7 +122,7 @@ fn machine_for(arch: Arch) -> Machine {
 /// The kernel exec path and `raven-spawn` both plan with `LoadMode::Copy`: a valid image may
 /// end a file-backed segment in a partial page, which the loader copies and zero-fills. The
 /// planner must match that contract, not the stricter `Strict` mode.
-fn verify_load_plan(path: &Path, arch: Arch) -> Result<()> {
+pub(crate) fn verify_load_plan(path: &Path, arch: Arch) -> Result<()> {
     // Mirrors raven-abi's user end; spawn parses at `0..USER_END`.
     const USER_END: u64 = 0x0000_7FFF_FFFF_F000;
     const PAGE: u64 = 4096;

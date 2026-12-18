@@ -326,7 +326,7 @@ fn spurious_isr_address() -> u64 {
 extern "C" fn timer_interrupt(frame: &mut TrapFrame) {
     let from_user = frame.cs & 3 == 3;
     time::on_tick();
-    crate::sched::tick();
+    crate::sched::tick(Some(from_user));
     if from_user {
         // The accounting above and the timer locks are released; this is the user-return
         // boundary where a pending signal may safely be built from the interrupted frame.

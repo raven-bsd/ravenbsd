@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+mod model;
+mod ui;
+
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use std::{
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
+use ui::{Sort, View, render};
+
+#[cfg(test)]
+use model::{Cpu, Process, Snapshot};
+
+#[cfg(test)]
+#[path = "monitor_ut.rs"]
+mod tests;
+
+fn main() -> io::Result<()> {
+    let mut ascii = cfg!(target_os = "ravenbsd");
+    let mut once = false;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--ascii" => ascii = true,
+            "--unicode" => ascii = false,
+            "--once" => once = true,
+            "-h" | "--help" => {
+                println!("Usage: rtop [--ascii | --unicode] [--once]");
+                return Ok(());
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected --ascii, --unicode or --once",
+                ));
+            }
+        }
+    }
+    let mut view = View::new(ascii);
+    if once {
+        let snapshot = model::snapshot(Path::new("/proc"))?;
+        let count = snapshot.processes.len();
+        let cores = snapshot.cpus.len().saturating_sub(1);
+        println!("rtop: {count} processes, {cores} CPUs");
+        return Ok(());
+    }
+    let mut terminal = ratatui::try_init()?;
+    let result = (|| {
+        let interval = Duration::from_secs(1);
+        let mut refreshed = Instant::now();
+        view.apply(model::snapshot(Path::new("/proc"))?, Duration::ZERO);
+        loop {
+            terminal.draw(|frame| render(frame, &view))?;
+            if event::poll(interval.saturating_sub(refreshed.elapsed()))?
+                && let Event::Key(key) = event::read()?
+                && key.kind == KeyEventKind::Press
+            {
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                    return Ok(());
+                }
+                if view.filtering {
+                    match key.code {
+                        KeyCode::Esc => {
+                            view.filter.clear();
+                            view.filtering = false;
+                        }
+                        KeyCode::Enter => view.filtering = false,
+                        KeyCode::Backspace => {
+                            view.filter.pop();
+                        }
+                        KeyCode::Char(ch) if view.filter.len() < 128 => view.filter.push(ch),
+                        _ => {}
+                    }
+                    view.select_delta(0);
+                } else {
+                    match key.code {
+                        KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                        KeyCode::Char('/') => view.filtering = true,
+                        KeyCode::Char('c') => view.sort = Sort::Cpu,
+                        KeyCode::Char('m') => view.sort = Sort::Memory,
+                        KeyCode::Char('p') => view.sort = Sort::Pid,
+                        KeyCode::Char('n') => view.sort = Sort::Name,
+                        KeyCode::Enter => view.detail = !view.detail,
+                        KeyCode::Down => view.select_delta(1),
+                        KeyCode::Up => view.select_delta(-1),
+                        _ => {}
+                    }
+                }
+            }
+            if refreshed.elapsed() >= interval {
+                let snapshot = model::snapshot(Path::new("/proc"))?;
+                let now = Instant::now();
+                view.apply(snapshot, now.duration_since(refreshed));
+                refreshed = now;
+            }
+        }
+    })();
+    ratatui::restore();
+    result
+}

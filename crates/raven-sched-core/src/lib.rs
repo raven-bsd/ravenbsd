@@ -13,6 +13,8 @@
 
 extern crate alloc;
 
+pub mod load;
+
 use alloc::vec::Vec;
 
 /// Number of priority levels (0 highest, 31 lowest).

@@ -13,10 +13,52 @@ fn empty_args_lists_processes() {
 
 #[test]
 fn bsd_and_sysv_aux_forms_select_processes() {
-    assert_eq!(parse_args(["aux"].into_iter()), Ok(Action::Process));
-    assert_eq!(parse_args(["-aux"].into_iter()), Ok(Action::Process));
+    for form in ["aux", "uax", "-aux", "-uax"] {
+        assert_eq!(parse_args([form].into_iter()), Ok(Action::Aux));
+    }
     assert_eq!(parse_args(["-ef"].into_iter()), Ok(Action::Process));
     assert_eq!(parse_args(["--processes"].into_iter()), Ok(Action::Process));
+}
+
+#[test]
+fn aux_columns_use_lifetime_cpu_and_resident_memory() {
+    let mut out = String::new();
+    format_aux_header(&mut out).unwrap();
+    format_aux_row(
+        &AuxRow {
+            user: "root",
+            pid: 42,
+            uptime_ns: 201_000_000_000,
+            start_ns: 1_000_000_000,
+            cpu_ns: 125_500_000_000,
+            resident_bytes: 32 * 1024,
+            virtual_bytes: 96 * 1024,
+            total_memory_bytes: 256 * 1024,
+            tty: "pts/0",
+            state: "Ssl+",
+            start: "12:04",
+            command: "/bin/worker --foreground",
+        },
+        &mut out,
+    )
+    .unwrap();
+    let fields: Vec<Vec<_>> = out
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(
+        fields[0],
+        [
+            "USER", "PID", "%CPU", "%MEM", "VSZ", "RSS", "TTY", "STAT", "START", "TIME", "COMMAND"
+        ]
+    );
+    assert_eq!(
+        fields[1][..10],
+        [
+            "root", "42", "62.7", "12.5", "96", "32", "pts/0", "Ssl+", "12:04", "2:05"
+        ]
+    );
+    assert_eq!(fields[1][10..], ["/bin/worker", "--foreground"]);
 }
 
 #[test]

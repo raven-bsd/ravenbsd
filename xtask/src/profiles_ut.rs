@@ -161,6 +161,47 @@ fn program_overrides_reject_missing_or_file_targets() {
 }
 
 #[test]
+fn standard_ufs_images_install_the_optional_rtop_addon() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for (name, arch) in [
+        ("0.1.0-ufs", crate::build::Arch::X86_64),
+        ("pi4-rootfs", crate::build::Arch::Aarch64),
+    ] {
+        let profile = Profile::load_relaxed(root, name).unwrap();
+        let executable = profile
+            .initfs
+            .files
+            .iter()
+            .find(|file| file.path == "/bin/rtop")
+            .unwrap();
+        assert!(executable.generated);
+        assert_eq!(executable.mode, 0o755);
+        assert_eq!(
+            crate::initfs::source_path(root, arch, &executable.src),
+            root.join("build").join(arch.as_str()).join("rtop")
+        );
+    }
+    let pi = Profile::load_relaxed(root, "pi4-rootfs").unwrap();
+    assert!(
+        pi.initfs
+            .programs
+            .iter()
+            .any(|program| program.package == "procfsd")
+    );
+    assert!(
+        include_str!("../../profiles/pi4-rootfs.d/initfs-mounts")
+            .lines()
+            .any(|line| line == "/proc proc:")
+    );
+    assert!(
+        include_str!("../../profiles/pi4-rootfs.d/rootfs-mounts")
+            .lines()
+            .any(|line| line == "/proc proc:")
+    );
+    assert!(include_str!("../../profiles/pi4-rootfs.d/vfsd.manifest").contains("\"scheme:proc\""));
+}
+
+#[test]
 fn ufs_profile_enables_verified_fetch_tools_and_ca_bundle() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let profile = Profile::load_relaxed(root, "0.1.0-ufs").unwrap();

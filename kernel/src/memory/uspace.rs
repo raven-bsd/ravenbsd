@@ -2634,7 +2634,15 @@ impl UserAddressSpace {
         }
     }
 
-    /// Count the present user pages in this address space (K449 test-only metric).
+    /// Total user virtual size, excluding the kernel-owned capture window.
+    pub fn virtual_bytes(&self) -> u64 {
+        self.vmas
+            .iter()
+            .filter(|vma| !overlaps_capture_window(vma.start(), vma.len()))
+            .fold(0u64, |total, vma| total.saturating_add(vma.len()))
+    }
+
+    /// Count the present user pages in this address space.
     ///
     /// Walks every VMA and counts translated 4 KiB leaves, including initfs and memory-object
     /// pages. The kernel-owned capture window is skipped. This is diagnostic and changes no

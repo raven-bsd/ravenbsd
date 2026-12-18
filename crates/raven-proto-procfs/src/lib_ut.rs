@@ -53,8 +53,8 @@ fn rejects_everything_outside_the_surface() {
         "a non-canonical pid is not a pid directory"
     );
     assert_eq!(parse("/-1"), None);
-    assert_eq!(parse("/loadavg"), None, "no kernel load average counter");
-    assert_eq!(parse("/uptime"), None, "no boot-relative uptime counter");
+    assert_eq!(parse("/loadavg/extra"), None);
+    assert_eq!(parse("/uptime/extra"), None);
     assert_eq!(parse("/1/stat/extra"), None);
     assert_eq!(parse("/1/unknown"), None);
     assert_eq!(parse("/self/1"), None);
@@ -139,7 +139,18 @@ fn root_directory_starts_with_self_then_live_pids() {
     let names: Vec<Vec<u8>> = DirEntryIter::new(&packed)
         .map(|entry| entry.expect("valid entry").name.to_vec())
         .collect();
-    assert_eq!(names, vec![b"self".to_vec(), b"1".to_vec(), b"42".to_vec()]);
+    assert_eq!(
+        names,
+        vec![
+            b"self".to_vec(),
+            b"meminfo".to_vec(),
+            b"stat".to_vec(),
+            b"uptime".to_vec(),
+            b"loadavg".to_vec(),
+            b"1".to_vec(),
+            b"42".to_vec()
+        ]
+    );
 }
 
 #[test]

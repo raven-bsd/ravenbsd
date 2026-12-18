@@ -20,6 +20,7 @@ extern crate alloc;
 
 #[cfg(target_os = "none")]
 mod program {
+    use alloc::vec::Vec;
     use procfsd::{Kernel, ProcFs};
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
@@ -70,6 +71,22 @@ mod program {
             };
             Errno::from_ret(raw)?;
             Ok(PidInfo::decode(&words))
+        }
+
+        fn pids(&self) -> Result<Vec<u32>, Errno> {
+            raven_rt::observe::pids()
+        }
+
+        fn process_stats(&self, pid: u32) -> Result<raven_abi::observe::ProcessStats, Errno> {
+            raven_rt::observe::process(pid)
+        }
+
+        fn system_stats(&self) -> Result<raven_abi::observe::SystemStats, Errno> {
+            raven_rt::observe::system()
+        }
+
+        fn cpu_stats(&self) -> Result<Vec<raven_abi::observe::CpuStats>, Errno> {
+            raven_rt::observe::cpus()
         }
     }
 
