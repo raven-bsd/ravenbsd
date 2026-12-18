@@ -13,6 +13,8 @@ mod cpu;
 mod selftest;
 #[cfg(feature = "boot-modules")]
 pub(crate) use boot::{BootModule, prepare};
+#[cfg(feature = "boot-modules")]
+pub(crate) use selftest::run as run_signed_selftest;
 
 use raven_bootinfo::PhysRange;
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};

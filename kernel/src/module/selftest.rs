@@ -6,24 +6,48 @@ use core::mem::MaybeUninit;
 use raven_abi::{errno::Errno, types::prot};
 use raven_module::ModuleFini;
 
-use super::PAGE;
 use super::boot::current_credentials;
+use super::{BootModule, PAGE};
 use crate::memory::{
     aspace::AddressSpace,
     paging,
     uspace::{UserAddressSpace, activate_user_root},
 };
 use crate::process::ProcessIds;
+use crate::{sched, sync::IrqSpinLock, time};
+
+static DEFERRED: IrqSpinLock<Option<(BootModule, ModuleFini)>> = IrqSpinLock::new(None);
+
+pub(super) fn defer(module: BootModule, fini: ModuleFini) {
+    *DEFERRED.lock() = Some((module, fini));
+}
+
+/// Run signed fixture timers on the real worker before inspecting their results.
+pub(crate) fn run() {
+    if DEFERRED.lock().is_none() {
+        return;
+    }
+    sched::spawn_kernel_on(0, "module-selftest", monitor).expect("module selftest monitor");
+    sched::start()
+}
+
+fn monitor() {
+    let deadline = time::now_ns().saturating_add(100_000_000);
+    while !super::callout::idle() {
+        let now = time::now_ns();
+        assert!(
+            now < deadline,
+            "signed module fixture callouts did not drain"
+        );
+        sched::sleep_until(now.saturating_add(1_000_000));
+    }
+    let (module, fini) = DEFERRED.lock().take().expect("signed module fixture");
+    module.finish_selftest(fini);
+    crate::boot::exit_qemu(0x10);
+}
 
 /// Run the signed fixture's fini check against a real user page-table root.
 pub(super) fn finish(fini: ModuleFini) -> i32 {
-    // The fixture arms and replaces a timer, whose first callback rearms it
-    // once. Exercise the worker's dispatch path before boot unmasks the timer.
-    for _ in 0..2 {
-        crate::time::delay_ns(2_000_000);
-        super::callout::run_ready();
-    }
-
     // Keep in sync with tests/fixtures/module/fixture.c.
     const BASE: u64 = 0x400000;
     let mut space = UserAddressSpace::new(AddressSpace::new().expect("module selftest user root"));
@@ -65,8 +89,9 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
         saved
     };
 
-    // SAFETY: only the boot CPU is running. Both roots and the RX module
-    // remain live throughout; restore the boot root before dropping `space`.
+    // SAFETY: the monitor is pinned to the BSP and holds a critical guard.
+    // The fixture only runs on this CPU. Both roots and the RX module remain
+    // live throughout; restore the native kernel root before dropping `space`.
     let result = unsafe {
         activate_user_root(space.root().0, 0);
         let result = fini();

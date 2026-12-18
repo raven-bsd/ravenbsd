@@ -20,6 +20,8 @@ pub fn run(cmdline: &CmdLine) {
         Some("user-return-retirement") => crate::sched::selftest::retirement::run(),
         Some("smp") => crate::sched::smp::selftest::run(),
         Some("cyclic-smp") => crate::time::cyclic_smp_selftest(),
+        #[cfg(feature = "boot-modules")]
+        Some("module-load") => crate::module::run_signed_selftest(),
         _ => {}
     }
 }

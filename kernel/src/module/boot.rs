@@ -351,16 +351,22 @@ impl BootModule {
                 if cmdline.get("selftest") != Some("module-load") {
                     return;
                 }
-                let result = super::selftest::finish(fini);
-                assert_eq!(result, 0, "module selftest fini");
-                self.release(mapped);
-                crate::kprintln!("module: {name} fini ok");
+                super::selftest::defer(self, fini);
             }
             Err(error) => {
                 self.release(mapped);
                 crate::kprintln!("module: refused: {error}");
             }
         }
+    }
+
+    pub(super) fn finish_selftest(self, fini: ModuleFini) {
+        let name = self.verified.name();
+        let _critical = crate::sync::critical();
+        let result = super::selftest::finish(fini);
+        assert_eq!(result, 0, "module selftest fini");
+        self.release(true);
+        crate::kprintln!("module: {name} fini ok");
     }
 
     fn load(&self, mapped: &mut bool) -> Result<ModuleFini, Error> {

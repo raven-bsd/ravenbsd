@@ -93,7 +93,7 @@ const WORK: u64 = 0;
 pub(super) extern "C" fn prepare() -> c_int {
     let mut started = STARTED.lock();
     if !*started {
-        if let Err(error) = sched::spawn_kernel("module-callout", worker) {
+        if let Err(error) = sched::spawn_kernel_on(0, "module-callout", worker) {
             return c_int::from(error.0);
         }
         *started = true;
@@ -155,7 +155,12 @@ pub(super) unsafe extern "C" fn drain(storage: *mut c_void) {
     }
 }
 
-pub(super) fn run_ready() -> bool {
+pub(super) fn idle() -> bool {
+    let queue = QUEUE.lock();
+    queue.first.is_none() && queue.running.is_none()
+}
+
+fn run_ready() -> bool {
     let (node, callback) = {
         let mut queue = QUEUE.lock();
         let Some(mut node) = queue.first else {
