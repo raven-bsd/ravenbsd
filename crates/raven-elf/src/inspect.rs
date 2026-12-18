@@ -162,6 +162,15 @@ pub struct Symbols<'a> {
     strtab: &'a [u8],
 }
 
+/// A checked symbol table whose entries retain their original ELF indices.
+#[derive(Clone, Copy, Debug)]
+pub struct SymbolTable<'a> {
+    class: Class,
+    data: &'a [u8],
+    strtab: &'a [u8],
+    entsize: usize,
+}
+
 impl<'a> Object<'a> {
     /// Parse the file header and section table of a relocatable ELF64 object.
     ///
@@ -384,6 +393,44 @@ impl<'a> Object<'a> {
         string_at(table, offset)
     }
 
+    /// Validate one `.symtab` and its linked string table for indexed lookup.
+    ///
+    /// Relocation indices refer to a particular table, including its initial
+    /// undefined symbol, rather than to the combined [`Self::symbols`] iterator.
+    pub fn symbol_table(&self, index: usize) -> Result<SymbolTable<'a>, ElfError> {
+        let table = self.section(index).ok_or(ElfError::BadSection)?;
+        let data = table.data();
+        let entsize = match self.class {
+            Class::Elf32 => SYM32_SIZE,
+            Class::Elf64 => SYM64_SIZE,
+        };
+        if table.section_type() != SHT_SYMTAB
+            || table.entsize() != entsize as u64
+            || data.is_empty()
+            || !data.len().is_multiple_of(entsize)
+            || data.len() as u64 != table.size()
+        {
+            return Err(ElfError::BadSection);
+        }
+        let strings = self
+            .section(table.link() as usize)
+            .ok_or(ElfError::BadSection)?;
+        let strtab = strings.data();
+        if strings.section_type() != SHT_STRTAB
+            || strtab.len() as u64 != strings.size()
+            || strtab.first() != Some(&0)
+            || strtab.last() != Some(&0)
+        {
+            return Err(ElfError::BadSection);
+        }
+        Ok(SymbolTable {
+            class: self.class,
+            data,
+            strtab,
+            entsize,
+        })
+    }
+
     /// Iterate every symbol in the `.symtab` sections, in table order.
     #[must_use]
     pub fn symbols(&self) -> Symbols<'a> {
@@ -581,15 +628,43 @@ impl<'a> Symbols<'a> {
     }
 
     fn read_symbol(&self, entry: usize) -> Option<Symbol<'a>> {
-        let base = entry.checked_mul(self.entsize)?;
-        match self.object.class {
+        SymbolTable {
+            class: self.object.class,
+            data: self.table_data,
+            strtab: self.strtab,
+            entsize: self.entsize,
+        }
+        .get(entry)
+    }
+}
+
+impl<'a> SymbolTable<'a> {
+    /// The number of entries, including the reserved first entry.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.data.len() / self.entsize
+    }
+
+    /// Whether there are no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Read a symbol by its table-relative ELF index.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<Symbol<'a>> {
+        let base = index.checked_mul(self.entsize)?;
+        let end = base.checked_add(self.entsize)?;
+        let entry = self.data.get(base..end)?;
+        match self.class {
             Class::Elf32 => {
-                let name_offset = read_u32_at(self.table_data, base).ok()?;
-                let value = u64::from(read_u32_at(self.table_data, base + 4).ok()?);
-                let size = u64::from(read_u32_at(self.table_data, base + 8).ok()?);
-                let info = *self.table_data.get(base + 12)?;
-                let other = *self.table_data.get(base + 13)?;
-                let shndx = read_u16_at(self.table_data, base + 14).ok()?;
+                let name_offset = read_u32_at(entry, 0).ok()?;
+                let value = u64::from(read_u32_at(entry, 4).ok()?);
+                let size = u64::from(read_u32_at(entry, 8).ok()?);
+                let info = *entry.get(12)?;
+                let other = *entry.get(13)?;
+                let shndx = read_u16_at(entry, 14).ok()?;
                 Some(Symbol {
                     strtab: self.strtab,
                     name_offset,
@@ -601,12 +676,12 @@ impl<'a> Symbols<'a> {
                 })
             }
             Class::Elf64 => {
-                let name_offset = read_u32_at(self.table_data, base).ok()?;
-                let info = *self.table_data.get(base + 4)?;
-                let other = *self.table_data.get(base + 5)?;
-                let shndx = read_u16_at(self.table_data, base + 6).ok()?;
-                let value = read_u64_at(self.table_data, base + 8).ok()?;
-                let size = read_u64_at(self.table_data, base + 16).ok()?;
+                let name_offset = read_u32_at(entry, 0).ok()?;
+                let info = *entry.get(4)?;
+                let other = *entry.get(5)?;
+                let shndx = read_u16_at(entry, 6).ok()?;
+                let value = read_u64_at(entry, 8).ok()?;
+                let size = read_u64_at(entry, 16).ok()?;
                 Some(Symbol {
                     strtab: self.strtab,
                     name_offset,

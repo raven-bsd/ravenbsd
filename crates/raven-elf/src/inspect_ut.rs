@@ -362,6 +362,50 @@ fn relocatable_requires_a_bounded_section_table_and_valid_name_index() {
     assert!(Object::parse_relocatable(&image, crate::Machine::X86_64).is_ok());
 }
 
+#[test]
+fn indexed_symbol_table_preserves_elf_indices() {
+    let image = elf64();
+    let object = Object::parse_relocatable(&image, crate::Machine::X86_64).unwrap();
+    let symbols = object.symbol_table(3).unwrap();
+    assert_eq!(symbols.len(), 3);
+    assert_eq!(symbols.get(0).unwrap().section_index(), SHN_UNDEF);
+    assert_eq!(symbols.get(1).unwrap().name(), Some("foo"));
+    assert_eq!(symbols.get(1).unwrap().section_index(), 2);
+    assert_eq!(symbols.get(2).unwrap().name(), Some("bar"));
+    assert!(symbols.get(3).is_none());
+    assert!(symbols.get(usize::MAX).is_none());
+
+    let image = elf32();
+    let object = Object::parse(&image).unwrap();
+    assert_eq!(
+        object.symbol_table(3).unwrap().get(1).unwrap().name(),
+        Some("foo")
+    );
+}
+
+#[test]
+fn indexed_symbol_table_rejects_bad_entry_shape_and_linked_string_table() {
+    let mut image = elf64();
+    let symtab = 0x40 + 3 * 64;
+
+    for (field, invalid, valid) in [(56, 23, 24), (32, 71, 72), (24, 0x3ff, 0x280)] {
+        put64(&mut image, symtab + field, invalid);
+        let object = Object::parse(&image).unwrap();
+        assert_eq!(object.symbol_table(3).err(), Some(ElfError::BadSection));
+        put64(&mut image, symtab + field, valid);
+    }
+
+    for index in [0, 2, 5] {
+        put32(&mut image, symtab + 40, index);
+        let object = Object::parse(&image).unwrap();
+        assert_eq!(object.symbol_table(3).err(), Some(ElfError::BadSection));
+    }
+    put32(&mut image, symtab + 40, 4);
+    image[0x300] = b'x';
+    let object = Object::parse(&image).unwrap();
+    assert_eq!(object.symbol_table(3).err(), Some(ElfError::BadSection));
+}
+
 fn object_section(data: &[u8], index: usize) -> Section<'_> {
     Object::parse(data)
         .expect("valid object")
