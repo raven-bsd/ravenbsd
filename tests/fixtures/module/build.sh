@@ -20,6 +20,7 @@ sh "$dtrace/build-kernel-objects.sh" "$arch" "$out"
 "${CC:-clang}" --target="$arch-unknown-none" "$cpu_flag" -O2 -ffreestanding -fPIE \
     -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
     -I"$dtrace/compat/kernel" -I"$engine" -I"$dtrace/freebsd/sys/cddl/compat/opensolaris" \
+    -I"$dtrace/freebsd/sys" -I"$dtrace/freebsd/sys/cddl/contrib/opensolaris/common/util" \
     -Icrates/raven-module/include -idirafter libc/ravenlibc/include \
     -c tests/fixtures/module/fixture.c \
     -o "$out/fixture-entry.o"

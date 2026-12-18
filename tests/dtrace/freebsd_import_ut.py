@@ -27,9 +27,12 @@ KERNEL_BLOBS = {
 
 KERNEL_GLUE_BLOBS = {
     "stand/libsa/printf.c": ("053b54d31effca73e824da43ed3748454ebe80ad", "BSD-3-Clause"),
+    "sys/sys/ctype.h": ("2e5827cc02f99463cb181965fc3ddd4bb518655f", None),
+    "sys/cddl/contrib/opensolaris/common/util/strtolctype.h": ("91609cede4e1a5874b53978744f0dfcaa2205540", "CDDL-1.0"),
     "sys/cddl/compat/opensolaris/sys/cpuvar_defs.h": ("1bcc721b7c15cc81af4868c010d7e77278e817cd", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_anon.c": ("8c525f528ed9531f86872525e951830d92571531", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_cddl.h": ("c151c8cf96606625495eea93a8cb01a22fbf448e", "CDDL-1.0"),
+    f"{FREEBSD_KERNEL}/dtrace_debug.c": ("48b83789416530a426a3a1c51a0fef28c762efb0", None),
     f"{FREEBSD_KERNEL}/dtrace_ioctl.c": ("01d51197fde89eb2f4c84888c8f46da0f7ab4b26", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_load.c": ("115e6d0a8ed7ba376b3e577c033a3350c625ae5d", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_modevent.c": ("aeb237be31a0ab42e437eee0001403ff6d0564d7", "CDDL-1.0"),

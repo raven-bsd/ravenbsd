@@ -21,6 +21,7 @@ compat=$here/compat/kernel
 donor=$here/freebsd/sys
 opensolaris=$donor/cddl/compat/opensolaris
 uts=$donor/cddl/contrib/opensolaris/uts
+util=$uts/../common/util
 engine=$uts/common/dtrace
 driver=$donor/cddl/dev/dtrace
 libc=$here/../../libc/ravenlibc/include
@@ -46,7 +47,7 @@ for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cde
 done
 cp "$here/freebsd/stand/libsa/printf.c" "$staged/"
 patch -s --batch -F 0 -d "$staged" -p0 < "$compat/printf.patch"
-compile "$staged/printf.c" "$@" -idirafter "$libc"
+compile "$staged/printf.c" "$@" -D_KERNEL -I"$donor" -idirafter "$libc"
 
 if [ -n "$sysroot" ]; then
     cp "$engine/dtrace.c" "$driver/dtrace_ioctl.c" "$driver/dtrace_load.c" \
@@ -59,9 +60,10 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-mutex.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-callout.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-taskq.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-includes.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
         -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \
         -include solaris_types.h -I"$staged" -I"$engine" -I"$driver" \
-        -I"$donor" -I"$uts/common"
+        -I"$donor" -I"$uts/common" -I"$util"
 fi

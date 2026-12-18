@@ -36,6 +36,35 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/systm.h>
 #include <sys/taskq.h>
 
+#define _KERNEL
+#include <sys/ctype.h>
+#undef _KERNEL
+#include "strtolctype.h"
+
+static int
+check_probe_character_classes(void)
+{
+	for (int byte = -1; byte <= 255; byte++) {
+		int digit = byte >= '0' && byte <= '9';
+		int lower = byte >= 'a' && byte <= 'z';
+		int upper = byte >= 'A' && byte <= 'Z';
+		int hex = digit || (byte >= 'a' && byte <= 'f') ||
+		    (byte >= 'A' && byte <= 'F');
+		int space = byte == ' ' || byte == '\t' || byte == '\n' ||
+		    byte == '\v' || byte == '\f' || byte == '\r';
+		if (!!isdigit(byte) != digit || !!isxdigit(byte) != hex ||
+		    !!isspace(byte) != space || !!lisalnum(byte) != (digit || lower || upper))
+			return 0;
+		if (digit && DIGIT(byte) != byte - '0')
+			return 0;
+		if (lower && (DIGIT(byte) != byte - 'a' + 10 || toupper(byte) != byte - 'a' + 'A'))
+			return 0;
+		if (upper && DIGIT(byte) != byte - 'A' + 10)
+			return 0;
+	}
+	return MBASE == 36;
+}
+
 static volatile uint64_t initialized = 0x726176656e;
 static volatile uint64_t uninitialized;
 static const struct raven_module_api_v1 *kernel;
@@ -320,6 +349,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 16;
 	if (!check_dtrace_modctl())
 		return 17;
+	if (!check_probe_character_classes())
+		return 22;
 	char formatted[12];
 	if (snprintf(formatted, sizeof (formatted), "%s %zu", "Raven", (size_t)42) != 8 ||
 	    __builtin_memcmp(formatted, "Raven 42", 9) != 0 ||

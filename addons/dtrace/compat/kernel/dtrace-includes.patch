@@ -1,0 +1,67 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+The Solaris zone interfaces are used only inside illumos branches. The
+FreeBSD code includes its jail interface separately.
+Use the public IPv6 address bytes from the Raven SDK.
+
+--- dtrace.c
++++ dtrace.c
+@@ -104,10 +104,10 @@
+ #include <sys/taskq.h>
+ #ifdef illumos
+ #include <sys/mkdev.h>
+ #include <sys/kdi.h>
++#include <sys/zone.h>
+ #endif
+-#include <sys/zone.h>
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+ #include "strtolctype.h"
+ 
+@@ -5940,7 +5940,7 @@
+ #ifdef illumos
+ 				if (ip6._S6_un._S6_u8[i] == 0 &&
+ #else
+-				if (ip6.__u6_addr.__u6_addr8[i] == 0 &&
++				if (ip6.s6_addr[i] == 0 &&
+ #endif
+ 				    tryzero == -1 && i % 2 == 0) {
+ 					tryzero = i;
+@@ -5951,7 +5951,7 @@
+ #ifdef illumos
+ 				    (ip6._S6_un._S6_u8[i] != 0 ||
+ #else
+-				    (ip6.__u6_addr.__u6_addr8[i] != 0 ||
++				    (ip6.s6_addr[i] != 0 ||
+ #endif
+ 				    i == sizeof (struct in6_addr) - 1)) {
+ 
+@@ -5967,7 +5967,7 @@
+ #ifdef illumos
+ 					if (ip6._S6_un._S6_u8[i] == 0 &&
+ #else
+-					if (ip6.__u6_addr.__u6_addr8[i] == 0 &&
++					if (ip6.s6_addr[i] == 0 &&
+ #endif
+ 					    i == sizeof (struct in6_addr) - 1)
+ 						numzero += 2;
+@@ -5988,7 +5988,7 @@
+ #ifdef illumos
+ 					val = ip6._S6_un._S6_u8[i];
+ #else
+-					val = ip6.__u6_addr.__u6_addr8[i];
++					val = ip6.s6_addr[i];
+ #endif
+ 
+ 					if (val == 0) {
+@@ -6034,8 +6034,7 @@
+ 				val = (ip6._S6_un._S6_u8[i] << 8) +
+ 				    ip6._S6_un._S6_u8[i + 1];
+ #else
+-				val = (ip6.__u6_addr.__u6_addr8[i] << 8) +
+-				    ip6.__u6_addr.__u6_addr8[i + 1];
++				val = (ip6.s6_addr[i] << 8) + ip6.s6_addr[i + 1];
+ #endif
+ 
+ 				if (val == 0) {

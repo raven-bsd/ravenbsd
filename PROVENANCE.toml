@@ -9642,6 +9642,39 @@ modified = true
 notes = "OpenSSH portable V_10_6_P2 (tag peeled commit) for the C add-on (DR-65); protocol, cipher suites, KEX, key formats and crypto are unmodified. The upstream regress/ test tree (including 45 private-key fixtures) is excluded because GitHub push protection rejects the keys and the build does not use regress. The build is out of tree against the RavenBSD libc clang sysroot and the T1 libcrypto/libssl; portability changes, if any, live only in addons/ssh/compat/."
 
 [[import]]
+path = "addons/dtrace/freebsd/sys/sys/ctype.h"
+upstream = "freebsd"
+upstream_path = "sys/sys/ctype.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-3-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "FreeBSD kernel ASCII classification for DTrace's probe-context parsers and freestanding formatter. Source and BSD notice are unmodified."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/cddl/contrib/opensolaris/common/util/strtolctype.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/contrib/opensolaris/common/util/strtolctype.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "Pinned DTrace integer character macros. Only an SPDX annotation was added; the original copyright notices and covered-source licence remain with the add-on."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/cddl/dev/dtrace/dtrace_debug.c"
+upstream = "freebsd"
+upstream_path = "sys/cddl/dev/dtrace/dtrace_debug.c"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "Original FreeBSD DTrace debug source. The upstream notice requires that it remain the first lines of the file, so no additional SPDX annotation is prepended."
+
+[[import]]
 path = "addons/dtrace/freebsd/stand/libsa/printf.c"
 upstream = "freebsd"
 upstream_path = "stand/libsa/printf.c"

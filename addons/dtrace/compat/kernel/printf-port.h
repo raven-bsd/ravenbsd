@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/ctype.h>
 
 typedef unsigned char u_char;
 typedef unsigned short u_short;
@@ -21,12 +22,6 @@ static inline char
 hex2ascii(unsigned digit)
 {
 	return "0123456789abcdefghijklmnopqrstuvwxyz"[digit];
-}
-
-static inline int
-toupper(int ch)
-{
-	return ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch;
 }
 
 static inline int
