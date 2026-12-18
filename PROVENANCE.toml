@@ -9664,7 +9664,7 @@ modified = true
 notes = "Pinned DTrace integer character macros. Only an SPDX annotation was added; the original copyright notices and covered-source licence remain with the add-on."
 
 [[import]]
-path = "addons/dtrace/freebsd/sys/cddl/dev/dtrace/dtrace_debug.c"
+path = "addons/dtrace/freebsd/sys/cddl/dev/dtrace/dtrace_debug.inc"
 upstream = "freebsd"
 upstream_path = "sys/cddl/dev/dtrace/dtrace_debug.c"
 upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
@@ -9672,7 +9672,7 @@ license = "BSD-2-Clause"
 tier = "A"
 copied = "2026-12-18"
 modified = false
-notes = "Original FreeBSD DTrace debug source. The upstream notice requires that it remain the first lines of the file, so no additional SPDX annotation is prepended."
+notes = "Original FreeBSD DTrace debug source, which dtrace.c includes rather than compiling separately. The local .inc path keeps the upstream bytes and required first-lines notice intact."
 
 [[import]]
 path = "addons/dtrace/freebsd/stand/libsa/printf.c"

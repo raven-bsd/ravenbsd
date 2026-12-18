@@ -32,7 +32,7 @@ KERNEL_GLUE_BLOBS = {
     "sys/cddl/compat/opensolaris/sys/cpuvar_defs.h": ("1bcc721b7c15cc81af4868c010d7e77278e817cd", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_anon.c": ("8c525f528ed9531f86872525e951830d92571531", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_cddl.h": ("c151c8cf96606625495eea93a8cb01a22fbf448e", "CDDL-1.0"),
-    f"{FREEBSD_KERNEL}/dtrace_debug.c": ("48b83789416530a426a3a1c51a0fef28c762efb0", None),
+    f"{FREEBSD_KERNEL}/dtrace_debug.inc": ("48b83789416530a426a3a1c51a0fef28c762efb0", None),
     f"{FREEBSD_KERNEL}/dtrace_ioctl.c": ("01d51197fde89eb2f4c84888c8f46da0f7ab4b26", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_load.c": ("115e6d0a8ed7ba376b3e577c033a3350c625ae5d", "CDDL-1.0"),
     f"{FREEBSD_KERNEL}/dtrace_modevent.c": ("aeb237be31a0ab42e437eee0001403ff6d0564d7", "CDDL-1.0"),

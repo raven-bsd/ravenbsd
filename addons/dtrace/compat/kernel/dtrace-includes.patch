@@ -19,6 +19,15 @@ Use the public IPv6 address bytes from the Raven SDK.
  #include <netinet/in.h>
  #include "strtolctype.h"
  
+@@ -142,7 +142,7 @@
+ #include <netinet/in.h>
+ 
+ #include "dtrace_cddl.h"
+-#include "dtrace_debug.c"
++#include "dtrace_debug.inc"
+ #endif
+ 
+ #include "dtrace_xoroshiro128_plus.h"
 @@ -5940,7 +5940,7 @@
  #ifdef illumos
  				if (ip6._S6_un._S6_u8[i] == 0 &&
