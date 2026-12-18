@@ -1,0 +1,44 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+The Raven control path uses the original provider descriptor ioctl.
+Keep the engine's tunable defaults without FreeBSD sysctl registration.
+
+--- dtrace.c
++++ dtrace.c
+@@ -127,6 +127,5 @@
+ #include <sys/mutex.h>
+ #include <sys/random.h>
+-#include <sys/sysctl.h>
+ 
+ 
+ #include <sys/mount.h>
+@@ -322,9 +321,6 @@
+ #define PRIV_PROC_OWNER		(1 << 4)
+ #define PRIV_PROC_ZONE		(1 << 5)
+ #define PRIV_ALL		~0
+-
+-SYSCTL_DECL(_debug_dtrace);
+-SYSCTL_DECL(_kern_dtrace);
+ #endif
+ 
+ #ifdef illumos
+@@ -18501,6 +18498,5 @@
+ #include <dtrace_ioctl.c>
+ #include <dtrace_load.c>
+-#include <dtrace_sysctl.c>
+ #include <dtrace_unload.c>
+ #include <dtrace_vtime.c>
+ #include <dtrace_hacks.c>
+
+--- dtrace_ioctl.c
++++ dtrace_ioctl.c
+@@ -22,8 +22,6 @@
+  */
+ 
+ static int dtrace_verbose_ioctl;
+-SYSCTL_INT(_debug_dtrace, OID_AUTO, verbose_ioctl, CTLFLAG_RW,
+-    &dtrace_verbose_ioctl, 0, "log DTrace ioctls");
+ 
+ #define DTRACE_IOCTL_PRINTF(fmt, ...)	if (dtrace_verbose_ioctl) printf(fmt, ## __VA_ARGS__ )
+ 

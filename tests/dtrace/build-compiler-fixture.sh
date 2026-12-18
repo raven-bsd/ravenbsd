@@ -52,6 +52,7 @@ if [ "$arch" = x86_64 ]; then
 fi
 
 "${cc[@]}" -fuse-ld=lld -nostdlib -static -Wl,-z,max-page-size=4096 \
+    -Wl,--wrap=sysctlbyname \
     "${platform_stops[@]}" "$sysroot/usr/lib/crt1.o" "$sysroot/usr/lib/crti.o" \
     tests/dtrace/compiler_smoke.c "$out/dtrace-cli.o" "$out/dt_proc.o" "$out/dtrace-frontend.a" \
     "$out/libctf.a" "$out/libelf.a" "$out/libxo.a" "$zlib/lib/libz.a" \

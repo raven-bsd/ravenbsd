@@ -2,9 +2,11 @@
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
 #include <dtrace.h>
+#include <errno.h>
 #include <rtld_db.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioccom.h>
 #include <sys/linker.h>
 
 extern int dtrace_cli_main(int, char **);
@@ -46,6 +48,54 @@ unexpected_platform_call(void)
 {
 	report("dtrace-compiler: unexpected device or process operation\n");
 	_Exit(1);
+}
+
+extern int __real_sysctlbyname(const char *, void *, size_t *, const void *, size_t);
+
+int
+__wrap_sysctlbyname(const char *name, void *old, size_t *oldlen, const void *value,
+    size_t length)
+{
+	if (strcmp(name, "debug.dtrace.providers") == 0) {
+		report("dtrace-compiler: used the FreeBSD provider sysctl\n");
+		_Exit(1);
+	}
+	return __real_sysctlbyname(name, old, oldlen, value, length);
+}
+
+static int
+provider_ioctl(void *context, unsigned long command, void *argument)
+{
+	if (command == DTRACEIOC_PROVIDER) {
+		dtrace_providerdesc_t *provider = argument;
+		if (strcmp(provider->dtvd_name, "ravenfixture") == 0) {
+			++*(unsigned *)context;
+			return 0;
+		}
+	}
+	errno = ESRCH;
+	return -1;
+}
+
+static int
+check_provider_lookup(void)
+{
+	unsigned calls = 0;
+	dtrace_vector_t vector = { .dtv_ioctl = provider_ioctl };
+	int error = 0;
+	dtrace_hdl_t *handle = dtrace_vopen(DTRACE_VERSION, DTRACE_O_NODEV, &error,
+	    &vector, &calls);
+	if (handle == NULL)
+		return 0;
+	const uint_t flags = DTRACE_C_NOLIBS | DTRACE_C_ZDEFS;
+	int ok = dtrace_program_strcompile(handle,
+	    "#pragma D depends_on provider ravenfixture\nBEGIN { trace(42); }",
+	    DTRACE_PROBESPEC_NAME, flags, 0, NULL) != NULL && calls == 1 &&
+	    dtrace_program_strcompile(handle,
+	    "#pragma D depends_on provider missingfixture\nBEGIN { trace(42); }",
+	    DTRACE_PROBESPEC_NAME, flags, 0, NULL) == NULL;
+	dtrace_close(handle);
+	return ok;
 }
 
 static int
@@ -114,6 +164,10 @@ main(void)
 	}
 	dtrace_close(handle);
 	report("dtrace-compiler: DOF emitted and malformed D rejected\n");
+	if (!check_provider_lookup()) {
+		report("dtrace-compiler: provider discovery failed\n");
+		return 1;
+	}
 
 	char name[] = "dtrace";
 	char compile[] = "-e";

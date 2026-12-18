@@ -65,11 +65,11 @@ for generated in "$tmp"/*.c; do
     compile "$generated"
 done
 for unit in aggregate as buf cc cg consume decl dis dof error handle ident inttab link list map \
-    module options parser pcb pid pq pragma print program provider regset string strtab \
+    module options parser pcb pid pq print program provider regset string strtab \
     subr sugar work xlator; do
     compile "$common/dt_$unit.c"
 done
-for unit in dt_open dt_printf; do
+for unit in dt_open dt_pragma dt_printf; do
     patch -s -F 0 -o "$tmp/$unit.c" "$common/$unit.c" "$compat/$unit.patch"
     compile "$tmp/$unit.c"
 done

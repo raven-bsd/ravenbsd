@@ -3,10 +3,40 @@ Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 Only the Raven boot policy may enable the signed tracing module.
 Keep the original open error for the normal diagnostic and offline fallback.
+Raven providers register with the engine independently of device opening.
 
 --- dt_open.c
 +++ dt_open.c
-@@ -1117,24 +1117,4 @@
+@@ -851,6 +851,7 @@
+ 	return (NULL);
+ }
+ 
++#ifdef illumos
+ static void
+ dt_provmod_open(dt_provmod_t **provmod, dt_fdlist_t *dfp)
+ {
+@@ -993,6 +994,7 @@
+ 		free(p_providers);
+ #endif	/* illumos */
+ }
++#endif
+ 
+ static void
+ dt_provmod_destroy(dt_provmod_t **provmod)
+@@ -1105,6 +1107,7 @@
+ 		(void) setrlimit(RLIMIT_NOFILE, &rl);
+ 	}
+ 
++#ifdef illumos
+ 	/*
+ 	 * Get the device path of each of the providers.  We hold them open
+ 	 * in the df.df_fds list until we open the DTrace driver itself,
+@@ -1113,29 +1116,10 @@
+ 	 * now that they have registered with the framework.
+ 	 */
+ 	dt_provmod_open(&provmod, &df);
++#endif
+ 
  	dtfd = open("/dev/dtrace/dtrace", O_RDWR | O_CLOEXEC);
  	err = dtfd == -1 ? errno : 0; /* save errno from opening dtfd */
 -#if defined(__FreeBSD__)
@@ -31,3 +61,4 @@ Keep the original open error for the normal diagnostic and offline fallback.
 -#endif
  #ifdef illumos
  	ftfd = open("/dev/dtrace/provider/fasttrap", O_RDWR);
+ #else
