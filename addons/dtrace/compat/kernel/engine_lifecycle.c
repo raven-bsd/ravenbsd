@@ -8,6 +8,7 @@
 #include <sys/eventhandler.h>
 #include <sys/kernel.h>
 #include <sys/kmem.h>
+#include <sys/random.h>
 #include <sys/systm.h>
 #include <sys/taskq.h>
 #include "engine_lifecycle.h"
@@ -35,6 +36,7 @@ raven_dtrace_activate(const struct raven_module_api_v1 *api, int (*start)(void))
 	    (error = raven_dtrace_event_bind(api)) != 0 ||
 	    (error = raven_dtrace_taskq_bind(api)) != 0 ||
 	    (error = raven_dtrace_preload_bind(api)) != 0 ||
+	    (error = raven_dtrace_random_bind(api)) != 0 ||
 	    (error = raven_dtrace_kmem_init(api)) != 0)
 		return error;
 

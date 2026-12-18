@@ -54,6 +54,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include <sys/kmem.h>
 #include <sys/lock.h>
 #include <sys/proc.h>
+#include <sys/random.h>
 #include <sys/smp.h>
 #include "engine_lifecycle.h"
 #include "preload.h"
@@ -579,6 +580,14 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	    raven_dtrace_dof_hex("dof-data-2", &property) != EINVAL ||
 	    raven_dtrace_dof_hex("dof-data-3", &property) != ENOENT)
 		return 29;
+	uint64_t seed[2] = { 0 };
+	uint64_t next_seed[2] = { 0 };
+	if (raven_dtrace_random_bind(api) != 0 ||
+	    raven_dtrace_random_seed(seed) != 0 ||
+	    (seed[0] | seed[1]) == 0 ||
+	    raven_dtrace_random_seed(next_seed) != 0 ||
+	    __builtin_memcmp(seed, next_seed, sizeof (seed)) == 0)
+		return 30;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

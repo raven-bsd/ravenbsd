@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "module-seed-reject-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 90
+qemu_extra = ["-cpu", "max", "-rtc", "base=2025-01-02T03:04:05", "-smp", "4"]
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=module-load boot-module=fixture entropy=none"
+expect_exit = "success"
+pre = ["sh tests/fixtures/module/build.sh aarch64"]
+initfs = "build/fixtures/module/aarch64/initfs.img"
+loader_kernel = "build/fixtures/module/aarch64/target/aarch64-unknown-none-softfloat/debug/raven-kernel"
+
+[[expect]]
+regex = '\bmodule(?:: | +)refused: init failed: 30$'
+
+[[forbid]]
+regex = '\bmodule(?:: | +)fixture init ok$'

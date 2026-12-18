@@ -148,6 +148,9 @@ struct raven_module_api_v1 {
 	/* Read-only view of an exact /boot/ path in the verified initfs. The
 	 * bytes remain live for the lifetime of the kernel. */
 	int (*boot_file)(const char *path, size_t length, struct raven_module_boot_file *);
+	/* Copy 16 bytes of qualified kernel entropy in thread context.
+	 * On error the output is unchanged. */
+	int (*random_seed)(uint8_t *seed);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

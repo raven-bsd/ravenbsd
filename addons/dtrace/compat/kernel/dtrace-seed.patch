@@ -1,0 +1,38 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Require qualified Raven entropy before allocating a consumer. The original
+CPU stream splitting stays in the engine, and an unavailable seed follows
+the open path's existing EAGAIN handling.
+
+--- dtrace.c
++++ dtrace.c
+@@ -14541,6 +14541,10 @@
+ 
+ 	state = ddi_get_soft_state(dtrace_softstate, minor);
+ #else
++	uint64_t seed[2];
++	if (raven_dtrace_random_seed(seed) != 0)
++		return (NULL);
++
+ 	if (dev != NULL)
+ 		cr = dev->si_cred;
+ 
+@@ -14573,12 +14577,12 @@
+ 	state->dts_buffer = kmem_zalloc(bufsize, KM_SLEEP);
+ 	state->dts_aggbuffer = kmem_zalloc(bufsize, KM_SLEEP);
+ 
+-	/*
+-         * Allocate and initialise the per-process per-CPU random state.
+-	 * SI_SUB_RANDOM < SI_SUB_DTRACE_ANON therefore entropy device is
+-         * assumed to be seeded at this point (if from Fortuna seed file).
+-	 */
++#ifdef illumos
+ 	arc4random_buf(&state->dts_rstate[0], 2 * sizeof(uint64_t));
++#else
++	state->dts_rstate[0][0] = seed[0];
++	state->dts_rstate[0][1] = seed[1];
++#endif
+ 	for (cpu_it = 1; cpu_it <= mp_maxid; cpu_it++) {
+ 		/*
+ 		 * Each CPU is assigned a 2^64 period, non-overlapping

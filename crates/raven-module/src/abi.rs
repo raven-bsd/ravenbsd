@@ -164,6 +164,8 @@ pub struct ModuleApiV1 {
     pub current_thread_ids: unsafe extern "C" fn(out: *mut ModuleThreadIds) -> c_int,
     /// Borrow a file by its exact path under `/boot/` in the verified initfs.
     pub boot_file: unsafe extern "C" fn(*const u8, usize, *mut ModuleBootFile) -> c_int,
+    /// Write 16 bytes from the qualified kernel entropy pool, or return an errno.
+    pub random_seed: unsafe extern "C" fn(output: *mut u8) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

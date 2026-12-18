@@ -68,6 +68,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     mutex_owner: cpu::mutex_owner,
     current_thread_ids,
     boot_file,
+    random_seed,
 };
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
@@ -163,6 +164,22 @@ unsafe extern "C" fn boot_file(path: *const u8, length: usize, out: *mut ModuleB
         });
     }
     0
+}
+
+unsafe extern "C" fn random_seed(out: *mut u8) -> c_int {
+    if out.is_null() {
+        return c_int::from(Errno::EINVAL.0);
+    }
+    let mut seed = [0; 16];
+    match crate::time::entropy_read(&mut seed, false) {
+        Ok(length) if length == seed.len() => {
+            // SAFETY: the module supplies 16 writable bytes; this local seed does not overlap.
+            unsafe { out.copy_from_nonoverlapping(seed.as_ptr(), length) };
+            0
+        }
+        Ok(_) => c_int::from(Errno::EIO.0),
+        Err(error) => c_int::from(error.0),
+    }
 }
 
 unsafe extern "C" {
