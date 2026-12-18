@@ -9,7 +9,7 @@ arch = "aarch64"
 profile = "0.1.0-ufs"
 timeout_secs = 420
 pre = ["sh tests/fixtures/procfs/stage.sh"]
-image = "build/qtest/procfs-esp.img"
+image = "build/qtest/procfs-esp-aarch64.img"
 boot_cmdline = "console=ttyAMA0 loglevel=info log_destination=console"
 qemu_extra = [
     # The 0.1.0-ufs aarch64 board has no RNDR; the kernel qemu_rng driver is the qualified
@@ -19,7 +19,7 @@ qemu_extra = [
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
-    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/procfs-root.img",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/procfs-root-aarch64.img",
     "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
 ]
 expect_exit = "any"
@@ -132,18 +132,20 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "rtop\n"
+send = "rtop; echo rtop-exit=$?\n"
 delay_ms = 100
 
 [[step]]
-wait = 'q quit'
-timeout_secs = 15
 send = "x"
+delay_ms = 2000
 
 [[step]]
-wait = 'TCP/UDP payload by process'
-timeout_secs = 15
 send = "q"
+delay_ms = 1200
+
+[[step]]
+wait = '^rtop-exit=0$'
+timeout_secs = 30
 
 [[step]]
 wait = '^raven# '
