@@ -124,6 +124,48 @@ impl From<MapError> for PagingError {
     }
 }
 
+/// Build the direct map around reserved module pages while the root is still inactive.
+/// No live block needs to be split, so table frames and the stack stay accessible.
+fn map_direct_memory<T: TlbFlusher, E: raven_rmm::Encoding>(
+    mapper: &mut Mapper<'_, KernelFrameAllocator, KernelPhysMemory, T, E>,
+    map: &[MemoryRegion],
+    reserved: Option<PhysRange>,
+) -> Result<u64, PagingError> {
+    let mut mapped = 0u64;
+    for region in map {
+        if region.len == 0 || region.kind() == Some(MemoryKind::BadMemory) {
+            continue;
+        }
+        // MMIO regions keep the loader's device-nGnRnE attribute on aarch64.
+        let flags = if cfg!(target_arch = "aarch64") && region.kind() == Some(MemoryKind::Mmio) {
+            PageFlags::kernel_device()
+        } else {
+            PageFlags::kernel_rw()
+        };
+        let end = region
+            .base
+            .checked_add(region.len)
+            .ok_or(PagingError::Overflow)?;
+        let mut ranges = [region.base..end, end..end];
+        if let Some(reserved) = reserved {
+            let reserved_end = reserved.end().ok_or(PagingError::Overflow)?;
+            if reserved.base < end && reserved_end > region.base {
+                ranges = [region.base..reserved.base, reserved_end..end];
+            }
+        }
+        for range in ranges.into_iter().filter(|range| !range.is_empty()) {
+            let address = HHDM_BASE
+                .checked_add(range.start)
+                .ok_or(PagingError::Overflow)?;
+            let virt = VirtAddr::new(address).ok_or(MapError::NotCanonical)?;
+            let len = range.end - range.start;
+            mapper.map_fresh_range(virt, PhysAddr(range.start), len, flags)?;
+            mapped = mapped.saturating_add(len);
+        }
+    }
+    Ok(mapped)
+}
+
 /// Page-table frames currently allocated through [`KernelFrameAllocator`] (test-only metric).
 static PAGE_TABLE_FRAMES: AtomicU64 = AtomicU64::new(0);
 
@@ -289,6 +331,7 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
         return Err(PagingError::HhdmMismatch);
     }
     copy_boot_data(data)?;
+    let reserved = crate::module::reserve_mapping_fixture(data.cmdline)?;
     let kernel_offset = data
         .info
         .kernel_virt_base
@@ -301,27 +344,13 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
     let mut tlb = InactiveKernelTlb;
     let mut mapper = Mapper::new(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
 
-    let mut hhdm_bytes = 0u64;
-    for region in data.memory_map {
-        if region.len == 0 || region.kind() == Some(MemoryKind::BadMemory) {
-            continue;
-        }
-        let virt = HHDM_BASE
-            .checked_add(region.base)
-            .ok_or(PagingError::Overflow)?;
-        let virt = VirtAddr::new(virt).ok_or(MapError::NotCanonical)?;
-        mapper.map_fresh_range(
-            virt,
-            rmm_phys(frame::PhysAddr(region.base)),
-            region.len,
-            PageFlags::kernel_rw(),
-        )?;
-        hhdm_bytes = hhdm_bytes.saturating_add(region.len);
-    }
-
+    let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, reserved)?;
     map_kernel_image(&mut mapper, kernel_offset)?;
     activate(root);
     KERNEL_ROOT.store(root.0, Ordering::Release);
+    if let Some(reserved) = reserved {
+        crate::module::mapping_selftest(reserved)?;
+    }
 
     let reclaimed_frames = {
         #[cfg(target_arch = "x86_64")]
@@ -350,6 +379,7 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
         return Err(PagingError::HhdmMismatch);
     }
     copy_boot_data(data)?;
+    let reserved = crate::module::reserve_mapping_fixture(data.cmdline)?;
     let kernel_offset = data
         .info
         .kernel_virt_base
@@ -371,29 +401,7 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
         raven_rmm::Aarch64Encoding,
     > = Mapper::with_encoding(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
 
-    let mut hhdm_bytes = 0u64;
-    for region in data.memory_map {
-        if region.len == 0 || region.kind() == Some(MemoryKind::BadMemory) {
-            continue;
-        }
-        let virt = HHDM_BASE
-            .checked_add(region.base)
-            .ok_or(PagingError::Overflow)?;
-        let virt = VirtAddr::new(virt).ok_or(MapError::NotCanonical)?;
-        // MMIO regions keep the loader's device-nGnRnE attribute; RAM is normal write-back.
-        let flags = if region.kind() == Some(MemoryKind::Mmio) {
-            PageFlags::kernel_device()
-        } else {
-            PageFlags::kernel_rw()
-        };
-        mapper.map_fresh_range(
-            virt,
-            rmm_phys(frame::PhysAddr(region.base)),
-            region.len,
-            flags,
-        )?;
-        hhdm_bytes = hhdm_bytes.saturating_add(region.len);
-    }
+    let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, reserved)?;
 
     // AAVMF does not describe the platform UART frame in the UEFI memory map, but the console is
     // reached through the HHDM: map it with device attributes when the map lacks it, exactly as
@@ -438,6 +446,9 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
     activate(root, user_root);
     KERNEL_ROOT.store(root.0, Ordering::Release);
     EMPTY_USER_ROOT.store(user_root.0, Ordering::Release);
+    if let Some(reserved) = reserved {
+        crate::module::mapping_selftest(reserved)?;
+    }
 
     if wx_violations() != 0 {
         return Err(PagingError::WxViolation);

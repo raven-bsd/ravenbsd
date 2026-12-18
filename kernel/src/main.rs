@@ -29,6 +29,7 @@ mod ipc;
 mod log;
 mod memory;
 mod metrics;
+mod module;
 mod process;
 mod sched;
 #[cfg(target_arch = "x86_64")]
