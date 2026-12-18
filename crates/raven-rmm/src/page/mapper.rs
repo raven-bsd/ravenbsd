@@ -387,6 +387,50 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
         Some((phys, flags, size))
     }
 
+    /// Count the mapped base pages in a page-aligned virtual range.
+    ///
+    /// Skip absent subtrees and count only the part of a huge leaf inside the range.
+    /// Invalid ranges count as zero.
+    pub fn count_mapped_pages(&self, start: VirtAddr, len: u64) -> u64 {
+        let start = start.data();
+        let Some(end) = start.checked_add(len) else {
+            return 0;
+        };
+        if len == 0
+            || !start.is_multiple_of(crate::PAGE_SIZE)
+            || !len.is_multiple_of(crate::PAGE_SIZE)
+            || !E::is_canonical(start)
+            || !E::is_canonical(end - 1)
+            || E::is_user_half(start) != E::is_user_half(end - 1)
+        {
+            return 0;
+        }
+        let root = PageTable::new(self.root, (E::PAGE_LEVELS - 1) as u8);
+        self.count_in_table(root, start, end)
+    }
+
+    fn count_in_table(&self, table: PageTable, mut start: u64, end: u64) -> u64 {
+        let level = table.level();
+        let span = crate::PAGE_SIZE << (level as usize * crate::PAGE_ENTRY_SHIFT);
+        let mut count = 0;
+        while start < end {
+            let index = (start / span) as usize & (crate::PAGE_ENTRIES - 1);
+            let next = start.saturating_add(span - start % span).min(end);
+            if let Some(entry) = table.entry(self.memory, index)
+                && E::is_present(entry.raw())
+            {
+                if level > 0 && E::is_table(entry.raw(), level) {
+                    let child = PageTable::new(entry.address(), level - 1);
+                    count += self.count_in_table(child, start, next);
+                } else {
+                    count += (next - start) / crate::PAGE_SIZE;
+                }
+            }
+            start = next;
+        }
+        count
+    }
+
     /// Change the flags of the mapped page at `virt`.
     pub fn protect(&mut self, virt: VirtAddr, flags: PageFlags) -> Result<(), MapError> {
         if flags.is_write_execute() {

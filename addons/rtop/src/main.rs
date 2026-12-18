@@ -7,7 +7,7 @@ mod trace;
 mod ui;
 
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 use std::{
@@ -83,19 +83,7 @@ fn main() -> io::Result<()> {
                     return Ok(());
                 }
                 if view.filtering {
-                    match key.code {
-                        KeyCode::Esc => {
-                            view.filter.clear();
-                            view.filtering = false;
-                        }
-                        KeyCode::Enter => view.filtering = false,
-                        KeyCode::Backspace => {
-                            view.filter.pop();
-                        }
-                        KeyCode::Char(ch) if view.filter.len() < 128 => view.filter.push(ch),
-                        _ => {}
-                    }
-                    view.select_delta(0);
+                    edit_filter(&mut view, key);
                 } else {
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
@@ -127,4 +115,25 @@ fn main() -> io::Result<()> {
     })();
     ratatui::restore();
     result
+}
+
+fn edit_filter(view: &mut View, key: KeyEvent) {
+    match (key.code, key.modifiers) {
+        (KeyCode::Esc, _) => {
+            view.filter.clear();
+            view.filtering = false;
+        }
+        (KeyCode::Enter, _) => view.filtering = false,
+        // Crossterm decodes the Raven keyboard's 0x08 Backspace as Ctrl+H.
+        (KeyCode::Backspace, _) | (KeyCode::Char('h'), KeyModifiers::CONTROL) => {
+            view.filter.pop();
+        }
+        (KeyCode::Char(ch), modifiers)
+            if !modifiers.contains(KeyModifiers::CONTROL) && view.filter.len() < 128 =>
+        {
+            view.filter.push(ch);
+        }
+        _ => {}
+    }
+    view.select_delta(0);
 }

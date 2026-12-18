@@ -14,6 +14,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
@@ -354,21 +355,58 @@ impl<K: Kernel> ProcFs<K> {
             Node::Root => Ok(model::root_directory(&self.kernel.pids()?)),
             Node::Net => Ok(model::net_directory()),
             Node::NetDev => Ok(model::net_dev_text(&self.kernel.interfaces()?)),
-            Node::System(kind) => {
-                let stats = self.kernel.system_stats()?;
-                Ok(match kind {
-                    SystemFile::MemInfo => model::meminfo_text(&stats),
-                    SystemFile::Stat => model::cpu_stat_text(&self.kernel.cpu_stats()?, &stats),
-                    SystemFile::Uptime => model::uptime_text(&self.kernel.cpu_stats()?, &stats),
-                    SystemFile::LoadAvg => model::loadavg_text(&stats),
-                })
-            }
+            Node::System(kind) => match kind {
+                SystemFile::MemInfo => Ok(model::meminfo_text(&self.kernel.system_stats()?)),
+                SystemFile::Stat => {
+                    let stats = self.kernel.system_stats()?;
+                    Ok(model::cpu_stat_text(&self.kernel.cpu_stats()?, &stats))
+                }
+                SystemFile::Uptime => {
+                    let stats = self.kernel.system_stats()?;
+                    Ok(model::uptime_text(&self.kernel.cpu_stats()?, &stats))
+                }
+                SystemFile::LoadAvg => Ok(model::loadavg_text(&self.kernel.system_stats()?)),
+                SystemFile::Processes => self.processes(),
+            },
             Node::Dir(pid) => {
                 let _ = self.pid(pid)?;
                 Ok(model::pid_directory(u64::from(pid)))
             }
             Node::File(pid, kind) => self.pid_text(self.pid(pid)?, kind),
         }
+    }
+
+    fn processes(&self) -> Result<Vec<u8>, Errno> {
+        let mut data = Vec::new();
+        for pid in self.kernel.pids()? {
+            let info = match self.pid(pid) {
+                Ok(info) => info,
+                Err(Errno::ENOENT) => continue,
+                Err(error) => return Err(error),
+            };
+            let stats = match self.kernel.process_stats(pid) {
+                Ok(stats) => stats,
+                Err(Errno::ESRCH | Errno::ENOSYS) => continue,
+                Err(error) => return Err(error),
+            };
+            let mut line = info.stat_with_usage(&stats);
+            line.pop(); // Replace stat's newline with the separator before the I/O counters.
+            line.push(b'\t');
+            if let Ok(io) = self.kernel.io_stats(pid) {
+                line.extend_from_slice(
+                    format!(
+                        "{} {} {} {}",
+                        io.read_bytes, io.write_bytes, io.net_rx_bytes, io.net_tx_bytes
+                    )
+                    .as_bytes(),
+                );
+            }
+            data.try_reserve(line.len() + 1)
+                .map_err(|_| Errno::ENOMEM)?;
+            data.extend_from_slice(&line);
+            data.push(b'\n');
+        }
+        Ok(data)
     }
 
     fn pid_text(&self, info: PidInfo, kind: Kind) -> Result<Vec<u8>, Errno> {

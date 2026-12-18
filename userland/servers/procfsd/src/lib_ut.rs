@@ -164,11 +164,28 @@ fn root_lists_self_then_live_pids() {
             b"stat".to_vec(),
             b"uptime".to_vec(),
             b"loadavg".to_vec(),
+            b"processes".to_vec(),
             b"net".to_vec(),
             b"1".to_vec(),
             b"42".to_vec()
         ]
     );
+}
+
+#[test]
+fn batched_process_file_streams_stat_and_io_together() {
+    let mut server = ProcFs::new(FakeKernel::new(8193, &[(8193, b"worker ) x")]));
+    let stat = server
+        .open("/8193/stat", OpenFlags::READ, Handle(9))
+        .unwrap();
+    let stat = read_all(&mut server, stat);
+    let batch = server
+        .open("/processes", OpenFlags::READ, Handle(9))
+        .unwrap();
+    assert_eq!(server.fstat(batch).unwrap().mode, S_IFREG | 0o444);
+    let mut expected = stat.strip_suffix(b"\n").unwrap().to_vec();
+    expected.extend_from_slice(b"\t4096 32 19 11\n");
+    assert_eq!(read_all(&mut server, batch), expected);
 }
 
 #[test]

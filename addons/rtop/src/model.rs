@@ -168,10 +168,23 @@ fn root_capacity() -> Option<(u64, u64)> {
     ))
 }
 
-pub(crate) fn snapshot(root: &Path) -> io::Result<Snapshot> {
-    let cpus = fs::read_to_string(root.join("stat"))
-        .map(|text| text.lines().filter_map(Cpu::parse).collect())
-        .unwrap_or_default();
+fn processes(root: &Path) -> io::Result<Vec<Process>> {
+    match fs::read_to_string(root.join("processes")) {
+        Ok(text) => {
+            return Ok(text
+                .lines()
+                .filter_map(|line| {
+                    let (stat, io) = line.split_once('\t')?;
+                    let mut process = Process::parse(stat)?;
+                    process.io = parse_batch_io(io);
+                    Some(process)
+                })
+                .collect());
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // Older RavenBSD images and Linux only expose the per-process files.
     let mut processes = Vec::new();
     for item in fs::read_dir(root)?.flatten() {
         let name = item.file_name();
@@ -188,6 +201,23 @@ pub(crate) fn snapshot(root: &Path) -> io::Result<Snapshot> {
             processes.push(process);
         }
     }
+    Ok(processes)
+}
+
+fn parse_batch_io(io: &str) -> Option<Io> {
+    let mut fields = io.split_whitespace();
+    let mut counter = || fields.next()?.parse().ok();
+    Some(Io {
+        logical: (counter()?, counter()?),
+        network: Some((counter()?, counter()?)),
+    })
+}
+
+pub(crate) fn snapshot(root: &Path) -> io::Result<Snapshot> {
+    let cpus = fs::read_to_string(root.join("stat"))
+        .map(|text| text.lines().filter_map(Cpu::parse).collect())
+        .unwrap_or_default();
+    let processes = processes(root)?;
     let memory = fs::read_to_string(root.join("meminfo"))
         .ok()
         .and_then(|text| {

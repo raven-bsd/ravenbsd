@@ -57,20 +57,28 @@ pub enum SystemFile {
     Uptime,
     /// Runnable-thread averages.
     LoadAvg,
+    /// One `/proc/<pid>/stat` line per process, followed by a tab and either four
+    /// space-separated byte counters (read, written, network RX, network TX) or
+    /// an empty field when I/O accounting is unavailable.
+    Processes,
 }
 
-const SYSTEM_FILES: [(SystemFile, &str); 4] = [
+const SYSTEM_FILES: [(SystemFile, &str); 5] = [
     (SystemFile::MemInfo, "meminfo"),
     (SystemFile::Stat, "stat"),
     (SystemFile::Uptime, "uptime"),
     (SystemFile::LoadAvg, "loadavg"),
+    (SystemFile::Processes, "processes"),
 ];
 
 impl SystemFile {
     /// Stable inode distinct from every PID and per-process file.
     #[must_use]
     pub const fn inode(self) -> u64 {
-        MEMINFO_INO - self as u64
+        match self {
+            Self::Processes => NET_DEV_INO - 1,
+            _ => MEMINFO_INO - self as u64,
+        }
     }
 }
 

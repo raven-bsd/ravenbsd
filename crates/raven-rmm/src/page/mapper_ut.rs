@@ -7,7 +7,7 @@ extern crate std;
 
 use super::*;
 use crate::{FrameAllocator, MapError, PhysAddr, PhysMemory, TlbFlusher, VirtAddr};
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 use std::boxed::Box;
 use std::collections::BTreeSet;
 use std::vec::Vec;
@@ -18,6 +18,7 @@ const ROOT_FRAME: u64 = 1;
 struct FakePhys {
     memory: UnsafeCell<Box<[u8]>>,
     frames: u64,
+    lookups: Cell<usize>,
 }
 
 impl FakePhys {
@@ -25,12 +26,14 @@ impl FakePhys {
         Self {
             memory: UnsafeCell::new(std::vec![0u8; (frames * FRAME) as usize].into_boxed_slice()),
             frames,
+            lookups: Cell::new(0),
         }
     }
 }
 
 impl PhysMemory for FakePhys {
     fn phys_to_virt(&self, phys: PhysAddr) -> *mut u8 {
+        self.lookups.set(self.lookups.get() + 1);
         assert!(phys.0.is_multiple_of(FRAME));
         assert!(phys.0 / FRAME < self.frames);
         // SAFETY: the arena is a stable boxed slice and UnsafeCell permits writes through a
@@ -168,6 +171,51 @@ fn virt(address: u64) -> VirtAddr {
 
 fn phys(frame: u64) -> PhysAddr {
     PhysAddr(frame * FRAME)
+}
+
+#[test]
+fn resident_count_skips_holes_and_counts_partial_huge_pages() {
+    check_resident_count::<X86_64Encoding>();
+    check_resident_count::<crate::page::encoding::Aarch64Encoding>();
+}
+
+fn check_resident_count<E: Encoding>() {
+    let mut harness = Harness::new(32);
+    let mut mapper = Mapper::<_, _, _, E>::with_encoding(
+        harness.root,
+        &mut harness.alloc,
+        &harness.phys,
+        &mut harness.tlb,
+    )
+    .unwrap();
+    let start = PageSize::Size2M.bytes();
+    let huge = 2 * PageSize::Size1G.bytes();
+    mapper
+        .map_unflushed(
+            virt(start),
+            phys(16),
+            PageFlags::kernel_rw(),
+            PageSize::Size4K,
+        )
+        .unwrap();
+    mapper
+        .map_unflushed(
+            virt(huge),
+            PhysAddr(start),
+            PageFlags::kernel_rw(),
+            PageSize::Size2M,
+        )
+        .unwrap();
+    mapper.memory.lookups.set(0);
+    assert_eq!(
+        mapper.count_mapped_pages(virt(start), huge + 3 * FRAME - start),
+        4
+    );
+    assert!(
+        mapper.memory.lookups.get() < 2048,
+        "scanned the unmapped range"
+    );
+    assert_eq!(mapper.count_mapped_pages(virt(huge + FRAME), start), 511);
 }
 
 #[test]

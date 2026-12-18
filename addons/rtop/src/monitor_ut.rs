@@ -1,10 +1,57 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use super::{Cpu, Process, Snapshot, View, render};
+use super::{Cpu, Process, Snapshot, View, edit_filter, render};
 use crate::theme::DashboardTheme;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::Duration;
+
+#[test]
+fn snapshot_uses_batched_process_records() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("rtop-proc-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("processes"),
+        concat!(
+            "42 (worker ) with spaces) S 1 1 1 0 -1 0 17 0 3 0 24 6 0 0 20 0 2 0 124 36864 3\t4096 32 19 11\n",
+            "43 (no io) R 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 125 4096 1\t\n",
+        ),
+    )
+    .unwrap();
+    let snapshot = super::model::snapshot(&root).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!(snapshot.processes.len(), 2);
+    let worker = &snapshot.processes[0];
+    assert_eq!(worker.key(), (42, 124));
+    assert_eq!(worker.command, "worker ) with spaces");
+    assert_eq!(worker.cpu, 30);
+    assert_eq!(worker.resident_pages, 3);
+    let io = worker.io.as_ref().unwrap();
+    assert_eq!(io.logical, (4096, 32));
+    assert_eq!(io.network, Some((19, 11)));
+    assert!(snapshot.processes[1].io.is_none());
+}
+
+#[test]
+fn filter_backspace_accepts_both_terminal_encodings() {
+    let mut view = View::new(false, DashboardTheme::default());
+    view.filtering = true;
+    let ctrl = KeyModifiers::CONTROL;
+    for (key, expected) in [
+        (KeyCode::Char('é').into(), "é"),
+        (KeyCode::Char('h').into(), "éh"),
+        (KeyEvent::new(KeyCode::Char('h'), ctrl), "é"),
+        (KeyEvent::new(KeyCode::Char('x'), ctrl), "é"),
+        (KeyCode::Backspace.into(), ""),
+    ] {
+        edit_filter(&mut view, key);
+        assert_eq!(view.filter, expected, "{key:?}");
+    }
+}
 
 #[test]
 fn dashboard_uses_terminal_edges_with_no_shadow_rows() {
