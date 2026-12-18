@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "dtrace-compiler-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 90
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
+expect_exit = "success"
+pre = ["bash tests/dtrace/build-compiler-fixture.sh aarch64"]
+initfs = "build/fixtures/dtrace-compiler/aarch64/initfs.img"
+
+[[expect]]
+regex = 'dtrace-compiler: DOF emitted and malformed D rejected'
