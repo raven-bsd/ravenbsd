@@ -20,6 +20,7 @@ _Static_assert(sizeof(uintptr_t) == sizeof(void *) && sizeof(uintptr_t) == 8 &&
 #include "dtrace_xoroshiro128_plus.h"
 #include <bits/errno.h>
 #include <sys/cpuvar.h>
+#include <sys/modctl.h>
 #include <sys/systm.h>
 
 static volatile uint64_t initialized = 0x726176656e;
@@ -33,6 +34,40 @@ extern void *memset(void *, int, size_t);
 extern int memcmp(const void *, const void *, size_t);
 extern int check_dtrace_cdev(void);
 extern int check_dtrace_kmem(const struct raven_module_api_v1 *);
+
+static int
+check_dtrace_modctl(void)
+{
+	/* Raven's authenticated name is a byte range, even if it ends in ".ko". */
+	const char name[] = { 't', 'r', 'a', 'c', 'e', '.', 'k', 'o' };
+	const char embedded[] = { 't', '\0', 'x' };
+	char longest[64];
+	char output[64];
+	modctl_t module = { .name = name, .name_length = sizeof(name), .nenabled = 1 };
+	linker_file_t file = &module;
+
+	if (raven_dtrace_modctl_name(file, output, sizeof(output)) != 0 ||
+	    memcmp(output, "trace.ko", sizeof("trace.ko")) != 0 ||
+	    module.nenabled != 1)
+		return 0;
+
+	memset(longest, 'x', sizeof(longest));
+	module.name = longest;
+	module.name_length = sizeof(longest) - 1;
+	if (raven_dtrace_modctl_name(file, output, sizeof(output)) != 0 ||
+	    memcmp(output, longest, sizeof(longest) - 1) != 0 ||
+	    output[sizeof(output) - 1] != '\0')
+		return 0;
+	module.name_length++;
+	if (raven_dtrace_modctl_name(file, output, sizeof(output)) != ENAMETOOLONG)
+		return 0;
+
+	module.name = embedded;
+	module.name_length = sizeof(embedded);
+	return raven_dtrace_modctl_name(file, output, sizeof(output)) == EINVAL &&
+	    memcmp(output, longest, sizeof(longest) - 1) == 0 &&
+	    output[sizeof(output) - 1] == '\0';
+}
 
 static int
 check_freestanding_imports(void)
@@ -222,6 +257,8 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 15;
 	if (!check_dtrace_kmem(api))
 		return 16;
+	if (!check_dtrace_modctl())
+		return 17;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);

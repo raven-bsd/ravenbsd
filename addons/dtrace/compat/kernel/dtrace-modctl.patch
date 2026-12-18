@@ -1,0 +1,31 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the Raven module identity for probe lookup during unload.
+
+--- dtrace.c
++++ dtrace.c
+@@ -16813,18 +16813,17 @@
+ 	dtrace_provider_t *prov;
+ #ifndef illumos
+ 	char modname[DTRACE_MODNAMELEN];
+-	size_t len;
+ #endif
+
+ #ifdef illumos
+ 	template.dtpr_mod = ctl->mod_modname;
+ #else
+-	/* Handle the fact that ctl->filename may end in ".ko". */
+-	strlcpy(modname, ctl->filename, sizeof(modname));
+-	len = strlen(ctl->filename);
+-	if (len > 3 && strcmp(modname + len - 3, ".ko") == 0)
+-		modname[len - 3] = '\0';
++	int name_error = raven_dtrace_modctl_name(ctl, modname, sizeof(modname));
++	if (name_error != 0) {
++		*error = name_error;
++		return;
++	}
+ 	template.dtpr_mod = modname;
+ #endif
+
+ 	mutex_enter(&dtrace_provider_lock);

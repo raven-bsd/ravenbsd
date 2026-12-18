@@ -9650,7 +9650,7 @@ license = "CDDL-1.0"
 tier = "B"
 copied = "2026-12-18"
 modified = true
-notes = "Sun-derived FreeBSD DTrace kernel engine (DR-66, DR-77). Only a SPDX annotation was added to the import; upstream notices and the complete cddl/contrib/opensolaris/OPENSOLARIS.LICENSE are retained. The kernel build copy applies the Raven cdev adapter."
+notes = "Sun-derived FreeBSD DTrace kernel engine (DR-66, DR-77). Only a SPDX annotation was added to the import; upstream notices and the complete cddl/contrib/opensolaris/OPENSOLARIS.LICENSE are retained. The kernel build copy applies the Raven cdev and module identity adapters."
 
 [[import]]
 path = "addons/dtrace/freebsd/sys/cddl/contrib/opensolaris/uts/common/dtrace/dtrace_xoroshiro128_plus.c"
