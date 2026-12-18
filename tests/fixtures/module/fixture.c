@@ -1,6 +1,20 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
+/* Check the kernel header in isolation before other headers supply these types. */
+#include <sys/stdint.h>
+
+_Static_assert(sizeof(uint8_t) == 1 && UINT8_MAX == 0xff, "DTrace byte width");
+_Static_assert(sizeof(uint16_t) == 2 && sizeof(uint32_t) == 4 &&
+    UINT32_MAX == UINT32_C(0xffffffff), "DTrace field widths");
+_Static_assert(sizeof(uint64_t) == 8 &&
+    ((uint64_t)UINT16_MAX << 48) == UINT64_C(0xffff000000000000),
+    "DTrace quantize mask");
+_Static_assert(INT64_MIN == -INT64_MAX - 1 &&
+    UINT64_MAX == UINT64_C(0xffffffffffffffff), "DTrace DIF bounds");
+_Static_assert(sizeof(uintptr_t) == sizeof(void *) && sizeof(uintptr_t) == 8 &&
+    UINTPTR_MAX == UINT64_MAX && SIZE_MAX == UINTPTR_MAX, "Raven LP64 ABI");
+
 #include "../../../crates/raven-module/include/raven_module.h"
 #include "atomic.h"
 #include "dtrace_xoroshiro128_plus.h"
