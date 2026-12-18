@@ -130,16 +130,20 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "rtop; printf '\\nrtop-exit=%s\\n' \"$?\"\n"
+send = "rtop\n"
 delay_ms = 100
 
 [[step]]
 send = "x"
+delay_ms = 3000
+
+[[step]]
+send = "q\n"
 delay_ms = 2000
 
 [[step]]
-send = "q"
-delay_ms = 1200
+send = "printf '\\nrtop-exit=%s\\n' \"$?\"\n"
+delay_ms = 1000
 
 [[step]]
 wait = '^rtop-exit=0$'
@@ -170,7 +174,7 @@ send = "/bin/procfs-net-account\n"
 delay_ms = 100
 
 [[step]]
-wait = '^procfs-net: inherited UDP payload attributed to the actual reader and writer$'
+wait = '^procfs-net: inherited TCP payload attributed to the actual reader and writer$'
 timeout_secs = 30
 
 [[step]]

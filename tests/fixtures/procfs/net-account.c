@@ -40,14 +40,19 @@ int main(void)
         .sin_port = htons(28735),
         .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
     };
-    struct sockaddr_in source = local;
-    source.sin_port = htons(28736);
-    int receiver = socket(AF_INET, SOCK_DGRAM, 0);
-    int sender = socket(AF_INET, SOCK_DGRAM, 0);
-    if (receiver < 0 || sender < 0 ||
-        bind(receiver, (struct sockaddr *)&local, sizeof(local)) < 0 ||
-        bind(sender, (struct sockaddr *)&source, sizeof(source)) < 0) {
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    int sender = socket(AF_INET, SOCK_STREAM, 0);
+    if (listener < 0 || sender < 0 ||
+        bind(listener, (struct sockaddr *)&local, sizeof(local)) < 0 ||
+        listen(listener, 1) < 0 ||
+        connect(sender, (struct sockaddr *)&local, sizeof(local)) < 0) {
         perror("procfs-net: setup");
+        return 1;
+    }
+    int receiver = accept(listener, NULL, NULL);
+    char buf[64];
+    if (receiver < 0 || recv(receiver, buf, sizeof(buf), MSG_DONTWAIT) >= 0) {
+        perror("procfs-net: expected empty stream");
         return 1;
     }
 
@@ -58,10 +63,7 @@ int main(void)
         return 1;
     }
     if (child == 0) {
-        /* An unconnected datagram socket cannot send without a destination. */
-        if (send(sender, payload, sizeof(payload), 0) >= 0 ||
-            sendto(sender, payload, sizeof(payload), 0, (struct sockaddr *)&local,
-                   sizeof(local)) != sizeof(payload)) {
+        if (send(sender, payload, sizeof(payload), 0) != sizeof(payload)) {
             perror("procfs-net: send");
             _exit(1);
         }
@@ -73,15 +75,14 @@ int main(void)
         return 1;
 
     struct pollfd ready = { .fd = receiver, .events = POLLIN };
-    char buf[64];
     if (poll(&ready, 1, 2000) != 1 ||
-        recvfrom(receiver, buf, sizeof(buf), 0, NULL, NULL) != sizeof(payload) ||
+        recv(receiver, buf, sizeof(payload), MSG_WAITALL) != sizeof(payload) ||
         memcmp(buf, payload, sizeof(payload)) != 0) {
         perror("procfs-net: receive");
         return 1;
     }
     if (counters(sizeof(payload), 0) != 0)
         return 1;
-    puts("procfs-net: inherited UDP payload attributed to the actual reader and writer");
+    puts("procfs-net: inherited TCP payload attributed to the actual reader and writer");
     return 0;
 }
