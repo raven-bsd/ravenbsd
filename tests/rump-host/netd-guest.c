@@ -10,6 +10,7 @@
 static struct ifnet interface;
 struct ifnet *rump_host_ifnet = &interface;
 static unsigned discovers;
+bool rump_host_trace;
 
 void rump_host_printf(const char *format, ...)
 {
