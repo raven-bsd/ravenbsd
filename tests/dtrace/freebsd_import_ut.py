@@ -72,6 +72,13 @@ CLI_BLOBS = {
     f"{USERLAND}/cmd/dtrace/dtrace.c": "162224478ec000582b07117b4df35a2ffce12c64",
 }
 
+COMPILER_HEADERS = {
+    "lib/libproc/libproc.h": ("a77bdbb35b59f572f0f699bdf2c5964b26f32ced", None),
+    "lib/librtld_db/rtld_db.h": ("41aa7409fbf36b114261268f3f4d0dd3faa385ea", None),
+    "sys/cddl/compat/opensolaris/sys/objfs.h": ("3904f4c1ee3ead99a50fc445de1b44c681163cd9", "CDDL-1.0"),
+    "sys/contrib/openzfs/include/sys/bitmap.h": ("145c11a9399672999a4b18e5fe72034438344590", None),
+}
+
 
 def git_id(kind, data):
     return hashlib.sha1(f"{kind} {len(data)}\0".encode() + data)
@@ -151,6 +158,12 @@ class FreeBsdImportTest(unittest.TestCase):
         for path, expected in CLI_BLOBS.items():
             with self.subTest(path=path):
                 source = self.upstream_bytes(ROOT / path, "CDDL-1.0")
+                self.assertEqual(git_id("blob", source).hexdigest(), expected)
+
+    def test_compiler_headers_match_the_pinned_freebsd_blobs(self):
+        for path, (expected, license_id) in COMPILER_HEADERS.items():
+            with self.subTest(path=path):
+                source = self.upstream_bytes(ROOT / path, license_id)
                 self.assertEqual(git_id("blob", source).hexdigest(), expected)
 
 

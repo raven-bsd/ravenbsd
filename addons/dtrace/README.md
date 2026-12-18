@@ -22,4 +22,12 @@ cargo xtask qtest --case tests/dtrace/cases/dtrace-ctf.toml --arch x86_64
 cargo xtask qtest --case tests/dtrace/cases/dtrace-ctf-aarch64.toml --arch aarch64
 ```
 
-The kernel tracing engine, D compiler, and `dtrace` CLI are still being ported.
+## D parser and scanner objects
+
+`build-frontend-objects.sh ARCH SYSROOT OUTPUT_ARCHIVE` regenerates FreeBSD's
+D grammar, scanner, error tags, and DIF subroutine names, then compiles those
+and their portable support objects against the Raven sysroot. It uses Berkeley
+yacc (`YACC` to override) and Flex (`LEX` to override).
+
+The kernel tracing engine and complete `libdtrace` and `dtrace` CLI are still
+being ported.

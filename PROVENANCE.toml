@@ -9862,6 +9862,50 @@ modified = false
 notes = "Exact common ELF declarations compatible with the imported libelf code generators."
 
 [[import]]
+path = "addons/dtrace/freebsd/lib/libproc/libproc.h"
+upstream = "freebsd"
+upstream_path = "lib/libproc/libproc.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "FreeBSD public process-inspection ABI declarations needed to compile libdtrace."
+
+[[import]]
+path = "addons/dtrace/freebsd/lib/librtld_db/rtld_db.h"
+upstream = "freebsd"
+upstream_path = "lib/librtld_db/rtld_db.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "BSD-2-Clause"
+tier = "A"
+copied = "2026-12-18"
+modified = false
+notes = "FreeBSD runtime-linker debug interface declarations needed by libdtrace."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/cddl/compat/opensolaris/sys/objfs.h"
+upstream = "freebsd"
+upstream_path = "sys/cddl/compat/opensolaris/sys/objfs.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = true
+notes = "FreeBSD's matching object metadata declaration. Only a SPDX annotation was added."
+
+[[import]]
+path = "addons/dtrace/freebsd/sys/contrib/openzfs/include/sys/bitmap.h"
+upstream = "freebsd"
+upstream_path = "sys/contrib/openzfs/include/sys/bitmap.h"
+upstream_rev = "133344405f532bd54ff3629a77d4c4e062f01fdb"
+license = "CDDL-1.0"
+tier = "B"
+copied = "2026-12-18"
+modified = false
+notes = "The bitmap macros selected by FreeBSD's libdtrace build. No OpenZFS runtime code is required by this header."
+
+[[import]]
 path = "crates/raven-tty/src/lib.rs"
 upstream = "netbsd"
 upstream_path = "lib/libc/termios/cfmakeraw.c"
