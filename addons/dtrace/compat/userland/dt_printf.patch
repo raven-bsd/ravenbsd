@@ -1,0 +1,41 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the reentrant Raven netdb interfaces. Both return zero on success,
+and report whether the lookup found a record through the result pointer.
+
+--- dt_printf.c
++++ dt_printf.c
+@@ -529,8 +529,5 @@
+-#ifdef illumos
+-	if ((sv = getservbyport_r(port, NULL, &res, buf, sizeof (buf))) != NULL)
+-#else
+-	if (getservbyport_r(port, NULL, &res, buf, sizeof (buf), &sv) > 0)
+-#endif
++	if (getservbyport_r(port, NULL, &res, buf, sizeof (buf), &sv) == 0 &&
++	    sv != NULL)
+ 		return (dt_printf(dtp, fp, format, sv->s_name));
+
+ 	(void) snprintf(buf, sizeof (buf), "%d", *((uint16_t *)addr));
+@@ -554,14 +551,11 @@
+-	if (strchr(s, ':') == NULL && inet_pton(AF_INET, s, inetaddr) != -1) {
+-#ifdef illumos
+-		if ((host = gethostbyaddr_r(inetaddr, NS_INADDRSZ,
+-		    AF_INET, &res, buf, sizeof (buf), &e)) != NULL)
+-#else
++	if (inet_pton(AF_INET, s, inetaddr) == 1) {
+ 		if (gethostbyaddr_r(inetaddr, NS_INADDRSZ,
+-		    AF_INET, &res, buf, sizeof (buf), &host, &e) > 0)
+-#endif
++		    AF_INET, &res, buf, sizeof (buf), &host, &e) == 0 &&
++		    host != NULL)
+ 			return (dt_printf(dtp, fp, format, host->h_name));
+-	} else if (inet_pton(AF_INET6, s, inetaddr) != -1) {
+-		if ((host = getipnodebyaddr(inetaddr, NS_IN6ADDRSZ,
+-		    AF_INET6, &e)) != NULL)
++	} else if (inet_pton(AF_INET6, s, inetaddr) == 1) {
++		if (gethostbyaddr_r(inetaddr, NS_IN6ADDRSZ,
++		    AF_INET6, &res, buf, sizeof (buf), &host, &e) == 0 &&
++		    host != NULL)
+ 			return (dt_printf(dtp, fp, format, host->h_name));
+ 	}

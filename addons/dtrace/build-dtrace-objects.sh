@@ -59,10 +59,12 @@ compile() {
 for generated in "$tmp"/*.c; do
     compile "$generated"
 done
-for unit in aggregate as buf cc cg consume decl dis dof error handle ident inttab list map \
-    options parser pcb pq print program regset string strtab subr sugar work xlator; do
+for unit in aggregate as buf cc cg consume decl dis dof error handle ident inttab link list map \
+    options parser pcb pq pragma print program regset string strtab subr sugar work xlator; do
     compile "$common/dt_$unit.c"
 done
+patch -s -F 0 -o "$tmp/dt_printf.c" "$common/dt_printf.c" "$compat/dt_printf.patch"
+compile "$tmp/dt_printf.c"
 
 "${AR:-llvm-ar}" rcs "$tmp/dtrace-frontend.a" "$tmp"/*.o
 compile "$source/cmd/dtrace/dtrace.c"
