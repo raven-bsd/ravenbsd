@@ -193,6 +193,8 @@ pub struct ModuleApiV1 {
     pub current_syscall_errno: extern "C" fn() -> u32,
     /// Determine whether the current process is or descends from a PID.
     pub current_progeny_of: unsafe extern "C" fn(ancestor: i32, matches: *mut bool) -> c_int,
+    /// Kernel thread sequence independent of the reusable user TID.
+    pub current_thread_sequence: extern "C" fn() -> u64,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

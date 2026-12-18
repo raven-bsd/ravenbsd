@@ -1,0 +1,85 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Key DTrace dynamic thread-local variables by the scheduler's non-reusable
+thread sequence. On Raven, evaluate predicates on every firing until
+predicate cache entries can be tied to the engine activation that owns them.
+
+--- dtrace.c
++++ dtrace.c
+@@ -461,7 +461,7 @@
+ 	for (; actv; actv >>= 1) \
+ 		intr++; \
+ 	ASSERT(intr < (1 << 3)); \
+-	(where) = ((curthread->td_tid + DIF_VARIABLE_MAX) & \
++	(where) = ((raven_dtrace_thread_sequence() + DIF_VARIABLE_MAX) & \
+ 	    (((uint64_t)1 << 61) - 1)) | ((uint64_t)intr << 61); \
+ }
+ #endif
+@@ -6656,11 +6656,13 @@
+ 			    regs[rd] ? DTRACE_DYNVAR_ALLOC :
+ 			    DTRACE_DYNVAR_DEALLOC, mstate, vstate);
+ 
++#ifdef illumos
+ 			/*
+ 			 * Given that we're storing to thread-local data,
+ 			 * we need to flush our predicate cache.
+ 			 */
+ 			curthread->t_predcache = 0;
++#endif
+ 
+ 			if (dvar == NULL)
+ 				break;
+@@ -7348,7 +7350,10 @@
+ 	dtrace_action_t *act;
+ 	intptr_t offs;
+ 	size_t size;
+-	int vtime, onintr;
++	int vtime;
++#ifdef illumos
++	int onintr;
++#endif
+ 	volatile uint16_t *flags;
+ 	hrtime_t now;
+ 
+@@ -7375,6 +7380,7 @@
+ 		return;
+ 	probe = dtrace_probes[id - 1];
+ 	cpuid = curcpu;
++#ifdef illumos
+ 	onintr = CPU_ON_INTR(CPU);
+ 
+ 	if (!onintr && probe->dtpr_predcache != DTRACE_CACHEIDNONE &&
+@@ -7387,6 +7393,7 @@
+ 		dtrace_probe_exit(cookie);
+ 		return;
+ 	}
++#endif
+ 
+ #ifdef illumos
+ 	if (panic_quiesce) {
+@@ -7600,6 +7607,7 @@
+ 			rval = dtrace_dif_emulate(dp, &mstate, vstate, state);
+ 
+ 			if (!(*flags & CPU_DTRACE_ERROR) && !rval) {
++#ifdef illumos
+ 				dtrace_cacheid_t cid = probe->dtpr_predcache;
+ 
+ 				if (cid != DTRACE_CACHEIDNONE && !onintr) {
+@@ -7610,6 +7618,7 @@
+ 					ASSERT(cid == pred->dtp_cacheid);
+ 					curthread->t_predcache = cid;
+ 				}
++#endif
+ 
+ 				continue;
+ 			}
+@@ -18348,7 +18357,7 @@
+ static int
+ raven_dtrace_engine_start(void)
+ {
+-	if (!raven_dtrace_vtime_supported())
++	if (!raven_dtrace_vtime_supported() || raven_dtrace_thread_sequence() == 0)
+ 		return (ENOTSUP);
+ 	int error = dtrace_load();
+ 	if (error != 0)

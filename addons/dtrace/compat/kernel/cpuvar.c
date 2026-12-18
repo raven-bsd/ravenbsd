@@ -110,6 +110,16 @@ raven_dtrace_progeny_of(int32_t pid, bool *matches)
 	return kernel_api->current_progeny_of(pid, matches);
 }
 
+uint64_t
+raven_dtrace_thread_sequence(void)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, current_thread_sequence) +
+	    sizeof(kernel_api->current_thread_sequence) || kernel_api->current_thread_sequence == NULL)
+		return 0;
+	return kernel_api->current_thread_sequence();
+}
+
 uintptr_t
 dtrace_interrupt_disable(void)
 {

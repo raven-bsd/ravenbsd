@@ -339,13 +339,17 @@ fixture_unload_try(void *argument, linker_file_t file, int *error)
 struct cross_call_visits {
 	unsigned mask;
 	unsigned completed;
+	uint64_t thread_sequence[4];
 };
 
 static void
 fixture_cross_call(void *argument)
 {
 	struct cross_call_visits *visits = argument;
-	__atomic_fetch_or(&visits->mask, 1U << kernel->current_cpu(), __ATOMIC_RELAXED);
+	uint32_t cpu = kernel->current_cpu();
+	if (cpu < 4)
+		visits->thread_sequence[cpu] = raven_dtrace_thread_sequence();
+	__atomic_fetch_or(&visits->mask, 1U << cpu, __ATOMIC_RELAXED);
 	__atomic_fetch_add(&visits->completed, 1, __ATOMIC_RELAXED);
 }
 
@@ -410,6 +414,12 @@ fixture_task(void *argument)
 		int all = raven_dtrace_cpu_call(-1, fixture_cross_call, &visits);
 		cross_call_ok = cross_call_ok && all == 0 &&
 		    visits.mask == 0xf && visits.completed == 4;
+		for (unsigned cpu = 0; cpu < 4; cpu++) {
+			cross_call_ok = cross_call_ok && visits.thread_sequence[cpu] != 0;
+			for (unsigned previous = 0; previous < cpu; previous++)
+				cross_call_ok = cross_call_ok &&
+				    visits.thread_sequence[previous] != visits.thread_sequence[cpu];
+		}
 		raven_dtrace_cpu_fini();
 	}
 	++task_state;

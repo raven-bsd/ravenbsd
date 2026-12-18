@@ -185,6 +185,8 @@ struct raven_module_api_v1 {
 	/* Includes the current process itself. Return an errno if a bounded,
 	 * nonblocking lookup cannot determine the answer. */
 	int (*current_progeny_of)(int32_t ancestor, bool *matches);
+	/* Monotonic kernel thread identity independent of the reusable user TID. */
+	uint64_t (*current_thread_sequence)(void);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

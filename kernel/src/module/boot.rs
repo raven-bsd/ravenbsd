@@ -81,7 +81,12 @@ static API: ModuleApiV1 = ModuleApiV1 {
     copy_exec_metadata: super::exec_metadata::copy_exec_metadata,
     current_syscall_errno,
     current_progeny_of,
+    current_thread_sequence,
 };
+
+extern "C" fn current_thread_sequence() -> u64 {
+    crate::sched::with_current_thread_nosleep(|thread| thread.id).unwrap_or(0)
+}
 
 unsafe extern "C" fn current_progeny_of(ancestor: i32, matches: *mut bool) -> c_int {
     if matches.is_null() {
