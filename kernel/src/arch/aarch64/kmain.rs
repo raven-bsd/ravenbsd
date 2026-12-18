@@ -75,7 +75,13 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
         boot::exit_qemu(0x11);
     }
     stages.mark("frame");
-    let boot_info = match memory::paging::init(&data) {
+    #[cfg(feature = "boot-modules")]
+    let boot_module = crate::module::prepare(&data);
+    #[cfg(feature = "boot-modules")]
+    let module_range = boot_module.as_ref().map(crate::module::BootModule::range);
+    #[cfg(not(feature = "boot-modules"))]
+    let module_range = None;
+    let boot_info = match memory::paging::init(&data, module_range) {
         Ok(boot_info) => boot_info,
         Err(error) => {
             kprintln!("kernel: error: {error}");
@@ -88,6 +94,10 @@ pub extern "C" fn kmain(boot: *const BootInfo) -> ! {
         boot::exit_qemu(0x11);
     }
     stages.mark("heap");
+    #[cfg(feature = "boot-modules")]
+    if let Some(module) = boot_module {
+        module.start(CmdLine::parse(memory::paging::cmdline()));
+    }
     // The Pi device windows are mapped only after the kernel's own tables and MMIO window exist.
     #[cfg(raven_pi4)]
     {

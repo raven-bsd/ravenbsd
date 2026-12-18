@@ -103,6 +103,13 @@ pub(crate) fn rustflags_for(
         Component::Kernel => {
             flags.extend(["-C".to_string(), "relocation-model=static".to_string()]);
             flags.extend(["-C".to_string(), "force-frame-pointers=yes".to_string()]);
+            // Boot module signature verification runs before any kernel FPU setup.
+            if arch == Arch::X86_64 {
+                flags.extend([
+                    "--cfg".to_string(),
+                    "curve25519_dalek_backend=\"serial\"".to_string(),
+                ]);
+            }
         }
         Component::User if dynamic && dynamic_supported(arch) => {
             let wrapper = root.join("userland/linker/rust-lld-dynamic.sh");

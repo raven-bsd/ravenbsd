@@ -158,7 +158,7 @@ fn map_direct_memory<T: TlbFlusher, E: raven_rmm::Encoding>(
                 .checked_add(range.start)
                 .ok_or(PagingError::Overflow)?;
             let virt = VirtAddr::new(address).ok_or(MapError::NotCanonical)?;
-            let len = range.end - range.start;
+            let len = range.end.saturating_sub(range.start);
             mapper.map_fresh_range(virt, PhysAddr(range.start), len, flags)?;
             mapped = mapped.saturating_add(len);
         }
@@ -326,12 +326,12 @@ pub fn with_kernel_mapper<R>(
 /// Must be called after [`crate::memory::frame::init`]. Returns the pointer to the copied
 /// `BootInfo` that later boot stages must use.
 #[cfg(target_arch = "x86_64")]
-pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
+pub fn init(data: &BootData, module_range: Option<PhysRange>) -> Result<*const BootInfo, PagingError> {
     if data.info.hhdm_offset != HHDM_BASE {
         return Err(PagingError::HhdmMismatch);
     }
     copy_boot_data(data)?;
-    let reserved = crate::module::reserve_mapping_fixture(data.cmdline)?;
+    let fixture = crate::module::reserve_mapping_fixture(data.cmdline)?;
     let kernel_offset = data
         .info
         .kernel_virt_base
@@ -344,11 +344,11 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
     let mut tlb = InactiveKernelTlb;
     let mut mapper = Mapper::new(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
 
-    let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, reserved)?;
+    let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, module_range.or(fixture))?;
     map_kernel_image(&mut mapper, kernel_offset)?;
     activate(root);
     KERNEL_ROOT.store(root.0, Ordering::Release);
-    if let Some(reserved) = reserved {
+    if let Some(reserved) = fixture {
         crate::module::mapping_selftest(reserved)?;
     }
 
@@ -374,12 +374,12 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
 /// a zeroed table that stays the kernel's empty user root; user processes install their own
 /// TTBR0 root on the first context switch (S14c).
 #[cfg(target_arch = "aarch64")]
-pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
+pub fn init(data: &BootData, module_range: Option<PhysRange>) -> Result<*const BootInfo, PagingError> {
     if data.info.hhdm_offset != HHDM_BASE {
         return Err(PagingError::HhdmMismatch);
     }
     copy_boot_data(data)?;
-    let reserved = crate::module::reserve_mapping_fixture(data.cmdline)?;
+    let fixture = crate::module::reserve_mapping_fixture(data.cmdline)?;
     let kernel_offset = data
         .info
         .kernel_virt_base
@@ -401,7 +401,8 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
         raven_rmm::Aarch64Encoding,
     > = Mapper::with_encoding(rmm_phys(root), &mut allocator, &memory, &mut tlb)?;
 
-    let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, reserved)?;
+    let excluded = module_range.or(fixture);
+    let hhdm_bytes = map_direct_memory(&mut mapper, data.memory_map, excluded)?;
 
     // AAVMF does not describe the platform UART frame in the UEFI memory map, but the console is
     // reached through the HHDM: map it with device attributes when the map lacks it, exactly as
@@ -411,7 +412,10 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
         .checked_add(PL011_PHYS)
         .ok_or(PagingError::Overflow)?;
     let pl011_virt = VirtAddr::new(pl011_virt).ok_or(MapError::NotCanonical)?;
-    if mapper.translate(pl011_virt).is_none() {
+    let pl011_excluded = excluded.is_some_and(|range| {
+        (range.base..range.base.saturating_add(range.len)).contains(&PL011_PHYS)
+    });
+    if mapper.translate(pl011_virt).is_none() && !pl011_excluded {
         mapper.map(
             pl011_virt,
             rmm_phys(frame::PhysAddr(PL011_PHYS)),
@@ -446,7 +450,7 @@ pub fn init(data: &BootData) -> Result<*const BootInfo, PagingError> {
     activate(root, user_root);
     KERNEL_ROOT.store(root.0, Ordering::Release);
     EMPTY_USER_ROOT.store(user_root.0, Ordering::Release);
-    if let Some(reserved) = reserved {
+    if let Some(reserved) = fixture {
         crate::module::mapping_selftest(reserved)?;
     }
 

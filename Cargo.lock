@@ -2271,6 +2271,7 @@ dependencies = [
  "raven-ipiq",
  "raven-kmem",
  "raven-mem",
+ "raven-module",
  "raven-pager",
  "raven-pci",
  "raven-proto-fs",
@@ -2281,6 +2282,7 @@ dependencies = [
  "raven-usercopy",
  "raven-vma",
  "raven-vmem",
+ "sha2 0.10.9",
  "spin",
 ]
 

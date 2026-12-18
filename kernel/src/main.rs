@@ -79,7 +79,13 @@ pub extern "C" fn kmain(boot: *const raven_bootinfo::BootInfo) -> ! {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
     }
-    let boot_info = match memory::paging::init(&data) {
+    #[cfg(feature = "boot-modules")]
+    let boot_module = module::prepare(&data);
+    #[cfg(feature = "boot-modules")]
+    let module_range = boot_module.as_ref().map(module::BootModule::range);
+    #[cfg(not(feature = "boot-modules"))]
+    let module_range = None;
+    let boot_info = match memory::paging::init(&data, module_range) {
         Ok(boot_info) => boot_info,
         Err(error) => {
             kprintln!("kernel: error: {error}");
@@ -89,6 +95,10 @@ pub extern "C" fn kmain(boot: *const raven_bootinfo::BootInfo) -> ! {
     if let Err(error) = memory::heap::init() {
         kprintln!("kernel: error: {error}");
         boot::exit_qemu(0x11);
+    }
+    #[cfg(feature = "boot-modules")]
+    if let Some(module) = boot_module {
+        module.start(cmdline::CmdLine::parse(memory::paging::cmdline()));
     }
     initfs::init();
     crate::driver::init();

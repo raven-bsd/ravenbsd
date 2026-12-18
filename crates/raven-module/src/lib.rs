@@ -14,9 +14,11 @@ use raven_elf::{
     inspect::{Object, SHT_NOBITS, SHT_PROGBITS},
 };
 
+mod abi;
 mod entry;
 mod link;
 mod trust;
+pub use abi::{ABI_V1, ModuleApiV1, ModuleFini, ModuleInit};
 pub use entry::{EntryError, EntryPoints};
 pub use link::{LinkError, Mapping, Mappings};
 pub use trust::{

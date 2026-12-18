@@ -21,6 +21,7 @@ path = "src/main.rs"
 # this same cfg, so no second feature flag is needed.
 default = ["lockstat"]
 lockstat = []
+boot-modules = ["dep:raven-module", "dep:sha2"]
 
 [dependencies]
 raven-boot-console = { path = "../crates/raven-boot-console" }
@@ -32,6 +33,7 @@ raven-handles = { path = "../crates/raven-handles" }
 raven-initfs = { path = "../crates/raven-initfs" }
 raven-ipiq = { path = "../crates/raven-ipiq" }
 raven-kmem = { path = "../crates/raven-kmem" }
+raven-module = { path = "../crates/raven-module", optional = true }
 raven-pager = { path = "../crates/raven-pager" }
 raven-pci = { path = "../crates/raven-pci" }
 raven-proto-linux = { path = "../crates/raven-proto-linux" }
@@ -41,6 +43,7 @@ raven-usercopy = { path = "../crates/raven-usercopy" }
 raven-proto-fs = { path = "../crates/raven-proto-fs" }
 raven-vma = { path = "../crates/raven-vma" }
 raven-vmem = { path = "../crates/raven-vmem" }
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"], optional = true }
 spin = { version = "0.9", default-features = false, features = ["spin_mutex"] }
 
 # `raven-mem` exports the C `memcpy` family for x86-64. On aarch64 the same export makes the

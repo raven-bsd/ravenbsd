@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! Authentication, reservation and lifecycle of the opt-in boot module.
+
+use raven_bootinfo::{MemoryKind, PhysRange};
+use raven_elf::Machine;
+use raven_initfs::Initfs;
+use raven_module::{
+    ABI_V1, AllowedModule, EntryError, Image, Layout, LayoutError, LinkError, Mapping, Mappings,
+    ModuleApiV1, ModuleFini, ModuleInit, ModuleTrust, Permission, TrustError, TrustedKey,
+    VerifiedModule,
+};
+use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
+use sha2::{Digest, Sha256};
+
+use super::{HHDM_BASE, MODULE_BASE, PAGE};
+use crate::boot::BootData;
+use crate::cmdline::CmdLine;
+use crate::memory::{frame, paging};
+
+const POLICY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot-module-policy"));
+const MAX_IMAGE: usize = 16 << 20;
+const PREFIX: &[u8] = b"/boot/modules/";
+const SUFFIX: &[u8] = b".rko";
+const MAX_NAME: usize = 64;
+
+#[cfg(target_arch = "aarch64")]
+const MACHINE: Machine = Machine::Aarch64;
+#[cfg(target_arch = "x86_64")]
+const MACHINE: Machine = Machine::X86_64;
+
+#[derive(Debug)]
+enum Error {
+    Policy,
+    Archive,
+    Trust(TrustError),
+    Dependency,
+    Layout(LayoutError),
+    TooLarge,
+    Entry(EntryError),
+    Link(LinkError),
+    Map(MapError),
+    Init(i32),
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Policy => f.write_str("no matching trusted boot policy"),
+            Self::Archive => f.write_str("missing package in boot archive"),
+            Self::Trust(error) => write!(f, "authentication: {error:?}"),
+            Self::Dependency => f.write_str("boot module dependencies are unsupported"),
+            Self::Layout(error) => write!(f, "ELF layout: {error:?}"),
+            Self::TooLarge => f.write_str("module exceeds boot image limits"),
+            Self::Entry(error) => write!(f, "entry points: {error:?}"),
+            Self::Link(error) => write!(f, "relocation: {error:?}"),
+            Self::Map(error) => write!(f, "mapping: {error}"),
+            Self::Init(status) => write!(f, "init failed: {status}"),
+        }
+    }
+}
+
+/// Readable package image plus exclusively owned backing frames.
+pub(crate) struct BootModule {
+    verified: VerifiedModule<'static>,
+    layout: Layout,
+    range: PhysRange,
+}
+
+/// Authenticate before reserving frames or preparing the ELF image.
+pub(crate) fn prepare(boot: &BootData) -> Option<BootModule> {
+    let cmdline = CmdLine::parse(boot.cmdline);
+    let name = cmdline.get("boot-module")?;
+    if cmdline.get("selftest") == Some("module-mapping") {
+        return None;
+    }
+    match prepare_module(boot, name) {
+        Ok(module) => Some(module),
+        Err(error) => {
+            crate::kprintln!("module: refused: {error}");
+            None
+        }
+    }
+}
+
+fn prepare_module(boot: &BootData, name: &str) -> Result<BootModule, Error> {
+    // Policy record: LE32 key ID, 32-byte public key, SHA-256 digest, exact module name.
+    let (key, rest) = POLICY.split_first_chunk::<4>().ok_or(Error::Policy)?;
+    let (public, rest) = rest.split_first_chunk::<32>().ok_or(Error::Policy)?;
+    let (digest, expected) = rest.split_first_chunk::<32>().ok_or(Error::Policy)?;
+    if name.is_empty() || name.len() > MAX_NAME || name.as_bytes() != expected {
+        return Err(Error::Policy);
+    }
+    let key = u32::from_le_bytes(*key);
+    let trust = ModuleTrust {
+        keys: &[TrustedKey {
+            id: key,
+            public: *public,
+            revoked: false,
+        }],
+        allowed: &[AllowedModule {
+            name,
+            key,
+            abi: ABI_V1..=ABI_V1,
+            image_sha256: *digest,
+        }],
+        abi: ABI_V1,
+        build: Sha256::digest(env!("RAVEN_BUILD_ID").as_bytes()).into(),
+    };
+    let bytes = boot_package(boot, name)?;
+    if bytes.len() > MAX_IMAGE {
+        return Err(Error::TooLarge);
+    }
+    let verified = trust.verify_package(bytes).map_err(Error::Trust)?;
+    if verified.dependencies().next().is_some() {
+        return Err(Error::Dependency);
+    }
+    let layout =
+        Layout::measure(verified.image(), MACHINE, PAGE as usize).map_err(Error::Layout)?;
+    if layout.size() > MAX_IMAGE || !MODULE_BASE.is_multiple_of(layout.alignment() as u64) {
+        return Err(Error::TooLarge);
+    }
+    let len = layout.size() as u64;
+    let base = reserve_frames(len / PAGE).ok_or(Error::Map(MapError::OutOfFrames))?;
+    Ok(BootModule {
+        verified,
+        layout,
+        range: PhysRange { base: base.0, len },
+    })
+}
+
+fn reserve_frames(pages: u64) -> Option<frame::PhysAddr> {
+    #[cfg(raven_pi4)]
+    if let Some((base, len)) = crate::arch::aarch64::fb::framebuffer_range() {
+        let start = base / PAGE;
+        let end = raven_rmm::page_align_up(base.checked_add(len)?)? / PAGE;
+        return frame::alloc_contiguous(pages, 1, start)
+            .or_else(|| frame::alloc_contiguous_range(pages, 1, end, u64::MAX / PAGE));
+    }
+    frame::alloc_contiguous(pages, 1, u64::MAX / PAGE)
+}
+
+fn boot_package(boot: &BootData, name: &str) -> Result<&'static [u8], Error> {
+    let range = boot.info.initfs;
+    let end = range.end().ok_or(Error::Archive)?;
+    let length = usize::try_from(range.len).map_err(|_| Error::Archive)?;
+    if range.is_empty()
+        || length > isize::MAX as usize
+        || end > raven_abi::layout::x86_64::KERNEL_HEAP_BASE - HHDM_BASE
+        || !boot.memory_map.iter().any(|region| {
+            region.kind() == Some(MemoryKind::KernelAndModules)
+                && region.base <= range.base
+                && region
+                    .base
+                    .checked_add(region.len)
+                    .is_some_and(|limit| limit >= end)
+        })
+    {
+        return Err(Error::Archive);
+    }
+    // SAFETY: the loader mapped this reserved initfs range, which is not allocator-owned.
+    let bytes = unsafe {
+        core::slice::from_raw_parts(frame::phys_to_virt(frame::PhysAddr(range.base)), length)
+    };
+    let archive = Initfs::parse_unchecked(bytes).map_err(|_| Error::Archive)?;
+    let mut path = [0; PREFIX.len() + MAX_NAME + SUFFIX.len()];
+    let length = PREFIX
+        .len()
+        .saturating_add(name.len())
+        .saturating_add(SUFFIX.len());
+    let path = path.get_mut(..length).ok_or(Error::Archive)?;
+    for (out, byte) in path
+        .iter_mut()
+        .zip(PREFIX.iter().chain(name.as_bytes()).chain(SUFFIX))
+    {
+        *out = *byte;
+    }
+    // get_bytes validates the single entry's CRC before signature verification.
+    archive
+        .get_bytes(path)
+        .map(|entry| entry.data)
+        .ok_or(Error::Archive)
+}
+
+impl BootModule {
+    /// Physical range the new direct map must leave unmapped.
+    pub(crate) fn range(&self) -> PhysRange {
+        self.range
+    }
+
+    /// Link and call the authenticated image while only the boot CPU is active.
+    pub(crate) fn start(self, cmdline: CmdLine<'_>) {
+        let name = self.verified.name();
+        let mut mapped = false;
+        match self.load(&mut mapped) {
+            Ok(fini) => {
+                crate::kprintln!("module: {name} init ok");
+                if cmdline.get("selftest") != Some("module-load") {
+                    return;
+                }
+                // SAFETY: the verified image is still mapped RX, and no consumer has acquired it.
+                let result = unsafe { fini() };
+                assert_eq!(result, 0, "module selftest fini");
+                self.release(mapped);
+                crate::kprintln!("module: {name} fini ok");
+            }
+            Err(error) => {
+                self.release(mapped);
+                crate::kprintln!("module: refused: {error}");
+            }
+        }
+    }
+
+    fn load(&self, mapped: &mut bool) -> Result<ModuleFini, Error> {
+        let image =
+            Image::parse(self.verified.image(), MACHINE, PAGE as usize).map_err(Error::Layout)?;
+        let entries = image.entry_points().map_err(Error::Entry)?;
+        let base = VirtAddr::new(MODULE_BASE).ok_or(Error::Map(MapError::NotCanonical))?;
+        paging::with_kernel_mapper(|mapper| self.map_writable(mapper, base))
+            .flatten()
+            .map_err(Error::Map)?;
+        *mapped = true;
+
+        // SAFETY: all staging pages are exclusively owned and writable, including the gaps.
+        unsafe {
+            (MODULE_BASE as *mut u8).write_bytes(0, self.layout.size());
+        }
+
+        let rodata = self.layout.region(Permission::ReadOnly);
+        let data = self.layout.region(Permission::ReadWrite);
+        let text = self.layout.region(Permission::ReadExecute);
+        let text_base = MODULE_BASE.saturating_add(text.offset as u64);
+        {
+            // SAFETY: only the boot CPU can access these staging pages. Layout guarantees that
+            // the three non-empty slices are disjoint and lie inside the mapped reservation.
+            let mappings = unsafe {
+                let mapping = |region: raven_module::Region| {
+                    let address = MODULE_BASE.saturating_add(region.offset as u64);
+                    Mapping {
+                        address,
+                        bytes: core::slice::from_raw_parts_mut(address as *mut u8, region.size),
+                    }
+                };
+                Mappings {
+                    rodata: mapping(rodata),
+                    data: mapping(data),
+                    text: mapping(text),
+                }
+            };
+            image.link(mappings, |_| None).map_err(Error::Link)?;
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: the text staging range is still readable.
+        unsafe {
+            crate::arch::mmu::dcache_clean_invalidate_range(text_base, text.size as u64);
+        }
+        paging::with_kernel_mapper(|mapper| {
+            for offset in (0..self.layout.size()).step_by(PAGE as usize) {
+                if (data.offset..data.offset.saturating_add(data.size)).contains(&offset) {
+                    continue;
+                }
+                let page = base
+                    .checked_add(offset as u64)
+                    .ok_or(MapError::NotCanonical)?;
+                let physical = mapper.unmap(page)?;
+                let flags =
+                    if (text.offset..text.offset.saturating_add(text.size)).contains(&offset) {
+                        PageFlags::kernel_rx()
+                    } else if (rodata.offset..rodata.offset.saturating_add(rodata.size))
+                        .contains(&offset)
+                    {
+                        PageFlags::kernel_ro()
+                    } else {
+                        continue; // An alignment gap has no final translation.
+                    };
+                mapper.map(page, physical, flags, PageSize::Size4K)?;
+            }
+            Ok(())
+        })
+        .flatten()
+        .map_err(Error::Map)?;
+        #[cfg(target_arch = "aarch64")]
+        crate::arch::mmu::icache_invalidate_all();
+
+        static API: ModuleApiV1 = ModuleApiV1 {
+            version: ABI_V1,
+            size: core::mem::size_of::<ModuleApiV1>() as u32,
+        };
+        // SAFETY: the signed module declares this ABI. Entry symbol validation proved both
+        // offsets are inside the executable image, which was published with RX permissions.
+        let (init, fini) = unsafe {
+            (
+                core::mem::transmute::<usize, ModuleInit>(
+                    (text_base as usize).saturating_add(entries.init),
+                ),
+                core::mem::transmute::<usize, ModuleFini>(
+                    (text_base as usize).saturating_add(entries.fini),
+                ),
+            )
+        };
+        // SAFETY: both the API and executable mapping remain live through the call.
+        let status = unsafe { init(&API) };
+        if status != 0 {
+            return Err(Error::Init(status));
+        }
+        Ok(fini)
+    }
+
+    fn map_writable(
+        &self,
+        mapper: &mut paging::KernelMapper<'_>,
+        base: VirtAddr,
+    ) -> Result<(), MapError> {
+        for offset in (0..self.range.len).step_by(PAGE as usize) {
+            let alias = VirtAddr::new(HHDM_BASE)
+                .and_then(|base| base.checked_add(self.range.base))
+                .and_then(|base| base.checked_add(offset))
+                .ok_or(MapError::NotCanonical)?;
+            let page = base.checked_add(offset).ok_or(MapError::NotCanonical)?;
+            if mapper.translate(alias).is_some() || mapper.translate(page).is_some() {
+                return Err(MapError::AlreadyMapped);
+            }
+        }
+        for offset in (0..self.range.len).step_by(PAGE as usize) {
+            // The complete range was checked above, before modification.
+            let page = base.checked_add(offset).expect("validated module address");
+            if let Err(error) = mapper.map(
+                page,
+                PhysAddr(self.range.base.saturating_add(offset)),
+                PageFlags::kernel_rw(),
+                PageSize::Size4K,
+            ) {
+                mapper
+                    .unmap_range(base, offset)
+                    .expect("rollback staged module pages");
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn release(&self, mapped: bool) {
+        paging::with_kernel_mapper(|mapper| {
+            if mapped {
+                for offset in (0..self.range.len).step_by(PAGE as usize) {
+                    let page =
+                        VirtAddr::new(MODULE_BASE.saturating_add(offset)).expect("module address");
+                    if mapper.translate(page).is_some() {
+                        mapper.unmap(page).expect("remove module mapping");
+                    }
+                }
+            }
+            let direct = VirtAddr::new(HHDM_BASE.saturating_add(self.range.base))
+                .expect("direct map address");
+            mapper
+                .map_fresh_range(
+                    direct,
+                    PhysAddr(self.range.base),
+                    self.range.len,
+                    PageFlags::kernel_rw(),
+                )
+                .expect("restore direct map before freeing module frames");
+        })
+        .expect("active kernel mapper");
+        // SAFETY: the module mapping is gone and the direct map is writable again. The frames
+        // are still exclusively owned here and have not yet been returned to the allocator.
+        unsafe {
+            frame::phys_to_virt(frame::PhysAddr(self.range.base))
+                .write_bytes(0, self.range.len as usize);
+        }
+        for offset in (0..self.range.len).step_by(PAGE as usize) {
+            frame::free_frame(frame::PhysAddr(self.range.base.saturating_add(offset)))
+                .expect("return module frame");
+        }
+    }
+}

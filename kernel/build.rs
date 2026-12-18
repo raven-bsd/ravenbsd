@@ -6,6 +6,7 @@
 //! the linker script matches the `raven-abi` memory layout contract of the target architecture.
 
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 
 /// Higher-half virtual base of the kernel image written into `linker/<arch>.ld`.
@@ -55,6 +56,15 @@ fn main() {
     let build_id = env::var("RAVEN_BUILD_ID").unwrap_or_else(|_| String::from("dev"));
     println!("cargo:rustc-env=RAVEN_BUILD_ID={build_id}");
     println!("cargo:rerun-if-env-changed=RAVEN_BUILD_ID");
+
+    // The policy is part of the kernel build. An initfs package cannot supply its own trust root.
+    println!("cargo:rerun-if-env-changed=RAVEN_BOOT_MODULE_POLICY");
+    let policy = env::var_os("RAVEN_BOOT_MODULE_POLICY").map_or_else(Vec::new, |path| {
+        println!("cargo:rerun-if-changed={}", PathBuf::from(&path).display());
+        fs::read(path).expect("read boot module policy")
+    });
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out.join("boot-module-policy"), policy).expect("embed boot module policy");
 
     if LINK_BASE != expected {
         panic!(

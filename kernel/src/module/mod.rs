@@ -3,6 +3,11 @@
 
 //! Memory preparation for boot-loaded kernel modules.
 
+#[cfg(feature = "boot-modules")]
+mod boot;
+#[cfg(feature = "boot-modules")]
+pub(crate) use boot::{BootModule, prepare};
+
 use raven_bootinfo::PhysRange;
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 
@@ -41,7 +46,9 @@ pub(crate) fn mapping_selftest(reserved: PhysRange) -> Result<(), MapError> {
     const RETURN_42: &[u8] = &[0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6]; // mov w0, 42; ret
 
     let physical = PhysAddr(reserved.base);
-    let direct = VirtAddr::new(HHDM_BASE + reserved.base).ok_or(MapError::NotCanonical)?;
+    let direct = VirtAddr::new(HHDM_BASE)
+        .and_then(|base| base.checked_add(reserved.base))
+        .ok_or(MapError::NotCanonical)?;
     let code = VirtAddr::new(MODULE_BASE).ok_or(MapError::NotCanonical)?;
     paging::with_kernel_mapper(|mapper| {
         assert!(
