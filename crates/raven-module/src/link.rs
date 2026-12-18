@@ -10,7 +10,7 @@ use raven_elf::{
     inspect::{Rela, SHN_ABS, SHN_UNDEF, SHT_RELA, STB_GLOBAL, STB_WEAK, Symbol},
 };
 
-use crate::{Image, Permission, Placement};
+use crate::{Image, PERMISSIONS, Permission, Placement};
 
 const SHT_REL: u32 = 9;
 const R_X86_64_64: u32 = 1;
@@ -188,12 +188,6 @@ struct Patch {
     offset: usize,
     write: Write,
 }
-
-const PERMISSIONS: [Permission; 3] = [
-    Permission::ReadOnly,
-    Permission::ReadWrite,
-    Permission::ReadExecute,
-];
 
 impl Image<'_> {
     /// Populate and relocate the regions. The resolver can expose only the

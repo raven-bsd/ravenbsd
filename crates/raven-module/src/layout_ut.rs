@@ -4,7 +4,7 @@
 extern crate std;
 
 use super::{
-    EntryError, EntryPoints, Image, LayoutError, LinkError, Mapping, Mappings, Permission,
+    EntryError, EntryPoints, Image, Layout, LayoutError, LinkError, Mapping, Mappings, Permission,
 };
 use raven_elf::{ElfError, Machine};
 use std::vec;
@@ -149,6 +149,31 @@ fn populate_rejects_the_wrong_region_size_before_modifying_the_destination() {
         Err(LayoutError::RegionSize)
     );
     assert!(destination.iter().all(|&byte| byte == 0xab));
+}
+
+#[test]
+fn early_layout_reserves_exact_aligned_ranges_without_a_heap() {
+    let mut object = module(183);
+    // Keep an alignment hole before the text; the permission regions must not share pages.
+    put_section(&mut object, 1, 1, 6, 16384, (512, 4));
+    let early = Layout::measure(&object, Machine::Aarch64, PAGE).unwrap();
+    assert_eq!(early.alignment(), 16384);
+    assert_eq!(early.size(), 20480);
+    assert_eq!(early.region(Permission::ReadOnly).offset, 0);
+    assert_eq!(early.region(Permission::ReadWrite).offset, 4096);
+    assert_eq!(early.region(Permission::ReadExecute).offset, 16384);
+    assert_eq!(
+        Image::parse(&object, Machine::Aarch64, PAGE)
+            .unwrap()
+            .layout(),
+        early
+    );
+
+    put_section(&mut object, 1, 1, 7, 16384, (512, 4));
+    assert_eq!(
+        Layout::measure(&object, Machine::Aarch64, PAGE).err(),
+        Some(LayoutError::WritableAndExecutable(1))
+    );
 }
 
 fn relocation(target: &mut [u8], offset: u64, symbol: u32, kind: u32, addend: i64) {

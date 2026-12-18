@@ -41,13 +41,29 @@ pub enum Permission {
     ReadExecute,
 }
 
+const PERMISSIONS: [Permission; 3] = [
+    Permission::ReadOnly,
+    Permission::ReadWrite,
+    Permission::ReadExecute,
+];
+
 /// Memory requirements for one separately mapped permission class.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Region {
+    /// Byte offset from the base when all regions share a reservation.
+    pub offset: usize,
     /// Byte count rounded up to a page boundary. An unused region has size zero.
     pub size: usize,
     /// Required alignment of the region's base.
     pub align: usize,
+}
+
+/// Requirements for placing all three regions in a single aligned reservation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Layout {
+    regions: [Region; 3],
+    size: usize,
+    alignment: usize,
 }
 
 /// Why an object or output buffer could not be used.
@@ -78,35 +94,27 @@ struct Placement<'a> {
     bytes: &'a [u8],
 }
 
-/// An ELF object's checked section placement. Authentication, relocations and
-/// mapping are separate and must succeed before any code is called.
-#[derive(Debug)]
-pub struct Image<'a> {
-    object: Object<'a>,
-    machine: Machine,
-    regions: [Region; 3],
-    sections: Vec<Option<Placement<'a>>>,
-}
+impl Layout {
+    /// Measure an object's reservation without a heap or writable image memory.
+    pub fn measure(bytes: &[u8], machine: Machine, page_size: usize) -> Result<Self, LayoutError> {
+        let object = parse_object(bytes, machine, page_size)?;
+        Self::plan(object, page_size, |_| {})
+    }
 
-impl<'a> Image<'a> {
-    /// Plan only sections bearing `SHF_ALLOC`, preserving ELF section order in each region.
-    pub fn parse(bytes: &'a [u8], machine: Machine, page_size: usize) -> Result<Self, LayoutError> {
-        if !page_size.is_power_of_two() {
-            return Err(LayoutError::InvalidPageSize);
-        }
-        let object = Object::parse_relocatable(bytes, machine).map_err(LayoutError::Elf)?;
-        let mut sections = Vec::new();
-        sections
-            .try_reserve_exact(object.section_count())
-            .map_err(|_| LayoutError::NoMemory)?;
+    fn plan<'a>(
+        object: Object<'a>,
+        page_size: usize,
+        mut record: impl FnMut(Option<Placement<'a>>),
+    ) -> Result<Self, LayoutError> {
         let mut regions = [Region {
+            offset: 0,
             size: 0,
             align: page_size,
         }; 3];
         for section in object.sections() {
             let flags = section.flags();
             if flags & SHF_ALLOC == 0 {
-                sections.push(None);
+                record(None);
                 continue;
             }
             let invalid = LayoutError::InvalidSection(section.index());
@@ -141,32 +149,103 @@ impl<'a> Image<'a> {
             let offset = align_up(region.size, alignment)?;
             region.size = offset.checked_add(size).ok_or(LayoutError::SizeOverflow)?;
             region.align = region.align.max(alignment);
-            sections.push(Some(Placement {
+            record(Some(Placement {
                 permission,
                 offset,
                 bytes,
             }));
         }
-        if !sections.iter().flatten().any(|section| {
-            section.permission == Permission::ReadExecute && !section.bytes.is_empty()
-        }) {
+        if regions[Permission::ReadExecute as usize].size == 0 {
             return Err(LayoutError::MissingText);
         }
-        for region in &mut regions {
+        let mut size = 0;
+        let mut alignment = page_size;
+        for permission in PERMISSIONS {
+            let region = &mut regions[permission as usize];
             region.size = align_up(region.size, page_size)?;
+            if region.size != 0 {
+                region.offset = align_up(size, region.align)?;
+                size = region
+                    .offset
+                    .checked_add(region.size)
+                    .ok_or(LayoutError::SizeOverflow)?;
+                alignment = alignment.max(region.align);
+            }
         }
+        Ok(Self {
+            regions,
+            size,
+            alignment,
+        })
+    }
+
+    /// Total bytes including alignment gaps between the regions.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Alignment required for the reservation base.
+    #[must_use]
+    pub fn alignment(&self) -> usize {
+        self.alignment
+    }
+
+    /// Look up the offset, size and base alignment for a permission class.
+    #[must_use]
+    pub fn region(&self, permission: Permission) -> Region {
+        self.regions[permission as usize]
+    }
+}
+
+fn parse_object(
+    bytes: &[u8],
+    machine: Machine,
+    page_size: usize,
+) -> Result<Object<'_>, LayoutError> {
+    if !page_size.is_power_of_two() {
+        return Err(LayoutError::InvalidPageSize);
+    }
+    Object::parse_relocatable(bytes, machine).map_err(LayoutError::Elf)
+}
+
+/// An ELF object's checked section placement. Authentication, relocations and
+/// mapping are separate and must succeed before any code is called.
+#[derive(Debug)]
+pub struct Image<'a> {
+    object: Object<'a>,
+    machine: Machine,
+    layout: Layout,
+    sections: Vec<Option<Placement<'a>>>,
+}
+
+impl<'a> Image<'a> {
+    /// Plan only sections bearing `SHF_ALLOC`, preserving ELF section order in each region.
+    pub fn parse(bytes: &'a [u8], machine: Machine, page_size: usize) -> Result<Self, LayoutError> {
+        let object = parse_object(bytes, machine, page_size)?;
+        let mut sections = Vec::new();
+        sections
+            .try_reserve_exact(object.section_count())
+            .map_err(|_| LayoutError::NoMemory)?;
+        let layout = Layout::plan(object, page_size, |placement| sections.push(placement))?;
         Ok(Self {
             object,
             machine,
-            regions,
+            layout,
             sections,
         })
+    }
+
+    /// The requirements of the same regions laid out in one reservation.
+    #[must_use]
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
 
     /// Look up the size and base alignment for a permission class.
     #[must_use]
     pub fn region(&self, permission: Permission) -> Region {
-        self.regions[permission as usize]
+        self.layout.region(permission)
     }
 
     /// Translate an allocated ELF section index to its permission class and relative offset.
