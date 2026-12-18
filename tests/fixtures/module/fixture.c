@@ -60,6 +60,7 @@ _Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
 #include "engine_lifecycle.h"
 #include "kernel_stack.h"
 #include "probe_args.h"
+#include "probe_kernel.h"
 #include "probe_usercopy.h"
 #include "user_stack.h"
 #include "preload.h"
@@ -724,11 +725,29 @@ check_probe_usercopy(void)
 	uintptr_t device = 0x405000;
 	ok = ok && dtrace_fuword8((void *)device) == 0 &&
 	    *flags == CPU_DTRACE_BADADDR && cpu->cpuc_dtrace_illval == device;
+	*flags = 0;
+	dtrace_copyout(1, rw, sizeof(received), flags);
+	ok = ok && *flags == CPU_DTRACE_BADADDR && cpu->cpuc_dtrace_illval == 1;
 	raven_dtrace_probe_exit(cookie);
 	raven_dtrace_cpu_fini();
 	/* Ordinary copyout still resolves COW once outside the probe. */
 	return ok && copyout(&value, (void *)cow, sizeof(value)) == 0 &&
 	    copyin((void *)cow, &received, sizeof(received)) == 0 && received == value;
+}
+
+static int
+check_probe_kernel_read(void)
+{
+	static const uint64_t source = UINT64_C(0x45327788552209aa);
+	const uintptr_t unmapped_heap = UINT64_C(0xffffcffffffff000);
+	const uintptr_t mmio_window = UINT64_C(0xffffd00000000000);
+	uint64_t value = 0;
+	return raven_dtrace_kernel_read((uintptr_t)&source, &value, sizeof(value)) == 0 &&
+	    value == source &&
+	    !raven_dtrace_kernel_range(mmio_window, sizeof(value)) &&
+	    raven_dtrace_kernel_range(unmapped_heap, sizeof(value)) &&
+	    raven_dtrace_kernel_read(unmapped_heap, &value, sizeof(value)) == EFAULT &&
+	    raven_dtrace_kernel_read(1, &value, sizeof(value)) == EFAULT && value == source;
 }
 
 static int
@@ -1107,6 +1126,8 @@ raven_module_fini(void)
 		return error;
 	if (!check_probe_usercopy())
 		return 38;
+	if (!check_probe_kernel_read())
+		return 41;
 	if (!check_dif_user_stack())
 		return 39;
 	if (!check_dif_registers())

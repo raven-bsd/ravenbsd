@@ -16,6 +16,8 @@ mod events;
 #[cfg(feature = "boot-modules")]
 pub(crate) mod exec_metadata;
 #[cfg(feature = "boot-modules")]
+pub(crate) mod kernel_memory;
+#[cfg(feature = "boot-modules")]
 mod kernel_stack;
 #[cfg(feature = "boot-modules")]
 pub(crate) mod process_hooks;

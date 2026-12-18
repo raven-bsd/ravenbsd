@@ -549,6 +549,7 @@ unsafe fn transfer_probe_pages(
 ) -> Result<(), u64> {
     const PAGE: u64 = raven_vma::PAGE_SIZE;
     let mut offset = 0u64;
+    let mut buffer = [0u8; 64];
     while offset < range.length() {
         let address = range.address().saturating_add(offset);
         if !space.probe_user_page(address, write) {
@@ -561,6 +562,8 @@ unsafe fn transfer_probe_pages(
             let user = range.address().saturating_add(offset);
             let length = if string {
                 1
+            } else if write {
+                chunk_end.saturating_sub(offset).min(buffer.len() as u64)
             } else {
                 chunk_end.saturating_sub(offset)
             };
@@ -569,15 +572,35 @@ unsafe fn transfer_probe_pages(
             unsafe {
                 let byte = kernel.add(offset as usize);
                 let status = if write {
-                    copy_to_user_asm(user as *mut u8, byte, length as usize, &mut shape)
+                    if crate::module::kernel_memory::read(
+                        byte as usize,
+                        buffer.as_mut_ptr().cast(),
+                        length as usize,
+                    ) != 0
+                    {
+                        return Err(byte as u64);
+                    }
+                    copy_to_user_asm(
+                        user as *mut u8,
+                        buffer.as_ptr(),
+                        length as usize,
+                        &mut shape,
+                    )
                 } else {
                     copy_from_user_asm(byte, user as *const u8, length as usize, &mut shape)
                 };
                 if status < 0 {
                     return Err(user);
                 }
-                if string && byte.read() == 0 {
-                    return Ok(());
+                if string {
+                    let copied = if write {
+                        buffer.first().copied()
+                    } else {
+                        Some(byte.read())
+                    };
+                    if copied == Some(0) {
+                        return Ok(());
+                    }
                 }
             }
             offset = offset.saturating_add(length);

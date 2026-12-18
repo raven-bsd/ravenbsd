@@ -215,6 +215,10 @@ struct raven_module_api_v1 {
 	    bool write, bool string, uint64_t *fault);
 	/* Read an aligned word confined to the current thread's kernel stack. */
 	int (*kernel_stack_word)(uintptr_t address, uint64_t *value);
+	/* Reject user, MMIO and reserved addresses. Kernel reads use a native
+	 * fixup, so an unmapped address still fails even in an allowed range. */
+	bool (*kernel_range)(uintptr_t address, size_t length);
+	int (*kernel_read)(uintptr_t address, void *target, size_t length);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

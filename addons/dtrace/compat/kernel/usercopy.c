@@ -5,6 +5,7 @@
 #include <raven_module.h>
 #include <sys/cpuvar.h>
 #include <sys/systm.h>
+#include "probe_kernel.h"
 #include "probe_usercopy.h"
 
 static const struct raven_module_api_v1 *kernel_api;
@@ -107,4 +108,28 @@ uint64_t
 dtrace_fuword64(void *user)
 {
 	return probe_word(user, sizeof(uint64_t));
+}
+
+bool
+raven_dtrace_probe_memory_supported(void)
+{
+	return kernel_api != NULL &&
+	    kernel_api->size >= offsetof(struct raven_module_api_v1, kernel_read) +
+	    sizeof(kernel_api->kernel_read) && kernel_api->kernel_read != NULL &&
+	    kernel_api->kernel_range != NULL && kernel_api->probe_usercopy != NULL;
+}
+
+bool
+raven_dtrace_kernel_range(uintptr_t address, size_t size)
+{
+	return raven_dtrace_probe_memory_supported() &&
+	    kernel_api->kernel_range(address, size);
+}
+
+int
+raven_dtrace_kernel_read(uintptr_t address, void *target, size_t size)
+{
+	if (!raven_dtrace_probe_memory_supported())
+		return ENOTSUP;
+	return kernel_api->kernel_read(address, target, size);
 }

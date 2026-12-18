@@ -411,9 +411,12 @@ fn exception_dispatch_inner(slot: u64, frame: &mut TrapFrame) {
         },
         // Lower EL, AArch32: no 32-bit userland exists.
         12 => crate::process::user_exception(usize::from(ec)),
-        // Current EL, SP0 (0) or SPx (4): only a usercopy fault at an instruction in the fixup
-        // table may recover. Anything else is a kernel bug.
+        // Current EL, SP0 (0) or SPx (4): only an explicitly guarded data access may recover.
         0 | 4 => {
+            #[cfg(feature = "boot-modules")]
+            if ec == EC_DABT_SAME && crate::module::kernel_memory::fixup(&mut frame.elr) {
+                return;
+            }
             if ec == EC_DABT_SAME && crate::usercopy::handle_fault_aarch64(frame) {
                 return;
             }

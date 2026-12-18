@@ -18,10 +18,20 @@ use crate::memory::{
 use crate::process::ProcessIds;
 use crate::{sched, sync::IrqSpinLock, time};
 
-static DEFERRED: IrqSpinLock<Option<(BootModule, ModuleFini)>> = IrqSpinLock::new(None);
+struct Pending {
+    module: BootModule,
+    fini: ModuleFini,
+    fixture: bool,
+}
 
-pub(super) fn defer(module: BootModule, fini: ModuleFini) {
-    *DEFERRED.lock() = Some((module, fini));
+static DEFERRED: IrqSpinLock<Option<Pending>> = IrqSpinLock::new(None);
+
+pub(super) fn defer(module: BootModule, fini: ModuleFini, fixture: bool) {
+    *DEFERRED.lock() = Some(Pending {
+        module,
+        fini,
+        fixture,
+    });
 }
 
 /// Run signed fixture timers on the real worker before inspecting their results.
@@ -34,6 +44,20 @@ pub(crate) fn run() {
 }
 
 fn monitor() {
+    let Pending {
+        module,
+        fini,
+        fixture,
+    } = DEFERRED.lock().take().expect("signed module selftest");
+    if fixture {
+        check_fixture();
+    }
+    assert_eq!(super::events::boot_unload_try(), 0, "module unload");
+    module.finish_selftest(fini, fixture);
+    crate::boot::exit_qemu(0x10);
+}
+
+fn check_fixture() {
     let deadline = time::now_ns().saturating_add(100_000_000);
     while !super::callout::idle() || !super::taskq::idle() {
         let now = time::now_ns();
@@ -53,15 +77,11 @@ fn monitor() {
         "sleep charged to vtime"
     );
     check_ancestry();
-    let (module, fini) = DEFERRED.lock().take().expect("signed module fixture");
     assert_eq!(
         super::events::boot_unload_try(),
         i32::from(Errno::EBUSY.0),
         "fixture's unload veto"
     );
-    assert_eq!(super::events::boot_unload_try(), 0, "fixture unload retry");
-    module.finish_selftest(fini);
-    crate::boot::exit_qemu(0x10);
 }
 
 fn check_ancestry() {

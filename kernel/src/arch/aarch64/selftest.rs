@@ -21,7 +21,7 @@ pub fn run(cmdline: &CmdLine) {
         Some("smp") => crate::sched::smp::selftest::run(),
         Some("cyclic-smp") => crate::time::cyclic_smp_selftest(),
         #[cfg(feature = "boot-modules")]
-        Some("module-load") => crate::module::run_signed_selftest(),
+        Some("module-load" | "module-engine") => crate::module::run_signed_selftest(),
         _ => {}
     }
 }

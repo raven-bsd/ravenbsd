@@ -92,6 +92,8 @@ static API: ModuleApiV1 = ModuleApiV1 {
     kernel_stack: super::kernel_stack::walk,
     probe_usercopy: crate::usercopy::probe_copy,
     kernel_stack_word: super::kernel_stack::read_word,
+    kernel_range: super::kernel_memory::range,
+    kernel_read: super::kernel_memory::read,
 };
 
 unsafe extern "C" fn current_process_identity(out: *mut ModuleProcessIdentity) -> c_int {
@@ -537,10 +539,11 @@ impl BootModule {
             Ok(fini) => {
                 events::publish_boot(name);
                 crate::kprintln!("module: {name} init ok");
-                if cmdline.get("selftest") != Some("module-load") {
-                    return;
+                match cmdline.get("selftest") {
+                    Some("module-load") => super::selftest::defer(self, fini, true),
+                    Some("module-engine") => super::selftest::defer(self, fini, false),
+                    _ => {}
                 }
-                super::selftest::defer(self, fini);
             }
             Err(error) => {
                 self.release(mapped);
@@ -549,10 +552,15 @@ impl BootModule {
         }
     }
 
-    pub(super) fn finish_selftest(self, fini: ModuleFini) {
+    pub(super) fn finish_selftest(self, fini: ModuleFini, fixture: bool) {
         let name = self.verified.name();
-        let _critical = crate::sync::critical();
-        let result = super::selftest::finish(fini);
+        let result = if fixture {
+            let _critical = crate::sync::critical();
+            super::selftest::finish(fini)
+        } else {
+            // SAFETY: this is the authenticated, mapped module's teardown entry.
+            unsafe { fini() }
+        };
         assert_eq!(result, 0, "module selftest fini");
         self.release(true);
         crate::kprintln!("module: {name} fini ok");

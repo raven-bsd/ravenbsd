@@ -223,6 +223,11 @@ pub struct ModuleApiV1 {
     ) -> c_int,
     /// Read an aligned word confined to the current thread's kernel stack.
     pub kernel_stack_word: unsafe extern "C" fn(address: usize, value: *mut u64) -> c_int,
+    /// Check whether an address range is in ordinary kernel memory.
+    pub kernel_range: extern "C" fn(address: usize, length: usize) -> bool,
+    /// Copy kernel memory through a dedicated fault fixup.
+    pub kernel_read:
+        unsafe extern "C" fn(address: usize, target: *mut c_void, length: usize) -> c_int,
 }
 
 /// A process token borrowed from the caller and its numeric identifier.

@@ -217,6 +217,13 @@ fn exception_dispatch_inner(frame: &mut TrapFrame, from_user: bool) {
         terminate_fault(signal::FAULT_MISALIGN);
     }
     if vector == 14 {
+        #[cfg(feature = "boot-modules")]
+        if !from_user
+            && frame.error_code & 0x10 == 0
+            && crate::module::kernel_memory::fixup(&mut frame.rip)
+        {
+            return;
+        }
         let cr2 = read_cr2();
         if crate::usercopy::handle_page_fault(frame, cr2) {
             return;

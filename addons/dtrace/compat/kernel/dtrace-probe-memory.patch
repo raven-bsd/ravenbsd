@@ -1,0 +1,178 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the native address classifier and instruction-scoped kernel read fixup.
+The FreeBSD trap slots are not part of the Raven provider interface.
+
+--- dtrace.c
++++ dtrace.c
+@@ -110,6 +110,7 @@
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+ #include "strtolctype.h"
++#include "probe_kernel.h"
+ 
+ /* FreeBSD includes: */
+ #ifndef illumos
+@@ -245,9 +246,11 @@
+ static dtrace_hash_t	*dtrace_bymod;		/* probes hashed by module */
+ static dtrace_hash_t	*dtrace_byfunc;		/* probes hashed by function */
+ static dtrace_hash_t	*dtrace_byname;		/* probes hashed by name */
++#ifdef illumos
+ static dtrace_toxrange_t *dtrace_toxrange;	/* toxic range array */
+ static int		dtrace_toxranges;	/* number of toxic ranges */
+ static int		dtrace_toxranges_max;	/* size of toxic range array */
++#endif
+ static dtrace_anon_t	dtrace_anon;		/* anonymous enabling */
+ static kmem_cache_t	*dtrace_state_cache;	/* cache for dynamic state */
+ static uint64_t		dtrace_vtime_references; /* number of vtimestamp refs */
+@@ -515,6 +518,7 @@
+ 	(ptr) <= \
+ 	((mstate)->dtms_scratch_base + (mstate)->dtms_scratch_size - (howmany)))
+ 
++#ifdef illumos
+ #define	DTRACE_LOADFUNC(bits)						\
+ /*CSTYLED*/								\
+ uint##bits##_t								\
+@@ -553,6 +557,26 @@
+ 									\
+ 	return (!(*flags & CPU_DTRACE_FAULT) ? rval : 0);		\
+ }
++#else
++#define	DTRACE_LOADFUNC(bits)						\
++uint##bits##_t								\
++dtrace_load##bits(uintptr_t addr)					\
++{									\
++	size_t size = sizeof (uint##bits##_t);				\
++	uint##bits##_t rval;						\
++	cpu_core_t *cpu = &cpu_core[curcpu];				\
++	volatile uint16_t *flags = &cpu->cpuc_dtrace_flags;		\
++	DTRACE_ALIGNCHECK(addr, size, flags);				\
++	if ((*flags & CPU_DTRACE_FAULT) != 0)				\
++		return (0);						\
++	if (raven_dtrace_kernel_read(addr, &rval, size) != 0) {		\
++		*flags |= CPU_DTRACE_BADADDR;				\
++		cpu->cpuc_dtrace_illval = addr;				\
++		return (0);						\
++	}								\
++	return (rval);							\
++}
++#endif
+ 
+ #ifdef _LP64
+ #define	dtrace_loadptr	dtrace_load64
+@@ -1277,6 +1301,7 @@
+ static int
+ dtrace_istoxic(uintptr_t kaddr, size_t size)
+ {
++#ifdef illumos
+ 	uintptr_t taddr, tsize;
+ 	int i;
+ 
+@@ -1298,6 +1323,13 @@
+ 	}
+ 
+ 	return (0);
++#else
++	if (raven_dtrace_kernel_range(kaddr, size))
++		return (0);
++	DTRACE_CPUFLAG_SET(CPU_DTRACE_BADADDR);
++	cpu_core[curcpu].cpuc_dtrace_illval = kaddr;
++	return (1);
++#endif
+ }
+ 
+ /*
+@@ -16832,6 +16864,7 @@
+ }
+ #endif
+ 
++#ifdef illumos
+ static void
+ dtrace_toxrange_add(uintptr_t base, uintptr_t limit)
+ {
+@@ -16868,6 +16901,7 @@
+ 	dtrace_toxrange[dtrace_toxranges].dtt_limit = limit;
+ 	dtrace_toxranges++;
+ }
++#endif
+ 
+ static void
+ dtrace_getf_barrier(void)
+@@ -18272,9 +18306,6 @@
+ static int		dtrace_load(void);
+ static int		dtrace_unload(void);
+ 
+-void dtrace_invop_init(void);
+-void dtrace_invop_uninit(void);
+-
+ static struct cdevsw dtrace_cdevsw = {
+ 	.d_version	= D_VERSION,
+ 	.d_ioctl	= dtrace_ioctl,
+@@ -18316,7 +18347,8 @@
+ static int
+ raven_dtrace_engine_start(void)
+ {
+-	if (!raven_dtrace_vtime_supported() || raven_dtrace_thread_sequence() == 0)
++	if (!raven_dtrace_vtime_supported() || !raven_dtrace_probe_memory_supported() ||
++	    raven_dtrace_thread_sequence() == 0)
+ 		return (ENOTSUP);
+ 	int error = dtrace_load();
+ 	if (error != 0)
+--- dtrace_load.c
++++ dtrace_load.c
+@@ -72,12 +72,6 @@
+ 		return (error);
+ 	}
+ 
+-	/* Hook into the trap handler. */
+-	dtrace_trap_func = dtrace_trap;
+-
+-	/* Hang our hook for exceptions. */
+-	dtrace_invop_init();
+-
+ 	raven_dtrace_mtx_init(&dtrace_unr_mtx, "dtrace ID arenas");
+ 	dtrace_arena = new_unrhdr(1, INT_MAX, &dtrace_unr_mtx);
+ 
+@@ -123,11 +117,6 @@
+ 		dtrace_retain_max = 1;
+ 	}
+ 
+-	/*
+-	 * Now discover our toxic ranges.
+-	 */
+-	dtrace_toxic_ranges(dtrace_toxrange_add);
+-
+ 	/*
+ 	 * Before we register ourselves as a provider to our own framework,
+ 	 * we would like to assert that dtrace_provider is NULL -- but that's
+--- dtrace_unload.c
++++ dtrace_unload.c
+@@ -87,13 +87,6 @@
+ 	delete_unrhdr(dtrace_arena);
+ 	mtx_destroy(&dtrace_unr_mtx);
+ 
+-	if (dtrace_toxrange != NULL) {
+-		kmem_free(dtrace_toxrange, 0);
+-		dtrace_toxrange = NULL;
+-		dtrace_toxranges = 0;
+-		dtrace_toxranges_max = 0;
+-	}
+-
+ 	ASSERT(dtrace_vtime_references == 0);
+ 	ASSERT(dtrace_opens == 0);
+ 	ASSERT(dtrace_retained == NULL);
+@@ -114,13 +107,7 @@
+ 	mutex_destroy(&dtrace_errlock);
+ #endif
+ 
+-	/* Reset our hook for exceptions. */
+-	dtrace_invop_uninit();
+-
+ 	dtrace_vtime_active = DTRACE_VTIME_INACTIVE;
+ 
+-	/* Unhook from the trap handler. */
+-	dtrace_trap_func = NULL;
+-
+ 	return (error);
+ }
