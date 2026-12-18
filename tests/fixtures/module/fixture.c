@@ -261,7 +261,8 @@ check_dif_exec_metadata(void)
 	uint8_t buffer[32];
 	size_t written = 0;
 	__builtin_memset(buffer, 0x5a, sizeof(buffer));
-	int ok = raven_dtrace_copy_exec(true, buffer, 1, &written) == ENOSPC &&
+	int ok = raven_dtrace_errno() == EINVAL &&
+	    raven_dtrace_copy_exec(true, buffer, 1, &written) == ENOSPC &&
 	    written == 0 && buffer[0] == 0x5a &&
 	    raven_dtrace_copy_exec(false, buffer, 5, &written) == 0 &&
 	    written == 5 && __builtin_memcmp(buffer, "fixt", written) == 0 &&

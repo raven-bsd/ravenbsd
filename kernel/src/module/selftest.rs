@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use raven_abi::{errno::Errno, types::prot};
 use raven_module::ModuleFini;
 
-use super::boot::current_credentials;
+use super::boot::{current_credentials, current_syscall_errno};
 use super::registers::{FrameBank, current_register, with_frame, with_user_frame};
 use super::{BootModule, PAGE};
 use crate::memory::{
@@ -112,6 +112,7 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
         saved
     };
 
+    super::record_syscall_result(&Err(Errno::EINVAL));
     // SAFETY: the monitor is pinned to the BSP and holds a critical guard.
     // The fixture only runs on this CPU. Both roots and the RX module remain
     // live throughout; restore the native kernel root before dropping `space`.
@@ -121,6 +122,12 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
         activate_user_root(boot_root.0, 0);
         result
     };
+    super::record_syscall_result(&Ok(0));
+    assert_eq!(
+        current_syscall_errno(),
+        0,
+        "successful native call clears the recorded error"
+    );
     *process.ids.lock() = saved_ids;
     *process.exec_metadata.lock() = saved_exec;
     result

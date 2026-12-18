@@ -5,6 +5,7 @@
 
 use alloc::alloc::{Layout as AllocLayout, alloc_zeroed, dealloc, handle_alloc_error};
 use core::ffi::{c_int, c_void};
+use core::sync::atomic::Ordering;
 
 use raven_abi::errno::Errno;
 use raven_bootinfo::{MemoryKind, PhysRange};
@@ -78,7 +79,22 @@ static API: ModuleApiV1 = ModuleApiV1 {
     current_runtime_ns: super::vtime::current_runtime_ns,
     trace_runtime_pause: super::vtime::trace_runtime_pause,
     copy_exec_metadata: super::exec_metadata::copy_exec_metadata,
+    current_syscall_errno,
 };
+
+pub(super) extern "C" fn current_syscall_errno() -> u32 {
+    crate::sched::with_current_thread_nosleep(|thread| {
+        thread.module_syscall_errno.load(Ordering::Relaxed)
+    })
+    .unwrap_or(0)
+}
+
+pub(crate) fn record_syscall_result(result: &Result<usize, Errno>) {
+    let errno = result.as_ref().err().map_or(0, |error| u32::from(error.0));
+    crate::sched::with_current_thread_nosleep(|thread| {
+        thread.module_syscall_errno.store(errno, Ordering::Relaxed);
+    });
+}
 
 unsafe extern "C" fn diagnostic(level: u32, body: *const u8, len: usize) {
     use crate::cmdline::LogLevel;

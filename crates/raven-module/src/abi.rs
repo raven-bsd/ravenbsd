@@ -189,6 +189,8 @@ pub struct ModuleApiV1 {
         capacity: usize,
         written: *mut usize,
     ) -> c_int,
+    /// Most recent native syscall error on the current thread, or zero.
+    pub current_syscall_errno: extern "C" fn() -> u32,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

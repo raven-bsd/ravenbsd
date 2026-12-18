@@ -1,0 +1,16 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Read errno from the current Raven thread's most recent native syscall result.
+
+--- dtrace.c
++++ dtrace.c
+@@ -3781,7 +3781,7 @@
+ 
+ 		return ((uint64_t)lwp->lwp_errno);
+ #else
+-		return (curthread->td_errno);
++		return (raven_dtrace_errno());
+ #endif
+ 	}
+ #ifndef illumos

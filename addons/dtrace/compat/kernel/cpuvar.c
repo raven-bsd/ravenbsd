@@ -90,6 +90,16 @@ raven_dtrace_copy_exec(bool args, uint8_t *dest, size_t capacity, size_t *writte
 	return kernel_api->copy_exec_metadata(args, dest, capacity, written);
 }
 
+uint32_t
+raven_dtrace_errno(void)
+{
+	if (kernel_api == NULL ||
+	    kernel_api->size < offsetof(struct raven_module_api_v1, current_syscall_errno) +
+	    sizeof(kernel_api->current_syscall_errno) || kernel_api->current_syscall_errno == NULL)
+		return 0;
+	return kernel_api->current_syscall_errno();
+}
+
 uintptr_t
 dtrace_interrupt_disable(void)
 {

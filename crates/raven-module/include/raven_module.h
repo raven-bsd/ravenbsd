@@ -180,6 +180,8 @@ struct raven_module_api_v1 {
 	 * error. */
 	int (*copy_exec_metadata)(bool arguments, uint8_t *dest, size_t capacity,
 	    size_t *written);
+	/* Most recent native syscall error on the current thread, or zero. */
+	uint32_t (*current_syscall_errno)(void);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */
