@@ -6,7 +6,10 @@
 
 #include <stdint.h>
 
-int64_t dtrace_gethrtime(void);
-int64_t dtrace_gethrestime(void);
+#define NANOSEC UINT64_C(1000000000)
+#define MSEC2NSEC(milliseconds) ((int64_t)(milliseconds) * INT64_C(1000000))
+
+uint64_t dtrace_gethrtime(void);
+uint64_t dtrace_gethrestime(void);
 
 #endif

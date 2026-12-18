@@ -1,0 +1,16 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Supply the FreeBSD SPL clock units and DIF alignment primitives using Raven
+types. Respect the engine's existing assertion policy.
+
+--- dtrace.c
++++ dtrace.c
+@@ -143,5 +143,7 @@
+ 
+ #include "dtrace_cddl.h"
++#include "clock.h"
++#include "dif_arithmetic.h"
+ #include "dtrace_debug.inc"
+ #endif
+ 

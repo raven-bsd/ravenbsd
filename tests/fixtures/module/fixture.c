@@ -25,7 +25,21 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 
 #include "../../../crates/raven-module/include/raven_module.h"
 #include "clock.h"
+#include "dif_arithmetic.h"
 #include "dtrace_xoroshiro128_plus.h"
+
+_Static_assert(NANOSEC == UINT64_C(1000000000) &&
+    MSEC2NSEC(500) == INT64_C(500000000) &&
+    MSEC2NSEC(-1) == -INT64_C(1000000), "DTrace clock units");
+_Static_assert(P2ROUNDUP(UINT64_C(0x100000001), UINT32_C(8)) ==
+    UINT64_C(0x100000008) && P2ROUNDUP(0x5600, 0x100) == 0x5600,
+    "DIF scratch alignment uses the full address width");
+_Static_assert(P2PHASEUP(0x1234, 0x100, 0x10) == 0x1310 &&
+    P2PHASEUP(0x5600, 0x100, 0x10) == 0x5610 &&
+    P2PHASEUP(0, 0x100, 0x10) == 0x10 &&
+    P2PHASEUP(0x5610, 0x100, 0x10) == 0x5610, "DIF aggregation phase");
+_Static_assert(IS_P2ALIGNED(0x100, 8) && !IS_P2ALIGNED(0x104, 8) &&
+    ISP2(0) && ISP2(8) && !ISP2(9), "DOF donor alignment predicates");
 #include <bits/errno.h>
 #include <sys/_mutex.h>
 #include <sys/atomic.h>

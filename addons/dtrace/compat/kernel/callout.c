@@ -26,16 +26,16 @@ raven_dtrace_callout_hz(void)
 	return kernel_api->timer_hz;
 }
 
-int64_t
+uint64_t
 dtrace_gethrtime(void)
 {
-	return (int64_t)kernel_api->monotonic_ns();
+	return kernel_api->monotonic_ns();
 }
 
-int64_t
+uint64_t
 dtrace_gethrestime(void)
 {
-	return (int64_t)kernel_api->realtime_ns();
+	return kernel_api->realtime_ns();
 }
 
 void

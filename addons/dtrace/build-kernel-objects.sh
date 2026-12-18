@@ -67,6 +67,7 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-lifecycle.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-lock.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-getf.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-arithmetic.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" \
         -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE -DEARLY_AP_STARTUP \
         -isystem "$sysroot/usr/include" -I"$here/compat/common" \
