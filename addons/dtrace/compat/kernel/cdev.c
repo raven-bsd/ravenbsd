@@ -2,6 +2,7 @@
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
 #include <sys/conf.h>
+#include <sys/cred.h>
 #include <sys/ioccom.h>
 #include <bits/errno.h>
 
@@ -43,14 +44,14 @@ acquire_device(struct raven_dtrace_devices *devices)
 
 int
 raven_cdev_open(struct raven_dtrace_devices *devices,
-    enum raven_dtrace_endpoint endpoint, struct cdev *dev, uint32_t euid,
+    enum raven_dtrace_endpoint endpoint, struct cdev *dev,
     struct ucred *cred, int flags, struct thread *td)
 {
-	if (euid != 0)
+	if (!raven_dtrace_cred_is_root(cred))
 		return EACCES;
 	if (dev->devices != NULL)
 		return EBUSY;
-	if (cred == NULL || td == NULL)
+	if (td == NULL)
 		return EINVAL;
 
 	const struct cdevsw *ops;
@@ -89,10 +90,10 @@ raven_cdev_open(struct raven_dtrace_devices *devices,
 }
 
 int
-raven_cdev_ioctl(struct cdev *dev, uint32_t euid, unsigned long command,
+raven_cdev_ioctl(struct cdev *dev, const cred_t *cred, unsigned long command,
     void *buffer, size_t size, struct thread *td)
 {
-	if (euid != 0)
+	if (!raven_dtrace_cred_is_root(cred))
 		return EACCES;
 	if (dev->ops == NULL)
 		return EBADF;

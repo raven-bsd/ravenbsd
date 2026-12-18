@@ -28,6 +28,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include "dtrace_xoroshiro128_plus.h"
 #include <bits/errno.h>
 #include <sys/cpuvar.h>
+#include <sys/cred.h>
 #include <sys/modctl.h>
 #include <sys/systm.h>
 
@@ -35,6 +36,7 @@ static volatile uint64_t initialized = 0x726176656e;
 static volatile uint64_t uninitialized;
 static const struct raven_module_api_v1 *kernel;
 static uint64_t *scratch;
+static cred_t *opener;
 
 extern void *memcpy(void *, const void *, size_t);
 extern void *memmove(void *, const void *, size_t);
@@ -270,6 +272,13 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 16;
 	if (!check_dtrace_modctl())
 		return 17;
+	old.size = offsetof(struct raven_module_api_v1, current_credentials);
+	if (CRED() != NULL || raven_dtrace_cred_init(&old) != ENOTSUP ||
+	    raven_dtrace_cred_init(api) != 0)
+		return 18;
+	cred_t *cred = CRED();
+	if (!raven_dtrace_cred_is_root(cred) || raven_dtrace_cred_is_root(NULL))
+		return 18;
 	if (api->allocate(1, 24) != NULL)
 		return 3;
 	scratch = api->allocate(sizeof (*scratch), 64);
@@ -280,6 +289,7 @@ raven_module_init(const struct raven_module_api_v1 *api)
 		return 5;
 	}
 	kernel = api;
+	opener = raven_dtrace_cred_clone(cred);
 	*scratch = initialized;
 	uninitialized = initialized + 1;
 	return 0;
@@ -293,6 +303,14 @@ raven_module_fini(void)
 	int error = check_dtrace_usercopy();
 	if (error != 0)
 		return error;
+	/* The boot selftest changed all but the real UID before calling fini. */
+	cred_t *cred = CRED();
+	if (cred == NULL || raven_dtrace_cred_is_root(cred) ||
+	    crgetuid(cred) != 1001 || crgetruid(cred) != 0 || cred->cr_svuid != 1002 ||
+	    crgetgid(cred) != 1004 || cred->cr_rgid != 1003 || cred->cr_svgid != 1005 ||
+	    !raven_dtrace_cred_is_root(opener) || crgetgid(opener) != 0)
+		return 7;
+	raven_dtrace_cred_free(opener);
 	kernel->release(scratch, sizeof (*scratch), 64);
 	return 0;
 }

@@ -53,14 +53,15 @@ int raven_cdev_disable(struct raven_dtrace_devices *);
 
 /*
  * The transport pins the module across every call, including rejected opens,
- * and supplies the kernel's effective uid on open and ioctl. The credential
- * remains live until close, which must follow all in-flight ioctls. The ioctl
+ * and supplies a kernel credential snapshot of the caller on each request.
+ * The opener's credential remains live until close, which follows all
+ * in-flight ioctls; each ioctl's caller snapshot is live for that call. The ioctl
  * buffer is staged in aligned kernel memory; output-only buffers are zeroed
  * before dispatch. Nested user pointers in its payload are handled by the driver.
  */
 int raven_cdev_open(struct raven_dtrace_devices *, enum raven_dtrace_endpoint,
-    struct cdev *, uint32_t, struct ucred *, int, struct thread *);
-int raven_cdev_ioctl(struct cdev *, uint32_t, unsigned long, void *, size_t,
+    struct cdev *, struct ucred *, int, struct thread *);
+int raven_cdev_ioctl(struct cdev *, const struct ucred *, unsigned long, void *, size_t,
     struct thread *);
 void raven_cdev_close(struct cdev *);
 

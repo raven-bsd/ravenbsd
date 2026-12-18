@@ -38,7 +38,8 @@ compile() {
 }
 
 for unit in "$engine/dtrace_xoroshiro128_plus.c" "$compat/atomic.c" "$compat/cdev.c" \
-    "$compat/usercopy.c" "$compat/cpuvar.c" "$compat/kmem.c" "$compat/modctl.c"; do
+    "$compat/usercopy.c" "$compat/cpuvar.c" "$compat/kmem.c" "$compat/modctl.c" \
+    "$compat/cred.c"; do
     compile "$unit" "$@" -idirafter "$libc"
 done
 
@@ -49,6 +50,7 @@ if [ -n "$sysroot" ]; then
         "$driver/dtrace_unload.c" "$staged/"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-cdev.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-modctl.patch"
+    patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-cred.patch"
     compile "$staged/dtrace.c" "$@" --sysroot="$sysroot" -D_KERNEL -D__FreeBSD__=15 \
         -isystem "$sysroot/usr/include" -I"$staged" -I"$engine" -I"$driver" \
         -I"$donor" -I"$uts/common"

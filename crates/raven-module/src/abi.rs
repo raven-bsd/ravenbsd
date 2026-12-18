@@ -8,6 +8,23 @@ use core::ffi::{c_int, c_void};
 /// Version understood by the kernel loader.
 pub const ABI_V1: u32 = 1;
 
+/// Snapshot of the current process's real, effective and saved IDs.
+#[repr(C)]
+pub struct ModuleCredentials {
+    /// Real user ID.
+    pub uid: u32,
+    /// Effective user ID.
+    pub euid: u32,
+    /// Saved user ID.
+    pub suid: u32,
+    /// Real group ID.
+    pub gid: u32,
+    /// Effective group ID.
+    pub egid: u32,
+    /// Saved group ID.
+    pub sgid: u32,
+}
+
 /// Read-only API table passed to the module's entry point.
 #[repr(C)]
 pub struct ModuleApiV1 {
@@ -47,6 +64,8 @@ pub struct ModuleApiV1 {
     pub allocate_nosleep: extern "C" fn(size: usize, alignment: usize) -> *mut c_void,
     /// Enter the kernel's allocation-error handler.
     pub allocation_failed: extern "C" fn(size: usize, alignment: usize) -> !,
+    /// Copy the current process credentials, returning a positive errno on failure.
+    pub current_credentials: unsafe extern "C" fn(out: *mut ModuleCredentials) -> c_int,
 }
 
 /// Return zero on success, or undo any partial setup and return an error.

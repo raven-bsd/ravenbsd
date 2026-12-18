@@ -12,8 +12,8 @@ use raven_elf::Machine;
 use raven_initfs::Initfs;
 use raven_module::{
     ABI_V1, AllowedModule, EntryError, Image, Layout, LayoutError, LinkError, Mapping, Mappings,
-    ModuleApiV1, ModuleFini, ModuleInit, ModuleTrust, Permission, TrustError, TrustedKey,
-    VerifiedModule,
+    ModuleApiV1, ModuleCredentials, ModuleFini, ModuleInit, ModuleTrust, Permission, TrustError,
+    TrustedKey, VerifiedModule,
 };
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_usercopy::UserSlice;
@@ -50,7 +50,34 @@ static API: ModuleApiV1 = ModuleApiV1 {
     mutex_owned: cpu::mutex_owned,
     allocate_nosleep,
     allocation_failed,
+    current_credentials,
 };
+
+pub(super) unsafe extern "C" fn current_credentials(out: *mut ModuleCredentials) -> c_int {
+    let Some(result) = crate::sched::with_current_thread(|thread| -> Result<_, Errno> {
+        // A probe can interrupt a credential update, including on this CPU. Do not wait
+        // for its lock or examine a partially updated record.
+        let ids = thread.process.ids.try_lock().ok_or(Errno::EAGAIN)?;
+        Ok(ModuleCredentials {
+            uid: ids.uid,
+            euid: ids.euid,
+            suid: ids.suid,
+            gid: ids.gid,
+            egid: ids.egid,
+            sgid: ids.sgid,
+        })
+    }) else {
+        return c_int::from(Errno::ESRCH.0);
+    };
+    match result {
+        Ok(snapshot) => {
+            // SAFETY: the module supplies writable, aligned storage for one snapshot.
+            unsafe { out.write(snapshot) };
+            0
+        }
+        Err(error) => c_int::from(error.0),
+    }
+}
 
 unsafe extern "C" {
     fn memcpy(destination: *mut c_void, source: *const c_void, size: usize) -> *mut c_void;

@@ -15,6 +15,11 @@ struct raven_module_mutex {
 	_Alignas(uint64_t) unsigned char storage[sizeof(uint64_t)];
 };
 
+struct raven_module_credentials {
+	uint32_t uid, euid, suid;
+	uint32_t gid, egid, sgid;
+};
+
 /* ABI v1 also resolves the usual C memcpy, memmove, memset, and memcmp
  * symbols for freestanding compiler-generated calls. */
 
@@ -51,6 +56,9 @@ struct raven_module_api_v1 {
 	void *(*allocate_nosleep)(size_t size, size_t alignment);
 	/* Enter Raven's allocation-error handler. This callback never returns. */
 	void (*allocation_failed)(size_t size, size_t alignment);
+	/* Copy a coherent snapshot of the current process's IDs. Return zero
+	 * or positive errno, leaving the output unchanged on failure. */
+	int (*current_credentials)(struct raven_module_credentials *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

@@ -1,0 +1,79 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+Use the Raven root policy and retain a private snapshot for consumer state.
+Keep the null internal credential marker distinct from an absent caller.
+
+--- dtrace.c
++++ dtrace.c
+@@ -8331,7 +8331,9 @@
+ 			priv |= DTRACE_PRIV_ZONEOWNER;
+ 	}
+ #else
+-	priv = DTRACE_PRIV_ALL;
++	priv = raven_dtrace_cred_is_root(cr) ? DTRACE_PRIV_ALL : DTRACE_PRIV_NONE;
++	*uidp = cr != NULL ? crgetuid(cr) : 0;
++	*zoneidp = 0;
+ #endif
+
+ 	*privp = priv;
+@@ -9462,8 +9464,15 @@
+ 	}
+
+ 	dtrace_probekey(desc, &pkey);
+-	dtrace_cred2priv(enab->dten_vstate->dtvs_state->dts_cred.dcr_cred,
+-	    &priv, &uid, &zoneid);
++	cred_t *cred = enab->dten_vstate->dtvs_state->dts_cred.dcr_cred;
++	if (cred == NULL) {
++		/* Trusted root and anonymous states have no retained credential. */
++		priv = DTRACE_PRIV_ALL;
++		uid = 0;
++		zoneid = 0;
++	} else {
++		dtrace_cred2priv(cred, &priv, &uid, &zoneid);
++	}
+
+ 	return (dtrace_match(&pkey, priv, uid, zoneid, dtrace_ecb_create_enable,
+ 	    enab));
+@@ -14756,19 +14765,21 @@
+ 	 * actual anonymous tracing, or the possession of all privileges, all of
+ 	 * the normal checks are bypassed.
+ 	 */
++#ifdef illumos
+ 	if (cr == NULL || PRIV_POLICY_ONLY(cr, PRIV_ALL, B_FALSE)) {
++#else
++	if (cr == NULL || raven_dtrace_cred_is_root(cr)) {
++#endif
+ 		state->dts_cred.dcr_visible = DTRACE_CRV_ALL;
+ 		state->dts_cred.dcr_action = DTRACE_CRA_ALL;
+ 	} else {
+-		/*
+-		 * Set up the credentials for this instantiation.  We take a
+-		 * hold on the credential to prevent it from disappearing on
+-		 * us; this in turn prevents the zone_t referenced by this
+-		 * credential from disappearing.  This means that we can
+-		 * examine the credential and the zone from probe context.
+-		 */
++		/* Keep a credential for probe context after the opener returns. */
++#ifdef illumos
+ 		crhold(cr);
+ 		state->dts_cred.dcr_cred = cr;
++#else
++		state->dts_cred.dcr_cred = raven_dtrace_cred_clone(cr);
++#endif
+
+ 		/*
+ 		 * CRA_PROC means "we have *some* privilege for dtrace" and
+@@ -15484,8 +15495,12 @@
+ 	/*
+ 	 * Release the credential hold we took in dtrace_state_create().
+ 	 */
++#ifdef illumos
+ 	if (state->dts_cred.dcr_cred != NULL)
+ 		crfree(state->dts_cred.dcr_cred);
++#else
++	raven_dtrace_cred_free(state->dts_cred.dcr_cred);
++#endif
+
+ 	/*
+ 	 * Now we can safely disable and destroy any enabled probes.  Because

@@ -1,0 +1,59 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
+
+#include <bits/errno.h>
+#include <raven_module.h>
+#include <sys/cred.h>
+#include <sys/kmem.h>
+
+static const struct raven_module_api_v1 *kernel_api;
+
+int
+raven_dtrace_cred_init(const struct raven_module_api_v1 *api)
+{
+	if (kernel_api != NULL)
+		return EBUSY;
+	if (api == NULL || api->version != RAVEN_MODULE_ABI_V1 ||
+	    api->size < offsetof(struct raven_module_api_v1, current_credentials) +
+	    sizeof(api->current_credentials))
+		return ENOTSUP;
+	kernel_api = api;
+	return 0;
+}
+
+bool
+raven_dtrace_cred_is_root(const cred_t *cred)
+{
+	return cred != NULL && crgetuid(cred) == 0;
+}
+
+cred_t *
+raven_dtrace_cred_current(cred_t *out)
+{
+	struct raven_module_credentials ids;
+	if (kernel_api == NULL || kernel_api->current_credentials(&ids) != 0)
+		return NULL;
+	*out = (cred_t) {
+		.cr_uid = ids.euid,
+		.cr_ruid = ids.uid,
+		.cr_svuid = ids.suid,
+		.cr_gid = ids.egid,
+		.cr_rgid = ids.gid,
+		.cr_svgid = ids.sgid,
+	};
+	return out;
+}
+
+cred_t *
+raven_dtrace_cred_clone(const cred_t *cred)
+{
+	cred_t *copy = kmem_alloc(sizeof(*copy), KM_SLEEP);
+	*copy = *cred;
+	return copy;
+}
+
+void
+raven_dtrace_cred_free(cred_t *cred)
+{
+	kmem_free(cred, sizeof(*cred));
+}

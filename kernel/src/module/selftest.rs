@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use raven_abi::types::prot;
+use core::mem::MaybeUninit;
+
+use raven_abi::{errno::Errno, types::prot};
 use raven_module::ModuleFini;
 
 use super::PAGE;
+use super::boot::current_credentials;
 use crate::memory::{
     aspace::AddressSpace,
     paging,
     uspace::{UserAddressSpace, activate_user_root},
 };
+use crate::process::ProcessIds;
 
 /// Run the signed fixture's fini check against a real user page-table root.
 pub(super) fn finish(fini: ModuleFini) -> i32 {
@@ -29,12 +33,39 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
     let boot_root = paging::kernel_root();
     let boot_root = boot_root.expect("module selftest boot root");
 
+    let process = crate::sched::current_process().expect("module selftest process");
+    let saved_ids = {
+        let mut ids = process.ids.lock();
+        let mut snapshot = MaybeUninit::uninit();
+        // SAFETY: `snapshot` is writable for one credentials record. The same CPU
+        // already holds `ids`, so the callback must fail without trying to wait.
+        let busy = unsafe { current_credentials(snapshot.as_mut_ptr()) };
+        assert_eq!(
+            busy,
+            i32::from(Errno::EAGAIN.0),
+            "module selftest busy credentials"
+        );
+        let saved = *ids;
+        // Keep in sync with tests/fixtures/module/fixture.c.
+        *ids = ProcessIds {
+            euid: 1001,
+            suid: 1002,
+            gid: 1003,
+            egid: 1004,
+            sgid: 1005,
+            ..saved
+        };
+        saved
+    };
+
     // SAFETY: only the boot CPU is running. Both roots and the RX module
     // remain live throughout; restore the boot root before dropping `space`.
-    unsafe {
+    let result = unsafe {
         activate_user_root(space.root().0, 0);
         let result = fini();
         activate_user_root(boot_root.0, 0);
         result
-    }
+    };
+    *process.ids.lock() = saved_ids;
+    result
 }
