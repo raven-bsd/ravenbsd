@@ -1,0 +1,72 @@
+SPDX-License-Identifier: CDDL-1.0
+Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+The FreeBSD DIF validator already rejects getf(). Do not build its unreachable
+unreferenced file lookup or grant read access to FreeBSD vnode objects on Raven.
+Raven's POSIX descriptors live in libc rather than in a kernel filedesc.
+
+--- dtrace.c
++++ dtrace.c
+@@ -134,7 +134,6 @@
+ #include <sys/mount.h>
+ #undef AT_UID
+ #undef AT_GID
+-#include <sys/vnode.h>
+ #include <sys/cred.h>
+ 
+ #include <sys/dtrace_bsd.h>
+@@ -929,7 +928,9 @@
+     dtrace_mstate_t *mstate, dtrace_vstate_t *vstate)
+ {
+ 	volatile uintptr_t *illval = &cpu_core[curcpu].cpuc_dtrace_illval;
++#ifdef illumos
+ 	file_t *fp;
++#endif
+ 
+ 	/*
+ 	 * If we hold the privilege to read from kernel memory, then
+@@ -1014,6 +1015,7 @@
+ #endif
+ 	}
+ 
++#ifdef illumos
+ 	if ((fp = mstate->dtms_getf) != NULL) {
+ 		uintptr_t psz = sizeof (void *);
+ 		vnode_t *vp;
+@@ -1077,6 +1079,7 @@
+ 		}
+ 	}
+ 
++#endif
+ 	DTRACE_CPUFLAG_SET(CPU_DTRACE_KPRIV);
+ 	*illval = addr;
+ 	return (0);
+@@ -5674,25 +5677,11 @@
+ 	}
+ 
+ 	case DIF_SUBR_GETF: {
+-		uintptr_t fd = tupregs[0].dttk_value;
+-		struct filedesc *fdp;
+-		file_t *fp;
+-
+-		if (!dtrace_priv_proc(state)) {
+-			regs[rd] = 0;
+-			break;
+-		}
+-		fdp = curproc->p_fd;
+-		FILEDESC_SLOCK(fdp);
+-		/*
+-		 * XXXMJG this looks broken as no ref is taken.
+-		 */
+-		fp = fget_noref(fdp, fd);
+-		mstate->dtms_getf = fp;
+-		regs[rd] = (uintptr_t)fp;
+-		FILEDESC_SUNLOCK(fdp);
++		/* The FreeBSD DIF validator rejects this opcode. */
++		DTRACE_CPUFLAG_SET(CPU_DTRACE_ILLOP);
++		regs[rd] = 0;
+ 		break;
+ 	}
+ 
+ 	case DIF_SUBR_CLEANPATH: {
+ 		char *dest = (char *)mstate->dtms_scratch_ptr, c;
