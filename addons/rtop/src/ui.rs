@@ -240,46 +240,12 @@ fn compare_rates(rates: &BTreeMap<ProcessKey, Rates>, a: &Process, b: &Process) 
 }
 
 pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
-    let parent = frame.area();
-    if parent.is_empty() {
+    let canvas = frame.area();
+    if canvas.is_empty() {
         return;
     }
     let theme = view.theme;
     let buf = frame.buffer_mut();
-    Block::new()
-        .style(Style::new().bg(theme.background))
-        .render(parent, buf);
-
-    // The donor's popup keeps a margin when the terminal can fit the full layout.
-    // On small consoles use the real grid instead of imposing a minimum popup size.
-    let width = if parent.width >= 120 {
-        (parent.width - 6).min(164)
-    } else {
-        parent.width
-    };
-    let height = if parent.height >= 28 {
-        parent.height - 4
-    } else {
-        parent.height
-    };
-    let canvas = Rect::new(
-        parent.x + (parent.width - width) / 2,
-        parent.y + (parent.height - height) / 2,
-        width,
-        height,
-    );
-    // The donor offsets the shadow by two columns and one row.
-    let shadow = Style::new().fg(theme.surface).bg(theme.shadow);
-    buf.set_style(
-        Rect::new(canvas.x.saturating_add(2), canvas.bottom(), canvas.width, 1)
-            .intersection(parent),
-        shadow,
-    );
-    buf.set_style(
-        Rect::new(canvas.right(), canvas.y.saturating_add(1), 2, canvas.height)
-            .intersection(parent),
-        shadow,
-    );
     let border = if view.ascii {
         Border::ascii()
     } else {

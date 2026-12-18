@@ -7,6 +7,26 @@ use ratatui::{Terminal, backend::TestBackend};
 use std::time::Duration;
 
 #[test]
+fn dashboard_uses_terminal_edges_with_no_shadow_rows() {
+    let theme = DashboardTheme::default();
+    let view = View::new(false, theme);
+    for (width, height) in [(108, 30), (180, 40)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, &view)).unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(0, 0)].symbol(), "╭");
+        assert_eq!(buf[(width - 1, 0)].symbol(), "╮");
+        assert_eq!(buf[(0, height - 1)].symbol(), "╰");
+        assert_eq!(buf[(width - 1, height - 1)].symbol(), "╯");
+        let footer: String = (0..width)
+            .map(|column| buf[(column, height - 2)].symbol())
+            .collect();
+        assert!(footer.contains("q quit"));
+        assert_eq!(buf[(0, height - 1)].bg, theme.surface);
+    }
+}
+
+#[test]
 fn default_dashboard_uses_sysinspect_pink_rules_and_panel_order() {
     let view = View::new(false, DashboardTheme::default());
     let mut terminal = Terminal::new(TestBackend::new(120, 34)).unwrap();

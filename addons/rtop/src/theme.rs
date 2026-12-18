@@ -10,9 +10,7 @@ use std::{io::IsTerminal, path::Path};
 /// donor's xterm palette indices, including its cold neutrals and pink ramps.
 #[derive(Clone, Copy)]
 pub(crate) struct DashboardTheme {
-    pub(crate) background: Color,
     pub(crate) surface: Color,
-    pub(crate) shadow: Color,
     pub(crate) selected: Color,
     pub(crate) fg: Color,
     pub(crate) muted: Color,
@@ -31,9 +29,7 @@ impl Default for DashboardTheme {
     fn default() -> Self {
         let ix = Color::Indexed;
         Self {
-            background: ix(233),
             surface: ix(235),
-            shadow: Color::Black,
             selected: ix(237),
             fg: ix(253),
             muted: ix(244),
@@ -99,9 +95,7 @@ impl DashboardTheme {
         let error = role(Role::Error);
         let shade = |color, t| lerp_color(surface, color, t);
         Self {
-            background: shade(Color::Rgb(0, 0, 0), 0.10),
             surface,
-            shadow: shade(fg, 0.02),
             selected: shade(fg, 0.12),
             fg,
             muted: role(Role::Muted),
@@ -125,9 +119,7 @@ impl DashboardTheme {
 
     fn plain() -> Self {
         Self {
-            background: Color::Reset,
             surface: Color::Reset,
-            shadow: Color::Reset,
             selected: Color::Reset,
             fg: Color::Reset,
             muted: Color::Reset,
