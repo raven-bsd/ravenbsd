@@ -35,6 +35,7 @@ _Static_assert(_IOR('x', 12, processorid_t) == 0x4004780cUL &&
 #include <sys/eventhandler.h>
 #include <sys/jail.h>
 #include <sys/kdb.h>
+#include <sys/kernel.h>
 #include <sys/modctl.h>
 #include <sys/systm.h>
 #include <sys/taskq.h>
@@ -439,7 +440,7 @@ raven_module_init(const struct raven_module_api_v1 *api)
 	old.size = offsetof(struct raven_module_api_v1, timer_hz);
 	if (raven_dtrace_callout_bind(&old) != ENOTSUP ||
 	    raven_dtrace_callout_bind(api) != 0 ||
-	    raven_dtrace_callout_hz() != api->timer_hz) {
+	    hz != api->timer_hz) {
 		api->release(scratch, sizeof (*scratch), 64);
 		return 19;
 	}

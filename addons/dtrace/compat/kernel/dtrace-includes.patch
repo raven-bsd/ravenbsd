@@ -5,6 +5,7 @@ The Solaris zone interfaces are used only inside illumos branches. The
 FreeBSD code includes its jail interface separately.
 Use the public IPv6 address bytes from the Raven SDK.
 Use the global jail identity for Raven's host processes.
+The FreeBSD DOF path uses kmem_alloc instead of malloc(9).
 
 --- dtrace.c
 +++ dtrace.c
@@ -20,6 +21,14 @@ Use the global jail identity for Raven's host processes.
  #include <netinet/in.h>
  #include "strtolctype.h"
  
+@@ -123,7 +123,6 @@
+ #include <sys/kernel.h>
+-#include <sys/malloc.h>
+ #include <sys/lock.h>
+ #include <sys/mutex.h>
+ #include <sys/ptrace.h>
+ #include <sys/random.h>
+ #include <sys/rwlock.h>
 @@ -142,7 +142,7 @@
  #include <netinet/in.h>
  
