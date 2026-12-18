@@ -351,8 +351,10 @@ impl Settings {
         // cannot be applied under these circumstances and is therefore ineffective.
         if self.follow.is_some() && self.has_stdin() {
             #[cfg(unix)]
-            let stdin_is_regular = rustix::fs::fstat(std::io::stdin())
-                .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFREG);
+            let stdin_is_regular = rustix::fs::fstat(std::io::stdin()).is_ok_and(|stat| {
+                rustix::fs::FileType::from_raw_mode(stat.st_mode as _)
+                    == rustix::fs::FileType::RegularFile
+            });
             #[cfg(not(unix))]
             let stdin_is_regular = true;
             let blocking_stdin = self.pid.unwrap_or_default() == 0

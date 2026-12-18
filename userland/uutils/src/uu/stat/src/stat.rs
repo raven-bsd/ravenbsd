@@ -1137,7 +1137,7 @@ impl Stater {
 
     fn exec(&self) -> UResult<i32> {
         let stdin_is_fifo = rustix::fs::fstat(io::stdin())
-            .is_ok_and(|s| rustix::fs::FileType::from_raw_mode(s.st_mode).is_fifo());
+            .is_ok_and(|s| rustix::fs::FileType::from_raw_mode(s.st_mode as _).is_fifo());
 
         let mut ret = 0;
         for f in &self.files {

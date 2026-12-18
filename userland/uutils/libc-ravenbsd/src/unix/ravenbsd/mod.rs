@@ -202,26 +202,33 @@ s! {
         pub sin6_scope_id: u32,
     }
 
+    // Keep this in sync with RavenBSD's public <sys/stat.h>. The old 128-byte
+    // layout is too small for the record written by stat, lstat and fstat.
     pub struct stat {
         pub st_dev: crate::dev_t,
         pub st_ino: crate::ino_t,
-        pub st_mode: mode_t,
-        pub st_nlink: crate::nlink_t,
+        pub st_nlink: u64,
+        pub st_mode: u16,
+        pub st_bsdflags: i16,
         pub st_uid: crate::uid_t,
         pub st_gid: crate::gid_t,
+        st_padding1: Padding<i32>,
         pub st_rdev: crate::dev_t,
-        pub __pad1: u64,
-        pub st_size: off_t,
-        pub st_blksize: crate::blksize_t,
-        pub __pad2: i32,
-        pub st_blocks: crate::blkcnt_t,
         pub st_atime: crate::time_t,
         pub st_atime_nsec: c_long,
         pub st_mtime: crate::time_t,
         pub st_mtime_nsec: c_long,
         pub st_ctime: crate::time_t,
         pub st_ctime_nsec: c_long,
-        pub __unused: [u32; 2],
+        pub st_birthtime: crate::time_t,
+        pub st_birthtime_nsec: c_long,
+        pub st_size: off_t,
+        pub st_blocks: crate::blkcnt_t,
+        pub st_blksize: crate::blksize_t,
+        pub st_flags: u32,
+        pub st_gen: u64,
+        pub st_filerev: u64,
+        pub st_spare: [u64; 9],
     }
 
     pub struct statvfs {
@@ -432,18 +439,18 @@ pub const PATH_MAX: c_int = 4096;
 // fcntl.h
 
 pub const AT_FDCWD: c_int = -100;
-pub const AT_EACCESS: c_int = 512;
+pub const AT_EACCESS: c_int = 0x0100;
 pub const AT_EMPTY_PATH: c_int = 4096;
 pub const AT_NO_AUTOMOUNT: c_int = 2048;
 pub const AT_RECURSIVE: c_int = 32768;
-pub const AT_REMOVEDIR: c_int = 512;
+pub const AT_REMOVEDIR: c_int = 0x0800;
 pub const AT_RESOLVE_BENEATH: c_int = 65536;
 pub const AT_STATX_DONT_SYNC: c_int = 16384;
 pub const AT_STATX_FORCE_SYNC: c_int = 8192;
 pub const AT_STATX_SYNC_AS_STAT: c_int = 0;
 pub const AT_STATX_SYNC_TYPE: c_int = 24576;
 pub const AT_SYMLINK_FOLLOW: c_int = 1024;
-pub const AT_SYMLINK_NOFOLLOW: c_int = 256;
+pub const AT_SYMLINK_NOFOLLOW: c_int = 0x0200;
 
 pub const F_ADD_SEALS: i32 = 1033;
 pub const F_CANCELLK: i32 = 1029;

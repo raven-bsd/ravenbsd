@@ -105,6 +105,40 @@ timeout_secs = 30
 wait = '^raven# '
 timeout_secs = 30
 
+# Copy and rename over existing files on the writable UFS root. A fresh copy
+# alone does not exercise the utilities' destination identity checks.
+[[step]]
+send = "mkdir /root/cp-mv-test && cd /root/cp-mv-test && printf 'source\\n' > src && printf 'old\\n' > dst && cp src dst && test \"$(cat dst)\" = source && test \"$(cat src)\" = source && printf '\\nufs-copy-overwrite-ok\\n'\n"
+
+[[step]]
+wait = '^ufs-copy-overwrite-ok$'
+timeout_secs = 30
+
+[[step]]
+send = "cp -p /etc/motd preserved && dest_meta=$(stat -c '%a:%u:%g:%y' preserved) && source_meta=$(stat -c '%a:%u:%g:%y' /etc/motd) && test \"$dest_meta\" = \"$source_meta\" && grep -q '^RavenBSD' preserved && printf '\\nufs-copy-preserve-ok\\n'\n"
+
+[[step]]
+wait = '^ufs-copy-preserve-ok$'
+timeout_secs = 30
+
+[[step]]
+send = "ln -s /etc/motd src-link && cp -pP src-link dst-link && test -L dst-link && dst_time=$(stat -c %y dst-link) && src_time=$(stat -c %y src-link) && test \"$dst_time\" = \"$src_time\" && printf '\\nufs-copy-symlink-ok\\n'\n"
+
+[[step]]
+wait = '^ufs-copy-symlink-ok$'
+timeout_secs = 30
+
+[[step]]
+send = "printf 'old\\n' > dst && mv -f src dst && test ! -e src && test \"$(cat dst)\" = source && cd /root && printf '\\nufs-move-overwrite-ok\\n'\n"
+
+[[step]]
+wait = '^ufs-move-overwrite-ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
 # S903: the release root stages the remaining tool families. Run one representative command
 # per family and require its exact output, so a command-not-found or a missing image fails.
 [[step]]
