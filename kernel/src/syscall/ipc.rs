@@ -59,9 +59,14 @@ pub fn dispatch(call: raven_abi::syscall::Syscall, frame: &SyscallFrame) -> Resu
 fn account_io(caller: &Process, write: bool, bytes: usize) {
     use core::sync::atomic::Ordering;
 
-    let direction = usize::from(write);
-    caller.usage.io[direction].fetch_add(bytes as u64, Ordering::Relaxed);
-    caller.usage.io[direction + 2].fetch_add(1, Ordering::Relaxed);
+    let [read_bytes, write_bytes, read_calls, write_calls] = &caller.usage.io;
+    let (total, calls) = if write {
+        (write_bytes, write_calls)
+    } else {
+        (read_bytes, read_calls)
+    };
+    total.fetch_add(bytes as u64, Ordering::Relaxed);
+    calls.fetch_add(1, Ordering::Relaxed);
 }
 
 fn scheme_info(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {

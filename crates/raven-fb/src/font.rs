@@ -112,8 +112,8 @@ pub(crate) fn glyph_row(character: char, row: usize) -> u8 {
                 return 0;
             }
             let pair = [(0, 3), (1, 4), (2, 5), (6, 7)][row / 4];
-            u8::from((dots & (1 << pair.0)) != 0) * 0x60
-                | u8::from((dots & (1 << pair.1)) != 0) * 0x06
+            (u8::from((dots & (1 << pair.0)) != 0) * 0x60)
+                | (u8::from((dots & (1 << pair.1)) != 0) * 0x06)
         }
         _ => glyph(REPLACEMENT).data[row],
     }

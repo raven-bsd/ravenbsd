@@ -55,9 +55,10 @@ pub(super) fn tick(cpu: usize, now: u64, user: bool, idle: bool, queued: impl Fn
         counters
             .next_runnable
             .store(now.saturating_add(RUNNABLE_PERIOD_NS), Ordering::Relaxed);
-        counters
-            .runnable
-            .store((queued() + usize::from(!idle)) as u64, Ordering::Relaxed);
+        counters.runnable.store(
+            queued().saturating_add(usize::from(!idle)) as u64,
+            Ordering::Relaxed,
+        );
     }
     if cpu == 0 && now >= NEXT_LOAD.load(Ordering::Relaxed) {
         NEXT_LOAD.store(now.saturating_add(LOAD_PERIOD_NS), Ordering::Relaxed);

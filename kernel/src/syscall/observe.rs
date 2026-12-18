@@ -22,10 +22,13 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
         PID_LIST if (1..=PID_BATCH as u64).contains(&frame.r10) => {
             let mut rows = [0u32; PID_BATCH];
             let after = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
-            let count = process::list_pids_after(after, &mut rows[..frame.r10 as usize]);
+            let slots = rows.get_mut(..frame.r10 as usize).ok_or(Errno::EINVAL)?;
+            let count = process::list_pids_after(after, slots);
             if count != 0 {
                 let mut wire = [0; PID_BATCH * size_of::<u32>()];
-                let bytes = &mut wire[..count * size_of::<u32>()];
+                let bytes = wire
+                    .get_mut(..count.saturating_mul(size_of::<u32>()))
+                    .ok_or(Errno::EOVERFLOW)?;
                 for (field, pid) in bytes.chunks_exact_mut(4).zip(rows) {
                     field.copy_from_slice(&pid.to_le_bytes());
                 }
@@ -116,7 +119,9 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
             let limit = frame.r10 as usize;
             let cpus = (frame.rsi as usize..crate::sched::MAX_CPUS)
                 .filter_map(crate::sched::observe::read);
-            let count = rows[..limit]
+            let count = rows
+                .get_mut(..limit)
+                .ok_or(Errno::EINVAL)?
                 .iter_mut()
                 .zip(cpus)
                 .map(|(slot, cpu)| *slot = cpu)
@@ -124,7 +129,10 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
             if count != 0 {
                 // SAFETY: count never exceeds the live, initialized rows; CpuStats has no padding.
                 let bytes = unsafe {
-                    core::slice::from_raw_parts(rows.as_ptr().cast(), count * size_of::<CpuStats>())
+                    core::slice::from_raw_parts(
+                        rows.as_ptr().cast(),
+                        count.saturating_mul(size_of::<CpuStats>()),
+                    )
                 };
                 copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, bytes)?;
             }
@@ -134,10 +142,16 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
             let target = process::lookup_pid(frame.rsi)
                 .filter(|p| p.id != 0)
                 .ok_or(Errno::ESRCH)?;
-            let [read_bytes, write_bytes, read_calls, write_calls] =
-                core::array::from_fn(|i| target.usage.io[i].load(Ordering::Relaxed));
-            let [net_rx_bytes, net_tx_bytes] =
-                core::array::from_fn(|i| target.usage.net[i].load(Ordering::Relaxed));
+            let [read_bytes, write_bytes, read_calls, write_calls] = target
+                .usage
+                .io
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed));
+            let [net_rx_bytes, net_tx_bytes] = target
+                .usage
+                .net
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed));
             let stats = IoStats {
                 read_bytes,
                 write_bytes,
