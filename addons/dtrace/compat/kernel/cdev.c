@@ -108,7 +108,7 @@ raven_cdev_ioctl(struct cdev *dev, const cred_t *cred, unsigned long command,
 		return EINVAL;
 	if ((command & IOC_INOUT) == IOC_OUT)
 		__builtin_memset(buffer, 0, size);
-	return dev->ops->d_ioctl(dev, command, buffer, dev->flags, td);
+	return dev->ops->d_ioctl(dev, command, buffer, dev->flags, cred);
 }
 
 void

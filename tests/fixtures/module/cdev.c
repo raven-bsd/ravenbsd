@@ -44,9 +44,9 @@ fixture_open(struct cdev *dev, int flags, int devtype, struct thread *td)
 
 static int
 fixture_ioctl(struct cdev *dev, unsigned long command, char *buffer,
-    int flags, struct thread *td)
+    int flags, const cred_t *credential)
 {
-	if (td != &caller || flags != 7)
+	if (credential == NULL || flags != 7)
 		return EINVAL;
 
 	called++;
@@ -56,12 +56,12 @@ fixture_ioctl(struct cdev *dev, unsigned long command, char *buffer,
 	case CONTROL_QUERY:
 		if (*value != 0 || raven_cdev_getpriv(dev, &data) != 0)
 			return EINVAL;
-		*value = crgetruid((cred_t *)data);
+		*value = ((uint64_t)crgetruid(credential) << 32) | crgetruid((const cred_t *)data);
 		return 0;
 	case HELPER_QUERY:
 		if (raven_cdev_getpriv(dev, &data) != ENOENT)
 			return EINVAL;
-		*value += crgetruid(dev->si_cred);
+		*value += crgetruid(credential);
 		return 0;
 	default:
 		return ENOTTY;
@@ -130,11 +130,11 @@ check_dtrace_cdev(void)
 		return 0;
 
 	if (raven_cdev_ioctl(&first, &second_cred, CONTROL_QUERY, &output,
-	    sizeof(output), &caller) != 0 || output != 42 ||
+	    sizeof(output), &caller) != 0 || output != ((UINT64_C(43) << 32) | 42) ||
 	    raven_cdev_ioctl(&second, &second_cred, CONTROL_QUERY, &output,
-	    sizeof(output), &caller) != 0 || output != 43 ||
-	    raven_cdev_ioctl(&helper, &helper_cred, HELPER_QUERY, &output,
-	    sizeof(output), &caller) != 0 || output != 87)
+	    sizeof(output), &caller) != 0 || output != ((UINT64_C(43) << 32) | 43) ||
+	    raven_cdev_ioctl(&helper, &second_cred, HELPER_QUERY, &output,
+	    sizeof(output), &caller) != 0 || output != ((UINT64_C(43) << 32) | 86))
 		return 0;
 
 	raven_cdev_close(&first);

@@ -12,7 +12,7 @@ struct ucred;
 struct cdev;
 
 typedef int d_open_t(struct cdev *, int, int, struct thread *);
-typedef int d_ioctl_t(struct cdev *, unsigned long, char *, int, struct thread *);
+typedef int d_ioctl_t(struct cdev *, unsigned long, char *, int, const struct ucred *);
 typedef void d_priv_dtor_t(void *);
 
 /* The source-level subset used by the pinned DTrace device methods. */

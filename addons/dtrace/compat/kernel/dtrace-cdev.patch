@@ -1,7 +1,8 @@
 SPDX-License-Identifier: CDDL-1.0
 Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-Use the module's two-device registry and an explicit open description.
+Use the module's two-device registry, an explicit open description, and the
+validated request credentials.
 Retain the original engine's open, ioctl and destruction methods.
 
 --- dtrace.c
@@ -46,12 +47,25 @@ Retain the original engine's open, ioctl and destruction methods.
 
 --- dtrace_ioctl.c
 +++ dtrace_ioctl.c
-@@ -96,10 +96,9 @@
-     int flags __unused, struct thread *td)
+@@ -29,7 +29,7 @@
+ 
+ static int
+ dtrace_ioctl_helper(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
+-    struct thread *td)
++    const cred_t *credential __unused)
+ {
+ 	struct proc *p;
+ 	dof_helper_t *dhp;
+@@ -94,12 +94,12 @@
+ static int
+ dtrace_ioctl(struct cdev *dev, u_long cmd, caddr_t addr,
+-    int flags __unused, struct thread *td)
++    int flags __unused, const cred_t *credential)
  {
 -	dtrace_state_t *state;
 -	devfs_get_cdevpriv((void **) &state);
 -
++	cred_t caller = *credential;
 +	void *private_data;
 +	if (raven_cdev_getpriv(dev, &private_data) != 0)
 +		return (EINVAL);
@@ -59,8 +73,26 @@ Retain the original engine's open, ioctl and destruction methods.
  	int error = 0;
 -	if (state == NULL)
 -		return (EINVAL);
-
+ 
  	if (state->dts_anon) {
+@@ -426,7 +426,7 @@
+ 			return (EBUSY);
+ 		}
+ 
+-		if (dtrace_dof_slurp(dof, vstate, td->td_ucred, &enab, 0, 0,
++		if (dtrace_dof_slurp(dof, vstate, &caller, &enab, 0, 0,
+ 		    B_TRUE) != 0) {
+ 			mutex_exit(&dtrace_lock);
+ 			mutex_exit(&cpu_lock);
+@@ -679,7 +679,7 @@
+ 			pkey.dtpk_id = DTRACE_IDNONE;
+ 		}
+ 
+-		dtrace_cred2priv(td->td_ucred, &priv, &uid, &zoneid);
++		dtrace_cred2priv(&caller, &priv, &uid, &zoneid);
+ 
+ 		mutex_enter(&dtrace_lock);
+ 
 --- dtrace_load.c
 +++ dtrace_load.c
 @@ -163,7 +163,4 @@
