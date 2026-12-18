@@ -16,8 +16,10 @@ use raven_elf::{
 
 mod entry;
 mod link;
+mod trust;
 pub use entry::{EntryError, EntryPoints};
 pub use link::{LinkError, Mapping, Mappings};
+pub use trust::{AllowedModule, ModuleTrust, TrustError, TrustedKey, VerifiedModule};
 
 const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
@@ -202,3 +204,7 @@ fn align_up(value: usize, align: usize) -> Result<usize, LayoutError> {
 #[cfg(test)]
 #[path = "layout_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "trust_ut.rs"]
+mod trust_tests;
