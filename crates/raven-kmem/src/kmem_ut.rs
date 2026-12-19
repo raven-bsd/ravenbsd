@@ -114,6 +114,19 @@ fn cache_handles_and_arguments_are_validated() {
 }
 
 #[test]
+fn oversized_cache_geometry_is_rejected_without_overflow() {
+    let mut kmem = kmem(0x20_0000);
+    assert_eq!(
+        kmem.cache_create("max", usize::MAX, 8),
+        Err(KmemError::NoMemory)
+    );
+    assert_eq!(
+        kmem.cache_create("aligned-max", usize::MAX - 3, 16),
+        Err(KmemError::NoMemory)
+    );
+}
+
+#[test]
 fn destroyed_slot_is_reused() {
     let mut kmem = kmem(0x20_0000);
     let id1 = kmem.cache_create("a", 8, 8).expect("create a");

@@ -193,6 +193,9 @@ impl<const MAX_SLABS: usize, const TAGS: usize> KmemGeneric<MAX_SLABS, TAGS> {
         if !align.is_power_of_two() {
             return Err(KmemError::Alignment);
         }
+        if object_size.checked_next_multiple_of(align).is_none() {
+            return Err(KmemError::NoMemory);
+        }
         let slot = self.caches[SIZE_CLASSES.len()..]
             .iter()
             .position(Option::is_none)
