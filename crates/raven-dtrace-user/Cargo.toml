@@ -17,9 +17,13 @@ raven-dtrace-core = { path = "../raven-dtrace-core" }
 [target.'cfg(target_os = "none")'.dependencies]
 raven-rt = { path = "../../userland/rt" }
 
+[target.'cfg(target_os = "ravenbsd")'.dependencies]
+raven-libc-sys = { path = "../../libc/ravenlibc/crates/raven-libc-sys" }
+
 [lints.rust]
 missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("ravenbsd"))'] }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

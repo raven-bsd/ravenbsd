@@ -26,6 +26,7 @@ fn argv_zero_wins_over_the_path() {
 #[test]
 fn an_empty_argv_falls_back_to_the_path() {
     assert_eq!(command_from_argv(&[], b"/sbin/init"), "/sbin/init");
+    assert_eq!(command_from_argv(&[vec![]], b"/sbin/init"), "/sbin/init");
 }
 
 #[test]

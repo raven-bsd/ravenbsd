@@ -254,7 +254,8 @@ impl Capture {
     }
 }
 
-fn role_name(role: u8) -> &'static str {
+/// Display name of a capture participant role.
+pub fn role_name(role: u8) -> &'static str {
     match role {
         1 => "file",
         2 => "ufs",
@@ -265,7 +266,8 @@ fn role_name(role: u8) -> &'static str {
     }
 }
 
-fn event_name(kind: u16) -> &'static str {
+/// Display name of a capture record kind.
+pub fn event_name(kind: u16) -> &'static str {
     match kind {
         1 => "syscall:entry",
         2 => "syscall:return",

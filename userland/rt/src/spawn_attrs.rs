@@ -121,7 +121,6 @@ pub fn spawn_with_attributes_with<S: Sys + HandleTransfer>(
     let mut attributed = AttributeSys {
         inner: sys,
         attributes,
-        command: crate::spawn::command_name(path, options),
         child: None,
         stack_write: None,
         stack_map: None,
@@ -338,7 +337,6 @@ fn transfer_fds<S: HandleTransfer>(
 struct AttributeSys<'a, S: Sys + HandleTransfer> {
     inner: &'a mut S,
     attributes: &'a SpawnAttributes<'a>,
-    command: &'a str,
     child: Option<Handle>,
     stack_write: Option<(usize, Vec<u8>)>,
     stack_map: Option<(usize, usize)>,
@@ -474,7 +472,6 @@ impl<S: Sys + HandleTransfer> Sys for AttributeSys<'_, S> {
         };
 
         let result = (|| -> Result<usize, SpawnError> {
-            crate::proc::set_command(child, self.command).map_err(SpawnError::Sys)?;
             let transferred = transfer_fds(self.inner, child, self.attributes.fdmap)?;
             let pairs = self.prepare_page(child, stack_base, &transferred)?;
             let (block, shift) = augment_stack(&image, &pairs)?;

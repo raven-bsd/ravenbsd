@@ -18,9 +18,7 @@ mod program {
 
     use raven_rt::entry;
     use raven_rt::proc;
-    use raven_rt::spawn::{
-        NamedSys, RtSys, SpawnFd, SpawnOptions, read_file_image, spawn_image_with_fdmap,
-    };
+    use raven_rt::spawn::{RtSys, SpawnFd, SpawnOptions, read_file_image, spawn_image_with_fdmap};
     use raven_userdb::rt::RtIo;
     use raven_userdb::store::{Paths, load};
 
@@ -120,8 +118,7 @@ mod program {
                 });
             }
         }
-        let mut named = NamedSys::new(&command, &spawn_options);
-        let child = spawn_image_with_fdmap(&image, &command, &spawn_options, &fdmap, &mut named)
+        let child = spawn_image_with_fdmap(&image, &command, &spawn_options, &fdmap, &mut RtSys)
             .map_err(|_| format!("{command}: cannot start command"))?;
         let mut code = 1;
         RtSys
