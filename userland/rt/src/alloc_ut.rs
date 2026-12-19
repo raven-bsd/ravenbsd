@@ -9,7 +9,9 @@
 //! page source: a repeated mixed-size pattern must not map a chunk per cycle.
 
 use alloc_crate::alloc::GlobalAlloc;
+use alloc_crate::boxed::Box;
 use alloc_crate::sync::Arc;
+use alloc_crate::vec::Vec;
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -17,6 +19,7 @@ use super::{Allocator, PageSource};
 
 struct CountingSource {
     mapped: Arc<AtomicUsize>,
+    chunks: Vec<Box<[u8]>>,
 }
 
 impl PageSource for CountingSource {
@@ -24,9 +27,7 @@ impl PageSource for CountingSource {
         let mut chunk = alloc_crate::vec![0u8; len + 64].into_boxed_slice();
         let base = chunk.as_mut_ptr() as usize;
         let pointer = (base + 63) & !63;
-        // The allocator never unmaps, and this test source keeps the chunks alive for the
-        // allocator's lifetime just like the production `MAP` source.
-        core::mem::forget(chunk);
+        self.chunks.push(chunk);
         self.mapped.fetch_add(len, Ordering::Relaxed);
         Some(pointer as *mut u8)
     }
@@ -38,8 +39,28 @@ fn with_allocator<T>(body: impl FnOnce(&Allocator<CountingSource>, &Arc<AtomicUs
     let mapped = Arc::new(AtomicUsize::new(0));
     let allocator = Allocator::new(CountingSource {
         mapped: Arc::clone(&mapped),
+        chunks: Vec::new(),
     });
     body(&allocator, &mapped)
+}
+
+#[test]
+fn sub_header_allocations_are_reused_without_mapping_more_pages() {
+    with_allocator(|allocator, mapped| {
+        let layouts = [(1, 1), (4, 4), (5, 1), (8, 8)]
+            .map(|(size, align)| Layout::from_size_align(size, align).unwrap());
+        for cycle in 0..1024 {
+            // SAFETY: every live pointer is returned once with its original layout.
+            unsafe {
+                let pointers = layouts.map(|layout| allocator.alloc(layout));
+                for (pointer, layout) in pointers.into_iter().zip(layouts) {
+                    assert!(!pointer.is_null(), "cycle {cycle}");
+                    allocator.dealloc(pointer, layout);
+                }
+            }
+        }
+        assert_eq!(mapped.load(Ordering::Relaxed), 4096);
+    });
 }
 
 #[test]
@@ -68,4 +89,156 @@ fn mixed_size_churn_does_not_map_a_chunk_per_cycle() {
             );
         }
     });
+}
+
+fn allocator() -> Allocator<CountingSource> {
+    Allocator::new(CountingSource {
+        mapped: Arc::new(AtomicUsize::new(0)),
+        chunks: Vec::new(),
+    })
+}
+
+fn test_alloc(allocator: &Allocator<CountingSource>, layout: Layout) -> *mut u8 {
+    // SAFETY: `layout` is a valid layout and the allocator outlives the allocation.
+    unsafe { allocator.alloc(layout) }
+}
+
+fn test_dealloc(allocator: &Allocator<CountingSource>, pointer: *mut u8, layout: Layout) {
+    // SAFETY: `pointer` came from `test_alloc` with the same layout and is still live.
+    unsafe { allocator.dealloc(pointer, layout) }
+}
+
+fn test_write(pointer: *mut u8, byte: u8, len: usize) {
+    // SAFETY: the caller passes a live allocation of at least `len` bytes.
+    unsafe { pointer.write_bytes(byte, len) }
+}
+
+fn test_read(pointer: *const u8, index: usize) -> u8 {
+    // SAFETY: the caller passes a live allocation with `index` in bounds.
+    unsafe { *pointer.add(index) }
+}
+
+#[test]
+fn basic_alignment_and_size() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(100, 16).unwrap();
+    let pointer = test_alloc(&allocator, layout);
+    assert!(!pointer.is_null());
+    assert!((pointer as usize).is_multiple_of(16));
+    test_write(pointer, 0xAA, 100);
+    test_dealloc(&allocator, pointer, layout);
+}
+
+#[test]
+fn alignment_one() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(1, 1).unwrap();
+    let pointer = test_alloc(&allocator, layout);
+    assert!(!pointer.is_null());
+    test_dealloc(&allocator, pointer, layout);
+}
+
+#[test]
+fn alignment_64() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(33, 64).unwrap();
+    let pointer = test_alloc(&allocator, layout);
+    assert!((pointer as usize).is_multiple_of(64));
+    test_dealloc(&allocator, pointer, layout);
+}
+
+#[test]
+fn alignment_beyond_page_size() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(33, 8192).unwrap();
+    let pointer = test_alloc(&allocator, layout);
+    assert!(!pointer.is_null());
+    assert!((pointer as usize).is_multiple_of(8192));
+    test_dealloc(&allocator, pointer, layout);
+}
+
+#[test]
+fn free_list_reuses_exact_block() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(32, 8).unwrap();
+    let first = test_alloc(&allocator, layout);
+    test_dealloc(&allocator, first, layout);
+    let second = test_alloc(&allocator, layout);
+    assert_eq!(first, second);
+    test_dealloc(&allocator, second, layout);
+}
+
+#[test]
+fn large_allocation_gets_another_chunk() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(8192, 8).unwrap();
+    let pointer = test_alloc(&allocator, layout);
+    assert!(!pointer.is_null());
+    test_write(pointer, 0x55, 8192);
+    test_dealloc(&allocator, pointer, layout);
+}
+
+#[test]
+fn zero_size_returns_writable_pointer() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(0, 1).unwrap();
+    let pointer = test_alloc(&allocator, layout);
+    assert!(!pointer.is_null());
+    test_dealloc(&allocator, pointer, layout);
+}
+
+#[test]
+fn multiple_allocations_do_not_overlap() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(48, 8).unwrap();
+    let first = test_alloc(&allocator, layout);
+    let second = test_alloc(&allocator, layout);
+    assert_ne!(first, second);
+    assert!((first as usize + 48 <= second as usize) || (second as usize + 48 <= first as usize));
+    test_dealloc(&allocator, first, layout);
+    test_dealloc(&allocator, second, layout);
+}
+
+#[test]
+fn free_list_handles_multiple_blocks() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(24, 8).unwrap();
+    let first = test_alloc(&allocator, layout);
+    let second = test_alloc(&allocator, layout);
+    test_dealloc(&allocator, first, layout);
+    test_dealloc(&allocator, second, layout);
+    let a = test_alloc(&allocator, layout);
+    let b = test_alloc(&allocator, layout);
+    assert!(
+        a == second || a == first,
+        "a={a:p} first={first:p} second={second:p}"
+    );
+    assert!(
+        b == second || b == first,
+        "b={b:p} first={first:p} second={second:p}"
+    );
+    assert_ne!(a, b);
+}
+
+#[test]
+fn writes_are_visible() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(16, 8).unwrap();
+    let pointer = test_alloc(&allocator, layout);
+    test_write(pointer, 0x5A, 16);
+    for index in 0..16 {
+        assert_eq!(test_read(pointer, index), 0x5A);
+    }
+    test_dealloc(&allocator, pointer, layout);
+}
+
+#[test]
+fn allocation_after_dealloc_can_reuse_chunk() {
+    let allocator = allocator();
+    let layout = Layout::from_size_align(32, 8).unwrap();
+    let pointer = test_alloc(&allocator, layout);
+    test_dealloc(&allocator, pointer, layout);
+    let again = test_alloc(&allocator, layout);
+    assert_eq!(pointer, again);
+    test_dealloc(&allocator, again, layout);
 }
