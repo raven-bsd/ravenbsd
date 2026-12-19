@@ -489,10 +489,13 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
         return Err(error);
     }
-    if mapped.is_ok()
-        && let Some(id) = mapped_object
-    {
-        crate::memory::uspace::note_mem_alias(target.id, id, vaddr, len);
+    if mapped.is_ok() {
+        if file_replace && let Some(end) = vaddr.checked_add(len) {
+            crate::memory::uspace::remove_mem_alias_range(target.id, vaddr, end);
+        }
+        if let Some(id) = mapped_object {
+            crate::memory::uspace::note_mem_alias(target.id, id, vaddr, len);
+        }
     }
     address_space.set_inherit(vaddr, len, inherit, identity);
     drop(guard);
@@ -564,6 +567,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     // recycle frames only now, so an aarch64 peer blocked on this mutex can take the TLB SGI.
     // An unconfirmed revocation quarantines the frames instead of recycling them.
     let completed = deferred.finish();
+    crate::memory::uspace::remove_mem_alias_range(target.id, addr, end);
     if !completed {
         crate::kprintln!(
             "unmap: revocation unconfirmed pid={} quarantined={} ranges={}",

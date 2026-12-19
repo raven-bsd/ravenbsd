@@ -92,6 +92,7 @@ fn check() -> Result<(), u8> {
     futex_identity(&mut space)?;
     private_pager_window(&mut space)?;
     alias_registry()?;
+    alias_unmap_registry()?;
     Ok(())
 }
 
@@ -106,6 +107,34 @@ fn alias_registry() -> Result<(), u8> {
         return Err(60);
     }
     kprintln!("selftest: aliases ok count={count}");
+    Ok(())
+}
+
+fn alias_unmap_registry() -> Result<(), u8> {
+    use crate::memory::uspace::{
+        forget_mem_aliases, mem_alias_count, note_mem_alias, remove_mem_alias_range,
+    };
+    const PROCESS: u64 = 0xffff_fffe;
+    note_mem_alias(PROCESS, 1, BASE, PAGE_SIZE);
+    note_mem_alias(PROCESS, 2, BASE + 2 * PAGE_SIZE, PAGE_SIZE);
+    remove_mem_alias_range(PROCESS, BASE, BASE + PAGE_SIZE);
+    if mem_alias_count(PROCESS) != 1 {
+        forget_mem_aliases(PROCESS);
+        return Err(61);
+    }
+    note_mem_alias(PROCESS, 3, BASE + 4 * PAGE_SIZE, 4 * PAGE_SIZE);
+    remove_mem_alias_range(PROCESS, BASE + 5 * PAGE_SIZE, BASE + 6 * PAGE_SIZE);
+    if mem_alias_count(PROCESS) != 3 {
+        forget_mem_aliases(PROCESS);
+        return Err(62);
+    }
+    remove_mem_alias_range(PROCESS, BASE, BASE + 10 * PAGE_SIZE);
+    if mem_alias_count(PROCESS) != 0 {
+        forget_mem_aliases(PROCESS);
+        return Err(63);
+    }
+    forget_mem_aliases(PROCESS);
+    kprintln!("selftest: alias-remove ok");
     Ok(())
 }
 

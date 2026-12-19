@@ -155,6 +155,52 @@ pub fn note_mem_alias(process_id: u64, object_id: u64, start: u64, len: u64) {
     }
 }
 
+/// Remove the part of a process's recorded alias ranges covered by `[start, end)`.
+pub fn remove_mem_alias_range(process_id: u64, start: u64, end: u64) {
+    if start >= end {
+        return;
+    }
+    let mut aliases = MEM_ALIASES.lock();
+    let Some(ranges) = aliases.get_mut(&process_id) else {
+        return;
+    };
+    let splits = ranges
+        .iter()
+        .filter(|(_, range_start, len)| {
+            let range_end = range_start.saturating_add(*len);
+            *range_start < start && range_end > end
+        })
+        .count();
+    if splits > 0 && ranges.try_reserve(splits).is_err() {
+        return;
+    }
+    let mut index = 0usize;
+    while index < ranges.len() {
+        let (object_id, range_start, len) = ranges[index];
+        let range_end = range_start.saturating_add(len);
+        if range_end <= start || range_start >= end {
+            index = index.saturating_add(1);
+            continue;
+        }
+        if range_start < start && range_end > end {
+            ranges[index] = (object_id, range_start, start - range_start);
+            ranges.insert(index + 1, (object_id, end, range_end - end));
+            index = index.saturating_add(2);
+        } else if range_start < start {
+            ranges[index] = (object_id, range_start, start - range_start);
+            index = index.saturating_add(1);
+        } else if range_end > end {
+            ranges[index] = (object_id, end, range_end - end);
+            index = index.saturating_add(1);
+        } else {
+            ranges.swap_remove(index);
+        }
+    }
+    if ranges.is_empty() {
+        aliases.remove(&process_id);
+    }
+}
+
 /// Copy the parent's alias ranges to a forked child.
 pub fn copy_mem_aliases(parent: u64, child: u64) {
     let ranges = MEM_ALIASES.lock().get(&parent).cloned().unwrap_or_default();
