@@ -175,22 +175,28 @@ pub fn remove_mem_alias_range(process_id: u64, start: u64, end: u64) {
         return;
     }
     let mut index = 0usize;
-    while index < ranges.len() {
-        let (object_id, range_start, len) = ranges[index];
+    while let Some(&(object_id, range_start, len)) = ranges.get(index) {
         let range_end = range_start.saturating_add(len);
         if range_end <= start || range_start >= end {
             index = index.saturating_add(1);
             continue;
         }
         if range_start < start && range_end > end {
-            ranges[index] = (object_id, range_start, start - range_start);
-            ranges.insert(index + 1, (object_id, end, range_end - end));
-            index = index.saturating_add(2);
+            if let Some(slot) = ranges.get_mut(index) {
+                *slot = (object_id, range_start, start.saturating_sub(range_start));
+            }
+            let next = index.saturating_add(1);
+            ranges.insert(next, (object_id, end, range_end.saturating_sub(end)));
+            index = next.saturating_add(1);
         } else if range_start < start {
-            ranges[index] = (object_id, range_start, start - range_start);
+            if let Some(slot) = ranges.get_mut(index) {
+                *slot = (object_id, range_start, start.saturating_sub(range_start));
+            }
             index = index.saturating_add(1);
         } else if range_end > end {
-            ranges[index] = (object_id, end, range_end - end);
+            if let Some(slot) = ranges.get_mut(index) {
+                *slot = (object_id, end, range_end.saturating_sub(end));
+            }
             index = index.saturating_add(1);
         } else {
             ranges.swap_remove(index);
@@ -213,6 +219,7 @@ pub fn forget_mem_aliases(process_id: u64) {
 }
 
 /// Number of alias ranges recorded for a process (diagnostic).
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn mem_alias_count(process_id: u64) -> usize {
     MEM_ALIASES
         .lock()
