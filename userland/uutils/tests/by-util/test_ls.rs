@@ -7661,6 +7661,29 @@ fn test_time_style_timezone_name() {
 }
 
 #[test]
+fn test_time_style_uses_offset_at_each_files_timestamp() {
+    let (at, mut ucmd) = at_and_ucmd!();
+    for (name, seconds) in [("jan", 1_704_067_200), ("jul", 1_719_792_000)] {
+        at.touch(name);
+        filetime::set_file_mtime(
+            at.plus(name),
+            filetime::FileTime::from_unix_time(seconds, 0),
+        )
+        .unwrap();
+    }
+
+    let out = ucmd
+        .env("TZ", "EST5EDT,M3.2.0,M11.1.0")
+        .args(&["-l", "--time-style=+%z", "jan", "jul"])
+        .succeeds()
+        .stdout_str()
+        .to_owned();
+    let mut lines = out.lines();
+    assert!(lines.next().unwrap().ends_with(" -0500 jan"), "{out}");
+    assert!(lines.next().unwrap().ends_with(" -0400 jul"), "{out}");
+}
+
+#[test]
 fn test_unknown_format_specifier() {
     let re_custom_format = Regex::new(r"[a-z-]* \d* [\w.]* [\w.]* \d+ \d{4} %0 \d{9} f\n").unwrap();
     let (at, mut ucmd) = at_and_ucmd!();

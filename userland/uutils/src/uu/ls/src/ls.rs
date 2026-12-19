@@ -1075,6 +1075,7 @@ struct ListState<'a> {
     #[cfg(not(unix))]
     gid_cache: (),
     recent_time_range: RangeInclusive<SystemTime>,
+    time_formatter: uucore::time::SystemTimeFormatter,
     display_buf: Vec<u8>,
 }
 
@@ -1105,6 +1106,7 @@ impl<'a> TextOutput<'a> {
                 // According to GNU a Gregorian year has 365.2425 * 24 * 60 * 60 == 31556952 seconds on the average.
                 recent_time_range: (SystemTime::now() - Duration::new(31_556_952 / 2, 0))
                     ..=SystemTime::now(),
+                time_formatter: uucore::time::SystemTimeFormatter::default(),
                 display_buf: Vec::with_capacity(if config.format == Format::Long {
                     128
                 } else {

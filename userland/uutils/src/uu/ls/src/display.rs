@@ -7,7 +7,6 @@
 // spell-checker:ignore nohash strtime clocale ilog drwxr oneline
 
 use crate::OutputBuffer;
-use core::ops::RangeInclusive;
 use std::cell::LazyCell;
 #[cfg(unix)]
 use std::fmt::Display;
@@ -16,7 +15,6 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::sync::LazyLock;
-use std::time::SystemTime;
 /// Show the directory name in the case where several arguments are given to ls
 use std::{borrow::Cow, iter};
 use std::{
@@ -53,7 +51,7 @@ use uucore::{
     os_str_as_bytes_lossy, os_string_from_vec,
     quoting_style::{QuotingStyle, locale_aware_escape_dir_name, locale_aware_escape_name},
     show,
-    time::{FormatSystemTimeFallback, format_system_time},
+    time::FormatSystemTimeFallback,
 };
 
 use crate::colors::{StyleManager, color_name};
@@ -653,25 +651,25 @@ fn display_group(_metadata: &Metadata, config: &Config, _gid_cache: &mut ()) -> 
     "somegroup"
 }
 
-fn display_date(
-    metadata: &Metadata,
-    config: &Config,
-    recent_time_range: &RangeInclusive<SystemTime>,
-    out: &mut Vec<u8>,
-) -> UResult<()> {
+fn display_date(metadata: &Metadata, config: &Config, state: &mut ListState) -> UResult<()> {
     let Some(time) = metadata_get_time(metadata, config.time) else {
-        out.extend(b"???");
+        state.display_buf.extend(b"???");
         return Ok(());
     };
 
     // Use "recent" format if the given date is considered recent (i.e., in the last 6 months),
     // or if no "older" format is available.
     let fmt = match &config.time_format_older {
-        Some(time_format_older) if !recent_time_range.contains(&time) => time_format_older,
+        Some(time_format_older) if !state.recent_time_range.contains(&time) => time_format_older,
         _ => &config.time_format_recent,
     };
 
-    format_system_time(out, time, fmt, FormatSystemTimeFallback::Integer)
+    state.time_formatter.format(
+        &mut state.display_buf,
+        time,
+        fmt,
+        FormatSystemTimeFallback::Integer,
+    )
 }
 
 fn display_len_or_rdev(metadata: &Metadata, config: &Config) -> SizeOrDeviceId {
@@ -1042,7 +1040,7 @@ fn display_item_long(
         }
 
         state.display_buf.push(b' ');
-        display_date(md, config, &state.recent_time_range, &mut state.display_buf)?;
+        display_date(md, config, state)?;
         state.display_buf.push(b' ');
 
         let item_display = display_item_name(

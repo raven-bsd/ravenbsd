@@ -7,9 +7,10 @@
 
 //! Set of functions related to time handling
 
-use jiff::Zoned;
 use jiff::fmt::StdIoWrite;
 use jiff::fmt::strtime::{BrokenDownTime, Config};
+use jiff::{Timestamp, Zoned, tz::TimeZone};
+use std::cell::OnceCell;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -58,7 +59,37 @@ pub fn format_system_time<W: Write>(
     fmt: &str,
     mode: FormatSystemTimeFallback,
 ) -> UResult<()> {
-    let zoned: Result<Zoned, _> = time.try_into();
+    format_converted(out, time.try_into(), time, fmt, mode)
+}
+
+/// Formats a batch of timestamps using one lazily resolved system timezone.
+#[derive(Default)]
+pub struct SystemTimeFormatter {
+    zone: OnceCell<TimeZone>,
+}
+
+impl SystemTimeFormatter {
+    /// Append the formatted timestamp, using the requested out-of-range fallback.
+    pub fn format<W: Write>(
+        &self,
+        out: &mut W,
+        time: SystemTime,
+        fmt: &str,
+        mode: FormatSystemTimeFallback,
+    ) -> UResult<()> {
+        let zoned = Timestamp::try_from(time)
+            .map(|timestamp| timestamp.to_zoned(self.zone.get_or_init(TimeZone::system).clone()));
+        format_converted(out, zoned, time, fmt, mode)
+    }
+}
+
+fn format_converted<W: Write>(
+    out: &mut W,
+    zoned: Result<Zoned, jiff::Error>,
+    time: SystemTime,
+    fmt: &str,
+    mode: FormatSystemTimeFallback,
+) -> UResult<()> {
     if let Ok(zoned) = zoned {
         format_zoned(out, zoned, fmt)
     } else {
