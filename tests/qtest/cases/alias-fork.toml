@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# A parent unmap after the fork address-space clone must not erase the alias for the child's
+# inherited mapping. A later file shrink must revoke the child's resident page.
+name = "alias-fork"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 180
+pre = ["sh tests/qtest/fixtures/mmap-rights/build.sh"]
+initfs = "build/fixtures/mmap-rights/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 alias-fork-hold init=/fork-alias"
+qemu_extra = ["-cpu", "max", "-smp", "2"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^alias-fork: services ok$'
+
+[[expect]]
+regex = 'alias-fork: clone held$'
+
+[[expect]]
+regex = 'alias-fork: clone released$'
+
+[[expect]]
+regex = 'child sigbus signo=10 code=2$'
+
+[[expect]]
+regex = '^alias-fork: inherited mapping revoked ok$'
+
+[[expect]]
+regex = '^alias-fork: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|alias-fork: fail|alias-fork: clone hold expired|child read stale'

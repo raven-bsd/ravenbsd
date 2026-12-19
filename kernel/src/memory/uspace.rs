@@ -145,6 +145,13 @@ pub enum FaultError {
 type MemAliasMap = BTreeMap<u64, Vec<(u64, u64, u64)>>;
 static MEM_ALIASES: Mutex<MemAliasMap> = Mutex::new(BTreeMap::new());
 
+/// Serialize backing revocation with fork publication so a cloned mapping cannot escape the
+/// shrink scan while its process is not yet visible in the pid registry.
+pub(crate) fn backing_lifecycle() -> spin::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock()
+}
+
 /// Record one managed-file mapping for a process.
 pub fn note_mem_alias(process_id: u64, object_id: u64, start: u64, len: u64) {
     let mut aliases = MEM_ALIASES.lock();
@@ -207,10 +214,18 @@ pub fn remove_mem_alias_range(process_id: u64, start: u64, end: u64) {
     }
 }
 
-/// Copy the parent's alias ranges to a forked child.
-pub fn copy_mem_aliases(parent: u64, child: u64) {
-    let ranges = MEM_ALIASES.lock().get(&parent).cloned().unwrap_or_default();
-    MEM_ALIASES.lock().insert(child, ranges);
+/// Publish the alias ranges derived from the child's cloned object table.
+pub fn publish_mem_aliases(process_id: u64, snapshot: Vec<(u64, u64, u64)>) {
+    if snapshot.is_empty() {
+        return;
+    }
+    let mut aliases = MEM_ALIASES.lock();
+    let ranges = aliases.entry(process_id).or_default();
+    for entry in snapshot {
+        if !ranges.contains(&entry) {
+            ranges.push(entry);
+        }
+    }
 }
 
 /// Drop a process's alias ranges after exit.
@@ -225,6 +240,22 @@ pub fn mem_alias_count(process_id: u64) -> usize {
         .lock()
         .get(&process_id)
         .map_or(0, |ranges| ranges.len())
+}
+
+/// Check the alias index at the file-replacement qtest's unmap commit boundary.
+pub(crate) fn check_file_unmap_aliases(process_id: u64, start: u64, end: u64) {
+    let remaining = MEM_ALIASES.lock().get(&process_id).is_some_and(|ranges| {
+        ranges
+            .iter()
+            .any(|&(_, base, len)| base < end && start < base.saturating_add(len))
+    });
+    if remaining {
+        crate::log::marker_line(format_args!(
+            "mmap-rights: fail alias present after unmap commit"
+        ));
+    } else {
+        crate::log::marker_line(format_args!("mmap-rights: unmap aliases committed ok"));
+    }
 }
 
 /// True when `process_id` published a mapping of `object_id`.
@@ -529,6 +560,14 @@ const INITFS_BATCH_PAGES: usize = 64;
 const ANON_BATCH_PAGES: usize = 64;
 
 impl UserAddressSpace {
+    /// Alias ranges represented by this address space's live object mappings.
+    pub(crate) fn alias_snapshot(&self) -> Vec<(u64, u64, u64)> {
+        self.objects
+            .iter()
+            .map(|mapping| (mapping.object.id(), mapping.start, mapping.len))
+            .collect()
+    }
+
     /// Wrap a fresh page-table root with an empty VMA tree.
     pub fn new(aspace: AddressSpace) -> Self {
         let mut vmas = Vmas::new(USER_MIN..USER_END);
@@ -3168,6 +3207,7 @@ impl Drop for ObjectMapping {
 /// The provider calls this from `FILE_BACKING_CTL FINISH` after committing a shrink. One
 /// address space is edited at a time; the lock is dropped before the root-scoped shootdown.
 pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) {
+    let _lifecycle = backing_lifecycle();
     for process in crate::process::processes() {
         if !has_mem_alias(process.id, object.id()) {
             continue;

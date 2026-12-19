@@ -53,6 +53,7 @@ RUSTFLAGS="$rustflags" \
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$fixture_dir/$target/release/raven-mmap-rights:0755" \
+    "/fork-alias=$fixture_dir/$target/release/raven-mmap-rights:0755" \
     "/sbin/initfsd=$root/target/$target/release/raven-initfsd:0755" \
     "/sbin/ramfsd=$root/target/$target/release/raven-ramfsd:0755" \
     "/sbin/vfsd=$root/target/$target/release/raven-vfsd:0755"

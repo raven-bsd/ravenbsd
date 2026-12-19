@@ -39,6 +39,9 @@ regex = '^mmap-rights: fixed-file-replace ok$'
 regex = '^mmap-rights: fixed-file-reader ok$'
 
 [[expect]]
+regex = '^mmap-rights: unmap aliases committed ok$'
+
+[[expect]]
 regex = '^mmap-rights: fixed-file-invalid-denied ok$'
 
 [[expect]]

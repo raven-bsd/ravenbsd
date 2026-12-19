@@ -2436,6 +2436,60 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
     child
 }
 
+/// Deterministic alias-lifecycle qtest barrier at the fork address-space release boundary.
+///
+/// The fixture maps a control page at a fixed address; the parent worker waits for state 1,
+/// unmaps the inherited file range, then acknowledges. This hook is boot-token gated and bounded.
+fn alias_fork_hold() {
+    const CONTROL_VA: u64 = 0x6700_0000;
+    static ARMED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    let armed = match ARMED.load(Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => {
+            let armed = crate::memory::paging::cmdline()
+                .split_ascii_whitespace()
+                .any(|token| token == "alias-fork-hold");
+            ARMED.store(if armed { 2 } else { 1 }, Ordering::Release);
+            armed
+        }
+    };
+    if !armed {
+        return;
+    }
+    let Ok(state) = raven_usercopy::UserSlice::new(CONTROL_VA, 4) else {
+        return;
+    };
+    if crate::usercopy::copy_to_user(state, &1u32.to_le_bytes()).is_err() {
+        return;
+    }
+    crate::log::marker_line(format_args!("alias-fork: clone held"));
+    let flags = crate::sync::disable_interrupts();
+    // SAFETY: the exception vectors and timer are installed before init starts. The fixture's
+    // worker needs the TLB acknowledgement interrupt while this fork waits.
+    unsafe { crate::sync::enable_interrupts() };
+    let mut released = false;
+    for _ in 0..100_000_000u64 {
+        let Ok(release) = raven_usercopy::UserSlice::new(CONTROL_VA + 4, 4) else {
+            break;
+        };
+        let mut bytes = [0u8; 4];
+        if crate::usercopy::copy_from_user(&mut bytes, release).is_ok()
+            && u32::from_le_bytes(bytes) != 0
+        {
+            released = true;
+            break;
+        }
+        crate::sched::yield_now();
+    }
+    crate::sync::restore_interrupts(flags);
+    if released {
+        crate::log::marker_line(format_args!("alias-fork: clone released"));
+    } else {
+        crate::log::marker_line(format_args!("alias-fork: clone hold expired"));
+    }
+}
+
 /// Create an unstarted child whose address space is a COW clone of `source`.
 ///
 /// The handle table is forked with `HandleTable::fork_into`, so indices, generations, rights,
@@ -2443,10 +2497,11 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
 /// to the child. `NOFORK` mappings are absent and their verifiable object handles are closed in
 /// the child. The namespace and personality are copied. No thread is created.
 pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> {
+    let _lifecycle = crate::memory::uspace::backing_lifecycle();
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
     let child = build_forked_process(source, address_space);
 
-    {
+    let child_aliases = {
         let mut source_space = source.address_space.lock();
         let source_space = source_space.as_mut().ok_or(Errno::ESRCH)?;
         let mut child_space = child.address_space.lock();
@@ -2458,7 +2513,9 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
         if child_space.vmas().find(SIGCODE_BASE).is_none() {
             install_sigcode(child_space).map_err(|_| Errno::ENOMEM)?;
         }
-    }
+        child_space.alias_snapshot()
+    };
+    alias_fork_hold();
 
     // FreeBSD `fork1` gives the child its parent's `p_sigacts` (above) and copies the forking
     // thread's `td_sigmask`/`td_sigstk`. Raven starts the child's first thread later, so the
@@ -2520,11 +2577,11 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
             }
         });
     }
-    crate::memory::uspace::copy_mem_aliases(source.id, child.id);
     *child.namespace.lock() = source.namespace.lock().clone();
     child.inherit_exec_authority(source);
     #[cfg(feature = "boot-modules")]
     crate::module::process_hooks::fork(source, &child);
+    crate::memory::uspace::publish_mem_aliases(child.id, child_aliases);
     register_pid(&child);
     Ok(child)
 }

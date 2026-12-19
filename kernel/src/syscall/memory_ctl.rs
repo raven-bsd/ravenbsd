@@ -561,13 +561,17 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
                 return Err(error);
             }
         };
+        // A later map can reuse this address as soon as the guard is released.
+        crate::memory::uspace::remove_mem_alias_range(target.id, addr, end);
         (dirty, flush, covered, shared_range, deferred, root, end)
     };
+    if addr.checked_add(PAGE_SIZE) == Some(VF16_FAIL_VA) && vf16_fail_armed() {
+        crate::memory::uspace::check_file_unmap_aliases(target.id, addr, end);
+    }
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
     // recycle frames only now, so an aarch64 peer blocked on this mutex can take the TLB SGI.
     // An unconfirmed revocation quarantines the frames instead of recycling them.
     let completed = deferred.finish();
-    crate::memory::uspace::remove_mem_alias_range(target.id, addr, end);
     if !completed {
         crate::kprintln!(
             "unmap: revocation unconfirmed pid={} quarantined={} ranges={}",
@@ -691,16 +695,22 @@ pub fn unmap_current(addr: u64, len: u64) {
     if validate_range(addr, len).is_err() {
         return;
     }
+    let Some(end) = addr.checked_add(len) else {
+        return;
+    };
     let deferred = {
         let mut guard = caller.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
-        guard
-            .as_mut()
-            .and_then(|address_space| address_space.unmap(addr, len).ok())
+        let Some(address_space) = guard.as_mut() else {
+            return;
+        };
+        let Ok(deferred) = address_space.unmap(addr, len) else {
+            return;
+        };
+        crate::memory::uspace::remove_mem_alias_range(caller.id, addr, end);
+        deferred
     };
-    if let Some(deferred) = deferred {
-        deferred.finish();
-    }
+    deferred.finish();
 }
 
 /// `protect(proc, addr, len, prot) -> 0`.

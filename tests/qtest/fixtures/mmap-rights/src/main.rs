@@ -13,7 +13,7 @@
 #![allow(unsafe_code)] // libc C entry points and fixture buffers; every call follows the C contract.
 
 use core::ffi::{c_char, c_int, c_void};
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, map, memobj, prot};
@@ -32,6 +32,11 @@ use raven_rt::thread;
 entry!(main);
 
 const PATH: &[u8] = b"/tmp/mmap-rights.dat\0";
+const FORK_ALIAS_PATH: &[u8] = b"/tmp/mmap-fork-alias.dat\0";
+const ALIAS_CONTROL_BASE: usize = 0x6700_0000;
+const ALIAS_MAP_BASE: usize = 0x6800_0000;
+const ALIAS_SIGBUS_EXIT: i32 = 77;
+static ALIAS_WORKER_DONE: AtomicU32 = AtomicU32::new(0);
 const PAGE: usize = 4096;
 const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
 const MARK: u8 = 0x5a;
@@ -39,6 +44,7 @@ const MARK: u8 = 0x5a;
 unsafe extern "C" {
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
+    fn truncate(path: *const c_char, size: i64) -> c_int;
     fn write(fd: c_int, buffer: *const c_void, count: usize) -> isize;
     fn read(fd: c_int, buffer: *mut c_void, count: usize) -> isize;
     fn mmap(
@@ -484,7 +490,148 @@ fn wait_scheme(scheme: &str) -> Result<(), &'static str> {
     Err("scheme timeout")
 }
 
-fn main(_args: raven_rt::Args) -> i32 {
+fn alias_unmap_worker(_: usize) {
+    let control = ALIAS_CONTROL_BASE as *mut u32;
+    for _ in 0..100_000_000u64 {
+        // SAFETY: both words belong to the fixture's fixed control page.
+        if unsafe { core::ptr::read_volatile(control.cast_const()) } == 1 {
+            let result = raven_rt::sys::unmap(Handle::SELF_PROC, ALIAS_MAP_BASE, 2 * PAGE);
+            // SAFETY: the acknowledgement word is live for the complete fork barrier.
+            unsafe {
+                core::ptr::write_volatile(control.add(1), if result.is_ok() { 1 } else { 99 });
+            }
+            ALIAS_WORKER_DONE.store(if result.is_ok() { 1 } else { 2 }, Ordering::Release);
+            return;
+        }
+        raven_rt::yield_now();
+    }
+    // SAFETY: the acknowledgement word is live for the complete fork barrier.
+    unsafe { core::ptr::write_volatile(control.add(1), 99) };
+    ALIAS_WORKER_DONE.store(3, Ordering::Release);
+}
+
+extern "C" fn alias_child_probe(_: usize) -> ! {
+    // SAFETY: the child inherited this fixed file range from the parent before the unmap.
+    let value = unsafe { core::ptr::read_volatile((ALIAS_MAP_BASE + PAGE) as *const u8) };
+    println!("alias-fork: child read stale byte={value}");
+    raven_rt::sys::exit(0);
+}
+
+extern "C" fn alias_sigbus_handler(signo: i32, info: *const u8, _context: *const u8) {
+    let code = raven_rt::sys::siginfo_code(info as usize);
+    raven_rt::console_println!("alias-fork: child sigbus signo={signo} code={code}");
+    raven_rt::sys::exit(if signo == 10 && code == 2 {
+        ALIAS_SIGBUS_EXIT
+    } else {
+        78
+    });
+}
+
+fn fork_alias_rows() -> Result<(), &'static str> {
+    let control = unsafe {
+        mmap(
+            ALIAS_CONTROL_BASE as *mut c_void,
+            PAGE,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::MAP_PRIVATE | mman::MAP_ANONYMOUS | mman::MAP_FIXED,
+            -1,
+            0,
+        )
+    };
+    if control != ALIAS_CONTROL_BASE as *mut c_void {
+        return Err("fork alias control map");
+    }
+    // SAFETY: both words belong to the fixture's control mapping.
+    unsafe {
+        core::ptr::write_volatile(ALIAS_CONTROL_BASE as *mut u32, 0);
+        core::ptr::write_volatile((ALIAS_CONTROL_BASE + 4) as *mut u32, 0);
+    }
+    let file = open_path(FORK_ALIAS_PATH, (O_RDWR | O_CREAT | O_TRUNC) as i32)?;
+    for value in [0x41u8, 0x42u8] {
+        let page = [value; PAGE];
+        // SAFETY: the page buffer is live and the descriptor was opened writable.
+        if unsafe { write(file, page.as_ptr().cast(), PAGE) } != PAGE as isize {
+            close_file(file);
+            return Err("fork alias write");
+        }
+    }
+    let mapped = unsafe {
+        mmap(
+            ALIAS_MAP_BASE as *mut c_void,
+            2 * PAGE,
+            mman::PROT_READ | mman::PROT_WRITE,
+            mman::MAP_SHARED | mman::MAP_FIXED,
+            file,
+            0,
+        )
+    };
+    if mapped != ALIAS_MAP_BASE as *mut c_void {
+        close_file(file);
+        return Err("fork alias file map");
+    }
+    if read_byte(ALIAS_MAP_BASE + PAGE) != 0x42 {
+        close_file(file);
+        return Err("fork alias initial page");
+    }
+    let action = raven_abi::signal::SigAction {
+        handler: alias_sigbus_handler as *const () as usize,
+        mask: [0; 2],
+        flags: 0,
+        restorer: 0,
+    };
+    raven_rt::sys::sigaction(raven_abi::signal::SIGBUS, &action)
+        .map_err(|_| "fork alias sigaction")?;
+    ALIAS_WORKER_DONE.store(0, Ordering::Release);
+    let worker = thread::spawn(alias_unmap_worker, 0, 64 * 1024).map_err(|_| "alias worker")?;
+    let child = raven_rt::sys::proc_fork(Handle::SELF_PROC).map_err(|_| "alias child fork")?;
+    worker.join().map_err(|_| "alias worker join")?;
+    if ALIAS_WORKER_DONE.load(Ordering::Acquire) != 1 {
+        return Err("fork alias parent unmap");
+    }
+    // SAFETY: the path is NUL terminated; the provider shrink retires the inherited page.
+    if unsafe { truncate(FORK_ALIAS_PATH.as_ptr().cast(), PAGE as i64) } != 0 {
+        return Err("fork alias truncate");
+    }
+    // SAFETY: the stack is live for the complete child wait below.
+    let mut stack = [0u8; 64 * 1024];
+    let top = (stack.as_mut_ptr() as usize + stack.len()) & !0xf;
+    let started = raven_rt::sys::thread_create(
+        child,
+        alias_child_probe as *const () as usize,
+        top,
+        0,
+    );
+    if started.is_err() {
+        return Err("fork alias child thread");
+    }
+    let code = raven_rt::sys::proc_wait(child).map_err(|_| "fork alias child wait")?;
+    let _ = raven_rt::sys::handle_close(child);
+    close_file(file);
+    // SAFETY: the fixture owns the control page only.
+    let _ = unmap(control, PAGE);
+    if code != ALIAS_SIGBUS_EXIT {
+        return Err("fork alias child retained a stale mapping");
+    }
+    println!("alias-fork: inherited mapping revoked ok");
+    Ok(())
+}
+
+fn main(args: raven_rt::Args) -> i32 {
+    if args.get(0) == Some("/fork-alias") {
+        return match start_services().and_then(|_| {
+            println!("alias-fork: services ok");
+            fork_alias_rows()
+        }) {
+            Ok(()) => {
+                println!("alias-fork: ok");
+                0
+            }
+            Err(message) => {
+                println!("alias-fork: fail {message}");
+                1
+            }
+        };
+    }
     match run() {
         Ok(()) => {
             println!("mmap-rights: ok");
