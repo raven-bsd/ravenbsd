@@ -237,6 +237,28 @@ impl ProcessIdentity {
 pub trait Sys {
     /// Create an empty process.
     fn proc_create(&mut self) -> Result<Handle, Errno>;
+    /// Record the child's command before it starts.
+    fn set_command(&mut self, proc: Handle, command: &str) -> Result<(), Errno> {
+        #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+        {
+            const PROC_SET_COMMAND: usize = 0x45;
+            // SAFETY: the name is readable for the duration of the synchronous call.
+            Errno::from_ret(unsafe {
+                crate::sys::syscall3(
+                    PROC_SET_COMMAND,
+                    proc.0 as usize,
+                    command.as_ptr() as usize,
+                    command.len(),
+                )
+            })
+            .map(|_| ())
+        }
+        #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
+        {
+            let _ = (proc, command);
+            Ok(())
+        }
+    }
     /// Create an anonymous, zero-filled memory object.
     fn memobj_create(&mut self, len: usize) -> Result<Handle, Errno>;
     /// Map a memory object or the initfs into a process.
@@ -1653,6 +1675,17 @@ fn spawn_elf<S: Sys>(
             return Err(SpawnError::TooLarge);
         }
     };
+    let command = options
+        .args
+        .first()
+        .copied()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path);
+    let command = &command[..command.floor_char_boundary(256)];
+    if let Err(error) = sys.set_command(child, command) {
+        let _ = sys.handle_close(child);
+        return Err(SpawnError::Sys(error));
+    }
     match sys.thread_create(child, entry_address, sp0, sp0) {
         Ok(thread) => {
             // The child keeps running; the caller only needs the process handle. Closing the

@@ -931,6 +931,7 @@ pub fn command_from_argv(argv: &[alloc::vec::Vec<u8>], path: &[u8]) -> String {
     let bytes = argv.first().map_or(path, alloc::vec::Vec::as_slice);
     let text = core::str::from_utf8(bytes)
         .ok()
+        .filter(|text| !text.is_empty())
         .or_else(|| core::str::from_utf8(path).ok())
         .unwrap_or("?");
     truncate_command(text)

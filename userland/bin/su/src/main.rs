@@ -26,8 +26,8 @@ mod program {
     use raven_rt::entry;
     use raven_rt::proc;
     use raven_rt::spawn::{
-        NamedSys, RtSys, SpawnError, SpawnFd, SpawnOptions, read_file_image,
-        spawn_image_with_fdmap, spawn_with_fdmap,
+        RtSys, SpawnError, SpawnFd, SpawnOptions, read_file_image, spawn_image_with_fdmap,
+        spawn_with_fdmap,
     };
     use raven_userdb::rt::RtIo;
     use raven_userdb::store::{Paths, load};
@@ -113,8 +113,7 @@ mod program {
             Err(SpawnError::NotFound) => {
                 let image =
                     read_file_image(&shell).map_err(|_| format!("{shell}: cannot start shell"))?;
-                let mut named = NamedSys::new(&shell, &spawn_options);
-                spawn_image_with_fdmap(&image, &shell, &spawn_options, &fdmap, &mut named)
+                spawn_image_with_fdmap(&image, &shell, &spawn_options, &fdmap, &mut sys)
             }
             other => other,
         }

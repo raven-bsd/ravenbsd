@@ -79,6 +79,17 @@ delay_ms = 100
 wait = '^aarch64-ufs-login-ok$'
 timeout_secs = 30
 
+[[step]]
+send = "ps -e; grep -E '^[0-9]+ \\(consd\\)' /proc/processes\n"
+
+[[step]]
+wait = '^[0-9]+ 1 0 0 /sbin/consd$'
+timeout_secs = 30
+
+[[step]]
+wait = '^[0-9]+ \(consd\) '
+timeout_secs = 30
+
 # The staged /bin tools are the dynamic uutils slice; the shell has no ls/cat builtin, so
 # these must exec the dynamic images and return to the prompt.
 [[step]]

@@ -405,6 +405,8 @@ enum Call {
 #[derive(Default)]
 struct Mock {
     calls: RefCell<Vec<Call>>,
+    command_at_first_thread: Option<std::string::String>,
+    command: Option<std::string::String>,
     fail_proc: bool,
     fail_memobj: bool,
     fail_map: Option<usize>,
@@ -451,6 +453,12 @@ impl Sys for Mock {
         } else {
             Ok(CHILD)
         }
+    }
+
+    fn set_command(&mut self, proc: Handle, command: &str) -> Result<(), Errno> {
+        assert_eq!(proc, CHILD);
+        self.command = Some(command.into());
+        Ok(())
     }
 
     fn memobj_create(&mut self, len: usize) -> Result<Handle, Errno> {
@@ -538,6 +546,7 @@ impl Sys for Mock {
         stack_top: usize,
         arg: usize,
     ) -> Result<Handle, Errno> {
+        self.command_at_first_thread.clone_from(&self.command);
         self.push(Call::ThreadCreate {
             proc: proc.0,
             entry,
@@ -621,6 +630,22 @@ impl Sys for Mock {
             }
         }
         Ok(())
+    }
+}
+
+#[test]
+fn shared_loader_names_the_child_before_it_runs() {
+    let elf = child_elf(false, false);
+    let long = "界".repeat(90);
+    for (argv, expected) in [
+        (&[][..], "/sbin/consd"),
+        (&[""][..], "/sbin/consd"),
+        (&["consd", "--flag"][..], "consd"),
+        (&[long.as_str()][..], &long[..255]),
+    ] {
+        let mut mock = Mock::default();
+        spawn_image_with(&elf, "/sbin/consd", &options(argv, &[]), &mut mock).unwrap();
+        assert_eq!(mock.command_at_first_thread.as_deref(), Some(expected));
     }
 }
 
