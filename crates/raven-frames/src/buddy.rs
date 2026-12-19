@@ -250,7 +250,7 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
         let frame = self.base_frame + index as u64;
         if !self.pager.back(frame, 1u64 << order) {
             self.mark_block(index, order, BlockState::Free);
-            self.push_free(order, index);
+            self.coalesce(index, order);
             self.alloc_fail = self.alloc_fail.saturating_add(1);
             return Err(BuddyError::Pager);
         }
@@ -289,7 +289,7 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
         let frame = self.base_frame + index as u64;
         if !self.pager.back(frame, 1u64 << order) {
             self.mark_block(index, order, BlockState::Free);
-            self.push_free(order, index);
+            self.coalesce(index, order);
             self.alloc_fail = self.alloc_fail.saturating_add(1);
             return Err(BuddyError::Pager);
         }
@@ -461,16 +461,17 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
             return Err(BuddyError::OutOfRange);
         }
         for index in start as usize..end as usize {
-            match self.blocks[index].state {
-                BlockState::Reserved => {}
-                BlockState::Allocated => return Err(BuddyError::Occupied),
-                BlockState::Free => {
-                    if self.carve(index, 0).is_none() {
-                        return Err(BuddyError::Occupied);
-                    }
-                    self.mark_block(index, 0, BlockState::Reserved);
-                    self.reserved = self.reserved.saturating_add(1);
+            if self.blocks[index].state == BlockState::Allocated {
+                return Err(BuddyError::Occupied);
+            }
+        }
+        for index in start as usize..end as usize {
+            if self.blocks[index].state == BlockState::Free {
+                if self.carve(index, 0).is_none() {
+                    return Err(BuddyError::Occupied);
                 }
+                self.mark_block(index, 0, BlockState::Reserved);
+                self.reserved = self.reserved.saturating_add(1);
             }
         }
         Ok(())

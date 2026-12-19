@@ -166,6 +166,82 @@ fn pager_failure_injection_rolls_back() {
     assert_eq!(allocator.stats().alloc_fail, 2);
 }
 
+struct FailOncePager {
+    failed: bool,
+}
+
+impl Pager for FailOncePager {
+    fn back(&mut self, _frame: u64, _count: u64) -> bool {
+        if self.failed {
+            true
+        } else {
+            self.failed = true;
+            false
+        }
+    }
+
+    fn unback(&mut self, _frame: u64, _count: u64) {}
+}
+
+#[test]
+fn pager_failure_restores_the_coalesced_free_span() {
+    let mut storage = [Block::empty(); MAX_BLOCKS];
+    let mut allocator = BuddyAllocator::<ORDERS, FailOncePager>::with_pager(
+        &mut storage,
+        0,
+        128,
+        FailOncePager { failed: false },
+    )
+    .expect("buddy");
+    assert_eq!(allocator.alloc(1), Err(BuddyError::Pager));
+    assert_eq!(allocator.stats().free, 128);
+    assert_eq!(allocator.free_blocks(7), 1, "split buddies must coalesce");
+    assert_eq!(
+        allocator.alloc(7),
+        Ok(0),
+        "the whole range stays allocatable"
+    );
+
+    allocator.free(0, 7).expect("free whole range");
+    assert_eq!(allocator.free_blocks(7), 1);
+
+    let mut storage = [Block::empty(); MAX_BLOCKS];
+    let mut allocator = BuddyAllocator::<ORDERS, FailOncePager>::with_pager(
+        &mut storage,
+        0,
+        128,
+        FailOncePager { failed: false },
+    )
+    .expect("buddy");
+    assert_eq!(allocator.alloc_at(0, 1), Err(BuddyError::Pager));
+    assert_eq!(allocator.stats().free, 128);
+    assert_eq!(
+        allocator.free_blocks(7),
+        1,
+        "alloc_at rollback must coalesce"
+    );
+    assert_eq!(
+        allocator.alloc(7),
+        Ok(0),
+        "alloc_at rollback restores the span"
+    );
+}
+
+#[test]
+fn failed_reservation_leaves_free_frames_untouched() {
+    buddy!(storage, allocator, 16);
+    let first = allocator.alloc(0).expect("alloc first");
+    let second = allocator.alloc(0).expect("alloc second");
+    assert_eq!((first, second), (0, 1));
+    allocator.free(first, 0).expect("free first");
+    let before = allocator.stats();
+    assert_eq!(allocator.reserve(0, 4), Err(BuddyError::Occupied));
+    assert_eq!(allocator.state(0), Some(FrameState::Free));
+    assert_eq!(allocator.stats().reserved, before.reserved);
+    assert_eq!(allocator.stats().free, before.free);
+    allocator.free(second, 0).expect("free second");
+}
+
 #[test]
 fn stats_accounting() {
     buddy!(storage, allocator, 64);
