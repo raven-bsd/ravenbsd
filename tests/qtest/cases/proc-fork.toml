@@ -19,10 +19,10 @@ expect_exit = "success"
 regex = '^proc-fork: invalid combo=1 shared-zero=1 flags=1$'
 
 [[expect]]
-regex = '^s16: exit /init handles=0 lineage=[0-9]+$'
+regex = 's16\s+exit /init handles=0 lineage=[0-9]+$'
 
 [[expect]]
-regex = '^s24: frames free=[0-9]+$'
+regex = 's24\s+frames free=[0-9]+$'
 
 [[expect]]
 regex = '^proc-fork: child code=0$'
