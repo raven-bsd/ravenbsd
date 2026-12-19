@@ -147,11 +147,12 @@ static MEM_ALIASES: Mutex<MemAliasMap> = Mutex::new(BTreeMap::new());
 
 /// Record one managed-file mapping for a process.
 pub fn note_mem_alias(process_id: u64, object_id: u64, start: u64, len: u64) {
-    MEM_ALIASES
-        .lock()
-        .entry(process_id)
-        .or_default()
-        .push((object_id, start, len));
+    let mut aliases = MEM_ALIASES.lock();
+    let ranges = aliases.entry(process_id).or_default();
+    let entry = (object_id, start, len);
+    if !ranges.contains(&entry) {
+        ranges.push(entry);
+    }
 }
 
 /// Copy the parent's alias ranges to a forked child.
@@ -163,6 +164,14 @@ pub fn copy_mem_aliases(parent: u64, child: u64) {
 /// Drop a process's alias ranges after exit.
 pub fn forget_mem_aliases(process_id: u64) {
     MEM_ALIASES.lock().remove(&process_id);
+}
+
+/// Number of alias ranges recorded for a process (diagnostic).
+pub fn mem_alias_count(process_id: u64) -> usize {
+    MEM_ALIASES
+        .lock()
+        .get(&process_id)
+        .map_or(0, |ranges| ranges.len())
 }
 
 /// True when `process_id` published a mapping of `object_id`.

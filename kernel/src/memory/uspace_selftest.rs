@@ -91,6 +91,21 @@ fn check() -> Result<(), u8> {
     }
     futex_identity(&mut space)?;
     private_pager_window(&mut space)?;
+    alias_registry()?;
+    Ok(())
+}
+
+fn alias_registry() -> Result<(), u8> {
+    use crate::memory::uspace::{forget_mem_aliases, mem_alias_count, note_mem_alias};
+    const PROCESS: u64 = 0xffff_ffff;
+    note_mem_alias(PROCESS, 0x1234, BASE, PAGE_SIZE);
+    note_mem_alias(PROCESS, 0x1234, BASE, PAGE_SIZE);
+    let count = mem_alias_count(PROCESS);
+    forget_mem_aliases(PROCESS);
+    if count != 1 {
+        return Err(60);
+    }
+    kprintln!("selftest: aliases ok count={count}");
     Ok(())
 }
 

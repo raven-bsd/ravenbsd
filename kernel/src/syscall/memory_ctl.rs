@@ -494,9 +494,6 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     {
         crate::memory::uspace::note_mem_alias(target.id, id, vaddr, len);
     }
-    if let Some(id) = mapped_object {
-        crate::memory::uspace::note_mem_alias(target.id, id, vaddr, len);
-    }
     address_space.set_inherit(vaddr, len, inherit, identity);
     drop(guard);
     drop(probe);
