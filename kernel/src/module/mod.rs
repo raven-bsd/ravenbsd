@@ -30,6 +30,8 @@ pub(crate) mod rendezvous;
 #[cfg(feature = "boot-modules")]
 mod runtime;
 #[cfg(feature = "boot-modules")]
+pub(crate) mod sched_probes;
+#[cfg(feature = "boot-modules")]
 mod selftest;
 #[cfg(feature = "boot-modules")]
 pub(crate) mod signals;

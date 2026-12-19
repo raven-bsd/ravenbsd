@@ -238,6 +238,8 @@ pub struct ModuleApiV1 {
     pub syscall_name: unsafe extern "C" fn(index: usize, out: *mut ModuleSyscallName) -> c_int,
     /// Publish or clear one phase of the synchronous syscall provider.
     pub syscall_hook: extern "C" fn(returning: bool, probe: Option<ModuleSyscallProbe>),
+    /// Publish or clear the synchronous on-CPU or off-CPU scheduler callback.
+    pub sched_hook: extern "C" fn(on_cpu: bool, probe: Option<ModuleSchedProbe>),
 }
 
 /// One named native syscall, with an immutable kernel string bounded by length.
@@ -266,6 +268,10 @@ pub struct ModuleSyscallEvent {
 
 /// Nonblocking per-phase syscall callback, with a borrowed event.
 pub type ModuleSyscallProbe = unsafe extern "C" fn(*const ModuleSyscallEvent);
+
+/// Nonblocking scheduler callback. Off-CPU receives the incoming TID and PID;
+/// on-CPU receives zeroes. The current thread is the thread being traced.
+pub type ModuleSchedProbe = unsafe extern "C" fn(next_tid: u64, next_pid: u64);
 
 /// Create a module-owned open description.
 pub type ModuleDtraceOpen = unsafe extern "C" fn(u32, *mut *mut c_void) -> c_int;

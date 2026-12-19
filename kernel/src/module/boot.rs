@@ -97,6 +97,7 @@ static API: ModuleApiV1 = ModuleApiV1 {
     dtrace_device: super::dtrace_device::publish,
     syscall_name: super::syscall_probes::name,
     syscall_hook: super::syscall_probes::hook,
+    sched_hook: super::sched_probes::hook,
 };
 
 unsafe extern "C" fn current_process_identity(out: *mut ModuleProcessIdentity) -> c_int {
@@ -703,6 +704,7 @@ impl BootModule {
     }
 
     fn release(&self, mapped: bool) {
+        super::sched_probes::clear();
         super::syscall_probes::clear();
         process_hooks::clear();
         events::clear_boot();

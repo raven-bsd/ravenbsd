@@ -87,6 +87,7 @@ struct raven_module_syscall_event {
 };
 
 typedef void raven_module_syscall_probe_fn(const struct raven_module_syscall_event *);
+typedef void raven_module_sched_probe_fn(uint64_t next_tid, uint64_t next_pid);
 
 struct raven_module_api_v1 {
 	uint32_t version;
@@ -246,6 +247,9 @@ struct raven_module_api_v1 {
 	 * with interrupts masked, and must not sleep. After clearing, use a
 	 * CPU rendezvous before freeing any storage visible to the callback. */
 	void (*syscall_hook)(bool returning, raven_module_syscall_probe_fn *);
+	/* Same masking, nonblocking and retirement rules as syscall_hook.
+	 * Off-CPU receives the incoming TID and PID; on-CPU receives zeroes. */
+	void (*sched_hook)(bool on_cpu, raven_module_sched_probe_fn *);
 };
 
 /* A nonzero init result refuses the module. Init must undo its side effects on failure. */

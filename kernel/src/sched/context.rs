@@ -245,6 +245,8 @@ fn thread_in_syscall(thread: &Thread) -> bool {
 /// transferred here.
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn switch(from: &Thread, to: &Thread) {
+    #[cfg(feature = "boot-modules")]
+    crate::module::sched_probes::off_cpu(to);
     from.preempt_count
         .store(sync::preempt_count(), Ordering::SeqCst);
     // SAFETY: the scheduler critical section gives exclusive access to the CPU state.
@@ -313,6 +315,8 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
     unsafe {
         sched_switch(from.saved_rsp_slot(), next_rsp);
     }
+    #[cfg(feature = "boot-modules")]
+    crate::module::sched_probes::on_cpu();
 }
 
 /// Switch from `from` to `to` (aarch64).
@@ -323,6 +327,8 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
 /// must hold the scheduler critical section with interrupts masked.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn switch(from: &Thread, to: &Thread) {
+    #[cfg(feature = "boot-modules")]
+    crate::module::sched_probes::off_cpu(to);
     from.preempt_count
         .store(sync::preempt_count(), Ordering::SeqCst);
     // SAFETY: the scheduler critical section gives exclusive access to the CPU state.
@@ -369,6 +375,8 @@ pub unsafe fn switch(from: &Thread, to: &Thread) {
     unsafe {
         sched_switch(from.saved_rsp_slot(), next_sp);
     }
+    #[cfg(feature = "boot-modules")]
+    crate::module::sched_probes::on_cpu();
 }
 
 /// Rust entry point of a newly switched-in x86-64 thread.
@@ -380,6 +388,8 @@ extern "C" fn sched_thread_entry() -> ! {
 
 #[cfg(target_arch = "x86_64")]
 fn thread_entry() -> ! {
+    #[cfg(feature = "boot-modules")]
+    crate::module::sched_probes::on_cpu();
     // Copy the entry fields out and drop the `Arc<Thread>` clone before diverging: the
     // trampoline frame never returns (user threads enter ring 3 through it), so a live local
     // would leave the thread owning a reference to itself on its abandoned stack.  S36's
@@ -420,6 +430,8 @@ fn thread_entry() -> ! {
 #[cfg(target_arch = "aarch64")]
 #[unsafe(no_mangle)]
 extern "C" fn sched_thread_entry() -> ! {
+    #[cfg(feature = "boot-modules")]
+    crate::module::sched_probes::on_cpu();
     // Drop the self-reference before diverging, as the x86-64 trampoline does: the abandoned
     // frame must not keep the thread's own `Arc` alive on a cached stack.
     let (user, user_entry, user_stack, arg, kernel_entry) = {

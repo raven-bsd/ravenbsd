@@ -97,7 +97,7 @@ if [ -n "$sysroot" ]; then
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-probe-args.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-probe-memory.patch"
     patch -s --batch -F 0 -d "$staged" -p0 < "$compat/dtrace-control.patch"
-    for unit in "$staged/dtrace.c" "$compat/syscall_provider.c"; do
+    for unit in "$staged/dtrace.c" "$compat/syscall_provider.c" "$compat/sched_provider.c"; do
         compile "$unit" "$@" --sysroot="$sysroot" \
             -D_KERNEL -D__FreeBSD__=15 -D_DEFAULT_SOURCE -DEARLY_AP_STARTUP \
             -isystem "$sysroot/usr/include" -I"$here/compat/common" \

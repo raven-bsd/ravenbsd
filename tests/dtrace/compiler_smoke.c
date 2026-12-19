@@ -255,6 +255,71 @@ check_live_syscalls(void)
 }
 
 static int
+check_live_scheduler(void)
+{
+	static const char clauses[] =
+	    "syscall:raven:nanosleep:entry /pid == $1 && arg0 == 20000000/ "
+	    "{ self->sleeping = 1; }\n"
+	    "sched:::off-cpu /self->sleeping == 1 && args[0] != tid/ "
+	    "{ self->sleeping = 2; }\n"
+	    "sched:::on-cpu /self->sleeping == 2/ { self->sleeping = 3; }\n"
+	    "syscall:raven:nanosleep:return /self->sleeping == 3 && arg0 == 0/ "
+	    "{ trace((uint64_t)1); }\n"
+	    "sched:::on-cpu /ppid == $1/ { self->dispatched = 1; }\n"
+	    "syscall:raven:yield:entry /ppid == $1 && arg0 == 93 && self->dispatched/ "
+	    "{ trace((uint64_t)2); }\n"
+	    "syscall:raven:exit:entry /ppid == $1/ { self->exiting = 1; }\n"
+	    "sched:::off-cpu /self->exiting/ { trace((uint64_t)3); }\n"
+	    "syscall:raven:yield:entry /pid == $1 && arg0 == 94/ { self->yielding = 1; }\n"
+	    "sched:::off-cpu /self->yielding/ { self->yielding = 2; }\n"
+	    "syscall:raven:yield:return /self->yielding == 1/ { trace((uint64_t)4); }\n"
+	    "syscall:raven:yield:return /self->yielding/ { self->yielding = 0; }\n";
+	int error = 0;
+	dtrace_hdl_t *handle = dtrace_open(DTRACE_VERSION, 0, &error);
+	if (handle == NULL) {
+		report("dtrace-sched: open failed\n");
+		return 0;
+	}
+	char pid[24];
+	snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+	char *argv[] = { NULL, pid };
+	dtrace_prog_t *program = dtrace_program_strcompile(handle, clauses,
+	    DTRACE_PROBESPEC_NAME, DTRACE_C_NOLIBS, 2, argv);
+	dtrace_proginfo_t info;
+	unsigned int records[5] = { 0 };
+	int ok = program != NULL &&
+	    dtrace_setopt(handle, "bufsize", "64k") == 0 &&
+	    dtrace_program_exec(handle, program, &info) == 0 &&
+	    info.dpi_matches == 12 && dtrace_go(handle) == 0;
+	if (ok) {
+		pid_t child = fork();
+		if (child == 0)
+			_Exit(native_call(2, 93, 0) != 0);
+		int status;
+		ok = child > 0 && waitpid(child, &status, 0) == child &&
+		    WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+		    native_call(5, 20000000, 0) == 0;
+		for (unsigned int i = 0; ok && i < 32; ++i)
+			ok = native_call(2, 94, 0) == 0;
+	}
+	ok = ok && dtrace_stop(handle) == 0 &&
+	    dtrace_consume(handle, stdout, NULL, syscall_record, records) == 0 &&
+	    records[0] == 1 && records[1] == 1 && records[2] == 1 && records[3] != 0;
+	if (!ok) {
+		char detail[120];
+		snprintf(detail, sizeof(detail), "dtrace-sched: sleep=%u first=%u exit=%u self-yield=%u: ",
+		    records[0], records[1], records[2], records[3]);
+		report(detail);
+		report(dtrace_errmsg(handle, dtrace_errno(handle)));
+		report("\n");
+	}
+	dtrace_close(handle);
+	if (ok)
+		report("dtrace-sched: matched block/resume, first dispatch, exit and self-selection\n");
+	return ok;
+}
+
+static int
 check_live_engine(void)
 {
 	int token = raven_dtrace_open(0);
@@ -376,7 +441,7 @@ main(void)
 		return 1;
 	report("dtrace-compiler: original CLI compiled the clause\n");
 #ifdef RAVEN_DTRACE_LIVE_SMOKE
-	if (!check_live_engine() || !check_live_syscalls())
+	if (!check_live_engine() || !check_live_syscalls() || !check_live_scheduler())
 		return 1;
 #endif
 	return 0;
