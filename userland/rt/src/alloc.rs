@@ -223,6 +223,9 @@ impl State {
                     // no live allocation starts inside it.
                     unsafe { self.insert_free(tail_pointer.cast::<FreeNode>(), tail) };
                 }
+                // Ownership of the tail has moved to the free list even if mapping the next
+                // chunk fails. Never hand it out again through the bump cursor.
+                self.chunk_offset = self.chunk_len;
             }
             let Some(map_len) = size
                 .checked_add(align)

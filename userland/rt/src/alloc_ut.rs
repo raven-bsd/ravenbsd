@@ -20,10 +20,14 @@ use super::{Allocator, PageSource};
 struct CountingSource {
     mapped: Arc<AtomicUsize>,
     chunks: Vec<Box<[u8]>>,
+    max_maps: usize,
 }
 
 impl PageSource for CountingSource {
     fn map(&mut self, len: usize) -> Option<*mut u8> {
+        if self.chunks.len() >= self.max_maps {
+            return None;
+        }
         let mut chunk = alloc_crate::vec![0u8; len + 64].into_boxed_slice();
         let base = chunk.as_mut_ptr() as usize;
         let pointer = (base + 63) & !63;
@@ -40,8 +44,40 @@ fn with_allocator<T>(body: impl FnOnce(&Allocator<CountingSource>, &Arc<AtomicUs
     let allocator = Allocator::new(CountingSource {
         mapped: Arc::clone(&mapped),
         chunks: Vec::new(),
+        max_maps: usize::MAX,
     });
     body(&allocator, &mapped)
+}
+
+#[test]
+fn failed_growth_does_not_allocate_salvaged_tail_twice() {
+    with_allocator(|allocator, mapped| {
+        allocator.with_state(|_, source| source.max_maps = 1);
+        let small = Layout::from_size_align(16, 16).unwrap();
+        let large = Layout::from_size_align(8192, 16).unwrap();
+        let tail = Layout::from_size_align(4080, 16).unwrap();
+        let first = test_alloc(allocator, small);
+        assert!(!first.is_null());
+        assert!(test_alloc(allocator, large).is_null());
+        let rest = test_alloc(allocator, tail);
+        assert!(!rest.is_null());
+        test_write(rest, 0x5a, tail.size());
+        let exhausted = test_alloc(allocator, small);
+        assert!(
+            exhausted.is_null(),
+            "exhausted page returned another live block: tail={rest:p}, extra={exhausted:p}"
+        );
+        assert_eq!(mapped.load(Ordering::Relaxed), 4096);
+        for index in 0..tail.size() {
+            assert_eq!(test_read(rest, index), 0x5a);
+        }
+        test_dealloc(allocator, rest, tail);
+        test_dealloc(allocator, first, small);
+        let whole = Layout::from_size_align(4096, 16).unwrap();
+        let recovered = test_alloc(allocator, whole);
+        assert_eq!(recovered, first);
+        test_dealloc(allocator, recovered, whole);
+    });
 }
 
 #[test]
@@ -95,6 +131,7 @@ fn allocator() -> Allocator<CountingSource> {
     Allocator::new(CountingSource {
         mapped: Arc::new(AtomicUsize::new(0)),
         chunks: Vec::new(),
+        max_maps: usize::MAX,
     })
 }
 
