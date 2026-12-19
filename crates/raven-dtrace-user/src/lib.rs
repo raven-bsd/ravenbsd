@@ -18,7 +18,7 @@ pub mod args;
 pub mod capture_args;
 pub mod capture_live;
 pub mod capture_report;
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 pub mod capture_sys;
 pub mod consumer;
 pub mod usdt;

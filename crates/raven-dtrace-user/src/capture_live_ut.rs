@@ -14,6 +14,7 @@ struct Fake {
     reads: u64,
     ends: u64,
     sealed: bool,
+    cut: u64,
     fail_read: bool,
     flood: bool,
     produced: u64,
@@ -35,7 +36,7 @@ impl Backend for Fake {
             start_ns: self.start,
             deadline_ns: self.deadline,
             sample_ns: self.now,
-            cut_ns: if self.sealed { self.deadline } else { 0 },
+            cut_ns: self.cut,
             attempts: self.produced,
             pending: self.produced - self.popped,
             ..CaptureInfo::default()
@@ -44,7 +45,7 @@ impl Backend for Fake {
         info.cpus[0].popped = self.popped;
         Ok(info)
     }
-    fn read(&mut self, _: u64, out: &mut [CaptureRecord; BATCH]) -> Result<usize, Self::Error> {
+    fn read(&mut self, _: u64, out: &mut [CaptureRecord]) -> Result<usize, Self::Error> {
         self.reads += 1;
         if self.fail_read {
             return Err("read failed");
@@ -55,7 +56,7 @@ impl Backend for Fake {
         if self.produced == 0 {
             self.produced = if self.flood { 1000 } else { 1 };
         }
-        let count = (self.produced - self.popped).min(BATCH as u64) as usize;
+        let count = (self.produced - self.popped).min(out.len() as u64) as usize;
         if count != 0 {
             self.emitted_at.push(self.now);
         }
@@ -76,6 +77,7 @@ impl Backend for Fake {
     }
     fn seal(&mut self, _: u64) -> Result<(), Self::Error> {
         self.sealed = true;
+        self.cut = self.now.min(self.deadline);
         Ok(())
     }
     fn end(&mut self, _: u64) -> Result<(), Self::Error> {
@@ -89,6 +91,57 @@ impl Backend for Fake {
         self.now += ns;
         Ok(())
     }
+}
+
+#[test]
+fn buffered_capture_stops_and_exports_a_clean_footer() {
+    let mut backend = Fake {
+        now: 1,
+        ..Fake::default()
+    };
+    let mut text = String::new();
+    assert_eq!(
+        capture_buffered(&mut backend, &mut text, Selection::Pid(42, true), 5, || {
+            true
+        }),
+        Ok(Outcome::Clean)
+    );
+    assert_eq!(backend.ends, 1);
+    let mut transcript = Transcript::default();
+    for line in text.split_inclusive('\n') {
+        transcript.push(line.as_bytes());
+    }
+    let capture = transcript.finish().unwrap();
+    assert_eq!(capture.begin.unwrap().flags, 1);
+    assert_eq!(capture.end.unwrap().reason, Reason::Stop);
+}
+
+#[test]
+fn buffered_capture_caps_retained_events_and_accounts_for_the_remainder() {
+    let mut backend = Fake {
+        produced: 5000,
+        ..Fake::default()
+    };
+    let mut text = String::new();
+    assert_eq!(
+        capture_buffered(
+            &mut backend,
+            &mut text,
+            Selection::Pid(42, false),
+            5,
+            || false
+        ),
+        Ok(Outcome::Lossy)
+    );
+    assert_eq!(backend.ends, 1);
+    let mut transcript = Transcript::default();
+    for line in text.split_inclusive('\n') {
+        transcript.push(line.as_bytes());
+    }
+    let capture = transcript.finish().unwrap();
+    assert_eq!(capture.health, Health::Lossy);
+    assert_eq!(capture.records.len(), crate::capture_report::REPORT_RECORDS);
+    assert_eq!(capture.end.unwrap().discard, 904);
 }
 
 #[test]

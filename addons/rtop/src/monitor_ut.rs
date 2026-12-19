@@ -288,6 +288,70 @@ fn trace_metrics_only_pair_matching_complete_syscalls_and_keep_loss_visible() {
 }
 
 #[test]
+fn recorded_trace_replays_its_footer_and_syscalls() {
+    use raven_dtrace_core::{
+        capture::CaptureRecord,
+        capture_serial::{Begin, End, Frame, Mode, Reason, encode},
+    };
+    use raven_dtrace_user::capture_report::Health;
+    use std::fs;
+
+    let entry = CaptureRecord {
+        seq: 1,
+        ns: 10,
+        root: 1,
+        id: 1,
+        pid: 7,
+        tid: 4,
+        kind: 1,
+        op: 5,
+        ..CaptureRecord::EMPTY
+    };
+    let mut transcript = Vec::new();
+    for frame in [
+        Frame::Begin(Begin {
+            generation: 1,
+            mode: Mode::Pid,
+            target: 7,
+            flags: 0,
+            start_ns: 10,
+            deadline_ns: 100,
+        }),
+        Frame::Event(1, entry),
+        Frame::Event(
+            1,
+            CaptureRecord {
+                seq: 2,
+                kind: 2,
+                ns: 80,
+                ..entry
+            },
+        ),
+        Frame::End(End {
+            generation: 1,
+            cut_ns: 100,
+            attempts: 2,
+            emitted: 2,
+            full: 0,
+            unsupported: 0,
+            copy: 0,
+            coverage: 0,
+            discard: 0,
+            reason: Reason::Deadline,
+        }),
+    ] {
+        transcript.extend_from_slice(encode(frame).unwrap().as_bytes());
+    }
+    let path = std::env::temp_dir().join(format!("rtop-trace-test-{}.log", std::process::id()));
+    fs::write(&path, transcript).unwrap();
+    let report = super::trace::load(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    assert_eq!(report.health, Health::Clean);
+    assert_eq!(report.rows[0].completed, 1);
+    assert_eq!(report.rows[0].max_ns, 70);
+}
+
+#[test]
 fn ranks_network_by_the_process_that_transferred_payload() {
     let mut client =
         Process::parse("42 (client) S 1 1 1 0 -1 0 0 0 0 0 11 4 0 0 20 0 2 0 90 8192 2").unwrap();

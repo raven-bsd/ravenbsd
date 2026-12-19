@@ -42,6 +42,7 @@ fn main() -> io::Result<()> {
             }
             "-h" | "--help" => {
                 println!("Usage: rtop [--ascii | --unicode] [--once] [--trace-log FILE]");
+                println!("Select a process and press t for DTrace. Live capture requires root.");
                 return Ok(());
             }
             _ => {
@@ -63,7 +64,7 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     let mut view = View::new(ascii, theme::DashboardTheme::load());
-    view.trace = trace;
+    view.trace.report = trace;
     let mut terminal = ratatui::try_init()?;
     let result = (|| {
         let interval = Duration::from_secs(1);
@@ -79,7 +80,12 @@ fn main() -> io::Result<()> {
                 flush?;
                 dirty = false;
             }
-            if poll_input(interval.saturating_sub(refreshed.elapsed()))? {
+            let timeout = if view.trace.running() {
+                Duration::from_millis(25)
+            } else {
+                interval.saturating_sub(refreshed.elapsed())
+            };
+            if poll_input(timeout)? {
                 match event::read()? {
                     Event::Resize(_, _) => dirty = true,
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
@@ -91,7 +97,8 @@ fn main() -> io::Result<()> {
                     _ => {}
                 }
             }
-            if refreshed.elapsed() >= interval {
+            dirty |= view.trace.update();
+            if !view.trace.running() && refreshed.elapsed() >= interval {
                 let snapshot = model::snapshot(Path::new("/proc"))?;
                 let now = Instant::now();
                 view.apply(snapshot, now.duration_since(refreshed));
@@ -131,6 +138,16 @@ fn apply_key(view: &mut View, key: KeyEvent) -> Option<bool> {
     if view.filtering {
         return Some(edit_filter(view, key));
     }
+    if view.show_trace {
+        return match key.code {
+            KeyCode::Char('q') => None,
+            KeyCode::Char('t') | KeyCode::Esc => {
+                view.show_trace = false;
+                Some(true)
+            }
+            _ => Some(apply_trace_key(view, key.code)),
+        };
+    }
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => return None,
         KeyCode::Char('/') => view.filtering = true,
@@ -141,13 +158,34 @@ fn apply_key(view: &mut View, key: KeyEvent) -> Option<bool> {
         KeyCode::Char('x') => view.sort_by(Sort::Network),
         KeyCode::Char('i') => view.sort_by(Sort::Io),
         KeyCode::Char('g') => view.line_chart = !view.line_chart,
-        KeyCode::Char('t') if view.trace.is_some() => view.show_trace = !view.show_trace,
+        KeyCode::Char('t') => view.show_trace = true,
         KeyCode::Enter => view.detail = !view.detail,
         KeyCode::Down => return Some(view.select_delta(1)),
         KeyCode::Up => return Some(view.select_delta(-1)),
         _ => return Some(false),
     }
     Some(true)
+}
+
+fn apply_trace_key(view: &mut View, code: KeyCode) -> bool {
+    match code {
+        KeyCode::Enter => {
+            let target = view
+                .selected_process()
+                .map(|p| (p.pid, p.start, p.command.clone()));
+            view.trace.start_or_stop(target);
+        }
+        KeyCode::Char('d') => view.trace.duration(),
+        KeyCode::Char('f') => view.trace.toggle_follow(),
+        KeyCode::Char('v') => view.trace.next_tab(),
+        KeyCode::Char('s') if !view.trace.running() => view.trace.save(),
+        KeyCode::Char('[') => view.trace.move_request(-1),
+        KeyCode::Char(']') => view.trace.move_request(1),
+        KeyCode::Up => view.trace.scroll(-1),
+        KeyCode::Down => view.trace.scroll(1),
+        _ => return false,
+    }
+    true
 }
 
 fn edit_filter(view: &mut View, key: KeyEvent) -> bool {
