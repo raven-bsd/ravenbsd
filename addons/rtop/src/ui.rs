@@ -56,7 +56,7 @@ pub(crate) struct View {
     pub(crate) filter: String,
     pub(crate) filtering: bool,
     pub(crate) detail: bool,
-    pub(crate) trace: Option<crate::trace::TraceSummary>,
+    pub(crate) trace: crate::trace::TracePane,
     pub(crate) show_trace: bool,
     pub(crate) line_chart: bool,
     host: String,
@@ -80,7 +80,7 @@ impl View {
             filter: String::new(),
             filtering: false,
             detail: false,
-            trace: None,
+            trace: crate::trace::TracePane::default(),
             show_trace: false,
             line_chart: false,
             host: std::fs::read_to_string("/etc/hostname")
@@ -210,7 +210,7 @@ impl View {
         rows
     }
 
-    pub(crate) fn select_delta(&mut self, delta: isize) {
+    pub(crate) fn select_delta(&mut self, delta: isize) -> bool {
         let rows = self.rows();
         let index = rows
             .iter()
@@ -219,7 +219,18 @@ impl View {
         let index = index
             .saturating_add_signed(delta)
             .min(rows.len().saturating_sub(1));
-        self.selected = rows.get(index).map(|row| row.key());
+        let selected = rows.get(index).map(|row| row.key());
+        let changed = self.selected != selected;
+        self.selected = selected;
+        changed
+    }
+
+    pub(crate) fn selected_process(&self) -> Option<&Process> {
+        let selected = self.selected?;
+        self.snapshot
+            .processes
+            .iter()
+            .find(|row| row.key() == selected)
     }
 
     fn glyph(&self, unicode: &'static str, ascii: &'static str) -> &'static str {
@@ -262,18 +273,15 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
     if body.width < 18 || body.height < 3 {
         return;
     }
-    let hints = if view.filtering {
+    let hints = if view.show_trace {
+        " q quit  t dashboard  v change view  ↑↓ scroll  [ ] change request ".to_owned()
+    } else if view.filtering {
         format!(
             " /{}  Enter apply · Esc clear ",
             clean(&view.filter, view.ascii)
         )
     } else {
-        let trace = if view.trace.is_some() {
-            "  t trace"
-        } else {
-            ""
-        };
-        format!(" q quit  / filter  c CPU  m RAM  x net  i I/O  g graph{trace}  Enter details ")
+        " q quit  / filter  c CPU  m RAM  x net  i I/O  g graph  t trace  Enter details ".to_owned()
     };
     put(
         buf,
@@ -287,6 +295,19 @@ pub(crate) fn render(frame: &mut Frame<'_>, view: &View) {
         height: body.height - 1,
         ..body
     };
+    if view.show_trace {
+        let body = inset(rule(buf, body, view, "DTrace", ""));
+        let lines = view
+            .trace
+            .lines(view.selected_process(), usize::from(body.height));
+        text_rows(
+            buf,
+            body,
+            view,
+            lines.into_iter().map(|line| clean(&line, view.ascii)),
+        );
+        return;
+    }
     if body.width < 68 || body.height < 11 {
         render_tasks(buf, body, view);
         return;
@@ -1099,32 +1120,8 @@ fn render_network(buf: &mut Buffer, area: Rect, view: &View) {
 }
 
 fn render_tasks(buf: &mut Buffer, area: Rect, view: &View) {
-    let rows = view.rows();
-    if view.show_trace
-        && let Some(trace) = &view.trace
-    {
-        let body = inset(rule(
-            buf,
-            area,
-            view,
-            "Recorded DTrace",
-            &format!("{:?} ", trace.health),
-        ));
-        let head = "    PID  CALL  COUNT  ERROR     AVG us     MAX us".to_owned();
-        let lines = trace.rows.iter().map(|row| {
-            format!(
-                "{:>7}  {:#04x}  {:>5}  {:>5}  {:>9.2}  {:>9.2}",
-                row.pid,
-                row.syscall,
-                row.completed,
-                row.errors,
-                row.total_ns as f64 / row.completed as f64 / 1000.0,
-                row.max_ns as f64 / 1000.0,
-            )
-        });
-        text_rows(buf, body, view, std::iter::once(head).chain(lines));
-    } else if view.detail
-        && let Some(process) = rows.iter().find(|row| Some(row.key()) == view.selected)
+    if view.detail
+        && let Some(process) = view.selected_process()
     {
         let body = inset(rule(buf, area, view, "Process details", ""));
         let mut lines = vec![
@@ -1159,7 +1156,7 @@ fn render_tasks(buf: &mut Buffer, area: Rect, view: &View) {
         }
         text_rows(buf, body, view, lines.into_iter());
     } else {
-        render_processes(buf, area, view, &rows);
+        render_processes(buf, area, view, &view.rows());
     }
 }
 

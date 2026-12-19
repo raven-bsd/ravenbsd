@@ -38,10 +38,6 @@ use raven_libc_abi::generated::signal::{
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use raven_spawn::Sys as _;
 
-/// Maximum command bytes accepted by the kernel `PROC_SET_COMMAND`.
-#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
-const MAX_COMMAND: usize = 256;
-
 /// Maximum number of children tracked at once.
 pub const MAX_CHILDREN: usize = 128;
 
@@ -386,27 +382,6 @@ fn map_spawn_error(error: raven_spawn::SpawnError) -> Errno {
     }
 }
 
-/// Choose and truncate the kernel command name for a native spawn.
-///
-/// `argv[0]` wins; an empty/missing argument list uses the image path. The result is capped at
-/// [`MAX_COMMAND`] bytes at a UTF-8 boundary.
-#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
-fn command_name<'a>(argv: &[&'a str], path: &'a str) -> &'a str {
-    let mut text = argv.first().copied().unwrap_or(path);
-    if text.is_empty() {
-        text = path;
-    }
-    let mut end = 0usize;
-    for (index, character) in text.char_indices() {
-        let next = index.saturating_add(character.len_utf8());
-        if next > MAX_COMMAND {
-            break;
-        }
-        end = next;
-    }
-    &text[..end]
-}
-
 /// Auxiliary-vector key for the child signal mask.
 #[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
 const AT_RAVEN_SIGMASK: usize = 0x7008;
@@ -542,11 +517,10 @@ fn read_word(image: &[u8], offset: usize) -> Option<usize> {
     Some(usize::from_le_bytes(value))
 }
 
-/// A syscall sink that names the child and installs its signal sets before the first thread.
+/// A syscall sink that installs the child's signal sets before the first thread.
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-struct CommandSys<'a> {
+struct CommandSys {
     inner: raven_spawn::RtSys,
-    command: &'a str,
     signals: SpawnSignals,
     pgroup: Option<i32>,
     child: Option<Handle>,
@@ -558,7 +532,7 @@ struct CommandSys<'a> {
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-impl CommandSys<'_> {
+impl CommandSys {
     /// Copy the signal sets into the lowest page of the child's stack and add the auxiliary
     /// pointers that name them.
     ///
@@ -591,14 +565,14 @@ impl CommandSys<'_> {
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-impl Drop for CommandSys<'_> {
+impl Drop for CommandSys {
     fn drop(&mut self) {
         let _ = self.unmap_deferred();
     }
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-impl raven_spawn::Sys for CommandSys<'_> {
+impl raven_spawn::Sys for CommandSys {
     fn proc_create(&mut self) -> Result<Handle, AbiErrno> {
         self.last_write = None;
         let child = self.inner.proc_create()?;
@@ -675,7 +649,6 @@ impl raven_spawn::Sys for CommandSys<'_> {
             let pid = raven_spawn::pid_for_handle(proc.0).map_err(|error| AbiErrno(error.0))?;
             raven_libc_sys::sys::proc_setpgid(pid, pgroup).map_err(|error| AbiErrno(error.0))?;
         }
-        raven_libc_sys::sys::proc_set_command(proc, self.command.as_bytes())?;
         if self.signals.is_empty() || self.child != Some(proc) {
             return self.inner.thread_create(proc, entry, stack_top, arg);
         }
@@ -762,7 +735,6 @@ impl Loader for RtLoader {
         let options = raven_spawn::SpawnOptions { args: argv, env };
         let mut sys = CommandSys {
             inner: raven_spawn::RtSys,
-            command: command_name(argv, path),
             signals: *signals,
             pgroup,
             child: None,
