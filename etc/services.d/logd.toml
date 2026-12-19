@@ -3,7 +3,7 @@
 
 name = "logd"
 exec = "/sbin/logd"
-args = ["console=0"]
+args = ["logd", "console=0"]
 provides = ["scheme:log"]
 readiness = "scheme"
 restart = "on-failure"

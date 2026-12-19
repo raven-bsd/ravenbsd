@@ -83,6 +83,10 @@ timeout_secs = 30
 send = "ps -e; grep -E '^[0-9]+ \\(consd\\)' /proc/processes\n"
 
 [[step]]
+wait = '^[0-9]+ 1 0 0 logd$'
+timeout_secs = 30
+
+[[step]]
 wait = '^[0-9]+ 1 0 0 /sbin/consd$'
 timeout_secs = 30
 
