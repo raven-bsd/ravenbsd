@@ -2204,9 +2204,9 @@ mod program {
         let _ = call_lstat(client, refs_root, b"__refs__");
         let _ = call_lstat(client, refs_root, b"__refs__");
         let _ = client.close(refs_root);
-        raven_rt::console_println!(
-            "vfsd: maps/lifetime cycles={CYCLES} late=1 split=1 fork=1 failed-grant=1 slow=1 ok"
-        );
+        raven_rt::console_println!("vfsd: maps/lifetime cycles={CYCLES}");
+        raven_rt::console_println!("vfsd: maps/lifetime late=1 split=1 fork=1");
+        raven_rt::console_println!("vfsd: maps/lifetime failed-grant=1 slow=1 ok");
         Ok(())
     }
 
