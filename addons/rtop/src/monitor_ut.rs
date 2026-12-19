@@ -8,6 +8,27 @@ use ratatui::{Terminal, backend::TestBackend};
 use std::time::Duration;
 
 #[test]
+fn ignored_keys_do_not_dirty_the_dashboard() {
+    let mut view = View::new(false, DashboardTheme::default());
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::F(12).into()),
+        Some(false)
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Down.into()),
+        Some(false)
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Char('/').into()),
+        Some(true)
+    );
+    assert_eq!(
+        super::apply_key(&mut view, KeyCode::Backspace.into()),
+        Some(false)
+    );
+}
+
+#[test]
 fn snapshot_uses_batched_process_records() {
     use std::fs;
 

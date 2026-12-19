@@ -67,42 +67,28 @@ fn main() -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let result = (|| {
         let interval = Duration::from_secs(1);
-        let mut refreshed = Instant::now();
         view.apply(model::snapshot(Path::new("/proc"))?, Duration::ZERO);
+        let mut refreshed = Instant::now();
+        let mut dirty = true;
         loop {
-            crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
-            let draw = terminal.draw(|frame| render(frame, &view)).map(|_| ());
-            let flush = crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate);
-            draw?;
-            flush?;
-            if event::poll(interval.saturating_sub(refreshed.elapsed()))?
-                && let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-            {
-                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                    return Ok(());
-                }
-                if view.filtering {
-                    edit_filter(&mut view, key);
-                } else {
-                    match key.code {
-                        KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                        KeyCode::Char('/') => view.filtering = true,
-                        KeyCode::Char('c') => view.sort_by(Sort::Cpu),
-                        KeyCode::Char('m') => view.sort_by(Sort::Memory),
-                        KeyCode::Char('p') => view.sort_by(Sort::Pid),
-                        KeyCode::Char('n') => view.sort_by(Sort::Name),
-                        KeyCode::Char('x') => view.sort_by(Sort::Network),
-                        KeyCode::Char('i') => view.sort_by(Sort::Io),
-                        KeyCode::Char('g') => view.line_chart = !view.line_chart,
-                        KeyCode::Char('t') if view.trace.is_some() => {
-                            view.show_trace = !view.show_trace
-                        }
-                        KeyCode::Enter => view.detail = !view.detail,
-                        KeyCode::Down => view.select_delta(1),
-                        KeyCode::Up => view.select_delta(-1),
-                        _ => {}
+            if dirty {
+                crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+                let draw = terminal.draw(|frame| render(frame, &view)).map(|_| ());
+                let flush = crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate);
+                draw?;
+                flush?;
+                dirty = false;
+            }
+            if poll_input(interval.saturating_sub(refreshed.elapsed()))? {
+                match event::read()? {
+                    Event::Resize(_, _) => dirty = true,
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        let Some(changed) = apply_key(&mut view, key) else {
+                            return Ok(());
+                        };
+                        dirty = changed;
                     }
+                    _ => {}
                 }
             }
             if refreshed.elapsed() >= interval {
@@ -110,6 +96,7 @@ fn main() -> io::Result<()> {
                 let now = Instant::now();
                 view.apply(snapshot, now.duration_since(refreshed));
                 refreshed = now;
+                dirty = true;
             }
         }
     })();
@@ -117,7 +104,53 @@ fn main() -> io::Result<()> {
     result
 }
 
-fn edit_filter(view: &mut View, key: KeyEvent) {
+fn poll_input(timeout: Duration) -> io::Result<bool> {
+    #[cfg(target_os = "ravenbsd")]
+    {
+        // Raven libc rechecks the TTY every millisecond during a blocking poll.
+        // Keep the readiness probe short and bound idle wakeups ourselves.
+        let started = Instant::now();
+        if event::poll(timeout.min(Duration::from_millis(2)))? {
+            return Ok(true);
+        }
+        std::thread::sleep(
+            timeout
+                .min(Duration::from_millis(25))
+                .saturating_sub(started.elapsed()),
+        );
+        Ok(false)
+    }
+    #[cfg(not(target_os = "ravenbsd"))]
+    event::poll(timeout)
+}
+
+fn apply_key(view: &mut View, key: KeyEvent) -> Option<bool> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return None;
+    }
+    if view.filtering {
+        return Some(edit_filter(view, key));
+    }
+    match key.code {
+        KeyCode::Char('q') | KeyCode::Esc => return None,
+        KeyCode::Char('/') => view.filtering = true,
+        KeyCode::Char('c') => view.sort_by(Sort::Cpu),
+        KeyCode::Char('m') => view.sort_by(Sort::Memory),
+        KeyCode::Char('p') => view.sort_by(Sort::Pid),
+        KeyCode::Char('n') => view.sort_by(Sort::Name),
+        KeyCode::Char('x') => view.sort_by(Sort::Network),
+        KeyCode::Char('i') => view.sort_by(Sort::Io),
+        KeyCode::Char('g') => view.line_chart = !view.line_chart,
+        KeyCode::Char('t') if view.trace.is_some() => view.show_trace = !view.show_trace,
+        KeyCode::Enter => view.detail = !view.detail,
+        KeyCode::Down => return Some(view.select_delta(1)),
+        KeyCode::Up => return Some(view.select_delta(-1)),
+        _ => return Some(false),
+    }
+    Some(true)
+}
+
+fn edit_filter(view: &mut View, key: KeyEvent) -> bool {
     match (key.code, key.modifiers) {
         (KeyCode::Esc, _) => {
             view.filter.clear();
@@ -126,14 +159,17 @@ fn edit_filter(view: &mut View, key: KeyEvent) {
         (KeyCode::Enter, _) => view.filtering = false,
         // Crossterm decodes the Raven keyboard's 0x08 Backspace as Ctrl+H.
         (KeyCode::Backspace, _) | (KeyCode::Char('h'), KeyModifiers::CONTROL) => {
-            view.filter.pop();
+            if view.filter.pop().is_none() {
+                return false;
+            }
         }
         (KeyCode::Char(ch), modifiers)
             if !modifiers.contains(KeyModifiers::CONTROL) && view.filter.len() < 128 =>
         {
             view.filter.push(ch);
         }
-        _ => {}
+        _ => return false,
     }
     view.select_delta(0);
+    true
 }

@@ -210,7 +210,7 @@ impl View {
         rows
     }
 
-    pub(crate) fn select_delta(&mut self, delta: isize) {
+    pub(crate) fn select_delta(&mut self, delta: isize) -> bool {
         let rows = self.rows();
         let index = rows
             .iter()
@@ -219,7 +219,10 @@ impl View {
         let index = index
             .saturating_add_signed(delta)
             .min(rows.len().saturating_sub(1));
-        self.selected = rows.get(index).map(|row| row.key());
+        let selected = rows.get(index).map(|row| row.key());
+        let changed = self.selected != selected;
+        self.selected = selected;
+        changed
     }
 
     fn glyph(&self, unicode: &'static str, ascii: &'static str) -> &'static str {
