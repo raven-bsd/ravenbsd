@@ -49,16 +49,23 @@ impl LdAlloc {
         if size == 0 {
             return None;
         }
-        let align = align.max(MIN_BUCKET).next_power_of_two();
+        let requested = align.max(MIN_BUCKET);
+        if requested > (1usize << (usize::BITS - 1)) {
+            return None;
+        }
+        let align = requested.next_power_of_two();
         for index in 0..self.free_count {
             let block = *self.free.get(index)?;
             let start = round_up(block.offset, align)?;
             let end = start.checked_add(size)?;
             let block_end = block.offset.checked_add(block.len)?;
             if end <= block_end {
-                let removed = self.free.get(index).copied()?;
-                self.free.get_mut(index)?.clone_from(&removed);
+                let _ = self.free.get(index).copied()?;
                 self.free_count = self.free_count.checked_sub(1)?;
+                if index != self.free_count {
+                    let moved = *self.free.get(self.free_count)?;
+                    *self.free.get_mut(index)? = moved;
+                }
                 if start > block.offset {
                     self.push_free(Block {
                         offset: block.offset,

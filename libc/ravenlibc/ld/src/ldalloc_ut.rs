@@ -28,6 +28,28 @@ fn a_freed_block_is_reused() {
 }
 
 #[test]
+fn splitting_a_free_block_never_returns_an_overlapping_allocation() {
+    let mut alloc = LdAlloc::new();
+    let first = alloc.alloc(64, 16).expect("first");
+    let second = alloc.alloc(64, 16).expect("second");
+    assert!(alloc.free(first, 64));
+    assert!(alloc.free(second, 64));
+    let a = alloc.alloc(16, 16).expect("split a");
+    let b = alloc.alloc(16, 16).expect("split b");
+    assert_ne!(a, b, "split allocation returned a live block: {a}");
+    assert!(a + 16 <= b || b + 16 <= a, "allocations overlap: {a}, {b}");
+    let rest = alloc.alloc(48, 16).expect("remaining tail");
+    assert!(rest + 48 <= a || a + 16 <= rest);
+    assert!(rest + 48 <= b || b + 16 <= rest);
+}
+
+#[test]
+fn oversized_alignment_is_rejected_without_panicking() {
+    let mut alloc = LdAlloc::new();
+    assert!(alloc.alloc(16, usize::MAX).is_none());
+}
+
+#[test]
 fn a_double_free_is_rejected() {
     let mut alloc = LdAlloc::new();
     let first = alloc.alloc(16, 16).expect("first");
