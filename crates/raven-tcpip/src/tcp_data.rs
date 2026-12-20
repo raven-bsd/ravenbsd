@@ -671,7 +671,7 @@ impl<D: Device> Stack<D> {
         true
     }
 
-    fn tcp_send_deferred_fin(&mut self, socket: SocketId) -> Result<(), Errno> {
+    pub(crate) fn tcp_send_deferred_fin(&mut self, socket: SocketId) -> Result<(), Errno> {
         let snapshot = {
             let record = self.sockets.record(socket)?;
             let Kind::Tcp(connection) = &record.kind else {
@@ -708,6 +708,10 @@ impl<D: Device> Stack<D> {
         if let Kind::Tcp(connection) = &mut record.kind {
             connection.snd_nxt = connection.snd_nxt.wrapping_add(1);
             connection.fin_sent = true;
+            connection.rto_deadline =
+                Some(Instant::from_millis(self.now.as_millis().saturating_add(
+                    i64::try_from(connection.rto.rto_ms()).unwrap_or(i64::MAX),
+                )));
             connection.state = if state == TcpState::CloseWait {
                 TcpState::LastAck
             } else {

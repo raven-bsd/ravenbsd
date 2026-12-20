@@ -25,7 +25,7 @@ use crate::syncache::{
 use crate::tcp_data::advertised_window;
 use crate::{Instant, Ipv4Addr, SocketId, Stack};
 
-type Retransmit = (Vec<u8>, IpAddr, (IpAddr, u16), u16, u32, u32, u16);
+type Retransmit = (Vec<u8>, IpAddr, (IpAddr, u16), u16, u32, u32, u16, TcpFlags);
 
 /// The eleven TCP states from RFC 9293.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2075,7 +2075,6 @@ impl<D: Device> Stack<D> {
                             incoming = Some((segment.seq, segment.payload));
                         }
                         if segment.ack == connection.snd_nxt {
-                            connection.fin_acked = true;
                             if segment.fin() {
                                 time_wait = true;
                                 send_ack = true;
@@ -2207,6 +2206,11 @@ impl<D: Device> Stack<D> {
             }
             if let Some(state) = transition {
                 connection.state = state;
+            }
+            if time_wait || fin_wait2 {
+                connection.fin_acked = true;
+                connection.snd_una = connection.snd_nxt;
+                connection.rto_deadline = None;
             }
             if time_wait {
                 connection.state = TcpState::TimeWait;
@@ -3202,23 +3206,12 @@ impl<D: Device> Stack<D> {
     }
 
     pub(crate) fn tcp_shutdown(&mut self, socket: SocketId) -> Result<(), Errno> {
-        let (state, seq, ack, local, remote, remote_port, port, window, tx_empty) = {
+        let (state, tx_empty) = {
             let record = self.sockets.record(socket)?;
             let Kind::Tcp(connection) = &record.kind else {
                 return Err(Errno::ENOTSOCK);
             };
-            let remote = connection.remote.ok_or(Errno::ENOTCONN)?;
-            (
-                connection.state,
-                connection.snd_nxt,
-                connection.rcv_nxt,
-                connection.local,
-                remote.0,
-                remote.1,
-                connection.local_port,
-                connection.rcv_wnd,
-                record.tx.is_empty(),
-            )
+            (connection.state, record.tx.is_empty())
         };
         match state {
             TcpState::Closed => Err(Errno::EBADF),
@@ -3230,56 +3223,7 @@ impl<D: Device> Stack<D> {
                 record.closed = true;
                 Ok(())
             }
-            TcpState::SynReceived | TcpState::Established if tx_empty => {
-                let _ = self.send_tcp_packet(
-                    local,
-                    remote,
-                    port,
-                    remote_port,
-                    flags_or(TcpFlags::FIN, TcpFlags::ACK),
-                    seq,
-                    ack,
-                    window,
-                    &[],
-                    false,
-                );
-                let record = self.sockets.record_mut(socket)?;
-                if let Kind::Tcp(connection) = &mut record.kind {
-                    connection.snd_nxt = connection.snd_nxt.wrapping_add(1);
-                    connection.fin_sent = true;
-                    connection.state = TcpState::FinWait1;
-                }
-                Ok(())
-            }
-            TcpState::SynReceived | TcpState::Established => {
-                let record = self.sockets.record_mut(socket)?;
-                if let Kind::Tcp(connection) = &mut record.kind {
-                    connection.close_requested = true;
-                }
-                Ok(())
-            }
-            TcpState::CloseWait if tx_empty => {
-                let _ = self.send_tcp_packet(
-                    local,
-                    remote,
-                    port,
-                    remote_port,
-                    flags_or(TcpFlags::FIN, TcpFlags::ACK),
-                    seq,
-                    ack,
-                    window,
-                    &[],
-                    false,
-                );
-                let record = self.sockets.record_mut(socket)?;
-                if let Kind::Tcp(connection) = &mut record.kind {
-                    connection.snd_nxt = connection.snd_nxt.wrapping_add(1);
-                    connection.fin_sent = true;
-                    connection.state = TcpState::LastAck;
-                }
-                Ok(())
-            }
-            TcpState::CloseWait => {
+            TcpState::SynReceived | TcpState::Established | TcpState::CloseWait => {
                 // FreeBSD `tcp_usrclosed` in CLOSE_WAIT sets `TF_NEEDFIN`; `tcp_output`
                 // emits the FIN only after `so_snd` drains. Sending the FIN at `snd_nxt`
                 // here would place it ahead of the queued output, so the peer receives
@@ -3287,6 +3231,10 @@ impl<D: Device> Stack<D> {
                 let record = self.sockets.record_mut(socket)?;
                 if let Kind::Tcp(connection) = &mut record.kind {
                     connection.close_requested = true;
+                }
+                if tx_empty {
+                    // Retry at the next output pass if the device could not queue the FIN.
+                    let _ = self.tcp_send_deferred_fin(socket);
                 }
                 Ok(())
             }
@@ -3440,7 +3388,8 @@ impl<D: Device> Stack<D> {
                     && !matches!(connection.state, TcpState::Closed | TcpState::TimeWait)
                 {
                     let length = record.tx.len().min(usize::from(connection.mss));
-                    if length > 0 {
+                    let fin = length == 0 && connection.fin_sent && !connection.fin_acked;
+                    if length > 0 || fin {
                         if let Some(sample) = &mut connection.rtt_sample {
                             sample.2 = true;
                         } else {
@@ -3464,16 +3413,25 @@ impl<D: Device> Stack<D> {
                             connection.rto_deadline = None;
                         } else {
                             let payload: Vec<u8> = record.tx.iter().take(length).copied().collect();
-                            connection.last_retransmit_seq = Some(connection.snd_una);
+                            let (seq, flags) = if fin {
+                                (
+                                    connection.snd_nxt.wrapping_sub(1),
+                                    flags_or(TcpFlags::FIN, TcpFlags::ACK),
+                                )
+                            } else {
+                                (connection.snd_una, flags_or(TcpFlags::PSH, TcpFlags::ACK))
+                            };
+                            connection.last_retransmit_seq = Some(seq);
                             if let Some(remote) = connection.remote {
                                 retransmit = Some((
                                     payload,
                                     connection.local,
                                     remote,
                                     connection.local_port,
-                                    connection.snd_una,
+                                    seq,
                                     connection.rcv_nxt,
                                     advertised,
+                                    flags,
                                 ));
                             }
                             let flight = connection.snd_nxt.wrapping_sub(connection.snd_una);
@@ -3542,6 +3500,7 @@ impl<D: Device> Stack<D> {
                                     connection.snd_una,
                                     connection.rcv_nxt,
                                     advertised,
+                                    flags_or(TcpFlags::PSH, TcpFlags::ACK),
                                 ));
                             }
                         } else if usize::from(connection.dupack_count)
@@ -3618,18 +3577,10 @@ impl<D: Device> Stack<D> {
                 self.counters.keepalive_fires = self.counters.keepalive_fires.wrapping_add(1);
                 let _ = self.send_ack_for(socket);
             }
-            if let Some((payload, local, remote, local_port, seq, ack, window)) = retransmit {
+            if let Some((payload, local, remote, local_port, seq, ack, window, flags)) = retransmit
+            {
                 let _ = self.send_tcp_packet(
-                    local,
-                    remote.0,
-                    local_port,
-                    remote.1,
-                    TcpFlags::from_bits(TcpFlags::ACK.bits() | TcpFlags::PSH.bits()),
-                    seq,
-                    ack,
-                    window,
-                    &payload,
-                    false,
+                    local, remote.0, local_port, remote.1, flags, seq, ack, window, &payload, false,
                 );
             }
             if plp_resend {

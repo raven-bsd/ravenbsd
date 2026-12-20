@@ -382,6 +382,67 @@ fn fin_wait_2_timeout_closes_without_a_reset() {
 }
 
 #[test]
+fn an_unacknowledged_fin_is_retransmitted_at_the_rto() {
+    let (link, mut a, mut b) = pair();
+    let socket = handshake(&mut a, &mut b);
+    let start = link.trace().entries().len();
+    a.shutdown_write(socket).expect("shutdown");
+    let original = trace_link_tcp(&link, start)
+        .into_iter()
+        .find(|(flags, _, _)| flags.fin())
+        .expect("first FIN");
+
+    // Leave the peer unpolled so no ACK arrives before the deadline.
+    let deadline = a.test_tcp_rto_deadline(socket).expect("FIN has an RTO");
+    let before = Instant::from_millis(deadline.as_millis() - 1);
+    a.poll(before);
+    assert_eq!(trace_link_tcp(&link, start), [original]);
+    a.poll(deadline);
+    assert_eq!(trace_link_tcp(&link, start), [original, original]);
+
+    // Once acknowledged, the FIN's RTO must stop and FIN-WAIT-2 owns the timeout.
+    drive(
+        &mut a,
+        &mut b,
+        &[deadline.as_millis() + 50, deadline.as_millis() + 100],
+    );
+    assert_eq!(a.tcp_state(socket), Ok(TcpState::FinWait2));
+    assert_eq!(a.test_tcp_rto_deadline(socket), None);
+}
+
+#[test]
+fn last_ack_retries_the_fin_and_times_out_if_the_peer_disappears() {
+    let (link, mut a, mut b) = pair();
+    b.set_property("tcp.rto_max_retries", 1)
+        .expect("one retransmission");
+    let socket = handshake(&mut a, &mut b);
+    let accepted = b
+        .tcp_accept(raven_tcpip::SocketId(1))
+        .expect("accept")
+        .expect("conn");
+    a.shutdown_write(socket).expect("peer shutdown");
+    drive(&mut a, &mut b, &[200, 250, 300]);
+    assert_eq!(b.tcp_state(accepted), Ok(TcpState::CloseWait));
+
+    let start = link.trace().entries().len();
+    b.shutdown_write(accepted).expect("local shutdown");
+    assert_eq!(b.tcp_state(accepted), Ok(TcpState::LastAck));
+    let first = b.test_tcp_rto_deadline(accepted).expect("FIN has an RTO");
+    b.poll(first);
+    let fins = trace_link_tcp(&link, start);
+    assert_eq!(fins.len(), 2);
+    assert!(fins[0].0.fin());
+    assert_eq!(fins[0], fins[1]);
+
+    let next = b
+        .test_tcp_rto_deadline(accepted)
+        .expect("timeout scheduled");
+    b.poll(next);
+    assert_eq!(b.tcp_state(accepted), Ok(TcpState::Closed));
+    assert_eq!(b.tcp_error(accepted), Ok(Some(Errno::ETIMEDOUT)));
+}
+
+#[test]
 fn expired_timer_on_a_closed_socket_does_not_request_an_immediate_poll() {
     let (_link, mut a, mut b) = pair();
     let socket = handshake(&mut a, &mut b);
