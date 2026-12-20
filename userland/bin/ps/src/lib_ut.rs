@@ -22,8 +22,23 @@ fn bsd_and_sysv_aux_forms_select_processes() {
 
 #[test]
 fn aux_columns_use_lifetime_cpu_and_resident_memory() {
-    let mut out = String::new();
+    #[derive(Default)]
+    struct Output {
+        text: String,
+        writes: usize,
+    }
+
+    impl fmt::Write for Output {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.writes += 1;
+            self.text.push_str(text);
+            Ok(())
+        }
+    }
+
+    let mut out = Output::default();
     format_aux_header(&mut out).unwrap();
+    let header_writes = out.writes;
     format_aux_row(
         &AuxRow {
             user: "root",
@@ -42,7 +57,9 @@ fn aux_columns_use_lifetime_cpu_and_resident_memory() {
         &mut out,
     )
     .unwrap();
+    assert_eq!(out.writes - header_writes, 1, "emit one complete row");
     let fields: Vec<Vec<_>> = out
+        .text
         .lines()
         .map(|line| line.split_whitespace().collect())
         .collect();

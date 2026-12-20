@@ -290,9 +290,10 @@ pub fn format_aux_row(row: &AuxRow<'_>, out: &mut impl fmt::Write) -> fmt::Resul
     let cpu = alloc::format!("{}.{}", cpu / 10, cpu % 10);
     let mem = alloc::format!("{}.{}", mem / 10, mem % 10);
     let time = alloc::format!("{}:{:02}", cpu_time / 60, cpu_time % 60);
-    writeln!(
-        out,
-        "{:<8} {:>7} {:>4} {:>4} {:>6} {:>5} {:<8} {:<4} {:<5} {:>6} {}",
+    // The target writer sends each `write_str` through the stdout scheme.
+    // Render padding and fields together so a row needs only one write.
+    let line = alloc::format!(
+        "{:<8} {:>7} {:>4} {:>4} {:>6} {:>5} {:<8} {:<4} {:<5} {:>6} {}\n",
         row.user,
         row.pid,
         cpu,
@@ -304,7 +305,8 @@ pub fn format_aux_row(row: &AuxRow<'_>, out: &mut impl fmt::Write) -> fmt::Resul
         row.start,
         time,
         row.command,
-    )
+    );
+    out.write_str(&line)
 }
 
 /// Convert the kernel diagnostic state words into a compact ps state letter.
