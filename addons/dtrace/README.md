@@ -35,6 +35,11 @@ point `DTRACE_LIBC_SO` at the matching Raven libc shared object. The CLI
 supports the C engine's built-in probes. Process and runtime-linker debugging,
 kernel symbol discovery, and fasttrap are not available yet.
 
+For AArch64 install `rustup target add aarch64-unknown-none` with the
+repository's pinned toolchain. The CLI and compiler fixture link that
+target's compiler builtins for C `long double` arithmetic. The kernel
+and Rust libc continue to use `aarch64-unknown-none-softfloat`.
+
 The native `syscall:raven:<name>:entry` and `:return` probes use the
 lowercase names in Raven's `Syscall` table. Calls outside that table appear
 as `syscall:raven:raw:entry` and `:return`. Entry exposes the six native

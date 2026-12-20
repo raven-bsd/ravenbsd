@@ -2,6 +2,7 @@
 /* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 
 #include <dtrace.h>
+#include <dt_impl.h>
 #include <errno.h>
 #include <rtld_db.h>
 #include <stdlib.h>
@@ -423,8 +424,23 @@ main(void)
 		report("dtrace-compiler: malformed D accepted\n");
 		return 1;
 	}
-	dtrace_close(handle);
 	report("dtrace-compiler: DOF emitted and malformed D rejected\n");
+	/* Exercise libdtrace's long double arithmetic before any device is open. */
+	int64_t bins[DTRACE_QUANTIZE_NBUCKETS] = { 0 };
+	char histogram[512] = { 0 };
+	bins[DTRACE_QUANTIZE_ZEROBUCKET + 2] = 1;
+	handle->dt_sprintf_buf = histogram;
+	handle->dt_sprintf_buflen = sizeof (histogram);
+	int status = dt_print_quantize(handle, NULL, bins, sizeof (bins), 1);
+	handle->dt_sprintf_buf = NULL;
+	handle->dt_sprintf_buflen = 0;
+	dtrace_close(handle);
+	if (status != 0 || strstr(histogram,
+	    " 2 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ 1 ") == NULL) {
+		report("dtrace-compiler: incorrect quantize output\n");
+		return 1;
+	}
+	report("dtrace-compiler: quantize bucket 2 depth 40 count 1\n");
 	if (!check_provider_lookup()) {
 		report("dtrace-compiler: provider discovery failed\n");
 		return 1;

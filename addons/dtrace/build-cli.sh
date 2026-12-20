@@ -39,6 +39,10 @@ else
     crt=$lib/crt1.o
     set --
 fi
+if [ "$arch" = aarch64 ]; then
+    builtins=$(sh "$here/aarch64-builtins.sh")
+    set -- "$@" "$builtins"
+fi
 "${CC:-clang}" --target="$arch-unknown-linux-gnu" -fuse-ld=lld -nostdlib \
     "$mode" -Wl,-z,max-page-size=4096 "$crt" "$lib/crti.o" \
     "$out/dtrace.o" "$out/engine_platform.o" "$out/dtrace-frontend.a" \
