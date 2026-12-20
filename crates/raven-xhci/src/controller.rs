@@ -121,7 +121,7 @@ pub trait Seam {
     fn acquire(&self) {}
     /// Wait between polls.
     fn delay_us(&mut self, micros: u32);
-    /// Wait for the controller interrupt, then acknowledge it. The default is a small delay.
+    /// Wait for the controller interrupt. The ring consumer handles acknowledgement.
     fn wait_irq(&mut self, _timeout_ns: u64) {
         self.delay_us(1000);
     }
@@ -992,25 +992,35 @@ impl<S: Seam> Controller<S> {
         Ok(())
     }
 
-    // One IRQ can cover several completions. Recheck the ring after
-    // acknowledging each event, including events for another endpoint.
-    // Limit each drain to one ring so a busy producer cannot defeat the
-    // bounded wait or the missed-interrupt fallback.
     fn wait_event(&mut self, matches: impl Fn(Trb) -> bool) -> Result<Trb, XhciError> {
         for _ in 0..2000 {
-            for _ in 0..RING_TRBS {
-                let Some(event) = self.poll_hardware_event()? else {
-                    break;
-                };
-                if matches(event) {
-                    return Ok(event);
-                }
-                self.defer_interrupt(event)?;
+            if let Some(event) = self.drain_until(&matches)? {
+                return Ok(event);
             }
             self.seam.wait_irq(1_000_000);
+            // A completion may be visible even on timeout. Back off only
+            // if the wait returned without the requested event.
+            if let Some(event) = self.drain_until(&matches)? {
+                return Ok(event);
+            }
             self.seam.delay_us(500);
         }
         Err(XhciError::Timeout)
+    }
+
+    // One IRQ can cover several completions. Recheck after each ack,
+    // bounded to one ring so a busy producer cannot defeat the timeout.
+    fn drain_until(&mut self, matches: &impl Fn(Trb) -> bool) -> Result<Option<Trb>, XhciError> {
+        for _ in 0..RING_TRBS {
+            let Some(event) = self.poll_hardware_event()? else {
+                break;
+            };
+            if matches(event) {
+                return Ok(Some(event));
+            }
+            self.defer_interrupt(event)?;
+        }
+        Ok(None)
     }
 
     fn last_command_slot(&self) -> u8 {

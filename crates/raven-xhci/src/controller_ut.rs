@@ -21,6 +21,7 @@ struct FakeSeam {
     elapsed_ns: u64,
     acks: usize,
     on_ack: Option<Trb>,
+    on_irq: Option<Trb>,
     missed_irq: Option<Trb>,
 }
 
@@ -41,6 +42,7 @@ impl FakeSeam {
             elapsed_ns: 0,
             acks: 0,
             on_ack: None,
+            on_irq: None,
             missed_irq: None,
         };
         seam.regs[0] = 0x40 | (0x0110 << 16);
@@ -254,6 +256,12 @@ impl Seam for FakeSeam {
         self.elapsed_ns += u64::from(micros) * 1000;
     }
     fn wait_irq(&mut self, timeout_ns: u64) {
+        if let Some(event) = self.on_irq.take() {
+            assert!(timeout_ns >= 40_000);
+            self.elapsed_ns += 40_000;
+            self.complete(event);
+            return;
+        }
         self.elapsed_ns += timeout_ns;
         if let Some(event) = self.missed_irq.take() {
             self.complete(event);
@@ -691,6 +699,24 @@ fn hub_control_does_not_consume_a_pending_keyboard_completion() {
 }
 
 #[test]
+fn consume_completion_immediately_after_irq_wait() {
+    let mut hc = Controller::new(FakeSeam::new()).unwrap();
+    hc.init().unwrap();
+    let before = hc.seam.elapsed_ns;
+    let acks = hc.seam.acks;
+    hc.seam.on_irq = Some(Trb {
+        parameter: 64,
+        status: 1 << 24,
+        control: 34 << 10,
+    });
+    let event = hc.wait_event(|event| event.parameter == 64).unwrap();
+    assert_eq!(event.parameter, 64);
+    assert_eq!(hc.seam.acks, acks + 1);
+    assert!(hc.poll_event().unwrap().is_none());
+    assert_eq!(hc.seam.elapsed_ns - before, 40_000);
+}
+
+#[test]
 fn keyboard_completion_survives_irq_rearm() {
     let mut hc = Controller::new(FakeSeam::new()).unwrap();
     hc.init().unwrap();
@@ -736,7 +762,7 @@ fn keyboard_completion_survives_irq_rearm() {
     assert_eq!(hc.seam.elapsed_ns, before, "completion during rearm");
     hc.seam.missed_irq = Some(key(1040));
     assert_eq!(hc.wait_interrupt().unwrap().parameter, 1040);
-    assert_eq!(hc.seam.elapsed_ns - before, 1_500_000);
+    assert_eq!(hc.seam.elapsed_ns - before, 1_000_000);
     assert!(hc.poll_event().unwrap().is_none());
     assert_eq!(hc.seam.acks, acks + 3);
 }
