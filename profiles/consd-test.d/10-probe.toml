@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-[[initfs.files]]
-src = "build/fixtures/consd-probe/probe"
+[[initfs.programs]]
+package = "raven-consd-probe"
 path = "/sbin/consd-probe"
-mode = 0o755
-generated = true
 
 [[initfs.files]]
 src = "profiles/consd-test.d/probe.manifest"

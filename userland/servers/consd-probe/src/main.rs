@@ -14,7 +14,7 @@
 #[cfg(target_os = "none")]
 extern crate alloc;
 
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
 mod events;
 
 #[cfg(target_os = "none")]
@@ -31,6 +31,7 @@ mod program {
         CALL_LEN, Mode, Request, Response, Settings, decode_response, encode_request,
     };
     use raven_rt::entry;
+    use raven_rt::input::InputWait;
     use raven_scheme::Client;
 
     entry!(main);
@@ -38,8 +39,9 @@ mod program {
     /// Longest accepted line.
     const LINE: usize = 256;
 
-    fn main(args: raven_rt::Args) -> i32 {
-        if args.get(1) == Some("events") {
+    fn main(_args: raven_rt::Args) -> i32 {
+        #[cfg(target_arch = "aarch64")]
+        if _args.get(1) == Some("events") {
             return crate::events::run();
         }
         match run() {
@@ -70,12 +72,13 @@ mod program {
         }
 
         modes_ok(&client, handle)?;
-        raven_rt::console_print!("consd: type something> ");
+        let wait = InputWait::subscribe(handle);
+        raven_rt::console_println!("consd: type something>");
 
-        let line = read_line(&client, handle)?;
+        let line = read_line(&client, handle, &wait)?;
         raven_rt::console_println!("consd: got {}", trim_newline(&line));
 
-        let result = match client.read(handle, 0, &mut [0u8; LINE]) {
+        let result = match read(&client, handle, &wait, &mut [0u8; LINE]) {
             Err(Errno::EINTR) => {
                 raven_rt::console_println!("consd: interrupted");
                 Ok(0)
@@ -136,11 +139,25 @@ mod program {
         }
     }
 
-    fn read_line(client: &Client, handle: Handle) -> Result<Vec<u8>, String> {
+    fn read(
+        client: &Client,
+        handle: Handle,
+        wait: &InputWait,
+        buffer: &mut [u8],
+    ) -> Result<usize, Errno> {
+        loop {
+            match client.read(handle, 0, buffer) {
+                Err(Errno::EAGAIN) => wait.wait(),
+                result => return result,
+            }
+        }
+    }
+
+    fn read_line(client: &Client, handle: Handle, wait: &InputWait) -> Result<Vec<u8>, String> {
         let mut line = Vec::with_capacity(LINE);
         let mut buffer = [0u8; LINE];
         while line.len() < LINE {
-            match client.read(handle, 0, &mut buffer) {
+            match read(client, handle, wait, &mut buffer) {
                 Ok(0) => break,
                 Ok(count) => {
                     line.extend_from_slice(&buffer[..count]);

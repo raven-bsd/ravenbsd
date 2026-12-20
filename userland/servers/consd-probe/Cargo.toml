@@ -10,8 +10,10 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
-[target.'cfg(target_os = "none")'.dependencies]
+[target.'cfg(all(target_os = "none", target_arch = "aarch64"))'.dependencies]
 login = { path = "../../bin/login" }
+
+[target.'cfg(target_os = "none")'.dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-proto-tty = { path = "../../../crates/raven-proto-tty" }
