@@ -110632,10 +110632,10 @@ index 00000000..59e16a0f
 +}
 diff --git a/library/libc-ravenbsd/src/unix/mod.rs b/library/libc-ravenbsd/src/unix/mod.rs
 new file mode 100644
-index 00000000..b42813c0
+index 00000000..f83b1dfd
 --- /dev/null
 +++ b/library/libc-ravenbsd/src/unix/mod.rs
-@@ -0,0 +1,2506 @@
+@@ -0,0 +1,2517 @@
 +//! Definitions found commonly among almost all Unix derivatives
 +//!
 +//! More functions and definitions can be found in the more specific modules
@@ -110681,6 +110681,12 @@ index 00000000..b42813c0
 +
 +#[cfg(not(target_os = "nuttx"))]
 +pub type locale_t = *mut c_void;
++
++// Raven libc writes the entire sys/resource.h record, including its reserved tail.
++#[cfg(target_os = "ravenbsd")]
++const _: () = assert!(
++    core::mem::size_of::<rusage>() == 272 && core::mem::offset_of!(rusage, ru_nivcsw) == 136
++);
 +
 +s! {
 +    pub struct group {
@@ -110773,7 +110779,12 @@ index 00000000..b42813c0
 +        #[cfg(all(target_arch = "x86_64", target_pointer_width = "32"))]
 +        __pad14: Padding<u32>,
 +
-+        #[cfg(any(target_env = "musl", target_env = "ohos", target_os = "emscripten"))]
++        #[cfg(any(
++            target_env = "musl",
++            target_env = "ohos",
++            target_os = "emscripten",
++            target_os = "ravenbsd"
++        ))]
 +        __reserved: Padding<[c_long; 16]>,
 +    }
 +

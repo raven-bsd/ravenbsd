@@ -47,6 +47,12 @@ extern_ty! {
 #[cfg(not(target_os = "nuttx"))]
 pub type locale_t = *mut c_void;
 
+// Raven libc writes the entire sys/resource.h record, including its reserved tail.
+#[cfg(target_os = "ravenbsd")]
+const _: () = assert!(
+    core::mem::size_of::<rusage>() == 272 && core::mem::offset_of!(rusage, ru_nivcsw) == 136
+);
+
 s! {
     pub struct group {
         pub gr_name: *mut c_char,
@@ -138,7 +144,12 @@ s! {
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "32"))]
         __pad14: Padding<u32>,
 
-        #[cfg(any(target_env = "musl", target_env = "ohos", target_os = "emscripten"))]
+        #[cfg(any(
+            target_env = "musl",
+            target_env = "ohos",
+            target_os = "emscripten",
+            target_os = "ravenbsd"
+        ))]
         __reserved: Padding<[c_long; 16]>,
     }
 

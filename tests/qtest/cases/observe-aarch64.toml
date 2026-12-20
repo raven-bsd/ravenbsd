@@ -44,6 +44,25 @@ wait = '^raven# '
 timeout_secs = 120
 
 [[step]]
+send = "/bin/brush -c 'time /bin/true' && echo brush-time-ok\n"
+
+[[step]]
+wait = '^real\s+\d+m\d+\.\d+s$'
+timeout_secs = 30
+
+[[step]]
+wait = '^user\s+\d+m\d+\.\d+s$'
+timeout_secs = 30
+
+[[step]]
+wait = '^sys\s+\d+m\d+\.\d+s$'
+timeout_secs = 30
+
+[[step]]
+wait = '^brush-time-ok$'
+timeout_secs = 30
+
+[[step]]
 send = "uptime\n"
 
 [[step]]
