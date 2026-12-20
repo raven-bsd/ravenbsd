@@ -1093,6 +1093,11 @@ fn schedule_locked(reason: SwitchReason) {
     // this thread from the run queue and free its stack without ever resuming this frame; an
     // owning `Arc` local here would then be abandoned and keep the dead Thread alive forever. The
     // parked reference is taken back on resume, or dropped by `reap_dead` for a reaped thread.
+    // Measure real switches only, including yields inside a syscall. Keep the
+    // stamp on the outgoing stack so a different CPU can resume this thread.
+    let in_syscall =
+        from.observed_syscall.load(Ordering::Relaxed) != raven_abi::observe::NO_WAIT_SYSCALL;
+    let switched_at = in_syscall.then(time::now_ns);
     let from_raw = Arc::into_raw(from);
     let from_ptr = from_raw as *const Thread;
     // SAFETY: `from_raw` owns the Thread; while this frame is switched out no other context clears
@@ -1115,7 +1120,13 @@ fn schedule_locked(reason: SwitchReason) {
     let parked = unsafe { (*from_ptr).parked.swap(0, Ordering::AcqRel) };
     debug_assert_eq!(parked, from_raw as usize);
     // SAFETY: `parked` is the owning reference stored by this frame before the switch.
-    drop(unsafe { Arc::from_raw(parked as *const Thread) });
+    let resumed = unsafe { Arc::from_raw(parked as *const Thread) };
+    if let Some(start) = switched_at {
+        resumed
+            .syscall_off_cpu_ns
+            .fetch_add(time::now_ns().saturating_sub(start), Ordering::Relaxed);
+    }
+    drop(resumed);
     // Resumed on the incoming thread's stack: the outgoing stack is not this one, so the handoff
     // and any deferred dead stacks can be published and freed here.
     publish_reap_handoff();
@@ -1212,14 +1223,6 @@ pub fn syscall_return() {
 /// Arm the timer-based `RLIMIT_CPU` enforcement after a finite soft limit is installed.
 pub fn arm_cpu_limit() {
     CPU_LIMIT_ARMED.store(true, Ordering::Release);
-}
-
-/// Take the wall time the current thread spent blocked during the current syscall.
-///
-/// The blocking primitives add each interval to `user_enter_ns` (zero in kernel mode); the
-/// syscall wrapper subtracts the total so blocked time is not charged as CPU time.
-pub fn take_blocked_ns() -> u64 {
-    with_current_thread(|thread| thread.user_enter_ns.swap(0, Ordering::AcqRel)).unwrap_or(0)
 }
 
 /// Classify the current user process's `RLIMIT_CPU` use against its limits.
@@ -1477,18 +1480,10 @@ pub fn sleep_until(deadline: u64) -> isize {
     // stack can never be dropped. The scheduler keeps the thread alive through the parked
     // self-reference and the wait-queue/sleeper entries; re-fetch it after resuming.
     drop(current);
-    let block_start = time::now_ns();
     schedule_locked(SwitchReason::Voluntary);
     let Some(current) = current_thread() else {
         return 0;
     };
-    // Wall time spent blocked is not CPU time: accumulate it for `dispatch` to subtract from the
-    // syscall interval. `user_enter_ns` is zero while the thread is in kernel mode, so it is free
-    // for this use until the syscall-return path starts the next user interval.
-    let blocked = time::now_ns().saturating_sub(block_start);
-    if blocked != 0 {
-        current.user_enter_ns.fetch_add(blocked, Ordering::AcqRel);
-    }
     // A woken thread of a terminal process or an exec-retired sibling must not return to user
     // mode and must not exit on this abandoned frame either: the syscall handler above still owns
     // its `Arc<Process>` caller, and a dead stack is freed without running destructors (S170: one

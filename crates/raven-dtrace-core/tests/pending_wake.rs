@@ -29,7 +29,6 @@ struct Thread {
     interruptible: AtomicBool,
     wake_status: AtomicI64,
     block_token: AtomicU64,
-    user_enter_ns: AtomicU64,
     process: Process,
     blocked: AtomicBool,
     wake_at_block_store: AtomicBool,
@@ -70,7 +69,6 @@ struct Harness {
     critical: bool,
     events: Vec<Event>,
     unblocks: usize,
-    clock: u64,
 }
 
 thread_local! {
@@ -89,7 +87,6 @@ fn install(pending: bool, at_store: bool, kick_on_check: usize) -> Arc<Thread> {
         interruptible: AtomicBool::new(true),
         wake_status: AtomicI64::new(73),
         block_token: AtomicU64::new(9),
-        user_enter_ns: AtomicU64::new(0),
         process: Process {
             wait_object: AtomicU64::new(0),
         },
@@ -105,7 +102,6 @@ fn install(pending: bool, at_store: bool, kick_on_check: usize) -> Arc<Thread> {
             critical: false,
             events: Vec::new(),
             unblocks: 0,
-            clock: 10,
         });
     });
     current
@@ -199,15 +195,6 @@ fn schedule_locked(_: SwitchReason) {
     });
 }
 
-mod time {
-    pub fn now_ns() -> u64 {
-        crate::with_harness(|h| {
-            h.clock += 1;
-            h.clock
-        })
-    }
-}
-
 mod syscall {
     pub mod dtrace {
         pub mod context {
@@ -239,7 +226,6 @@ fn assert_fast_completion(thread: &Thread, expected_unblocks: usize) {
     assert!(!thread.pending_wake.load(Ordering::SeqCst));
     assert!(!thread.interruptible.load(Ordering::SeqCst));
     assert_eq!(thread.process.wait_object.load(Ordering::SeqCst), 0);
-    assert_eq!(thread.user_enter_ns.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -287,5 +273,4 @@ fn committed_wait_parks_under_lock_then_switches_and_resumes() {
         assert_eq!(h.unblocks, 1);
     });
     assert_eq!(thread.state(), ThreadState::Running);
-    assert_eq!(thread.user_enter_ns.load(Ordering::SeqCst), 1);
 }

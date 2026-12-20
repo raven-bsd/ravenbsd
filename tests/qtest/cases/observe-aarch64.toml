@@ -63,6 +63,17 @@ wait = '^brush-time-ok$'
 timeout_secs = 30
 
 [[step]]
+send = "/bin/accounting\n"
+
+[[step]]
+wait = '^accounting: ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
 send = "uptime\n"
 
 [[step]]

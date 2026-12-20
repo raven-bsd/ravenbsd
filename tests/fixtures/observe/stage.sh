@@ -25,6 +25,8 @@ inject "build/$arch/uutils/uptime" /bin/uptime
 inject "$out/kstat" /bin/kstat
 inject "$out/ps" /bin/ps
 inject "$out/dmesg" /sbin/dmesg
+sh tests/fixtures/observe/accounting.sh
+inject build/fixtures/accounting/accounting /bin/accounting
 for name in free vmstat iostat procstat; do
     inject "$out/observe" "/bin/$name"
 done

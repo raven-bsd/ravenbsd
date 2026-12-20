@@ -9,7 +9,7 @@ use raven_abi::errno::Errno;
 
 use super::{
     INITIALIZED, SwitchReason, ThreadState, current_thread, kick_pending, lock_block, lock_cpu,
-    note_unblock, schedule_locked, sync, this_cpu, thread_retiring, time,
+    note_unblock, schedule_locked, sync, this_cpu, thread_retiring,
 };
 
 /// Block the current thread until a wakeup arrives.
@@ -64,18 +64,10 @@ pub fn block_current() -> isize {
     // stack can never be dropped. The scheduler keeps the thread alive through the parked
     // self-reference and the wait-queue/sleeper entries; re-fetch it after resuming.
     drop(current);
-    let block_start = time::now_ns();
     schedule_locked(SwitchReason::Voluntary);
     let Some(current) = current_thread() else {
         return 0;
     };
-    // Wall time spent blocked is not CPU time: accumulate it for `dispatch` to subtract from the
-    // syscall interval. `user_enter_ns` is zero while the thread is in kernel mode, so it is free
-    // for this use until the syscall-return path starts the next user interval.
-    let blocked = time::now_ns().saturating_sub(block_start);
-    if blocked != 0 {
-        current.user_enter_ns.fetch_add(blocked, Ordering::AcqRel);
-    }
     // A woken thread of a terminal process or an exec-retired sibling must not return to user
     // mode and must not exit on this abandoned frame either: the syscall handler above still owns
     // its `Arc<Process>` caller, and a dead stack is freed without running destructors (S170: one

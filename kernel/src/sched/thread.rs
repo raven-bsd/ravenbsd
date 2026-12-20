@@ -487,6 +487,8 @@ pub struct Thread {
     pub tls_base: AtomicU64,
     /// Monotonic timestamp when this user thread last entered user mode; zero in kernel mode.
     pub user_enter_ns: AtomicU64,
+    /// Time switched out during the current syscall, consumed at dispatch return.
+    pub syscall_off_cpu_ns: AtomicU64,
     /// Sticky thread-kick bits (PG-8).
     pub kick_bits: AtomicU32,
     /// Signals whose disposition is caught and that are pending for this thread only.
@@ -712,6 +714,7 @@ impl Thread {
             parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
+            syscall_off_cpu_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
             signal_wake: AtomicBool::new(false),
@@ -848,6 +851,7 @@ impl Thread {
             parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
+            syscall_off_cpu_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
             signal_wake: AtomicBool::new(false),
@@ -926,6 +930,7 @@ impl Thread {
             parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
+            syscall_off_cpu_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
             signal_wake: AtomicBool::new(false),

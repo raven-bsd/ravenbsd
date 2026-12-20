@@ -77,12 +77,11 @@ fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     // returns (process or thread exit) never reaches this point and has no return record.
     dtrace::syscall_return_probe(frame, &result);
     let elapsed = crate::time::now_ns().saturating_sub(start);
-    // A blocking syscall stays on this thread's stack across the switch; the blocking primitives
-    // accumulated the off-CPU intervals. Charge only the on-CPU remainder as system time, so
-    // `RLIMIT_CPU` counts CPU time rather than wall time (FreeBSD `ruxagg` runtime).
-    let blocked = crate::sched::take_blocked_ns();
-    let on_cpu = elapsed.saturating_sub(blocked);
     crate::sched::with_current_thread(|thread| {
+        // schedule_locked records every interval switched out of this
+        // dispatch, even if the caller remained runnable (e.g. YIELD).
+        let off_cpu = thread.syscall_off_cpu_ns.swap(0, Ordering::Relaxed);
+        let on_cpu = elapsed.saturating_sub(off_cpu);
         thread
             .observed_syscall
             .store(raven_abi::observe::NO_WAIT_SYSCALL, Ordering::Relaxed);

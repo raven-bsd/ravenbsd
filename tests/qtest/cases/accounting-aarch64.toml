@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "accounting-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 30
+pre = ["sh tests/fixtures/observe/accounting.sh"]
+initfs = "build/fixtures/accounting/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+[[expect]]
+regex = 'accounting: sleep '
+[[expect]]
+regex = 'accounting: preempt '
+[[expect]]
+regex = 'accounting: yield '
+[[expect]]
+regex = 'accounting: ipc '
+[[expect]]
+regex = 'accounting: ok'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'
