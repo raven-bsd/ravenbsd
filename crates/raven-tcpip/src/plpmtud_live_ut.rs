@@ -82,13 +82,17 @@ fn no_black_hole_response_at_the_floor() {
 }
 
 #[test]
-fn a_probe_is_due_only_when_the_room_covers_the_ceiling() {
+fn short_room_defers_without_consuming_probe() {
     let mut c = connection();
     assert_eq!(probe_due(&mut c, 0, 600_000, 800), None);
     assert!(c.plp.is_some());
     assert_eq!(c.plp_next_ms, 200);
+    let candidate = c.plp.as_ref().unwrap().next_probe_size();
+    assert_eq!(c.plp_probe, None);
+    assert_eq!(c.plp_attempts, 0);
     assert_eq!(probe_due(&mut c, 100, 600_000, 4_000), None);
     let (size, reprobe) = probe_due(&mut c, 200, 600_000, 4_000).expect("probe");
+    assert_eq!(Some(size), candidate);
     assert!(size > 536 && size < 1460);
     assert!(!reprobe);
     assert_eq!(c.plp_probe, Some((c.snd_nxt.wrapping_add(size), size)));
@@ -162,6 +166,9 @@ fn an_idle_connection_does_not_schedule_a_probe_without_payload() {
     assert_eq!(stack.next_poll_delay(now), None);
 
     stack.sockets.record_mut(socket).unwrap().tx.push_back(b'x');
+    // Queued behind a closed window, then sendable after a window update.
+    assert_eq!(stack.next_poll_delay(now), None);
+    assert!(stack.test_set_tcp_snd_wnd(socket, 4096));
     assert_eq!(stack.next_poll_delay(now), Some(crate::Duration::ZERO));
 }
 

@@ -11,6 +11,25 @@ fn connection() -> TcpConnection {
 }
 
 #[test]
+fn only_a_live_tail_probe_before_rto_can_wake_the_stack() {
+    let mut c = connection();
+    c.tlp.deadline = Some(150);
+    c.rto_deadline = Some(Instant::from_millis(151));
+    assert_eq!(c.active_tlp_deadline(100), Some(Instant::from_millis(150)));
+    c.tlp_enabled = false;
+    assert_eq!(c.active_tlp_deadline(100), None);
+    c.tlp_enabled = true;
+    c.rto_deadline = Some(Instant::from_millis(150));
+    assert_eq!(c.active_tlp_deadline(100), None);
+    c.rto_deadline = None;
+    c.state = TcpState::FinWait1;
+    c.snd_nxt = c.snd_una.wrapping_add(1);
+    assert_eq!(c.active_tlp_deadline(0), None);
+    c.state = TcpState::FinWait2;
+    assert_eq!(c.active_tlp_deadline(100), None);
+}
+
+#[test]
 fn highest_sent_is_snd_nxt_until_a_rewind() {
     let c = connection();
     assert_eq!(c.highest_sent(), 5_000);

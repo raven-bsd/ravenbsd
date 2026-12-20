@@ -43,7 +43,7 @@ use raven_tcpip_wire::tcp::TcpFlags;
 use crate::device::Device;
 use crate::seq::{seq_ge, seq_gt, seq_lt};
 use crate::socket::Kind;
-use crate::tcp_state::TcpState;
+use crate::tcp_state::{TcpConnection, TcpState};
 use crate::{Instant, IpAddr, SocketId, Stack};
 
 /// FreeBSD `tcp_backoff[]` (`tcp_timer.c`).
@@ -114,14 +114,22 @@ pub(crate) struct OutputPlan {
     pub arm_persist: bool,
 }
 
-/// Compute the FreeBSD gate. Mutates the connection only where `tcp_output` does: the
-/// `sendwin = 1` persist state, the closed-window rewind, and dropping a stale RTO.
-pub(crate) fn freebsd_output_plan(
-    connection: &mut crate::tcp_state::TcpConnection,
+impl OutputPlan {
+    // Only new sequence space can confirm a larger payload. A retransmission
+    // below the high-water mark cannot consume a path-MTU search deadline.
+    fn can_probe(&self, connection: &TcpConnection) -> bool {
+        self.send && self.room > 0 && !seq_gt(connection.highest_sent(), connection.snd_nxt)
+    }
+}
+
+/// Preview the send decision and original window without changing timers or
+/// sequence numbers. Deadline selection must use the same gate as output.
+fn preview_output(
+    connection: &TcpConnection,
     sbavail: i64,
     cwnd: u32,
     force: bool,
-) -> OutputPlan {
+) -> (OutputPlan, u32) {
     let idle = !seq_gt(connection.highest_sent(), connection.snd_una);
     let off = i64::from(connection.snd_nxt.wrapping_sub(connection.snd_una));
     let pipe = if connection.sack_recovery {
@@ -132,18 +140,11 @@ pub(crate) fn freebsd_output_plan(
     let cwnd_edge = u32::try_from(off)
         .unwrap_or(u32::MAX)
         .saturating_add(cwnd.saturating_sub(pipe));
-    let mut sendwin = connection.snd_wnd.min(cwnd_edge);
+    let sendwin = connection.snd_wnd.min(cwnd_edge);
 
     // FreeBSD lines 317-359: `TF_FORCEDATA` treats a closed window as one byte; a non-zero
     // window leaves persist state.
-    if force {
-        if sendwin == 0 {
-            sendwin = 1;
-        } else {
-            connection.zero_window_deadline = None;
-            connection.zero_window_backoff_ms = 0;
-        }
-    }
+    let effective = if force { sendwin.max(1) } else { sendwin };
 
     // FreeBSD lines 365-419.
     let boundary = if connection.sack_recovery {
@@ -151,26 +152,9 @@ pub(crate) fn freebsd_output_plan(
     } else {
         off
     };
-    let mut len = sbavail.min(i64::from(sendwin)) - boundary;
-    let mut arm_persist = false;
-    if len <= 0 {
-        len = 0;
-        // FreeBSD lines 476-500.
-        if sendwin == 0
-            && usize::try_from(off).unwrap_or(usize::MAX) < usize::try_from(sbavail).unwrap_or(0)
-            && connection.zero_window_deadline.is_none()
-        {
-            connection.rto_deadline = None;
-            connection.zero_window_backoff_ms = 0;
-            connection.snd_nxt = connection.snd_una;
-            arm_persist = true;
-        }
-    }
-    let room = len;
+    let room = (sbavail.min(i64::from(effective)) - boundary).max(0);
     let mss = i64::from(connection.mss);
-    if len > mss {
-        len = mss;
-    }
+    let len = room.min(mss);
 
     // FreeBSD lines 600-640: SWS and Nagle. The donor's `TF_MORETOCOME`/`TF_NOPUSH` do not
     // exist on this socket type, so the normal push-enabled branch is used.
@@ -180,7 +164,37 @@ pub(crate) fn freebsd_output_plan(
             || force
             || (connection.max_snd_wnd > 0 && len >= i64::from(connection.max_snd_wnd / 2))
             || seq_gt(connection.highest_sent(), connection.snd_nxt));
-    if !send {
+    (
+        OutputPlan {
+            off,
+            room,
+            len,
+            send,
+            arm_persist: false,
+        },
+        sendwin,
+    )
+}
+
+/// Commit the persist and retransmission changes only on the output path.
+pub(crate) fn freebsd_output_plan(
+    connection: &mut TcpConnection,
+    sbavail: i64,
+    cwnd: u32,
+    force: bool,
+) -> OutputPlan {
+    let (mut plan, sendwin) = preview_output(connection, sbavail, cwnd, force);
+    if force && sendwin > 0 {
+        connection.zero_window_deadline = None;
+        connection.zero_window_backoff_ms = 0;
+    }
+    if !plan.send {
+        // FreeBSD lines 476-500: rewind when a peer closes the window.
+        if !force && sendwin == 0 && plan.off < sbavail && connection.zero_window_deadline.is_none()
+        {
+            connection.rto_deadline = None;
+            connection.snd_nxt = connection.snd_una;
+        }
         // FreeBSD lines 690-720. A retransmit timer with nothing in flight is stale
         // (`tcp_input` stops it when `snd_una == snd_max`); drop it so persist can be armed.
         if connection.rto_deadline.is_some() && connection.snd_nxt == connection.snd_una {
@@ -191,16 +205,10 @@ pub(crate) fn freebsd_output_plan(
             && connection.zero_window_deadline.is_none()
         {
             connection.zero_window_backoff_ms = 0;
-            arm_persist = true;
+            plan.arm_persist = true;
         }
     }
-    OutputPlan {
-        off,
-        room,
-        len,
-        send,
-        arm_persist,
-    }
+    plan
 }
 
 impl<D: Device> Stack<D> {
@@ -395,9 +403,7 @@ impl<D: Device> Stack<D> {
                 // is already below the high-water mark and a later ACK could falsely confirm it).
                 let mut pmtu_probe = false;
                 if self.tunables.plpmtud_enable != 0
-                    && plan.send
-                    && plan.room > 0
-                    && !seq_gt(connection.highest_sent(), connection.snd_nxt)
+                    && plan.can_probe(connection)
                     && let Some((size, reprobe)) = crate::plpmtud_live::probe_due(
                         connection,
                         self.now.as_millis(),
@@ -421,21 +427,6 @@ impl<D: Device> Stack<D> {
                 fin_due =
                     connection.close_requested && !connection.fin_sent && record.tx.is_empty();
                 if !plan.send {
-                    // FreeBSD lines 690-720: queued data with no retransmit or persist timer
-                    // enters persist state. A retransmit timer with nothing in flight is stale
-                    // (`tcp_input` stops it when `snd_una == snd_max`); drop it so persist can
-                    // be armed.
-                    if connection.rto_deadline.is_some() && connection.snd_nxt == connection.snd_una
-                    {
-                        connection.rto_deadline = None;
-                    }
-                    if sbavail > 0
-                        && connection.rto_deadline.is_none()
-                        && connection.zero_window_deadline.is_none()
-                    {
-                        connection.zero_window_backoff_ms = 0;
-                        arm_persist = true;
-                    }
                     None
                 } else {
                     // FreeBSD `tcp_build_datapkt` always starts the payload at `off`
@@ -1009,12 +1000,21 @@ impl<D: Device> Stack<D> {
             let Kind::Tcp(connection) = &record.kind else {
                 continue;
             };
-            // A probe changes the size of an outgoing data segment. An idle connection
-            // cannot service this timer; the send path will reconsider it on the next write.
+            // A blocked search stays pending. ACKs, window updates and writes
+            // retry output; waking for the search itself cannot unblock it.
             let in_flight = connection.snd_nxt.wrapping_sub(connection.snd_una) as usize;
-            let can_probe = self.tunables.plpmtud_enable != 0
-                && !connection.close_requested
-                && record.tx.len() > in_flight;
+            let search = crate::plpmtud_live::next_deadline(
+                connection,
+                i64::try_from(self.tunables.plpmtud_interval).unwrap_or(i64::MAX),
+                self.tunables.plpmtud_enable != 0
+                    && !connection.close_requested
+                    && record.tx.len() > in_flight,
+            )
+            .filter(|_| {
+                let queued = i64::try_from(record.tx.len()).unwrap_or(i64::MAX);
+                let (plan, _) = preview_output(connection, queued, connection.cc.cwnd(), false);
+                plan.can_probe(connection)
+            });
             let deadlines = [
                 connection.rto_deadline,
                 connection.ack_deadline,
@@ -1025,15 +1025,8 @@ impl<D: Device> Stack<D> {
                     .keepalive_deadline
                     .filter(|_| connection.state == TcpState::Established),
                 connection.connect_deadline,
-                connection
-                    .tlp
-                    .deadline
-                    .map(|deadline| Instant::from_millis(i64::from(deadline))),
-                crate::plpmtud_live::next_deadline(
-                    connection,
-                    i64::try_from(self.tunables.plpmtud_interval).unwrap_or(i64::MAX),
-                    can_probe,
-                ),
+                connection.active_tlp_deadline(record.tx.len()),
+                search,
             ];
             for deadline in deadlines.into_iter().flatten() {
                 earliest = Some(match earliest {

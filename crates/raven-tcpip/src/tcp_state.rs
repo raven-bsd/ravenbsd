@@ -417,6 +417,30 @@ impl TcpConnection {
         }
     }
 
+    /// Scheduling and firing must agree: a stored probe cannot make
+    /// progress during SACK recovery or when only a FIN remains in flight.
+    pub(crate) fn active_tlp_deadline(&self, queued: usize) -> Option<Instant> {
+        let deadline = self.tlp.deadline?;
+        if !self.tlp_enabled
+            || self.sack_recovery
+            || self.snd_una == self.snd_nxt
+            || queued == 0
+            || self.mss == 0
+            || !matches!(
+                self.state,
+                TcpState::Established | TcpState::CloseWait | TcpState::FinWait1
+            )
+        {
+            return None;
+        }
+        let rto = self
+            .rto_deadline
+            .map(|at| u32::try_from(at.as_millis()).unwrap_or(u32::MAX));
+        self.tlp
+            .is_sooner_than(rto)
+            .then(|| Instant::from_millis(i64::from(deadline)))
+    }
+
     #[cfg(any(test, feature = "testutil"))]
     pub(crate) fn new_established_for_test(now: Instant) -> Self {
         let mut connection = Self::new_passive(
@@ -3495,13 +3519,9 @@ impl<D: Device> Stack<D> {
                     let length = record.tx.len().min(usize::from(connection.mss));
                     if length > 0 {
                         let srtt = u32::try_from(connection.rto.srtt_ms()).unwrap_or(u32::MAX);
-                        let rto_deadline = connection.rto_deadline.map(|deadline| {
-                            u32::try_from(deadline.as_millis()).unwrap_or(u32::MAX)
-                        });
-                        let tlp_due = connection.tlp_enabled
-                            && !connection.sack_recovery
-                            && connection.tlp.fires(now_ms)
-                            && connection.tlp.is_sooner_than(rto_deadline);
+                        let tlp_due = connection
+                            .active_tlp_deadline(record.tx.len())
+                            .is_some_and(|deadline| deadline <= now);
                         if tlp_due {
                             let payload: Vec<u8> = record.tx.iter().take(length).copied().collect();
                             connection.tlp.disarm();

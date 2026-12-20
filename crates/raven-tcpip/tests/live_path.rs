@@ -82,12 +82,37 @@ fn tlp_probe_fires_before_the_rto() {
         ..LinkConfig::default()
     });
     a.send(client, b"tail-loss").expect("send");
-    eprintln!("tlp deadline {:?}", a.test_tcp_tlp_deadline(client));
+    let deadline = a.test_tcp_tlp_deadline(client).expect("live TLP");
+    let now = Instant::from_millis(499);
+    assert_eq!(a.next_poll_delay(now), Some(deadline.saturating_since(now)));
     for time in 500..800 {
         let now = Instant::from_millis(time);
         a.poll(now);
         b.poll(now);
     }
-    assert!(a.counters().tlp_fires >= 1, "no TLP probe");
+    assert_eq!(a.counters().tlp_fires, 1);
     assert_eq!(a.counters().rto_fires, 0, "RTO fired before the TLP");
+}
+
+#[test]
+fn delayed_ack_cancels_the_tail_probe() {
+    let (_link, mut a, mut b) = pair(StackConfig::default(), LinkConfig::default());
+    let (client, _server) = handshake(&mut a, &mut b);
+    for time in [200, 400] {
+        a.poll(Instant::from_millis(time));
+        a.send(client, b"one segment").unwrap();
+        let probe = a.test_tcp_tlp_deadline(client);
+        b.poll(Instant::from_millis(time + 50));
+        b.poll(Instant::from_millis(time + 90));
+        let now = Instant::from_millis(time + 140);
+        a.poll(now);
+        assert_eq!(a.send_queue_len(client), Ok(0));
+        if time == 400 {
+            let deadline = probe.expect("RTT sample should arm TLP");
+            assert!(deadline > now);
+            assert_eq!(a.next_poll_delay(now), None);
+            a.poll(deadline);
+            assert_eq!(a.counters().tlp_fires, 0);
+        }
+    }
 }

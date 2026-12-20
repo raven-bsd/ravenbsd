@@ -11,6 +11,47 @@ mod common;
 
 use common::{handshake, pair, pump_ms};
 use raven_abi::errno::Errno;
+use raven_tcpip::{Instant, TcpState};
+
+#[test]
+fn fin_after_blocked_tail_survives_lost_ack() {
+    let (link, mut a, mut b) = pair();
+    let (client, server) = handshake(&mut a, &mut b);
+    assert_eq!(a.send(client, b"head"), Ok(4));
+    assert_eq!(a.send(client, b"tail"), Ok(4));
+    a.shutdown_write(client).unwrap();
+    let (_, start, nxt) = a.test_tcp_window(client).unwrap();
+    assert_eq!(nxt, start.wrapping_add(4), "Nagle must hold the tail");
+    let mut bytes = [0; 8];
+    for (offset, t) in [(0, 250), (4, 350)] {
+        b.poll(Instant::from_millis(t));
+        assert_eq!(b.recv(server, &mut bytes[offset..]), Ok(4));
+        assert_eq!(b.recv(server, &mut [0]), Err(Errno::EAGAIN));
+        a.poll(Instant::from_millis(t + 50));
+    }
+    assert_eq!(&bytes, b"headtail");
+    assert_eq!(a.tcp_state(client), Ok(TcpState::FinWait1));
+    let fin = start.wrapping_add(8);
+    assert_eq!(a.test_tcp_window(client).unwrap().2, fin.wrapping_add(1));
+    let rto = a.test_tcp_rto_deadline(client).expect("FIN requires RTO");
+    let config = link.config();
+    link.set_config(raven_tcpip_sim::LinkConfig {
+        loss_percent: 100.0,
+        ..config
+    });
+    b.poll(Instant::from_millis(450));
+    assert_eq!(b.recv(server, &mut [0]), Ok(0));
+    link.set_config(config);
+    a.poll(rto);
+    assert_eq!(a.test_tcp_last_retransmit(client), Some(fin));
+    pump_ms(&mut a, &mut b, rto.as_millis() + 50, rto.as_millis() + 150);
+    assert_eq!(a.tcp_state(client), Ok(TcpState::FinWait2));
+    assert_eq!(a.test_tcp_rto_deadline(client), None);
+    b.shutdown_write(server).unwrap();
+    pump_ms(&mut a, &mut b, rto.as_millis() + 200, rto.as_millis() + 300);
+    assert_eq!(a.recv(client, &mut [0]), Ok(0));
+    assert_eq!(b.tcp_state(server), Ok(TcpState::Closed));
+}
 
 #[test]
 fn peer_shutdown_write_delivers_final_bytes_then_eof_in_order() {

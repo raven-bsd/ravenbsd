@@ -110,6 +110,10 @@ fn a_retransmission_below_the_high_water_is_sent() {
     );
     assert_eq!(plan.len, 400, "the unsent tail");
     assert!(plan.send, "snd_nxt < snd_max opens the gate");
+    assert!(
+        !plan.can_probe(&connection),
+        "retransmit cannot validate a new size"
+    );
 }
 
 #[test]

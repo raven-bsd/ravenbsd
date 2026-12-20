@@ -104,6 +104,36 @@ fn new_netd_with_nic() -> Netd<Loopback> {
 }
 
 #[test]
+fn earliest_live_deadline_wins() {
+    let mut netd = new_netd();
+    assert_eq!(netd.next_poll_delay_ms(0), None);
+    // Use independent DHCP clocks to put either interface ahead by 7 ms.
+    netd.core.enable_dhcp();
+    netd.attach_nic(
+        Loopback::new(NIC_MAC),
+        NicConfig::platform(NIC_MAC, 1500),
+        0,
+    );
+    netd.set_nic_notifications(true);
+    assert_eq!(netd.next_poll_delay_ms(0), Some(0));
+    netd.core.poll(0);
+    let nic = netd.nic.as_mut().unwrap();
+    nic.poll(7);
+    let left = netd.core.next_poll_delay_ms(0).unwrap() as i64;
+    let right = nic.next_poll_delay_ms(0).unwrap() as i64;
+    assert!(left < right);
+    assert_eq!(netd.next_poll_delay_ms(7), Some(250));
+    netd.set_nic_notifications(false);
+    assert_eq!(netd.next_poll_delay_ms(left - 20), Some(10));
+    assert_eq!(netd.next_poll_delay_ms(left - 2), Some(2));
+    netd.set_nic_notifications(true);
+    assert_eq!(netd.next_poll_delay_ms(left - 2), Some(2));
+    netd.core.poll(left);
+    assert_eq!(netd.next_poll_delay_ms(right - 2), Some(2));
+    assert_eq!(netd.next_poll_delay_ms(right), Some(0));
+}
+
+#[test]
 fn notified_nic_waits_for_events_but_keeps_protocol_deadlines() {
     let mut netd = new_netd_with_nic();
     netd.poll(0);
