@@ -7,7 +7,8 @@ profile = "base"
 timeout_secs = 240
 pre = ["sh tests/fixtures/b47a-ipc/build.sh"]
 initfs = "build/fixtures/b47a-ipc/initfs.img"
-boot_cmdline = "console=ttyAMA0 test-exit=1 s32-capturecheck"
+boot_cmdline = "console=ttyAMA0 test-exit=1 s32-capturecheck log_destination=console"
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]

@@ -710,7 +710,7 @@ pub fn creation_context(frame: &SyscallFrame) -> Result<usize, Errno> {
     {
         return Err(Errno::EINVAL);
     }
-    let stamp = *request.stamp.lock();
+    let stamp = request.stamp;
     let context = raven_abi::types::creation::Context {
         version: raven_abi::types::creation::VERSION,
         size: raven_abi::types::creation::SIZE as u32,
@@ -786,7 +786,7 @@ pub fn delegate(frame: &SyscallFrame) -> Result<usize, Errno> {
     {
         return Err(Errno::EINVAL);
     }
-    let stamp = *request.stamp.lock();
+    let stamp = request.stamp;
     router::set_delegation(stamp)?;
     Ok(0)
 }

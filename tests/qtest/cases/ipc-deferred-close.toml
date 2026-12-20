@@ -17,7 +17,7 @@ profile = "base"
 timeout_secs = 300
 pre = ["sh tests/fixtures/ipc-deferred-close/build.sh"]
 initfs = "build/fixtures/ipc-deferred-close/ipc-deferred-close.img"
-boot_cmdline = "console=ttyS0 test-exit=1 s918-closecheck s933-closecheck"
+boot_cmdline = "console=ttyS0 test-exit=1 s918-closecheck s933-closecheck log_destination=console"
 qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 

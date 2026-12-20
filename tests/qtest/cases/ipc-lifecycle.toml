@@ -10,7 +10,9 @@ profile = "base"
 timeout_secs = 180
 pre = ["sh tests/fixtures/s33-ipc/build.sh"]
 initfs = "build/fixtures/s33-ipc/initfs.img"
-boot_cmdline = "console=ttyS0 test-exit=1 s33-ipccheck"
+boot_cmdline = "console=ttyS0 test-exit=1 s33-ipccheck log_destination=console"
+# Child spawn requires a qualified AT_RANDOM source.
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]

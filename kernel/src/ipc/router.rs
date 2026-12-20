@@ -234,7 +234,7 @@ pub fn open(
     let result = submit(&request).and_then(|_| wait(caller, &request));
     match result {
         Ok((0, _)) => {
-            let response = *request.response.lock();
+            let response = request.response()?;
             if response.flags & REPLY_HANDLE != 0 && response.attach_count == 1 {
                 let attached = response.attach[0].handle;
                 let attached = Handle(attached);
@@ -333,7 +333,7 @@ pub fn open_bytes(
     let result = submit(&request).and_then(|_| wait(caller, &request));
     match result {
         Ok((0, _)) => {
-            let response = *request.response.lock();
+            let response = request.response()?;
             if response.flags & REPLY_HANDLE != 0 && response.attach_count == 1 {
                 let attached = Handle(response.attach[0].handle);
                 file.server_refs.store(0, Ordering::Release);
@@ -531,7 +531,7 @@ pub fn seek(
     if status != 0 {
         return Err(status_errno(status));
     }
-    Ok(request.response.lock().offset)
+    Ok(request.response()?.offset)
 }
 
 /// Close a scheme file (the local handle is always closed; the server sees the CLOSE only when
@@ -669,7 +669,7 @@ pub fn fstat_kernel(caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<[u8
     if status != 0 {
         return Err(status_errno(status));
     }
-    let response = *request.response.lock();
+    let response = request.response()?;
     let bytes = response.data_bytes();
     let source = bytes.get(..64).ok_or(Errno::EPROTO)?;
     let mut stat = [0u8; 64];
@@ -753,7 +753,7 @@ pub fn fsnode(
     response_address: u64,
     response_len: u64,
 ) -> Result<usize, Errno> {
-    let stamp = *parent.stamp.lock();
+    let stamp = parent.stamp;
     typed_call(
         caller,
         file,
@@ -782,7 +782,7 @@ pub fn forward_call(
     response_address: u64,
     response_len: u64,
 ) -> Result<usize, Errno> {
-    let stamp = *parent.stamp.lock();
+    let stamp = parent.stamp;
     typed_call(
         caller,
         file,
@@ -1145,15 +1145,8 @@ pub fn send(
     if packet.request_id != request.id || packet.opcode != request.opcode.as_u16() {
         return Err(Errno::EPROTO);
     }
-    let bounds = {
-        let request_packet = request.packet.lock();
-        protocol::reply_result(
-            request.opcode,
-            request_packet.buffer_len,
-            request_packet.response_len,
-            &packet,
-        )
-    };
+    let (input, output) = request.capacities();
+    let bounds = protocol::reply_result(request.opcode, input, output, &packet);
     let result = match bounds {
         Ok(result) => result,
         Err(_) => {
@@ -1188,7 +1181,7 @@ pub fn send(
     let status = packet.status;
     // The reply is part of the same trace as its request: carry the request's trace id back so
     // the id survives the full call/reply cycle.
-    packet.trace_id = request.packet.lock().trace_id;
+    packet.trace_id = request.info.trace_id;
     request.complete_at(
         status,
         result,
@@ -1228,6 +1221,11 @@ fn install_attachments(
     packet: &mut SchemePacket,
 ) -> Result<[Option<Handle>; 4], Errno> {
     let count = usize::try_from(packet.attach_count).map_err(|_| Errno::EPROTO)?;
+    // A data-only reply has no handles to install or lineage nodes to
+    // publish. Do not contend with the client's descriptor operations.
+    if count == 0 {
+        return Ok([None; 4]);
+    }
     let mut source = [None, None, None, None];
     let mut index = 0usize;
     while index < count {
@@ -1333,7 +1331,7 @@ fn write_reply_buffer(request: &Arc<PendingRequest>, packet: &SchemePacket) -> R
     }
 
     let (capture_address, mut data_len, capacity, copy_data) = {
-        let request_packet = request.packet.lock();
+        let request_packet = &request.info;
         let buffers = request.buffers.lock();
         match request.opcode {
             Opcode::Read => (
@@ -1442,22 +1440,21 @@ fn deliver(
     let trace = super::trace_k147() && K147_DELIVER.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     caller.last_recv_id.store(request.id, Ordering::Relaxed);
-    let packet = request.deliverable_packet();
+    let mut bytes = [0u8; PACKET_SIZE];
+    if let Err(error) = request.encode_request(&mut bytes) {
+        request.fail(error);
+        return Err(error);
+    }
     // Adopt the caller's trace id for the duration of this call: a nested call the server makes
     // while serving it inherits the caller's trace. Cleared when SEND finishes.
     if let Some(thread) = sched::current_thread() {
         // The V1 hint is not an application TRACE_SET identity.
         thread
             .trace_id
-            .store(request.packet.lock().trace_id, Ordering::Release);
+            .store(request.info.trace_id, Ordering::Release);
         // L6: the receiving server thread runs with the blocked client's priority until the
         // reply (or cancellation/death) removes this call edge.
         request.begin_donation(&thread);
-    }
-    let mut bytes = [0u8; PACKET_SIZE];
-    if protocol::encode(&packet, &mut bytes).is_err() {
-        request.fail(Errno::EPROTO);
-        return Err(Errno::EPROTO);
     }
     let destination = match UserSlice::new(packet_address, PACKET_SIZE as u64) {
         Ok(destination) => destination,
@@ -1570,7 +1567,7 @@ fn ensure_server(server: &Arc<Process>) -> Result<(), Errno> {
 }
 
 fn send_cancel(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(), Errno> {
-    let original = *request.packet.lock();
+    let original = &request.info;
     let mut packet = SchemePacket::request(Opcode::Cancel, next_request_id(), original.file_id);
     packet.offset = request.id;
     packet.trace_id = original.trace_id;

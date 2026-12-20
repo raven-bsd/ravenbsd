@@ -186,7 +186,7 @@ fn deliver(
     submit(caller, &server, &pending)?;
     wait(caller, &pending)?;
 
-    let response = *pending.response.lock();
+    let response = pending.response()?;
     if response.opcode != Opcode::Call.as_u16() || response.status != 0 {
         // A dead handler completes the request with no response and `EIO`;
         // a live handler error status becomes the Linux syscall's `-errno`.

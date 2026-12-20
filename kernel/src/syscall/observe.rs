@@ -221,13 +221,13 @@ fn account_net(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EPERM);
     }
     let (rx, tx) = (frame.rdx, frame.r10);
-    let packet = request.packet.lock();
+    let (buffer_len, response_len) = request.capacities();
     let valid = match request.opcode {
-        Opcode::Read => rx != 0 && tx == 0 && rx <= packet.buffer_len,
-        Opcode::Write => rx == 0 && tx != 0 && tx <= packet.buffer_len,
+        Opcode::Read => rx != 0 && tx == 0 && rx <= buffer_len,
+        Opcode::Write => rx == 0 && tx != 0 && tx <= buffer_len,
         Opcode::Call => match (rx, tx) {
-            (0, tx) => tx != 0 && tx <= packet.buffer_len,
-            (rx, 0) => rx != 0 && rx <= packet.response_len,
+            (0, tx) => tx != 0 && tx <= buffer_len,
+            (rx, 0) => rx != 0 && rx <= response_len,
             _ => false,
         },
         _ => false,
@@ -235,7 +235,6 @@ fn account_net(frame: &SyscallFrame) -> Result<usize, Errno> {
     if !valid {
         return Err(Errno::EINVAL);
     }
-    drop(packet);
     request.stage_net_payload([rx, tx])?;
     Ok(0)
 }

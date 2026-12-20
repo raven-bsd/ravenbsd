@@ -6,7 +6,7 @@
 //! A process registers a scheme name with [`registry::register`]. Clients look the name up in
 //! their namespace, get a [`SchemeFile`] handle and submit request packets to the owning process.
 //! The owner receives packets through `RECV`, replies through `SEND`, and the client's request
-//! buffer is mapped into the owner's address space for the lifetime of the request (zero copy).
+//! buffer is captured in isolated frames mapped into the owner's address space.
 //!
 //! Server death is handled in [`on_process_exit`], called by `process::notify_exit` before the
 //! address space is released. Pending requests are completed with `EIO`, registry entries are
@@ -217,6 +217,23 @@ pub struct RequestBinding {
     pub final_ofd: Option<Arc<SchemeFile>>,
 }
 
+/// These fields remain authoritative after the server replaces the wire packet.
+/// Cancellation, accounting and bounds checks must never consult reply fields.
+struct RequestInfo {
+    file_id: u64,
+    trace_id: u64,
+    buffer_len: u64,
+    response_len: u64,
+}
+
+/// One packet slot, protected by the same lock as completion. Until `done`
+/// it contains the request. Afterwards it holds only an accepted reply, or
+/// `None` on transport failure (an important distinction for Linux traps).
+struct Exchange {
+    packet: Option<SchemePacket>,
+    payload: Option<[u64; 2]>,
+}
+
 /// One in-flight request.
 pub struct PendingRequest {
     /// Immutable kernel-only request correlation; not derived from user `TRACE_SET`.
@@ -231,19 +248,16 @@ pub struct PendingRequest {
     pub file: Option<Arc<SchemeFile>>,
     /// Operation.
     pub opcode: Opcode,
-    /// Request packet template.
-    pub packet: Mutex<SchemePacket>,
+    info: RequestInfo,
     /// Authenticated caller context stamped onto the packet at delivery.
-    pub stamp: Mutex<CreationStamp>,
+    pub stamp: CreationStamp,
     /// Captured buffers, released when the request completes.
     pub buffers: Mutex<RequestBuffers>,
-    /// Server's response packet.
-    pub response: Mutex<SchemePacket>,
     /// Set when the request completed or was cancelled.
     pub done: AtomicBool,
     /// Serializes completion so two contenders (a reply and a cancellation/death) produce one
     /// terminal status, one copy-back and one capture release.
-    completion: Mutex<Option<[u64; 2]>>,
+    completion: Mutex<Exchange>,
     /// Set when the client exited while the request was in flight.
     pub cancelled: AtomicBool,
     /// Provider authority recorded by `BIND_OFD` for a nested `FORWARD`.
@@ -266,6 +280,9 @@ pub struct PendingRequest {
     /// Client waiters.
     pub waiters: WaitQueue,
 }
+
+// A queued request including Arc's two counters must fit the 2 KiB slab class.
+const _: () = assert!(size_of::<PendingRequest>() + 2 * size_of::<usize>() <= 2048);
 
 impl PendingRequest {
     /// Create a request. `packet` already carries the request fields; capture addresses are
@@ -328,6 +345,32 @@ impl PendingRequest {
                     mode: packet.mode,
                 }
             });
+        let info = RequestInfo {
+            file_id: packet.file_id,
+            trace_id: packet.trace_id,
+            buffer_len: packet.buffer_len,
+            response_len: packet.response_len,
+        };
+        // All delivery fields are known before publication. Captures retain
+        // their addresses until the request is retired.
+        let mut packet = packet;
+        if packet.trace_id == 0 && dtrace.generation != 0 {
+            packet.trace_id = dtrace.record.root;
+        }
+        if let Some(buffer) = buffers.buffer.as_ref() {
+            packet.buffer_addr = buffer.address();
+        }
+        if let Some(response) = buffers.response.as_ref() {
+            packet.response_addr = response.address();
+        }
+        packet.uid = stamp.uid;
+        packet.euid = stamp.euid;
+        packet.gid = stamp.gid;
+        packet.egid = stamp.egid;
+        packet.group_count = stamp.group_count;
+        packet.groups = stamp.groups;
+        packet.mode = stamp.mode;
+        packet.umask = stamp.umask;
         Arc::new(Self {
             dtrace,
             id: packet.request_id,
@@ -335,12 +378,14 @@ impl PendingRequest {
             server,
             file,
             opcode,
-            packet: Mutex::new(packet),
-            stamp: Mutex::new(stamp),
+            info,
+            stamp,
             buffers: Mutex::new(buffers),
-            response: Mutex::new(SchemePacket::default()),
             done: AtomicBool::new(false),
-            completion: Mutex::new(None),
+            completion: Mutex::new(Exchange {
+                packet: Some(packet),
+                payload: None,
+            }),
             cancelled: AtomicBool::new(false),
             binding: Mutex::new(None),
             fsnode_attach: Mutex::new(None),
@@ -353,29 +398,27 @@ impl PendingRequest {
         })
     }
 
-    /// Fill the capture addresses and caller credentials into the packet returned by `RECV`.
-    pub fn deliverable_packet(&self) -> SchemePacket {
-        let mut packet = *self.packet.lock();
-        if packet.trace_id == 0 && self.dtrace.generation != 0 {
-            packet.trace_id = self.dtrace.record.root;
+    /// Encode directly from the request slot, before touching user memory.
+    fn encode_request(&self, out: &mut [u8]) -> Result<(), Errno> {
+        let exchange = self.completion.lock();
+        if self.done.load(Ordering::Acquire) {
+            return Err(Errno::EIO);
         }
-        let buffers = self.buffers.lock();
-        if let Some(buffer) = buffers.buffer.as_ref() {
-            packet.buffer_addr = buffer.address();
+        protocol::encode(exchange.packet.as_ref().ok_or(Errno::EIO)?, out)
+            .map_err(|_| Errno::EPROTO)
+    }
+
+    /// Return the original input and output limits, even during a racing SEND.
+    pub fn capacities(&self) -> (u64, u64) {
+        (self.info.buffer_len, self.info.response_len)
+    }
+
+    /// Only read a published reply. A failed request never echoes its input.
+    pub fn response(&self) -> Result<SchemePacket, Errno> {
+        if !self.done.load(Ordering::Acquire) {
+            return Err(Errno::EIO);
         }
-        if let Some(response) = buffers.response.as_ref() {
-            packet.response_addr = response.address();
-        }
-        let stamp = *self.stamp.lock();
-        packet.uid = stamp.uid;
-        packet.euid = stamp.euid;
-        packet.gid = stamp.gid;
-        packet.egid = stamp.egid;
-        packet.group_count = stamp.group_count;
-        packet.groups = stamp.groups;
-        packet.mode = stamp.mode;
-        packet.umask = stamp.umask;
-        packet
+        self.completion.lock().packet.ok_or(Errno::EIO)
     }
 
     /// Complete the request, release captures and wake the client.
@@ -394,10 +437,10 @@ impl PendingRequest {
         if self.done.load(Ordering::Acquire) || self.cancelled.load(Ordering::Acquire) {
             return Err(Errno::ESRCH);
         }
-        if pending.is_some() {
+        if pending.payload.is_some() {
             return Err(Errno::EALREADY);
         }
-        *pending = Some(payload);
+        pending.payload = Some(payload);
         Ok(())
     }
 
@@ -410,26 +453,26 @@ impl PendingRequest {
         sender: u32,
     ) {
         {
-            let mut payload = self.completion.lock();
+            let mut exchange = self.completion.lock();
             if self.done.load(Ordering::Acquire) {
                 return;
             }
             self.status.store(status, Ordering::Release);
             self.result_len.store(result_len, Ordering::Release);
-            if let Some(response) = response {
-                *self.response.lock() = response;
-            }
+            exchange.packet = response;
+            let mut buffers = self.buffers.lock();
             if self.cancelled.load(Ordering::Acquire) {
                 // The client is gone. Keep the copy-backed frames mapped until the server retires
                 // the request; a server still touching the buffer must see live kernel-owned
                 // memory.
-                self.buffers.lock().cancel_copy_back();
+                buffers.cancel_copy_back();
             } else {
-                self.buffers.lock().copy_back(status, result_len);
-                self.buffers.lock().release();
+                buffers.copy_back(status, result_len);
+                buffers.release();
             }
+            drop(buffers);
             let cancelled = self.cancelled.load(Ordering::Acquire);
-            if let Some(reported) = payload.take()
+            if let Some(reported) = exchange.payload.take()
                 && !cancelled
                 && response.is_some()
                 && let Some([rx, tx]) =
