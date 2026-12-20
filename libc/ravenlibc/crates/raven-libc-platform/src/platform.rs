@@ -967,6 +967,19 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `openat`: resolve, encode the wire path, call the backend, install an fd.
     pub fn openat(&self, dirfd: i32, path: &[u8], flags: u32, mode: u32) -> Result<i32, Errno> {
+        self.openat_with_stat(dirfd, path, flags, mode, None)
+    }
+
+    /// Return the type probe to an immediately enclosing stat operation. Never
+    /// cache metadata on the descriptor: subsequent fstats must see changes.
+    fn openat_with_stat(
+        &self,
+        dirfd: i32,
+        path: &[u8],
+        flags: u32,
+        mode: u32,
+        probe: Option<&mut Option<Result<Stat, Errno>>>,
+    ) -> Result<i32, Errno> {
         if path.starts_with(b"/")
             && let Some(special) = special_fd(path)
         {
@@ -1028,14 +1041,26 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         } else {
             OfdKind::File
         };
-        // A FIFO is a pipe end, not a regular file: the blocking read/write emulation below is
-        // keyed on `OfdKind::Pipe` (the kernel pipe end itself stays non-blocking). The path
-        // stat is the one-call `Lstat` on the root; it does not recurse through `openat`.
-        if kind == OfdKind::File
-            && let Ok(stat) = self.root_stat(&resolved.abs)
-            && u32::from(stat.st_mode) & S_IFMT == S_IFIFO
-        {
-            kind = OfdKind::Pipe;
+        // Prefer the actual opened object, even if its name was replaced. Native
+        // pipe ends are not scheme files (FSTAT returns EBADF); keep the old
+        // path probe for those and providers without a usable type.
+        if kind == OfdKind::File {
+            let result = self.handle_stat(handle);
+            let file_type = match &result {
+                Ok(stat) if stat.mode & S_IFMT != 0 => stat.mode & S_IFMT,
+                _ => self
+                    .root_stat(&resolved.abs)
+                    .map_or(0, |stat| u32::from(stat.st_mode) & S_IFMT),
+            };
+            if file_type == S_IFIFO {
+                kind = OfdKind::Pipe;
+            }
+            if let Some(probe) = probe {
+                *probe =
+                    Some(result.and_then(|wire| {
+                        crate::stat::from_wire(&wire, StatSource::from_kind(kind))
+                    }));
+            }
         }
         let path_box: Box<[u8]> = resolved.abs.clone().into_boxed_slice();
         let fd = match self.install(handle, kind, spec.status, Some(path_box), spec.cloexec) {
@@ -1513,10 +1538,14 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// Raw `FSTAT` record followed by the libc conversion.
     pub fn fstat(&self, fd: i32) -> Result<Stat, Errno> {
         let reference = self.get(fd)?;
-        let mut record = [0u8; raven_proto_fs::STAT_LEN];
-        self.backend.fstat(reference.handle(), &mut record)?;
-        let wire = WireStat::decode(&record).map_err(|error| error.errno())?;
+        let wire = self.handle_stat(reference.handle())?;
         crate::stat::from_wire(&wire, StatSource::from_kind(reference.kind()))
+    }
+
+    fn handle_stat(&self, handle: Handle) -> Result<WireStat, Errno> {
+        let mut record = [0u8; raven_proto_fs::STAT_LEN];
+        self.backend.fstat(handle, &mut record)?;
+        WireStat::decode(&record).map_err(|error| error.errno())
     }
 
     /// `stat`: interim `open + FSTAT + close` (3.14 sequence 7); one `OP_STAT` after PG-31.
@@ -1579,8 +1608,9 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if flags & fcntl::AT_SYMLINK_NOFOLLOW != 0 {
             open_flags |= fcntl::O_NOFOLLOW as u32;
         }
-        let fd = self.openat(dirfd, path, open_flags, 0)?;
-        let result = self.fstat(fd);
+        let mut probe = None;
+        let fd = self.openat_with_stat(dirfd, path, open_flags, 0, Some(&mut probe))?;
+        let result = probe.unwrap_or_else(|| self.fstat(fd));
         let _ = self.close(fd);
         result
     }

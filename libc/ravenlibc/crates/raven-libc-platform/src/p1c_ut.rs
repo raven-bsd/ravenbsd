@@ -236,6 +236,47 @@ fn a_blocking_socket_read_waits_and_retries_after_eagain() {
 }
 
 #[test]
+fn regular_open_and_access_do_not_walk_the_path_again_for_fifo_type() {
+    const OPEN: u64 = 0x4F50_454E;
+    const FSTAT: u64 = 0x4653_5441;
+    const CLOSE: u64 = 0x434C_4F53;
+    let platform = platform();
+    let fd = platform.open(b"/a", 0, 0).unwrap();
+    assert_eq!(platform.get(fd).unwrap().kind(), OfdKind::File);
+    platform.close(fd).unwrap();
+    platform.access(b"/a", fcntl::R_OK).unwrap();
+    assert_eq!(
+        platform.backend().trace(),
+        [OPEN, FSTAT, CLOSE, OPEN, FSTAT, CLOSE]
+    );
+    assert_eq!(platform.backend().open_handles(), 0);
+}
+
+#[test]
+fn pipe_without_scheme_fstat_still_uses_handle_close() {
+    let platform = platform();
+    let backend = platform.backend();
+    backend.node(b"/fifo", b"", S_IFIFO | 0o600, OfdKind::Pipe);
+    backend.fail_next(crate::backend::Fault::Fstat, Errno::EBADF);
+    let fd = platform.open(b"/fifo", 0, 0).unwrap();
+    assert_eq!(platform.get(fd).unwrap().kind(), OfdKind::Pipe);
+    platform.close(fd).unwrap();
+    assert_eq!(backend.handle_close_calls(), 1);
+}
+
+#[test]
+fn stat_preserves_fstat_error_and_releases_the_file() {
+    let platform = platform();
+    platform.root_stat(b"/").unwrap();
+    let before = platform.backend().open_handles();
+    platform
+        .backend()
+        .fail_next(crate::backend::Fault::Fstat, Errno::EIO);
+    assert_eq!(platform.stat(b"/a"), Err(Errno::EIO));
+    assert_eq!(platform.backend().open_handles(), before);
+}
+
+#[test]
 fn fifo_open_is_classified_as_pipe() {
     let fake = FakeSys::new();
     fake.dir(b"/");
@@ -303,9 +344,6 @@ fn a_nonblocking_socket_read_returns_eagain() {
 #[test]
 fn closing_an_fd_releases_its_doorbell_with_handle_close() {
     let platform = platform();
-    // The FIFO kind check initialises the cached `file:/` root handle; count it before the
-    // data and doorbell handles so this test still measures only those two.
-    let _ = platform.root_stat(b"/");
     let base = platform.backend().open_handles();
     let fd = platform.open(b"/a", 0, 0).expect("open");
     let doorbell = platform
