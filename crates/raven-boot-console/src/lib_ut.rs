@@ -42,6 +42,23 @@ fn ascii_is_explicit_and_never_uses_cp437() {
 }
 
 #[test]
+fn serial_preserves_records_and_sanitizes_without_inserting_prefixes() {
+    let mut out = String::new();
+    let body = std::format!("genet0: {}\r\x1b\npaging: long record\n", "a".repeat(220));
+    let mut console = Console::serial();
+    console.diagnostic(&mut out, 1234, body.as_bytes()).unwrap();
+    let text = plain(&out);
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.contains(&"a".repeat(220)));
+    assert!(!text.contains('\r'));
+    assert!(!text.contains('\x1b'));
+    console.finish(&mut out).unwrap();
+    let finished = out.clone();
+    console.diagnostic(&mut out, 1235, b"late").unwrap();
+    assert_eq!(finished, out);
+}
+
+#[test]
 fn diagnostic_rows_have_elapsed_component_and_message() {
     let mut out = String::new();
     Console::new()

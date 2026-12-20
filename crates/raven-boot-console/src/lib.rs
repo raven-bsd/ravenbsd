@@ -19,6 +19,7 @@ const PREFIX_COLUMNS: usize = 28;
 pub struct Console {
     booting: bool,
     columns: usize,
+    wrap: bool,
     /// Keep diagnostic output on the console after handoff.
     pub debug: bool,
     /// Use ASCII rules for terminals without UTF-8 support.
@@ -37,6 +38,15 @@ impl Console {
         Self::with_columns(DEFAULT_COLUMNS)
     }
 
+    /// A serial stream has no known text geometry. Preserve record boundaries
+    /// for log readers and let the attached terminal handle visual wrapping.
+    pub const fn serial() -> Self {
+        Self {
+            wrap: false,
+            ..Self::new()
+        }
+    }
+
     /// Use the sink's usable text columns, excluding margins and font scaling.
     ///
     /// Unknown widths, or widths that cannot fit the prefix plus one message character,
@@ -45,6 +55,7 @@ impl Console {
     pub const fn with_columns(columns: usize) -> Self {
         Self {
             booting: true,
+            wrap: true,
             columns: if columns > PREFIX_COLUMNS {
                 columns
             } else {
@@ -85,7 +96,12 @@ impl Console {
             let color = status_color(message);
             // Sanitized bytes are exactly one terminal column each. The retained log is never
             // sanitized or truncated; only its boot presentation is bounded.
-            let mut chunks = message.chunks(self.columns - PREFIX_COLUMNS).peekable();
+            let width = if self.wrap {
+                self.columns - PREFIX_COLUMNS
+            } else {
+                message.len().max(1)
+            };
+            let mut chunks = message.chunks(width).peekable();
             loop {
                 let part = chunks.next().unwrap_or_default();
                 let cs = ms.min(999_990) / 10;

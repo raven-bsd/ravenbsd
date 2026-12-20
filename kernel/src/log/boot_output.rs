@@ -221,11 +221,12 @@ fn uart_worker() {
 
 fn worker(sink: Sink, early: bool) {
     let config = CONFIG.load(Ordering::Acquire);
-    let columns = match sink {
-        Sink::Display => fb::columns().map_or(DEFAULT_COLUMNS, |columns| columns as usize),
-        Sink::Uart => DEFAULT_COLUMNS,
+    let mut console = match sink {
+        Sink::Display => {
+            Console::with_columns(fb::columns().map_or(DEFAULT_COLUMNS, |columns| columns as usize))
+        }
+        Sink::Uart => Console::serial(),
     };
-    let mut console = Console::with_columns(columns);
     console.debug = config & 1 != 0;
     console.ascii = config & 2 != 0;
     let mut body = [0; MAX_RAW];
