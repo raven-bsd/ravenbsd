@@ -11,8 +11,8 @@ pub fn authorize(operation: u64, pid: u64, euid: u32) -> Result<(), Errno> {
         0 => Ok(()),
         1 if pid == 1 => Ok(()),
         1 => Err(Errno::EPERM),
-        2 if euid == 0 => Ok(()),
-        2 => Err(Errno::EACCES),
+        2 | 3 if euid == 0 => Ok(()),
+        2 | 3 => Err(Errno::EACCES),
         _ => Err(Errno::EINVAL),
     }
 }

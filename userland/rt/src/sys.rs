@@ -532,6 +532,13 @@ pub fn log_finish_boot() -> Result<(), Errno> {
     checked(unsafe { syscall1(raven_abi::syscall::SYSTEM_LOG, 1) }).map(|_| ())
 }
 
+/// Wait for a change to the native ring since the previous generation.
+/// Pass zero initially. Requires effective uid 0.
+pub fn log_wait(previous: usize) -> Result<usize, Errno> {
+    // SAFETY: SYSTEM_LOG op 3 has no pointer arguments.
+    checked(unsafe { syscall2(raven_abi::syscall::SYSTEM_LOG, 3, previous) })
+}
+
 /// Read retained system records for logd; requires effective uid 0.
 pub fn log_read(
     cursor: u64,

@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-3-Clause
 .\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-.Dd December 16, 2026
+.Dd December 20, 2026
 .Dt SYSLOGD 8
 .Os RavenBSD
 .Sh NAME
@@ -17,6 +17,14 @@ and appends them to
 .Pa /var/log/messages .
 Authentication and authpriv facility records are routed to
 .Pa /var/log/auth.log .
+.Pp
+After draining the log,
+.Nm
+waits for the native log generation to change.
+Kernel diagnostics and writes to
+.Dq log:
+both advance the generation.
+On older kernels without this operation the logger retries after 100 ms.
 .Pp
 Each file is bounded to 1 MiB and rotates to a single
 .Pa .1

@@ -173,6 +173,28 @@ mod tests {
     }
 
     #[test]
+    fn independent_cursors_survive_wrap_and_close() {
+        let mut ring = Ring::new();
+        let mut out = [0; 8];
+        ring.push(b"prefix");
+        let slow = ring.read(0, &mut out).1;
+        ring.push(&vec![b'x'; RING_SIZE]);
+        let mut fast = ring.total();
+        ring.push(b"first");
+        assert_eq!(ring.oldest() - slow, 5);
+        assert_eq!(ring.read(slow, &mut out), (8, ring.oldest() + 8));
+        assert_eq!(&out, b"xxxxxxxx");
+        // The slow reader closes; only the fast cursor advances.
+        let (n, next) = ring.read(fast, &mut out);
+        assert_eq!(&out[..n], b"first");
+        fast = next;
+        ring.push(b"second");
+        let (n, next) = ring.read(fast, &mut out);
+        assert_eq!(&out[..n], b"second");
+        assert_eq!(ring.read(next, &mut out), (0, next));
+    }
+
+    #[test]
     fn old_cursor_is_clamped_to_oldest() {
         let mut ring = Ring::new();
         let data = vec![b'a'; RING_SIZE + 10];

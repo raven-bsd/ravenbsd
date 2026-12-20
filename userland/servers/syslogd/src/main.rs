@@ -101,10 +101,21 @@ mod program {
         };
         let mut pending: Vec<u8> = Vec::new();
         let mut buffer = [0u8; 4096];
+        let mut generation = 0;
         loop {
             match input.read(&mut buffer) {
-                Ok(0) => {
-                    let _ = raven_rt::nanosleep(100_000_000);
+                Ok(0) | Err(Errno::EAGAIN) => {
+                    // Both kernel diagnostics and log: writes enter the
+                    // native ring. Keep the generation from *before* this
+                    // drain so an append racing EOF cannot be missed.
+                    match raven_rt::sys::log_wait(generation) {
+                        Ok(next) => generation = next,
+                        Err(Errno::EINTR) => {}
+                        Err(_) => {
+                            // Compatibility with kernels predating op 3.
+                            let _ = raven_rt::nanosleep(100_000_000);
+                        }
+                    }
                 }
                 Ok(count) => {
                     pending.extend_from_slice(buffer.get(..count).unwrap_or(&[]));
@@ -133,9 +144,6 @@ mod program {
                             }
                         }
                     }
-                }
-                Err(Errno::EAGAIN) => {
-                    let _ = raven_rt::nanosleep(100_000_000);
                 }
                 Err(Errno::EINTR) => {}
                 Err(error) => {

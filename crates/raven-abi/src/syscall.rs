@@ -309,6 +309,9 @@ pub const KLOG_READ: usize = 0x0E;
 /// Op 0 appends `arg1: *const u8`, `arg2: len` (at most klog `MAX_BODY`) and returns
 /// the bytes accepted; no console fallback. Op 1 ends boot presentation, PID 1 only.
 /// Op 2 reads the retained ring, effective uid 0 only, with the four `KLOG_READ` arguments.
+/// Op 3 waits for a retained log change since `arg1`, effective uid 0 only. Pass zero
+/// initially and the returned opaque generation on subsequent waits. Returns immediately
+/// when the generation differs. This does not consume any records.
 /// `KLOG_READ` retains its existing device-capability authorization.
 pub const SYSTEM_LOG: usize = 0x0F;
 

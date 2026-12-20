@@ -168,6 +168,7 @@ pub fn system_log(frame: &SyscallFrame) -> Result<usize, Errno> {
             r10: frame.r8,
             ..*frame
         }),
+        3 => crate::log::wait_change(frame.rsi as usize),
         _ => Err(Errno::EINVAL),
     }
 }

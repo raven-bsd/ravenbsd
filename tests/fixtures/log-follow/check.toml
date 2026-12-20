@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "check"
+exec = "/sbin/probe"
+args = ["check"]
+needs = ["syslogd"]
+readiness = "exit"
+ready_timeout_ms = 15000
+restart = "never"

@@ -2842,6 +2842,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-log-follow"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-proto-fs",
+ "raven-proto-svc",
+ "raven-rt",
+ "raven-scheme",
+ "raven-syslogd",
+]
+
+[[package]]
 name = "raven-logd"
 version = "0.1.0"
 dependencies = [

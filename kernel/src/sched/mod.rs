@@ -1156,6 +1156,9 @@ pub fn tick(timer_from_user: Option<bool>) {
     let cpu = this_cpu();
     let _guard = sync::critical();
     let now = time::now_ns();
+    if cpu == 0 {
+        crate::log::notify_followers();
+    }
     loop {
         let entry = {
             let mut slot = lock_cpu(cpu);

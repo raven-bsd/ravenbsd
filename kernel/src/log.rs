@@ -13,7 +13,7 @@ use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::ops::{Deref, DerefMut};
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use crate::arch::serial::Serial;
 use crate::cmdline::{CmdLine, LogLevel};
@@ -394,6 +394,9 @@ static TEST_WRITE: AtomicU8 = AtomicU8::new(TEST_WRITE_UNKNOWN);
 /// The fixed kernel log ring. It has a const initialiser, so it exists before the first
 /// `kprintln!` and retains early boot lines.
 pub(crate) static RING: IrqSpinLock<Ring<RING_SIZE>> = IrqSpinLock::new(Ring::new());
+static GENERATION: AtomicUsize = AtomicUsize::new(0);
+static NOTIFY: AtomicBool = AtomicBool::new(false);
+static FOLLOWERS: crate::sched::wait::WaitQueue = crate::sched::wait::WaitQueue::new();
 static PRESENTATION: IrqSpinLock<raven_boot_console::Console> =
     IrqSpinLock::new(raven_boot_console::Console::new());
 
@@ -521,6 +524,7 @@ fn _print_line_at(level: LogLevel, args: fmt::Arguments<'_>) {
     let _ = line.write_fmt(args);
     if line.overflow {
         RING.lock().note_dropped();
+        changed();
     } else {
         diagnostic_bytes(level, line.as_bytes());
     }
@@ -529,6 +533,52 @@ fn _print_line_at(level: LogLevel, args: fmt::Arguments<'_>) {
 fn record_bytes(level: LogLevel, flags: u8, body: &[u8]) {
     let now = crate::time::now_ns();
     RING.lock().write_at(now, level as u8, flags, body);
+    changed();
+}
+
+// Diagnostics can originate under scheduler locks. Publish after dropping
+// the ring lock and defer all scheduler work to the existing timer tick.
+fn changed() {
+    GENERATION.fetch_add(1, Ordering::Release);
+    NOTIFY.store(true, Ordering::Release);
+}
+
+/// Coalesce all appends since the last tick. No locks on a quiet ring.
+pub(crate) fn notify_followers() {
+    if NOTIFY.load(Ordering::Relaxed) && NOTIFY.swap(false, Ordering::Acquire) {
+        FOLLOWERS.wake(0, 0, FOLLOWERS.len());
+    }
+}
+
+/// Sleep until a writer advances the generation, including a change
+/// between the caller's EOF and registration. Never hold the ring lock.
+pub(crate) fn wait_change(previous: usize) -> Result<usize, raven_abi::errno::Errno> {
+    use crate::sched;
+    use raven_abi::errno::Errno;
+
+    // Keep the syscall result outside the negative errno range.
+    let generation = || GENERATION.load(Ordering::Acquire) & isize::MAX as usize;
+    loop {
+        let current = generation();
+        if current != previous {
+            return Ok(current);
+        }
+        let id = sched::current_thread().ok_or(Errno::ESRCH)?.id;
+        let token = sched::begin_block_interruptible()?;
+        let queued = FOLLOWERS.enqueue_if(0, 0, || Ok(generation() == previous));
+        let status = if let Ok(true) = queued {
+            let status = sched::block_current();
+            FOLLOWERS.remove(0, 0, id);
+            status
+        } else {
+            0
+        };
+        sched::end_block(token);
+        queued?;
+        if status != 0 {
+            return Err(Errno::EINTR);
+        }
+    }
 }
 
 fn record_panic(line: &LineBuffer) -> bool {
