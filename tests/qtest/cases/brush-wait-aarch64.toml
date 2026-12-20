@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "brush-wait-aarch64"
+arch = "aarch64"
+profile = "0.1.0-ufs"
+timeout_secs = 300
+pre = ["sh tests/fixtures/brush-wait/stage.sh"]
+image = "build/qtest/brush-wait/esp.img"
+boot_cmdline = "console=ttyAMA0 loglevel=info log_destination=console"
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/brush-wait/root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 120
+[[step]]
+send = "root\n"
+delay_ms = 100
+[[step]]
+wait = '(?i)^password: ?'
+timeout_secs = 30
+[[step]]
+send = "raven\n"
+delay_ms = 100
+[[step]]
+wait = '^raven# '
+timeout_secs = 60
+
+[[step]]
+send = "/bin/bw cost 0\n"
+[[step]]
+wait = 'brush-wait: prompt reclaimed'
+timeout_secs = 15
+[[step]]
+send = "/bin/bw cost 3; echo short:$?; /bin/bw cost 30; echo long:$?\n"
+[[step]]
+wait = '^long:[0-9]+$'
+timeout_secs = 85
+[[step]]
+wait = '^raven# '
+timeout_secs = 15
+[[step]]
+send = "/bin/bw; echo race:$?; /bin/bw 37; echo instant:$?; /bin/bw signal; echo signal:$?\n"
+[[step]]
+wait = '^signal:[0-9]+$'
+timeout_secs = 30
+[[step]]
+wait = '^raven# '
+timeout_secs = 15
+[[step]]
+send = "/bin/bw 14 | /bin/bw 23; echo pipeline:$? ${PIPESTATUS[@]}; /bin/brush -c 'exec /bin/bw 29'; echo exec:$?\n"
+[[step]]
+wait = '^exec:[0-9]+$'
+timeout_secs = 30
+[[step]]
+wait = '^raven# '
+timeout_secs = 15
+[[step]]
+send = "/bin/bw fast || /bin/bw confirm $? & /bin/bw slow; echo foreground:$?; wait; echo jobs:$?; /bin/bw reaped\n"
+[[step]]
+wait = '^jobs:[0-9]+$'
+timeout_secs = 25
+[[step]]
+wait = '^raven# '
+timeout_secs = 15
+[[step]]
+send = "/sbin/poweroff\n"
+
+[[expect]]
+regex = 'brush-wait: prompt reclaimed'
+[[expect]]
+regex = '^brush-wait: seconds=3 '
+[[expect]]
+regex = '^short:0$'
+[[expect]]
+regex = '^brush-wait: seconds=30 '
+[[expect]]
+regex = '^long:0$'
+[[expect]]
+regex = '^brush-wait: exit barriers, EINTR and single reap passed$'
+[[expect]]
+regex = '^race:0$'
+[[expect]]
+regex = '^instant:37$'
+[[expect]]
+regex = '^signal:137$'
+[[expect]]
+regex = '^pipeline:23 14 23$'
+[[expect]]
+regex = '^exec:29$'
+[[expect]]
+regex = '^brush-wait: background status 17$'
+[[expect]]
+regex = '^brush-wait: slow finished$'
+[[expect]]
+regex = '^foreground:19$'
+[[expect]]
+regex = '^jobs:0$'
+[[expect]]
+regex = '^brush-wait: both jobs reaped$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|command not found|bad ELF|brush-wait: FAIL'

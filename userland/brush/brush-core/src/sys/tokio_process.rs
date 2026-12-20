@@ -5,6 +5,7 @@
 
 use std::process::Stdio;
 
+#[cfg(not(target_os = "ravenbsd"))]
 use futures::FutureExt as _;
 
 use crate::{
@@ -26,9 +27,7 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // See `CreateOptions::kill_external_commands_on_drop` (false for ordinary shells).
     let kill_on_drop = command.kill_on_drop;
 
-    // RavenBSD has no AF_UNIX socketpair yet, so `tokio::process` cannot initialize its
-    // signal/reaper driver (PG-30). Use a std child and wait on the blocking pool instead; the
-    // runtime still has its time and IO drivers.
+    // Keep the RavenBSD std spawn path and its process-group setup.
     #[cfg(target_os = "ravenbsd")]
     {
         let mut child = compose_std_command(command)?.spawn()?;
@@ -51,23 +50,14 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
             )));
         }
         let _ = kill_on_drop;
+        // Defer reaping until the first poll: later pipeline stages still
+        // need to join the leader's group, even if it has already exited.
+        // std retries EINTR; WAIT6 checks readiness under the queue lock.
         let exited = async move {
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        let output = std::process::Output {
-                            status,
-                            stdout: Vec::new(),
-                            stderr: Vec::new(),
-                        };
-                        return Ok(ExecutionResult::from(output));
-                    }
-                    Ok(None) => {
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
+            tokio::task::spawn_blocking(move || child.wait_with_output())
+                .await
+                .map_err(std::io::Error::other)?
+                .map(ExecutionResult::from)
         };
         return Ok(ChildProcess::from_future(exited).native_child(pid, pgid));
     }

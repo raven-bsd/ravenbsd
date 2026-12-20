@@ -178,10 +178,8 @@ pub(crate) fn mask_sigttou() -> Result<(), error::Error> {
     Ok(())
 }
 
-/// RavenBSD has no scheduler-level job control and `PROC_WAIT_EX` reports exits as well as
-/// stops. A `waitid(WUNTRACED|WNOHANG)` from the shell therefore reaps a fast child's exit
-/// status before `try_wait` can read it. Report no stopped child; the exec future remains the
-/// single wait/reap path, so the real exit status is still returned.
+/// The RavenBSD spawn path owns the child's status through a blocking PID-specific wait.
+/// Keep stop polling disabled here so no second waiter can consume the exit status.
 #[cfg(target_os = "ravenbsd")]
 pub(crate) fn poll_for_stopped_children(
     _pid: sys::process::ProcessId,
