@@ -44,7 +44,8 @@ impl RootStarts {
     }
 
     /// Make one admission at a time. Waiting for an unrelated provider
-    /// must not delay a runnable consumer. File and exit jobs are barriers.
+    /// must not delay a runnable consumer. File and exit jobs run alone;
+    /// independent jobs may still start while an earlier job is active.
     pub(crate) fn next(
         &mut self,
         services: &[Manifest],
@@ -58,7 +59,7 @@ impl RootStarts {
         }
         for (pos, &i) in self.pending.iter().enumerate() {
             if alone(i) && (pos != 0 || !self.active.is_empty()) {
-                break;
+                continue;
             }
             // A dependency can only be active or earlier in this order.
             if services[i].needs.iter().any(|need| {

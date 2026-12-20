@@ -68,6 +68,26 @@ fn keyboard_consumer_can_start_while_an_unrelated_bus_is_still_starting() {
 }
 
 #[test]
+fn isolated_assessment_does_not_hide_runnable_jobs_after_pivot() {
+    let mut services = vec![
+        service("bus", &[], &[]),
+        service("assess", &["bus"], &[]),
+        service("logger", &["root"], &[]),
+        service("consumer", &["assess"], &[]),
+    ];
+    services[1].readiness = raven_svc_manifest::Readiness::Exit;
+    let waves = [vec![0], vec![1], vec![2, 3]];
+    assert_eq!(
+        root_batches(&services, &waves, 4, |_| true),
+        [vec![0, 2], vec![1], vec![3]]
+    );
+    assert_eq!(
+        root_batches(&services, &waves, 1, |_| true),
+        [vec![0], vec![1], vec![2], vec![3]]
+    );
+}
+
+#[test]
 fn pivot_releases_independent_providers_and_keeps_real_dependencies() {
     let mut services = vec![
         service("log", &[], &[]),
