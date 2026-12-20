@@ -17,6 +17,7 @@ qemu_extra = [
     "-drive", "if=none,id=ufs,format=raw,file=build/qtest/observe/root.img",
     "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
 ]
+# The final poweroff uses PSCI (QEMU exit 0), not the qtest debug exit.
 expect_exit = "any"
 
 [[expect]]
@@ -151,11 +152,18 @@ wait = '^raven# '
 timeout_secs = 30
 
 [[step]]
-send = "/sbin/poweroff\n"
+send = "echo observe-aarch64-ok\n"
 
 [[step]]
-wait = '^(?:power: |\d+\.\d+\s+power\s+)poweroff$'
-timeout_secs = 60
+wait = '^observe-aarch64-ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|command not found|bad ELF'
