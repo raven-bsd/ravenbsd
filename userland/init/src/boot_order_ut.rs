@@ -26,6 +26,47 @@ fn graph() -> Vec<Manifest> {
     ]
 }
 
+// Simulate providers finishing together for the original ordering cases.
+fn root_batches(
+    services: &[Manifest],
+    waves: &[Vec<usize>],
+    cpus: usize,
+    selected: impl Fn(usize) -> bool,
+) -> Vec<Vec<usize>> {
+    let mut starts = RootStarts::new(waves, cpus, selected);
+    let mut batches = Vec::new();
+    while let Some(first) = starts.next(services, |_| true) {
+        let mut batch = vec![first];
+        while let Some(i) = starts.next(services, |_| false) {
+            batch.push(i);
+        }
+        batches.push(batch);
+    }
+    assert!(starts.done());
+    batches
+}
+
+#[test]
+fn keyboard_consumer_can_start_while_an_unrelated_bus_is_still_starting() {
+    let services = vec![
+        service("bus", &[], &["scheme:bus"]),
+        service("hid", &[], &["scheme:kbd"]),
+        service("host", &["scheme:bus", "scheme:kbd"], &[]),
+        service("console", &["scheme:kbd"], &[]),
+    ];
+    let waves = [vec![0, 1], vec![2, 3]];
+    let mut starts = RootStarts::new(&waves, 2, |_| true);
+    assert_eq!(starts.next(&services, |_| false), Some(0));
+    assert_eq!(starts.next(&services, |_| false), Some(1));
+    assert_eq!(starts.next(&services, |_| false), None);
+    assert_eq!(starts.next(&services, |i| i == 1), Some(3));
+    assert_eq!(starts.next(&services, |i| i == 3), None);
+    assert!(!starts.done());
+    assert_eq!(starts.next(&services, |i| i == 0), Some(2));
+    assert_eq!(starts.next(&services, |_| true), None);
+    assert!(starts.done());
+}
+
 #[test]
 fn pivot_releases_independent_providers_and_keeps_real_dependencies() {
     let mut services = vec![

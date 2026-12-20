@@ -7,71 +7,73 @@ use raven_svc_manifest::Manifest;
 
 pub(crate) const MAX_ROOT_STARTS: usize = 4;
 
-/// Compact an already validated topological order after root activation.
-/// A provider started during bootstrap no longer costs its consumer a wave.
-/// Bound simultaneous executable reads and keep one-shot and file-readiness
-/// jobs isolated, including the keyboard assessment before the login banner.
-pub(crate) fn root_batches(
-    services: &[Manifest],
-    waves: &[Vec<usize>],
-    cpus: usize,
-    pending: impl Fn(usize) -> bool,
-) -> Vec<Vec<usize>> {
-    use raven_svc_manifest::Readiness;
-    let limit = cpus.clamp(1, MAX_ROOT_STARTS);
-    if limit == 1 {
-        return waves
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|&i| pending(i))
-            .map(|i| alloc::vec![i])
-            .collect();
-    }
-    let mut depths = alloc::vec![0usize; services.len()];
-    let mut levels: Vec<Vec<usize>> = Vec::new();
-    for &index in waves.iter().flatten().filter(|&&i| pending(i)) {
-        let depth = services[index]
-            .needs
-            .iter()
-            .filter_map(|need| {
-                services.iter().position(|s| {
-                    s.enable
-                        && if need.starts_with("scheme:") {
-                            s.provides.contains(need)
-                        } else {
-                            s.name == *need
-                        }
-                })
-            })
-            .map(|i| depths[i])
-            .max()
-            .unwrap_or(0);
-        depths[index] = depth + 1;
-        if depth == levels.len() {
-            levels.push(Vec::new());
+/// Pending entries retain validated topological order. Only entries in
+/// this post-pivot selection can block one another; the bootstrap is over.
+pub(crate) struct RootStarts {
+    pending: Vec<usize>,
+    active: Vec<usize>,
+    limit: usize,
+}
+
+fn provides(service: &Manifest, need: &str) -> bool {
+    service.enable
+        && if need.starts_with("scheme:") {
+            service.provides.iter().any(|name| name == need)
+        } else {
+            service.name == need
         }
-        levels[depth].push(index);
+}
+
+impl RootStarts {
+    pub(crate) fn new(waves: &[Vec<usize>], cpus: usize, selected: impl Fn(usize) -> bool) -> Self {
+        let limit = cpus.clamp(1, MAX_ROOT_STARTS);
+        Self {
+            pending: waves
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|&i| selected(i))
+                .collect(),
+            active: Vec::with_capacity(limit),
+            limit,
+        }
     }
 
-    let mut batches = Vec::new();
-    for level in levels {
-        let mut group = Vec::new();
-        for index in level {
-            let alone = matches!(services[index].readiness, Readiness::File | Readiness::Exit);
-            if !group.is_empty() && (alone || group.len() == limit) {
-                batches.push(core::mem::take(&mut group));
-            }
-            group.push(index);
-            if alone {
-                batches.push(core::mem::take(&mut group));
-            }
-        }
-        if !group.is_empty() {
-            batches.push(group);
-        }
+    pub(crate) fn done(&self) -> bool {
+        self.active.is_empty() && self.pending.is_empty()
     }
-    batches
+
+    /// Make one admission at a time. Waiting for an unrelated provider
+    /// must not delay a runnable consumer. File and exit jobs are barriers.
+    pub(crate) fn next(
+        &mut self,
+        services: &[Manifest],
+        settled: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        use raven_svc_manifest::Readiness;
+        self.active.retain(|&i| !settled(i));
+        let alone = |i: usize| matches!(services[i].readiness, Readiness::File | Readiness::Exit);
+        if self.active.len() == self.limit || self.active.iter().any(|&i| alone(i)) {
+            return None;
+        }
+        for (pos, &i) in self.pending.iter().enumerate() {
+            if alone(i) && (pos != 0 || !self.active.is_empty()) {
+                break;
+            }
+            // A dependency can only be active or earlier in this order.
+            if services[i].needs.iter().any(|need| {
+                self.active
+                    .iter()
+                    .chain(&self.pending[..pos])
+                    .any(|&j| provides(&services[j], need))
+            }) {
+                continue;
+            }
+            self.active.push(self.pending.remove(pos));
+            return Some(i);
+        }
+        None
+    }
 }
 
 pub(crate) fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
@@ -88,15 +90,9 @@ pub(crate) fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec
             continue;
         };
         for need in &service.needs {
-            let provider = if need.starts_with("scheme:") {
-                services.iter().position(|candidate| {
-                    candidate.enable && candidate.provides.iter().any(|provide| provide == need)
-                })
-            } else {
-                services
-                    .iter()
-                    .position(|candidate| candidate.enable && candidate.name == *need)
-            };
+            let provider = services
+                .iter()
+                .position(|candidate| provides(candidate, need));
             if let Some(provider) = provider {
                 stack.push(provider);
             }

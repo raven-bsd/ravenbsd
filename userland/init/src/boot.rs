@@ -570,19 +570,37 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         let mut rows =
             [raven_abi::observe::CpuStats::default(); crate::boot_order::MAX_ROOT_STARTS];
         let cpus = raven_rt::observe::cpus_into(&mut rows).map_or(1, |r| r.len());
-        let batches = {
+        let mut starts = {
             let guard = core.lock();
             let supervisor = &guard.supervisor;
-            crate::boot_order::root_batches(
-                supervisor.services(),
-                &supervisor.plan().waves,
-                cpus,
-                |i| mask[i] && !supervisor.runtime()[i].started,
-            )
+            crate::boot_order::RootStarts::new(&supervisor.plan().waves, cpus, |i| {
+                mask[i] && !supervisor.runtime()[i].started
+            })
         };
-        for batch in batches {
-            if let Some(code) = start_and_wait(core, &batch, Some(mask)) {
+        loop {
+            let observed = SUPERVISOR_WAKE.load(Ordering::Acquire);
+            pump(core);
+            let mut guard = core.lock();
+            if let Some(code) = guard.exit_code {
                 return Some(code);
+            }
+            let supervisor = &mut guard.supervisor;
+            if let Some(index) = starts.next(supervisor.services(), |i| {
+                let runtime = &supervisor.runtime()[i];
+                runtime.ever_ready
+                    || matches!(
+                        runtime.state,
+                        State::Failed | State::GaveUp | State::Stopped
+                    )
+            }) {
+                let generation = supervisor.start(index, now_ms())?;
+                drop(guard);
+                spawn_worker(core, index, generation);
+            } else if starts.done() {
+                break;
+            } else {
+                drop(guard);
+                let _ = raven_rt::futex_wait(&SUPERVISOR_WAKE, observed, Some(SUPERVISOR_REAP_NS));
             }
         }
     } else if let Some(code) = run_waves(
