@@ -120,6 +120,42 @@ fn a_ready_regular_file_does_not_hide_a_ready_pipe() {
 }
 
 #[test]
+fn a_ready_file_does_not_wait_indefinitely_for_an_empty_pipe() {
+    let platform = regular_file_platform();
+    let file = platform.open(b"/a", fcntl::O_RDONLY as u32, 0).unwrap();
+    let pipe = platform
+        .install(
+            Handle(7),
+            OfdKind::Pipe,
+            fcntl::O_RDONLY as u32,
+            None,
+            false,
+        )
+        .unwrap();
+    let mut fds = [
+        Pollfd {
+            fd: file,
+            events: POLLIN as i16,
+            revents: 0,
+        },
+        Pollfd {
+            fd: pipe,
+            events: POLLIN as i16,
+            revents: 0,
+        },
+    ];
+    let before = platform.backend().now_ns();
+    assert_eq!(poll(&platform, &mut fds, -1), Ok(1));
+    assert_eq!(fds[0].revents as i32, POLLIN);
+    assert_eq!(fds[1].revents, 0);
+    assert_eq!(
+        platform.backend().now_ns() - before,
+        1,
+        "the kernel needs a finite one-nanosecond wait for a readiness scan"
+    );
+}
+
+#[test]
 fn an_invalid_entry_does_not_hide_a_ready_pipe() {
     // pollscan marks an unknown fd POLLNVAL and continues the same scan; the other ready
     // descriptors are still part of the result.

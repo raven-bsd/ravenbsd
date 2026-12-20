@@ -318,7 +318,8 @@ pub fn poll<B: SysBackend, L: Lock>(
         // A build-pass verdict is already ready, so collect the remaining kernel sources
         // without sleeping (FreeBSD pollscan never waits once any descriptor is ready).
         let timeout_ns = if pre_ready > 0 {
-            0
+            // EVQ_WAIT treats zero as an infinite wait, not a readiness scan.
+            1
         } else if registrations
             .iter()
             .any(|registration| registration.tty_live)
