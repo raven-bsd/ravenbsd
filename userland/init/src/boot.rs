@@ -98,6 +98,8 @@ pub(crate) struct Core {
     pub(crate) exit_code: Option<i32>,
     pub(crate) pending_starts: Vec<StartRequest>,
     pub(crate) pending_terminations: Vec<Handle>,
+    /// Keep worker stacks owned until the kernel has finished their thread exits.
+    worker_threads: Vec<raven_rt::thread::Thread>,
     pub(crate) all_up_printed: bool,
     /// The health record read from the UFS root, when the image carries one.
     pub(crate) health: Option<Health>,
@@ -207,6 +209,7 @@ pub fn run() -> i32 {
         exit_code: None,
         pending_starts: Vec::new(),
         pending_terminations: Vec::new(),
+        worker_threads: Vec::new(),
         all_up_printed: false,
         health: None,
         health_written: false,
@@ -912,17 +915,25 @@ pub(crate) fn service_root_exec(core: &Arc<Mutex<Core>>, index: usize) -> bool {
     core.lock().root_exec.get(index).copied().unwrap_or(false)
 }
 
-/// Execute queued control requests from the `svc:` server.
+/// Reap completed workers and execute queued control requests from `svc:`.
 pub(crate) fn pump(core: &Arc<Mutex<Core>>) {
-    let (starts, terminations) = {
+    let (starts, terminations, finished) = {
         let mut guard = core.lock();
         let recovered = guard.supervisor.resume_shutdown_services(now_ms());
         guard.pending_starts.extend(recovered);
+        let finished: Vec<_> = guard
+            .worker_threads
+            .extract_if(.., |worker| worker.is_finished())
+            .collect();
         (
             core::mem::take(&mut guard.pending_starts),
             core::mem::take(&mut guard.pending_terminations),
+            finished,
         )
     };
+    for worker in finished {
+        let _ = worker.join();
+    }
     for handle in terminations {
         // The worker owns the handle and observes the terminal state through PROC_WAIT.
         let _ = raven_rt::proc_terminate(handle, 0);
@@ -939,7 +950,7 @@ pub(crate) fn pump(core: &Arc<Mutex<Core>>) {
 pub(crate) fn spawn_worker(core: &Arc<Mutex<Core>>, index: usize, generation: u64) {
     let argument = ((generation as usize) << 32) | (index & 0xFFFF_FFFF);
     match raven_rt::thread::spawn(crate::worker::thread, argument, 96 * 1024) {
-        Ok(_thread) => {}
+        Ok(thread) => core.lock().worker_threads.push(thread),
         Err(_) => {
             let notices = {
                 let mut guard = core.lock();

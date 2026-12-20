@@ -128,6 +128,25 @@ mod program {
         }
         raven_rt::println!("service-restart: reopened");
         raven_rt::println!("service-restart: gen1={generation1}");
+
+        let init_vsize = || {
+            raven_rt::observe::process(1)
+                .map(|stats| stats.virtual_bytes)
+                .map_err(|error| format!("observe init: {}", error.description()))
+        };
+        let before = init_vsize()?;
+        let mut generation = generation1;
+        // Each cycle retires a 96 KiB worker and its 32 KiB scheme waiter.
+        // Bound cumulative growth while allowing allocator/page-accounting noise.
+        for _ in 0..24 {
+            restart(&client)?;
+            generation = wait_running(&client, generation)?;
+        }
+        let growth = init_vsize()?.saturating_sub(before);
+        raven_rt::println!("service-restart: init-growth-kib={}", growth / 1024);
+        if growth > 512 * 1024 {
+            return Err("init retained old service thread stacks".to_string());
+        }
         Ok(())
     }
 

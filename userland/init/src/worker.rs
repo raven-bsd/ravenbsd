@@ -74,15 +74,13 @@ static WAIT_SLOTS: [WaitSlot; WAIT_SLOT_COUNT] = [const { WaitSlot::new() }; WAI
 /// A child that exits before it registers its scheme (for example netd without a link) must not
 /// keep the start plan blocked until the 60 s readiness deadline. The helper records the exit;
 /// the worker still owns the supervisor transition and the handle close.
-fn start_waiter(index: usize, generation: u64, handle: Handle) -> bool {
-    let Some(slot) = WAIT_SLOTS.get(index) else {
-        return false;
-    };
+fn start_waiter(index: usize, generation: u64, handle: Handle) -> Option<raven_rt::thread::Thread> {
+    let slot = WAIT_SLOTS.get(index)?;
     slot.finished.store(0, Ordering::Release);
     slot.code.store(1, Ordering::Release);
     slot.handle.store(handle.0, Ordering::Release);
     slot.generation.store(generation, Ordering::Release);
-    raven_rt::thread::spawn(waiter_thread, index, 32 * 1024).is_ok()
+    raven_rt::thread::spawn(waiter_thread, index, 32 * 1024).ok()
 }
 
 /// Helper thread entry point: block in `PROC_WAIT` and publish the exit code.
@@ -176,25 +174,29 @@ fn run(argument: usize) {
             Readiness::Scheme | Readiness::File => {
                 let waiter = start_waiter(index, generation, handle);
                 let outcome = if manifest.readiness == Readiness::Scheme {
-                    wait_for_scheme(&core, index, generation, &manifest, waiter)
+                    wait_for_scheme(&core, index, generation, &manifest, waiter.is_some())
                 } else {
-                    wait_for_log(&core, index, generation, &manifest, waiter)
+                    wait_for_log(&core, index, generation, &manifest, waiter.is_some())
                 };
-                match outcome {
+                let result = match outcome {
                     ReadinessOutcome::Exited(code) => (code, false),
                     ReadinessOutcome::Ready | ReadinessOutcome::Failed => {
                         let failed = matches!(outcome, ReadinessOutcome::Failed);
                         if failed {
                             let _ = raven_rt::proc_terminate(handle, 0);
                         }
-                        let code = if waiter {
+                        let code = if waiter.is_some() {
                             wait_waiter(index, generation)
                         } else {
                             wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE)
                         };
                         (code, failed)
                     }
+                };
+                if let Some(waiter) = waiter {
+                    let _ = waiter.join();
                 }
+                result
             }
             _ => (wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE), false),
         };
