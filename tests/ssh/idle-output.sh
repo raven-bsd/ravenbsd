@@ -11,6 +11,7 @@ while echo io-ready && read -r action first second third fourth; do
         ps) /bin/ps --wait ;;
         net) /sbin/netstat -an ;;
         log) cat /tmp/sshd.log ;;
+        boot) /sbin/dmesg ;;
         trace)
             /bin/dtrace capture --pid "$first" --seconds 2 > /tmp/idle.dtr
             echo stored:$?

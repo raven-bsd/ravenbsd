@@ -10,19 +10,19 @@
 
 use alloc::string::ToString;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+#[cfg(feature = "restart-fixture")]
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_proto_svc::State;
+use raven_rt::event::{EventQueue, EvqEvent, SIGNALED};
 use raven_rt::spawn::RtSys;
 use raven_rt::sync::Mutex;
 use raven_svc_manifest::{Manifest, Readiness};
 
 use crate::boot::{self, Core};
 
-/// One scheme-readiness waiter per service index (the manifest parser caps services at 256).
-const WAIT_SLOT_COUNT: usize = 256;
 /// Scheme-readiness poll interval.
 const READINESS_POLL_MS: u64 = 10;
 /// A poll gap above this is a stall of the worker itself, not service slowness.
@@ -48,90 +48,40 @@ pub fn wait_child_status(handle: Handle) -> Result<i32, Errno> {
     }
 }
 
-struct WaitSlot {
-    handle: AtomicU32,
-    generation: AtomicU64,
-    /// Futex word: 0 while the child runs, 1 after `PROC_WAIT` records the code.
-    finished: AtomicU32,
-    code: AtomicI32,
-}
-
-impl WaitSlot {
-    const fn new() -> Self {
-        Self {
-            handle: AtomicU32::new(u32::MAX),
-            generation: AtomicU64::new(0),
-            finished: AtomicU32::new(1),
-            code: AtomicI32::new(1),
-        }
-    }
-}
-
-static WAIT_SLOTS: [WaitSlot; WAIT_SLOT_COUNT] = [const { WaitSlot::new() }; WAIT_SLOT_COUNT];
-
 #[cfg(feature = "restart-fixture")]
 static RST_READY: AtomicU64 = AtomicU64::new(0);
 
-/// Start the helper that observes `PROC_WAIT` while the worker polls scheme readiness.
-///
-/// A child that exits before it registers its scheme (for example netd without a link) must not
-/// keep the start plan blocked until the 60 s readiness deadline. The helper records the exit;
-/// the worker still owns the supervisor transition and the handle close.
-fn start_waiter(index: usize, generation: u64, handle: Handle) -> Option<raven_rt::thread::Thread> {
-    let slot = WAIT_SLOTS.get(index)?;
-    slot.finished.store(0, Ordering::Release);
-    slot.code.store(1, Ordering::Release);
-    slot.handle.store(handle.0, Ordering::Release);
-    slot.generation.store(generation, Ordering::Release);
-    raven_rt::thread::spawn(waiter_thread, index, 32 * 1024).ok()
-}
+/// Watch the actual child handle during readiness only. Exit is level
+/// triggered, including when it precedes registration or orphan reaping.
+/// Only PROC_WAIT collects the status.
+struct ExitWatch(EventQueue);
 
-/// Helper thread entry point: block in `PROC_WAIT` and publish the exit code.
-fn waiter_thread(index: usize) {
-    let Some(slot) = WAIT_SLOTS.get(index) else {
-        return;
-    };
-    let generation = slot.generation.load(Ordering::Acquire);
-    if generation == 0 {
-        return;
+impl ExitWatch {
+    fn new(handle: Handle) -> Result<Self, Errno> {
+        let watch = Self(EventQueue::create()?);
+        watch.0.add(handle, SIGNALED, 1)?;
+        Ok(watch)
     }
-    let handle = Handle(slot.handle.load(Ordering::Acquire));
-    let code = wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE);
-    if slot.generation.load(Ordering::Acquire) == generation {
-        slot.code.store(code, Ordering::Release);
-        slot.finished.store(1, Ordering::Release);
-        let _ = raven_rt::futex_wake(&slot.finished, u32::MAX);
-    }
-}
 
-fn waiter_code(index: usize, generation: u64) -> Option<i32> {
-    let slot = WAIT_SLOTS.get(index)?;
-    if slot.generation.load(Ordering::Acquire) != generation
-        || slot.finished.load(Ordering::Acquire) == 0
-    {
-        return None;
-    }
-    Some(slot.code.load(Ordering::Acquire))
-}
-
-fn wait_waiter(index: usize, generation: u64) -> i32 {
-    let Some(slot) = WAIT_SLOTS.get(index) else {
-        return WAIT_ERROR_CODE;
-    };
-    loop {
-        if let Some(code) = waiter_code(index, generation) {
-            return code;
+    fn exited(&self, timeout_ns: u64) -> Result<bool, Errno> {
+        // Zero waits forever. Use the shortest finite timeout for a level scan.
+        match self.0.wait(&mut [EvqEvent::default()], timeout_ns) {
+            Ok(count) => Ok(count != 0),
+            Err(Errno::EINTR) => Ok(false),
+            Err(error) => Err(error),
         }
-        let state = slot.finished.load(Ordering::Acquire);
-        if state == 0 {
-            let _ = raven_rt::futex_wait(&slot.finished, 0, None);
-        }
+    }
+}
+
+impl Drop for ExitWatch {
+    fn drop(&mut self) {
+        let _ = raven_rt::handle_close(self.0.handle());
     }
 }
 
 enum ReadinessOutcome {
     Ready,
-    Exited(i32),
+    Exited,
     Failed,
 }
 
@@ -175,31 +125,21 @@ fn run(argument: usize) {
 
         let (code, readiness_failed) = match manifest.readiness {
             Readiness::Scheme | Readiness::File => {
-                let waiter = start_waiter(index, generation, handle);
-                let outcome = if manifest.readiness == Readiness::Scheme {
-                    wait_for_scheme(&core, index, generation, &manifest, waiter.is_some())
-                } else {
-                    wait_for_log(&core, index, generation, &manifest, waiter.is_some())
-                };
-                let result = match outcome {
-                    ReadinessOutcome::Exited(code) => (code, false),
-                    ReadinessOutcome::Ready | ReadinessOutcome::Failed => {
-                        let failed = matches!(outcome, ReadinessOutcome::Failed);
-                        if failed {
-                            let _ = raven_rt::proc_terminate(handle, 0);
-                        }
-                        let code = if waiter.is_some() {
-                            wait_waiter(index, generation)
-                        } else {
-                            wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE)
-                        };
-                        (code, failed)
+                let result = ExitWatch::new(handle).and_then(|watch| {
+                    if manifest.readiness == Readiness::Scheme {
+                        wait_for_scheme(&core, index, generation, &manifest, &watch)
+                    } else {
+                        wait_for_log(&core, index, generation, &manifest, &watch)
                     }
-                };
-                if let Some(waiter) = waiter {
-                    let _ = waiter.join();
+                });
+                if let Err(error) = result {
+                    raven_rt::console_eprintln!("svcd: {} exit watch: {error:?}", manifest.name);
                 }
-                result
+                let failed = matches!(result, Err(_) | Ok(ReadinessOutcome::Failed));
+                if failed {
+                    let _ = raven_rt::proc_terminate(handle, i32::from(result.is_err()));
+                }
+                (wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE), failed)
             }
             _ => (wait_child_status(handle).unwrap_or(WAIT_ERROR_CODE), false),
         };
@@ -267,15 +207,14 @@ fn ready_manifest(core: &Arc<Mutex<Core>>, index: usize, generation: u64) -> Opt
     guard.supervisor.services().get(index).cloned()
 }
 
-/// Every worker waits for its child. `svcd` exits process-wide, which terminates any helper still
-/// blocked in `PROC_WAIT`; test profiles no longer need `restart = "never"` to avoid the wait.
+/// Check the first advertised scheme until registration, child exit or timeout.
 fn wait_for_scheme(
     core: &Arc<Mutex<Core>>,
     index: usize,
     generation: u64,
     manifest: &Manifest,
-    waiter: bool,
-) -> ReadinessOutcome {
+    watch: &ExitWatch,
+) -> Result<ReadinessOutcome, Errno> {
     let Some(scheme) = manifest
         .provides
         .iter()
@@ -290,7 +229,7 @@ fn wait_for_scheme(
             )
         };
         boot::emit(core, &notices);
-        return ReadinessOutcome::Failed;
+        return Ok(ReadinessOutcome::Failed);
     };
     let path = alloc::format!("{scheme}:");
     let client = raven_scheme::Client::new();
@@ -306,17 +245,14 @@ fn wait_for_scheme(
         guard.supervisor.polled(index, generation, polled_at);
         spawned_at
     };
-    // Start the stall accounting at the spawn, so time spent setting up the waiter is credited
+    // Start the stall accounting at the spawn, so time spent setting up the watch is credited
     // too instead of being charged silently before the first poll.
     let mut last_poll = spawned_at.unwrap_or(polled_at);
     loop {
-        if waiter && let Some(code) = waiter_code(index, generation) {
-            return ReadinessOutcome::Exited(code);
-        }
         if let Ok(handle) = client.open(&path, 1) {
             let _ = client.close(handle);
-            if waiter && let Some(code) = waiter_code(index, generation) {
-                return ReadinessOutcome::Exited(code);
+            if watch.exited(1)? {
+                return Ok(ReadinessOutcome::Exited);
             }
             let notices = {
                 let mut guard = core.lock();
@@ -327,11 +263,11 @@ fn wait_for_scheme(
             if manifest.exec == "/sbin/srrestart" && manifest.name == "rst" {
                 RST_READY.store(generation, Ordering::Release);
             }
-            return if notices.is_empty() {
+            return Ok(if notices.is_empty() {
                 ReadinessOutcome::Failed
             } else {
                 ReadinessOutcome::Ready
-            };
+            });
         }
         let now = boot::now_ms();
         let gap = now.saturating_sub(last_poll);
@@ -351,7 +287,7 @@ fn wait_for_scheme(
         };
         if !timed_out.is_empty() {
             boot::emit(core, &timed_out);
-            return ReadinessOutcome::Failed;
+            return Ok(ReadinessOutcome::Failed);
         }
         let alive = {
             let guard = core.lock();
@@ -364,9 +300,11 @@ fn wait_for_scheme(
                 })
         };
         if !alive {
-            return ReadinessOutcome::Failed;
+            return Ok(ReadinessOutcome::Failed);
         }
-        let _ = raven_rt::nanosleep(READINESS_POLL_MS * 1_000_000);
+        if watch.exited(READINESS_POLL_MS * 1_000_000)? {
+            return Ok(ReadinessOutcome::Exited);
+        }
     }
 }
 
@@ -380,8 +318,8 @@ fn wait_for_log(
     index: usize,
     generation: u64,
     manifest: &Manifest,
-    waiter: bool,
-) -> ReadinessOutcome {
+    watch: &ExitWatch,
+) -> Result<ReadinessOutcome, Errno> {
     let path = alloc::format!("file:{}", manifest.ready_file);
     let needle = manifest.ready_match.as_bytes();
     let client = raven_scheme::Client::new();
@@ -398,9 +336,6 @@ fn wait_for_log(
     };
     let mut last_poll = spawned_at.unwrap_or(polled_at);
     loop {
-        if waiter && let Some(code) = waiter_code(index, generation) {
-            return ReadinessOutcome::Exited(code);
-        }
         if let Ok(handle) = client.open(&path, 1) {
             let mut data = alloc::vec::Vec::new();
             let mut offset = 0u64;
@@ -423,20 +358,20 @@ fn wait_for_log(
             }
             let found = data.windows(needle.len()).any(|window| window == needle);
             let _ = client.close(handle);
-            if waiter && let Some(code) = waiter_code(index, generation) {
-                return ReadinessOutcome::Exited(code);
-            }
             if found {
+                if watch.exited(1)? {
+                    return Ok(ReadinessOutcome::Exited);
+                }
                 let notices = {
                     let mut guard = core.lock();
                     guard.supervisor.ready(index, generation, boot::now_ms())
                 };
                 boot::emit(core, &notices);
-                return if notices.is_empty() {
+                return Ok(if notices.is_empty() {
                     ReadinessOutcome::Failed
                 } else {
                     ReadinessOutcome::Ready
-                };
+                });
             }
         }
         let now = boot::now_ms();
@@ -454,7 +389,7 @@ fn wait_for_log(
         };
         if !timed_out.is_empty() {
             boot::emit(core, &timed_out);
-            return ReadinessOutcome::Failed;
+            return Ok(ReadinessOutcome::Failed);
         }
         let alive = {
             let guard = core.lock();
@@ -467,8 +402,10 @@ fn wait_for_log(
                 })
         };
         if !alive {
-            return ReadinessOutcome::Failed;
+            return Ok(ReadinessOutcome::Failed);
         }
-        let _ = raven_rt::nanosleep(READINESS_POLL_MS * 1_000_000);
+        if watch.exited(READINESS_POLL_MS * 1_000_000)? {
+            return Ok(ReadinessOutcome::Exited);
+        }
     }
 }

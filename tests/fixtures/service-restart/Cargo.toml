@@ -19,6 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
+raven-dtrace-user = { path = "../../../crates/raven-dtrace-user" }
 raven-proto-svc = { path = "../../../crates/raven-proto-svc" }
 raven-scheme = { path = "../../../crates/raven-scheme" }
 raven-rt = { path = "../../../userland/rt", features = ["alloc"] }

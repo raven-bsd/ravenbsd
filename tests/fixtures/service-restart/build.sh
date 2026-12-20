@@ -39,6 +39,7 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     /init="$target_dir/$target/release/raven-init" \
     /sbin/srrestart="$target_dir/$target/release/raven-service-restart" \
+    /etc/services.d/early.toml="$root/tests/fixtures/service-restart/early.toml" \
     /etc/services.d/worker.toml="$root/tests/fixtures/service-restart/worker.toml" \
     /etc/services.d/client.toml="$root/tests/fixtures/service-restart/client.toml" \
     /etc/svcd.conf="$root/tests/fixtures/service-restart/svcd.conf"

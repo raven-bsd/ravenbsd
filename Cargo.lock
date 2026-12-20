@@ -4091,6 +4091,7 @@ name = "raven-service-restart"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-dtrace-user",
  "raven-proto-svc",
  "raven-rt",
  "raven-scheme",

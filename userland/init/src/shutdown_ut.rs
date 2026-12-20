@@ -70,12 +70,14 @@ fn pi_shutdown_keeps_the_providers_mounted_under_dev() {
 #[test]
 fn aborted_shutdown_restarts_stopped_services_in_dependency_order() {
     let mut supervisor = running();
+    assert!(!supervisor.recovery_pending());
     assert_eq!(supervisor.prepare_shutdown().unwrap().1, [Handle(16)]);
     supervisor.exited(6, supervisor.runtime[6].generation, 0, 1);
     assert_eq!(supervisor.prepare_shutdown().unwrap().1, [Handle(15)]);
 
     supervisor.abort_shutdown();
     assert!(!supervisor.shutting_down());
+    assert!(supervisor.recovery_pending());
     assert!(supervisor.resume_shutdown_services(2).is_empty());
     supervisor.exited(5, supervisor.runtime[5].generation, 0, 3);
     let first = supervisor.resume_shutdown_services(3);
@@ -90,6 +92,7 @@ fn aborted_shutdown_restarts_stopped_services_in_dependency_order() {
         [6]
     );
     assert!(supervisor.resume_shutdown_services(5).is_empty());
+    assert!(!supervisor.recovery_pending());
 }
 
 #[test]

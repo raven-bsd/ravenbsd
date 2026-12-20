@@ -42,6 +42,12 @@ pub struct Mutex<T> {
     value: UnsafeCell<T>,
 }
 
+// A waiter acquires in CONTENDED state so its release also hands off to
+// any remaining sleepers, even if a new caller acquired ahead of it.
+const FREE: u32 = 0;
+const HELD: u32 = 1;
+const CONTENDED: u32 = 2;
+
 // SAFETY: the atomic state serializes access to `value`; moving the mutex between threads is safe
 // when the protected value is `Send`.
 unsafe impl<T: Send> Send for Mutex<T> {}
@@ -59,22 +65,21 @@ impl<T> Mutex<T> {
 
     /// Acquire the mutex, waiting on the futex while another thread holds it.
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        loop {
-            if self
-                .state
-                .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
-                return MutexGuard { mutex: self };
-            }
-            wait(&self.state, 1);
+        if let Some(guard) = self.try_lock() {
+            return guard;
         }
+        // Publish the need for a wake before parking. A release racing
+        // with wait changes the word, so the futex check cannot miss it.
+        while self.state.swap(CONTENDED, Ordering::Acquire) != FREE {
+            wait(&self.state, CONTENDED);
+        }
+        MutexGuard { mutex: self }
     }
 
     /// Try to acquire the mutex without waiting.
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         self.state
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .compare_exchange(FREE, HELD, Ordering::Acquire, Ordering::Relaxed)
             .ok()
             .map(|_| MutexGuard { mutex: self })
     }
@@ -103,8 +108,9 @@ impl<T> DerefMut for MutexGuard<'_, T> {
 
 impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
-        self.mutex.state.store(0, Ordering::Release);
-        wake(&self.mutex.state, 1);
+        if self.mutex.state.swap(FREE, Ordering::Release) == CONTENDED {
+            wake(&self.mutex.state, 1);
+        }
     }
 }
 

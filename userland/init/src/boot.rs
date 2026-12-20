@@ -56,6 +56,10 @@ const BACKGROUND_NICE: i32 = 10;
 
 /// Console-session milestone written by getty (`raven_getty::CONSOLE_READY_PATH`).
 const CONSOLE_READY_PATH: &str = "/tmp/console-session-ready";
+/// A username or autologin has started authentication in getty.
+const LOGIN_STARTED_PATH: &str = "/tmp/console-login-started";
+/// Allow an immediate login to claim priority before accessing the root disk.
+const LOGIN_GRACE_MS: u64 = 1_000;
 /// Upper bound for the console-session wait before the background services start anyway.
 ///
 /// A boot that nobody logs into must still bring the network up, so the wait is bounded and is
@@ -432,26 +436,34 @@ fn start_and_wait(
     }
 }
 
-/// Wait for getty's console-session milestone, or give up at the bounded deadline.
-///
-/// `getty` writes [`CONSOLE_READY_PATH`] after the session shell has drawn its prompt. The
-/// optional services then start behind an interactive session that is already up, so their root
-/// reads cannot slow the password-to-prompt leg on a single vCPU. A boot where nobody logs in
-/// proceeds after [`CONSOLE_READY_TIMEOUT_MS`] and still brings the network up.
+/// Give an immediate login first use of the root disk. With no console
+/// user, one sleep and one lookup suffice. An active login retains the
+/// original deadline and the prompt milestone, even on a single vCPU.
 fn wait_for_console_ready() {
-    let deadline = now_ms().saturating_add(CONSOLE_READY_TIMEOUT_MS);
+    let start = now_ms();
+    let grace = start.saturating_add(LOGIN_GRACE_MS);
+    let deadline = start.saturating_add(CONSOLE_READY_TIMEOUT_MS);
+    loop {
+        let remaining = grace.saturating_sub(now_ms());
+        if remaining == 0 {
+            break;
+        }
+        let _ = raven_rt::nanosleep(remaining * 1_000_000);
+    }
+    if matches!(raven_rt::fs::stat(LOGIN_STARTED_PATH), Err(Errno::ENOENT)) {
+        return;
+    }
     while now_ms() < deadline {
         if raven_rt::fs::stat(CONSOLE_READY_PATH).is_ok() {
             return;
         }
-        let _ = raven_rt::nanosleep(10_000_000);
+        let _ = raven_rt::nanosleep(50_000_000);
     }
 }
 
-/// Start the optional services after the prompt.
+/// Start the optional services after the console handoff.
 ///
-/// The prompt is already on the console, so waiting here cannot affect the boot
-/// budget. Running the optional wave preserves manifest order: ssh-chmod and
+/// Running the optional wave preserves manifest order: ssh-chmod and
 /// ssh-hostkeys reach their dependencies before sshd, and sshd only starts once
 /// the host key exists. Console output stays suppressed by [`console_quiet`].
 fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: bool) {
@@ -583,9 +595,7 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         // R08: getty owns the console from here. Optional workers start silently; their
         // lifecycle and timing rows must not follow the login prompt.
         CONSOLE_QUIET.store(true, Ordering::Release);
-        // The console owns the interactive path. Wait for getty's session milestone (the login
-        // shell's drawn prompt) so the optional services' root reads cannot race the shell's
-        // own profile load; a boot without a login still proceeds at the bounded deadline.
+        // Protect an immediate login's profile reads from background I/O.
         wait_for_console_ready();
         // Everything started after the boot closure is background work. NetBSD rc.d orders
         // services that REQUIRE `LOGIN` after the console is up; the lower foreground/background
@@ -939,8 +949,10 @@ pub(crate) fn service_root_exec(core: &Arc<Mutex<Core>>, index: usize) -> bool {
 pub(crate) fn pump(core: &Arc<Mutex<Core>>) {
     let (starts, terminations, finished) = {
         let mut guard = core.lock();
-        let recovered = guard.supervisor.resume_shutdown_services(now_ms());
-        guard.pending_starts.extend(recovered);
+        if guard.supervisor.recovery_pending() {
+            let recovered = guard.supervisor.resume_shutdown_services(now_ms());
+            guard.pending_starts.extend(recovered);
+        }
         let finished: Vec<_> = guard
             .worker_threads
             .extract_if(.., |worker| worker.is_finished())

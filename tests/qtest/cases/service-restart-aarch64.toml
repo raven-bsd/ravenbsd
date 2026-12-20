@@ -12,10 +12,19 @@ qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rn
 expect_exit = "success"
 
 [[expect]]
+regex = 'early unavailable: exited before it became ready$'
+
+[[expect]]
 regex = '^service-restart: reopened$'
 
 [[expect]]
 regex = '^service-restart: init-idle-switches=[0-9]+$'
+
+[[expect]]
+regex = '^service-restart: idle waits=[2-4] wakes=0 clocks=0$'
+
+[[expect]]
+regex = '^service-restart: mutex handoffs=4$'
 
 [[expect]]
 regex = '^service-restart: late workers reaped=24$'

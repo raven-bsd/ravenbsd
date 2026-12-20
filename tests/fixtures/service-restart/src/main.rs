@@ -59,6 +59,7 @@ mod program {
 
     fn main(args: raven_rt::Args) -> i32 {
         match args.get(0) {
+            Some("early") => 23,
             Some("worker") => worker(),
             Some("client") => match client() {
                 Ok(()) => {
@@ -71,7 +72,7 @@ mod program {
                 }
             },
             _ => {
-                raven_rt::eprintln!("service-restart: expected worker or client");
+                raven_rt::eprintln!("service-restart: expected early, worker or client");
                 2
             }
         }
@@ -147,10 +148,24 @@ mod program {
         if switches > 10 {
             return Err("init kept polling while no service state changed".to_string());
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            raven_rt::println!(
+                "service-restart: init-threads={} vm-kib={}",
+                idle_end.threads,
+                idle_end.virtual_bytes / 1024
+            );
+            idle_syscalls().map_err(|e| format!("idle trace: {e:?}"))?;
+            // Supervisor, svc, orphan reaper, scheme worker and client worker.
+            if idle_end.threads != 5 {
+                return Err("unexpected resident readiness helper".to_string());
+            }
+            contended_lock().map_err(|e| format!("mutex handoff: {e:?}"))?;
+        }
 
         let before = idle_end.virtual_bytes;
         let mut generation = generation1;
-        // Each cycle retires a 96 KiB worker and its 32 KiB scheme waiter.
+        // Each cycle retires a 96 KiB worker.
         // Bound cumulative growth while allowing allocator/page-accounting noise.
         for _ in 0..24 {
             restart(&client)?;
@@ -169,6 +184,77 @@ mod program {
         if growth > 512 * 1024 {
             return Err("init retained old service thread stacks".to_string());
         }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn idle_syscalls() -> Result<(), Errno> {
+        use raven_abi::syscall::Syscall;
+        use raven_dtrace_user::Consumer;
+        use raven_dtrace_user::abi::{Record, SYSCALL_ENTRY_ID, Target};
+        use raven_dtrace_user::sys::SyscallKernel;
+
+        let trace = Consumer::new(SyscallKernel);
+        trace.clear()?;
+        trace.set_target(Target::new(1, 0))?;
+        trace.enable(SYSCALL_ENTRY_ID)?;
+        let slept = raven_rt::nanosleep(800_000_000);
+        trace.disable(SYSCALL_ENTRY_ID)?;
+        trace.set_target(Target::NONE)?;
+        slept?;
+        let mut records = [Record::default(); 32];
+        let mut waits = 0;
+        let mut wakes = 0;
+        let mut clocks = 0;
+        loop {
+            let count = trace.read(&mut records)?;
+            if count == 0 {
+                break;
+            }
+            for record in records.iter().take(count) {
+                if record.syscall == Syscall::FUTEX as u32 {
+                    if record.arg1 == 0 {
+                        waits += 1;
+                    } else if record.arg1 == 1 {
+                        wakes += 1;
+                    }
+                } else if record.syscall == Syscall::CLOCK_GET as u32 {
+                    clocks += 1;
+                }
+            }
+        }
+        raven_rt::println!("service-restart: idle waits={waits} wakes={wakes} clocks={clocks}");
+        if !(2..=4).contains(&waits) || wakes != 0 || clocks != 0 {
+            return Err(Errno::EINVAL);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn contended_lock() -> Result<(), Errno> {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static READY: AtomicU32 = AtomicU32::new(0);
+        static LOCK: raven_rt::sync::Mutex<u32> = raven_rt::sync::Mutex::new(0);
+        fn worker(_: usize) {
+            READY.fetch_add(1, Ordering::Release);
+            *LOCK.lock() += 1;
+        }
+        let guard = LOCK.lock();
+        let mut workers = alloc::vec::Vec::new();
+        for _ in 0..4 {
+            workers.push(raven_rt::thread::spawn(worker, 0, 16 * 1024)?);
+        }
+        while READY.load(Ordering::Acquire) != 4 {
+            raven_rt::nanosleep(1_000_000)?;
+        }
+        drop(guard);
+        for worker in workers {
+            worker.join()?;
+        }
+        if *LOCK.lock() != 4 {
+            return Err(Errno::EINVAL);
+        }
+        raven_rt::println!("service-restart: mutex handoffs=4");
         Ok(())
     }
 

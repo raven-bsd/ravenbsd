@@ -69,6 +69,8 @@ def stage(work, args):
     if args.listener:
         note(f"test listener sha256={digest(args.listener.read_bytes())}")
         put(args.listener, "/sbin/sshd", "0755")
+    if args.boot:
+        put(args.boot, "/sbin/dmesg", "0755")
     sysroot = ROOT / "build/aarch64/sysroot"
     lib = sysroot / "usr/lib"
     with (work / "raven_host_numbers.h").open("w") as header:
@@ -299,17 +301,37 @@ def guest(args, work):
         vm.expect(r"RavenBSD kernel 0\.1 \(aarch64\) ([a-f0-9]+) ")
         note(f"guest revision={vm.match[1]}")
         vm.expect("login:")
+        if args.boot:
+            # Leave the console alone across the old five-second session
+            # deadline. Measure guest log timestamps, independent of host TCG speed.
+            time.sleep(20)
         vm.sendline("root")
         vm.expect("Password:")
+        start = time.monotonic()
         vm.sendline("raven")
         vm.expect("raven# ")
+        note(f"password to prompt (host seconds): {time.monotonic() - start:.3f}")
         try:
             log_text = console(vm, "sh /bin/io", 100)
             check("Server listening on" in log_text, log_text[-300:])
             rows = processes(vm)
             listener, = [p for p, (_, name) in rows.items() if name == "/sbin/sshd"]
+            if args.boot:
+                listing = console(vm, "ps")
+                init = re.search(r"(?m)^1 0 \S+ \S+ (\d+) /init$", listing)
+                check(init, "missing PID 1 thread count")
+                note(f"resident init threads={init[1]}")
             with connect(port, work) as client:
-                if args.rtop:
+                if args.boot:
+                    boot = console(vm, "boot")
+                    marks = {}
+                    for service in ("getty", "netd", "sshd"):
+                        match = re.search(rf"(?m)^(\d+\.\d+) svcd: {service} up", boot)
+                        check(match, f"missing {service} milestone")
+                        marks[service] = float(match[1])
+                    note(f"boot seconds {marks}")
+                    check(0 < marks["netd"] - marks["getty"] < 4, "unattended boot stalled")
+                elif args.rtop:
                     watchdog = threading.Timer(90, client.close)
                     watchdog.start()
                     try:
@@ -319,7 +341,7 @@ def guest(args, work):
                 elif not args.reap_only:
                     test_same_session_output_progress(client.get_transport())
                     trace_control(client.get_transport(), vm, listener, args.out)
-                if not args.rtop:
+                if not args.rtop and not args.boot:
                     last_session_reaped_without_next_accept(vm, client, listener, port, work)
         except Exception:
             for cmd in ("ps", "net", "log"):
@@ -343,6 +365,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reap-only", action="store_true")
     mode.add_argument("--rtop", action="store_true", help="measure rtop over an interactive SSH PTY")
+    mode.add_argument("--boot", type=Path, metavar="DMESG", help="time unattended boot using a guest dmesg binary")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out) as folder:

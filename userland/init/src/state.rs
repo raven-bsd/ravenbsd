@@ -985,6 +985,11 @@ impl Supervisor {
         }
     }
 
+    /// True while an aborted shutdown has work for the supervisor.
+    pub fn recovery_pending(&self) -> bool {
+        !self.shutdown_recovery.is_empty()
+    }
+
     /// Schedule services stopped by an aborted shutdown.
     pub fn resume_shutdown_services(&mut self, now: u64) -> Vec<StartRequest> {
         let mut starts = Vec::new();

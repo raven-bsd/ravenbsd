@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Exits without registering. The process watch must win over the deadline.
+name = "early"
+exec = "/sbin/srrestart"
+args = ["early"]
+provides = ["scheme:early"]
+readiness = "scheme"
+ready_timeout_ms = 30000
+restart = "never"
+required = false

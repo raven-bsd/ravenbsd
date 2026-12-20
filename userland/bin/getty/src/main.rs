@@ -28,7 +28,7 @@ mod program {
     use raven_abi::types::Handle;
     use raven_getty::{Account, LineRead, Session, SessionError, prompt_drawn, run_session};
     use raven_initfs::Initfs;
-    use raven_proto_fs::{O_CREAT, O_TRUNC, O_WRONLY};
+    use raven_proto_fs::{O_CREAT, O_EXCL, O_NOFOLLOW, O_TRUNC, O_WRONLY};
     use raven_rt::entry;
     use raven_rt::fs;
     use raven_rt::priority::{PRIO_PROCESS, setpriority};
@@ -40,6 +40,18 @@ mod program {
 
     /// Set once the console-session milestone has been published.
     static CONSOLE_READY: AtomicBool = AtomicBool::new(false);
+    static LOGIN_STARTED: AtomicBool = AtomicBool::new(false);
+
+    /// Ask PID 1 to keep background disk traffic out of the first login.
+    /// This empty, exclusive marker carries no credentials or user input.
+    fn mark_login_started() {
+        if !LOGIN_STARTED.swap(true, Ordering::Relaxed) {
+            let _ = fs::open(
+                "/tmp/console-login-started",
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+            );
+        }
+    }
 
     /// Stop flag for the session's pty-to-console output relay.
     static OUTPUT_RELAY_STOP: AtomicBool = AtomicBool::new(false);
@@ -88,6 +100,7 @@ mod program {
         }
 
         fn run_login(&mut self, username: &str) -> Result<i32, SessionError> {
+            mark_login_started();
             let login_args = ["login", username];
             let login_env = [alloc::format!("USER={username}")];
             let login_env: alloc::vec::Vec<&str> = login_env.iter().map(String::as_str).collect();
@@ -99,6 +112,8 @@ mod program {
         }
 
         fn enter_session(&mut self, account: &Account) -> Result<(), SessionError> {
+            // Console autologin skips run_login.
+            mark_login_started();
             if account.uid == 0 && account.gid == 0 {
                 return Ok(());
             }
