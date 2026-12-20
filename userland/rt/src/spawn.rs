@@ -16,6 +16,51 @@ pub use raven_spawn::*;
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use raven_abi::types::Handle;
 
+/// Plan the main ELF and optional interpreter from temporary read-only ranges.
+/// The child maps its own segments from the same verified archive offsets.
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+pub fn spawn_verified_with<S: Sys>(
+    initfs: &raven_initfs::Initfs<'_>,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let entry = initfs.find_metadata(path).ok_or(SpawnError::NotFound)?;
+    crate::sys::with_initfs_entry(entry, |image| {
+        let mut spawn = |interpreter: Option<(&[u8], u64)>| {
+            let libc = interpreter.and_then(|_| {
+                initfs
+                    .find_metadata("/lib/libc.so.1")
+                    .map(|file| file.data_offset)
+            });
+            spawn_initfs_image_with(
+                image,
+                entry.data_offset,
+                interpreter,
+                libc,
+                path,
+                options,
+                cwd,
+                fdmap,
+                sys,
+            )
+        };
+        match interpreter_path(image)? {
+            Some(name) => {
+                let loader = initfs.find_metadata(name).ok_or(SpawnError::NotFound)?;
+                crate::sys::with_initfs_entry(loader, |data| {
+                    spawn(Some((data, loader.data_offset)))
+                })
+                .map_err(SpawnError::Sys)?
+            }
+            None => spawn(None),
+        }
+    })
+    .map_err(SpawnError::Sys)?
+}
+
 /// Spawn an initfs image and name the child before its first thread starts.
 ///
 /// # Errors

@@ -26,6 +26,8 @@ from pathlib import Path
 source = Path("tests/fixtures/pi4-devd/pi4-devd.dtb.hex")
 text = "".join(line for line in source.read_text().splitlines() if not line.startswith("#"))
 Path(sys.argv[1], "pi4-devd.dtb").write_bytes(bytes.fromhex(text))
+# An unused member makes a whole-archive mapping visible in both supervisors.
+Path(sys.argv[1], "padding").write_bytes(bytes(8 * 1024 * 1024))
 PY
 
 target=aarch64-unknown-none-softfloat
@@ -42,6 +44,7 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/sbin/devd=$target_dir/$target/release/raven-devd:0755" \
     "/sbin/fake-platform=$target_dir/$target/release/fake-platform:0755" \
     "/etc/pi4.dtb=$out/pi4-devd.dtb:0644" \
+    "/unused=$out/padding:0444" \
     "/etc/drivers.toml=$root/tests/fixtures/pi4-devd/etc/drivers.toml:0644" \
     "/etc/services.d/devd.toml=$root/tests/fixtures/pi4-devd/etc/devd.toml:0644" \
     "/etc/svcd.conf=$root/tests/fixtures/pi4-devd/etc/svcd.conf:0644"

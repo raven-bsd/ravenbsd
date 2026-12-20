@@ -25,7 +25,7 @@ mod program {
         Autologin, PasswdEntry, Profile, parse_autologin, parse_passwd, parse_profile,
         parse_root_passwd,
     };
-    use raven_abi::types::{Handle, prot};
+    use raven_abi::types::Handle;
     use raven_getty::{Account, LineRead, Session, SessionError, prompt_drawn, run_session};
     use raven_initfs::Initfs;
     use raven_proto_fs::{O_CREAT, O_TRUNC, O_WRONLY};
@@ -349,7 +349,7 @@ mod program {
     /// Spawn from the verified initfs, or from the mounted root after the root pivot.
     ///
     /// The bootstrap initfs does not carry `login` or the session shell after the pivot
-    /// (`raven_rt::spawn::spawn` K176 behaviour). `spawn_verified` reports `NotFound` for those
+    /// (`raven_rt::spawn::spawn` K176 behaviour). `spawn_verified_with` reports `NotFound` for those
     /// paths, so fall back to the file-server image exactly as the shell spawn does.
     fn spawn_path(
         initfs: &Initfs<'_>,
@@ -358,7 +358,7 @@ mod program {
         cwd: &[u8],
         fdmap: &[SpawnFd],
     ) -> Result<Handle, SpawnError> {
-        match spawn_verified(initfs, path, options, cwd, fdmap) {
+        match raven_rt::spawn::spawn_verified_with(initfs, path, options, cwd, fdmap, &mut RtSys) {
             Ok(child) => Ok(child),
             Err(SpawnError::NotFound) => {
                 let image = raven_rt::spawn::read_file_image(path)?;
@@ -373,71 +373,6 @@ mod program {
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// Spawn `path` from verified initfs subranges with inherited descriptors.
-    ///
-    /// The metadata view locates the image, interpreter and libc offsets without mapping the
-    /// archive. The mapped subranges are used only to plan the ELF; the child maps its segments
-    /// zero-copy from the same verified offsets and keeps the pty fd map and dynamic
-    /// interpreter.
-    fn spawn_verified(
-        initfs: &Initfs<'_>,
-        path: &str,
-        options: &SpawnOptions<'_>,
-        cwd: &[u8],
-        fdmap: &[SpawnFd],
-    ) -> Result<Handle, SpawnError> {
-        let entry = initfs.find_metadata(path).ok_or(SpawnError::NotFound)?;
-        let libc = initfs
-            .find_metadata("/lib/libc.so.1")
-            .map(|entry| entry.data_offset);
-        with_initfs_range(entry.data_offset, entry.data_len, |image| {
-            match raven_rt::spawn::interpreter_path(image)? {
-                Some(interpreter_path) => {
-                    let interpreter = initfs
-                        .find_metadata(interpreter_path)
-                        .ok_or(SpawnError::NotFound)?;
-                    with_initfs_range(interpreter.data_offset, interpreter.data_len, |data| {
-                        raven_rt::spawn::spawn_initfs_image_with(
-                            image,
-                            entry.data_offset,
-                            Some((data, interpreter.data_offset)),
-                            libc,
-                            path,
-                            options,
-                            cwd,
-                            fdmap,
-                            &mut raven_rt::spawn::RtSys,
-                        )
-                    })?
-                }
-                None => raven_rt::spawn::spawn_initfs_image_with(
-                    image,
-                    entry.data_offset,
-                    None,
-                    libc,
-                    path,
-                    options,
-                    cwd,
-                    fdmap,
-                    &mut raven_rt::spawn::RtSys,
-                ),
-            }
-        })?
-    }
-
-    /// Map one verified initfs range for the duration of `read`.
-    fn with_initfs_range<T>(
-        offset: u64,
-        len: u64,
-        read: impl FnOnce(&[u8]) -> T,
-    ) -> Result<T, SpawnError> {
-        let offset = usize::try_from(offset)
-            .map_err(|_| SpawnError::Sys(raven_abi::errno::Errno::EINVAL))?;
-        let len =
-            usize::try_from(len).map_err(|_| SpawnError::Sys(raven_abi::errno::Errno::EINVAL))?;
-        raven_rt::sys::with_initfs_subrange(offset, len, prot::READ, read).map_err(SpawnError::Sys)
     }
 
     /// Copy bytes written to the session pty back to the console.

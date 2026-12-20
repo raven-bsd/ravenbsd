@@ -34,7 +34,8 @@ mod program {
     use raven_proto_dev::{DEVICE_INFO_LEN, DeviceInfo, DriverSpec, parse_drivers};
     use raven_proto_fs::{S_IFREG, Stat};
     use raven_rt::entry;
-    use raven_rt::spawn::{RtSys, SpawnOptions, Sys, spawn_with};
+    use raven_rt::spawn::{RtSys, SpawnOptions, Sys, spawn_verified_with};
+    use raven_rt::sys::{map_initfs_metadata, with_initfs_entry};
     use raven_scheme::{Client, Ctx, Handler, HandlerResult, Opened, Server};
 
     entry!(main);
@@ -81,8 +82,7 @@ mod program {
             return run_dtb(action == "launch");
         }
         let test = mode == "test";
-        let image = raven_rt::map_initfs().map_err(|error| error.description().to_string())?;
-        let initfs = Initfs::parse(image).map_err(|error| alloc::format!("{error:?}"))?;
+        let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
         let client = Client::new();
         let drivers = load_drivers(&initfs)?;
         let devices = devices(&client)?;
@@ -228,27 +228,14 @@ mod program {
     /// cannot starve the drivers after it. The one-shot `dtb launch` then waits for each child
     /// and exits nonzero if any driver fails.
     fn run_dtb(launch: bool) -> Result<(), String> {
-        let image = raven_rt::map_initfs().map_err(|error| error.description().to_string())?;
-        let initfs = Initfs::parse(image).map_err(|error| alloc::format!("{error:?}"))?;
+        let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
         let drivers = load_drivers(&initfs)?;
         let devices = match live_dtb_devices() {
             Ok(Some(devices)) => devices,
-            Ok(None) => {
-                let Some(entry) = initfs.get(DTB_PATH) else {
-                    return Err(alloc::format!("{DTB_PATH} is missing from the initfs"));
-                };
-                let devices = dtb::parse(entry.data)
-                    .map_err(|error| alloc::format!("{DTB_PATH}: {error}"))?;
-                dtb::with_pi4_platform(devices)
-            }
+            Ok(None) => archive_dtb_devices(&initfs)?,
             Err(error) => {
                 raven_rt::console_println!("devd: live dtb: {error}");
-                let Some(entry) = initfs.get(DTB_PATH) else {
-                    return Err(alloc::format!("{DTB_PATH} is missing from the initfs"));
-                };
-                let devices = dtb::parse(entry.data)
-                    .map_err(|error| alloc::format!("{DTB_PATH}: {error}"))?;
-                dtb::with_pi4_platform(devices)
+                archive_dtb_devices(&initfs)?
             }
         };
         raven_rt::console_println!("devd: dtb devices={}", devices.len());
@@ -301,6 +288,16 @@ mod program {
         }
         raven_rt::console_println!("devd: dtb matched={}", matched.len());
         Ok(())
+    }
+
+    fn archive_dtb_devices(initfs: &Initfs<'_>) -> Result<Vec<dtb::DeviceSpec>, String> {
+        let entry = initfs
+            .find_metadata(DTB_PATH)
+            .ok_or_else(|| format!("{DTB_PATH} is missing from the initfs"))?;
+        let devices = with_initfs_entry(entry, dtb::parse)
+            .map_err(|error| format!("{DTB_PATH}: {}", error.description()))?
+            .map_err(|error| format!("{DTB_PATH}: {error}"))?;
+        Ok(dtb::with_pi4_platform(devices))
     }
 
     /// Read the live firmware DTB through the root-device `BOOT_BLOB` capability.
@@ -440,13 +437,15 @@ mod program {
             }
         }
         let mut sys = GrantSys { handles };
-        let child = match spawn_with(
+        let child = match spawn_verified_with(
             initfs,
             &driver.exec,
             &SpawnOptions {
                 args: &argv,
                 env: &[],
             },
+            b"/",
+            &[],
             &mut sys,
         ) {
             Ok(child) => child,
@@ -865,13 +864,15 @@ mod program {
         let mut sys = GrantSys {
             handles: prepared.handles.clone(),
         };
-        let spawned = spawn_with(
+        let spawned = spawn_verified_with(
             initfs,
             &prepared.exec,
             &SpawnOptions {
                 args: &argv,
                 env: &[],
             },
+            b"/",
+            &[],
             &mut sys,
         );
         close_all(&prepared.handles);
@@ -948,13 +949,16 @@ mod program {
     }
 
     fn load_drivers(initfs: &Initfs<'_>) -> Result<Vec<DriverSpec>, String> {
-        let Some(entry) = initfs.get("/etc/drivers.toml") else {
+        let Some(entry) = initfs.find_metadata("/etc/drivers.toml") else {
             return Ok(Vec::new());
         };
-        let text = core::str::from_utf8(entry.data)
-            .map_err(|_| "drivers.toml is not UTF-8".to_string())?;
-        parse_drivers(text)
-            .map_err(|error| alloc::format!("drivers.toml line {}: invalid", error.line))
+        with_initfs_entry(entry, |data| {
+            let text =
+                core::str::from_utf8(data).map_err(|_| "drivers.toml is not UTF-8".to_string())?;
+            parse_drivers(text)
+                .map_err(|error| format!("drivers.toml line {}: invalid", error.line))
+        })
+        .map_err(|error| format!("drivers.toml: {}", error.description()))?
     }
 
     fn devices(client: &Client) -> Result<Vec<DeviceInfo>, String> {

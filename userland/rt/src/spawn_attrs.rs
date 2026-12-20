@@ -118,15 +118,21 @@ pub fn spawn_with_attributes_with<S: Sys + HandleTransfer>(
     attributes: &SpawnAttributes<'_>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
-    let mut attributed = AttributeSys {
-        inner: sys,
-        attributes,
-        child: None,
-        stack_write: None,
-        stack_map: None,
-        deferred_unmap: None,
-    };
+    let mut attributed = AttributeSys::new(sys, attributes);
     raven_spawn::spawn_with(initfs, path, options, &mut attributed)
+}
+
+/// Spawn a service from verified initfs metadata with its fd map, signals and grants.
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+pub fn spawn_verified_with_attributes<S: Sys + HandleTransfer>(
+    initfs: &raven_initfs::Initfs<'_>,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    attributes: &SpawnAttributes<'_>,
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let mut attributed = AttributeSys::new(sys, attributes);
+    crate::spawn::spawn_verified_with(initfs, path, options, b"/", &[], &mut attributed)
 }
 
 /// Encode the `RFDM` descriptor block.
@@ -344,7 +350,18 @@ struct AttributeSys<'a, S: Sys + HandleTransfer> {
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-impl<S: Sys + HandleTransfer> AttributeSys<'_, S> {
+impl<'a, S: Sys + HandleTransfer> AttributeSys<'a, S> {
+    fn new(inner: &'a mut S, attributes: &'a SpawnAttributes<'a>) -> Self {
+        Self {
+            inner,
+            attributes,
+            child: None,
+            stack_write: None,
+            stack_map: None,
+            deferred_unmap: None,
+        }
+    }
+
     fn prepare_page(
         &mut self,
         child: Handle,

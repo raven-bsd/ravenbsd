@@ -64,6 +64,25 @@ mod program {
             return 1;
         }
         raven_rt::println!("fake-platform: handles ok");
+        // PID 1 starts only devd, which starts this process. Neither parent
+        // needs to retain the archive's unused 8 MiB payload.
+        let init = raven_rt::observe::process(1).expect("init counters");
+        let devd = raven_rt::observe::process(2).expect("devd counters");
+        for (name, stats) in [("init", init), ("devd", devd)] {
+            raven_rt::println!(
+                "fake-platform: {name} virtual-kib={} resident-kib={}",
+                stats.virtual_bytes / 1024,
+                stats.resident_bytes / 1024
+            );
+        }
+        assert!(
+            init.virtual_bytes < 8 * 1024 * 1024,
+            "init retained archive"
+        );
+        assert!(
+            devd.virtual_bytes < 8 * 1024 * 1024,
+            "devd retained archive"
+        );
         0
     }
 }

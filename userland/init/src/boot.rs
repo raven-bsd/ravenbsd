@@ -11,11 +11,12 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use raven_abi::errno::Errno;
 use raven_abi::types::clock;
 use raven_abi::types::{Handle, Rights};
-use raven_initfs::Initfs;
+use raven_initfs::{Initfs, MetadataEntry};
 use raven_proto_fs::{O_CREAT, O_RDWR, O_TRUNC, O_WRONLY, OpenFlags};
 use raven_proto_svc::State;
 use raven_rt::spawn::{HandleTransfer, RtSys, SpawnAttributes, SpawnError, SpawnOptions, Sys};
 use raven_rt::sync::Mutex;
+use raven_rt::sys::with_initfs_entry;
 use raven_scheme::Server;
 use raven_svc_manifest::{
     GraphError, Manifest, Overrides, ParseError, ParseErrorKind, UnknownService, apply_overrides,
@@ -27,7 +28,7 @@ use crate::config::{self, Config};
 use crate::health::Health;
 use crate::state::{MergeError, Notice, StartRequest, Supervisor};
 
-/// The mapped initfs, set once at boot.
+/// Only the verified initfs header and file table remain mapped between launches.
 static INITFS: Mutex<Option<Initfs<'static>>> = Mutex::new(None);
 /// The process-wide supervisor state.
 static CORE: Mutex<Option<Arc<Mutex<Core>>>> = Mutex::new(None);
@@ -118,26 +119,24 @@ pub(crate) struct Core {
     pub(crate) root_exec: Vec<bool>,
 }
 
-/// Map the initfs, parse manifests and run the service manager.
+/// Keep only owned parser results after the temporary mapping is removed.
+/// Invalid text is a configuration error; a failed mapping is an OS error.
+fn parse_entry<T>(
+    entry: MetadataEntry<'_>,
+    parse: impl FnOnce(&str) -> Result<T, ParseError>,
+) -> Result<Result<T, String>, Errno> {
+    with_initfs_entry(entry, |data| {
+        let text = core::str::from_utf8(data).map_err(|_| "not UTF-8".to_string())?;
+        parse(text).map_err(|error| describe_parse_error(&error))
+    })
+}
+
+/// Map the initfs metadata, parse manifests and run the service manager.
 pub fn run() -> i32 {
-    let image = match raven_rt::map_initfs() {
-        Ok(image) => image,
-        Err(error) => {
-            raven_rt::console_println!("svcd: initfs: {}", error.description());
-            return 1;
-        }
-    };
-    // The base/dev/tiny profiles ship no manifests and take the legacy banner path, which never
-    // reads file data. The kernel has already fully validated this same image, so a cheap name
-    // table scan can skip the userspace CRC pass that dominates a debug build's boot time. Any
-    // image the scanner cannot read falls through to the strict parser below.
-    if raven_rt::initfs_has_manifest(image) == Some(false) {
-        return crate::legacy::run();
-    }
-    let initfs = match Initfs::parse(image) {
+    let initfs = match raven_rt::sys::map_initfs_metadata() {
         Ok(initfs) => initfs,
         Err(error) => {
-            raven_rt::console_println!("svcd: initfs: {:?}", error);
+            raven_rt::console_println!("svcd: initfs: {}", error.description());
             return 1;
         }
     };
@@ -149,23 +148,23 @@ pub fn run() -> i32 {
 
     let mut manifest_files = 0usize;
     let mut services = Vec::new();
-    for entry in initfs.entries() {
+    for entry in initfs.entries_metadata() {
         if !is_manifest_path(entry.path) {
             continue;
         }
         manifest_files += 1;
-        let Ok(text) = core::str::from_utf8(entry.data) else {
-            raven_rt::console_println!("svcd: {}: not UTF-8", display_path(entry.path));
-            continue;
-        };
-        match Manifest::parse(text) {
-            Ok(manifest) => services.push(manifest),
+        match parse_entry(entry, Manifest::parse) {
+            Ok(Ok(manifest)) => services.push(manifest),
+            Ok(Err(error)) => {
+                raven_rt::console_println!("svcd: {}: {}", display_path(entry.path), error);
+            }
             Err(error) => {
                 raven_rt::console_println!(
                     "svcd: {}: {}",
                     display_path(entry.path),
-                    describe_parse_error(&error)
-                )
+                    error.description()
+                );
+                return 1;
             }
         }
     }
@@ -177,15 +176,15 @@ pub fn run() -> i32 {
         return 1;
     }
 
-    if let Some(entry) = initfs.get("/etc/rc.conf") {
-        let Ok(text) = core::str::from_utf8(entry.data) else {
-            raven_rt::console_println!("svcd: /etc/rc.conf: not UTF-8");
-            return 1;
-        };
-        let overrides = match parse_overrides(text) {
-            Ok(overrides) => overrides,
+    if let Some(entry) = initfs.find_metadata("/etc/rc.conf") {
+        let overrides = match parse_entry(entry, parse_overrides) {
+            Ok(Ok(overrides)) => overrides,
+            Ok(Err(error)) => {
+                raven_rt::console_println!("svcd: /etc/rc.conf: {}", error);
+                return 1;
+            }
             Err(error) => {
-                raven_rt::console_println!("svcd: /etc/rc.conf: {}", describe_parse_error(&error));
+                raven_rt::console_println!("svcd: /etc/rc.conf: {}", error.description());
                 return 1;
             }
         };
@@ -893,8 +892,18 @@ fn read_health_at(root: &str) -> Option<Health> {
 
 /// Legacy images carry the same record in the initfs.
 fn read_initfs_health(initfs: &Initfs<'_>) -> Option<Health> {
-    let entry = initfs.get(crate::health::HEALTH_PATH)?;
-    parse_health_bytes(crate::health::HEALTH_PATH, entry.data)
+    let entry = initfs.find_metadata(crate::health::HEALTH_PATH)?;
+    with_initfs_entry(entry, |data| {
+        parse_health_bytes(crate::health::HEALTH_PATH, data)
+    })
+    .unwrap_or_else(|error| {
+        raven_rt::console_println!(
+            "svcd: {}: {}",
+            crate::health::HEALTH_PATH,
+            error.description()
+        );
+        None
+    })
 }
 
 fn parse_health_bytes(path: &str, bytes: &[u8]) -> Option<Health> {
@@ -1152,7 +1161,7 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         sigdefault: &zero,
         ignored: &zero,
     };
-    let spawned = raven_rt::spawn::spawn_with_attributes_with(
+    let spawned = raven_rt::spawn::spawn_verified_with_attributes(
         &initfs,
         &manifest.exec,
         &options,
@@ -1307,14 +1316,21 @@ impl HandleTransfer for GrantSys {
 }
 
 fn read_config(initfs: &Initfs<'_>) -> Config {
-    let Some(entry) = initfs.get("/etc/svcd.conf") else {
+    let Some(entry) = initfs.find_metadata("/etc/svcd.conf") else {
         return Config::default();
     };
-    let Ok(text) = core::str::from_utf8(entry.data) else {
-        raven_rt::console_println!("svcd: /etc/svcd.conf: not UTF-8");
-        return Config::default();
-    };
-    let (config, warnings) = config::parse(text);
+    let (config, warnings) =
+        match with_initfs_entry(entry, |data| core::str::from_utf8(data).map(config::parse)) {
+            Ok(Ok(parsed)) => parsed,
+            Ok(Err(_)) => {
+                raven_rt::console_println!("svcd: /etc/svcd.conf: not UTF-8");
+                return Config::default();
+            }
+            Err(error) => {
+                raven_rt::console_println!("svcd: /etc/svcd.conf: {}", error.description());
+                return Config::default();
+            }
+        };
     for warning in warnings {
         raven_rt::console_println!("svcd: /etc/svcd.conf: {}", warning);
     }

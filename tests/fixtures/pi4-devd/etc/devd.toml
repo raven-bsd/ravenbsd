@@ -12,3 +12,6 @@ readiness = "exit"
 restart = "never"
 max_restarts = 0
 grants = ["platform-root"]
+
+[env]
+RAVEN_BOOT_TRACE = "1"

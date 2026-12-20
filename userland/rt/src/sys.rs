@@ -1470,6 +1470,17 @@ pub fn map_initfs_metadata() -> Result<raven_initfs::Initfs<'static>, Errno> {
     raven_initfs::Initfs::parse_metadata(image).map_err(|_| Errno::EINVAL)
 }
 
+/// Borrow one file from the kernel-verified boot archive for the duration of `read`.
+#[cfg(any(target_os = "none", target_os = "ravenbsd", test))]
+pub fn with_initfs_entry<T>(
+    entry: raven_initfs::MetadataEntry<'_>,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Result<T, Errno> {
+    let offset = usize::try_from(entry.data_offset).map_err(|_| Errno::EINVAL)?;
+    let len = usize::try_from(entry.data_len).map_err(|_| Errno::EINVAL)?;
+    with_initfs_subrange(offset, len, prot::READ, read)
+}
+
 /// Map `[offset, offset + len)` of the verified initfs, run `read`, then unmap it.
 ///
 /// The kernel refuses a range outside the boot witness. The closure sees exactly `len` bytes and
