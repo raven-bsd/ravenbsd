@@ -380,6 +380,9 @@ struct FakeWorld {
     tty_winsize: BTreeMap<Vec<u8>, raven_proto_tty::Winsize>,
     /// `GET_READY` level per fake handle; absent means writable only.
     tty_ready: BTreeMap<u32, u32>,
+    // Optional input notification, with the level to publish at EVQ_WAIT.
+    tty_events: BTreeMap<u32, Option<u32>>,
+    tty_wakes: BTreeMap<u32, (u32, u32)>,
     next_handle: u32,
     next_file: u32,
     objects: BTreeMap<u32, Vec<u8>>,
@@ -429,6 +432,8 @@ impl FakeSys {
                 tty_termios: BTreeMap::new(),
                 tty_winsize: BTreeMap::new(),
                 tty_ready: BTreeMap::new(),
+                tty_events: BTreeMap::new(),
+                tty_wakes: BTreeMap::new(),
                 next_handle: 5,
                 next_file: 100,
                 objects: BTreeMap::new(),
@@ -602,6 +607,11 @@ impl FakeSys {
         self.world.borrow_mut().tty_ready.insert(handle.0, bits);
     }
 
+    /// Enable input events and optionally change the level during the next wait.
+    pub fn tty_event(&self, handle: Handle, wake: Option<u32>) {
+        self.world.borrow_mut().tty_events.insert(handle.0, wake);
+    }
+
     /// Number of open kernel handles (for leak checks).
     pub fn open_handles(&self) -> usize {
         self.world.borrow().handles.len()
@@ -683,6 +693,7 @@ impl FakeSys {
 
     fn close_in_world(&self, handle: Handle) -> Result<(), Errno> {
         let mut world = self.world.borrow_mut();
+        world.tty_wakes.remove(&handle.0);
         if let Some(file) = world.handles.remove(&handle.0) {
             if !world.handles.values().any(|candidate| *candidate == file) {
                 world.open_files.remove(&file);
@@ -1005,6 +1016,24 @@ impl SysBackend for FakeSys {
         let file = *world.handles.get(&handle.0).ok_or(Errno::EBADF)?;
         let open = world.open_files.get(&file).cloned().ok_or(Errno::EBADF)?;
         if open.kind == OfdKind::Tty && req.len() >= raven_proto_tty::CALL_LEN {
+            if req == raven_proto_tty::INPUT_EVENT {
+                let reply = resp.get_mut(..8).ok_or(Errno::E2BIG)?;
+                let wake = world
+                    .tty_events
+                    .get_mut(&handle.0)
+                    .ok_or(Errno::ENOSYS)?
+                    .take();
+                let event = world.next_handle;
+                world.next_handle = event.checked_add(1).ok_or(Errno::EMFILE)?;
+                world.handles.insert(event, file);
+                if let Some(bits) = wake {
+                    world.tty_wakes.insert(event, (handle.0, bits));
+                }
+                let (id, rights) = reply.split_at_mut(4);
+                id.copy_from_slice(&event.to_le_bytes());
+                rights.copy_from_slice(&Rights::READ.bits().to_le_bytes());
+                return Ok(0);
+            }
             let op = u16::from_le_bytes([req[2], req[3]]);
             let legacy = world
                 .nodes
@@ -1364,6 +1393,10 @@ impl SysBackend for FakeSys {
         for entry in registrations {
             if written >= out.len() {
                 break;
+            }
+            if let Some((tty, bits)) = world.tty_wakes.remove(&entry.handle) {
+                world.tty_ready.insert(tty, bits);
+                world.ready.insert(entry.handle, crate::poll::EV_SIGNALED);
             }
             if let Some(mask) = world.ready.remove(&entry.handle) {
                 let delivered = mask & entry.events;

@@ -122,6 +122,24 @@ The child is a true `fork` + `execve` of the test binary. `posix_spawn` of the s
 `/bin/libc-test` returned `ENOENT` (2) in the libc-test profile; `execve` works and is the path
 OpenSSH uses. The case is the reference the S8 `openpty: Broken pipe` owner should cite.
 
+## Waiting for terminal input
+
+`poll` and `ppoll` read the endpoint's `GET_READY` level. If a blocking
+poll would sleep, libc requests `input-event-v1` and checks the level again
+before waiting. `ptyd` keeps one event per readable open and passes a
+read-only duplicate to each poll. After deferred reads complete, queued
+output, input, echo and hangup signal the corresponding endpoints of that
+pair. The caller checks the live level again on notification and releases
+its duplicate on return, including interruption.
+
+The event shares the caller's queue with sockets and pipes. A 500 ms
+recheck covers provider loss and a competing waiter consuming a shared
+notification. Providers with only `GET_READY` retain the 1 ms retry.
+The AArch64 `pty-master-echo-aarch64` guest covers quiet mixed waits,
+output and a blocked read receiving canonical echo. `tests/ssh/idle-output.py
+--rtop` samples the PTY, session, network service and monitor from the
+guest console while `rtop` refreshes over SSH.
+
 ## Line discipline behaviour (K485)
 
 The stored `Termios` record drives the pty, not just the round-trip:
@@ -132,11 +150,9 @@ The stored `Termios` record drives the pty, not just the round-trip:
 * `OPOST|ONLCR` maps slave `\n` to `\r\n` on the master;
 * `ICRNL`/`INLCR`/`IGNCR`/`ISTRIP` apply to input in both canonical and raw mode (raw skips only
   editing/echo; `cfmakeraw` clears the translation flags for a true byte pipe);
-* `VMIN`/`VTIME` are applied in the `ptyd` slave read with a monotonic deadline and 1 ms yield.
-  A queued byte with `VMIN=1` returns immediately; `VMIN=0,VTIME=1` returns 0 after ~100 ms.
-  The server is single-threaded, so a read that waits for a *later* concurrent master write
-  blocks the server; that wait-queue case is a known gap (it needs a pty event/wait design), not
-  claimed by the case.
+* `ptyd` defers blocking reads per pair. A queued byte with `VMIN=1`
+  returns immediately; `VMIN=0,VTIME=1` returns 0 after ~100 ms. A timer
+  thread sleeps until the earliest `VTIME` deadline or a queue change.
 
 The guest case `tty-discipline` drives each row through `tcsetattr`/`read`/`write` and prints the
 observed bytes/timing:

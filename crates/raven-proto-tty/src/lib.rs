@@ -68,6 +68,9 @@ pub const OP_SET_WINSIZE: u16 = 9;
 /// `ENOSYS` and the caller keeps the generic scheme-file fallback; the pty server answers the
 /// live level so a poller does not issue a read that would block.
 pub const OP_GET_READY: u16 = 10;
+/// Optional CALL returning a read-only event attachment. Subscribe before checking
+/// the level again; the event only tells the caller to repeat `GET_READY`.
+pub const INPUT_EVENT: &[u8] = b"input-event-v1";
 /// Readable: a read of at least one byte returns without blocking.
 pub const READY_READABLE: u32 = 1;
 /// Writable: a write of at least one byte returns without blocking.

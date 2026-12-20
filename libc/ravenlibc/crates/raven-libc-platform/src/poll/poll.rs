@@ -10,7 +10,7 @@ use raven_abi::errno::Errno;
 use raven_abi::layout::aarch64::{USER_END, USER_MIN};
 #[cfg(target_arch = "x86_64")]
 use raven_abi::layout::x86_64::{USER_END, USER_MIN};
-use raven_abi::types::Handle;
+use raven_abi::types::{Handle, Rights};
 use raven_libc_abi::poll::{POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLPRI};
 use raven_libc_abi::structs::Pollfd;
 use raven_libc_sys::sys::EvqEvent;
@@ -55,11 +55,46 @@ struct Registration<'a, B: SysBackend, L: Lock> {
     entry_len: usize,
     /// A scheme socket answers the live `Call::Poll` query; kernel-backed sources do not.
     scheme: bool,
-    /// The endpoint answered `GET_READY`; its level is probed instead of the event queue.
-    tty_live: bool,
+    /// Only live terminals without an input event need timed polling.
+    tty_retry: bool,
+    tty_event: Option<TtyEvent<'a, B>>,
+}
+
+/// One client duplicate for the duration of a poll, including retries. The
+/// provider owns the signal handle until the last close of the open file.
+struct TtyEvent<'a, B: SysBackend> {
+    backend: &'a B,
+    handle: Handle,
+}
+
+impl<'a, B: SysBackend> TtyEvent<'a, B> {
+    fn subscribe(backend: &'a B, file: Handle) -> Result<Self, Errno> {
+        let mut reply = [0; 8];
+        backend.call(file, raven_proto_tty::INPUT_EVENT, &mut reply)?;
+        let [a, b, c, d, e, f, g, h] = reply;
+        if u32::from_le_bytes([e, f, g, h]) != Rights::READ.bits() {
+            return Err(Errno::EPROTO);
+        }
+        Ok(Self {
+            backend,
+            handle: Handle(u32::from_le_bytes([a, b, c, d])),
+        })
+    }
+}
+
+impl<B: SysBackend> Drop for TtyEvent<'_, B> {
+    fn drop(&mut self) {
+        let _ = self.backend.handle_close(self.handle);
+    }
 }
 
 impl<B: SysBackend, L: Lock> Registration<'_, B, L> {
+    fn source(&self) -> Handle {
+        self.tty_event
+            .as_ref()
+            .map_or_else(|| self.reference.poll_handle(), |event| event.handle)
+    }
+
     /// The `pollfd` positions that named this source.
     fn entries<'e>(&self, all: &'e [usize]) -> &'e [usize] {
         all.get(self.entry_start..self.entry_start.saturating_add(self.entry_len))
@@ -188,7 +223,8 @@ pub fn poll<B: SysBackend, L: Lock>(
             entry_start,
             entry_len: entry_indices.len().saturating_sub(entry_start),
             scheme: first.scheme,
-            tty_live: false,
+            tty_retry: false,
+            tty_event: None,
         });
     }
 
@@ -213,18 +249,20 @@ pub fn poll<B: SysBackend, L: Lock>(
     let mut first_wait = true;
     loop {
         let mut ready = pre_ready;
-        // A terminal that answers `GET_READY` gives the live level. Its endpoint has no event
-        // source yet (PG-25), so it is not put on the event queue: the kernel's scheme-file
-        // fallback would wake spuriously and a read issued on that hint can block in the server.
+        // Check the level first: nonblocking and already-ready polls never need
+        // a subscription. A console without GET_READY keeps its kernel source.
         for registration in &mut registrations {
             if registration.reference.kind() != OfdKind::Tty {
                 continue;
             }
             let handle = registration.reference.handle();
-            let Some(bits) = tty_readiness(backend, handle) else {
-                continue;
+            let bits = match tty_readiness(backend, handle) {
+                Ok(bits) => bits,
+                Err(Errno::EINTR) => return Err(Errno::EINTR),
+                Err(error) if registration.tty_event.is_some() => return Err(error),
+                Err(_) => continue,
             };
-            registration.tty_live = true;
+            registration.tty_retry = registration.tty_event.is_none();
             ready = ready.saturating_add(apply_bits(registration, &entry_indices, fds, bits));
         }
         for registration in &registrations {
@@ -270,6 +308,31 @@ pub fn poll<B: SysBackend, L: Lock>(
                 Err(error) => Err(error),
             };
         }
+        if first_wait && ready == 0 && timeout_ms != 0 {
+            for registration in &mut registrations {
+                if !registration.tty_retry {
+                    continue;
+                }
+                let handle = registration.reference.handle();
+                let event = match TtyEvent::subscribe(backend, handle) {
+                    Ok(event) => event,
+                    Err(Errno::EINTR) => return Err(Errno::EINTR),
+                    Err(_) => continue, // GET_READY-only provider or no spare handles.
+                };
+                registration.tty_event = Some(event);
+                registration.tty_retry = false;
+                registration.events = EV_SIGNALED;
+                // Close the scan/subscribe race. From here on a change remains
+                // pending even if it precedes EVQ_ADD.
+                let bits = tty_readiness(backend, handle)?;
+                ready = ready.saturating_add(apply_bits(registration, &entry_indices, fds, bits));
+            }
+            if ready != 0 {
+                return Ok(ready);
+            }
+        }
+        // Include all service calls, including the first subscription and
+        // level recheck, in the caller's original deadline.
         let now = monotonic_ns(backend);
         if let Some(deadline) = deadline
             && now >= deadline
@@ -277,11 +340,10 @@ pub fn poll<B: SysBackend, L: Lock>(
         {
             return Ok(0);
         }
-        // With terminal endpoints in the set there is no wake source; re-probe after a short
-        // sleep. PG-25 replaces this with a server event.
+        // Legacy terminals have no waitable source.
         if registrations
             .iter()
-            .all(|registration| registration.tty_live)
+            .all(|registration| registration.tty_retry)
         {
             // Every source was already probed live, so a ready entry from the build pass is the
             // complete verdict; there is no kernel source left to collect.
@@ -320,44 +382,44 @@ pub fn poll<B: SysBackend, L: Lock>(
         let timeout_ns = if pre_ready > 0 {
             // EVQ_WAIT treats zero as an infinite wait, not a readiness scan.
             1
-        } else if registrations
-            .iter()
-            .any(|registration| registration.tty_live)
-        {
-            // Keep the re-probe interval short when a terminal endpoint is also in the set.
-            if timeout_ns == 0 {
-                TTY_RETRY_NS
-            } else {
-                timeout_ns.min(TTY_RETRY_NS)
-            }
         } else {
-            timeout_ns
+            // A provider can die, or another poller on the same open file
+            // can consume the hint. Bound the time until a fresh level scan.
+            let limit = registrations
+                .iter()
+                .filter_map(|reg| {
+                    if reg.tty_retry {
+                        Some(TTY_RETRY_NS)
+                    } else {
+                        reg.tty_event.as_ref().map(|_| TTY_RECHECK_NS)
+                    }
+                })
+                .min();
+            match limit {
+                Some(limit) if timeout_ns == 0 => limit,
+                Some(limit) => timeout_ns.min(limit),
+                None => timeout_ns,
+            }
         };
         first_wait = false;
         let queue = platform.event_queue()?;
         let mut added = 0usize;
         for (position, registration) in registrations.iter().enumerate() {
-            if registration.tty_live {
+            if registration.tty_retry {
                 continue;
             }
             if let Err(error) = backend.evq_ctl(
                 queue,
                 EVQ_ADD,
-                registration.reference.poll_handle(),
+                registration.source(),
                 registration.events,
                 u64::try_from(position).unwrap_or(0),
             ) {
                 for (index, added_registration) in registrations.iter().enumerate() {
-                    if added_registration.tty_live || index >= position {
+                    if added_registration.tty_retry || index >= position {
                         continue;
                     }
-                    let _ = backend.evq_ctl(
-                        queue,
-                        EVQ_DEL,
-                        added_registration.reference.poll_handle(),
-                        0,
-                        0,
-                    );
+                    let _ = backend.evq_ctl(queue, EVQ_DEL, added_registration.source(), 0, 0);
                 }
                 return Err(error);
             }
@@ -373,10 +435,10 @@ pub fn poll<B: SysBackend, L: Lock>(
             backend.evq_wait(queue, &mut events[..capacity], timeout_ns)
         };
         for registration in &registrations {
-            if registration.tty_live {
+            if registration.tty_retry {
                 continue;
             }
-            let _ = backend.evq_ctl(queue, EVQ_DEL, registration.reference.poll_handle(), 0, 0);
+            let _ = backend.evq_ctl(queue, EVQ_DEL, registration.source(), 0, 0);
         }
         let count = match waited {
             Err(Errno::EBUSY) if attempt == 0 => {
@@ -393,6 +455,11 @@ pub fn poll<B: SysBackend, L: Lock>(
             let Some(registration) = registrations.get(event.cookie as usize) else {
                 continue;
             };
+            if registration.tty_event.is_some() {
+                let bits = tty_readiness(backend, registration.reference.handle())?;
+                fired = fired.saturating_add(apply_bits(registration, &entry_indices, fds, bits));
+                continue;
+            }
             if registration.scheme
                 && let Some(bits) = live_bits(backend, registration.reference.handle())
             {
@@ -420,21 +487,21 @@ pub fn poll<B: SysBackend, L: Lock>(
     }
 }
 
-/// Re-probe interval for a terminal endpoint that has no event source yet (PG-25).
+/// Re-probe interval for legacy terminals.
 const TTY_RETRY_NS: u64 = 1_000_000;
+const TTY_RECHECK_NS: u64 = 500_000_000;
 
 /// Live readiness for a terminal endpoint (`GET_READY`).
-///
-/// Returns `None` when the endpoint does not speak the readiness op (the console keeps the
-/// generic scheme-file fallback).
-fn tty_readiness<B: SysBackend>(backend: &B, handle: Handle) -> Option<i32> {
+fn tty_readiness<B: SysBackend>(backend: &B, handle: Handle) -> Result<i32, Errno> {
     let mut request = [0u8; raven_proto_tty::CALL_LEN];
     raven_proto_tty::encode_get_ready_request(&mut request);
     let mut response = [0u8; raven_proto_tty::CALL_LEN];
-    let count = backend.call(handle, &request, &mut response).ok()?;
-    let bits = raven_proto_tty::decode_get_ready_response(response.get(..count)?).ok()?;
-    let bits = i32::try_from(bits).ok()?;
-    Some(bits & (READY_READABLE | READY_WRITABLE | READY_HUP | READY_ERROR))
+    let count = backend.call(handle, &request, &mut response)?;
+    let bits =
+        raven_proto_tty::decode_get_ready_response(response.get(..count).ok_or(Errno::EPROTO)?)
+            .map_err(|_| Errno::EPROTO)?;
+    let bits = i32::try_from(bits).map_err(|_| Errno::EPROTO)?;
+    Ok(bits & (READY_READABLE | READY_WRITABLE | READY_HUP | READY_ERROR))
 }
 
 /// Translate the live `Call::Poll` bits into `revents` for every entry that named the source.

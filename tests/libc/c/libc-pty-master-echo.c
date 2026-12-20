@@ -20,10 +20,10 @@ static int fail(const char *step)
     return 1;
 }
 
-static int blocked_in_read(pid_t child)
+static int blocked_in(pid_t child, uint64_t expected)
 {
     /* Raven OBSERVE(WAIT_V1, pid, &syscall, 1) samples the sleeping thread.
-     * Wait for READ instead of relying on the child running within a fixed sleep. */
+     * Wait for READ or EVQ_WAIT instead of assuming a fixed child startup time. */
     for (int attempt = 0; attempt < 300; ++attempt) {
         uint64_t syscall = UINT64_MAX;
 #if defined(__aarch64__)
@@ -43,11 +43,64 @@ static int blocked_in_read(pid_t child)
 #endif
         if (result != 1)
             return 0;
-        if (syscall == 0x62)
+        if (syscall == expected)
             return 1;
         const struct timespec delay = { .tv_nsec = 10000000 };
         (void)nanosleep(&delay, NULL);
     }
+    return 0;
+}
+
+/* OBSERVE(PROCESS_V1): count actual blocks, independent of host emulation speed. */
+static long switches(void)
+{
+    uint64_t stats[17] = {0};
+#if defined(__aarch64__)
+    register long x0 asm("x0") = 1;
+    register long x1 asm("x1") = getpid();
+    register uint64_t *x2 asm("x2") = stats;
+    register long x3 asm("x3") = 1;
+    register long x8 asm("x8") = 0x99;
+    asm volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
+    long result = x0;
+#else
+    register long rax asm("rax") = 0x99;
+    register long r10 asm("r10") = 1;
+    asm volatile("syscall" : "+a"(rax) : "D"(1L), "S"((long)getpid()), "d"(stats), "r"(r10)
+                 : "rcx", "r11", "memory");
+    long result = rax;
+#endif
+    return result == 1 ? (long)stats[14] : -1;
+}
+
+static int poll_pair(int master, int slave, int other)
+{
+    struct pollfd fds[] = {{master, POLLIN, 0}, {other, POLLIN, 0}};
+    long before = switches();
+    int ready = poll(fds, 2, 200);
+    long after = switches();
+    printf("pty-master-echo: quiet switches=%ld\n", after - before);
+    if (before < 0 || after < before || ready != 0 || after - before > 12)
+        return fail("mixed poll rescanned idle PTY");
+
+    pid_t child = fork();
+    if (child < 0)
+        return fail("poll fork");
+    if (child == 0) {
+        char ch;
+        /* Fail before the 500 ms fallback if ptyd forgets to signal. */
+        if (poll(fds, 2, 350) != 1 || fds[0].revents != POLLIN || fds[1].revents ||
+            read(master, &ch, 1) != 1 || ch != 'y')
+            _exit(1);
+        _exit(0);
+    }
+    int sent = blocked_in(child, 0x5a) && write(slave, "y", 1) == 1;
+    if (!sent)
+        (void)kill(child, SIGKILL);
+    int status;
+    if (waitpid(child, &status, 0) != child || !sent ||
+        !WIFEXITED(status) || WEXITSTATUS(status))
+        return fail("master poll wake");
     return 0;
 }
 
@@ -70,6 +123,8 @@ int main(void)
     int result[2];
     if (pipe(result) != 0)
         return fail("pipe");
+    if (poll_pair(master, slave, result[0]))
+        return 1;
     pid_t child = fork();
     if (child < 0)
         return fail("fork");
@@ -83,7 +138,7 @@ int main(void)
 
     (void)close(result[1]);
     const char *failure = NULL;
-    if (!blocked_in_read(child)) {
+    if (!blocked_in(child, 0x62)) {
         failure = "master read did not block";
     } else if (write(master, "x", 1) != 1) {
         failure = "write input";

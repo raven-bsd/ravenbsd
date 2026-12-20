@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Optional input notifications for `kbd:console` and `tty:console`.
+//! Optional input notifications for keyboard, console and PTY endpoints.
 //! Subscribe before the first read. The queue is authoritative: a signal
 //! between an empty read and EVQ_WAIT stays pending until the client waits.
 
@@ -15,8 +15,7 @@ use crate::event::{EventQueue, EvqEvent, SIGNALED, event_create, event_signal};
 use crate::sync::Mutex;
 use crate::sys::{call, handle_close, handle_dup, nanosleep};
 
-/// CALL returning one kernel-installed `[handle, rights]` pair.
-pub const INPUT_EVENT: &[u8] = b"input-event-v1";
+pub use raven_proto_tty::INPUT_EVENT;
 
 /// Server-side subscriptions. A user event is consumed by a wait, so each
 /// independent open needs its own event. Repeated calls reuse that event.
@@ -55,8 +54,15 @@ impl InputEvents {
 
     /// Publish input, interrupt or EOF after updating the queue.
     pub fn notify(&self) {
-        for &event in self.0.lock().values() {
-            let _ = event_signal(event, 1);
+        self.notify_where(|_| true);
+    }
+
+    /// Signal only the affected endpoints. The predicate runs under the subscription lock.
+    pub fn notify_where(&self, affected: impl Fn(u64) -> bool) {
+        for (&file, &event) in self.0.lock().iter() {
+            if affected(file) {
+                let _ = event_signal(event, 1);
+            }
         }
     }
 

@@ -719,6 +719,67 @@ fn tty_ready_platform(bits: u32) -> (Platform<FakeSys>, i32) {
 }
 
 #[test]
+fn subscribed_pty_and_idle_socket_share_one_wait() {
+    let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+    let backend = platform.backend();
+    backend.tty_event(platform.get(fd).unwrap().handle(), None);
+    let socket = platform
+        .install(Handle(77), OfdKind::Socket, 2, None, false)
+        .unwrap();
+    let index = platform.get(socket).unwrap().index();
+    platform.set_ofd_event(index, Handle(78)).unwrap();
+    let mut fds = pollin_entries(&[fd, socket, fd]);
+    let before = backend.open_handles();
+    assert_eq!(poll(&platform, &mut fds, 250), Ok(0));
+    let waits = backend
+        .trace()
+        .iter()
+        .filter(|&&op| op == 0x4556_5157)
+        .count();
+    assert_eq!(waits, 1, "an idle PTY must not force 1 ms socket scans");
+    assert_eq!(backend.open_handles(), before);
+    assert_eq!(backend.handle_close_calls(), 1);
+    assert!(backend.sleeps().is_empty());
+}
+
+#[test]
+fn subscribed_pty_rechecks_the_level_after_a_wake() {
+    for (bits, expected) in [
+        (raven_proto_tty::READY_WRITABLE, 0),
+        (raven_proto_tty::READY_READABLE, POLLIN),
+        (raven_proto_tty::READY_HUP, POLLHUP),
+    ] {
+        let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+        let backend = platform.backend();
+        backend.tty_event(platform.get(fd).unwrap().handle(), Some(bits));
+        let mut fds = pollin_entries(&[fd, fd]);
+        let before = backend.open_handles();
+        assert_eq!(
+            poll(&platform, &mut fds, 40),
+            Ok(if expected == 0 { 0 } else { 2 })
+        );
+        assert!(fds.iter().all(|entry| i32::from(entry.revents) == expected));
+        assert_eq!(backend.open_handles(), before);
+        assert!(backend.sleeps().is_empty());
+    }
+}
+
+#[test]
+fn subscribed_pty_releases_the_event_on_interrupt_and_skips_it_for_zero_timeout() {
+    let (platform, fd) = tty_ready_platform(raven_proto_tty::READY_WRITABLE);
+    let backend = platform.backend();
+    backend.tty_event(platform.get(fd).unwrap().handle(), None);
+    let mut fds = pollin_entries(&[fd]);
+    let before = backend.open_handles();
+    assert_eq!(poll(&platform, &mut fds, 0), Ok(0));
+    assert_eq!(backend.handle_close_calls(), 0);
+    backend.fail_next(crate::backend::Fault::EvqWait, Errno::EINTR);
+    assert_eq!(poll(&platform, &mut fds, 100), Err(Errno::EINTR));
+    assert_eq!(backend.open_handles(), before);
+    assert_eq!(backend.handle_close_calls(), 1);
+}
+
+#[test]
 fn a_terminal_with_no_data_is_not_reported_readable() {
     // The kernel's scheme-file fallback claims every live scheme file is readable; the tty
     // level must override it, or a poller issues a read that blocks in the server (S752-4a).

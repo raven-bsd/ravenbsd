@@ -29,10 +29,13 @@ mod program {
     use raven_proto_tty::{self, Request, Response, decode_request, encode_response};
     use raven_ptyd::{Pairs, SignalSink};
     use raven_rt::entry;
+    use raven_rt::input::{INPUT_EVENT, InputEvents};
     use raven_rt::sync::Mutex;
     use raven_rt::sys::{clock_get, futex_wait, futex_wake};
     use raven_rt::thread;
-    use raven_scheme::{Completer, Ctx, Handler, HandlerError, HandlerResult, Opened, Server};
+    use raven_scheme::{
+        CallReply, Completer, Ctx, Handler, HandlerError, HandlerResult, Opened, Server,
+    };
     use raven_tty_core::{VMIN, VTIME};
 
     entry!(main);
@@ -122,11 +125,13 @@ mod program {
     struct FileEntry {
         pair: u64,
         role: Role,
+        readable: bool,
     }
 
     struct HandlerImpl {
         pairs: Pairs<TargetSignal>,
         files: BTreeMap<u64, FileEntry>,
+        readers: InputEvents,
         next: u64,
         completer: Option<Completer>,
         /// One queue per pair: a writer completes only its own pair's blocked reads, while the
@@ -144,6 +149,7 @@ mod program {
             Self {
                 pairs: Pairs::new(),
                 files: BTreeMap::new(),
+                readers: InputEvents::empty(),
                 next: 1,
                 completer: None,
                 deferred: Arc::new(Mutex::new(BTreeMap::new())),
@@ -155,6 +161,28 @@ mod program {
 
         fn file(&self, file: u64) -> Result<FileEntry, Errno> {
             self.files.get(&file).copied().ok_or(Errno::EBADF)
+        }
+
+        // A master write can produce both canonical input and local echo. Check
+        // both directions after deferred reads have taken their share.
+        fn notify_readers(&mut self, pair: u64) {
+            let Some(pty) = self.pairs.get_mut(pair) else {
+                return;
+            };
+            let master = pty.readiness(false) & raven_proto_tty::READY_READABLE != 0;
+            let slave = pty.readiness(true) & raven_proto_tty::READY_READABLE != 0;
+            if master || slave {
+                self.readers.notify_where(|file| {
+                    self.files.get(&file).is_some_and(|entry| {
+                        entry.pair == pair
+                            && match entry.role {
+                                Role::Master => master,
+                                Role::Slave => slave,
+                                Role::Root => false,
+                            }
+                    })
+                });
+            }
         }
 
         fn wake_timer(&self) {
@@ -435,7 +463,14 @@ mod program {
             }
             let id = self.next;
             self.next = self.next.wrapping_add(1);
-            self.files.insert(id, FileEntry { pair, role });
+            self.files.insert(
+                id,
+                FileEntry {
+                    pair,
+                    role,
+                    readable,
+                },
+            );
             Ok(Opened::File(id))
         }
 
@@ -527,7 +562,25 @@ mod program {
                 }
             }
             self.complete_pair(entry.pair, entry.role);
+            self.notify_readers(entry.pair);
             Ok(buffer.len())
+        }
+
+        fn call_attach(
+            &mut self,
+            file: u64,
+            request: &[u8],
+            response: &mut [u8],
+        ) -> HandlerResult<CallReply> {
+            if request == INPUT_EVENT {
+                let entry = self.file(file)?;
+                return self.readers.subscribe(
+                    file,
+                    entry.readable && entry.role != Role::Root,
+                    response.len(),
+                );
+            }
+            self.call(file, request, response).map(CallReply::new)
         }
 
         fn call(&mut self, file: u64, request: &[u8], response: &mut [u8]) -> HandlerResult<usize> {
@@ -639,6 +692,7 @@ mod program {
             };
             if hangup {
                 self.complete_all(entry.pair, Err(Errno::EIO), Ok(0));
+                self.notify_readers(entry.pair);
             }
             result
         }
@@ -689,6 +743,7 @@ mod program {
             let Some(entry) = self.files.remove(&file) else {
                 return Err(Errno::EBADF.into());
             };
+            self.readers.remove(file);
             if entry.role == Role::Root {
                 // The mount root owns no pair, so closing it must not touch the pair table.
                 return Ok(());
@@ -712,6 +767,7 @@ mod program {
                     pty.hangup();
                 }
                 self.complete_all(entry.pair, Err(Errno::EIO), Ok(0));
+                self.notify_readers(entry.pair);
             }
             // The donor releases the pty unit when its last endpoint closes; a pair that
             // survives every close is a leak that only shows up after many SSH sessions.
