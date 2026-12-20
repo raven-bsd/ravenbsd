@@ -411,6 +411,16 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
 
     fn count_in_table(&self, table: PageTable, mut start: u64, end: u64) -> u64 {
         let level = table.level();
+        if level == 0 {
+            // The parent clipped this subrange to a single leaf table.
+            let first = (start / crate::PAGE_SIZE) as usize & (crate::PAGE_ENTRIES - 1);
+            let pages = ((end - start) / crate::PAGE_SIZE) as usize;
+            return table
+                .entries(self.memory, first, pages)
+                .map_or(0, |entries| {
+                    entries.filter(|entry| E::is_present(entry.raw())).count() as u64
+                });
+        }
         let span = crate::PAGE_SIZE << (level as usize * crate::PAGE_ENTRY_SHIFT);
         let mut count = 0;
         while start < end {
@@ -419,7 +429,7 @@ impl<'a, A: FrameAllocator, M: PhysMemory, T: TlbFlusher, E: Encoding> Mapper<'a
             if let Some(entry) = table.entry(self.memory, index)
                 && E::is_present(entry.raw())
             {
-                if level > 0 && E::is_table(entry.raw(), level) {
+                if E::is_table(entry.raw(), level) {
                     let child = PageTable::new(entry.address(), level - 1);
                     count += self.count_in_table(child, start, next);
                 } else {

@@ -174,6 +174,61 @@ fn phys(frame: u64) -> PhysAddr {
 }
 
 #[test]
+fn empty_table_scans_one_frame_and_observes_last_entry() {
+    let h = Harness::new(4);
+    let table = PageTable::new(h.root, 0);
+    assert!(table.is_empty(&h.phys));
+    assert_eq!(h.phys.lookups.get(), 1);
+    assert!(table.set_entry(&h.phys, 511, Entry::from_raw(1)));
+    assert!(!table.is_empty(&h.phys));
+    struct Unmapped;
+    impl PhysMemory for Unmapped {
+        fn phys_to_virt(&self, _: PhysAddr) -> *mut u8 {
+            core::ptr::null_mut()
+        }
+    }
+    assert!(!table.is_empty(&Unmapped));
+}
+
+#[test]
+fn resident_walk_resolves_each_leaf_table_once() {
+    check_leaf_walk::<X86_64Encoding>();
+    check_leaf_walk::<crate::page::encoding::Aarch64Encoding>();
+}
+
+fn check_leaf_walk<E: Encoding>() {
+    let mut h = Harness::new(32);
+    let mut m =
+        Mapper::<_, _, _, E>::with_encoding(h.root, &mut h.alloc, &h.phys, &mut h.tlb).unwrap();
+    // Two tables. Include pages outside the counted range on each side and a hole.
+    let start = PageSize::Size2M.bytes();
+    for i in 0..=515 {
+        if i != 511 {
+            m.map_unflushed(
+                virt(start + i * FRAME),
+                phys(16),
+                PageFlags::kernel_rw(),
+                PageSize::Size4K,
+            )
+            .unwrap();
+        }
+    }
+    m.memory.lookups.set(0);
+    assert_eq!(m.count_mapped_pages(virt(start + FRAME), 514 * FRAME), 513);
+    // One root and one child, then at most one parent and leaf lookup per table.
+    assert!(
+        m.memory.lookups.get() <= 6,
+        "{} table lookups",
+        m.memory.lookups.get()
+    );
+    assert_eq!(m.count_mapped_pages(virt(start + 511 * FRAME), FRAME), 0);
+    assert_eq!(m.count_mapped_pages(virt(start + 512 * FRAME), FRAME), 1);
+    assert_eq!(m.count_mapped_pages(virt(start + 1), FRAME), 0);
+    assert_eq!(m.count_mapped_pages(virt(start), FRAME + 1), 0);
+    assert_eq!(m.count_mapped_pages(virt(start), u64::MAX), 0);
+}
+
+#[test]
 fn resident_count_skips_holes_and_counts_partial_huge_pages() {
     check_resident_count::<X86_64Encoding>();
     check_resident_count::<crate::page::encoding::Aarch64Encoding>();

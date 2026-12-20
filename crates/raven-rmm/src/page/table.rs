@@ -85,12 +85,28 @@ impl PageTable {
 
     /// True when no entry in this table is present.
     pub fn is_empty<M: PhysMemory>(self, memory: &M) -> bool {
-        (0..PAGE_ENTRIES).all(|index| match self.entry(memory, index) {
-            Some(entry) => !entry.is_present(),
-            // An unreadable table is not proven empty; never free a frame whose contents we
-            // could not inspect.
-            None => false,
-        })
+        // An unreadable table is not proven empty; never free it.
+        self.entries(memory, 0, PAGE_ENTRIES)
+            .is_some_and(|mut entries| entries.all(|entry| !entry.is_present()))
+    }
+
+    /// Resolve a contiguous range in one table once. Keep each descriptor
+    /// read volatile: the hardware can update accessed and dirty bits.
+    pub(super) fn entries<M: PhysMemory>(
+        self,
+        memory: &M,
+        first: usize,
+        count: usize,
+    ) -> Option<impl Iterator<Item = Entry> + '_> {
+        if first >= PAGE_ENTRIES || count > PAGE_ENTRIES - first {
+            return None;
+        }
+        let base = self.entry_pointer(memory, first)?;
+        Some((0..count).map(move |offset| {
+            // SAFETY: the range check keeps every aligned u64 inside the
+            // same direct-mapped frame, live for the borrow of `memory`.
+            Entry::from_raw(unsafe { core::ptr::read_volatile(base.add(offset)) })
+        }))
     }
 
     fn entry_pointer<M: PhysMemory>(self, memory: &M, index: usize) -> Option<*mut u64> {
