@@ -382,6 +382,46 @@ fn fin_wait_2_timeout_closes_without_a_reset() {
 }
 
 #[test]
+fn expired_timer_on_a_closed_socket_does_not_request_an_immediate_poll() {
+    let (_link, mut a, mut b) = pair();
+    let socket = handshake(&mut a, &mut b);
+    a.tcp_set_keepalive(socket, Duration::from_millis(10), 1)
+        .expect("keepalive");
+    a.abort(socket).expect("abort");
+
+    let now = Instant::from_millis(161);
+    a.poll(now);
+    assert_eq!(a.tcp_state(socket), Ok(TcpState::Closed));
+    assert_eq!(a.next_poll_delay(now), None);
+}
+
+#[test]
+fn time_wait_is_scheduled_after_the_previous_fin_wait_2_deadline() {
+    let (_link, mut a, mut b) = pair();
+    let socket = handshake(&mut a, &mut b);
+    let accepted = b
+        .tcp_accept(raven_tcpip::SocketId(1))
+        .expect("accept")
+        .expect("conn");
+    a.shutdown_write(socket).expect("local shutdown");
+    drive(&mut a, &mut b, &[200, 250, 300]);
+    assert_eq!(a.tcp_state(socket), Ok(TcpState::FinWait2));
+
+    b.shutdown_write(accepted).expect("peer shutdown");
+    drive(&mut a, &mut b, &[400, 450, 500]);
+    assert_eq!(a.tcp_state(socket), Ok(TcpState::TimeWait));
+
+    let now = Instant::from_millis(60_301);
+    a.poll(now);
+    let delay = a.next_poll_delay(now).expect("TIME-WAIT is still armed");
+    assert!(delay.as_millis() > 0);
+    let expires = Instant::from_millis(now.as_millis() + i64::try_from(delay.as_millis()).unwrap());
+    a.poll(expires);
+    assert_eq!(a.tcp_state(socket), Ok(TcpState::Closed));
+    assert_eq!(a.next_poll_delay(expires), None);
+}
+
+#[test]
 fn rst_outside_the_window_is_ignored() {
     let (_link, mut a, mut b) = pair();
     let socket = handshake(&mut a, &mut b);

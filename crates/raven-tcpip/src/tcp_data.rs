@@ -999,6 +999,9 @@ impl<D: Device> Stack<D> {
     pub(crate) fn next_tcp_deadline(&self) -> Option<Instant> {
         let mut earliest: Option<Instant> = None;
         for record in self.sockets.records.values() {
+            if record.closed {
+                continue;
+            }
             let Kind::Tcp(connection) = &record.kind else {
                 continue;
             };

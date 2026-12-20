@@ -2210,6 +2210,7 @@ impl<D: Device> Stack<D> {
             }
             if time_wait {
                 connection.state = TcpState::TimeWait;
+                connection.fin_wait2_deadline = None;
                 connection.time_wait_deadline =
                     Some(Instant::from_millis(now.as_millis().saturating_add(
                         i64::try_from(self.tunables.time_wait_interval).unwrap_or(i64::MAX),
