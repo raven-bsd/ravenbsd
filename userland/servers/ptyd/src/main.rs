@@ -203,8 +203,8 @@ mod program {
             Ok(())
         }
 
-        /// Complete this pair's blocked reads on `role` from data the writer just queued.
-        fn complete_pair(&mut self, pair: u64, role: Role) {
+        /// Complete reads from this write, including echo back to the master.
+        fn complete_pair(&mut self, pair: u64, writer: Role) {
             let jobs = {
                 let mut map = self.deferred.lock();
                 map.remove(&pair)
@@ -219,7 +219,7 @@ mod program {
                 if job.vtime_ns != 0 {
                     has_vtime = true;
                 }
-                if job.role != role {
+                if writer == Role::Slave && job.role != Role::Master {
                     keep.push(job);
                     continue;
                 }
@@ -232,7 +232,7 @@ mod program {
                 // the timer cannot see it until a non-empty keep vector is reinserted.
                 let buffer =
                     unsafe { core::slice::from_raw_parts_mut(job.capture as *mut u8, job.length) };
-                let result = match role {
+                let result = match job.role {
                     Role::Master => pty.read_master(buffer),
                     Role::Slave => pty.read_slave(buffer),
                     Role::Root => Err(Errno::EISDIR),
@@ -526,11 +526,7 @@ mod program {
                     Role::Root => return Err(Errno::EISDIR.into()),
                 }
             }
-            if entry.role == Role::Master {
-                self.complete_pair(entry.pair, Role::Slave);
-            } else {
-                self.complete_pair(entry.pair, Role::Master);
-            }
+            self.complete_pair(entry.pair, entry.role);
             Ok(buffer.len())
         }
 

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "pty-master-echo-aarch64"
+arch = "aarch64"
+profile = "libc-test"
+timeout_secs = 180
+pre = ["sh tests/libc/target/build.sh pty-master-echo aarch64"]
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^pty-master-echo: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|exception|pty-master-echo: fail'
