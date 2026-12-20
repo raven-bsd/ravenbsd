@@ -290,9 +290,8 @@ pub fn run() -> i32 {
                 }
             }
         }
-        // Root one-shot services read through vfsd; start them one at a time so the shared
-        // file-serving path is not exercised by several new clients at once. The release
-        // getty is deliberately started after that plan so its banner/login is the last line.
+        // Isolate root one-shots. Independent providers in the getty closure
+        // may overlap once the bootstrap dependencies are already running.
         if let Some(code) = run_full_plan(&core, true, true) {
             return code;
         }
@@ -565,7 +564,20 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         }
         mask
     });
-    if let Some(code) = run_waves(
+    if let Some(mask) = selected.as_deref().filter(|_| serial && only_unstarted) {
+        let batches = {
+            let guard = core.lock();
+            let supervisor = &guard.supervisor;
+            crate::boot_order::root_batches(supervisor.services(), &supervisor.plan().waves, |i| {
+                mask[i] && !supervisor.runtime()[i].started
+            })
+        };
+        for batch in batches {
+            if let Some(code) = start_and_wait(core, &batch, Some(mask)) {
+                return Some(code);
+            }
+        }
+    } else if let Some(code) = run_waves(
         core,
         selected.as_deref(),
         only_unstarted,

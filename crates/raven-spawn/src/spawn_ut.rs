@@ -9,6 +9,30 @@ use std::cell::RefCell;
 
 const TEST_TOP: u64 = 0x8000_0000;
 const TEST_BUFFER: usize = 64 * 1024;
+#[allow(clippy::too_many_arguments)]
+fn build_stack(
+    buffer: &mut [u8],
+    top: u64,
+    path: &str,
+    args: &[&str],
+    env: &[&str],
+    cwd: &[u8],
+    auxv: &[(usize, usize)],
+    random: &[u8; RANDOM_LEN],
+    platform: &str,
+) -> Result<(usize, u64), SpawnError> {
+    build_stack_in(
+        |_| Ok(buffer),
+        top,
+        path,
+        args,
+        env,
+        cwd,
+        auxv,
+        random,
+        platform,
+    )
+}
 const TEST_ID: ProcessIdentity = ProcessIdentity {
     uid: 1000,
     euid: 0,
@@ -40,6 +64,34 @@ fn build(
 
 fn base() -> u64 {
     TEST_TOP - TEST_BUFFER as u64
+}
+
+#[test]
+fn temporary_stack_uses_only_the_initialized_suffix() {
+    let path = "/sbin/devd";
+    let args = ["devd", "dtb", "launch"];
+    let env = ["LANG=C"];
+    let aux = [(AT_RANDOM, 0), (AT_EXECFN, 0)];
+    let (full, offset, expected_sp) = build(path, &args, &env, &aux);
+    let mut small = Vec::new();
+    let (start, sp) = build_stack_in(
+        |bytes| stack_scratch(&mut small, bytes),
+        TEST_TOP,
+        path,
+        &args,
+        &env,
+        b"/",
+        &aux,
+        &[0xAB; RANDOM_LEN],
+        "x86_64",
+    )
+    .unwrap();
+    assert_eq!(sp, expected_sp);
+    assert_eq!(start, 0);
+    assert_eq!(small, &full[offset..]);
+    println!("stack scratch {} -> {} bytes", STACK_SIZE, small.len());
+    assert!(small.capacity() < 4096);
+    assert!(stack_scratch(&mut small, STACK_SIZE + 1).is_err());
 }
 
 fn word(buffer: &[u8], address: u64) -> usize {

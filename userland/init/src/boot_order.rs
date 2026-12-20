@@ -5,6 +5,63 @@
 use alloc::vec::Vec;
 use raven_svc_manifest::Manifest;
 
+/// Compact an already validated topological order after root activation.
+/// A provider started during bootstrap no longer costs its consumer a wave.
+/// Bound simultaneous executable reads and keep one-shot and file-readiness
+/// jobs isolated, including the keyboard assessment before the login banner.
+pub(crate) fn root_batches(
+    services: &[Manifest],
+    waves: &[Vec<usize>],
+    pending: impl Fn(usize) -> bool,
+) -> Vec<Vec<usize>> {
+    use raven_svc_manifest::Readiness;
+    const LIMIT: usize = 4;
+    let mut depths = alloc::vec![0usize; services.len()];
+    let mut levels: Vec<Vec<usize>> = Vec::new();
+    for &index in waves.iter().flatten().filter(|&&i| pending(i)) {
+        let depth = services[index]
+            .needs
+            .iter()
+            .filter_map(|need| {
+                services.iter().position(|s| {
+                    s.enable
+                        && if need.starts_with("scheme:") {
+                            s.provides.contains(need)
+                        } else {
+                            s.name == *need
+                        }
+                })
+            })
+            .map(|i| depths[i])
+            .max()
+            .unwrap_or(0);
+        depths[index] = depth + 1;
+        if depth == levels.len() {
+            levels.push(Vec::new());
+        }
+        levels[depth].push(index);
+    }
+
+    let mut batches = Vec::new();
+    for level in levels {
+        let mut group = Vec::new();
+        for index in level {
+            let alone = matches!(services[index].readiness, Readiness::File | Readiness::Exit);
+            if !group.is_empty() && (alone || group.len() == LIMIT) {
+                batches.push(core::mem::take(&mut group));
+            }
+            group.push(index);
+            if alone {
+                batches.push(core::mem::take(&mut group));
+            }
+        }
+        if !group.is_empty() {
+            batches.push(group);
+        }
+    }
+    batches
+}
+
 pub(crate) fn boot_order(services: &[Manifest], getty: usize) -> (Vec<bool>, Vec<usize>) {
     let mut closure = alloc::vec![false; services.len()];
     let mut stack = alloc::vec![getty];

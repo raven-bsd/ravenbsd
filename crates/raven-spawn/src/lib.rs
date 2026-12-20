@@ -1598,16 +1598,16 @@ fn spawn_elf<S: Sys>(
     };
 
     #[cfg(any(feature = "alloc", test))]
-    let mut stack_buffer = alloc_crate::vec![0u8; STACK_SIZE];
+    let mut stack_buffer = alloc_crate::vec::Vec::new();
     #[cfg(not(any(feature = "alloc", test)))]
     let mut stack_buffer = [0u8; 64 * 1024];
-    #[cfg(not(any(feature = "alloc", test)))]
-    let stack_size = stack_buffer.len();
-    #[cfg(any(feature = "alloc", test))]
     let stack_size = STACK_SIZE;
 
-    let (image_offset, sp0) = match build_stack(
-        &mut stack_buffer,
+    let (image_offset, sp0) = match build_stack_in(
+        #[cfg(any(feature = "alloc", test))]
+        |bytes| stack_scratch(&mut stack_buffer, bytes),
+        #[cfg(not(any(feature = "alloc", test)))]
+        |_| Ok(&mut stack_buffer[..]),
         stack_top,
         path,
         options.args,
@@ -1625,7 +1625,13 @@ fn spawn_elf<S: Sys>(
             return Err(error);
         }
     };
-    let Some(write_address) = scratch.checked_add(image_offset) else {
+    // The parent and child mappings span the full stack. Temporary storage
+    // represents only its high end, including any ABI alignment padding.
+    let Some(write_address) = stack_size
+        .checked_sub(stack_buffer.len())
+        .and_then(|base| base.checked_add(image_offset))
+        .and_then(|offset| scratch.checked_add(offset))
+    else {
         let _ = sys.unmap(Handle::SELF_PROC, scratch, stack_size);
         let _ = sys.handle_close(memobj);
         let _ = sys.handle_close(child);
@@ -2512,7 +2518,7 @@ fn encode_fdmap(entries: &[SpawnFd]) -> Result<alloc_crate::vec::Vec<u8>, SpawnE
 
 /// Build the PG-50 auxiliary vector for the main image and an optional interpreter.
 ///
-/// `AT_PLATFORM`, `AT_RANDOM` and `AT_EXECFN` carry zero here; [`build_stack`] replaces them with
+/// `AT_PLATFORM`, `AT_RANDOM` and `AT_EXECFN` carry zero here; [`build_stack_in`] replaces them with
 /// the stack addresses it creates.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 fn build_auxv(
@@ -2571,7 +2577,25 @@ fn build_auxv(
     (auxv, len)
 }
 
-/// Build the C8 initial stack image in `buffer`.
+#[cfg(any(
+    test,
+    all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd"))
+))]
+fn stack_scratch(
+    buffer: &mut alloc_crate::vec::Vec<u8>,
+    bytes: usize,
+) -> Result<&mut [u8], SpawnError> {
+    if bytes > STACK_SIZE {
+        return Err(SpawnError::TooLarge);
+    }
+    buffer
+        .try_reserve_exact(bytes)
+        .map_err(|_| SpawnError::Sys(Errno::ENOMEM))?;
+    buffer.resize(bytes, 0);
+    Ok(buffer)
+}
+
+/// Build the C8 initial stack image in the storage returned by `reserve`.
 ///
 /// `buffer` covers the top `buffer.len()` bytes of the child stack (`stack_top - buffer.len()` ..
 /// `stack_top`). The image is written at the end of the buffer and the function returns the buffer
@@ -2580,8 +2604,8 @@ fn build_auxv(
 /// replaced with the address of `random`, which is placed immediately below the strings.
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 #[allow(clippy::too_many_arguments)] // the C8 block is passed explicitly
-fn build_stack(
-    buffer: &mut [u8],
+fn build_stack_in<'a>(
+    reserve: impl FnOnce(usize) -> Result<&'a mut [u8], SpawnError>,
     stack_top: u64,
     path: &str,
     args: &[&str],
@@ -2591,7 +2615,7 @@ fn build_stack(
     random: &[u8; RANDOM_LEN],
     platform: &str,
 ) -> Result<(usize, u64), SpawnError> {
-    if !stack_top.is_multiple_of(16) || buffer.is_empty() {
+    if !stack_top.is_multiple_of(16) {
         return Err(SpawnError::TooLarge);
     }
     if cwd.is_empty() || !cwd.starts_with(b"/") || cwd.len() >= MAX_CWD || cwd.contains(&0) {
@@ -2639,10 +2663,6 @@ fn build_stack(
         .ok_or(SpawnError::TooLarge)?;
     let array_bytes = words.checked_mul(WORD).ok_or(SpawnError::TooLarge)?;
 
-    let buffer_size = u64::try_from(buffer.len()).map_err(|_| SpawnError::TooLarge)?;
-    let stack_base = stack_top
-        .checked_sub(buffer_size)
-        .ok_or(SpawnError::TooLarge)?;
     let strings_len = u64::try_from(strings_len).map_err(|_| SpawnError::TooLarge)?;
     let strings_start = stack_top
         .checked_sub(strings_len)
@@ -2657,6 +2677,11 @@ fn build_stack(
             .ok_or(SpawnError::TooLarge)?,
         16,
     );
+    let buffer = reserve(usize::try_from(stack_top - sp0).map_err(|_| SpawnError::TooLarge)?)?;
+    let buffer_size = u64::try_from(buffer.len()).map_err(|_| SpawnError::TooLarge)?;
+    let stack_base = stack_top
+        .checked_sub(buffer_size)
+        .ok_or(SpawnError::TooLarge)?;
     let offset = sp0.checked_sub(stack_base).ok_or(SpawnError::TooLarge)?;
     let offset = usize::try_from(offset).map_err(|_| SpawnError::TooLarge)?;
     let Some(image) = buffer.get_mut(offset..) else {

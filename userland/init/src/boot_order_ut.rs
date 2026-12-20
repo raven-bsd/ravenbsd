@@ -27,6 +27,31 @@ fn graph() -> Vec<Manifest> {
 }
 
 #[test]
+fn pivot_releases_independent_providers_and_keeps_real_dependencies() {
+    let mut services = vec![
+        service("log", &[], &[]),
+        service("platform", &["log"], &["scheme:plat"]),
+        service("bus", &["scheme:plat"], &["scheme:bus"]),
+        service("hid", &[], &["scheme:kbd"]),
+        service("input", &["scheme:bus", "scheme:kbd"], &[]),
+        service("assess", &["input"], &[]),
+        service("optional", &[], &[]),
+    ];
+    services[5].readiness = raven_svc_manifest::Readiness::Exit;
+    let plan = raven_svc_manifest::start_order(&services).unwrap();
+    let batches = root_batches(&services, &plan.waves, |i| (2..=5).contains(&i));
+    assert_eq!(batches, [vec![3, 2], vec![4], vec![5]]);
+    services[2].readiness = raven_svc_manifest::Readiness::File;
+    let batches = root_batches(&services, &plan.waves, |i| (2..=5).contains(&i));
+    assert_eq!(batches, [vec![3], vec![2], vec![4], vec![5]]);
+    let many: Vec<_> = (0..10)
+        .map(|i| service(&format!("s{i}"), &[], &[]))
+        .collect();
+    let batches = root_batches(&many, &[(0..10).collect()], |_| true);
+    assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 2]);
+}
+
+#[test]
 fn every_getty_dependency_is_in_the_closure() {
     let services = graph();
     let getty = 4;
