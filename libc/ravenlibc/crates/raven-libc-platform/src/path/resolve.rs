@@ -117,7 +117,14 @@ fn resolve_with(
     let last = last_component(path);
     let must_be_dir = path.ends_with(b"/") || last == b"." || last == b"..";
 
-    let mut absolute = Vec::with_capacity(limits.path_max.min(path.len() + base.len() + 1));
+    // A normalized input can move directly into the descriptor's boxed
+    // path without resizing. An absolute name needs no space for the cwd.
+    let prefix = if path.starts_with(b"/") {
+        0
+    } else {
+        base.len() + usize::from(!base.ends_with(b"/"))
+    };
+    let mut absolute = Vec::with_capacity(limits.path_max.min(path.len() + prefix));
     if path.starts_with(b"/") {
         absolute.push(b'/');
     } else {

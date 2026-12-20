@@ -129,18 +129,18 @@ fn sem_create_map_close_and_unlink_round_trip() {
         image.to_vec(),
         "the initial sem_t image is written to the backing file"
     );
-    // The cached `file:/` root only: the mapping owns the backing reference and the source fd
-    // is closed after the object is installed (FreeBSD `_sem_open`).
+    // The descriptor type probe uses the opened handle. No file:/ root
+    // is needed, and the mapping owns the backing reference after close.
     assert_eq!(
         platform.backend().open_handles(),
-        1,
+        0,
         "the source fd is closed after the mapping"
     );
 
     assert_eq!(sem_close(&platform, addr), Ok(()));
     assert_eq!(
         platform.backend().open_handles(),
-        1,
+        0,
         "close releases the mapped object"
     );
     assert!(
@@ -166,11 +166,11 @@ fn shared_mapping_survives_fd_close_and_shares_one_object() {
     let create = fcntl::O_CREAT as u32;
     let addr = sem_open(&platform, b"/s974", create, 0o600, &image).expect("create");
 
-    // FreeBSD `_sem_open` maps the object and then closes the source descriptor; the mapping,
-    // not the descriptor, owns the view. Observed today: the backing fd is still open.
+    // FreeBSD `_sem_open` maps the object and then closes the source descriptor.
+    // Opening this regular file requires no cached namespace root.
     assert_eq!(
         platform.backend().open_handles(),
-        1,
+        0,
         "the source fd must close after the mapping is installed"
     );
     let mapped = platform

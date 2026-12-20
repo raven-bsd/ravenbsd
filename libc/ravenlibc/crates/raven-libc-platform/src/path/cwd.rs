@@ -64,4 +64,15 @@ impl Cwd {
         let cwd = self.value.borrow();
         resolve(&cwd, path, empty_ok, limits)
     }
+
+    /// Resolve a filesystem request while borrowing the cwd only for path
+    /// construction. Leave `..` for the provider to follow after symlinks.
+    pub(crate) fn resolve_components(
+        &self,
+        path: &[u8],
+        empty_ok: bool,
+        limits: &Limits,
+    ) -> Result<crate::path::resolve::Resolved, crate::path::resolve::PathReason> {
+        crate::path::resolve::resolve_components(&self.value.borrow(), path, empty_ok, limits)
+    }
 }

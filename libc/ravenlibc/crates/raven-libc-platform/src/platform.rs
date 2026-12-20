@@ -993,7 +993,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if resolved.abs == b"/dev/tty" {
             match self.backend.ctty_handle() {
                 Ok(handle) => {
-                    let path_box: Box<[u8]> = resolved.abs.clone().into_boxed_slice();
+                    let path_box = resolved.abs.into_boxed_slice();
                     return match self.install(
                         handle,
                         OfdKind::Tty,
@@ -1022,11 +1022,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         // `/dev/pts/<N>` is the public pty slave name and `/dev/ptmx` the clone device; the pty
         // server is the `pty:` scheme. Keep the public path on the OFD (ttyname) and send the
         // scheme path to the backend.
-        let pty_wire = pty_wire(&resolved.abs);
-        let wire_path = match &pty_wire {
-            Some(wire) => wire.clone(),
-            None => file_path(&resolved.abs),
-        };
+        let pty = pty_wire(&resolved.abs);
+        let is_pty = pty.is_some();
+        let master = pty.as_deref().is_some_and(is_pty_master_wire);
+        let wire_path = pty.unwrap_or_else(|| file_path(&resolved.abs));
         let handle = crate::intr::cancellable(|| {
             crate::intr::run(
                 crate::intr::CallClass::Restartable,
@@ -1034,7 +1033,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 || self.backend.open_mode(&wire_path, u32::from(wire), mode),
             )
         })?;
-        let mut kind = if pty_wire.is_some() || is_tty_path(&resolved.abs) {
+        let mut kind = if is_pty || is_tty_path(&resolved.abs) {
             OfdKind::Tty
         } else if wire & raven_proto_fs::WIRE_OPEN_DIRECTORY != 0 {
             OfdKind::Dir
@@ -1062,7 +1061,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                     }));
             }
         }
-        let path_box: Box<[u8]> = resolved.abs.clone().into_boxed_slice();
+        let path_box = resolved.abs.into_boxed_slice();
         let fd = match self.install(handle, kind, spec.status, Some(path_box), spec.cloexec) {
             Ok(fd) => fd,
             Err(error) => {
@@ -1072,9 +1071,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         };
         // The public clone/master path carries the `pty:ptmx` wire name, so the OFD records the
         // terminal role even though it remembers the public path for `ttyname`.
-        if pty_wire.as_deref().is_some_and(is_pty_master_wire)
-            && let Ok(reference) = self.get(fd)
-        {
+        if master && let Ok(reference) = self.get(fd) {
             reference.set_pty_master();
         }
         Ok(fd)
@@ -1706,7 +1703,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// (`namei`): an intermediate name must exist and a symbolic link is followed before its
     /// parent step is applied.
     fn resolve_path(&self, path: &[u8], empty_ok: bool) -> Result<Resolved, Errno> {
-        resolve_components(&self.cwd.get(), path, empty_ok, &self.limits)
+        self.cwd
+            .resolve_components(path, empty_ok, &self.limits)
             .map_err(crate::path::path_errno)
     }
 

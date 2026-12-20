@@ -30,6 +30,27 @@ fn pwd_is_normalised() {
 }
 
 #[test]
+fn component_paths_keep_dotdot_and_size_the_absolute_name_independently() {
+    let cwd = Cwd::from_pwd(Some(b"/deep/subdir"));
+    let limits = crate::path::resolve::DEFAULT_LIMITS;
+    for (name, want) in [
+        (
+            b"/proc/snapshot-v1".as_slice(),
+            b"/proc/snapshot-v1".as_slice(),
+        ),
+        (b"link/../file", b"/deep/subdir/link/../file"),
+    ] {
+        let result = cwd.resolve_components(name, false, &limits).unwrap();
+        assert_eq!(result.abs, want);
+        assert_eq!(result.abs.capacity(), want.len());
+    }
+    cwd.set(b"/");
+    let result = cwd.resolve_components(b"etc", false, &limits).unwrap();
+    assert_eq!(result.abs, b"/etc");
+    assert_eq!(result.abs.capacity(), 4);
+}
+
+#[test]
 fn resolve_uses_the_cwd() {
     let cwd = Cwd::from_pwd(Some(b"/tmp"));
     let resolved = cwd
