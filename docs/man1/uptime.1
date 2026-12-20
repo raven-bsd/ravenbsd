@@ -1,0 +1,27 @@
+.\" SPDX-License-Identifier: BSD-3-Clause
+.\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+.Dd December 20, 2026
+.Dt UPTIME 1
+.Os RavenBSD
+.Sh NAME
+.Nm uptime
+.Nd show time since boot and system load averages
+.Sh SYNOPSIS
+.Nm
+.Op Fl p | Fl s
+.Sh DESCRIPTION
+.Nm
+prints the local time, time since boot, and the 1-, 5-, and 15-minute
+averages of runnable threads.
+It reads the kernel counters exported through
+.Pa /proc/uptime
+and
+.Pa /proc/loadavg .
+.Bl -tag -width Ds
+.It Fl p , Fl -pretty
+Print only the human-readable time since boot.
+.It Fl s , Fl -since
+Print the boot date and time in the local timezone.
+.El
+.Sh SEE ALSO
+.Xr ps 1

@@ -1307,6 +1307,7 @@ mod program {
                     encode_reply(response, 0, &payload).map_err(|_| Errno::EPROTO.into())
                 }
                 WireOp::List => self.reply_error(response, Errno::EINVAL),
+                WireOp::Stats => self.reply_error(response, Errno::EOPNOTSUPP),
             }
         }
     }

@@ -2323,7 +2323,10 @@ dependencies = [
 name = "raven-kstat"
 version = "0.1.0"
 dependencies = [
+ "raven-abi",
  "raven-dtrace-user",
+ "raven-proto-block",
+ "raven-scheme",
 ]
 
 [[package]]
@@ -2333,6 +2336,7 @@ dependencies = [
  "raven-abi",
  "raven-dtrace-user",
  "raven-kstat",
+ "raven-ps",
  "raven-rt",
 ]
 
@@ -3037,6 +3041,15 @@ dependencies = [
  "raven-proto-fs",
  "raven-rt",
  "raven-scheme",
+]
+
+[[package]]
+name = "raven-observe"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-kstat",
+ "raven-rt",
 ]
 
 [[package]]

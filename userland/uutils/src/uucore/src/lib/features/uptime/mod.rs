@@ -150,6 +150,7 @@ pub fn format_nusers(n: usize) -> String {
 ///
 /// e.g. "0 user", "1 user", "2 users"
 #[inline]
+#[cfg(not(target_os = "ravenbsd"))]
 pub fn get_formatted_nusers() -> String {
     format_nusers(default_nusers())
 }

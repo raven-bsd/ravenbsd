@@ -14,6 +14,8 @@ use core::fmt;
 pub enum Action {
     /// Print the log ring.
     Print,
+    /// Poll the log cursor for new records.
+    Follow,
     /// Check the log server against the kernel.
     Selftest,
 }
@@ -24,24 +26,18 @@ pub struct UsageError;
 
 impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("usage: dmesg | dmesg --selftest")
+        formatter.write_str("usage: dmesg [-w|--follow|--selftest]")
     }
 }
 
 /// Parse the arguments after `argv[0]`.
-pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, UsageError> {
-    let mut action = Action::Print;
-    let mut seen = false;
-    for argument in args {
-        if seen || (argument != "--selftest" && argument != "--") {
-            return Err(UsageError);
-        }
-        if argument == "--selftest" {
-            action = Action::Selftest;
-        }
-        seen = true;
+pub fn parse_args<'a>(mut args: impl Iterator<Item = &'a str>) -> Result<Action, UsageError> {
+    match (args.next(), args.next()) {
+        (None | Some("--"), None) => Ok(Action::Print),
+        (Some("-w" | "--follow"), None) => Ok(Action::Follow),
+        (Some("--selftest"), None) => Ok(Action::Selftest),
+        _ => Err(UsageError),
     }
-    Ok(action)
 }
 
 /// Number of newline-terminated records in `data`; a trailing fragment is not a record.

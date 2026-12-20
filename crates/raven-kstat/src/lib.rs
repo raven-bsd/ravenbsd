@@ -23,6 +23,228 @@ use core::fmt;
 
 use raven_dtrace_user::abi::CpuStats;
 
+pub mod query;
+pub use query::Metric;
+
+use raven_abi::observe::{CpuStats as TimerStats, SystemStats};
+pub use raven_proto_block::BlockStats;
+
+/// Read block service device 0 without initiating any storage I/O.
+#[cfg(target_os = "none")]
+pub fn block_stats() -> Result<BlockStats, raven_abi::errno::Errno> {
+    use raven_abi::errno::Errno;
+    use raven_proto_block::{
+        Op, REPLY_HEADER_LEN, REQUEST_HEADER_LEN, Request, STATS_LEN, decode_reply,
+    };
+    use raven_scheme::Client;
+
+    let mut request = [0; REQUEST_HEADER_LEN];
+    let len = Request {
+        op: Op::Stats,
+        sector: 0,
+        count: 0,
+        data: &[],
+    }
+    .encode(&mut request)
+    .map_err(|_| Errno::EPROTO)?;
+    let client = Client::new();
+    let handle = client.open("block:0", 1)?;
+    let mut reply = [0; REPLY_HEADER_LEN + STATS_LEN];
+    let received = client.call(handle, &request[..len], &mut reply);
+    let _ = client.close(handle);
+    let (status, data) =
+        decode_reply(reply.get(..received?).ok_or(Errno::EPROTO)?).map_err(|_| Errno::EPROTO)?;
+    if status > 0 {
+        return Err(Errno::EPROTO);
+    }
+    Errno::from_ret(status as isize)?;
+    BlockStats::decode(data).map_err(|_| Errno::EPROTO)
+}
+
+/// Expose the block service snapshot as named metrics.
+pub fn block_metrics(stats: &BlockStats, mut visit: impl FnMut(&Metric<'_>)) {
+    for (statistic, unit, value) in [
+        ("reads", KstatUnit::Count, stats.reads),
+        ("writes", KstatUnit::Count, stats.writes),
+        ("read_bytes", KstatUnit::Bytes, stats.read_bytes),
+        ("write_bytes", KstatUnit::Bytes, stats.write_bytes),
+        ("errors", KstatUnit::Count, stats.errors),
+    ] {
+        visit(&Metric {
+            module: "block",
+            instance: "0",
+            name: "io",
+            statistic,
+            class: "disk",
+            unit,
+            value: Value::Uint64(value),
+        });
+    }
+}
+
+/// Publish the measured fields in the procfs interface summary.
+pub fn net_metrics(text: &str, mut visit: impl FnMut(&Metric<'_>)) {
+    for (instance, values) in text.lines().filter_map(|line| line.split_once(':')) {
+        let instance = instance.trim();
+        if Text::parse_name(instance).is_err() {
+            continue;
+        }
+        let mut fields = values.split_whitespace();
+        let mut measured = [0; 8];
+        let mut valid = true;
+        for (index, value) in measured.iter_mut().enumerate() {
+            if index == 4 {
+                for _ in 0..4 {
+                    fields.next();
+                }
+            }
+            let Some(number) = fields.next().and_then(|field| field.parse::<u64>().ok()) else {
+                valid = false;
+                break;
+            };
+            *value = number;
+        }
+        if !valid {
+            continue;
+        }
+        for ((statistic, unit), value) in [
+            ("rx_bytes", KstatUnit::Bytes),
+            ("rx_packets", KstatUnit::Count),
+            ("rx_errors", KstatUnit::Count),
+            ("rx_drops", KstatUnit::Count),
+            ("tx_bytes", KstatUnit::Bytes),
+            ("tx_packets", KstatUnit::Count),
+            ("tx_errors", KstatUnit::Count),
+            ("tx_drops", KstatUnit::Count),
+        ]
+        .into_iter()
+        .zip(measured)
+        {
+            visit(&Metric {
+                module: "net",
+                instance,
+                name: "interface",
+                statistic,
+                class: "network",
+                unit,
+                value: Value::Uint64(value),
+            });
+        }
+    }
+}
+
+/// System metrics backed by the native observation ABI.
+pub fn system_metrics(stats: &SystemStats, mut visit: impl FnMut(&Metric<'_>)) {
+    let rows = [
+        (
+            "memory",
+            "pages",
+            "total_bytes",
+            KstatUnit::Bytes,
+            stats.total_memory_bytes,
+        ),
+        (
+            "memory",
+            "pages",
+            "free_bytes",
+            KstatUnit::Bytes,
+            stats.free_memory_bytes,
+        ),
+        (
+            "memory",
+            "pages",
+            "used_bytes",
+            KstatUnit::Bytes,
+            used_memory(stats),
+        ),
+        (
+            "sched",
+            "load",
+            "runnable_threads",
+            KstatUnit::Count,
+            stats.runnable_threads,
+        ),
+        (
+            "sched",
+            "load",
+            "live_threads",
+            KstatUnit::Count,
+            stats.live_threads,
+        ),
+        (
+            "sched",
+            "load",
+            "load1_x100",
+            KstatUnit::Count,
+            stats.load_hundredths[0],
+        ),
+        (
+            "sched",
+            "load",
+            "load5_x100",
+            KstatUnit::Count,
+            stats.load_hundredths[1],
+        ),
+        (
+            "sched",
+            "load",
+            "load15_x100",
+            KstatUnit::Count,
+            stats.load_hundredths[2],
+        ),
+        (
+            "system",
+            "time",
+            "uptime_ns",
+            KstatUnit::Nanoseconds,
+            stats.uptime_ns,
+        ),
+    ];
+    for (module, name, statistic, unit, value) in rows {
+        visit(&Metric {
+            module,
+            instance: "0",
+            name,
+            statistic,
+            class: "misc",
+            unit,
+            value: Value::Uint64(value),
+        });
+    }
+}
+
+/// Physical memory in use, including reclaimable kernel allocations.
+#[must_use]
+pub fn used_memory(stats: &SystemStats) -> u64 {
+    stats
+        .total_memory_bytes
+        .saturating_sub(stats.free_memory_bytes)
+}
+
+/// Sum the observed user, system and idle times of started CPUs.
+#[must_use]
+pub fn cpu_totals(cpus: &[TimerStats]) -> [u64; 3] {
+    cpus.iter().fold([0; 3], |total, cpu| {
+        [
+            total[0].saturating_add(cpu.user_ns),
+            total[1].saturating_add(cpu.system_ns),
+            total[2].saturating_add(cpu.idle_ns),
+        ]
+    })
+}
+
+/// Compute user, system and idle percentages from two cumulative CPU samples.
+/// A reset or a lack of timer ticks produces no measurement.
+#[must_use]
+pub fn cpu_percentages(previous: [u64; 3], current: [u64; 3]) -> Option<[u8; 3]> {
+    let [user, system, idle] = [0, 1, 2].map(|i| current[i].checked_sub(previous[i]));
+    let (user, system, idle) = (u128::from(user?), u128::from(system?), u128::from(idle?));
+    let total = user + system + idle;
+    let user_end = ((100 * user).checked_div(total)?) as u8;
+    let system_end = ((100 * (user + system)).checked_div(total)?) as u8;
+    Some([user_end, system_end - user_end, 100 - system_end])
+}
+
 /// Maximum number of CPUs the DTrace provider reads.
 pub const MAX_CPUS: usize = 8;
 

@@ -6,6 +6,13 @@
 use super::*;
 
 #[test]
+fn follow_mode_is_explicit() {
+    assert_eq!(parse_args(["-w"].into_iter()), Ok(Action::Follow));
+    assert_eq!(parse_args(["--follow"].into_iter()), Ok(Action::Follow));
+    assert!(parse_args(["-w", "--selftest"].into_iter()).is_err());
+}
+
+#[test]
 fn empty_args_prints() {
     assert_eq!(parse_args([].into_iter()), Ok(Action::Print));
 }

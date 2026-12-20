@@ -10,10 +10,33 @@
 //! signatures; on Windows the utmp-file facades degenerate to
 //! identity/`None`.
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "ravenbsd")))]
 mod unix;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "ravenbsd")))]
 pub(crate) use unix::*;
+
+#[cfg(target_os = "ravenbsd")]
+mod ravenbsd {
+    use clap::{ArgMatches, Command};
+    use std::time::Duration;
+    use uucore::error::UResult;
+    use uucore::uptime::get_uptime;
+
+    pub(crate) fn add_platform_args(cmd: Command) -> Command {
+        cmd
+    }
+
+    pub(crate) fn maybe_uptime_from_file(_matches: &ArgMatches) -> Option<UResult<()>> {
+        None
+    }
+
+    pub(crate) fn system_uptime() -> UResult<Duration> {
+        get_uptime(None)
+    }
+}
+
+#[cfg(target_os = "ravenbsd")]
+pub(crate) use ravenbsd::*;
 
 #[cfg(windows)]
 mod windows;

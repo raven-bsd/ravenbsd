@@ -5,6 +5,58 @@
 
 use super::*;
 
+#[test]
+fn cpu_percentages_report_missing_samples_and_counter_resets() {
+    assert_eq!(cpu_percentages([0, 0, 0], [1, 2, 7]), Some([10, 20, 70]));
+    assert_eq!(cpu_percentages([1, 2, 7], [2, 4, 14]), Some([10, 20, 70]));
+    assert_eq!(cpu_percentages([1, 2, 7], [0, 4, 14]), None);
+    assert_eq!(cpu_percentages([1, 2, 7], [1, 2, 7]), None);
+    assert_eq!(cpu_percentages([0; 3], [u64::MAX; 3]), Some([33, 33, 34]));
+}
+
+#[test]
+fn network_metrics_do_not_export_procfs_placeholder_fields() {
+    let mut output = String::new();
+    let options = query::parse(["-p", "-m", "net", "-i", "genet0"]).unwrap();
+    net_metrics(
+        " bad\n genet0: 25 3 2 1 0 0 0 0 40 4 5 6 0 0 0 0\n broken: 1 2\n",
+        |metric| {
+            if options.matches(metric) {
+                options.write(metric, &mut output).unwrap();
+            }
+        },
+    );
+    assert_eq!(output.lines().count(), 8);
+    assert!(output.contains("net:genet0:interface:rx_bytes\t25\n"));
+    assert!(output.contains("net:genet0:interface:tx_drops\t6\n"));
+}
+
+#[test]
+fn kstat_selection_and_output_use_solaris_style_keys() {
+    let metric = Metric {
+        module: "cpu",
+        instance: "2",
+        name: "usage",
+        statistic: "idle_ns",
+        class: "misc",
+        unit: KstatUnit::Nanoseconds,
+        value: Value::Uint64(120),
+    };
+    let options =
+        query::parse(["-p", "-c", "misc", "cpu:*:usage:idle_?", "2", "3"]).expect("valid query");
+    assert_eq!(options.interval, Some(2));
+    assert_eq!(options.count, Some(3));
+    assert!(!options.matches(&metric));
+    let options = query::parse(["-p", "-c", "misc", "cpu:*:usage:idle*"]).expect("valid query");
+    assert!(options.matches(&metric));
+    let mut output = String::new();
+    options.write(&metric, &mut output).unwrap();
+    assert_eq!(output, "cpu:2:usage:idle_ns\t120\n");
+    assert!(!query::parse(["-m", "memory"]).unwrap().matches(&metric));
+    assert!(query::parse(["0"]).is_err());
+    assert!(query::parse(["-p", "-l"]).is_err());
+}
+
 struct MockKernel {
     stats: [CpuStats; MAX_CPUS],
     count: usize,

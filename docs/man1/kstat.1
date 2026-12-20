@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-3-Clause
 .\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-.Dd November 21, 2026
+.Dd December 20, 2026
 .Dt KSTAT 1
 .Os RavenBSD
 .Sh NAME
@@ -8,49 +8,52 @@
 .Nd print typed kernel statistics
 .Sh SYNOPSIS
 .Nm
-.Op Fl n
-.Op Fl h
-.Op Ar module:instance:name
+.Op Fl p | Fl l | Fl -ndjson
+.Op Fl m Ar module
+.Op Fl i Ar instance
+.Op Fl n Ar name
+.Op Fl s Ar statistic
+.Op Fl c Ar class
+.Op Ar selector
+.Op Ar interval Op Ar count
 .Sh DESCRIPTION
-.Nm reads the bounded DTrace per-CPU ring statistics through the existing
-.Dv DTRACE_STATS
-syscall and prints them as typed
-.Dq module:instance:name
-records.
-The first consumer exposes the per-CPU
-.Dq produced ,
-.Dq consumed ,
-.Dq dropped
-and
-.Dq capacity
-counters plus checked global sums and the represented CPU count.
+.Nm
+prints named statistics from the RavenBSD kernel and services.
+An unfiltered query reads sampled CPU times, physical memory, scheduler
+load, uptime, block service completions, network interfaces, service
+restarts, and DTrace ring statistics where the providers are available.
+Reading statistics does not activate DTrace probes.
 .Pp
-The model uses 30-byte name components and the Illumos
-.Dv KSTAT_DATA_*
-types and units.
-A malformed name is rejected with a stated error; a full
-caller buffer or aggregate overflow is an error, never a wrap.
+A selector has the form
+.Ar module:instance:name:statistic .
+An omitted or empty component matches anything.
+Selectors and filters support
+.Ql *
+and
+.Ql ?
+wildcards; quote them to avoid shell expansion.
+An optional interval repeats the query at the specified number of seconds.
+An optional count limits the number of samples, including the first.
 .Bl -tag -width Ds
-.It Fl n
-Emit one JSON object per line instead of the human
-.Dq kstat: name=... type=... unit=... value=...
-lines.
+.It Fl p
+Print each fully qualified key and its value, separated by a tab.
+.It Fl l
+List keys without values.
+.It Fl -ndjson
+Print one typed JSON object per statistic.
 .It Fl h
 Print usage.
-.It Ar module:instance:name
-Print only the exact named record.
 .El
 .Sh EXIT STATUS
-.Ex -std
+Exit status is 0 for at least one match, 1 for no matches, and 2 for an
+invalid query or a required sample that could not be collected.
 .Sh EXAMPLES
 .Bd -literal -offset indent
-$ kstat dtrace:global:produced
-kstat: name=dtrace:global:produced type=uint64 unit=count value=17
-
-$ kstat -n dtrace:cpu0:capacity
-{"name":"dtrace:cpu0:capacity","type":"uint64","unit":"count","value":4096}
+$ kstat -p memory:0:pages:free_bytes
+$ kstat -p 'cpu:*:usage:idle_ns' 1 5
+$ kstat -l -c disk
+$ kstat --ndjson dtrace:global:ring:produced
 .Ed
 .Sh SEE ALSO
-.Xr dtrace 1
-.Sh STANDARDS
-RavenBSD ABI v1.
+.Xr dtrace 1 ,
+.Xr vmstat 1

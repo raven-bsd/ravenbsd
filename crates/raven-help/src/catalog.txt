@@ -102,11 +102,12 @@ see: wget(1), fetch(1)
 
 [ps]
 summary: list processes with user, identity, state and command columns
-usage: ps [aux | -ef | -e | --diag | --services | --json | --selftest] [--help]
+usage: ps [aux | -ef | -e | --wait | --diag | --services | --json | --selftest] [--help]
 description: With no arguments ps prints a process table. The BSD auxiliary form 'ps aux' and the System V form 'ps -ef' select the full process view. The legacy service listing remains available via --services; --json and --selftest retain the svc: diagnostics.
 option: -e | List the legacy PID PPID UID GID CMD process rows
 option: aux | Show the extended process table (USER PID PPID PGID SID STAT COMMAND)
 option: -ef | Show the extended process table
+option: --wait | Print process state, thread count and sampled wait labels
 option: --diag | Show kernel diagnostic words plus PID/PPID/PGID/SID/STATE/CMD
 option: --services | List svc: services as NAME STATE RESTARTS
 option: --json | Emit one NDJSON service record per service
@@ -288,8 +289,9 @@ see: mount(8), vfsd(8)
 
 [dmesg]
 summary: print retained kernel/system log records
-usage: dmesg | dmesg --selftest
+usage: dmesg [-w|--follow|--selftest]
 description: Read the retained log: ring from its oldest record. --selftest validates parsing of the retained records without changing them.
+option: -w, --follow | Poll the log cursor for newly retained records
 option: --selftest | Validate log parsing
 option: --help | Show this extended help and exit
 example: dmesg
@@ -1074,13 +1076,54 @@ see: ps(1), proc(8)
 
 [kstat]
 summary: inspect typed kernel statistics
-usage: kstat [-n|--ndjson] [-h|--help] [module:instance:name]
-description: Print typed statistics snapshots, optionally filtered by name and formatted as NDJSON.
-option: -n, --ndjson | Emit one NDJSON record per statistic
-option: --help | Show this extended help and exit
-argument: module:instance:name | Optional statistic filter
-example: kstat
-see: dtrace(1), ps(1)
+usage: kstat [-p|-l|--ndjson] [-m module] [-i instance] [-n name] [-s statistic] [-c class] [selector] [interval [count]]
+description: Read named kernel and service statistics without enabling tracing. Use * and ? as wildcards in filters.
+option: -p | Print tab-separated key and value pairs
+option: -l | Print keys only
+option: --ndjson | Emit one typed NDJSON record per statistic
+option: -m, -i, -n, -s, -c | Filter module, instance, name, statistic or class
+option: --help | Print usage and exit
+argument: selector | Optional module:instance:name:statistic filter
+example: kstat -p memory:0:pages:free_bytes
+see: dtrace(1), vmstat(1)
+
+[observe]
+summary: inspect system and process resource use
+usage: free | vmstat [interval [count]] | iostat [interval [count]] | procstat pid
+description: The Pi image installs these lightweight commands separately. They read live kernel and service counters.
+option: --help | Print command usage
+see: free(1), vmstat(1), iostat(1), procstat(1)
+
+[free]
+summary: show physical memory use
+usage: free [--help]
+description: Print total, used and free allocator-managed physical memory in KiB.
+option: --help | Print command usage
+see: vmstat(1), kstat(1)
+
+[vmstat]
+summary: show runnable and live threads, free memory and CPU time
+usage: vmstat [interval [count]]
+description: The first row shows CPU utilization since boot. Subsequent CPU rows cover the sample interval.
+option: --help | Print command usage
+example: vmstat 1 5
+see: free(1), kstat(1)
+
+[iostat]
+summary: show block service I/O completions
+usage: iostat [interval [count]]
+description: Show successful block reads and writes, bytes transferred and backend I/O errors. The first row is cumulative; subsequent rows show interval changes.
+option: --help | Print command usage
+example: iostat 1 5
+see: kstat(1)
+
+[procstat]
+summary: show resource information for one process
+usage: procstat pid
+description: Print process identity, state, memory, threads, context switches, file I/O and network payload counters.
+option: --help | Print command usage
+example: procstat 1
+see: ps(1)
 
 [trace]
 summary: inspect cross-process trace spans

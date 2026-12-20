@@ -15,9 +15,10 @@ use uucore::error::{UError, UResult};
 use uucore::format_usage;
 use uucore::translate;
 use uucore::uptime::{
-    OutputFormat, format_nusers, get_formatted_loadavg, get_formatted_nusers, get_formatted_time,
-    get_formatted_uptime,
+    OutputFormat, get_formatted_loadavg, get_formatted_time, get_formatted_uptime,
 };
+#[cfg(not(target_os = "ravenbsd"))]
+use uucore::uptime::{format_nusers, get_formatted_nusers};
 
 pub mod options {
     pub static SINCE: &str = "since";
@@ -100,6 +101,7 @@ fn uptime_since() -> UResult<()> {
 fn default_uptime() -> UResult<()> {
     print_time()?;
     print_uptime(None)?;
+    #[cfg(not(target_os = "ravenbsd"))]
     print_nusers(None)?;
     print_loadavg()?;
 
@@ -117,6 +119,7 @@ fn print_loadavg() -> UResult<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "ravenbsd"))]
 fn print_nusers(nusers: Option<usize>) -> UResult<()> {
     write!(
         stdout(),
@@ -143,7 +146,9 @@ fn print_uptime(boot_time: Option<i64>) -> UResult<()> {
     let localized_text = translate!("uptime-output-up-text");
     let uptime_message = get_formatted_uptime(boot_time, OutputFormat::HumanReadable)?;
 
-    write!(stdout(), "{localized_text} {uptime_message},  ")?;
+    write!(stdout(), "{localized_text} {uptime_message}")?;
+    #[cfg(not(target_os = "ravenbsd"))]
+    write!(stdout(), ",  ")?;
     Ok(())
 }
 

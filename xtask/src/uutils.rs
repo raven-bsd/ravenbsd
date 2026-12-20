@@ -48,6 +48,7 @@ pub(crate) const SELECTED: &[(&str, &str)] = &[
     ("chmod", "uu_chmod"),
     ("chown", "uu_chown"),
     ("tty", "uu_tty"),
+    ("uptime", "uu_uptime"),
 ];
 
 const USAGE: &str = "\

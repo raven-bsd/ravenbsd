@@ -233,7 +233,7 @@ impl<D: BlockDevice> BlockService<D> {
                 info.encode(&mut payload).map_err(BlockError::Encode)?;
                 self.reply_payload(response, &payload)
             }
-            Op::List => self.reply_error(response, Errno::EOPNOTSUPP),
+            Op::List | Op::Stats => self.reply_error(response, Errno::EOPNOTSUPP),
         }
     }
 

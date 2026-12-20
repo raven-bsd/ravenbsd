@@ -29,6 +29,8 @@ pub enum Action {
     Posix,
     /// List the POSIX process fields plus the kernel diagnostic words.
     PosixDiag,
+    /// Show sampled wait reasons for sleeping processes.
+    Wait,
     /// Check the `svc:` server against the kernel.
     Selftest,
 }
@@ -40,7 +42,7 @@ pub struct UsageError;
 impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            "usage: ps [aux | uax | -ef | -e | --diag | --services | --json | --selftest] [--help]",
+            "usage: ps [aux | uax | -ef | -e | --wait | --diag | --services | --json | --selftest]",
         )
     }
 }
@@ -70,6 +72,13 @@ const STATES: [&str; 6] = [
 /// argument, a repeated flag or an unknown flag is a usage error.
 pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action, UsageError> {
     let mut args = args.peekable();
+    if args.peek() == Some(&"--wait") {
+        args.next();
+        return match (args.next(), args.next()) {
+            (None | Some("--"), None) => Ok(Action::Wait),
+            _ => Err(UsageError),
+        };
+    }
     if matches!(args.peek(), Some(&("aux" | "uax" | "-aux" | "-uax"))) {
         args.next();
         return match (args.next(), args.next()) {
@@ -306,6 +315,30 @@ pub const fn process_state(state: u64, runnable: bool, in_syscall: u32) -> char 
         2 => 'Z',
         _ if runnable && in_syscall == 0 => 'R',
         _ => 'S',
+    }
+}
+
+/// Label a sampled sleeping process using its last in-flight syscall, if known.
+#[must_use]
+pub fn wait_label(state: char, in_syscall: bool, syscall: u64) -> &'static str {
+    use raven_abi::syscall::{PROC_WAIT6, Syscall};
+    if state != 'S' {
+        return "-";
+    }
+    if !in_syscall {
+        return "unknown";
+    }
+    match syscall {
+        n if n == Syscall::NANOSLEEP as u64 => "sleep",
+        n if n == Syscall::FUTEX as u64 => "futex",
+        n if n == Syscall::EVQ_WAIT as u64 => "event",
+        n if n == Syscall::PROC_WAIT as u64 || n == PROC_WAIT6 as u64 => "child",
+        n if n == Syscall::RECV as u64 => "receive",
+        n if n == Syscall::CALL as u64 => "request",
+        n if n == Syscall::READ as u64 => "read",
+        n if n == Syscall::WRITE as u64 => "write",
+        n if n == Syscall::IRQ_WAIT as u64 => "irq",
+        _ => "unknown",
     }
 }
 

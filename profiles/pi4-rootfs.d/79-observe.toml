@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[[initfs.files]]
+src = "build/{arch}/uutils/uptime"
+path = "/bin/uptime"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "docs/man1/uptime.1"
+path = "/usr/share/man/man1/uptime.1"
+
+[[initfs.files]]
+src = "userland/uutils/LICENSE"
+path = "/usr/share/licenses/uutils/LICENSE"
+
+[[initfs.programs]]
+package = "raven-kstat-cli"
+path = "/bin/kstat"
+
+[[initfs.files]]
+src = "docs/man1/kstat.1"
+path = "/usr/share/man/man1/kstat.1"
+
+[[initfs.programs]]
+package = "raven-observe"
+path = "/bin/free"
+
+[[initfs.programs]]
+package = "raven-observe"
+path = "/bin/vmstat"
+
+[[initfs.programs]]
+package = "raven-observe"
+path = "/bin/iostat"
+
+[[initfs.programs]]
+package = "raven-observe"
+path = "/bin/procstat"
+
+[[initfs.files]]
+src = "docs/man1/observe.1"
+path = "/usr/share/man/man1/free.1"
+
+[[initfs.files]]
+src = "docs/man1/observe.1"
+path = "/usr/share/man/man1/vmstat.1"
+
+[[initfs.files]]
+src = "docs/man1/observe.1"
+path = "/usr/share/man/man1/iostat.1"
+
+[[initfs.files]]
+src = "docs/man1/observe.1"
+path = "/usr/share/man/man1/procstat.1"

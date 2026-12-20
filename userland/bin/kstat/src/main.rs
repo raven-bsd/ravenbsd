@@ -3,20 +3,22 @@
 
 //! The RavenBSD `kstat` utility.
 //!
-//! The tool reads the existing bounded `DTRACE_STATS` (0x94) per-CPU ring statistics, wraps them
-//! in the typed `module:instance:name` model and prints human or NDJSON output. It also injects a
-//! known `CLOCK_GET` count to prove the counter delta and reads the statistics while a worker
-//! thread makes syscalls. The host build is a stub so clippy can check the manifest.
+//! Regular queries read native observation and DTrace ring statistics without enabling probes.
+//! The explicit `--selftest` entry point exercises DTrace accounting.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "none")]
+extern crate alloc;
+
+#[cfg(target_os = "none")]
 mod program {
     use core::fmt;
     use core::sync::atomic::{AtomicBool, Ordering};
 
+    use raven_abi::errno::Errno;
     use raven_abi::types::{Timespec, clock};
     use raven_dtrace_user::Consumer;
     use raven_dtrace_user::abi::{
@@ -25,8 +27,9 @@ mod program {
     use raven_dtrace_user::consumer::TraceKernel;
     use raven_dtrace_user::sys::SyscallKernel;
     use raven_kstat::{
-        ArgError, CLI_CAPACITY, DtraceProvider, Error, KernelStats, KstatName, MAX_CPUS, Snapshot,
-        format_human, format_ndjson, parse_args,
+        CLI_CAPACITY, DtraceProvider, Error, KernelStats, KstatName, KstatUnit, MAX_CPUS, Metric,
+        Snapshot, Text, Value, block_metrics, block_stats, format_human, format_ndjson,
+        net_metrics, query, system_metrics,
     };
     use raven_rt::entry;
 
@@ -92,7 +95,8 @@ mod program {
     }
 
     fn usage() {
-        raven_rt::println!("usage: kstat [-n|--ndjson] [-h|--help] [module:instance:name]");
+        raven_rt::println!("usage: kstat [-p|-l|--ndjson] [-m module] [-i instance] [-n name]");
+        raven_rt::println!("             [-s statistic] [-c class] [selector] [interval [count]]");
     }
 
     fn find_probe(consumer: &Consumer<SyscallKernel>) -> Option<u32> {
@@ -120,14 +124,13 @@ mod program {
     }
 
     fn main(args: raven_rt::Args) -> i32 {
-        let options = match parse_args(args.iter().skip(1)) {
+        if cfg!(feature = "selftest") || args.iter().skip(1).eq(["--selftest"]) {
+            return selftest();
+        }
+        let options = match query::parse(args.iter().skip(1)) {
             Ok(options) => options,
             Err(error) => {
-                match error {
-                    ArgError::Unknown => raven_rt::println!("kstat: unknown option"),
-                    ArgError::DuplicateName => raven_rt::println!("kstat: duplicate name"),
-                    ArgError::InvalidName => raven_rt::println!("kstat: invalid name"),
-                }
+                raven_rt::eprintln!("kstat: {error}");
                 usage();
                 return 2;
             }
@@ -137,6 +140,143 @@ mod program {
             return 0;
         }
 
+        match run(&options) {
+            Ok(true) => 0,
+            Ok(false) => 1,
+            Err(error) => {
+                raven_rt::eprintln!("kstat: {}", error.description());
+                2
+            }
+        }
+    }
+
+    fn run(options: &query::Query<'_>) -> Result<bool, Errno> {
+        let mut count = 0u64;
+        loop {
+            if !sample(options)? {
+                return Ok(false);
+            }
+            count = count.saturating_add(1);
+            match options.interval {
+                Some(seconds) if options.count != Some(count) => {
+                    raven_rt::nanosleep(seconds * 1_000_000_000)?;
+                }
+                _ => return Ok(true),
+            }
+        }
+    }
+
+    fn sample(options: &query::Query<'_>) -> Result<bool, Errno> {
+        let mut matched = false;
+        let mut status = Ok(());
+        let mut emit = |metric: &Metric<'_>| {
+            if options.matches(metric) {
+                matched = true;
+                status = status.and_then(|()| options.write(metric, &mut Writer));
+            }
+        };
+        if ["memory", "sched", "system"]
+            .into_iter()
+            .any(|name| options.wants_module(name))
+        {
+            system_metrics(&raven_rt::observe::system()?, &mut emit);
+        }
+        if options.wants_module("block")
+            && let Ok(storage) = block_stats()
+        {
+            block_metrics(&storage, &mut emit);
+        }
+        if options.wants_module("net")
+            && let Ok(bytes) = raven_rt::fs::read_to_vec("/proc/net/dev")
+            && let Ok(text) = core::str::from_utf8(&bytes)
+        {
+            net_metrics(text, &mut emit);
+        }
+        if options.wants_module("svc") {
+            service_metrics(&mut emit);
+        }
+        if options.wants_module("cpu") {
+            cpu_metrics(&mut emit)?;
+        }
+        if options.wants_module("dtrace") {
+            dtrace_metrics(&mut emit);
+        }
+        status.map_err(|_| Errno::EIO)?;
+        Ok(matched)
+    }
+
+    fn cpu_metrics(mut emit: impl FnMut(&Metric<'_>)) -> Result<(), Errno> {
+        for cpu in raven_rt::observe::cpus()? {
+            use core::fmt::Write as _;
+            let mut instance = FixedBuffer::new();
+            write!(instance, "{}", cpu.index).map_err(|_| Errno::EOVERFLOW)?;
+            for (statistic, value) in [
+                ("user_ns", cpu.user_ns),
+                ("system_ns", cpu.system_ns),
+                ("idle_ns", cpu.idle_ns),
+            ] {
+                emit(&Metric {
+                    module: "cpu",
+                    instance: instance.as_str(),
+                    name: "usage",
+                    statistic,
+                    class: "misc",
+                    unit: KstatUnit::Nanoseconds,
+                    value: Value::Uint64(value),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn dtrace_metrics(mut emit: impl FnMut(&Metric<'_>)) {
+        let mut dtrace = Snapshot::<CLI_CAPACITY>::new();
+        if DtraceProvider::new(Dtrace).snapshot(&mut dtrace).is_ok() {
+            for record in dtrace.iter() {
+                emit(&Metric {
+                    module: "dtrace",
+                    instance: record.name().instance().as_str(),
+                    name: "ring",
+                    statistic: record.name().name().as_str(),
+                    class: "tracing",
+                    unit: record.unit(),
+                    value: record.value(),
+                });
+            }
+        }
+    }
+
+    fn service_metrics(mut emit: impl FnMut(&Metric<'_>)) {
+        let Ok(entries) = raven_rt::fs::read_dir("svc:") else {
+            return;
+        };
+        for entry in entries {
+            let Ok(key) = Text::parse_name(&entry.name) else {
+                continue;
+            };
+            let path = alloc::format!("svc:/{}", key.as_str());
+            let Ok(bytes) = raven_rt::fs::read_to_vec(&path) else {
+                continue;
+            };
+            let Ok(line) = core::str::from_utf8(&bytes) else {
+                continue;
+            };
+            let Ok(status) = raven_ps::parse_status(line) else {
+                continue;
+            };
+            emit(&Metric {
+                module: "svc",
+                instance: "0",
+                name: key.as_str(),
+                statistic: "restarts",
+                class: "service",
+                unit: KstatUnit::Count,
+                value: Value::Uint32(status.restarts),
+            });
+        }
+    }
+
+    fn selftest() -> i32 {
         let consumer = Consumer::new(SyscallKernel);
         let Some(probe) = find_probe(&consumer) else {
             raven_rt::println!("kstat: fail no-probe");
@@ -209,12 +349,7 @@ mod program {
         raven_rt::println!("kstat: read_ns={read_ns}");
 
         let mut writer = Writer;
-        let formatted = if options.ndjson {
-            format_ndjson(&snapshot, options.filter.as_ref(), &mut writer)
-        } else {
-            format_human(&snapshot, options.filter.as_ref(), &mut writer)
-        };
-        if formatted.is_err() {
+        if format_human(&snapshot, None, &mut writer).is_err() {
             raven_rt::println!("kstat: fail format");
             let _ = consumer.disable(probe);
             return 1;

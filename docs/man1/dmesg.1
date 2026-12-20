@@ -8,6 +8,7 @@
 .Nd print the system log ring
 .Sh SYNOPSIS
 .Nm
+.Op Fl w
 .Nm
 .Fl -selftest
 .Sh DESCRIPTION
@@ -23,7 +24,12 @@ directory as well as the section-8 page for the installed path.
 .Nm
 reads
 .Pa log:
-from its oldest retained record and writes the records to the debug console.
+from its oldest retained record and writes the records to standard output.
+With
+.Fl w
+or
+.Fl -follow ,
+poll the same open log cursor for new records at one-second intervals.
 .Sh EXIT STATUS
 .Ex -std
 A usage error exits with status 2.

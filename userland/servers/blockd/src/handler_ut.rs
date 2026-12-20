@@ -87,6 +87,32 @@ fn reply_status(response: &[u8], length: usize) -> i32 {
 }
 
 #[test]
+fn device_stats_count_completed_io_without_counting_rejected_requests() {
+    let mut handler = opened();
+    let mut buffer = vec![0; REPLY_HEADER_LEN + SECTOR_SIZE as usize];
+    let read = request(Op::Read, 0, 1, &[]);
+    let rejected = request(Op::Read, 8, 1, &[]);
+    handler.call(7, &read, &mut buffer).unwrap();
+    handler.call(7, &rejected, &mut buffer).unwrap();
+    let data = vec![7; SECTOR_SIZE as usize];
+    let write = request(Op::Write, 0, 1, &data);
+    handler.call(7, &write, &mut buffer).unwrap();
+    for _ in 0..2 {
+        let length = handler
+            .call(7, &request(Op::Stats, 0, 0, &[]), &mut buffer)
+            .unwrap();
+        let (status, payload) = decode_reply(&buffer[..length]).unwrap();
+        assert_eq!(status, 0);
+        let stats = BlockStats::decode(payload).unwrap();
+        assert_eq!(stats.reads, 1);
+        assert_eq!(stats.writes, 1);
+        assert_eq!(stats.read_bytes, u64::from(SECTOR_SIZE));
+        assert_eq!(stats.write_bytes, u64::from(SECTOR_SIZE));
+        assert_eq!(stats.errors, 0);
+    }
+}
+
+#[test]
 fn info_with_an_undersized_reply_is_an_error_not_a_server_panic() {
     let mut handler = opened();
     let info = request(Op::Info, 0, 0, &[]);

@@ -46,7 +46,7 @@ mkdir -p "$out"
 target_dir=${CARGO_TARGET_DIR:-target}
 
 RUSTFLAGS="$rustflags" \
-    cargo build -q -p raven-kstat-cli --target "$target" --release
+    cargo build -q -p raven-kstat-cli --features selftest --target "$target" --release
 
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \

@@ -133,7 +133,7 @@ impl Kernel for MockKernel {
             Op::Read => state.read_calls += 1,
             Op::Write => state.write_calls += 1,
             Op::Flush => state.flush_calls += 1,
-            Op::Info | Op::List => {}
+            Op::Info | Op::List | Op::Stats => {}
         }
         if state.failures > 0 {
             state.failures -= 1;
@@ -162,7 +162,7 @@ impl Kernel for MockKernel {
                 Ok(end)
             }
             Op::Write | Op::Flush => encode_reply(response, 0, &[]).map_err(|_| Errno::EPROTO),
-            Op::List => Err(Errno::EPROTO),
+            Op::List | Op::Stats => Err(Errno::EPROTO),
         }
     }
 }

@@ -1,0 +1,47 @@
+.\" SPDX-License-Identifier: BSD-3-Clause
+.\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+.Dd December 20, 2026
+.Dt OBSERVE 1
+.Os RavenBSD
+.Sh NAME
+.Nm free ,
+.Nm vmstat ,
+.Nm iostat ,
+.Nm procstat
+.Nd inspect system and process resource use
+.Sh SYNOPSIS
+.Nm free
+.Nm vmstat
+.Op Ar interval Op Ar count
+.Nm iostat
+.Op Ar interval Op Ar count
+.Nm procstat
+.Ar pid
+.Sh DESCRIPTION
+.Bl -tag -width procstat
+.It Nm free
+Print total, used, and free allocator-managed physical memory in KiB.
+Used memory includes reclaimable allocations.
+.It Nm vmstat
+Print runnable and live threads, free physical memory in KiB, and the
+percentages of sampled CPU time spent in user, system, and idle states.
+The first row covers time since boot. Subsequent CPU rows cover the sample
+interval. A dash means no valid delta was observed.
+.It Nm iostat
+Print the block service's successful read and write counts and bytes,
+and backend I/O errors for
+.Pa block:0 .
+The first row is cumulative since the block service started. Subsequent
+rows show changes over the interval. These are service-level counters.
+.It Nm procstat
+Print identity, state, memory, threads, context switches, logical file I/O,
+and network payload counters for one process.
+.El
+.Pp
+An interval is a positive number of seconds. With an interval and no
+count, sampling continues until interrupted. A count includes the first
+row.
+.Sh SEE ALSO
+.Xr kstat 1 ,
+.Xr ps 1 ,
+.Xr uptime 1

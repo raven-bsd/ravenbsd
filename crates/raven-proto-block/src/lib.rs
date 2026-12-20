@@ -29,6 +29,8 @@ pub const REQUEST_HEADER_LEN: usize = 24;
 pub const REPLY_HEADER_LEN: usize = 8;
 /// Encoded `BlockInfo` size.
 pub const INFO_LEN: usize = 24;
+/// Encoded [`BlockStats`] size.
+pub const STATS_LEN: usize = 40;
 /// Encoded partition record size.
 pub const PARTITION_LEN: usize = 64;
 /// Encoded `LIST` payload header carrying the record count.
@@ -51,6 +53,8 @@ pub enum Op {
     Info = 4,
     /// Return [`PartitionRecord`]s.
     List = 5,
+    /// Return cumulative I/O completions from the block service.
+    Stats = 6,
 }
 
 impl Op {
@@ -62,6 +66,7 @@ impl Op {
             3 => Self::Flush,
             4 => Self::Info,
             5 => Self::List,
+            6 => Self::Stats,
             _ => return None,
         })
     }
@@ -131,7 +136,7 @@ impl<'a> Request<'a> {
                 }
                 0
             }
-            Op::Flush | Op::Info | Op::List => {
+            Op::Flush | Op::Info | Op::List | Op::Stats => {
                 if count != 0 || sector != 0 {
                     return Err(ProtoError::BadField);
                 }
@@ -179,7 +184,7 @@ impl<'a> Request<'a> {
                 }
                 0
             }
-            Op::Flush | Op::Info | Op::List => {
+            Op::Flush | Op::Info | Op::List | Op::Stats => {
                 if self.count != 0 || self.sector != 0 {
                     return Err(ProtoError::BadField);
                 }
@@ -203,6 +208,58 @@ impl<'a> Request<'a> {
         out[20..24].copy_from_slice(&u32::try_from(self.data.len()).unwrap_or(0).to_le_bytes());
         out[REQUEST_HEADER_LEN..total].copy_from_slice(self.data);
         Ok(total)
+    }
+}
+
+/// Block-service I/O since the server started, excluding rejected requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockStats {
+    /// Successful device read operations.
+    pub reads: u64,
+    /// Successful device write operations.
+    pub writes: u64,
+    /// Bytes returned by successful operations.
+    pub read_bytes: u64,
+    /// Bytes transferred by successful operations.
+    pub write_bytes: u64,
+    /// Read, write and flush operations that reached the device and failed.
+    pub errors: u64,
+}
+
+impl BlockStats {
+    /// Encode the fixed-size little-endian payload.
+    #[must_use]
+    pub fn encode(self) -> [u8; STATS_LEN] {
+        let mut bytes = [0; STATS_LEN];
+        for (slot, word) in bytes.chunks_exact_mut(8).zip([
+            self.reads,
+            self.writes,
+            self.read_bytes,
+            self.write_bytes,
+            self.errors,
+        ]) {
+            slot.copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Decode exactly one payload.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtoError> {
+        if bytes.len() != STATS_LEN {
+            return Err(ProtoError::BadLength);
+        }
+        let mut values = [0; 5];
+        for (value, word) in values.iter_mut().zip(bytes.chunks_exact(8)) {
+            *value = u64::from_le_bytes(word.try_into().map_err(|_| ProtoError::BadLength)?);
+        }
+        let [reads, writes, read_bytes, write_bytes, errors] = values;
+        Ok(Self {
+            reads,
+            writes,
+            read_bytes,
+            write_bytes,
+            errors,
+        })
     }
 }
 
@@ -451,6 +508,7 @@ pub fn reply_capacity(op: Op, count: u32) -> Result<usize, ProtoError> {
                 .ok_or(ProtoError::BadLength)
         }
         Op::Write | Op::Flush => Ok(REPLY_HEADER_LEN),
+        Op::Stats => Ok(REPLY_HEADER_LEN + STATS_LEN),
         Op::Info => REPLY_HEADER_LEN
             .checked_add(INFO_LEN)
             .ok_or(ProtoError::BadLength),

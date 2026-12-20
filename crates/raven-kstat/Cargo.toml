@@ -11,7 +11,12 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+raven-abi = { path = "../raven-abi" }
 raven-dtrace-user = { path = "../raven-dtrace-user" }
+raven-proto-block = { path = "../raven-proto-block" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+raven-scheme = { path = "../raven-scheme" }
 
 [lints]
 workspace = true

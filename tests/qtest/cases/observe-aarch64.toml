@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "observe-aarch64"
+arch = "aarch64"
+profile = "0.1.0-ufs"
+timeout_secs = 420
+pre = ["sh tests/fixtures/observe/stage.sh"]
+image = "build/qtest/observe/esp.img"
+boot_cmdline = "console=ttyAMA0 loglevel=info log_destination=console"
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none",
+    "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/observe/root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^svcd: root pivoted to UFS at /$'
+
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 120
+
+[[step]]
+send = "root\n"
+delay_ms = 100
+
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+
+[[step]]
+send = "raven\n"
+delay_ms = 100
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 120
+
+[[step]]
+send = "uptime\n"
+
+[[step]]
+wait = '^\s*[0-9]{2}:[0-9]{2}:[0-9]{2}\s+up .*load average[s]?: [0-9]+\.[0-9]+, [0-9]+\.[0-9]+, [0-9]+\.[0-9]+$'
+timeout_secs = 30
+
+[[step]]
+send = "free\n"
+
+[[step]]
+wait = '^KiB\s+[1-9][0-9]*\s+[1-9][0-9]*\s+[1-9][0-9]*$'
+timeout_secs = 30
+
+[[step]]
+send = "vmstat 1 2\n"
+
+[[step]]
+wait = '^\s*\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+$'
+timeout_secs = 30
+
+[[step]]
+wait = '^\s*\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+$'
+timeout_secs = 30
+
+[[step]]
+send = "iostat\n"
+
+[[step]]
+wait = '^block0\s+[1-9]\d*\s+\d+\s+[1-9]\d*\s+\d+\s+\d+$'
+timeout_secs = 30
+
+[[step]]
+send = "kstat -p memory:0:pages:free_bytes\n"
+
+[[step]]
+wait = '^memory:0:pages:free_bytes\s+[1-9]\d*$'
+timeout_secs = 30
+
+[[step]]
+send = "kstat -l -c disk\n"
+
+[[step]]
+wait = '^block:0:io:read_bytes$'
+timeout_secs = 30
+
+[[step]]
+send = "kstat -p net:lo:interface:rx_packets\n"
+
+[[step]]
+wait = '^net:lo:interface:rx_packets\s+\d+$'
+timeout_secs = 30
+
+[[step]]
+send = "kstat -p svc:0:vfsd:restarts\n"
+
+[[step]]
+wait = '^svc:0:vfsd:restarts\s+\d+$'
+timeout_secs = 30
+
+[[step]]
+send = "procstat $$\n"
+
+[[step]]
+wait = '^net_tx_bytes: \d+$'
+timeout_secs = 30
+
+[[step]]
+send = "ps --wait\n"
+
+[[step]]
+wait = '^PID PPID STAT WAIT THREADS COMMAND$'
+timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "dmesg --selftest\n"
+
+[[step]]
+wait = '^dmesg: selftest ok$'
+timeout_secs = 30
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|command not found|bad ELF'

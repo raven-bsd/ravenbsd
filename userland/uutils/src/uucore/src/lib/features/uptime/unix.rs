@@ -96,23 +96,28 @@ pub fn get_uptime(_boot_time: Option<i64>) -> UResult<Duration> {
     target_os = "openbsd",
 )))]
 pub fn get_uptime(boot_time: Option<i64>) -> UResult<Duration> {
+    let proc_uptime = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+    proc_uptime.map_or_else(|| uptime_from_boot_record(boot_time), Ok)
+}
+
+#[cfg(target_os = "ravenbsd")]
+fn uptime_from_boot_record(_boot_time: Option<i64>) -> UResult<Duration> {
+    Err(UptimeError::SystemUptime)?
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "fuchsia",
+    target_os = "openbsd",
+    target_os = "ravenbsd",
+)))]
+fn uptime_from_boot_record(boot_time: Option<i64>) -> UResult<Duration> {
     use crate::utmpx::{BOOT_TIME, Utmpx};
     use jiff::Timestamp;
-    use std::fs::File;
-    use std::io::Read;
-
-    let mut proc_uptime_s = String::new();
-
-    let proc_uptime = File::open("/proc/uptime")
-        .ok()
-        .and_then(|mut f| f.read_to_string(&mut proc_uptime_s).ok())
-        .and_then(|_| proc_uptime_s.split_whitespace().next())
-        .and_then(|s| s.parse::<f64>().ok())
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
-
-    if let Some(uptime) = proc_uptime {
-        return Ok(uptime);
-    }
 
     // Try provided boot_time or derive from utmpx
     let derived_boot_time = boot_time.or_else(|| {
@@ -161,7 +166,7 @@ pub fn get_uptime(boot_time: Option<i64>) -> UResult<Duration> {
 /// # Returns
 ///
 /// Returns the number of users currently logged in if successful, otherwise 0.
-#[cfg(not(any(target_os = "openbsd", target_os = "android")))]
+#[cfg(not(any(target_os = "openbsd", target_os = "android", target_os = "ravenbsd")))]
 // see: https://gitlab.com/procps-ng/procps/-/blob/4740a0efa79cade867cfc7b32955fe0f75bf5173/library/uptime.c#L63-L115
 pub fn get_nusers() -> usize {
     use crate::utmpx::{USER_PROCESS, Utmpx};
@@ -205,6 +210,7 @@ pub fn get_nusers(file: &str) -> usize {
 /// Get the number of users from the default system source, for
 /// [`super::get_formatted_nusers`]. On OpenBSD the default source is
 /// `/var/run/utmp`.
+#[cfg(not(target_os = "ravenbsd"))]
 pub(crate) fn default_nusers() -> usize {
     #[cfg(not(any(target_os = "openbsd", target_os = "android")))]
     return get_nusers();
@@ -220,7 +226,7 @@ pub(crate) fn default_nusers() -> usize {
 ///
 /// Returns a `UResult` with the load average if successful, otherwise an [`UptimeError`].
 /// The load average is a tuple of three floating point numbers representing the 1-minute, 5-minute, and 15-minute load averages.
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ravenbsd")))]
 pub fn get_loadavg() -> UResult<(f64, f64, f64)> {
     use core::ffi::c_double;
     use libc::getloadavg;
@@ -239,6 +245,23 @@ pub fn get_loadavg() -> UResult<(f64, f64, f64)> {
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub fn get_loadavg() -> UResult<(f64, f64, f64)> {
     Err(UptimeError::SystemLoadavg)?
+}
+
+#[cfg(target_os = "ravenbsd")]
+pub fn get_loadavg() -> UResult<(f64, f64, f64)> {
+    let values =
+        std::fs::read_to_string("/proc/loadavg").map_err(|_| UptimeError::SystemLoadavg)?;
+    Ok(parse_proc_loadavg(&values).ok_or(UptimeError::SystemLoadavg)?)
+}
+
+#[cfg(any(test, target_os = "ravenbsd"))]
+fn parse_proc_loadavg(values: &str) -> Option<(f64, f64, f64)> {
+    let mut fields = values.split_whitespace();
+    let mut next = || {
+        let value = fields.next()?.parse::<f64>().ok()?;
+        (value.is_finite() && value >= 0.0).then_some(value)
+    };
+    Some((next()?, next()?, next()?))
 }
 
 #[cfg(all(test, target_vendor = "apple"))]
@@ -313,6 +336,18 @@ mod tests {
             diff <= Duration::from_secs(1),
             "Consecutive uptime calls should be consistent, got {uptime1:?} and {uptime2:?}"
         );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn proc_loadavg_requires_three_finite_nonnegative_averages() {
+    assert_eq!(
+        parse_proc_loadavg("1.25 0.64 0.05 2/7 8193\n"),
+        Some((1.25, 0.64, 0.05))
+    );
+    for invalid in ["1.25 0.64", "NaN 0 0", "0 inf 0", "0 0 -1"] {
+        assert_eq!(parse_proc_loadavg(invalid), None);
     }
 }
 

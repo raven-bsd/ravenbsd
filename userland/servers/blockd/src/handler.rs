@@ -13,9 +13,9 @@ use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_proto_block::{
-    BlockInfo, INFO_LEN, LIST_HEADER_LEN, MAX_PARTITIONS, MAX_SECTORS, Op, PARTITION_LEN,
-    Partition, PartitionRecord, ProtoError as BlockProtoError, REPLY_HEADER_LEN, Request,
-    SECTOR_SIZE, encode_partition_list, encode_reply, write_reply_header,
+    BlockInfo, BlockStats, INFO_LEN, LIST_HEADER_LEN, MAX_PARTITIONS, MAX_SECTORS, Op,
+    PARTITION_LEN, Partition, PartitionRecord, ProtoError as BlockProtoError, REPLY_HEADER_LEN,
+    Request, SECTOR_SIZE, encode_partition_list, encode_reply, write_reply_header,
 };
 use raven_proto_fs::OpenFlags;
 use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, OpenTable, Opened};
@@ -56,6 +56,7 @@ pub struct BlockHandler<D: Device> {
     opens: OpenTable<()>,
     pending: Option<(u64, String)>,
     trace_context: Option<Ctx>,
+    stats: BlockStats,
 }
 
 impl<D: Device> BlockHandler<D> {
@@ -70,6 +71,7 @@ impl<D: Device> BlockHandler<D> {
             opens: OpenTable::new(),
             pending: None,
             trace_context: None,
+            stats: BlockStats::default(),
         })
     }
 
@@ -199,8 +201,11 @@ impl<D: Device> Handler for BlockHandler<D> {
                     .read_sectors(decoded.sector, &mut response[REPLY_HEADER_LEN..total]);
                 self.trace_device(2, 1, &result);
                 if let Err(error) = result {
+                    self.stats.errors = self.stats.errors.saturating_add(1);
                     return self.reply_error(response, error);
                 }
+                self.stats.reads = self.stats.reads.saturating_add(1);
+                self.stats.read_bytes = self.stats.read_bytes.saturating_add(bytes as u64);
                 write_reply_header(response, 0, bytes).map_err(|_| Errno::EPROTO)?;
                 Ok(total)
             }
@@ -215,8 +220,14 @@ impl<D: Device> Handler for BlockHandler<D> {
                 let result = self.device.write_sectors(decoded.sector, decoded.data);
                 self.trace_device(2, 2, &result);
                 if let Err(error) = result {
+                    self.stats.errors = self.stats.errors.saturating_add(1);
                     return self.reply_error(response, error);
                 }
+                self.stats.writes = self.stats.writes.saturating_add(1);
+                self.stats.write_bytes = self
+                    .stats
+                    .write_bytes
+                    .saturating_add(decoded.data.len() as u64);
                 self.reply_ok(response)
             }
             Op::Flush => {
@@ -224,6 +235,7 @@ impl<D: Device> Handler for BlockHandler<D> {
                 let result = self.device.flush();
                 self.trace_device(2, 3, &result);
                 if let Err(error) = result {
+                    self.stats.errors = self.stats.errors.saturating_add(1);
                     return self.reply_error(response, error);
                 }
                 self.reply_ok(response)
@@ -234,6 +246,12 @@ impl<D: Device> Handler for BlockHandler<D> {
                     return self.reply_error(response, Errno::EPROTO);
                 }
                 encode_reply(response, 0, &payload).map_err(|_| Errno::EPROTO.into())
+            }
+            Op::Stats => {
+                if !flags.readable() {
+                    return self.reply_error(response, Errno::EBADF);
+                }
+                encode_reply(response, 0, &self.stats.encode()).map_err(|_| Errno::EPROTO.into())
             }
             Op::List => {
                 let payload_len = LIST_HEADER_LEN + self.partitions.len() * PARTITION_LEN;

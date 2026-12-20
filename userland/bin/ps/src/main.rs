@@ -24,7 +24,7 @@ mod program {
     use raven_ps::{
         Action, AuxRow, ExtendedRow, ProcessRow, format_aux_header, format_aux_row,
         format_extended_header, format_extended_row, format_json_status, format_posix_header,
-        format_posix_row, format_status, parse_args, process_state,
+        format_posix_row, format_status, parse_args, process_state, wait_label,
     };
     use raven_rt::entry;
 
@@ -231,6 +231,31 @@ mod program {
         1
     }
 
+    fn wait_table() -> Result<(), Errno> {
+        let rows = identity_rows()?;
+        raven_rt::println!("PID PPID STAT WAIT THREADS COMMAND");
+        for words in &rows {
+            let stats = match raven_rt::observe::process(words[0] as u32) {
+                Ok(stats) => stats,
+                Err(Errno::ESRCH) => continue,
+                Err(error) => return Err(error),
+            };
+            let state = char::from(stats.state as u8);
+            let wait = wait_label(state, words[46] != 0, words[43]);
+            let command: String = command_name(words)
+                .chars()
+                .map(|ch| if ch.is_control() { '?' } else { ch })
+                .collect();
+            raven_rt::println!(
+                "{} {} {state} {wait} {} {command}",
+                words[0],
+                words[1],
+                stats.threads
+            );
+        }
+        Ok(())
+    }
+
     fn aux_table() -> Result<(), Errno> {
         let mut samples = Vec::new();
         for words in identity_rows()? {
@@ -401,6 +426,7 @@ mod program {
             Ok(Action::ListJson) => list(true),
             Ok(Action::Posix) => posix_table(false),
             Ok(Action::PosixDiag) => posix_table(true),
+            Ok(Action::Wait) => wait_table().map_or_else(observation_error, |()| 0),
             Ok(Action::Selftest) => selftest(),
             Err(error) => {
                 raven_rt::eprintln!("{error}");
