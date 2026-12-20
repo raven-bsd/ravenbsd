@@ -11,7 +11,23 @@ use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_proto_fs::{Call, CallRequest, FileMapRequest, S_IFIFO, S_IFMT, Stat};
-use raven_vfs_core::{MountId, MountTable};
+use raven_vfs_core::{MountId, MountSnapshot};
+
+/// Stage a nested CALL outside the incoming capture. Common controls and
+/// short names fit here; two maximum paths must still be representable.
+pub(crate) fn forward_typed_call<T>(
+    request: &CallRequest<'_>,
+    send: impl FnOnce(&[u8]) -> Result<T, Errno>,
+) -> Result<T, Errno> {
+    const MAX: usize = raven_proto_fs::CALL_HEADER_LEN + 4 + 2 * raven_proto_fs::MAX_PATH;
+    let mut small = [0; 128];
+    if let Ok(len) = request.encode(&mut small) {
+        return send(&small[..len]);
+    }
+    let mut full = alloc::vec![0; MAX];
+    let len = request.encode(&mut full).map_err(|_| Errno::EINVAL)?;
+    send(&full[..len])
+}
 
 /// Whether a CALL belongs to the serialized namespace control lane.
 pub(crate) fn is_control_call(bytes: &[u8]) -> Result<bool, Errno> {
@@ -70,7 +86,19 @@ pub(crate) fn is_fifo(stat: Stat) -> bool {
 ///
 /// The longest whole-component mount prefix wins; other mounts for a path are ignored. The
 /// returned suffix has no leading slash and is empty for a mount root.
-pub(crate) fn mount_suffix(table: &MountTable, path: &[u8]) -> Result<(MountId, Vec<u8>), Errno> {
+pub(crate) fn mount_suffix(
+    table: &MountSnapshot,
+    path: &[u8],
+) -> Result<(MountId, Vec<u8>), Errno> {
+    let (id, suffix) = match_mount(table, path)?;
+    Ok((id, suffix.to_vec()))
+}
+
+/// Lane selection only needs the ID; keep the suffix borrowed.
+pub(crate) fn match_mount<'a>(
+    table: &MountSnapshot,
+    path: &'a [u8],
+) -> Result<(MountId, &'a [u8]), Errno> {
     let mut best: Option<(MountId, usize)> = None;
     for mount in table.mounts() {
         let base = mount.path.as_bytes();
@@ -84,11 +112,11 @@ pub(crate) fn mount_suffix(table: &MountTable, path: &[u8]) -> Result<(MountId, 
     }
     let (id, length) = best.ok_or(Errno::ENOENT)?;
     let suffix = if path.len() == length {
-        Vec::new()
+        &[][..]
     } else if length == 1 {
-        path[1..].to_vec()
+        &path[1..]
     } else {
-        path[length + 1..].to_vec()
+        &path[length + 1..]
     };
     Ok((id, suffix))
 }

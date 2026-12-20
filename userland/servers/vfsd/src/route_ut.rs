@@ -97,12 +97,34 @@ fn namespace_controls_and_malformed_requests_keep_their_own_routing() {
     assert_eq!(is_control_call(b"bad"), Err(Errno::EPROTO));
 }
 
-fn table() -> (MountTable, [MountId; 3]) {
-    let mut table = MountTable::new();
+#[test]
+fn nested_calls_preserve_paths_and_never_resend_after_a_provider_error() {
+    let long = alloc::vec![b'a'; raven_proto_fs::MAX_PATH];
+    for len in [1, 54, 55, 128, long.len()] {
+        let name = &long[..len];
+        let request = CallRequest::new(Call::Rename {
+            from: name,
+            to: name,
+        });
+        let mut calls = 0;
+        let result = forward_typed_call(&request, |bytes| {
+            calls += 1;
+            assert_eq!(CallRequest::decode(bytes).unwrap(), request);
+            Err::<(), _>(Errno::EIO)
+        });
+        assert_eq!(result, Err(Errno::EIO));
+        assert_eq!(calls, 1);
+    }
+    let invalid = CallRequest::new(Call::Lstat { path: b"" });
+    assert_eq!(forward_typed_call(&invalid, |_| Ok(())), Err(Errno::EINVAL));
+}
+
+fn table() -> (alloc::sync::Arc<MountSnapshot>, [MountId; 3]) {
+    let mut table = raven_vfs_core::MountTable::new();
     let root = table.mount("/", "initfs:").unwrap();
     let tmp = table.mount("/tmp", "ramfs:").unwrap();
     let nested = table.mount("/tmp/nested", "nested:").unwrap();
-    (table, [root, tmp, nested])
+    (table.snapshot(), [root, tmp, nested])
 }
 
 #[test]

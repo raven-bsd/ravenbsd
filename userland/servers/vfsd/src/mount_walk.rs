@@ -11,17 +11,17 @@ use core::ops::Deref;
 
 use raven_abi::errno::Errno;
 use raven_scheme::SpinLock;
-use raven_vfs_core::{Mount, MountId, MountLease, MountTable};
+use raven_vfs_core::{Mount, MountId, MountLease, MountSnapshot, MountTable};
 
 pub(crate) struct MountWalk {
     shared: Arc<SpinLock<MountTable>>,
-    view: MountTable,
+    view: Arc<MountSnapshot>,
     leases: RefCell<BTreeMap<MountId, MountLease>>,
 }
 
 impl MountWalk {
     pub(crate) fn new(shared: Arc<SpinLock<MountTable>>) -> Self {
-        let view = shared.lock().clone();
+        let view = shared.lock().snapshot();
         Self {
             shared,
             view,
@@ -32,11 +32,15 @@ impl MountWalk {
     /// Begin the next operation after retiring every lease from the previous one.
     pub(crate) fn refresh(&mut self) {
         self.finish();
-        self.view = self.shared.lock().clone();
+        let view = self.shared.lock().snapshot();
+        self.view = view;
     }
 
     /// Release every transient lease on success, error or cancellation.
     pub(crate) fn finish(&mut self) {
+        if self.leases.get_mut().is_empty() {
+            return;
+        }
         let leases = core::mem::take(self.leases.get_mut());
         let mut table = self.shared.lock();
         for lease in leases.into_values() {
@@ -68,7 +72,7 @@ impl MountWalk {
 }
 
 impl Deref for MountWalk {
-    type Target = MountTable;
+    type Target = MountSnapshot;
 
     fn deref(&self) -> &Self::Target {
         &self.view

@@ -10,7 +10,7 @@ profile = "base"
 timeout_secs = 240
 pre = ["sh tests/qtest/fixtures/vfs-barrier/build.sh"]
 initfs = "build/fixtures/vfs-barrier/initfs.img"
-boot_cmdline = "console=ttyS0 test-exit=1"
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
 qemu_extra = [
     "-cpu", "qemu64,+rdrand",
 ]

@@ -12,6 +12,29 @@ fn table() -> Arc<SpinLock<MountTable>> {
 }
 
 #[test]
+fn each_worker_shares_only_the_published_routes() {
+    let table = table();
+    let view = table.lock().snapshot();
+    let initial = Arc::strong_count(&view);
+    let mut walk = MountWalk::new(table.clone());
+    assert_eq!(Arc::strong_count(&view), initial + 1);
+    // Sharing the published view alone should cost one pointer. No
+    // mutable mount rows or per-walk copies of the lease counts.
+    assert_eq!(size_of_val(&walk.view), size_of::<usize>());
+    for _ in 0..100 {
+        walk.refresh();
+        assert_eq!(Arc::strong_count(&view), initial + 1);
+    }
+    let old = walk.resolve("/").unwrap().0;
+    let new = table.lock().replace_root("ufs:").unwrap();
+    assert_eq!(walk.get(old).unwrap().scheme, "initfs:");
+    walk.refresh();
+    assert_eq!(Arc::strong_count(&view), initial - 1);
+    assert!(walk.get(old).is_none());
+    assert_eq!(walk.resolve("/").unwrap().0, new);
+}
+
+#[test]
 fn held_walk_blocks_only_its_mount_without_holding_the_table_lock() {
     let table = table();
     let mut walk = MountWalk::new(table.clone());

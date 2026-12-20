@@ -52,10 +52,10 @@ mod program {
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, Rights};
     use raven_proto_fs::{
-        ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
-        Credentials, DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, FILE_MAP_LEN, FileMapRequest,
-        MAX_PATH, OpenFlags, PROT_EXEC, PROT_MASK, PROT_WRITE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
-        Stat, StatFs, WIRE_OPEN_DIRECTORY,
+        ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, Call, CallRequest, CallResponse, Credentials,
+        DIRENT_ALIGN, DIRENT_HEADER_LEN, DT_DIR, FILE_MAP_LEN, FileMapRequest, MAX_PATH, OpenFlags,
+        PROT_EXEC, PROT_MASK, PROT_WRITE, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, Stat, StatFs,
+        WIRE_OPEN_DIRECTORY,
     };
     use raven_rt::console_println;
     use raven_rt::entry;
@@ -83,9 +83,6 @@ mod program {
     const RETRY_NS: u64 = 10_000_000;
     /// Directory-page staging buffer; directory entries are small and stay at one page.
     const PAGE: usize = 4096;
-    /// Request staging for one control message: the header, two `u16` path lengths and two
-    /// maximum-length paths.
-    const CALL_BUFFER: usize = CALL_HEADER_LEN + 4 + 2 * MAX_PATH;
     /// Budget for proxy open-file descriptions.
     ///
     /// The caller's `RLIMIT_NOFILE` soft limit is the per-process bound; this aggregate budget must
@@ -1496,9 +1493,7 @@ mod program {
         request: &CallRequest<'_>,
         response: &mut [u8],
     ) -> Result<usize, Errno> {
-        let mut bytes = vec![0u8; CALL_BUFFER];
-        let length = request.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
-        client.call(target, &bytes[..length], response)
+        crate::route::forward_typed_call(request, |bytes| client.call(target, bytes, response))
     }
 
     fn rebuild_single<'a>(call: &Call<'a>, path: &'a [u8]) -> Result<Call<'a>, Errno> {
@@ -3203,12 +3198,10 @@ mod program {
                     absolute.push(b'/');
                 }
                 absolute.extend_from_slice(path);
-                let scheme = {
-                    let table = shared.table.lock();
-                    let (mount, _) = mount_suffix(&table, &absolute)?;
-                    table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone()
-                };
-                let lane = shared.lanes.lock().register(&scheme).map_err(lane_errno)?;
+                let view = shared.table.lock().snapshot();
+                let (mount, _) = crate::route::match_mount(&view, &absolute)?;
+                let scheme = &view.get(mount).ok_or(Errno::ENOENT)?.scheme;
+                let lane = shared.lanes.lock().register(scheme).map_err(lane_errno)?;
                 Ok(Route {
                     lane,
                     kind: LaneKind::Ordinary,
