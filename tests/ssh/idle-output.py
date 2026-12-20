@@ -239,6 +239,48 @@ def last_session_reaped_without_next_accept(vm, client, listener, port, work):
         check(run(again.get_transport(), "echo reconnected") == (b"reconnected\n", b""), "reconnect failed")
 
 
+def interactive_monitor(transport, vm, listener):
+    """Measure an actual rtop PTY, using only the guest console for observation."""
+    with transport.open_session(timeout=30) as channel:
+        channel.settimeout(20)
+        channel.get_pty(term="xterm-256color", width=120, height=40)
+        channel.exec_command("exec /bin/rtop")
+        # Wait for the synchronized end of the initial full-screen draw.
+        end = b"\x1b[?2026l"
+        data = bytearray()
+        while end not in data:
+            block = channel.recv(16384)
+            check(block and len(data) < 262144, f"no initial frame: {data[-200:]!r}")
+            data.extend(block)
+        rows = processes(vm)
+        monitor, = [p for p, row in rows.items() if row == (listener, "/usr/libexec/sshd-session")]
+        session, = [p for p, row in rows.items() if row == (monitor, "/usr/libexec/sshd-session")]
+        targets = {"ssh": session}
+        for name in ("ptyd", "netd", "rtop"):
+            targets[name], = [p for p, (_, cmd) in rows.items() if Path(cmd).name == name]
+        note(f"interactive PIDs {targets}")
+        report = console(vm, "sample " + " ".join(map(str, targets.values())))
+        note(report.strip())
+        check("sampled:0" in report.splitlines(), "incomplete process sample")
+        seconds = int(re.search(r"interval-us (\d+)", report)[1]) / 1e6
+        switches = dict(re.findall(r"switches (\d+) (\d+)", report))
+        rates = {name: round(int(switches[str(pid)]) / seconds, 2) for name, pid in targets.items()}
+        note(f"voluntary switches/s: {rates}")
+        channel.sendall(b"q")
+        while True:
+            block = channel.recv(16384)
+            if not block:
+                break
+            data.extend(block)
+            check(len(data) < 1048576, "rtop failed to quit")
+        check(channel.recv_exit_status() == 0, "rtop exit")
+        note(f"frames={data.count(end)} bytes={len(data)}")
+        check(data.count(end) >= 3, "missing dashboard updates")
+        # A dashboard redraw needs a few PTY transfers and a procfs scan.
+        # The old 1 ms rescan alone cost >250 switches/s in each server.
+        check(max(rates.values()) < 100, "excessive terminal polling")
+
+
 def guest(args, work):
     stage(work, args)
     with socket.socket() as sock:
@@ -267,10 +309,18 @@ def guest(args, work):
             rows = processes(vm)
             listener, = [p for p, (_, name) in rows.items() if name == "/sbin/sshd"]
             with connect(port, work) as client:
-                if not args.reap_only:
+                if args.rtop:
+                    watchdog = threading.Timer(90, client.close)
+                    watchdog.start()
+                    try:
+                        interactive_monitor(client.get_transport(), vm, listener)
+                    finally:
+                        watchdog.cancel()
+                elif not args.reap_only:
                     test_same_session_output_progress(client.get_transport())
                     trace_control(client.get_transport(), vm, listener, args.out)
-                last_session_reaped_without_next_accept(vm, client, listener, port, work)
+                if not args.rtop:
+                    last_session_reaped_without_next_accept(vm, client, listener, port, work)
         except Exception:
             for cmd in ("ps", "net", "log"):
                 try:
@@ -290,7 +340,9 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, default=Path("build/aarch64/0.1.0-ufs-root.img"))
     parser.add_argument("--out", type=Path, default=Path("build/qtest/idle-ssh"))
     parser.add_argument("--listener", type=Path, help="override listener in the private guest only")
-    parser.add_argument("--reap-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reap-only", action="store_true")
+    mode.add_argument("--rtop", action="store_true", help="measure rtop over an interactive SSH PTY")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out) as folder:

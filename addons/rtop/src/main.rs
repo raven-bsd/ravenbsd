@@ -85,7 +85,9 @@ fn main() -> io::Result<()> {
             } else {
                 interval.saturating_sub(refreshed.elapsed())
             };
-            if poll_input(timeout)? {
+            // Raven libc now waits on the PTY input event and the resize
+            // pipe together. Let the next refresh or trace update set the deadline.
+            if event::poll(timeout)? {
                 match event::read()? {
                     Event::Resize(_, _) => dirty = true,
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
@@ -109,26 +111,6 @@ fn main() -> io::Result<()> {
     })();
     ratatui::restore();
     result
-}
-
-fn poll_input(timeout: Duration) -> io::Result<bool> {
-    #[cfg(target_os = "ravenbsd")]
-    {
-        // Raven libc rechecks the TTY every millisecond during a blocking poll.
-        // Keep the readiness probe short and bound idle wakeups ourselves.
-        let started = Instant::now();
-        if event::poll(timeout.min(Duration::from_millis(2)))? {
-            return Ok(true);
-        }
-        std::thread::sleep(
-            timeout
-                .min(Duration::from_millis(25))
-                .saturating_sub(started.elapsed()),
-        );
-        Ok(false)
-    }
-    #[cfg(not(target_os = "ravenbsd"))]
-    event::poll(timeout)
 }
 
 fn apply_key(view: &mut View, key: KeyEvent) -> Option<bool> {

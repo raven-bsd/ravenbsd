@@ -6,7 +6,7 @@
 # line-editor redraws while observing the last SSH connection.
 until test -s /tmp/sshd.log; do sleep 1; done
 cat /tmp/sshd.log
-while echo io-ready && read -r action first second third; do
+while echo io-ready && read -r action first second third fourth; do
     case "$action" in
         ps) /bin/ps --wait ;;
         net) /sbin/netstat -an ;;
@@ -16,6 +16,10 @@ while echo io-ready && read -r action first second third; do
             echo stored:$?
             ;;
         fetch) /bin/cat /tmp/idle.dtr ;;
+        sample)
+            /bin/ssh-io "$first" "$second" "$third" "$fourth"
+            echo sampled:$?
+            ;;
         arm)
             /bin/ssh-io "$first" "$second" "$third"
             echo observed:$?

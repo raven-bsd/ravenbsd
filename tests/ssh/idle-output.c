@@ -106,6 +106,34 @@ static int observe(int listener, int monitor, int session)
 	}
 }
 
+/* Collect both snapshots before printing. Traffic on the measured SSH
+ * connection must come exclusively from the interactive application. */
+static int sample(char **pids)
+{
+	unsigned long stats[2][4][17];
+	long start = now();
+	for (int pass = 0; pass < 2; ++pass) {
+		if (pass) {
+			struct timespec delay = {4, 0};
+			if (nanosleep(&delay, NULL))
+				return 18;
+		}
+		for (int i = 0; i < 4; ++i)
+			if (raven_syscall6(0x99, 1, atoi(pids[i]), (long)stats[pass][i],
+			    1, 0, 0) != 1)
+				return 19;
+	}
+	line("interval-us", now() - start, 0);
+	for (int i = 0; i < 4; ++i) {
+		unsigned long *a = stats[0][i], *b = stats[1][i];
+		if (a[3] != b[3] || b[0] == 'Z')
+			return 20;
+		line("switches", atoi(pids[i]), b[14] - a[14]);
+		line("cpu-us", atoi(pids[i]), (b[4] + b[5] - a[4] - a[5]) / 1000);
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 1) {
@@ -114,5 +142,7 @@ int main(int argc, char **argv)
 	}
 	if (argc == 4)
 		return observe(atoi(argv[1]), atoi(argv[2]), atoi(argv[3]));
+	if (argc == 5)
+		return sample(argv + 1);
 	return 2;
 }
