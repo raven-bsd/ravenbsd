@@ -22,7 +22,6 @@ pub struct RavenTcpipBackend<D: Device> {
     stack: Stack<CountingDevice<D>>,
     counters: SharedCounters,
     rx_drops: u64,
-    closed: BTreeSet<u32>,
     notified_closed: BTreeSet<u32>,
     accepted: BTreeSet<u32>,
     listeners: BTreeMap<u16, usize>,
@@ -55,7 +54,6 @@ impl<D: Device> RavenTcpipBackend<D> {
             stack,
             counters,
             rx_drops: 0,
-            closed: BTreeSet::new(),
             notified_closed: BTreeSet::new(),
             accepted: BTreeSet::new(),
             listeners: BTreeMap::new(),
@@ -137,7 +135,7 @@ impl<D: Device> RavenTcpipBackend<D> {
                         .sockets()
                         .filter(|id| {
                             !self.accepted.contains(&id.0)
-                                && !self.closed.contains(&id.0)
+                                && self.stack.socket_is_open(*id)
                                 && self.stack.socket_info(*id).ok().is_some_and(|info| {
                                     info.local.1 == port && info.remote.is_some()
                                 })
@@ -148,10 +146,10 @@ impl<D: Device> RavenTcpipBackend<D> {
                     break;
                 }
                 pending.sort_unstable();
-                if let Some(victim) = pending.last().copied() {
-                    let _ = self.stack.abort(native::SocketId(victim));
-                    self.closed.insert(victim);
-                } else {
+                let Some(victim) = pending.last().copied() else {
+                    break;
+                };
+                if self.abort(SocketId(victim)).is_err() {
                     break;
                 }
             }
@@ -351,7 +349,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn icmp_recv(&mut self, s: SocketId, buf: &mut [u8]) -> Result<usize, Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         self.stack.recv(Self::native(s), buf)
@@ -371,7 +369,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn tcp_accept(&mut self, listener: SocketId) -> Result<Option<SocketId>, Errno> {
-        if self.closed.contains(&listener.0) {
+        if !self.stack.socket_is_open(Self::native(listener)) {
             return Err(Errno::EBADF);
         }
         let accepted = self
@@ -412,7 +410,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn send(&mut self, s: SocketId, data: &[u8]) -> Result<usize, Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         self.stack
@@ -421,7 +419,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn recv(&mut self, s: SocketId, buf: &mut [u8]) -> Result<usize, Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         self.stack
@@ -430,7 +428,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn shutdown_write(&mut self, s: SocketId) -> Result<(), Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         self.stack
@@ -439,11 +437,17 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn close(&mut self, s: SocketId) -> Result<(), Errno> {
-        if self.closed.contains(&s.0) {
-            return Err(Errno::EBADF);
-        }
+        let listener_port = self
+            .stack
+            .socket_info(Self::native(s))
+            .ok()
+            .and_then(|info| (info.state == native::TcpState::Listen).then_some(info.local.1));
         self.stack.close(Self::native(s))?;
-        self.closed.insert(s.0);
+        if let Some(port) = listener_port {
+            self.listeners.remove(&port);
+        }
+        self.accepted.remove(&s.0);
+        self.notified_closed.remove(&s.0);
         self.options.retain(|(socket, _), _| *socket != s.0);
         self.udp_ports.remove(&s.0);
         self.udp_remotes.remove(&s.0);
@@ -452,16 +456,11 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn abort(&mut self, s: SocketId) -> Result<(), Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         self.stack.abort(Self::native(s))?;
-        self.closed.insert(s.0);
-        self.options.retain(|(socket, _), _| *socket != s.0);
-        self.udp_ports.remove(&s.0);
-        self.udp_remotes.remove(&s.0);
-        self.icmp_ids.remove(&s.0);
-        Ok(())
+        self.close(s)
     }
 
     fn tx_idle(&mut self) -> bool {
@@ -483,7 +482,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
         data: &[u8],
         to: (Ipv4Addr, u16),
     ) -> Result<usize, Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         let destination = (IpAddr::V4(native::Ipv4Addr::new(to.0.octets())), to.1);
@@ -510,7 +509,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
         s: SocketId,
         buf: &mut [u8],
     ) -> Result<(usize, (Ipv4Addr, u16)), Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         let (length, (source, port)) = self.stack.udp_recv_from(Self::native(s), buf)?;
@@ -527,14 +526,16 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
             .saturating_add(u64::try_from(result.dropped).unwrap_or(u64::MAX));
         self.enforce_backlog();
         self.flush_pending_udp();
-        let mut events: Vec<Event> = self
-            .stack
-            .take_events()
-            .filter(|event| !self.closed.contains(&event_socket(*event).0))
-            .map(Self::map_event)
-            .collect();
-        for socket in self.stack.sockets().collect::<Vec<_>>() {
-            if self.closed.contains(&socket.0) || self.notified_closed.contains(&socket.0) {
+        let stack = &self.stack;
+        self.notified_closed
+            .retain(|id| stack.socket_is_open(native::SocketId(*id)));
+        let mut events: Vec<Event> = self.stack.take_events().map(Self::map_event).collect();
+        events.retain(|event| {
+            self.stack
+                .socket_is_open(Self::native(event_socket(*event)))
+        });
+        for socket in self.stack.sockets() {
+            if !self.stack.socket_is_open(socket) || self.notified_closed.contains(&socket.0) {
                 continue;
             }
             if let Ok(info) = self.stack.socket_info(socket)
@@ -577,7 +578,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn set_socket_option(&mut self, s: SocketId, option: u32, value: i32) -> Result<(), Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         match option {
@@ -609,7 +610,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn get_socket_option(&self, s: SocketId, option: u32) -> Result<i32, Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         match option {
@@ -620,7 +621,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn take_socket_error(&mut self, s: SocketId) -> Result<i32, Errno> {
-        if self.closed.contains(&s.0) {
+        if !self.stack.socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         let error = self.stack.take_error(Self::native(s))?;
@@ -672,12 +673,12 @@ fn map_wrong_type(error: Errno) -> Errno {
     }
 }
 
-fn event_socket(event: native::Event) -> SocketId {
+fn event_socket(event: Event) -> SocketId {
     match event {
-        native::Event::Readable(socket)
-        | native::Event::Writable(socket)
-        | native::Event::Closed(socket)
-        | native::Event::Error(socket, _) => SocketId(socket.0),
-        native::Event::Accepted { listener, .. } => SocketId(listener.0),
+        Event::Readable(socket)
+        | Event::Writable(socket)
+        | Event::Closed(socket)
+        | Event::Error(socket, _) => socket,
+        Event::Accepted { listener, .. } => listener,
     }
 }

@@ -432,6 +432,14 @@ impl<D: Device> Stack<D> {
         self.tcp_recv_data(socket, buffer)
     }
 
+    /// Whether the application still owns this socket, even if the peer closed it.
+    #[must_use]
+    pub fn socket_is_open(&self, socket: SocketId) -> bool {
+        self.sockets
+            .record(socket)
+            .is_ok_and(|record| !record.app_closed)
+    }
+
     /// Disable Nagle for a TCP socket.
     pub fn set_nodelay(&mut self, socket: SocketId, on: bool) -> Result<(), Errno> {
         self.tcp_set_nodelay(socket, on)

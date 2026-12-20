@@ -423,6 +423,30 @@ fn tcp_close_invalidates_the_id() {
 }
 
 #[test]
+fn aborted_connections_do_not_exhaust_the_socket_table() {
+    let mut now = 0;
+    let (mut client, mut server) = setup(PairConfig::reliable(), &mut now);
+    let listener = server.tcp_listen(PORT, 2).unwrap();
+    let mut first = None;
+    // Exceed the native stack's default 64 records on both peers.
+    for attempt in 0..80 {
+        let outgoing = client
+            .tcp_connect((SERVER_IP, PORT), None)
+            .unwrap_or_else(|error| panic!("connection {attempt}: {error:?}"));
+        let incoming = wait_accept(&mut client, &mut server, &mut now, listener);
+        client.abort(outgoing).unwrap();
+        server.abort(incoming).unwrap();
+        first.get_or_insert(outgoing);
+        let _ = step(&mut client, &mut server, &mut now);
+    }
+
+    let first = first.unwrap();
+    assert_eq!(client.send(first, b"x"), Err(Errno::EBADF));
+    assert_eq!(client.get_socket_option(first, 4), Err(Errno::EBADF));
+    assert_eq!(client.abort(first), Err(Errno::EBADF));
+}
+
+#[test]
 fn tcp_writable_event_is_reported_after_connect() {
     let mut now = 0;
     let (mut client, mut server) = setup(PairConfig::reliable(), &mut now);
