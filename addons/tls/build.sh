@@ -12,8 +12,8 @@
 #   sh addons/tls/build.sh [--arch x86_64|aarch64] --qtest   build and pack the openssl-version qtest
 #
 # The aarch64 build uses the aarch64 libc sysroot, userland/linker/aarch64.ld and the cross
-# aarch64 libgcc for the compiler builtins (the host clang has no aarch64 compiler-rt). No
-# upstream OpenSSL source is modified.
+# AArch64 compiler builtins. Set RAVEN_BUILTINS to the compiler-rt archive when one
+# is available. No upstream OpenSSL source is modified.
 
 set -eu
 
@@ -156,7 +156,9 @@ stage_sysroot() {
         fi
     done
     resource=$(clang --print-resource-dir)
-    if [ "$arch" = aarch64 ]; then
+    if [ -n "${RAVEN_BUILTINS:-}" ]; then
+        builtins=$RAVEN_BUILTINS
+    elif [ "$arch" = aarch64 ]; then
         builtins=/usr/lib/gcc-cross/aarch64-linux-gnu/11/libgcc.a
     else
         builtins=$resource/lib/linux/libclang_rt.builtins-x86_64.a
