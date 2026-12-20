@@ -21,6 +21,7 @@
  */
 
 #include <rump_kpi.h>
+#include <rump_log_line.h>
 #include <dev/pci/pcivar.h>
 
 #define RUMP__CURLWP_PRIVATE 1
@@ -81,24 +82,37 @@ rump_host_map(int handle, bus_size_t length, int write)
 	return (void *)(uintptr_t)ret;
 }
 
-void
-rump_host_write(const char *buf, size_t length)
+static struct rump_log_line diagnostic;
+
+static void
+log_record(const char *buf, size_t length)
 {
 	(void)raven_syscall6(RAVEN_SYSCALL_SYSTEM_LOG, 0, (long)buf,
 	    (long)length, 0, 0, 0);
 }
 
 void
+rump_host_write(const char *buf, size_t length)
+{
+	rump_log_append(&diagnostic, log_record, buf, length);
+}
+
+void
 rump_host_vprintf(const char *format, va_list ap)
 {
-	char buf[512];
+	/* Single-threaded host. Keep formatting off the driver stack and
+	 * allocation-free even during panic. */
+	static char buf[sizeof(diagnostic.data)];
 	int length;
 
 	length = vsnprintf(buf, sizeof(buf), format, ap);
-	if (length > 0) {
-		size_t written = (size_t)length < sizeof(buf) ?
-		    (size_t)length : sizeof(buf) - 1;
-		rump_host_write(buf, written);
+	if (length > 0 && (size_t)length < sizeof(buf)) {
+		rump_host_write(buf, (size_t)length);
+	} else if (length > 0) {
+		/* Do not join the next diagnostic to a truncated fragment. */
+		static const char tail[] = "...\n";
+		rump_host_write(buf, sizeof(buf) - sizeof(tail));
+		rump_host_write(tail, sizeof(tail) - 1);
 	}
 }
 
@@ -278,11 +292,9 @@ aprint_debug(const char *format, ...)
 void
 aprint_naive(const char *format, ...)
 {
-	va_list ap;
-
-	va_start(ap, format);
-	rump_host_vprintf(format, ap);
-	va_end(ap);
+	/* NetBSD supplies this as an alternative to the normal message.
+	 * Emitting both splits the pending attachment name from its details. */
+	(void)format;
 }
 
 void
@@ -301,6 +313,7 @@ panic(const char *format, ...)
 {
 	va_list ap;
 
+	rump_log_flush(&diagnostic, log_record);
 	rump_host_printf("panic: ");
 	va_start(ap, format);
 	rump_host_vprintf(format, ap);
@@ -628,6 +641,9 @@ config_attach(device_t parent, cfdata_t cf, void *aux, cfprint_t print)
 			panic("config_attach: softc allocation failed");
 	}
 	cf->cf_fstate = FSTATE_FOUND;
+	/* Keep unterminated attachment messages local to each device,
+	 * including recursive attachment of a child bus. */
+	rump_log_flush(&diagnostic, log_record);
 	if (parent == NULL) {
 		aprint_normal("%s (root)", device_xname(dev));
 	} else {
@@ -640,6 +656,7 @@ config_attach(device_t parent, cfdata_t cf, void *aux, cfprint_t print)
 	}
 	if (ca->ca_attach != NULL)
 		(*ca->ca_attach)(parent, dev, aux);
+	rump_log_flush(&diagnostic, log_record);
 	return dev;
 }
 

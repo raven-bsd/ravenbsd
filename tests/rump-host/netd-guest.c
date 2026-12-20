@@ -6,22 +6,32 @@
  * hosted NIC exercises DHCP and independent RX.
  */
 #include "../../addons/drivers/rump/src/nic.c"
+#include <rump_log_line.h>
 #include <time.h>
+#include <unistd.h>
 
 static struct ifnet interface;
 struct ifnet *rump_host_ifnet = &interface;
 static unsigned discovers;
 bool rump_host_trace;
 
+static void debug_record(const char *text, size_t length)
+{
+	if (length < 2 || text[length - 1] != '\n')
+		_exit(70);
+	raven_syscall2(RAVEN_SYSCALL_DEBUG_WRITE, (long)text, length);
+}
+
 void rump_host_printf(const char *format, ...)
 {
+	static struct rump_log_line line;
 	char text[512];
 	va_list ap;
 	va_start(ap, format);
 	int n = vsnprintf(text, sizeof(text), format, ap);
 	va_end(ap);
 	if (n > 0)
-		raven_syscall2(RAVEN_SYSCALL_DEBUG_WRITE, (long)text,
+		rump_log_append(&line, debug_record, text,
 		    MIN((size_t)n, sizeof(text) - 1));
 }
 
@@ -275,7 +285,10 @@ int main(int argc, char **argv)
 	if (h.rx_prod != 1 || h.rx_cons != 1)
 		return 17;
 	rump_host_printf("netd-guest: TX doorbell and independent RX passed\n");
-	rump_host_printf("netd-guest: production netd to C NIC DHCP passed\n");
+	/* Exercise a device-style prefix and standalone newline on ARM. */
+	rump_host_printf("netd-guest: ");
+	rump_host_printf("production netd to C NIC DHCP passed");
+	rump_host_printf("\n");
 	if (raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
 	    (long)"proof", 5, 0, 0, 0, 0) < 0)
 		return 19;

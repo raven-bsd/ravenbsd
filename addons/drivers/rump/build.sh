@@ -248,6 +248,7 @@ for name in (
     })
 for name in (
     "addons/drivers/rump/include/rump_kpi.h",
+    "addons/drivers/rump/include/rump_log_line.h",
     "addons/drivers/rump/include/rumpuser_config.h",
     "addons/drivers/rump/include/rumpuser_errno.h",
     "addons/drivers/rump/include/ioconf.h",
