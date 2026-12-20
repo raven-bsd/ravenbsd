@@ -14,8 +14,8 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 
 arch=${RAVEN_QT_ARCH:-x86_64}
-if [ "$arch" != x86_64 ]; then
-    echo "virtio-net fixture: x86_64 only" >&2
+if [ "$arch" != x86_64 ] && [ "$arch" != aarch64 ]; then
+    echo "virtio-net fixture: unsupported architecture $arch" >&2
     exit 77
 fi
 

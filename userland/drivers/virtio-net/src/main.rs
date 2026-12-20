@@ -52,6 +52,7 @@ mod program {
         BUFFER_SIZE, Ring, RingConsumer, RingHeader, RingLayout as B39Layout, RingProducer,
     };
     use raven_rt::entry;
+    use raven_rt::event::{EventQueue, EvqEvent, SIGNALED, event_create, event_signal};
     use raven_rt::sync::Mutex;
     use raven_rt::thread;
     use raven_scheme::{Ctx, Handler, HandlerResult, Opened, Server};
@@ -322,10 +323,12 @@ mod program {
         // highest nice so the woken pump preempts the current thread and drains TX before the
         // contract's half-close window.
         let _ = raven_rt::priority::setpriority(raven_rt::priority::PRIO_PROCESS, 0, -20);
-        thread::spawn(pump_thread, 0, 128 * 1024)
+        let resume = event_create().ok();
+        let argument = resume.map_or(usize::MAX, |event| event.0 as usize);
+        thread::spawn(pump_thread, argument, 128 * 1024)
             .map_err(|error| format!("pump thread: {}", error.description()))?;
 
-        let mut handler = NicHandler::new(test, dma_handle);
+        let mut handler = NicHandler::new(test, dma_handle, resume);
         let mut server = match Server::register(NIC_SCHEME) {
             Ok(server) => server,
             Err(error) => {
@@ -348,6 +351,7 @@ mod program {
             }
         }
         QUIT.store(true, Ordering::Release);
+        handler.wake_pump();
         let mut spins = 0usize;
         while !PUMP_DONE.load(Ordering::Acquire) {
             spins += 1;
@@ -366,8 +370,35 @@ mod program {
         Ok(())
     }
 
+    /// There is no TX work to poll before START or after STOP. Keep servicing
+    /// interrupts, with a bounded link refresh and a doorbell for START/QUIT.
+    /// A legacy kernel without these events retains the ordinary IRQ wait.
+    fn wait_stopped(irq: Handle, resume: Handle) {
+        let Ok(queue) = EventQueue::create() else {
+            return;
+        };
+        if queue.add(irq, SIGNALED, 1).is_ok() && queue.add(resume, SIGNALED, 2).is_ok() {
+            let mut events = [EvqEvent::default(); 2];
+            // Recheck after registration: a concurrent START must not be lost.
+            // Keep the registrations over quiet link checks; an IRQ goes back
+            // through the normal wait/ISR/ack path.
+            while !STARTED.load(Ordering::Acquire) && !QUIT.load(Ordering::Acquire) {
+                if queue.wait(&mut events, 250_000_000) != Ok(0) {
+                    break;
+                }
+                if let Some(nic) = NIC.lock().as_mut()
+                    && nic.update_link().is_err()
+                {
+                    break;
+                }
+            }
+        }
+        let _ = raven_rt::handle_close(queue.handle());
+    }
+
     /// The pump thread: wait on the ISR/IRQ and serve the frame rings.
-    fn pump_thread(_: usize) {
+    fn pump_thread(argument: usize) {
+        let resume = u32::try_from(argument).ok().map(Handle);
         loop {
             if QUIT.load(Ordering::Acquire) {
                 break;
@@ -380,7 +411,13 @@ mod program {
                 raven_rt::console_eprintln!("virtio-net: pump: {error}");
                 QUIT.store(true, Ordering::Release);
             }
+            let irq = nic.irq.handle();
             drop(guard);
+            if !STARTED.load(Ordering::Acquire)
+                && let Some(event) = resume
+            {
+                wait_stopped(irq, event);
+            }
         }
         if let Some(mut nic) = NIC.lock().take() {
             let _ = nic.reset();
@@ -1011,6 +1048,7 @@ mod program {
     struct NicHandler {
         test: bool,
         dma_handle: Handle,
+        resume: Option<Handle>,
         pending: Option<(u64, String)>,
         opens: BTreeMap<u64, OpenKind>,
         next_id: u64,
@@ -1025,14 +1063,21 @@ mod program {
     }
 
     impl NicHandler {
-        fn new(test: bool, dma_handle: Handle) -> Self {
+        fn new(test: bool, dma_handle: Handle, resume: Option<Handle>) -> Self {
             Self {
                 test,
                 dma_handle,
+                resume,
                 pending: None,
                 opens: BTreeMap::new(),
                 next_id: 1,
                 quit: false,
+            }
+        }
+
+        fn wake_pump(&self) {
+            if let Some(event) = self.resume {
+                let _ = event_signal(event, 1);
             }
         }
 
@@ -1140,7 +1185,10 @@ mod program {
                 return Err(Errno::EBADF.into());
             };
             match kind {
-                OpenKind::Start => STARTED.store(true, Ordering::Release),
+                OpenKind::Start => {
+                    STARTED.store(true, Ordering::Release);
+                    self.wake_pump();
+                }
                 OpenKind::Stop => STARTED.store(false, Ordering::Release),
                 OpenKind::Quit => {
                     if !self.test {

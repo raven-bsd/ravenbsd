@@ -82,8 +82,12 @@ mod program {
                 info.tx_count,
                 info.dma_len
             );
+            #[cfg(target_arch = "aarch64")]
+            check_stopped(cycle)?;
             start(&client)?;
             exchange(region, &layout, &info, cycle)?;
+            #[cfg(target_arch = "aarch64")]
+            write_control(&client, "nic:stop")?;
             quit(&client)?;
             raven_rt::println!("net-b: cycle {cycle} quit");
             if cycle == 1 {
@@ -92,6 +96,33 @@ mod program {
         }
         wait_for_devd(&client)?;
         raven_rt::println!("net-b: probe ok");
+        Ok(())
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn check_stopped(cycle: u32) -> Result<(), String> {
+        use raven_rt::observe::{pids, process};
+        // Only the virtio-net pump requests nice -20 in this fixture.
+        let mut drivers = pids()
+            .map_err(|e| e.description())?
+            .into_iter()
+            .filter_map(|pid| {
+                let stats = process(pid).ok()?;
+                (stats.nice == -20).then_some((pid, stats))
+            });
+        let (pid, before) = drivers.next().ok_or("no priority driver")?;
+        if drivers.next().is_some() {
+            return Err("ambiguous priority driver".into());
+        }
+        raven_rt::nanosleep(250_000_000).map_err(|e| e.description())?;
+        let after = process(pid).map_err(|e| e.description())?;
+        let switches = after
+            .voluntary_switches
+            .saturating_sub(before.voluntary_switches);
+        raven_rt::println!("net-b: cycle {cycle} stopped pid={pid} switches={switches}");
+        if before.start_ns != after.start_ns || switches > 8 {
+            return Err("stopped NIC polling".into());
+        }
         Ok(())
     }
 
