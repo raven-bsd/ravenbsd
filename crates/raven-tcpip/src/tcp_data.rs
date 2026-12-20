@@ -1009,6 +1009,12 @@ impl<D: Device> Stack<D> {
             let Kind::Tcp(connection) = &record.kind else {
                 continue;
             };
+            // A probe changes the size of an outgoing data segment. An idle connection
+            // cannot service this timer; the send path will reconsider it on the next write.
+            let in_flight = connection.snd_nxt.wrapping_sub(connection.snd_una) as usize;
+            let can_probe = self.tunables.plpmtud_enable != 0
+                && !connection.close_requested
+                && record.tx.len() > in_flight;
             let deadlines = [
                 connection.rto_deadline,
                 connection.ack_deadline,
@@ -1024,7 +1030,7 @@ impl<D: Device> Stack<D> {
                 crate::plpmtud_live::next_deadline(
                     connection,
                     i64::try_from(self.tunables.plpmtud_interval).unwrap_or(i64::MAX),
-                    self.tunables.plpmtud_enable != 0,
+                    can_probe,
                 ),
             ];
             for deadline in deadlines.into_iter().flatten() {

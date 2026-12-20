@@ -139,6 +139,33 @@ fn a_finished_search_is_probed_again_after_the_interval() {
 }
 
 #[test]
+fn an_idle_connection_does_not_schedule_a_probe_without_payload() {
+    let mut stack = crate::Stack::new(
+        crate::LoopbackDevice::default(),
+        crate::StackConfig::default(),
+        1,
+        Instant::ZERO,
+    );
+    let mut connection = connection();
+    assert_eq!(probe_due(&mut connection, 0, 600_000, 1), None);
+    assert_eq!(
+        next_deadline(&connection, 600_000, true),
+        Some(Instant::from_millis(200))
+    );
+    let socket = stack
+        .sockets
+        .alloc(crate::socket::Kind::Tcp(connection), 4096, 4096)
+        .unwrap();
+
+    let now = Instant::from_millis(200);
+    stack.poll(now);
+    assert_eq!(stack.next_poll_delay(now), None);
+
+    stack.sockets.record_mut(socket).unwrap().tx.push_back(b'x');
+    assert_eq!(stack.next_poll_delay(now), Some(crate::Duration::ZERO));
+}
+
+#[test]
 fn an_exhausted_search_budget_stops_the_live_timer() {
     let mut c = connection();
     let mut search = Plpmtud::new(536, 1460, 1);
