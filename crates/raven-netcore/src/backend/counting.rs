@@ -8,6 +8,10 @@ use core::cell::Cell;
 
 use crate::{Device, DeviceCaps, Instant, InterfaceCounters, TxError};
 
+#[cfg(test)]
+#[path = "counting_ut.rs"]
+mod tests;
+
 /// Counters shared between the device wrapper and the backend.
 pub(crate) type SharedCounters = Rc<Cell<InterfaceCounters>>;
 
@@ -58,6 +62,8 @@ impl<D: Device> Device for CountingDevice<D> {
                 self.counters.set(value);
                 Ok(())
             }
+            // A full ring leaves the frame with the caller; the device did not drop it.
+            Err(TxError::Busy) => Err(TxError::Busy),
             Err(error) => {
                 value.tx_errors = value.tx_errors.saturating_add(1);
                 self.counters.set(value);
