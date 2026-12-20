@@ -6,7 +6,7 @@
 
 # The default interactive look is bobtheshell. Images that do not stage it keep the
 # previous flat Raven Violet prompt; RAVEN_PROMPT=plain/NO_COLOR/dumb are handled there too.
-if [ -r /etc/brush/bobtheshell.sh ]; then
+if [[ -r /etc/brush/bobtheshell.sh ]]; then
     . /etc/brush/bobtheshell.sh
 elif [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = "dumb" ]; then
     PS1='\u@\h:\w\$ '

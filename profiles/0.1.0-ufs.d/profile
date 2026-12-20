@@ -8,11 +8,10 @@
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 HOME=${HOME:-/root}
-if [ "${TERM:-}" = "dumb" ]; then
-    TERM=dumb
-else
-    TERM=xterm-256color
-fi
+case ${TERM:-} in
+    dumb) TERM=dumb ;;
+    *) TERM=xterm-256color ;;
+esac
 USER=${USER:-root}
 LOGNAME=${LOGNAME:-$USER}
 SHELL=/bin/brush
@@ -20,32 +19,30 @@ RAVEN_PROFILE=loaded
 export PATH HOME TERM USER LOGNAME SHELL RAVEN_PROFILE
 umask 022
 
-complete -W 'help exit' raven-test || true
-
 case $- in
     *i*)
-        if [ -r /etc/brush/brushrc ]; then
+        # brushrc already registers the completion when present.
+        if [[ -r /etc/brush/brushrc ]]; then
             . /etc/brush/brushrc
+        else
+            complete -W 'help exit' raven-test || true
         fi
-        if [ -z "${PS1:-}" ]; then
+        if [[ -z ${PS1:-} ]]; then
             PS1='\u@\h:\w\$ '
         fi
         export PS1
-        if [ "${TERM:-}" = "dumb" ] || [ -n "${NO_COLOR:-}" ]; then
+        if [[ $TERM == dumb || -n ${NO_COLOR:-} ]]; then
             CLICOLOR=0
-            alias l='ls -CF --color=never'
-            alias ll='ls -lah --color=never'
-            alias ls='ls --color=never'
-            alias grep='grep --color=never'
+            alias l='ls -CF --color=never' ll='ls -lah --color=never' \
+                  ls='ls --color=never' grep='grep --color=never'
         else
             CLICOLOR=1
-            alias l='ls -CF --color=auto'
-            alias ll='ls -lah --color=auto'
-            alias ls='ls --color=auto'
-            alias grep='grep --color=auto'
+            alias l='ls -CF --color=auto' ll='ls -lah --color=auto' \
+                  ls='ls --color=auto' grep='grep --color=auto'
             LS_COLORS=${LS_COLORS:-di=1;34:ln=1;36:so=1;35:pi=33:ex=1;32:bd=1;33:cd=1;33}
             export LS_COLORS
         fi
         export CLICOLOR
         ;;
+    *) complete -W 'help exit' raven-test || true ;;
 esac
