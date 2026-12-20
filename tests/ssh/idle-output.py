@@ -285,7 +285,11 @@ def interactive_monitor(transport, vm, listener):
             trace.extend(block)
         text = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]", b"", trace)
         note(f"capture: {text[-500:]!r}")
-        check(b"recv" in text and b"send" in text, "missing procfsd syscalls during capture")
+        # Native tracing separates IPC events from ordinary syscall pairs.
+        # A fresh procfs scan must fetch both identity and usage data.
+        target = f"target={servers['procfsd']}events=".encode()
+        check(target in text and b"observe" in text and b"proc_pid_info" in text,
+              "missing procfsd sampling syscalls during capture")
         channel.sendall(b"q")
         while True:
             block = channel.recv(16384)
