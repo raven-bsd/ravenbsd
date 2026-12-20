@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Optional bump + first-fit free-list allocator over `PageSource`.
+//! Optional bump + first-fit free-list allocator with dedicated large mappings.
 //!
 //! The production source maps anonymous memory with `MAP`; host tests use a `Vec`-backed source.
 //! The allocator is serialized by a spin lock, as required by `GlobalAlloc`'s `&self` methods.
@@ -13,6 +13,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use alloc_crate::alloc::GlobalAlloc;
+use raven_abi::PAGE_SIZE;
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, map, prot};
@@ -76,6 +77,20 @@ const MIN_FREE: usize = size_of::<FreeNode>();
 /// Every live block and every nonempty split remainder must fit its eventual free-list header.
 const BLOCK_ALIGN: usize = MIN_FREE.next_power_of_two();
 
+// A 64 KiB queue is common in the network and file servers. Keep one
+// warm mapping of this size; never split large mappings between clients.
+const LARGE: usize = 64 * 1024;
+
+fn dedicated_len(layout: Layout) -> Option<usize> {
+    // Higher alignments may require padding before the allocation, so
+    // the returned pointer would no longer identify the mapping base.
+    if layout.size() >= LARGE && layout.align() <= PAGE_SIZE {
+        round_up(layout.size(), PAGE_SIZE)
+    } else {
+        None
+    }
+}
+
 /// Round `size` up to `align` (both non-zero, `align` a power of two).
 fn round_up(size: usize, align: usize) -> Option<usize> {
     size.checked_add(align - 1)
@@ -87,6 +102,7 @@ struct State {
     chunk_len: usize,
     chunk_offset: usize,
     free: *mut FreeNode,
+    spare: Option<*mut u8>,
 }
 
 impl State {
@@ -96,6 +112,7 @@ impl State {
             chunk_len: 0,
             chunk_offset: 0,
             free: ptr::null_mut(),
+            spare: None,
         }
     }
 
@@ -189,6 +206,14 @@ impl State {
     }
 
     fn alloc(&mut self, source: &mut dyn PageSource, layout: Layout) -> *mut u8 {
+        if let Some(len) = dedicated_len(layout) {
+            if len == LARGE
+                && let Some(spare) = self.spare.take()
+            {
+                return spare;
+            }
+            return source.map(len).unwrap_or(ptr::null_mut());
+        }
         let align = layout.align().max(BLOCK_ALIGN);
         let Some(size) = round_up(layout.size().max(1), align) else {
             return ptr::null_mut();
@@ -246,8 +271,16 @@ impl State {
         aligned as *mut u8
     }
 
-    fn dealloc(&mut self, pointer: *mut u8, layout: Layout) {
+    fn dealloc(&mut self, source: &mut dyn PageSource, pointer: *mut u8, layout: Layout) {
         if pointer.is_null() {
+            return;
+        }
+        if let Some(len) = dedicated_len(layout) {
+            if len == LARGE && self.spare.is_none() {
+                self.spare = Some(pointer);
+            } else {
+                source.unmap(pointer, len);
+            }
             return;
         }
         let align = layout.align().max(BLOCK_ALIGN);
@@ -304,7 +337,7 @@ unsafe impl<S: PageSource + Send> GlobalAlloc for Allocator<S> {
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        self.with_state(|state, _| state.dealloc(pointer, layout));
+        self.with_state(|state, source| state.dealloc(source, pointer, layout));
     }
 }
 

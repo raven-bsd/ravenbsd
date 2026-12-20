@@ -28,15 +28,23 @@ impl PageSource for CountingSource {
         if self.chunks.len() >= self.max_maps {
             return None;
         }
-        let mut chunk = alloc_crate::vec![0u8; len + 64].into_boxed_slice();
+        let mut chunk = alloc_crate::vec![0u8; len + 4095].into_boxed_slice();
         let base = chunk.as_mut_ptr() as usize;
-        let pointer = (base + 63) & !63;
+        let pointer = (base + 4095) & !4095;
         self.chunks.push(chunk);
         self.mapped.fetch_add(len, Ordering::Relaxed);
         Some(pointer as *mut u8)
     }
 
-    fn unmap(&mut self, _pointer: *mut u8, _len: usize) {}
+    fn unmap(&mut self, pointer: *mut u8, len: usize) {
+        let index = self
+            .chunks
+            .iter()
+            .position(|chunk| ((chunk.as_ptr() as usize + 4095) & !4095) == pointer as usize)
+            .expect("unmap must return a whole mapping exactly once");
+        let chunk = self.chunks.swap_remove(index);
+        assert_eq!(chunk.len(), len + 4095);
+    }
 }
 
 fn with_allocator<T>(body: impl FnOnce(&Allocator<CountingSource>, &Arc<AtomicUsize>) -> T) -> T {
@@ -47,6 +55,51 @@ fn with_allocator<T>(body: impl FnOnce(&Allocator<CountingSource>, &Arc<AtomicUs
         max_maps: usize::MAX,
     });
     body(&allocator, &mapped)
+}
+
+#[test]
+fn parallel_buffers_release_excess_mappings_and_reuse_one() {
+    with_allocator(|allocator, mapped| {
+        let buffer = Layout::from_size_align(65536, 1).unwrap();
+        let small = Layout::from_size_align(64, 16).unwrap();
+        let active = || allocator.with_state(|_, source| source.chunks.len());
+        let held = test_alloc(allocator, small);
+        test_write(held, 99, small.size());
+        let buffers = [0, 1, 2].map(|i| {
+            let p = test_alloc(allocator, buffer);
+            assert!(!p.is_null());
+            test_write(p, i, buffer.size());
+            p
+        });
+        for i in [1, 0, 2] {
+            let p = buffers[i];
+            assert_eq!(test_read(p, buffer.size() - 1), i as u8);
+            test_dealloc(allocator, p, buffer);
+        }
+        assert_eq!(active(), 2, "held page and one reusable buffer");
+        assert_eq!(mapped.load(Ordering::Relaxed), 4096 + 3 * 65536);
+        allocator.with_state(|_, source| source.max_maps = 2);
+        let first = test_alloc(allocator, buffer);
+        assert!(!first.is_null());
+        assert!(test_alloc(allocator, buffer).is_null());
+        test_dealloc(allocator, first, buffer);
+        assert_eq!(test_read(held, 63), 99);
+        test_dealloc(allocator, held, small);
+    });
+}
+
+#[test]
+fn oversized_mapping_is_page_rounded_and_released() {
+    with_allocator(|allocator, mapped| {
+        let large = Layout::from_size_align(65537, 4096).unwrap();
+        let p = test_alloc(allocator, large);
+        assert!(!p.is_null());
+        assert_eq!(p as usize % 4096, 0);
+        test_write(p, 0x55, large.size());
+        test_dealloc(allocator, p, large);
+        assert_eq!(mapped.load(Ordering::Relaxed), 17 * 4096);
+        assert_eq!(allocator.with_state(|_, source| source.chunks.len()), 0);
+    });
 }
 
 #[test]
