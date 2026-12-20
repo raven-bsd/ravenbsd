@@ -13,6 +13,23 @@ use raven_abi::errno::Errno;
 use raven_proto_fs::{Call, CallRequest, FileMapRequest, S_IFIFO, S_IFMT, Stat};
 use raven_vfs_core::{MountId, MountSnapshot};
 
+/// Bind each live request. Only an unsupported ROOT operation denotes
+/// a legacy provider; other errors must reach the caller.
+pub(crate) fn probe_root(
+    unsupported: bool,
+    bind: impl FnOnce() -> Result<(), Errno>,
+    probe: impl FnOnce() -> Result<u64, Errno>,
+) -> Result<Option<u64>, Errno> {
+    bind()?;
+    if unsupported {
+        return Ok(None);
+    }
+    match probe() {
+        Err(Errno::ENOSYS) => Ok(None),
+        result => result.map(Some),
+    }
+}
+
 /// Stage a nested CALL outside the incoming capture. Common controls and
 /// short names fit here; two maximum paths must still be representable.
 pub(crate) fn forward_typed_call<T>(

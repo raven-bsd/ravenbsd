@@ -1591,7 +1591,7 @@ mod program {
                     let root_ref = self
                         .pinned_roots
                         .get(&base_mount)
-                        .map(|root| root.root_ref)
+                        .and_then(|root| root.root_ref)
                         .unwrap_or(0);
                     if root_ref != 0 {
                         let requires_dir = path.ends_with(b"/") || flags.directory();

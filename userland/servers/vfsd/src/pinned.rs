@@ -33,8 +33,27 @@ const READ: u32 = 1;
 pub(crate) struct ProviderRoot {
     root: Handle,
     control: Handle,
-    /// Provider reference of the mount root (zero when the provider has no FsNode surface).
-    pub(crate) root_ref: u64,
+    /// None only for a provider that explicitly rejected FsNode ROOT.
+    pub(crate) root_ref: Option<u64>,
+}
+
+impl ProviderRoot {
+    fn bind(&self, parent: Handle, unsupported: bool) -> Result<Option<u64>, Errno> {
+        let client = Client::new();
+        crate::route::probe_root(
+            unsupported,
+            || client.bind_ofd(parent, self.control, self.root, 0),
+            || {
+                reply(&client, parent, self.root, &FsNode::Root { flags: 0 })
+                    .map(|(reply, _)| reply.reference)
+            },
+        )
+    }
+
+    fn bound(self: Arc<Self>, parent: Handle) -> Result<Option<(Arc<Self>, u64)>, Errno> {
+        let reference = self.bind(parent, self.root_ref.is_none())?;
+        Ok(reference.map(|id| (self, id)))
+    }
 }
 
 impl Drop for ProviderRoot {
@@ -82,9 +101,9 @@ impl RootCache {
         mount: MountId,
         scheme: &str,
         parent: Handle,
-    ) -> Result<Arc<ProviderRoot>, Errno> {
+    ) -> Result<Option<(Arc<ProviderRoot>, u64)>, Errno> {
         if let Some(root) = self.get(&mount) {
-            return Ok(root);
+            return root.bound(parent);
         }
         let client = Client::new();
         let root = client.open(scheme, READ)?;
@@ -95,24 +114,27 @@ impl RootCache {
                 return Err(error);
             }
         };
-        let _ = client.bind_ofd(parent, control, root, 0);
-        let root_ref = reply(&client, parent, root, &FsNode::Root { flags: 0 })
-            .map(|(reply, _)| reply.reference)
-            .unwrap_or(0);
-        let candidate = Arc::new(ProviderRoot {
+        let mut candidate = ProviderRoot {
             root,
             control,
-            root_ref,
-        });
-        let published = self
-            .0
-            .lock()
-            .entry(mount)
-            .or_insert_with(|| candidate.clone())
-            .clone();
-        // A concurrent winner owns the canonical control; retire the loser unlocked.
+            root_ref: None,
+        };
+        candidate.root_ref = candidate.bind(parent, false)?;
+        let candidate = Arc::new(candidate);
+        let published = {
+            let mut roots = self.0.lock();
+            match roots.entry(mount) {
+                alloc::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(candidate.clone());
+                    return Ok(candidate.root_ref.map(|id| (candidate, id)));
+                }
+                alloc::collections::btree_map::Entry::Occupied(slot) => slot.get().clone(),
+            }
+        };
+        // A concurrent winner owns the canonical control. Retire the
+        // loser unlocked and bind the actual request to the winner.
         drop(candidate);
-        Ok(published)
+        published.bound(parent)
     }
 }
 
@@ -231,21 +253,12 @@ fn open_inner(
     if queue.is_empty() {
         return Ok(None);
     }
-    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
     let client = Client::new();
-    let provider = roots.root(mount, &scheme, parent)?;
-    let (root, control) = (provider.root, provider.control);
-    client.bind_ofd(parent, control, root, 0)?;
-    let root_reply = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-        Ok(reply) => reply,
-        Err(Errno::ENOSYS) => {
-            return Ok(None);
-        }
-        Err(error) => {
-            return Err(error);
-        }
+    let Some((provider, mut dir)) = roots.root(mount, scheme, parent)? else {
+        return Ok(None);
     };
-    let mut dir = root_reply.0.reference;
+    let (root, control) = (provider.root, provider.control);
     let mut children = 0usize;
     let mut resolved: Vec<Vec<u8>> = Vec::new();
     let mut expansions = 0usize;
@@ -497,16 +510,12 @@ pub(crate) fn open_under(
     if components.is_empty() {
         return Ok(None);
     }
-    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
     let client = Client::new();
-    let provider = roots.root(mount, &scheme, parent)?;
+    let Some((provider, _)) = roots.root(mount, scheme, parent)? else {
+        return Ok(None);
+    };
     let (root, control) = (provider.root, provider.control);
-    client.bind_ofd(parent, control, root, 0)?;
-    match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-        Ok(_) => {}
-        Err(Errno::ENOSYS) => return Ok(None),
-        Err(error) => return Err(error),
-    }
     let mut dir = base_ref;
     let mut children = 0usize;
     let mut expansions = 0usize;
@@ -796,20 +805,12 @@ fn base_root(
     let Some(entry) = roots.get(&mount) else {
         return Ok(None);
     };
-    if entry.root_ref == 0 {
+    let Some(mount_root) = entry.root_ref.filter(|&id| id != 0) else {
         return Ok(None);
-    }
-    let root = entry.root;
-    let control = entry.control;
-    let mount_root = entry.root_ref;
-    let client = Client::new();
-    client.bind_ofd(parent, control, root, 0)?;
-    match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-        Ok(_) => {}
-        Err(Errno::ENOSYS) => return Ok(None),
-        Err(error) => return Err(error),
-    }
-    Ok(Some((root, mount_root)))
+    };
+    Ok(entry
+        .bound(parent)?
+        .map(|(entry, _)| (entry.root, mount_root)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -943,16 +944,12 @@ pub(crate) fn reverse_path_under(
     if dir_ref == root_ref {
         return Ok(Some(Vec::from(b"/".as_slice())));
     }
-    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
     let client = Client::new();
-    let provider = roots.root(mount, &scheme, parent)?;
-    let (root, control) = (provider.root, provider.control);
-    client.bind_ofd(parent, control, root, 0)?;
-    match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-        Ok(_) => {}
-        Err(Errno::ENOSYS) => return Ok(None),
-        Err(error) => return Err(error),
-    }
+    let Some((provider, _)) = roots.root(mount, scheme, parent)? else {
+        return Ok(None);
+    };
+    let root = provider.root;
     let mut names: Vec<Vec<u8>> = Vec::new();
     let mut current = dir_ref;
     let mut guard = 0usize;
@@ -1178,16 +1175,11 @@ fn resolve_target(
     let Some(components) = components(&suffix, false) else {
         return Ok(None);
     };
-    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
-    let provider = roots.root(mount, &scheme, parent)?;
-    let (root, control) = (provider.root, provider.control);
-    client.bind_ofd(parent, control, root, 0)?;
-    let (root_reply, _) = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-        Ok(reply) => reply,
-        Err(Errno::ENOSYS) => return Ok(None),
-        Err(error) => return Err(error),
+    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
+    let Some((provider, mut dir)) = roots.root(mount, scheme, parent)? else {
+        return Ok(None);
     };
-    let mut dir = root_reply.reference;
+    let root = provider.root;
     let mut expansions = 0usize;
     let mut queue: Vec<Vec<u8>> = components.iter().map(|name| name.to_vec()).collect();
     loop {
@@ -1387,17 +1379,12 @@ pub(crate) fn reverse_path(
     mount: MountId,
     dir_ref: u64,
 ) -> Result<Option<Vec<u8>>, Errno> {
-    let scheme = table.get(mount).ok_or(Errno::ENOENT)?.scheme.clone();
+    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
     let client = Client::new();
-    let provider = roots.root(mount, &scheme, parent)?;
-    let (root, control) = (provider.root, provider.control);
-    client.bind_ofd(parent, control, root, 0)?;
-    let (root_reply, _) = match reply(&client, parent, root, &FsNode::Root { flags: 0 }) {
-        Ok(reply) => reply,
-        Err(Errno::ENOSYS) => return Ok(None),
-        Err(error) => return Err(error),
+    let Some((provider, root_ref)) = roots.root(mount, scheme, parent)? else {
+        return Ok(None);
     };
-    let root_ref = root_reply.reference;
+    let root = provider.root;
     let mut names: Vec<Vec<u8>> = Vec::new();
     let mut current = dir_ref;
     let mut guard = 0usize;

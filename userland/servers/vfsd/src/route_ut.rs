@@ -6,6 +6,39 @@
 use super::*;
 
 #[test]
+fn legacy_root_binds_every_request_but_probes_only_once_per_mount() {
+    let mut binds = 0;
+    let mut probes = 0;
+    let mut unsupported = false;
+    for _ in 0..10 {
+        let result = probe_root(
+            unsupported,
+            || {
+                binds += 1;
+                Ok(())
+            },
+            || {
+                probes += 1;
+                Err(Errno::ENOSYS)
+            },
+        )
+        .unwrap();
+        unsupported = result.is_none();
+    }
+    assert_eq!((binds, probes), (10, 1));
+    assert_eq!(
+        probe_root(true, || Err(Errno::EPERM), || panic!()),
+        Err(Errno::EPERM)
+    );
+    assert_eq!(
+        probe_root(false, || Ok(()), || Err(Errno::EIO)),
+        Err(Errno::EIO)
+    );
+    assert_eq!(probe_root(false, || Ok(()), || Ok(0)), Ok(Some(0)));
+    assert_eq!(probe_root(false, || Ok(()), || Ok(42)), Ok(Some(42)));
+}
+
+#[test]
 fn append_call_stages_both_capture_buffers_before_the_provider_syscall() {
     for (op, reply) in [(26u16, &[0u8; 4][..]), (27, &[0, 0, 0, 0, 1, 0, 0, 0][..])] {
         let mut captured_request = [0u8; raven_proto_fs::CALL_HEADER_LEN];
