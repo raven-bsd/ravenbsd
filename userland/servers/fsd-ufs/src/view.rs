@@ -22,6 +22,7 @@ use crate::handler::FileSystem;
 pub const MAX_SYMLINKS: usize = 8;
 /// Buffer size for one on-disk symbolic-link target.
 pub const MAX_SYMLINK_BYTES: usize = 1024;
+const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// A UFS mount exposed through [`FileSystem`], with sticky write-error state.
 pub struct UfsView<D: BlockIo> {
@@ -35,10 +36,25 @@ pub struct UfsView<D: BlockIo> {
 impl<D: BlockIo> UfsView<D> {
     /// Mount `disk` with the requested read-only policy.
     pub fn mount(disk: D, read_only: bool) -> Result<Self, UfsError> {
+        Self::mount_with_memory(disk, read_only, None)
+    }
+
+    /// Size the lazy cache once from managed RAM, independent of the board.
+    /// Below 512 MiB, use at most 1/64 of RAM subject to the core's minimum.
+    /// Old kernels without system statistics retain the existing ceiling.
+    pub fn mount_with_memory(
+        disk: D,
+        read_only: bool,
+        total_bytes: Option<u64>,
+    ) -> Result<Self, UfsError> {
         let mut ufs = Ufs::mount(disk, MountOptions { read_only })?;
-        // Bound userspace memory while retaining executable/library working sets.
-        // The portable core's small default is intended for standalone tools.
-        ufs.set_block_cache_budget(8 * 1024 * 1024)?;
+        let budget = total_bytes
+            .filter(|&n| n != 0)
+            .and_then(|n| usize::try_from(n / 64).ok())
+            .unwrap_or(MAX_CACHE_BYTES)
+            .min(MAX_CACHE_BYTES)
+            .max(ufs.minimum_block_cache_bytes());
+        ufs.set_block_cache_budget(budget)?;
         Ok(Self {
             ufs,
             read_only,

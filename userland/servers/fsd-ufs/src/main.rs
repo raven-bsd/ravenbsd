@@ -85,7 +85,10 @@ mod program {
             );
             return 1;
         }
-        let mut view = match UfsView::mount(disk, read_only) {
+        let ram = raven_rt::observe::system()
+            .ok()
+            .map(|s| s.total_memory_bytes);
+        let mut view = match UfsView::mount_with_memory(disk, read_only, ram) {
             Ok(view) => view,
             Err(error) => {
                 raven_rt::console_eprintln!("fsd-ufs: mount {device}: {error}");

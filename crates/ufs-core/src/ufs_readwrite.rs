@@ -214,6 +214,16 @@ impl<D: BlockIo> Ufs<D> {
                 return Err(UfsError::Corrupt("block beyond device"));
             }
             let len = usize::try_from(bytes).map_err(|_| UfsError::Corrupt("read length"))?;
+            if blocks == 1 {
+                let block_frag = run_frag(frag, stride, start)?;
+                let mut data = self.blocks.refill_buffer(len);
+                self.read_disk_at(offset, &mut data)?;
+                self.blocks.push(CachedBlock {
+                    frag: block_frag,
+                    data,
+                });
+                continue;
+            }
             let mut data = vec![0u8; len];
             self.read_disk_at(offset, &mut data)?;
             let block_bytes =
@@ -227,13 +237,12 @@ impl<D: BlockIo> Ufs<D> {
                 let to = from
                     .checked_add(block_bytes)
                     .ok_or(UfsError::Corrupt("block offset"))?;
-                let block = data
-                    .get(from..to)
-                    .ok_or(UfsError::Corrupt("span slice"))?
-                    .to_vec();
+                let block = data.get(from..to).ok_or(UfsError::Corrupt("span slice"))?;
+                let mut buffer = self.blocks.refill_buffer(block_bytes);
+                buffer.copy_from_slice(block);
                 self.blocks.push(CachedBlock {
                     frag: block_frag,
-                    data: block,
+                    data: buffer,
                 });
             }
         }

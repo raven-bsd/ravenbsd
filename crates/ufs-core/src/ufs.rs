@@ -167,7 +167,7 @@ impl InodeCache {
 
 #[derive(Debug)]
 pub(crate) struct BlockCache {
-    entries: Vec<CachedBlock>,
+    entries: VecDeque<CachedBlock>,
     capacity: usize,
     hits: u64,
     misses: u64,
@@ -177,7 +177,7 @@ pub(crate) struct BlockCache {
 impl Default for BlockCache {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: VecDeque::new(),
             capacity: BLOCK_CACHE_SIZE,
             hits: 0,
             misses: 0,
@@ -196,14 +196,24 @@ impl BlockCache {
     }
 
     pub(crate) fn last(&self) -> Option<&CachedBlock> {
-        self.entries.last()
+        self.entries.back()
+    }
+
+    /// Detach the oldest clean block before refilling it. A failed read
+    /// drops the detached buffer; only completed reads enter the FIFO.
+    pub(crate) fn refill_buffer(&mut self, bytes: usize) -> Vec<u8> {
+        if self.entries.len() == self.capacity
+            && let Some(old) = self.entries.pop_front()
+        {
+            debug_assert_eq!(old.data.len(), bytes);
+            return old.data;
+        }
+        vec![0; bytes]
     }
 
     pub(crate) fn push(&mut self, entry: CachedBlock) {
-        if self.entries.len() >= self.capacity {
-            self.entries.remove(0);
-        }
-        self.entries.push(entry);
+        debug_assert!(self.entries.len() < self.capacity);
+        self.entries.push_back(entry);
     }
 
     pub(crate) fn retain<F>(&mut self, keep: F)
@@ -452,6 +462,16 @@ impl<D: BlockIo> Ufs<D> {
     /// superblock-based clock when no source is supplied.
     pub fn set_clock(&mut self, clock: fn() -> i64) {
         self.clock = Some(clock);
+    }
+
+    /// Smallest budget that accommodates the contiguous-read window.
+    pub fn minimum_block_cache_bytes(&self) -> usize {
+        BLOCK_CACHE_SIZE * self.fs.bsize as usize
+    }
+
+    /// Maximum payload bytes retained by this mount's block cache.
+    pub fn block_cache_budget(&self) -> usize {
+        self.blocks.capacity * self.fs.bsize as usize
     }
 
     /// Set the maximum cached block-data bytes for this mount.
@@ -803,7 +823,7 @@ impl<D: BlockIo> Ufs<D> {
         if end > self.disk.size_bytes() {
             return Err(UfsError::Corrupt("block beyond device"));
         }
-        let mut data = vec![0u8; self.fs.bsize as usize];
+        let mut data = self.blocks.refill_buffer(self.fs.bsize as usize);
         self.read_disk_at(offset, &mut data)?;
         self.blocks.push(CachedBlock { frag, data });
         match self.blocks.last() {

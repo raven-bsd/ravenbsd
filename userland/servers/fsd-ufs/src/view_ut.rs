@@ -16,6 +16,28 @@ use super::*;
 use crate::handler::FileSystem;
 
 #[test]
+fn cache_ceiling_scales_with_managed_memory_and_preserves_a_read_window() {
+    let mib = 1024 * 1024;
+    for (ram, expected) in [
+        (None, 8),
+        (Some(0), 8),
+        (Some(1024), 8),
+        (Some(512), 8),
+        (Some(256), 4),
+        (Some(128), 2),
+    ] {
+        let disk = view().ufs.into_inner();
+        let fs = UfsView::mount_with_memory(disk, true, ram.map(|n| n * mib)).unwrap();
+        assert_eq!(fs.ufs.block_cache_budget(), (expected * mib) as usize);
+    }
+    let fs = UfsView::mount_with_memory(view().ufs.into_inner(), true, Some(1)).unwrap();
+    assert_eq!(
+        fs.ufs.block_cache_budget(),
+        fs.ufs.minimum_block_cache_bytes()
+    );
+}
+
+#[test]
 fn create_uses_the_mounted_wall_clock_for_inode_and_parent() {
     let mut view = rw_view();
     view.set_clock(|| 1_798_000_000);

@@ -5,12 +5,16 @@ use super::*;
 use crate::IoError;
 use crate::mkfs::{MkfsOptions, format};
 
-struct Disk(Vec<u8>);
+struct Disk(Vec<u8>, bool);
 impl BlockIo for Disk {
     fn size_bytes(&self) -> u64 {
         self.0.len() as u64
     }
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        if self.1 {
+            buf.fill(0xa5);
+            return Err(IoError);
+        }
         buf.copy_from_slice(&self.0[offset as usize..offset as usize + buf.len()]);
         Ok(())
     }
@@ -36,7 +40,7 @@ fn cache_budget_is_lazy_bounded_and_survives_rollback() {
         label: "cache",
         timestamp: 0,
     };
-    let disk = format(Disk(vec![0; size]), &opts)
+    let disk = format(Disk(vec![0; size], false), &opts)
         .unwrap()
         .unmount()
         .unwrap();
@@ -63,9 +67,24 @@ fn cache_budget_is_lazy_bounded_and_survives_rollback() {
             .sum::<usize>(),
         64 * 4096
     );
+    let oldest = ufs.blocks.entries[0].data.as_ptr();
+    ufs.block_data(101).unwrap();
+    assert_eq!(
+        ufs.blocks.last().unwrap().data.as_ptr(),
+        oldest,
+        "a full cache should reuse its oldest buffer"
+    );
+    // A failed read must never make the stale or partly overwritten bytes visible.
+    ufs.disk.1 = true;
+    assert!(matches!(ufs.block_data(102), Err(UfsError::Io)));
+    assert!(ufs.blocks.find(102).is_none());
+    assert!(ufs.blocks.find(38).is_none());
+    ufs.disk.1 = false;
+    let block = ufs.block_data(102).unwrap().unwrap().to_vec();
+    assert_eq!(block, ufs.disk.0[102 * 512..102 * 512 + 4096]);
     ufs.set_block_cache_budget(32 * 4096).unwrap();
     assert_eq!(ufs.blocks.entries.len(), 32);
-    assert_eq!(ufs.blocks.entries[0].frag, 69);
+    assert_eq!(ufs.blocks.entries[0].frag, 71);
     ufs.set_block_cache_budget(64 * 4096).unwrap();
     ufs.rollback_transaction().unwrap();
     assert_eq!(ufs.blocks.capacity, 64);
