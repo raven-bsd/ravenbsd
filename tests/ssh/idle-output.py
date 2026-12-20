@@ -276,6 +276,10 @@ def interactive_monitor(transport, vm, listener):
         switches = dict(re.findall(r"switches (\d+) (\d+)", report))
         rates = {name: round(int(switches[str(pid)]) / seconds, 2) for name, pid in targets.items()}
         note(f"voluntary switches/s: {rates}")
+        while data.count(end) < 3 or channel.recv_ready():
+            block = channel.recv(16384)
+            check(block and len(data) < 1048576, "missing dashboard updates")
+            data.extend(block)
         # Select one server and record while the normal workload continues.
         channel.sendall(b"/procfsd\rt\r")
         trace = bytearray()
