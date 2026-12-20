@@ -17,6 +17,11 @@ pub const CPU_V1: usize = 3;
 pub const IO_V1: usize = 4;
 /// `observe(NET_ACCOUNT, request, rx, tx)`: netd-only successful payload accounting.
 pub const NET_ACCOUNT: usize = 5;
+/// Read a blocked thread's native syscall number as a `u64` for the PID in `key`.
+/// Returns [`NO_WAIT_SYSCALL`] when the sample has no attributable syscall.
+pub const WAIT_V1: usize = 6;
+/// A wait sample with no attributable native syscall.
+pub const NO_WAIT_SYSCALL: u64 = u64::MAX;
 /// Maximum PID records in one call.
 pub const PID_BATCH: usize = 128;
 /// Maximum CPU records returned by a single observation.

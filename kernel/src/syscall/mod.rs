@@ -55,6 +55,9 @@ use crate::process;
 /// Dispatch one syscall frame, accounting kernel time to the caller.
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     crate::sched::s920_note_syscall();
+    crate::sched::with_current_thread(|thread| {
+        thread.observed_syscall.store(frame.rax, Ordering::Relaxed);
+    });
     let start = crate::time::now_ns();
     #[cfg(feature = "boot-modules")]
     let mut trace_native = false;
@@ -80,6 +83,9 @@ fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     let blocked = crate::sched::take_blocked_ns();
     let on_cpu = elapsed.saturating_sub(blocked);
     crate::sched::with_current_thread(|thread| {
+        thread
+            .observed_syscall
+            .store(raven_abi::observe::NO_WAIT_SYSCALL, Ordering::Relaxed);
         thread.process.system_ns.fetch_add(on_cpu, Ordering::AcqRel);
     });
     result

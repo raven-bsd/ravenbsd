@@ -8,13 +8,14 @@ use core::sync::atomic::Ordering;
 
 use raven_abi::errno::Errno;
 use raven_abi::observe::{
-    CPU_BATCH, CPU_V1, CpuStats, IO_V1, IoStats, NET_ACCOUNT, PID_BATCH, PID_LIST, PROCESS_V1,
-    ProcessStats, SYSTEM_V1, SystemStats,
+    CPU_BATCH, CPU_V1, CpuStats, IO_V1, IoStats, NET_ACCOUNT, NO_WAIT_SYSCALL, PID_BATCH, PID_LIST,
+    PROCESS_V1, ProcessStats, SYSTEM_V1, SystemStats, WAIT_V1,
 };
 use raven_usercopy::UserSlice;
 
 use super::SyscallFrame;
 use crate::process::{self, ProcessState};
+use crate::sched::thread::ThreadState;
 use crate::usercopy::copy_to_user;
 
 pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -168,6 +169,28 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
                 )
             };
             copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, bytes)?;
+            Ok(1)
+        }
+        WAIT_V1 if frame.r10 == 1 => {
+            let target = process::lookup_pid(frame.rsi)
+                .filter(|p| p.id != 0)
+                .ok_or(Errno::ESRCH)?;
+            let personality = target.personality.lock().personality;
+            let syscall = if personality == raven_abi::types::Personality::Native {
+                target
+                    .threads_live
+                    .lock()
+                    .iter()
+                    .filter_map(alloc::sync::Weak::upgrade)
+                    .filter(|thread| thread.state() == ThreadState::Blocked)
+                    .map(|thread| thread.observed_syscall.load(Ordering::Relaxed))
+                    .find(|&number| number != NO_WAIT_SYSCALL)
+                    .unwrap_or(NO_WAIT_SYSCALL)
+            } else {
+                NO_WAIT_SYSCALL
+            };
+            let bytes = syscall.to_le_bytes();
+            copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, &bytes)?;
             Ok(1)
         }
         NET_ACCOUNT => account_net(frame),

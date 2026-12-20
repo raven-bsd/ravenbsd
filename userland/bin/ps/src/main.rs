@@ -241,7 +241,14 @@ mod program {
                 Err(error) => return Err(error),
             };
             let state = char::from(stats.state as u8);
-            let wait = wait_label(state, words[46] != 0, words[43]);
+            let syscall = if state == 'S' {
+                raven_rt::observe::wait_syscall(words[0] as u32)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let wait = wait_label(state, syscall);
             let command: String = command_name(words)
                 .chars()
                 .map(|ch| if ch.is_control() { '?' } else { ch })

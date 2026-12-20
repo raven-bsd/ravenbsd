@@ -94,10 +94,10 @@ fn selftest_is_recognised() {
 fn wait_view_labels_only_sampled_sleeping_syscalls() {
     use raven_abi::syscall::Syscall;
     assert_eq!(parse_args(["--wait"].into_iter()), Ok(Action::Wait));
-    assert_eq!(wait_label('S', true, Syscall::NANOSLEEP as u64), "sleep");
-    assert_eq!(wait_label('S', true, Syscall::FUTEX as u64), "futex");
-    assert_eq!(wait_label('R', true, Syscall::FUTEX as u64), "-");
-    assert_eq!(wait_label('S', false, Syscall::FUTEX as u64), "unknown");
+    assert_eq!(wait_label('S', Some(Syscall::NANOSLEEP as u64)), "sleep");
+    assert_eq!(wait_label('S', Some(Syscall::FUTEX as u64)), "futex");
+    assert_eq!(wait_label('R', Some(Syscall::FUTEX as u64)), "-");
+    assert_eq!(wait_label('S', None), "unknown");
 }
 
 #[test]

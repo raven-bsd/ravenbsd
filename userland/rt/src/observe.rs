@@ -6,8 +6,8 @@
 use crate::alloc_crate::vec::Vec;
 use raven_abi::errno::Errno;
 use raven_abi::observe::{
-    CPU_BATCH, CPU_V1, CpuStats, IO_V1, IoStats, NET_ACCOUNT, OBSERVE, PID_BATCH, PID_LIST,
-    PROCESS_V1, ProcessStats, SYSTEM_V1, SystemStats,
+    CPU_BATCH, CPU_V1, CpuStats, IO_V1, IoStats, NET_ACCOUNT, NO_WAIT_SYSCALL, OBSERVE, PID_BATCH,
+    PID_LIST, PROCESS_V1, ProcessStats, SYSTEM_V1, SystemStats, WAIT_V1,
 };
 use raven_abi::types::{Handle, creation};
 
@@ -126,6 +126,23 @@ pub fn io(pid: u32) -> Result<IoStats, Errno> {
     };
     Errno::from_ret(raw)?;
     Ok(stats)
+}
+
+/// Sample one blocked thread's native syscall, if known.
+pub fn wait_syscall(pid: u32) -> Result<Option<u64>, Errno> {
+    let mut syscall = NO_WAIT_SYSCALL;
+    // SAFETY: this live writable u64 matches the WAIT_V1 record layout.
+    let raw = unsafe {
+        crate::sys::syscall4(
+            OBSERVE,
+            WAIT_V1,
+            pid as usize,
+            core::ptr::from_mut(&mut syscall) as usize,
+            1,
+        )
+    };
+    Errno::from_ret(raw)?;
+    Ok((syscall != NO_WAIT_SYSCALL).then_some(syscall))
 }
 
 /// Record payload transferred by this server on a live TCP/UDP request.

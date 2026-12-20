@@ -20,7 +20,7 @@ qemu_extra = [
 expect_exit = "any"
 
 [[expect]]
-regex = '^svcd: root pivoted to UFS at /$'
+regex = '^(?:svcd: |\d+\.\d+\s+svcd\s+)root pivoted to UFS at /$'
 
 [[step]]
 wait = '(?i)^.*login: ?$'
@@ -126,6 +126,36 @@ send = "dmesg --selftest\n"
 [[step]]
 wait = '^dmesg: selftest ok$'
 timeout_secs = 30
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "sleep 20 &\n"
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "ps --wait\n"
+delay_ms = 250
+
+[[step]]
+wait = '^\d+ \d+ S sleep 1 (?:/bin/)?sleep(?: 20)?$'
+timeout_secs = 10
+
+[[step]]
+wait = '^raven# '
+timeout_secs = 30
+
+[[step]]
+send = "/sbin/poweroff\n"
+
+[[step]]
+wait = '^(?:power: |\d+\.\d+\s+power\s+)poweroff$'
+timeout_secs = 60
 
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|command not found|bad ELF'

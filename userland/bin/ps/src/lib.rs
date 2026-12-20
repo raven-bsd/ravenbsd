@@ -318,16 +318,16 @@ pub const fn process_state(state: u64, runnable: bool, in_syscall: u32) -> char 
     }
 }
 
-/// Label a sampled sleeping process using its last in-flight syscall, if known.
+/// Label a sampled sleeping process using one blocked thread's syscall, if known.
 #[must_use]
-pub fn wait_label(state: char, in_syscall: bool, syscall: u64) -> &'static str {
+pub fn wait_label(state: char, syscall: Option<u64>) -> &'static str {
     use raven_abi::syscall::{PROC_WAIT6, Syscall};
     if state != 'S' {
         return "-";
     }
-    if !in_syscall {
+    let Some(syscall) = syscall else {
         return "unknown";
-    }
+    };
     match syscall {
         n if n == Syscall::NANOSLEEP as u64 => "sleep",
         n if n == Syscall::FUTEX as u64 => "futex",

@@ -459,6 +459,8 @@ pub struct Thread {
     pub slice_ticks: AtomicU32,
     /// Token identifying the current blocking operation.
     pub block_token: AtomicU64,
+    /// Native syscall presently executing on this thread, or `NO_WAIT_SYSCALL`.
+    pub observed_syscall: AtomicU64,
     /// Serialises the state/`pending_wake` handshake between the waiter and a waker.
     ///
     /// The pair is not atomic on its own: a waker that reads `Running` may store
@@ -700,6 +702,7 @@ impl Thread {
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),
             block_token: AtomicU64::new(0),
+            observed_syscall: AtomicU64::new(raven_abi::observe::NO_WAIT_SYSCALL),
             block_lock: AtomicBool::new(false),
             wake_status: AtomicI64::new(0),
             pending_wake: AtomicBool::new(false),
@@ -835,6 +838,7 @@ impl Thread {
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),
             block_token: AtomicU64::new(0),
+            observed_syscall: AtomicU64::new(raven_abi::observe::NO_WAIT_SYSCALL),
             block_lock: AtomicBool::new(false),
             wake_status: AtomicI64::new(0),
             pending_wake: AtomicBool::new(false),
@@ -912,6 +916,7 @@ impl Thread {
             preempt_count: AtomicU32::new(0),
             slice_ticks: AtomicU32::new(crate::sched::SLICE_TICKS),
             block_token: AtomicU64::new(0),
+            observed_syscall: AtomicU64::new(raven_abi::observe::NO_WAIT_SYSCALL),
             block_lock: AtomicBool::new(false),
             wake_status: AtomicI64::new(0),
             pending_wake: AtomicBool::new(false),

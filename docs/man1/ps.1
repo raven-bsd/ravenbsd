@@ -76,8 +76,8 @@ Select the service view.
 Print the legacy POSIX process-table fields.
 .It Fl -wait
 Print process state, thread count, and a sampled wait label.
-For a sleeping process, the label reflects the last observed in-flight
-system call where it is known. It does not identify each thread's wait.
+For a sleeping process, the label reflects one sampled blocked thread's
+native system call where it is known.
 .It Fl -json
 Print one NDJSON object per service instead of the aligned human lines.
 The object has the fixed envelope
