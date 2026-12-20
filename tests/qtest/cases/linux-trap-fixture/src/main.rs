@@ -319,7 +319,7 @@ fn handler() -> i32 {
                     );
                     let value = match call.nr {
                         1 => 42,
-                        9999 => -(Errno::ENOSYS.0 as i64),
+                        9999 => -i64::from(raven_linux_abi::errno::ENOSYS),
                         9998 => 7,
                         _ => 0,
                     };

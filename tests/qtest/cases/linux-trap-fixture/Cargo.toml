@@ -21,6 +21,7 @@ path = "src/main.rs"
 raven-abi = { path = "../../../../crates/raven-abi" }
 raven-initfs = { path = "../../../../crates/raven-initfs" }
 raven-ipc = { path = "../../../../crates/raven-ipc" }
+raven-linux-abi = { path = "../../../../crates/raven-linux-abi" }
 raven-proto-linux = { path = "../../../../crates/raven-proto-linux" }
 raven-rt = { path = "../../../../userland/rt", default-features = false, features = ["alloc", "panic-handler"] }
 

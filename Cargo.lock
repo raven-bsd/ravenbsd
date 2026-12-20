@@ -3965,6 +3965,7 @@ dependencies = [
  "raven-abi",
  "raven-initfs",
  "raven-ipc",
+ "raven-linux-abi",
  "raven-proto-linux",
  "raven-rt",
 ]

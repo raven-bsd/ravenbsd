@@ -619,25 +619,6 @@ pub fn on_process_exit(process: &Arc<Process>) {
 
     process.scheme_waiters.wake_all();
 
-    // S40 evidence: every teardown invariant in one line. The faulting client may still have a
-    // capture held by a server that has not retired the cancelled request yet; by the controller's
-    // final exit (after the FIFO barrier) all counters are zero.
-    if crate::memory::paging::cmdline()
-        .split_ascii_whitespace()
-        .any(|token| token == "s40-teardowncheck")
-    {
-        crate::kprintln!(
-            "s40: exit {} client={} active={} queued={} wait={} scheme={} captures={}",
-            process.path,
-            process.client_requests.lock().len(),
-            process.active_requests.lock().len(),
-            process.scheme_queue.lock().len(),
-            process.waiters.len(),
-            process.scheme_waiters.len(),
-            capture::frames_in_use()
-        );
-    }
-
     // S125 evidence: server slot usage must return to zero, and the global high-water mark
     // shows whether the pool is sized for two captures per concurrent CALL.
     if crate::memory::paging::cmdline()
@@ -683,6 +664,27 @@ pub fn on_process_exit(process: &Arc<Process>) {
             "s32: capture frames={} free_bytes={}",
             capture::frames_in_use(),
             stats.free_bytes
+        );
+    }
+}
+
+/// Sample S40 after publishing waitability. During IPC teardown the
+/// parent is still legitimately asleep on `process.waiters`. A server
+/// may retain a cancelled capture until its late reply.
+pub(crate) fn report_exit(process: &Process) {
+    if crate::memory::paging::cmdline()
+        .split_ascii_whitespace()
+        .any(|token| token == "s40-teardowncheck")
+    {
+        crate::kprintln!(
+            "s40: exit {} client={} active={} queued={} wait={} scheme={} captures={}",
+            process.path,
+            process.client_requests.lock().len(),
+            process.active_requests.lock().len(),
+            process.scheme_queue.lock().len(),
+            process.waiters.len(),
+            process.scheme_waiters.len(),
+            capture::frames_in_use()
         );
     }
 }

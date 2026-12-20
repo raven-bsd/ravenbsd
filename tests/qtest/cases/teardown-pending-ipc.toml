@@ -7,8 +7,8 @@ profile = "base"
 timeout_secs = 240
 pre = ["sh tests/fixtures/s40-teardown/build.sh"]
 initfs = "build/fixtures/s40-teardown/initfs.img"
-boot_cmdline = "console=ttyS0 test-exit=1 s40-teardowncheck s32-capturecheck s33-ipccheck"
-qemu_extra = []
+boot_cmdline = "console=ttyS0 test-exit=1 s40-teardowncheck s32-capturecheck s33-ipccheck log_destination=console"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 # The server registers and the controller's probe completes.
@@ -36,10 +36,13 @@ regex = '^s40: teardown ok$'
 regex = '^s33: /init outstanding=0$'
 
 [[expect]]
-regex = '^s40: exit /init client=0 active=0 queued=0 wait=0 scheme=0 captures=0$'
+regex = '^s32: final frames=0 free_bytes=\d+$'
 
 [[expect]]
 regex = '^s32: capture frames=0 free_bytes=\d+$'
+
+[[expect]]
+regex = '^s40: exit /init client=0 active=0 queued=0 wait=0 scheme=0 captures=0$'
 
 [[forbid]]
 regex = '(?i)double fault|panic|EXCEPTION|s40: failed|s40: fault exit|s40: namecheck|s40: hold send ok'

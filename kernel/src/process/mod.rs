@@ -4653,6 +4653,8 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
         );
     }
     if process.id == 1 {
+        // PID 1 halts here, before the normal parent notification path.
+        ipc::report_exit(process);
         // The C5 test marker must survive the boot-console handoff: finish_boot() silences
         // routine diagnostics after getty takes the console, but the harness still anchors the
         // final init exit status on this exact line.
@@ -5236,6 +5238,7 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
         process.exit_ready.store(true, Ordering::Release);
     }
     let _ = process.waiters.wake_all();
+    ipc::report_exit(process);
     // FreeBSD `exit1` notifies the parent only after `vmspace_exit` and the descriptor release.
     // Publishing the exit first would let the parent start its own teardown while this process
     // is still releasing its address space and handle table, and the two teardowns would contend
