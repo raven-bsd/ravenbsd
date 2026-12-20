@@ -89,9 +89,9 @@ syscalls! {
     /// invalid/stale handle, `EPERM` without `SIGNAL`, `ESRCH` when the process is already terminal.
     /// Terminating self is allowed and behaves like `exit(code)`. See contract C16.
     PROC_TERMINATE = 0x32;
-    /// `proc_namespace(proc: Handle, op: u32, prefix: &str) -> 0` adds, removes or clears namespace prefixes; `proc` is
+    /// `proc_namespace(proc: Handle, op: u32, name: &str) -> 0` updates scheme visibility; `proc` is
     /// `SELF_PROC` or a process handle with `ADMIN`. Child prefixes must be inside the caller's namespace (`ADMIN` root may
-    /// grant any valid prefix). `op` is `types::namespace::{ADD,REMOVE,CLEAR}`; see contract C17.
+    /// grant any valid prefix). `ADD_EXACT` requires a wildcard caller. See `types::namespace` and C17.
     PROC_NAMESPACE = 0x33;
 
     /// `map(proc: Handle, memobj: Handle, offset: usize, addr: usize, len: usize, flags: usize) -> addr`

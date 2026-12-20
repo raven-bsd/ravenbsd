@@ -1389,7 +1389,7 @@ pub fn terminate(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(0)
 }
 
-/// `PROC_NAMESPACE`: add, remove or clear scheme namespace prefixes.
+/// `PROC_NAMESPACE`: update prefixes or add a single exact scheme name.
 ///
 /// Contract C17: `proc` is `SELF_PROC` or a process handle with `ADMIN`; a prefix may only be
 /// added inside the caller's own namespace. Registration enforcement is staged for the follow-up
@@ -1410,7 +1410,7 @@ pub fn namespace(frame: &SyscallFrame) -> Result<usize, Errno> {
         }
     };
     let prefix = match op {
-        namespace::ADD | namespace::REMOVE => {
+        namespace::ADD | namespace::REMOVE | namespace::ADD_EXACT => {
             let prefix = router::user_string(frame.rdx, frame.r10, NAME_MAX)?;
             if !model::valid_scheme_name(&prefix) {
                 return Err(Errno::EINVAL);
@@ -1424,9 +1424,15 @@ pub fn namespace(frame: &SyscallFrame) -> Result<usize, Errno> {
     if op == namespace::ADD && !caller.namespace.lock().can_grant_prefix(&prefix) {
         return Err(Errno::EPERM);
     }
+    // Exact names survive CLEAR. A confined caller must never convert
+    // a revocable prefix into a permanent snapshot entry.
+    if op == namespace::ADD_EXACT && !caller.namespace.lock().wildcard {
+        return Err(Errno::EPERM);
+    }
     let mut target_namespace = target.namespace.lock();
     match op {
         namespace::ADD => target_namespace.allow_prefix(&prefix),
+        namespace::ADD_EXACT => target_namespace.allow_exact(&prefix),
         namespace::REMOVE => target_namespace.remove_prefix(&prefix),
         namespace::CLEAR => target_namespace.clear_prefixes(),
         _ => return Err(Errno::EINVAL),

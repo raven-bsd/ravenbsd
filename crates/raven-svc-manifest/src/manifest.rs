@@ -57,8 +57,10 @@ pub struct Manifest {
     pub needs: Vec<String>,
     /// Schemes this service registers, each as `scheme:<name>`.
     pub provides: Vec<String>,
-    /// Scheme names visible to the service.
+    /// Additional scheme prefixes visible to the service.
     pub namespace: Vec<String>,
+    /// Additional exact names, independent of registration and startup order.
+    pub namespace_exact: Vec<String>,
     /// Free-form rights strings for now.
     pub rights: Vec<String>,
     /// Restart policy.
@@ -98,6 +100,7 @@ impl Default for Manifest {
             needs: Vec::new(),
             provides: Vec::new(),
             namespace: Vec::new(),
+            namespace_exact: Vec::new(),
             rights: Vec::new(),
             restart: Restart::OnFailure,
             restart_delay_ms: 200,
@@ -164,6 +167,7 @@ impl Manifest {
         let mut needs = Vec::new();
         let mut provides = Vec::new();
         let mut namespace = Vec::new();
+        let mut namespace_exact = Vec::new();
         let mut rights = Vec::new();
         let mut restart = Restart::OnFailure;
         let mut restart_delay_ms = 200;
@@ -263,6 +267,16 @@ impl Manifest {
                         return Err(error(line, ParseErrorKind::InvalidValue("namespace")));
                     }
                     namespace = values;
+                }
+                "namespace_exact" => {
+                    let values = array_value(value, line, "namespace_exact")?;
+                    if values
+                        .iter()
+                        .any(|name| !is_scheme_name(name) || name.contains('.'))
+                    {
+                        return Err(error(line, ParseErrorKind::InvalidValue("namespace_exact")));
+                    }
+                    namespace_exact = values;
                 }
                 "rights" => rights = array_value(value, line, "rights")?,
                 "shutdown_storage" => {
@@ -374,6 +388,7 @@ impl Manifest {
             needs,
             provides,
             namespace,
+            namespace_exact,
             rights,
             restart,
             restart_delay_ms,
@@ -424,6 +439,24 @@ mod tests {
             kind("name = \"x\"\nexec = \"/x\"\nshutdown_storage = true\nshutdown_storage = false"),
             ParseErrorKind::DuplicateKey("shutdown_storage".to_string())
         );
+    }
+
+    #[test]
+    fn exact_namespace_is_a_validated_separate_list() {
+        let text = "name = \"client\"\nexec = \"/client\"\nnamespace_exact = [\"sys\"]";
+        let manifest = parse(text);
+        assert!(manifest.namespace.is_empty());
+        assert!(manifest.needs.is_empty());
+        assert!(matches!(
+            kind(&format!("{text}\nnamespace_exact = []")),
+            ParseErrorKind::DuplicateKey(_)
+        ));
+        for invalid in ["", "Sys", "sys/", "sys.other", "sys:*"] {
+            assert_eq!(
+                kind(&text.replace("\"sys\"", &format!("\"{invalid}\""))),
+                ParseErrorKind::InvalidValue("namespace_exact")
+            );
+        }
     }
 
     #[test]

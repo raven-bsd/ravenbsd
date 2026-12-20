@@ -4,7 +4,12 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 cd "$root"
-out=build/fixtures/rump-netd-arm64
+order=${1:-deny}
+case "$order" in
+    deny) out=build/fixtures/rump-netd-arm64 ;;
+    early|late|absent) out=build/fixtures/hostname-$order ;;
+    *) exit 2 ;;
+esac
 mkdir -p "$out"
 package=build/rump-host-aarch64-genet-dynamic
 sysroot=$root/$package/sysroot
@@ -24,7 +29,8 @@ readiness = "scheme"
 grants = ["root"]
 restart = "never"
 EOF
-cat > "$out/sysd.toml" <<'EOF'
+if [ "$order" = deny ]; then
+    cat > "$out/sysd.toml" <<'EOF'
 name = "sysd"
 exec = "/sbin/nic-fixture"
 args = ["nic-fixture", "deny-hostname"]
@@ -50,6 +56,38 @@ namespace = ["proof"]
 readiness = "exit"
 restart = "never"
 EOF
+    set -- "/etc/services.d/sysd.toml=$root/$out/sysd.toml:0644"
+else
+    # Keep the Pi netd manifest intact. Force order using only its providers.
+    cp profiles/pi4-release.d/netd.manifest "$out/netd.toml"
+    printf 'args = ["nic-fixture", "%s"]\n' "$order" >> "$out/pcid.toml"
+    needs='"netd"'
+    set --
+    if [ "$order" != absent ]; then
+        needs='"netd", "sysd"'
+        if [ "$order" = late ]; then
+            sed 's/^needs = .*/needs = ["logd", "netd"]/' etc/services.d/sysd.toml > "$out/sysd.toml"
+        else
+            cp etc/services.d/sysd.toml "$out/sysd.toml"
+        fi
+        set -- "/etc/services.d/sysd.toml=$root/$out/sysd.toml:0644" \
+            "/sbin/sysd=$root/build/aarch64/user/raven-sysd:0755"
+    fi
+    if [ "$order" = early ]; then
+        echo 'needs = ["initfsd", "sysd"]' >> "$out/pcid.toml"
+    else
+        echo 'needs = ["initfsd"]' >> "$out/pcid.toml"
+    fi
+    cat > "$out/proof.toml" <<EOF
+name = "proof"
+exec = "/sbin/nic-fixture"
+args = ["nic-fixture", "proof", "$order"]
+needs = [$needs]
+namespace = ["proof"]
+readiness = "exit"
+restart = "never"
+EOF
+fi
 # These are the already-built Pi image executables, not fixture-specific netd code.
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" "/init=$root/build/aarch64/user/raven-init:0755" \
@@ -60,7 +98,7 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/etc/services.d/logd.toml=$root/etc/services.d/logd.toml:0644" \
     "/etc/services.d/initfsd.toml=$root/etc/services.d/initfsd.toml:0644" \
     "/etc/services.d/pcid.toml=$root/$out/pcid.toml:0644" \
-    "/etc/services.d/sysd.toml=$root/$out/sysd.toml:0644" \
+    "$@" \
     "/etc/raven/conf.d/network.toml=$root/profiles/network-config-test-dhcp/network.toml:0644" \
     "/etc/services.d/netd.toml=$root/$out/netd.toml:0644" \
     "/etc/services.d/proof.toml=$root/$out/proof.toml:0644" \

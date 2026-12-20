@@ -8,6 +8,8 @@ name = "netd"
 exec = "/sbin/netd"
 args = ["netd", "nic", "dhcp-first"]
 needs = ["logd", "scheme:nic"]
+# sysd can start after DHCP. Allow exactly sys: without delaying the NIC.
+namespace_exact = ["sys"]
 provides = ["scheme:net"]
 readiness = "scheme"
 ready_timeout_ms = 60_000

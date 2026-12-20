@@ -59,6 +59,31 @@ fn root_and_child_namespaces() {
 }
 
 #[test]
+fn hostname_grant_excludes_longer_names() {
+    let root = Namespace::root();
+    let unrelated = root.child_snapshot(&["nic".to_string()]);
+    assert!(!unrelated.allows("sys"));
+    for mut child in [unrelated.clone(), root.child_snapshot(&["sys".to_string()])] {
+        child.allow_exact("sys");
+        assert!(child.allows("sys"));
+        assert!(!child.allows("sys-extra"));
+        assert!(!child.can_grant_prefix("sys"));
+        assert_eq!(child.names.iter().filter(|name| *name == "sys").count(), 1);
+    }
+    assert!(!unrelated.allows("sys"));
+}
+
+#[test]
+fn clearing_overlapping_prefix_retains_explicit_hostname_grant() {
+    let mut child = Namespace::default();
+    child.allow_prefix("sys");
+    child.allow_exact("sys");
+    child.clear_prefixes();
+    assert!(child.allows("sys"));
+    assert!(!child.allows("sys-extra"));
+}
+
+#[test]
 fn prefixes_grant_only_inside_the_parent() {
     let root = Namespace::root();
     assert!(root.can_grant_prefix("net"));

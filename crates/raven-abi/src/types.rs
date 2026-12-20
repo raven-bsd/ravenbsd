@@ -239,7 +239,7 @@ pub mod klog {
     const _: () = assert!(core::mem::offset_of!(KlogInfo, last_cursor) == 32);
 }
 
-/// Namespace prefix operations for `PROC_NAMESPACE`.
+/// Scheme visibility operations for `PROC_NAMESPACE`.
 pub mod namespace {
     /// Grant every scheme name starting with the prefix.
     pub const ADD: u32 = 1;
@@ -247,6 +247,8 @@ pub mod namespace {
     pub const REMOVE: u32 = 2;
     /// Remove all prefixes; exact names stay.
     pub const CLEAR: u32 = 3;
+    /// Add one exact name to the snapshot. Only a wildcard caller can do this.
+    pub const ADD_EXACT: u32 = 4;
 }
 
 /// Seconds and nanoseconds, 64-bit each on every architecture.

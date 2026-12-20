@@ -657,6 +657,34 @@ fn with_provides(name: &str, provides: &[&str]) -> Manifest {
 }
 
 #[test]
+fn late_sys_provider_visibility_is_scoped() {
+    let netd = Manifest::parse(include_str!(
+        "../../../profiles/pi4-release.d/netd.manifest"
+    ))
+    .unwrap();
+    let sysd = Manifest::parse(include_str!("../../../etc/services.d/sysd.toml")).unwrap();
+    assert_eq!(netd.namespace_exact, ["sys"]);
+    assert_eq!(netd.needs, ["logd", "scheme:nic"]);
+    assert!(netd.namespace.is_empty());
+    for services in [
+        vec![netd.clone(), sysd.clone()],
+        vec![sysd, netd.clone()],
+        vec![netd],
+    ] {
+        let mut services = services;
+        services.extend([service("logd"), with_provides("genet", &["scheme:nic"])]);
+        let supervisor = supervisor(services);
+        assert!(supervisor.dynamic_scheme_prefixes().is_empty());
+        for service in supervisor.services() {
+            assert_eq!(
+                service.namespace_exact.iter().any(|name| name == "sys"),
+                service.name == "netd"
+            );
+        }
+    }
+}
+
+#[test]
 fn accepts_a_late_scheme_dependency() {
     let supervisor = supervisor(vec![with_needs("blockd", &["scheme:disk"])]);
     assert_eq!(supervisor.plan().waves, vec![vec![0]]);

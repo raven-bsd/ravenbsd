@@ -159,6 +159,13 @@ impl Namespace {
             self.names.push(scheme.to_string());
         }
     }
+
+    /// Install an explicit snapshot grant independently of removable prefixes.
+    pub fn allow_exact(&mut self, scheme: &str) {
+        if !self.wildcard && !self.names.iter().any(|name| name == scheme) {
+            self.names.push(scheme.to_string());
+        }
+    }
 }
 
 /// Rights granted by `Open(flags)`, or `None` for invalid flags.

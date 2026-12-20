@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "hostname-absent-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 20
+pre = ["sh tests/rump-host/netd-guest.sh absent"]
+initfs = "build/fixtures/hostname-absent/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+[[expect]]
+regex = 'netd-guest: TX doorbell and independent RX passed'
+[[expect]]
+regex = 'hostname: absent, network ready'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|hostname raven-dhcp|sys:/hostname: permission denied'

@@ -1099,6 +1099,7 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         };
         let mut sys = GrantSys {
             grants: grants.clone(),
+            exact: &manifest.namespace_exact,
             prefixes: prefixes.clone(),
             grants_sent: false,
         };
@@ -1119,6 +1120,7 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
 
     let mut sys = GrantSys {
         grants,
+        exact: &manifest.namespace_exact,
         prefixes,
         grants_sent: false,
     };
@@ -1220,13 +1222,14 @@ struct Grant {
     rights: Rights,
 }
 
-struct GrantSys {
+struct GrantSys<'a> {
     grants: Vec<Grant>,
+    exact: &'a [String],
     prefixes: Vec<String>,
     grants_sent: bool,
 }
 
-impl GrantSys {
+impl GrantSys<'_> {
     /// Transfer every manifest grant into `proc` once.
     ///
     /// The root grant must be installed while the child still has only handles 0..=2, so it
@@ -1243,9 +1246,15 @@ impl GrantSys {
     }
 }
 
-impl Sys for GrantSys {
+impl Sys for GrantSys<'_> {
     fn proc_create(&mut self) -> Result<Handle, Errno> {
         let proc = RtSys.proc_create()?;
+        for name in self.exact {
+            if let Err(error) = raven_scheme::namespace::allow_exact(proc, name) {
+                let _ = RtSys.handle_close(proc);
+                return Err(error);
+            }
+        }
         for prefix in &self.prefixes {
             if let Err(error) = raven_scheme::namespace::allow_prefix(proc, prefix) {
                 let _ = RtSys.handle_close(proc);
@@ -1305,7 +1314,7 @@ impl Sys for GrantSys {
     }
 }
 
-impl HandleTransfer for GrantSys {
+impl HandleTransfer for GrantSys<'_> {
     fn transfer_to(&mut self, destination: Handle, source: Handle) -> Result<Handle, Errno> {
         raven_rt::handle_transfer(destination, source, Rights::ALL)
     }

@@ -41,6 +41,12 @@ pub fn allow_prefix(proc: Handle, prefix: &str) -> Result<(), Errno> {
     update(proc, namespace::ADD, prefix)
 }
 
+/// Add a single scheme to the child's snapshot before a late provider
+/// registers. This requires a wildcard caller and grants no longer names.
+pub fn allow_exact(proc: Handle, name: &str) -> Result<(), Errno> {
+    update(proc, namespace::ADD_EXACT, name)
+}
+
 /// Remove a prefix grant from `proc`; handles opened earlier keep working.
 pub fn remove_prefix(proc: Handle, prefix: &str) -> Result<(), Errno> {
     update(proc, namespace::REMOVE, prefix)

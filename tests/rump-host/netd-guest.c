@@ -90,17 +90,46 @@ static int deny_hostname(void)
 	}
 }
 
+/* Run after both the configured providers and netd reached readiness. */
+static int check_hostname(const char *order)
+{
+	static const char path[] = "sys:/hostname";
+	static const char expected[] = "raven-dhcp\n";
+	char text[64];
+	for (unsigned i = 0; i < 80; i++) {
+		long file = raven_syscall6(RAVEN_SYSCALL_OPEN, (long)path,
+		    sizeof(path) - 1, 1, 0, 0, 0);
+		if (!strcmp(order, "absent") && file == -ENOENT) {
+			rump_host_printf("hostname: absent, network ready\n");
+			return 0;
+		}
+		if (file < 0)
+			return 26;
+		long n = raven_syscall6(RAVEN_SYSCALL_READ, file, (long)text,
+		    sizeof(text), 0, 0, 0);
+		raven_syscall1(RAVEN_SYSCALL_CLOSE, file);
+		if (n == sizeof(expected) - 1 && !memcmp(text, expected, n)) {
+			rump_host_printf("hostname: %s readback raven-dhcp\n", order);
+			return 0;
+		}
+		struct timespec delay = {0, 50000000};
+		nanosleep(&delay, NULL);
+	}
+	rump_host_printf("hostname: publication missing\n");
+	return 27;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && strcmp(argv[1], "deny-hostname") == 0)
 		return deny_hostname();
-	if (argc == 2 && strcmp(argv[1], "proof") == 0) {
+	if (argc >= 2 && strcmp(argv[1], "proof") == 0) {
 		for (unsigned i = 0; i < 100; i++) {
 			long handle = raven_syscall6(RAVEN_SYSCALL_OPEN,
 			    (long)"proof:done", 10, 1, 0, 0, 0);
 			if (handle >= 0) {
 				raven_syscall1(RAVEN_SYSCALL_CLOSE, handle);
-				return 0;
+				return argc == 3 ? check_hostname(argv[2]) : 0;
 			}
 			struct timespec delay = {0, 50000000};
 			nanosleep(&delay, NULL);
@@ -183,6 +212,15 @@ int main(int argc, char **argv)
 		    sizeof(request));
 		if (handle < 0)
 			return 21;
+		/* In the late case pcid started before sysd. The proof client
+		 * opens this endpoint only after init has observed sys: ready. */
+		if (request.opcode == 1 && argc == 2 && !strcmp(argv[1], "late")) {
+			long file = raven_syscall6(RAVEN_SYSCALL_OPEN,
+			    (long)"sys:", 4, 1, 0, 0, 0);
+			if (file != -EACCES)
+				return 28;
+			rump_host_printf("hostname: unrelated early service denied\n");
+		}
 		reply = request;
 		reply.status = request.opcode == 1 || request.opcode == 4 ? 0 : ENOSYS;
 		reply.server_cookie = request.file_id;
