@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+use super::*;
+use core::cell::Cell;
+use usb_hid::{BOOT_KEYBOARD_DESCRIPTOR, SetupPacket};
+
+#[derive(Default)]
+struct Transport {
+    report: Option<[u8; 8]>,
+    submissions: usize,
+}
+
+impl TransferRing for Transport {
+    fn control_out(&mut self, _: SetupPacket, _: &[u8]) -> Result<(), HidError> {
+        Ok(())
+    }
+
+    fn control_in(&mut self, _: SetupPacket, _: &mut [u8]) -> Result<usize, HidError> {
+        Ok(0)
+    }
+
+    fn interrupt_in(&mut self, _: u8, length: usize) -> Result<(), HidError> {
+        assert_eq!(length, 8);
+        self.submissions += 1;
+        Ok(())
+    }
+
+    fn next_report(&mut self) -> Option<[u8; 8]> {
+        self.report.take()
+    }
+}
+
+#[test]
+fn disconnect_during_held_key_clears_state() {
+    let mut service = KeyboardService::new(Transport::default());
+    let mut output = Vec::new();
+    for modifier in [2, 0] {
+        service.init(&BOOT_KEYBOARD_DESCRIPTOR).unwrap();
+        service.ring_mut().report = Some([modifier, 0, 4, 0, 0, 0, 0, 0]);
+        let now = Cell::new(0);
+        let mut checks = Vec::new();
+        serve_console(
+            &mut service,
+            |_| {
+                checks.push(now.get());
+                Ok(now.get() < 250_000_000)
+            },
+            |bytes| output.push((now.get(), bytes.to_vec())),
+            |ns| {
+                assert_eq!(ns, 10_000_000);
+                now.set(now.get() + ns);
+                assert!(now.get() <= 250_000_000);
+            },
+        )
+        .unwrap();
+        assert_eq!(checks, [0, 250_000_000]);
+        let releases = service.detach();
+        assert_eq!(releases.count, if modifier == 2 { 2 } else { 1 });
+        assert!(releases.iter().all(|event| !event.pressed));
+        assert_eq!(service.tick(1_000_000_000), 0);
+        assert_eq!(service.keyboard().keyboard().modifiers(), 0);
+    }
+    assert_eq!(output, [(0, vec![b'A']), (0, vec![b'a'])]);
+    assert_eq!(service.ring().submissions, 4);
+}

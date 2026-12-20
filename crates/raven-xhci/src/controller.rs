@@ -968,20 +968,12 @@ impl<S: Seam> Controller<S> {
         {
             return Ok(event);
         }
-        for _ in 0..2000 {
-            if let Some(event) = self.poll_hardware_event()? {
-                if event.kind() == TrbType::TransferEvent
-                    && event.endpoint() == endpoint
-                    && event.slot() == self.slot
-                {
-                    return Ok(event);
-                }
-                self.defer_interrupt(event)?;
-            }
-            self.seam.wait_irq(1_000_000);
-            self.seam.delay_us(500);
-        }
-        Err(XhciError::Timeout)
+        let slot = self.slot;
+        self.wait_event(|event| {
+            event.kind() == TrbType::TransferEvent
+                && event.endpoint() == endpoint
+                && event.slot() == slot
+        })
     }
 
     fn command(&mut self, trb: Trb) -> Result<(), XhciError> {
@@ -989,15 +981,29 @@ impl<S: Seam> Controller<S> {
         let address = self.dma(COMMAND_RING_OFFSET + usize::from(index) * 16);
         self.seam.publish();
         self.ring_doorbell(0, 0)?;
+        let event = self.wait_event(|event| {
+            event.kind() == TrbType::CommandCompletion && event.parameter & !0xf == address
+        })?;
+        self.last_command_slot = event.slot();
+        let code = event.completion_code();
+        if code != 1 {
+            return Err(XhciError::Completion(code));
+        }
+        Ok(())
+    }
+
+    // One IRQ can cover several completions. Recheck the ring after
+    // acknowledging each event, including events for another endpoint.
+    // Limit each drain to one ring so a busy producer cannot defeat the
+    // bounded wait or the missed-interrupt fallback.
+    fn wait_event(&mut self, matches: impl Fn(Trb) -> bool) -> Result<Trb, XhciError> {
         for _ in 0..2000 {
-            if let Some(event) = self.poll_hardware_event()? {
-                if event.kind() == TrbType::CommandCompletion && event.parameter & !0xf == address {
-                    self.last_command_slot = event.slot();
-                    let code = event.completion_code();
-                    if code != 1 {
-                        return Err(XhciError::Completion(code));
-                    }
-                    return Ok(());
+            for _ in 0..RING_TRBS {
+                let Some(event) = self.poll_hardware_event()? else {
+                    break;
+                };
+                if matches(event) {
+                    return Ok(event);
                 }
                 self.defer_interrupt(event)?;
             }

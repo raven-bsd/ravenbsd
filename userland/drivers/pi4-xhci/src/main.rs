@@ -12,7 +12,7 @@
 #![cfg_attr(target_os = "none", no_main)]
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", test))]
 extern crate alloc;
 
 #[cfg(target_os = "none")]
@@ -21,6 +21,8 @@ mod boot_wait;
 mod fake;
 #[cfg(target_os = "none")]
 mod kbd;
+#[cfg(any(target_os = "none", test))]
+mod keyboard;
 #[cfg(target_os = "none")]
 mod real;
 

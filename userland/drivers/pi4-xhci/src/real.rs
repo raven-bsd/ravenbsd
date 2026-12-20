@@ -18,6 +18,8 @@ use raven_xhci::keyboard::{self, KeyboardBinding};
 use raven_xhci::{ControlDirection, Controller, MIN_DMA_LEN, Seam, TrbType, XhciError};
 use usb_hid::{Error as HidError, KeyboardService, SetupPacket as HidSetup, TransferRing};
 
+use crate::keyboard::{hid_text, serve_console};
+
 const BAR_HANDLE: Handle = Handle::new(3, 0);
 const CONFIG_HANDLE: Handle = Handle::new(4, 0);
 const DMA_HANDLE: Handle = Handle::new(5, 0);
@@ -240,41 +242,19 @@ fn run_bound_keyboard(
         product: binding.device.product_id,
     })
     .map_err(|e| format!("publish keyboard readiness: {}", e.description()))?;
-    let result = serve_console(&mut service);
+    xlog!("pi4-xhci: keyboard serving");
+    let result = serve_console(
+        &mut service,
+        |transport| transport.binding.connected(transport.controller),
+        crate::kbd::push,
+        |ns| {
+            let _ = raven_rt::nanosleep(ns);
+        },
+    );
+    xlog!("pi4-xhci: keyboard service stopped");
     let _ = crate::kbd::status(usb_hid::startup::KeyboardStatus::default());
     let _ = service.detach();
     result
-}
-
-/// Keep the keyboard service alive and push decoded ASCII bytes into the `kbd:` console queue
-/// until the device disconnects.
-fn serve_console(service: &mut KeyboardService<HidTransport<'_>>) -> Result<(), String> {
-    const SERVE_TICK_NS: u64 = 10_000_000;
-    xlog!("pi4-xhci: keyboard serving");
-    let mut ticks = 0u32;
-    loop {
-        if ticks.is_multiple_of(25) {
-            let transport = service.ring_mut();
-            if !transport.binding.connected(transport.controller)? {
-                xlog!("pi4-xhci: keyboard disconnected");
-                return Ok(());
-            }
-        }
-        ticks = ticks.wrapping_add(1);
-        if let Err(error) = service.poll() {
-            if matches!(error, HidError::NoDevice | HidError::NotInitialized) {
-                xlog!("pi4-xhci: keyboard interrupted");
-                return Ok(());
-            }
-            return Err(hid_text(error));
-        }
-        let mut console = [0u8; 8];
-        let count = service.read_console(&mut console);
-        if count > 0 {
-            crate::kbd::push(console.get(..count).unwrap_or(&[]));
-        }
-        let _ = raven_rt::nanosleep(SERVE_TICK_NS);
-    }
 }
 
 fn parse_args(args: raven_rt::Args) -> Result<(usize, usize), String> {
@@ -441,15 +421,4 @@ impl TransferRing for HidTransport<'_> {
 
 fn xhci_text(error: XhciError) -> String {
     error.to_string()
-}
-
-fn hid_text(error: HidError) -> String {
-    match error {
-        HidError::TooShort => "HID descriptor too short".to_string(),
-        HidError::BadItem => "HID descriptor item is bad".to_string(),
-        HidError::NotAKeyboard => "HID device is not a boot keyboard".to_string(),
-        HidError::ShortReport => "HID report is short".to_string(),
-        HidError::NotInitialized => "HID service is not initialized".to_string(),
-        HidError::NoDevice => "HID transport failed".to_string(),
-    }
 }

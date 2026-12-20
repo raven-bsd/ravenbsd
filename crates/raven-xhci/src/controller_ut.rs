@@ -18,6 +18,10 @@ struct FakeSeam {
     writes: std::vec::Vec<(usize, u32)>,
     next_slot: u8,
     transfer_indices: [usize; 32],
+    elapsed_ns: u64,
+    acks: usize,
+    on_ack: Option<Trb>,
+    missed_irq: Option<Trb>,
 }
 
 impl FakeSeam {
@@ -34,6 +38,10 @@ impl FakeSeam {
             writes: std::vec::Vec::new(),
             next_slot: 7,
             transfer_indices: [0; 32],
+            elapsed_ns: 0,
+            acks: 0,
+            on_ack: None,
+            missed_irq: None,
         };
         seam.regs[0] = 0x40 | (0x0110 << 16);
         seam.regs[1] = 32 | (2 << 24);
@@ -48,6 +56,14 @@ impl FakeSeam {
     fn set_port(&mut self, port: u8, value: u32) {
         let offset = 0x40 + 0x400 + usize::from(port.saturating_sub(1)) * 0x10;
         self.regs[offset / 4] = value;
+    }
+
+    fn complete(&mut self, event: Trb) {
+        let size = usize::from(RING_TRBS);
+        let offset = EVENT_RING_OFFSET + self.events % size * 16;
+        let cycle = (self.events / size).is_multiple_of(2);
+        crate::ring::write_trb(self, offset, event.with_cycle(cycle)).unwrap();
+        self.events += 1;
     }
 }
 
@@ -234,13 +250,25 @@ impl Seam for FakeSeam {
             .copy_from_slice(data);
         Ok(())
     }
-    fn delay_us(&mut self, _micros: u32) {}
+    fn delay_us(&mut self, micros: u32) {
+        self.elapsed_ns += u64::from(micros) * 1000;
+    }
+    fn wait_irq(&mut self, timeout_ns: u64) {
+        self.elapsed_ns += timeout_ns;
+        if let Some(event) = self.missed_irq.take() {
+            self.complete(event);
+        }
+    }
     fn publish(&self) {
         self.published.set(true);
     }
     fn ack_irq(&mut self) {
         assert_eq!(self.writes.last(), Some(&(0x3020, IMAN_IE | IMAN_IP)));
         assert_ne!(self.regs[0x3038 / 4] & ERDP_EHB as u32, 0);
+        self.acks += 1;
+        if let Some(event) = self.on_ack.take() {
+            self.complete(event);
+        }
     }
 }
 
@@ -647,6 +675,7 @@ fn hub_control_does_not_consume_a_pending_keyboard_completion() {
     .unwrap();
     controller.seam.events += 1;
     controller.select_device(hub).unwrap();
+    let before = controller.seam.elapsed_ns;
     controller
         .control_no_data([0x23, 1, 16, 0, 2, 0, 0, 0])
         .unwrap();
@@ -655,6 +684,61 @@ fn hub_control_does_not_consume_a_pending_keyboard_completion() {
     let event = controller.poll_event().unwrap().unwrap();
     assert_eq!((event.slot(), event.endpoint()), (child, 7));
     assert!(controller.poll_event().unwrap().is_none());
+    assert_eq!(
+        controller.seam.elapsed_ns, before,
+        "hub reply already queued"
+    );
+}
+
+#[test]
+fn keyboard_completion_survives_irq_rearm() {
+    let mut hc = Controller::new(FakeSeam::new()).unwrap();
+    hc.init().unwrap();
+    let slot = hc.enable_slot().unwrap();
+    hc.address_device(slot, 1, 3, 64).unwrap();
+    hc.configure_interrupt_endpoint(0x83, 8, 10).unwrap();
+    let key = |parameter| Trb {
+        parameter,
+        status: 1 << 24,
+        control: (32 << 10) | (7 << 16) | (u32::from(slot) << 24),
+    };
+    let before = hc.seam.elapsed_ns;
+    // A keyboard completion shares the ring with the command response.
+    // Preserve the key until the command waiter hands control back.
+    hc.seam.complete(key(16));
+    hc.enable_slot().unwrap();
+    assert_eq!(hc.poll_event().unwrap().unwrap().parameter, 16);
+    assert!(hc.poll_event().unwrap().is_none());
+    assert_eq!(hc.seam.elapsed_ns, before, "command reply already queued");
+
+    hc.select_device(slot).unwrap();
+    // Publish the next key during acknowledgement of a port status
+    // change at the last ring entry. No second IRQ will arrive.
+    while hc.event.consumer() < RING_TRBS - 1 {
+        let offset = u64::from(hc.event.consumer()) * 16;
+        hc.seam.complete(key(offset));
+        assert_eq!(hc.wait_interrupt().unwrap().parameter, offset);
+    }
+    let acks = hc.seam.acks;
+    hc.seam.complete(Trb {
+        control: 34 << 10,
+        ..key(0)
+    });
+    hc.seam.on_ack = Some(key(1024));
+    assert_eq!(hc.wait_interrupt().unwrap().parameter, 1024);
+    assert_eq!(hc.seam.acks, acks + 2);
+    assert_eq!(hc.event.consumer(), 1);
+    assert!(!hc.event.cycle());
+    assert_eq!(
+        hc.seam.regs[0x3038 / 4],
+        (hc.seam.bus + EVENT_RING_OFFSET as u64 + 16) as u32 | ERDP_EHB as u32
+    );
+    assert_eq!(hc.seam.elapsed_ns, before, "completion during rearm");
+    hc.seam.missed_irq = Some(key(1040));
+    assert_eq!(hc.wait_interrupt().unwrap().parameter, 1040);
+    assert_eq!(hc.seam.elapsed_ns - before, 1_500_000);
+    assert!(hc.poll_event().unwrap().is_none());
+    assert_eq!(hc.seam.acks, acks + 3);
 }
 
 #[test]
