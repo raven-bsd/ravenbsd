@@ -40,6 +40,13 @@ pub struct File {
 }
 
 impl File {
+    /// Request optional input notifications before reading a console file.
+    pub fn input_wait(&self) -> Result<crate::input::InputWait, Errno> {
+        Ok(crate::input::InputWait::subscribe(
+            self.handle.ok_or(Errno::EBADF)?,
+        ))
+    }
+
     /// Duplicate the handle.  The new handle shares the open-file description
     /// and therefore the cursor; each handle closes independently.
     pub fn try_clone(&self) -> Result<Self, Errno> {

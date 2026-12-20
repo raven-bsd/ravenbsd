@@ -15,6 +15,9 @@
 extern crate alloc;
 
 #[cfg(target_os = "none")]
+mod events;
+
+#[cfg(target_os = "none")]
 mod program {
     use alloc::format;
     use alloc::string::{String, ToString};
@@ -35,7 +38,10 @@ mod program {
     /// Longest accepted line.
     const LINE: usize = 256;
 
-    fn main(_args: raven_rt::Args) -> i32 {
+    fn main(args: raven_rt::Args) -> i32 {
+        if args.get(1) == Some("events") {
+            return crate::events::run();
+        }
         match run() {
             Ok(code) => code,
             Err(message) => {

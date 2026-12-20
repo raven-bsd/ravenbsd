@@ -311,6 +311,7 @@ pub mod tty {
         encode_request, encode_set_termios_request, encode_set_winsize_request,
     };
     use raven_rt::fs;
+    use raven_rt::input::InputWait;
     use raven_scheme::Client;
 
     /// Longest line accepted from the console.
@@ -347,15 +348,14 @@ pub mod tty {
         /// Read one canonical line without its terminator.
         pub fn read_line(&self) -> Result<String, Errno> {
             let client = Client::new();
+            let wait = InputWait::subscribe(self.handle);
             let mut line: Vec<u8> = Vec::new();
             let mut buffer = [0u8; 64];
             loop {
                 let count = match client.read(self.handle, 0, &mut buffer) {
                     Ok(count) => count,
-                    // The console server must not block its dispatch loop on an idle read
-                    // (that starves the console output path and queues tty requests); poll.
                     Err(Errno::EAGAIN) => {
-                        let _ = raven_rt::nanosleep(10_000_000);
+                        wait.wait();
                         continue;
                     }
                     Err(error) => return Err(error),
@@ -566,7 +566,7 @@ pub mod tty {
 
     /// Forward console input to a pty master until the console closes.
     ///
-    /// Runs on a getty session thread. The console read is polled on `EAGAIN` (K536/K570) and
+    /// Runs on a getty session thread. An empty console waits for input on `EAGAIN` and
     /// every byte is copied unchanged; the shell reads the matching pty slave with the pty
     /// server's blocking-read contract. The getty session sets the stop flag and joins this
     /// thread before returning to the next login, so a stale relay cannot consume user input.
@@ -579,6 +579,7 @@ pub mod tty {
             return;
         };
         let client = Client::new();
+        let wait = InputWait::subscribe(console.handle);
         let mut buffer = [0u8; 256];
         while !forward_stopped() {
             match client.read(console.handle, 0, &mut buffer) {
@@ -601,7 +602,7 @@ pub mod tty {
                     }
                 }
                 Err(Errno::EAGAIN) => {
-                    let _ = raven_rt::nanosleep(10_000_000);
+                    wait.wait();
                 }
                 Err(Errno::EINTR) => {}
                 Err(_) => return,

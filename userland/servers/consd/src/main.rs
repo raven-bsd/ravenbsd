@@ -34,6 +34,7 @@ mod program {
     };
     use raven_rt::entry;
     use raven_rt::fs;
+    use raven_rt::input::{INPUT_EVENT, InputEvents};
     use raven_rt::sync::Mutex;
     use raven_scheme::{CallReply, Ctx, Handler, HandlerError, HandlerResult, Opened, Server};
 
@@ -47,8 +48,6 @@ mod program {
     const IO_RETRY_LIMIT: u32 = 50;
     /// Backoff between UART backend I/O retries.
     const IO_RETRY_DELAY_NS: u64 = 10_000_000;
-    /// Poll interval for the keyboard scheme, whose empty queue is `EAGAIN`.
-    const KBD_POLL_DELAY_NS: u64 = 10_000_000;
     /// Reader thread stack.
     const READER_STACK: usize = 32 * 1024;
     /// Bytes the asynchronous flusher writes to the sinks per lock hold. A scheme `WRITE`
@@ -61,8 +60,7 @@ mod program {
     const OPEN_READ: u32 = 1;
     const OPEN_WRITE: u32 = 2;
 
-    /// Wakes a blocked `READ` whenever the console state changes.
-    static SEQ: AtomicU32 = AtomicU32::new(0);
+    static READERS: InputEvents = InputEvents::empty();
 
     /// Wakes the flusher when a writer leaves a backlog or loses the framebuffer sink.
     static OUTPUT_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -72,10 +70,9 @@ mod program {
     /// Set once the direct UART sink is attached.
     static UART_OUTPUT: AtomicBool = AtomicBool::new(false);
 
-    /// Publish a state change: bump the sequence word and wake blocked readers.
+    /// Wake subscribed readers without blocking the scheme dispatch thread.
     fn publish() {
-        SEQ.fetch_add(1, Ordering::Release);
-        let _ = raven_rt::futex_wake(&SEQ, u32::MAX);
+        READERS.notify();
     }
 
     fn needs_uart_fallback(console: &Multiplexer) -> bool {
@@ -207,12 +204,15 @@ mod program {
         else {
             return;
         };
+        let Ok(wait) = input.file.input_wait() else {
+            return;
+        };
         let mut buffer = [0u8; READ_CHUNK];
         loop {
             match input.read(&mut buffer) {
                 Ok(count) => feed_input(&buffer[..count]),
                 Err(InputError::WouldBlock) => {
-                    let _ = raven_rt::nanosleep(KBD_POLL_DELAY_NS);
+                    wait.wait();
                 }
                 Err(InputError::EndOfFile | InputError::Closed | InputError::Io) => break,
             }
@@ -335,6 +335,7 @@ mod program {
         }
 
         fn close(&mut self, file: u64) -> HandlerResult<()> {
+            READERS.remove(file);
             self.files
                 .remove(&file)
                 .map(|_| ())
@@ -441,6 +442,9 @@ mod program {
             response: &mut [u8],
             ctx: &Ctx,
         ) -> HandlerResult<CallReply> {
+            if request == INPUT_EVENT {
+                return READERS.subscribe(file, self.file(file)?.readable, response.len());
+            }
             if request.len() >= 4 {
                 let op = u16::from_le_bytes([request[2], request[3]]);
                 if op == OP_SET_WRITE && ctx.credentials.euid != 0 {

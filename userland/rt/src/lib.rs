@@ -26,6 +26,8 @@ pub mod fs;
 pub mod help;
 pub mod initfs;
 #[cfg(feature = "alloc")]
+pub mod input;
+#[cfg(feature = "alloc")]
 pub mod observe;
 pub mod pipe;
 pub mod print;

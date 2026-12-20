@@ -11,6 +11,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
+login = { path = "../../bin/login" }
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-proto-tty = { path = "../../../crates/raven-proto-tty" }

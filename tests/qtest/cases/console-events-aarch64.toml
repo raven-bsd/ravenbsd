@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "console-events-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 75
+pre = ["sh userland/servers/consd-probe/events.sh"]
+initfs = "build/fixtures/console-events/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^output-ok$'
+
+[[expect]]
+regex = '^console-events: idle switches=\d+ delivery-us=\d+$'
+
+[[expect]]
+regex = '^console-events: ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|exception|idle console polling|input needed a fallback timeout'

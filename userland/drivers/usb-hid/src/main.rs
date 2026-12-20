@@ -27,8 +27,9 @@ mod program {
 
     use raven_abi::errno::Errno;
     use raven_rt::entry;
+    use raven_rt::input::{INPUT_EVENT, InputEvents};
     use raven_rt::sync::Mutex;
-    use raven_scheme::{Ctx, Handler, HandlerResult, Opened, Server};
+    use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, Opened, Server};
     use usb_hid::startup::{KeyboardStatus, STATUS_LEN};
     use usb_hid::{ConsoleInput, accepts_console_path};
 
@@ -38,6 +39,7 @@ mod program {
     const OPEN_WRITE: u32 = 2;
 
     static QUEUE: Mutex<ConsoleInput> = Mutex::new(ConsoleInput::new());
+    static READERS: InputEvents = InputEvents::empty();
 
     struct OpenFile {
         readable: bool,
@@ -122,16 +124,34 @@ mod program {
                 self.status = KeyboardStatus::decode(buffer).ok_or(Errno::EINVAL)?;
                 return Ok(buffer.len());
             }
-            let mut queue = QUEUE.lock();
-            for byte in buffer {
-                if !queue.push(*byte) {
-                    return Err(Errno::ENOSPC.into());
-                }
+            let accepted = {
+                let mut queue = QUEUE.lock();
+                buffer.iter().take_while(|&&byte| queue.push(byte)).count()
+            };
+            if accepted != 0 {
+                READERS.notify();
+            }
+            if accepted != buffer.len() {
+                return Err(Errno::ENOSPC.into());
             }
             Ok(buffer.len())
         }
 
+        fn call_attach(
+            &mut self,
+            file: u64,
+            request: &[u8],
+            response: &mut [u8],
+        ) -> HandlerResult<CallReply> {
+            let open = self.file(file)?;
+            if request != INPUT_EVENT || open.status {
+                return Err(Errno::ENOSYS.into());
+            }
+            READERS.subscribe(file, open.readable, response.len())
+        }
+
         fn close(&mut self, file: u64) -> HandlerResult<()> {
+            READERS.remove(file);
             self.files
                 .remove(&file)
                 .map(|_| ())
