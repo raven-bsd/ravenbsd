@@ -487,7 +487,10 @@ pub struct Thread {
     pub tls_base: AtomicU64,
     /// Monotonic timestamp when this user thread last entered user mode; zero in kernel mode.
     pub user_enter_ns: AtomicU64,
-    /// Time switched out during the current syscall, consumed at dispatch return.
+    /// AArch64 lower-EL SVC entry timestamp, zero outside the exception.
+    #[cfg(target_arch = "aarch64")]
+    pub svc_enter_ns: AtomicU64,
+    /// Time switched out or interrupted during the current syscall.
     pub syscall_off_cpu_ns: AtomicU64,
     /// Sticky thread-kick bits (PG-8).
     pub kick_bits: AtomicU32,
@@ -714,6 +717,8 @@ impl Thread {
             parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
+            #[cfg(target_arch = "aarch64")]
+            svc_enter_ns: AtomicU64::new(0),
             syscall_off_cpu_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
@@ -851,6 +856,8 @@ impl Thread {
             parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
+            #[cfg(target_arch = "aarch64")]
+            svc_enter_ns: AtomicU64::new(0),
             syscall_off_cpu_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),
@@ -930,6 +937,8 @@ impl Thread {
             parked: AtomicUsize::new(0),
             tls_base: AtomicU64::new(0),
             user_enter_ns: AtomicU64::new(0),
+            #[cfg(target_arch = "aarch64")]
+            svc_enter_ns: AtomicU64::new(0),
             syscall_off_cpu_ns: AtomicU64::new(0),
             kick_bits: AtomicU32::new(0),
             pending_signals: Mutex::new(alloc::collections::VecDeque::new()),

@@ -234,11 +234,14 @@ fn save_user_tls() {
 /// at every exception from EL0, and [`aarch64_restore_user_tls`] starts the next interval just
 /// before the `eret`. This is the `ruxagg` input the `RLIMIT_CPU` decision consumes, and it keeps
 /// a syscall or kernel time out of the user total.
-fn account_user_interval() {
+fn account_user_interval(svc: bool) {
     let now = crate::time::now_ns();
     let _ = crate::sched::with_current_thread(|thread| {
         if !thread.user {
             return;
+        }
+        if svc {
+            thread.svc_enter_ns.store(now, Ordering::Relaxed);
         }
         let start = thread.user_enter_ns.swap(0, Ordering::AcqRel);
         if start == 0 {
@@ -278,11 +281,16 @@ pub extern "C" fn aarch64_restore_user_tls() {
             options(nomem, nostack, preserves_flags),
         );
     }
-    // Start the next user interval at the actual return to EL0; the next lower-EL exception
-    // folds it into `user_ns`.
-    thread
-        .user_enter_ns
-        .store(crate::time::now_ns(), Ordering::Release);
+    // Use one timestamp for both sides of the boundary. The SVC may
+    // have blocked, migrated or yielded during return-to-user work.
+    let now = crate::time::now_ns();
+    let start = thread.svc_enter_ns.swap(0, Ordering::Relaxed);
+    if start != 0 {
+        let excluded = thread.syscall_off_cpu_ns.swap(0, Ordering::Relaxed);
+        let on_cpu = now.saturating_sub(start).saturating_sub(excluded);
+        thread.process.system_ns.fetch_add(on_cpu, Ordering::AcqRel);
+    }
+    thread.user_enter_ns.store(now, Ordering::Release);
 }
 
 /// Rust side of every vector slot.
@@ -295,6 +303,9 @@ pub extern "C" fn aarch64_restore_user_tls() {
 pub extern "C" fn exception_dispatch(slot: u64, frame: *mut TrapFrame) {
     // SAFETY: the vector stub owns this initialized frame on the current stack.
     let frame = unsafe { &mut *frame };
+    if slot >= 8 {
+        account_user_interval(slot == 8 && Esr::new(frame.esr).ec() == EC_SVC64);
+    }
     #[cfg(feature = "boot-modules")]
     if matches!(slot, 8..=11) {
         crate::module::registers::with_user_frame(frame, |frame| {
@@ -310,7 +321,6 @@ fn exception_dispatch_inner(slot: u64, frame: &mut TrapFrame) {
     // switch threads or use the registered signal context area.
     if slot >= 8 {
         save_user_tls();
-        account_user_interval();
         if crate::sched::current_thread_retiring() {
             crate::sched::exit_thread(0);
         }
@@ -320,7 +330,25 @@ fn exception_dispatch_inner(slot: u64, frame: &mut TrapFrame) {
     // interrupted EL0, which is what enables return-to-user preemption (x86-64's
     // `timer_return(from_user)` policy).
     if matches!(slot, 1 | 5 | 9 | 13) {
-        crate::arch::irq::dispatch(matches!(slot, 9 | 13), frame);
+        let from_user = matches!(slot, 9 | 13);
+        // A current-EL IRQ cannot schedule another thread. Exclude its
+        // service interval if it interrupted a syscall. Lower-EL IRQs
+        // already run outside the user and SVC intervals.
+        let interrupted = !from_user
+            && crate::sched::with_current_thread(|thread| {
+                thread.svc_enter_ns.load(Ordering::Relaxed) != 0
+            })
+            .unwrap_or(false);
+        let start = interrupted.then(crate::time::now_ns);
+        crate::arch::irq::dispatch(from_user, frame);
+        if let Some(start) = start {
+            let elapsed = crate::time::now_ns().saturating_sub(start);
+            crate::sched::with_current_thread(|thread| {
+                thread
+                    .syscall_off_cpu_ns
+                    .fetch_add(elapsed, Ordering::Relaxed);
+            });
+        }
         return;
     }
     let esr = Esr::new(frame.esr);

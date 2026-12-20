@@ -68,6 +68,38 @@ static void busy(long us)
 	} while (now_us() < end);
 }
 
+/* Bracket nonblocking SVCs with independent monotonic and rusage
+ * readings. The inner clock interval excludes both rusage calls.
+ * Allow IRQ work and guest timer noise, but reject losing most of
+ * every SVC to the gap between EL0 and dispatcher accounting. */
+static int svc_boundary_time(void)
+{
+	struct ticks a[64], b[64];
+	struct rusage before, after;
+	int cpus = snapshot(a);
+	long outer = now_us();
+	if (getrusage(RUSAGE_SELF, &before))
+		return 34;
+	long start = now_us();
+	for (int i = 0; i < 2000; ++i)
+		(void)now_us();
+	long wall = now_us() - start;
+	if (getrusage(RUSAGE_SELF, &after))
+		return 35;
+	long limit = now_us() - outer;
+	if (snapshot(b) != cpus)
+		return 36;
+	long charge = cpu_us(&after) - cpu_us(&before);
+	long v = after.ru_nvcsw - before.ru_nvcsw;
+	long i = after.ru_nivcsw - before.ru_nivcsw;
+	report("clock", wall, charge, 0, us(after.ru_utime) - us(before.ru_utime), v, i);
+	/* Only enforce a lower bound with uninterrupted residency. An
+	 * involuntary switch can leave an arbitrary gap in elapsed time. */
+	if (wall <= 0 || v || charge > limit + 3 || (!i && charge * 3 < wall * 2))
+		return 37;
+	return 0;
+}
+
 static int blocked_syscall_excludes_off_cpu_time(void)
 {
 	struct rusage before, after;
@@ -264,6 +296,9 @@ int main(void)
 {
 	if (LOAD_SWEEP)
 		return runnable_phase_sweep();
+	int result = svc_boundary_time();
+	if (result)
+		return result;
 	for (int mode = -1; mode <= HANDOFF; ++mode) {
 		int error = cpu_intervals_partition_wall_time(mode);
 		if (error)

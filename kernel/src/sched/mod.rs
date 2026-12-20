@@ -1108,6 +1108,11 @@ fn schedule_locked(reason: SwitchReason) {
     // parked reference is taken back on resume, or dropped by `reap_dead` for a reaped thread.
     // Measure real switches only, including yields inside a syscall. Keep the
     // stamp on the outgoing stack so a different CPU can resume this thread.
+    // On AArch64, return-to-user work can preempt after the dispatcher
+    // has cleared the observable syscall number.
+    #[cfg(target_arch = "aarch64")]
+    let in_syscall = from.svc_enter_ns.load(Ordering::Relaxed) != 0;
+    #[cfg(target_arch = "x86_64")]
     let in_syscall =
         from.observed_syscall.load(Ordering::Relaxed) != raven_abi::observe::NO_WAIT_SYSCALL;
     let switched_at = in_syscall.then(time::now_ns);

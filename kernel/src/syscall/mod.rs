@@ -52,12 +52,13 @@ use raven_abi::types::Personality;
 
 use crate::process;
 
-/// Dispatch one syscall frame, accounting kernel time to the caller.
+/// AArch64 accounts the enclosing SVC in the vector entry and restore paths.
 fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     crate::sched::s920_note_syscall();
     crate::sched::with_current_thread(|thread| {
         thread.observed_syscall.store(frame.rax, Ordering::Relaxed);
     });
+    #[cfg(target_arch = "x86_64")]
     let start = crate::time::now_ns();
     #[cfg(feature = "boot-modules")]
     let mut trace_native = false;
@@ -76,16 +77,18 @@ fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     // S57/K660: the return probe observes the same result the caller receives. A call that never
     // returns (process or thread exit) never reaches this point and has no return record.
     dtrace::syscall_return_probe(frame, &result);
+    #[cfg(target_arch = "x86_64")]
     let elapsed = crate::time::now_ns().saturating_sub(start);
     crate::sched::with_current_thread(|thread| {
-        // schedule_locked records every interval switched out of this
-        // dispatch, even if the caller remained runnable (e.g. YIELD).
-        let off_cpu = thread.syscall_off_cpu_ns.swap(0, Ordering::Relaxed);
-        let on_cpu = elapsed.saturating_sub(off_cpu);
         thread
             .observed_syscall
             .store(raven_abi::observe::NO_WAIT_SYSCALL, Ordering::Relaxed);
-        thread.process.system_ns.fetch_add(on_cpu, Ordering::AcqRel);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let off_cpu = thread.syscall_off_cpu_ns.swap(0, Ordering::Relaxed);
+            let on_cpu = elapsed.saturating_sub(off_cpu);
+            thread.process.system_ns.fetch_add(on_cpu, Ordering::AcqRel);
+        }
     });
     result
 }
