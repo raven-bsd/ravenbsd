@@ -27,6 +27,8 @@ mod trace;
 mod chunk;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 mod diagnostics;
+#[cfg(any(test, target_os = "none"))]
+mod inbox;
 #[cfg_attr(not(target_os = "none"), allow(dead_code))]
 mod mount_walk;
 #[cfg(target_os = "none")]
@@ -41,7 +43,7 @@ mod walk;
 
 #[cfg(target_os = "none")]
 mod program {
-    use alloc::collections::{BTreeMap, VecDeque};
+    use alloc::collections::BTreeMap;
     use alloc::format;
     use alloc::string::{String, ToString};
     use alloc::sync::Arc;
@@ -262,12 +264,7 @@ mod program {
         slot: Slot,
     }
 
-    /// The FIFO queue and wake pipe for one provider lane.
-    struct LaneRuntime {
-        queue: Mutex<VecDeque<Job>>,
-        wake_read: Handle,
-        wake_write: Handle,
-    }
+    type LaneRuntime = crate::inbox::Inbox<Job>;
 
     /// The immutable worker context published once at startup.
     struct WorkerContext {
@@ -3145,16 +3142,10 @@ mod program {
         if let Some(lane) = context.lanes.get(&id) {
             return Ok(Arc::clone(lane));
         }
-        let (wake_read, wake_write) = raven_rt::pipe::pipe().inspect_err(|error| {
-            console_println!("vfsd: lane {id} wake pipe: {}", error.description());
-        })?;
-        let lane = Arc::new(LaneRuntime {
-            queue: Mutex::new(VecDeque::new()),
-            wake_read,
-            wake_write,
-        });
+        let lane = Arc::new(LaneRuntime::new());
         context.lanes.insert(id, Arc::clone(&lane));
         let thread = thread::spawn(lane_worker, id as usize, LANE_STACK).inspect_err(|error| {
+            context.lanes.remove(&id);
             console_println!("vfsd: lane {id} worker: {}", error.description());
         })?;
         threads.push(thread);
@@ -3243,8 +3234,11 @@ mod program {
                 return Err(lane_errno(error));
             }
         };
-        lane.queue.lock().push_back(Job { packet, slot });
-        raven_rt::sys::write(lane.wake_write, &[1])?;
+        if lane.push(Job { packet, slot }) {
+            // The lane owns the request now. A wake racing with its
+            // worker's wait may legitimately find no kernel waiter.
+            let _ = raven_rt::futex_wake(&lane.waiting, 1);
+        }
         Ok(())
     }
 
@@ -3287,17 +3281,11 @@ mod program {
         };
         let mut handler = VfsHandler::new(shared.clone(), trace);
         loop {
-            let mut wake = [0u8; 1];
-            if raven_rt::sys::read(lane.wake_read, &mut wake).is_err() {
-                continue;
-            }
-            loop {
-                let job = lane.queue.lock().pop_front();
-                let Some(job) = job else {
-                    break;
-                };
+            if let Some(job) = lane.take() {
                 run_job(&shared, &dispatcher, &mut handler, job);
                 handler.close_pending();
+            } else {
+                let _ = raven_rt::futex_wait(&lane.waiting, 1, None);
             }
         }
     }
