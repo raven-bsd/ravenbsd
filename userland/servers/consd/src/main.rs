@@ -198,24 +198,46 @@ mod program {
         }
     }
 
-    /// Keyboard reader thread: opens `kbd:console` and disappears if USB1 is absent.
+    /// Keep the optional keyboard absent on systems without a provider.
+    /// Once attached, recover a replacement even if it starts after the
+    /// old subscription's liveness timeout.
     fn keyboard_reader(_argument: usize) {
-        let Ok(mut input) = fs::open("kbd:console", O_RDONLY).map(|file| SchemeInput { file })
-        else {
-            return;
-        };
+        let mut attached = false;
+        loop {
+            match fs::open("kbd:console", O_RDONLY) {
+                Ok(file) => {
+                    attached = true;
+                    if read_keyboard(SchemeInput { file }) {
+                        continue;
+                    }
+                }
+                Err(Errno::EACCES | Errno::EPERM) => return,
+                Err(_) if !attached => return,
+                Err(_) => {}
+            }
+            // Drop both the stale file and its event before retrying.
+            // Bound retries even if a legacy provider repeatedly returns EOF.
+            let _ = raven_rt::nanosleep(500_000_000);
+        }
+    }
+
+    /// Retry immediately after losing a working keyboard. A fresh open
+    /// that fails on its first read must instead use the retry delay.
+    fn read_keyboard(mut input: SchemeInput) -> bool {
         let Ok(wait) = input.file.input_wait() else {
-            return;
+            return false;
         };
         let mut buffer = [0u8; READ_CHUNK];
+        let mut working = false;
         loop {
             match input.read(&mut buffer) {
                 Ok(count) => feed_input(&buffer[..count]),
                 Err(InputError::WouldBlock) => {
                     wait.wait();
                 }
-                Err(InputError::EndOfFile | InputError::Closed | InputError::Io) => break,
+                Err(InputError::EndOfFile | InputError::Closed | InputError::Io) => return working,
             }
+            working = true;
         }
     }
 

@@ -18,6 +18,15 @@ regex = '^output-ok$'
 regex = '^console-events: idle switches=\d+ delivery-us=\d+$'
 
 [[expect]]
+regex = '^console-events: queued and cancelled ok$'
+
+[[expect]]
+regex = '^replacement-output$'
+
+[[expect]]
+regex = '^console-events: legacy and replacement ok$'
+
+[[expect]]
 regex = '^console-events: ok$'
 
 [[expect]]
