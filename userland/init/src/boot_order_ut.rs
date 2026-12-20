@@ -39,16 +39,32 @@ fn pivot_releases_independent_providers_and_keeps_real_dependencies() {
     ];
     services[5].readiness = raven_svc_manifest::Readiness::Exit;
     let plan = raven_svc_manifest::start_order(&services).unwrap();
-    let batches = root_batches(&services, &plan.waves, |i| (2..=5).contains(&i));
+    let batches = root_batches(&services, &plan.waves, 4, |i| (2..=5).contains(&i));
     assert_eq!(batches, [vec![3, 2], vec![4], vec![5]]);
     services[2].readiness = raven_svc_manifest::Readiness::File;
-    let batches = root_batches(&services, &plan.waves, |i| (2..=5).contains(&i));
+    let batches = root_batches(&services, &plan.waves, 4, |i| (2..=5).contains(&i));
     assert_eq!(batches, [vec![3], vec![2], vec![4], vec![5]]);
     let many: Vec<_> = (0..10)
         .map(|i| service(&format!("s{i}"), &[], &[]))
         .collect();
-    let batches = root_batches(&many, &[(0..10).collect()], |_| true);
+    let batches = root_batches(&many, &[(0..10).collect()], 16, |_| true);
     assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [4, 4, 2]);
+}
+
+#[test]
+fn root_concurrency_follows_available_cpus() {
+    let services = graph();
+    let waves = [vec![0, 1, 2]];
+    for cpus in [0, 1] {
+        assert_eq!(
+            root_batches(&services, &waves, cpus, |_| true),
+            [vec![0], vec![1], vec![2]]
+        );
+    }
+    assert_eq!(
+        root_batches(&services, &waves, 2, |_| true),
+        [vec![0, 1], vec![2]]
+    );
 }
 
 #[test]

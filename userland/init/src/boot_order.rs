@@ -5,6 +5,8 @@
 use alloc::vec::Vec;
 use raven_svc_manifest::Manifest;
 
+pub(crate) const MAX_ROOT_STARTS: usize = 4;
+
 /// Compact an already validated topological order after root activation.
 /// A provider started during bootstrap no longer costs its consumer a wave.
 /// Bound simultaneous executable reads and keep one-shot and file-readiness
@@ -12,10 +14,20 @@ use raven_svc_manifest::Manifest;
 pub(crate) fn root_batches(
     services: &[Manifest],
     waves: &[Vec<usize>],
+    cpus: usize,
     pending: impl Fn(usize) -> bool,
 ) -> Vec<Vec<usize>> {
     use raven_svc_manifest::Readiness;
-    const LIMIT: usize = 4;
+    let limit = cpus.clamp(1, MAX_ROOT_STARTS);
+    if limit == 1 {
+        return waves
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&i| pending(i))
+            .map(|i| alloc::vec![i])
+            .collect();
+    }
     let mut depths = alloc::vec![0usize; services.len()];
     let mut levels: Vec<Vec<usize>> = Vec::new();
     for &index in waves.iter().flatten().filter(|&&i| pending(i)) {
@@ -47,7 +59,7 @@ pub(crate) fn root_batches(
         let mut group = Vec::new();
         for index in level {
             let alone = matches!(services[index].readiness, Readiness::File | Readiness::Exit);
-            if !group.is_empty() && (alone || group.len() == LIMIT) {
+            if !group.is_empty() && (alone || group.len() == limit) {
                 batches.push(core::mem::take(&mut group));
             }
             group.push(index);

@@ -565,12 +565,20 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         mask
     });
     if let Some(mask) = selected.as_deref().filter(|_| serial && only_unstarted) {
+        // On one CPU concurrent starts just contend for the executable reader.
+        // Use the original serial order if no CPU samples are available.
+        let mut rows =
+            [raven_abi::observe::CpuStats::default(); crate::boot_order::MAX_ROOT_STARTS];
+        let cpus = raven_rt::observe::cpus_into(&mut rows).map_or(1, |r| r.len());
         let batches = {
             let guard = core.lock();
             let supervisor = &guard.supervisor;
-            crate::boot_order::root_batches(supervisor.services(), &supervisor.plan().waves, |i| {
-                mask[i] && !supervisor.runtime()[i].started
-            })
+            crate::boot_order::root_batches(
+                supervisor.services(),
+                &supervisor.plan().waves,
+                cpus,
+                |i| mask[i] && !supervisor.runtime()[i].started,
+            )
         };
         for batch in batches {
             if let Some(code) = start_and_wait(core, &batch, Some(mask)) {

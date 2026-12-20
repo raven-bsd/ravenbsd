@@ -104,11 +104,16 @@ pub fn system() -> Result<SystemStats, Errno> {
 /// Read timer-sampled counters for all processors whose timers have started.
 pub fn cpus() -> Result<Vec<CpuStats>, Errno> {
     let mut rows = [CpuStats::default(); CPU_BATCH];
-    // SAFETY: rows is a writable array of CPU_BATCH CPU_V1 records.
+    Ok(cpus_into(&mut rows)?.to_vec())
+}
+
+/// Read up to `rows.len()` active processors without allocating storage.
+pub fn cpus_into(rows: &mut [CpuStats]) -> Result<&[CpuStats], Errno> {
+    // SAFETY: rows is writable for exactly the supplied CPU_V1 record count.
     let raw =
         unsafe { crate::sys::syscall4(OBSERVE, CPU_V1, 0, rows.as_mut_ptr() as usize, rows.len()) };
     let count = Errno::from_ret(raw)?;
-    Ok(rows.get(..count).ok_or(Errno::EPROTO)?.to_vec())
+    rows.get(..count).ok_or(Errno::EPROTO)
 }
 
 /// Read logical I/O counters for one process.
