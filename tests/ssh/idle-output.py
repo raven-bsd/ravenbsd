@@ -261,6 +261,14 @@ def interactive_monitor(transport, vm, listener):
         for name in ("ptyd", "netd", "rtop"):
             targets[name], = [p for p, (_, cmd) in rows.items() if Path(cmd).name == name]
         note(f"interactive PIDs {targets}")
+        servers = {name: next(p for p, (_, cmd) in rows.items() if Path(cmd).name == name)
+                   for name in ("procfsd", "vfsd", "fsd-ufs", "init")}
+        report = console(vm, "sample " + " ".join(map(str, servers.values())))
+        note(f"servers {servers}\n{report.strip()}")
+        check("sampled:0" in report.splitlines(), "incomplete server sample")
+        window = int(re.search(r"interval-us (\d+)", report)[1]) / 1e6
+        server_counts = dict(re.findall(r"switches (\d+) (\d+)", report))
+        server_rates = {n: int(server_counts[str(p)]) / window for n, p in servers.items()}
         report = console(vm, "sample " + " ".join(map(str, targets.values())))
         note(report.strip())
         check("sampled:0" in report.splitlines(), "incomplete process sample")
@@ -268,6 +276,16 @@ def interactive_monitor(transport, vm, listener):
         switches = dict(re.findall(r"switches (\d+) (\d+)", report))
         rates = {name: round(int(switches[str(pid)]) / seconds, 2) for name, pid in targets.items()}
         note(f"voluntary switches/s: {rates}")
+        # Select one server and record while the normal workload continues.
+        channel.sendall(b"/procfsd\rt\r")
+        trace = bytearray()
+        while b"SYSCALL" not in trace or b"?2026l" not in trace[trace.find(b"SYSCALL"):]:
+            block = channel.recv(16384)
+            check(block and len(trace) < 1048576, f"capture did not finish: {trace[-500:]!r}")
+            trace.extend(block)
+        text = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]", b"", trace)
+        note(f"capture: {text[-500:]!r}")
+        check(b"recv" in text and b"send" in text, "missing procfsd syscalls during capture")
         channel.sendall(b"q")
         while True:
             block = channel.recv(16384)
@@ -281,6 +299,8 @@ def interactive_monitor(transport, vm, listener):
         # A dashboard redraw needs a few PTY transfers and a procfs scan.
         # The old 1 ms rescan alone cost >250 switches/s in each server.
         check(max(rates.values()) < 100, "excessive terminal polling")
+        check(server_rates["procfsd"] < 35 and server_rates["vfsd"] < 85,
+              f"excessive dashboard IPC: {server_rates}")
 
 
 def guest(args, work):

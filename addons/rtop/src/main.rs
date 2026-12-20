@@ -68,7 +68,11 @@ fn main() -> io::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let result = (|| {
         let interval = Duration::from_secs(1);
-        view.apply(model::snapshot(Path::new("/proc"))?, Duration::ZERO);
+        let mut buffer = String::new();
+        view.apply(
+            model::sample(Path::new("/proc"), &mut buffer)?,
+            Duration::ZERO,
+        );
         let mut refreshed = Instant::now();
         let mut dirty = true;
         loop {
@@ -80,11 +84,10 @@ fn main() -> io::Result<()> {
                 flush?;
                 dirty = false;
             }
-            let timeout = if view.trace.running() {
-                Duration::from_millis(25)
-            } else {
-                interval.saturating_sub(refreshed.elapsed())
-            };
+            let mut timeout = interval.saturating_sub(refreshed.elapsed());
+            if view.trace.running() {
+                timeout = timeout.min(Duration::from_millis(100));
+            }
             // Raven libc now waits on the PTY input event and the resize
             // pipe together. Let the next refresh or trace update set the deadline.
             if event::poll(timeout)? {
@@ -100,8 +103,10 @@ fn main() -> io::Result<()> {
                 }
             }
             dirty |= view.trace.update();
-            if !view.trace.running() && refreshed.elapsed() >= interval {
-                let snapshot = model::snapshot(Path::new("/proc"))?;
+            // Do not suspend the measured workload while a capture is active.
+            // The recording worker already holds the original PID/start pair.
+            if refreshed.elapsed() >= interval {
+                let snapshot = model::sample(Path::new("/proc"), &mut buffer)?;
                 let now = Instant::now();
                 view.apply(snapshot, now.duration_since(refreshed));
                 refreshed = now;

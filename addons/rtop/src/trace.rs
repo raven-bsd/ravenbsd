@@ -335,7 +335,7 @@ impl TracePane {
     pub(crate) fn lines(&self, selected: Option<&Process>, height: usize) -> Vec<String> {
         let mut lines = Vec::new();
         if self.running() {
-            lines.push("Enter stop  t dashboard".to_owned());
+            lines.push("Enter stop  t dashboard  (sampling continues)".to_owned());
         } else {
             let children = if self.follow { " + children" } else { "" };
             lines.push(format!(
@@ -374,6 +374,9 @@ impl TracePane {
                 lines.push(
                     "PID  SYSCALL         COUNT ERR    AVG us    MAX us (elapsed)".to_owned(),
                 );
+                if report.rows.is_empty() {
+                    lines.push("No complete syscall pairs recorded".to_owned());
+                }
                 extend_rows(
                     &mut lines,
                     report.rows.iter().map(|row| {

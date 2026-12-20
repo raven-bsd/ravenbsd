@@ -82,9 +82,6 @@ mod program {
     const RETRIES: usize = 500;
     const RETRY_NS: u64 = 10_000_000;
     /// Directory-page staging buffer; directory entries are small and stay at one page.
-    /// Proxy read/write chunk. The client read size is the upper bound; a 64 KiB chunk removes
-    /// the 4 KiB nested-call storm for large file reads without a 64 KiB stack array.
-    const PROXY_CHUNK: usize = 64 * 1024;
     const PAGE: usize = 4096;
     /// Request staging for one control message: the header, two `u16` path lengths and two
     /// maximum-length paths.
@@ -1421,11 +1418,7 @@ mod program {
         if buffer.is_empty() {
             return Ok(0);
         }
-        let window = if regular {
-            crate::chunk::window_len(buffer.len())
-        } else {
-            PROXY_CHUNK
-        };
+        let window = crate::chunk::proxy_window(buffer.len(), regular);
         let mut storage = vec![0u8; window + PAGE];
         let start = crate::chunk::alignment_offset(storage.as_ptr() as usize);
         let scratch = &mut storage[start..start + window];
@@ -1454,11 +1447,7 @@ mod program {
         if buffer.is_empty() {
             return Ok(0);
         }
-        let window = if regular {
-            crate::chunk::window_len(buffer.len())
-        } else {
-            PROXY_CHUNK
-        };
+        let window = crate::chunk::proxy_window(buffer.len(), regular);
         let mut storage = vec![0u8; window + PAGE];
         let start = crate::chunk::alignment_offset(storage.as_ptr() as usize);
         let scratch = &mut storage[start..start + window];

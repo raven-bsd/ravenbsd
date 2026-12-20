@@ -61,14 +61,18 @@ pub enum SystemFile {
     /// space-separated byte counters (read, written, network RX, network TX) or
     /// an empty field when I/O accounting is unavailable.
     Processes,
+    /// NUL-separated stat, meminfo, loadavg, uptime, net/dev and processes.
+    /// Each open samples on first read. Missing optional sections are empty.
+    SnapshotV1,
 }
 
-const SYSTEM_FILES: [(SystemFile, &str); 5] = [
+const SYSTEM_FILES: [(SystemFile, &str); 6] = [
     (SystemFile::MemInfo, "meminfo"),
     (SystemFile::Stat, "stat"),
     (SystemFile::Uptime, "uptime"),
     (SystemFile::LoadAvg, "loadavg"),
     (SystemFile::Processes, "processes"),
+    (SystemFile::SnapshotV1, "snapshot-v1"),
 ];
 
 impl SystemFile {
@@ -77,6 +81,7 @@ impl SystemFile {
     pub const fn inode(self) -> u64 {
         match self {
             Self::Processes => NET_DEV_INO - 1,
+            Self::SnapshotV1 => NET_DEV_INO - 2,
             _ => MEMINFO_INO - self as u64,
         }
     }
@@ -286,8 +291,14 @@ impl PidInfo {
     #[must_use]
     pub fn stat_with_usage(&self, stats: &ProcessStats) -> Vec<u8> {
         let mut text = String::new();
+        self.append_stat(&mut text, stats);
+        text.into_bytes()
+    }
+
+    /// Append one stat record directly into a batch, including its newline.
+    pub fn append_stat(&self, text: &mut String, stats: &ProcessStats) {
         let _ = write!(text, "{} (", self.pid);
-        push_comm(&mut text, self.comm());
+        push_comm(text, self.comm());
         let _ = writeln!(
             text,
             ") {} {} {} {} 0 {} 0 {} {} {} {} {} {} {} {} {} {} {} 0 {} {} {}",
@@ -311,7 +322,6 @@ impl PidInfo {
             stats.virtual_bytes,
             stats.resident_bytes / raven_abi::PAGE_SIZE as u64,
         );
-        text.into_bytes()
     }
 
     /// Render the `/proc/<pid>/status` lines that the kernel can source truthfully.

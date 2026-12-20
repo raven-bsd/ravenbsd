@@ -148,6 +148,7 @@ fn root_directory_starts_with_self_then_live_pids() {
             b"uptime".to_vec(),
             b"loadavg".to_vec(),
             b"processes".to_vec(),
+            b"snapshot-v1".to_vec(),
             b"net".to_vec(),
             b"1".to_vec(),
             b"42".to_vec()

@@ -165,11 +165,46 @@ fn root_lists_self_then_live_pids() {
             b"uptime".to_vec(),
             b"loadavg".to_vec(),
             b"processes".to_vec(),
+            b"snapshot-v1".to_vec(),
             b"net".to_vec(),
             b"1".to_vec(),
             b"42".to_vec()
         ]
     );
+}
+
+#[test]
+fn snapshot_streams_the_same_six_files_and_is_stable_across_reads() {
+    let mut server = ProcFs::new(FakeKernel::new(8193, &[(8193, b"worker ) x")]));
+    let batch = server
+        .open("/snapshot-v1", OpenFlags::READ, Handle(9))
+        .unwrap();
+    let mut expected = Vec::new();
+    for path in [
+        "/stat",
+        "/meminfo",
+        "/loadavg",
+        "/uptime",
+        "/net/dev",
+        "/processes",
+    ] {
+        let file = server.open(path, OpenFlags::READ, Handle(9)).unwrap();
+        expected.extend(read_all(&mut server, file));
+        server.close(file).unwrap();
+        if path != "/processes" {
+            expected.push(0);
+        }
+    }
+    let mut first = [0; 7];
+    assert_eq!(server.read(batch, &mut first), Ok(7));
+    server.kernel.pids.clear();
+    let mut got = first.to_vec();
+    got.extend(read_all(&mut server, batch));
+    assert_eq!(got, expected);
+    let fresh = server
+        .open("/snapshot-v1", OpenFlags::READ, Handle(9))
+        .unwrap();
+    assert!(read_all(&mut server, fresh).ends_with(&[0]));
 }
 
 #[test]

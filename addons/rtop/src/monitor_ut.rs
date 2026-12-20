@@ -29,6 +29,31 @@ fn ignored_keys_do_not_dirty_the_dashboard() {
 }
 
 #[test]
+fn snapshot_prefers_one_open_and_keeps_unavailable_data_absent() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("rtop-snapshot-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("snapshot-v1");
+    let data = concat!(
+        "cpu 4 0 0 6 0\n\0MemTotal: 1024 kB\nMemFree: 512 kB\n\0",
+        "1.25 0.64 0.05 2/7 8193\n\x00127.50 190.40\n\0\0",
+        "42 (worker) S 1 1 1 0 -1 0 17 0 3 0 24 6 0 0 20 0 2 0 124 36864 3\t\n",
+    );
+    fs::write(&path, data).unwrap();
+    let s = super::model::snapshot(&root).unwrap();
+    assert_eq!(s.cpus.len(), 1);
+    assert_eq!(s.processes[0].pid, 42);
+    assert!(s.processes[0].io.is_none());
+    assert!(s.net.is_empty());
+    assert_eq!(s.memory, Some((1_048_576, 524_288)));
+    assert_eq!(s.uptime, Some(127));
+    assert_eq!(s.load, Some([1.25, 0.64, 0.05]));
+    fs::write(path, "truncated").unwrap();
+    assert!(super::model::snapshot(&root).is_err());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn snapshot_uses_batched_process_records() {
     use std::fs;
 

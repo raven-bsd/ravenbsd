@@ -16,6 +16,17 @@ pub(crate) fn window_len(requested: usize) -> usize {
     requested.min(MAX_WINDOW)
 }
 
+/// Bound non-regular providers to 64 KiB without allocating a full
+/// window for short requests. The transfer granularity stays unchanged.
+#[allow(dead_code)]
+pub(crate) fn proxy_window(requested: usize, regular: bool) -> usize {
+    if regular {
+        window_len(requested)
+    } else {
+        requested.min(64 * 1024)
+    }
+}
+
 /// Page size used by the kernel capture window.
 const PAGE: usize = 4096;
 

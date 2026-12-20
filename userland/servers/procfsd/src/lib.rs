@@ -14,8 +14,9 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
-use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 use raven_abi::errno::Errno;
 use raven_abi::observe::{CpuStats, IoStats, ProcessStats, SystemStats};
@@ -366,7 +367,8 @@ impl<K: Kernel> ProcFs<K> {
                     Ok(model::uptime_text(&self.kernel.cpu_stats()?, &stats))
                 }
                 SystemFile::LoadAvg => Ok(model::loadavg_text(&self.kernel.system_stats()?)),
-                SystemFile::Processes => self.processes(),
+                SystemFile::Processes => self.processes(String::new()),
+                SystemFile::SnapshotV1 => self.snapshot(),
             },
             Node::Dir(pid) => {
                 let _ = self.pid(pid)?;
@@ -376,8 +378,36 @@ impl<K: Kernel> ProcFs<K> {
         }
     }
 
-    fn processes(&self) -> Result<Vec<u8>, Errno> {
-        let mut data = Vec::new();
+    fn snapshot(&self) -> Result<Vec<u8>, Errno> {
+        let system = self.kernel.system_stats().ok();
+        let cpus = self.kernel.cpu_stats().ok();
+        let both = system.as_ref().zip(cpus.as_deref());
+        let mut data = String::new();
+        let mut section = |bytes: Option<Vec<u8>>| -> Result<(), Errno> {
+            if let Some(bytes) = bytes {
+                let text = core::str::from_utf8(&bytes).map_err(|_| Errno::EIO)?;
+                if text.contains('\0') {
+                    return Err(Errno::EIO);
+                }
+                data.push_str(text);
+            }
+            data.push('\0');
+            Ok(())
+        };
+        section(both.map(|(s, c)| model::cpu_stat_text(c, s)))?;
+        section(system.as_ref().map(model::meminfo_text))?;
+        section(system.as_ref().map(model::loadavg_text))?;
+        section(both.map(|(s, c)| model::uptime_text(c, s)))?;
+        section(
+            self.kernel
+                .interfaces()
+                .ok()
+                .map(|net| model::net_dev_text(&net)),
+        )?;
+        self.processes(data)
+    }
+
+    fn processes(&self, mut data: String) -> Result<Vec<u8>, Errno> {
         for pid in self.kernel.pids()? {
             let info = match self.pid(pid) {
                 Ok(info) => info,
@@ -389,24 +419,22 @@ impl<K: Kernel> ProcFs<K> {
                 Err(Errno::ESRCH | Errno::ENOSYS) => continue,
                 Err(error) => return Err(error),
             };
-            let mut line = info.stat_with_usage(&stats);
-            line.pop(); // Replace stat's newline with the separator before the I/O counters.
-            line.push(b'\t');
+            // Hold one row (including full-width counters) without a temporary
+            // allocation per PID. The server keeps this buffer only until close.
+            data.try_reserve(640).map_err(|_| Errno::ENOMEM)?;
+            info.append_stat(&mut data, &stats);
+            data.pop();
+            data.push('\t');
             if let Ok(io) = self.kernel.io_stats(pid) {
-                line.extend_from_slice(
-                    format!(
-                        "{} {} {} {}",
-                        io.read_bytes, io.write_bytes, io.net_rx_bytes, io.net_tx_bytes
-                    )
-                    .as_bytes(),
+                let _ = write!(
+                    data,
+                    "{} {} {} {}",
+                    io.read_bytes, io.write_bytes, io.net_rx_bytes, io.net_tx_bytes
                 );
             }
-            data.try_reserve(line.len() + 1)
-                .map_err(|_| Errno::ENOMEM)?;
-            data.extend_from_slice(&line);
-            data.push(b'\n');
+            data.push('\n');
         }
-        Ok(data)
+        Ok(data.into_bytes())
     }
 
     fn pid_text(&self, info: PidInfo, kind: Kind) -> Result<Vec<u8>, Errno> {

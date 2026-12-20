@@ -5,6 +5,14 @@
 
 use super::*;
 
+#[test]
+fn proxy_scratch_never_exceeds_the_request_or_provider_limit() {
+    assert_eq!(proxy_window(32, false), 32);
+    assert_eq!(proxy_window(128 * 1024, false), 64 * 1024);
+    assert_eq!(proxy_window(128 * 1024, true), 128 * 1024);
+    assert_eq!(proxy_window(usize::MAX, true), MAX_WINDOW);
+}
+
 const THREE_MIB: usize = 3_019_776;
 
 fn copy_with_chunk(chunk: usize) -> (usize, usize, Vec<u8>) {

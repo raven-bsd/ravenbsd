@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use std::{collections::BTreeMap, fs, io, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read},
+    path::Path,
+    time::Duration,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Cpu {
@@ -168,19 +174,20 @@ fn root_capacity() -> Option<(u64, u64)> {
     ))
 }
 
+fn parse_processes(text: &str) -> Vec<Process> {
+    text.lines()
+        .filter_map(|line| {
+            let (stat, io) = line.split_once('\t')?;
+            let mut process = Process::parse(stat)?;
+            process.io = parse_batch_io(io);
+            Some(process)
+        })
+        .collect()
+}
+
 fn processes(root: &Path) -> io::Result<Vec<Process>> {
     match fs::read_to_string(root.join("processes")) {
-        Ok(text) => {
-            return Ok(text
-                .lines()
-                .filter_map(|line| {
-                    let (stat, io) = line.split_once('\t')?;
-                    let mut process = Process::parse(stat)?;
-                    process.io = parse_batch_io(io);
-                    Some(process)
-                })
-                .collect());
-        }
+        Ok(text) => return Ok(parse_processes(&text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -214,67 +221,111 @@ fn parse_batch_io(io: &str) -> Option<Io> {
 }
 
 pub(crate) fn snapshot(root: &Path) -> io::Result<Snapshot> {
-    let cpus = fs::read_to_string(root.join("stat"))
+    sample(root, &mut String::new())
+}
+
+pub(crate) fn sample(root: &Path, buffer: &mut String) -> io::Result<Snapshot> {
+    match fs::File::open(root.join("snapshot-v1")) {
+        Ok(mut file) => {
+            // Proc files have size zero. Reuse space across frames rather
+            // than growing from tiny probes on every read. Read through EOF.
+            if buffer.capacity() > 64 * 1024 {
+                *buffer = String::new();
+            }
+            buffer.clear();
+            buffer.reserve(8192);
+            file.read_to_string(buffer)?;
+            let mut parts = buffer.split('\0');
+            let mut next = || parts.next().ok_or(io::ErrorKind::InvalidData);
+            let (stat, mem, load, up, net, rows) =
+                (next()?, next()?, next()?, next()?, next()?, next()?);
+            if parts.next().is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(parse_snapshot(
+                Some(stat),
+                Some(mem),
+                Some(load),
+                Some(up),
+                Some(net),
+                parse_processes(rows),
+            ))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let read = |name| fs::read_to_string(root.join(name)).ok();
+            Ok(parse_snapshot(
+                read("stat").as_deref(),
+                read("meminfo").as_deref(),
+                read("loadavg").as_deref(),
+                read("uptime").as_deref(),
+                read("net/dev").as_deref(),
+                processes(root)?,
+            ))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn parse_snapshot(
+    stat: Option<&str>,
+    mem: Option<&str>,
+    load: Option<&str>,
+    up: Option<&str>,
+    net: Option<&str>,
+    processes: Vec<Process>,
+) -> Snapshot {
+    let cpus = stat
         .map(|text| text.lines().filter_map(Cpu::parse).collect())
         .unwrap_or_default();
-    let processes = processes(root)?;
-    let memory = fs::read_to_string(root.join("meminfo"))
-        .ok()
-        .and_then(|text| {
-            let get = |key| {
-                text.lines().find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    if name == key {
-                        value
-                            .split_whitespace()
-                            .next()?
-                            .parse::<u64>()
-                            .ok()?
-                            .checked_mul(1024)
-                    } else {
-                        None
-                    }
-                })
-            };
-            Some((
-                get("MemTotal")?,
-                get("MemAvailable").or_else(|| get("MemFree"))?,
-            ))
-        });
-    let load = fs::read_to_string(root.join("loadavg"))
-        .ok()
-        .and_then(|line| {
-            let mut times = line.split_whitespace().map(str::parse);
-            Some([
-                times.next()?.ok()?,
-                times.next()?.ok()?,
-                times.next()?.ok()?,
-            ])
-        });
-    let uptime = fs::read_to_string(root.join("uptime"))
-        .ok()
-        .and_then(|line| {
-            line.split_whitespace()
-                .next()?
-                .split('.')
-                .next()?
-                .parse()
-                .ok()
-        });
-    let net = fs::read_to_string(root.join("net/dev"))
-        .ok()
-        .map_or_else(BTreeMap::new, |text| {
-            text.lines()
-                .filter_map(|line| {
-                    let (name, counters) = line.split_once(':')?;
-                    let mut counters = counters.split_whitespace();
-                    let rx = counters.next()?.parse().ok()?;
-                    let tx = counters.nth(7)?.parse().ok()?;
-                    Some((name.trim().to_owned(), (rx, tx)))
-                })
-                .collect()
-        });
-    Ok(Snapshot {
+    let memory = mem.and_then(|text| {
+        let get = |key| {
+            text.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name == key {
+                    value
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()?
+                        .checked_mul(1024)
+                } else {
+                    None
+                }
+            })
+        };
+        Some((
+            get("MemTotal")?,
+            get("MemAvailable").or_else(|| get("MemFree"))?,
+        ))
+    });
+    let load = load.and_then(|line| {
+        let mut times = line.split_whitespace().map(str::parse);
+        Some([
+            times.next()?.ok()?,
+            times.next()?.ok()?,
+            times.next()?.ok()?,
+        ])
+    });
+    let uptime = up.and_then(|line| {
+        line.split_whitespace()
+            .next()?
+            .split('.')
+            .next()?
+            .parse()
+            .ok()
+    });
+    let net = net.map_or_else(BTreeMap::new, |text| {
+        text.lines()
+            .filter_map(|line| {
+                let (name, counters) = line.split_once(':')?;
+                let mut counters = counters.split_whitespace();
+                let rx = counters.next()?.parse().ok()?;
+                let tx = counters.nth(7)?.parse().ok()?;
+                Some((name.trim().to_owned(), (rx, tx)))
+            })
+            .collect()
+    });
+    Snapshot {
         cpus,
         processes,
         memory,
@@ -282,5 +333,5 @@ pub(crate) fn snapshot(root: &Path) -> io::Result<Snapshot> {
         uptime,
         net,
         root_disk: root_capacity(),
-    })
+    }
 }
