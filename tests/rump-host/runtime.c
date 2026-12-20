@@ -2,6 +2,7 @@
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  */
 #include <assert.h>
+#include <raven_nic_ring.h>
 #include <sys/callout.h>
 #include <sys/bus.h>
 #include <sys/mbuf.h>
@@ -87,14 +88,14 @@ int main(void)
 	    1, 0, &segment, 1, &segments, 0) == ENOMEM);
 	for (unsigned i = 0; i < 8; i++)
 		rump_dma_cluster_free(packets[i]);
-	assert(rump_dma_reserve_tx(3) == 0);
-	for (unsigned i = 0; i < 1021; i++) {
+	assert(rump_dma_reserve_tx(RUMP_NIC_RING_COUNT) == 0);
+	for (unsigned i = 0; i < 1024 - RUMP_NIC_RING_COUNT; i++) {
 		packets[i] = rump_dma_cluster_alloc();
 		assert(packets[i]);
 	}
 	assert(rump_dma_cluster_alloc() == NULL);
-	void *tx[3];
-	for (unsigned i = 0; i < 3; i++) {
+	void *tx[RUMP_NIC_RING_COUNT];
+	for (unsigned i = 0; i < RUMP_NIC_RING_COUNT; i++) {
 		tx[i] = rump_dma_tx_cluster_alloc();
 		assert(tx[i]);
 	}

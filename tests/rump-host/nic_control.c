@@ -42,8 +42,8 @@ int main(void)
 	request.buffer_addr = (uintptr_t)output;
 	request.buffer_len = sizeof(output);
 	assert(dispatch(&request, &reply) == 0);
-	assert(strstr(output, "link=up\nring_offset=4096\nring_len=24576\n"));
-	assert(strstr(output, "rx=8\ntx=8\npool=22528\ndma=1048576\n"));
+	assert(strstr(output, "link=up\nring_offset=4096\nring_len=34816\n"));
+	assert(strstr(output, "rx=8\ntx=8\npool=32768\ndma=1048576\n"));
 	assert(reply.buffer_len == strlen(output));
 	assert(dispatch(&request, &reply) == 0 && reply.buffer_len == 0);
 	request.flags = 1;

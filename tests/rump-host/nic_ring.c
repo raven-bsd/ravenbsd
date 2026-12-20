@@ -55,6 +55,20 @@ int main(void)
 		assert(raven_nic_ring_transmit(&ring, transmit, frame) == 0);
 	}
 	assert(sent == 1 && ring.tx_bad == 5 && h->tx_cons == 6);
+	/* Fill every advertised TX slot while the RX buffers remain owned by RX. */
+	assert(h->pool_len / RUMP_NIC_BUFFER_SIZE >= h->rx_count + h->tx_count);
+	for (unsigned i = 0; i < h->tx_count; i++) {
+		size_t addr = h->pool_offset + (h->rx_count + i) * RUMP_NIC_BUFFER_SIZE;
+		assert(addr + sizeof(frame) <= sizeof(memory));
+		memcpy(memory + addr, frame, sizeof(frame));
+		tx[h->tx_prod++ % 8] = (struct raven_nic_desc){addr, sizeof(frame), 3};
+	}
+	busy = 1;
+	assert(raven_nic_ring_transmit(&ring, transmit, frame) == 0);
+	assert(h->tx_cons == 6);
+	busy = 0;
+	assert(raven_nic_ring_transmit(&ring, transmit, frame) == 0);
+	assert(sent == 9 && h->tx_cons == h->tx_prod && ring.tx_bad == 5);
 	h->tx_prod = h->tx_cons + 9;
 	assert(raven_nic_ring_transmit(&ring, transmit, frame) == EPROTO);
 	h->pool_offset = 0;

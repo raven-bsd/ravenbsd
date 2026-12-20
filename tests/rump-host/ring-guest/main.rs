@@ -10,7 +10,7 @@ fn main() {}
 #[cfg(target_os = "none")]
 mod guest {
     use raven_abi::types::Handle;
-    use raven_proto_net::ring::{Desc, Ring, RingConsumer, RingLayout, RingProducer};
+    use raven_proto_net::ring::{Desc, Ring, RingConsumer, RingHeader, RingLayout, RingProducer};
     use raven_rt::{entry, println};
 
     #[link(name = "rump_ring_fixture", kind = "static")]
@@ -24,13 +24,16 @@ mod guest {
 
     fn main(_: raven_rt::Args) -> i32 {
         raven_rt::sys::log_finish_boot().expect("console handoff");
-        let dma = raven_rt::sys::dma_alloc(Handle::ROOT_DEVICE, 24576, 4096, 32, 0)
+        const DMA_LEN: usize = 9 * 4096;
+        let dma = raven_rt::sys::dma_alloc(Handle::ROOT_DEVICE, DMA_LEN, 4096, 32, 0)
             .expect("DMA allocation");
-        let memory = raven_rt::map_mmio_mut(dma, 24576).expect("DMA mapping");
+        let memory = raven_rt::map_mmio_mut(dma, DMA_LEN).expect("DMA mapping");
         // SAFETY: this live, aligned DMA mapping is at least RUMP_NIC_RING_LEN.
         // C retains its address; Rust and C use it sequentially, never concurrently.
         unsafe { fixture_init(memory.as_mut_ptr()) };
-        let layout = RingLayout::new(memory.len(), 8, 8).expect("layout");
+        let header = RingHeader::read_from(memory).expect("C ring header");
+        let layout = RingLayout::from_header(&header, memory.len()).expect("layout");
+        assert_eq!(layout.buffer_count(), 16, "eight RX plus eight TX buffers");
         for sequence in 0..1024u32 {
             let frame = [sequence as u8; 64];
             // SAFETY: C copies exactly frame.len() initialized bytes before returning.
@@ -40,7 +43,9 @@ mod guest {
             let offset = usize::try_from(desc.addr).expect("offset");
             assert_eq!(desc.len, 64);
             assert_eq!(&memory[offset..offset + 64], &frame);
-            let offset = layout.buffer_offset(8).expect("TX buffer");
+            let offset = layout
+                .buffer_offset(8 + sequence as usize % 8)
+                .expect("TX buffer");
             memory[offset..offset + 64].copy_from_slice(&frame);
             let mut producer = RingProducer::new(memory, layout, Ring::Tx).expect("TX");
             producer

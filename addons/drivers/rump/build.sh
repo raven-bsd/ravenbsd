@@ -147,7 +147,12 @@ rumpcflags="$common -DLIBRUMPUSER=1 -DRUMPUSER_CONFIG=1 -include stdbool.h \
     -include rumpuser_errno.h"
 kerncflags="$common -ffreestanding -D_KERNEL=1 -include rump_kpi.h"
 kerncflags="$kerncflags -Werror=implicit-function-declaration -Werror=incompatible-pointer-types"
-[ "$driver" = vioif ] || kerncflags="$kerncflags -DRUMP_HOST_GENET"
+if [ "$driver" = vioif ]; then
+    # The 64 KiB PCI grant also holds the virtqueues and private mbufs.
+    kerncflags="$kerncflags -DRUMP_NIC_TX_BUFFERS=3"
+else
+    kerncflags="$kerncflags -DRUMP_HOST_GENET"
+fi
 linkscript=$root/tests/libc/target/x86_64.ld
 [ "$arch" = x86_64 ] || linkscript=$root/xtask/brush-aarch64.ld
 ldflags="-static -T$linkscript -z max-page-size=4096 \

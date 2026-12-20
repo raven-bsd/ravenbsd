@@ -107,8 +107,9 @@ open_file(struct SchemePacket *request, struct SchemePacket *reply)
 	if (strcmp(path, "info") == 0) {
 		n = snprintf(files[i].text, sizeof(files[i].text),
 		    "mac=%s\nmtu=1500\nlink=%s\nring_offset=%zu\n"
-		    "ring_len=24576\nrx=8\ntx=8\npool=22528\ndma=%zu\n",
-		    mac, link, ring_offset, window_len);
+		    "ring_len=%d\nrx=%d\ntx=%d\npool=%d\ndma=%zu\n",
+		    mac, link, ring_offset, RUMP_NIC_RING_LEN, RUMP_NIC_RING_COUNT,
+		    RUMP_NIC_RING_COUNT, RUMP_NIC_POOL_LEN, window_len);
 	} else if (strcmp(path, "mac") == 0) {
 		n = snprintf(files[i].text, sizeof(files[i].text), "%s\n", mac);
 	} else if (strcmp(path, "mtu") == 0) {
@@ -257,9 +258,8 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 	window_len = dma_len;
 	ring_offset = segment.ds_addr - info.bus;
 	raven_nic_ring_init(&ring, memory);
-	/* RX refill must not consume the three buffers needed for forward TX
-	 * progress by the existing nic: client. */
-	error = rump_dma_reserve_tx(3);
+	/* Keep one private TX cluster per shared TX buffer out of the RX refill pool. */
+	error = rump_dma_reserve_tx(RUMP_NIC_TX_BUFFERS);
 	if (error)
 		return error;
 	struct ifnet *ifp = rump_host_ifnet;
