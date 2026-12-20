@@ -2585,17 +2585,17 @@ impl<D: Device> Stack<D> {
 
     /// Record a connection in the TIME-WAIT table and recycle the oldest when it is full.
     fn note_time_wait(&mut self, socket: SocketId) {
-        let Some((key, deadline)) = self.sockets.record(socket).ok().and_then(|record| {
+        let Some((key, deadline)) = self.sockets.record_mut(socket).ok().and_then(|record| {
             let Kind::Tcp(connection) = &record.kind else {
                 return None;
             };
             if connection.state != TcpState::TimeWait {
                 return None;
             }
-            Some((
-                crate::socket::connection_key(connection)?,
-                connection.time_wait_deadline?.as_millis(),
-            ))
+            let key = crate::socket::connection_key(connection)?;
+            let deadline = connection.time_wait_deadline?.as_millis();
+            record.release_time_wait_buffers();
+            Some((key, deadline))
         }) else {
             return;
         };

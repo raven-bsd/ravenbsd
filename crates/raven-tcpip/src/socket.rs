@@ -70,6 +70,15 @@ pub(crate) struct SocketRecord {
 }
 
 impl SocketRecord {
+    /// Once the application is gone and both FINs have completed,
+    /// release the payloads while retaining the sequence state and timer.
+    pub(crate) fn release_time_wait_buffers(&mut self) {
+        if self.app_closed {
+            self.rx = VecDeque::new();
+            self.tx = VecDeque::new();
+        }
+    }
+
     fn new(kind: Kind, rx_cap: usize, tx_cap: usize) -> Self {
         Self {
             kind,
@@ -587,6 +596,7 @@ impl<D: Device> Stack<D> {
             let record = self.sockets.record_mut(socket)?;
             record.tx_shutdown = true;
             record.app_closed = true;
+            record.release_time_wait_buffers();
             return Ok(());
         }
         if matches!(

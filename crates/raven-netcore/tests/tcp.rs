@@ -447,6 +447,38 @@ fn aborted_connections_do_not_exhaust_the_socket_table() {
 }
 
 #[test]
+fn time_wait_keeps_unread_data_until_the_application_closes() {
+    let mut now = 0;
+    let (mut client, mut server, _, a, b) = connected_pair(PairConfig::reliable(), &mut now);
+    let payload = pattern(32 * 1024);
+    assert_eq!(server.send(b, &payload), Ok(payload.len()));
+    for _ in 0..200 {
+        step(&mut client, &mut server, &mut now);
+    }
+    client.shutdown_write(a).unwrap();
+    for _ in 0..100 {
+        step(&mut client, &mut server, &mut now);
+    }
+    assert_eq!(server.recv(b, &mut [0]), Ok(0));
+    server.close(b).unwrap();
+    for _ in 0..100 {
+        step(&mut client, &mut server, &mut now);
+    }
+    let pending = client.backend().transport_usage();
+    assert_eq!(pending.time_wait.0, 1);
+    assert!(pending.buffers >= payload.len());
+    let mut received = vec![0; payload.len()];
+    assert_eq!(client.recv(a, &mut received), Ok(payload.len()));
+    assert_eq!(received, payload);
+    client.close(a).unwrap();
+    step(&mut client, &mut server, &mut now);
+    let released = client.backend().transport_usage();
+    assert_eq!(released.time_wait, pending.time_wait);
+    assert_eq!(released.ports, pending.ports);
+    assert_eq!(released.buffers, 0);
+}
+
+#[test]
 fn closed_and_aborted_batches_release_transport_state() {
     const BATCH: usize = 8;
     const BEYOND_2MSL: i64 = 70_000;
@@ -513,6 +545,10 @@ fn closed_and_aborted_batches_release_transport_state() {
         if mode == "graceful" {
             assert_eq!(closed[0].time_wait.0, BATCH);
             assert_eq!(closed[0].ports, active[0].ports);
+            assert_eq!(
+                closed[0].buffers, warm[0].buffers,
+                "TIME_WAIT retained application queue storage"
+            );
         }
         now += BEYOND_2MSL;
         step(&mut client, &mut server, &mut now);
