@@ -8,7 +8,11 @@ mode = 0o755
 generated = true
 
 [[initfs.files]]
-src = "etc/services.d/netd.toml"
+src = "etc/services.d/initfsd.toml"
+path = "/etc/services.d/initfsd.toml"
+
+[[initfs.files]]
+src = "profiles/netd-test.d/netd.manifest"
 path = "/etc/services.d/netd.toml"
 
 [[initfs.files]]

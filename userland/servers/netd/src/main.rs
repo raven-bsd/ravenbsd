@@ -427,6 +427,10 @@ mod program {
             self.inner.close(file)
         }
 
+        fn handle_close(&self, handle: Handle) -> Result<(), Errno> {
+            self.inner.handle_close(handle)
+        }
+
         fn dup(&self, file: Handle, rights: u32) -> Result<Handle, Errno> {
             self.inner.dup(file, rights)
         }
@@ -606,7 +610,9 @@ mod program {
                     .encode(&mut data)
                     .map_err(|_| HandlerError::Errno(Errno::E2BIG))?;
                 let mut reply = CallReply::with_data(&data)?;
-                reply.attach(event, 0)?;
+                // This single-threaded handler owns the source until
+                // eviction or last close, including across this SEND.
+                reply.attach_retained(event, 0)?;
                 return Ok(reply);
             }
             if let Ok(SocketRequest::Call(Call::Accept)) = SocketRequest::decode(request) {

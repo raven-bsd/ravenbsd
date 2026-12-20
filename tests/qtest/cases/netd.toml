@@ -6,8 +6,8 @@ arch = "x86_64"
 profile = "netd-test"
 timeout_secs = 240
 pre = ["sh tests/fixtures/b12-netd/build.sh"]
-boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
@@ -42,6 +42,9 @@ regex = '^netd: options ok$'
 
 [[expect]]
 regex = '^netd: tcp echo ok$'
+
+[[expect]]
+regex = '^netd: udp arrival signalled$'
 
 [[expect]]
 regex = '^netd: udp echo ok$'

@@ -79,6 +79,8 @@ pub struct CallReply {
     pub attachments: [Attachment; MAX_ATTACHMENTS],
     /// Number of populated attachments.
     pub attach_count: u32,
+    // Local lifetime only; never serialized in the attachment array.
+    retained: [bool; MAX_ATTACHMENTS],
 }
 
 impl CallReply {
@@ -93,6 +95,7 @@ impl CallReply {
                 rights_mask: 0,
             }; MAX_ATTACHMENTS],
             attach_count: 0,
+            retained: [false; MAX_ATTACHMENTS],
         }
     }
 
@@ -108,7 +111,20 @@ impl CallReply {
     }
 
     /// Append one server-table handle with a rights-reduction mask.
+    /// Dispatch closes the source after the send attempt, even on failure.
     pub fn attach(&mut self, handle: Handle, rights_mask: u32) -> HandlerResult<()> {
+        self.append(handle, rights_mask, false)
+    }
+
+    /// Attach a source owned by the handler, e.g. a subscription which
+    /// the provider continues to signal. The handler must keep it live
+    /// through SEND and close it itself. Use an owned duplicate instead
+    /// if another thread could close it before the reply is delivered.
+    pub fn attach_retained(&mut self, handle: Handle, rights_mask: u32) -> HandlerResult<()> {
+        self.append(handle, rights_mask, true)
+    }
+
+    fn append(&mut self, handle: Handle, rights_mask: u32, retained: bool) -> HandlerResult<()> {
         let index = usize::try_from(self.attach_count).map_err(|_| Errno::E2BIG)?;
         if index >= MAX_ATTACHMENTS {
             return Err(Errno::E2BIG.into());
@@ -117,6 +133,7 @@ impl CallReply {
             handle: handle.0,
             rights_mask,
         };
+        self.retained[index] = retained;
         self.attach_count = u32::try_from(index + 1).map_err(|_| Errno::E2BIG)?;
         Ok(())
     }
@@ -1028,8 +1045,11 @@ impl<K: Kernel> ServerShared<K> {
             self.send_response(request_handle, request, Reply::ok().len(reply.written))
         } else {
             let result = self.send_attached_call(request_handle, request, reply);
-            for attachment in reply.attachments.iter().take(count) {
-                let _ = self.kernel.handle_close(Handle(attachment.handle));
+            for (attachment, retained) in reply.attachments.iter().zip(&reply.retained).take(count)
+            {
+                if !retained {
+                    let _ = self.kernel.handle_close(Handle(attachment.handle));
+                }
             }
             result
         }

@@ -49,7 +49,8 @@ impl Handler for AttachHandler {
         match request {
             b"attach" => {
                 let mut reply = CallReply::with_data(b"ok")?;
-                reply.attach(self.first, ATTACH_RIGHTS)?;
+                // The next two-object reply transfers ownership.
+                reply.attach_retained(self.first, ATTACH_RIGHTS)?;
                 Ok(reply)
             }
             b"attach-two" => {

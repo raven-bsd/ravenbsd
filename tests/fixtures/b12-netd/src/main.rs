@@ -897,6 +897,11 @@ mod program {
         )?;
         let (server_event, server_queue) = event_for(client, server)?;
         let (peer_event, peer_queue) = event_for(client, peer)?;
+        // Consume any initial writable notification. The next arrival must
+        // reach a subscription after dispatch has finished the Event CALL.
+        server_queue
+            .wait(&mut [EvqEvent::default()], 1_000_000)
+            .map_err(|error| format!("udp initial event: {error:?}"))?;
 
         let request = SocketRequest::Write {
             data: b"udp",
@@ -912,6 +917,8 @@ mod program {
             return Err("udp write response differs".to_string());
         }
 
+        wait_event(&server_queue)?;
+        raven_rt::println!("netd: udp arrival signalled");
         let (data, from) = read_typed_event(client, server, &server_queue, 32)?;
         if data != b"udp" || from != Some(UDP_CLIENT) {
             return Err("udp receive bytes/source differ".to_string());

@@ -1474,6 +1474,40 @@ fn cancelled_fsnode_attachment_is_consumed() {
 }
 
 #[test]
+fn handler_owned_subscription_survives_send_and_cancellation() {
+    struct Subscription;
+    impl Handler for Subscription {
+        fn call_attach(&mut self, _: u64, _: &[u8], _: &mut [u8]) -> HandlerResult<CallReply> {
+            let mut reply = CallReply::with_data(b"ok")?;
+            reply.attach(Handle(0x51), 0)?;
+            reply.attach_retained(Handle(0x52), 0)?;
+            reply.attach(Handle(0x53), 0)?;
+            Ok(reply)
+        }
+    }
+    for failed in [false, true] {
+        let kernel = FakeKernel::new();
+        kernel.set_send_failure(failed);
+        let mut server = Server::register_with(kernel.clone(), "notify").unwrap();
+        let mut response = [0u8; 128];
+        let mut packet = request(Opcode::Call);
+        packet.buffer_addr = b"event".as_ptr() as u64;
+        packet.buffer_len = 5;
+        packet.response_addr = response.as_mut_ptr() as u64;
+        packet.response_len = response.len() as u64;
+        let result = server.dispatch(
+            Packet {
+                handle: Handle(9),
+                packet,
+            },
+            &mut Subscription,
+        );
+        assert_eq!(result.is_err(), failed);
+        assert_eq!(kernel.closed(), vec![Handle(0x51), Handle(0x53)]);
+    }
+}
+
+#[test]
 fn cancelled_call_attachments_are_consumed() {
     struct AttachCallHandler;
 
