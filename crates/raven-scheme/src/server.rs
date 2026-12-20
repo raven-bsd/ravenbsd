@@ -528,14 +528,14 @@ pub struct Dispatcher<K: Kernel = RtKernel> {
     shared: Arc<ServerShared<K>>,
 }
 
-/// Same-thread diagnostic request binding. Does not borrow or retain a server.
-pub struct RequestTraceScope<K: Kernel> {
-    kernel: K,
+/// Same-thread diagnostic request binding, scoped to a single dispatch.
+pub struct RequestTraceScope<'a, K: Kernel> {
+    kernel: &'a K,
     cookie: u64,
     not_send: core::marker::PhantomData<alloc::rc::Rc<()>>,
 }
 
-impl<K: Kernel> Drop for RequestTraceScope<K> {
+impl<K: Kernel> Drop for RequestTraceScope<'_, K> {
     fn drop(&mut self) {
         if self.cookie != 0 {
             let _ = self.kernel.trace_unbind(self.cookie);
@@ -624,7 +624,7 @@ impl<K: Kernel> Server<K> {
 
     /// Dispatch one request and send its response.
     pub fn dispatch(&mut self, packet: Packet, handler: &mut dyn Handler) -> Result<(), Errno> {
-        self.dispatcher().dispatch(packet, handler)
+        self.shared.dispatch(packet, handler)
     }
 }
 
@@ -636,58 +636,9 @@ impl<K: Kernel> Dispatcher<K> {
         }
     }
 
-    /// Bind the current handler thread to the request's captured diagnostic context.
-    /// Diagnostic failure never changes the application's result.
-    fn request_trace_scope(&self, packet: &Packet) -> RequestTraceScope<K> {
-        let cookie = if packet.packet.trace_id != 0 {
-            self.shared.kernel.trace_bind(packet.handle).unwrap_or(0)
-        } else {
-            0
-        };
-        RequestTraceScope {
-            kernel: self.shared.kernel.clone(),
-            cookie,
-            not_send: core::marker::PhantomData,
-        }
-    }
-
     /// Dispatch one request from any worker thread and send its response.
     pub fn dispatch(&self, packet: Packet, handler: &mut dyn Handler) -> Result<(), Errno> {
-        let _scope = self.request_trace_scope(&packet);
-        let token = self.shared.next_token.fetch_add(1, Ordering::Relaxed);
-        let ctx = Ctx {
-            request: packet.handle,
-            token,
-            buffer_len: packet.packet.buffer_len,
-            response_len: packet.packet.response_len,
-            credentials: Credentials::new(
-                packet.packet.uid,
-                packet.packet.euid,
-                packet.packet.gid,
-                packet.packet.egid,
-                packet.packet.groups,
-                packet.packet.group_count,
-                packet.packet.umask,
-            ),
-            root_len: packet.packet.root_len,
-            base_proxy: packet.packet.offset,
-            root_proxy: packet.packet.root_proxy,
-            trace_id: packet.packet.trace_id,
-        };
-        match self.shared.handle(packet.packet, handler, &ctx) {
-            Ok(()) => Ok(()),
-            Err(HandlerError::Defer(token)) => {
-                self.shared.deferred.lock().push(Deferred {
-                    token,
-                    request: packet.handle,
-                    packet: packet.packet,
-                });
-                Ok(())
-            }
-            Err(HandlerError::Errno(error)) => {
-                self.shared.send_error(packet.handle, packet.packet, error)
-            }
-        }
+        self.shared.dispatch(packet, handler)
     }
 
     /// Refuse one request with `error` without invoking a handler.
@@ -707,6 +658,57 @@ impl<K: Kernel> Dispatcher<K> {
 }
 
 impl<K: Kernel> ServerShared<K> {
+    /// Bind the current handler thread to the request's captured diagnostic context.
+    /// Diagnostic failure never changes the application's result.
+    fn request_trace_scope(&self, packet: &Packet) -> RequestTraceScope<'_, K> {
+        let cookie = if packet.packet.trace_id != 0 {
+            self.kernel.trace_bind(packet.handle).unwrap_or(0)
+        } else {
+            0
+        };
+        RequestTraceScope {
+            kernel: &self.kernel,
+            cookie,
+            not_send: core::marker::PhantomData,
+        }
+    }
+
+    fn dispatch(&self, packet: Packet, handler: &mut dyn Handler) -> Result<(), Errno> {
+        let _scope = self.request_trace_scope(&packet);
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        let ctx = Ctx {
+            request: packet.handle,
+            token,
+            buffer_len: packet.packet.buffer_len,
+            response_len: packet.packet.response_len,
+            credentials: Credentials::new(
+                packet.packet.uid,
+                packet.packet.euid,
+                packet.packet.gid,
+                packet.packet.egid,
+                packet.packet.groups,
+                packet.packet.group_count,
+                packet.packet.umask,
+            ),
+            root_len: packet.packet.root_len,
+            base_proxy: packet.packet.offset,
+            root_proxy: packet.packet.root_proxy,
+            trace_id: packet.packet.trace_id,
+        };
+        match self.handle(packet.packet, handler, &ctx) {
+            Ok(()) => Ok(()),
+            Err(HandlerError::Defer(token)) => {
+                self.deferred.lock().push(Deferred {
+                    token,
+                    request: packet.handle,
+                    packet: packet.packet,
+                });
+                Ok(())
+            }
+            Err(HandlerError::Errno(error)) => self.send_error(packet.handle, packet.packet, error),
+        }
+    }
+
     fn handle(
         &self,
         request: SchemePacket,

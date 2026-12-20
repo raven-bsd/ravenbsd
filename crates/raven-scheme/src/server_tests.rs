@@ -59,6 +59,9 @@ fn selected_request_scope_cleans_up_success_error_defer_and_failed_send() {
     }
     impl Handler for TraceHandler {
         fn close_with(&mut self, _: u64, ctx: &Ctx) -> HandlerResult<()> {
+            // Test, handler and kernel each own one reference. The dispatch
+            // scope is synchronous, even when the handler defers its reply.
+            assert_eq!(Arc::strong_count(&self.events), 3);
             self.events.lock().push(4);
             match self.outcome {
                 1 => Err(Errno::EINVAL.into()),
