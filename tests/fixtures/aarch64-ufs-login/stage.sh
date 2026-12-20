@@ -13,7 +13,10 @@ disk=$root/build/qtest/aarch64-ufs-login-root.img
 mkdir -p "$root/build/qtest"
 
 echo "aarch64-ufs-login-stage: image $arch"
-cargo xtask image --arch "$arch" --profile 0.1.0-ufs --output "$esp"
+# This case supplies its own ESP, so the harness cannot install boot_cmdline.
+# Keep kernel diagnostics on the serial console through the final poweroff.
+cargo xtask image --arch "$arch" --profile 0.1.0-ufs \
+    --cmdline 'console=ttyAMA0 loglevel=info log_destination=console' --output "$esp"
 
 source_disk=$root/build/$arch/0.1.0-ufs-root.img
 if [ ! -f "$source_disk" ]; then

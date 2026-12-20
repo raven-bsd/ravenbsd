@@ -11,7 +11,7 @@ profile = "0.1.0-ufs"
 timeout_secs = 420
 pre = ["sh tests/fixtures/aarch64-ufs-login/stage.sh"]
 image = "build/qtest/aarch64-ufs-login-esp.img"
-boot_cmdline = "console=ttyAMA0 loglevel=info"
+boot_cmdline = "console=ttyAMA0 loglevel=info log_destination=console"
 # The 0.1.0-ufs aarch64 board is QEMU `virt` on the Pi 4 class cortex-a72 CPU, which has no
 # RNDR. The kernel `qemu_rng` driver is the qualified entropy source for this board
 # (`kernel/src/arch/aarch64/qemu_rng.rs`), and it speaks the modern virtio-mmio transport, so
@@ -31,7 +31,7 @@ qemu_extra = [
 expect_exit = "any"
 
 [[expect]]
-regex = '^loader: RavenBSD loader 0\.1 \(aarch64\)$'
+regex = '^(?:loader: |\d+\.\d+\s+loader\s+)RavenBSD loader 0\.1 \(aarch64\)$'
 
 [[expect]]
 regex = '^entropy: source=virtio$'
@@ -40,7 +40,7 @@ regex = '^entropy: source=virtio$'
 regex = '^RavenBSD kernel 0\.1 \(aarch64\)'
 
 [[expect]]
-regex = '^svcd: root pivoted to UFS at /$'
+regex = '^(?:svcd: |\d+\.\d+\s+svcd\s+)root pivoted to UFS at /$'
 
 [[expect]]
 regex = '^aarch64-ufs-login-ok$'
