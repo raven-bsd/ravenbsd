@@ -176,6 +176,12 @@ pub(crate) struct TcpConnection {
 }
 
 impl TcpConnection {
+    fn arm_keepalive(&mut self, now: Instant) {
+        self.keepalive_left = self.keepalive_probes;
+        self.keepalive_deadline =
+            Some(now.saturating_add(crate::Duration::from_millis(self.keepalive_interval_ms)));
+    }
+
     /// The highest sequence number sent so far, even after `snd_nxt` was rewound to resend.
     pub(crate) fn highest_sent(&self) -> u32 {
         match self.snd_max {
@@ -931,11 +937,7 @@ impl<D: Device> Stack<D> {
         connection.keepalive_interval_ms = interval.as_millis();
         connection.keepalive_probe_interval_ms = interval.as_millis().min(75_000);
         connection.keepalive_probes = probes;
-        connection.keepalive_left = probes;
-        connection.keepalive_deadline =
-            Some(Instant::from_millis(self.now.as_millis().saturating_add(
-                i64::try_from(interval.as_millis()).unwrap_or(i64::MAX),
-            )));
+        connection.arm_keepalive(self.now);
         Ok(())
     }
 
@@ -1927,15 +1929,28 @@ impl<D: Device> Stack<D> {
                             break 'transition;
                         }
                         if segment.ack_flag() {
+                            let probe = segment.payload.is_empty()
+                                && !segment.fin()
+                                && segment.seq == connection.rcv_nxt.wrapping_sub(1);
+                            // NetBSD tcp_input: measure idle time since peer activity.
+                            // A response may be a pure ACK that advances neither sequence.
+                            if connection.keepalive_deadline.is_some()
+                                && (probe
+                                    || segment.seq == connection.rcv_nxt
+                                    || segment.seq.wrapping_sub(connection.rcv_nxt)
+                                        < u32::from(connection.rcv_wnd))
+                            {
+                                connection.arm_keepalive(now);
+                            }
+                            if probe {
+                                // Answer even if we did not request SO_KEEPALIVE. This
+                                // old sequence is not a window update or duplicate ACK.
+                                self.counters.keepalive_probes_rcvd =
+                                    self.counters.keepalive_probes_rcvd.wrapping_add(1);
+                                send_ack = true;
+                                break 'transition;
+                            }
                             update_snd_wnd(connection, segment.seq, segment.ack, segment.window);
-                        }
-                        if segment.payload.is_empty()
-                            && segment.ack_flag()
-                            && segment.seq == connection.rcv_nxt.wrapping_sub(1)
-                            && connection.keepalive_deadline.is_some()
-                        {
-                            self.counters.keepalive_probes_rcvd =
-                                self.counters.keepalive_probes_rcvd.wrapping_add(1);
                         }
                         if connection.ecn_enabled
                             && connection.ecn_negotiated
@@ -2758,6 +2773,10 @@ impl<D: Device> Stack<D> {
     }
 
     pub(crate) fn send_ack_for(&mut self, socket: SocketId) -> Result<(), Errno> {
+        self.send_ack_segment(socket, false)
+    }
+
+    fn send_ack_segment(&mut self, socket: SocketId, keepalive: bool) -> Result<(), Errno> {
         let (options, window, previous_window, mss, ece) = {
             let record = self.sockets.record(socket)?;
             let Kind::Tcp(connection) = &record.kind else {
@@ -2805,7 +2824,7 @@ impl<D: Device> Stack<D> {
         if grew {
             self.counters.window_updates = self.counters.window_updates.wrapping_add(1);
         }
-        let (local, remote, snd_nxt, rcv_nxt, port) = {
+        let (local, remote, seq, rcv_nxt, port) = {
             let record = self.sockets.record(socket)?;
             let Kind::Tcp(connection) = &record.kind else {
                 return Err(Errno::ENOTSOCK);
@@ -2814,7 +2833,12 @@ impl<D: Device> Stack<D> {
             (
                 connection.local,
                 remote,
-                connection.snd_nxt,
+                // NetBSD tcp_timer_keep: an ordinary in-window ACK elicits no reply.
+                if keepalive {
+                    connection.snd_una.wrapping_sub(1)
+                } else {
+                    connection.snd_nxt
+                },
                 connection.rcv_nxt,
                 connection.local_port,
             )
@@ -2835,7 +2859,7 @@ impl<D: Device> Stack<D> {
             port,
             remote.1,
             flags,
-            snd_nxt,
+            seq,
             rcv_nxt,
             window,
             &[],
@@ -3575,7 +3599,7 @@ impl<D: Device> Stack<D> {
             }
             if keepalive_probe {
                 self.counters.keepalive_fires = self.counters.keepalive_fires.wrapping_add(1);
-                let _ = self.send_ack_for(socket);
+                let _ = self.send_ack_segment(socket, true);
             }
             if let Some((payload, local, remote, local_port, seq, ack, window, flags)) = retransmit
             {

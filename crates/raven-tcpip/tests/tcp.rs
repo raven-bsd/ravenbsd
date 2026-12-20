@@ -594,6 +594,92 @@ fn abort_sends_a_reset_and_frees_the_socket() {
 }
 
 #[test]
+fn keepalive_active_peer_survives_default_timeout() {
+    let (_link, mut a, mut b) = pair();
+    let socket = handshake(&mut a, &mut b);
+    a.set_keepalive(socket, true).expect("SO_KEEPALIVE");
+    let seq = a.test_tcp_rcv_nxt(socket).expect("rcv_nxt");
+    let (_, _, ack) = a.test_tcp_window(socket).expect("snd_nxt");
+    let reply = tcp_frame(B, A, 80, 40_000, seq, ack, TcpFlags::ACK);
+    // Cover the default 2 h idle period plus all nine 75 s probe intervals.
+    for tick in 1..=106 {
+        let now = Instant::from_millis(150 + tick * 75_000);
+        a.test_inject_frame(&reply, now);
+        a.poll(now);
+    }
+    assert_eq!(a.tcp_state(socket), Ok(TcpState::Established));
+    assert_eq!(a.counters().keepalive_fires, 0);
+}
+
+#[test]
+fn keepalive_payload_postpones_first_probe_on_accepted_socket() {
+    let (_link, mut a, mut b) = pair();
+    let socket = handshake(&mut a, &mut b);
+    let accepted = b.tcp_accept(raven_tcpip::SocketId(1)).unwrap().unwrap();
+    b.tcp_set_keepalive(accepted, Duration::from_millis(100), 1)
+        .expect("keepalive");
+    drive(&mut a, &mut b, &[190]);
+    assert_eq!(a.send(socket, b"echo"), Ok(4));
+    drive(&mut a, &mut b, &[195, 220, 250]);
+    assert_eq!(b.counters().keepalive_fires, 0);
+    b.poll(Instant::from_millis(351));
+    assert_eq!(b.counters().keepalive_fires, 1);
+}
+
+#[test]
+fn keepalive_idle_peer_answers_each_probe_without_enabling_its_own_timer() {
+    let (link, mut a, mut b) = pair();
+    let socket = handshake(&mut a, &mut b);
+    a.tcp_set_keepalive(socket, Duration::from_millis(200), 1)
+        .expect("keepalive");
+    let (_, una, _) = a.test_tcp_window(socket).expect("window");
+    let next = a.test_tcp_rcv_nxt(socket).expect("rcv_nxt");
+    // The simulated link takes 50 ms each way.
+    for time in [350, 650, 950] {
+        let start = link.trace().entries().len();
+        drive(&mut a, &mut b, &[time, time + 50, time + 100]);
+        let packets = trace_link_tcp(&link, start);
+        assert!(!packets.is_empty(), "expected a keepalive probe at {time}");
+        assert_eq!(packets[0], (TcpFlags::ACK, una.wrapping_sub(1), next));
+        assert_eq!(packets.len(), 2, "one probe and one response");
+        assert_eq!(packets[1], (TcpFlags::ACK, next, una));
+        assert_eq!(a.tcp_state(socket), Ok(TcpState::Established));
+    }
+    assert_eq!(b.counters().keepalive_probes_rcvd, 3);
+    assert_eq!(b.counters().keepalive_fires, 0);
+}
+
+#[test]
+fn keepalive_deadline_does_not_drive_fin_wait_polling() {
+    let (_link, mut a, mut b) = pair();
+    let socket = handshake(&mut a, &mut b);
+    a.tcp_set_keepalive(socket, Duration::from_millis(10), 1)
+        .expect("keepalive");
+    a.shutdown_write(socket).expect("shutdown");
+    drive(&mut a, &mut b, &[200, 250, 300, 350]);
+    assert_eq!(a.tcp_state(socket), Ok(TcpState::FinWait2));
+    assert_ne!(
+        a.next_poll_delay(Instant::from_millis(350)),
+        Some(Duration::ZERO)
+    );
+}
+
+#[test]
+fn keepalive_ignores_out_of_window_ack() {
+    let (_link, mut a, mut b) = pair();
+    let socket = handshake(&mut a, &mut b);
+    a.tcp_set_keepalive(socket, Duration::from_millis(100), 1)
+        .expect("keepalive");
+    let seq = a.test_tcp_rcv_nxt(socket).expect("rcv_nxt");
+    let (_, _, ack) = a.test_tcp_window(socket).expect("snd_nxt");
+    let stale = tcp_frame(B, A, 80, 40_000, seq.wrapping_sub(2), ack, TcpFlags::ACK);
+    a.test_inject_frame(&stale, Instant::from_millis(220));
+    a.poll(Instant::from_millis(220));
+    a.poll(Instant::from_millis(250));
+    assert_eq!(a.counters().keepalive_fires, 1);
+}
+
+#[test]
 fn keepalive_probes_then_times_out() {
     let (_link, mut a, mut b) = pair();
     let socket = handshake(&mut a, &mut b);

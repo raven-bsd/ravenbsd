@@ -1021,7 +1021,9 @@ impl<D: Device> Stack<D> {
                 connection.zero_window_deadline,
                 connection.time_wait_deadline,
                 connection.fin_wait2_deadline,
-                connection.keepalive_deadline,
+                connection
+                    .keepalive_deadline
+                    .filter(|_| connection.state == TcpState::Established),
                 connection.connect_deadline,
                 connection
                     .tlp

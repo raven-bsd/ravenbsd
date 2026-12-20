@@ -99,7 +99,11 @@ fn keepalive_probes_sets_the_timeout_probe_count() {
     let (socket, _peer) = handshake(&mut a, &mut b);
     a.tcp_set_keepalive(socket, Duration::ZERO, 0)
         .expect("keepalive");
-    pump_ms(&mut a, &mut b, 210, 2500);
+    // Leave the peer unpolled so the single probe really goes unanswered.
+    a.poll(Instant::from_millis(1200));
+    assert_eq!(a.tcp_state(socket), Ok(TcpState::Established));
+    assert_eq!(a.counters().keepalive_fires, 1);
+    a.poll(Instant::from_millis(2200));
     assert_eq!(a.tcp_state(socket), Ok(TcpState::Closed));
     assert_eq!(a.tcp_error(socket), Ok(Some(Errno::ETIMEDOUT)));
     assert_eq!(a.counters().keepalive_fires, 1);
