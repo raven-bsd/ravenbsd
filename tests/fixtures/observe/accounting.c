@@ -194,8 +194,76 @@ static int cpu_intervals_partition_wall_time(int mode)
 	return error;
 }
 
+/* A separate initfs case keeps this longer phase control out of the
+ * interactive utilities test. Workers share an absolute start and end.
+ * Avoid serial output and allocations while collecting a window. */
+static int runnable_phase_sweep(void)
+{
+	const long periods[] = {1000, 10000, 50000, 100000, 250000, 500000};
+	const int counts[] = {0, 1, 4, 9, 6, 6, 6};
+	const char *names[] = {"sleep", "one", "four", "backlog", "periodic", "shift", "jitter"};
+	for (int phase = 0; phase < 7; ++phase) {
+		pid_t children[9];
+		long start = now_us() + 500000;
+		long end = start + 5100000;
+		for (int i = 0; i < counts[phase]; ++i) {
+			pid_t pid = fork();
+			if (pid < 0)
+				return 27;
+			if (pid) {
+				children[i] = pid;
+				continue;
+			}
+			if (now_us() >= start)
+				_exit(28);
+			long period = phase < 4 ? 0 : periods[i];
+			long next = start + (phase == 5 ? period / 2 : 0);
+			unsigned seed = 0x52415645u + i;
+			while (next < end) {
+				long delay = next - now_us();
+				if (delay > 0 && raven_syscall1(RAVEN_SYSCALL_NANOSLEEP, delay * 1000))
+					_exit(29);
+				if (!period) {
+					busy(end - now_us());
+					break;
+				}
+				busy(100);
+				long now = now_us();
+				do {
+					seed = 1664525u * seed + 1013904223u;
+					long jitter = phase == 6 ? ((long)(seed % 201) - 100) * period / 1000 : 0;
+					next += period + jitter;
+				} while (next <= now);
+			}
+			_exit(0);
+		}
+		long remaining = end - now_us();
+		if (remaining <= 0 || raven_syscall1(RAVEN_SYSCALL_NANOSLEEP, remaining * 1000))
+			return 30;
+		for (int i = 0; i < counts[phase]; ++i) {
+			int status;
+			if (waitpid(children[i], &status, 0) != children[i] ||
+			    !WIFEXITED(status) || WEXITSTATUS(status))
+				return 31;
+		}
+		unsigned long stats[10];
+		if (raven_syscall6(0x99, 2, 0, (long)stats, 1, 0, 0) != 1)
+			return 32;
+		char line[192];
+		int n = snprintf(line, sizeof(line),
+		    "sweep: %s start=%ld end=%ld workers=%d load100=%lu,%lu,%lu run=%lu\n",
+		    names[phase], start, end, counts[phase], stats[4], stats[5], stats[6], stats[7]);
+		if (n <= 0 || (size_t)n >= sizeof(line))
+			return 33;
+		line_out(line, n);
+	}
+	return 0;
+}
+
 int main(void)
 {
+	if (LOAD_SWEEP)
+		return runnable_phase_sweep();
 	for (int mode = -1; mode <= HANDOFF; ++mode) {
 		int error = cpu_intervals_partition_wall_time(mode);
 		if (error)

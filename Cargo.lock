@@ -4050,6 +4050,9 @@ dependencies = [
 [[package]]
 name = "raven-sched-core"
 version = "0.1.0"
+dependencies = [
+ "raven-abi",
+]
 
 [[package]]
 name = "raven-scheme"

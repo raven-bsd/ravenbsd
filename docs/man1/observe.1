@@ -25,7 +25,10 @@ Used memory includes reclaimable allocations.
 .It Nm vmstat
 Print runnable and live threads, free physical memory in KiB, and the
 percentages of sampled CPU time spent in user, system, and idle states.
-The first row covers time since boot. Subsequent CPU rows cover the sample
+The runnable count includes the observer and any other non-idle
+threads running or queued at the time of the read.
+Short bursts between timer ticks may be missed by the CPU percentages.
+The first CPU row covers time since boot. Subsequent CPU rows cover the sample
 interval. A dash means no valid delta was observed.
 .It Nm iostat
 Print the block service's successful read and write counts and bytes,

@@ -104,6 +104,16 @@ pub struct CpuSched {
 }
 
 impl CpuSched {
+    /// Publish once after a complete queue/current update. A thread moving
+    /// between the FIFO and the CPU remains runnable throughout.
+    fn publish_runnable(&self, cpu: usize) {
+        let running = self.current.as_ref().is_some_and(|thread| !thread.idle);
+        observe::transition(
+            cpu,
+            self.runqueue.len().saturating_add(usize::from(running)),
+        );
+    }
+
     fn new(idle: Arc<Thread>) -> Self {
         Self {
             runqueue: ThreadQueue::new(),
@@ -814,6 +824,7 @@ fn enqueue_on(cpu: usize, thread: Arc<Thread>) -> bool {
     thread
         .last_cpu
         .store(u32::try_from(cpu).unwrap_or(u32::MAX), Ordering::Release);
+    state.publish_runnable(cpu);
     thread.process.thread_started();
     state.need_resched = true;
     drop(slot);
@@ -1058,6 +1069,7 @@ fn schedule_locked(reason: SwitchReason) {
         let next = retire_terminal(next, state, cpu);
         if Arc::ptr_eq(&next, &current) {
             current.set_state(ThreadState::Running);
+            state.publish_runnable(cpu);
             return;
         }
         if !current.idle {
@@ -1082,6 +1094,7 @@ fn schedule_locked(reason: SwitchReason) {
         state.switches = state.switches.saturating_add(1);
         let to = Arc::as_ptr(&next);
         state.current = Some(next);
+        state.publish_runnable(cpu);
         terminal_switch_out(&current, cpu);
         (current, to)
     };
@@ -1166,7 +1179,7 @@ pub fn tick(timer_from_user: Option<bool>) {
             return;
         };
         if let Some(from_user) = timer_from_user {
-            observe::tick(cpu, now, from_user, current.idle, || state.runqueue.len());
+            observe::tick(cpu, now, from_user, current.idle);
         }
         let remaining = current.slice_ticks.load(Ordering::Relaxed);
         if remaining > 1 {
@@ -1805,6 +1818,7 @@ pub fn wake(thread: Arc<Thread>, token: Option<u64>, status: isize) -> bool {
                 return false;
             }
             thread.set_state(ThreadState::Ready);
+            state.publish_runnable(cpu);
             crate::syscall::dtrace::context::ready(&thread, status);
             thread.pending_wake.store(false, Ordering::SeqCst);
             thread
@@ -1905,6 +1919,7 @@ fn try_steal(cpu: usize) -> bool {
             match slot.as_mut() {
                 Some(state) => match state.runqueue.pop_front() {
                     Some(thread) if !thread.user && !thread.pinned.load(Ordering::Relaxed) => {
+                        state.publish_runnable(victim);
                         Some(thread)
                     }
                     Some(thread) => {
@@ -1931,6 +1946,7 @@ fn try_steal(cpu: usize) -> bool {
                             .push_back(thread.effective_priority(), Arc::clone(&thread))
                             .is_ok()
                         {
+                            state.publish_runnable(cpu);
                             state.need_resched = true;
                             true
                         } else {
@@ -1948,6 +1964,7 @@ fn try_steal(cpu: usize) -> bool {
                     let _ = state
                         .runqueue
                         .push_back(thread.effective_priority(), Arc::clone(&thread));
+                    state.publish_runnable(victim);
                 }
                 return false;
             }
@@ -2024,6 +2041,7 @@ pub fn exit_thread(code: i32) -> ! {
         state.switches = state.switches.saturating_add(1);
         let to = Arc::as_ptr(&next);
         state.current = Some(next);
+        state.publish_runnable(cpu);
         // A thread that ran on this CPU after the previous handoff has already switched away,
         // so a still-pending handoff is safe to publish. Then park this dying thread's reference
         // for the incoming context.

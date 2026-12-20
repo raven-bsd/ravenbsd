@@ -10,7 +10,8 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
-[dependencies]
+[dev-dependencies]
+raven-abi = { path = "../raven-abi" }
 
 [lints]
 workspace = true

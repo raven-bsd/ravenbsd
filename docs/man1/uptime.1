@@ -13,6 +13,11 @@
 .Nm
 prints the local time, time since boot, and the 1-, 5-, and 15-minute
 averages of runnable threads.
+Every five seconds the kernel updates these averages using the time
+threads spent running or waiting in a run queue during that interval.
+Idle threads and sleeping threads contribute nothing.
+For example, one thread running for half the interval contributes 0.5
+to that update.
 It reads the kernel counters exported through
 .Pa /proc/uptime
 and
