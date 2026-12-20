@@ -15,7 +15,7 @@ workspace = true
 
 [features]
 # Builds the in-memory PairDevice used by integration tests and host harnesses.
-testutil = []
+testutil = ["raven-tcpip/testutil"]
 
 [[test]]
 name = "core"

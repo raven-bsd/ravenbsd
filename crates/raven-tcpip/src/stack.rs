@@ -387,6 +387,17 @@ impl<D: Device> Stack<D> {
     ///
     /// The protocol pipeline is empty in this skeleton: received frames are counted and dropped.
     pub fn poll(&mut self, now: Instant) -> PollResult {
+        self.poll_inner(now, false)
+    }
+
+    /// Poll for a caller that discards events for released handles. Free TCP
+    /// records once both the application and the protocol have finished with
+    /// them. Plain `poll` keeps the final state available for inspection.
+    pub fn poll_and_reap(&mut self, now: Instant) -> PollResult {
+        self.poll_inner(now, true)
+    }
+
+    fn poll_inner(&mut self, now: Instant, reap: bool) -> PollResult {
         self.now = now;
         let mut result = PollResult::default();
 
@@ -448,7 +459,7 @@ impl<D: Device> Stack<D> {
         self.process_ip_timers(now);
         self.observe_hash_chains();
 
-        self.refresh_events();
+        self.refresh_events(reap);
         result.tx_frames = self.pending_tx_frames;
         self.pending_tx_frames = 0;
         result.dropped = self.drops;
@@ -535,10 +546,15 @@ impl<D: Device> Stack<D> {
             .wrapping_add(u64::try_from(fresh).unwrap_or(0));
     }
 
-    fn refresh_events(&mut self) {
+    fn refresh_events(&mut self, reap: bool) {
         let mut events: Vec<Event> = Vec::new();
+        let mut dead = Vec::new();
         for (raw_id, record) in &mut self.sockets.records {
             let id = SocketId(*raw_id);
+            if reap && record.app_closed && record.closed && matches!(record.kind, Kind::Tcp(_)) {
+                dead.push(id);
+                continue;
+            }
             let levels = crate::readiness::socket_levels(record);
             let readable = levels.readable;
             let writable = levels.writable;
@@ -573,6 +589,15 @@ impl<D: Device> Stack<D> {
                     });
                 }
                 *reported = pending.len();
+            }
+        }
+        for id in dead {
+            self.sockets.unindex(id);
+            if let Some(record) = self.sockets.records.remove(&id.0)
+                && let Kind::Tcp(connection) = record.kind
+                && !connection.passive
+            {
+                self.ports.release(connection.local_port);
             }
         }
         self.events.extend(events);

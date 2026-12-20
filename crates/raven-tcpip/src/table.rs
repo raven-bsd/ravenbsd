@@ -200,6 +200,11 @@ pub struct PortAllocator {
 }
 
 impl PortAllocator {
+    #[cfg(any(test, feature = "testutil"))]
+    pub(crate) fn reserved_count(&self) -> usize {
+        self.used.len()
+    }
+
     /// Create an allocator for an inclusive range.
     #[must_use]
     pub fn new(start: u16, end: u16, seed: u64) -> Self {

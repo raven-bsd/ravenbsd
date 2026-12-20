@@ -164,7 +164,58 @@ impl Device for NullDevice {
     }
 }
 
+/// Native storage retained at a test barrier, including released handles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransportUsage {
+    /// All socket records, including listeners and closed records.
+    pub records: usize,
+    /// Application-owned records.
+    pub open: usize,
+    /// Allocated send and receive queue capacity, in bytes.
+    pub buffers: usize,
+    /// Out-of-order TCP payload bytes.
+    pub reassembly: usize,
+    /// Populated per-connection timer slots.
+    pub deadlines: usize,
+    /// Total and detached TIME_WAIT entries.
+    pub time_wait: (usize, usize),
+    /// Ephemeral port reservations still held by the allocator.
+    pub ports: usize,
+}
+
 impl<D: Device> Stack<D> {
+    /// Take a read-only snapshot, without triggering allocation or reclamation.
+    #[must_use]
+    pub fn transport_usage(&self) -> TransportUsage {
+        let mut usage = TransportUsage {
+            records: self.test_socket_count(),
+            time_wait: self.test_time_wait_entries(),
+            ports: self.ports.reserved_count(),
+            ..TransportUsage::default()
+        };
+        for record in self.sockets.records.values() {
+            usage.open += usize::from(!record.app_closed);
+            usage.buffers += record.rx.capacity() + record.tx.capacity();
+            if let Kind::Tcp(tcp) = &record.kind {
+                usage.reassembly += tcp.ooo.iter().map(|(_, data)| data.len()).sum::<usize>();
+                usage.deadlines += [
+                    tcp.connect_deadline,
+                    tcp.time_wait_deadline,
+                    tcp.fin_wait2_deadline,
+                    tcp.keepalive_deadline,
+                    tcp.ack_deadline,
+                    tcp.zero_window_deadline,
+                    tcp.rto_deadline,
+                    tcp.tlp_probe_at,
+                ]
+                .into_iter()
+                .flatten()
+                .count();
+            }
+        }
+        usage
+    }
+
     /// Enable or disable the raw receive trace used by determinism tests.
     pub fn test_set_trace(&mut self, enabled: bool) {
         self.trace_enabled = enabled;

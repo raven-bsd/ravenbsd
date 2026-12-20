@@ -34,6 +34,13 @@ pub struct RavenTcpipBackend<D: Device> {
 }
 
 impl<D: Device> RavenTcpipBackend<D> {
+    /// Inspect native transport storage without reclaiming any records.
+    #[cfg(feature = "testutil")]
+    #[must_use]
+    pub fn transport_usage(&self) -> native::testutil::TransportUsage {
+        self.stack.transport_usage()
+    }
+
     /// Create a native backend over `device` with Ethernet address `mac`.
     ///
     /// Time is a millisecond epoch: `now_ms` is converted directly to C15's
@@ -520,7 +527,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn poll(&mut self, now_ms: i64) -> Vec<Event> {
-        let result = self.stack.poll(Instant::from_millis(now_ms));
+        let result = self.stack.poll_and_reap(Instant::from_millis(now_ms));
         self.rx_drops = self
             .rx_drops
             .saturating_add(u64::try_from(result.dropped).unwrap_or(u64::MAX));

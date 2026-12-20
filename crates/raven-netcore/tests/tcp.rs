@@ -6,8 +6,8 @@
 mod common;
 
 use common::{CLIENT_IP, PORT, SERVER_IP, connected_pair, hash, pattern, setup, step, wait_accept};
-use raven_netcore::testutil::PairConfig;
-use raven_netcore::{Errno, Event};
+use raven_netcore::testutil::{PairConfig, PairDevice};
+use raven_netcore::{Errno, Event, NetCore};
 
 #[test]
 fn tcp_echo_one_byte() {
@@ -444,6 +444,100 @@ fn aborted_connections_do_not_exhaust_the_socket_table() {
     assert_eq!(client.send(first, b"x"), Err(Errno::EBADF));
     assert_eq!(client.get_socket_option(first, 4), Err(Errno::EBADF));
     assert_eq!(client.abort(first), Err(Errno::EBADF));
+}
+
+#[test]
+fn closed_and_aborted_batches_release_transport_state() {
+    const BATCH: usize = 8;
+    const BEYOND_2MSL: i64 = 70_000;
+    let mut now = 0;
+    let (mut client, mut server) = setup(PairConfig::reliable(), &mut now);
+    let listener = server.tcp_listen(PORT, 4).unwrap();
+    let snapshot = |label: &str, a: &NetCore<PairDevice>, b: &NetCore<PairDevice>| {
+        let usage = [a.backend().transport_usage(), b.backend().transport_usage()];
+        eprintln!("{label}: {usage:?}");
+        usage
+    };
+    let baseline = snapshot("listener", &client, &server);
+    let held = client.tcp_connect((SERVER_IP, PORT), None).unwrap();
+    let port = client.local_endpoint(held).unwrap().1;
+    let peer = wait_accept(&mut client, &mut server, &mut now, listener);
+    let warm = snapshot("held", &client, &server);
+    assert_eq!(warm[0].ports, baseline[0].ports + 1);
+    assert_eq!(warm[1].open, baseline[1].open + 1);
+
+    for mode in ["local abort", "peer reset", "graceful"] {
+        let mut pairs = Vec::new();
+        for _ in 0..BATCH {
+            let a = client.tcp_connect((SERVER_IP, PORT), None).unwrap();
+            let b = wait_accept(&mut client, &mut server, &mut now, listener);
+            assert_eq!(client.send(a, &[42; 512]), Ok(512));
+            pairs.push((a, b));
+        }
+        for _ in 0..100 {
+            step(&mut client, &mut server, &mut now);
+        }
+        let active = snapshot(mode, &client, &server);
+        for i in 0..2 {
+            assert_eq!(active[i].open, warm[i].open + BATCH);
+            assert!(active[i].buffers >= warm[i].buffers + BATCH * 512);
+        }
+        for &(a, b) in &pairs {
+            assert_eq!(server.recv(b, &mut [0; 512]), Ok(512));
+            match mode {
+                "local abort" => client.abort(a).unwrap(),
+                "peer reset" => server.abort(b).unwrap(),
+                _ => client.close(a).unwrap(),
+            }
+        }
+        for _ in 0..100 {
+            step(&mut client, &mut server, &mut now);
+        }
+        for (a, b) in pairs {
+            let (receiver, id) = if mode == "peer reset" {
+                (&mut client, a)
+            } else {
+                (&mut server, b)
+            };
+            if mode == "graceful" {
+                assert_eq!(receiver.recv(id, &mut [0]), Ok(0));
+            } else {
+                assert_eq!(receiver.recv(id, &mut [0]), Err(Errno::ECONNRESET));
+            }
+            receiver.close(id).unwrap();
+        }
+        for _ in 0..100 {
+            step(&mut client, &mut server, &mut now);
+        }
+        let closed = snapshot("closed", &client, &server);
+        if mode == "graceful" {
+            assert_eq!(closed[0].time_wait.0, BATCH);
+            assert_eq!(closed[0].ports, active[0].ports);
+        }
+        now += BEYOND_2MSL;
+        step(&mut client, &mut server, &mut now);
+        let settled = snapshot("expired", &client, &server);
+        for i in 0..2 {
+            assert_eq!(
+                settled[i].records, warm[i].records,
+                "{mode}: retained socket"
+            );
+            assert_eq!(settled[i], warm[i], "{mode}: retained transport storage");
+        }
+    }
+    assert_eq!(client.send(held, b"x"), Ok(1));
+    // The time jumps may also have expired the ARP entry.
+    for _ in 0..100 {
+        step(&mut client, &mut server, &mut now);
+    }
+    assert_eq!(server.recv(peer, &mut [0]), Ok(1));
+    client.abort(held).unwrap();
+    step(&mut client, &mut server, &mut now);
+    server.close(peer).unwrap();
+    step(&mut client, &mut server, &mut now);
+    assert_eq!(snapshot("released", &client, &server), baseline);
+    client.tcp_connect((SERVER_IP, PORT), Some(port)).unwrap();
+    wait_accept(&mut client, &mut server, &mut now, listener);
 }
 
 #[test]
