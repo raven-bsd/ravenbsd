@@ -4,8 +4,8 @@
 //! A bounded inline list of physical page numbers.
 //!
 //! A short capture owns one or a few frames. Keeping their page numbers in a fixed inline array
-//! avoids the per-buffer `Vec` metadata that a one-byte scheme RPC would otherwise allocate three
-//! times (owned frames, client frames and pins). A capture larger than [`INLINE_PAGES`] spills
+//! avoids allocating vectors for owned frames and pinned client frames on small RPCs.
+//! A capture larger than [`INLINE_PAGES`] spills
 //! once into a heap vector with the exact capacity; the inline array stays the common path.
 //!
 //! This mirrors the FreeBSD/DragonFly small-array ownership shape, not a new allocator: the
@@ -90,6 +90,15 @@ impl PageList {
         match self.spill.as_ref() {
             Some(spill) => spill.as_slice(),
             None => self.inline.get(..self.len).unwrap_or(&[]),
+        }
+    }
+
+    /// Mutable view of the initialized prefix, including any repeated frame
+    /// identities. Allows teardown to reuse this storage as a release list.
+    pub fn as_mut_slice(&mut self) -> &mut [PhysAddr] {
+        match self.spill.as_mut() {
+            Some(spill) => spill.as_mut_slice(),
+            None => self.inline.get_mut(..self.len).unwrap_or(&mut []),
         }
     }
 

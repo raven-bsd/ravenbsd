@@ -12,7 +12,7 @@ profile = "base"
 timeout_secs = 300
 pre = ["sh tests/qtest/fixtures/s928-capture-pin-identity/build.sh"]
 initfs = "build/fixtures/s928-capture-pin-identity/initfs.img"
-boot_cmdline = "console=ttyS0 test-exit=1 s928-pincheck"
+boot_cmdline = "console=ttyS0 test-exit=1 s928-pincheck log_destination=console"
 qemu_extra = ["-smp", "4", "-cpu", "max"]
 expect_exit = "success"
 

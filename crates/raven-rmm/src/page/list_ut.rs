@@ -67,9 +67,27 @@ fn clear_returns_the_list_to_its_inline_shape() {
 }
 
 #[test]
+fn teardown_reuses_initialized_storage_including_aliases() {
+    for pages in [0, 1, INLINE_PAGES, INLINE_PAGES + 1, 256] {
+        let mut list = PageList::with_capacity(pages);
+        for i in 0..pages {
+            list.push(page((i / 2) as u64));
+        }
+        let base = list.as_slice().as_ptr();
+        let frames = list.as_mut_slice();
+        assert_eq!(frames.as_ptr(), base);
+        assert_eq!(frames.len(), pages);
+        frames.reverse();
+        for i in 0..pages {
+            assert_eq!(list.get(i), Some(page(((pages - 1 - i) / 2) as u64)));
+        }
+    }
+}
+
+#[test]
 fn the_inline_metadata_stays_inside_the_s192_envelope() {
     // The archived S192 stack bound is about the process-create frame. The capture page lists
-    // are heap-owned by the request, and three of them must remain a small fixed value.
+    // are heap-owned by the request, and both must remain a small fixed value.
     assert!(core::mem::size_of::<PageList>() <= 128);
-    assert!(core::mem::size_of::<PageList>() * 3 <= 384);
+    assert!(core::mem::size_of::<PageList>() * 2 <= 256);
 }

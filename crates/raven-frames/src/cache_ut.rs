@@ -3,8 +3,8 @@
 
 //! Tests for the per-CPU frame magazine layer.
 
+use super::super::buddy::{Block, BuddyAllocator, BuddyError, NoPager, Pager};
 use super::*;
-use crate::buddy::{Block, BuddyAllocator, BuddyError, NoPager, Pager};
 use std::collections::BTreeSet;
 
 /// 128-frame buddy: orders 0..=7.

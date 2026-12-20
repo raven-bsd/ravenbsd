@@ -432,14 +432,12 @@ pub struct Capture {
     len: u64,
     pages: u64,
     frames: OwnedFrames,
-    /// Client physical frames observed at create; copy-back only touches the same frame.
-    client_frames: PageList,
     /// Client page-table root at create. A new root means exec replaced the address space.
     client_root: u64,
     /// Direction of the transfer; selects the initial copy and the copy-back.
     direction: Direction,
-    /// Client frames held through the request so the allocator cannot recycle one under the
-    /// copy-back (a pinned frame is never handed to a new mapping).
+    /// Original identities for copy-back, each held until retirement, including
+    /// repeated mappings. Empty for input-only and same-process transfers.
     pinned: PageList,
     /// Copy-back is still owed (cleared by completion or cancellation).
     copy_back_pending: bool,
@@ -452,7 +450,7 @@ pub struct Capture {
 /// The archived S192 bound is about the process-create frame; a capture value is heap-owned by
 /// `PendingRequest`, and this assertion keeps the stack temporary in `create` inside the same
 /// envelope instead of letting an inline table grow without limit.
-const _: () = assert!(core::mem::size_of::<Capture>() <= 512);
+const _: () = assert!(core::mem::size_of::<Capture>() <= 320);
 
 /// True when the client still has the page-table root captured at create.
 ///
@@ -569,9 +567,7 @@ impl Capture {
                 page = page.saturating_add(1);
                 continue;
             };
-            let Some(original) = self
-                .client_frames
-                .get(usize::try_from(page).unwrap_or(usize::MAX))
+            let Some(original) = self.pinned.get(usize::try_from(page).unwrap_or(usize::MAX))
             else {
                 page = page.saturating_add(1);
                 continue;
@@ -781,7 +777,7 @@ impl Drop for Capture {
             });
         }
         if !self.pinned.is_empty() {
-            let batch = frame::unpin_frames(self.pinned.as_slice());
+            let batch = frame::unpin_frames(self.pinned.as_mut_slice());
             self.pinned.clear();
             if trace_s928() {
                 crate::kprintln!(
@@ -851,7 +847,6 @@ pub fn create(
             len: 0,
             pages: 0,
             frames: OwnedFrames::empty(),
-            client_frames: PageList::new(),
             client_root: 0,
             // The same-process capture is a direct view of the caller's buffer: both sides see
             // the same bytes, so it is the one capture that is genuinely in-out.
@@ -881,7 +876,6 @@ pub fn create(
     let diagnose = trace_s907();
     let heap_before = if diagnose { heap_in_use() } else { 0 };
     let frames = OwnedFrames::allocate(pages)?;
-    let mut client_frames = PageList::with_capacity(usize::try_from(pages).unwrap_or(0));
     let mut pinned = if direction.copies_back() {
         PageList::with_capacity(usize::try_from(pages).unwrap_or(0))
     } else {
@@ -922,40 +916,19 @@ pub fn create(
             if direction.copies_back() && !flags.is_writable() {
                 return Err(Errno::EFAULT);
             }
-            client_frames.push(frame);
-            page = page.saturating_add(1);
-        }
-        // A copy-back must reach the same frame the client has now. Pin those frames so an
-        // unmap cannot hand the frame to a replacement mapping at the same address.
-        if direction.copies_back() {
-            let Some(batch) = frame::pin_frames(client_frames.as_slice()) else {
-                return Err(Errno::EFAULT);
-            };
-            for physical in client_frames.as_slice() {
-                pinned.push(*physical);
+            if direction.copies_back() {
+                pinned.push(frame);
             }
-            pin_batch = Some(batch);
-        }
-        // Copy the requested input range while the client lock still pins the source mapping.
-        if direction.copies_in() {
-            page = 0;
-            while page < pages {
-                let Some((skip, count)) = copy_window(page, offset, len) else {
-                    page = page.saturating_add(1);
-                    continue;
-                };
-                let Some(source) = client_frames
-                    .get(usize::try_from(page).unwrap_or(usize::MAX))
-                    .and_then(|value| non_null(frame::phys_to_virt(frame::PhysAddr(value.0))))
-                else {
-                    release_pins(&mut pinned);
-                    return Err(Errno::EFAULT);
-                };
+            // The address-space lock protects this translation. Nothing has
+            // been published; later faults discard the private snapshot.
+            if direction.copies_in() {
+                let (skip, count) = copy_window(page, offset, len).ok_or(Errno::EFAULT)?;
+                let source =
+                    non_null(frame::phys_to_virt(frame::PhysAddr(frame.0))).ok_or(Errno::EFAULT)?;
                 let Some(destination) = frames
                     .physical(page)
                     .and_then(|value| non_null(frame::phys_to_virt(frame::PhysAddr(value))))
                 else {
-                    release_pins(&mut pinned);
                     return Err(Errno::EFAULT);
                 };
                 // SAFETY: both pointers refer to whole 4 KiB frames; the source is the client's
@@ -965,8 +938,13 @@ pub fn create(
                 unsafe {
                     core::ptr::copy_nonoverlapping(source.add(skip), destination.add(skip), count);
                 }
-                page = page.saturating_add(1);
             }
+            page = page.saturating_add(1);
+        }
+        // Pin only after all fallible translations and copies, still under
+        // the client lock. From here Capture::drop owns every successful pin.
+        if direction.copies_back() {
+            pin_batch = Some(frame::pin_frames(pinned.as_slice()).ok_or(Errno::EFAULT)?);
         }
         client_root = address_space.root().0;
     }
@@ -1000,7 +978,6 @@ pub fn create(
         len,
         pages,
         frames,
-        client_frames,
         client_root,
         direction,
         pinned,
@@ -1106,14 +1083,6 @@ pub fn create(
         );
     }
     Ok(capture)
-}
-
-/// Release every pin a create path took before the capture object owned them.
-fn release_pins(pinned: &mut PageList) {
-    if !pinned.is_empty() {
-        let _ = frame::unpin_frames(pinned.as_slice());
-    }
-    pinned.clear();
 }
 
 fn map_errno(error: MapError) -> Errno {

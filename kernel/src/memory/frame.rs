@@ -13,7 +13,6 @@
 //! managed span there (512 MiB) and reports the honest managed total. Growing the cap is a
 //! storage-size change, not an allocator change.
 
-use alloc::vec::Vec;
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -322,16 +321,20 @@ fn rollback_pins(holds: &mut FrameHolds, frames: &[PagePhysAddr], applied: usize
 ///
 /// A frame whose mapping teardown already ran is freed after the lock is released, and only when
 /// this batch dropped its last pin. Frames are freed outside the registry lock so the allocator
-/// never runs under it.
-pub fn unpin_frames(frames: &[PagePhysAddr]) -> PinBatch {
-    let mut released = Vec::with_capacity(frames.len());
+/// never runs under it. Consumes the identities: compact deferred frees into
+/// the already visited prefix, so teardown needs no allocation even under OOM.
+pub fn unpin_frames(frames: &mut [PagePhysAddr]) -> PinBatch {
+    let mut released = 0;
     let mut batch = PinBatch {
         locks: 1,
         ..PinBatch::default()
     };
     {
         let mut holds = FRAME_HOLDS.lock();
-        for frame in frames {
+        for pos in 0..frames.len() {
+            let Some(&frame) = frames.get(pos) else {
+                break;
+            };
             let Some(index) = holds.index(frame.0) else {
                 continue;
             };
@@ -349,15 +352,18 @@ pub fn unpin_frames(frames: &[PagePhysAddr]) -> PinBatch {
                     *slot = 0;
                 }
                 if entry & PIN_PENDING_FREE != 0 {
-                    released.push(frame.0);
+                    // At most one release per visited position. Swapping
+                    // cannot change the unvisited suffix, including aliases.
+                    frames.swap(released, pos);
+                    released = released.saturating_add(1);
                 }
             } else if let Some(slot) = holds.pins.get_mut(index) {
                 *slot = (entry & PIN_PENDING_FREE) | count.saturating_sub(1);
             }
         }
     }
-    for frame in released {
-        if free_frame(PhysAddr(frame)).is_ok() {
+    for frame in frames.iter().take(released) {
+        if free_frame(PhysAddr(frame.0)).is_ok() {
             batch.freed = batch.freed.saturating_add(1);
         }
     }
