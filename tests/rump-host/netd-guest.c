@@ -90,6 +90,78 @@ static int deny_hostname(void)
 	}
 }
 
+static long proof_open(const char *path, unsigned flags)
+{
+	return raven_syscall6(RAVEN_SYSCALL_OPEN, (long)path, strlen(path),
+	    flags, 0, 0, 0);
+}
+
+static int file_equals(const char *path, const char *expected)
+{
+	char text[80];
+	long file = proof_open(path, 1);
+	if (file < 0)
+		return 0;
+	long n = raven_syscall6(RAVEN_SYSCALL_READ, file, (long)text,
+	    sizeof(text), 0, 0, 0);
+	raven_syscall1(RAVEN_SYSCALL_CLOSE, file);
+	return n == (long)strlen(expected) && !memcmp(text, expected, n);
+}
+
+static long write_name(long file, const char *value)
+{
+	return raven_syscall6(RAVEN_SYSCALL_WRITE, file, (long)value,
+	    strlen(value), 0, 0, 0);
+}
+
+static int hostname_provider_round_trip_after_restart(void)
+{
+	static const char path[] = "sys:/hostname";
+	static const char valid[] =
+	    "12345678901234567890123456789012.1234567890123456789012345678901\n";
+	static const char too_long[] =
+	    "12345678901234567890123456789012.12345678901234567890123456789012";
+	long stale = proof_open(path, 3);
+	if (stale < 0 || !file_equals("svc:/sysd.gen", "1\n"))
+		return 30;
+	if (write_name(stale, valid) != 65 || !file_equals(path, valid)) {
+		rump_host_printf("hostname: 64-byte readback failed\n");
+		return 31;
+	}
+	if (write_name(stale, "bad/name") != -EINVAL ||
+	    write_name(stale, too_long) != -EINVAL || !file_equals(path, valid))
+		return 32;
+	rump_host_printf("hostname: 64-byte value survived invalid writes\n");
+
+	/* raven_proto_svc::Op::RESTART. Wait for a new generation and the
+	 * replacement's own default before testing the old handle. */
+	long service = proof_open("svc:/sysd", 1);
+	unsigned char restart = 3, reply;
+	if (service < 0 || raven_syscall6(RAVEN_SYSCALL_CALL, service,
+	    (long)&restart, 1, (long)&reply, 1, 0))
+		return 33;
+	raven_syscall1(RAVEN_SYSCALL_CLOSE, service);
+	for (unsigned i = 0; i < 100; ++i) {
+		if (file_equals("svc:/sysd.gen", "2\n") && file_equals(path, "raven\n"))
+			break;
+		if (i == 99)
+			return 34;
+		struct timespec delay = {0, 50000000};
+		nanosleep(&delay, NULL);
+	}
+	if (write_name(stale, "stale") != -EIO || !file_equals(path, "raven\n"))
+		return 35;
+	raven_syscall1(RAVEN_SYSCALL_CLOSE, stale);
+	long fresh = proof_open(path, 3);
+	if (fresh < 0 || write_name(fresh, "raven-dhcp") != 10)
+		return 36;
+	raven_syscall1(RAVEN_SYSCALL_CLOSE, fresh);
+	if (!file_equals(path, "raven-dhcp\n"))
+		return 37;
+	rump_host_printf("hostname: sysd generation 2, stale EIO, republished raven-dhcp\n");
+	return 0;
+}
+
 /* Run after both the configured providers and netd reached readiness. */
 static int check_hostname(const char *order)
 {
@@ -110,7 +182,8 @@ static int check_hostname(const char *order)
 		raven_syscall1(RAVEN_SYSCALL_CLOSE, file);
 		if (n == sizeof(expected) - 1 && !memcmp(text, expected, n)) {
 			rump_host_printf("hostname: %s readback raven-dhcp\n", order);
-			return 0;
+			return !strcmp(order, "late") ?
+			    hostname_provider_round_trip_after_restart() : 0;
 		}
 		struct timespec delay = {0, 50000000};
 		nanosleep(&delay, NULL);

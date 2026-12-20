@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-3-Clause
 .\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-.Dd November 11, 2026
+.Dd December 20, 2026
 .Dt SYSD 8
 .Os RavenBSD
 .Sh NAME
@@ -18,8 +18,9 @@ The directory contains these files:
 .It Va hostname
 System hostname, read/write, default
 .Dq raven ,
-at most 63 bytes.
-A write replaces the hostname and ignores one trailing newline.
+at most 64 bytes.
+A write replaces the hostname after stripping trailing carriage returns
+and newlines. Invalid writes leave the previous value intact.
 .It Va uname
 The five
 .Xr uname 1
@@ -39,6 +40,14 @@ All files end with a newline.
 Only
 .Va hostname
 is writable.
+.Pp
+The hostname belongs to the running server.
+After a server restart, open a fresh handle and set the name again with
+.Xr hostname 1 .
+The replacement starts with
+.Dq raven .
+The network daemon publishes its configured name at startup and stops
+retrying after a successful write.
 .Sh FILES
 .Bl -tag -width /etc/services.d -compact
 .It Pa /etc/services.d/sysd.toml

@@ -15,5 +15,9 @@ regex = 'netd-guest: TX doorbell and independent RX passed'
 regex = 'hostname: unrelated early service denied'
 [[expect]]
 regex = 'hostname: late readback raven-dhcp'
+[[expect]]
+regex = 'hostname: 64-byte value survived invalid writes'
+[[expect]]
+regex = 'hostname: sysd generation 2, stale EIO, republished raven-dhcp'
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|sys:/hostname: permission denied'

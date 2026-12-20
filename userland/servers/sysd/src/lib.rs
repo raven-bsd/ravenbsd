@@ -17,8 +17,8 @@ use alloc::vec::Vec;
 
 use raven_abi::uname::Uname;
 
-/// Maximum hostname length in bytes.
-pub const HOSTNAME_MAX: usize = 63;
+/// Maximum hostname length accepted by network configuration and hostname(1).
+pub const HOSTNAME_MAX: usize = 64;
 /// Directory names in `sys:`, in listing order.
 pub const FILES: [&str; 5] = ["hostname", "uname", "version", "uptime", "kernel"];
 
@@ -137,6 +137,15 @@ mod tests {
     fn empty_hostname_is_rejected() {
         assert_eq!(sanitize_hostname(b""), None);
         assert_eq!(sanitize_hostname(b"\n"), None);
+    }
+
+    #[test]
+    fn hostname_accepts_full_network_config_limit() {
+        let mut name = vec![b'a'; 64];
+        name[32] = b'.';
+        assert_eq!(sanitize_hostname(&name).as_deref(), Some(name.as_slice()));
+        name.push(b'b');
+        assert_eq!(sanitize_hostname(&name), None);
     }
 
     #[test]
