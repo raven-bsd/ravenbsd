@@ -15,6 +15,9 @@ expect_exit = "success"
 regex = '^service-restart: reopened$'
 
 [[expect]]
+regex = '^service-restart: init-idle-switches=[0-9]+$'
+
+[[expect]]
 regex = '^service-restart: init-growth-kib=[0-9]+$'
 
 [[expect]]
@@ -24,4 +27,4 @@ regex = '^service-restart: ok$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|exception|init retained old service thread stacks'
+regex = '(?i)panic|exception|init retained old service thread stacks|init kept polling'

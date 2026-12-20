@@ -174,6 +174,7 @@ impl Handler for SvcHandler {
         if self.shutdown_owner == Some(file) {
             self.shutdown_owner = None;
             self.core.lock().supervisor.abort_shutdown();
+            boot::wake_supervisor();
         }
         self.files
             .remove(&file)
@@ -254,6 +255,8 @@ impl Handler for SvcHandler {
                 }
             }
         }
+        drop(guard);
+        boot::wake_supervisor();
         Ok(0)
     }
 
@@ -291,6 +294,8 @@ impl Handler for SvcHandler {
             .map_err(|_| Errno::EIO)?;
         guard.pending_starts.clear();
         guard.pending_terminations.extend(handles);
+        drop(guard);
+        boot::wake_supervisor();
         let length = state.encode(response).map_err(|_| Errno::EPROTO)?;
         Ok(CallReply::new(length))
     }

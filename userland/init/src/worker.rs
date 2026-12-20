@@ -219,6 +219,7 @@ fn run(argument: usize) {
         boot::emit(&core, &outcome.notices);
         if exit_when_exits {
             core.lock().exit_code = Some(code);
+            boot::wake_supervisor();
         }
         if let Some(request) = outcome.start {
             boot::spawn_worker(&core, request.index, request.generation);

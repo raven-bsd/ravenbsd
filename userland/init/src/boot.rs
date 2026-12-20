@@ -6,7 +6,7 @@
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::clock;
@@ -39,6 +39,8 @@ static FALLBACK_MS: AtomicU64 = AtomicU64::new(0);
 static ROOT_PIVOTED: AtomicBool = AtomicBool::new(false);
 /// True once getty has been released: optional service lines must not follow the prompt.
 static CONSOLE_QUIET: AtomicBool = AtomicBool::new(false);
+/// Incremented when a worker or a control request changes the supervisor's work.
+static SUPERVISOR_WAKE: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(test)]
 #[path = "boot_runtime_ut.rs"]
@@ -65,6 +67,13 @@ const REAPER_STACK: usize = 16 * 1024;
 const REAPER_RETRY_NS: u64 = 50_000_000;
 /// POSIX `P_ALL` from `<sys/wait.h>`; the kernel value is `process::status::P_ALL`.
 const WAIT_ANY: u32 = 7;
+/// A worker's kernel exit can follow its last notification; reap it within this interval.
+const SUPERVISOR_REAP_NS: u64 = 250_000_000;
+
+pub(crate) fn wake_supervisor() {
+    SUPERVISOR_WAKE.fetch_add(1, Ordering::Release);
+    let _ = raven_rt::futex_wake(&SUPERVISOR_WAKE, 1);
+}
 
 /// Reap every exited direct child, including the session children reparented to PID 1.
 ///
@@ -290,6 +299,7 @@ pub fn run() -> i32 {
 
     core.lock().supervisor.set_boot_complete();
     loop {
+        let observed = SUPERVISOR_WAKE.load(Ordering::Acquire);
         pump(&core);
         if let Some(code) = core.lock().exit_code {
             return code;
@@ -333,7 +343,7 @@ pub fn run() -> i32 {
             raven_rt::console_println!("svcd: settled");
             return settled_code;
         }
-        let _ = raven_rt::nanosleep(10_000_000);
+        let _ = raven_rt::futex_wait(&SUPERVISOR_WAKE, observed, Some(SUPERVISOR_REAP_NS));
     }
 }
 
@@ -396,6 +406,7 @@ fn start_and_wait(
         }
     }
     loop {
+        let observed = SUPERVISOR_WAKE.load(Ordering::Acquire);
         pump(core);
         if let Some(code) = core.lock().exit_code {
             return Some(code);
@@ -418,7 +429,7 @@ fn start_and_wait(
         if done {
             return None;
         }
-        let _ = raven_rt::nanosleep(5_000_000);
+        let _ = raven_rt::futex_wait(&SUPERVISOR_WAKE, observed, Some(SUPERVISOR_REAP_NS));
     }
 }
 
@@ -968,6 +979,7 @@ pub(crate) fn spawn_worker(core: &Arc<Mutex<Core>>, index: usize, generation: u6
 /// Print the supervisor's notices.
 pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
     if notices.is_empty() {
+        wake_supervisor();
         return;
     }
     let guard = core.lock();
@@ -1003,6 +1015,8 @@ pub(crate) fn emit(core: &Arc<Mutex<Core>>, notices: &[Notice]) {
             }
         }
     }
+    drop(guard);
+    wake_supervisor();
 }
 
 /// Print per-unit timing when boot tracing is explicitly enabled.
