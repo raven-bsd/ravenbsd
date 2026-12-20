@@ -92,32 +92,53 @@ int main(int argc, char **argv)
 	    (long)"nic", 3, 0, 0, 0, 0);
 	long queue = raven_syscall1(RAVEN_SYSCALL_EVQ_CREATE, 0);
 	if (server < 0 || queue < 0 ||
-	    raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, server, 1, 1, 0) < 0)
+	    raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, server, 1, 1, 0) < 0 ||
+	    register_doorbells(queue))
 		return 12;
 	rump_host_printf("netd-guest: production NIC service ready\n");
 	int error = 0;
 	struct timeval begin, now;
 	getmicrouptime(&begin);
+	unsigned bells = 0;
 	for (; !discovers && !error;) {
 		getmicrouptime(&now);
 		if (now.tv_sec - begin.tv_sec >= 12)
 			break;
 		struct { uint64_t cookie; uint32_t events, pad; } event;
 		long count = raven_syscall6(RAVEN_SYSCALL_EVQ_WAIT, queue,
-		    (long)&event, 1, 1000000, 0, 0);
-		if (count == 1)
+		    (long)&event, 1, 100000000, 0, 0);
+		if (count == 1 && event.cookie == 3) {
+			bells++;
+			if (started)
+				error = raven_nic_ring_transmit(&ring, inspect, NULL);
+		} else if (count == 1)
 			error = serve_request();
 		else if (count < 0 && count != -EINTR)
 			error = -count;
-		if (started && !error)
-			error = raven_nic_ring_transmit(&ring, inspect, NULL);
+	}
+	if (!discovers || error || !bells)
+		return 16;
+	/* No scheme request accompanies this RX. A blocking RECV on the
+	 * doorbell would strand the frame in the shared ring. */
+	static const uint8_t frame[64];
+	struct timespec settle = {0, 30000000};
+	nanosleep(&settle, NULL);
+	rump_nic_input(frame, sizeof(frame));
+	notify_client();
+	struct raven_nic_header *shared = (void *)ring.memory;
+	for (unsigned i = 0; i < 100; i++) {
+		if (__atomic_load_n(&shared->rx_cons, __ATOMIC_ACQUIRE) == 1)
+			break;
+		struct timespec delay = {0, 1000000};
+		nanosleep(&delay, NULL);
 	}
 	struct raven_nic_header h;
 	memcpy(&h, ring.memory, sizeof(h));
 	rump_host_printf("netd-guest: ring rx=%u/%u tx=%u/%u error=%d\n",
 	    h.rx_prod, h.rx_cons, h.tx_prod, h.tx_cons, error);
-	if (!discovers || error)
-		return 16;
+	if (h.rx_prod != 1 || h.rx_cons != 1)
+		return 17;
+	rump_host_printf("netd-guest: TX doorbell and independent RX passed\n");
 	rump_host_printf("netd-guest: production netd to C NIC DHCP passed\n");
 	if (raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
 	    (long)"proof", 5, 0, 0, 0, 0) < 0)

@@ -39,8 +39,10 @@ const LOOPBACK_MTU: u16 = 65_535;
 const NIC_NAME: &str = "eth0";
 /// QEMU user-mode (slirp) DNS server; the fixed address is `10.0.2.15/24`, gateway `10.0.2.2`.
 const QEMU_USER_DNS: [u8; 4] = [10, 0, 2, 3];
-/// NIC frame rings are drained at least this often even when no stack timer is armed.
+/// Legacy frame rings have no wakeup on packet arrival.
 const NIC_POLL_MS: u64 = 10;
+/// Bound the recovery delay if a driver notification fails.
+const NIC_WATCHDOG_MS: u64 = 250;
 const MAX_OPEN_FILES: usize = 256;
 const MAX_PENDING_ACCEPTS: usize = 64;
 
@@ -525,6 +527,7 @@ pub struct Netd<D: Device> {
     core: NetCore<FilterDevice<D>>,
     filter_log: FilterLog,
     nic: Option<Box<dyn SocketCore>>,
+    nic_notifications: bool,
     nic_config: Option<NicConfig>,
     nic_control: Option<NicControl>,
     nic_lease: Option<DhcpLease>,
@@ -558,6 +561,7 @@ impl<D: Device> Netd<D> {
             core,
             filter_log,
             nic: None,
+            nic_notifications: false,
             nic_config: None,
             nic_control: None,
             nic_lease: None,
@@ -662,6 +666,7 @@ impl<D: Device> Netd<D> {
             let _ = result;
         }
         self.nic = Some(Box::new(core));
+        self.nic_notifications = false;
         self.register_late_wildcard_listeners();
         self.nic_config = Some(config);
         self.nic_lease = None;
@@ -880,6 +885,11 @@ impl<D: Device> Netd<D> {
         events
     }
 
+    /// Set whether the current NIC can wake the event loop on ring progress.
+    pub fn set_nic_notifications(&mut self, enabled: bool) {
+        self.nic_notifications = enabled;
+    }
+
     /// Time until the next stack poll, in milliseconds.
     pub fn next_poll_delay_ms(&mut self, now_ms: i64) -> Option<u64> {
         let mut delay = self.core.next_poll_delay_ms(now_ms);
@@ -890,7 +900,12 @@ impl<D: Device> Netd<D> {
                 (Some(value), None) | (None, Some(value)) => Some(value),
                 (None, None) => None,
             };
-            delay = Some(delay.unwrap_or(NIC_POLL_MS).min(NIC_POLL_MS));
+            let limit = if self.nic_notifications {
+                NIC_WATCHDOG_MS
+            } else {
+                NIC_POLL_MS
+            };
+            delay = Some(delay.unwrap_or(limit).min(limit));
         }
         delay
     }

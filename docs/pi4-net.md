@@ -59,6 +59,23 @@ ping: <gateway> packets transmitted, <n> received, <loss>% packet loss
 
 ## GENET `nic:` frame service
 
+The `pi4-rootfs` profile runs the NetBSD GENET driver through
+`addons/drivers/rump`. Its `nic:info` reports the allocated ring offset
+and a `0x8800`-byte region with eight RX and eight TX buffers. The PCI
+vioif build has a 64 KiB DMA grant and keeps a smaller three-buffer TX pool.
+
+The hosted adapter offers two optional user events. `netd` opens
+`nic:tx-event` for write and signals it after publishing a descriptor.
+It opens `nic:rx-event` for read and waits for `SIGNALED` alongside the
+`net:` scheme. The host signals after publishing RX frames or reclaiming
+TX slots. Each wake prompts a fresh check of the ring indices. The driver
+keeps a 1 ms retry while TX is blocked or a client has yet to signal.
+With notifications active, both sides cap idle waits at 250 ms and
+honor earlier protocol or driver timers. Drivers without these events
+retain the 10 ms `netd` polling fallback.
+
+### Rust frame backend
+
 REL4a wires the frame backend to the B39 contract that `netd` already consumes:
 
 * `userland/drivers/genet/src/nic.rs` owns the host-tested `NicService`;

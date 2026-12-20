@@ -26,5 +26,6 @@ bool callout_expired(callout_t *);
 bool callout_active(callout_t *);
 bool callout_invoking(callout_t *);
 void callout_ack(callout_t *);
+uint64_t rump_host_callout_wait_ns(uint64_t);
 void rump_host_callout_run(void);
 #endif

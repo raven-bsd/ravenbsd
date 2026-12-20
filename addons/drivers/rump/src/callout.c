@@ -85,6 +85,23 @@ bool callout_active(callout_t *c) { return c->pending || c->fired; }
 bool callout_invoking(callout_t *c) { return c->invoking; }
 void callout_ack(callout_t *c) { c->invoking = false; }
 
+/* EVQ_WAIT treats zero as infinite. Never sleep through an already due timer. */
+uint64_t
+rump_host_callout_wait_ns(uint64_t limit)
+{
+	if (pending == NULL)
+		return limit;
+	const uint64_t now = clock_us();
+	for (callout_t *c = pending; c != NULL; c = c->next) {
+		if (c->deadline <= now)
+			return 1;
+		uint64_t delta = c->deadline - now;
+		if (delta <= limit / 1000)
+			limit = delta * 1000;
+	}
+	return limit;
+}
+
 void
 rump_host_callout_run(void)
 {

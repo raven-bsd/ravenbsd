@@ -109,10 +109,17 @@ mod program {
             pf,
         };
         handler.load_network(now);
+        let queue = match EventQueue::create() {
+            Ok(queue) => queue,
+            Err(error) => {
+                raven_rt::console_eprintln!("netd: event queue: {}", error.description());
+                return 1;
+            }
+        };
         // A `nic:` driver may register a moment after svcd launches netd. Register `net:` for
         // loopback first and retry the NIC from the main loop so a late driver never fails netd
         // or delays getty. The service manifest still waits for `scheme:nic` where available.
-        if let Err(error) = handler.try_nic(now)
+        if let Err(error) = handler.try_nic(now, queue)
             && require_nic
         {
             raven_rt::console_eprintln!("netd: nic: {error}; waiting for the driver");
@@ -134,13 +141,6 @@ mod program {
             raven_rt::console_eprintln!("netd: scheme handle missing");
             return 1;
         };
-        let queue = match EventQueue::create() {
-            Ok(queue) => queue,
-            Err(error) => {
-                raven_rt::console_eprintln!("netd: event queue: {}", error.description());
-                return 1;
-            }
-        };
         if let Err(error) = queue.add(server_handle, READABLE, 1) {
             raven_rt::console_eprintln!("netd: event add: {}", error.description());
             return 1;
@@ -151,7 +151,7 @@ mod program {
         loop {
             let now = now_ms();
             if !handler.netd.has_nic() && now >= handler.nic_retry_ms {
-                let _ = handler.try_nic(now);
+                let _ = handler.try_nic(now, queue);
                 handler.nic_retry_ms = now.saturating_add(1_000);
             }
             let ready = handler.netd.poll(now);
@@ -168,7 +168,12 @@ mod program {
                 .map(|ms| ms.clamp(1, 1000).saturating_mul(1_000_000))
                 .unwrap_or(1_000_000_000);
             let count = queue.wait(&mut events, timeout_ns).unwrap_or(0);
-            if count == 0 {
+            // A NIC-only wake needs a stack poll. RECV would block waiting
+            // for a client that may itself be waiting on the arriving frame.
+            if !events[..count]
+                .iter()
+                .any(|event| event.cookie == 1 && event.events & READABLE != 0)
+            {
                 continue;
             }
             // The scheme-server source is readable only when its queue is non-empty; the
@@ -204,7 +209,7 @@ mod program {
     }
 
     impl NetHandler {
-        fn try_nic(&mut self, now: i64) -> Result<(), String> {
+        fn try_nic(&mut self, now: i64, queue: EventQueue) -> Result<(), String> {
             if self.netd.has_nic() {
                 return Ok(());
             }
@@ -219,6 +224,7 @@ mod program {
                 static_config,
                 self.pf.clone(),
                 self.tx_debug,
+                queue,
             )?;
             Ok(())
         }

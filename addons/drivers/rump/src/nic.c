@@ -15,6 +15,9 @@ static bool started;
 static bool test_mode, quit;
 static int ring_fault;
 static int ring_handle;
+static long rx_event = -1, tx_event = -1;
+static bool notified_tx;
+static uint32_t reported_rx_prod, reported_tx_cons;
 static size_t window_len, ring_offset;
 static bool reported_rx, reported_tx;
 static bool reported_start, reported_status;
@@ -26,6 +29,42 @@ static struct {
 	size_t length, cursor;
 	char text[256];
 } files[64];
+
+/* User events are process-local handles. Transfer each direction separately
+ * with only the right needed by the client. Never trust a handle in DMA. */
+static int
+register_doorbells(long queue)
+{
+	rx_event = raven_syscall1(RAVEN_SYSCALL_EVENT_CREATE, 0);
+	tx_event = raven_syscall1(RAVEN_SYSCALL_EVENT_CREATE, 0);
+	if (rx_event < 0 || tx_event < 0 ||
+	    raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, tx_event, 8, 3, 0) < 0)
+		return EIO;
+	return 0;
+}
+
+static void
+notify_client(void)
+{
+	/* One wake per batch, after both packet and completion publication. */
+	if (reported_rx_prod == ring.rx_prod && reported_tx_cons == ring.tx_cons)
+		return;
+	if (raven_syscall2(RAVEN_SYSCALL_EVENT_SIGNAL, rx_event, 1) >= 0) {
+		reported_rx_prod = ring.rx_prod;
+		reported_tx_cons = ring.tx_cons;
+	}
+}
+
+static uint64_t
+wait_ns(void)
+{
+	struct raven_nic_header *h = (void *)ring.memory;
+	/* Legacy clients publish silently. Also retry promptly if the driver
+	 * left a descriptor queued for lack of private TX clusters. */
+	bool retry = started && (!notified_tx ||
+	    __atomic_load_n(&h->tx_prod, __ATOMIC_ACQUIRE) != ring.tx_cons);
+	return rump_host_callout_wait_ns(retry ? 1000000 : 250000000);
+}
 
 void
 rump_nic_input(const void *frame, size_t n)
@@ -78,19 +117,24 @@ open_file(struct SchemePacket *request, struct SchemePacket *reply)
 	path[length] = 0;
 	if (memchr(path, 0, length) != NULL)
 		return EINVAL;
-	bool writable = strcmp(path, "start") == 0 || strcmp(path, "stop") == 0 ||
-	    strcmp(path, "quit") == 0;
+	bool tx = strcmp(path, "tx-event") == 0;
+	bool rx = strcmp(path, "rx-event") == 0;
+	bool writable = tx || strcmp(path, "start") == 0 ||
+	    strcmp(path, "stop") == 0 || strcmp(path, "quit") == 0;
 	if (!(request->flags & (writable ? 2 : 1)))
 		return EACCES;
-	if (strcmp(path, "ring") == 0) {
-		long dup = raven_syscall2(RAVEN_SYSCALL_HANDLE_DUP, ring_handle,
-		    UINT32_MAX);
+	if (tx || rx || strcmp(path, "ring") == 0) {
+		long source = tx ? tx_event : rx ? rx_event : ring_handle;
+		if (source < 0)
+			return ENOENT;
+		long dup = raven_syscall2(RAVEN_SYSCALL_HANDLE_DUP, source, UINT32_MAX);
 		if (dup < 0)
 			return -dup;
 		reply->flags |= 0x8000;
 		reply->attach_count = 1;
 		reply->attach[0].handle = dup;
-		reply->attach[0].rights_mask = 0;
+		/* SIGNAL, READ, or the existing DMA rights respectively. */
+		reply->attach[0].rights_mask = tx ? (1u << 6) : rx ? 1u : 0;
 		return 0;
 	}
 	unsigned i;
@@ -118,7 +162,7 @@ open_file(struct SchemePacket *request, struct SchemePacket *reply)
 		n = snprintf(files[i].text, sizeof(files[i].text), "%s\n", link);
 	} else if (path[0] == 0 || strcmp(path, "/") == 0) {
 		n = snprintf(files[i].text, sizeof(files[i].text),
-		    "info\nmac\nmtu\nlink\nring\nstart\nstop\n");
+		    "info\nmac\nmtu\nlink\nring\nrx-event\ntx-event\nstart\nstop\n");
 	} else if (writable) {
 		if (strcmp(path, "quit") == 0 && !test_mode)
 			return EPERM;
@@ -173,6 +217,7 @@ dispatch(struct SchemePacket *request, struct SchemePacket *reply)
 		if (!files[i].kind)
 			return EBADF;
 		started = files[i].kind == 1;
+		notified_tx = false;
 		if (started && !reported_start) {
 			struct timeval now;
 			getmicrouptime(&now);
@@ -282,7 +327,8 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 	if (queue < 0)
 		return -queue;
 	if (raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, server, 1, 1, 0) < 0 ||
-	    raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, irq_handle, 8, 2, 0) < 0)
+	    raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, irq_handle, 8, 2, 0) < 0 ||
+	    register_doorbells(queue))
 		return EIO;
 	/* Legacy IRQ grants start masked; EVQ subscription does not arm them. */
 	if (raven_syscall1(RAVEN_SYSCALL_IRQ_ACK, irq_handle) < 0)
@@ -293,7 +339,7 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 		 * Receive exactly once per readiness observation. */
 		struct { uint64_t cookie; uint32_t events, pad; } events[1];
 		long count = raven_syscall6(RAVEN_SYSCALL_EVQ_WAIT, queue,
-		    (long)events, 1, 1000000, 0, 0);
+		    (long)events, 1, wait_ns(), 0, 0);
 		if (count < 0 && count != -EINTR)
 			return -count;
 		for (long i = 0; i < count && i < 1; i++) {
@@ -301,6 +347,8 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 				serve_request();
 			else if (events[i].cookie == 2)
 				rump_host_intr_wait(1);
+			else if (events[i].cookie == 3 && started)
+				notified_tx = true;
 		}
 		rump_host_callout_run();
 		if (started && !ring_fault)
@@ -323,6 +371,7 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 		}
 		rump_host_softint_run();
 		rump_host_workqueue_run();
+		notify_client();
 		if (ring_fault || quit) {
 			IFNET_LOCK(ifp);
 			ifp->if_stop(ifp, 1);

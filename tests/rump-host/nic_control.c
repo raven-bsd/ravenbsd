@@ -82,6 +82,18 @@ int main(void)
 	assert(dispatch(&request, &reply) == 0);
 	assert(duplicated == 4 && reply.attach_count == 1);
 	assert(reply.attach[0].handle == 99 && reply.flags & 0x8000);
+	request.data_len = 8;
+	memcpy(request.path, "rx-event", 8);
+	assert(dispatch(&request, &reply) == ENOENT);
+	rx_event = 11;
+	tx_event = 12;
+	assert(dispatch(&request, &reply) == 0 && duplicated == 11);
+	assert(reply.attach[0].rights_mask == 1);
+	memcpy(request.path, "tx-event", 8);
+	assert(dispatch(&request, &reply) == EACCES);
+	request.flags = 2;
+	assert(dispatch(&request, &reply) == 0 && duplicated == 12);
+	assert(reply.attach[0].rights_mask == 64);
 	request.data_len = MAX_PATH + 1;
 	assert(dispatch(&request, &reply) == EPROTO);
 	puts("nic control: info, read/EOF/pread, rights, start, ring attachment passed");

@@ -14,6 +14,8 @@ regex = 'pf loaded rules=12 nat=0'
 [[expect]]
 regex = 'netd-guest: DHCP DISCOVER accepted len=[0-9]+'
 [[expect]]
+regex = 'netd-guest: TX doorbell and independent RX passed'
+[[expect]]
 regex = 'netd-guest: production netd to C NIC DHCP passed'
 [[forbid]]
 regex = '(?i)panic|EXCEPTION'

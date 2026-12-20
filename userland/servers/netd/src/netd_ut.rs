@@ -103,6 +103,27 @@ fn new_netd_with_nic() -> Netd<Loopback> {
     netd
 }
 
+#[test]
+fn notified_nic_waits_for_events_but_keeps_protocol_deadlines() {
+    let mut netd = new_netd_with_nic();
+    netd.poll(0);
+    assert_eq!(netd.next_poll_delay_ms(0), Some(10));
+    netd.set_nic_notifications(true);
+    assert_eq!(netd.next_poll_delay_ms(0), Some(250));
+    netd.attach_nic(
+        Loopback::new(NIC_MAC),
+        NicConfig::platform(NIC_MAC, 1500),
+        0,
+    );
+    assert_eq!(netd.next_poll_delay_ms(0), Some(0));
+    netd.poll(0);
+    assert_eq!(netd.next_poll_delay_ms(0), Some(10));
+    netd.set_nic_notifications(true);
+    let deadline = netd.nic.as_mut().unwrap().next_poll_delay_ms(0).unwrap();
+    assert!(deadline > 10);
+    assert_eq!(netd.next_poll_delay_ms(deadline as i64 - 2), Some(2));
+}
+
 fn call_request(netd: &mut Netd<Loopback>, file: u64, request: &SocketRequest<'_>) -> Vec<u8> {
     let mut encoded = [0u8; 512];
     let length = request.encode(&mut encoded).expect("request encode");

@@ -17,6 +17,7 @@ use raven_proto_net::ring::{
     BUFFER_SIZE, DESC_FIRST, DESC_LAST, Desc, Ring, RingConsumer, RingHeader, RingLayout,
     RingProducer,
 };
+use raven_rt::event::{EventQueue, SIGNALED, event_signal};
 use raven_scheme::Client;
 use virtio_net::{ControlInfo, MAX_FRAME_LEN, RING_RX_BUFFERS, frame_desc};
 
@@ -70,9 +71,23 @@ pub fn attach(
     static_config: Option<StaticConfig>,
     filter: Option<FilterPolicy>,
     tx_debug: bool,
+    queue: EventQueue,
 ) -> Result<NicConfig, String> {
-    let (device, config) = NicDevice::open(mode, static_config.as_ref(), tx_debug)?;
+    let (mut device, config) = NicDevice::open(mode, static_config.as_ref(), tx_debug)?;
+    // Older drivers only expose the shared ring. Enable each direction
+    // independently and retain the polling fallback if registration fails.
+    let client = Client::new();
+    device.tx_event = client.open("nic:tx-event", OPEN_WRITE).ok();
+    let notified = client.open("nic:rx-event", OPEN_READ).is_ok_and(|handle| {
+        if queue.add(handle, SIGNALED, 2).is_ok() {
+            true
+        } else {
+            let _ = client.close(handle);
+            false
+        }
+    });
     netd.attach_nic_with_filter(device, config, now_ms, filter);
+    netd.set_nic_notifications(notified);
     if let Some(static_config) = static_config {
         netd.set_nic_dns(static_config.dns);
     }
@@ -81,6 +96,7 @@ pub fn attach(
 
 struct NicDevice {
     _ring_handle: Handle,
+    tx_event: Option<Handle>,
     window: &'static mut [u8],
     ring_offset: usize,
     ring_len: usize,
@@ -169,6 +185,7 @@ impl NicDevice {
         Ok((
             Self {
                 _ring_handle: ring_handle,
+                tx_event: None,
                 window,
                 ring_offset: info.ring_offset,
                 ring_len: info.ring_len,
@@ -312,6 +329,11 @@ impl Device for NicDevice {
         match pushed {
             Ok(()) => {
                 self.tx_inflight.push_back(index);
+                // The descriptor is already published; a lost wake must not
+                // cause a second transmission. The host has a bounded retry.
+                if let Some(event) = self.tx_event {
+                    let _ = event_signal(event, 1);
+                }
                 if !self.reported_tx {
                     raven_rt::console_println!("netd: first TX published len={len}");
                     self.reported_tx = true;
