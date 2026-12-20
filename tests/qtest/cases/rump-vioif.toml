@@ -36,49 +36,65 @@ regex = '^[0-9]+\.[0-9]{2}  devd +matched [0-9a-f]{2}:[0-9a-f]{2}\.[0-9] vendor=
 regex = '^[0-9]+\.[0-9]{2}  devd +=[0-9]+ irq_pin=[0-9]+$'
 
 [[expect]]
-regex = '^rump-vioif: dma handle=5 bus=0x[0-9a-f]+ len=65536 flags=0x[0-9a-f]+$'
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +dma handle=5 bus=0x[0-9a-f]+ len=65536 flags=0x[0-9a-f]+$'
+
+# SYSTEM_LOG wraps long records. Check the continuation lines in order.
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +dma selftest oversized=ENOMEM outside=EFAULT segment$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +s=E2BIG$'
 
 [[expect]]
-regex = '^rump-vioif: dma selftest oversized=ENOMEM outside=EFAULT segments=E2BIG$'
+regex = '^[0-9]+\.[0-9]{2}  rump-host +device=00:04\.0 bar_size=16384 bar=0x[0-9a-f]+ con$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2}  rump-host +fig=0x[0-9a-f]+ irq=[0-9]+ irq_handle=6$'
 
 [[expect]]
-regex = '^rump-host: device=00:04\.0 bar_size=16384 bar=0x[0-9a-f]+ config=0x[0-9a-f]+ irq=[0-9]+ irq_handle=6$'
+regex = '^[0-9]+\.[0-9]{2}  kernel +pci0 at mainbus0$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2}  kernel +: bus 0$'
 
 [[expect]]
-regex = '^pci0 at mainbus0: bus 0$'
+regex = '^[0-9]+\.[0-9]{2}  kernel +virtio0 at pci0$'
 
 [[expect]]
-regex = '^virtio0 at pci0$'
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +virtio modern common=0x[0-9a-f]+ notify=0x[0-9a-f]+$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +[0-9a-f]+ isr=0x[0-9a-f]+ device=0x[0-9a-f]+$'
 
 [[expect]]
-regex = '^rump-vioif: virtio modern common=0x[0-9a-f]+ notify=0x[0-9a-f]+ isr=0x[0-9a-f]+ device=0x[0-9a-f]+$'
+regex = '^[0-9]+\.[0-9]{2}  kernel +vioif0 at virtio0$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2}  kernel +: features: 0x[0-9a-f]+$'
 
 [[expect]]
-regex = '^vioif0 at virtio0: features: 0x[0-9a-f]+$'
+regex = '^[0-9]+\.[0-9]{2}  vioif0 +Ethernet address 52:54:00:12:34:56$'
 
 [[expect]]
-regex = '^vioif0: Ethernet address 52:54:00:12:34:56$'
+regex = '^[0-9]+\.[0-9]{2}  vioif0 +link state up$'
 
 [[expect]]
-regex = '^vioif0: link state up$'
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +tx arp request len=60$'
 
 [[expect]]
-regex = '^rump-vioif: tx arp request len=60$'
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +dma sync handle=5 offset=0x[0-9a-f]+ len=60 op=to-device$'
 
 [[expect]]
-regex = '^rump-vioif: dma sync handle=5 offset=0x[0-9a-f]+ len=60 op=to-device$'
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +dma sync handle=5 offset=0x[0-9a-f]+ len=2046 op=from-dev$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +ice$'
 
 [[expect]]
-regex = '^rump-vioif: dma sync handle=5 offset=0x[0-9a-f]+ len=2046 op=from-device$'
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +rx vioif0 len=[0-9]+ ethertype=0x0806$'
+# The first colon in the separately logged source MAC ends the tag field.
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2} +op=2 src=[0-9a-f]{2} +[0-9a-f]{2}(:[0-9a-f]{2}){4} sender=0x0a000202 target=0x0a00020f$'
 
 [[expect]]
-regex = '^rump-vioif: rx vioif0 len=[0-9]+ ethertype=0x0806 op=2 src=[0-9a-f:]+ sender=0x[0-9a-f]+ target=0x0a00020f$'
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +arp reply sender=0x0a000202 target=0x0a00020f$'
 
 [[expect]]
-regex = '^rump-vioif: arp reply sender=0x[0-9a-f]+ target=0x[0-9a-f]+$'
-
-[[expect]]
-regex = '^rump-vioif: pass$'
+regex = '^[0-9]+\.[0-9]{2}  rump-vioif +pass$'
 
 [[expect]]
 regex = '^init exited \(0\)$'
