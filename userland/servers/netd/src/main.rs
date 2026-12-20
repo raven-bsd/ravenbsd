@@ -10,6 +10,9 @@
 #[cfg(target_os = "none")]
 extern crate alloc;
 
+#[cfg(any(target_os = "none", test))]
+mod hostname;
+
 #[cfg(target_os = "none")]
 mod program {
     use alloc::collections::{BTreeMap, BTreeSet};
@@ -30,6 +33,7 @@ mod program {
         Server,
     };
 
+    use crate::hostname::Hostname;
     use netd::network::{LoadError, NetworkConfig, NetworkMode};
     use netd::nic::NicMode;
     use netd::{FilterPolicy, LoadError as FilterLoadError, Loopback, NetEvent, Netd};
@@ -59,8 +63,7 @@ mod program {
         network: Option<NetworkConfig>,
         network_ready: bool,
         network_deadline_ms: i64,
-        hostname: Option<String>,
-        hostname_applied: bool,
+        hostname: Hostname,
         static_mode: bool,
         /// Test-only `tx-debug` counter print at the NIC reclaim decision.
         tx_debug: bool,
@@ -102,8 +105,7 @@ mod program {
             network: None,
             network_ready: false,
             network_deadline_ms: now.saturating_add(10_000),
-            hostname: None,
-            hostname_applied: false,
+            hostname: Hostname::default(),
             static_mode: false,
             tx_debug: args.iter().any(|argument| argument == "tx-debug"),
             pf,
@@ -124,7 +126,7 @@ mod program {
         {
             raven_rt::console_eprintln!("netd: nic: {error}; waiting for the driver");
         }
-        handler.publish_and_feed();
+        handler.publish_and_feed(now);
         let registered = Rc::new(Cell::new(None));
         let kernel = RecordingKernel {
             inner: RtKernel,
@@ -156,7 +158,7 @@ mod program {
             }
             let ready = handler.netd.poll(now);
             handler.signal_events(&ready);
-            handler.publish_and_feed();
+            handler.publish_and_feed(now);
             for line in handler.netd.take_filter_log() {
                 raven_rt::console_println!("{line}");
             }
@@ -185,7 +187,7 @@ mod program {
             let now = now_ms();
             let ready = handler.netd.poll(now);
             handler.signal_events(&ready);
-            handler.publish_and_feed();
+            handler.publish_and_feed(now);
             for line in handler.netd.take_filter_log() {
                 raven_rt::console_println!("{line}");
             }
@@ -238,7 +240,6 @@ mod program {
             match netd::network::load() {
                 Ok(Some(config)) => {
                     self.static_mode = config.mode == NetworkMode::Static;
-                    self.hostname = config.hostname.clone();
                     match config.mode {
                         NetworkMode::Static => raven_rt::console_println!(
                             "netd: network config mode=static hostname={}",
@@ -276,30 +277,25 @@ mod program {
             }
         }
 
-        fn apply_hostname(&mut self) {
-            if self.hostname_applied {
-                return;
-            }
-            let Some(name) = self.hostname.clone() else {
-                return;
-            };
-            if Self::write_hostname(&name) {
-                raven_rt::console_println!("netd: hostname {name}");
-                self.hostname_applied = true;
-            }
+        fn write_hostname(bytes: &[u8]) -> Result<usize, Errno> {
+            let mut file = raven_rt::fs::open("sys:/hostname", O_RDWR)?;
+            file.write(bytes)
         }
 
-        fn write_hostname(name: &str) -> bool {
-            let Ok(mut file) = raven_rt::fs::open("sys:/hostname", O_RDWR) else {
-                return false;
-            };
-            let written = file.write(name.as_bytes()).is_ok();
-            let _ = file.close();
-            written
-        }
-
-        fn publish_and_feed(&mut self) {
-            self.apply_hostname();
+        fn publish_and_feed(&mut self, now: i64) {
+            if let Some(name) = self
+                .network
+                .as_ref()
+                .and_then(|cfg| cfg.hostname.as_deref())
+                && let Some(result) = self.hostname.apply(now, name, Self::write_hostname)
+            {
+                match result {
+                    Ok(()) => raven_rt::console_println!("netd: hostname {name}"),
+                    Err(error) => {
+                        raven_rt::console_eprintln!("netd: sys:/hostname: {}", error.description());
+                    }
+                }
+            }
             if !self.printed_eth0
                 && let Some(config) = self.netd.published_nic()
             {

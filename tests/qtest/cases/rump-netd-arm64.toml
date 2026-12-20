@@ -12,6 +12,10 @@ expect_exit = "success"
 [[expect]]
 regex = 'pf loaded rules=12 nat=0'
 [[expect]]
+regex = 'netd-guest: hostname open 1'
+[[expect]]
+regex = 'sys:/hostname: permission denied'
+[[expect]]
 regex = 'netd-guest: DHCP DISCOVER accepted len=[0-9]+'
 [[expect]]
 regex = 'netd-guest: TX doorbell and independent RX passed'
@@ -19,3 +23,5 @@ regex = 'netd-guest: TX doorbell and independent RX passed'
 regex = 'netd-guest: production netd to C NIC DHCP passed'
 [[forbid]]
 regex = '(?i)panic|EXCEPTION'
+[[forbid]]
+regex = 'netd-guest: hostname open 2|hostname raven-dhcp'

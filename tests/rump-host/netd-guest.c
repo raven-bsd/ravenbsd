@@ -2,7 +2,8 @@
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
  * Run the image's netd against the production hosted NIC protocol, without
- * hardware. The fixture replaces only the physical Ethernet transport.
+ * hardware. A separate sys: provider denies hostname publication while the
+ * hosted NIC exercises DHCP and independent RX.
  */
 #include "../../addons/drivers/rump/src/nic.c"
 #include <time.h>
@@ -58,8 +59,41 @@ static int inspect(void *context, const void *bytes, size_t length)
 	return EPROTO;
 }
 
+static int deny_hostname(void)
+{
+	if (raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
+	    (long)"sys", 3, 0, 0, 0, 0) < 0)
+		return 23;
+	unsigned opens = 0;
+	for (;;) {
+		struct SchemePacket request;
+		long handle = raven_syscall2(RAVEN_SYSCALL_RECV, (long)&request,
+		    sizeof(request));
+		if (handle < 0)
+			return 24;
+		/* init probes sys: with an empty read-only open before netd starts. */
+		request.status = request.opcode == 4 ? 0 : EACCES;
+		if (request.opcode == 1) {
+			const void *path = request.buffer_len ?
+			    (const void *)(uintptr_t)request.buffer_addr : request.path;
+			size_t len = request.buffer_len ? request.buffer_len : request.data_len;
+			if (len == 0 && request.flags == 1) {
+				request.status = 0;
+				request.server_cookie = request.file_id;
+			} else if (len == 9 && !memcmp(path, "/hostname", 9))
+				rump_host_printf("netd-guest: hostname open %u\n", ++opens);
+		}
+		request.buffer_len = request.data_len = request.attach_count = 0;
+		if (raven_syscall6(RAVEN_SYSCALL_SEND, handle, (long)&request,
+		    sizeof(request), 0, 0, 0) < 0)
+			return 25;
+	}
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 2 && strcmp(argv[1], "deny-hostname") == 0)
+		return deny_hostname();
 	if (argc == 2 && strcmp(argv[1], "proof") == 0) {
 		for (unsigned i = 0; i < 100; i++) {
 			long handle = raven_syscall6(RAVEN_SYSCALL_OPEN,

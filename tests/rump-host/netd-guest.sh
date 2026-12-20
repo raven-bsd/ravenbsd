@@ -24,11 +24,19 @@ readiness = "scheme"
 grants = ["root"]
 restart = "never"
 EOF
+cat > "$out/sysd.toml" <<'EOF'
+name = "sysd"
+exec = "/sbin/nic-fixture"
+args = ["nic-fixture", "deny-hostname"]
+provides = ["scheme:sys"]
+readiness = "scheme"
+restart = "never"
+EOF
 cat > "$out/netd.toml" <<'EOF'
 name = "netd"
 exec = "/sbin/netd"
 args = ["netd", "nic", "dhcp-first"]
-needs = ["scheme:nic", "scheme:initfs"]
+needs = ["scheme:nic", "scheme:initfs", "scheme:sys"]
 provides = ["scheme:net"]
 readiness = "scheme"
 restart = "never"
@@ -52,6 +60,8 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/etc/services.d/logd.toml=$root/etc/services.d/logd.toml:0644" \
     "/etc/services.d/initfsd.toml=$root/etc/services.d/initfsd.toml:0644" \
     "/etc/services.d/pcid.toml=$root/$out/pcid.toml:0644" \
+    "/etc/services.d/sysd.toml=$root/$out/sysd.toml:0644" \
+    "/etc/raven/conf.d/network.toml=$root/profiles/network-config-test-dhcp/network.toml:0644" \
     "/etc/services.d/netd.toml=$root/$out/netd.toml:0644" \
     "/etc/services.d/proof.toml=$root/$out/proof.toml:0644" \
     "/etc/pf.conf=$root/profiles/0.1.0-ufs.d/pf.conf:0644" \
