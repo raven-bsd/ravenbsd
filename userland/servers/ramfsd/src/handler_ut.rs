@@ -1004,10 +1004,12 @@ impl FifoBackend for TestFifo {
         Ok(duplicate)
     }
 
-    fn close(&mut self, _handle: Handle) {}
+    fn close(&mut self, handle: Handle) {
+        self.readers.remove(&handle.0);
+    }
 
-    fn readers_present(&mut self, write: Handle) -> bool {
-        self.readers.get(&write.0).copied().unwrap_or(false)
+    fn readers_present(&mut self, write: Handle) -> Result<bool, Errno> {
+        self.readers.get(&write.0).copied().ok_or(Errno::EBADF)
     }
 }
 
@@ -1044,14 +1046,43 @@ fn fifo_open_attaches_a_pipe_and_enxio_without_a_reader() {
         handler.open_with("pipe", write, 0, &ctx()),
         Err(HandlerError::Errno(Errno::ENXIO))
     );
+    // Reopen after HUP and keep the new reader live across both unlinks.
+    handler.expect_open(4, "pipe");
+    assert!(matches!(
+        handler.open_with("pipe", read, 0, &ctx()),
+        Ok(Opened::Attach(_))
+    ));
+    let request = CallRequest::new(Call::Link {
+        path: b"alias",
+        target: b"pipe",
+    });
+    let length = request.encode(&mut encoded).unwrap();
+    handler
+        .call(root, &encoded[..length], &mut response)
+        .unwrap();
+    let request = CallRequest::new(Call::Unlink { path: b"pipe" });
+    let length = request.encode(&mut encoded).unwrap();
+    handler
+        .call(root, &encoded[..length], &mut response)
+        .unwrap();
+    assert_eq!(handler.fifos.backend_mut().readers.len(), 1);
+    let request = CallRequest::new(Call::Unlink { path: b"alias" });
+    let length = request.encode(&mut encoded).unwrap();
+    handler
+        .call(root, &encoded[..length], &mut response)
+        .unwrap();
+    assert!(
+        handler.fifos.backend_mut().readers.is_empty(),
+        "write template survived unlink"
+    );
 }
 
 fn fake_mint(cookie: u64, _flags: u32) -> Result<Handle, Errno> {
     Ok(Handle(100 + u32::try_from(cookie).unwrap_or(0)))
 }
 
-fn node(
-    handler: &mut RamfsHandler,
+fn node<B: FifoBackend>(
+    handler: &mut RamfsHandler<B>,
     request: FsNode<'_>,
 ) -> Result<(FsNodeReply, Vec<u8>, Option<Handle>), Errno> {
     let mut encoded = [0u8; 256];
@@ -1064,6 +1095,81 @@ fn node(
     let link_len = usize::try_from(reply.length).unwrap_or(0);
     let link = response[36..36 + link_len].to_vec();
     Ok((reply, link, out.attach))
+}
+
+#[test]
+fn path_final_rename_releases_replaced_fifo_and_unlink_releases_source() {
+    let mut handler = RamfsHandler::with_backend(|| 1, false, 0o755, TestFifo::new());
+    let mut create = |path| {
+        let ino = handler
+            .fs
+            .mkfifo_at_owned(ROOT_INO, path, 0o600, 0, 0, 1)
+            .unwrap();
+        handler.fifos.open(ino, true, false, false).unwrap();
+        ino
+    };
+    let src = create("src");
+    let dest = create("dest");
+    node(
+        &mut handler,
+        FsNode::PathFinal {
+            parent: ROOT_INO,
+            expected: src,
+            second: dest,
+            second_parent: ROOT_INO,
+            root: 0,
+            name: b"src",
+            second_name: b"dest",
+            request: &encode_call(Call::Rename {
+                from: b"src",
+                to: b"dest",
+            }),
+        },
+    )
+    .unwrap();
+    assert!(handler.fs.stat(dest).is_err());
+    assert_eq!(handler.fifos.backend_mut().readers.len(), 1);
+    node(
+        &mut handler,
+        FsNode::PathFinal {
+            parent: ROOT_INO,
+            expected: src,
+            second: EXPECT_MISSING,
+            second_parent: 0,
+            root: 0,
+            name: b"dest",
+            second_name: b"",
+            request: &encode_call(Call::Unlink { path: b"dest" }),
+        },
+    )
+    .unwrap();
+    assert!(handler.fs.stat(src).is_err());
+    assert!(handler.fifos.backend_mut().readers.is_empty());
+}
+
+#[test]
+fn failed_mint_releases_new_inode_and_reference() {
+    let mut handler = RamfsHandler::with_root_mode(|| 1, 0o755);
+    handler.mint = |_, _| Err(Errno::EMFILE);
+    let before = handler.fs.statfs();
+    assert_eq!(
+        node(
+            &mut handler,
+            FsNode::OpenFinal {
+                parent: ROOT_INO,
+                expected: EXPECT_MISSING,
+                wire_flags: flags(O_CREAT | O_RDWR).to_wire(),
+                mode: 0o644,
+                requires_dir: false,
+                name: b"temp",
+            }
+        )
+        .unwrap_err(),
+        Errno::EMFILE
+    );
+    assert!(handler.refs.is_empty());
+    assert_eq!(handler.opens.len(), 0);
+    assert_eq!(handler.fs.statfs(), before);
 }
 
 #[test]
@@ -1188,6 +1294,11 @@ fn fsnode_child_returns_link_bytes_and_open_final_create_attaches() {
     assert!(attach.0 >= 100);
     let cookie = u64::from(attach.0 - 100);
     assert_eq!(handler.fstat(cookie).unwrap().size, 0);
+    let dir = open(&mut handler, 90, "", flags(O_RDONLY)).unwrap();
+    call_status(&mut handler, dir, Call::Unlink { path: b"new" }).unwrap();
+    assert_eq!(handler.fstat(cookie).unwrap().nlink, 0);
+    close(&mut handler, cookie).unwrap();
+    assert!(handler.fs.stat(created.reference).is_err());
 
     assert_eq!(
         node(

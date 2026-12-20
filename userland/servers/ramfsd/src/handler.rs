@@ -9,7 +9,6 @@
 
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
-use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
@@ -87,8 +86,6 @@ pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     lease: BTreeMap<u64, (u64, u64)>,
     dir_generations: BTreeMap<u64, u32>,
     pending: Option<(u64, String)>,
-    /// FIFO pipe handles attached to clients; the server's copy is closed after the reply.
-    pending_closes: Vec<Handle>,
     fifos: Fifos<B>,
     now: fn() -> i64,
     trace: bool,
@@ -135,7 +132,6 @@ impl<B: FifoBackend> RamfsHandler<B> {
             lease: BTreeMap::new(),
             dir_generations: BTreeMap::new(),
             pending: None,
-            pending_closes: Vec::new(),
             fifos: Fifos::new(backend),
             now,
             trace,
@@ -145,15 +141,9 @@ impl<B: FifoBackend> RamfsHandler<B> {
     }
 
     /// Attach the provider control returned by `FILE_BACKING_CTL REGISTER`.
+    #[cfg(target_os = "none")]
     pub fn set_provider_ctl(&mut self, ctl: Handle) {
         self.ctl = ctl;
-    }
-
-    /// Close the server's copies of FIFO handles whose attach replies have been sent.
-    pub fn close_pending(&mut self) {
-        for handle in self.pending_closes.drain(..) {
-            self.fifos.close_client(handle);
-        }
     }
 
     fn trace(&self, args: core::fmt::Arguments<'_>) {
@@ -193,13 +183,13 @@ impl<B: FifoBackend> RamfsHandler<B> {
             return;
         }
         self.refs.remove(&ino);
-        if self.fs.is_unlinked(ino) {
-            let _ = self.fs.release(ino);
-        }
+        self.release_if_unreferenced(ino);
     }
 
     fn release_if_unreferenced(&mut self, ino: u64) {
-        if self.refs.get(&ino).copied().unwrap_or(0) == 0 {
+        if !self.refs.contains_key(&ino) && self.fs.is_unlinked(ino) {
+            self.fifos.release(ino);
+            self.dir_generations.remove(&ino);
             let _ = self.fs.release(ino);
         }
     }
@@ -438,27 +428,33 @@ impl<B: FifoBackend> RamfsHandler<B> {
         }
         let stat = self.fs.stat(ino)?;
         let kind = dt(stat.mode);
-        let file_id = self.opens.insert(
-            OpenState {
-                ino,
-                dir_generation: None,
-                append: flags.append(),
-            },
-            flags,
-        )?;
-        let access =
-            (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
-        let attach = match (self.mint)(file_id, access) {
-            Ok(handle) => handle,
-            Err(error) => {
+        // A minted OFD has the same lifetime as a path OPEN. Its last
+        // CLOSE must drop exactly one reference, including after unlink.
+        let opened = (|| {
+            let file_id = self.opens.insert(
+                OpenState {
+                    ino,
+                    dir_generation: None,
+                    append: flags.append(),
+                },
+                flags,
+            )?;
+            if let Err(error) = self.reference(ino) {
                 let _ = self.opens.close(file_id);
-                if created {
-                    let _ = self.fs.unlink_named(parent, name, now);
-                }
                 return Err(error);
             }
-        };
-        Ok((ino, kind, attach))
+            let access =
+                (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
+            (self.mint)(file_id, access).inspect_err(|_| {
+                let _ = self.opens.close(file_id);
+                self.dereference(ino);
+            })
+        })();
+        if opened.is_err() && created {
+            let _ = self.fs.unlink_named(parent, name, now);
+            self.release_if_unreferenced(ino);
+        }
+        Ok((ino, kind, opened?))
     }
 }
 
@@ -761,15 +757,12 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         )? {
                             return Err(Errno::EACCES.into());
                         }
-                        match decoded.call {
-                            Call::Unlink { .. } => {
-                                self.fs.unlink_named(parent, name, now)?;
-                            }
-                            Call::Rmdir { .. } => {
-                                self.fs.rmdir_named(parent, name, now)?;
-                            }
+                        let removed = match decoded.call {
+                            Call::Unlink { .. } => self.fs.unlink_named(parent, name, now)?,
+                            Call::Rmdir { .. } => self.fs.rmdir_named(parent, name, now)?,
                             _ => unreachable!(),
-                        }
+                        };
+                        self.release_if_unreferenced(removed);
                         self.bump_dir(parent);
                         CallResponse::Status(0)
                     }
@@ -999,8 +992,12 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                                 return Err(Errno::EPERM.into());
                             }
                         }
-                        self.fs
-                            .rename_between(parent, name, second_parent, second_name, now)?;
+                        if let Some(replaced) =
+                            self.fs
+                                .rename_between(parent, name, second_parent, second_name, now)?
+                        {
+                            self.release_if_unreferenced(replaced);
+                        }
                         self.bump_dir(parent);
                         self.bump_dir(second_parent);
                         CallResponse::Status(0)
@@ -1082,7 +1079,6 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                 ctx.request.0,
                 ctx.trace_id
             ));
-            self.pending_closes.push(handle);
             return Ok(Opened::Attach(handle));
         }
         self.reference(ino)?;

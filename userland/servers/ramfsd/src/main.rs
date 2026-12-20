@@ -83,13 +83,7 @@ mod program {
         };
         log_started("ramfsd");
         let trace = args.env_get("RAMFSD_TRACE").is_some();
-        let fifo = match crate::fifo::RealFifo::new() {
-            Ok(fifo) => fifo,
-            Err(error) => {
-                raven_rt::console_eprintln!("ramfsd: fifo: {}", error.description());
-                return 1;
-            }
-        };
+        let fifo = crate::fifo::RealFifo::default();
         let mut handler = RamfsHandler::with_backend(now_seconds, trace, config.root_mode, fifo);
         let ctl = match raven_scheme::provider::register(server.provider_handle(), false) {
             Ok(ctl) => ctl,
@@ -109,7 +103,6 @@ mod program {
                 handler.expect_open(packet.packet.file_id, path);
             }
             let _ = server.dispatch(packet, &mut handler);
-            handler.close_pending();
         }
     }
 

@@ -281,12 +281,8 @@ mod program {
         table: crate::mount_walk::MountWalk,
         mount_generation: u32,
         sync_roots: BTreeMap<String, Handle>,
-        pending_open: Option<(u64, Handle)>,
         probe: crate::trace::Probe,
         trace: bool,
-        /// FIFO attachments are cloned into the client by `SEND`; the source handle is closed
-        /// after that reply has gone out.
-        pending_closes: Vec<Handle>,
         /// Cached provider root and mount control per mount id for the pinned walker.
         pinned_roots: crate::pinned::RootCache,
         /// Deterministic qtest barrier for the final-binding race.
@@ -302,10 +298,8 @@ mod program {
                 mount_generation: shared.mount_generation(),
                 shared,
                 sync_roots: BTreeMap::new(),
-                pending_open: None,
                 probe: crate::trace::Probe::server(),
                 trace,
-                pending_closes: Vec::new(),
             }
         }
 
@@ -317,17 +311,6 @@ mod program {
             }
         }
 
-        /// Take a deferred FIFO OPEN for typed completion.
-        fn take_pending_open(&mut self) -> Option<(u64, Handle)> {
-            self.pending_open.take()
-        }
-
-        /// Close the server-side source of a FIFO attachment after its reply was sent.
-        fn close_pending(&mut self) {
-            for handle in self.pending_closes.drain(..) {
-                let _ = raven_rt::handle_close(handle);
-            }
-        }
         /// Insert one proxy and count the OFD reference.
         fn track_open(&mut self, mut proxy: Proxy, flags: OpenFlags) -> Result<u64, Errno> {
             let result = (|| {
@@ -1842,12 +1825,8 @@ mod program {
             }
             let target = client.open_flags(&target_path, target_flags)?;
             if open_stat.is_some_and(is_fifo) {
-                // A FIFO opens as a kernel pipe end. Defer the typed attachment so the worker
-                // sends it through `Completer::complete_opened` and releases the source handle
-                // after SEND; the kernel clones the source, so the pipe's end count measures
-                // client opens only.
-                self.pending_open = Some((ctx.token, target));
-                return Err(HandlerError::Defer(ctx.token));
+                // Dispatch owns the source and closes it after SEND or cancellation.
+                return Ok(Opened::Attach(target));
             }
             if directory || path == "/" {
                 let stat = match client.fstat(target) {
@@ -3249,12 +3228,6 @@ mod program {
             handler.mount_generation = shared.mount_generation();
         }
         let _ = dispatcher.dispatch(job.packet, handler);
-        if let Some((token, target)) = handler.take_pending_open() {
-            let _ =
-                dispatcher
-                    .completer()
-                    .complete_opened(token, Opened::Attach(target), &[target]);
-        }
         handler.table.finish();
         shared.counters.complete.fetch_add(1, Ordering::AcqRel);
         let _ = shared.lanes.lock().finish(job.slot);
@@ -3283,7 +3256,6 @@ mod program {
         loop {
             if let Some(job) = lane.take() {
                 run_job(&shared, &dispatcher, &mut handler, job);
-                handler.close_pending();
             } else {
                 let _ = raven_rt::futex_wait(&lane.waiting, 1, None);
             }

@@ -29,7 +29,7 @@ pub trait FifoBackend {
     /// Close a server-side handle.
     fn close(&mut self, handle: Handle);
     /// Whether the write end still has a reader (the pipe's `read_ends != 0`).
-    fn readers_present(&mut self, write: Handle) -> bool;
+    fn readers_present(&mut self, write: Handle) -> Result<bool, Errno>;
 }
 
 /// A backend that has no pipe primitive; host tests that do not exercise FIFOs use it.
@@ -46,17 +46,15 @@ impl FifoBackend for NoFifo {
 
     fn close(&mut self, _handle: Handle) {}
 
-    fn readers_present(&mut self, _write: Handle) -> bool {
-        false
+    fn readers_present(&mut self, _write: Handle) -> Result<bool, Errno> {
+        Err(Errno::ENOSYS)
     }
 }
 
 struct FifoPipe {
+    /// Held only while a blocking writer is waiting for its first reader.
     read: Option<Handle>,
     write: Handle,
-    /// A reader has opened at least once; distinguishes "no reader yet" from "client reader
-    /// closed" when the server still holds the read template.
-    reader_seen: bool,
 }
 
 /// FIFO pipe state keyed by inode.
@@ -74,25 +72,14 @@ impl<B: FifoBackend> Fifos<B> {
         }
     }
 
-    fn ensure(&mut self, ino: u64) -> Result<(), Errno> {
-        if self.pipes.contains_key(&ino) {
-            return Ok(());
+    /// Release only templates. Already transferred endpoints belong to clients.
+    pub fn release(&mut self, ino: u64) {
+        if let Some(pipe) = self.pipes.remove(&ino) {
+            if let Some(read) = pipe.read {
+                self.backend.close(read);
+            }
+            self.backend.close(pipe.write);
         }
-        let (read, write) = self.backend.pipe()?;
-        self.pipes.insert(
-            ino,
-            FifoPipe {
-                read: Some(read),
-                write,
-                reader_seen: false,
-            },
-        );
-        Ok(())
-    }
-
-    /// Close the server's copy of a handle that was attached to a client.
-    pub fn close_client(&mut self, handle: Handle) {
-        self.backend.close(handle);
     }
 
     #[cfg(test)]
@@ -115,50 +102,53 @@ impl<B: FifoBackend> Fifos<B> {
         if readable && writable {
             return Err(Errno::EOPNOTSUPP);
         }
-        self.ensure(ino)?;
-        if readable {
-            let (read, write, _) = {
-                let pipe = self.pipes.get_mut(&ino).ok_or(Errno::EBADF)?;
-                (pipe.read, pipe.write, pipe.reader_seen)
-            };
-            if let Some(read) = read {
-                let client = self.backend.dup(read, CLIENT_READ)?;
-                self.backend.close(read);
-                let pipe = self.pipes.get_mut(&ino).ok_or(Errno::EBADF)?;
-                pipe.read = None;
-                pipe.reader_seen = true;
-                return Ok(client);
+        if let Some(pipe) = self.pipes.get_mut(&ino) {
+            if let Some(read) = pipe.read {
+                if readable {
+                    let client = self.backend.dup(read, CLIENT_READ)?;
+                    pipe.read = None;
+                    self.backend.close(read);
+                    return Ok(client);
+                }
+                if nonblock {
+                    return Err(Errno::ENXIO);
+                }
+                return self.backend.dup(pipe.write, CLIENT_WRITE);
             }
-            let reader_seen = self
-                .pipes
-                .get(&ino)
-                .map(|pipe| pipe.reader_seen)
-                .ok_or(Errno::EBADF)?;
-            if reader_seen && self.backend.readers_present(write) {
-                return Err(Errno::EBUSY);
+            if self.backend.readers_present(pipe.write)? {
+                if readable {
+                    return Err(Errno::EBUSY);
+                }
+                return self.backend.dup(pipe.write, CLIENT_WRITE);
             }
-            self.backend.close(write);
-            let (read, write) = self.backend.pipe()?;
-            {
-                let pipe = self.pipes.get_mut(&ino).ok_or(Errno::EBADF)?;
-                pipe.write = write;
-                pipe.read = Some(read);
-                pipe.reader_seen = true;
-            }
-            let client = self.backend.dup(read, CLIENT_READ)?;
-            self.backend.close(read);
-            let pipe = self.pipes.get_mut(&ino).ok_or(Errno::EBADF)?;
-            pipe.read = None;
-            return Ok(client);
+            // HUP is permanent for this generation. Never leave a stale
+            // handle in the table if allocation of the next pipe fails.
+            self.release(ino);
         }
-        let (write, reader_seen) = {
-            let pipe = self.pipes.get_mut(&ino).ok_or(Errno::EBADF)?;
-            (pipe.write, pipe.reader_seen)
-        };
-        if nonblock && !(reader_seen && self.backend.readers_present(write)) {
+        if !readable && nonblock {
             return Err(Errno::ENXIO);
         }
-        self.backend.dup(write, CLIENT_WRITE)
+        let (read, write) = self.backend.pipe()?;
+        let client = if readable {
+            self.backend.dup(read, CLIENT_READ)
+        } else {
+            self.backend.dup(write, CLIENT_WRITE)
+        };
+        let client = client.inspect_err(|_| {
+            self.backend.close(read);
+            self.backend.close(write);
+        })?;
+        if readable {
+            self.backend.close(read);
+        }
+        self.pipes.insert(
+            ino,
+            FifoPipe {
+                read: (!readable).then_some(read),
+                write,
+            },
+        );
+        Ok(client)
     }
 }
 
@@ -166,17 +156,21 @@ impl<B: FifoBackend> Fifos<B> {
 mod real {
     use super::{FifoBackend, Handle, Rights};
     use raven_abi::errno::Errno;
-    use raven_rt::event::{EventQueue, EvqEvent, HUP};
+    use raven_rt::event::{EventQueue, EvqEvent, HUP, WRITABLE};
     use raven_rt::pipe::{O_NONBLOCK, pipe2};
     use raven_rt::{handle_close, handle_dup};
 
-    /// The target backend: kernel pipe ends and a fresh readiness query per writer open.
-    pub struct RealFifo;
+    /// Single-threaded handler: one lazily created queue, one watch at a time.
+    #[derive(Default)]
+    pub struct RealFifo {
+        queue: Option<EventQueue>,
+    }
 
-    impl RealFifo {
-        /// Create the FIFO backend.
-        pub fn new() -> Result<Self, Errno> {
-            Ok(Self)
+    impl Drop for RealFifo {
+        fn drop(&mut self) {
+            if let Some(queue) = self.queue.take() {
+                let _ = handle_close(queue.handle());
+            }
         }
     }
 
@@ -193,21 +187,22 @@ mod real {
             let _ = handle_close(handle);
         }
 
-        fn readers_present(&mut self, write: Handle) -> bool {
-            let Ok(queue) = EventQueue::create() else {
-                return true;
+        fn readers_present(&mut self, write: Handle) -> Result<bool, Errno> {
+            let queue = match self.queue {
+                Some(queue) => queue,
+                None => *self.queue.insert(EventQueue::create()?),
             };
-            if queue.add(write, HUP, 1).is_err() {
-                return true;
+            // A live reader normally means WRITABLE immediately. Only a
+            // full ring can lack both levels; retain the bounded wait there.
+            queue.add(write, HUP | WRITABLE, 1)?;
+            let mut events = [EvqEvent::default()];
+            let result = queue.wait(&mut events, 1_000_000);
+            if let Err(error) = queue.delete(write) {
+                self.queue = None;
+                let _ = handle_close(queue.handle());
+                return Err(error);
             }
-            let mut events = [EvqEvent::default(); 8];
-            let count = queue.wait(&mut events, 1_000_000).unwrap_or(0);
-            for event in &events[..count] {
-                if event.events & HUP != 0 {
-                    return false;
-                }
-            }
-            true
+            Ok(result? == 0 || events[0].events & HUP == 0)
         }
     }
 }

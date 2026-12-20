@@ -317,6 +317,7 @@ mod program {
         if read_file(&client, "file:/tmp/x")? != b"hello" {
             return Err("tmp/x round trip failed".to_string());
         }
+        fifo_round_trip(&client)?;
 
         let mounts = read_file(&client, "file:/etc/mounts")?;
         let mounts = String::from_utf8(mounts).map_err(|_| "mounts is not UTF-8".to_string())?;
@@ -2295,6 +2296,41 @@ mod program {
     ) -> Result<(), String> {
         call_status(client, file, Call::Chown { uid, gid, path })
             .map_err(|error| alloc::format!("chown {:?}: {}", path, error.description()))
+    }
+
+    fn fifo_round_trip(client: &Client) -> Result<(), String> {
+        use raven_proto_fs::{WIRE_OPEN_NONBLOCK, WIRE_OPEN_WRITE};
+        let tmp = open(client, "file:/tmp", READ)?;
+        call_status(
+            client,
+            tmp,
+            Call::Mkfifo {
+                mode: 0o600,
+                path: b"channel",
+            },
+        )
+        .map_err(|error| alloc::format!("mkfifo: {error:?}"))?;
+        let reader = open(client, "file:/tmp/channel", READ)?;
+        let writer = open(
+            client,
+            "file:/tmp/channel",
+            u32::from(WIRE_OPEN_WRITE | WIRE_OPEN_NONBLOCK),
+        )?;
+        call_status(client, tmp, Call::Unlink { path: b"channel" })
+            .map_err(|error| alloc::format!("unlink FIFO: {error:?}"))?;
+        let mut buf = [0];
+        if client.write(writer, 0, b"x") != Ok(1)
+            || client.close(writer).is_err()
+            || client.read(reader, 0, &mut buf) != Ok(1)
+            || &buf != b"x"
+            || client.read(reader, 0, &mut buf) != Ok(0)
+            || client.close(reader).is_err()
+            || client.close(tmp).is_err()
+        {
+            return Err("brokered FIFO transfer or EOF".into());
+        }
+        raven_rt::console_println!("vfsd: FIFO transfer and EOF ok");
+        Ok(())
     }
 
     fn call_status(

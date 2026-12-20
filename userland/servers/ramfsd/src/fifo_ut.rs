@@ -12,6 +12,7 @@ struct Fake {
     readers: BTreeMap<u32, bool>,
     closed: Vec<u32>,
     rights: Vec<(u32, Rights)>,
+    fail_dup: bool,
 }
 
 impl Fake {
@@ -21,6 +22,7 @@ impl Fake {
             readers: BTreeMap::new(),
             closed: Vec::new(),
             rights: Vec::new(),
+            fail_dup: false,
         }
     }
 
@@ -39,6 +41,9 @@ impl FifoBackend for Fake {
     }
 
     fn dup(&mut self, handle: Handle, rights: Rights) -> Result<Handle, Errno> {
+        if self.fail_dup {
+            return Err(Errno::EMFILE);
+        }
         self.rights.push((handle.0, rights));
         let duplicate = Handle(self.next);
         self.next += 1;
@@ -49,9 +54,26 @@ impl FifoBackend for Fake {
         self.closed.push(handle.0);
     }
 
-    fn readers_present(&mut self, write: Handle) -> bool {
-        self.readers.get(&write.0).copied().unwrap_or(false)
+    fn readers_present(&mut self, write: Handle) -> Result<bool, Errno> {
+        self.readers.get(&write.0).copied().ok_or(Errno::EBADF)
     }
+}
+
+#[test]
+fn failed_first_dup_rolls_back_both_ends_and_retry_keeps_existing_writer() {
+    let mut fifos = Fifos::new(Fake::new());
+    fifos.backend.fail_dup = true;
+    assert_eq!(fifos.open(7, true, false, false), Err(Errno::EMFILE));
+    assert_eq!(fifos.backend.closed, [1, 2]);
+    assert!(fifos.pipes.is_empty());
+    fifos.backend.fail_dup = false;
+    assert_eq!(fifos.open(7, false, true, false), Ok(Handle(5)));
+    fifos.backend.fail_dup = true;
+    assert_eq!(fifos.open(7, true, false, false), Err(Errno::EMFILE));
+    fifos.backend.fail_dup = false;
+    assert_eq!(fifos.open(7, true, false, false), Ok(Handle(6)));
+    fifos.release(7);
+    assert_eq!(fifos.backend.closed, [1, 2, 3, 4]);
 }
 
 #[test]
@@ -69,6 +91,10 @@ fn nonblocking_writer_without_a_reader_is_enxio() {
     let mut fifos = Fifos::new(Fake::new());
     let handle = fifos.open(7, false, true, true);
     assert_eq!(handle, Err(Errno::ENXIO));
+    assert!(
+        fifos.pipes.is_empty(),
+        "failed open allocated a kernel pipe"
+    );
 }
 
 #[test]

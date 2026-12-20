@@ -8,6 +8,10 @@ name = "ramfsd-test"
 
 extends = "shell"
 
+[initfs]
+# The probe uses the standalone static linker script.
+dynamic_override = false
+
 [boot]
 cmdline = "console=ttyS0 loglevel=info"
 log_level = "info"

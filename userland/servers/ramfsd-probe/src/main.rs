@@ -87,8 +87,52 @@ mod program {
         }
         call(&client, root, Call::Unlink { path: b"/link" })?;
 
+        fifo(&client, root)?;
         fill_to_limit(&client, root)?;
         let _ = client.close(root);
+        Ok(())
+    }
+
+    fn fifo(client: &Client, root: raven_abi::types::Handle) -> Result<(), String> {
+        use raven_proto_fs::{WIRE_OPEN_NONBLOCK, WIRE_OPEN_WRITE};
+        let flags = u32::from(WIRE_OPEN_WRITE | WIRE_OPEN_NONBLOCK);
+        call(
+            client,
+            root,
+            Call::Mkfifo {
+                mode: 0o600,
+                path: b"/pipe",
+            },
+        )?;
+        if client.open("ramfs:/pipe", flags) != Err(Errno::ENXIO) {
+            return Err("FIFO accepted a writer without a reader".into());
+        }
+        let reader = open(client, "ramfs:/pipe", READ)?;
+        for _ in 0..32 {
+            let writer = open(client, "ramfs:/pipe", flags)?;
+            client
+                .close(writer)
+                .map_err(|e| format!("FIFO close: {e:?}"))?;
+        }
+        let writer = open(client, "ramfs:/pipe", flags)?;
+        call(client, root, Call::Unlink { path: b"/pipe" })?;
+        let mut byte = [0];
+        if client.write(writer, 0, &[42]) != Ok(1)
+            || client.read(reader, 0, &mut byte) != Ok(1)
+            || byte != [42]
+        {
+            return Err("FIFO transfer after unlink".into());
+        }
+        client
+            .close(writer)
+            .map_err(|e| format!("FIFO last close: {e:?}"))?;
+        if client.read(reader, 0, &mut byte) != Ok(0) {
+            return Err("FIFO missing EOF after last writer".into());
+        }
+        client
+            .close(reader)
+            .map_err(|e| format!("FIFO reader close: {e:?}"))?;
+        raven_rt::console_println!("ramfsd: FIFO last link and EOF ok");
         Ok(())
     }
 
