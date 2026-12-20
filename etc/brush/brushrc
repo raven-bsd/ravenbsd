@@ -7,7 +7,30 @@
 # The default interactive look is bobtheshell. Images that do not stage it keep the
 # previous flat Raven Violet prompt; RAVEN_PROMPT=plain/NO_COLOR/dumb are handled there too.
 if [[ -r /etc/brush/bobtheshell.sh ]]; then
-    . /etc/brush/bobtheshell.sh
+    if [[ $- != *i* ]]; then
+        . /etc/brush/bobtheshell.sh
+    elif [[ -z ${RAVEN_BOBTHESHELL_LOADED:-} ]]; then
+        # A successful command at home usually needs just the violet ~.
+        # Defer parsing the other segments until one is needed. The theme
+        # then replaces this function for the rest of the session.
+        raven_prompt() {
+            local status=$? jobs='\j' root='$'
+            if [[ $status != 0 || $PWD != "$HOME" || ${jobs@P} != 0 ||
+                  -n ${VIRTUAL_ENV:-} || -n ${NO_COLOR:-} || $TERM == dumb ||
+                  ${RAVEN_PROMPT:-} == plain || ${RAVEN_PLAIN_PROMPT:-0} == 1 ]] ||
+                  command -v git >/dev/null; then
+                . /etc/brush/bobtheshell.sh || return
+                raven_prompt_render "$status"
+                return
+            fi
+            [[ $EUID == 0 ]] && root='#'
+            RAVEN_PROMPT_TEXT="~
+raven${root} "
+            PS1="\[\e[38;5;183m\]~\[\e[0m\]
+\[\e[38;5;183m\]raven${root} \[\e[0m\]"
+        }
+        PROMPT_COMMAND=raven_prompt
+    fi
 elif [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = "dumb" ]; then
     PS1='\u@\h:\w\$ '
 else
@@ -15,11 +38,8 @@ else
 fi
 
 # A writable, image-local history store; the initfs itself is read-only.
-HISTFILE=/tmp/brush_history
-HISTCONTROL=ignoreboth
-HISTTIMEFORMAT='%F %T '
-HISTSIZE=1000
-HISTFILESIZE=1000
+HISTFILE=/tmp/brush_history HISTCONTROL=ignoreboth HISTTIMEFORMAT='%F %T '
+HISTSIZE=1000 HISTFILESIZE=1000
 
 # Command and path completion are brush defaults. The probe below proves the completion
 # builtin and gives the qtest a stable spec; no foreign completion framework is loaded.

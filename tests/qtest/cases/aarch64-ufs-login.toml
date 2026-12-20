@@ -72,11 +72,19 @@ wait = '^raven# '
 timeout_secs = 1
 
 [[step]]
-send = "echo aarch64-ufs-login-ok\n"
+send = "echo aarch64-ufs-login-ok; echo \"home:${RAVEN_BOBTHESHELL_LOADED:-lazy}:$TERM:$HISTSIZE:$HISTFILE:$CLICOLOR\"; complete -p raven-test\n"
 delay_ms = 100
 
 [[step]]
 wait = '^aarch64-ufs-login-ok$'
+timeout_secs = 30
+
+[[step]]
+wait = '^home:lazy:xterm-256color:1000:/tmp/brush_history:1$'
+timeout_secs = 30
+
+[[step]]
+wait = "^complete -W 'help exit' raven-test$"
 timeout_secs = 30
 
 [[step]]

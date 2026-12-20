@@ -7,16 +7,14 @@
 # explicit plain modes. Colours stay on for the tools via LS_COLORS.
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
-HOME=${HOME:-/root}
-case ${TERM:-} in
-    dumb) TERM=dumb ;;
-    *) TERM=xterm-256color ;;
-esac
-USER=${USER:-root}
-LOGNAME=${LOGNAME:-$USER}
 SHELL=/bin/brush
-RAVEN_PROFILE=loaded
-export PATH HOME TERM USER LOGNAME SHELL RAVEN_PROFILE
+HOME=${HOME:-/root}
+USER=${USER:-root}
+# getty also reads the literal TERM assignment before starting Brush.
+if [[ ${TERM:-} != dumb ]]; then
+    TERM=xterm-256color
+fi
+export PATH HOME TERM USER LOGNAME=${LOGNAME:-$USER} SHELL RAVEN_PROFILE=loaded
 umask 022
 
 case $- in

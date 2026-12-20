@@ -54,7 +54,12 @@ raven_prompt_git() {
 }
 
 raven_prompt() {
-    local status=$? root='$' folded_path='~' text='' segments='' git='' jobs='\j'
+    raven_prompt_render "$?"
+}
+
+# brushrc passes the saved exit status when it loads this renderer.
+raven_prompt_render() {
+    local status=$1 root='$' folded_path='~' text='' segments='' git='' jobs='\j'
     [[ $EUID == 0 ]] && root='#'
 
     if [[ ${RAVEN_PROMPT:-} == plain || ${RAVEN_PLAIN_PROMPT:-0} == 1 ]]; then
