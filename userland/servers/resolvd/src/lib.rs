@@ -21,3 +21,5 @@ pub mod dns;
 pub mod lease;
 pub mod proto;
 pub mod resolver;
+#[cfg(any(test, target_os = "none"))]
+pub mod udp;

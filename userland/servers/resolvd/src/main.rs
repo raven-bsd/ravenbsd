@@ -509,16 +509,11 @@ mod program {
                 if !matches!(wrote, Response::Write { len } if len as usize == request.len()) {
                     return Err(Errno::EIO);
                 }
-                for _ in 0..timeout_ms {
-                    match self.client.read(handle, 0, response) {
-                        Ok(length) => return Ok(length),
-                        Err(Errno::EAGAIN) => {
-                            let _ = raven_rt::nanosleep(1_000_000);
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                Err(Errno::ETIMEDOUT)
+                let deadline =
+                    resolvd::udp::monotonic_ns()?.saturating_add(u64::from(timeout_ms) * 1_000_000);
+                resolvd::udp::receive(&self.client, handle, deadline, || {
+                    self.client.read(handle, 0, response).map(Some)
+                })
             })();
             let _ = self.client.close(handle);
             result

@@ -19,6 +19,7 @@ mod program {
     use raven_scheme::Client;
     use raven_sntpd::{HEADER_LEN, request, sample};
     use resolvd::proto::{Address, QTYPE_A, Query, Reply, STATUS_OK};
+    use resolvd::udp::{monotonic_ns, receive};
 
     raven_rt::entry!(main);
 
@@ -104,11 +105,6 @@ mod program {
             .ok_or(Errno::ENOENT)
     }
 
-    fn monotonic_ns() -> Result<u64, Errno> {
-        let time = raven_rt::clock_get(clock::MONOTONIC)?;
-        Ok(time.tv_sec as u64 * NS + time.tv_nsec as u64)
-    }
-
     fn exchange(client: &Client, socket: Handle, peer: Endpoint) -> Result<Timespec, Errno> {
         let mut origin = [0; 8];
         if raven_rt::sys::getrandom_nonblock(&mut origin)? != origin.len() || origin == [0; 8] {
@@ -141,7 +137,7 @@ mod program {
         {
             return Err(Errno::EIO);
         }
-        loop {
+        receive(client, socket, start.saturating_add(RESPONSE_NS), || {
             let reply = control(
                 client,
                 socket,
@@ -158,13 +154,16 @@ mod program {
                 if matches!(Response::decode(head), Ok(Response::Read { len, from: Some(from) }) if len as usize == body.len() && from == peer)
                     && let Some(time) = sample(body, origin, elapsed)
                 {
-                    return Ok(time);
+                    return Ok(Some(time));
                 }
-            } else if !matches!(Response::decode(reply), Ok(Response::Err(Errno::EAGAIN))) {
-                return Err(Errno::EPROTO);
+                Ok(None)
+            } else {
+                match Response::decode(reply) {
+                    Ok(Response::Err(error)) => Err(error),
+                    _ => Err(Errno::EPROTO),
+                }
             }
-            raven_rt::nanosleep(5_000_000)?;
-        }
+        })
     }
 
     fn control<'a>(
