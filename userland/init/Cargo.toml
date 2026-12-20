@@ -10,6 +10,10 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[features]
+# Hold service-restart's retiring worker past the successor's last signal.
+restart-fixture = []
+
 [dependencies]
 raven-abi = { path = "../../crates/raven-abi" }
 raven-initfs = { path = "../../crates/raven-initfs" }

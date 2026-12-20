@@ -87,6 +87,10 @@ mod program {
 
     fn client() -> Result<(), String> {
         let client = Client::new();
+        // Even a visible name cannot be made permanent by a confined service.
+        if raven_scheme::namespace::allow_exact(Handle::SELF_PROC, "rst") != Err(Errno::EPERM) {
+            return Err("confined service could grant an exact name".to_string());
+        }
         let generation0 = service_generation(&client, "rst")
             .map_err(|error| format!("gen: {}", error.description()))?;
         raven_rt::println!("service-restart: gen0={generation0}");
@@ -123,8 +127,8 @@ mod program {
         if read == 0 {
             return Err("reopen read returned EOF".to_string());
         }
-        if generation1 <= generation0 {
-            return Err("generation did not advance".to_string());
+        if generation1 != generation0 + 1 {
+            return Err("expected exactly one restart".to_string());
         }
         raven_rt::println!("service-restart: reopened");
         raven_rt::println!("service-restart: gen1={generation1}");
@@ -150,12 +154,52 @@ mod program {
         // Bound cumulative growth while allowing allocator/page-accounting noise.
         for _ in 0..24 {
             restart(&client)?;
-            generation = wait_running(&client, generation)?;
+            let next = wait_running(&client, generation)?;
+            if next != generation + 1 {
+                return Err("unexpected restart count".to_string());
+            }
+            generation = next;
+            #[cfg(target_arch = "aarch64")]
+            worker_exit_after_last_signal_is_reaped(idle_end.threads)?;
         }
+        #[cfg(target_arch = "aarch64")]
+        raven_rt::println!("service-restart: late workers reaped=24");
         let growth = init_stats()?.virtual_bytes.saturating_sub(before);
         raven_rt::println!("service-restart: init-growth-kib={}", growth / 1024);
         if growth > 512 * 1024 {
             return Err("init retained old service thread stacks".to_string());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn worker_exit_after_last_signal_is_reaped(steady: u64) -> Result<(), String> {
+        let stats = || raven_rt::observe::process(1).map_err(|e| format!("observe init: {e:?}"));
+        let retiring = stats()?;
+        if retiring.threads != steady + 1 {
+            return Err(format!(
+                "late worker missing: {} vs {steady}",
+                retiring.threads
+            ));
+        }
+        // OBSERVE and the sleep do not involve svc:. The only wake after
+        // the worker returns must come from the supervisor's bounded wait.
+        raven_rt::nanosleep(500_000_000).map_err(|e| format!("sleep: {e:?}"))?;
+        let after = stats()?;
+        if after.threads != steady
+            || retiring.virtual_bytes.saturating_sub(after.virtual_bytes) < 96 * 1024
+        {
+            return Err(format!(
+                "late worker collection deadline: threads={} vm={} -> {}",
+                after.threads, retiring.virtual_bytes, after.virtual_bytes
+            ));
+        }
+        for pid in raven_rt::observe::pids().map_err(|e| format!("pids: {e:?}"))? {
+            let process =
+                raven_rt::observe::process(pid).map_err(|e| format!("pid {pid}: {e:?}"))?;
+            if process.state == u64::from(b'Z') {
+                return Err(format!("zombie pid {pid}"));
+            }
         }
         Ok(())
     }

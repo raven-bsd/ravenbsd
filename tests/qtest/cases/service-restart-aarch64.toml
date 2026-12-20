@@ -18,6 +18,9 @@ regex = '^service-restart: reopened$'
 regex = '^service-restart: init-idle-switches=[0-9]+$'
 
 [[expect]]
+regex = '^service-restart: late workers reaped=24$'
+
+[[expect]]
 regex = '^service-restart: init-growth-kib=[0-9]+$'
 
 [[expect]]

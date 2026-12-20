@@ -69,6 +69,9 @@ impl WaitSlot {
 
 static WAIT_SLOTS: [WaitSlot; WAIT_SLOT_COUNT] = [const { WaitSlot::new() }; WAIT_SLOT_COUNT];
 
+#[cfg(feature = "restart-fixture")]
+static RST_READY: AtomicU64 = AtomicU64::new(0);
+
 /// Start the helper that observes `PROC_WAIT` while the worker polls scheme readiness.
 ///
 /// A child that exits before it registers its scheme (for example netd without a link) must not
@@ -223,6 +226,15 @@ fn run(argument: usize) {
         }
         if let Some(request) = outcome.start {
             boot::spawn_worker(&core, request.index, request.generation);
+            // Only the isolated restart fixture delays retirement. Leave
+            // its first restart untouched for the quiet-switch control.
+            #[cfg(feature = "restart-fixture")]
+            if manifest.exec == "/sbin/srrestart" && manifest.name == "rst" && generation > 1 {
+                while RST_READY.load(Ordering::Acquire) < request.generation {
+                    let _ = raven_rt::nanosleep(10_000_000);
+                }
+                let _ = raven_rt::nanosleep(100_000_000);
+            }
             return;
         }
         match outcome.restart {
@@ -311,6 +323,10 @@ fn wait_for_scheme(
                 guard.supervisor.ready(index, generation, boot::now_ms())
             };
             boot::emit(core, &notices);
+            #[cfg(feature = "restart-fixture")]
+            if manifest.exec == "/sbin/srrestart" && manifest.name == "rst" {
+                RST_READY.store(generation, Ordering::Release);
+            }
             return if notices.is_empty() {
                 ReadinessOutcome::Failed
             } else {

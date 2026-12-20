@@ -14,6 +14,7 @@ out=build/fixtures/service-restart
 mkdir -p "$out"
 
 arch=${RAVEN_QT_ARCH:-x86_64}
+set --
 case "$arch" in
     x86_64)
         target=x86_64-unknown-none
@@ -21,6 +22,7 @@ case "$arch" in
         ;;
     aarch64)
         target=aarch64-unknown-none-softfloat
+        set -- --features raven-init/restart-fixture
         rustflags="-C relocation-model=static -C force-frame-pointers=yes -C link-arg=-T$root/userland/linker/aarch64.ld"
         ;;
     *)
@@ -30,7 +32,7 @@ case "$arch" in
 esac
 
 RUSTFLAGS="$rustflags" \
-    cargo build -p raven-init -p raven-service-restart --target "$target" --release
+    cargo build -p raven-init -p raven-service-restart --target "$target" --release "$@"
 
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
