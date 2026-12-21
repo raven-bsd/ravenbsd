@@ -6,6 +6,15 @@
 use super::read_console_waiting;
 
 #[test]
+fn standalone_console_requires_explicit_request() {
+    use super::console_requested;
+    assert!(!console_requested(None, None));
+    assert!(!console_requested(Some("-c"), Some("--console")));
+    assert!(!console_requested(Some("--console"), Some("-c")));
+    assert!(console_requested(Some("--console"), None));
+}
+
+#[test]
 fn session_streams_use_native_io_for_both_pipes_and_scheme_files() {
     let source = include_str!("main.rs");
     assert!(source.contains("raven_rt::sys::write(handle,"));

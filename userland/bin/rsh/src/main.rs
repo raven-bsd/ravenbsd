@@ -19,6 +19,11 @@
 #[cfg(target_os = "none")]
 extern crate alloc;
 
+#[cfg(any(test, target_os = "none"))]
+fn console_requested(option: Option<&str>, extra: Option<&str>) -> bool {
+    option == Some("--console") && extra.is_none()
+}
+
 #[cfg(target_os = "none")]
 mod program {
     use alloc::format;
@@ -182,7 +187,18 @@ mod program {
         // The initfs is parsed on the first external command. A shell that only runs builtins
         // (and every `-c` pipeline stage) avoids the expensive whole-archive CRC validation.
         *INITFS.lock() = None;
-        let io = io_from_args(&args)?;
+        // A standalone session launched by svcd inherits /dev/null. Its
+        // manifest can request the normal permission-checked tty open.
+        // Commands, pipelines and ordinary sessions keep their fd map.
+        let io = if crate::console_requested(args.get(1), args.get(2)) {
+            Io {
+                stdin: Stream::Console,
+                stdout: Stream::Console,
+                stderr: Stream::Console,
+            }
+        } else {
+            io_from_args(&args)?
+        };
         // The standalone early-boot rsh service owns the console. Session children always
         // have an RFDM table, including an explicit Missing binding for closed descriptors.
         let tty = if io.stdin.is_console() || io.stdout.is_console() || io.stderr.is_console() {

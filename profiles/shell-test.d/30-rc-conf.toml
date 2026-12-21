@@ -4,3 +4,9 @@
 [[initfs.files]]
 src = "profiles/shell-test.d/rc.conf"
 path = "/etc/rc.conf"
+
+# svcd supplies /dev/null on standard descriptors. This session drives
+# tty:console directly and terminates with the test shell.
+[[initfs.file_overrides]]
+src = "profiles/shell-test.d/rsh.manifest"
+path = "/etc/services.d/rsh.toml"
