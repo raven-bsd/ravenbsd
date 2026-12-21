@@ -964,7 +964,7 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
     // The exit-89 gate print is in the child's teardown; let the console drain it before the
     // row marker, so the serial order is gate then marker on an SMP host.
     nanosleep(100_000_000);
-    println!("s36: pager exit done");
+    raven_rt::console_println!("s36: pager exit done");
 
     // (2) file truncation. The controller keeps the file open across the 89 marker, so only the
     // truncate retire can release the pager key and the object's frames.
@@ -1002,7 +1002,7 @@ fn pager_lifetime_part(initfs: &Initfs<'_>, program: &str) -> Result<(), &'stati
     }
     handle_close(top);
     nanosleep(100_000_000);
-    println!("s36: pager truncate done");
+    raven_rt::console_println!("s36: pager truncate done");
     client.close(file).map_err(|_| "tmpfs close")?;
     Ok(())
 }

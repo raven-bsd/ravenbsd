@@ -30,7 +30,9 @@ vfsd=$root/target/x86_64-unknown-none/release/raven-vfsd
 # supervisor, not the full release image. Prefer a shared build/<arch> image that already carries
 # vfsd; otherwise build the shell profile, which stages those servers without the sshd add-on.
 base=build/x86_64/initfs.img
-if ! strings "$base" 2>/dev/null | grep -q '/sbin/vfsd'; then
+# The pager case measures tmpfs lifetime under the shell service set. Never
+# borrow a release or another fixture's service plan or external disk.
+if [ "$mode" = pager ] || ! strings "$base" 2>/dev/null | grep -q '/sbin/vfsd'; then
     # Release user programs keep the shell base small; the profile still has no sshd.
     RAVEN_USER_RELEASE=1 cargo xtask initfs --arch x86_64 --profile shell
     base=build/x86_64/initfs.img
