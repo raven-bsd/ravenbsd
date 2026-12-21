@@ -13,7 +13,9 @@ fn main() {}
 mod guest {
     use raven_abi::errno::Errno;
     use raven_abi::types::Handle;
-    use raven_proto_fs::{FILE_MAP_LEN, FileMapRequest, PROT_READ};
+    use raven_proto_fs::{
+        FILE_MAP_LEN, FileMapRequest, O_RDWR, O_TRUNC, OpenFlags, PROT_EXEC, PROT_READ, PROT_WRITE,
+    };
     use raven_rt::{entry, fs, observe, pipe, println, sys};
     use raven_scheme::Client;
     use raven_spawn::{
@@ -105,18 +107,72 @@ mod guest {
         sys::handle_close(child.process)
     }
 
-    fn pager_control(pid: u32) -> Result<(), Errno> {
+    fn grant(file: Handle, len: usize, shared: bool, prot: u32) -> Result<Handle, Errno> {
         let client = Client::new();
-        let file = client.open(PATH, 1)?;
-        let len = 128 * 4096;
-        let request = FileMapRequest::new(0, len as u64, false, PROT_READ);
+        let request = FileMapRequest::new(0, len as u64, shared, prot);
         let mut encoded = [0; FILE_MAP_LEN];
         request.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
         let mut reply = [0; 8];
         if client.call(file, &encoded, &mut reply)? != 8 {
             return Err(Errno::EPROTO);
         }
-        let grant = Handle(u32::from_le_bytes(reply[..4].try_into().unwrap()));
+        Ok(Handle(u32::from_le_bytes(reply[..4].try_into().unwrap())))
+    }
+
+    fn authority() -> Result<(), Errno> {
+        let client = Client::new();
+        let file = client.open(PATH, 1)?;
+        let writer = client.open(PATH, 3)?;
+        let rx = PROT_READ | PROT_EXEC;
+        if grant(file, 4096, false, rx) != Err(Errno::ETXTBSY) {
+            return Err(Errno::EBUSY);
+        }
+        let rw = grant(writer, 4096, true, PROT_READ | PROT_WRITE)?;
+        client.close(writer)?;
+        if grant(file, 4096, false, rx) != Err(Errno::ETXTBSY) {
+            return Err(Errno::EBUSY);
+        }
+        sys::handle_close(rw)?;
+        let text = grant(file, 4096, false, rx)?;
+        if sys::map_object(text, 0, 4096, PROT_WRITE as usize, false).is_ok()
+            || sys::map_object(text, 4096, 4096, rx as usize, false).is_ok()
+            || grant(file, 4096, false, rx | PROT_WRITE).is_ok()
+            || grant(file, 4096, true, rx).is_ok()
+        {
+            return Err(Errno::EACCES);
+        }
+        let addr = sys::map_object(text, 0, 4096, rx as usize, false)?;
+        if sys::protect(Handle::SELF_PROC, addr, 4096, PROT_WRITE as usize).is_ok() {
+            return Err(Errno::EACCES);
+        }
+        sys::handle_close(text)?;
+        client.close(file)?;
+        let truncate = OpenFlags::from_linux(O_TRUNC | O_RDWR).map_err(|_| Errno::EINVAL)?;
+        if client.open_flags(PATH, truncate) != Err(Errno::ETXTBSY)
+            || client.open(PATH, 3) != Err(Errno::ETXTBSY)
+        {
+            return Err(Errno::EBUSY);
+        }
+        let mut magic = [0; 4];
+        sys::copy_from_mapping(addr, &mut magic);
+        if magic != *b"\x7fELF" {
+            return Err(Errno::EIO);
+        }
+        sys::unmap(Handle::SELF_PROC, addr, 4096)?;
+        let writer = client.open(PATH, 3)?;
+        if client.fstat(writer)?.size != IMAGE.len() as u64 {
+            return Err(Errno::EIO);
+        }
+        client.close(writer)?;
+        println!("exec-vm: writer exclusion and grant window ok");
+        Ok(())
+    }
+
+    fn pager_control(pid: u32) -> Result<(), Errno> {
+        let client = Client::new();
+        let file = client.open(PATH, 1)?;
+        let len = 128 * 4096;
+        let grant = grant(file, len, false, PROT_READ)?;
         for label in ["first", "resident"] {
             let addr = sys::map_object(grant, 0, len, PROT_READ as usize, false)?;
             let before = observe::process(pid)?;
@@ -166,6 +222,7 @@ mod guest {
         release(&third)?;
         println!("exec-vm: data and bss ok");
         pager_control(pid)?;
+        authority()?;
         let launches = [first, second, third];
         let eager = launches.iter().filter(|x| x.bytes >= 512 * 1024).count();
         let dense = launches.iter().filter(|x| x.rss >= 512 * 1024).count();

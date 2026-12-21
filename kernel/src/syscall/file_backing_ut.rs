@@ -30,4 +30,5 @@ fn control_errors_map_to_the_native_errno_contract() {
     assert_eq!(ctl_errno(CtlError::Removed), Errno::ENODEV);
     assert_eq!(ctl_errno(CtlError::WrongLease), Errno::EPERM);
     assert_eq!(ctl_errno(CtlError::Busy), Errno::EBUSY);
+    assert_eq!(ctl_errno(CtlError::TextBusy), Errno::ETXTBSY);
 }

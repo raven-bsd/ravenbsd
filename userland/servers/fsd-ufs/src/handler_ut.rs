@@ -500,6 +500,28 @@ fn read_advances_the_file_cursor() {
 }
 
 #[test]
+fn private_text_refuses_live_writers_including_a_duplicate() {
+    let mut handler = FsHandler::new(FakeFs::writable());
+    handler.set_provider_ctl(Handle(73));
+    open(&mut handler, 7, "/file", OpenFlags::READ);
+    open(&mut handler, 8, "/file", OpenFlags::WRITE);
+    let duplicate = handler.dup(8).unwrap();
+    handler.close(8).unwrap();
+    let rx = FileMapRequest::new(0, 4096, false, PROT_READ | PROT_EXEC);
+    assert!(matches!(
+        handler.map_grant(7, rx),
+        Err(HandlerError::Errno(Errno::ETXTBSY))
+    ));
+    handler.close(duplicate).unwrap();
+    for (shared, prot) in [(true, PROT_EXEC), (false, PROT_WRITE | PROT_EXEC)] {
+        assert!(matches!(
+            handler.map_grant(7, FileMapRequest::new(0, 4096, shared, prot)),
+            Err(HandlerError::Errno(Errno::EACCES))
+        ));
+    }
+}
+
+#[test]
 fn append_writes_use_the_vnode_eof() {
     let mut handler = FsHandler::new(FakeFs::writable());
     let append =
@@ -1359,15 +1381,15 @@ fn a_live_reference_is_stable_while_pinned_and_changes_after_reuse() {
         "the same live node keeps its reference"
     );
 
-    handler.reference(FILE).expect("pin one");
-    handler.reference(FILE).expect("pin two");
-    handler.dereference(FILE);
+    handler.reference(FILE, false).expect("pin one");
+    handler.reference(FILE, false).expect("pin two");
+    handler.dereference(FILE, false);
     assert_eq!(
         handler.live_reference(FILE).expect("still pinned"),
         first,
         "one surviving pin keeps the incarnation"
     );
-    handler.dereference(FILE);
+    handler.dereference(FILE, false);
     let reused = handler.live_reference(FILE).expect("new reference");
     assert_ne!(
         reused, first,

@@ -221,6 +221,15 @@ impl PagerObject {
         self.records.len()
     }
 
+    /// A text grant must not race outstanding stores or writeback, including
+    /// aliases awaiting a remote TLB invalidation after their final unmap.
+    pub fn has_writable_pages(&self) -> bool {
+        self.records.iter().any(|(_, page)| {
+            page.writable_aliases != 0
+                || matches!(page.state, PageState::Dirty | PageState::Writing)
+        })
+    }
+
     /// Heap bytes held by the resident page records (S927 constructor-footprint evidence).
     pub fn heap_bytes(&self) -> usize {
         self.records.capacity() * core::mem::size_of::<(usize, PageRecord)>()

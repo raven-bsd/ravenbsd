@@ -33,6 +33,8 @@ pub const READ_RESIDENT_LEN: usize = 64;
 pub const PAGE_BYTES_LEN: usize = 40;
 /// `REVOKE_INSTANCE` record size.
 pub const REVOKE_LEN: usize = 16;
+/// Provider preflight for an open with write access.
+pub const CHECK_WRITE_LEN: usize = 24;
 
 /// `REGISTER`.
 pub const CTL_REGISTER: u16 = 1;
@@ -48,6 +50,8 @@ pub const CTL_READ_RESIDENT: u16 = 5;
 pub const CTL_PAGE_BYTES: u16 = 6;
 /// `REVOKE_INSTANCE`.
 pub const CTL_REVOKE: u16 = 7;
+/// Ask whether a managed inode has live executable grants.
+pub const CTL_CHECK_WRITE: u16 = 8;
 
 /// Exact native record length, used to admit usercopy before allocation.
 pub const fn record_len(op: u16) -> Option<usize> {
@@ -59,6 +63,7 @@ pub const fn record_len(op: u16) -> Option<usize> {
         CTL_READ_RESIDENT => Some(READ_RESIDENT_LEN),
         CTL_PAGE_BYTES => Some(PAGE_BYTES_LEN),
         CTL_REVOKE => Some(REVOKE_LEN),
+        CTL_CHECK_WRITE => Some(CHECK_WRITE_LEN),
         _ => None,
     }
 }
@@ -105,6 +110,8 @@ pub enum CtlError {
     WrongLease,
     /// Earlier work is still in flight.
     Busy,
+    /// A live text reference conflicts with write access, or vice versa.
+    TextBusy,
 }
 
 impl From<BackingError> for CtlError {
@@ -267,6 +274,13 @@ pub enum CtlRecord {
         /// Exact body length.
         len: u64,
     },
+    /// Check a provider-local backing before granting an ordinary writer.
+    CheckWrite {
+        /// Owner-only provider control.
+        ctl: u32,
+        /// Monotonic provider-local backing id.
+        backing: u64,
+    },
     /// Revoke a provider instance terminally.
     Revoke {
         /// Owner-only provider control.
@@ -287,6 +301,7 @@ impl CtlRecord {
             Self::ReadResident { .. } => CTL_READ_RESIDENT,
             Self::PageBytes { .. } => CTL_PAGE_BYTES,
             Self::Revoke { .. } => CTL_REVOKE,
+            Self::CheckWrite { .. } => CTL_CHECK_WRITE,
         }
     }
 
@@ -452,6 +467,19 @@ impl CtlRecord {
                 put_u64(out, 32, len)?;
                 Ok(PAGE_BYTES_LEN)
             }
+            Self::CheckWrite { ctl, backing } => {
+                if out.len() < CHECK_WRITE_LEN {
+                    return Err(CtlError::TooShort);
+                }
+                if backing == 0 {
+                    return Err(CtlError::Invalid);
+                }
+                self.header(out, CTL_CHECK_WRITE)?;
+                put_u32(out, 8, ctl)?;
+                put_u32(out, 12, 0)?;
+                put_u64(out, 16, backing)?;
+                Ok(CHECK_WRITE_LEN)
+            }
             Self::Revoke { ctl, errno } => {
                 if out.len() < REVOKE_LEN {
                     return Err(CtlError::TooShort);
@@ -596,6 +624,19 @@ impl CtlRecord {
                     len,
                 })
             }
+            CTL_CHECK_WRITE => {
+                if get_u32(input, 12)? != 0 {
+                    return Err(CtlError::BadReserved);
+                }
+                let backing = get_u64(input, 16)?;
+                if backing == 0 {
+                    return Err(CtlError::Invalid);
+                }
+                Ok(Self::CheckWrite {
+                    ctl: get_u32(input, 8)?,
+                    backing,
+                })
+            }
             CTL_REVOKE => Ok(Self::Revoke {
                 ctl: get_u32(input, 8)?,
                 errno: get_u32(input, 12)?,
@@ -603,6 +644,18 @@ impl CtlRecord {
             _ => Err(CtlError::BadOp),
         }
     }
+}
+
+/// Access held by a grant until the last handle or mapping drops it. Private
+/// stores are COW and never make the underlying file a writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantAccess {
+    /// Ordinary immutable source.
+    Read,
+    /// A private executable map holds the source stable.
+    Text,
+    /// A shared map may write the backing even after descriptor close.
+    Writer,
 }
 
 /// One granted backing and its lease/sequence state.
@@ -630,6 +683,8 @@ pub struct BackingEntry {
     pub max_prot: u32,
     /// Terminal poison flag.
     pub poisoned: bool,
+    text: u32,
+    writers: u32,
 }
 
 /// One live in-flight transaction.
@@ -739,10 +794,62 @@ impl BackingCtl {
                 length,
                 max_prot,
                 poisoned: false,
+                text: 0,
+                writers: 0,
             },
         );
         self.by_key.insert(key, backing);
         Ok((backing, seq, lease))
+    }
+
+    /// NetBSD vfs_vnops.c vn_marktext / vn_writechk exclusion, serialized
+    /// with mutation admission. Count grant objects, never mapping fragments.
+    pub fn hold(&mut self, backing: u64, seq: u64, access: GrantAccess) -> Result<(), CtlError> {
+        let entry = self.entries.get_mut(&backing).ok_or(CtlError::Stale)?;
+        if entry.state != LeaseState::Routable || entry.poisoned || entry.seq != seq {
+            return Err(CtlError::Stale);
+        }
+        let count = match access {
+            GrantAccess::Read => return Ok(()),
+            GrantAccess::Text if entry.writers != 0 || entry.in_flight != 0 => {
+                return Err(CtlError::TextBusy);
+            }
+            GrantAccess::Writer if entry.text != 0 => return Err(CtlError::TextBusy),
+            GrantAccess::Text => &mut entry.text,
+            GrantAccess::Writer => &mut entry.writers,
+        };
+        *count = count.checked_add(1).ok_or(CtlError::Overflow)?;
+        Ok(())
+    }
+
+    /// Release one previously acquired reference, including failed delivery.
+    pub fn unhold(&mut self, backing: u64, access: GrantAccess) {
+        let Some(entry) = self.entries.get_mut(&backing) else {
+            return;
+        };
+        let count = match access {
+            GrantAccess::Read => return,
+            GrantAccess::Text => &mut entry.text,
+            GrantAccess::Writer => &mut entry.writers,
+        };
+        debug_assert_ne!(*count, 0);
+        *count = count.saturating_sub(1);
+    }
+
+    /// A final release may have retired this id before the provider received
+    /// FILE_RELEASE. Backing ids never repeat within a provider.
+    pub fn check_write(&self, backing: u64) -> Result<(), CtlError> {
+        if self.revoked {
+            return Err(CtlError::Removed);
+        }
+        if self
+            .entries
+            .get(&backing)
+            .is_some_and(|entry| entry.text != 0)
+        {
+            return Err(CtlError::TextBusy);
+        }
+        Ok(())
     }
 
     /// Admit one page/transaction against the exact backing and sequence.
@@ -776,6 +883,9 @@ impl BackingCtl {
         }
         if entry.in_flight >= 32 {
             return Err(CtlError::Busy);
+        }
+        if entry.text != 0 && kind != BEGIN_FLUSH {
+            return Err(CtlError::TextBusy);
         }
         let token = self.next_token;
         self.next_token = token.checked_add(1).ok_or(CtlError::Overflow)?;
@@ -857,7 +967,11 @@ impl BackingCtl {
         match entry.state {
             LeaseState::Removed => Err(CtlError::Removed),
             LeaseState::Routable => Err(CtlError::Busy),
-            LeaseState::Closing if entry.in_flight != 0 => Err(CtlError::Busy),
+            LeaseState::Closing
+                if entry.in_flight != 0 || entry.text != 0 || entry.writers != 0 =>
+            {
+                Err(CtlError::Busy)
+            }
             LeaseState::Closing => {
                 let key = entry.key;
                 entry.state = LeaseState::Removed;

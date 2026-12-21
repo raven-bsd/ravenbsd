@@ -98,6 +98,16 @@ pub fn grant(
     ))
 }
 
+/// Check the backing before admitting a writer in the provider's serialized
+/// open path. The provider also excludes existing writable OFDs at text grant.
+pub fn check_write(ctl: Handle, backing: u64) -> Result<(), Errno> {
+    send(&CtlRecord::CheckWrite {
+        ctl: ctl.0,
+        backing,
+    })
+    .map(|_| ())
+}
+
 /// Begin one write/resize/flush transaction and return its token.
 #[allow(clippy::too_many_arguments)]
 pub fn begin(

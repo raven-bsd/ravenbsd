@@ -715,6 +715,15 @@ impl MemObject {
         }
     }
 
+    /// Outstanding writable state prevents turning the file into executable text.
+    pub fn has_writable_pages(&self) -> bool {
+        self.state
+            .lock()
+            .pages
+            .as_ref()
+            .is_some_and(|pages| pages.has_writable_pages())
+    }
+
     /// True when the page can be mapped now.
     pub fn page_ready(&self, index: u64) -> bool {
         let Ok(index) = usize::try_from(index) else {

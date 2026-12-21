@@ -16,6 +16,8 @@ regex = '^exec-vm: data and bss ok$'
 [[expect]]
 regex = '^exec-vm: pager resident minor=[0-9]+ major=0 ns=[0-9]+$'
 [[expect]]
+regex = '^exec-vm: writer exclusion and grant window ok$'
+[[expect]]
 regex = '^exec-vm: eager=0 dense=0$'
 [[expect]]
 regex = '^init exited \(0\)$'

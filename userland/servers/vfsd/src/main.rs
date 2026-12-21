@@ -849,8 +849,9 @@ mod program {
             if prot & !PROT_MASK != 0 {
                 return Err(Errno::EINVAL.into());
             }
-            // An executable file mapping is not admitted through the managed file lane.
-            if prot & PROT_EXEC != 0 {
+            // Text uses an immutable private grant. The provider excludes
+            // writers; main image execution checks are separate from mmap.
+            if prot & PROT_EXEC != 0 && (shared || prot & PROT_WRITE != 0) {
                 return Err(Errno::EACCES.into());
             }
             // A shared writable request needs a writable backing open; a private writable view

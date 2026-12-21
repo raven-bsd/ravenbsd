@@ -20,11 +20,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
 use raven_abi::errno::Errno;
-use raven_abi::types::{Handle, Rights};
+use raven_abi::types::{Handle, Rights, prot};
 use raven_pager::backing::{FileKey, LeaseToken, ProviderId};
 use raven_pager::file_backing_ctl::{
     BEGIN_RESIZE, BEGIN_WRITE, BackingCtl, CTL_GRANT, CTL_PAGE_BYTES, CTL_REGISTER, CtlError,
-    CtlRecord, FINISH_COMMIT, GRANT_PRIVATE, GRANT_SHARED, PAGE_BYTES_LEN,
+    CtlRecord, FINISH_COMMIT, GRANT_PRIVATE, GRANT_SHARED, GrantAccess, PAGE_BYTES_LEN,
 };
 use raven_usercopy::UserSlice;
 
@@ -151,9 +151,15 @@ impl FileBacking {
 
 impl Drop for FileBacking {
     fn drop(&mut self) {
-        self.ctl.backings.lock().remove(&self.id);
-        if self.ctl.table.lock().close(self.id).is_ok() {
-            let _ = self.ctl.table.lock().release(self.id, self.lease);
+        {
+            // Serialize final retirement with lookup/creation. Never allow
+            // a new object for this id while its old lease is being retired.
+            let mut index = self.ctl.backings.lock();
+            let mut table = self.ctl.table.lock();
+            index.remove(&self.id);
+            if table.close(self.id).is_ok() {
+                let _ = table.release(self.id, self.lease);
+            }
         }
         self.object.remove_client_ref();
     }
@@ -171,6 +177,7 @@ pub struct FileMapGrant {
     pub shared: bool,
     /// Protection ceiling.
     pub max_prot: u32,
+    access: GrantAccess,
     /// Origin namespace OFD, retained by the grant/mappings after the client fd closes.
     /// Its existing broker lease is the mount pin; no additional lease is minted.
     origin: Mutex<Option<Arc<crate::ipc::SchemeFile>>>,
@@ -202,6 +209,13 @@ impl FileMapGrant {
 
 impl Drop for FileMapGrant {
     fn drop(&mut self) {
+        if self.access != GrantAccess::Read {
+            self.backing
+                .ctl
+                .table
+                .lock()
+                .unhold(self.backing.id, self.access);
+        }
         self.backing.object.remove_client_ref();
     }
 }
@@ -321,6 +335,9 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             data_ptr,
             len,
         } => page_bytes(&caller, Handle(request), token, data_ptr, len),
+        CtlRecord::CheckWrite { ctl, backing } => ctl_for(&caller, Handle(ctl))
+            .and_then(|owner| owner.table.lock().check_write(backing))
+            .map(|()| 0),
         CtlRecord::Revoke { ctl, errno } => revoke(&caller, Handle(ctl), errno),
     };
     result.map_err(ctl_errno)
@@ -338,6 +355,7 @@ fn ctl_errno(error: CtlError) -> Errno {
         CtlError::Removed => Errno::ENODEV,
         CtlError::WrongLease => Errno::EPERM,
         CtlError::Busy => Errno::EBUSY,
+        CtlError::TextBusy => Errno::ETXTBSY,
     }
 }
 
@@ -413,6 +431,19 @@ fn grant(
     {
         return Err(CtlError::Invalid);
     }
+    let access = if max_prot & prot::EXEC as u32 != 0 {
+        if mode != GRANT_PRIVATE || max_prot & prot::WRITE as u32 != 0 {
+            return Err(CtlError::Invalid);
+        }
+        GrantAccess::Text
+    } else if mode == GRANT_SHARED && max_prot & prot::WRITE as u32 != 0 {
+        GrantAccess::Writer
+    } else {
+        GrantAccess::Read
+    };
+    // Lock order: provider index, then transaction table. Never hold the
+    // index across a user copy, page wait or the last drop of a FileBacking.
+    let mut index = ctl.backings.lock();
     let (backing_id, seq, lease) = ctl
         .table
         .lock()
@@ -421,19 +452,10 @@ fn grant(
     tuple[..8].copy_from_slice(&backing_id.to_le_bytes());
     tuple[8..16].copy_from_slice(&seq.to_le_bytes());
     tuple[16..].copy_from_slice(&lease.get().to_le_bytes());
-    if copy_to_user(
-        UserSlice::new(lease_out, tuple.len() as u64).map_err(|_| CtlError::Invalid)?,
-        &tuple,
-    )
-    .is_err()
-    {
-        let mut table = ctl.table.lock();
-        let _ = table.close(backing_id);
-        let _ = table.release(backing_id, lease);
-        return Err(CtlError::Invalid);
-    }
-    let backing = match ctl.backing(backing_id) {
-        Some(backing) => {
+    let backing = match index.get(&backing_id) {
+        Some(weak) => {
+            let backing = weak.upgrade().ok_or(CtlError::Draining)?;
+            drop(index);
             if backing.size() != size || backing.seq() != seq || backing.lease() != lease {
                 return Err(CtlError::Stale);
             }
@@ -479,12 +501,23 @@ fn grant(
                 lease,
             });
             backing.object.add_client_ref();
-            ctl.backings
-                .lock()
-                .insert(backing.id(), Arc::downgrade(&backing));
+            index.insert(backing.id(), Arc::downgrade(&backing));
+            drop(index);
             backing
         }
     };
+    // A failed copyout must never close a backing shared by earlier grants.
+    // Keep an owning reference through every fallible step.
+    copy_to_user(
+        UserSlice::new(lease_out, tuple.len() as u64).map_err(|_| CtlError::Invalid)?,
+        &tuple,
+    )
+    .map_err(|_| CtlError::Invalid)?;
+    ctl.table.lock().hold(backing_id, seq, access)?;
+    if access == GrantAccess::Text && backing.object.has_writable_pages() {
+        ctl.table.lock().unhold(backing_id, access);
+        return Err(CtlError::TextBusy);
+    }
     backing.object.add_client_ref();
     let grant = Arc::new(FileMapGrant {
         backing,
@@ -492,12 +525,18 @@ fn grant(
         len,
         shared: mode == GRANT_SHARED,
         max_prot,
+        access,
         origin: Mutex::new(None),
     });
-    let rights = Rights::READ
+    let mut rights = Rights::READ
         .union(Rights::MAP)
         .union(Rights::DUP)
         .union(Rights::TRANSFER);
+    match access {
+        GrantAccess::Text => rights = rights.union(Rights::EXEC),
+        GrantAccess::Writer => rights = rights.union(Rights::WRITE),
+        GrantAccess::Read => {}
+    }
     caller
         .handles
         .lock()
@@ -733,11 +772,11 @@ pub fn resolve_grant(
     len: u64,
     shared: bool,
     protection: u8,
-) -> Result<Arc<FileMapGrant>, Errno> {
-    let grant = {
+) -> Result<(Arc<FileMapGrant>, u8), Errno> {
+    let (grant, rights) = {
         let handles = caller.handles.lock();
-        match handles.get(handle, Rights::MAP) {
-            Ok(Object::FileMapGrant(grant)) => Arc::clone(grant),
+        match handles.get(handle, Rights::MAP.union(Rights::READ)) {
+            Ok(Object::FileMapGrant(grant)) => (Arc::clone(grant), handles.rights(handle)?),
             Ok(_) => return Err(Errno::EBADF),
             Err(error) => return Err(error),
         }
@@ -745,7 +784,17 @@ pub fn resolve_grant(
     if !grant.admits(offset, len, shared, protection) {
         return Err(Errno::EINVAL);
     }
-    Ok(grant)
+    let mut ceiling = grant.max_prot as u8;
+    if !rights.contains(Rights::EXEC) {
+        ceiling &= !(prot::EXEC as u8);
+    }
+    if shared && !rights.contains(Rights::WRITE) {
+        ceiling &= !(prot::WRITE as u8);
+    }
+    if protection & !ceiling != 0 {
+        return Err(Errno::EACCES);
+    }
+    Ok((grant, ceiling))
 }
 
 /// Live backing count (leak evidence).

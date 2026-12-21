@@ -68,6 +68,7 @@ fn records_round_trip_at_the_exact_sizes() {
             len: 4096,
         },
         CtlRecord::Revoke { ctl: 3, errno: 5 },
+        CtlRecord::CheckWrite { ctl: 3, backing: 7 },
     ];
     for record in records {
         let mut bytes = [0u8; 72];
@@ -88,6 +89,7 @@ fn native_record_admission_is_exact_and_bounded_for_every_selector() {
         READ_RESIDENT_LEN,
         PAGE_BYTES_LEN,
         REVOKE_LEN,
+        CHECK_WRITE_LEN,
     ];
     for op in 0..=u16::MAX {
         let expected = op
@@ -99,6 +101,42 @@ fn native_record_admission_is_exact_and_bounded_for_every_selector() {
             assert!((CTL_HEADER_LEN..=GRANT_LEN).contains(&size));
         }
     }
+}
+
+#[test]
+fn text_and_writers_exclude_each_other_until_last_grant() {
+    let mut ctl = ctl();
+    let (b, seq, _) = ctl
+        .grant(key(8, 1), GRANT_PRIVATE, 8192, 0, 4096, 1)
+        .unwrap();
+    let writer = ctl.begin(b, BEGIN_WRITE, seq, 0, 1, 1).unwrap();
+    assert_eq!(ctl.hold(b, seq, GrantAccess::Text), Err(CtlError::TextBusy));
+    ctl.finish(writer, FINISH_ABORT, 8192, 0).unwrap();
+    ctl.hold(b, seq, GrantAccess::Writer).unwrap();
+    assert_eq!(ctl.hold(b, seq, GrantAccess::Text), Err(CtlError::TextBusy));
+    ctl.unhold(b, GrantAccess::Writer);
+    ctl.hold(b, seq, GrantAccess::Text).unwrap();
+    ctl.hold(b, seq, GrantAccess::Text).unwrap();
+    ctl.unhold(b, GrantAccess::Text);
+    ctl.hold(b, seq, GrantAccess::Read).unwrap();
+    assert_eq!(ctl.check_write(b), Err(CtlError::TextBusy));
+    assert_eq!(
+        ctl.hold(b, seq, GrantAccess::Writer),
+        Err(CtlError::TextBusy)
+    );
+    assert_eq!(
+        ctl.begin(b, BEGIN_RESIZE, seq, 0, 0, 0),
+        Err(CtlError::TextBusy)
+    );
+    assert_eq!(
+        ctl.begin(b, BEGIN_WRITE, seq, 0, 1, 1),
+        Err(CtlError::TextBusy)
+    );
+    ctl.unhold(b, GrantAccess::Text);
+    ctl.check_write(b).unwrap();
+    let token = ctl.begin(b, BEGIN_WRITE, seq, 0, 1, 1).unwrap();
+    ctl.finish(token, FINISH_COMMIT, 8192, 1).unwrap();
+    assert_eq!(ctl.hold(b, seq, GrantAccess::Text), Err(CtlError::Stale));
 }
 
 #[test]
@@ -295,6 +333,7 @@ impl CtlRecord {
             Self::ReadResident { .. } => READ_RESIDENT_LEN,
             Self::PageBytes { .. } => PAGE_BYTES_LEN,
             Self::Revoke { .. } => REVOKE_LEN,
+            Self::CheckWrite { .. } => CHECK_WRITE_LEN,
         }
     }
 }

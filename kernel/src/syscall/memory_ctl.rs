@@ -814,10 +814,10 @@ fn resolve_object(
         };
         match kind {
             Kind::Grant => {
-                let grant = crate::syscall::file_backing::resolve_grant(
+                let (grant, ceiling) = crate::syscall::file_backing::resolve_grant(
                     caller, handle, offset, len, shared, protection,
                 )?;
-                Ok((MappedObject::Grant(grant.clone()), grant.max_prot as u8))
+                Ok((MappedObject::Grant(grant), ceiling))
             }
             Kind::Initfs => {
                 // A transferred initfs handle keeps the strict well-known-handle rules: the

@@ -375,7 +375,16 @@ pub trait FileSystem {
 
 struct OpenState {
     ino: u32,
+    writer: bool,
     dir_cookie: u64,
+}
+
+/// Count descriptions, not duplicate handles. The provider serializes the
+/// writer check and increment against grant creation for this inode.
+#[derive(Default)]
+struct InodePins {
+    total: u32,
+    writers: u32,
 }
 
 /// Mint the exact client-visible OFD for a provider node (`OPEN_NODE`).
@@ -392,7 +401,7 @@ pub struct FsHandler<F: FileSystem> {
     pending: Option<(u64, Vec<u8>)>,
     now: fn() -> i64,
     /// Live open-description pins per inode.
-    refs: BTreeMap<u32, u32>,
+    refs: BTreeMap<u32, InodePins>,
     /// Provider live-node reference per pinned inode; retired with the last pin.
     live: BTreeMap<u32, u64>,
     /// Per-instance incarnation counter; never zero and never wraps.
@@ -440,9 +449,17 @@ impl<F: FileSystem> FsHandler<F> {
     }
 
     /// Pin one live inode for an open description.
-    fn reference(&mut self, ino: u32) -> Result<(), Errno> {
-        let count = self.refs.entry(ino).or_insert(0);
-        *count = count.checked_add(1).ok_or(Errno::EMFILE)?;
+    fn reference(&mut self, ino: u32, writer: bool) -> Result<(), Errno> {
+        let pins = self.refs.entry(ino).or_default();
+        pins.total = pins.total.checked_add(1).ok_or(Errno::EMFILE)?;
+        pins.writers += u32::from(writer);
+        Ok(())
+    }
+
+    fn check_write(&self, ino: u32) -> Result<(), Errno> {
+        if let Some(&(backing, _)) = self.lease.get(&ino) {
+            provider::check_write(self.ctl, backing)?;
+        }
         Ok(())
     }
 
@@ -467,12 +484,13 @@ impl<F: FileSystem> FsHandler<F> {
     }
 
     /// Drop one open-description pin; the last one retires a zero-link inode.
-    fn dereference(&mut self, ino: u32) {
-        let Some(count) = self.refs.get_mut(&ino) else {
+    fn dereference(&mut self, ino: u32, writer: bool) {
+        let Some(pins) = self.refs.get_mut(&ino) else {
             return;
         };
-        if *count > 1 {
-            *count -= 1;
+        pins.writers -= u32::from(writer);
+        if pins.total > 1 {
+            pins.total -= 1;
             return;
         }
         self.refs.remove(&ino);
@@ -481,7 +499,7 @@ impl<F: FileSystem> FsHandler<F> {
 
     /// Free a namespace-removed inode when no open description still references it.
     fn release_if_unreferenced(&mut self, ino: u32) {
-        if self.refs.get(&ino).copied().unwrap_or(0) == 0 {
+        if !self.refs.contains_key(&ino) {
             self.retire(ino);
         }
     }
@@ -554,6 +572,9 @@ impl<F: FileSystem> FsHandler<F> {
         }
         // Match OpenFinal: validate type and authenticated access before any
         // destructive action, including a backing resize transaction.
+        if flags.writable() || flags.truncate() {
+            self.check_write(ino)?;
+        }
         if flags.truncate() {
             self.truncate_with_backing(ino, 0)?;
         }
@@ -562,12 +583,17 @@ impl<F: FileSystem> FsHandler<F> {
         } else {
             0
         };
-        self.reference(ino)?;
-        if let Err(error) =
-            self.opens
-                .insert_with_id(file_id, OpenState { ino, dir_cookie: 0 }, flags)
-        {
-            self.dereference(ino);
+        self.reference(ino, flags.writable())?;
+        if let Err(error) = self.opens.insert_with_id(
+            file_id,
+            OpenState {
+                ino,
+                writer: flags.writable(),
+                dir_cookie: 0,
+            },
+            flags,
+        ) {
+            self.dereference(ino, flags.writable());
             return Err(error.into());
         }
         if let Some(open) = self.opens.get_mut(file_id) {
@@ -776,11 +802,14 @@ impl<F: FileSystem> FsHandler<F> {
                 {
                     return Err(Errno::EACCES);
                 }
+                if flags.writable() || flags.truncate() {
+                    self.check_write(ino)?;
+                }
                 if flags.truncate() {
                     if file_type == S_IFDIR {
                         return Err(Errno::EISDIR);
                     }
-                    self.fs.truncate(ino, 0)?;
+                    self.truncate_with_backing(ino, 0)?;
                 }
                 (u64::from(ino), false)
             }
@@ -823,11 +852,12 @@ impl<F: FileSystem> FsHandler<F> {
         let file_id = self.opens.insert(
             OpenState {
                 ino: ino32,
+                writer: flags.writable(),
                 dir_cookie: 0,
             },
             flags,
         )?;
-        if let Err(error) = self.reference(ino32) {
+        if let Err(error) = self.reference(ino32, flags.writable()) {
             let _ = self.opens.close(file_id);
             return Err(error);
         }
@@ -837,7 +867,7 @@ impl<F: FileSystem> FsHandler<F> {
             Ok(handle) => handle,
             Err(error) => {
                 let _ = self.opens.close(file_id);
-                self.dereference(ino32);
+                self.dereference(ino32, flags.writable());
                 return Err(error);
             }
         };
@@ -1882,7 +1912,7 @@ impl<F: FileSystem> Handler for FsHandler<F> {
 
     fn close(&mut self, file: u64) -> HandlerResult<()> {
         if let Some(state) = self.opens.close(file)? {
-            self.dereference(state.ino);
+            self.dereference(state.ino, state.writer);
         }
         Ok(())
     }
@@ -1948,7 +1978,8 @@ impl<F: FileSystem> FsHandler<F> {
         {
             return Err(Errno::EINVAL.into());
         }
-        if map.prot & PROT_EXEC != 0 {
+        let text = map.prot & PROT_EXEC != 0;
+        if text && (map.shared() || map.prot & PROT_WRITE != 0) {
             return Err(Errno::EACCES.into());
         }
         let (ino, flags) = {
@@ -1973,12 +2004,17 @@ impl<F: FileSystem> FsHandler<F> {
         if shared && map.prot & PROT_WRITE != 0 && !flags.writable() {
             return Err(Errno::EACCES.into());
         }
+        if text && self.refs.get(&ino).is_some_and(|pins| pins.writers != 0) {
+            return Err(Errno::ETXTBSY.into());
+        }
         let live = self.live_reference(ino)?;
         let incarnation = live >> 32;
         if incarnation == 0 {
             return Err(Errno::EIO.into());
         }
-        let max_prot = if shared && !flags.writable() {
+        let max_prot = if text {
+            map.prot
+        } else if shared && !flags.writable() {
             PROT_READ
         } else {
             PROT_READ | PROT_WRITE
@@ -1994,11 +2030,14 @@ impl<F: FileSystem> FsHandler<F> {
             max_prot,
         )?;
         if !self.backings.contains_key(&lease.backing) {
-            self.reference(ino)?;
+            self.reference(ino, false)?;
             self.backings.insert(lease.backing, ino);
         }
         self.lease.insert(ino, (lease.backing, lease.seq));
         let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
+        if text {
+            rights = rights.union(Rights::EXEC);
+        }
         if shared && flags.writable() {
             rights = rights.union(Rights::WRITE);
         }
@@ -2059,7 +2098,7 @@ impl<F: FileSystem> FsHandler<F> {
                     {
                         self.lease.remove(&ino);
                     }
-                    self.dereference(ino);
+                    self.dereference(ino, false);
                 }
                 Ok(CallReply::new(0))
             }
