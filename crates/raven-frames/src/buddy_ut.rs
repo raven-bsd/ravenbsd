@@ -40,6 +40,13 @@ fn assert_conserved<'a, const O: usize>(
 ) {
     let stats = allocator.stats();
     assert_eq!(
+        stats.free,
+        (0..O)
+            .map(|order| allocator.free_blocks(order) << order)
+            .sum::<u64>(),
+        "pressure counter must equal the free-list walk"
+    );
+    assert_eq!(
         stats.free + allocated_frames(live) + stats.reserved,
         stats.total,
         "frame conservation violated"

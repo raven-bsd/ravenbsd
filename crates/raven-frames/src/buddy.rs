@@ -131,6 +131,9 @@ impl Block {
 pub struct BuddyAllocator<'a, const ORDERS: usize, P: Pager = NoPager> {
     blocks: &'a mut [Block],
     free_heads: [u32; ORDERS],
+    /// Total weight of the free lists. Pressure sampling on a refill must
+    /// never walk all fragmented extents while holding the allocator lock.
+    free: u64,
     base_frame: u64,
     frame_count: u64,
     top_order: usize,
@@ -179,6 +182,7 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
         let mut allocator = Self {
             blocks,
             free_heads: [NONE; ORDERS],
+            free: 0,
             base_frame,
             frame_count,
             top_order,
@@ -493,11 +497,7 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
 
     /// Number of free frames across all orders.
     pub fn free_frames(&self) -> u64 {
-        let mut free = 0u64;
-        for order in 0..=self.top_order {
-            free = free.saturating_add(self.free_blocks(order).saturating_mul(1u64 << order));
-        }
-        free
+        self.free
     }
 
     /// Zone accounting.
@@ -524,6 +524,7 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
     }
 
     fn push_free(&mut self, order: usize, index: usize) {
+        self.free += 1u64 << order;
         self.blocks[index].next_free = self.free_heads[order];
         self.free_heads[order] = index as u32;
     }
@@ -531,6 +532,7 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
     fn pop_free(&mut self, order: usize) -> usize {
         let head = self.free_heads[order];
         debug_assert!(head != NONE);
+        self.free -= 1u64 << order;
         let index = head as usize;
         self.free_heads[order] = self.blocks[index].next_free;
         index
@@ -541,6 +543,7 @@ impl<'a, const ORDERS: usize, P: Pager> BuddyAllocator<'a, ORDERS, P> {
         let mut cursor = self.free_heads[order];
         while cursor != NONE {
             if cursor as usize == index {
+                self.free -= 1u64 << order;
                 if previous == NONE {
                     self.free_heads[order] = self.blocks[index].next_free;
                 } else {
