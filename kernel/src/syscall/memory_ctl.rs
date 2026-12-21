@@ -903,7 +903,7 @@ fn resolve_object(
                             MappedObject::MemObject(object.clone()),
                             mapping_ceiling(
                                 protection,
-                                !shared || write_authorized,
+                                write_authorized || (!shared && object.is_paged()),
                                 exec_authorized,
                             ),
                         ))
@@ -992,8 +992,10 @@ fn memory_mapping_rights(protection: u8, shared: bool) -> Rights {
 /// Maximum protection a new capability-backed mapping may later hold.
 ///
 /// FreeBSD `sys/kern/vfs_vnops.c::vn_mmap` builds `maxprot` from the backing open: a shared
-/// mapping may later gain `WRITE` only when the open is writable, while a private mapping is
-/// copy-on-write and always may. Only `Rights::EXEC` on the mapped object grants `EXEC`. A
+/// mapping may later gain `WRITE` only when the open is writable, while a private paged mapping
+/// can gain private COW write access. A read-only mapping of an ordinary delegated memory
+/// object needs `Rights::WRITE` to gain write access. An explicitly writable private mapping
+/// keeps its creation protection. Only `Rights::EXEC` on the mapped object grants `EXEC`. A
 /// writable mapping is not an execution grant: a process with `MAP|WRITE` must not be able to
 /// write code into an object it was not given execution authority over and then protect it
 /// executable. Anonymous mappings keep the full ceiling and are the explicit JIT case (they
