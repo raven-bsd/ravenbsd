@@ -80,6 +80,7 @@ pub(crate) struct SavedFileMapping {
     prot: u8,
     max_prot: u8,
     object: Arc<MemObject>,
+    grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     shared: bool,
     inherit: MapInherit,
     identity: InheritIdentity,
@@ -416,6 +417,46 @@ pub struct UnmapDeferred {
     len: u64,
     root: u64,
     frames: Vec<u64>,
+    // A foreign frame belongs to the object. Its grant must also exclude
+    // conflicting opens until the last CPU has discarded the old translation.
+    mappings: Vec<ObjectMapping>,
+    writes: DeferredWrites,
+}
+
+/// Group consecutive writable leaves so that revoking a dense shared mapping
+/// needs one record. Keep the pager's alias counters live through shootdown.
+#[derive(Default)]
+struct DeferredWrites(Vec<(Arc<MemObject>, u64, u64)>);
+
+impl DeferredWrites {
+    fn record(&mut self, mappings: &[ObjectMapping], addr: u64) -> Result<(), Errno> {
+        let index = mappings.partition_point(|m| m.start.saturating_add(m.len) <= addr);
+        let Some(mapping) = mappings
+            .get(index)
+            .filter(|m| m.contains(addr) && m.shared && m.object.is_paged())
+        else {
+            return Ok(());
+        };
+        let page = (mapping.offset + (addr - mapping.start)) / PAGE_SIZE;
+        if let Some((object, _, end)) = self.0.last_mut()
+            && Arc::ptr_eq(object, &mapping.object)
+            && *end == page
+        {
+            *end += 1;
+            return Ok(());
+        }
+        self.0.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        self.0.push((Arc::clone(&mapping.object), page, page + 1));
+        Ok(())
+    }
+
+    fn confirm(self) {
+        for (object, start, end) in self.0 {
+            for page in start..end {
+                object.writable_alias_unmapped(page);
+            }
+        }
+    }
 }
 
 /// Frames whose cross-CPU revocation was never confirmed.
@@ -438,6 +479,7 @@ fn next_mapping_id() -> u64 {
 }
 
 static QUARANTINE: spin::Mutex<Vec<u64>> = spin::Mutex::new(Vec::new());
+static QUARANTINED_MAPPINGS: spin::Mutex<Vec<ObjectMapping>> = spin::Mutex::new(Vec::new());
 static QUARANTINED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static QUARANTINED_RANGES: AtomicU64 = AtomicU64::new(0);
 
@@ -474,10 +516,13 @@ impl UnmapDeferred {
             len,
             root,
             frames,
+            mappings,
+            writes,
         } = self;
         let completed = crate::sched::smp::shootdown::flush_range_for_root(root, start, len);
         match crate::memory::protect_complete::unmap_disposition(completed) {
             crate::memory::protect_complete::FrameDisposition::Release => {
+                writes.confirm();
                 for physical in frames {
                     let physical = frame::PhysAddr(physical);
                     if frame::is_shared(physical) {
@@ -488,6 +533,7 @@ impl UnmapDeferred {
                 }
             }
             crate::memory::protect_complete::FrameDisposition::Quarantine => {
+                QUARANTINED_MAPPINGS.lock().extend(mappings);
                 quarantine(frames);
             }
         }
@@ -509,6 +555,7 @@ pub struct ProtectDeferred {
     start: u64,
     len: u64,
     root: u64,
+    writes: DeferredWrites,
 }
 
 impl ProtectDeferred {
@@ -520,6 +567,9 @@ impl ProtectDeferred {
     pub fn finish(self) -> Result<(), Errno> {
         let completed =
             crate::sched::smp::shootdown::flush_range_for_root(self.root, self.start, self.len);
+        if completed {
+            self.writes.confirm();
+        }
         crate::memory::protect_complete::protect_result(completed)
     }
 }
@@ -708,12 +758,16 @@ impl UserAddressSpace {
         mode: MapInherit,
         identity: InheritIdentity,
     ) {
-        self.inherit.push(InheritRange {
-            start,
-            len,
-            mode,
-            identity,
-        });
+        let index = self.inherit.partition_point(|range| range.start < start);
+        self.inherit.insert(
+            index,
+            InheritRange {
+                start,
+                len,
+                mode,
+                identity,
+            },
+        );
     }
 
     /// `NOFORK` mappings whose object handle must not exist in the child.
@@ -1039,9 +1093,7 @@ impl UserAddressSpace {
         if end > object_len {
             return Err(Errno::EINVAL);
         }
-        self.vmas
-            .insert_with_max(vaddr, len, prot, max_prot, Backing::Anonymous)
-            .map_err(vma_errno)?;
+        self.objects.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         let pages = pages_in(len)?;
         let writable = shared && prot & (prot::WRITE as u8) != 0;
         let flags = leaf_flags(prot, writable);
@@ -1051,6 +1103,9 @@ impl UserAddressSpace {
                 .try_reserve(usize::try_from(pages).unwrap_or(0))
                 .map_err(|_| Errno::ENOMEM)?;
         }
+        self.vmas
+            .insert_with_max(vaddr, len, prot, max_prot, Backing::Anonymous)
+            .map_err(vma_errno)?;
         let mut failure = None;
         if let Ok(mut mapper) = self.aspace.mapper() {
             let mut page = 0u64;
@@ -1103,7 +1158,7 @@ impl UserAddressSpace {
             return Err(error);
         }
         object.add_client_ref();
-        self.objects.push(ObjectMapping {
+        self.insert_object(ObjectMapping {
             id: next_mapping_id(),
             start: vaddr,
             len,
@@ -1114,6 +1169,13 @@ impl UserAddressSpace {
         });
         self.bump_generation();
         Ok(())
+    }
+
+    /// Keep range clipping valid for fixed mappings and rollback, which can
+    /// arrive in any VA order. Fork copies the already sorted source.
+    fn insert_object(&mut self, mapping: ObjectMapping) {
+        let index = self.objects.partition_point(|m| m.start < mapping.start);
+        self.objects.insert(index, mapping);
     }
 
     /// Replace an existing image VMA with a kernel-owned private object.
@@ -1166,7 +1228,7 @@ impl UserAddressSpace {
         }
         self.remove_object_range(start, len);
         object.add_client_ref();
-        self.objects.push(ObjectMapping {
+        self.insert_object(ObjectMapping {
             id: next_mapping_id(),
             start,
             len,
@@ -1180,6 +1242,7 @@ impl UserAddressSpace {
             start,
             len,
             root: self.root().0,
+            writes: DeferredWrites::default(),
         })
     }
 
@@ -1755,6 +1818,7 @@ impl UserAddressSpace {
                 prot: vma.prot(),
                 max_prot: vma.max_prot(),
                 object: Arc::clone(&mapping.object),
+                grant: mapping.grant.clone(),
                 shared: mapping.shared,
                 inherit,
                 identity,
@@ -1853,13 +1917,13 @@ impl UserAddressSpace {
                 );
                 continue;
             }
-            self.objects.push(ObjectMapping {
+            self.insert_object(ObjectMapping {
                 id: segment.id,
                 start: segment.start,
                 len: segment.len,
                 offset: segment.offset,
                 object: Arc::clone(&segment.object),
-                grant: None,
+                grant: segment.grant.clone(),
                 shared: segment.shared,
             });
             segment.object.add_client_ref();
@@ -1920,10 +1984,21 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         let pages = pages_in(len)?;
-        // The completion list is the only page-proportional temporary: frames cannot be recycled
-        // before the deferred TLB acknowledgement. It grows with the pages that actually own a
-        // frame; it is not reserved for the requested page count.
+        // Defer owned frames, writable runs and overlapping object references
+        // until remote TLB acknowledgement. Never reserve for absent pages.
         let mut to_free: Vec<u64> = Vec::new();
+        let mut writes = DeferredWrites::default();
+        let mut mappings = Vec::new();
+        let end = start.checked_add(len).ok_or(Errno::EINVAL)?;
+        let first = self
+            .objects
+            .partition_point(|m| m.start.saturating_add(m.len) <= start);
+        let last = self.objects.partition_point(|m| m.start < end);
+        let overlap = self.objects.get(first..last).ok_or(Errno::EINVAL)?;
+        mappings
+            .try_reserve_exact(overlap.len())
+            .map_err(|_| Errno::ENOMEM)?;
+        mappings.extend_from_slice(overlap);
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
             // First pass: prove every page is present or backed by an unfaulted pager page before
@@ -1936,7 +2011,11 @@ impl UserAddressSpace {
                 else {
                     return Err(Errno::EINVAL);
                 };
-                if mapper.translate(virt).is_none() {
+                if let Some((_, flags, _)) = mapper.translate(virt) {
+                    if flags.is_writable() {
+                        writes.record(&mappings, virt.data())?;
+                    }
+                } else {
                     // A pager-backed page that was never faulted has no PTE yet; it is still
                     // part of the VMA and must be dropped with the range (C18). An unbacked
                     // anonymous reservation is likewise part of the VMA with no page to free.
@@ -1964,7 +2043,7 @@ impl UserAddressSpace {
                 else {
                     return Err(Errno::EINVAL);
                 };
-                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
+                let Some((physical, _, _)) = mapper.translate(virt) else {
                     page = page.saturating_add(1);
                     continue;
                 };
@@ -1974,28 +2053,7 @@ impl UserAddressSpace {
                     !in_device_range && private_frame(vma, &self.objects, virt.data(), physical.0);
                 let owns = private && page_owned(vma, &self.objects, virt.data(), physical.0);
                 let shared = private && frame::is_shared(frame::PhysAddr(physical.0));
-                let pager_alias = if pte_flags.is_writable() {
-                    self.objects
-                        .iter()
-                        .find(|mapping| {
-                            mapping.contains(virt.data())
-                                && mapping.object.is_paged()
-                                && mapping.shared
-                        })
-                        .map(|mapping| {
-                            let object_page = mapping
-                                .offset
-                                .saturating_add(virt.data().saturating_sub(mapping.start))
-                                / PAGE_SIZE;
-                            (Arc::clone(&mapping.object), object_page)
-                        })
-                } else {
-                    None
-                };
                 mapper.unmap(virt).map_err(map_errno)?;
-                if let Some((object, object_page)) = pager_alias {
-                    object.writable_alias_unmapped(object_page);
-                }
                 if owns || shared {
                     to_free.push(physical.0);
                 }
@@ -2031,6 +2089,8 @@ impl UserAddressSpace {
             len,
             root: self.root().0,
             frames: to_free,
+            mappings,
+            writes,
         })
     }
 
@@ -2069,6 +2129,7 @@ impl UserAddressSpace {
         let pages = pages_in(len)?;
         let trace = trace_s931();
         let mut find_probes = 0usize;
+        let mut writes = DeferredWrites::default();
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
             // First pass: validate every page before changing any PTE, without planning a page
@@ -2091,7 +2152,11 @@ impl UserAddressSpace {
                 {
                     return Err(Errno::EACCES);
                 }
-                if mapper.translate(virt).is_none() {
+                if let Some((_, flags, _)) = mapper.translate(virt) {
+                    if flags.is_writable() {
+                        writes.record(&self.objects, virt.data())?;
+                    }
+                } else {
                     let pager_page = self
                         .objects
                         .iter()
@@ -2119,7 +2184,7 @@ impl UserAddressSpace {
                 } else {
                     self.vmas.find(virt.data()).ok_or(Errno::ENOMEM)?
                 };
-                let Some((physical, pte_flags, _)) = mapper.translate(virt) else {
+                let Some((physical, _, _)) = mapper.translate(virt) else {
                     page = page.saturating_add(1);
                     continue;
                 };
@@ -2127,28 +2192,7 @@ impl UserAddressSpace {
                     && private_frame(vma, &self.objects, virt.data(), physical.0)
                     && !frame::is_shared(frame::PhysAddr(physical.0));
                 let flags = leaf_flags(new_prot, writable_now);
-                let pager_alias = if pte_flags.is_writable() && !flags.is_writable() {
-                    self.objects
-                        .iter()
-                        .find(|mapping| {
-                            mapping.contains(virt.data())
-                                && mapping.object.is_paged()
-                                && mapping.shared
-                        })
-                        .map(|mapping| {
-                            let object_page = mapping
-                                .offset
-                                .saturating_add(virt.data().saturating_sub(mapping.start))
-                                / PAGE_SIZE;
-                            (Arc::clone(&mapping.object), object_page)
-                        })
-                } else {
-                    None
-                };
                 mapper.protect(virt, flags).map_err(map_errno)?;
-                if let Some((object, object_page)) = pager_alias {
-                    object.writable_alias_unmapped(object_page);
-                }
                 page = page.saturating_add(1);
             }
         }
@@ -2167,6 +2211,7 @@ impl UserAddressSpace {
             start,
             len,
             root: self.root().0,
+            writes,
         })
     }
 

@@ -12,9 +12,10 @@ fn main() {}
 #[cfg(target_os = "none")]
 mod guest {
     use raven_abi::errno::Errno;
-    use raven_abi::types::Handle;
+    use raven_abi::types::{Handle, map};
     use raven_proto_fs::{
-        FILE_MAP_LEN, FileMapRequest, O_RDWR, O_TRUNC, OpenFlags, PROT_EXEC, PROT_READ, PROT_WRITE,
+        Call, CallRequest, CallResponse, FILE_MAP_LEN, FileMapRequest, O_RDWR, O_TRUNC, OpenFlags,
+        PROT_EXEC, PROT_READ, PROT_WRITE,
     };
     use raven_rt::{entry, fs, observe, pipe, println, sys};
     use raven_scheme::Client;
@@ -128,11 +129,13 @@ mod guest {
             return Err(Errno::EBUSY);
         }
         let rw = grant(writer, 4096, true, PROT_READ | PROT_WRITE)?;
+        let alias = sys::map_object(rw, 0, 4096, (PROT_READ | PROT_WRITE) as usize, true)?;
         client.close(writer)?;
+        sys::handle_close(rw)?;
         if grant(file, 4096, false, rx) != Err(Errno::ETXTBSY) {
             return Err(Errno::EBUSY);
         }
-        sys::handle_close(rw)?;
+        sys::unmap(Handle::SELF_PROC, alias, 4096)?;
         let text = grant(file, 4096, false, rx)?;
         if sys::map_object(text, 0, 4096, PROT_WRITE as usize, false).is_ok()
             || sys::map_object(text, 4096, 4096, rx as usize, false).is_ok()
@@ -165,6 +168,81 @@ mod guest {
         }
         client.close(writer)?;
         println!("exec-vm: writer exclusion and grant window ok");
+        Ok(())
+    }
+
+    fn replacement() -> Result<(), Errno> {
+        const PAGE: usize = 4096;
+        // The two VF-16 failure boundaries in memory_ctl::file_replace_fault.
+        const AT: usize = 0x6300_1000;
+        let client = Client::new();
+        let dir = client.open("file:/ufs", 1 | 64)?;
+        let request = CallRequest::new(Call::Link {
+            path: b"old-image",
+            target: b"exec-vm",
+        });
+        let mut reply = [0; 128];
+        let n = client.call_typed(dir, &request, &mut reply)?;
+        if !matches!(
+            CallResponse::decode(request.op(), &reply[..n]),
+            Ok(CallResponse::Status(0))
+        ) {
+            return Err(Errno::EPROTO);
+        }
+        client.close(dir)?;
+        let file = client.open(PATH, 1)?;
+        let text = grant(file, 3 * PAGE, false, PROT_READ | PROT_EXEC)?;
+        let data = grant(file, PAGE, false, PROT_READ)?;
+        let map_at = |object, len, prot: u32| {
+            sys::map_object_in(
+                Handle::SELF_PROC,
+                object,
+                0,
+                AT,
+                len,
+                prot as usize,
+                map::FIXED | map::FILE_REPLACE,
+            )
+        };
+        map_at(text, 3 * PAGE, PROT_READ | PROT_EXEC)?;
+        sys::handle_close(text)?;
+        client.close(file)?;
+        sys::unmap(Handle::SELF_PROC, AT + PAGE, PAGE)?;
+        if client.open("file:/ufs/old-image", 3) != Err(Errno::ETXTBSY) {
+            return Err(Errno::EBUSY);
+        }
+        sys::unmap(Handle::SELF_PROC, AT + 2 * PAGE, PAGE)?;
+        for phase in ["prepare", "install"] {
+            if map_at(data, PAGE, PROT_READ) != Err(Errno::ENOMEM) {
+                return Err(Errno::EINVAL);
+            }
+            if client.open(PATH, 3) != Err(Errno::ETXTBSY) {
+                println!("exec-vm: lost text hold at {phase}");
+                return Err(Errno::EBUSY);
+            }
+        }
+        sys::handle_close(data)?;
+        let new = client.open_at(Handle::NONE, 3 | 4, 0o755, b"file:/ufs/new-image")?;
+        if client.write(new, 0, b"next")? != 4 {
+            return Err(Errno::EIO);
+        }
+        client.close(new)?;
+        fs::rename("/ufs/new-image", "/ufs/exec-vm")?;
+        let writer = client.open(PATH, 3)?;
+        if client.fstat(writer)?.size != 4
+            || client.open("file:/ufs/old-image", 3) != Err(Errno::ETXTBSY)
+        {
+            return Err(Errno::EIO);
+        }
+        client.close(writer)?;
+        fs::unlink("/ufs/old-image")?;
+        let mut magic = [0; 4];
+        sys::copy_from_mapping(AT, &mut magic);
+        if magic != *b"\x7fELF" {
+            return Err(Errno::EIO);
+        }
+        sys::unmap(Handle::SELF_PROC, AT, PAGE)?;
+        println!("exec-vm: rollback, split and replacement ok");
         Ok(())
     }
 
@@ -223,6 +301,7 @@ mod guest {
         println!("exec-vm: data and bss ok");
         pager_control(pid)?;
         authority()?;
+        replacement()?;
         let launches = [first, second, third];
         let eager = launches.iter().filter(|x| x.bytes >= 512 * 1024).count();
         let dense = launches.iter().filter(|x| x.rss >= 512 * 1024).count();
