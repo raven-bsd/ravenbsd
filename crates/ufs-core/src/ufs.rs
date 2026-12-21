@@ -419,8 +419,8 @@ impl<D: BlockIo> Ufs<D> {
         while done < len {
             let pos = offset + done as u64;
             let inside = pos % block;
-            let count = (len - done).min((block - inside) as usize);
-            let dst = &mut buf[done..done + count];
+            let remaining = len - done;
+            let mut count = remaining.min((block - inside) as usize);
             if let Some(frag) = self.bmap(&inode, pos / block)? {
                 if let Some(index) = self.blocks.find(frag) {
                     let cached = self
@@ -430,14 +430,19 @@ impl<D: BlockIo> Ufs<D> {
                         .ok_or(UfsError::Corrupt("block cache"))?;
                     self.blocks.hits = self.blocks.hits.saturating_add(1);
                     let first = inside as usize;
-                    dst.copy_from_slice(
+                    buf[done..done + count].copy_from_slice(
                         cached
                             .data
                             .get(first..first + count)
                             .ok_or(UfsError::Corrupt("short cached block"))?,
                     );
                 } else {
-                    self.blocks.misses = self.blocks.misses.saturating_add(1);
+                    if count < remaining {
+                        count =
+                            self.pager_read_span(&inode, pos / block, frag, count, remaining)?;
+                    }
+                    let blocks = (inside + count as u64).div_ceil(block);
+                    self.blocks.misses = self.blocks.misses.saturating_add(blocks);
                     let address = self
                         .fs
                         .frag_offset(frag)?
@@ -449,14 +454,36 @@ impl<D: BlockIo> Ufs<D> {
                     {
                         return Err(UfsError::Corrupt("block beyond device"));
                     }
-                    self.read_disk_at(address, dst)?;
+                    self.read_disk_at(address, &mut buf[done..done + count])?;
                 }
             } else {
-                dst.fill(0);
+                buf[done..done + count].fill(0);
             }
             done += count;
         }
         Ok(done)
+    }
+
+    /// Coalesce only demanded bytes in one cold extent. Use the same
+    /// NetBSD BMAP rule and MAXPHYS limit as ordinary UFS read-ahead.
+    fn pager_read_span(
+        &mut self,
+        inode: &Inode,
+        lbn: u64,
+        frag: u64,
+        first: usize,
+        remaining: usize,
+    ) -> Result<usize, UfsError> {
+        let bsize = self.fs.bsize;
+        let blocks = (remaining - first).div_ceil(bsize as usize);
+        let limit = blocks.min(crate::ufs_bmap::max_run(bsize) as usize) as u32;
+        let stride = u64::from(bsize / self.fs.fsize);
+        let run = crate::ufs_bmap::run_after(lbn, Some(frag), limit, stride, |next| {
+            Ok(self
+                .bmap(inode, next)?
+                .filter(|&block| self.blocks.find(block).is_none()))
+        })?;
+        Ok(remaining.min(first + run as usize * bsize as usize))
     }
 
     /// Iterate a directory from a byte-offset cookie.

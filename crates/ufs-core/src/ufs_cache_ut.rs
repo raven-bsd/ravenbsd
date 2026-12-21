@@ -27,6 +27,85 @@ impl BlockIo for Disk {
     }
 }
 
+struct ReadLog {
+    disk: Disk,
+    reads: Vec<(u64, usize)>,
+}
+
+impl BlockIo for ReadLog {
+    fn size_bytes(&self) -> u64 {
+        self.disk.size_bytes()
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.reads.push((offset, buf.len()));
+        self.disk.read_at(offset, buf)
+    }
+
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.disk.write_at(offset, buf)
+    }
+
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.disk.flush()
+    }
+}
+
+#[test]
+fn pager_range_batches_contiguous_demand_without_crossing_a_hole_or_cache_hit() {
+    const PAGE: usize = 4096;
+    let size = 8 * 1024 * 1024;
+    let opts = MkfsOptions::default_ufs2(size as u64, 1);
+    let disk = ReadLog {
+        disk: Disk(vec![0; size], false),
+        reads: Vec::new(),
+    };
+    let mut ufs = format(disk, &opts).unwrap();
+    let ino = ufs.create(ufs.root(), b"pages", 0o644, 0, 0).unwrap();
+    let payload: Vec<_> = (0..3 * PAGE).map(|pos| 1 + (pos / PAGE) as u8).collect();
+    ufs.write(ino, 0, &payload).unwrap();
+    ufs.write(ino, (4 * PAGE) as u64, b"tail").unwrap();
+    let disk = ufs.unmount().unwrap();
+    let mut ufs = Ufs::mount(disk, MountOptions { read_only: true }).unwrap();
+    let inode = ufs.load_inode(ino).unwrap();
+    let frag = ufs.bmap(&inode, 0).unwrap().unwrap();
+    let stride = u64::from(ufs.fs.bsize / ufs.fs.fsize);
+    assert_eq!(ufs.bmap(&inode, 2).unwrap(), Some(frag + 2 * stride));
+    let start = ufs.fs.frag_offset(frag).unwrap();
+    let tail_frag = ufs.bmap(&inode, 4).unwrap().unwrap();
+    let tail = ufs.fs.frag_offset(tail_frag).unwrap();
+
+    let mut out = vec![0x5a; 5 * PAGE];
+    for (from, expected_reads) in [
+        (0, vec![(start, 3 * PAGE), (tail, 4)]),
+        (
+            1,
+            vec![
+                (start + 1, PAGE - 1),
+                (start + (2 * PAGE) as u64, PAGE),
+                (tail, 4),
+            ],
+        ),
+    ] {
+        if from == 1 {
+            ufs.block_data(frag + stride).unwrap();
+        }
+        ufs.disk.reads.clear();
+        let length = 4 * PAGE + 4 - from;
+        assert_eq!(ufs.read_pager(ino, from as u64, &mut out), Ok(length));
+        assert_eq!(&out[..3 * PAGE - from], &payload[from..]);
+        assert!(
+            out[3 * PAGE - from..4 * PAGE - from]
+                .iter()
+                .all(|&b| b == 0)
+        );
+        assert_eq!(&out[4 * PAGE - from..length], b"tail");
+        assert_eq!(out[length + 1], 0x5a);
+        assert_eq!(ufs.disk.reads, expected_reads);
+        assert!(ufs.blocks.find(frag + stride).is_none());
+    }
+}
+
 #[test]
 fn rollback_restores_first_preimages_across_overlapping_fragment_writes() {
     let size = 4 * 1024 * 1024;
