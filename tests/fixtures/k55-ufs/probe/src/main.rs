@@ -60,6 +60,8 @@ mod program {
         raven_rt::println!("fsd-ufs-rw: probe mount ok");
 
         create_write_truncate()?;
+        eof_transition()?;
+        pinned_unlink()?;
         invalid_name()?;
         namespace()?;
         posix_operations()?;
@@ -439,9 +441,8 @@ mod program {
                 .try_into()
                 .map_err(|_| "mmap handle".to_string())?,
         ));
-        let address =
-            raven_rt::sys::map_object(object, 0, 8192, (prot::READ | prot::WRITE) as usize, true)
-                .map_err(|error| format!("mmap map: {}", error.description()))?;
+        let address = raven_rt::sys::map_object(object, 0, 8192, prot::READ | prot::WRITE, true)
+            .map_err(|error| format!("mmap map: {}", error.description()))?;
         raven_rt::sys::copy_to_mapping(address, b"UFS!");
         raven_rt::sys::msync(Handle::SELF_PROC, address, 8192, 4)
             .map_err(|error| format!("mmap msync: {}", error.description()))?;
@@ -626,14 +627,8 @@ mod program {
     }
 
     fn map_shared(object: Handle, offset: usize, len: usize) -> Result<usize, String> {
-        raven_rt::sys::map_object(
-            object,
-            offset,
-            len,
-            (prot::READ | prot::WRITE) as usize,
-            true,
-        )
-        .map_err(|error| format!("identity map: {}", error.description()))
+        raven_rt::sys::map_object(object, offset, len, prot::READ | prot::WRITE, true)
+            .map_err(|error| format!("identity map: {}", error.description()))
     }
 
     fn expect_byte(address: usize, expected: u8, what: &str) -> Result<(), String> {
@@ -1334,7 +1329,7 @@ mod program {
                 gid: u32::MAX,
             },
         );
-        if !matches!(bad, Err(_)) {
+        if bad.is_ok() {
             return Err("ufs invalid handle did not fail".to_string());
         }
         call_root(Call::Utimens {

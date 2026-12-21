@@ -5,8 +5,8 @@
 //!
 //! On the target the identity syscalls are real: `PROC_SELF_INFO`, `PROC_SETPGID`, `PROC_SETSID`
 //! and `PROC_SETCRED` are called through `raven-libc-sys`. P9a adds the native `file:` spawner
-//! (`native_spawn::NATIVE_SPAWNER`) for `posix_spawn`/`waitpid`; `fork` and `exec` still keep the
-//! local backend's honest `ENOSYS` until `procd` exists.
+//! (`native_spawn::NATIVE_SPAWNER`) for `posix_spawn`/`waitpid`. Same-PID exec uses the
+//! native syscall backend. Host tests use the local backend.
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use core::ffi::c_int;
@@ -14,9 +14,10 @@ use core::ffi::c_int;
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use raven_libc_proc::backend::ProcBackend;
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-use raven_libc_proc::errors::EFAULT;
+use raven_libc_proc::errors::{EFAULT, EINVAL, EOVERFLOW};
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use raven_libc_proc::ids::SetCred;
+#[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
 use raven_libc_proc::local_backend::LocalBackend;
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 use raven_libc_proc::syscall_backend::{CredInfo, SelfInfo, Syscall, SyscallBackend};
@@ -127,22 +128,22 @@ fn decode_info(words: [u64; 8]) -> Result<SelfInfo, i32> {
         ppid: words[1],
         pgid: words[2],
         sid: words[3],
-        uid: u32::try_from(words[4]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
-        euid: u32::try_from(words[5]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
-        gid: u32::try_from(words[6]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
-        egid: u32::try_from(words[7]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
+        uid: u32::try_from(words[4]).map_err(|_| EOVERFLOW)?,
+        euid: u32::try_from(words[5]).map_err(|_| EOVERFLOW)?,
+        gid: u32::try_from(words[6]).map_err(|_| EOVERFLOW)?,
+        egid: u32::try_from(words[7]).map_err(|_| EOVERFLOW)?,
     })
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 fn decode_cred(words: [u64; 6]) -> Result<CredInfo, i32> {
     Ok(CredInfo {
-        uid: u32::try_from(words[0]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
-        euid: u32::try_from(words[1]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
-        suid: u32::try_from(words[2]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
-        gid: u32::try_from(words[3]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
-        egid: u32::try_from(words[4]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
-        sgid: u32::try_from(words[5]).map_err(|_| i32::from(raven_libc_proc::errors::EOVERFLOW))?,
+        uid: u32::try_from(words[0]).map_err(|_| EOVERFLOW)?,
+        euid: u32::try_from(words[1]).map_err(|_| EOVERFLOW)?,
+        suid: u32::try_from(words[2]).map_err(|_| EOVERFLOW)?,
+        gid: u32::try_from(words[3]).map_err(|_| EOVERFLOW)?,
+        egid: u32::try_from(words[4]).map_err(|_| EOVERFLOW)?,
+        sgid: u32::try_from(words[5]).map_err(|_| EOVERFLOW)?,
     })
 }
 
@@ -195,10 +196,13 @@ impl Syscall for RealSyscall {
 
     fn set_login(&self, name: &[u8]) -> Result<(), i32> {
         if name.len() >= raven_abi::syscall::MAXLOGNAME {
-            return Err(i32::from(raven_libc_proc::errors::EINVAL));
+            return Err(EINVAL);
         }
         let mut buffer = [0u8; raven_abi::syscall::MAXLOGNAME];
-        buffer[..name.len()].copy_from_slice(name);
+        buffer
+            .get_mut(..name.len())
+            .ok_or(EINVAL)?
+            .copy_from_slice(name);
         // SAFETY: `buffer` is a live NUL-terminated array for the duration of the call; the
         // kernel copyinstr reads at most MAXLOGNAME bytes.
         let raw = unsafe {

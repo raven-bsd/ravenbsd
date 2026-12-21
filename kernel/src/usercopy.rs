@@ -22,7 +22,7 @@
 //! `s895-usercopy-hist` on the command line enables a bounded length histogram and the
 //! bulk/tail shape counters; without it each copy pays one cached atomic load and nothing else.
 
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_usercopy::{UserSlice, is_user_address};
@@ -34,6 +34,10 @@ const FIXUP_ENTRY_BYTES: u64 = 24;
 #[cfg(feature = "boot-modules")]
 static PROBE_FAULTS: [AtomicU64; crate::sched::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::sched::MAX_CPUS];
+
+// A prepared write holds the address-space lock through its final copy.
+static PREPARED_WRITE: [AtomicBool; crate::sched::MAX_CPUS] =
+    [const { AtomicBool::new(false) }; crate::sched::MAX_CPUS];
 
 /// Copy length bucket upper bounds, in bytes. The final bucket is everything above the last
 /// bound.
@@ -397,6 +401,74 @@ pub fn copy_from_user(destination: &mut [u8], source: UserSlice) -> Result<(), E
     unsafe { copy_from_user_raw(destination.as_mut_ptr(), source, length) }
 }
 
+/// Copy a syscall input after resolving any absent user pages in a lock-safe context.
+pub(crate) fn copy_from_user_prepared(
+    destination: &mut [u8],
+    source: UserSlice,
+) -> Result<(), Errno> {
+    if source.length() > destination.len() as u64 {
+        return Err(Errno::EINVAL);
+    }
+    crate::process::prepare_user_buffer(source, false)?;
+    copy_from_user_present(destination, source)
+}
+
+/// Copy a syscall result after making its writable destination private where necessary.
+pub(crate) fn copy_to_user_prepared(destination: UserSlice, source: &[u8]) -> Result<(), Errno> {
+    if source.len() as u64 > destination.length() {
+        return Err(Errno::EINVAL);
+    }
+    let destination = UserSlice::new(destination.address(), source.len() as u64)?;
+    crate::process::prepare_user_buffer(destination, true)?;
+    copy_to_user_present(destination, source)
+}
+
+/// Recheck the requested permissions and active root at the actual copy, without faulting in
+/// pages. Endpoint callers have already prepared the chunk before taking their state lock.
+fn with_present_user_buffer(
+    slice: UserSlice,
+    write: bool,
+    copy: impl FnOnce() -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    if slice.is_empty() {
+        return copy();
+    }
+    let process = crate::process::current().ok_or(Errno::ESRCH)?;
+    let mut slot = process.address_space.lock();
+    let space = slot.as_mut().ok_or(Errno::EFAULT)?;
+    if space.root().0 != crate::sched::context::read_cr3() {
+        return Err(Errno::EFAULT);
+    }
+    slice.visit_pages(|page| {
+        space
+            .user_copy_page_ready(page, write)?
+            .then_some(())
+            .ok_or(Errno::EFAULT)
+    })?;
+    if !write {
+        return copy();
+    }
+    let _critical = crate::sync::critical();
+    let nofault = PREPARED_WRITE
+        .get(crate::sched::smp::percpu::this_cpu())
+        .ok_or(Errno::EFAULT)?;
+    nofault.store(true, Ordering::Relaxed);
+    let result = copy();
+    nofault.store(false, Ordering::Relaxed);
+    result
+}
+
+pub(crate) fn copy_from_user_present(
+    destination: &mut [u8],
+    source: UserSlice,
+) -> Result<(), Errno> {
+    with_present_user_buffer(source, false, || copy_from_user(destination, source))
+}
+
+pub(crate) fn copy_to_user_present(destination: UserSlice, source: &[u8]) -> Result<(), Errno> {
+    with_present_user_buffer(destination, true, || copy_to_user(destination, source))
+}
+
 /// Copy into a kernel buffer that can contain uninitialized bytes.
 ///
 /// # Safety
@@ -620,7 +692,9 @@ fn probe_fault(address: u64) -> bool {
         return true;
     }
     let _ = address;
-    false
+    PREPARED_WRITE
+        .get(crate::sched::smp::percpu::this_cpu())
+        .is_some_and(|slot| slot.load(Ordering::Relaxed))
 }
 
 /// Copy a NUL-terminated user string into `buffer`, returning the UTF-8 view.

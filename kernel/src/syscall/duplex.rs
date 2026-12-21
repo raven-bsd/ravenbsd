@@ -19,7 +19,7 @@ use crate::process::duplex::{self, PendingHandle};
 use crate::process::{self, handle::Object};
 use crate::syscall::SyscallFrame;
 use crate::syscall::basic::require_root;
-use crate::usercopy::{copy_from_user, copy_to_user};
+use crate::usercopy::{copy_from_user_prepared, copy_to_user_prepared};
 
 /// Raw `duplex_pair(out: *mut [u32; 2], flags: u32) -> 0`.
 pub const DUPLEX_PAIR: usize = 0x110;
@@ -157,7 +157,7 @@ pub fn pair(frame: &SyscallFrame) -> Result<usize, Errno> {
     let (left, right) = bytes.split_at_mut(4);
     left.copy_from_slice(&left_handle.0.to_le_bytes());
     right.copy_from_slice(&right_handle.0.to_le_bytes());
-    if let Err(error) = copy_to_user(destination, &bytes) {
+    if let Err(error) = copy_to_user_prepared(destination, &bytes) {
         // The caller never saw the handles; close both so the endpoints cannot leak.
         let mut handles = caller.handles.lock();
         let _ = handles.close(right_handle);
@@ -180,7 +180,7 @@ fn stats(frame: &SyscallFrame) -> Result<usize, Errno> {
     for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
         chunk.copy_from_slice(&value.to_le_bytes());
     }
-    copy_to_user(UserSlice::new(frame.rdi, STATS_BYTES as u64)?, &bytes)?;
+    copy_to_user_prepared(UserSlice::new(frame.rdi, STATS_BYTES as u64)?, &bytes)?;
     Ok(0)
 }
 
@@ -282,7 +282,7 @@ pub fn peercred(frame: &SyscallFrame) -> Result<usize, Errno> {
         .get_mut(12..16)
         .ok_or(Errno::EINVAL)?
         .copy_from_slice(&credentials.gid.to_le_bytes());
-    copy_to_user(destination, &bytes)?;
+    copy_to_user_prepared(destination, &bytes)?;
     Ok(0)
 }
 
@@ -308,7 +308,7 @@ fn user_slice(pointer: u64, length: u64) -> Result<UserSlice, Errno> {
 
 fn read_message(address: u64) -> Result<DuplexMessage, Errno> {
     let mut bytes = [0u8; MESSAGE_BYTES];
-    copy_from_user(&mut bytes, UserSlice::new(address, MESSAGE_BYTES as u64)?)?;
+    copy_from_user_prepared(&mut bytes, UserSlice::new(address, MESSAGE_BYTES as u64)?)?;
     Ok(DuplexMessage {
         data: u64_at(&bytes, 0)?,
         data_len: u64_at(&bytes, 8)?,
@@ -345,7 +345,7 @@ fn write_message(address: u64, message: &DuplexMessage) -> Result<(), Errno> {
         .get_mut(36..40)
         .ok_or(Errno::EINVAL)?
         .copy_from_slice(&message.handle_count.to_le_bytes());
-    copy_to_user(UserSlice::new(address, MESSAGE_BYTES as u64)?, &bytes)
+    copy_to_user_prepared(UserSlice::new(address, MESSAGE_BYTES as u64)?, &bytes)
 }
 
 fn parse_control(
@@ -363,7 +363,7 @@ fn parse_control(
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(length).map_err(|_| Errno::ENOMEM)?;
     bytes.resize(length, 0);
-    copy_from_user(&mut bytes, UserSlice::new(pointer, length as u64)?)?;
+    copy_from_user_prepared(&mut bytes, UserSlice::new(pointer, length as u64)?)?;
 
     let mut records = Vec::new();
     let mut total = 0usize;
@@ -549,7 +549,7 @@ fn write_control(message: &DuplexMessage, installed: &[Vec<u32>]) -> Result<(), 
         }
         base = base.saturating_add(bytes);
     }
-    copy_to_user(UserSlice::new(message.control, total as u64)?, &buffer)
+    copy_to_user_prepared(UserSlice::new(message.control, total as u64)?, &buffer)
 }
 
 fn control_bytes(handles: usize) -> usize {

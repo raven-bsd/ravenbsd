@@ -31,6 +31,8 @@ pub fn user_copy(frame: &SyscallFrame) -> Result<usize, Errno> {
     if length == 0 {
         return Ok(0);
     }
+    crate::process::prepare_user_buffer(UserSlice::new(source, length as u64)?, false)?;
+    crate::process::prepare_user_buffer(UserSlice::new(destination, length as u64)?, true)?;
     // A user-to-user copy needs a kernel bounce page because `copy_from_user` writes a kernel
     // buffer and `copy_to_user` reads one. The chunk loop keeps the stack use bounded and lets
     // the second half of a two-page source fault mid-copy (the destination prefix is then
@@ -40,9 +42,12 @@ pub fn user_copy(frame: &SyscallFrame) -> Result<usize, Errno> {
     while offset < length {
         let chunk = length.saturating_sub(offset).min(CHUNK);
         let from = UserSlice::new(source.saturating_add(offset as u64), chunk as u64)?;
-        crate::usercopy::copy_from_user(buffer.get_mut(..chunk).ok_or(Errno::EFAULT)?, from)?;
+        crate::usercopy::copy_from_user_present(
+            buffer.get_mut(..chunk).ok_or(Errno::EFAULT)?,
+            from,
+        )?;
         let to = UserSlice::new(destination.saturating_add(offset as u64), chunk as u64)?;
-        crate::usercopy::copy_to_user(to, buffer.get(..chunk).ok_or(Errno::EFAULT)?)?;
+        crate::usercopy::copy_to_user_present(to, buffer.get(..chunk).ok_or(Errno::EFAULT)?)?;
         offset = offset.saturating_add(chunk);
     }
     Ok(0)

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "exec-file"
+extends = "libc-test"
+
+[[initfs.files]]
+src = "build/libc-test/obj/exec-file-tail"
+path = "/bin/exec-tail-probe"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/libc-test/obj/exec-tail-control.so"
+path = "/lib/exec-tail-control.so"
+mode = 0o755
+generated = true
+
+[boot]
+cmdline = "console=ttyS0 loglevel=info"
+log_level = "info"

@@ -4,7 +4,6 @@
 //! `popen`/`pclose` over the kernel raw `PIPE2` call, the existing `posix_spawn` driver and
 //! `waitpid`.
 
-use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
 
 use raven_abi::types::Handle;
@@ -19,11 +18,6 @@ const PIPE2: usize = 0x6f;
 const O_RDONLY: u32 = 0;
 const O_WRONLY: u32 = 1;
 
-fn fail(error: raven_libc_platform::Errno) -> c_int {
-    crate::ffi::errno::set(Errno(error.0 as u16));
-    -1
-}
-
 fn raw_pipe2() -> Result<(i32, i32), raven_libc_platform::Errno> {
     use raven_libc_platform::SysBackend;
     let platform = platform::global();
@@ -33,7 +27,7 @@ fn raw_pipe2() -> Result<(i32, i32), raven_libc_platform::Errno> {
     let result = unsafe { raven_libc_sys::arch::syscall2(PIPE2, handles.as_mut_ptr() as usize, 0) };
     if result < 0 {
         return Err(raven_libc_platform::Errno(
-            u16::try_from(-result).unwrap_or(5),
+            u16::try_from(result.unsigned_abs()).unwrap_or(5),
         ));
     }
     let read = match platform.install(Handle(handles[0]), OfdKind::Pipe, O_RDONLY, None, true) {
@@ -86,7 +80,7 @@ pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *
     let (read_fd, write_fd) = match raw_pipe2() {
         Ok(pair) => pair,
         Err(error) => {
-            crate::ffi::errno::set(Errno(error.0 as u16));
+            crate::ffi::errno::set(Errno(error.0));
             return core::ptr::null_mut();
         }
     };
@@ -98,8 +92,8 @@ pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *
     let mut actions = PosixSpawnFileActionsT::ZERO;
     let mut pid: c_int = 0;
     let mut argv = [
-        b"/bin/sh\0".as_ptr().cast::<c_char>(),
-        b"-c\0".as_ptr().cast::<c_char>(),
+        c"/bin/sh".as_ptr().cast::<c_char>(),
+        c"-c".as_ptr().cast::<c_char>(),
         command.cast_mut(),
         core::ptr::null_mut(),
     ];
@@ -135,7 +129,7 @@ pub unsafe extern "C" fn popen(command: *const c_char, mode: *const c_char) -> *
             }
             crate::process::posix_spawn::posix_spawn(
                 &mut pid,
-                b"/bin/sh\0".as_ptr().cast(),
+                c"/bin/sh".as_ptr().cast(),
                 &actions,
                 core::ptr::null(),
                 argv.as_mut_ptr(),
@@ -207,6 +201,3 @@ pub unsafe extern "C" fn pclose(stream: *mut c_void) -> c_int {
     let waited = unsafe { crate::process::waitpid::waitpid(pid, &mut status, 0) };
     if waited < 0 { -1 } else { status }
 }
-
-#[allow(dead_code)]
-fn _keep(_: Vec<u8>) {}

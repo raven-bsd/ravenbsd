@@ -271,10 +271,8 @@ impl Mapper for RealPlatform {
         let mut buffer = [0u8; PATH_MAX + FILE_SCHEME.len()];
         let prefix = path.starts_with(FILE_SCHEME);
         let start = if prefix { 0 } else { FILE_SCHEME.len() };
-        if !prefix {
-            if let Some(slot) = buffer.get_mut(..FILE_SCHEME.len()) {
-                slot.copy_from_slice(FILE_SCHEME);
-            }
+        if !prefix && let Some(slot) = buffer.get_mut(..FILE_SCHEME.len()) {
+            slot.copy_from_slice(FILE_SCHEME);
         }
         let end = start.checked_add(path.len()).ok_or(MapErrKind::Inval)?;
         if let (Some(destination), Some(source)) = (buffer.get_mut(start..end), Some(path)) {

@@ -45,6 +45,11 @@
 
 extern crate alloc;
 
+// Host tests that reset the process-wide fake kernel must own it until the
+// last syscall and assertion, including when several suites run in parallel.
+#[cfg(test)]
+static FAKE_KERNEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub mod backend;
 pub mod chflags;
 pub mod compat;

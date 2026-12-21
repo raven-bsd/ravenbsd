@@ -2098,7 +2098,7 @@ pub fn sigpending(frame: &SyscallFrame) -> Result<usize, Errno> {
     let thread = sched::current_thread().ok_or(Errno::ESRCH)?;
     let destination = UserSlice::new(frame.rdi, 8)?;
     let (mask, count) = caller.pending_snapshot(Some(&thread));
-    copy_to_user(destination, &mask.to_le_bytes())?;
+    crate::usercopy::copy_to_user_prepared(destination, &mask.to_le_bytes())?;
     Ok(count)
 }
 
@@ -2119,7 +2119,7 @@ fn write_signal_record(
     for (chunk, value) in bytes.chunks_exact_mut(8).zip(values) {
         chunk.copy_from_slice(&value.to_le_bytes());
     }
-    copy_to_user(destination, &bytes)
+    crate::usercopy::copy_to_user_prepared(destination, &bytes)
 }
 
 /// `sigwait(set, out, timeout_ns, flags) -> signo` (raw 0x8C).
@@ -2145,7 +2145,7 @@ pub fn sigwait(frame: &SyscallFrame) -> Result<usize, Errno> {
         // fills it before it is read.
         core::slice::from_raw_parts_mut(&mut set as *mut u64 as *mut u8, 8)
     };
-    copy_from_user(bytes, UserSlice::new(frame.rdi, 8)?)?;
+    crate::usercopy::copy_from_user_prepared(bytes, UserSlice::new(frame.rdi, 8)?)?;
     let destination = UserSlice::new(frame.rsi, 48)?;
     let unblockable = process::signal_bit(status::SIGKILL) | process::signal_bit(status::SIGSTOP);
     let old = thread.sig_blocked.load(Ordering::Acquire);
@@ -2268,7 +2268,7 @@ fn receive(frame: &SyscallFrame, words: usize, extended: bool) -> Result<usize, 
                 chunk.copy_from_slice(&value.to_le_bytes());
             }
             let written = bytes.get(..byte_len).ok_or(Errno::EINVAL)?;
-            copy_to_user(destination, written)?;
+            crate::usercopy::copy_to_user_prepared(destination, written)?;
             return Ok(signal.signo as usize);
         }
         if flags & WNOHANG != 0 {

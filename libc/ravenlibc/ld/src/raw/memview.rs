@@ -305,10 +305,10 @@ impl RelocApplier for LiveApplier {
                 .map_err(|_| ApplyError::OutOfRange)?;
             slot.module.store(module, Ordering::Release);
             slot.offset.store(offset, Ordering::Release);
-            return Ok(raven_libc_elf::TlsDesc {
+            Ok(raven_libc_elf::TlsDesc {
                 resolver: __rl_tlsdesc_dynamic as *const () as u64,
                 arg: core::ptr::addr_of!(slot.module) as u64,
-            });
+            })
         }
         #[cfg(not(target_arch = "aarch64"))]
         {

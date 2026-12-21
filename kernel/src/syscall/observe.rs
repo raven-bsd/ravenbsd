@@ -41,6 +41,8 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
             let target = process::lookup_pid(frame.rsi)
                 .filter(|p| p.id != 0)
                 .ok_or(Errno::ESRCH)?;
+            let exec_audit = process::exec::resources::enabled()
+                && process::current().is_some_and(|caller| caller.ids.lock().euid == 0);
             let ids = *target.ids.lock();
             let lifecycle = *target.state.lock();
             let state = match lifecycle {
@@ -55,6 +57,9 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
             let (virtual_bytes, resident_bytes) = {
                 let mut address_space = target.address_space.lock();
                 address_space.as_mut().map_or((0, 0), |space| {
+                    if exec_audit {
+                        space.trace_exec_residency(target.id);
+                    }
                     (
                         space.virtual_bytes(),
                         space
@@ -63,6 +68,9 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
                     )
                 })
             };
+            if exec_audit {
+                process::exec::resources::sample(&target);
+            }
             let stats = ProcessStats {
                 state: u64::from(state),
                 threads: u64::from(target.threads.load(Ordering::Acquire)),

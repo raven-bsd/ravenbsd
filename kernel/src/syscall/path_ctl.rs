@@ -29,7 +29,7 @@ use crate::ipc::{
 use crate::process::handle::Object;
 use crate::process::{self, Process, anchors};
 use crate::syscall::SyscallFrame;
-use crate::usercopy::{copy_from_user, copy_to_user};
+use crate::usercopy::{copy_from_user_prepared, copy_to_user_prepared};
 
 /// Largest record this dispatcher copies from user space (the `FORWARD` record is 48 bytes).
 const MAX_RECORD: usize = 64;
@@ -49,7 +49,7 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     let mut buffer = [0u8; MAX_RECORD];
-    copy_from_user(
+    copy_from_user_prepared(
         buffer.get_mut(..length).ok_or(Errno::EINVAL)?,
         UserSlice::new(frame.rsi, u64::try_from(length).map_err(|_| Errno::EINVAL)?)?,
     )?;
@@ -84,7 +84,7 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             let mut bytes = [0u8; 8];
             bytes[..4].copy_from_slice(&root.to_le_bytes());
             bytes[4..].copy_from_slice(&cwd.to_le_bytes());
-            copy_to_user(
+            copy_to_user_prepared(
                 UserSlice::new(out, u64::try_from(bytes.len()).map_err(|_| Errno::EINVAL)?)?,
                 &bytes,
             )?;
@@ -162,8 +162,7 @@ pub(crate) fn open_at(
         return Err(Errno::EINVAL);
     }
     let mut bytes = alloc::vec![0u8; length];
-    crate::process::fault_in_user_read(path, u64::from(len));
-    copy_from_user(
+    copy_from_user_prepared(
         &mut bytes,
         UserSlice::new(path, u64::try_from(length).map_err(|_| Errno::EINVAL)?)?,
     )?;
@@ -357,7 +356,7 @@ fn mount_create(caller: &Arc<Process>, target: u32, out: u64, policy: u32) -> Re
         .handles
         .lock()
         .insert(Object::MountControl(control), rights)?;
-    copy_to_user(UserSlice::new(out, 8)?, &id.to_le_bytes())?;
+    copy_to_user_prepared(UserSlice::new(out, 8)?, &id.to_le_bytes())?;
     Ok(handle.0 as usize)
 }
 

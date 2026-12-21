@@ -62,7 +62,7 @@ use crate::sched::thread::Thread;
 use crate::sched::wait::WaitQueue;
 
 use self::capture::Capture;
-use self::protocol::{MAX_GROUPS, Opcode, SchemePacket};
+use self::protocol::{InternalReply, MAX_GROUPS, Opcode, SchemePacket};
 
 /// A registered scheme name owned by one process.
 pub struct SchemeServer {
@@ -187,9 +187,8 @@ impl RequestBuffers {
         }
     }
 
-    fn release(&mut self) {
-        self.buffer.take();
-        self.response.take();
+    fn take_captures(&mut self) -> [Option<Capture>; 2] {
+        [self.buffer.take(), self.response.take()]
     }
 }
 
@@ -251,7 +250,10 @@ struct RequestInfo {
 struct Exchange {
     packet: Option<SchemePacket>,
     payload: Option<[u64; 2]>,
+    grant: Option<KernelGrant>,
 }
+
+type KernelGrant = (Shared<crate::syscall::file_backing::FileMapGrant>, u8);
 
 /// One in-flight request.
 pub struct PendingRequest {
@@ -285,9 +287,8 @@ pub struct PendingRequest {
     pub fsnode_attach: Mutex<Option<(u64, Handle)>>,
     /// Managed page stage for a kernel-issued provider page request.
     pub managed: Mutex<Option<crate::syscall::file_backing::ManagedPageRequest>>,
-    /// Kernel-owned reply attachments for an internal mapped-file request.
-    pub kernel_attachments:
-        Mutex<Option<Vec<(crate::process::handle::Object, raven_abi::types::Rights)>>>,
+    /// An internal reply never publishes objects or bytes through a user response.
+    pub(crate) internal: Option<InternalReply>,
     /// Response status (0 or positive errno).
     pub status: AtomicI32,
     /// Result length reported by the server.
@@ -336,7 +337,28 @@ impl PendingRequest {
     ) -> Result<Shared<Self>, Errno> {
         let storage = SharedReservation::reserve().map_err(|_| Errno::ENOMEM)?;
         Ok(Self::construct(
-            storage, client, server, file, opcode, packet, buffers, stamp,
+            storage, client, server, file, opcode, packet, buffers, stamp, None,
+        ))
+    }
+
+    pub(crate) fn new_internal(
+        client: &Arc<Process>,
+        file: &Shared<SchemeFile>,
+        packet: SchemePacket,
+        buffers: RequestBuffers,
+        contract: InternalReply,
+    ) -> Result<Shared<Self>, Errno> {
+        let storage = SharedReservation::reserve().map_err(|_| Errno::ENOMEM)?;
+        Ok(Self::construct(
+            storage,
+            Arc::clone(client),
+            Arc::clone(&file.server),
+            Some(file.clone()),
+            contract.opcode(),
+            packet,
+            buffers,
+            None,
+            Some(contract),
         ))
     }
 
@@ -350,6 +372,7 @@ impl PendingRequest {
         packet: SchemePacket,
         buffers: RequestBuffers,
         stamp: Option<CreationStamp>,
+        internal: Option<InternalReply>,
     ) -> Shared<Self> {
         let dtrace = if crate::syscall::dtrace::capture::enabled() {
             crate::syscall::dtrace::context::stamp(
@@ -424,12 +447,13 @@ impl PendingRequest {
             completion: Mutex::new(Exchange {
                 packet: Some(packet),
                 payload: None,
+                grant: None,
             }),
             cancelled: AtomicBool::new(false),
             binding: Mutex::new(None),
             fsnode_attach: Mutex::new(None),
             managed: Mutex::new(None),
-            kernel_attachments: Mutex::new(None),
+            internal,
             status: AtomicI32::new(0),
             result_len: AtomicU64::new(0),
             client_tid,
@@ -453,9 +477,8 @@ impl PendingRequest {
         (self.info.buffer_len, self.info.response_len)
     }
 
-    /// Direct provider attachments to kernel storage instead of the caller's handle table.
-    pub fn enable_kernel_attachments(&self) {
-        *self.kernel_attachments.lock() = Some(Vec::new());
+    pub(crate) fn take_kernel_grant(&self) -> Result<KernelGrant, Errno> {
+        self.completion.lock().grant.take().ok_or(Errno::EPROTO)
     }
 
     /// Only read a published reply. A failed request never echoes its input.
@@ -473,7 +496,7 @@ impl PendingRequest {
     /// release. `done` is published after the terminal values and the buffers are settled, so a
     /// waiter that observes it also observes the status, the length and the copied-back bytes.
     pub fn complete(&self, status: i32, result_len: u64, response: Option<SchemePacket>) {
-        self.complete_at(status, result_len, response, 0);
+        self.complete_inner(status, result_len, response, 0, None, false);
     }
 
     /// Stage one network payload report for the reply that completes this request.
@@ -490,19 +513,34 @@ impl PendingRequest {
     }
 
     /// Complete with the actual sender TID; the existing claim remains the single winner.
-    pub fn complete_at(
+    pub(crate) fn complete_at(
         &self,
         status: i32,
         result_len: u64,
         response: Option<SchemePacket>,
         sender: u32,
-    ) {
+        grant: Option<KernelGrant>,
+    ) -> bool {
+        self.complete_inner(status, result_len, response, sender, grant, false)
+    }
+
+    fn complete_inner(
+        &self,
+        status: i32,
+        result_len: u64,
+        response: Option<SchemePacket>,
+        sender: u32,
+        grant: Option<KernelGrant>,
+        cancelled: bool,
+    ) -> bool {
         let mut managed;
+        let captures;
         {
             let mut exchange = self.completion.lock();
             if self.done.load(Ordering::Acquire) {
-                return;
+                return false;
             }
+            self.cancelled.store(cancelled, Ordering::Release);
             managed = if self.opcode == Opcode::Call && self.file.is_none() {
                 self.managed.lock().take()
             } else {
@@ -514,18 +552,19 @@ impl PendingRequest {
             self.status.store(status, Ordering::Release);
             self.result_len.store(result_len, Ordering::Release);
             exchange.packet = response;
+            exchange.grant = grant;
             let mut buffers = self.buffers.lock();
-            if self.cancelled.load(Ordering::Acquire) {
+            captures = if cancelled {
                 // The client is gone. Keep the copy-backed frames mapped until the server retires
                 // the request; a server still touching the buffer must see live kernel-owned
                 // memory.
                 buffers.cancel_copy_back();
+                [None, None]
             } else {
                 buffers.copy_back(status, result_len);
-                buffers.release();
-            }
+                buffers.take_captures()
+            };
             drop(buffers);
-            let cancelled = self.cancelled.load(Ordering::Acquire);
             if let Some(reported) = exchange.payload.take()
                 && !cancelled
                 && response.is_some()
@@ -550,6 +589,7 @@ impl PendingRequest {
             );
             self.done.store(true, Ordering::Release);
         }
+        drop(captures);
         // Last use can wake the provider and enqueue delayed writeback.
         // No IPC completion lock may be held across that handoff.
         drop(managed);
@@ -564,6 +604,7 @@ impl PendingRequest {
             .lock()
             .retain(|item| item.id != self.id);
         self.waiters.wake_all();
+        true
     }
 
     /// Release the captured buffers after the server is done with them.
@@ -573,7 +614,8 @@ impl PendingRequest {
     /// server-side release must free them even if a dead client thread's abandoned syscall frame
     /// still holds this request's `Shared` (the S40 teardown case).
     pub fn release_captures(&self) {
-        self.buffers.lock().release();
+        let captures = self.buffers.lock().take_captures();
+        drop(captures);
     }
 
     /// Fail the request with `errno`.
@@ -583,9 +625,28 @@ impl PendingRequest {
 
     /// Cancel a request whose client is exiting.
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-        self.fail(Errno::EIO);
+        self.cancel_with(Errno::EIO);
+    }
+
+    /// Return true when cancellation won and may need to notify a provider that took delivery.
+    pub(crate) fn cancel_with(&self, error: Errno) -> bool {
+        if !self.complete_inner(i32::from(error.0), 0, None, 0, None, true) {
+            return false;
+        }
+        let withdrawn = if self.internal.is_some() {
+            let mut queue = self.server.scheme_queue.lock();
+            queue
+                .iter()
+                .position(|item| item.id == self.id)
+                .and_then(|index| queue.remove(index))
+        } else {
+            None
+        };
+        if withdrawn.is_some() {
+            self.release_captures();
+        }
         self.server.scheme_waiters.wake_all();
+        withdrawn.is_none()
     }
 
     /// Open the client -> server donation edge once `server` receives this request.

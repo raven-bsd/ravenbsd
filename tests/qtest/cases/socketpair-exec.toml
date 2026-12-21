@@ -11,7 +11,10 @@ timeout_secs = 300
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
-pre = ["sh tests/fixtures/socketpair-exec/build.sh"]
+pre = [
+    "sh tests/fixtures/exec-canary/build.sh",
+    "sh tests/fixtures/socketpair-exec/build.sh",
+]
 
 [[expect]]
 regex = '^socketpair-exec: exact bytes ok$'

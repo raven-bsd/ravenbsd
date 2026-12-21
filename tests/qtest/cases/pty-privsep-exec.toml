@@ -10,7 +10,10 @@ name = "pty-privsep-exec"
 arch = "x86_64"
 profile = "libc-test"
 timeout_secs = 240
-pre = ["sh tests/libc/target/build.sh pty-privsep-exec"]
+pre = [
+    "sh tests/fixtures/exec-canary/build.sh",
+    "sh tests/libc/target/build.sh pty-privsep-exec",
+]
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"

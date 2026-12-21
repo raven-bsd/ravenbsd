@@ -956,8 +956,12 @@ unsafe extern "C" fn dlerror_seen() -> *mut i32 {
 }
 
 /// `__tls_get_addr`.
+///
+/// # Safety
+/// A non-null `index` must point to a readable, aligned TLS descriptor
+/// containing the module number and byte offset for this thread.
 #[unsafe(no_mangle)]
-pub extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
+pub unsafe extern "C" fn __tls_get_addr(index: *mut usize) -> *mut u8 {
     if index.is_null() {
         return core::ptr::null_mut();
     }

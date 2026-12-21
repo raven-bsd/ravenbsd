@@ -401,6 +401,20 @@ impl Donation {
         self.calls.clone()
     }
 
+    /// Number of outstanding donation edges without allocating a snapshot.
+    #[must_use]
+    pub fn call_count(&self) -> usize {
+        self.calls.len()
+    }
+
+    /// Number of client call edges to one server thread, without allocating a snapshot.
+    pub fn incoming_call_count(&self, server: ThreadId) -> usize {
+        self.calls
+            .iter()
+            .filter(|(_, target)| *target == server)
+            .count()
+    }
+
     /// Number of threads currently registered in the donation graph.
     ///
     /// Diagnostic counter for the thread-exit lifetime: it must stay flat across SSH sessions.

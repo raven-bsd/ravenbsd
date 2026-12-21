@@ -52,6 +52,20 @@ impl UserSlice {
     pub const fn is_empty(self) -> bool {
         self.length == 0
     }
+
+    /// Visit each page intersecting this validated range, in address order.
+    pub fn visit_pages(self, mut visit: impl FnMut(u64) -> Result<(), Errno>) -> Result<(), Errno> {
+        let page_size = raven_abi::PAGE_SIZE as u64;
+        if self.is_empty() {
+            return Ok(());
+        }
+        let first = self.address / page_size;
+        let last = (self.address + self.length - 1) / page_size;
+        for page in first..=last {
+            visit(page * page_size)?;
+        }
+        Ok(())
+    }
 }
 
 /// A validated pointer to one `T` in user space.

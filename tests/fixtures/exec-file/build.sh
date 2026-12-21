@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the E06 file-based exec fixture for the libc-test profile:
+# Build the E06 file-based exec fixture for the exec-file profile:
 #   /bin/libc-test   static driver (failure boundaries, scripts, renamed fd)
 #   /bin/libc-child  >8 MiB dynamic PIE with PT_INTERP ld-elf.so.1
-# The libc-test profile supplies the loader, libc and service stack.
+# exec-file adds the RX-tail PIE and its control library to the libc-test service stack.
+# The transition driver uses the base profile and does not need those two files.
 
 set -eu
 
@@ -84,23 +85,42 @@ link_static() {
         "$sysroot/usr/lib/crtend.o" "$sysroot/usr/lib/crtn.o" -o "$2"
 }
 
-compile "$root/tests/fixtures/exec-file/${E06_DRIVER:-driver}.c" "$out/obj/exec-file-driver.o"
-link_static "$out/obj/exec-file-driver.o" "$out/libc-test"
-
 compile_pie() {
+    src=$1
+    obj=$2
+    shift 2
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" \
         -std=gnu11 -O1 -g0 -Wall -Wextra -Werror=implicit-function-declaration \
         -D__ravenbsd__=1 -D__unix__=1 $fp_flags -fPIE \
-        -I "$root/libc/ravenlibc/tests/c" -c "$1" -o "$2"
+        -I "$root/libc/ravenlibc/tests/c" "$@" -c "$src" -o "$obj"
 }
-compile_pie "$root/tests/fixtures/exec-file/large.c" "$out/obj/exec-file-large.o"
-"$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
-    -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
-    -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
-    -Wl,--error-limit=0 \
-    "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$out/obj/exec-file-large.o" \
-    -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc \
-    "$sysroot/usr/lib/crtn.o" -o "$out/libc-child"
+
+link_pie() {
+    "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
+        -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
+        -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
+        -Wl,--error-limit=0 \
+        "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$1" \
+        -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc \
+        "$sysroot/usr/lib/crtn.o" -o "$2"
+}
+
+if [ "${E06_DRIVER:-driver}" = driver ]; then
+    compile_pie "$root/tests/fixtures/exec-file/tail.c" "$out/obj/exec-file-tail.o" -Os
+    link_pie "$out/obj/exec-file-tail.o" "$out/obj/exec-file-tail"
+    compile_pie "$root/tests/fixtures/exec-file/tail_control.c" "$out/obj/exec-tail-control.o" -fPIC
+    "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" -fuse-ld=lld $linker_flavor \
+        -nostdlib -nostartfiles -shared -Wl,-soname,exec-tail-control.so \
+        -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
+        "$out/obj/exec-tail-control.o" -L"$sysroot/lib" -L"$sysroot/usr/lib" -lc \
+        -o "$out/obj/exec-tail-control.so"
+fi
+compile "$root/tests/fixtures/exec-file/${E06_DRIVER:-driver}.c" "$out/obj/exec-file-driver.o"
+link_static "$out/obj/exec-file-driver.o" "$out/libc-test"
+
+compile_pie "$root/tests/fixtures/exec-file/large.c" "$out/obj/exec-file-large.o" \
+    "-DEXEC_FILE_LOADER_IMAGE=\"$out/ld-elf.so.1\""
+link_pie "$out/obj/exec-file-large.o" "$out/libc-child"
 
 if ! "$readelf" -h "$out/libc-child" | grep -q 'Type:.*DYN'; then
     echo "exec-file fixture: large child is not ET_DYN" >&2

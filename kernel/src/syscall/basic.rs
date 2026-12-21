@@ -82,10 +82,9 @@ fn debug_write(pointer: u64, length: u64) -> Result<usize, Errno> {
         return Ok(0);
     }
     let source = UserSlice::new(pointer, length as u64)?;
-    crate::process::fault_in_user_read(pointer, length as u64);
     let mut buffer = [0u8; 4096];
     let destination = buffer.get_mut(..length).ok_or(Errno::EINVAL)?;
-    copy_from_user(destination, source)?;
+    crate::usercopy::copy_from_user_prepared(destination, source)?;
     let written = buffer.get(..length).ok_or(Errno::EINVAL)?;
     crate::log::write_bytes(written)?;
     Ok(length)

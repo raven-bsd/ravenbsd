@@ -10,7 +10,10 @@ name = "dynamic-exec"
 arch = "x86_64"
 profile = "libc-test"
 timeout_secs = 300
-pre = ["sh tests/fixtures/dynamic-exec/build.sh"]
+pre = [
+    "sh tests/fixtures/exec-canary/build.sh",
+    "sh tests/fixtures/dynamic-exec/build.sh",
+]
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"

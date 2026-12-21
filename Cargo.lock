@@ -3886,7 +3886,9 @@ dependencies = [
  "raven-elf",
  "raven-initfs",
  "raven-ipc",
+ "raven-proto-fs",
  "raven-rt",
+ "raven-scheme",
 ]
 
 [[package]]

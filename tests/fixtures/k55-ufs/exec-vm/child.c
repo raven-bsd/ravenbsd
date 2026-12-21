@@ -39,11 +39,13 @@ decimal(const char *text, unsigned int *value)
 static int
 check(word *stack)
 {
-    unsigned int gate, ready;
-    if (stack[0] == 3) {
+    unsigned int gate, ready, private_value = 78;
+    if (stack[0] == 4) {
         /* Same-PID exec inherits the native handles; only the spawn ABI publishes an FDMAP. */
         if (!decimal((const char *)stack[2], &gate) ||
-            !decimal((const char *)stack[3], &ready))
+            !decimal((const char *)stack[3], &ready) ||
+            !decimal((const char *)stack[4], &private_value) ||
+            private_value <= 77 || private_value > 255)
             return 10;
     } else {
         word *aux = stack + 2 + stack[0];
@@ -57,13 +59,13 @@ check(word *stack)
         __builtin_memcpy(&ready, map + 12 + 53, 4);
     }
     if (data[0] != 77 || data[4096] != 93 || bss[0] || bss[8191]) return 12;
-    data[0]++;
-    bss[8191] = 42;
+    data[0] = private_value;
+    bss[8191] = private_value;
     word location = (word)data;
     unsigned char byte;
     if (call(0x63, ready, &location, sizeof(location)) != sizeof(location)) return 13;
     if (call(0x62, gate, &byte, 1) != 1 || byte != 2) return 14;
-    return data[0] == 78 && bss[8191] == 42 ? 0 : 15;
+    return data[0] == private_value && bss[8191] == private_value ? 0 : 15;
 }
 
 __attribute__((noreturn)) void

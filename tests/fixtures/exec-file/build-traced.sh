@@ -14,7 +14,7 @@ esac
 out="$PWD/build/fixtures/exec-traced/$arch"
 mkdir -p "$out"
 E06_TRACE=1 sh tests/fixtures/exec-file/build.sh
-cargo xtask initfs --arch "$arch" --profile libc-test
+cargo xtask initfs --arch "$arch" --profile exec-file
 objects=$(mktemp -d "$out/objects.XXXXXXXX")
 trap 'rm -rf -- "$objects"' EXIT
 sh addons/dtrace/build-kernel-objects.sh "$arch" "$objects" "$PWD/build/$arch/sysroot"

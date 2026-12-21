@@ -12,7 +12,10 @@ use raven_initfs::Initfs;
 use raven_rt::entry;
 use raven_rt::println;
 use raven_rt::spawn::{SpawnOptions, spawn};
-use raven_s33_ipc::{O_RDWR, call, close, map_initfs_image, open, proc_wait, write};
+use raven_s33_ipc::{
+    O_RDWR, O_READ, call, close, exec_probe, map_initfs_image, open, proc_wait, result, signal,
+    syscall1, syscall3, write,
+};
 
 entry!(main);
 
@@ -47,6 +50,82 @@ fn spawn_child(initfs: &Initfs<'_>, path: &str) -> Result<Handle, Errno> {
 
 fn wait_ok(child: Handle) -> bool {
     matches!(proc_wait(child), Ok(0))
+}
+
+fn pid(handle: Handle) -> Result<usize, Errno> {
+    result(syscall1(0x3e, handle.0 as usize))
+}
+
+fn proc_info(pid: usize) -> Result<[u64; 61], Errno> {
+    let mut info = [0u64; 61];
+    result(syscall3(0x3a, pid, info.as_mut_ptr() as usize, info.len()))?;
+    Ok(info)
+}
+
+fn interrupt_exec(initfs: &Initfs<'_>, server: Handle, queued: bool) -> Result<(), Errno> {
+    let kind = if queued { "queued" } else { "delivered" };
+    let options = SpawnOptions {
+        args: &[kind],
+        env: &[],
+    };
+    let child = spawn(initfs, BLOCK, &options).map_err(|_| Errno::EIO)?;
+    let (server_pid, child_pid) = (pid(server)?, pid(child)?);
+    for _ in 0..RETRIES {
+        let client = proc_info(child_pid)?;
+        let provider = proc_info(server_pid)?;
+        let (pending, active) = (provider[51], provider[52]);
+        if client[43] == 0x6a
+            && client[50] == 1
+            && if queued {
+                pending == 1 && active == 0 && provider[43] == 0x4b
+            } else {
+                pending == 0 && active == 1 && provider[48] == client[47] && provider[53] == 1
+            }
+        {
+            signal(child_pid, 30)?;
+            if !wait_ok(child) {
+                return Err(Errno::EIO);
+            }
+            if queued {
+                let info = proc_info(server_pid);
+                signal(server_pid, 31)?;
+                let info = info?;
+                if info[51] != 0 || info[52] != 0 {
+                    return Err(Errno::EIO);
+                }
+            }
+            return Ok(());
+        }
+        raven_s33_ipc::nanosleep(1_000_000)?;
+    }
+    if queued {
+        let _ = signal(server_pid, 31);
+    }
+    Err(Errno::ETIMEDOUT)
+}
+
+fn internal_rows(initfs: &Initfs<'_>, server: Handle, control: Handle) -> Result<(), Errno> {
+    for (path, expected) in [
+        ("s33:exec-bad-map", Errno::EPROTO),
+        ("s33:exec-bad-stat", Errno::EPROTO),
+        ("s33:exec-bad-read", Errno::EPROTO),
+        ("s33:exec-attached-read", Errno::EPROTO),
+        ("s33:exec-eof", Errno::EIO),
+        ("s33:exec-short", Errno::ENOMEM),
+    ] {
+        let file = open(path, O_READ)?;
+        let result = exec_probe(file);
+        close(file)?;
+        if result != Err(expected) {
+            println!("s33: {path} returned {result:?}, wanted {}", expected.0);
+            return Err(Errno::EIO);
+        }
+    }
+    println!("s33: internal reply contracts ok");
+    interrupt_exec(initfs, server, true)?;
+    interrupt_exec(initfs, server, false)?;
+    call(control, b"exec-quiesced", None)?;
+    Ok(())
 }
 
 fn main(_args: raven_rt::Args) -> i32 {
@@ -198,6 +277,11 @@ fn main(_args: raven_rt::Args) -> i32 {
         return 1;
     }
     println!("s33: cancel ok");
+
+    if let Err(error) = internal_rows(&initfs, server, control) {
+        println!("s33: internal lifecycle failed {}", error.0);
+        return 1;
+    }
 
     // K2/server death: a client blocked on a server that received without replying wakes with EIO
     // when the server exits.

@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -32,7 +33,12 @@
 #define LOCK_IMAGE "/tmp/exec-lock-target"
 #define LOCK_SCRIPT "/tmp/exec-lock-script"
 #define AUTH_IMAGE "/tmp/exec-authority"
+#define TAIL_PROBE "/bin/exec-tail-probe"
+#define TAIL_IMAGE "/tmp/exec-tail-image"
+#define TEST_PAGE 4096UL
 #define EXEC_ACCESS (1u << 9)
+#define EXEC_FD_RELEASE (UINT64_C(1) << 32)
+#define EXEC_FD_UNLOCK (UINT64_C(1) << 33)
 #define AUTH_CONTROL ((_Atomic unsigned *)0x66000000UL)
 
 #if defined(__x86_64__)
@@ -278,9 +284,12 @@ static int script_mode(int argc, char **argv)
         ok = argc == 5 && strcmp(argv[0], "/bin/libc-test") == 0 &&
              strcmp(argv[2], "/tmp/exec-script") == 0 && strcmp(argv[3], "one") == 0 &&
              strcmp(argv[4], "two") == 0;
-    } else if (strcmp(argv[1], "script-rel-opt") == 0) {
+    } else if (strcmp(argv[1], "script-rel-opt extra") == 0) {
+        char cwd[32];
         ok = argc == 4 && strcmp(argv[0], "exec-rel-interp") == 0 &&
-             strcmp(argv[2], "./exec-rel-script") == 0 && strcmp(argv[3], "arg") == 0;
+             strcmp(argv[2], "./exec-rel-script") == 0 && strcmp(argv[3], "arg") == 0 &&
+             getuid() == 1235 && geteuid() == 1235 && getgid() == 1235 &&
+             getcwd(cwd, sizeof(cwd)) && strcmp(cwd, "/tmp") == 0;
     }
     return ok ? 0 : 1;
 }
@@ -637,6 +646,247 @@ static void put_u64(unsigned char *bytes, size_t offset, uint64_t value)
     memcpy(bytes + offset, &value, sizeof(value));
 }
 
+/* A valid ELF envelope used by decoder/loader rejection controls. No instructions run. */
+static void exec_envelope(unsigned char image[256], unsigned phnum, unsigned flags)
+{
+    memset(image, 0, 256);
+    memcpy(image, "\x7f" "ELF\x02\x01\x01", 7);
+    put_u16(image, 16, ET_EXEC);
+#if defined(__x86_64__)
+    put_u16(image, 18, EM_X86_64);
+#else
+    put_u16(image, 18, EM_AARCH64);
+#endif
+    put_u32(image, 20, 1);
+    put_u64(image, 24, 0x4000f0);
+    put_u64(image, 32, 64);
+    put_u16(image, 52, 64);
+    put_u16(image, 54, 56);
+    put_u16(image, 56, phnum);
+    put_u32(image, 64, PT_LOAD);
+    put_u32(image, 68, flags);
+    put_u64(image, 80, 0x400000);
+    put_u64(image, 96, 256);
+    put_u64(image, 104, TEST_PAGE);
+    put_u64(image, 112, TEST_PAGE);
+}
+
+static int expect_exec(const uint64_t *request, int error, const char *label)
+{
+    long result = raw_syscall1(0x6a, (uintptr_t)request);
+    if (result != -error) {
+        char failure[160];
+        snprintf(failure, sizeof(failure), "FAIL %s returned %ld, wanted %d", label, result, -error);
+        emit_line(failure);
+        return 1;
+    }
+    return 0;
+}
+
+static int abi_rows(void)
+{
+    static const char prefix[] = "#!/bin/libc-test\n";
+    if (write_text("/tmp/e06-abi-script", prefix, 0755)) return 1;
+    long file = open_exec_handle("file:" SELF);
+    long script = open_exec_handle("file:/tmp/e06-abi-script");
+    long writable = open_handle("file:/tmp/e06-abi-script", 2);
+    long memory = raw_syscall2(0x43, TEST_PAGE, 0);
+    unsigned char *guard = mmap(NULL, 2 * TEST_PAGE, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (file < 0 || script < 0 || writable < 0 || memory < 0 || guard == MAP_FAILED ||
+        mprotect(guard + TEST_PAGE, TEST_PAGE, PROT_NONE)) return 1;
+
+    unsigned char image[256];
+    exec_envelope(image, 1, PF_R | PF_X);
+    const uint64_t args[] = {(uintptr_t)"e06-fail:M"};
+    const uint64_t duplicates[] = {(uint64_t)memory, (uint64_t)memory};
+    uint64_t request[16] = {
+        (uintptr_t)image, sizeof(image), 0, 0, (uintptr_t)args, 1, 0, 0,
+        (uintptr_t)duplicates, 2, 0, (uintptr_t)"/tmp", 4,
+        (uint64_t)script, (uintptr_t)prefix, sizeof(prefix) - 1,
+    };
+    /* A script's writable open is only used as a rejected main-image handle. */
+    if (expect_exec((uint64_t[]){writable, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2},
+                    EBADF, "writable held image") ||
+        raw_syscall1(0x50, writable)) return 1;
+    for (uint64_t flags = 0; flags <= 7; ++flags) {
+        if (flags == 4 || flags == 5) continue;
+        size_t bytes = flags & 4 ? 128 : flags & 1 ? 104 : 88;
+        uint64_t *exact = (uint64_t *)(guard + TEST_PAGE - bytes);
+        request[0] = flags & 2 ? (uint64_t)file : (uintptr_t)image;
+        request[1] = flags & 2 ? 0 : sizeof(image);
+        request[10] = flags;
+        memcpy(exact, request, bytes);
+        if (expect_exec(exact, ENOMEM, "exact request reaches commit preparation")) return 1;
+    }
+
+    struct bad_word { unsigned word; uint64_t value; int error; };
+    const struct bad_word invalid[] = {
+        {0, UINT64_MAX, EBADF}, {0, (uint64_t)memory, EBADF}, {1, 1, EINVAL},
+        {2, UINT64_MAX, EFAULT}, {3, 4097, ENAMETOOLONG}, {4, UINT64_MAX, EFAULT},
+        {5, 4097, E2BIG}, {7, 4097, E2BIG}, {8, UINT64_MAX, EFAULT}, {9, 65537, EINVAL},
+        {10, 0x10, EINVAL}, {10, 4, EINVAL}, {11, UINT64_MAX, EFAULT}, {12, 4097, ENAMETOOLONG},
+        {11, (uintptr_t)"tmp/", EINVAL},
+    };
+    request[0] = (uint64_t)file;
+    request[1] = 0;
+    request[3] = 1;
+    request[2] = (uintptr_t)"x";
+    request[10] = 3;
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+        unsigned word = invalid[i].word;
+        uint64_t saved = request[word];
+        request[word] = invalid[i].value;
+        if (expect_exec(request, invalid[i].error, "invalid request word")) return 1;
+        request[word] = saved;
+    }
+    request[6] = UINT64_MAX;
+    request[7] = 1;
+    if (expect_exec(request, EFAULT, "bad environment pointer")) return 1;
+    request[6] = 0;
+    request[7] = 0;
+
+    uint64_t legacy[11] = {(uintptr_t)image, 0};
+    if (expect_exec(legacy, EINVAL, "empty legacy image")) return 1;
+    legacy[1] = 16 * 1024 * 1024 + 1;
+    if (expect_exec(legacy, EFBIG, "oversized legacy image")) return 1;
+    legacy[0] = UINT64_MAX;
+    legacy[1] = sizeof(image);
+    if (expect_exec(legacy, EFAULT, "bad legacy image pointer")) return 1;
+
+    char *limit_string = malloc(64 * 1024 + 1);
+    if (limit_string == NULL) return 1;
+    memset(limit_string, 'x', 64 * 1024);
+    limit_string[64 * 1024] = '\0';
+    const uint64_t limit_args[] = {(uintptr_t)limit_string, (uintptr_t)limit_string};
+    request[4] = (uintptr_t)limit_args;
+    if (expect_exec(request, E2BIG, "oversized argument string")) {
+        free(limit_string);
+        return 1;
+    }
+    limit_string[64 * 1024 - 1] = '\0';
+    request[5] = 2;
+    request[6] = (uintptr_t)limit_args;
+    request[7] = 1;
+    int oversized = expect_exec(request, E2BIG, "combined argv and envp limit");
+    free(limit_string);
+    if (oversized) return 1;
+    request[4] = (uintptr_t)args;
+    request[5] = 1;
+    request[6] = 0;
+    request[7] = 0;
+
+    uint64_t *short_base = (uint64_t *)(guard + TEST_PAGE - 88);
+    uint64_t *short_script = (uint64_t *)(guard + TEST_PAGE - 120);
+    memcpy(short_base, request, 88);
+    if (expect_exec(short_base, EFAULT, "truncated cwd")) return 1;
+    short_base[10] = 0x11;
+    if (expect_exec(short_base, EINVAL, "unknown flags at guard page")) return 1;
+    request[10] = 6;
+    memcpy(short_script, request, 120);
+    if (expect_exec(short_script, EFAULT, "truncated script") ||
+        expect_exec((uint64_t *)(uintptr_t)UINT64_MAX, EFAULT, "bad request pointer")) return 1;
+    request[15] = 4097;
+    if (expect_exec(request, EINVAL, "oversized script prefix")) return 1;
+    request[15] = 2;
+    if (expect_exec(request, EINVAL, "undersized script prefix")) return 1;
+    request[15] = sizeof(prefix) - 1;
+    request[13] = UINT64_MAX;
+    if (expect_exec(request, EBADF, "stale script handle")) return 1;
+    request[13] = (uint64_t)script;
+    request[14] = UINT64_MAX;
+    if (expect_exec(request, EFAULT, "bad script prefix pointer")) return 1;
+    request[10] = 2;
+    const uint64_t untagged = (uint64_t)memory, malformed = UINT64_C(1) << 34, stale = UINT32_MAX;
+    request[9] = 1;
+    request[8] = (uintptr_t)&malformed;
+    if (expect_exec(request, EINVAL, "wide legacy close word")) return 1;
+    request[8] = (uintptr_t)&stale;
+    if (expect_exec(request, EBADF, "stale close handle")) return 1;
+    request[10] = 0xa;
+    request[8] = (uintptr_t)&untagged;
+    if (expect_exec(request, EINVAL, "missing descriptor action")) return 1;
+    request[8] = (uintptr_t)&malformed;
+    if (expect_exec(request, EINVAL, "unknown descriptor action")) return 1;
+    if (raw_syscall1(0x50, memory) || raw_syscall1(0x50, file) || raw_syscall1(0x50, script) ||
+        unlink("/tmp/e06-abi-script") || munmap(guard, 2 * TEST_PAGE)) return 1;
+    emit_line("exact exec ABI and rejected records ok");
+    return 0;
+}
+
+static int abi_close_alias_rows(void)
+{
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        long image = open_exec_handle("file:" SELF);
+        long dropped = raw_syscall2(0x43, TEST_PAGE, 0);
+        long kept = open_exec_handle("file:" SELF);
+        if (image < 0 || dropped < 0 || kept < 0) {
+            emit_line("FAIL prepare native close-list aliases");
+            _exit(1);
+        }
+        char names[3][16];
+        snprintf(names[0], sizeof(names[0]), "%lu", (unsigned long)dropped);
+        snprintf(names[1], sizeof(names[1]), "%lu", (unsigned long)kept);
+        snprintf(names[2], sizeof(names[2]), "%lu", (unsigned long)image);
+        const char *args[] = {"exec-file", "native-close-alias-child", names[0], names[1], names[2]};
+        const uint64_t actions[] = {
+            EXEC_FD_RELEASE | (uint64_t)dropped,
+            EXEC_FD_UNLOCK | (uint64_t)kept,
+            EXEC_FD_RELEASE | (uint64_t)image,
+            EXEC_FD_RELEASE | (uint64_t)dropped,
+            EXEC_FD_UNLOCK | (uint64_t)kept,
+        };
+        const uint64_t request[11] = {
+            (uint64_t)image, 0, (uintptr_t)SELF, sizeof(SELF) - 1,
+            (uintptr_t)args, sizeof(args) / sizeof(*args), 0, 0,
+            (uintptr_t)actions, sizeof(actions) / sizeof(*actions), 0xa,
+        };
+        emit_errno("native close-list exec", (int)-raw_syscall1(0x6a, (uintptr_t)request));
+        _exit(1);
+    }
+    return wait_child(child, "native close-list aliases");
+}
+
+static int interpreter_rows(void)
+{
+    const struct control { const char *path; int error; } cases[] = {
+        {"libexec/ld-elf.so.1", ENOEXEC},
+        {"/tmp/e06-untrusted-interpreter", ENOENT},
+        {"/etc/libc-test.txt", ENOEXEC},
+        {TAIL_PROBE, ENOEXEC},
+        {LARGE, EFBIG},
+    };
+    if (copy_file(SELF, "/tmp/e06-untrusted-interpreter")) return 1;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        unsigned char image[256];
+        exec_envelope(image, 2, PF_R | PF_X);
+        put_u32(image, 120, PT_INTERP);
+        put_u64(image, 128, 176);
+        size_t len = strlen(cases[i].path) + 1;
+        put_u64(image, 152, len);
+        memcpy(image + 176, cases[i].path, len);
+        uint64_t request[11] = {(uintptr_t)image, sizeof(image)};
+        if (expect_exec(request, cases[i].error, "legacy PT_INTERP policy")) return 1;
+        int out = open("/tmp/e06-interpreter-image", O_CREAT | O_TRUNC | O_WRONLY, 0755);
+        if (out < 0 || write_all(out, (const char *)image, sizeof(image)) || close(out)) return 1;
+        long file = open_exec_handle("file:/tmp/e06-interpreter-image");
+        request[0] = file;
+        request[1] = 0;
+        request[10] = 2;
+        if (file < 0 || expect_exec(request, cases[i].error, "held PT_INTERP policy") ||
+            raw_syscall1(0x50, file) || unlink("/tmp/e06-interpreter-image")) return 1;
+    }
+    if (unlink("/tmp/e06-untrusted-interpreter")) return 1;
+    unsigned char image[256];
+    exec_envelope(image, 1, PF_R | PF_W | PF_X);
+    uint64_t request[11] = {(uintptr_t)image, sizeof(image)};
+    if (expect_exec(request, ENOEXEC, "writable executable segment")) return 1;
+    emit_line("trusted interpreter and W^X controls ok");
+    return 0;
+}
+
 static int plan_failure(void)
 {
     unsigned char image[120];
@@ -688,9 +938,22 @@ static int plan_failure(void)
     return 0;
 }
 
+/* Break inherited stack COW before exhausting frames: returning to a still-COW
+ * stack page under pressure would fail the fault instead of probing exec. */
+__attribute__((noinline)) static unsigned touch_pressure_stack(unsigned depth)
+{
+    volatile unsigned char page[TEST_PAGE];
+    for (size_t i = 0; i < sizeof(page); i += 64) {
+        page[i] = (unsigned char)(depth + i);
+    }
+    unsigned value = page[0] + page[TEST_PAGE - 64];
+    return depth == 0 ? value : value + touch_pressure_stack(depth - 1);
+}
+
 static int pressure_failure(void)
 {
     enum { MAX_HANDLES = 256 };
+    if (touch_pressure_stack(12) == 0) return 1;
     static const unsigned long chunks[] = {
         8UL * 1024UL * 1024UL,
         1024UL * 1024UL,
@@ -739,6 +1002,13 @@ static int pressure_failure(void)
         emit_errno("pressure exec", errno);
         return 1;
     }
+    // libc may exhaust memory before submitting PROC_EXEC. Exercise the
+    // kernel at the same pressure with the handle acquired before exhaustion.
+    uint64_t pressure_request[] = {
+        (uint64_t)image, 0, (uintptr_t)SELF, sizeof(SELF) - 1,
+        (uintptr_t)argv_pressure, 2, 0, 0, 0, 0, 2,
+    };
+    if (expect_exec(pressure_request, ENOMEM, "pressure held exec")) return 1;
     // Release one large object for the new stack and page tables. All other
     // pressure objects and the image description retire inside PROC_EXEC.
     if (count < 2 || raw_syscall1(0x50, handles[0]) != 0) return 1;
@@ -1057,17 +1327,31 @@ static int pathname_child(void)
 static int script_rows(void)
 {
     if (write_text("/tmp/exec-script", "#!/bin/libc-test script-opt\n", 0755) != 0 ||
-        write_text("/tmp/exec-rel-script", "#!exec-rel-interp script-rel-opt\n", 0755) != 0 ||
+        write_text("/tmp/exec-rel-script", "#!exec-rel-interp script-rel-opt extra \t\n", 0755) != 0 ||
         copy_file(SELF, "/tmp/exec-rel-interp") != 0) {
         emit_errno("write script fixtures", errno);
         return 1;
     }
     char *empty_env[] = {NULL};
     char *deny_argv[] = {(char *)"exec-denied", NULL};
+    int script_fd = open("/tmp/exec-script", O_RDONLY);
+    if (script_fd < 0 || fexecve(script_fd, deny_argv, empty_env) != -1 || errno != ENOEXEC ||
+        close(script_fd) != 0) {
+        emit_errno("held script must not retry by pathname", errno);
+        return 1;
+    }
     if (write_text("/tmp/exec-script-denied", "#!/bin/libc-test script-opt\n", 0644) != 0 ||
         execve("/tmp/exec-script-denied", deny_argv, empty_env) != -1 || errno != EACCES ||
         unlink("/tmp/exec-script-denied") != 0) {
         emit_errno("script execute permission", errno);
+        return 1;
+    }
+    if (write_text("/tmp/exec-script-denied", "#!  \n", 0755) ||
+        execve("/tmp/exec-script-denied", deny_argv, empty_env) != -1 || errno != ENOEXEC ||
+        write_text("/tmp/exec-script-denied", "#!/tmp/missing-exec-interpreter\n", 0755) ||
+        execve("/tmp/exec-script-denied", deny_argv, empty_env) != -1 || errno != ENOENT ||
+        unlink("/tmp/exec-script-denied")) {
+        emit_errno("malformed or missing script interpreter", errno);
         return 1;
     }
 
@@ -1093,7 +1377,7 @@ static int script_rows(void)
     }
     if (child == 0) {
         char *argv[] = {(char *)"exec-rel-script", (char *)"arg", NULL};
-        if (chdir("/tmp") != 0) {
+        if (chdir("/tmp") || setgid(1235) || setuid(1235)) {
             emit_errno("chdir", errno);
             _exit(122);
         }
@@ -1102,6 +1386,23 @@ static int script_rows(void)
         _exit(121);
     }
     if (wait_child(child, "relative-script") != 0) {
+        return 1;
+    }
+    child = fork();
+    if (child < 0) {
+        return 1;
+    }
+    if (child == 0) {
+        char *argv[] = {(char *)"exec-rel-interp", (char *)"relative-elf-child", NULL};
+        if (chdir("/tmp") || setgid(1235) || setuid(1235)) {
+            emit_errno("relative ELF credentials or cwd", errno);
+            _exit(1);
+        }
+        execve("./exec-rel-interp", argv, empty_env);
+        emit_errno("relative ELF exec", errno);
+        _exit(1);
+    }
+    if (wait_child(child, "non-root relative ELF") != 0) {
         return 1;
     }
     unlink("/tmp/exec-script");
@@ -1307,6 +1608,263 @@ static int authority_rows(void)
     return wait_child(child, "execute-only and mount policy");
 }
 
+static size_t tail_entry_distance(const unsigned char *image, size_t length)
+{
+    const Elf64_Ehdr *header = (const Elf64_Ehdr *)image;
+    if (length < sizeof(*header) || memcmp(header->e_ident, ELFMAG, SELFMAG) != 0 ||
+        header->e_type != ET_DYN || header->e_phentsize != sizeof(Elf64_Phdr) ||
+        header->e_phoff < sizeof(*header) || header->e_phoff > length ||
+        header->e_phoff % _Alignof(Elf64_Phdr) != 0 ||
+        header->e_phnum > (length - header->e_phoff) / sizeof(Elf64_Phdr)) {
+        return 0;
+    }
+    const Elf64_Phdr *headers = (const Elf64_Phdr *)(image + header->e_phoff);
+    const Elf64_Phdr *text = NULL;
+    for (size_t i = 0; i < header->e_phnum; ++i) {
+        if (headers[i].p_type == PT_LOAD && (headers[i].p_flags & PF_X)) {
+            if (text != NULL) {
+                return 0;
+            }
+            text = &headers[i];
+        }
+    }
+    if (text == NULL || text->p_flags != (PF_R | PF_X) ||
+        text->p_filesz == 0 || text->p_memsz != text->p_filesz ||
+        text->p_offset > length || text->p_filesz > length - text->p_offset ||
+        header->e_entry < text->p_vaddr || header->e_entry - text->p_vaddr >= text->p_filesz) {
+        return 0;
+    }
+
+    /* The segment may start inside a page. Its file bytes must end in that same page. */
+    const size_t in_page = text->p_vaddr % TEST_PAGE;
+    if (text->p_offset % TEST_PAGE != in_page || text->p_filesz >= TEST_PAGE - in_page) {
+        return 0;
+    }
+    const size_t file_end = text->p_offset + text->p_filesz;
+    size_t suffix = TEST_PAGE - in_page - text->p_filesz;
+    if (suffix > length - file_end) {
+        suffix = length - file_end;
+    }
+    for (size_t i = 0; i < suffix; ++i) {
+        /* At least one real file byte must make a whole-page copy observable. */
+        if (image[file_end + i] != 0) {
+            return text->p_filesz - (header->e_entry - text->p_vaddr);
+        }
+    }
+    return 0;
+}
+
+static size_t stage_tail_pie(void)
+{
+    int input = open(TAIL_PROBE, O_RDONLY);
+    if (input < 0) {
+        return 0;
+    }
+    struct stat stat;
+    if (fstat(input, &stat) != 0 || stat.st_size <= 0 || stat.st_size > 2 * 1024 * 1024) {
+        close(input);
+        return 0;
+    }
+    const size_t length = (size_t)stat.st_size;
+    unsigned char *image = malloc(length);
+    if (image == NULL) {
+        close(input);
+        return 0;
+    }
+    size_t read_bytes = 0;
+    while (read_bytes < length) {
+        ssize_t count = read(input, image + read_bytes, length - read_bytes);
+        if (count <= 0) {
+            break;
+        }
+        read_bytes += (size_t)count;
+    }
+    const size_t distance = close(input) == 0 && read_bytes == length
+                            ? tail_entry_distance(image, length) : 0;
+    if (distance == 0) {
+        free(image);
+        return 0;
+    }
+    int file = open(TAIL_IMAGE, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    if (file < 0) {
+        free(image);
+        return 0;
+    }
+    const int written = write_all(file, (const char *)image, length);
+    free(image);
+    if (close(file) != 0 || written != 0) {
+        (void)unlink(TAIL_IMAGE);
+        return 0;
+    }
+    return distance;
+}
+
+struct tail_process {
+    pid_t pid;
+    int control;
+    int descendant;
+};
+
+static int tail_send(int control, char command)
+{
+    return send(control, &command, 1, MSG_NOSIGNAL) == 1;
+}
+
+static int tail_reply(int control, char expected)
+{
+    char reply;
+    return read(control, &reply, 1) == 1 && reply == expected;
+}
+
+static int tail_pair(int ends[2])
+{
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends) != 0) {
+        return 0;
+    }
+    /* A later overlapping image must not keep this controller's end alive. */
+    if (fcntl(ends[0], F_SETFD, FD_CLOEXEC) != 0) {
+        close(ends[0]);
+        close(ends[1]);
+        return 0;
+    }
+    return 1;
+}
+
+static int start_tail(struct tail_process *process, size_t distance, int with_descendant)
+{
+    int control[2];
+    int descendant[2] = {-1, -1};
+    if (!tail_pair(control)) {
+        return 0;
+    }
+    if (with_descendant && !tail_pair(descendant)) {
+        close(control[0]);
+        close(control[1]);
+        return 0;
+    }
+    const pid_t pid = fork();
+    if (pid == 0) {
+        close(control[0]);
+        if (with_descendant) {
+            close(descendant[0]);
+        }
+        char boundary[16], control_fd[16], descendant_fd[16];
+        snprintf(boundary, sizeof(boundary), "%zu", distance);
+        snprintf(control_fd, sizeof(control_fd), "%d", control[1]);
+        snprintf(descendant_fd, sizeof(descendant_fd), "%d", descendant[1]);
+        char *argv[] = {(char *)TAIL_IMAGE, boundary, control_fd, descendant_fd, NULL};
+        char *envp[] = {NULL};
+        execve(TAIL_IMAGE, argv, envp);
+        emit_errno("tail PIE exec", errno);
+        _exit(1);
+    }
+    close(control[1]);
+    if (with_descendant) {
+        close(descendant[1]);
+    }
+    if (pid < 0) {
+        close(control[0]);
+        if (with_descendant) {
+            close(descendant[0]);
+        }
+        return 0;
+    }
+    *process = (struct tail_process){pid, control[0], descendant[0]};
+    return tail_reply(process->control, 'r');
+}
+
+static int reap_tail(struct tail_process *process)
+{
+    if (process->pid == 0) {
+        return 1;
+    }
+    close(process->control);
+    if (process->descendant >= 0) {
+        close(process->descendant);
+    }
+    int status;
+    pid_t waited = waitpid(process->pid, &status, 0);
+    pid_t expected = process->pid;
+    process->pid = 0;
+    return waited == expected && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static int tail_writer(int busy)
+{
+    const int writer = open(TAIL_IMAGE, O_WRONLY);
+    if (writer < 0) {
+        return busy && errno == ETXTBSY;
+    }
+    return close(writer) == 0 && !busy;
+}
+
+static int tail_pie_child(void)
+{
+    const size_t distance = stage_tail_pie();
+    if (distance == 0) {
+        emit_line("FAIL expected one copied RX tail with nonzero file bytes beyond it");
+        return 1;
+    }
+    struct tail_process owner = {0}, overlap = {0};
+    const char *failure = "initial executable tail";
+    if (!tail_writer(0) || !start_tail(&owner, distance, 1) || !tail_writer(1)) {
+        goto done;
+    }
+    emit_line("executable tail geometry and zero fill ok");
+
+    failure = "overlapping executable tails";
+    if (!start_tail(&overlap, distance, 0) || !tail_writer(1) ||
+        !tail_send(overlap.control, 'e') || !reap_tail(&overlap) || !tail_writer(1)) {
+        goto done;
+    }
+
+    failure = "inherited tail and failed exec replacement";
+    if (!tail_send(owner.control, 'f') || !tail_reply(owner.descendant, 'f') ||
+        !tail_send(owner.control, 'u') || !tail_reply(owner.control, 'u') || !tail_writer(1) ||
+        !tail_send(owner.descendant, 'b') || !tail_reply(owner.descendant, 'b') || !tail_writer(1)) {
+        goto done;
+    }
+    emit_line("executable tail fork and rollback ok");
+
+    /* Keep a fresh overlapping image alive while the original image and its
+     * fork clone release their tails. Its hold must remain until its own exit. */
+    failure = "writer readmission after fork release";
+    if (!start_tail(&overlap, distance, 0) || !tail_writer(1) ||
+        !tail_send(owner.descendant, 'u') || !tail_reply(owner.descendant, 'u') ||
+        !tail_writer(1) || !tail_send(owner.descendant, 'e') ||
+        !tail_send(owner.control, 'e') || !reap_tail(&owner) || !tail_writer(1) ||
+        !tail_send(overlap.control, 'e') || !reap_tail(&overlap) || !tail_writer(0)) {
+        goto done;
+    }
+
+    failure = "writer readmission after final unmap";
+    if (!start_tail(&owner, distance, 0) || !tail_writer(1) ||
+        !tail_send(owner.control, 'u') || !tail_reply(owner.control, 'u') || !tail_writer(0) ||
+        !tail_send(owner.control, 'e') || !reap_tail(&owner) || !tail_writer(0)) {
+        goto done;
+    }
+
+    failure = "writer readmission after final exit";
+    if (!start_tail(&owner, distance, 0) || !tail_writer(1) ||
+        !tail_send(owner.control, 'e') || !reap_tail(&owner) || !tail_writer(0)) {
+        goto done;
+    }
+    failure = NULL;
+
+done:
+    (void)reap_tail(&overlap);
+    (void)reap_tail(&owner);
+    const int removed = unlink(TAIL_IMAGE);
+    if (failure != NULL || removed != 0) {
+        char line[128];
+        snprintf(line, sizeof(line), "FAIL %s", failure != NULL ? failure : "unlink tail PIE");
+        emit_line(line);
+        return 1;
+    }
+    emit_line("executable tail final release ok");
+    return 0;
+}
+
 static int large_pie_child(void)
 {
     pid_t child = fork();
@@ -1317,6 +1875,10 @@ static int large_pie_child(void)
     if (child == 0) {
         char *argv[] = {(char *)"exec-file-large", (char *)"arg", NULL};
         char *envp[] = {(char *)"EXEC_FILE_TOKEN=pie", NULL};
+        if (chdir("/tmp") != 0) {
+            emit_errno("large PIE cwd", errno);
+            _exit(124);
+        }
         (void)execve(LARGE, argv, envp);
         emit_errno("large pie exec", errno);
         _exit(124);
@@ -1327,7 +1889,7 @@ static int large_pie_child(void)
 static int run_parent(void)
 {
     emit_line("start");
-    if (fd_count_rows() != 0 || failure_rows() != 0) {
+    if (abi_rows() || abi_close_alias_rows() || interpreter_rows() || fd_count_rows() || failure_rows()) {
         return 1;
     }
     struct sigaction action;
@@ -1338,7 +1900,8 @@ static int run_parent(void)
         return 1;
     }
     if (pathname_child() != 0 || script_rows() != 0 || renamed_fd_child() != 0 ||
-        lock_rows() != 0 || authority_rows() != 0 || large_pie_child() != 0) {
+        lock_rows() != 0 || authority_rows() != 0 || tail_pie_child() != 0 ||
+        large_pie_child() != 0) {
         return 1;
     }
     emit_line("done");
@@ -1349,14 +1912,23 @@ int main(int argc, char **argv)
 {
     int status;
     if (argc > 1 && (strcmp(argv[1], "script-opt") == 0 ||
-                     strcmp(argv[1], "script-rel-opt") == 0)) {
+                     strcmp(argv[1], "script-rel-opt extra") == 0)) {
         status = script_mode(argc, argv);
     } else if (argc > 1 && strcmp(argv[1], "pathname-child") == 0) {
         status = pathname_mode(argc, argv);
+    } else if (argc > 1 && strcmp(argv[1], "relative-elf-child") == 0) {
+        char cwd[32];
+        status = getuid() != 1235 || geteuid() != 1235 || getgid() != 1235 ||
+                 getegid() != 1235 || getcwd(cwd, sizeof(cwd)) == NULL || strcmp(cwd, "/tmp") != 0;
     } else if (argc > 1 && strcmp(argv[1], "fd-child") == 0) {
         status = fd_mode(argc, argv);
     } else if (argc > 1 && strcmp(argv[1], "fd-count-child") == 0) {
         status = fd_count_mode(argc, argv);
+    } else if (argc == 5 && strcmp(argv[1], "native-close-alias-child") == 0) {
+        const int dropped = parse_uint(argv[2]), kept = parse_uint(argv[3]), image = parse_uint(argv[4]);
+        status = dropped < 0 || kept < 0 || image < 0 ||
+                 raw_syscall1(0x50, dropped) != -EBADF || raw_syscall1(0x50, image) != -EBADF ||
+                 raw_syscall1(0x50, kept) != 0;
     } else if (argc > 1 && strcmp(argv[1], "lock-child") == 0) {
         status = lock_mode(argc, argv);
     } else if (argc > 1 && strcmp(argv[1], "authority-child") == 0) {

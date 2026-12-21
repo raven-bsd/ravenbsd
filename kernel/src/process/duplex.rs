@@ -37,7 +37,7 @@ use crate::process::handle::Object;
 use crate::process::pipe::ring;
 use crate::sched;
 use crate::sched::wait::WaitQueue;
-use crate::usercopy::{copy_from_user, copy_to_user};
+use crate::usercopy::{copy_from_user_present, copy_to_user_present};
 
 /// Byte-stream capacity in bytes.
 #[allow(dead_code)] // part of the documented contract; a future F_GETPIPE_SZ-style query uses it
@@ -740,7 +740,7 @@ impl DatagramData {
         let mut inline = [0u8; DATAGRAM_INLINE];
         if total <= DATAGRAM_INLINE {
             let bytes = inline.get_mut(..total).ok_or(Errno::EINVAL)?;
-            copy_from_user(bytes, source)?;
+            copy_from_user_present(bytes, source)?;
             return Ok(Self {
                 inline,
                 len: total,
@@ -750,7 +750,7 @@ impl DatagramData {
         let mut spill = Vec::new();
         spill.try_reserve_exact(total).map_err(|_| Errno::ENOMEM)?;
         spill.resize(total, 0);
-        copy_from_user(&mut spill, source)?;
+        copy_from_user_present(&mut spill, source)?;
         Ok(Self {
             inline,
             len: 0,
@@ -1048,6 +1048,13 @@ impl Buffer {
         }
     }
 
+    fn readable_len(&self) -> usize {
+        match self {
+            Self::Stream(buffer) => buffer.ring.len(),
+            Self::Datagram(buffer) => buffer.queue.front().map_or(0, |message| message.data.len()),
+        }
+    }
+
     fn control_ready(&self) -> bool {
         match self {
             Self::Stream(buffer) => buffer.control_ready(),
@@ -1204,6 +1211,7 @@ fn read_stream_endpoint(
     destination: UserSlice,
     limit: usize,
 ) -> Result<usize, Errno> {
+    let mut prepared = 0;
     loop {
         if stream_has_stale_control(end) {
             discard_stream_controls(end);
@@ -1228,6 +1236,16 @@ fn read_stream_endpoint(
                     && !state.write_shutdown(peer)
                     && state.ends(peer) != 0)
             })?;
+            continue;
+        }
+        let want = state.incoming(end.side).readable_len().min(limit);
+        if want > prepared {
+            drop(state);
+            crate::process::prepare_user_buffer(
+                UserSlice::new(destination.address(), want as u64)?,
+                true,
+            )?;
+            prepared = want;
             continue;
         }
         let incoming = state.incoming_mut(end.side);
@@ -1265,6 +1283,7 @@ fn read_datagram_endpoint(
     destination: UserSlice,
     limit: usize,
 ) -> Result<usize, Errno> {
+    let mut prepared = 0;
     loop {
         let needs_barrier = {
             let state = end.pair.state.lock();
@@ -1296,6 +1315,17 @@ fn read_datagram_endpoint(
                     && !state.write_shutdown(peer)
                     && state.ends(peer) != 0)
             })?;
+            continue;
+        }
+        let want = state.incoming(end.side).readable_len().min(limit);
+        if want > prepared {
+            drop(state);
+            drop(barrier);
+            crate::process::prepare_user_buffer(
+                UserSlice::new(destination.address(), want as u64)?,
+                true,
+            )?;
+            prepared = want;
             continue;
         }
         let incoming = state.incoming_mut(end.side);
@@ -1369,6 +1399,7 @@ pub fn recv(
     control_capacity: usize,
 ) -> Result<(usize, ControlRecords), Errno> {
     let limit = usize::try_from(destination.length()).map_err(|_| Errno::EINVAL)?;
+    let mut prepared = 0;
     loop {
         let barrier = GC_BARRIER.lock();
         let mut state = end.pair.state.lock();
@@ -1398,6 +1429,17 @@ pub fn recv(
                     && !state.write_shutdown(peer)
                     && state.ends(peer) != 0)
             })?;
+            continue;
+        }
+        let want = state.incoming(end.side).readable_len().min(limit);
+        if want > prepared {
+            drop(state);
+            drop(barrier);
+            crate::process::prepare_user_buffer(
+                UserSlice::new(destination.address(), want as u64)?,
+                true,
+            )?;
+            prepared = want;
             continue;
         }
         let (copied, records) = match state.incoming_mut(end.side) {
@@ -1498,6 +1540,7 @@ fn write_stream(
         Some(records)
     };
     let mut done = 0usize;
+    let mut prepared = 0;
     loop {
         // The collection barrier is only needed while a control record is about to be published:
         // an ordinary stream write changes ring bytes and offsets, never queue membership or a
@@ -1549,6 +1592,25 @@ fn write_stream(
             continue;
         }
         let chunk = total.saturating_sub(done).min(free);
+        let chunk_end = done.checked_add(chunk).ok_or(Errno::EFAULT)?;
+        if chunk_end > prepared {
+            drop(state);
+            drop(barrier);
+            let address = source
+                .address()
+                .checked_add(done as u64)
+                .ok_or(Errno::EFAULT)?;
+            let range = UserSlice::new(address, chunk as u64)?;
+            if let Err(error) = crate::process::prepare_user_buffer(range, false) {
+                return if error == Errno::EINTR && done != 0 {
+                    Ok(done)
+                } else {
+                    Err(error)
+                };
+            }
+            prepared = chunk_end;
+            continue;
+        }
         let buffer = match state.outgoing_mut(end.side) {
             Buffer::Stream(buffer) => buffer,
             Buffer::Datagram(_) => return Err(Errno::EINVAL),
@@ -1616,6 +1678,7 @@ fn write_datagram(
     if total > DUPLEX_DATAGRAM_MAX || record_handles(&records) > DUPLEX_MAX_HANDLES {
         return Err(Errno::EMSGSIZE);
     }
+    crate::process::prepare_user_buffer(source, false)?;
     // A rightless datagram moves no handle, so it needs neither a heap payload nor the
     // collection barrier. FreeBSD `uipc_sosend_dgram` queues the data block directly and only
     // the control/rights path participates in the garbage-collection contract.
@@ -1710,12 +1773,12 @@ fn copy_out(address: u64, bytes: &[u8]) -> Result<(), Errno> {
         return Ok(());
     }
     let length = u64::try_from(bytes.len()).map_err(|_| Errno::EINVAL)?;
-    copy_to_user(UserSlice::new(address, length)?, bytes)
+    copy_to_user_present(UserSlice::new(address, length)?, bytes)
 }
 
 fn copy_in(destination: &mut [u8], address: u64) -> Result<(), Errno> {
     let length = u64::try_from(destination.len()).map_err(|_| Errno::EINVAL)?;
-    copy_from_user(destination, UserSlice::new(address, length)?)
+    copy_from_user_present(destination, UserSlice::new(address, length)?)
 }
 
 /// Queue `SIGPIPE` on the calling process unless the caller suppressed it.

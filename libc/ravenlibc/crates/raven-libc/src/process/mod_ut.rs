@@ -15,12 +15,12 @@ fn execvp_rejects_null_arguments() {
     let path = CString::new("/bin").unwrap();
     let argument = CString::new("probe").unwrap();
     let argv = [argument.as_ptr(), core::ptr::null()];
-    let result = unsafe { super::execvP::execvP(core::ptr::null(), path.as_ptr(), argv.as_ptr()) };
+    let result = unsafe { super::execv_p::execvP(core::ptr::null(), path.as_ptr(), argv.as_ptr()) };
     assert_eq!(result, -1);
     assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
 
     let result =
-        unsafe { super::execvP::execvP(argument.as_ptr(), core::ptr::null(), argv.as_ptr()) };
+        unsafe { super::execv_p::execvP(argument.as_ptr(), core::ptr::null(), argv.as_ptr()) };
     assert_eq!(result, -1);
     assert_eq!(crate::ffi::errno::get(), i32::from(EFAULT));
 }
@@ -31,7 +31,7 @@ fn execvp_empty_name_is_enoent() {
     let path = CString::new("/bin").unwrap();
     let argument = CString::new("probe").unwrap();
     let argv = [argument.as_ptr(), core::ptr::null()];
-    let result = unsafe { super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
+    let result = unsafe { super::execv_p::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
     assert_eq!(result, -1);
     assert_eq!(crate::ffi::errno::get(), i32::from(ENOENT));
 }
@@ -42,7 +42,7 @@ fn execvp_missing_program_fails() {
     let path = CString::new("/nonexistent-k616").unwrap();
     let argument = CString::new("probe").unwrap();
     let argv = [argument.as_ptr() as *const c_char, core::ptr::null()];
-    let result = unsafe { super::execvP::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
+    let result = unsafe { super::execv_p::execvP(name.as_ptr(), path.as_ptr(), argv.as_ptr()) };
     assert_eq!(result, -1);
     assert_ne!(crate::ffi::errno::get(), 0);
 }

@@ -2,10 +2,10 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 name = "exec-traced-aarch64"
 arch = "aarch64"
-profile = "libc-test"
+profile = "exec-file"
 timeout_secs = 300
 pre = ["sh tests/fixtures/exec-file/build-traced.sh"]
-boot_cmdline = "console=ttyAMA0 test-exit=1 e06-audit boot-module=dtrace"
+boot_cmdline = "console=ttyAMA0 test-exit=1 e06-audit e06-stack boot-module=dtrace"
 initfs = "build/fixtures/exec-traced/aarch64/initfs.img"
 loader_kernel = "build/fixtures/exec-traced/aarch64/kernel"
 qemu_extra = ["-cpu", "max", "-smp", "4"]
@@ -19,6 +19,8 @@ regex = '^exec-file: 14 preparation rollbacks ok$'
 regex = '^exec-file: heap allocation rollbacks ok count=[1-9][0-9]+$'
 [[expect]]
 regex = '^exec-file: signed DTrace session open$'
+[[expect]]
+regex = '^e06-stack: pid=[0-9]+ tid=[0-9]+ result=-12 capacity=[0-9]+ high_water=[1-9][0-9]+ margin=[1-9][0-9]*$'
 [[expect]]
 regex = '^exec-file: pressure failure ok handles=[0-9]+$'
 [[expect]]

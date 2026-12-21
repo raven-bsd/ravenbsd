@@ -46,6 +46,12 @@ regex = '^fsd-ufs-rw: probe create/write ok$'
 regex = '^fsd-ufs-rw: probe truncate/append ok$'
 
 [[expect]]
+regex = '^fsd-ufs-rw: probe eof-transition ok$'
+
+[[expect]]
+regex = '^fsd-ufs-rw: probe pinned-unlink ok$'
+
+[[expect]]
 regex = '^fsd-ufs-rw: probe invalid-name ok$'
 
 [[expect]]

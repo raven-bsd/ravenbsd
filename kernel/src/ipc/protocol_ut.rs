@@ -298,6 +298,69 @@ fn read_result_is_bounded_by_the_captured_buffer() {
 }
 
 #[test]
+fn internal_pread_accepts_short_progress_and_eof_but_no_extra_data() {
+    let contract = InternalReply::Pread { capacity: 4096 };
+    let bad = Err(ReplyBoundError::ExceedsCapacity);
+    for len in [0, 127, 4096] {
+        assert_eq!(contract.result(&reply(Opcode::Read, 0, len, 0)), Ok(len));
+    }
+    assert_eq!(contract.result(&reply(Opcode::Read, 0, 4097, 0)), bad);
+    assert_eq!(contract.result(&reply(Opcode::Read, 0, 127, 1)), bad);
+    let mut attached = reply(Opcode::Read, 0, 127, 0);
+    attached.attach_count = 1;
+    assert_eq!(contract.result(&attached), bad);
+}
+
+#[test]
+fn internal_fstat_and_file_map_have_exact_reply_shapes() {
+    let bad = Err(ReplyBoundError::ExceedsCapacity);
+    let stat = InternalReply::Fstat;
+    assert_eq!(stat.result(&reply(Opcode::Fstat, 0, 0, 64)), Ok(64));
+    assert_eq!(stat.result(&reply(Opcode::Fstat, 0, 0, 63)), bad);
+    assert_eq!(stat.result(&reply(Opcode::Fstat, 0, 1, 64)), bad);
+
+    let map = InternalReply::FileMap {
+        offset: 0,
+        len: 4096,
+        protection: 1,
+    };
+    let mut grant = reply(Opcode::Call, 0, 8, 0);
+    assert_eq!(map.result(&grant), bad);
+    grant.attach_count = 1;
+    assert_eq!(map.result(&grant), Ok(8));
+    grant.buffer_len = 7;
+    assert_eq!(map.result(&grant), bad);
+}
+
+#[test]
+fn internal_errors_cannot_report_data_or_attachments() {
+    let bad = Err(ReplyBoundError::ExceedsCapacity);
+    for (contract, opcode) in [
+        (InternalReply::Pread { capacity: 4096 }, Opcode::Read),
+        (InternalReply::Fstat, Opcode::Fstat),
+        (
+            InternalReply::FileMap {
+                offset: 0,
+                len: 4096,
+                protection: 1,
+            },
+            Opcode::Call,
+        ),
+    ] {
+        assert_eq!(contract.result(&reply(opcode, 5, 0, 0)), Ok(0));
+        assert_eq!(contract.result(&reply(opcode, -5, 0, 0)), bad);
+        let last = i32::from(raven_abi::errno::Errno::ELAST);
+        assert_eq!(contract.result(&reply(opcode, last, 0, 0)), Ok(0));
+        assert_eq!(contract.result(&reply(opcode, last + 1, 0, 0)), bad);
+        assert_eq!(contract.result(&reply(opcode, 5, 1, 0)), bad);
+        assert_eq!(contract.result(&reply(opcode, 5, 0, 1)), bad);
+        let mut attached = reply(opcode, 5, 0, 0);
+        attached.attach_count = 1;
+        assert_eq!(contract.result(&attached), bad);
+    }
+}
+
+#[test]
 fn fsnode_result_is_the_captured_reply_length_and_bounded_by_capacity() {
     let equal = reply(Opcode::FsNode, 0, 36, 0);
     assert_eq!(reply_result(Opcode::FsNode, 0, 64, &equal), Ok(36));

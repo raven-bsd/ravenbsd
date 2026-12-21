@@ -49,6 +49,8 @@ const ET_DYN: u16 = 3;
 /// Largest `PT_INTERP` image read from the initfs for one exec.
 const MAX_INTERP_IMAGE: usize = 2 * 1024 * 1024;
 
+pub(crate) mod resources;
+pub(crate) mod stack_audit;
 mod transition;
 pub use transition::ExecContext;
 pub(crate) use transition::{ExitDecision, Transition};
@@ -146,16 +148,28 @@ pub(crate) fn refuse_allocation() -> bool {
     .unwrap_or(false)
 }
 
+struct ExecAdmission<'a> {
+    expected_ids: &'a super::ProcessIds,
+    files: [Option<&'a FileAuthority>; 2],
+    has_aliases: bool,
+    close: &'a ExecCloses,
+    has_lock_plan: bool,
+    argv0: Option<&'a [u8]>,
+}
+
 fn begin_commit(
     process: &Process,
     current: &Arc<Thread>,
-    expected_ids: &super::ProcessIds,
-    files: [Option<&FileAuthority>; 2],
-    has_aliases: bool,
-    close: &ExecCloses,
-    has_lock_plan: bool,
-    argv0: Option<&[u8]>,
+    admission: ExecAdmission<'_>,
 ) -> Result<Vec<Arc<Thread>>, Errno> {
+    let ExecAdmission {
+        expected_ids,
+        files,
+        has_aliases,
+        close,
+        has_lock_plan,
+        argv0,
+    } = admission;
     let state = process.state.lock();
     if *state != ProcessState::Running || process.address_space.lock().is_none() {
         return Err(Errno::ESRCH);
@@ -260,34 +274,14 @@ pub(crate) fn replace_image_from_user(
         _ => return Err(Errno::ENOEXEC),
     };
     let main_entry = elf.entry().checked_add(main_bias).ok_or(Errno::ENOEXEC)?;
-    let (interpreter, interpreter_data) = match elf.interp() {
-        Some(path) => {
-            if !path.starts_with('/') {
-                return Err(Errno::ENOEXEC);
-            }
-            let entry = crate::initfs::lookup(path).ok_or(Errno::ENOENT)?;
-            if entry.data.len() > MAX_INTERP_IMAGE {
-                return Err(Errno::EFBIG);
-            }
-            if elf_type(entry.data) != Some(ET_DYN) {
-                return Err(Errno::ENOEXEC);
-            }
-            let parsed = Elf::parse(entry.data, super::TARGET_MACHINE, 0..super::USER_END)
-                .map_err(|_| Errno::ENOEXEC)?;
-            if parsed.interp().is_some() {
-                return Err(Errno::ENOEXEC);
-            }
-            (Some(parsed), Some(entry.data))
-        }
-        None => (None, None),
-    };
+    let interpreter = elf.interp().map(trusted_interpreter).transpose()?;
     let interpreter_bias = if interpreter.is_some() {
         crate::memory::aslr::interp_bias()
     } else {
         0
     };
     let initial_entry = match &interpreter {
-        Some(interp) => interp
+        Some((_, interp)) => interp
             .entry()
             .checked_add(interpreter_bias)
             .ok_or(Errno::ENOEXEC)?,
@@ -317,8 +311,8 @@ pub(crate) fn replace_image_from_user(
     let ids = *caller.ids.lock();
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
     let mut new_space = UserAddressSpace::try_new(address_space)?;
-    if let (Some(interp), Some(data)) = (&interpreter, interpreter_data) {
-        super::load_segments(&mut new_space, interp, data, interpreter_bias)
+    if let Some((entry, interp)) = &interpreter {
+        super::load_segments(&mut new_space, interp, entry.data, interpreter_bias)
             .map_err(process_errno)?;
     }
     // The legacy request supplies caller-owned memory and preserves credentials.
@@ -327,6 +321,15 @@ pub(crate) fn replace_image_from_user(
     let image_end =
         super::load_segments_from_user(&mut new_space, &elf, image_base, image_len, main_bias)
             .map_err(process_errno)?;
+    if resources::enabled() {
+        resources::load(caller.id, "stage", &elf, image_len);
+        crate::log::marker_line(format_args!(
+            "e06-load: pid={} mode=stage image_bytes={image_len} staged={image_len} metadata={} file_tail_bytes=0 eager_rx={}",
+            caller.id,
+            header.len(),
+            new_space.exec_resident_rx_bytes(),
+        ));
+    }
     let argv_refs = string_views(argv)?;
     let envp_refs = string_views(envp)?;
     let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
@@ -422,7 +425,27 @@ pub(crate) fn replace_image_from_file(
         libc,
     };
     failpoint(argv0, b'G')?;
-    let image_end = load_file_ranges(&mut new_space, caller, &authority, &elf, main_bias)?;
+    let (image_end, tail_bytes) =
+        load_file_ranges(&mut new_space, caller, &authority, &elf, main_bias)?;
+    if resources::enabled() {
+        resources::load(caller.id, "file", &elf, size);
+        crate::log::marker_line(format_args!(
+            "e06-load: pid={} mode=file image_bytes={size} staged=0 metadata={} file_tail_bytes={tail_bytes} eager_rx={}",
+            caller.id,
+            metadata.len(),
+            new_space.exec_resident_rx_bytes(),
+        ));
+    }
+    if argv0.is_some_and(|arg| arg == b"e06-fail:M")
+        && argv.get(1).is_some_and(|arg| arg == b"e06-tail-split")
+        && super::cmdline_has("e06-audit")
+    {
+        let scratch = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
+        UserAddressSpace::try_new(scratch)?.audit_exec_tail_split(&authority.grant)?;
+        crate::log::marker_line(format_args!(
+            "e06: executable tail split retained both holds"
+        ));
+    }
     failpoint(argv0, b'H')?;
     let argv_refs = string_views(argv)?;
     let envp_refs = string_views(envp)?;
@@ -455,8 +478,9 @@ fn load_file_ranges(
     authority: &FileAuthority,
     elf: &Elf<'_>,
     main_bias: u64,
-) -> Result<u64, Errno> {
+) -> Result<(u64, u64), Errno> {
     let mut image_end = 0u64;
+    let mut tail_bytes = 0u64;
     let mut plan = match raven_elf::plan_load_in(
         elf,
         super::PAGE,
@@ -475,14 +499,13 @@ fn load_file_ranges(
                 if end > MAX_EXEC_IMAGE as u64 {
                     return Err(Errno::EFBIG);
                 }
-                let (grant, rights) = router::map_file_kernel(
+                let (grant, ceiling) = router::map_file_kernel(
                     caller,
                     &authority.target,
                     offset,
                     step.len,
                     u32::from(step.prot),
                 )?;
-                let ceiling = validate_file_grant(&grant, rights, offset, step.len, step.prot)?;
                 if !Shared::ptr_eq(grant.backing.object(), authority.grant.backing.object()) {
                     return Err(Errno::ESTALE);
                 }
@@ -510,6 +533,7 @@ fn load_file_ranges(
                 }
                 let mut bytes = Vec::new();
                 read_file_exact(caller, &authority.target, &mut bytes, offset, len as usize)?;
+                tail_bytes = tail_bytes.checked_add(len).ok_or(Errno::EFBIG)?;
                 let object = MemObject::from_bytes(&bytes)?;
                 new_space.map_memobj(
                     step.vaddr, step.len, 0, step.prot, step.prot, object, false, None,
@@ -523,7 +547,7 @@ fn load_file_ranges(
             }
         }
     }
-    Ok(image_end)
+    Ok((image_end, tail_bytes))
 }
 
 pub(crate) struct ExecScript {
@@ -603,17 +627,14 @@ impl FileAuthority {
         };
         let file = &target;
         const TEXT: u8 = (prot::READ | prot::EXEC) as u8;
-        let (grant, rights) =
-            router::map_file_kernel(caller, file, 0, super::PAGE, u32::from(TEXT)).map_err(
-                |error| {
-                    if error == Errno::ENODEV {
-                        Errno::EACCES
-                    } else {
-                        error
-                    }
-                },
-            )?;
-        validate_file_grant(&grant, rights, 0, super::PAGE, TEXT)?;
+        let (grant, _) = router::map_file_kernel(caller, file, 0, super::PAGE, u32::from(TEXT))
+            .map_err(|error| {
+                if error == Errno::ENODEV {
+                    Errno::EACCES
+                } else {
+                    error
+                }
+            })?;
         let object = grant.backing.object();
         let managed = object.managed().ok_or(Errno::ESTALE)?;
         let generation = grant
@@ -731,31 +752,8 @@ fn read_file_exact(
     Ok(())
 }
 
-fn validate_file_grant(
-    grant: &FileMapGrant,
-    rights: Rights,
-    offset: u64,
-    len: u64,
-    protection: u8,
-) -> Result<u8, Errno> {
-    if !rights.contains(Rights::READ.union(Rights::MAP)) {
-        return Err(Errno::EACCES);
-    }
-    let mut ceiling = u8::try_from(grant.max_prot).map_err(|_| Errno::EACCES)?;
-    if !rights.contains(Rights::EXEC) {
-        ceiling &= !(prot::EXEC as u8);
-    }
-    if !grant.admits(offset, len, false, protection) || (protection & !ceiling) != 0 {
-        return Err(Errno::EACCES);
-    }
-    Ok(ceiling)
-}
-
-#[inline(never)]
-fn load_initfs_interpreter(
-    space: &mut UserAddressSpace,
-    path: &str,
-) -> Result<(u64, u64, u64), Errno> {
+/// Both request forms use the same verified-initfs lookup and ELF policy.
+fn trusted_interpreter(path: &str) -> Result<(raven_initfs::Entry<'static>, Elf<'static>), Errno> {
     if !path.starts_with('/') {
         return Err(Errno::ENOEXEC);
     }
@@ -766,13 +764,20 @@ fn load_initfs_interpreter(
     if elf_type(entry.data) != Some(ET_DYN) {
         return Err(Errno::ENOEXEC);
     }
-    let elf = match Elf::parse(entry.data, super::TARGET_MACHINE, 0..super::USER_END) {
-        Ok(elf) => elf,
-        Err(_) => return Err(Errno::ENOEXEC),
-    };
+    let elf = Elf::parse(entry.data, super::TARGET_MACHINE, 0..super::USER_END)
+        .map_err(|_| Errno::ENOEXEC)?;
     if elf.interp().is_some() {
         return Err(Errno::ENOEXEC);
     }
+    Ok((entry, elf))
+}
+
+#[inline(never)]
+fn load_initfs_interpreter(
+    space: &mut UserAddressSpace,
+    path: &str,
+) -> Result<(u64, u64, u64), Errno> {
+    let (entry, elf) = trusted_interpreter(path)?;
     let bias = crate::memory::aslr::interp_bias();
     let pc = elf.entry().checked_add(bias).ok_or(Errno::ENOEXEC)?;
     map_initfs_interpreter(space, &entry, &elf, bias)?;
@@ -867,12 +872,14 @@ fn commit_prepared_image(
     let siblings = begin_commit(
         caller,
         thread,
-        ids,
-        files,
-        !aliases.is_empty(),
-        close,
-        locks.is_some(),
-        argv.first().copied(),
+        ExecAdmission {
+            expected_ids: ids,
+            files,
+            has_aliases: !aliases.is_empty(),
+            close,
+            has_lock_plan: locks.is_some(),
+            argv0: argv.first().copied(),
+        },
     )?;
     if let Some(page) = &control
         && argv.first().is_some_and(|s| *s == b"exec-first")

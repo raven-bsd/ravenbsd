@@ -3796,9 +3796,9 @@ fn copy_user_range(
     // SAFETY: `destination` is a freshly zeroed frame mapped read/write through the HHDM and
     // `length` is at most one page; the slice is live for the duration of the copy.
     let destination = unsafe { core::slice::from_raw_parts_mut(destination, length) };
-    fault_in_user_read(address, length as u64);
     let source = UserSlice::new(address, length as u64).map_err(|_| ProcessError::BadAddress)?;
-    copy_from_user(destination, source).map_err(|_| ProcessError::BadAddress)
+    crate::usercopy::copy_from_user_prepared(destination, source)
+        .map_err(|_| ProcessError::BadAddress)
 }
 
 fn file_bytes(data: &[u8], offset: u64, page: u64, length: u64) -> Result<&[u8], ProcessError> {
@@ -4637,7 +4637,8 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     };
     {
         let _irq = crate::sync::critical();
-        *process.handles.lock() = HandleTable::new();
+        let handles = core::mem::replace(&mut *process.handles.lock(), HandleTable::new());
+        drop(handles);
     }
     for memory in pager_handles {
         memory.remove_client_ref();
@@ -5408,7 +5409,7 @@ pub fn exit_current(code: i32) -> ! {
 /// exception entry uses [`handle_page_fault_access`] so a read-only VMA write is rejected
 /// instead of paged in.
 pub fn handle_page_fault(cr2: u64) -> bool {
-    resolve_page_fault(cr2, raven_pager::FaultAccess::Write, false)
+    resolve_page_fault(cr2, raven_pager::FaultAccess::Write, false).is_ok()
 }
 
 /// Resolve a user page fault with the faulting access kind.
@@ -5418,50 +5419,46 @@ pub fn handle_page_fault(cr2: u64) -> bool {
 /// lock is released before a pager PageIn wait (C18); the pager service re-acquires it after the
 /// supply to map the page.
 pub fn handle_page_fault_access(cr2: u64, access: raven_pager::FaultAccess) -> bool {
-    resolve_page_fault(cr2, access, true)
+    // An interrupted PageIn has no terminal VM fault. The exception return can
+    // deliver the pending signal and retry the instruction after the handler.
+    matches!(
+        resolve_page_fault(cr2, access, true),
+        Ok(()) | Err(Errno::EINTR)
+    )
 }
 
-/// Resolve a kernel prefault for a user buffer with the direction of the copy.
-///
-/// Unlike the user-fault entry this path may still hold kernel-side critical state, so it stays
-/// non-interruptible. The IPC read/source buffers use it before taking endpoint locks.
-pub fn handle_page_fault_access_kernel(cr2: u64, access: raven_pager::FaultAccess) -> bool {
-    resolve_page_fault(cr2, access, false)
-}
-
-/// Prefault a bounded user source range before a kernel copy or capture.
-///
-/// `copy_from_user` and capture creation require present leaves and deliberately do not resolve
-/// read faults under their callers' locks. Demand-paged managed file mappings, such as the
-/// replacement image, leave untouched text and rodata pages absent until first use, so syscall
-/// entry points that read user memory resolve the range here in the shallow syscall context.
-pub(crate) fn fault_in_user_read(address: u64, len: u64) {
-    const PAGE: u64 = 4096;
-    const MAX_FAULT_IN: u64 = 1 << 20;
-    if len == 0 || len > MAX_FAULT_IN || UserSlice::new(address, len).is_err() {
-        return;
+/// Prepare the validated syscall buffer without holding a lock across pager service.
+/// The operation supplies the range; the eventual copy or pin still revalidates it.
+pub(crate) fn prepare_user_buffer(slice: UserSlice, write: bool) -> Result<(), Errno> {
+    if slice.is_empty() {
+        return Ok(());
     }
-    let Some(process) = current() else {
-        return;
+    let process = current().ok_or(Errno::ESRCH)?;
+    let access = if write {
+        raven_pager::FaultAccess::Write
+    } else {
+        raven_pager::FaultAccess::Read
     };
-    let end = address.saturating_add(len);
-    let mut page = address & !(PAGE - 1);
-    while page < end {
-        let present = {
-            let mut slot = process.address_space.lock();
-            slot.as_mut()
-                .and_then(|space| space.mapper().ok())
-                .and_then(|mut mapper| mapper.translate(VirtAddr::new(page)?))
-                .is_some_and(|(_, flags, _)| flags.is_present())
-        };
-        if !present {
-            #[cfg(target_arch = "x86_64")]
-            let _ = handle_page_fault_access(page, raven_pager::FaultAccess::Read);
-            #[cfg(target_arch = "aarch64")]
-            let _ = handle_page_fault_access_kernel(page, raven_pager::FaultAccess::Read);
+    slice.visit_pages(|page| {
+        loop {
+            let present = {
+                let mut slot = process.address_space.lock();
+                slot.as_mut()
+                    .ok_or(Errno::EFAULT)?
+                    .user_copy_page_ready(page, write)?
+            };
+            if present {
+                return Ok(());
+            }
+            if let Err(error) = resolve_page_fault(page, access, true) {
+                // This is a syscall copy error, not an instruction fault to deliver as SIGBUS.
+                let _ = take_fault_kind();
+                return Err(error);
+            }
+            // A pager reply may install a private source read-only first; repeat until the
+            // current mapping grants the requested access, or return its permission error.
         }
-        page = page.saturating_add(PAGE);
-    }
+    })
 }
 
 /// Page-fault handlers run through an interrupt gate, so the CPU clears IF on entry. The
@@ -5489,7 +5486,11 @@ impl Drop for PageFaultGuard {
     }
 }
 
-fn resolve_page_fault(cr2: u64, access: raven_pager::FaultAccess, interruptible: bool) -> bool {
+fn resolve_page_fault(
+    cr2: u64,
+    access: raven_pager::FaultAccess,
+    interruptible: bool,
+) -> Result<(), Errno> {
     let _ = interruptible;
     #[cfg(target_arch = "x86_64")]
     let _fault = if interruptible {
@@ -5500,7 +5501,7 @@ fn resolve_page_fault(cr2: u64, access: raven_pager::FaultAccess, interruptible:
     };
     crate::sched::smp::percpu::note_page_fault_phase(1);
     let Some(process) = current() else {
-        return false;
+        return Err(Errno::EFAULT);
     };
     let outcome = {
         crate::sched::smp::percpu::note_page_fault_phase(2);
@@ -5521,7 +5522,7 @@ fn resolve_page_fault(cr2: u64, access: raven_pager::FaultAccess, interruptible:
             None => {
                 drop(guard);
                 drop(hold);
-                return false;
+                return Err(Errno::EFAULT);
             }
         };
         drop(guard);
@@ -5548,15 +5549,15 @@ fn resolve_page_fault(cr2: u64, access: raven_pager::FaultAccess, interruptible:
             if minor {
                 process.usage.minflt.fetch_add(1, Ordering::AcqRel);
             }
-            true
+            Ok(())
         }
-        Err(crate::memory::uspace::FaultError::Pager(fault)) => {
+        Err(crate::memory::uspace::FaultError::Pager(fault)) if interruptible => {
             crate::sched::smp::percpu::note_page_fault_phase(6);
             let resolved = crate::memory::pager::service(&process, fault);
             crate::sched::smp::percpu::note_page_fault_phase(7);
             resolved
         }
-        Err(crate::memory::uspace::FaultError::Errno(_)) => false,
+        Err(_) => Err(Errno::EFAULT),
     }
 }
 

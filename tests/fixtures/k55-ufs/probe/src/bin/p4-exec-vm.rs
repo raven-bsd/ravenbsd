@@ -33,8 +33,8 @@ mod guest {
 
     fn main(args: raven_rt::Args) -> i32 {
         let result = match args.get(1) {
-            Some("stage") => replace_self(false),
-            Some("file") => replace_self(true),
+            Some("stage") => replace_self(false, args.get(2)),
+            Some("file") => replace_self(true, args.get(2)),
             _ => run(),
         };
         match result {
@@ -47,6 +47,7 @@ mod guest {
     }
 
     struct Child {
+        pid: u32,
         location: usize,
         major: u64,
         process: Handle,
@@ -55,7 +56,7 @@ mod guest {
         rss: u64,
     }
 
-    fn replace_self(managed: bool) -> Result<(), Errno> {
+    fn replace_self(managed: bool, value: Option<&str>) -> Result<(), Errno> {
         let gate = raven_rt::stdio::inherited_fd(0)?
             .ok_or(Errno::EBADF)?
             .handle;
@@ -64,7 +65,13 @@ mod guest {
             .handle;
         let gate = gate.0.to_string();
         let ready = ready.0.to_string();
-        let args = [PATH.as_bytes(), gate.as_bytes(), ready.as_bytes()];
+        let value = value.ok_or(Errno::EINVAL)?;
+        let args = [
+            PATH.as_bytes(),
+            gate.as_bytes(),
+            ready.as_bytes(),
+            value.as_bytes(),
+        ];
         if managed {
             raven_rt::exec::execve(PATH.as_bytes(), &args, &[], &[])
         } else {
@@ -73,9 +80,9 @@ mod guest {
         }
     }
 
-    fn sample_same_pid(mode: &str) -> Result<Child, Errno> {
+    fn sample_same_pid(mode: &str, phase: &str, private_value: &str) -> Result<Child, Errno> {
         let disk_before = raven_kstat::block_stats()?;
-        let memory_before = observe::system()?.free_memory_bytes;
+        let before = observe::system()?;
         let (reader, gate) = pipe::pipe()?;
         let (ready, writer) = pipe::pipe()?;
         let fds = [
@@ -97,7 +104,7 @@ mod guest {
         let initfs = sys::map_initfs_metadata()?;
         let path = "/sbin/fsd-ufs-rw-probe";
         let options = SpawnOptions {
-            args: &[path, mode],
+            args: &[path, mode, private_value],
             env: &[],
         };
         let process =
@@ -111,12 +118,12 @@ mod guest {
             return Err(Errno::EIO);
         }
         sys::handle_close(ready)?;
-        let stats = observe::process(pid)?;
         let io = observe::io(pid)?;
         let disk_after = raven_kstat::block_stats()?;
-        let memory_after = observe::system()?.free_memory_bytes;
+        let after = observe::system()?;
+        let stats = observe::process(pid)?;
         println!(
-            "same-pid: {mode} read_bytes={} calls={} rss={} minor={} major={} block_reads={} block_bytes={} free_delta={}",
+            "same-pid: {mode} read_bytes={} calls={} rss={} minor={} major={} block_reads={} block_bytes={} free_delta={} phase={phase} pid={pid} free_before={} free_after={} ns={}",
             io.read_bytes,
             io.read_calls,
             stats.resident_bytes,
@@ -124,9 +131,13 @@ mod guest {
             stats.major_faults,
             disk_after.reads - disk_before.reads,
             disk_after.read_bytes - disk_before.read_bytes,
-            memory_before as i64 - memory_after as i64,
+            before.free_memory_bytes as i64 - after.free_memory_bytes as i64,
+            before.free_memory_bytes,
+            after.free_memory_bytes,
+            after.uptime_ns - before.uptime_ns,
         );
         Ok(Child {
+            pid,
             location: usize::from_le_bytes(address),
             major: stats.major_faults,
             process,
@@ -137,37 +148,122 @@ mod guest {
     }
 
     fn same_pid() -> Result<(), Errno> {
-        write_image(PIE)?;
-        let before = sample_same_pid("stage")?;
-        release(&before)?;
-        let first = sample_same_pid("file")?;
-        let overlap = sample_same_pid("file")?;
-        if before.bytes < 512 * 1024
-            || before.rss < 512 * 1024
-            || first.bytes > 32 * 1024
-            || overlap.bytes > 32 * 1024
-            || first.rss >= 512 * 1024
-            || overlap.rss >= 512 * 1024
-            || first.major == 0
-            || overlap.major != 0
-            || first.location == overlap.location
-        {
-            return Err(Errno::EIO);
+        let pid = pid_for_handle(Handle::SELF_PROC.0)? as u32;
+        // The staged ABI ends at the last loadable byte. The held file also
+        // contains the sentinel and the non-loadable section table.
+        let extent = raven_spawn::staged_image_len(PIE, PIE.len() as u64)
+            .map_err(|_| Errno::ENOEXEC)? as u64;
+        // The metadata mapping is cached by the runtime. Establish it before either arm.
+        sys::map_initfs_metadata()?;
+        for mode in ["stage", "file"] {
+            write_image(PIE)?;
+            fs::sync()?;
+            same_pid_resources(pid, mode, "before")?;
+            let first = sample_same_pid(mode, "first", "78")?;
+            let overlap = sample_same_pid(mode, "overlap", "79")?;
+            let managed = mode == "file";
+            if first.location == overlap.location {
+                return Err(Errno::EIO);
+            }
+            if managed {
+                if [&first, &overlap]
+                    .iter()
+                    .any(|child| child.bytes > 32 * 1024 || child.rss >= 512 * 1024)
+                    || first.major == 0
+                    || overlap.major != 0
+                {
+                    return Err(Errno::EIO);
+                }
+                // Sample both live roots after both children made their different private writes.
+                println!(
+                    "same-pid: overlap roots first={} second={}",
+                    first.pid, overlap.pid
+                );
+                observe::process(first.pid)?;
+                observe::process(overlap.pid)?;
+            } else if [&first, &overlap]
+                .iter()
+                .any(|child| child.bytes != extent || child.rss < 512 * 1024)
+            {
+                return Err(Errno::EIO);
+            }
+            same_pid_resources(pid, mode, "overlap")?;
+            writer_access(managed)?;
+            release(&first)?;
+            writer_access(managed)?;
+            release(&overlap)?;
+            writer_access(false)?;
+            same_pid_resources(pid, mode, "after-overlap")?;
+
+            let reopened = sample_same_pid(mode, "reopen", "80")?;
+            if managed && reopened.major != 0 {
+                return Err(Errno::EIO);
+            }
+            release(&reopened)?;
+            pressure(|| same_pid_resources(pid, mode, "under-pressure"))?;
+            same_pid_resources(pid, mode, "after-pressure")?;
+            let refault = sample_same_pid(mode, "refault", "81")?;
+            if managed && refault.major == 0 {
+                return Err(Errno::EIO);
+            }
+            release(&refault)?;
+            writer_access(false)?;
+            verify_image()?;
+            fs::unlink("/ufs/exec-vm")?;
+            same_pid_resources(pid, mode, "drained")?;
         }
-        if Client::new().open(PATH, 3) != Err(Errno::ETXTBSY) {
-            return Err(Errno::EBUSY);
-        }
-        release(&first)?;
-        release(&overlap)?;
-        let reopened = sample_same_pid("file")?;
-        if reopened.major != 0 {
-            return Err(Errno::EIO);
-        }
-        release(&reopened)?;
-        let writer = Client::new().open(PATH, 3)?;
-        Client::new().close(writer)?;
         println!("same-pid: file paging, COW and text lifetime ok");
         Ok(())
+    }
+
+    fn writer_access(busy: bool) -> Result<(), Errno> {
+        let client = Client::new();
+        match client.open(PATH, 3) {
+            Err(Errno::ETXTBSY) if busy => Ok(()),
+            Err(error) => Err(error),
+            Ok(writer) => {
+                client.close(writer)?;
+                if busy { Err(Errno::EBUSY) } else { Ok(()) }
+            }
+        }
+    }
+
+    fn same_pid_resources(pid: u32, mode: &str, phase: &str) -> Result<(), Errno> {
+        // A synchronous provider operation follows deferred work already queued by exit/unlink.
+        fs::stat("file:/ufs")?;
+        let free = observe::system()?.free_memory_bytes;
+        println!("same-pid: owners mode={mode} phase={phase} pid={pid} free_bytes={free}");
+        let client = Client::new();
+        match client.open("file:/__refs__", 1) {
+            Err(Errno::EINVAL) => {}
+            Err(error) => return Err(error),
+            Ok(file) => {
+                client.close(file)?;
+                return Err(Errno::EPROTO);
+            }
+        }
+        observe::process(pid)?;
+        Ok(())
+    }
+
+    fn verify_image() -> Result<(), Errno> {
+        let client = Client::new();
+        let file = client.open(PATH, 1)?;
+        let mut bytes = [0; 4096];
+        let result = (|| {
+            let mut offset = 0;
+            while offset < PIE.len() {
+                let count = client.read(file, offset as u64, &mut bytes)?;
+                let chunk = bytes.get(..count).ok_or(Errno::EIO)?;
+                if chunk.is_empty() || PIE.get(offset..offset + count) != Some(chunk) {
+                    return Err(Errno::EIO);
+                }
+                offset += count;
+            }
+            Ok(())
+        })();
+        client.close(file)?;
+        result
     }
 
     fn launch(label: &str, pid: u32, managed: bool) -> Result<Child, Errno> {
@@ -210,7 +306,8 @@ mod guest {
         }
         sys::handle_close(ready)?;
         let sys1 = observe::system()?;
-        let child = observe::process(pid_for_handle(process.0)? as u32)?;
+        let child_pid = pid_for_handle(process.0)? as u32;
+        let child = observe::process(child_pid)?;
         let bytes = after.read_bytes - io.read_bytes;
         println!(
             "exec-vm: {label} read_bytes={bytes} calls={} rss={} minor={} major={} free_delta={} ns={}",
@@ -222,6 +319,7 @@ mod guest {
             sys1.uptime_ns - sys0.uptime_ns
         );
         Ok(Child {
+            pid: child_pid,
             location: usize::from_le_bytes(address),
             major: child.major_faults,
             process,

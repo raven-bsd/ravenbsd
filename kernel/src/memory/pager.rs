@@ -29,8 +29,8 @@ use crate::process::handle::MemObject;
 mod pager_wait;
 use pager_wait::{JoinedResult, joined_result};
 
-/// Resolve a pager fault; returns true when the faulting instruction can be retried.
-pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
+/// Resolve a pager fault or report why the caller could not retry it.
+pub fn service(process: &Arc<Process>, fault: PagerFault) -> Result<(), Errno> {
     let object_id = if crate::syscall::dtrace::capture::enabled() {
         fault.object.upgrade().map_or(0, |object| object.id())
     } else {
@@ -38,7 +38,7 @@ pub fn service(process: &Arc<Process>, fault: PagerFault) -> bool {
     };
     let scope = crate::syscall::dtrace::context::PagerScope::begin(1, object_id);
     let result = service_traced(process, fault, &scope);
-    scope.finish(if result { 1 } else { 5 }, 0);
+    scope.finish(if result.is_ok() { 1 } else { 5 }, 0);
     result
 }
 
@@ -46,7 +46,7 @@ fn service_traced(
     process: &Arc<Process>,
     fault: PagerFault,
     scope: &crate::syscall::dtrace::context::PagerScope,
-) -> bool {
+) -> Result<(), Errno> {
     let PagerFault {
         object: object_ref,
         page,
@@ -58,7 +58,7 @@ fn service_traced(
         forward,
     } = fault;
     let Some(object) = object_ref.upgrade() else {
-        return false;
+        return Err(Errno::EFAULT);
     };
     let object_id = object.id();
     let managed = object.managed();
@@ -66,7 +66,7 @@ fn service_traced(
     let file_pages = size.div_ceil(crate::memory::frame::PAGE_SIZE);
     if managed.is_some() && page >= file_pages {
         note_fault_kind(FAULT_PAGE_BUS_ADDR);
-        return false;
+        return Err(Errno::EFAULT);
     }
     let limit = if forward > 1
         && managed
@@ -88,6 +88,8 @@ fn service_traced(
             map(
                 process, cr2, write, object_id, page, space, mapping, access, 0,
             )
+            .then_some(())
+            .ok_or(Errno::EFAULT)
         }
         // Every remaining outcome attempts or waits on pager I/O; NetBSD `uvm_fault_lower_io`
         // increments `ru_majflt` at that point, before the object get.
@@ -95,7 +97,7 @@ fn service_traced(
             scope.branch(4);
             process.usage.majflt.fetch_add(1, Ordering::AcqRel);
             note_fault_kind(FAULT_PAGE_BUS_OBJ);
-            false
+            Err(Errno::EFAULT)
         }
         PageIn::Wait => {
             scope.branch(2);
@@ -123,19 +125,19 @@ fn service_traced(
                 mapped,
                 object.page_state(page) == Some(raven_pager::PageState::Absent),
             ) {
-                JoinedResult::Resolved => true,
+                JoinedResult::Resolved => Ok(()),
                 // A successful PageIn followed by a denied/replaced mapping is
                 // still a VM fault, not a provider I/O error (NetBSD relock).
-                JoinedResult::MappingFailure => false,
+                JoinedResult::MappingFailure => Err(Errno::EFAULT),
                 JoinedResult::Retry => {
                     // This attempt did not install a page; retry is not map completion.
                     scope.finish(5, 0);
                     // A client retired its PageIn; the surviving joiner owns the retry.
-                    true
+                    Ok(())
                 }
                 JoinedResult::ProviderFailure => {
                     note_fault_kind(FAULT_PAGE_BUS_OBJ);
-                    false
+                    Err(Errno::EFAULT)
                 }
             }
         }
@@ -148,7 +150,7 @@ fn service_traced(
                 object.fail_page(page, generation);
                 object.abandon_optional_fills(page, generation, pages);
                 note_fault_kind(FAULT_PAGE_BUS_OBJ);
-                return false;
+                return Err(Errno::EFAULT);
             };
             let admitted_seq = managed.as_ref().map(|m| m.seq);
             let result = if let Some(managed) = managed {
@@ -179,7 +181,7 @@ fn service_traced(
                 crate::ipc::router::pager_call_key(process, server, key, page, PAGE_IN)
             };
             let Some(object) = object_ref.upgrade() else {
-                return false;
+                return Err(Errno::EFAULT);
             };
             // A delayed request can cross a provider-serialized replacement.
             // The old reply cannot fail the new generation or leave its
@@ -187,7 +189,7 @@ fn service_traced(
             if admitted_seq.is_some() && admitted_seq != object.managed().map(|m| m.seq) {
                 object.abandon_page_in(page, generation);
                 object.abandon_optional_fills(page, generation, pages);
-                return true;
+                return Ok(());
             }
             match result {
                 Ok(0) if object.page_ready(page) => {
@@ -201,13 +203,16 @@ fn service_traced(
                     map(
                         process, cr2, write, object_id, page, space, mapping, access, filled,
                     )
+                    .then_some(())
+                    .ok_or(Errno::EFAULT)
                 }
                 Ok(status) => {
                     scope.finish(5, status);
                     let dying = *process.state.lock() != crate::process::ProcessState::Running;
-                    if dying {
+                    if dying || status == i32::from(Errno::EINTR.0) {
                         object.abandon_page_in(page, generation);
-                        return false;
+                        object.abandon_optional_fills(page, generation, pages);
+                        return Err(Errno::EINTR);
                     }
                     note_fault_kind(if status == i32::from(raven_abi::errno::Errno::ENXIO.0) {
                         FAULT_PAGE_BUS_ADDR
@@ -215,7 +220,7 @@ fn service_traced(
                         FAULT_PAGE_BUS_OBJ
                     });
                     object.fail_page(page, generation);
-                    false
+                    Err(Errno::EFAULT)
                 }
                 Err(error) => {
                     scope.finish(5, i32::from(error.0));
@@ -229,7 +234,11 @@ fn service_traced(
                         note_fault_kind(FAULT_PAGE_BUS_OBJ);
                         object.fail_page(page, generation);
                     }
-                    false
+                    Err(if error == Errno::EINTR {
+                        error
+                    } else {
+                        Errno::EFAULT
+                    })
                 }
             }
         }

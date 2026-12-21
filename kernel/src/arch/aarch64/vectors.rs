@@ -109,9 +109,13 @@ __exception_vectors:
     str x9, [sp, #280]
     mov x0, #\slot
     mov x1, sp
+    .if \slot == 8
+    b .Le06_lower_sync
+    .else
     bl exception_dispatch
     mov x2, #\lower
     b __exception_restore
+    .endif
     .endm
 
     ventry 0, 0
@@ -131,6 +135,60 @@ __exception_vectors:
     ventry 14, 1
     ventry 15, 1
 
+    /* The synchronous EL0 stub already saved all registers. x19 is local
+     * to this dispatch and survives scheduling and the Rust calls. */
+.Le06_lower_sync:
+    mov x19, xzr
+    ldr x9, [sp, #272]
+    ubfx x9, x9, #26, #6
+    cmp x9, #{svc_class}
+    b.ne .Le06_dispatch
+    ldr x9, [sp, #64]
+    cmp x9, #{proc_exec}
+    b.ne .Le06_dispatch
+    mov x0, sp
+    add x1, sp, #{frame_size}
+    bl e06_stack_base
+    mov x19, x0
+    cbz x19, .Le06_dispatch
+    ldr x10, ={watermark}
+    mov x11, sp
+.Le06_paint:
+    str x10, [x0], #8
+    cmp x0, x11
+    b.lo .Le06_paint
+.Le06_dispatch:
+    mov x0, #8
+    mov x1, sp
+    bl exception_dispatch
+    mov x2, #1
+    cbz x19, __exception_restore
+    msr daifset, #2
+    ldr x9, [sp, #248]
+    msr sp_el0, x9
+    bl aarch64_restore_user_tls
+    mov x0, x19
+    mov x1, x19
+    ldr x10, ={watermark}
+    mov x11, sp
+.Le06_scan:
+    cmp x1, x11
+    b.hs .Le06_report
+    ldr x9, [x1]
+    cmp x9, x10
+    b.ne .Le06_report
+    add x1, x1, #8
+    b .Le06_scan
+.Le06_report:
+    add x2, sp, #{frame_size}
+    /* A successful exec clears ESR and puts the new user SP in x0. */
+    ldr x9, [sp, #272]
+    ldr x3, [sp]
+    cmp x9, #0
+    csel x3, xzr, x3, eq
+    bl e06_stack_sample
+    b .Lrestore_registers
+
     /* Shared return path. A lower-EL frame carries the interrupted SP_EL0; it must be restored
      * before `eret`, because a context switch to another user thread changes the single SP_EL0
      * register. Current-EL frames carry SP_ELx there and must leave SP_EL0 alone.
@@ -149,6 +207,7 @@ __exception_restore:
     msr sp_el0, x9
     bl aarch64_restore_user_tls
 1:
+.Lrestore_registers:
     ldr x9, [sp, #256]
     msr elr_el1, x9
     ldr x9, [sp, #264]
@@ -172,7 +231,11 @@ __exception_restore:
     add sp, sp, #288
     eret
     .size __exception_vectors, . - __exception_vectors
-"#
+"#,
+    proc_exec = const crate::syscall::exec::PROC_EXEC,
+    frame_size = const TRAP_FRAME_BYTES,
+    svc_class = const EC_SVC64,
+    watermark = const crate::process::exec::stack_audit::WATERMARK,
 );
 
 /// Exception class: unknown reason (typically an undefined instruction).

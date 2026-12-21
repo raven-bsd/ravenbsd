@@ -18,10 +18,10 @@ pub(crate) fn image_check(kind: OfdKind, status: u32, mode: u16) -> Option<Errno
     if status & ACCMODE_MASK != 0 {
         return Some(Errno(EBADF as u16));
     }
-    if kind != OfdKind::File || mode & S_IFMT as u32 != S_IFREG as u32 {
+    if kind != OfdKind::File || mode & S_IFMT != S_IFREG {
         return Some(Errno(EACCES as u16));
     }
-    if mode & (S_IXUSR | S_IXGRP | S_IXOTH) as u32 == 0 {
+    if mode & (S_IXUSR | S_IXGRP | S_IXOTH) == 0 {
         return Some(Errno(EACCES as u16));
     }
     None

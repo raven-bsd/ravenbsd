@@ -471,8 +471,7 @@ pub struct UserAddressSpace {
     dma: Vec<DmaMapping>,
     /// Per-range fork inheritance flags and the handle the mapping came from.
     inherit: Vec<InheritRange>,
-    /// Bumped on every mapping change. A capture records it at create and only copies back when
-    /// the client's mapping has not been replaced meanwhile.
+    /// Bumped on every mapping change.
     mapping_generation: u32,
     /// Randomized first anonymous mmap hint for this process image.
     mmap_base: u64,
@@ -770,6 +769,24 @@ impl UserAddressSpace {
     /// A mapper over this address space's root.
     pub fn mapper(&mut self) -> Result<paging::KernelMapper<'_>, MapError> {
         self.aspace.mapper()
+    }
+
+    /// Inspect logical access and the leaf translation under the same address-space lock.
+    pub(crate) fn user_mappings(
+        &mut self,
+    ) -> Result<(&Vmas, &[ObjectMapping], paging::KernelMapper<'_>), MapError> {
+        Ok((&self.vmas, &self.objects, self.aspace.mapper()?))
+    }
+
+    pub(crate) fn has_shared_mapping(&self, start: u64, end: u64) -> bool {
+        let first = self
+            .objects
+            .partition_point(|m| m.start.saturating_add(m.len) <= start);
+        self.objects
+            .iter()
+            .skip(first)
+            .take_while(|m| m.start < end)
+            .any(|m| m.shared)
     }
 
     /// Read-only VMA view.
@@ -1309,6 +1326,45 @@ impl UserAddressSpace {
         Ok(())
     }
 
+    /// E06 audit: an actual tail is one page. Give its hold to a scratch
+    /// three-page mapping so unmapping the middle exercises both split sides.
+    pub(crate) fn audit_exec_tail_split(
+        &mut self,
+        grant: &Arc<crate::syscall::file_backing::FileMapGrant>,
+    ) -> Result<(), Errno> {
+        let start = USER_MIN + PAGE_SIZE;
+        let right = start + 2 * PAGE_SIZE;
+        let rx = (prot::READ | prot::EXEC) as u8;
+        let initial_refs = Arc::strong_count(grant);
+        let object = MemObject::new(3)?;
+        self.map_memobj(start, 3 * PAGE_SIZE, 0, rx, rx, object, false, None)?;
+        self.hold_exec_tail(start, grant.clone())?;
+        if !self.unmap(start + PAGE_SIZE, PAGE_SIZE)?.finish() {
+            return Err(Errno::EIO);
+        }
+        let holds_page = |space: &Self, address, offset| {
+            space.objects.iter().any(|mapping| {
+                mapping.start == address
+                    && mapping.len == PAGE_SIZE
+                    && mapping.offset == offset
+                    && mapping
+                        .text_hold
+                        .as_ref()
+                        .is_some_and(|hold| Arc::ptr_eq(hold, grant))
+            })
+        };
+        if !holds_page(self, start, 0) || !holds_page(self, right, 2 * PAGE_SIZE) {
+            return Err(Errno::EPROTO);
+        }
+        if !self.unmap(start, PAGE_SIZE)?.finish() || !holds_page(self, right, 2 * PAGE_SIZE) {
+            return Err(Errno::EPROTO);
+        }
+        if !self.unmap(right, PAGE_SIZE)?.finish() || Arc::strong_count(grant) != initial_refs {
+            return Err(Errno::EPROTO);
+        }
+        Ok(())
+    }
+
     /// Keep range clipping valid for fixed mappings and rollback, which can
     /// arrive in any VA order. Fork copies the already sorted source.
     fn insert_object(&mut self, mapping: ObjectMapping) {
@@ -1384,6 +1440,35 @@ impl UserAddressSpace {
             root: self.root().0,
             covered: Vec::new(),
         })
+    }
+
+    /// Check logical permissions before inspecting a user-copy leaf. `false` means that
+    /// a legitimate access still needs a first fault or a private COW page.
+    pub(crate) fn user_copy_page_ready(&mut self, page: u64, write: bool) -> Result<bool, Errno> {
+        let permission = if write { prot::WRITE } else { prot::READ } as u8;
+        // The protected IPC window's covering VMA is only a reservation. The
+        // kernel publishes and revokes its actual access through the user leaf.
+        let capture = is_capture_address(page);
+        let (vmas, _, mut mapper) = self.user_mappings().map_err(map_errno)?;
+        if !capture
+            && !vmas
+                .find(page)
+                .is_some_and(|vma| vma.prot() & permission != 0)
+        {
+            return Err(Errno::EFAULT);
+        }
+        let virt = VirtAddr::new(page).ok_or(Errno::EFAULT)?;
+        let Some((_, flags, _)) = mapper.translate(virt) else {
+            return if capture {
+                Err(Errno::EFAULT)
+            } else {
+                Ok(false)
+            };
+        };
+        if !flags.is_user() || capture && write && !flags.is_writable() {
+            return Err(Errno::EFAULT);
+        }
+        Ok(!write || flags.is_writable())
     }
 
     /// Check one page for a nonblocking, non-device trace access.
@@ -3043,6 +3128,85 @@ impl UserAddressSpace {
             .sum()
     }
 
+    /// Resident executable bytes that do not come from managed file pages or
+    /// directly mapped initfs. This includes anonymous or private copied tails.
+    pub(crate) fn exec_resident_rx_bytes(&mut self) -> u64 {
+        let Ok(mapper) = self.aspace.mapper() else {
+            return 0;
+        };
+        self.vmas
+            .iter()
+            .filter(|vma| {
+                vma.prot() & prot::EXEC as u8 != 0
+                    && vma.backing() == Backing::Anonymous
+                    && !self
+                        .objects
+                        .iter()
+                        .any(|mapping| mapping.contains(vma.start()) && mapping.grant.is_some())
+            })
+            .filter_map(|vma| {
+                Some(mapper.count_mapped_pages(VirtAddr::new(vma.start())?, vma.len()))
+            })
+            .sum::<u64>()
+            .saturating_mul(PAGE_SIZE)
+    }
+
+    /// Inspect live leaves while the fixture's children are held at their pipe barrier.
+    /// IDs correlate frames within one boot without publishing their physical addresses.
+    pub(crate) fn trace_exec_residency(&mut self, pid: u64) {
+        let Ok(mut mapper) = self.aspace.mapper() else {
+            return;
+        };
+        let mut rx = 0u64;
+        let mut cow = 0u64;
+        for mapping in self
+            .objects
+            .iter()
+            .filter(|mapping| mapping.grant.is_some())
+        {
+            let Some(backing) = mapping.object.managed() else {
+                continue;
+            };
+            for offset in (0..mapping.len).step_by(PAGE_SIZE as usize) {
+                let Some(address) = mapping.start.checked_add(offset) else {
+                    break;
+                };
+                let Some(vma) = self.vmas.find(address) else {
+                    continue;
+                };
+                let Some((physical, _, _)) =
+                    VirtAddr::new(address).and_then(|va| mapper.translate(va))
+                else {
+                    continue;
+                };
+                let Some(file_offset) = mapping.offset.checked_add(offset) else {
+                    break;
+                };
+                let page = file_offset / PAGE_SIZE;
+                let resident = mapping.object.frame_at(page);
+                if vma.prot() & prot::EXEC as u8 != 0 && resident == Some(physical.0) {
+                    rx = rx.saturating_add(1);
+                    if let Some(slot) = file_frame_slot(physical.0) {
+                        crate::log::marker_line(format_args!(
+                            "e06-rx: pid={pid} object={} seq={} page={page} frame={slot}",
+                            mapping.object.id(),
+                            backing.seq
+                        ));
+                    }
+                }
+                if !mapping.shared
+                    && vma.prot() & prot::WRITE as u8 != 0
+                    && resident != Some(physical.0)
+                {
+                    cow = cow.saturating_add(1);
+                }
+            }
+        }
+        crate::log::marker_line(format_args!(
+            "e06-resident: pid={pid} rx={rx} private_cow={cow}"
+        ));
+    }
+
     /// Free every data frame owned by this address space and clear the VMA tree.
     pub fn free_user_frames(&mut self) {
         let trace = trace_s928();
@@ -3468,6 +3632,15 @@ impl Drop for UserAddressSpace {
 }
 
 impl ObjectMapping {
+    /// The identity of the shared mapping that can reinstall the same physical frame.
+    pub(crate) fn shared_id_at(mappings: &[Self], address: u64) -> u64 {
+        let index = mappings.partition_point(|m| m.start.saturating_add(m.len) <= address);
+        mappings
+            .get(index)
+            .filter(|m| m.shared && m.contains(address))
+            .map_or(0, |m| m.id)
+    }
+
     fn contains(&self, address: u64) -> bool {
         address >= self.start && address < self.start.saturating_add(self.len)
     }
@@ -3716,7 +3889,6 @@ pub(crate) fn trace_file_leaves() -> bool {
 
 fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u8) {
     static SAMPLES: AtomicU32 = AtomicU32::new(0);
-    static FRAMES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
     if !trace_file_leaves() || SAMPLES.load(Ordering::Relaxed) > 64 {
         return;
     }
@@ -3727,6 +3899,15 @@ fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u
         }
         return;
     }
+    if let Some(slot) = file_frame_slot(frame) {
+        crate::kprintln!(
+            "file-leaf: space={space} object={object} page={page} frame={slot} prot={protection}"
+        );
+    }
+}
+
+fn file_frame_slot(frame: u64) -> Option<usize> {
+    static FRAMES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
     let key = frame | 1;
     for (slot, value) in FRAMES.iter().enumerate() {
         if value
@@ -3734,12 +3915,10 @@ fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u
             .is_ok()
             || value.load(Ordering::Relaxed) == key
         {
-            crate::kprintln!(
-                "file-leaf: space={space} object={object} page={page} frame={slot} prot={protection}"
-            );
-            break;
+            return Some(slot);
         }
     }
+    None
 }
 
 #[inline]

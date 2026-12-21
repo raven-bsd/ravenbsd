@@ -170,10 +170,12 @@ fn exec_retires_a_pinned_image_without_closing_the_reused_fd() {
     let baseline = platform.backend().open_handles();
 
     let active = platform.begin_fd_change().unwrap();
+    let mut submitted = false;
     assert_eq!(
-        platform.with_exec_fds(Some(&image), || Ok(()), |_, _, _| unreachable!()),
+        platform.with_exec_fds(Some(&image), || Ok(()), |_, _, _| submitted = true),
         Err::<(), _>(Errno::EBUSY)
     );
+    assert!(!submitted);
     drop(active);
     for _ in 0..2 {
         assert_eq!(

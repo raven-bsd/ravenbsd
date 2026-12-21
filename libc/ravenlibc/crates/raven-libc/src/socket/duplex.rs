@@ -278,10 +278,9 @@ impl UnixBackend for ShellUnix {
                             if let Ok(event) = raven_libc_net::backend_platform::event_handle(
                                 platform.backend(),
                                 Sock(data.0),
-                            ) {
-                                if platform.set_ofd_event(index, event).is_err() {
-                                    let _ = platform.backend().handle_close(event);
-                                }
+                            ) && platform.set_ofd_event(index, event).is_err()
+                            {
+                                let _ = platform.backend().handle_close(event);
                             }
                         }
                         fds.push(fd);

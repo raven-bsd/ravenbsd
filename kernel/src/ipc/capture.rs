@@ -22,7 +22,7 @@ use raven_abi::types::prot;
 use raven_rmm::{MapError, PageFlags, PageList, PhysAddr, VirtAddr};
 
 use crate::memory::frame;
-use crate::memory::uspace::{capture_window, trace_s928};
+use crate::memory::uspace::{ObjectMapping, capture_window, trace_s928};
 use crate::process::Process;
 
 use super::protocol::MAX_TRANSFER;
@@ -435,11 +435,14 @@ pub struct Capture {
     frames: OwnedFrames,
     /// Client page-table root at create. A new root means exec replaced the address space.
     client_root: u64,
+    client_generation: u32,
     /// Direction of the transfer; selects the initial copy and the copy-back.
     direction: Direction,
     /// Original identities for copy-back, each held until retirement, including
     /// repeated mappings. Empty for input-only and same-process transfers.
     pinned: PageList,
+    /// Shared mappings can be remapped onto the same pinned physical frame.
+    shared_ids: Vec<u64>,
     /// Copy-back is still owed (cleared by completion or cancellation).
     copy_back_pending: bool,
     /// The frames are mapped into the server at `base`.
@@ -595,7 +598,8 @@ impl Capture {
             }
             return;
         }
-        let Ok(mut mapper) = space.mapper() else {
+        let mappings_changed = space.generation() as u32 != self.client_generation;
+        let Ok((vmas, objects, mut mapper)) = space.user_mappings() else {
             return;
         };
         let mut page = 0u64;
@@ -609,6 +613,16 @@ impl Capture {
             else {
                 break;
             };
+            if !vmas
+                .find(virt.data())
+                .is_some_and(|vma| vma.prot() & prot::WRITE as u8 != 0)
+                || mappings_changed
+                    && ObjectMapping::shared_id_at(objects, virt.data())
+                        != self.shared_ids.get(page as usize).copied().unwrap_or(0)
+            {
+                page = page.saturating_add(1);
+                continue;
+            }
             let Some((physical, flags, _)) = mapper.translate(virt) else {
                 page = page.saturating_add(1);
                 continue;
@@ -618,7 +632,9 @@ impl Capture {
                 page = page.saturating_add(1);
                 continue;
             };
-            if !page_copy_allowed(original.0, Some(physical.0), flags.is_writable()) {
+            if !flags.is_user()
+                || !page_copy_allowed(original.0, Some(physical.0), flags.is_writable())
+            {
                 // The page was unmapped, made read-only, or remapped to another frame.
                 page = page.saturating_add(1);
                 continue;
@@ -880,7 +896,12 @@ pub fn create(
     if len > MAX_TRANSFER {
         return Err(Errno::E2BIG);
     }
+    let slice = raven_usercopy::UserSlice::new(client_addr, len)?;
     if Arc::ptr_eq(client, server) {
+        if direction == Direction::InOut {
+            crate::process::prepare_user_buffer(slice, false)?;
+        }
+        crate::process::prepare_user_buffer(slice, direction.copies_back())?;
         return Ok(Capture {
             slot: None,
             slot_page: 0,
@@ -894,10 +915,12 @@ pub fn create(
             pages: 0,
             frames: OwnedFrames::empty(),
             client_root: 0,
+            client_generation: 0,
             // The same-process capture is a direct view of the caller's buffer: both sides see
             // the same bytes, so it is the one capture that is genuinely in-out.
             direction: Direction::InOut,
             pinned: PageList::new(),
+            shared_ids: Vec::new(),
             copy_back_pending: false,
             mapped: false,
             kernel: false,
@@ -917,6 +940,10 @@ pub fn create(
     if pages == 0 || pages.saturating_mul(PAGE) > capture_window::SLOT_SIZE {
         return Err(Errno::E2BIG);
     }
+    if direction == Direction::InOut {
+        crate::process::prepare_user_buffer(slice, false)?;
+    }
+    crate::process::prepare_user_buffer(slice, direction.copies_back())?;
 
     // Allocate before taking the client address-space lock: the frame allocator must never run
     // under that lock.
@@ -929,7 +956,22 @@ pub fn create(
     } else {
         PageList::new()
     };
+    let mut shared_ids = Vec::new();
+    let end = start.checked_add(span).ok_or(Errno::EFAULT)?;
+    if direction.copies_back()
+        && client
+            .address_space
+            .lock()
+            .as_ref()
+            .is_some_and(|space| space.has_shared_mapping(start, end))
+    {
+        shared_ids
+            .try_reserve_exact(pages as usize)
+            .map_err(|_| Errno::ENOMEM)?;
+        shared_ids.resize(pages as usize, 0);
+    }
     let client_root;
+    let client_generation;
     let mut pin_batch = None;
     {
         let mut client_space = client.address_space.lock();
@@ -945,7 +987,7 @@ pub fn create(
             let Some(vma) = address_space.vmas().find(address) else {
                 return Err(Errno::EFAULT);
             };
-            if vma.prot() & (prot::READ as u8) == 0 {
+            if direction.copies_in() && vma.prot() & (prot::READ as u8) == 0 {
                 return Err(Errno::EFAULT);
             }
             if direction.copies_back() && vma.prot() & (prot::WRITE as u8) == 0 {
@@ -953,7 +995,9 @@ pub fn create(
             }
             page = page.saturating_add(1);
         }
-        let mut mapper = address_space.mapper().map_err(map_errno)?;
+        client_root = address_space.root().0;
+        client_generation = address_space.generation() as u32;
+        let (_, objects, mut mapper) = address_space.user_mappings().map_err(map_errno)?;
         page = 0;
         while page < pages {
             let address = start.saturating_add(page.saturating_mul(PAGE));
@@ -961,10 +1005,17 @@ pub fn create(
             let Some((frame, flags, _)) = mapper.translate(virt) else {
                 return Err(Errno::EFAULT);
             };
-            if direction.copies_back() && !flags.is_writable() {
+            if !flags.is_user() || direction.copies_back() && !flags.is_writable() {
                 return Err(Errno::EFAULT);
             }
             if direction.copies_back() {
+                let id = ObjectMapping::shared_id_at(objects, address);
+                if let Some(slot) = shared_ids.get_mut(page as usize) {
+                    *slot = id;
+                } else if id != 0 {
+                    // A concurrent remap installed a shared object after sizing the pin table.
+                    return Err(Errno::EFAULT);
+                }
                 pinned.push(frame);
             }
             // The address-space lock protects this translation. Nothing has
@@ -994,7 +1045,6 @@ pub fn create(
         if direction.copies_back() {
             pin_batch = Some(frame::pin_frames(pinned.as_slice()).ok_or(Errno::EFAULT)?);
         }
-        client_root = address_space.root().0;
     }
     if let Some(batch) = pin_batch
         && trace_s928()
@@ -1027,8 +1077,10 @@ pub fn create(
         pages,
         frames,
         client_root,
+        client_generation,
         direction,
         pinned,
+        shared_ids,
         copy_back_pending: direction.copies_back(),
         mapped: false,
         kernel: false,
@@ -1168,8 +1220,10 @@ pub fn create_kernel(
         pages,
         frames,
         client_root: 0,
+        client_generation: 0,
         direction: Direction::Output,
         pinned: PageList::new(),
+        shared_ids: Vec::new(),
         copy_back_pending: true,
         mapped: false,
         kernel: true,

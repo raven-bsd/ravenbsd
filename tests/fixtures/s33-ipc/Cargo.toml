@@ -42,7 +42,9 @@ raven-abi = { path = "../../../crates/raven-abi" }
 raven-elf = { path = "../../../crates/raven-elf" }
 raven-initfs = { path = "../../../crates/raven-initfs" }
 raven-ipc = { path = "../../../crates/raven-ipc" }
+raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../../userland/rt", default-features = false, features = ["alloc"] }
+raven-scheme = { path = "../../../crates/raven-scheme" }
 
 [lints]
 workspace = true

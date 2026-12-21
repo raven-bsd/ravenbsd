@@ -13,7 +13,7 @@ use raven_usercopy::UserSlice;
 
 use crate::process::{self, handle::Object, pipe};
 use crate::syscall::SyscallFrame;
-use crate::usercopy::copy_to_user;
+use crate::usercopy::copy_to_user_prepared;
 
 /// Raw `pipe(fds) -> 0`.
 pub const PIPE: usize = 0x6e;
@@ -55,7 +55,7 @@ fn create(pointer: u64, flags: u32) -> Result<usize, Errno> {
     let (read, write) = bytes.split_at_mut(4);
     read.copy_from_slice(&read_handle.0.to_le_bytes());
     write.copy_from_slice(&write_handle.0.to_le_bytes());
-    if let Err(error) = copy_to_user(destination, &bytes) {
+    if let Err(error) = copy_to_user_prepared(destination, &bytes) {
         // The caller never saw the handles; close both so the endpoints cannot leak.
         let mut handles = caller.handles.lock();
         let _ = handles.close(write_handle);

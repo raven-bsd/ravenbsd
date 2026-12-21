@@ -221,3 +221,30 @@ fn user_copy_rejects_the_all_ones_pointer() {
         Err(Errno::EFAULT)
     );
 }
+#[test]
+fn syscall_buffer_visits_the_whole_validated_range() {
+    let slice = UserSlice::new_in(0x10_003, 4 * 1024 * 1024, 0x10_000, 0x100_0000).unwrap();
+    let mut next = 0x10_000;
+    slice
+        .visit_pages(|page| {
+            assert_eq!(page, next);
+            next += 4096;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(next, 0x10_000 + 1025 * 4096);
+
+    let mut count = 0;
+    assert_eq!(
+        slice.visit_pages(|_| {
+            count += 1;
+            Err(Errno::EFAULT)
+        }),
+        Err(Errno::EFAULT)
+    );
+    assert_eq!(count, 1);
+    UserSlice::new_in(0x10_003, 0, 0x10_000, 0x100_0000)
+        .unwrap()
+        .visit_pages(|_| panic!("an empty range has no pages"))
+        .unwrap();
+}

@@ -59,6 +59,25 @@ syscall_entry:
     push r14
     push r15
 
+    /* r12 is saved in the trap frame and preserved across all Rust calls.
+     * The helper returns the usable bottom only for a matching owned stack.
+     * Paint after the helper returns so none of its stack frames are live. */
+    xor r12d, r12d
+    cmp rax, {proc_exec}
+    jne .Le06_x86_dispatch
+    mov rdi, rsp
+    lea rsi, [rsp + {frame_size}]
+    call e06_stack_base
+    mov r12, rax
+    test r12, r12
+    jz .Le06_x86_dispatch
+    mov rax, {watermark}
+    mov rdi, r12
+    mov rcx, rsp
+    sub rcx, rdi
+    shr rcx, 3
+    rep stosq
+.Le06_x86_dispatch:
     mov rdi, rsp
     call sched_syscall_enter
     mov rdi, rsp
@@ -67,6 +86,23 @@ syscall_entry:
     mov rdi, rsp
     call syscall_exit_check
 
+    test r12, r12
+    jz .Le06_x86_restore
+    mov rdi, r12
+    mov rsi, r12
+    mov rax, {watermark}
+.Le06_x86_scan:
+    cmp rsi, rsp
+    jae .Le06_x86_report
+    cmp qword ptr [rsi], rax
+    jne .Le06_x86_report
+    add rsi, 8
+    jmp .Le06_x86_scan
+.Le06_x86_report:
+    lea rdx, [rsp + {frame_size}]
+    mov rcx, [rsp + {result_offset}]
+    call e06_stack_sample
+.Le06_x86_restore:
     pop r15
     pop r14
     pop r13
@@ -111,7 +147,11 @@ syscall_entry:
     call syscall_bad_rip
     ud2
     .size syscall_entry, . - syscall_entry
-"#
+"#,
+    proc_exec = const crate::syscall::exec::PROC_EXEC,
+    frame_size = const core::mem::size_of::<TrapFrame>(),
+    result_offset = const core::mem::offset_of!(TrapFrame, rax),
+    watermark = const crate::process::exec::stack_audit::WATERMARK,
 );
 
 unsafe extern "C" {

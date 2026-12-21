@@ -131,15 +131,11 @@ pub(crate) fn map_premapped(loader: &mut TargetLoader, data_offset: u64) -> bool
         return false;
     };
     let mut phdrs = [empty; 16];
-    for index in 0..phnum {
-        let start = index.saturating_mul(56);
-        let Some(bytes) = table.get(start..start.saturating_add(56)) else {
-            return false;
-        };
+    for (slot, bytes) in phdrs.iter_mut().zip(table.chunks_exact(56)) {
         let Ok(phdr) = Phdr::parse(bytes) else {
             return false;
         };
-        phdrs[index] = phdr;
+        *slot = phdr;
     }
     let Ok(plan) = plan_segments(&phdrs[..phnum], PAGE as u64) else {
         return false;

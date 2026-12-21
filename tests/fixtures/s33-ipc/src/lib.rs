@@ -8,8 +8,6 @@
 
 extern crate alloc;
 
-use core::arch::asm;
-
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
 use raven_abi::types::{Handle, map, prot};
@@ -37,25 +35,9 @@ pub fn syscall6(
     a4: usize,
     a5: usize,
 ) -> isize {
-    let result: isize;
     // SAFETY: the caller passes valid registers for the S11 ABI; the kernel validates every
     // pointer and handle.
-    unsafe {
-        asm!(
-            "syscall",
-            inlateout("rax") number => result,
-            in("rdi") a0,
-            in("rsi") a1,
-            in("rdx") a2,
-            in("r10") a3,
-            in("r8") a4,
-            in("r9") a5,
-            lateout("rcx") _,
-            lateout("r11") _,
-            options(nostack),
-        );
-    }
-    result
+    unsafe { raven_rt::sys::syscall6(number, a0, a1, a2, a3, a4, a5) }
 }
 
 /// One-argument syscall.
@@ -71,6 +53,33 @@ pub fn syscall2(number: usize, a0: usize, a1: usize) -> isize {
 /// Three-argument syscall.
 pub fn syscall3(number: usize, a0: usize, a1: usize, a2: usize) -> isize {
     syscall6(number, a0, a1, a2, 0, 0, 0)
+}
+
+/// Prepare the fixture ELF through the held-file route, then fail before retirement.
+pub fn exec_probe(file: Handle) -> Result<(), Errno> {
+    let argv = [
+        c"e06-fail:H".as_ptr() as u64,
+        c"fd-count-child".as_ptr() as u64,
+    ];
+    let request = [
+        u64::from(file.0),
+        0,
+        0,
+        0,
+        argv.as_ptr() as u64,
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+    ];
+    result(syscall1(0x6a, request.as_ptr() as usize)).map(|_| ())
+}
+
+/// Send a signal to one process by PID.
+pub fn signal(pid: usize, signo: usize) -> Result<(), Errno> {
+    result(syscall2(0x4a, pid, signo)).map(|_| ())
 }
 
 /// Convert a raw return value.
@@ -92,14 +101,14 @@ pub fn nanosleep(ns: u64) -> Result<(), Errno> {
 }
 
 /// Register a scheme name for the calling process.
-pub fn scheme_register(name: &str) -> Result<(), Errno> {
+pub fn scheme_register(name: &str) -> Result<Handle, Errno> {
     result(syscall3(
         Syscall::SCHEME_REGISTER as usize,
         name.as_ptr() as usize,
         name.len(),
         Handle::SELF_PROC.0 as usize,
     ))
-    .map(|_| ())
+    .and_then(|value| u32::try_from(value).map(Handle).map_err(|_| Errno::EINVAL))
 }
 
 /// Open a scheme path.

@@ -21,15 +21,15 @@ use spin::Mutex;
 use crate::process::handle::{MemObject, Object};
 use crate::process::{self, Process};
 use crate::sched;
-use crate::usercopy::{copy_from_user, copy_to_user};
+use crate::usercopy::copy_to_user;
 
 use super::capture::{self, Direction};
 use super::model;
 use super::protocol::{
-    self, MAX_TRANSFER, OFFSET_EXPLICIT, Opcode, PACKET_SIZE, REPLY_HANDLE, SchemePacket,
-    attachment_rights,
+    self, InternalReply, MAX_TRANSFER, OFFSET_EXPLICIT, Opcode, PACKET_SIZE, REPLY_HANDLE,
+    SchemePacket, attachment_rights,
 };
-use super::{PendingRequest, RequestBuffers, SchemeFile};
+use super::{KernelGrant, PendingRequest, RequestBuffers, SchemeFile};
 use super::{next_file_id, next_request_id, registry};
 
 /// One-shot delegated creation contexts, keyed by the submitting thread id.
@@ -443,24 +443,20 @@ pub fn pread_kernel(
     packet.offset = offset;
     packet.flags = OFFSET_EXPLICIT;
     packet.server_cookie = file.server_cookie.load(Ordering::Acquire);
-    let request = PendingRequest::new(
-        Arc::clone(caller),
-        Arc::clone(&file.server),
-        Some(file.clone()),
-        Opcode::Read,
+    let request = PendingRequest::new_internal(
+        caller,
+        file,
         packet,
         RequestBuffers {
             buffer: Some(capture),
             response: None,
             kernel_data: Some(output),
         },
+        InternalReply::Pread { capacity: len },
     )?;
     let (status, result) = submit_kernel_request(caller, &request)?;
     if status != 0 {
         return Err(status_errno(status));
-    }
-    if result > len {
-        return Err(Errno::EPROTO);
     }
     let data = request
         .buffers
@@ -478,14 +474,14 @@ pub fn pread_kernel(
 /// Ask a held file's provider for one exact private managed-file grant.
 ///
 /// The attachment is collected into kernel storage rather than installed in the caller's handle
-/// table. The caller receives the grant and the effective rights reduced by the provider's mask.
+/// table. The caller receives the grant and the validated protection ceiling.
 pub fn map_file_kernel(
     caller: &Arc<Process>,
     file: &Shared<SchemeFile>,
     offset: u64,
     len: u64,
     protection: u32,
-) -> Result<(Shared<crate::syscall::file_backing::FileMapGrant>, Rights), Errno> {
+) -> Result<KernelGrant, Errno> {
     ensure_server(&file.server)?;
     let map = raven_proto_fs::FileMapRequest::new(offset, len, false, protection);
     let mut encoded = [0u8; raven_proto_fs::FILE_MAP_LEN];
@@ -501,32 +497,24 @@ pub fn map_file_kernel(
         .copy_from_slice(&encoded);
     // The reply carries only an attachment pair; no user response capture exists.
     scheme.response_len = 0;
-    let request = PendingRequest::new(
-        Arc::clone(caller),
-        Arc::clone(&file.server),
-        Some(file.clone()),
-        Opcode::Call,
+    let request = PendingRequest::new_internal(
+        caller,
+        file,
         scheme,
         RequestBuffers::default(),
+        InternalReply::FileMap {
+            offset,
+            len,
+            protection,
+        },
     )?;
-    request.enable_kernel_attachments();
     let (status, _) = submit_kernel_request(caller, &request)?;
     if status != 0 {
         return Err(status_errno(status));
     }
-    let mut objects = request
-        .kernel_attachments
-        .lock()
-        .take()
-        .ok_or(Errno::EPROTO)?;
-    if objects.len() != 1 {
-        return Err(Errno::EPROTO);
-    }
-    let (object, rights) = objects.pop().ok_or(Errno::EPROTO)?;
-    match object {
-        Object::FileMapGrant(grant) => Ok((grant, rights)),
-        _ => Err(Errno::EPROTO),
-    }
+    let (grant, ceiling) = request.take_kernel_grant()?;
+    grant.retain_origin(file);
+    Ok((grant, ceiling))
 }
 
 fn read_at(
@@ -811,31 +799,26 @@ pub fn fstat(
 /// Stat a scheme file into a kernel buffer without a client capture.
 ///
 /// This is the internal exec path. The server returns its 64-byte record inline; the client
-/// response buffer is zero-length and `reply_result` permits the inline record for `Fstat`.
+/// response buffer is zero-length and the internal contract requires the full inline record.
 pub fn fstat_kernel(caller: &Arc<Process>, file: &Shared<SchemeFile>) -> Result<[u8; 64], Errno> {
     ensure_server(&file.server)?;
     let mut packet = SchemePacket::request(Opcode::Fstat, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
     packet.server_cookie = file.server_cookie.load(Ordering::Acquire);
     packet.response_len = 0;
-    let request = PendingRequest::new(
-        Arc::clone(caller),
-        Arc::clone(&file.server),
-        Some(file.clone()),
-        Opcode::Fstat,
+    let request = PendingRequest::new_internal(
+        caller,
+        file,
         packet,
         RequestBuffers::default(),
+        InternalReply::Fstat,
     )?;
     let (status, _) = submit_kernel_request(caller, &request)?;
     if status != 0 {
         return Err(status_errno(status));
     }
     let response = request.response()?;
-    let bytes = response.data_bytes();
-    let source = bytes.get(..64).ok_or(Errno::EPROTO)?;
-    let mut stat = [0u8; 64];
-    stat.copy_from_slice(source);
-    Ok(stat)
+    Ok(response.data)
 }
 
 /// Typed call with an optional response buffer.
@@ -976,7 +959,6 @@ fn typed_call(
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     ensure_server(&file.server)?;
     let request_capture = if inline_request.is_none() && request_len > 0 {
-        crate::process::fault_in_user_read(request_address, request_len);
         Some(capture::create(
             caller,
             &file.server,
@@ -1224,7 +1206,7 @@ pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result
                 continue;
             };
             if let Err(error) = deliver(caller, &request, packet_address) {
-                retire(caller, &request, handle);
+                retire(caller, handle);
                 return Err(error);
             }
             return Ok(handle);
@@ -1232,6 +1214,28 @@ pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result
         // Never block on an idle queue with a notice still awaiting memory.
         close?;
         pager?;
+
+        if crate::memory::paging::cmdline()
+            .split_ascii_whitespace()
+            .any(|token| token == "e06-ipccheck")
+        {
+            let (mut requests, mut grants) = (0usize, 0usize);
+            caller
+                .handles
+                .lock()
+                .for_each_live(|_, object, _, _| match object {
+                    Object::SchemeRequest(_) => requests = requests.saturating_add(1),
+                    Object::FileMapGrant(_) => grants = grants.saturating_add(1),
+                    _ => {}
+                });
+            let donations = sched::current_thread()
+                .map_or(0, |thread| crate::sync::donation_call_count(thread.tid));
+            let active = caller.active_requests.lock().len();
+            let captures = caller.capture_slots.lock().stats().captures;
+            crate::kprintln!(
+                "e06: ipc idle requests={requests} active={active} grants={grants} donations={donations} captures={captures}"
+            );
+        }
 
         let token = sched::begin_block()?;
         let queued = {
@@ -1284,10 +1288,8 @@ pub fn send(
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     let mut bytes = [0u8; PACKET_SIZE];
     let source = UserSlice::new(packet_address, PACKET_SIZE as u64)?;
-    copy_from_user(&mut bytes, source)?;
+    crate::usercopy::copy_from_user_prepared(&mut bytes, source)?;
     let mut packet = protocol::decode(&bytes).map_err(|_| Errno::EPROTO)?;
-    packet.validate(true).map_err(|_| Errno::EPROTO)?;
-
     let request = {
         let handles = caller.handles.lock();
         match handles.get(request_handle, Rights::WRITE)? {
@@ -1297,6 +1299,12 @@ pub fn send(
     };
     if !Arc::ptr_eq(&request.server, caller) {
         return Err(Errno::EACCES);
+    }
+    if request.internal.is_none() {
+        packet.validate(true).map_err(|_| Errno::EPROTO)?;
+    }
+    if packet.request_id != request.id || packet.opcode != request.opcode.as_u16() {
+        return Err(Errno::EPROTO);
     }
     caller.last_send_id.store(request.id, Ordering::Relaxed);
     if request.done.load(Ordering::Acquire) {
@@ -1316,8 +1324,7 @@ pub fn send(
         // server-side handle and release the capture that cancellation deliberately kept mapped
         // for this late touch. Without this, every client death with a held request would leak
         // one capture slot until the server exits.
-        retire(caller, &request, request_handle);
-        request.release_captures();
+        retire(caller, request_handle);
         if crate::memory::paging::cmdline()
             .split_ascii_whitespace()
             .any(|token| token == "s40-teardowncheck")
@@ -1329,30 +1336,17 @@ pub fn send(
         }
         return Err(Errno::EIO);
     }
-    if packet.request_id != request.id || packet.opcode != request.opcode.as_u16() {
-        return Err(Errno::EPROTO);
-    }
     if request.opcode == Opcode::Open
         && request.file.as_ref().is_some_and(|file| file.execute_only)
         && packet.attach_count != 0
     {
         request.fail(Errno::EPROTO);
-        retire(caller, &request, request_handle);
+        retire(caller, request_handle);
         return Err(Errno::EPROTO);
     }
     let (input, output) = request.capacities();
-    let kernel_attachments = request.kernel_attachments.lock().is_some();
-    let bounds = if kernel_attachments {
-        let success = packet.status == 0;
-        // A kernel file-map reply carries exactly one pair on success, and no data.
-        if packet.data_len == 0
-            && packet.attach_count == u32::from(success)
-            && packet.buffer_len == if success { 8 } else { 0 }
-        {
-            Ok(packet.buffer_len)
-        } else {
-            Err(protocol::ReplyBoundError::ExceedsCapacity)
-        }
+    let bounds = if let Some(contract) = request.internal {
+        contract.result(&packet)
     } else {
         protocol::reply_result(request.opcode, input, output, &packet)
     };
@@ -1362,37 +1356,40 @@ pub fn send(
             // Strict policy: a successful reply that claims more than the request capacity is a
             // protocol error. Complete the client, otherwise it would wait forever.
             request.fail(Errno::EPROTO);
-            retire(caller, &request, request_handle);
+            retire(caller, request_handle);
             return Err(Errno::EPROTO);
         }
     };
-    let installed = if kernel_attachments {
-        match collect_kernel_attachments(caller, &request, &packet) {
-            Ok(objects) => {
-                *request.kernel_attachments.lock() = Some(objects);
-                [None, None, None, None]
-            }
+    let grant = if let Some(InternalReply::FileMap {
+        offset,
+        len,
+        protection,
+    }) = request.internal
+        && packet.status == 0
+    {
+        match collect_kernel_grant(caller, &packet, offset, len, protection) {
+            Ok(grant) => Some(grant),
             Err(error) => {
-                request.fail(error);
-                retire(caller, &request, request_handle);
+                request.fail(Errno::EPROTO);
+                retire(caller, request_handle);
                 return Err(error);
             }
         }
     } else {
-        match install_attachments(caller, &request, &mut packet) {
-            Ok(installed) => installed,
-            Err(error) => {
-                request.fail(error);
-                retire(caller, &request, request_handle);
-                return Err(error);
-            }
-        }
+        None
     };
-    if !kernel_attachments && let Err(error) = write_reply_buffer(&request, &packet) {
-        rollback_attachments(&request.client, &installed);
-        request.fail(error);
-        retire(caller, &request, request_handle);
-        return Err(error);
+    if request.internal.is_none() {
+        let installed =
+            install_attachments(caller, &request, &mut packet).inspect_err(|&error| {
+                request.fail(error);
+                retire(caller, request_handle);
+            })?;
+        if let Err(error) = write_reply_buffer(&request, &packet) {
+            rollback_attachments(&request.client, &installed);
+            request.fail(error);
+            retire(caller, request_handle);
+            return Err(error);
+        }
     }
     if request.opcode == Opcode::Open
         && packet.status == 0
@@ -1427,13 +1424,14 @@ pub fn send(
     // The reply is part of the same trace as its request: carry the request's trace id back so
     // the id survives the full call/reply cycle.
     packet.trace_id = request.info.trace_id;
-    request.complete_at(
+    let completed = request.complete_at(
         status,
         result,
         Some(packet),
         sched::current_thread().map_or(0, |thread| thread.tid),
+        grant,
     );
-    retire(caller, &request, request_handle);
+    retire(caller, request_handle);
     if let Some(page) = writeback {
         crate::kprintln!(
             "file-writeback: provider={} page={page} status={}",
@@ -1457,45 +1455,48 @@ pub fn send(
             crate::time::now_ns().saturating_sub(trace_start)
         );
     }
+    if !completed && request.internal.is_some() {
+        return Err(Errno::EIO);
+    }
     Ok(())
 }
 
 /// Remove a completed request from the server's accounting and close its request handle.
-fn retire(server: &Arc<Process>, request: &Shared<PendingRequest>, request_handle: Handle) {
-    server
-        .active_requests
-        .lock()
-        .retain(|item| item.id != request.id);
+fn retire(server: &Arc<Process>, request_handle: Handle) {
+    // The handle close hook owns active-list retirement.
     let _ = crate::event::close_handle(server, request_handle);
 }
 
-/// Clone reply attachments directly into kernel storage for an internal file-map call.
-fn collect_kernel_attachments(
+/// Validate the single grant against the kernel's original mapping request.
+fn collect_kernel_grant(
     server: &Arc<Process>,
-    request: &Shared<PendingRequest>,
     packet: &SchemePacket,
-) -> Result<Vec<(Object, Rights)>, Errno> {
-    let count = usize::try_from(packet.attach_count).map_err(|_| Errno::EPROTO)?;
-    if count > 4 {
+    offset: u64,
+    len: u64,
+    protection: u32,
+) -> Result<KernelGrant, Errno> {
+    use raven_abi::types::prot;
+
+    let attachment = packet.attach[0];
+    let (object, rights, _) =
+        crate::syscall::handle_xfer::clone_transferable(server, Handle(attachment.handle))
+            .map_err(|_| Errno::EPROTO)?;
+    let Object::FileMapGrant(grant) = object else {
+        return Err(Errno::EPROTO);
+    };
+    let rights = attachment_rights(rights, attachment.rights_mask);
+    let mut ceiling = u8::try_from(grant.max_prot).map_err(|_| Errno::EPROTO)?;
+    if !rights.contains(Rights::EXEC) {
+        ceiling &= !(prot::EXEC as u8);
+    }
+    let protection = u8::try_from(protection).map_err(|_| Errno::EPROTO)?;
+    if !rights.contains(Rights::READ.union(Rights::MAP))
+        || protection & !ceiling != 0
+        || !grant.admits(offset, len, false, protection)
+    {
         return Err(Errno::EPROTO);
     }
-    let mut result = Vec::new();
-    result.try_reserve(count).map_err(|_| Errno::ENOMEM)?;
-    let mut index = 0usize;
-    while index < count {
-        let attachment = packet.attach.get(index).ok_or(Errno::EPROTO)?;
-        let (object, rights, _) =
-            crate::syscall::handle_xfer::clone_transferable(server, Handle(attachment.handle))?;
-        let rights = attachment_rights(rights, attachment.rights_mask);
-        if let Object::FileMapGrant(grant) = &object
-            && let Some(file) = request.file.as_ref()
-        {
-            grant.retain_origin(file);
-        }
-        result.push((object, rights));
-        index = index.saturating_add(1);
-    }
-    Ok(result)
+    Ok((grant, ceiling))
 }
 
 fn install_attachments(
@@ -1756,7 +1757,7 @@ fn deliver(
             return Err(error);
         }
     };
-    if let Err(error) = copy_to_user(destination, &bytes) {
+    if let Err(error) = crate::usercopy::copy_to_user_prepared(destination, &bytes) {
         request.fail(Errno::EPROTO);
         return Err(error);
     }
@@ -1892,6 +1893,19 @@ fn wait(caller: &Arc<Process>, request: &Shared<PendingRequest>) -> Result<(i32,
     })
 }
 
+/// Kernel captures never copy back from a cancelled request. Their client can leave immediately
+/// while a delivered buffer remains live until the provider retires its handle.
+fn interrupt_wait(caller: &Arc<Process>, request: &Shared<PendingRequest>) -> Result<bool, Errno> {
+    if request.internal.is_some() {
+        if request.cancel_with(Errno::EINTR) {
+            let _ = send_cancel(caller, request);
+        }
+        return Ok(true);
+    }
+    send_cancel(caller, request)?;
+    Ok(false)
+}
+
 fn wait_for_completion(
     caller: &Arc<Process>,
     request: &Shared<PendingRequest>,
@@ -1915,7 +1929,9 @@ fn wait_for_completion(
             if request.done.load(Ordering::Acquire) {
                 break;
             }
-            send_cancel(caller, request)?;
+            if interrupt_wait(caller, request)? {
+                break;
+            }
             cancellation_sent = true;
             continue;
         }
@@ -1944,7 +1960,9 @@ fn wait_for_completion(
         }
         sched::end_block(token);
         if kicked && !request.done.load(Ordering::Acquire) {
-            send_cancel(caller, request)?;
+            if interrupt_wait(caller, request)? {
+                break;
+            }
             cancellation_sent = true;
         }
     }
@@ -2179,6 +2197,7 @@ fn drain_pager_work(server: &Arc<Process>) -> Result<(), Errno> {
             Opcode::Call,
             scheme,
             RequestBuffers::default(),
+            None,
             None,
         );
         *request.managed.lock() = managed;
@@ -2453,6 +2472,7 @@ fn drain_close_notices(server: &Arc<Process>) -> Result<(), Errno> {
             packet,
             RequestBuffers::default(),
             None,
+            None,
         );
         request
             .client
@@ -2550,8 +2570,7 @@ pub fn user_string(
     }
     let mut buffer = alloc::vec![0u8; length];
     let source = UserSlice::new(address, u64::try_from(length).map_err(|_| Errno::EINVAL)?)?;
-    crate::process::fault_in_user_read(address, length as u64);
-    copy_from_user(&mut buffer, source)?;
+    crate::usercopy::copy_from_user_prepared(&mut buffer, source)?;
     // Reuse the owned bytes as the result string. `String::from_utf8` validates in place and keeps
     // the vector's allocation; `core::str::from_utf8(..).to_owned()` allocated a second buffer and
     // copied the path into it.

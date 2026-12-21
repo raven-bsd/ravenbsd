@@ -17,6 +17,7 @@
 use alloc::vec::Vec;
 use core::mem::{offset_of, size_of};
 
+use raven_abi::errno::Errno;
 use raven_abi::types::Rights;
 
 /// Current packet version.
@@ -364,6 +365,65 @@ pub enum ReplyBoundError {
     ExceedsCapacity,
 }
 
+/// Reply contract for an operation issued by the kernel without a user reply buffer.
+#[derive(Clone, Copy, Debug)]
+pub enum InternalReply {
+    /// Explicit-offset read into a kernel-owned capture.
+    Pread {
+        /// Number of bytes reserved in the capture.
+        capacity: u64,
+    },
+    /// Inline 64-byte stat record.
+    Fstat,
+    /// One grant for a private file mapping.
+    FileMap {
+        /// First byte of the requested file window.
+        offset: u64,
+        /// Size of the requested window.
+        len: u64,
+        /// Requested mapping protections.
+        protection: u32,
+    },
+}
+
+impl InternalReply {
+    /// Wire opcode used by this kernel operation.
+    pub const fn opcode(self) -> Opcode {
+        match self {
+            Self::Pread { .. } => Opcode::Read,
+            Self::Fstat => Opcode::Fstat,
+            Self::FileMap { .. } => Opcode::Call,
+        }
+    }
+
+    /// Validate the provider's result before any copyback or attachment publication.
+    pub fn result(self, packet: &SchemePacket) -> Result<u64, ReplyBoundError> {
+        let invalid = ReplyBoundError::ExceedsCapacity;
+        if packet.opcode != self.opcode().as_u16()
+            || packet.validate(true).is_err()
+            || packet.status > i32::from(Errno::ELAST)
+            || packet.response_len != 0
+            || packet.flags & REPLY_HANDLE != 0
+        {
+            return Err(invalid);
+        }
+        let shape = (packet.buffer_len, packet.data_len, packet.attach_count);
+        if packet.status != 0 {
+            return if shape == (0, 0, 0) {
+                Ok(0)
+            } else {
+                Err(invalid)
+            };
+        }
+        match (self, shape) {
+            (Self::Pread { capacity }, (len, 0, 0)) if len <= capacity => Ok(len),
+            (Self::Fstat, (0, 64, 0)) => Ok(64),
+            (Self::FileMap { .. }, (8, 0, 1)) => Ok(8),
+            _ => Err(invalid),
+        }
+    }
+}
+
 /// The result length a reply reports for `opcode`.
 ///
 /// `Read`, `Write`, `Call` and `FsNode` report their captured `buffer_len`; every other opcode
@@ -401,9 +461,7 @@ pub fn reply_result(
             request_response_len
         }
         Opcode::Fstat => {
-            // An FSTAT without a client response buffer is the kernel's internal stat path: the
-            // 64-byte record travels in the packet's inline data. Clients that provide a capture
-            // keep the historical `data_len <= response_len` bound.
+            // Preserve the public no-buffer form. Internal FSTAT uses its own exact contract.
             if request_response_len == 0 {
                 if u64::from(packet.data_len) > 64 {
                     return Err(ReplyBoundError::ExceedsCapacity);

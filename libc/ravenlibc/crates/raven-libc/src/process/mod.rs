@@ -5,9 +5,8 @@
 //! the wait family, identity, resource limits, `daemon`, `system` and the program-name data.
 //!
 //! Every export is a pointer check plus one call into `raven-libc-proc` through
-//! [`crate::ffi::map_proc`]; the backend is [`crate::ffi::procbackend`]. `fork`, `execve` and
-//! `posix_spawn` report the backend's `ENOSYS` until `procd` exists (H-18, PG-44/45/46); the
-//! wait and identity calls keep the crate's local answers.
+//! [`crate::ffi::map_proc`]; the backend is [`crate::ffi::procbackend`]. Native exec uses
+//! `PROC_EXEC` directly after preparing the descriptor snapshot and held file request.
 
 #[allow(non_snake_case)]
 pub(crate) mod _Fork;
@@ -24,7 +23,8 @@ pub(crate) mod execle;
 pub(crate) mod execlp;
 pub(crate) mod exect;
 pub(crate) mod execv;
-pub(crate) mod execvP;
+#[path = "execvP.rs"]
+pub(crate) mod execv_p;
 pub(crate) mod execve;
 pub(crate) mod execvp;
 pub(crate) mod execvpe;

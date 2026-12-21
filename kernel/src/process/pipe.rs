@@ -23,7 +23,7 @@ use crate::event::evq_core::{HUP, READABLE, WRITABLE};
 use crate::process;
 use crate::sched;
 use crate::sched::wait::WaitQueue;
-use crate::usercopy::{copy_from_user, copy_to_user};
+use crate::usercopy::{copy_from_user_present, copy_to_user_present};
 
 // The ring's wrap arithmetic is bounded by the fixed capacity and cannot overflow.
 #[allow(clippy::arithmetic_side_effects)]
@@ -334,6 +334,7 @@ pub fn read(end: &Arc<PipeEnd>, destination: UserSlice) -> Result<usize, Errno> 
         return Ok(0);
     }
     let limit = usize::try_from(destination.length()).map_err(|_| Errno::EINVAL)?;
+    let mut prepared = 0;
     loop {
         let mut state = end.pipe.state.lock();
         if state.ring.is_empty() {
@@ -353,6 +354,15 @@ pub fn read(end: &Arc<PipeEnd>, destination: UserSlice) -> Result<usize, Errno> 
             continue;
         }
         let want = state.ring.len().min(limit);
+        if want > prepared {
+            drop(state);
+            crate::process::prepare_user_buffer(
+                UserSlice::new(destination.address(), want as u64)?,
+                true,
+            )?;
+            prepared = want;
+            continue;
+        }
         let hold_start = metrics_now();
         let (first, second) = state.ring.read_parts();
         let first_take = want.min(first.len());
@@ -407,6 +417,7 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
     }
     let total = usize::try_from(source.length()).map_err(|_| Errno::EINVAL)?;
     let mut done = 0usize;
+    let mut prepared = 0;
     loop {
         let mut state = end.pipe.state.lock();
         if state.read_ends == 0 {
@@ -447,6 +458,24 @@ pub fn write(end: &Arc<PipeEnd>, source: UserSlice) -> Result<usize, Errno> {
             continue;
         }
         let chunk = total.saturating_sub(done).min(free);
+        let chunk_end = done.checked_add(chunk).ok_or(Errno::EFAULT)?;
+        if chunk_end > prepared {
+            drop(state);
+            let address = source
+                .address()
+                .checked_add(done as u64)
+                .ok_or(Errno::EFAULT)?;
+            let range = UserSlice::new(address, chunk as u64)?;
+            if let Err(error) = crate::process::prepare_user_buffer(range, false) {
+                return if error == Errno::EINTR && done != 0 {
+                    Ok(done)
+                } else {
+                    Err(error)
+                };
+            }
+            prepared = chunk_end;
+            continue;
+        }
         let hold_start = metrics_now();
         let (first, second) = state.ring.write_parts();
         let first_take = chunk.min(first.len());
@@ -492,12 +521,12 @@ fn copy_out(address: u64, bytes: &[u8]) -> Result<(), Errno> {
         return Ok(());
     }
     let length = u64::try_from(bytes.len()).map_err(|_| Errno::EINVAL)?;
-    copy_to_user(UserSlice::new(address, length)?, bytes)
+    copy_to_user_present(UserSlice::new(address, length)?, bytes)
 }
 
 fn copy_in(destination: &mut [u8], address: u64) -> Result<(), Errno> {
     let length = u64::try_from(destination.len()).map_err(|_| Errno::EINVAL)?;
-    copy_from_user(destination, UserSlice::new(address, length)?)
+    copy_from_user_present(destination, UserSlice::new(address, length)?)
 }
 
 /// Queue `SIGPIPE` on the calling process. The kernel keeps dispositions in userspace, so the

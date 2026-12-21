@@ -927,6 +927,7 @@ fn fd_table_stress_keeps_refcounts_consistent() {
 fn platform_pipe_and_pipe2_return_usable_descriptors() {
     use crate::fd::table::FD_CLOEXEC;
 
+    let _guard = crate::FAKE_KERNEL.lock().unwrap_or_else(|e| e.into_inner());
     raven_libc_sys::fake::reset();
     let platform = Platform::new(RealSys);
     let (read, write) = platform.pipe().expect("pipe");

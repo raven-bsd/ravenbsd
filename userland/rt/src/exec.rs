@@ -3,9 +3,9 @@
 
 //! `execve(2)` and the raw `PROC_EXEC` request.
 //!
-//! The runtime reads the image through the shared `raven-spawn` image reader, packs the
-//! arguments and environment into one request, and lets the kernel parse/validate the ELF and
-//! build the replacement address space. On success the kernel never returns to this code.
+//! `execve` resolves the path against the working directory and submits the native handle
+//! returned by `raven_spawn::open_exec_file`. The kernel loads the ELF from that description.
+//! `exec_image` retains the legacy caller-owned byte buffer. Success replaces the caller.
 
 #![allow(unsafe_code)] // the raw syscall and the user-pointer request
 
@@ -55,7 +55,7 @@ struct FileExecRequest {
 #[cfg(all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd")))]
 const _: () = assert!(core::mem::size_of::<FileExecRequest>() == 104);
 
-/// One `PROC_EXEC` request. The kernel validates every pointer and length.
+/// The legacy `exec_image` base request, without any optional extensions.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ExecRequest {
@@ -79,16 +79,17 @@ pub struct ExecRequest {
     pub close_list: u64,
     /// Handles to close before the new image starts.
     pub close_count: u64,
-    /// Reserved; must be zero.
+    /// Zero for this caller-image form without a working directory.
     pub flags: u64,
 }
 
 const _: () = assert!(core::mem::size_of::<ExecRequest>() == 88);
 
-/// Execute `path` with `argv`/`envp`; the image is read through the `file:` scheme.
+/// Execute a held ELF. The libc pathname wrapper separately supports a shebang retry.
 ///
 /// # Errors
-/// [`Errno`] from the file reader or [`PROC_EXEC`]; on success this does not return.
+/// [`Errno`] from opening the file, packing the request or [`PROC_EXEC`].
+/// A failed attempt closes the temporary handle. On success the kernel retires it.
 #[cfg(all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd")))]
 pub fn execve(path: &[u8], argv: &[&[u8]], envp: &[&[u8]], close: &[Handle]) -> Result<(), Errno> {
     let path_text = core::str::from_utf8(path).map_err(|_| Errno::EINVAL)?;

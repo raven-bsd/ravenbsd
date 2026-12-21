@@ -14,6 +14,7 @@
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use raven_kmem::Shared;
 use raven_pager::index::SparseIndex;
 
@@ -148,6 +149,29 @@ pub struct FileMapGrant {
     origin: Mutex<Option<Shared<crate::ipc::SchemeFile>>>,
 }
 
+static AUDIT_LIVE_GRANTS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn audit_live_grants() -> usize {
+    AUDIT_LIVE_GRANTS.load(Ordering::Acquire)
+}
+
+pub(crate) fn audit_live_backings() -> usize {
+    let mut providers = Vec::new();
+    for process in process::processes() {
+        process.handles.lock().for_each_live(|_, object, _, _| {
+            if let Object::ProviderCtl(ctl) = object {
+                providers.push(Arc::clone(ctl));
+            }
+        });
+    }
+    providers.sort_unstable_by_key(|provider| provider.id());
+    providers.dedup_by_key(|provider| provider.id());
+    providers
+        .iter()
+        .map(|provider| live_backings(provider))
+        .sum()
+}
+
 impl FileMapGrant {
     /// Keep the first namespace origin when a provider grant is relayed to its client.
     ///
@@ -180,6 +204,9 @@ impl FileMapGrant {
 
 impl Drop for FileMapGrant {
     fn drop(&mut self) {
+        if process::exec::resources::enabled() {
+            AUDIT_LIVE_GRANTS.fetch_sub(1, Ordering::Release);
+        }
         if self.access != GrantAccess::Read {
             self.backing
                 .files
@@ -655,6 +682,9 @@ fn grant(
         return Err(CtlError::TextBusy);
     }
     backing.object.add_client_ref();
+    if process::exec::resources::enabled() {
+        AUDIT_LIVE_GRANTS.fetch_add(1, Ordering::Release);
+    }
     let grant = Shared::try_new(FileMapGrant {
         backing,
         offset,

@@ -6,22 +6,44 @@ arch = "x86_64"
 profile = "fsd-ufs-rw-test"
 timeout_secs = 240
 pre = ["sh tests/fixtures/k55-ufs/build.sh same-pid"]
-boot_cmdline = "console=ttyS0 test-exit=1 trace-file-leaves"
+boot_cmdline = "console=ttyS0 test-exit=1 e06-audit e06-stack e06-resources"
 qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^same-pid: stage read_bytes=[1-9][0-9]+ '
+regex = '^same-pid: stage read_bytes=[1-9][0-9]+ .* phase=first '
 [[expect]]
-regex = '^same-pid: file read_bytes=[0-9]+ .* major=[1-9][0-9]* '
+regex = '^same-pid: stage read_bytes=[1-9][0-9]+ .* phase=overlap '
 [[expect]]
-regex = '^same-pid: file read_bytes=[0-9]+ .* major=0 '
+regex = '^same-pid: stage read_bytes=[1-9][0-9]+ .* phase=reopen '
 [[expect]]
-regex = '^same-pid: file read_bytes=[0-9]+ .* major=0 '
+regex = '^same-pid: stage read_bytes=[1-9][0-9]+ .* phase=refault '
+[[expect]]
+regex = '^e06-load: pid=[0-9]+ mode=file image_bytes=[1-9][0-9]+ staged=0 metadata=[1-9][0-9]+ file_tail_bytes=[0-9]+ eager_rx=[0-9]+$'
+[[expect]]
+regex = '^e06-stack: pid=[0-9]+ tid=[0-9]+ result=0 capacity=[1-9][0-9]+ high_water=[1-9][0-9]+ margin=[1-9][0-9]+$'
+[[expect]]
+regex = '^same-pid: file read_bytes=[0-9]+ .* major=[1-9][0-9]* .* phase=first '
+[[expect]]
+regex = '^same-pid: file read_bytes=[0-9]+ .* major=0 .* phase=overlap '
+[[expect]]
+regex = '^same-pid: overlap roots first=[0-9]+ second=[0-9]+$'
+[[expect]]
+regex = '^e06-rx: pid=[0-9]+ object=[0-9]+ seq=[0-9]+ page=[0-9]+ frame=[0-9]+$'
+[[expect]]
+regex = '^e06-resident: pid=[0-9]+ rx=[1-9][0-9]* private_cow=[1-9][0-9]*$'
+[[expect]]
+regex = '^e06-rx: pid=[0-9]+ object=[0-9]+ seq=[0-9]+ page=[0-9]+ frame=[0-9]+$'
+[[expect]]
+regex = '^e06-resident: pid=[0-9]+ rx=[1-9][0-9]* private_cow=[1-9][0-9]*$'
+[[expect]]
+regex = '^same-pid: file read_bytes=[0-9]+ .* major=0 .* phase=reopen '
+[[expect]]
+regex = '^same-pid: file read_bytes=[0-9]+ .* major=[1-9][0-9]* .* phase=refault '
 [[expect]]
 regex = '^same-pid: file paging, COW and text lifetime ok$'
 [[expect]]
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|exec-vm: failed|user fault'
+regex = '(?i)panic|EXCEPTION|exec-vm: failed|user fault|e06-stack: .* margin=0$'

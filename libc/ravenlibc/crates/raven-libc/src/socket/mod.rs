@@ -13,7 +13,6 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use raven_libc_abi::errno::{EFAULT, Errno};
-use raven_libc_abi::structs::Msghdr;
 use raven_libc_net::NetEnv;
 use raven_libc_net::backend_platform::PlatformBackend;
 use raven_libc_net::fdglue::FdGlue;

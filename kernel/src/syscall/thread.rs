@@ -22,7 +22,9 @@ use crate::process::{self, Process, ProcessState, handle::Object};
 use crate::sched;
 use crate::sched::thread::ThreadState;
 use crate::syscall::SyscallFrame;
-use crate::usercopy::{copy_from_user, copy_to_user};
+use crate::usercopy::{
+    copy_from_user, copy_from_user_prepared, copy_to_user, copy_to_user_prepared,
+};
 
 /// `thread_create(proc, entry, stack_top, arg, flags) -> Thread handle`.
 ///
@@ -545,7 +547,7 @@ pub fn sigaction(frame: &SyscallFrame) -> Result<usize, Errno> {
                 size_of::<UserSigAction>(),
             )
         };
-        copy_from_user(bytes, source)?;
+        copy_from_user_prepared(bytes, source)?;
         let handler = value.handler;
         let flags = value.flags;
         if handler != process::SIG_DFL
@@ -610,7 +612,7 @@ pub fn sigaction(frame: &SyscallFrame) -> Result<usize, Errno> {
                 size_of::<UserSigAction>(),
             )
         };
-        copy_to_user(destination, bytes)?;
+        copy_to_user_prepared(destination, bytes)?;
     }
     Ok(0)
 }
@@ -634,7 +636,7 @@ pub fn sigprocmask(frame: &SyscallFrame) -> Result<usize, Errno> {
             // the copy fills it before it is read.
             core::slice::from_raw_parts_mut(&mut requested as *mut u64 as *mut u8, 8)
         };
-        copy_from_user(bytes, source)?;
+        copy_from_user_prepared(bytes, source)?;
     }
     if frame.rdx != 0 {
         let destination = UserSlice::new(frame.rdx, 8)?;
@@ -643,7 +645,7 @@ pub fn sigprocmask(frame: &SyscallFrame) -> Result<usize, Errno> {
             // read for the copy.
             core::slice::from_raw_parts(&current as *const u64 as *const u8, 8)
         };
-        copy_to_user(destination, bytes)?;
+        copy_to_user_prepared(destination, bytes)?;
     }
     if frame.rsi != 0 {
         let unblockable =
@@ -700,7 +702,7 @@ pub fn sigaltstack(frame: &SyscallFrame) -> Result<usize, Errno> {
                 size_of::<UserStack>(),
             )
         };
-        copy_to_user(destination, bytes)?;
+        copy_to_user_prepared(destination, bytes)?;
     }
     let ss = frame.rdi as *const UserStack;
     if !ss.is_null() {
@@ -718,7 +720,7 @@ pub fn sigaltstack(frame: &SyscallFrame) -> Result<usize, Errno> {
                 size_of::<UserStack>(),
             )
         };
-        copy_from_user(bytes, source)?;
+        copy_from_user_prepared(bytes, source)?;
         let flags = input.ss_flags as u32;
         if flags & !process::SS_DISABLE != 0 {
             return Err(Errno::EINVAL);

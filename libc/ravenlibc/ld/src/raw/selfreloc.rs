@@ -93,7 +93,7 @@ fn relocate_word(base: usize, offset: u64) -> Result<(), ()> {
 }
 
 fn apply_rela(base: usize, address: usize, size: usize, entry_size: usize) -> Result<(), ()> {
-    if entry_size < 24 || size % entry_size != 0 {
+    if entry_size < 24 || !size.is_multiple_of(entry_size) {
         return Err(());
     }
     let mut offset = 0usize;
@@ -121,7 +121,7 @@ fn apply_rela(base: usize, address: usize, size: usize, entry_size: usize) -> Re
 }
 
 fn apply_relr(base: usize, address: usize, size: usize) -> Result<(), ()> {
-    if size % 8 != 0 {
+    if !size.is_multiple_of(8) {
         return Err(());
     }
     let mut offset = 0usize;
@@ -147,14 +147,22 @@ fn apply_relr(base: usize, address: usize, size: usize) -> Result<(), ()> {
     Ok(())
 }
 
+/// The loader image cannot be relocated during bootstrap.
+#[derive(Debug)]
+pub struct InvalidLoaderImage;
+
 /// Apply the loader's own relative relocations.
 ///
 /// # Errors
 ///
-/// `Err(())` when the header is not where the link puts it, when a non-relative relocation
+/// `InvalidLoaderImage` when the header is not where the link puts it, when a non-relative relocation
 /// appears in the loader (the link is `-Bsymbolic` and must not need one), or when a table is
 /// malformed.
-pub fn relocate_self(base: usize) -> Result<(), ()> {
+pub fn relocate_self(base: usize) -> Result<(), InvalidLoaderImage> {
+    apply_tables(base).map_err(|()| InvalidLoaderImage)
+}
+
+fn apply_tables(base: usize) -> Result<(), ()> {
     let ehdr = parse_ehdr(base).ok_or(())?;
     let dynamic = dynamic(base, &ehdr).ok_or(())?;
     let mut rela = 0u64;

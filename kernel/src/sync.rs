@@ -452,6 +452,21 @@ pub fn donation_end_call(client: ThreadId, server: ThreadId) {
     }
 }
 
+/// Count active donations to a receiving IPC thread for the lifecycle fixture.
+pub(crate) fn donation_call_count(server: ThreadId) -> usize {
+    TURNSTILES
+        .lock()
+        .as_ref()
+        .map_or(0, |kernel| kernel.graph.incoming_call_count(server))
+}
+
+pub(crate) fn donation_calls() -> usize {
+    TURNSTILES
+        .lock()
+        .as_ref()
+        .map_or(0, |kernel| kernel.graph.call_count())
+}
+
 /// Wake `thread`, retrying while the scheduler still sees it `Ready`.
 ///
 /// `sched::wake` returns `false` for a `Ready` thread without setting the pending-wake flag: if

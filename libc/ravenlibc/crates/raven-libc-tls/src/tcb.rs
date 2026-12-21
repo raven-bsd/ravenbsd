@@ -343,8 +343,8 @@ pub const fn errno_offset_from_tp() -> isize {
     }
     #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
     {
-        core::mem::offset_of!(Pthread, errno_val) as isize
-            - core::mem::size_of::<Pthread>() as isize
+        (core::mem::offset_of!(Pthread, errno_val) as isize)
+            .wrapping_sub(core::mem::size_of::<Pthread>() as isize)
     }
 }
 
@@ -379,7 +379,10 @@ const _: () = {
     assert!(core::mem::offset_of!(Pthread, sysinfo) == 24);
     assert!(core::mem::offset_of!(Pthread, dtv) == 504);
     assert!(core::mem::offset_of!(Pthread, canary) == 496);
-    assert!(core::mem::offset_of!(Pthread, dtv) + core::mem::size_of::<usize>() == 512);
+    assert!(matches!(
+        core::mem::offset_of!(Pthread, dtv).checked_add(core::mem::size_of::<usize>()),
+        Some(512)
+    ));
     assert!(core::mem::align_of::<Pthread>() == 16);
     assert!(core::mem::size_of::<Pthread>() == 512);
 };
