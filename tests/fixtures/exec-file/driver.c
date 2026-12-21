@@ -7,6 +7,7 @@
  * dynamic PIE through the production libc execve/fexecve wrappers.
  */
 
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -16,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -241,6 +243,17 @@ static int script_mode(int argc, char **argv)
 static int pathname_mode(int argc, char **argv)
 {
     char line[320];
+    sigset_t mask;
+    stack_t alternate;
+    if (sigprocmask(SIG_SETMASK, NULL, &mask) != 0 || sigismember(&mask, SIGUSR2) != 1 ||
+        sigaltstack(NULL, &alternate) != 0 || !(alternate.ss_flags & SS_DISABLE) ||
+        getauxval(AT_PAGESZ) != 4096 || getauxval(AT_UID) != getuid() ||
+        getauxval(AT_EUID) != geteuid() || getauxval(AT_GID) != getgid() ||
+        getauxval(AT_EGID) != getegid()) {
+        emit_errno("mask, alternate stack or auxv", errno);
+        return 1;
+    }
+    emit_line("mask, alternate stack and auxv ok");
     struct sigaction previous;
     int sig_default = 0;
     if (sigaction(SIGUSR1, NULL, &previous) == 0) {
@@ -690,6 +703,14 @@ static int pathname_child(void)
         if (!sibling_alive) {
             emit_errno("success sibling start", ETIMEDOUT);
             _exit(120);
+        }
+        static unsigned char alternate_bytes[SIGSTKSZ] __attribute__((aligned(16)));
+        stack_t alternate = { .ss_sp = alternate_bytes, .ss_size = sizeof(alternate_bytes) };
+        sigset_t mask;
+        if (sigemptyset(&mask) || sigaddset(&mask, SIGUSR2) ||
+            sigprocmask(SIG_BLOCK, &mask, NULL) || sigaltstack(&alternate, NULL)) {
+            emit_errno("prepare mask and alternate stack", errno);
+            _exit(121);
         }
         (void)execve(SELF, argv, envp);
         emit_errno("pathname exec", errno);

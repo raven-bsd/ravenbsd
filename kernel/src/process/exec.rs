@@ -48,36 +48,23 @@ const ET_DYN: u16 = 3;
 /// Largest `PT_INTERP` image read from the initfs for one exec.
 const MAX_INTERP_IMAGE: usize = 2 * 1024 * 1024;
 
-/// The user context a successful exec installs on syscall return.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExecContext {
-    /// New user entry point.
-    pub entry: u64,
-    /// New user stack pointer (the C8 block).
-    pub stack: u64,
-}
+mod transition;
+pub use transition::ExecContext;
+pub(crate) use transition::{ExitDecision, Transition};
 
-struct ExecCommit<'a>(&'a Process);
-
-impl Drop for ExecCommit<'_> {
-    fn drop(&mut self) {
-        self.0.exec_committing.store(false, Ordering::Release);
-    }
-}
-
-fn begin_commit<'a>(
-    process: &'a Process,
+fn begin_commit(
+    process: &Process,
     current: &Arc<Thread>,
     expected_ids: &super::ProcessIds,
     files: [Option<&FileAuthority>; 2],
     has_aliases: bool,
     close: &[Handle],
-) -> Result<(ExecCommit<'a>, Vec<Arc<Thread>>), Errno> {
+) -> Result<Vec<Arc<Thread>>, Errno> {
     let state = process.state.lock();
     if *state != ProcessState::Running || process.address_space.lock().is_none() {
         return Err(Errno::ESRCH);
     }
-    if process.exec_committing.load(Ordering::Acquire) {
+    if process.pending_exec.lock().busy() {
         return Err(Errno::EBUSY);
     }
     if files[0].is_some() {
@@ -117,8 +104,8 @@ fn begin_commit<'a>(
     }
     // THREAD_CREATE holds the state guard, and SETCRED_EX the ids guard, when
     // checking the gate. Publish it while both guards exclude admission.
-    process.exec_committing.store(true, Ordering::Release);
-    Ok((ExecCommit(process), siblings))
+    *process.pending_exec.lock() = Transition::Retiring(current.id);
+    Ok(siblings)
 }
 
 /// Replace `caller`'s image from the still-live user range.
@@ -143,7 +130,7 @@ pub fn replace_image_from_user(
     envp: &[Vec<u8>],
     close: &[Handle],
     cwd: &[u8],
-) -> Result<(), Errno> {
+) -> Result<ExecContext, Errno> {
     if header.is_empty() || image_len == 0 || image_len > MAX_EXEC_IMAGE as u64 {
         return Err(Errno::EFBIG);
     }
@@ -257,8 +244,8 @@ pub fn replace_image_from_user(
 ///
 /// A provider text grant is acquired before metadata is read so writers are excluded while the
 /// image identity and plan are validated. The main load is mapped as managed private file
-/// ranges through the E03 planner; no image bytes are copied into kernel heap or an anonymous
-/// text mapping. Every fallible preparation step precedes the destructive commit.
+/// ranges through the E03 planner. Bounded metadata and private partial pages
+/// are copied. Complete text pages stay in the managed file backing.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn replace_image_from_file(
     caller: &Arc<Process>,
@@ -269,7 +256,7 @@ pub(crate) fn replace_image_from_file(
     envp: &[Vec<u8>],
     close: &[Handle],
     cwd: &[u8],
-) -> Result<(), Errno> {
+) -> Result<ExecContext, Errno> {
     if *caller.state.lock() != ProcessState::Running {
         return Err(Errno::ESRCH);
     }
@@ -686,7 +673,11 @@ fn commit_prepared_image(
     close: &[Handle],
     ids: &super::ProcessIds,
     files: [Option<&FileAuthority>; 2],
-) -> Result<(), Errno> {
+) -> Result<ExecContext, Errno> {
+    let context = ExecContext {
+        entry: initial_entry,
+        stack,
+    };
     let new_root = new_space.root();
     let aliases = new_space.alias_snapshot()?;
     let command = super::command_from_argv(argv, path);
@@ -696,28 +687,48 @@ fn commit_prepared_image(
         Arc::new(crate::module::exec_metadata::ExecMetadata::new(path, &argv))
     };
 
+    let control = super::cmdline_has("e06-transition")
+        .then(|| transition_control(caller))
+        .flatten();
+    if let Some(page) = &control
+        && argv.first().is_some_and(|s| s == b"exit-first")
+    {
+        transition_barrier(caller, page);
+    }
     // FreeBSD post_execve upgrades to SINGLE_EXIT only after successful
     // preparation. No recoverable failure below this point may retire siblings.
-    let (_commit, siblings) = begin_commit(caller, thread, ids, files, !aliases.is_empty(), close)?;
+    let siblings = begin_commit(caller, thread, ids, files, !aliases.is_empty(), close)?;
+    if let Some(page) = &control
+        && argv.first().is_some_and(|s| s == b"exec-first")
+    {
+        transition_barrier(caller, page);
+    }
     crate::sched::quiesce_exec(caller, &siblings);
+    // The scheduler cannot unlink filtered siblings under a CPU slot lock.
+    // Admission is still closed, so there is exactly one live thread.
+    caller
+        .threads_live
+        .lock()
+        .retain(|weak| weak.as_ptr() == Arc::as_ptr(thread));
     drop(siblings);
-    if caller.exiting.load(Ordering::Acquire) {
-        return Err(Errno::ESRCH);
+    if matches!(*caller.pending_exec.lock(), Transition::Exit(..)) {
+        // Unwind every temporary owner before exiting on the syscall frame.
+        return Ok(context);
     }
     #[cfg(feature = "boot-modules")]
     crate::module::process_hooks::retire(caller);
+    // Robust futex list heads and clear_tid addresses refer to the outgoing
+    // vmspace. Complete owner-death processing before the root switch.
+    super::robust::walk_process(caller);
+    thread.clear_tid.store(0, Ordering::Release);
     let lifecycle = crate::memory::uspace::backing_lifecycle();
     let state = caller.state.lock();
-    // A concurrent process exit can still win; there is then no original
-    // user image to resume. Keep a dead process's slot empty.
-    if *state == ProcessState::Exited {
-        return Err(Errno::ESRCH);
-    }
+    debug_assert!(*state == ProcessState::Running);
     let old = {
         let mut slot = caller.address_space.lock();
-        let old = slot.take().ok_or(Errno::ESRCH)?;
+        // Only this owner can replace or detach the live space.
+        let old = slot.replace(new_space);
         crate::memory::uspace::replace_exec_aliases(caller.id, aliases);
-        *slot = Some(new_space);
         old
     };
 
@@ -728,8 +739,8 @@ fn commit_prepared_image(
     unsafe {
         crate::memory::uspace::activate_user_root(new_root.0, asid);
     }
-    // SAFETY: this is the current thread, pinned to CPU 0 by the scheduler, and no other thread
-    // can observe its `cr3` until the next scheduling point. The store keeps the cached root in
+    // SAFETY: this is the current thread and there is no scheduling point between the root
+    // switch and updating its cached root. The store keeps the cached root in
     // step with the active CR3/TTBR0.
     unsafe {
         let raw = Arc::as_ptr(thread).cast_mut();
@@ -759,6 +770,9 @@ fn commit_prepared_image(
         }
     }
     thread.signal_entry.store(0, Ordering::Release);
+    thread.set_tls_base(0);
+    #[cfg(target_arch = "x86_64")]
+    crate::sched::context::install_tls_base(0);
     thread.signal_ctx_offset.store(0, Ordering::Release);
     thread.signal_ctx_abs.store(0, Ordering::Release);
     thread.signal_flags.store(0, Ordering::Release);
@@ -781,11 +795,68 @@ fn commit_prepared_image(
     // The new image owns a fresh heap: the break restarts at the first page after the main
     // image, discarding the old image's heap (NetBSD `exec` rebuilds `vm_daddr`/`vm_dsize`).
     caller.reset_program_break(image_end);
-    caller.pending_exec.lock().replace(ExecContext {
-        entry: initial_entry,
-        stack,
-    });
-    Ok(())
+    caller.pending_exec.lock().ready();
+    if let Some(page) = &control
+        && argv.first().is_some_and(|s| s == b"return-frame")
+    {
+        transition_barrier(caller, page);
+    }
+    Ok(context)
+}
+
+/// The S17 fixture's shared anonymous control object outlives the old root.
+/// Require a writable handle and exclude revocable pager frames.
+#[inline(never)]
+fn transition_control(process: &Process) -> Option<Arc<MemObject>> {
+    let (id, 0) = process
+        .address_space
+        .lock()
+        .as_ref()?
+        .shared_futex_key(0x6600_0000)
+        .ok()??
+    else {
+        return None;
+    };
+    let handles = process.handles.lock();
+    handles
+        .live_from(0)
+        .find_map(|(handle, object, _, _)| match object {
+            Object::Memory(page) if page.id() == id && !page.is_paged() => {
+                handles
+                    .get(handle, Rights::READ.union(Rights::WRITE))
+                    .ok()?;
+                Some(Arc::clone(page))
+            }
+            _ => None,
+        })
+}
+
+/// Never hold an admission lock while waiting for the controller. Sleep so
+/// the controller can run even if scheduled below the subject's priority.
+#[inline(never)]
+fn transition_barrier(process: &Process, page: &MemObject) {
+    use crate::memory::frame;
+    use core::sync::atomic::AtomicU32;
+    let Some(address) = page.frame_at(0) else {
+        crate::kprintln!("e06: barrier failed");
+        return;
+    };
+    let words = frame::phys_to_virt(frame::PhysAddr(address)).cast::<AtomicU32>();
+    // SAFETY: the live non-paged object owns this aligned RAM frame throughout
+    // the rendezvous. The fixture uses aligned atomic words at offsets 0, 4.
+    let (ready, release) = unsafe { (&*words, &*words.add(1)) };
+    ready.store(1, Ordering::Release);
+    let end = crate::time::now_ns().saturating_add(5_000_000_000);
+    while crate::time::now_ns() < end {
+        if process.exiting.load(Ordering::Acquire)
+            || matches!(*process.pending_exec.lock(), Transition::Exit(..))
+            || release.load(Ordering::Acquire) != 0
+        {
+            return;
+        }
+        crate::sched::sleep_until(crate::time::now_ns().saturating_add(1_000_000));
+    }
+    crate::kprintln!("e06: barrier failed");
 }
 
 fn close_cloexec_pipes(process: &Arc<Process>) {
@@ -819,9 +890,24 @@ fn elf_type(image: &[u8]) -> Option<u16> {
         .map(u16::from_le_bytes)
 }
 
-/// Take the pending exec context for the current process, if any.
-pub fn take_pending() -> Option<ExecContext> {
-    super::current()?.pending_exec.lock().take()
+/// Keep admission closed until the owning syscall has installed the entire
+/// register frame. No thread reference or lock may survive onto a dead stack.
+pub fn finish(context: ExecContext, install: impl FnOnce(ExecContext)) {
+    let Some(thread) = crate::sched::current_thread() else {
+        crate::arch::halt();
+    };
+    let result = thread
+        .process
+        .pending_exec
+        .lock()
+        .finish(thread.id, context, install);
+    drop(thread);
+    match result {
+        Ok(true) => (),
+        // Never resume the old frame after its address space was retired.
+        Ok(false) => super::exit_process((super::status::SIGKILL as i32).saturating_neg()),
+        Err(code) => super::exit_process(code),
+    }
 }
 
 /// Drop only the pending signals whose old disposition was caught.

@@ -83,7 +83,7 @@ link_static() {
         "$sysroot/usr/lib/crtend.o" "$sysroot/usr/lib/crtn.o" -o "$2"
 }
 
-compile "$root/tests/fixtures/exec-file/driver.c" "$out/obj/exec-file-driver.o"
+compile "$root/tests/fixtures/exec-file/${E06_DRIVER:-driver}.c" "$out/obj/exec-file-driver.o"
 link_static "$out/obj/exec-file-driver.o" "$out/libc-test"
 
 compile_pie() {

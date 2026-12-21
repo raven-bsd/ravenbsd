@@ -732,21 +732,13 @@ pub fn current_process() -> Option<Arc<Process>> {
     })
 }
 
-/// True when the calling thread belongs to a terminal process.
-///
-/// The syscall-return boundary uses this to exit the thread after a blocking syscall of a
-/// terminal process has unwound; no owning reference escapes.
-pub fn current_process_exiting() -> bool {
-    with_current_thread(|thread| thread.process.exiting.load(Ordering::Acquire)).unwrap_or(false)
-}
-
 /// True when a thread must leave the scheduler for good: its process is terminal, or an exec
 /// in the same process retired it.
 fn thread_retiring(thread: &Thread) -> bool {
     thread.process.exiting.load(Ordering::Acquire) || thread.exec_retire.load(Ordering::Acquire)
 }
 
-/// True when the calling thread was retired by an exec in its process.
+/// True for a terminal process or a sibling retired by exec.
 ///
 /// The exec caller never carries the marker; every sibling does, and the syscall-return
 /// boundary exits it after its handler frames have unwound.
@@ -935,7 +927,11 @@ fn parked_in_kernel(thread: &Thread) -> bool {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        thread.user && thread.block_token.load(Ordering::SeqCst) != 0
+        // A voluntary yield inside an SVC can still own the old image,
+        // even after a nested IPC wait has consumed its block token.
+        thread.user
+            && (thread.svc_enter_ns.load(Ordering::Acquire) != 0
+                || thread.block_token.load(Ordering::SeqCst) != 0)
     }
 }
 

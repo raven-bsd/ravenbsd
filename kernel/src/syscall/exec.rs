@@ -116,7 +116,7 @@ impl Request {
 }
 
 /// `proc_exec(request)`.
-pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
+pub fn exec(frame: &SyscallFrame) -> Result<exec::ExecContext, Errno> {
     let caller = crate::process::current().ok_or(Errno::ESRCH)?;
     let request = Request::parse(frame.rdi)?;
     if request.flags & !(EXEC_FLAG_CWD | EXEC_FLAG_FILE | EXEC_FLAG_SCRIPT) != 0
@@ -190,7 +190,7 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
         } else {
             None
         };
-        exec::replace_image_from_file(&caller, file, script, &path, &argv, &envp, &close, &cwd)?;
+        exec::replace_image_from_file(&caller, file, script, &path, &argv, &envp, &close, &cwd)
     } else {
         let header = header.ok_or(Errno::ENOEXEC)?;
         exec::replace_image_from_user(
@@ -203,9 +203,8 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
             &envp,
             &close,
             &cwd,
-        )?;
+        )
     }
-    Ok(0)
 }
 
 fn exec_file(caller: &crate::process::Process, word: u64) -> Result<exec::ExecFile, Errno> {

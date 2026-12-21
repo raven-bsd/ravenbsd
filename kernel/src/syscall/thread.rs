@@ -95,7 +95,7 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
     if *state == ProcessState::Exited {
         return Err(Errno::ESRCH);
     }
-    if target.exec_committing.load(Ordering::Acquire) {
+    if target.pending_exec.lock().busy() {
         return Err(Errno::EBUSY);
     }
     // `exec_cred` holds this same state lock across its threadless check and image seal, so the
@@ -350,7 +350,13 @@ pub fn set_tls(frame: &SyscallFrame) -> Result<usize, Errno> {
     if tp != 0 && !is_user_address(tp) {
         return Err(Errno::EFAULT);
     }
-    thread.set_tls_base(tp);
+    {
+        let transition = thread.process.pending_exec.lock();
+        if transition.busy() {
+            return Err(Errno::EBUSY);
+        }
+        thread.set_tls_base(tp);
+    }
     // The caller reads `%fs:` as soon as the syscall returns; install the base now instead of
     // waiting for the next context switch. A different target thread gets it on switch-in.
     #[cfg(target_arch = "x86_64")]

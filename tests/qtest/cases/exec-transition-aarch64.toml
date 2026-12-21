@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "exec-transition-aarch64"
+arch = "aarch64"
+profile = "libc-test"
+timeout_secs = 120
+pre = ["env E06_DRIVER=transition sh tests/fixtures/exec-file/build.sh"]
+boot_cmdline = "console=ttyAMA0 test-exit=1 e06-transition"
+qemu_extra = ["-cpu", "max", "-smp", "2"]
+expect_exit = "success"
+[[expect]]
+regex = '\bsmp(?:: | +)2 cpus online$'
+[[expect]]
+regex = '^e06: transition=0 error=0$'
+[[expect]]
+regex = '^e06: transition=1 error=0$'
+[[expect]]
+regex = '^e06: transition=2 error=0$'
+[[expect]]
+regex = '^e06: transition=3 error=0$'
+[[expect]]
+regex = '^e06: transition=4 error=0$'
+[[expect]]
+regex = '^e06: transition=5 error=0$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|user fault|barrier failed'

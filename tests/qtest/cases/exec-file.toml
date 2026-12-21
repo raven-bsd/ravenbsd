@@ -40,6 +40,9 @@ regex = '^exec-file: sibling preserved ok$'
 regex = '^exec-file: pressure failure ok handles=[0-9]+$'
 
 [[expect]]
+regex = '^exec-file: mask, alternate stack and auxv ok$'
+
+[[expect]]
 regex = '^exec-file: pathname ok pid-match=1 token=1 argc=4 signal=default$'
 
 [[expect]]

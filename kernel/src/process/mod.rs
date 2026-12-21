@@ -1797,10 +1797,8 @@ pub struct Process {
     /// (`PROC_FORK` + `THREAD_CREATE`), so the per-thread part is carried here and consumed by
     /// that thread's creation. New threads in a process that was not forked do not see it.
     pub fork_signal: Mutex<Option<ForkSignalState>>,
-    /// A successful exec's new user context, applied on syscall return.
-    pub pending_exec: Mutex<Option<exec::ExecContext>>,
-    /// Blocks other exec commits and thread admission while siblings retire.
-    pub(crate) exec_committing: AtomicBool,
+    /// Single retirement owner and deferred exit. Registers stay on the owner's syscall stack.
+    pub(crate) pending_exec: Mutex<exec::Transition>,
     /// True once an exec has replaced this process image; a child then refuses `setpgid`.
     pub exec_done: AtomicBool,
     /// Execution authority sealed by a successful `PROC_EXEC_CRED` credential transition.
@@ -2211,8 +2209,7 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         pending_signals: Mutex::new(VecDeque::new()),
         sigacts: Mutex::new(SigActs::new()),
         fork_signal: Mutex::new(None),
-        pending_exec: Mutex::new(None),
-        exec_committing: AtomicBool::new(false),
+        pending_exec: Mutex::new(exec::Transition::Idle),
         exec_done: AtomicBool::new(false),
         exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
@@ -2320,8 +2317,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         pending_signals: Mutex::new(VecDeque::new()),
         sigacts: Mutex::new(SigActs::new()),
         fork_signal: Mutex::new(None),
-        pending_exec: Mutex::new(None),
-        exec_committing: AtomicBool::new(false),
+        pending_exec: Mutex::new(exec::Transition::Idle),
         exec_done: AtomicBool::new(false),
         exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
@@ -2407,8 +2403,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         pending_signals: Mutex::new(VecDeque::new()),
         sigacts: Mutex::new((*source.sigacts.lock()).clone()),
         fork_signal: Mutex::new(None),
-        pending_exec: Mutex::new(None),
-        exec_committing: AtomicBool::new(false),
+        pending_exec: Mutex::new(exec::Transition::Idle),
         exec_done: AtomicBool::new(false),
         exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
@@ -3550,8 +3545,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         pending_signals: Mutex::new(VecDeque::new()),
         sigacts: Mutex::new(SigActs::new()),
         fork_signal: Mutex::new(None),
-        pending_exec: Mutex::new(None),
-        exec_committing: AtomicBool::new(false),
+        pending_exec: Mutex::new(exec::Transition::Idle),
         exec_done: AtomicBool::new(false),
         exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
@@ -5178,10 +5172,11 @@ fn irq_held_elsewhere(owner: &Arc<Process>, irq: &Arc<crate::driver::irq::Irq>) 
 ///
 /// Returns false when the process was already terminal (no resurrection, no second teardown).
 fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool {
-    // A process can die without the EXIT syscall (SIGKILL, a fault or OOM). POSIX record locks
-    // are owned by the process, so release them on the single teardown path before any waiter
-    // can observe a stale owner.
-    crate::syscall::record_lock::release_process(process.id);
+    let thread_id = if own_context {
+        crate::sched::with_current_thread(|thread| thread.id)
+    } else {
+        None
+    };
     // Snapshot the final resident footprint while the address space still exists. This runs
     // before the critical section (the VMA walk allocates) and before `notify_parent`, so the
     // reaped-child maxrss fold sees the completed footprint. The stack fault that forced the
@@ -5199,6 +5194,11 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     if *state == ProcessState::Exited {
         return false;
     }
+    let code = match process.pending_exec.lock().request_exit(thread_id, code) {
+        exec::ExitDecision::Teardown(code) => code,
+        exec::ExitDecision::Deferred => return true,
+        exec::ExitDecision::AlreadyRequested => return false,
+    };
     // Publish the strong zombie reference before `Exited` becomes visible, so a wait that sees
     // the state can always find the status even if the parent already closed its handle.
     ZOMBIES.lock().push(Arc::clone(process));
@@ -5215,6 +5215,7 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     // `state` is no longer needed: the process is terminal and published. Drop it before the
     // quiesce wait so a sibling in a syscall cannot block on a lock this thread holds.
     drop(state);
+    crate::syscall::record_lock::release_process(process.id);
     if own_context
         && cmdline_has("s17-exit-order")
         && process.command.lock().as_str() == "s890-exit-order"

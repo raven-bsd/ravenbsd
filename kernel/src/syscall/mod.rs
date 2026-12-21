@@ -53,7 +53,10 @@ use raven_abi::types::Personality;
 use crate::process;
 
 /// AArch64 accounts the enclosing SVC in the vector entry and restore paths.
-fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
+fn dispatch(
+    frame: &SyscallFrame,
+    replacement: &mut Option<process::exec::ExecContext>,
+) -> Result<usize, Errno> {
     crate::sched::s920_note_syscall();
     crate::sched::with_current_thread(|thread| {
         thread.observed_syscall.store(frame.rax, Ordering::Relaxed);
@@ -64,6 +67,7 @@ fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     let mut trace_native = false;
     let result = dispatch_inner(
         frame,
+        replacement,
         #[cfg(feature = "boot-modules")]
         &mut trace_native,
     );
@@ -119,6 +123,7 @@ pub struct SyscallFrame {
 /// Dispatch one syscall frame and return its raw result.
 fn dispatch_inner(
     frame: &SyscallFrame,
+    replacement: &mut Option<process::exec::ExecContext>,
     #[cfg(feature = "boot-modules")] trace_native: &mut bool,
 ) -> Result<usize, Errno> {
     // S41: a Linux-personality process never enters the native table. Route the
@@ -192,7 +197,8 @@ fn dispatch_inner(
         return memory_ctl::msync(frame);
     }
     if number == exec::PROC_EXEC {
-        return exec::exec(frame);
+        *replacement = Some(exec::exec(frame)?);
+        return Ok(0);
     }
     if number == duplex::DUPLEX_PAIR {
         return duplex::pair(frame);
@@ -441,7 +447,6 @@ fn dispatch_inner(
         // EXIT is process-wide: every thread of the process terminates.
         Some(Syscall::EXIT) => {
             if let Some(current) = process::current() {
-                record_lock::release_process(current.id);
                 // PID 1 halts inside the teardown before `sched::exit_thread` runs, so the
                 // S920 counter line is emitted here while the calling process is still current.
                 crate::sched::s920_trace_report(current.id);
@@ -511,7 +516,7 @@ fn result_value(result: Result<usize, Errno>) -> u64 {
 /// frame abandoned them on a dead stack (S170: `refs=2` per terminated `sshd-session`). The
 /// process still never returns to user mode.
 fn exit_if_terminal() {
-    if crate::sched::current_process_exiting() {
+    if crate::sched::current_thread_retiring() {
         crate::sched::exit_thread(0);
     }
 }
@@ -618,13 +623,14 @@ fn syscall_dispatch_inner(frame: &mut crate::arch::x86_64::trapframe::TrapFrame)
         crate::sched::syscall_return();
         return;
     }
-    frame.rax = result_value(dispatch(&registers));
+    let mut replacement = None;
+    frame.rax = result_value(dispatch(&registers, &mut replacement));
     // A blocking syscall of a terminal process unwound with `EINTR`: leave here, before a
     // signal frame or a fresh exec image is installed, so no handler frame is abandoned.
     exit_if_terminal();
-    if let Some(context) = process::exec::take_pending() {
+    if let Some(context) = replacement {
+        process::exec::finish(context, |context| apply_exec_context(frame, context));
         dtrace::context::exec_clear();
-        apply_exec_context(frame, context);
     } else {
         crate::arch::x86_64::syscall::deliver_signal(frame);
     }
@@ -661,16 +667,17 @@ pub fn svc_dispatch(frame: &mut crate::arch::aarch64::vectors::TrapFrame) {
         crate::sched::syscall_return();
         return;
     }
-    let value = result_value(dispatch(&registers));
+    let mut replacement = None;
+    let value = result_value(dispatch(&registers, &mut replacement));
     if let Some(slot) = frame.x.get_mut(0) {
         *slot = value;
     }
     // The terminal-process exit runs on the syscall-boundary frame, after the handler has
     // unwound and released its process references (S778).
     exit_if_terminal();
-    if let Some(context) = process::exec::take_pending() {
+    if let Some(context) = replacement {
+        process::exec::finish(context, |context| apply_exec_context(frame, context));
         dtrace::context::exec_clear();
-        apply_exec_context(frame, context);
     } else {
         crate::arch::aarch64::vectors::deliver_signal(frame);
     }

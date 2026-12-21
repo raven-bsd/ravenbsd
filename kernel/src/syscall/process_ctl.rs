@@ -893,7 +893,7 @@ pub fn setcred_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
         ([0u32; process::MAX_GROUPS], 0)
     };
     let mut ids = caller.ids.lock();
-    if caller.exec_committing.load(Ordering::Acquire) {
+    if caller.pending_exec.lock().busy() {
         return Err(Errno::EBUSY);
     }
     let privileged = ids.euid == 0;
@@ -1384,10 +1384,8 @@ pub fn terminate(frame: &SyscallFrame) -> Result<usize, Errno> {
     };
     if Arc::ptr_eq(&target, &caller) {
         // C16: terminating self behaves like exit(code).
-        crate::syscall::record_lock::release_process(caller.id);
         process::exit_process(code);
     }
-    crate::syscall::record_lock::release_process(target.id);
     process::terminate(&target, code)?;
     Ok(0)
 }
