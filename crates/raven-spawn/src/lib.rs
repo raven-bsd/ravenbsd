@@ -46,11 +46,16 @@ use raven_abi::types::{map, prot};
 #[cfg(any(feature = "alloc", test))]
 use raven_elf::ElfError;
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-use raven_elf::{Elf, LoadMode, Machine, MapStep, StepKind};
+use raven_elf::{Elf, LoadMode, LoadPlan, Machine, MapStep, StepKind};
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 use raven_initfs::Initfs;
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 use raven_scheme::Client;
+
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+mod managed;
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub use managed::spawn_managed_file;
 
 /// Options for [`spawn`].
 #[derive(Clone, Copy, Debug)]
@@ -1217,6 +1222,9 @@ where
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 #[derive(Clone, Copy)]
 enum ImageSource<'a> {
+    /// Borrowed open description under an executable grant.
+    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+    Managed(Handle),
     /// A file inside the mapped initfs archive.
     Initfs {
         /// Offset of the ELF in the archive memory object.
@@ -1232,6 +1240,8 @@ enum ImageSource<'a> {
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 #[derive(Clone, Copy)]
 enum MapSource {
+    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+    Managed(Handle),
     /// The initfs memory object, with the archive offset already added per step.
     Initfs { data_offset: u64 },
     /// A memory object holding the whole file image at offset zero.
@@ -1244,6 +1254,8 @@ fn prepare_source<S: Sys>(
     sys: &mut S,
 ) -> Result<(MapSource, Option<Handle>), SpawnError> {
     match source {
+        #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+        ImageSource::Managed(file) => Ok((MapSource::Managed(file), None)),
         ImageSource::Initfs { data_offset } => Ok((MapSource::Initfs { data_offset }, None)),
         // The object already holds the file bytes; it is not a staging buffer, so the loader
         // maps it in place and closes it after the child has its own mappings.
@@ -1282,8 +1294,12 @@ fn map_plan<S: Sys>(
     sys: &mut S,
     child: Handle,
     source: MapSource,
-    steps: BiasedPlan,
+    steps: LoadPlan,
 ) -> Result<(), SpawnError> {
+    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+    if let MapSource::Managed(file) = source {
+        return managed::install(sys, child, file, steps.ranges());
+    }
     for step in steps {
         map_step(sys, child, source, step)?;
     }
@@ -1340,10 +1356,10 @@ fn caller_identity() -> Result<ProcessIdentity, SpawnError> {
 #[allow(clippy::too_many_arguments)] // the image pair, entry state and syscall sink
 fn spawn_elf<S: Sys>(
     main_elf: &Elf<'_>,
-    main_steps: BiasedPlan,
+    main_steps: LoadPlan,
     main_source: ImageSource<'_>,
     main_bias: u64,
-    interp: Option<(Elf<'_>, BiasedPlan, ImageSource<'_>, u64)>,
+    interp: Option<(Elf<'_>, LoadPlan, ImageSource<'_>, u64)>,
     libc: Option<u64>,
     cwd: &[u8],
     path: &str,
@@ -1353,7 +1369,7 @@ fn spawn_elf<S: Sys>(
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
     let (main_map, main_object) = prepare_source(main_source, sys)?;
-    let mut interp_map: Option<(Elf<'_>, BiasedPlan, MapSource, u64, Option<Handle>)> = None;
+    let mut interp_map: Option<(Elf<'_>, LoadPlan, MapSource, u64, Option<Handle>)> = None;
     if let Some((elf, steps, source, bias)) = interp {
         match prepare_source(source, sys) {
             Ok((map, object)) => interp_map = Some((elf, steps, map, bias, object)),
@@ -1762,6 +1778,8 @@ fn map_step<S: Sys>(
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 fn source_request(source: MapSource, offset: u64) -> Result<(Handle, u64), SpawnError> {
     match source {
+        #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+        MapSource::Managed(_) => Err(SpawnError::Sys(Errno::EINVAL)),
         MapSource::Initfs { data_offset } => {
             let offset = data_offset
                 .checked_add(offset)
@@ -2152,228 +2170,6 @@ fn platform_name() -> &'static str {
     }
 }
 
-/// One page-aligned mapping step of a biased image.
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-#[derive(Clone, Copy)]
-struct SegPlan {
-    prot: u8,
-    filesz: u64,
-    start: u64,
-    file_end: u64,
-    file_whole_end: u64,
-    zero_start: u64,
-    end: u64,
-    file_offset_base: u64,
-}
-
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-impl SegPlan {
-    const EMPTY: Self = Self {
-        prot: 0,
-        filesz: 0,
-        start: 0,
-        file_end: 0,
-        file_whole_end: 0,
-        zero_start: 0,
-        end: 0,
-        file_offset_base: 0,
-    };
-
-    fn has_file_tail(&self) -> bool {
-        self.filesz > 0 && self.file_end != self.file_whole_end
-    }
-}
-
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Start,
-    File,
-    CopyTail,
-    Zero,
-    Done,
-}
-
-/// The page plan of one image with its load bias applied.
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-struct BiasedPlan {
-    plans: [SegPlan; MAX_SEGMENTS],
-    count: usize,
-    page: u64,
-    segment_index: usize,
-    phase: Phase,
-    cursor: u64,
-}
-
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-const MAX_SEGMENTS: usize = 16;
-
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-impl Iterator for BiasedPlan {
-    type Item = MapStep;
-
-    fn next(&mut self) -> Option<MapStep> {
-        loop {
-            if self.segment_index >= self.count {
-                return None;
-            }
-            let plan = *self.plans.get(self.segment_index)?;
-            match self.phase {
-                Phase::Start => {
-                    self.cursor = plan.start;
-                    self.phase = Phase::File;
-                }
-                Phase::File => {
-                    if self.cursor < plan.file_whole_end {
-                        let delta = self.cursor.checked_sub(plan.start)?;
-                        let offset = plan.file_offset_base.checked_add(delta)?;
-                        let step = MapStep {
-                            vaddr: self.cursor,
-                            len: self.page,
-                            prot: plan.prot,
-                            kind: StepKind::File { offset },
-                        };
-                        self.cursor = self.cursor.checked_add(self.page)?;
-                        return Some(step);
-                    }
-                    self.phase = if plan.has_file_tail() {
-                        Phase::CopyTail
-                    } else {
-                        Phase::Zero
-                    };
-                    self.cursor = plan.zero_start;
-                }
-                Phase::CopyTail => {
-                    self.phase = Phase::Zero;
-                    if plan.has_file_tail() {
-                        let offset = plan
-                            .file_offset_base
-                            .checked_add(plan.file_whole_end.checked_sub(plan.start)?)?;
-                        let len = plan.file_end.checked_sub(plan.file_whole_end)?;
-                        return Some(MapStep {
-                            vaddr: plan.file_whole_end,
-                            len: self.page,
-                            prot: plan.prot,
-                            kind: StepKind::CopyTail { offset, len },
-                        });
-                    }
-                }
-                Phase::Zero => {
-                    if self.cursor < plan.end {
-                        let step = MapStep {
-                            vaddr: self.cursor,
-                            len: self.page,
-                            prot: plan.prot,
-                            kind: StepKind::Zero,
-                        };
-                        self.cursor = self.cursor.checked_add(self.page)?;
-                        return Some(step);
-                    }
-                    self.phase = Phase::Done;
-                }
-                Phase::Done => {
-                    self.segment_index += 1;
-                    self.phase = Phase::Start;
-                }
-            }
-        }
-    }
-}
-
-/// Plan `elf` with `bias` applied to every segment and entry.
-///
-/// [`raven_elf::plan_load`] validates the unbiased addresses against the user range, so an
-/// `ET_DYN` image at address zero cannot use it. This is the same split into whole file pages,
-/// one optional `CopyTail` page and zero pages, with the bias applied first.
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-fn plan_biased(
-    elf: &Elf<'_>,
-    page: u64,
-    bias: u64,
-    mode: LoadMode,
-) -> Result<BiasedPlan, ElfError> {
-    if page == 0 || !bias.is_multiple_of(page) {
-        return Err(ElfError::BadPhdr);
-    }
-    let mut plans = [SegPlan::EMPTY; MAX_SEGMENTS];
-    let mut count = 0usize;
-    let mut previous_end: Option<u64> = None;
-    for segment in elf.segments() {
-        if segment.memsz == 0 {
-            continue;
-        }
-        let biased_vaddr = segment
-            .vaddr
-            .checked_add(bias)
-            .ok_or(ElfError::SegmentOutsideUserRange)?;
-        let start = page_floor(biased_vaddr);
-        let file_end = biased_vaddr
-            .checked_add(segment.filesz)
-            .ok_or(ElfError::SegmentOutsideUserRange)?;
-        let mem_end = biased_vaddr
-            .checked_add(segment.memsz)
-            .ok_or(ElfError::SegmentOutsideUserRange)?;
-        let end = page_ceil(mem_end).ok_or(ElfError::SegmentOutsideUserRange)?;
-        let file_whole_end = page_floor(file_end);
-        let zero_start = if segment.filesz == 0 {
-            start
-        } else {
-            page_ceil(file_end).ok_or(ElfError::SegmentOutsideUserRange)?
-        };
-        if mode == LoadMode::Strict && segment.filesz > 0 && zero_start != file_end {
-            return Err(ElfError::FileTailNotPageAligned);
-        }
-        if start < USER_MIN || end > USER_END {
-            return Err(ElfError::SegmentOutsideUserRange);
-        }
-        let delta = biased_vaddr.checked_sub(start).ok_or(ElfError::BadPhdr)?;
-        let file_offset_base = segment.offset.checked_sub(delta).ok_or(ElfError::BadPhdr)?;
-        if let Some(previous) = previous_end
-            && start < previous
-        {
-            return Err(ElfError::SegmentOverlap);
-        }
-        previous_end = Some(end);
-        let Some(slot) = plans.get_mut(count) else {
-            return Err(ElfError::TooManySegments);
-        };
-        *slot = SegPlan {
-            prot: segment.prot,
-            filesz: segment.filesz,
-            start,
-            file_end,
-            file_whole_end,
-            zero_start,
-            end,
-            file_offset_base,
-        };
-        count += 1;
-    }
-    Ok(BiasedPlan {
-        plans,
-        count,
-        page,
-        segment_index: 0,
-        phase: Phase::Start,
-        cursor: 0,
-    })
-}
-
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-fn page_floor(value: u64) -> u64 {
-    value - (value % PAGE)
-}
-
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
-fn page_ceil(value: u64) -> Option<u64> {
-    let remainder = value % PAGE;
-    if remainder == 0 {
-        Some(value)
-    } else {
-        value.checked_add(PAGE - remainder)
-    }
-}
-
 /// One page-aligned slide in `0..window`, drawn from the kernel's qualified pool.
 ///
 /// This is the userspace half of the single placement policy in
@@ -2440,8 +2236,19 @@ fn plan_image<'a, S: Sys>(
     sys: &mut S,
     data: &'a [u8],
     interpreter: bool,
-) -> Result<(Elf<'a>, BiasedPlan, u64), SpawnError> {
-    let elf = Elf::parse(data, target_machine(), 0..USER_END).map_err(SpawnError::BadElf)?;
+) -> Result<(Elf<'a>, LoadPlan, u64), SpawnError> {
+    plan_metadata(sys, data, data.len() as u64, interpreter)
+}
+
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn plan_metadata<'a, S: Sys>(
+    sys: &mut S,
+    data: &'a [u8],
+    file_len: u64,
+    interpreter: bool,
+) -> Result<(Elf<'a>, LoadPlan, u64), SpawnError> {
+    let elf = Elf::parse_with_len(data, file_len, target_machine(), 0..USER_END)
+        .map_err(SpawnError::BadElf)?;
     if let Some(path) = elf.interp()
         && !path.starts_with('/')
     {
@@ -2454,7 +2261,8 @@ fn plan_image<'a, S: Sys>(
     // partial page (the linker does not pad the last segment), so `Strict` would reject a valid
     // libc-world binary with `FileTailNotPageAligned` while the kernel executes it. Plan every
     // image with the kernel's `Copy` rule: the partial tail is copied and zero-filled.
-    let steps = plan_biased(&elf, PAGE, bias, LoadMode::Copy).map_err(SpawnError::BadElf)?;
+    let steps = raven_elf::plan_load_in(&elf, PAGE, bias, LoadMode::Copy, USER_MIN..USER_END)
+        .map_err(SpawnError::BadElf)?;
     Ok((elf, steps, bias))
 }
 

@@ -41,8 +41,9 @@ check(word *stack)
     if (data[0] != 77 || data[4096] != 93 || bss[0] || bss[8191]) return 12;
     data[0]++;
     bss[8191] = 42;
-    unsigned char byte = 1;
-    if (call(0x63, ready, &byte, 1) != 1) return 13;
+    word location = (word)data;
+    unsigned char byte;
+    if (call(0x63, ready, &location, sizeof(location)) != sizeof(location)) return 13;
     if (call(0x62, gate, &byte, 1) != 1 || byte != 2) return 14;
     return data[0] == 78 && bss[8191] == 42 ? 0 : 15;
 }

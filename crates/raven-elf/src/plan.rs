@@ -86,9 +86,10 @@ enum Phase {
     Done,
 }
 
-struct Plan<'a> {
-    /// Keeps the borrow of the ELF (and therefore of its bytes) for the iterator's lifetime.
-    _elf: &'a Elf<'a>,
+/// Validated addresses and file offsets. The plan owns only bounded metadata;
+/// the installer must retain the authorized file for the duration of the load.
+pub struct LoadPlan {
+    ranges: bool,
     page: u64,
     plans: [SegPlan; MAX_SEGMENTS],
     count: usize,
@@ -97,7 +98,16 @@ struct Plan<'a> {
     cursor: u64,
 }
 
-impl Iterator for Plan<'_> {
+impl LoadPlan {
+    /// Emit one range for adjacent full pages within a load segment. Keep
+    /// every partial boundary as a separate, privately initialized page.
+    pub fn ranges(mut self) -> Self {
+        self.ranges = true;
+        self
+    }
+}
+
+impl Iterator for LoadPlan {
     type Item = MapStep;
 
     fn next(&mut self) -> Option<MapStep> {
@@ -117,11 +127,15 @@ impl Iterator for Plan<'_> {
                         let offset = plan.file_offset_base.checked_add(delta)?;
                         let step = MapStep {
                             vaddr: self.cursor,
-                            len: self.page,
+                            len: if self.ranges {
+                                plan.file_whole_end.checked_sub(self.cursor)?
+                            } else {
+                                self.page
+                            },
                             prot: plan.prot,
                             kind: StepKind::File { offset },
                         };
-                        self.cursor = self.cursor.checked_add(self.page)?;
+                        self.cursor = self.cursor.checked_add(step.len)?;
                         return Some(step);
                     }
                     self.phase = if plan.has_file_tail() {
@@ -150,11 +164,15 @@ impl Iterator for Plan<'_> {
                     if self.cursor < plan.end {
                         let step = MapStep {
                             vaddr: self.cursor,
-                            len: self.page,
+                            len: if self.ranges {
+                                plan.end.checked_sub(self.cursor)?
+                            } else {
+                                self.page
+                            },
                             prot: plan.prot,
                             kind: StepKind::Zero,
                         };
-                        self.cursor = self.cursor.checked_add(self.page)?;
+                        self.cursor = self.cursor.checked_add(step.len)?;
                         return Some(step);
                     }
                     self.phase = Phase::Done;
@@ -195,12 +213,24 @@ pub fn plan_load<'a>(
 ///
 /// `ET_EXEC` callers use `bias == 0`; an `ET_DYN` main executable and its `PT_INTERP` image use
 /// one bias each.
-pub fn plan_load_biased<'a>(
-    elf: &'a Elf<'a>,
+pub fn plan_load_biased(
+    elf: &Elf<'_>,
     page: u64,
     bias: u64,
     mode: LoadMode,
-) -> Result<impl Iterator<Item = MapStep> + 'a, ElfError> {
+) -> Result<LoadPlan, ElfError> {
+    plan_load_in(elf, page, bias, mode, elf.user_range())
+}
+
+/// Validate the final placement against the target's user window in addition
+/// to the parse-time bounds. Zero-based PIEs can be parsed before ASLR.
+pub fn plan_load_in(
+    elf: &Elf<'_>,
+    page: u64,
+    bias: u64,
+    mode: LoadMode,
+    target: core::ops::Range<u64>,
+) -> Result<LoadPlan, ElfError> {
     if page == 0 || !bias.is_multiple_of(page) {
         return Err(ElfError::BadPhdr);
     }
@@ -234,7 +264,7 @@ pub fn plan_load_biased<'a>(
         if mode == LoadMode::Strict && segment.filesz > 0 && zero_start != file_end {
             return Err(ElfError::FileTailNotPageAligned);
         }
-        if start < user_range.start || end > user_range.end {
+        if start < user_range.start.max(target.start) || end > user_range.end.min(target.end) {
             return Err(ElfError::SegmentOutsideUserRange);
         }
         let file_offset_base = if segment.filesz == 0 {
@@ -265,8 +295,8 @@ pub fn plan_load_biased<'a>(
         count += 1;
     }
 
-    Ok(Plan {
-        _elf: elf,
+    Ok(LoadPlan {
+        ranges: false,
         page,
         plans,
         count,

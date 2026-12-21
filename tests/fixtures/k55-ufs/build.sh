@@ -28,11 +28,14 @@ probe=raven-k55-probe
 if [ "${1:-}" = exec-vm ]; then
     probe=p4-exec-vm
     src=tests/fixtures/k55-ufs/exec-vm
-    clang --target="$arch-none-elf" -ffreestanding -fno-stack-protector -O2 \
+    clang --target="$arch-none-elf" -ffreestanding -fno-stack-protector -fpie -O2 \
         -c "$src/child.c" -o "$out/child.o"
     ld.lld -z max-page-size=4096 -T "$src/child.ld" "$out/child.o" -o "$out/child"
-    readelf -lW "$out/child"
+    ld.lld -pie --no-dynamic-linker -Bsymbolic -z max-page-size=4096 \
+        -T "$src/child.ld" "$out/child.o" -o "$out/child-pie"
+    readelf -lW "$out/child" "$out/child-pie"
     export EXEC_VM_CHILD="$root/$out/child"
+    export EXEC_VM_PIE="$root/$out/child-pie"
     set -- --features exec-vm
 else
     set --

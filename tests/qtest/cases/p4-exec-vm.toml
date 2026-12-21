@@ -5,7 +5,7 @@ arch = "x86_64"
 profile = "fsd-ufs-rw-test"
 timeout_secs = 240
 pre = ["sh tests/fixtures/k55-ufs/build.sh exec-vm"]
-boot_cmdline = "console=ttyS0 test-exit=1 s18-vf16-fail"
+boot_cmdline = "console=ttyS0 test-exit=1 s18-vf16-fail trace-file-leaves"
 qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
@@ -17,6 +17,10 @@ regex = '^exec-vm: data and bss ok$'
 regex = '^exec-vm: pager resident minor=[0-9]+ major=0 ns=[0-9]+$'
 [[expect]]
 regex = '^exec-vm: writer exclusion and grant window ok$'
+[[expect]]
+regex = '^exec-vm: demand, private data and bss ok$'
+[[expect]]
+regex = '^exec-vm: mapped-reopen read_bytes=[0-9]+ calls=[0-9]+ rss=[0-9]+ minor=[0-9]+ major=0 '
 [[expect]]
 regex = '^exec-vm: rollback, split and replacement ok$'
 [[expect]]

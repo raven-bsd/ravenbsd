@@ -518,6 +518,48 @@ pub unsafe fn dcache_clean_invalidate_range(address: u64, len: u64) {
     }
 }
 
+/// Publish newly executable bytes to instruction fetch across the inner
+/// shareable domain. The direct-map VA may differ from every EL0 alias.
+/// For an aliasing I-cache invalidate the whole domain; PIPT permits IVAU
+/// through the direct map. CTR_EL0 reports both line sizes independently.
+///
+/// # Safety
+///
+/// The range must be a live, mapped normal-memory frame, stable through
+/// the cache maintenance and the publication of its executable PTE.
+pub unsafe fn publish_code(address: u64, len: u64) {
+    let ctr: u64;
+    // SAFETY: CTR_EL0 is readable at EL1. All by-VA operations below use the
+    // direct kernel mapping, including when installing into another process.
+    unsafe {
+        asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack, preserves_flags));
+        let end = address.saturating_add(len);
+        if ctr & (1 << 28) == 0 {
+            let line = 4u64 << ((ctr >> 16) & 15);
+            let mut va = address & !(line - 1);
+            while va < end {
+                asm!("dc cvau, {}", in(reg) va, options(nostack, preserves_flags));
+                va = va.saturating_add(line);
+            }
+        }
+        asm!("dsb ish", options(nostack, preserves_flags));
+        if ctr & (1 << 29) == 0 {
+            if (ctr >> 14) & 3 == 3 {
+                let line = 4u64 << (ctr & 15);
+                let mut va = address & !(line - 1);
+                while va < end {
+                    asm!("ic ivau, {}", in(reg) va, options(nostack, preserves_flags));
+                    va = va.saturating_add(line);
+                }
+            } else {
+                asm!("ic ialluis", options(nostack, preserves_flags));
+            }
+            asm!("dsb ish", options(nostack, preserves_flags));
+        }
+        asm!("isb", options(nostack, preserves_flags));
+    }
+}
+
 /// Invalidate the entire instruction cache (`ic iallu`).
 ///
 /// Required after writing executable memory before executing it (code loading, later DMA of

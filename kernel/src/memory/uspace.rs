@@ -1132,8 +1132,18 @@ impl UserAddressSpace {
                     failure = Some(Errno::EINVAL);
                     break;
                 };
+                publish_executable(PhysAddr(physical), prot);
                 match map_user_page(&mut mapper, virt, PhysAddr(physical), prot, flags) {
                     Ok(()) => {
+                        if grant.is_some() {
+                            trace_file_leaf(
+                                self.space_id,
+                                object.id(),
+                                object_page,
+                                physical,
+                                prot,
+                            );
+                        }
                         if writable {
                             // C18: a shared writable mapping is conservatively dirty. The alias
                             // count keeps the page from being declared clean while this PTE can
@@ -2199,6 +2209,9 @@ impl UserAddressSpace {
                     && private_frame(vma, &self.objects, virt.data(), physical.0)
                     && !frame::is_shared(frame::PhysAddr(physical.0));
                 let flags = leaf_flags(new_prot, writable_now);
+                if vma.prot() & prot::EXEC as u8 == 0 {
+                    publish_executable(physical, new_prot);
+                }
                 mapper.protect(virt, flags).map_err(map_errno)?;
                 page = page.saturating_add(1);
             }
@@ -2266,9 +2279,13 @@ impl UserAddressSpace {
             .cloned()
             && mapping.object.is_paged()
         {
-            // A write to a read-only VMA is a protection fault, not a page-in: never map the
-            // page read-only here or the retried store would fault forever.
-            if write && !writable_vma {
+            // Check before initiating I/O and again when installing the reply.
+            let required = match access {
+                raven_pager::FaultAccess::Read => prot::READ,
+                raven_pager::FaultAccess::Write => prot::WRITE,
+                raven_pager::FaultAccess::Execute => prot::EXEC,
+            };
+            if vma.prot() & required as u8 == 0 {
                 return Err(FaultError::Errno(Errno::EFAULT));
             }
             let object_page = mapping
@@ -2502,6 +2519,7 @@ impl UserAddressSpace {
             raven_pager::CompletionAction::PermissionDenied => return Err(Errno::EFAULT),
         }
         let was_writable = previous.is_some_and(|(_, flags, _)| flags.is_writable());
+        publish_executable(PhysAddr(physical), vma.prot());
         match previous {
             Some((current, _, _)) if current.0 == physical => {
                 mapper.protect(virt, flags).map_err(map_errno)?;
@@ -2515,6 +2533,15 @@ impl UserAddressSpace {
                 map_user_page(&mut mapper, virt, PhysAddr(physical), vma.prot(), flags)
                     .map_err(map_errno)?;
             }
+        }
+        if mapping.grant.is_some() {
+            trace_file_leaf(
+                self.space_id,
+                mapping.object.id(),
+                object_page,
+                physical,
+                vma.prot(),
+            );
         }
         if mapping.shared {
             if was_writable && !writable {
@@ -3440,6 +3467,61 @@ fn trace_s915_failed(trace: S915Trace) {
         trace.free_before,
         frame::stats().free_bytes
     );
+}
+
+/// Bounded boot diagnostics for comparing concurrent file mappings. The
+/// opaque slot identifies the physical frame only while both views are live;
+/// a recycled frame may occupy the same slot in a later generation.
+fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u8) {
+    static ENABLED: AtomicU8 = AtomicU8::new(0);
+    static SAMPLES: AtomicU32 = AtomicU32::new(0);
+    static FRAMES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+    if ENABLED.load(Ordering::Relaxed) == 0 {
+        let enabled = crate::memory::paging::cmdline()
+            .split_ascii_whitespace()
+            .any(|token| token == "trace-file-leaves");
+        ENABLED.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+    }
+    if ENABLED.load(Ordering::Relaxed) != 2 || SAMPLES.load(Ordering::Relaxed) > 64 {
+        return;
+    }
+    let n = SAMPLES.fetch_add(1, Ordering::Relaxed);
+    if n >= 64 {
+        if n == 64 {
+            crate::kprintln!("file-leaf: samples truncated");
+        }
+        return;
+    }
+    let key = frame | 1;
+    for (slot, value) in FRAMES.iter().enumerate() {
+        if value
+            .compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+            || value.load(Ordering::Relaxed) == key
+        {
+            crate::kprintln!(
+                "file-leaf: space={space} object={object} page={page} frame={slot} prot={protection}"
+            );
+            break;
+        }
+    }
+}
+
+#[inline]
+fn publish_executable(physical: PhysAddr, protection: u8) {
+    #[cfg(target_arch = "aarch64")]
+    if protection & prot::EXEC as u8 != 0 {
+        // SAFETY: called under the address-space lock for a live RAM leaf
+        // or an object frame retained by the mapping. MMIO is excluded.
+        unsafe {
+            crate::arch::mmu::publish_code(
+                frame::phys_to_virt(frame::PhysAddr(physical.0)) as u64,
+                PAGE_SIZE,
+            );
+        }
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = (physical, protection);
 }
 
 fn leaf_flags(prot: u8, writable: bool) -> PageFlags {

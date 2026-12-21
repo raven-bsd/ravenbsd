@@ -21,11 +21,13 @@ mod guest {
     use raven_scheme::Client;
     use raven_spawn::{
         RtSys, SpawnFd, SpawnOptions, pid_for_handle, spawn_file_image_with_fdmap_cwd,
+        spawn_managed_file,
     };
 
     entry!(main);
     const PATH: &str = "file:/ufs/exec-vm";
     const IMAGE: &[u8] = include_bytes!(env!("EXEC_VM_CHILD"));
+    const PIE: &[u8] = include_bytes!(env!("EXEC_VM_PIE"));
 
     fn main(_: raven_rt::Args) -> i32 {
         match run() {
@@ -38,13 +40,14 @@ mod guest {
     }
 
     struct Child {
+        location: usize,
         process: Handle,
         gate: Handle,
         bytes: u64,
         rss: u64,
     }
 
-    fn launch(label: &str, pid: u32) -> Result<Child, Errno> {
+    fn launch(label: &str, pid: u32, managed: bool) -> Result<Child, Errno> {
         let (reader, gate) = pipe::pipe()?;
         let (ready, writer) = pipe::pipe()?;
         let fd = |fd, handle: Handle| SpawnFd {
@@ -56,17 +59,20 @@ mod guest {
         };
         let io = observe::io(pid)?;
         let sys0 = observe::system()?;
-        let process = spawn_file_image_with_fdmap_cwd(
-            PATH,
-            &SpawnOptions {
-                args: &[PATH],
-                env: &[],
-            },
-            b"/",
-            &[fd(0, reader), fd(1, writer)],
-            true,
-            &mut RtSys,
-        )
+        let options = SpawnOptions {
+            args: &[PATH],
+            env: &[],
+        };
+        let fds = [fd(0, reader), fd(1, writer)];
+        let process = if managed {
+            let client = Client::new();
+            let file = client.open(PATH, 1)?;
+            let result = spawn_managed_file(file, PATH, &options, b"/", &fds, &mut RtSys);
+            client.close(file)?;
+            result
+        } else {
+            spawn_file_image_with_fdmap_cwd(PATH, &options, b"/", &fds, true, &mut RtSys)
+        }
         .map_err(|error| {
             println!("exec-vm: spawn {error:?}");
             Errno::ENOEXEC
@@ -74,8 +80,8 @@ mod guest {
         let after = observe::io(pid)?;
         sys::handle_close(reader)?;
         sys::handle_close(writer)?;
-        let mut byte = [0];
-        if sys::read(ready, &mut byte)? != 1 || byte != [1] {
+        let mut address = [0; 8];
+        if sys::read(ready, &mut address)? != address.len() {
             println!("exec-vm: child status {}", sys::proc_wait(process)?);
             return Err(Errno::EIO);
         }
@@ -93,6 +99,7 @@ mod guest {
             sys1.uptime_ns - sys0.uptime_ns
         );
         Ok(Child {
+            location: usize::from_le_bytes(address),
             process,
             gate,
             bytes,
@@ -278,13 +285,12 @@ mod guest {
         client.close(file)
     }
 
-    fn run() -> Result<(), Errno> {
-        fs::mount("/ufs", "ufs:")?;
+    fn write_image(image: &[u8]) -> Result<(), Errno> {
         let client = Client::new();
         let file = client.open_at(Handle::NONE, 3 | 4, 0o755, PATH.as_bytes())?;
         let mut done = 0;
-        while done < IMAGE.len() {
-            let n = client.write(file, done as u64, &IMAGE[done..])?;
+        while done < image.len() {
+            let n = client.write(file, done as u64, &image[done..])?;
             if n == 0 {
                 return Err(Errno::EIO);
             }
@@ -293,16 +299,40 @@ mod guest {
         let stat = client.fstat(file)?;
         client.close(file)?;
         println!("exec-vm: ufs ino={} size={}", stat.ino, stat.size);
+        Ok(())
+    }
+
+    fn run() -> Result<(), Errno> {
+        fs::mount("/ufs", "ufs:")?;
+        let client = Client::new();
+        write_image(IMAGE)?;
         let pid = pid_for_handle(Handle::SELF_PROC.0)? as u32;
-        let first = launch("first", pid)?;
-        let second = launch("overlap", pid)?;
+        let first = launch("first", pid, false)?;
+        let second = launch("overlap", pid, false)?;
         release(&second)?;
         release(&first)?;
-        let third = launch("reopen", pid)?;
+        let third = launch("reopen", pid, false)?;
         release(&third)?;
         println!("exec-vm: data and bss ok");
         pager_control(pid)?;
         authority()?;
+        fs::unlink("/ufs/exec-vm")?;
+        write_image(PIE)?;
+        let mapped = launch("mapped", pid, true)?;
+        let other = launch("mapped-overlap", pid, true)?;
+        if [&mapped, &other]
+            .iter()
+            .any(|c| c.bytes > 8192 || c.rss >= 512 * 1024)
+            || mapped.location == other.location
+            || client.open(PATH, 3) != Err(Errno::ETXTBSY)
+        {
+            return Err(Errno::EIO);
+        }
+        release(&other)?;
+        release(&mapped)?;
+        println!("exec-vm: demand, private data and bss ok");
+        let reopened = launch("mapped-reopen", pid, true)?;
+        release(&reopened)?;
         replacement()?;
         let launches = [first, second, third];
         let eager = launches.iter().filter(|x| x.bytes >= 512 * 1024).count();

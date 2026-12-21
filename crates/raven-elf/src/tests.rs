@@ -519,6 +519,14 @@ fn bad_palign_is_rejected() {
 }
 
 #[test]
+fn load_alignment_must_match_beyond_the_page_offset() {
+    let mut spec = Spec::load_at(BASE, 0x1000, &[0xAA; 16], 16, PF_R | PF_X);
+    spec.align = 0x10000;
+    let builder = Builder::new(EM_X86_64, ET_EXEC).entry(BASE).add(spec);
+    assert_eq!(parse_err(&builder, Machine::X86_64), ElfError::BadPhdr);
+}
+
+#[test]
 fn misaligned_congruence_is_rejected() {
     let builder = Builder::new(EM_X86_64, ET_EXEC)
         .entry(BASE)
@@ -816,6 +824,73 @@ fn random_mutations_never_panic() {
             }
         }
     }
+}
+
+#[test]
+fn metadata_stops_at_headers_and_rejects_mismatched_program_header_addresses() {
+    let mut spec = Spec::load(BASE, &[], 0x1000, PF_R | PF_X);
+    spec.offset = Some(0);
+    spec.filesz = Some(0x1000);
+    let mut bytes = Builder::new(EM_X86_64, ET_EXEC)
+        .entry(BASE)
+        .add(spec)
+        .add(Spec::raw(PT_PHDR, BASE + 64, &[]))
+        .build();
+    let phdr = 64 + 56;
+    put_u64(&mut bytes, phdr + 8, 64);
+    put_u64(&mut bytes, phdr + 32, 112);
+    put_u64(&mut bytes, phdr + 40, 112);
+    assert_eq!(metadata_len(&bytes[..64], 4096, 4096), Ok(176));
+    assert_eq!(metadata_len(&bytes[..176], 4096, 4096), Ok(176));
+    assert_eq!(metadata_len(&bytes, 175, 4096), Err(ElfError::BadPhdr));
+    assert_eq!(metadata_len(&bytes, 4096, 175), Err(ElfError::BadPhdr));
+    put_u64(&mut bytes, phdr + 16, BASE + 65);
+    assert_eq!(metadata_len(&bytes, 4096, 4096), Err(ElfError::BadPhdr));
+    put_u64(&mut bytes, 32, u64::MAX);
+    assert_eq!(metadata_len(&bytes, 4096, 4096), Err(ElfError::BadPhdr));
+}
+
+#[test]
+fn ranged_installation_preserves_offsets_private_tail_and_bss() {
+    let bytes = data_binary(0x1001);
+    let elf = Elf::parse_with_len(
+        &bytes[..4096],
+        bytes.len() as u64,
+        Machine::X86_64,
+        0..USER_MAX,
+    )
+    .unwrap();
+    let plan = || plan_load_in(&elf, 4096, 0, LoadMode::Copy, 4096..USER_MAX).unwrap();
+    let pages: Vec<_> = plan().collect();
+    let ranges: Vec<_> = plan().ranges().collect();
+    assert_eq!(ranges[0].len, 8192);
+    assert_eq!(ranges[0].kind, StepKind::File { offset: 4096 });
+    let mut expanded = Vec::new();
+    for step in ranges {
+        for delta in (0..step.len).step_by(4096) {
+            let kind = match step.kind {
+                StepKind::File { offset } => StepKind::File {
+                    offset: offset + delta,
+                },
+                StepKind::CopyTail { len, .. } => {
+                    assert_eq!((len, step.len), (1, 4096));
+                    step.kind
+                }
+                StepKind::Zero => StepKind::Zero,
+            };
+            expanded.push(MapStep {
+                vaddr: step.vaddr + delta,
+                len: 4096,
+                kind,
+                ..step
+            });
+        }
+    }
+    assert_eq!(expanded, pages);
+    assert!(matches!(
+        plan_load_in(&elf, 4096, 0, LoadMode::Copy, BASE + 1..USER_MAX),
+        Err(ElfError::SegmentOutsideUserRange)
+    ));
 }
 
 #[test]

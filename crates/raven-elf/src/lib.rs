@@ -81,7 +81,7 @@ mod plan;
 
 pub mod inspect;
 
-pub use plan::{LoadMode, MapStep, StepKind, plan_load, plan_load_biased};
+pub use plan::{LoadMode, LoadPlan, MapStep, StepKind, plan_load, plan_load_biased, plan_load_in};
 
 const EHDR_SIZE: usize = 64;
 const PHDR_SIZE: u16 = 56;
@@ -348,7 +348,7 @@ impl<'a> Elf<'a> {
                 if p_filesz > p_memsz {
                     return Err(ElfError::BadPhdr);
                 }
-                if p_align != 0 && p_align != 1 && !p_align.is_power_of_two() {
+                if p_align > 1 && !p_align.is_power_of_two() {
                     return Err(ElfError::BadPhdr);
                 }
                 let file_end = p_offset
@@ -363,7 +363,9 @@ impl<'a> Elf<'a> {
                 if p_vaddr < user_range.start || mem_end > user_range.end {
                     return Err(ElfError::SegmentOutsideUserRange);
                 }
-                if p_vaddr % PAGE_SIZE != p_offset % PAGE_SIZE {
+                if p_vaddr % PAGE_SIZE != p_offset % PAGE_SIZE
+                    || (p_align > PAGE_SIZE && p_vaddr % p_align != p_offset % p_align)
+                {
                     return Err(ElfError::BadPhdr);
                 }
                 if p_flags & PF_W != 0 && p_flags & PF_X != 0 {
@@ -474,7 +476,7 @@ impl<'a> Elf<'a> {
                 let Some(file_end) = segment.offset.checked_add(segment.filesz) else {
                     continue;
                 };
-                if e_phoff >= segment.offset && e_phoff < file_end {
+                if e_phoff >= segment.offset && table_end <= file_end {
                     return segment
                         .vaddr
                         .checked_add(e_phoff.checked_sub(segment.offset)?);
@@ -545,6 +547,79 @@ impl<'a> Elf<'a> {
     pub(crate) fn user_range(&self) -> Range<u64> {
         self.user_start..self.user_end
     }
+}
+
+/// Minimum prefix for the next metadata read, bounded by `limit` and the
+/// stable logical length. Start with one page, then extend through the table
+/// and at most one interpreter. Never use PT_LOAD sizes to grow this buffer.
+/// Once the returned length fits, callers still run [`Elf::parse_with_len`].
+pub fn metadata_len(prefix: &[u8], size: u64, limit: usize) -> Result<usize, ElfError> {
+    if prefix.len() < EHDR_SIZE || !prefix.starts_with(b"\x7fELF") {
+        return Err(ElfError::BadPhdr);
+    }
+    let off = read_u64(prefix, 32).ok_or(ElfError::TooShort)?;
+    let count = read_u16(prefix, 56).ok_or(ElfError::TooShort)?;
+    if !(1..=MAX_PHNUM).contains(&count) || read_u16(prefix, 54) != Some(PHDR_SIZE) {
+        return Err(ElfError::BadPhdr);
+    }
+    let bounded = |offset: u64, len: u64| {
+        offset
+            .checked_add(len)
+            .filter(|&end| end <= size && end <= limit as u64)
+            .map(|end| end as usize)
+            .ok_or(ElfError::BadPhdr)
+    };
+    let len = u64::from(count) * u64::from(PHDR_SIZE);
+    let end = bounded(off, len)?;
+    if off < EHDR_SIZE as u64 {
+        return Err(ElfError::BadPhdr);
+    }
+    if prefix.len() < end {
+        return Ok(end);
+    }
+    let table = prefix.get(off as usize..end).ok_or(ElfError::BadPhdr)?;
+    let mut required = end;
+    let mut phdr = None;
+    for record in table.chunks_exact(usize::from(PHDR_SIZE)) {
+        let word = |at| read_u64(record, at).ok_or(ElfError::BadPhdr);
+        match read_u32(record, 0) {
+            Some(PT_INTERP) => {
+                let bytes = word(32)?;
+                if bytes == 0 || bytes > MAX_INTERP as u64 + 1 {
+                    return Err(ElfError::BadPhdr);
+                }
+                required = required.max(bounded(word(8)?, bytes)?);
+            }
+            Some(PT_PHDR) => {
+                if phdr.is_some() || word(8)? != off || word(32)? != len || word(40)? != len {
+                    return Err(ElfError::BadPhdr);
+                }
+                phdr = Some(word(16)?);
+            }
+            _ => {}
+        }
+    }
+    if let Some(address) = phdr {
+        let mapped = table.chunks_exact(usize::from(PHDR_SIZE)).any(|record| {
+            let (Some(base), Some(va), Some(bytes)) = (
+                read_u64(record, 8),
+                read_u64(record, 16),
+                read_u64(record, 32),
+            ) else {
+                return false;
+            };
+            read_u32(record, 0) == Some(PT_LOAD)
+                && base <= off
+                && base
+                    .checked_add(bytes)
+                    .is_some_and(|stop| stop >= end as u64)
+                && va.checked_add(off - base) == Some(address)
+        });
+        if !mapped {
+            return Err(ElfError::BadPhdr);
+        }
+    }
+    Ok(required)
 }
 
 fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
