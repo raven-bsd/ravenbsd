@@ -64,6 +64,16 @@ pub fn register_inactive(scheme_server: Handle, read_only: bool) -> Result<Handl
     )
 }
 
+/// Register with inactive leases and bounded forward PageIn support.
+pub fn register_forward_fill(scheme_server: Handle, read_only: bool) -> Result<Handle, Errno> {
+    register_flags(
+        scheme_server,
+        u32::from(read_only)
+            | raven_pager::file_backing_ctl::REGISTER_INACTIVE
+            | raven_pager::file_backing_ctl::REGISTER_FORWARD_FILL,
+    )
+}
+
 fn register_flags(scheme_server: Handle, flags: u32) -> Result<Handle, Errno> {
     let value = send(&CtlRecord::Register {
         scheme_server: scheme_server.0,

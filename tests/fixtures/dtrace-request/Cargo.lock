@@ -33,6 +33,7 @@ dependencies = [
  "raven-dtrace-core",
  "raven-dtrace-user",
  "raven-initfs",
+ "raven-pager",
  "raven-proto-fs",
  "raven-rt",
  "raven-scheme",

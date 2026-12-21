@@ -10,6 +10,49 @@
 use super::*;
 
 #[test]
+fn forward_run_stops_before_another_owner_or_resident_page() {
+    let mut object = PagerObject::new(8).unwrap();
+    assert_eq!(object.begin_page_in(4), PageIn::Send);
+    object.supply(6).unwrap();
+    let (action, generation, pages) = object.begin_page_in_run(1, 8);
+    assert_eq!((action, pages), (PageIn::Send, 3));
+    for offset in 0..pages {
+        let page = 1 + usize::from(offset);
+        assert_eq!(
+            object.page_in_owner(page),
+            Some(generation + u64::from(offset))
+        );
+        assert_eq!(object.begin_page_in_run(page, 8), (PageIn::Wait, 0, 0));
+    }
+    assert_eq!(object.state(5), Some(PageState::Absent));
+    let (_, _, pages) = object.begin_page_in_run(5, 8);
+    assert_eq!(pages, 1);
+    assert_eq!(object.state(7), Some(PageState::Absent));
+}
+
+#[test]
+fn omitted_forward_pages_leave_the_supplied_prefix_reclaimable() {
+    let mut object = PagerObject::new(8).unwrap();
+    assert_eq!(object.begin_page_in_run(0, 4), (PageIn::Send, 1, 4));
+    object.supply(0).unwrap();
+    object.supply(1).unwrap();
+    assert!(object.abandon_page_in(2));
+    assert!(object.abandon_page_in(3));
+    assert_eq!(object.state(2), Some(PageState::Absent));
+    assert_eq!(object.records(), 2);
+    assert!(object.inactive_clean());
+}
+
+#[test]
+fn exhausted_optional_generation_leaves_the_demand_owner_intact() {
+    let mut object = PagerObject::new(8).unwrap();
+    object.generation = u64::MAX - 1;
+    assert_eq!(object.begin_page_in_run(0, 8), (PageIn::Send, u64::MAX, 1));
+    assert_eq!(object.page_in_owner(0), Some(u64::MAX));
+    assert_eq!(object.state(1), Some(PageState::Absent));
+}
+
+#[test]
 fn extending_a_lazy_reservation_preserves_page_state_without_allocating() {
     let mut object = PagerObject::new(2).expect("object");
     assert_eq!(object.begin_page_in(0), PageIn::Send);

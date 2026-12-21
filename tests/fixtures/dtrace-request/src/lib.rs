@@ -15,6 +15,14 @@ use raven_trace_demo::{STACK_BASE, STACK_SCRATCH, STACK_SIZE, map_memory, memobj
 /// Shared fixture barriers, never interpreted by production code.
 pub const GATE_VA: usize = 0x6000_0000;
 
+/// Whether this initfs enables the managed forward-fill lifecycle case.
+pub fn forward_mode() -> bool {
+    raven_rt::map_initfs()
+        .ok()
+        .and_then(|image| raven_initfs::Initfs::parse(image).ok())
+        .is_some_and(|image| image.get("/pager-forward-mode").is_some())
+}
+
 /// Map the initialized shared barrier object transferred as the first dynamic handle.
 pub fn map_gate(handle: Handle) -> Result<&'static [AtomicU32; 4], Errno> {
     let address = map_memory(

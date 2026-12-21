@@ -193,6 +193,7 @@ pub(crate) fn take_writeback(
             seq,
             generation,
             size,
+            pages: 1,
             transfer: super::Transfer::Empty,
         },
     ))

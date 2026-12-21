@@ -17,6 +17,7 @@ fn lease() -> LeaseToken {
 fn page_operations_round_trip() {
     for packet in [
         ManagedPacket::page_in(key(), 3, 11, 2, lease()),
+        ManagedPacket::page_in_run(key(), 3, 11, 2, lease(), MAX_FILL_PAGES),
         ManagedPacket::page_out(key(), 3, 11, 2, lease()),
         ManagedPacket::release(key(), 3, lease()),
         ManagedPacket::flush(key(), 3, 11, lease(), 0, 8192),
@@ -25,6 +26,33 @@ fn page_operations_round_trip() {
         let length = packet.encode(&mut bytes).expect("encode");
         assert_eq!(ManagedPacket::decode(&bytes[..length]), Ok(packet));
     }
+}
+
+#[test]
+fn forward_fill_bounds_the_offer_and_preserves_old_packets() {
+    let packet = ManagedPacket::page_in_run(key(), 3, 11, 2, lease(), 3);
+    let mut bytes = [0xffu8; MANAGED_SIZE];
+    assert_eq!(packet.encode(&mut bytes), Ok(MANAGED_SIZE));
+    assert_eq!(&bytes[6..8], &[3, 0]);
+    assert_eq!(
+        ManagedPacket::decode(&bytes[..MANAGED_SIZE - 1]),
+        Err(ManagedError::TooShort)
+    );
+    for bad in [0, 1, MAX_FILL_PAGES + 1] {
+        bytes[6] = bad;
+        assert_eq!(ManagedPacket::decode(&bytes), Err(ManagedError::BadRange));
+    }
+    bytes[6] = 3;
+    bytes[7] = 1;
+    assert_eq!(
+        ManagedPacket::decode(&bytes),
+        Err(ManagedError::BadReserved)
+    );
+    let overflow = ManagedPacket::page_in_run(key(), 3, 11, u64::MAX - 1, lease(), 3);
+    assert_eq!(overflow.encode(&mut bytes), Err(ManagedError::BadRange));
+    let legacy = ManagedPacket::page_in(key(), 3, 11, 2, lease());
+    assert_eq!(legacy.encode(&mut bytes), Ok(MANAGED_SIZE));
+    assert_eq!(ManagedPacket::decode(&bytes[..MANAGED_SIZE]), Ok(legacy));
 }
 
 #[test]

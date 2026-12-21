@@ -65,6 +65,69 @@ fn finish(job: &Job) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn terminate(process: Handle) -> Result<(), &'static str> {
+    sys::proc_terminate(process, -9).map_err(|_| "terminate process")?;
+    if sys::proc_wait(process).map_err(|_| "terminated process wait")? != -9 {
+        return Err("terminated process exit");
+    }
+    sys::handle_close(process).map_err(|_| "close terminated process")
+}
+
+pub fn forward_lifecycle(
+    initfs: &Initfs<'_>,
+    provider: Handle,
+    provider_gate: Handle,
+    gate: &[AtomicU32; 4],
+) -> Result<(), &'static str> {
+    let file = "file:/mnt/cancel.bin";
+    let owner = client(initfs, file, "forward-owner")?;
+    let joiner = client(initfs, file, "forward-join")?;
+    let sample = || raven_rt::observe::process(joiner.pid as u32).map_err(|_| "joiner counters");
+    let before = sample()?.major_faults;
+    gate[0].store(3, Ordering::Release);
+    owner.gate[2].store(1, Ordering::Release);
+    wait(gate, 1, 3)?;
+    joiner.gate[2].store(1, Ordering::Release);
+    let mut joined = false;
+    for _ in 0..10000 {
+        if sample()?.major_faults > before && joiner.gate[3].load(Ordering::Acquire) == 0 {
+            joined = true;
+            break;
+        }
+        let _ = sys::nanosleep(1_000_000);
+    }
+    if !joined {
+        return Err("optional fault did not join");
+    }
+    terminate(owner.staged.process)?;
+    gate[0].store(0, Ordering::Release);
+    finish(&joiner)?;
+    println!("dtrace-request-storage: optional joiner survived caller exit");
+
+    let file = "file:/mnt/restart.bin";
+    let owner = client(initfs, file, "forward-owner")?;
+    gate[1].store(0, Ordering::Release);
+    gate[0].store(3, Ordering::Release);
+    owner.gate[2].store(1, Ordering::Release);
+    wait(gate, 1, 3)?;
+    terminate(provider)?;
+    if sys::proc_wait(owner.staged.process).map_err(|_| "dead provider client wait")? != -10 {
+        return Err("dead provider did not deliver SIGBUS");
+    }
+    let _ = sys::handle_close(owner.staged.process);
+    gate[0].store(0, Ordering::Release);
+    let _replacement = super::start_provider(initfs, provider_gate)?;
+    // The existing mount is bound to the dead provider. A new mount is a
+    // new filesystem instance; neither the old OFD nor its grant can rebind.
+    raven_rt::fs::umount("/mnt").map_err(|_| "unmount retired provider")?;
+    raven_rt::fs::mount("/mnt", "ufs:").map_err(|_| "mount replacement provider")?;
+    let restarted = client(initfs, file, "forward-owner")?;
+    restarted.gate[2].store(1, Ordering::Release);
+    finish(&restarted)?;
+    println!("dtrace-request-storage: provider death delivered SIGBUS; restart verified");
+    Ok(())
+}
+
 fn collector(initfs: &Initfs<'_>, phase: &str, pid: u64) -> Result<Staged, &'static str> {
     let mut collector = stage(initfs, "/dtrace").map_err(|_| "stage matrix collector")?;
     let pid = format!("{pid}");

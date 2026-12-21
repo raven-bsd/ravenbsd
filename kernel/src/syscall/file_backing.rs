@@ -14,6 +14,7 @@
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
+use alloc::vec::Vec;
 
 use spin::Mutex;
 
@@ -23,8 +24,9 @@ use raven_pager::backing::{FileKey, ProviderId};
 use raven_pager::file_backing_ctl::{
     BEGIN_RESIZE, BEGIN_WRITE, BackingCtl, CTL_GRANT, CTL_PAGE_BYTES, CTL_REGISTER, CtlError,
     CtlRecord, FINISH_COMMIT, FINISH_POISON, GRANT_PRIVATE, GRANT_SHARED, GrantAccess,
-    PAGE_BYTES_LEN, REGISTER_INACTIVE,
+    PAGE_BYTES_LEN, REGISTER_FORWARD_FILL, REGISTER_INACTIVE,
 };
+use raven_pager::managed::{FILE_PAGE_IN, FILE_PAGE_IN_RUN, FILE_PAGE_OUT, MAX_FILL_PAGES};
 use raven_usercopy::UserSlice;
 
 use crate::memory::frame;
@@ -84,6 +86,7 @@ pub struct ProviderCtl {
     owner: Weak<Process>,
     /// Bit 0 of the registration flags.
     read_only: bool,
+    forward_fill: bool,
     /// One interlock for identity, use acquisition, retirement and eviction.
     files: Arc<Mutex<Index>>,
     /// Input bytes captured by an open `BEGIN_WRITE`, keyed by token.
@@ -189,7 +192,7 @@ impl Drop for FileMapGrant {
 /// releasing the request lock for usercopy so a second caller cannot race it.
 enum Transfer {
     Empty,
-    Fill(FillFrame),
+    Fill(FillFrame, Vec<FillFrame>),
     Copying,
     Exported,
 }
@@ -204,6 +207,7 @@ pub struct ManagedPageRequest {
     seq: u64,
     generation: u64,
     size: u64,
+    pages: u8,
     transfer: Transfer,
 }
 
@@ -224,6 +228,7 @@ impl ManagedPageRequest {
             || packet.backing != identity.backing
             || packet.token != identity.lease.get()
             || packet.seq != identity.seq
+            || (packet.op == FILE_PAGE_IN_RUN && !identity.forward_fill)
         {
             return Err(Errno::ESTALE);
         }
@@ -239,6 +244,7 @@ impl ManagedPageRequest {
             seq: packet.seq,
             generation,
             size,
+            pages: packet.run_pages.max(1),
             transfer: Transfer::Empty,
         })
     }
@@ -259,10 +265,25 @@ impl ManagedPageRequest {
                 self.validate(&index)
                     .map_err(ctl_errno)
                     .and_then(|()| match (self.op, transfer) {
-                        (raven_pager::managed::FILE_PAGE_IN, Transfer::Fill(fill)) => {
-                            object.supply_frame(self.page, fill, Some(self.generation))
+                        (FILE_PAGE_IN | FILE_PAGE_IN_RUN, Transfer::Fill(fill, neighbors)) => {
+                            object.supply_frame(self.page, fill, Some(self.generation))?;
+                            for (index, frame) in neighbors.into_iter().enumerate() {
+                                let distance = (index as u64).saturating_add(1);
+                                // Optional supply failure does not invalidate demand.
+                                if object
+                                    .supply_frame(
+                                        self.page.saturating_add(distance),
+                                        frame,
+                                        Some(self.generation.saturating_add(distance)),
+                                    )
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            Ok(())
                         }
-                        (raven_pager::managed::FILE_PAGE_OUT, Transfer::Exported) => {
+                        (FILE_PAGE_OUT, Transfer::Exported) => {
                             if object.page_out_done(self.page, self.generation) {
                                 Ok(())
                             } else {
@@ -271,15 +292,16 @@ impl ManagedPageRequest {
                         }
                         _ => Err(Errno::EIO),
                     });
-            match result {
-                Ok(()) => return 0,
-                Err(error) => i32::from(error.0),
-            }
+            result.err().map_or(0, |error| i32::from(error.0))
         } else {
             status
         };
+        object.abandon_optional_fills(self.page, self.generation, self.pages);
+        if status == 0 {
+            return 0;
+        }
         let stale = self.backing.seq() != Some(self.seq);
-        if self.op == raven_pager::managed::FILE_PAGE_OUT {
+        if self.op == FILE_PAGE_OUT {
             object.page_out_error(self.page, self.generation, cancelled || stale);
         } else if cancelled || stale || status == i32::from(Errno::EINTR.0) {
             object.abandon_page_in(self.page, self.generation);
@@ -304,6 +326,7 @@ impl ManagedPageRequest {
         &mut self,
         token: u64,
         buffer: &mut Option<FillFrame>,
+        neighbors: Vec<FillFrame>,
         len: usize,
     ) -> Result<(), CtlError> {
         if !matches!(self.transfer, Transfer::Empty) {
@@ -315,10 +338,10 @@ impl ManagedPageRequest {
             return Err(CtlError::WrongLease);
         }
         self.transfer = match self.op {
-            raven_pager::managed::FILE_PAGE_IN => {
-                Transfer::Fill(buffer.take().ok_or(CtlError::Invalid)?)
+            FILE_PAGE_IN | FILE_PAGE_IN_RUN => {
+                Transfer::Fill(buffer.take().ok_or(CtlError::Invalid)?, neighbors)
             }
-            raven_pager::managed::FILE_PAGE_OUT => {
+            FILE_PAGE_OUT => {
                 let bytes = buffer
                     .as_mut()
                     .ok_or(CtlError::Invalid)?
@@ -473,7 +496,7 @@ fn ctl_errno(error: CtlError) -> Errno {
 }
 
 fn register(caller: &Arc<Process>, scheme_server: u32, flags: u32) -> Result<usize, CtlError> {
-    if flags & !(1 | REGISTER_INACTIVE) != 0 {
+    if flags & !(1 | REGISTER_INACTIVE | REGISTER_FORWARD_FILL) != 0 {
         return Err(CtlError::BadReserved);
     }
     let server = {
@@ -493,6 +516,7 @@ fn register(caller: &Arc<Process>, scheme_server: u32, flags: u32) -> Result<usi
         id: server.provider_id(),
         owner: Arc::downgrade(&owner),
         read_only: flags & 1 != 0,
+        forward_fill: flags & REGISTER_FORWARD_FILL != 0,
         files: Arc::new(Mutex::new(Index::new(
             table,
             flags & REGISTER_INACTIVE != 0,
@@ -572,6 +596,7 @@ fn grant(
             object.set_managed(ManagedBacking {
                 registration: Arc::downgrade(&ctl),
                 key,
+                forward_fill: ctl.forward_fill,
                 backing: backing_id,
                 seq,
                 lease,
@@ -820,20 +845,49 @@ fn page_bytes(
         let valid = managed
             .size
             .saturating_sub(page_start)
-            .min(frame::PAGE_SIZE);
-        if len != valid || len == 0 {
+            .min(u64::from(managed.pages) * frame::PAGE_SIZE);
+        if managed.pages > MAX_FILL_PAGES
+            || len == 0
+            || len < valid.min(frame::PAGE_SIZE)
+            || len > valid
+            || (len != valid && !len.is_multiple_of(frame::PAGE_SIZE))
+        {
             return Err(CtlError::Invalid);
         }
         managed.op
     };
     let mut buffer = FillFrame::new().map_err(|_| CtlError::Busy)?;
-    let user = UserSlice::new(data_ptr, len).map_err(|_| CtlError::Invalid)?;
-    if op == raven_pager::managed::FILE_PAGE_IN {
+    let first = len.min(frame::PAGE_SIZE);
+    let user = UserSlice::new(data_ptr, first).map_err(|_| CtlError::Invalid)?;
+    let mut neighbors = Vec::new();
+    if matches!(op, FILE_PAGE_IN | FILE_PAGE_IN_RUN) {
         copy_from_user(
-            buffer.prefix(len as usize).map_err(|_| CtlError::Invalid)?,
+            buffer
+                .prefix(first as usize)
+                .map_err(|_| CtlError::Invalid)?,
             user,
         )
         .map_err(|_| CtlError::Invalid)?;
+        let optional = len.saturating_sub(first).div_ceil(frame::PAGE_SIZE);
+        if neighbors.try_reserve_exact(optional as usize).is_ok() {
+            let mut copied = first;
+            for _ in 0..optional {
+                let Some(mut frame) = FillFrame::forward() else {
+                    break;
+                };
+                let bytes = len.saturating_sub(copied).min(frame::PAGE_SIZE);
+                let source = data_ptr.checked_add(copied).ok_or(CtlError::Invalid)?;
+                copy_from_user(
+                    frame
+                        .prefix(bytes as usize)
+                        .map_err(|_| CtlError::Invalid)?,
+                    UserSlice::new(source, bytes).map_err(|_| CtlError::Invalid)?,
+                )
+                .map_err(|_| CtlError::Invalid)?;
+                neighbors.push(frame);
+                copied = copied.saturating_add(bytes);
+            }
+        }
     }
     let mut buffer = Some(buffer);
     {
@@ -846,7 +900,7 @@ fn page_bytes(
             return Err(CtlError::Stale);
         }
         let managed = guard.as_mut().ok_or(CtlError::Stale)?;
-        managed.stage(token, &mut buffer, len as usize)?;
+        managed.stage(token, &mut buffer, neighbors, first as usize)?;
     }
     if let Some(mut buffer) = buffer {
         copy_to_user(

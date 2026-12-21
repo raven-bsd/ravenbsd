@@ -2192,6 +2192,7 @@ version = "0.1.0"
 dependencies = [
  "fsd-ufs",
  "raven-abi",
+ "raven-kstat",
  "raven-proto-fs",
  "raven-proto-svc",
  "raven-rt",

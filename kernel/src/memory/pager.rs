@@ -55,28 +55,39 @@ fn service_traced(
         space,
         mapping,
         access,
+        forward,
     } = fault;
     let Some(object) = object_ref.upgrade() else {
         return false;
     };
     let object_id = object.id();
-    if object.managed().is_some()
-        && page
-            >= object
-                .content_size()
-                .div_ceil(crate::memory::frame::PAGE_SIZE)
-    {
+    let managed = object.managed();
+    let size = object.content_size();
+    let file_pages = size.div_ceil(crate::memory::frame::PAGE_SIZE);
+    if managed.is_some() && page >= file_pages {
         note_fault_kind(FAULT_PAGE_BUS_ADDR);
         return false;
     }
-    let (action, generation) = object.begin_page_in(page);
+    let limit = if forward > 1
+        && managed
+            .as_ref()
+            .is_some_and(|identity| identity.forward_fill)
+        && crate::memory::frame::can_read_ahead()
+    {
+        file_pages.saturating_sub(page).min(u64::from(forward)) as u8
+    } else {
+        1
+    };
+    let (action, generation, pages) = object.begin_page_in_run(page, limit);
     match action {
         PageIn::Present => {
             scope.branch(1);
             // The page became present before this caller owned a PageIn: the fault needed no
             // object I/O, so it is a minor fault (NetBSD `uvm_fault_lower` present-page path).
             process.usage.minflt.fetch_add(1, Ordering::AcqRel);
-            map(process, cr2, write, object_id, page, space, mapping, access)
+            map(
+                process, cr2, write, object_id, page, space, mapping, access, 0,
+            )
         }
         // Every remaining outcome attempts or waits on pager I/O; NetBSD `uvm_fault_lower_io`
         // increments `ru_majflt` at that point, before the object get.
@@ -103,7 +114,9 @@ fn service_traced(
                 {
                     vf13_wait();
                 }
-                map(process, cr2, write, object_id, page, space, mapping, access)
+                map(
+                    process, cr2, write, object_id, page, space, mapping, access, 0,
+                )
             };
             match joined_result(
                 waited.is_ok(),
@@ -133,20 +146,30 @@ fn service_traced(
             // across the provider wait: a client retired in that wait must not leak the object.
             let Some(server) = object.pager_process() else {
                 object.fail_page(page, generation);
+                object.abandon_optional_fills(page, generation, pages);
                 note_fault_kind(FAULT_PAGE_BUS_OBJ);
                 return false;
             };
-            let managed = object.managed();
             let admitted_seq = managed.as_ref().map(|m| m.seq);
-            let size = object.content_size();
             let result = if let Some(managed) = managed {
-                let packet = raven_pager::managed::ManagedPacket::page_in(
-                    managed.key,
-                    managed.backing,
-                    managed.seq,
-                    page,
-                    managed.lease,
-                );
+                let packet = if pages > 1 {
+                    raven_pager::managed::ManagedPacket::page_in_run(
+                        managed.key,
+                        managed.backing,
+                        managed.seq,
+                        page,
+                        managed.lease,
+                        pages,
+                    )
+                } else {
+                    raven_pager::managed::ManagedPacket::page_in(
+                        managed.key,
+                        managed.backing,
+                        managed.seq,
+                        page,
+                        managed.lease,
+                    )
+                };
                 crate::ipc::router::managed_call_key(
                     process, server, packet, object, generation, size,
                 )
@@ -163,11 +186,21 @@ fn service_traced(
             // joiners asleep. Re-enter through the mapping and EOF checks.
             if admitted_seq.is_some() && admitted_seq != object.managed().map(|m| m.seq) {
                 object.abandon_page_in(page, generation);
+                object.abandon_optional_fills(page, generation, pages);
                 return true;
             }
             match result {
                 Ok(0) if object.page_ready(page) => {
-                    map(process, cr2, write, object_id, page, space, mapping, access)
+                    let filled = if pages > 1 {
+                        let filled = object.ready_prefix(page, pages);
+                        trace_forward_fill(page, pages, filled, size);
+                        filled
+                    } else {
+                        pages
+                    };
+                    map(
+                        process, cr2, write, object_id, page, space, mapping, access, filled,
+                    )
                 }
                 Ok(status) => {
                     scope.finish(5, status);
@@ -186,6 +219,7 @@ fn service_traced(
                 }
                 Err(error) => {
                     scope.finish(5, i32::from(error.0));
+                    object.abandon_optional_fills(page, generation, pages);
                     // A cancelled client request is not a provider failure. Keep the page
                     // available for surviving waiters; a terminal transport error is.
                     let dying = *process.state.lock() != crate::process::ProcessState::Running;
@@ -200,6 +234,25 @@ fn service_traced(
             }
         }
     }
+}
+
+/// Companion to the opt-in leaf census. Count accepted forward windows on
+/// a separate run from timings, without adding per-page output by default.
+fn trace_forward_fill(page: u64, offered: u8, filled: u8, size: u64) {
+    static SAMPLES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if !crate::memory::uspace::trace_file_leaves()
+        || SAMPLES
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count < 64).then(|| count.saturating_add(1))
+            })
+            .is_err()
+    {
+        return;
+    }
+    let bytes = size
+        .saturating_sub(page.saturating_mul(crate::memory::frame::PAGE_SIZE))
+        .min(u64::from(filled).saturating_mul(crate::memory::frame::PAGE_SIZE));
+    kprintln!("file-fill: page={page} offer={offered} fill={filled} bytes={bytes}");
 }
 
 /// Publish the terminal pager fault kind for the arch fault handler to deliver.
@@ -220,12 +273,16 @@ fn map(
     space: u64,
     mapping: u64,
     access: raven_pager::FaultAccess,
+    filled: u8,
 ) -> bool {
     let mut guard = process.address_space.lock();
     let Some(address_space) = guard.as_mut() else {
         return false;
     };
     let result = address_space.map_pager_page(cr2, write, object_id, page, space, mapping, access);
+    if matches!(result, Ok(Some(_))) && !write && filled != 0 {
+        address_space.note_file_fill(mapping, cr2, filled);
+    }
     drop(guard);
     match result {
         Ok(Some((start, len))) => {

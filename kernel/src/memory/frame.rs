@@ -94,6 +94,19 @@ struct LocalCache {
     refills: u64,
 }
 
+/// Speculative fills may not consume the allocator's low-water reserve.
+pub(crate) fn can_read_ahead() -> bool {
+    if reclaim_requested() {
+        return false;
+    }
+    ALLOCATOR.lock().as_ref().is_some_and(|state| {
+        state.buddy.free_frames()
+            > state
+                .free_minimum()
+                .saturating_add(u64::from(raven_pager::managed::MAX_FILL_PAGES))
+    })
+}
+
 impl LocalCache {
     const fn new() -> Self {
         Self {
@@ -780,9 +793,8 @@ pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
     count
 }
 
-/// Allocate one frame and zero it through the HHDM.
-pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
-    let phys = alloc_frame()?;
+/// Zero an owned frame through the direct mapping.
+fn zero_allocation(phys: PhysAddr) -> Option<PhysAddr> {
     let pointer = phys_to_virt(phys);
     if pointer.is_null() {
         let _ = free_frame(phys);
@@ -793,6 +805,26 @@ pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
         core::ptr::write_bytes(pointer, 0, PAGE_SIZE as usize);
     }
     Some(phys)
+}
+
+/// Allocate one frame and zero it through the HHDM.
+pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
+    zero_allocation(alloc_frame()?)
+}
+
+/// Check the reserve and allocate under the same buddy lock, so concurrent
+/// speculative fills also stop above the normal low-water minimum.
+pub(crate) fn alloc_forward_frame() -> Option<PhysAddr> {
+    let physical = {
+        let mut state = ALLOCATOR.lock();
+        let state = state.as_mut()?;
+        if state.buddy.free_frames() <= state.free_minimum() {
+            return None;
+        }
+        let number = state.buddy.alloc(0).ok()?;
+        PhysAddr(number.checked_mul(PAGE_SIZE)?)
+    };
+    zero_allocation(physical)
 }
 
 /// Return every frame stranded in a local magazine to the buddy.
@@ -1002,13 +1034,17 @@ pub fn free_batch(frames: &[PhysAddr]) -> usize {
 }
 
 impl State {
-    fn note_pressure(&self) {
+    fn free_minimum(&self) -> u64 {
         let stats = self.buddy.stats();
         let (low, _) = raven_pager::residency::watermarks(
             stats.total.saturating_sub(stats.reserved),
             crate::sched::smp::online_cpus(),
         );
-        if stats.free < low {
+        low
+    }
+
+    fn note_pressure(&self) {
+        if self.buddy.free_frames() < self.free_minimum() {
             request_reclaim();
         }
     }

@@ -294,13 +294,15 @@ mod guest {
         let client = Client::new();
         let pid = pid_for_handle(Handle::SELF_PROC.0)? as u32;
         let mut fill = [0; PAGE];
-        for sample in 0..3 {
-            let patterns = if sample % 2 == 0 {
-                ["sequential", "sparse", "random"]
+        for sample in 0..4 {
+            let patterns: &[&str] = if sample == 3 {
+                &["pressure"]
+            } else if sample % 2 == 0 {
+                &["sequential", "sparse", "random"]
             } else {
-                ["random", "sparse", "sequential"]
+                &["random", "sparse", "sequential"]
             };
-            for pattern in patterns {
+            for &pattern in patterns {
                 let sparse = pattern == "sparse";
                 let writer = client.open_at(Handle::NONE, 3 | 4, 0o644, PATH.as_bytes())?;
                 fs::truncate("/ufs/exec-vm", LENGTH as u64)?;
@@ -317,36 +319,51 @@ mod guest {
                 let grant = grant(file, LENGTH, false, PROT_READ)?;
                 for pass in ["first", "resident"] {
                     let address = sys::map_object(grant, 0, LENGTH, PROT_READ as usize, false)?;
-                    let before = observe::process(pid)?;
-                    let start = observe::system()?.uptime_ns;
-                    for i in 0..32 {
-                        let page = match pattern {
-                            "sequential" => i,
-                            "sparse" => i * 4,
-                            _ => (19 + i * 53) % PAGES,
-                        };
-                        let expected = if sparse && page % 16 != 0 {
-                            0
-                        } else {
-                            page as u8 + 1
-                        };
-                        let mut byte = [0];
-                        sys::copy_from_mapping(address + page * PAGE, &mut byte);
-                        if byte[0] != expected {
+                    let touch = || -> Result<(), Errno> {
+                        let disk_before = raven_kstat::block_stats()?;
+                        let before = observe::process(pid)?;
+                        let start = observe::system()?.uptime_ns;
+                        for i in 0..32 {
+                            let page = match pattern {
+                                "sparse" => i * 4,
+                                "random" => (19 + i * 53) % PAGES,
+                                _ => i,
+                            };
+                            let expected = if sparse && page % 16 != 0 {
+                                0
+                            } else {
+                                page as u8 + 1
+                            };
+                            let mut byte = [0];
+                            sys::copy_from_mapping(address + page * PAGE, &mut byte);
+                            if byte[0] != expected {
+                                return Err(Errno::EIO);
+                            }
+                        }
+                        let elapsed = observe::system()?.uptime_ns - start;
+                        let after = observe::process(pid)?;
+                        let disk_after = raven_kstat::block_stats()?;
+                        let major = after.major_faults - before.major_faults;
+                        let cpu =
+                            (after.user_ns - before.user_ns) + (after.system_ns - before.system_ns);
+                        let switches = after.voluntary_switches - before.voluntary_switches;
+                        let reads = disk_after.reads - disk_before.reads;
+                        let bytes = disk_after.read_bytes - disk_before.read_bytes;
+                        println!(
+                            "pager-io: sample={sample} {pattern} {pass} major={major} ns={elapsed} cpu_ns={cpu} switches={switches} block_reads={reads} block_bytes={bytes}"
+                        );
+                        if (pass == "first") != (major != 0)
+                            || (pattern == "pressure" && pass == "first" && major != 32)
+                            || (pass == "resident" && reads != 0)
+                        {
                             return Err(Errno::EIO);
                         }
-                    }
-                    let elapsed = observe::system()?.uptime_ns - start;
-                    let after = observe::process(pid)?;
-                    let major = after.major_faults - before.major_faults;
-                    let cpu =
-                        (after.user_ns - before.user_ns) + (after.system_ns - before.system_ns);
-                    let switches = after.voluntary_switches - before.voluntary_switches;
-                    println!(
-                        "pager-io: sample={sample} {pattern} {pass} major={major} ns={elapsed} cpu_ns={cpu} switches={switches}"
-                    );
-                    if (pass == "first") != (major != 0) {
-                        return Err(Errno::EIO);
+                        Ok(())
+                    };
+                    if pattern == "pressure" && pass == "first" {
+                        pressure(touch)?;
+                    } else {
+                        touch()?;
                     }
                     sys::unmap(Handle::SELF_PROC, address, LENGTH)?;
                 }
@@ -376,7 +393,7 @@ mod guest {
         Ok(())
     }
 
-    fn pressure() -> Result<(), Errno> {
+    fn pressure(probe: impl FnOnce() -> Result<(), Errno>) -> Result<(), Errno> {
         // Cross the 512 MiB guest's 256-frame minimum even on UP. Keep
         // 224 frames free. Hold ordinary allocated objects, with no mapped
         // aliases and no special eviction operation in the guest or kernel.
@@ -395,6 +412,11 @@ mod guest {
             requested += pages;
         }
         let low = observe::system()?.free_memory_bytes / PAGE;
+        let result = if low < 256 && requested != 0 {
+            probe()
+        } else {
+            Err(Errno::EIO)
+        };
         for handle in held {
             if handle != Handle::NONE {
                 sys::handle_close(handle)?;
@@ -402,10 +424,7 @@ mod guest {
         }
         let after = observe::system()?.free_memory_bytes / PAGE;
         println!("exec-vm: pressure before={before} held={requested} low={low} after={after}");
-        if low >= 256 || requested == 0 {
-            return Err(Errno::EIO);
-        }
-        Ok(())
+        result
     }
 
     fn mapped_byte(offset: usize) -> Result<u8, Errno> {
@@ -542,7 +561,7 @@ mod guest {
             }
             client.close(file)?;
             if phase == "after exit" {
-                pressure()?;
+                pressure(|| Ok(()))?;
             }
         }
         println!("exec-vm: shared writes survive exit and reclaim");
@@ -655,7 +674,7 @@ mod guest {
         println!("exec-vm: demand, private data and bss ok");
         let reopened = launch("mapped-reopen", pid, true)?;
         release(&reopened)?;
-        pressure()?;
+        pressure(|| Ok(()))?;
         let refault = launch("refault", pid, true)?;
         release(&refault)?;
         if refault.major == 0 {

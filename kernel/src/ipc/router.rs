@@ -1012,7 +1012,8 @@ pub fn managed_call_key(
         &object, &packet, generation, size,
     )?;
     drop(object);
-    let mut bytes = [0u8; raven_pager::managed::MANAGED_SIZE];
+    const _: () = assert!(MANAGED_SIZE <= protocol::MAX_DATA);
+    let mut bytes = [0u8; MANAGED_SIZE];
     let length = packet.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
     let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), 0);
     scheme.trace_id = current_trace_id();

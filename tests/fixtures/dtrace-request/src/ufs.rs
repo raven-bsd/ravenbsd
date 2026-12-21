@@ -10,7 +10,8 @@ extern crate alloc;
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 use raven_abi::types::Handle;
-use raven_dtrace_request_fixture::map_gate;
+use raven_dtrace_request_fixture::{forward_mode, map_gate};
+use raven_pager::managed::{FILE_PAGE_IN_RUN, ManagedPacket};
 use raven_rt::{entry, println};
 use raven_scheme::Server;
 
@@ -52,7 +53,13 @@ fn main(_: raven_rt::Args) -> i32 {
     let Ok(mut server) = Server::register("ufs") else {
         return 4;
     };
-    let Ok(ctl) = raven_scheme::provider::register(server.provider_handle(), true) else {
+    let forward = forward_mode();
+    let register = if forward {
+        raven_scheme::provider::register_forward_fill
+    } else {
+        raven_scheme::provider::register
+    };
+    let Ok(ctl) = register(server.provider_handle(), true) else {
         return 7;
     };
     handler.set_provider_ctl(ctl);
@@ -64,15 +71,35 @@ fn main(_: raven_rt::Args) -> i32 {
         if packet.packet.opcode == 1 {
             handler.expect_open(packet.packet.file_id, packet.packet.path_bytes());
         }
-        let handoff = (packet.packet.opcode == 2
-            || (packet.packet.opcode == 7 && packet.packet.file_id == 0))
-            && gate[0].load(Ordering::Acquire) == 1;
-        if handoff {
-            gate[1].store(1, Ordering::Release);
-            println!("dtrace-request-ufs: held");
+        let run = if forward && packet.packet.opcode == 7 && packet.packet.file_id == 0 {
+            let len = packet.packet.data_len as usize;
+            packet.packet.data.get(..len).and_then(|bytes| {
+                ManagedPacket::decode(bytes)
+                    .ok()
+                    .filter(|packet| packet.op == FILE_PAGE_IN_RUN)
+            })
+        } else {
+            None
+        };
+        let hold = gate[0].load(Ordering::Acquire);
+        let legacy = hold == 1
+            && (packet.packet.opcode == 2
+                || (packet.packet.opcode == 7 && packet.packet.file_id == 0));
+        let forward_run = run.filter(|_| hold == 3);
+        if legacy || forward_run.is_some() {
+            if let Some(run) = forward_run {
+                println!(
+                    "dtrace-request-ufs: held forward page={} count={}",
+                    run.page, run.run_pages
+                );
+                gate[1].store(u32::from(run.run_pages), Ordering::Release);
+            } else {
+                gate[1].store(1, Ordering::Release);
+                println!("dtrace-request-ufs: held");
+            }
             let mut released = false;
             for _ in 0..10000 {
-                if gate[0].load(Ordering::Acquire) != 1 {
+                if gate[0].load(Ordering::Acquire) != hold {
                     released = true;
                     break;
                 }
@@ -83,7 +110,7 @@ fn main(_: raven_rt::Args) -> i32 {
                 return 5;
             }
         }
-        if handoff {
+        if legacy {
             if dispatch_worker(|| {
                 let _ = server.dispatch(packet, &mut handler);
             })

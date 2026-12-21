@@ -10,7 +10,7 @@ use raven_pager::{PageIn, PageState, managed::ManagedPacket};
 pub(crate) fn check() -> Result<(), u8> {
     let owner = crate::sched::kernel_process().ok_or(70)?;
     let key = FileKey::new(ProviderId::new(1).ok_or(71)?, 2, 1).ok_or(72)?;
-    let size = 4;
+    let size = 4 * frame::PAGE_SIZE - 3;
     let mut table = BackingCtl::new(1).ok_or(73)?;
     let (id, seq, lease) = table
         .grant(key, GRANT_PRIVATE, size, 0, frame::PAGE_SIZE, 1)
@@ -19,14 +19,16 @@ pub(crate) fn check() -> Result<(), u8> {
         id: 1,
         owner: Arc::downgrade(&owner),
         read_only: false,
+        forward_fill: true,
         files: Arc::new(Mutex::new(Index::new(table, true))),
         transactions: Mutex::new(BTreeMap::new()),
     });
-    let object = MemObject::new_paged(1, &owner).map_err(|_| 75)?;
+    let object = MemObject::new_paged(4, &owner).map_err(|_| 75)?;
     object.set_content_size(size);
     object.set_managed(ManagedBacking {
         registration: Arc::downgrade(&ctl),
         key,
+        forward_fill: true,
         backing: id,
         seq,
         lease,
@@ -34,7 +36,7 @@ pub(crate) fn check() -> Result<(), u8> {
     ctl.files.lock().insert(id, Arc::clone(&object));
     let active = ctl.backing(id).map_err(|_| 76)?;
     let stage = |seq| -> Result<ManagedPageRequest, u8> {
-        let (action, generation) = object.begin_page_in(0);
+        let (action, generation, _) = object.begin_page_in_run(0, 1);
         if action != PageIn::Send {
             return Err(77);
         }
@@ -46,9 +48,14 @@ pub(crate) fn check() -> Result<(), u8> {
             .map_err(|_| 79)?
             .copy_from_slice(&[1, 2, 3, 4]);
         request
-            .stage(lease.get(), &mut Some(fill), 4)
+            .stage(
+                lease.get(),
+                &mut Some(fill),
+                Vec::new(),
+                frame::PAGE_SIZE as usize,
+            )
             .map_err(|_| 79)?;
-        if object.begin_page_in(0).0 != PageIn::Wait || object.frame_slots() != 0 {
+        if object.begin_page_in_run(0, 1).0 != PageIn::Wait || object.frame_slots() != 0 {
             return Err(80);
         }
         Ok(request)
@@ -85,6 +92,36 @@ pub(crate) fn check() -> Result<(), u8> {
     }
     object.truncate_from(0).map_err(|_| 89)?;
     object.set_content_size(size);
+    for (cancelled, expected) in [(true, 0), (false, 2)] {
+        let (action, generation, pages) = object.begin_page_in_run(0, 4);
+        if action != PageIn::Send || pages != 4 || object.begin_page_in_run(2, 4).0 != PageIn::Wait
+        {
+            return Err(94);
+        }
+        let packet = ManagedPacket::page_in_run(key, id, next, 0, lease, pages);
+        let mut batch =
+            ManagedPageRequest::admit(&object, &packet, generation, size).map_err(|_| 95)?;
+        let first = FillFrame::new().map_err(|_| 96)?;
+        let second = FillFrame::new().map_err(|_| 96)?;
+        batch
+            .stage(
+                lease.get(),
+                &mut Some(first),
+                vec![second],
+                frame::PAGE_SIZE as usize,
+            )
+            .map_err(|_| 97)?;
+        if (batch.complete(0, cancelled) != 0) != cancelled
+            || object.ready_prefix(0, 4) != expected
+            || object.pager_records() != usize::from(expected)
+            || object.page_state(2) != Some(PageState::Absent)
+            || object.page_state(3) != Some(PageState::Absent)
+        {
+            return Err(98);
+        }
+    }
+    object.truncate_from(0).map_err(|_| 99)?;
+    object.set_content_size(size);
     let mut delayed = stage(next)?;
     ctl.revoke();
     if delayed.complete(0, false) == 0 || object.frame_slots() != 0 || object.page_ready(0) {
@@ -92,5 +129,6 @@ pub(crate) fn check() -> Result<(), u8> {
     }
     crate::kprintln!("selftest: managed fill joined cancel=absent revoke=discard");
     crate::kprintln!("selftest: managed fill old-sequence=discard send=publish");
+    crate::kprintln!("selftest: forward fill prefix=2 retry=ok cancel=ok");
     Ok(())
 }

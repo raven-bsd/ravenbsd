@@ -33,6 +33,9 @@ regex = 'selftest +managed fill joined cancel=absent revoke=discard$'
 regex = 'selftest +managed fill old-sequence=discard send=publish$'
 
 [[expect]]
+regex = 'selftest +forward fill prefix=2 retry=ok cancel=ok$'
+
+[[expect]]
 regex = 'selftest +uspace ok stale=retry frame=kept ro-vma=EFAULT$'
 
 [[expect]]

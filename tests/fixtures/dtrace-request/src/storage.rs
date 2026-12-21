@@ -40,6 +40,22 @@ fn wait_open(path: &str) -> Result<(), &'static str> {
     Err("readiness")
 }
 
+fn start_provider(initfs: &Initfs<'_>, gate: Handle) -> Result<Handle, &'static str> {
+    let provider = stage(initfs, "/provider").map_err(|_| "stage provider")?;
+    let transferred = transfer(
+        provider.process,
+        gate,
+        Rights::READ.union(Rights::WRITE).union(Rights::MAP),
+    )
+    .map_err(|_| "transfer provider gate")?;
+    if transferred != Handle(3) {
+        return Err("provider gate handle");
+    }
+    start(&provider).map_err(|_| "start provider")?;
+    wait_open("ufs:/")?;
+    Ok(provider.process)
+}
+
 fn serial_go() -> Result<u8, &'static str> {
     let mut byte = [0];
     for _ in 0..100 {
@@ -110,21 +126,13 @@ fn run() -> Result<(), &'static str> {
             return Err(error);
         }
     }
-    let provider = stage(&initfs, "/provider").map_err(|_| "stage provider")?;
-    let transferred = transfer(
-        provider.process,
-        gate_handle,
-        Rights::READ.union(Rights::WRITE).union(Rights::MAP),
-    )
-    .map_err(|_| "transfer provider gate")?;
-    if transferred != Handle(3) {
-        return Err("provider gate handle");
-    }
-    start(&provider).map_err(|_| "start provider")?;
-    wait_open("ufs:/")?;
+    let provider = start_provider(&initfs, gate_handle)?;
     let vfs = stage(&initfs, "/vfsd").map_err(|_| "stage vfs")?;
     start(&vfs).map_err(|_| "start vfs")?;
     wait_open("file:/")?;
+    if initfs.get("/pager-forward-mode").is_some() {
+        return matrix::forward_lifecycle(&initfs, provider, gate_handle, gate);
+    }
     if initfs.get("/matrix-mode").is_some() {
         return matrix::run(&initfs, gate);
     }

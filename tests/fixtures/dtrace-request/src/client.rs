@@ -60,7 +60,8 @@ fn main(args: raven_rt::Args) -> i32 {
     let Ok(file) = client.open(path, 1) else {
         return 2;
     };
-    if !mode.is_empty() {
+    let forward = matches!(mode, "forward-owner" | "forward-join");
+    if !mode.is_empty() && !forward {
         // SAFETY: TRACE_SET takes one scalar application ID, not a tracing authority.
         // Both independently staged clients deliberately use the same untrusted hint.
         unsafe { raven_rt::sys::syscall1(raven_abi::syscall::TRACE_SET, 0x1234) };
@@ -69,12 +70,14 @@ fn main(args: raven_rt::Args) -> i32 {
     if mode == "overflow" && raven_rt::thread::spawn(flood, 0, 64 * 1024).is_err() {
         return 13;
     }
-    let pager = raven_rt::map_initfs()
-        .ok()
-        .and_then(|image| raven_initfs::Initfs::parse(image).ok())
-        .is_some_and(|image| image.get("/pager-mode").is_some());
+    let pager = forward
+        || raven_rt::map_initfs()
+            .ok()
+            .and_then(|image| raven_initfs::Initfs::parse(image).ok())
+            .is_some_and(|image| image.get("/pager-mode").is_some());
+    let length = if forward { 4 * 4096 } else { 4096 };
     let mapped = if pager {
-        let request = raven_proto_fs::FileMapRequest::new(0, 4096, false, 1);
+        let request = raven_proto_fs::FileMapRequest::new(0, length as u64, false, 1);
         let mut encoded = [0; raven_proto_fs::FILE_MAP_LEN];
         if request.encode(&mut encoded).is_err() {
             return 5;
@@ -86,13 +89,19 @@ fn main(args: raven_rt::Args) -> i32 {
             return 6;
         }
         let object = Handle(u32::from_le_bytes(response[..4].try_into().unwrap()));
-        match raven_rt::sys::map_object(object, 0, 4096, raven_abi::types::prot::READ, false) {
+        match raven_rt::sys::map_object(object, 0, length, raven_abi::types::prot::READ, false) {
             Ok(address) => Some((object, address)),
             Err(_) => return 7,
         }
     } else {
         None
     };
+    if forward {
+        let Some((object, address)) = mapped else {
+            return 7;
+        };
+        return forward_read(gate, file, object, address, length, mode == "forward-owner");
+    }
     let fail_mapping = raven_rt::map_initfs()
         .ok()
         .and_then(|image| raven_initfs::Initfs::parse(image).ok())
@@ -155,6 +164,56 @@ fn main(args: raven_rt::Args) -> i32 {
     let _ = client.close(file);
     gate[3].store(1, Ordering::Release);
     println!("dtrace-request-client: verified");
+    0
+}
+
+fn forward_read(
+    gate: &[core::sync::atomic::AtomicU32; 4],
+    file: Handle,
+    object: Handle,
+    address: usize,
+    length: usize,
+    owner: bool,
+) -> i32 {
+    use raven_rt::sys;
+
+    let byte = |page: usize| {
+        // SAFETY: the retained file mapping is readable at each page's first byte.
+        unsafe { ((address + page * 4096) as *const u8).read_volatile() }
+    };
+    if owner && byte(0) != b'A' {
+        return 14;
+    }
+    gate[1].store(7, Ordering::Release);
+    for _ in 0..10000 {
+        if gate[2].load(Ordering::Acquire) != 0 {
+            break;
+        }
+        let _ = sys::nanosleep(1_000_000);
+    }
+    if gate[2].load(Ordering::Acquire) == 0 {
+        return 3;
+    }
+    let read = if owner {
+        byte(1) == b'B' && byte(2) == b'C'
+    } else {
+        let Ok(pid) = raven_rt::spawn::pid_for_handle(Handle::SELF_PROC.0) else {
+            return 15;
+        };
+        let Ok(before) = raven_rt::observe::process(pid as u32) else {
+            return 15;
+        };
+        byte(2) == b'C'
+            && raven_rt::observe::process(pid as u32)
+                .is_ok_and(|after| after.major_faults == before.major_faults + 2)
+    };
+    if !read || byte(3) != b'D' {
+        return 15;
+    }
+    let _ = sys::unmap(Handle::SELF_PROC, address, length);
+    let _ = sys::handle_close(object);
+    let _ = Client::new().close(file);
+    gate[3].store(1, Ordering::Release);
     0
 }
 

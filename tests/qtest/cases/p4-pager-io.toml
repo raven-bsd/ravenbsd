@@ -24,6 +24,10 @@ regex = '^pager-io: sample=0 random first major=[1-9][0-9]* '
 [[expect]]
 regex = '^pager-io: sample=0 random resident major=0 '
 [[expect]]
+regex = '^pager-io: sample=3 pressure first major=32 '
+[[expect]]
+regex = '^pager-io: sample=3 pressure resident major=0 '
+[[expect]]
 regex = '^pager-io: complete$'
 [[expect]]
 regex = '^init exited \(0\)$'

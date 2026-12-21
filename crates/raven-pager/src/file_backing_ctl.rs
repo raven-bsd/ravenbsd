@@ -40,6 +40,8 @@ pub const FORGET_LEN: usize = 24;
 /// The provider pins a live incarnation through FILE_RELEASE, reports the last
 /// unlink, and handles retirement concurrent with ordinary reads and writes.
 pub const REGISTER_INACTIVE: u32 = 2;
+/// Provider accepts the versioned forward PageIn operation.
+pub const REGISTER_FORWARD_FILL: u32 = 4;
 
 /// `REGISTER`.
 pub const CTL_REGISTER: u16 = 1;
@@ -271,7 +273,8 @@ pub enum CtlRecord {
         /// User address receiving the next resident boundary.
         next_out: u64,
     },
-    /// Supply or copy one authenticated page body.
+    /// Supply or copy the authenticated request's page body.
+    /// A forward PageIn can supply a contiguous prefix starting at demand.
     PageBytes {
         /// Authenticated page request.
         request: u32,
@@ -281,7 +284,7 @@ pub enum CtlRecord {
         token: u64,
         /// User data address.
         data_ptr: u64,
-        /// Exact body length.
+        /// Exact body length, ending at a page boundary or the backing's EOF.
         len: u64,
     },
     /// Check a provider-local backing before granting an ordinary writer.

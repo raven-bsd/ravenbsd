@@ -3,11 +3,12 @@
 
 //! Managed pager operation packets for the R06 cut.
 //!
-//! `tickets/CONTRACTS-R06-ADDENDUM.md` defines four provider page operations that carry the
+//! `tickets/CONTRACTS-R06-ADDENDUM.md` defines the original provider operations that carry the
 //! exact backing identity `{provider, ino, incarnation, backing_id, seq, page, token}` in the
 //! packet body. `FileRelease` zeroes page/seq and removes the exact lease; `FileFlush` zeroes
 //! page and appends the requested byte range. Ordinary `CALL` data cannot be a managed operation:
-//! the kernel request binding is the provenance.
+//! the kernel request binding is the provenance. Forward fills extend the
+//! packet only for providers that registered the corresponding capability.
 
 use crate::backing::{FileKey, LeaseToken, ProviderId};
 
@@ -21,6 +22,8 @@ pub const MANAGED_BODY: usize = 56;
 pub const MANAGED_SIZE: usize = MANAGED_HEADER + MANAGED_BODY;
 /// FileFlush packet size: identity body plus first_byte/end_byte.
 pub const MANAGED_FLUSH_SIZE: usize = MANAGED_SIZE + 16;
+/// A split-phase request holds at most 32 KiB of unpublished data.
+pub const MAX_FILL_PAGES: u8 = 8;
 
 /// Provider page operation.
 pub const FILE_PAGE_IN: u16 = 9;
@@ -30,6 +33,8 @@ pub const FILE_PAGE_OUT: u16 = 10;
 pub const FILE_RELEASE: u16 = 11;
 /// Flush the requested backing range.
 pub const FILE_FLUSH: u16 = 13;
+/// Fill one demanded page and a bounded prefix of its optional neighbors.
+pub const FILE_PAGE_IN_RUN: u16 = 14;
 
 /// Why a managed packet was rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,8 +56,11 @@ pub enum ManagedError {
 /// One managed pager operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ManagedPacket {
-    /// [`FILE_PAGE_IN`], [`FILE_PAGE_OUT`], [`FILE_RELEASE`] or [`FILE_FLUSH`].
+    /// One of the managed file operations.
     pub op: u16,
+    /// Total pages offered by [`FILE_PAGE_IN_RUN`], including demand.
+    /// Legacy operations carry zero here.
+    pub run_pages: u8,
     /// Registered provider instance.
     pub provider: u64,
     /// Provider-local inode.
@@ -84,6 +92,7 @@ impl ManagedPacket {
     ) -> Self {
         Self {
             op,
+            run_pages: 0,
             provider: key.provider.get(),
             ino: key.ino,
             incarnation: key.incarnation,
@@ -99,6 +108,20 @@ impl ManagedPacket {
     /// PageIn for one absolute page.
     pub fn page_in(key: FileKey, backing: u64, seq: u64, page: u64, token: LeaseToken) -> Self {
         Self::from_key(FILE_PAGE_IN, key, backing, seq, page, token)
+    }
+
+    /// Extend a page-in request for a provider that opted into forward fills.
+    pub fn page_in_run(
+        key: FileKey,
+        backing: u64,
+        seq: u64,
+        page: u64,
+        token: LeaseToken,
+        pages: u8,
+    ) -> Self {
+        let mut packet = Self::from_key(FILE_PAGE_IN_RUN, key, backing, seq, page, token);
+        packet.run_pages = pages;
+        packet
     }
 
     /// PageOut for one absolute page.
@@ -138,10 +161,9 @@ impl ManagedPacket {
 
     /// Encode into `output`; returns the number of bytes written.
     pub fn encode(&self, output: &mut [u8]) -> Result<usize, ManagedError> {
-        let size = if self.op == FILE_FLUSH {
-            MANAGED_FLUSH_SIZE
-        } else {
-            MANAGED_SIZE
+        let size = match self.op {
+            FILE_FLUSH => MANAGED_FLUSH_SIZE,
+            _ => MANAGED_SIZE,
         };
         if output.len() < size {
             return Err(ManagedError::TooShort);
@@ -155,9 +177,13 @@ impl ManagedPacket {
         if self.op == FILE_FLUSH && (self.page != 0 || self.first > self.end) {
             return Err(ManagedError::BadRange);
         }
+        self.validate_run()?;
         output[0..4].copy_from_slice(&MANAGED_MAGIC.to_le_bytes());
         output[4..6].copy_from_slice(&self.op.to_le_bytes());
-        output[6..8].copy_from_slice(&0u16.to_le_bytes());
+        // The new operation uses its own header field. Legacy operations
+        // continue to require these two bytes to be zero.
+        output[6] = self.run_pages;
+        output[7] = 0;
         let fields = [
             self.provider,
             self.ino,
@@ -188,13 +214,17 @@ impl ManagedPacket {
             return Err(ManagedError::BadMagic);
         }
         let op = u16::from_le_bytes(input[4..6].try_into().map_err(|_| ManagedError::TooShort)?);
-        if op != FILE_PAGE_IN && op != FILE_PAGE_OUT && op != FILE_RELEASE && op != FILE_FLUSH {
+        if !matches!(
+            op,
+            FILE_PAGE_IN | FILE_PAGE_OUT | FILE_RELEASE | FILE_FLUSH | FILE_PAGE_IN_RUN
+        ) {
             return Err(ManagedError::BadOp);
         }
-        let reserved =
-            u16::from_le_bytes(input[6..8].try_into().map_err(|_| ManagedError::TooShort)?);
-        if reserved != 0 {
+        if input[7] != 0 || (op != FILE_PAGE_IN_RUN && input[6] != 0) {
             return Err(ManagedError::BadReserved);
+        }
+        if op == FILE_PAGE_IN_RUN && input.len() != MANAGED_SIZE {
+            return Err(ManagedError::BadRange);
         }
         let mut fields = [0u64; 7];
         for (index, value) in fields.iter_mut().enumerate() {
@@ -205,10 +235,9 @@ impl ManagedPacket {
                     .map_err(|_| ManagedError::TooShort)?,
             );
         }
-        let size = if op == FILE_FLUSH {
-            MANAGED_FLUSH_SIZE
-        } else {
-            MANAGED_SIZE
+        let size = match op {
+            FILE_FLUSH => MANAGED_FLUSH_SIZE,
+            _ => MANAGED_SIZE,
         };
         if input.len() < size {
             return Err(ManagedError::TooShort);
@@ -231,6 +260,7 @@ impl ManagedPacket {
         };
         let packet = Self {
             op,
+            run_pages: input[6],
             provider: fields[0],
             ino: fields[1],
             incarnation: fields[2],
@@ -254,7 +284,21 @@ impl ManagedPacket {
         if op == FILE_FLUSH && (packet.page != 0 || first > end) {
             return Err(ManagedError::BadRange);
         }
+        packet.validate_run()?;
         Ok(packet)
+    }
+
+    fn validate_run(&self) -> Result<(), ManagedError> {
+        if self.op == FILE_PAGE_IN_RUN {
+            if !(2..=MAX_FILL_PAGES).contains(&self.run_pages)
+                || self.page.checked_add(u64::from(self.run_pages)).is_none()
+            {
+                return Err(ManagedError::BadRange);
+            }
+        } else if self.run_pages != 0 {
+            return Err(ManagedError::BadReserved);
+        }
+        Ok(())
     }
 }
 

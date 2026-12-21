@@ -404,6 +404,33 @@ impl<D: BlockIo> Ufs<D> {
     /// bytes. The vnode pager owns data residency; metadata still uses the
     /// block cache and the journal still overlays pending home blocks.
     pub fn read_pager(&mut self, ino: Ino, offset: u64, buf: &mut [u8]) -> Result<usize, UfsError> {
+        self.read_pager_inner(ino, offset, buf, None)
+    }
+
+    /// Fetch demand and an optional forward prefix within one cache hit
+    /// or physical extent. Return demand independently if the clustered
+    /// transfer fails. Holes and blocks smaller than a page supply demand only.
+    pub fn read_pager_prefix(
+        &mut self,
+        ino: Ino,
+        offset: u64,
+        buf: &mut [u8],
+        demand: usize,
+    ) -> Result<usize, UfsError> {
+        if !demand.is_power_of_two() || !offset.is_multiple_of(demand as u64) || buf.len() < demand
+        {
+            return Err(UfsError::Invalid);
+        }
+        self.read_pager_inner(ino, offset, buf, Some(demand))
+    }
+
+    fn read_pager_inner(
+        &mut self,
+        ino: Ino,
+        offset: u64,
+        buf: &mut [u8],
+        demand: Option<usize>,
+    ) -> Result<usize, UfsError> {
         let inode = self.load_inode(ino)?;
         match inode.file_type()? {
             FileType::Regular => {}
@@ -414,7 +441,11 @@ impl<D: BlockIo> Ufs<D> {
         if block == 0 {
             return Err(UfsError::Corrupt("zero block geometry"));
         }
-        let len = inode.size.saturating_sub(offset).min(buf.len() as u64) as usize;
+        let extent = match demand {
+            Some(demand) if block < demand as u64 => demand,
+            _ => buf.len(),
+        };
+        let len = inode.size.saturating_sub(offset).min(extent as u64) as usize;
         let mut done = 0;
         while done < len {
             let pos = offset + done as u64;
@@ -438,33 +469,76 @@ impl<D: BlockIo> Ufs<D> {
                     );
                 } else {
                     if count < remaining {
-                        count =
-                            self.pager_read_span(&inode, pos / block, frag, count, remaining)?;
+                        let span =
+                            self.pager_read_span(&inode, pos / block, frag, count, remaining);
+                        count = if demand.is_some_and(|minimum| count >= minimum) {
+                            // Optional block discovery cannot invalidate a
+                            // known demand extent.
+                            span.unwrap_or(count)
+                        } else {
+                            span?
+                        };
                     }
-                    let blocks = (inside + count as u64).div_ceil(block);
-                    self.blocks.misses = self.blocks.misses.saturating_add(blocks);
                     let address = self
                         .fs
                         .frag_offset(frag)?
                         .checked_add(inside)
                         .ok_or(UfsError::Invalid)?;
-                    if address
-                        .checked_add(count as u64)
-                        .is_none_or(|end| end > self.disk.size_bytes())
-                    {
-                        return Err(UfsError::Corrupt("block beyond device"));
+                    let result = self.read_pager_extent(
+                        address,
+                        inside,
+                        block,
+                        &mut buf[done..done + count],
+                    );
+                    match (result, demand) {
+                        (Err(_), Some(demand)) if count > demand => {
+                            // BlockIo supplies no valid-byte count on failure. Request
+                            // only the required bytes so a bad neighbor cannot fail demand.
+                            count = demand;
+                            self.read_pager_extent(
+                                address,
+                                inside,
+                                block,
+                                &mut buf[done..done + count],
+                            )?;
+                        }
+                        (result, _) => result?,
                     }
-                    self.read_disk_at(address, &mut buf[done..done + count])?;
                 }
             } else {
+                if let Some(minimum) = demand {
+                    count = count.min(minimum.saturating_sub(done));
+                }
                 buf[done..done + count].fill(0);
             }
             done += count;
+            if demand.is_some_and(|minimum| done >= minimum) {
+                break;
+            }
         }
         Ok(done)
     }
 
-    /// Coalesce only demanded bytes in one cold extent. Use the same
+    fn read_pager_extent(
+        &mut self,
+        address: u64,
+        inside: u64,
+        block: u64,
+        buf: &mut [u8],
+    ) -> Result<(), UfsError> {
+        let length = buf.len() as u64;
+        if address
+            .checked_add(length)
+            .is_none_or(|end| end > self.disk.size_bytes())
+        {
+            return Err(UfsError::Corrupt("block beyond device"));
+        }
+        let blocks = (inside + length).div_ceil(block);
+        self.blocks.misses = self.blocks.misses.saturating_add(blocks);
+        self.read_disk_at(address, buf)
+    }
+
+    /// Coalesce requested bytes in one cold extent. Use the same
     /// NetBSD BMAP rule and MAXPHYS limit as ordinary UFS read-ahead.
     fn pager_read_span(
         &mut self,

@@ -20,6 +20,7 @@ raven-scheme = { path = "../../../crates/raven-scheme" }
 fsd-ufs = { path = "../../../userland/servers/fsd-ufs" }
 ufs-core = { path = "../../../crates/ufs-core" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
+raven-pager = { path = "../../../crates/raven-pager" }
 
 [[bin]]
 name = "dtrace-request-storage"

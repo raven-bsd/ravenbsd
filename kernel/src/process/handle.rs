@@ -77,6 +77,10 @@ impl FillFrame {
         frame::alloc_zeroed_frame().map(Self).ok_or(Errno::ENOMEM)
     }
 
+    pub(crate) fn forward() -> Option<Self> {
+        frame::alloc_forward_frame().map(Self)
+    }
+
     pub(crate) fn prefix(&mut self, len: usize) -> Result<&mut [u8], Errno> {
         if len == 0 || len > frame::PAGE_SIZE as usize {
             return Err(Errno::EINVAL);
@@ -248,6 +252,8 @@ pub struct ManagedBacking {
     pub registration: alloc::sync::Weak<crate::syscall::file_backing::ProviderCtl>,
     /// Provider file identity.
     pub key: FileKey,
+    /// The provider understands bounded forward fills.
+    pub forward_fill: bool,
     /// Live backing id.
     pub backing: u64,
     /// Published content sequence at grant.
@@ -811,21 +817,38 @@ impl MemObject {
         }
     }
 
-    /// Mark a fault's page: the first fault owns the PageIn, later faults wait.
-    pub fn begin_page_in(&self, index: u64) -> (raven_pager::PageIn, u64) {
+    /// Reserve a single owner for each page in a forward fill.
+    pub fn begin_page_in_run(&self, index: u64, limit: u8) -> (raven_pager::PageIn, u64, u8) {
         let Ok(index) = usize::try_from(index) else {
-            return (raven_pager::PageIn::Failed, 0);
+            return (raven_pager::PageIn::Failed, 0, 0);
         };
         let mut state = self.state.lock();
         let resident = state.frames.get(index).is_some();
         match state.pages.as_mut() {
-            Some(pages) => {
-                let action = pages.begin_page_in(index);
-                let generation = pages.page_in_owner(index).unwrap_or(0);
-                (action, generation)
-            }
-            None if resident => (raven_pager::PageIn::Present, 0),
-            None => (raven_pager::PageIn::Failed, 0),
+            Some(pages) => pages.begin_page_in_run(index, limit),
+            None if resident => (raven_pager::PageIn::Present, 0, 0),
+            None => (raven_pager::PageIn::Failed, 0, 0),
+        }
+    }
+
+    /// Return the supplied prefix for the mapping's next-fault predictor.
+    pub fn ready_prefix(&self, index: u64, limit: u8) -> u8 {
+        let state = self.state.lock();
+        let Some(pages) = state.pages.as_ref() else {
+            return 0;
+        };
+        (0..limit)
+            .find(|&offset| !pages.ready(index.saturating_add(u64::from(offset)) as usize))
+            .unwrap_or(limit)
+    }
+
+    /// An unsupplied optional page must let its joined fault own the retry.
+    pub fn abandon_optional_fills(&self, index: u64, generation: u64, count: u8) {
+        for offset in (1..u64::from(count)).rev() {
+            self.abandon_page_in(
+                index.saturating_add(offset),
+                generation.saturating_add(offset),
+            );
         }
     }
 

@@ -23,6 +23,7 @@ required-features = ["exec-vm"]
 [target.'cfg(target_os = "none")'.dependencies]
 fsd-ufs = { path = "../../../../userland/servers/fsd-ufs" }
 raven-abi = { path = "../../../../crates/raven-abi" }
+raven-kstat = { path = "../../../../crates/raven-kstat" }
 raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
 raven-proto-svc = { path = "../../../../crates/raven-proto-svc" }
 raven-rt = { path = "../../../../userland/rt", features = ["alloc"] }

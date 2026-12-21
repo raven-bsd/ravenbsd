@@ -52,6 +52,8 @@ pub struct ObjectMapping {
     pub grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     /// True for a shared mapping; false for a private copy-on-write mapping.
     pub shared: bool,
+    /// Next virtual address expected to fault after the last supplied run.
+    next_file_fault: u64,
 }
 
 /// One present leaf of a file mapping saved before an atomic `FILE_REPLACE` commit.
@@ -363,6 +365,8 @@ pub struct PagerFault {
     pub mapping: u64,
     /// Access captured at fault preparation.
     pub access: raven_pager::FaultAccess,
+    /// Maximum forward pages within this live mapping and VMA.
+    pub forward: u8,
 }
 
 /// One device-window mapping: the physical pages belong to hardware and are never freed.
@@ -1219,6 +1223,7 @@ impl UserAddressSpace {
             object,
             grant,
             shared,
+            next_file_fault: 0,
         });
         self.bump_generation();
         Ok(())
@@ -1289,6 +1294,7 @@ impl UserAddressSpace {
             object,
             grant: None,
             shared: false,
+            next_file_fault: 0,
         });
         self.bump_generation();
         Ok(ProtectDeferred {
@@ -1444,7 +1450,9 @@ impl UserAddressSpace {
                 .find(|range| range.contains(mapping.start))
                 .map_or(MapInherit::Inherit, |range| range.mode);
             if mode == MapInherit::Inherit {
-                self.objects.push(mapping.clone());
+                let mut inherited = mapping.clone();
+                inherited.next_file_fault = 0;
+                self.objects.push(inherited);
             }
         }
 
@@ -1981,6 +1989,7 @@ impl UserAddressSpace {
                 object: Arc::clone(&segment.object),
                 grant: segment.grant.clone(),
                 shared: segment.shared,
+                next_file_fault: 0,
             });
             segment.object.add_client_ref();
             match self.aspace.mapper() {
@@ -2414,6 +2423,21 @@ impl UserAddressSpace {
                 Some(PageState::Failed | PageState::Absent | PageState::InFlight) | None => {
                     // A terminal pager failure re-enters the pager service so the arch fault
                     // handler publishes BUS_OBJ instead of a generic protection fault.
+                    let fault_page = cr2 & !(PAGE_SIZE - 1);
+                    // FreeBSD vm_fault_readahead: require a demand miss at
+                    // the first page after the last supplied run. The first
+                    // fault, a jump, and a write fault are all narrow.
+                    let forward = if mapping.grant.is_some()
+                        && !write
+                        && fault_page == mapping.next_file_fault
+                    {
+                        let end = vma.end().min(mapping.start.saturating_add(mapping.len));
+                        ((end.saturating_sub(fault_page) / PAGE_SIZE)
+                            .min(u64::from(raven_pager::managed::MAX_FILL_PAGES)))
+                            as u8
+                    } else {
+                        1
+                    };
                     return Err(FaultError::Pager(PagerFault {
                         object: Arc::downgrade(&mapping.object),
                         page: object_page,
@@ -2422,6 +2446,7 @@ impl UserAddressSpace {
                         space: u64::from(self.space_id),
                         mapping: mapping.id,
                         access,
+                        forward,
                     }));
                 }
             }
@@ -2636,6 +2661,20 @@ impl UserAddressSpace {
         }
         self.bump_generation();
         Ok(Some((virt.data(), PAGE_SIZE)))
+    }
+
+    /// Track sequential demand only after the checked mapping accepted the
+    /// faulted page. Neighbors are resident in the object, without PTEs.
+    pub(crate) fn note_file_fill(&mut self, mapping: u64, address: u64, pages: u8) {
+        if let Some(mapping) = self
+            .objects
+            .iter_mut()
+            .find(|m| m.id == mapping && m.contains(address))
+            && mapping.grant.is_some()
+        {
+            mapping.next_file_fault =
+                (address & !(PAGE_SIZE - 1)).saturating_add(u64::from(pages) * PAGE_SIZE);
+        }
     }
 
     /// Whether this address space has a shared writable mapping of `(object, page)`.
@@ -3366,6 +3405,7 @@ impl Clone for ObjectMapping {
             object: Arc::clone(&self.object),
             grant: self.grant.clone(),
             shared: self.shared,
+            next_file_fault: self.next_file_fault,
         }
     }
 }

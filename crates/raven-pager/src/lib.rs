@@ -469,6 +469,28 @@ impl PagerObject {
         }
     }
 
+    /// Reserve a demand page and an optional forward run under one object
+    /// lock. Stop at any resident, failed or in-flight neighbor. Consecutive
+    /// pages reserved here receive consecutive object I/O generations.
+    pub fn begin_page_in_run(&mut self, page: usize, limit: u8) -> (PageIn, u64, u8) {
+        let action = self.begin_page_in(page);
+        if action != PageIn::Send {
+            return (action, 0, 0);
+        }
+        let first = self.generation;
+        let mut pages = 1u8;
+        for offset in 1..limit.min(managed::MAX_FILL_PAGES) {
+            let Some(neighbor) = page.checked_add(usize::from(offset)) else {
+                break;
+            };
+            if self.begin_page_in(neighbor) != PageIn::Send {
+                break;
+            }
+            pages += 1;
+        }
+        (action, first, pages)
+    }
+
     /// Complete a supply. Only an absent/in-flight page can be supplied; a late supply after a
     /// failure is ignored so a failed fault cannot be revived by a racing pager.
     pub fn supply(&mut self, page: usize) -> Result<(), SupplyError> {
@@ -529,13 +551,20 @@ impl PagerObject {
     /// The page is needed by other waiters; clearing the in-flight state lets them issue a new
     /// request instead of observing a terminal failure. Returns true when a request was abandoned.
     pub fn abandon_page_in(&mut self, page: usize) -> bool {
-        let Some(record) = self.record_mut(page) else {
+        let Ok(position) = self.position(page) else {
             return false;
         };
+        let record = &mut self.records[position].1;
         if record.state != PageState::InFlight {
             return false;
         }
-        record.state = PageState::Absent;
+        if record.write_results.is_empty() {
+            self.records.remove(position);
+        } else {
+            // A joined writeback may still hold its result across a
+            // truncate followed by this cancelled fill of the same page.
+            record.state = PageState::Absent;
+        }
         true
     }
 

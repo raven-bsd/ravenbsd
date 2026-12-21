@@ -30,6 +30,7 @@ impl BlockIo for Disk {
 struct ReadLog {
     disk: Disk,
     reads: Vec<(u64, usize)>,
+    unreadable: Option<u64>,
 }
 
 impl BlockIo for ReadLog {
@@ -39,6 +40,13 @@ impl BlockIo for ReadLog {
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
         self.reads.push((offset, buf.len()));
+        if self
+            .unreadable
+            .is_some_and(|bad| (offset..offset + buf.len() as u64).contains(&bad))
+        {
+            buf.fill(0xa5);
+            return Err(IoError);
+        }
         self.disk.read_at(offset, buf)
     }
 
@@ -59,6 +67,7 @@ fn pager_range_batches_contiguous_demand_without_crossing_a_hole_or_cache_hit() 
     let disk = ReadLog {
         disk: Disk(vec![0; size], false),
         reads: Vec::new(),
+        unreadable: None,
     };
     let mut ufs = format(disk, &opts).unwrap();
     let ino = ufs.create(ufs.root(), b"pages", 0o644, 0, 0).unwrap();
@@ -104,6 +113,23 @@ fn pager_range_batches_contiguous_demand_without_crossing_a_hole_or_cache_hit() 
         assert_eq!(ufs.disk.reads, expected_reads);
         assert!(ufs.blocks.find(frag + stride).is_none());
     }
+    ufs.disk.reads.clear();
+    assert_eq!(ufs.read_pager_prefix(ino, 0, &mut out, PAGE), Ok(3 * PAGE));
+    assert_eq!(ufs.disk.reads, [(start, 3 * PAGE)]);
+    ufs.disk.reads.clear();
+    assert_eq!(
+        ufs.read_pager_prefix(ino, (3 * PAGE) as u64, &mut out, PAGE),
+        Ok(PAGE)
+    );
+    assert!(ufs.disk.reads.is_empty());
+    assert!(out[..PAGE].iter().all(|&b| b == 0));
+    ufs.disk.reads.clear();
+    ufs.disk.unreadable = Some(start + PAGE as u64);
+    assert_eq!(ufs.read_pager_prefix(ino, 0, &mut out, PAGE), Ok(PAGE));
+    assert_eq!(&out[..PAGE], &payload[..PAGE]);
+    assert_eq!(ufs.disk.reads, [(start, 3 * PAGE), (start, PAGE)]);
+    ufs.disk.unreadable = Some(start);
+    assert!(ufs.read_pager_prefix(ino, 0, &mut out, PAGE).is_err());
 }
 
 #[test]

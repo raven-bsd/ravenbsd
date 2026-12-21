@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "dtrace-request-pager-forward"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["RAVEN_DTRACE_DISK=1 RAVEN_DTRACE_FORWARD=1 sh tests/fixtures/dtrace-request/build-storage.sh"]
+initfs = "build/fixtures/dtrace-request-forward-x86_64/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1 smp_user=on"
+qemu_extra = [
+    "-smp", "4", "-cpu", "max",
+    "-drive", "if=none,id=dtstorage,format=raw,file=build/fixtures/dtrace-request-forward-x86_64/blockd.img",
+    "-device", "virtio-blk-pci,drive=dtstorage,disable-legacy=on",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^dtrace-request-ufs: held forward page=1 count=3$'
+[[expect]]
+regex = '^dtrace-request-storage: optional joiner survived caller exit$'
+[[expect]]
+regex = '^dtrace-request-storage: provider death delivered SIGBUS; restart verified$'
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|dtrace-request.*FAIL'

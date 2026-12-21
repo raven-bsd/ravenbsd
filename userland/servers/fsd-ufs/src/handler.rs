@@ -12,7 +12,9 @@ use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
-use raven_pager::managed::{FILE_FLUSH, FILE_PAGE_IN, FILE_PAGE_OUT, FILE_RELEASE, ManagedPacket};
+use raven_pager::managed::{
+    FILE_FLUSH, FILE_PAGE_IN, FILE_PAGE_IN_RUN, FILE_PAGE_OUT, FILE_RELEASE, ManagedPacket,
+};
 use raven_proto_fs::{
     ACCESS_EXEC, ACCESS_READ, ACCESS_WRITE, CALL_HEADER_LEN, Call, CallRequest, CallResponse,
     Credentials, DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, EXPECT_MISSING,
@@ -220,6 +222,18 @@ pub trait FileSystem {
         self.read(ino, offset, buffer)
     }
 
+    /// Optionally include adjacent data from the same existing I/O span.
+    fn read_pager_prefix(
+        &mut self,
+        ino: u32,
+        offset: u64,
+        buffer: &mut [u8],
+        demand: usize,
+    ) -> Result<usize, Errno> {
+        let prefix = buffer.get_mut(..demand).ok_or(Errno::EINVAL)?;
+        self.read_pager(ino, offset, prefix)
+    }
+
     /// Read the next packed directory entries from `cookie`; returns bytes and
     /// the next cookie.
     fn readdir(&mut self, ino: u32, cookie: u64, buffer: &mut [u8]) -> Result<(usize, u64), Errno>;
@@ -417,6 +431,9 @@ pub struct FsHandler<F: FileSystem> {
     backings: BTreeMap<u64, (u32, u64)>,
     /// Current backing id and published sequence for each live inode.
     lease: BTreeMap<u32, (u64, u64)>,
+    /// Reused by the serialized filesystem pager. Only the valid body
+    /// returned by the filesystem is sent to the kernel.
+    pager_buffer: Vec<u8>,
     /// Owner-only provider control from `FILE_BACKING_CTL REGISTER`; `NONE` in host tests.
     ctl: Handle,
 }
@@ -440,6 +457,7 @@ impl<F: FileSystem> FsHandler<F> {
             mint: sys_node_mint,
             backings: BTreeMap::new(),
             lease: BTreeMap::new(),
+            pager_buffer: Vec::new(),
             ctl: Handle::NONE,
         }
     }
@@ -2124,20 +2142,37 @@ impl<F: FileSystem> FsHandler<F> {
             return Err(Errno::ESTALE.into());
         }
         match packet.op {
-            FILE_PAGE_IN => {
+            FILE_PAGE_IN | FILE_PAGE_IN_RUN => {
                 let offset = packet.page.saturating_mul(PAGE);
-                let stat = self.fs.stat(ino)?;
-                if offset >= stat.size {
+                let mut offer = usize::from(packet.run_pages.max(1)) * PAGE as usize;
+                let buffer = &mut self.pager_buffer;
+                if buffer
+                    .try_reserve_exact(offer.saturating_sub(buffer.len()))
+                    .is_err()
+                {
+                    if offer == PAGE as usize {
+                        return Err(Errno::ENOMEM.into());
+                    }
+                    offer = PAGE as usize;
+                    buffer
+                        .try_reserve_exact(offer.saturating_sub(buffer.len()))
+                        .map_err(|_| Errno::ENOMEM)?;
+                }
+                buffer.resize(offer, 0);
+                let read = if packet.op == FILE_PAGE_IN_RUN {
+                    self.fs
+                        .read_pager_prefix(ino, offset, buffer, PAGE as usize)?
+                } else {
+                    self.fs.read_pager(ino, offset, buffer)?
+                };
+                if read == 0 {
                     return Err(Errno::ENXIO.into());
                 }
-                let valid =
-                    usize::try_from((stat.size - offset).min(PAGE)).map_err(|_| Errno::EIO)?;
-                let mut buffer = alloc::vec![0u8; valid];
-                let read = self.fs.read_pager(ino, offset, &mut buffer)?;
-                if read != valid {
-                    return Err(Errno::EIO.into());
-                }
-                provider::page_bytes_in(ctx.request, packet.token, &buffer)?;
+                provider::page_bytes_in(
+                    ctx.request,
+                    packet.token,
+                    buffer.get(..read).ok_or(Errno::EIO)?,
+                )?;
                 Ok(CallReply::new(0))
             }
             FILE_PAGE_OUT => {
