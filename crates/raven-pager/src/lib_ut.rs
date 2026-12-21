@@ -74,6 +74,38 @@ fn resident_records_exist_only_for_touched_pages() {
 }
 
 #[test]
+fn removed_fill_does_not_own_the_same_page_after_regrowth() {
+    let mut object = PagerObject::new(4).unwrap();
+    assert_eq!(object.begin_page_in(3), PageIn::Send);
+    let old = object.page_in_owner(3).unwrap();
+    object.truncate_from(1);
+    assert_eq!(object.page_in_owner(3), None);
+    assert_eq!(object.begin_page_in(3), PageIn::Send);
+    assert_ne!(object.page_in_owner(3).unwrap(), old);
+}
+
+#[test]
+fn truncation_cannot_reuse_a_writeback_generation() {
+    let mut object = PagerObject::new(4).unwrap();
+    object.supply(3).unwrap();
+    object.mark_dirty(3);
+    let PageOut::Send(old) = object.begin_page_out(3) else {
+        panic!()
+    };
+    assert_eq!(object.join_page_out(3), PageOutJoin::Joined(old));
+    object.truncate_from(1);
+    object.supply(3).unwrap();
+    object.mark_dirty(3);
+    let PageOut::Send(new) = object.begin_page_out(3) else {
+        panic!()
+    };
+    assert_ne!(old, new);
+    assert!(!object.page_out_done(3, old));
+    assert_eq!(object.observe_page_out(3, old), Some(true));
+    assert!(object.page_out_done(3, new));
+}
+
+#[test]
 fn first_fault_owns_the_request_and_later_faults_wait() {
     let mut object = PagerObject::new(1).expect("object");
     assert_eq!(object.begin_page_in(0), PageIn::Send);

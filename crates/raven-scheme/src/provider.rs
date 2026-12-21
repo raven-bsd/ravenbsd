@@ -51,7 +51,20 @@ fn send(record: &CtlRecord) -> Result<usize, Errno> {
 
 /// Register one provider instance and return its owner-only control handle.
 pub fn register(scheme_server: Handle, read_only: bool) -> Result<Handle, Errno> {
-    let flags = u32::from(read_only);
+    register_flags(scheme_server, u32::from(read_only))
+}
+
+/// Register with reclaimable file leases. The provider must pin each backing
+/// through FILE_RELEASE, call `forget` on last unlink and handle ENOENT on
+/// BEGIN / READ_RESIDENT when retirement wins the race with a provider call.
+pub fn register_inactive(scheme_server: Handle, read_only: bool) -> Result<Handle, Errno> {
+    register_flags(
+        scheme_server,
+        u32::from(read_only) | raven_pager::file_backing_ctl::REGISTER_INACTIVE,
+    )
+}
+
+fn register_flags(scheme_server: Handle, flags: u32) -> Result<Handle, Errno> {
     let value = send(&CtlRecord::Register {
         scheme_server: scheme_server.0,
         flags,
@@ -106,6 +119,20 @@ pub fn check_write(ctl: Handle, backing: u64) -> Result<(), Errno> {
         backing,
     })
     .map(|_| ())
+}
+
+/// Expire an inactive lease or mark a live one for final release.
+pub fn forget(ctl: Handle, backing: u64) -> Result<(), Errno> {
+    send(&CtlRecord::Forget {
+        ctl: ctl.0,
+        backing,
+    })
+    .map(|_| ())
+}
+
+/// Undo a grant the provider could not attach to its reply.
+pub fn close_grant(grant: Handle) -> Result<(), Errno> {
+    sys::handle_close(grant)
 }
 
 /// Begin one write/resize/flush transaction and return its token.

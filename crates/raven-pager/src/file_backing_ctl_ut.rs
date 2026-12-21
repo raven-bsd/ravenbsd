@@ -69,6 +69,7 @@ fn records_round_trip_at_the_exact_sizes() {
         },
         CtlRecord::Revoke { ctl: 3, errno: 5 },
         CtlRecord::CheckWrite { ctl: 3, backing: 7 },
+        CtlRecord::Forget { ctl: 3, backing: 8 },
     ];
     for record in records {
         let mut bytes = [0u8; 72];
@@ -90,6 +91,7 @@ fn native_record_admission_is_exact_and_bounded_for_every_selector() {
         PAGE_BYTES_LEN,
         REVOKE_LEN,
         CHECK_WRITE_LEN,
+        FORGET_LEN,
     ];
     for op in 0..=u16::MAX {
         let expected = op
@@ -148,7 +150,7 @@ fn bad_header_op_reserved_and_lengths_are_rejected() {
     bad[0] = 2;
     assert_eq!(CtlRecord::decode(&bad), Err(CtlError::BadVersion));
     let mut bad = bytes;
-    bad[2] = 9;
+    bad[2] = 0xff;
     assert_eq!(CtlRecord::decode(&bad), Err(CtlError::BadOp));
     let mut bad = bytes;
     bad[4] = 1;
@@ -160,6 +162,19 @@ fn bad_header_op_reserved_and_lengths_are_rejected() {
     let mut trailing = [0u8; REVOKE_LEN + 1];
     trailing[..REVOKE_LEN].copy_from_slice(&bytes);
     assert_eq!(CtlRecord::decode(&trailing), Err(CtlError::Invalid));
+    let mut forget = [0; FORGET_LEN];
+    CtlRecord::Forget { ctl: 3, backing: 1 }
+        .encode(&mut forget)
+        .unwrap();
+    assert_eq!(
+        CtlRecord::decode(&forget[..REVOKE_LEN]),
+        Err(CtlError::TooShort)
+    );
+    forget[12] = 1;
+    assert_eq!(CtlRecord::decode(&forget), Err(CtlError::BadReserved));
+    forget[12] = 0;
+    forget[16] = 0;
+    assert_eq!(CtlRecord::decode(&forget), Err(CtlError::Invalid));
 }
 
 #[test]
@@ -185,6 +200,43 @@ fn a_live_key_keeps_one_backing_and_a_new_key_gets_a_new_one() {
         ctl.grant(key(11, 5), GRANT_SHARED, 4097, 0, 4096, 3),
         Err(CtlError::Stale),
         "a size change is a stale key, not a silent replacement"
+    );
+}
+
+#[test]
+fn delayed_page_cannot_cross_commit_release_or_provider_restart() {
+    let mut ctl = ctl();
+    let file = key(20, 1);
+    let (id, seq, lease) = ctl.grant(file, GRANT_PRIVATE, 4096, 0, 4096, 1).unwrap();
+    let valid = |ctl: &BackingCtl| ctl.validate_page(id, file, lease, seq, 4096);
+    assert_eq!(valid(&ctl), Ok(()));
+    assert_eq!(
+        ctl.validate_page(id, key(20, 2), lease, seq, 4096),
+        Err(CtlError::Stale)
+    );
+    let token = ctl.begin(id, BEGIN_WRITE, seq, 16, 17, 1).unwrap();
+    assert_eq!(valid(&ctl), Err(CtlError::Busy));
+    assert_eq!(
+        ctl.begin(id, BEGIN_RESIZE, seq, 0, 10, 0),
+        Err(CtlError::Busy)
+    );
+    ctl.finish(token, FINISH_ABORT, 0, 0).unwrap();
+    assert_eq!(valid(&ctl), Ok(()));
+    let token = ctl.begin(id, BEGIN_WRITE, seq, 16, 17, 1).unwrap();
+    let next = ctl.finish(token, FINISH_COMMIT, 4096, 1).unwrap();
+    assert_eq!(valid(&ctl), Err(CtlError::Stale));
+    assert_eq!(ctl.validate_page(id, file, lease, next, 4096), Ok(()));
+    ctl.close(id).unwrap();
+    ctl.release(id, lease).unwrap();
+    assert_eq!(valid(&ctl), Err(CtlError::Released));
+    let (new, _, _) = ctl.grant(file, GRANT_PRIVATE, 4096, 0, 4096, 1).unwrap();
+    assert_ne!(id, new);
+    ctl.revoke();
+    assert_eq!(valid(&ctl), Err(CtlError::Removed));
+    let mut restarted = BackingCtl::new(file.provider.get() + 1).unwrap();
+    assert_eq!(
+        restarted.grant(file, GRANT_PRIVATE, 4096, 0, 4096, 1),
+        Err(CtlError::Invalid)
     );
 }
 
@@ -278,15 +330,25 @@ fn close_drains_and_release_requires_the_exact_lease_and_no_in_flight_work() {
     assert_eq!(ctl.release(backing, lease), Err(CtlError::Busy));
     assert_eq!(ctl.finish(token, FINISH_COMMIT, 0, 0), Ok(seq + 1));
     assert_eq!(ctl.release(backing, lease), Ok(()));
-    assert_eq!(
-        ctl.entry(backing).expect("entry").state,
-        LeaseState::Removed
-    );
-    assert_eq!(
-        ctl.len(),
-        1,
-        "the removed entry remains as a stale tombstone"
-    );
+    assert!(ctl.is_empty());
+    assert_eq!(ctl.entry(backing), None);
+    assert_eq!(ctl.lookup(backing), Err(CtlError::Released));
+    assert_eq!(ctl.lookup(backing + 1), Err(CtlError::Stale));
+    let (fresh, _, new_lease) = ctl
+        .grant(key(23, 1), GRANT_SHARED, 4096, 0, 4096, 3)
+        .expect("reactivate after retirement");
+    assert_ne!(fresh, backing);
+    assert_ne!(lease, new_lease);
+    assert_eq!(ctl.release(backing, lease), Err(CtlError::Stale));
+    assert_eq!(ctl.entry(fresh).unwrap().lease, new_lease);
+    for _ in 0..1024 {
+        let (id, _, token) = ctl
+            .grant(key(24, 1), GRANT_PRIVATE, 4096, 0, 4096, 1)
+            .unwrap();
+        ctl.close(id).unwrap();
+        ctl.release(id, token).unwrap();
+        assert_eq!(ctl.len(), 1);
+    }
 }
 
 #[test]
@@ -297,8 +359,13 @@ fn revoke_removes_every_backing() {
     ctl.grant(key(25, 1), GRANT_PRIVATE, 4096, 0, 4096, 3)
         .expect("grant b");
     ctl.revoke();
-    assert_eq!(ctl.len(), 2);
-    assert_eq!(ctl.entry(1).expect("entry").state, LeaseState::Removed);
+    assert!(ctl.is_empty());
+    assert_eq!(ctl.entry(1), None);
+    assert_eq!(ctl.lookup(1), Err(CtlError::Removed));
+    assert_eq!(
+        ctl.begin(1, BEGIN_RESIZE, 1, 0, 0, 0),
+        Err(CtlError::Removed)
+    );
     assert_eq!(
         ctl.grant(key(24, 1), GRANT_PRIVATE, 4096, 0, 4096, 3),
         Err(CtlError::Removed)
@@ -334,6 +401,7 @@ impl CtlRecord {
             Self::PageBytes { .. } => PAGE_BYTES_LEN,
             Self::Revoke { .. } => REVOKE_LEN,
             Self::CheckWrite { .. } => CHECK_WRITE_LEN,
+            Self::Forget { .. } => FORGET_LEN,
         }
     }
 }

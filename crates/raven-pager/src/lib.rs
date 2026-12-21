@@ -22,6 +22,7 @@ extern crate alloc;
 pub mod backing;
 pub mod file_backing_ctl;
 pub mod managed;
+pub mod residency;
 
 use alloc::vec::Vec;
 
@@ -59,9 +60,9 @@ struct PageRecord {
     state: PageState,
     /// Advanced by every store. A writeback captures this value when it starts.
     dirty_generation: u64,
-    /// Unique id of the most recent writeback operation.
-    write_generation: u64,
-    /// Dirty generation captured by the writeback identified by `write_generation`.
+    /// Object-wide operation id. Fills and writebacks are mutually exclusive.
+    io_generation: u64,
+    /// Dirty generation captured by the current writeback.
     write_capture: u64,
     /// Terminal result of the last writeback: true when the pager failed it.
     write_failed: bool,
@@ -88,7 +89,7 @@ impl PageRecord {
         Self {
             state: PageState::Absent,
             dirty_generation: 0,
-            write_generation: 0,
+            io_generation: 0,
             write_capture: 0,
             write_failed: false,
             writable_aliases: 0,
@@ -105,7 +106,7 @@ impl PageRecord {
         }
         // Every joiner reserved one slot in `join_page_out`, so this push cannot allocate.
         self.write_results.push(RetainedWrite {
-            generation: self.write_generation,
+            generation: self.io_generation,
             failed,
             joiners,
         });
@@ -142,6 +143,8 @@ pub enum PageIn {
 /// What an unmap/writeback path should do after [`PagerObject::begin_page_out`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageOut {
+    /// There is no fresh operation id. Leave the data dirty.
+    Exhausted,
     /// Nothing to write back.
     Clean,
     /// A PageIn or another PageOut is in flight; wait for it, then re-check.
@@ -183,6 +186,8 @@ pub enum SupplyError {
 /// `try_reserve` instead of aborting the kernel.
 pub struct PagerObject {
     len: usize,
+    /// Never restart numbering when a sparse record is reclaimed or truncated.
+    generation: u64,
     records: Vec<(usize, PageRecord)>,
 }
 
@@ -197,6 +202,7 @@ impl PagerObject {
         }
         Some(Self {
             len: pages,
+            generation: 0,
             records: Vec::new(),
         })
     }
@@ -228,6 +234,55 @@ impl PagerObject {
             page.writable_aliases != 0
                 || matches!(page.state, PageState::Dirty | PageState::Writing)
         })
+    }
+
+    /// Find a dirty page safe to send without a live mapping. Continue in
+    /// offset order, then wrap once for pages dirtied behind the cursor.
+    /// A failed write is preserved for explicit retry, never busy-looped.
+    pub fn next_writeback(&self, cursor: usize) -> Option<usize> {
+        // A retired id must never be reused. No background pass can
+        // succeed after exhaustion; explicit sync reports EOVERFLOW.
+        self.generation.checked_add(1)?;
+        let at = self.records.partition_point(|(page, _)| *page < cursor);
+        let (before, after) = self.records.split_at(at);
+        after.iter().chain(before).find_map(|(page, record)| {
+            (record.state == PageState::Dirty
+                && record.writable_aliases == 0
+                && !record.write_failed)
+                .then_some(*page)
+        })
+    }
+
+    /// Only complete clean objects can enter the inactive queue. Never let
+    /// an outstanding join, a revoked alias or failed I/O survive as a hit.
+    pub fn inactive_clean(&self) -> bool {
+        !self.records.is_empty()
+            && self.records.iter().all(|(_, p)| {
+                p.state == PageState::Present
+                    && p.writable_aliases == 0
+                    && !p.write_failed
+                    && p.write_joiners == 0
+                    && p.write_results.is_empty()
+            })
+    }
+
+    /// Pop in reverse file-offset order so bounded scans never shift the
+    /// entire sparse vector. The caller also owns the inactive object lock.
+    pub fn reclaim_last(&mut self, index: usize) -> bool {
+        let Some((page, p)) = self.records.last() else {
+            return false;
+        };
+        if *page != index
+            || p.state != PageState::Present
+            || p.writable_aliases != 0
+            || p.write_failed
+            || p.write_joiners != 0
+            || !p.write_results.is_empty()
+        {
+            return false;
+        }
+        self.records.pop();
+        true
     }
 
     /// Heap bytes held by the resident page records (S927 constructor-footprint evidence).
@@ -300,6 +355,13 @@ impl PagerObject {
         self.state(page) == Some(PageState::InFlight)
     }
 
+    /// The exact pending fill, including across remove/reinsert of a page.
+    pub fn page_in_owner(&self, page: usize) -> Option<u64> {
+        self.record(page)
+            .filter(|p| p.state == PageState::InFlight)
+            .map(|p| p.io_generation)
+    }
+
     /// True while a PageOut owns the page.
     pub fn writeback_pending(&self, page: usize) -> bool {
         self.state(page) == Some(PageState::Writing)
@@ -335,13 +397,13 @@ impl PagerObject {
             return PageOutJoin::NoMemory;
         }
         record.write_joiners = record.write_joiners.saturating_add(1);
-        PageOutJoin::Joined(record.write_generation)
+        PageOutJoin::Joined(record.io_generation)
     }
 
     /// True while the writeback joined as `generation` is still in flight.
     pub fn page_out_pending(&self, page: usize, generation: u64) -> bool {
         self.record(page).is_some_and(|record| {
-            record.state == PageState::Writing && record.write_generation == generation
+            record.state == PageState::Writing && record.io_generation == generation
         })
     }
 
@@ -352,7 +414,7 @@ impl PagerObject {
     /// even completed) cannot change what this waiter observes.
     pub fn observe_page_out(&mut self, page: usize, generation: u64) -> Option<bool> {
         let record = self.record_mut(page)?;
-        if record.state == PageState::Writing && record.write_generation == generation {
+        if record.state == PageState::Writing && record.io_generation == generation {
             return None;
         }
         let index = record
@@ -369,7 +431,7 @@ impl PagerObject {
         let Some(record) = self.record_mut(page) else {
             return;
         };
-        if record.state == PageState::Writing && record.write_generation == generation {
+        if record.state == PageState::Writing && record.io_generation == generation {
             record.write_joiners = record.write_joiners.saturating_sub(1);
         } else {
             record.release_write(generation);
@@ -391,13 +453,18 @@ impl PagerObject {
             Some(PageState::Present | PageState::Dirty | PageState::Writing) => PageIn::Present,
             Some(PageState::InFlight) => PageIn::Wait,
             Some(PageState::Failed) => PageIn::Failed,
-            Some(PageState::Absent) => match self.record_or_insert(page) {
-                Some(record) => {
-                    record.state = PageState::InFlight;
-                    PageIn::Send
-                }
-                None => PageIn::Failed,
-            },
+            Some(PageState::Absent) => {
+                let Some(generation) = self.generation.checked_add(1) else {
+                    return PageIn::Failed;
+                };
+                let Some(record) = self.record_or_insert(page) else {
+                    return PageIn::Failed;
+                };
+                record.io_generation = generation;
+                record.state = PageState::InFlight;
+                self.generation = generation;
+                PageIn::Send
+            }
             None => PageIn::Failed,
         }
     }
@@ -424,7 +491,11 @@ impl PagerObject {
         self.records
             .iter()
             .find(|(index, record)| {
-                *index > page && matches!(record.state, PageState::Present | PageState::Dirty)
+                *index > page
+                    && matches!(
+                        record.state,
+                        PageState::Present | PageState::Dirty | PageState::Writing
+                    )
             })
             .map(|(index, _)| *index)
     }
@@ -434,7 +505,23 @@ impl PagerObject {
     /// The object length is unchanged: a later grow may fault these pages again and the provider
     /// decides EOF at that time. Only the stale resident state is removed.
     pub fn truncate_from(&mut self, first: usize) {
-        self.records.retain(|(page, _)| *page < first);
+        self.records.retain_mut(|(page, record)| {
+            if *page < first {
+                return true;
+            }
+            if record.state == PageState::Writing {
+                record.retain_write(true);
+            }
+            if record.write_results.is_empty() {
+                return false;
+            }
+            // Old waiters still own their terminal result; a fresh fill
+            // after re-extension receives an independent operation id.
+            record.state = PageState::Absent;
+            record.writable_aliases = 0;
+            record.write_failed = false;
+            true
+        });
     }
 
     /// Abandon an in-flight PageIn after the initiating client died.
@@ -529,6 +616,7 @@ impl PagerObject {
     /// Start writeback of a dirty page and return the generation this owner must present when
     /// it completes. Only one owner exists per page; every other caller waits.
     pub fn begin_page_out(&mut self, page: usize) -> PageOut {
+        let next = self.generation.checked_add(1);
         let Some(record) = self.record_mut(page) else {
             return PageOut::Clean;
         };
@@ -536,11 +624,15 @@ impl PagerObject {
             PageState::Present | PageState::Absent | PageState::Failed => PageOut::Clean,
             PageState::Writing | PageState::InFlight => PageOut::Wait,
             PageState::Dirty => {
+                let Some(next) = next else {
+                    return PageOut::Exhausted;
+                };
                 record.state = PageState::Writing;
-                record.write_generation = record.write_generation.wrapping_add(1);
+                record.io_generation = next;
                 record.write_capture = record.dirty_generation;
                 record.write_failed = false;
-                PageOut::Send(record.write_generation)
+                self.generation = next;
+                PageOut::Send(next)
             }
         }
     }
@@ -555,7 +647,7 @@ impl PagerObject {
         let Some(record) = self.record_mut(page) else {
             return false;
         };
-        if record.state != PageState::Writing || record.write_generation != generation {
+        if record.state != PageState::Writing || record.io_generation != generation {
             return false;
         }
         record.retain_write(false);
@@ -574,14 +666,20 @@ impl PagerObject {
 
     /// A failed writeback leaves the page dirty for a later retry.
     pub fn page_out_fail(&mut self, page: usize, generation: u64) -> bool {
+        self.page_out_error(page, generation, false)
+    }
+
+    /// A cancellation or a superseded request did not attempt the current
+    /// storage generation. Fail its joiners, but allow a fresh dirty pass.
+    pub fn page_out_error(&mut self, page: usize, generation: u64, retry: bool) -> bool {
         let Some(record) = self.record_mut(page) else {
             return false;
         };
-        if record.state != PageState::Writing || record.write_generation != generation {
+        if record.state != PageState::Writing || record.io_generation != generation {
             return false;
         }
         record.retain_write(true);
-        record.write_failed = true;
+        record.write_failed = !retry;
         record.state = PageState::Dirty;
         true
     }

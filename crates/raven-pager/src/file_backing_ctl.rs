@@ -35,6 +35,11 @@ pub const PAGE_BYTES_LEN: usize = 40;
 pub const REVOKE_LEN: usize = 16;
 /// Provider preflight for an open with write access.
 pub const CHECK_WRITE_LEN: usize = 24;
+/// Owner's last-unlink notification.
+pub const FORGET_LEN: usize = 24;
+/// The provider pins a live incarnation through FILE_RELEASE, reports the last
+/// unlink, and handles retirement concurrent with ordinary reads and writes.
+pub const REGISTER_INACTIVE: u32 = 2;
 
 /// `REGISTER`.
 pub const CTL_REGISTER: u16 = 1;
@@ -52,6 +57,8 @@ pub const CTL_PAGE_BYTES: u16 = 6;
 pub const CTL_REVOKE: u16 = 7;
 /// Ask whether a managed inode has live executable grants.
 pub const CTL_CHECK_WRITE: u16 = 8;
+/// Stop retaining the file after its last active reference.
+pub const CTL_FORGET: u16 = 9;
 
 /// Exact native record length, used to admit usercopy before allocation.
 pub const fn record_len(op: u16) -> Option<usize> {
@@ -64,6 +71,7 @@ pub const fn record_len(op: u16) -> Option<usize> {
         CTL_PAGE_BYTES => Some(PAGE_BYTES_LEN),
         CTL_REVOKE => Some(REVOKE_LEN),
         CTL_CHECK_WRITE => Some(CHECK_WRITE_LEN),
+        CTL_FORGET => Some(FORGET_LEN),
         _ => None,
     }
 }
@@ -112,6 +120,8 @@ pub enum CtlError {
     Busy,
     /// A live text reference conflicts with write access, or vice versa.
     TextBusy,
+    /// An issued id has retired; its FILE_RELEASE may still be queued.
+    Released,
 }
 
 impl From<BackingError> for CtlError {
@@ -184,7 +194,7 @@ pub enum CtlRecord {
     Register {
         /// Provider scheme-server handle.
         scheme_server: u32,
-        /// Bit 0 is the read-only flag.
+        /// Bit 0 is read-only, bit 1 opts into inactive leases.
         flags: u32,
     },
     /// Grant one file range into the managed lane.
@@ -281,6 +291,13 @@ pub enum CtlRecord {
         /// Monotonic provider-local backing id.
         backing: u64,
     },
+    /// Disallow future inactive residency without affecting live access.
+    Forget {
+        /// Owner-only provider control.
+        ctl: u32,
+        /// Monotonic provider-local backing id.
+        backing: u64,
+    },
     /// Revoke a provider instance terminally.
     Revoke {
         /// Owner-only provider control.
@@ -302,6 +319,7 @@ impl CtlRecord {
             Self::PageBytes { .. } => CTL_PAGE_BYTES,
             Self::Revoke { .. } => CTL_REVOKE,
             Self::CheckWrite { .. } => CTL_CHECK_WRITE,
+            Self::Forget { .. } => CTL_FORGET,
         }
     }
 
@@ -467,14 +485,14 @@ impl CtlRecord {
                 put_u64(out, 32, len)?;
                 Ok(PAGE_BYTES_LEN)
             }
-            Self::CheckWrite { ctl, backing } => {
+            Self::CheckWrite { ctl, backing } | Self::Forget { ctl, backing } => {
                 if out.len() < CHECK_WRITE_LEN {
                     return Err(CtlError::TooShort);
                 }
                 if backing == 0 {
                     return Err(CtlError::Invalid);
                 }
-                self.header(out, CTL_CHECK_WRITE)?;
+                self.header(out, self.op())?;
                 put_u32(out, 8, ctl)?;
                 put_u32(out, 12, 0)?;
                 put_u64(out, 16, backing)?;
@@ -624,7 +642,7 @@ impl CtlRecord {
                     len,
                 })
             }
-            CTL_CHECK_WRITE => {
+            CTL_CHECK_WRITE | CTL_FORGET => {
                 if get_u32(input, 12)? != 0 {
                     return Err(CtlError::BadReserved);
                 }
@@ -632,9 +650,11 @@ impl CtlRecord {
                 if backing == 0 {
                     return Err(CtlError::Invalid);
                 }
-                Ok(Self::CheckWrite {
-                    ctl: get_u32(input, 8)?,
-                    backing,
+                let ctl = get_u32(input, 8)?;
+                Ok(if op == CTL_FORGET {
+                    Self::Forget { ctl, backing }
+                } else {
+                    Self::CheckWrite { ctl, backing }
                 })
             }
             CTL_REVOKE => Ok(Self::Revoke {
@@ -741,6 +761,46 @@ impl BackingCtl {
         self.provider
     }
 
+    /// IDs are monotonic within this registration. A retired id can be
+    /// distinguished from an unknown id without an unbounded tombstone map.
+    pub fn lookup(&self, id: u64) -> Result<BackingEntry, CtlError> {
+        if self.revoked {
+            return Err(CtlError::Removed);
+        }
+        self.entry(id)
+            .ok_or(if (1..self.next_backing).contains(&id) {
+                CtlError::Released
+            } else {
+                CtlError::Stale
+            })
+    }
+
+    /// Validate both admission and staging, including a delayed reply that
+    /// crossed a commit of exactly the same length.
+    pub fn validate_page(
+        &self,
+        id: u64,
+        key: FileKey,
+        lease: LeaseToken,
+        seq: u64,
+        size: u64,
+    ) -> Result<(), CtlError> {
+        let entry = self.lookup(id)?;
+        if entry.key != key
+            || entry.lease != lease
+            || entry.seq != seq
+            || entry.size != size
+            || entry.poisoned
+            || entry.state != LeaseState::Routable
+        {
+            return Err(CtlError::Stale);
+        }
+        if entry.in_flight != 0 {
+            return Err(CtlError::Busy);
+        }
+        Ok(())
+    }
+
     /// Grant a live file range; a repeat of the same key returns the same backing/seq/lease.
     pub fn grant(
         &mut self,
@@ -754,7 +814,8 @@ impl BackingCtl {
         if self.revoked {
             return Err(CtlError::Removed);
         }
-        if key.incarnation == 0
+        if key.provider.get() != self.provider
+            || key.incarnation == 0
             || !matches!(mode, GRANT_PRIVATE | GRANT_SHARED)
             || length == 0
             || offset.checked_add(length).is_none()
@@ -881,12 +942,16 @@ impl BackingCtl {
         {
             return Err(CtlError::Invalid);
         }
-        if entry.in_flight >= 32 {
+        // A provider must not commit two storage changes against one
+        // sequence and discover the conflict only at the second FINISH.
+        if entry.in_flight != 0 {
             return Err(CtlError::Busy);
         }
         if entry.text != 0 && kind != BEGIN_FLUSH {
             return Err(CtlError::TextBusy);
         }
+        // A provider must never commit a change which cannot be published.
+        entry.seq.checked_add(1).ok_or(CtlError::Overflow)?;
         let token = self.next_token;
         self.next_token = token.checked_add(1).ok_or(CtlError::Overflow)?;
         self.tokens.insert(
@@ -974,8 +1039,8 @@ impl BackingCtl {
             }
             LeaseState::Closing => {
                 let key = entry.key;
-                entry.state = LeaseState::Removed;
                 self.by_key.remove(&key);
+                self.entries.remove(&backing);
                 Ok(())
             }
         }
@@ -984,9 +1049,7 @@ impl BackingCtl {
     /// Revoke the instance terminally; every backing is removed.
     pub fn revoke(&mut self) {
         self.revoked = true;
-        for entry in self.entries.values_mut() {
-            entry.state = LeaseState::Removed;
-        }
+        self.entries.clear();
         self.by_key.clear();
         self.tokens.clear();
     }
