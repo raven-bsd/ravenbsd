@@ -59,7 +59,7 @@ impl TimeSys for ShellTime {
             raven_libc_sys::arch::syscall2(0x4C, values.as_mut_ptr() as usize, values.len())
         };
         if result < 0 {
-            return Err(Errno(u16::try_from(-result).unwrap_or(5)));
+            return Err(Errno(u16::try_from(result.unsigned_abs()).unwrap_or(5)));
         }
         Ok((values[0], values[1]))
     }

@@ -129,7 +129,7 @@ pub struct ThreadAttrPlan {
 pub type StartFn = extern "C" fn(usize) -> usize;
 
 /// A thread-specific-data destructor.
-pub type KeyDtor = extern "C" fn(usize);
+pub type KeyDtor = extern "C" fn(*mut core::ffi::c_void);
 
 /// The opaque `pthread_mutex_t` (40 bytes on LP64; C38's frozen layout).
 #[repr(C, align(8))]

@@ -43,9 +43,11 @@ pub unsafe extern "C" fn getprotobyname_r(
     }
     // SAFETY: the caller's string and buffer.
     let name = unsafe { crate::ffi::cstr::slice(name) };
+    // SAFETY: the caller supplies buflen writable bytes, separate from the record.
     let buffer = unsafe { crate::ffi::cast::bytes_mut(buf.cast(), buflen) };
     match records::proto_by_name(name) {
         None => 0,
+        // SAFETY: the caller's record is writable and disjoint from the buffer.
         Some(entry) => match pack_proto(&entry, unsafe { &mut *record }, buffer) {
             Ok(()) => {
                 // SAFETY: the caller's output slot.
@@ -95,6 +97,7 @@ pub unsafe extern "C" fn getprotobynumber_r(
     let buffer = unsafe { crate::ffi::cast::bytes_mut(buf.cast(), buflen) };
     match records::proto_by_number(number) {
         None => 0,
+        // SAFETY: the caller's record is writable and disjoint from the buffer.
         Some(entry) => match pack_proto(&entry, unsafe { &mut *record }, buffer) {
             Ok(()) => {
                 // SAFETY: the caller's output slot.

@@ -7,6 +7,7 @@ pub extern "C" fn pthread_condattr_init(attr: *mut c::CondAttr) -> core::ffi::c_
     if attr.is_null() {
         return 22;
     }
-    unsafe { *attr = c::attr_init() }; // SAFETY: attr is non-NULL after the check and writable for one condition attribute.
+    // SAFETY: attr is non-NULL after the check and writable for one condition attribute.
+    unsafe { *attr = c::attr_init() };
     0
 }

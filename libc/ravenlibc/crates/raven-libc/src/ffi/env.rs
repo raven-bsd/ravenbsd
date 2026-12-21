@@ -4,9 +4,9 @@
 //! The stdio `Env`: `raven-libc-stdio`'s [`SysFile`] and [`Lock`] seams over
 //! `raven-libc-platform` (C56 module documentation says the shell wires the two).
 
+use core::sync::atomic::AtomicI32;
 #[cfg(not(target_os = "none"))]
-use core::sync::atomic::AtomicUsize;
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(not(target_os = "none"))]
 use std::sync::{Condvar, Mutex};
 

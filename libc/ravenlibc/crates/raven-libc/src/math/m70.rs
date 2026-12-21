@@ -20,8 +20,6 @@
 //! codegen units per module. The exports are therefore grouped into eight small submodules of at
 //! most four names each, which is what the `mkmap` K4 check verifies.
 
-use raven_libc_m::LongDouble;
-
 /// Value/rounding exports: `fabsl`, `floorl`, `ceill`, `truncl`.
 pub mod g1 {
     use raven_libc_m::LongDouble;

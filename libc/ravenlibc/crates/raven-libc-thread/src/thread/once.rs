@@ -71,14 +71,14 @@ fn undo(control: usize) {
 }
 
 /// `pthread_once`.
-pub fn once<K: ThreadKernel>(kernel: &K, control: &Once, init: fn()) {
+pub fn once<K: ThreadKernel>(kernel: &K, control: &Once, init: impl FnOnce()) {
     if control.word.load(Ordering::Acquire) == 2 {
         return;
     }
     once_full(kernel, control, init);
 }
 
-fn once_full<K: ThreadKernel>(kernel: &K, control: &Once, init: fn()) {
+fn once_full<K: ThreadKernel>(kernel: &K, control: &Once, init: impl FnOnce()) {
     let word = control.atomic();
     loop {
         match word.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire) {
@@ -112,7 +112,7 @@ fn once_full<K: ThreadKernel>(kernel: &K, control: &Once, init: fn()) {
 }
 
 /// `call_once`: the C11 name.
-pub fn call_once<K: ThreadKernel>(kernel: &K, flag: &Once, function: fn()) {
+pub fn call_once<K: ThreadKernel>(kernel: &K, flag: &Once, function: impl FnOnce()) {
     once(kernel, flag, function);
 }
 

@@ -201,6 +201,7 @@ pub(crate) fn entry() -> usize {
 ///
 /// The start path copies the value and a presence bit so a present zero (`AT_HWCAP` can be 0)
 /// is distinct from an absent key (`PG-50`/`PG-51`).
+#[cfg(feature = "personality-solaris")]
 pub(crate) fn saved_aux(key: usize) -> Option<usize> {
     let mask = SAVED_AUX_MASK.load(Ordering::Relaxed);
     match key {
@@ -231,7 +232,7 @@ fn guard_seed(random_address: usize) -> Option<usize> {
             RANDOM_BYTES,
         );
     }
-    let word = usize::from_ne_bytes(bytes[..core::mem::size_of::<usize>()].try_into().ok()?);
+    let word = usize::from_ne_bytes(*bytes.first_chunk()?);
     (word != 0).then_some(word)
 }
 
@@ -923,11 +924,11 @@ unsafe fn apply_static_irelative(start: usize, end: usize, aux: &[usize; 64]) {
                     hwcap3: u64,
                     hwcap4: u64,
                 }
-                let hwcap = aux_value(&aux, AT_HWCAP) as u64;
+                let hwcap = aux_value(aux, AT_HWCAP) as u64;
                 let argument = IfuncArg {
                     size: core::mem::size_of::<IfuncArg>() as u64,
                     hwcap,
-                    hwcap2: aux_value(&aux, AT_HWCAP2) as u64,
+                    hwcap2: aux_value(aux, AT_HWCAP2) as u64,
                     hwcap3: 0,
                     hwcap4: 0,
                 };

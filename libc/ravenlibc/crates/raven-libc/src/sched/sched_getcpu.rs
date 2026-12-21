@@ -30,10 +30,10 @@ pub extern "C" fn sched_getcpu() -> c_int {
         if raven_libc_sys::errno::ret(raw).is_err() {
             return -1;
         }
-        return words
+        words
             .get(SELF_INFO_CPU_WORD)
             .and_then(|cpu| c_int::try_from(*cpu).ok())
-            .unwrap_or(-1);
+            .unwrap_or(-1)
     }
     #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
     {

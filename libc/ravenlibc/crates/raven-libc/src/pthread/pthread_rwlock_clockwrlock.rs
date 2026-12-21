@@ -14,11 +14,13 @@ pub extern "C" fn pthread_rwlock_clockwrlock(
     }
     match r::timedwrlock(
         &raven_libc_thread::raw::SysKernel,
-        unsafe { &*lock }, // SAFETY: lock is non-NULL after the check and points to a live initialised rwlock.
+        // SAFETY: lock is non-NULL after the check and points to a live initialised rwlock.
+        unsafe { &*lock },
         if at.is_null() {
             None
         } else {
-            Some(unsafe { *at }) // SAFETY: at is non-NULL when Some and readable for one timespec.
+            // SAFETY: at is non-NULL when Some and readable for one timespec.
+            Some(unsafe { *at })
         },
     ) {
         Ok(()) => 0,

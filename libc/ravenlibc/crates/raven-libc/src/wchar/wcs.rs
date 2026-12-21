@@ -91,6 +91,7 @@ pub(crate) unsafe extern "C" fn wcscat_impl(dst: *mut u32, src: *const u32) -> *
     }
     // SAFETY: the caller's contracts.
     let source = unsafe { slice(src) };
+    // SAFETY: the caller provides a NUL-terminated destination for appending.
     let used = unsafe { len(dst) };
     // SAFETY: the destination has room for both strings and a NUL.
     let target = unsafe {
@@ -113,6 +114,7 @@ pub(crate) unsafe extern "C" fn wcsncat_impl(dst: *mut u32, src: *const u32, n: 
     }
     // SAFETY: the caller's contracts.
     let source = unsafe { slice(src) };
+    // SAFETY: the caller provides a NUL-terminated destination for appending.
     let used = unsafe { len(dst) };
     let count = n.min(source.len());
     // SAFETY: the destination has room for the appended units and a NUL.
@@ -241,6 +243,7 @@ pub(crate) unsafe extern "C" fn wmemchr_impl(s: *const u32, unit: u32, n: usize)
     // SAFETY: the caller granted `n` readable units.
     let text = unsafe { core::slice::from_raw_parts(s, n) };
     match wstring::wmemchr(text, unit) {
+        // SAFETY: the match index is inside the wide string scanned above.
         Some(index) => unsafe { s.add(index).cast_mut() },
         None => core::ptr::null_mut(),
     }

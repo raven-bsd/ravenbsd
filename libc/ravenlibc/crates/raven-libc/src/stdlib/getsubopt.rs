@@ -20,9 +20,11 @@ pub unsafe extern "C" fn getsubopt(
     }
     // SAFETY: the caller's option string.
     let base = unsafe { *optionp };
+    // SAFETY: the caller supplies a NUL-terminated option string.
     let length = unsafe { crate::ffi::cstr::slice(base) }.len();
     // SAFETY: the C string has `length` mutable bytes before its NUL.
     let buffer = unsafe { core::slice::from_raw_parts_mut(base.cast::<u8>(), length) };
+    // SAFETY: tokens points to the caller's null-terminated array of strings.
     let names = unsafe { collect_tokens(tokens) };
     let parsed = raven_libc_stdlib::misc::getsubopt(0, buffer, &names);
     let value = match parsed.value {

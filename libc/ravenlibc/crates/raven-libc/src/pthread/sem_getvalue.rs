@@ -8,6 +8,7 @@ pub extern "C" fn sem_getvalue(sem: *mut s::Sem, out: *mut c_int) -> c_int {
     if sem.is_null() || out.is_null() {
         return super::common::sem_err(raven_libc_thread::limits::EINVAL);
     }
-    unsafe { *out = s::getvalue(&*sem) }; // SAFETY: the null checks above guarantee a readable semaphore and a writable out slot.
+    // SAFETY: the caller provides a readable semaphore and a writable out slot.
+    unsafe { *out = s::getvalue(&*sem) };
     0
 }

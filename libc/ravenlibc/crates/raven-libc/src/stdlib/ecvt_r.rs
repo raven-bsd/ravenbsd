@@ -39,7 +39,7 @@ unsafe fn ecvt_r_impl(
         Ok(value) => value,
         Err(_) => return invalid(),
     };
-    let mut position = 0usize;
+    let position;
     // SAFETY: the caller grants `ndigit + 1` writable bytes.
     unsafe {
         match result.kind {
@@ -56,11 +56,12 @@ unsafe fn ecvt_r_impl(
             _ => {
                 let available = result.len.min(digits_wanted);
                 core::ptr::copy_nonoverlapping(digits.as_ptr(), buf.cast::<u8>(), available);
-                position = available;
-                while position < digits_wanted {
-                    *buf.cast::<u8>().add(position) = b'0';
-                    position += 1;
-                }
+                core::ptr::write_bytes(
+                    buf.cast::<u8>().add(available),
+                    b'0',
+                    digits_wanted.saturating_sub(available),
+                );
+                position = digits_wanted;
                 *decpt = result.decpt;
             }
         }
@@ -136,7 +137,7 @@ unsafe fn fcvt_r_impl(
         Err(_) => return invalid(),
     };
     let leading = if result.decpt < 0 {
-        usize::try_from(-result.decpt).unwrap_or(0)
+        usize::try_from(result.decpt.unsigned_abs()).unwrap_or(0)
     } else {
         0
     };
@@ -147,21 +148,21 @@ unsafe fn fcvt_r_impl(
     } else {
         fraction
     };
-    let mut position = 0usize;
     // SAFETY: the caller grants `total + 1` writable bytes.
     unsafe {
-        for _ in 0..leading.min(total) {
-            *buf.cast::<u8>().add(position) = b'0';
-            position += 1;
-        }
-        let available = result.len.min(total.saturating_sub(position));
-        core::ptr::copy_nonoverlapping(digits.as_ptr(), buf.cast::<u8>().add(position), available);
-        position += available;
-        while position < total {
-            *buf.cast::<u8>().add(position) = b'0';
-            position += 1;
-        }
-        *buf.cast::<u8>().add(position) = 0;
+        let leading = leading.min(total);
+        let output = buf.cast::<u8>();
+        core::ptr::write_bytes(output, b'0', leading);
+        let remaining = total.saturating_sub(leading);
+        let available = result.len.min(remaining);
+        let first = output.add(leading);
+        core::ptr::copy_nonoverlapping(digits.as_ptr(), first, available);
+        core::ptr::write_bytes(
+            first.add(available),
+            b'0',
+            remaining.saturating_sub(available),
+        );
+        *output.add(total) = 0;
         *decpt = if result.kind == Kind::Zero {
             1
         } else {

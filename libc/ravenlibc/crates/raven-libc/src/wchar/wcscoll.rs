@@ -10,25 +10,15 @@ fn compare(a: *const u32, b: *const u32) -> i32 {
     let mut index = 0usize;
     loop {
         // SAFETY: both arguments are NUL-terminated wide strings.
-        let left = unsafe { *a.add(index) };
-        let right = unsafe { *b.add(index) };
+        let (left, right) = unsafe { (*a.add(index), *b.add(index)) };
         if left != right {
             return if left < right { -1 } else { 1 };
         }
         if left == 0 {
             return 0;
         }
-        index += 1;
+        index = index.saturating_add(1);
     }
-}
-
-fn length(value: *const u32) -> usize {
-    let mut index = 0usize;
-    // SAFETY: the argument is a NUL-terminated wide string.
-    while unsafe { *value.add(index) } != 0 {
-        index += 1;
-    }
-    index
 }
 
 /// `wcscoll`: compare two wide strings in the C/UTF-8 code-point order.
@@ -62,9 +52,10 @@ pub unsafe extern "C" fn wcsxfrm(dst: *mut u32, src: *const u32, n: usize) -> us
     if src.is_null() {
         return 0;
     }
-    let len = length(src);
+    // SAFETY: the caller supplies a NUL-terminated wide string.
+    let len = unsafe { super::wcs::wcslen_impl(src) };
     if !dst.is_null() && n > 0 {
-        let take = len.min(n - 1);
+        let take = len.min(n.saturating_sub(1));
         // SAFETY: `take <= n - 1` and the source has `len + 1` readable units.
         unsafe {
             ptr::copy_nonoverlapping(src, dst, take);

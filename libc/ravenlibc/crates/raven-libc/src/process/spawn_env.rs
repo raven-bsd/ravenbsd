@@ -15,25 +15,6 @@ use raven_libc_platform::fd::inherit::kind_byte;
 use raven_libc_proc::errors::{EBADF, EINVAL, Errno};
 use raven_libc_proc::spawn_model::{FdEntry, OpenedFd, SpawnEnv};
 
-/// The file-action environment of `system()`, which passes no actions.
-pub(crate) struct ShellSpawnEnv;
-
-impl SpawnEnv for ShellSpawnEnv {
-    fn open(&mut self, _path: &[u8], _oflag: i32, _mode: u32) -> Result<u32, Errno> {
-        Err(raven_libc_proc::errors::ENOSYS)
-    }
-
-    fn is_dir(&mut self, _handle: u32) -> Result<bool, Errno> {
-        Err(raven_libc_proc::errors::ENOSYS)
-    }
-
-    fn close_temp(&mut self, _handle: u32) {}
-
-    fn fd_path(&mut self, _handle: u32) -> Option<Vec<u8>> {
-        None
-    }
-}
-
 /// The `posix_spawn` environment over the parent's live descriptor table.
 pub(crate) struct ParentSpawnEnv {
     opened: Vec<OpenedFd>,

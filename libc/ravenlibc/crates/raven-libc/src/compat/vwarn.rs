@@ -7,7 +7,7 @@
 
 /// `vwarn`: print `progname: format: strerror(errno)` and keep `errno`.
 #[cfg(target_os = "none")]
-mod vwarn {
+mod warn_with_errno {
     use crate::compat::err::emit;
     use crate::stdio::va::List;
     use core::ffi::c_char;

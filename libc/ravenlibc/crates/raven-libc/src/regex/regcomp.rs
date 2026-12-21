@@ -25,6 +25,7 @@ pub unsafe extern "C" fn regcomp(
         // SAFETY: `preg` is the caller's regex_t; `store` writes `re_magic`, `re_nsub` and
         // the engine handle.
         Ok(re) => {
+            // SAFETY: the caller provides writable storage for this compiled regex handle.
             unsafe { store(slot, re) };
             0
         }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use core::ffi::{c_int, c_void};
+use core::ffi::c_void;
 
 use raven_libc_stdio::{Fail, file_from_ptr};
 

@@ -13,11 +13,13 @@ pub extern "C" fn pthread_mutex_timedlock(
     }
     match m::timedlock(
         &raven_libc_thread::raw::SysKernel,
-        unsafe { &*mutex }, // SAFETY: mutex is non-NULL after the check and points to a live initialised mutex.
+        // SAFETY: mutex is non-NULL after the check and points to a live initialised mutex.
+        unsafe { &*mutex },
         if at.is_null() {
             None
         } else {
-            Some(unsafe { *at }) // SAFETY: at is non-NULL when Some and readable for one timespec.
+            // SAFETY: at is non-NULL when Some and readable for one timespec.
+            Some(unsafe { *at })
         },
     ) {
         Ok(()) => 0,

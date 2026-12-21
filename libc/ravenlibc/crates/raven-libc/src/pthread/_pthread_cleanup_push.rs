@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! `_pthread_cleanup_push(3)`.
-use core::ffi::c_int;
 use raven_libc_thread::raw::SysKernel;
 use raven_libc_thread::thread::cancel;
 #[unsafe(no_mangle)]
@@ -25,5 +24,6 @@ pub extern "C" fn _pthread_cleanup_push(
         (*node).function = function;
         (*node).arg = arg as usize;
     }
-    cancel::push_cleanup(&SysKernel, unsafe { &mut *node }); // SAFETY: node is non-NULL and the caller owns the live cleanup node for the push.
+    // SAFETY: node is non-NULL and the caller owns the live cleanup node for the push.
+    cancel::push_cleanup(&SysKernel, unsafe { &mut *node });
 }

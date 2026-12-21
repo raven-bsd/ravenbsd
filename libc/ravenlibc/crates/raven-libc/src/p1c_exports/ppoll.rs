@@ -8,7 +8,7 @@ use core::mem::size_of;
 #[cfg(target_os = "none")]
 use raven_libc_signal::kernel::SysKernel;
 #[cfg(target_os = "none")]
-use raven_libc_signal::{SigKernel, SigSet, mask, maskops};
+use raven_libc_signal::{SigSet, mask, maskops};
 
 /// True when `[address, address + length)` is inside the user address window.
 fn user_range(address: usize, length: usize) -> bool {
@@ -153,13 +153,7 @@ pub unsafe extern "C" fn ppoll(
     timeout: *const Timespec,
     sigmask: *const SigsetT,
 ) -> c_int {
-    ppoll_with_copy(
-        fds,
-        nfds,
-        timeout,
-        sigmask,
-        raven_libc_sys::sys::user_copy,
-    )
+    ppoll_with_copy(fds, nfds, timeout, sigmask, raven_libc_sys::sys::user_copy)
 }
 
 /// The `ppoll` shell with its two `USER_COPY` operations supplied by `copy`.
@@ -243,9 +237,7 @@ where
             return ret::int(Err(map_error(error)));
         }
     }
-    ret::platform_int(
-        result.map(|ready| c_int::try_from(ready).unwrap_or(c_int::MAX)),
-    )
+    ret::platform_int(result.map(|ready| c_int::try_from(ready).unwrap_or(c_int::MAX)))
 }
 
 #[cfg(test)]

@@ -31,7 +31,7 @@ pub unsafe extern "C" fn getrlimit(resource: c_int, limit: *mut Rlimit) -> c_int
                 words.as_mut_ptr() as usize,
             )
         };
-        return match raven_libc_sys::errno::ret(raw) {
+        match raven_libc_sys::errno::ret(raw) {
             Ok(_) => {
                 let [rlim_cur, rlim_max] = words;
                 // SAFETY: the caller's writable limit record was checked non-null above.
@@ -41,7 +41,7 @@ pub unsafe extern "C" fn getrlimit(resource: c_int, limit: *mut Rlimit) -> c_int
             Err(error) => {
                 crate::ffi::ret::int(Err(crate::ffi::map_proc::error(i32::from(error.0))))
             }
-        };
+        }
     }
     #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
     {

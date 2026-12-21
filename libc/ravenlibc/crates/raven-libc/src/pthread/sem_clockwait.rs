@@ -14,11 +14,13 @@ pub extern "C" fn sem_clockwait(
     }
     match s::clockwait(
         &raven_libc_thread::raw::SysKernel,
-        unsafe { &*sem }, // SAFETY: sem is non-NULL after the check and points to a live initialised semaphore.
+        // SAFETY: sem is non-NULL after the check and points to a live initialised semaphore.
+        unsafe { &*sem },
         if at.is_null() {
             None
         } else {
-            Some(unsafe { *at }) // SAFETY: at is non-NULL when Some and readable for one timespec.
+            // SAFETY: at is non-NULL when Some and readable for one timespec.
+            Some(unsafe { *at })
         },
     ) {
         Ok(()) => 0,

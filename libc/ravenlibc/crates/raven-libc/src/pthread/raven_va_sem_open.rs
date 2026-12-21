@@ -47,7 +47,7 @@ pub unsafe extern "C" fn __raven_va_sem_open(
     } else {
         (0, 0)
     };
-    if value < 0 || value > SEM_VALUE_MAX {
+    if !(0..=SEM_VALUE_MAX).contains(&value) {
         crate::ffi::errno::set_platform(Errno::EINVAL);
         return core::ptr::null_mut();
     }

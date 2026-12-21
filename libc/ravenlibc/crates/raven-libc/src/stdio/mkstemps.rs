@@ -37,7 +37,7 @@ pub unsafe extern "C" fn mkstemps(template: *mut c_char, suffix_len: c_int) -> c
     let mut length = 0usize;
     // SAFETY: the caller's NUL-terminated string.
     while unsafe { *template.add(length) } != 0 {
-        length += 1;
+        length = length.saturating_add(1);
     }
     if length >= usize::try_from(PATH_MAX).unwrap_or(usize::MAX) {
         crate::ffi::errno::set(Errno(ENAMETOOLONG as u16));

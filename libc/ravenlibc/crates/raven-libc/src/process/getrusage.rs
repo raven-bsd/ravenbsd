@@ -79,7 +79,7 @@ pub unsafe extern "C" fn getrusage(who: c_int, usage: *mut Rusage) -> c_int {
                 words.len(),
             )
         };
-        return match raven_libc_sys::errno::ret(raw) {
+        match raven_libc_sys::errno::ret(raw) {
             Ok(_) => {
                 // SAFETY: the caller's writable record was checked non-null above.
                 unsafe { usage.write(rusage_from_words(words)) };
@@ -88,7 +88,7 @@ pub unsafe extern "C" fn getrusage(who: c_int, usage: *mut Rusage) -> c_int {
             Err(error) => {
                 crate::ffi::ret::int(Err(crate::ffi::map_proc::error(i32::from(error.0))))
             }
-        };
+        }
     }
     #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
     {

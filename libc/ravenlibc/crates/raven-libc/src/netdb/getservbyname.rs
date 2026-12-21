@@ -53,9 +53,11 @@ pub unsafe extern "C" fn getservbyname_r(
     }
     // SAFETY: the caller's strings and buffer.
     let name = unsafe { crate::ffi::cstr::slice(name) };
+    // SAFETY: the caller supplies buflen writable bytes, separate from the record.
     let buffer = unsafe { crate::ffi::cast::bytes_mut(buf.cast(), buflen) };
     match records::serv_by_name(name, optional(proto)) {
         None => 0,
+        // SAFETY: the caller's record is writable and disjoint from the buffer.
         Some(entry) => match pack_serv(&entry, unsafe { &mut *record }, buffer) {
             Ok(()) => {
                 // SAFETY: the caller's output slot.
@@ -105,6 +107,7 @@ pub unsafe extern "C" fn getservbyport_r(
     let buffer = unsafe { crate::ffi::cast::bytes_mut(buf.cast(), buflen) };
     match records::serv_by_port(port, optional(proto)) {
         None => 0,
+        // SAFETY: the caller's record is writable and disjoint from the buffer.
         Some(entry) => match pack_serv(&entry, unsafe { &mut *record }, buffer) {
             Ok(()) => {
                 // SAFETY: the caller's output slot.

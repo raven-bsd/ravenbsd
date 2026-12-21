@@ -53,6 +53,7 @@ pub unsafe extern "C" fn stime(seconds: *const c_longlong) -> i32 {
     }
     // SAFETY: the C contract says `seconds` is readable.
     let value = Timespec {
+        // SAFETY: the caller supplied a readable seconds field.
         tv_sec: unsafe { *seconds },
         tv_nsec: 0,
     };

@@ -48,7 +48,7 @@ fn wide_length(value: *const u32, limit: usize) -> usize {
         if unsafe { *value.add(length) } == 0 {
             break;
         }
-        length += 1;
+        length = length.saturating_add(1);
     }
     length
 }

@@ -30,7 +30,7 @@ pub unsafe extern "C" fn adjfreq(freq: *const c_longlong, oldfreq: *mut c_longlo
     if !freq.is_null() {
         // SAFETY: the caller supplies a readable `int64_t` for this call.
         let value = unsafe { *freq };
-        if value < -ADJFREQ_MAX || value > ADJFREQ_MAX {
+        if !(-ADJFREQ_MAX..=ADJFREQ_MAX).contains(&value) {
             return crate::ffi::ret::int(Err(Errno(EINVAL as u16)));
         }
         // No CLOCK_ADJ primitive; the platform clock write path reports EPERM too.

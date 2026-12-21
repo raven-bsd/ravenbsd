@@ -72,8 +72,10 @@ pub unsafe extern "C" fn putgrent(entry: *const CGroup, stream: *mut c_void) -> 
     let value = Group {
         // SAFETY: the record's fields are the caller's C strings.
         name: unsafe { field(record.gr_name) },
+        // SAFETY: gr_passwd points to a NUL-terminated field under the caller's contract.
         passwd: unsafe { field(record.gr_passwd) },
         gid: record.gr_gid,
+        // SAFETY: gr_mem is a terminated array of member strings under the same contract.
         mem: unsafe { members(record.gr_mem) },
     };
     let mut sink = FileSink(stream);

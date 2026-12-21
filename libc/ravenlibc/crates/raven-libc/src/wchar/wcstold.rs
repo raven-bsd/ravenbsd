@@ -10,7 +10,7 @@ use super::wcsto_support::{encode, units_for_bytes};
 
 extern "C" fn wcstold_inner(out: *mut u128, input: *const u32, endptr: *mut *mut u32) {
     let bytes = encode(input);
-    let mut converted: *mut c_char = core::ptr::null_mut();
+    let converted: *mut c_char = core::ptr::null_mut();
     let mut context = DtoaCtx::new();
     let value = match dtoa_strtold(&mut context, &bytes, &C_NUMERIC, Rounding::Nearest) {
         Ok(parsed) => {

@@ -19,6 +19,7 @@ pub unsafe extern "C" fn uname(buf: *mut Utsname) -> c_int {
     match crate::ffi::platform::global().uname() {
         // SAFETY: `buf` is the caller's writable utsname.
         Ok(value) => {
+            // SAFETY: the caller supplies writable storage for one utsname.
             unsafe { core::ptr::write(buf, value) };
             0
         }

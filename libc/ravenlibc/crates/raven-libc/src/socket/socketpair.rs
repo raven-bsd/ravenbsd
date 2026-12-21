@@ -67,6 +67,7 @@ pub unsafe extern "C" fn sendto(
     }
     // SAFETY: the caller's readable buffer and sockaddr.
     let data = unsafe { crate::ffi::cast::bytes(buf.cast(), len) };
+    // SAFETY: the caller supplies addrlen readable address bytes.
     let name = match unsafe { crate::ffi::sockaddr::view(addr, addrlen) } {
         Ok(name) => name,
         Err(error) => return crate::ffi::ret::ssize(Err(error)),

@@ -181,7 +181,9 @@ pub(super) unsafe fn strptime_in(
     }
     // SAFETY: both strings are NUL terminated by the C contract.
     let input = unsafe { crate::ffi::cstr::slice(buf) };
+    // SAFETY: the caller supplies a NUL-terminated format.
     let fmt = unsafe { crate::ffi::cstr::slice(format) };
+    // SAFETY: the caller supplies a live, exclusively borrowed tm.
     let source = unsafe { &mut *tm };
     let mut value = read_abi_tm(source);
     // SAFETY: forwarded `locale_t` contract.

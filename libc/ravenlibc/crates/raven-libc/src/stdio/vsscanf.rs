@@ -106,11 +106,13 @@ pub unsafe extern "C" fn vsscanf(
     if input.is_null() || format.is_null() {
         return crate::ffi::ret::int(Err(Errno(22)));
     }
-    // SAFETY: both strings are NUL terminated.
+    // SAFETY: the caller's input string is NUL terminated.
     let input = unsafe { crate::ffi::cstr::slice(input) };
+    // SAFETY: the caller's format string is NUL terminated.
     let format = unsafe { crate::ffi::cstr::slice(format) };
     let mut source = SliceSource::new(input);
     let mut env = crate::va::CEnv::new(
+        // SAFETY: list is the live variadic cursor supplied by the trampoline.
         unsafe { reader(list) },
         crate::stdio::vprintf::errno_text,
         crate::stdio::vprintf::alloc,
@@ -158,9 +160,10 @@ pub unsafe extern "C" fn vfscanf(
     }
     let target: &'static raven_libc_stdio::File<crate::ffi::env::ShellEnv> =
         raven_libc_stdio::file_from_ptr(stream.cast());
-    // SAFETY: the caller's format and list contracts.
+    // SAFETY: the caller supplies a NUL-terminated format.
     let format = unsafe { crate::ffi::cstr::slice(format) };
     let mut env = crate::va::CEnv::new(
+        // SAFETY: list is the live variadic cursor supplied by the trampoline.
         unsafe { reader(list) },
         crate::stdio::vprintf::errno_text,
         crate::stdio::vprintf::alloc,

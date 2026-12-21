@@ -8,6 +8,8 @@ use raven_libc_signal::DispTable;
 /// The process disposition table (C58 owns the state machine).
 pub(crate) static DISP: DispTable = DispTable::new();
 
+#[path = "signal.rs"]
+mod disposition;
 #[path = "kill.rs"]
 mod kill;
 #[path = "killpg.rs"]
@@ -44,8 +46,6 @@ mod siginterrupt;
 mod sigisemptyset;
 #[path = "sigismember.rs"]
 mod sigismember;
-#[path = "signal.rs"]
-mod signal;
 #[path = "sigorset.rs"]
 mod sigorset;
 #[path = "sigpause.rs"]

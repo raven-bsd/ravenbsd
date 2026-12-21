@@ -24,7 +24,7 @@ pub extern "C" fn if_nameindex() -> *mut CIfNameIndex {
         total = total.saturating_add(name.len()).saturating_add(1);
     }
     // SAFETY: the shell allocator; the caller frees with `if_freenameindex`.
-    let block = unsafe { crate::malloc::abi_alloc(total) } as *mut u8;
+    let block = unsafe { crate::malloc::abi_alloc(total) };
     if block.is_null() {
         crate::ffi::errno::set(Errno(12));
         return core::ptr::null_mut();

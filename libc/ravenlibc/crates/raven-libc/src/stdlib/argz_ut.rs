@@ -2,6 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 use super::*;
+use super::{argz1::*, argz2::*, argz3::*};
 use raven_libc_abi::errno::{EINVAL, ENOMEM};
 
 unsafe fn bytes<'a>(argz: *const c_char, len: usize) -> &'a [u8] {

@@ -300,8 +300,8 @@ pub(crate) fn pack_serv(
     record.s_aliases = base.wrapping_add(table) as *mut *mut c_char;
     record.s_port = c_int::from(entry.port.to_be());
     record.s_proto = match entry.proto {
-        Proto::Tcp => b"tcp\0".as_ptr() as *mut c_char,
-        Proto::Udp => b"udp\0".as_ptr() as *mut c_char,
+        Proto::Tcp => c"tcp".as_ptr().cast_mut(),
+        Proto::Udp => c"udp".as_ptr().cast_mut(),
     };
     Ok(())
 }

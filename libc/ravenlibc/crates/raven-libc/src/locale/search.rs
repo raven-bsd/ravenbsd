@@ -142,6 +142,7 @@ pub(crate) fn remove(data: *mut HsearchData) {
     // SAFETY: the caller's struct; `tab` is a Box from `install`.
     let tab = unsafe { (*data).tab };
     if !tab.is_null() {
+        // SAFETY: this live table came from Box::into_raw and is dropped exactly once.
         drop(unsafe { Box::from_raw(tab.cast::<HTable>()) });
         // SAFETY: the caller's struct.
         unsafe { (*data).tab = core::ptr::null_mut() };

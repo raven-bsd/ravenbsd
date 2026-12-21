@@ -10,6 +10,17 @@ pub(crate) type FexceptC = u16;
 #[cfg(not(target_arch = "x86_64"))]
 pub(crate) type FexceptC = u32;
 
+fn widen_except(flag: FexceptC) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        u32::from(flag)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        flag
+    }
+}
+
 mod feclearexcept;
 mod fegetround;
 mod fesetexcept;

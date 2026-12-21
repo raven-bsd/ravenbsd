@@ -69,6 +69,7 @@ fn node(record: &AddrInfoRec) -> Option<*mut AddrInfo> {
     if block.is_null() {
         return None;
     }
+    // SAFETY: the allocation includes the address storage following the AddrInfo.
     let address = unsafe { block.add(size_of::<AddrInfo>()) };
     // SAFETY: the block has `length` bytes after the node.
     let target = unsafe { core::slice::from_raw_parts_mut(address, length) };
@@ -150,6 +151,7 @@ pub unsafe extern "C" fn getaddrinfo(
     };
     // SAFETY: the optional name strings are NUL terminated.
     let host = unsafe { crate::ffi::cstr::slice(node_name) };
+    // SAFETY: a non-null service is a NUL-terminated string supplied by the caller.
     let service = unsafe { crate::ffi::cstr::slice(service) };
     let host = if host.is_empty() {
         None

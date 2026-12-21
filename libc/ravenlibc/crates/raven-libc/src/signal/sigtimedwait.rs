@@ -21,13 +21,16 @@ pub unsafe extern "C" fn sigtimedwait(
     let info = if info.is_null() {
         None
     } else {
-        Some(unsafe { &mut *info }) // SAFETY: info is non-NULL when Some and writable for one siginfo_t.
+        // SAFETY: info is non-NULL when Some and writable for one siginfo_t.
+        Some(unsafe { &mut *info })
     };
     let timeout = if timeout.is_null() {
         None
     } else {
-        Some(unsafe { *timeout }) // SAFETY: timeout is non-NULL when Some and readable for one timespec.
+        // SAFETY: timeout is non-NULL when Some and readable for one timespec.
+        Some(unsafe { *timeout })
     };
+    // SAFETY: the caller supplies a live signal set, disjoint from the optional output.
     match wait::sigtimedwait(&SysKernel, unsafe { &*set }, info, timeout) {
         // SAFETY: set is non-NULL after the check; the caller provides a valid sigset_t.
         Ok(sig) => sig,

@@ -17,12 +17,14 @@ pub unsafe extern "C" fn sigprocmask(how: c_int, set: *const SigSet, old: *mut S
     let set = if set.is_null() {
         None
     } else {
+        // SAFETY: a non-null set is readable for one signal set.
         Some(unsafe { &*set })
     };
     // SAFETY: as above; `old` is writable when non-NULL.
     let old = if old.is_null() {
         None
     } else {
+        // SAFETY: a non-null old pointer is writable for one distinct signal set.
         Some(unsafe { &mut *old })
     };
     let result = maskops::pthread_sigmask(&SysKernel, how, set, old);

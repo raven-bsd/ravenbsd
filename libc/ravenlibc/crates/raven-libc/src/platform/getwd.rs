@@ -13,6 +13,7 @@ use core::ffi::c_char;
 /// Copy `path` into `buf` and return its length, or write `message` and return `None`.
 ///
 /// The buffer is the caller's `PATH_MAX` block; the last byte is always a NUL.
+#[cfg(test)]
 pub(crate) fn getwd_into(buf: &mut [u8], path: Option<&[u8]>, message: &[u8]) -> Option<usize> {
     let selected = match path {
         Some(path) if path.len() < buf.len() => path,

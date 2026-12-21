@@ -668,6 +668,7 @@ macro_rules! fromfp {
 // hands the caller's 16-byte image to a pointer-based `extern "C"` helper and reloads the result
 // with `fldt`. The helpers take and return `raven_libc_m::LongDouble` by pointer, which keeps the
 // aggregate out of the register ABI entirely.
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_unary {
     ($name:ident, $inner:path) => {
         /// `long double` unary entry point.
@@ -691,6 +692,7 @@ macro_rules! ld_unary {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_binary {
     ($name:ident, $inner:path) => {
         /// `long double` binary entry point.
@@ -715,6 +717,7 @@ macro_rules! ld_binary {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_ternary {
     ($name:ident, $inner:path) => {
         /// `long double` ternary entry point.
@@ -740,6 +743,7 @@ macro_rules! ld_ternary {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_scalbn_i32 {
     ($name:ident, $inner:path) => {
         /// `long double` scaling entry point.
@@ -764,6 +768,7 @@ macro_rules! ld_scalbn_i32 {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_scalbn_i64 {
     ($name:ident, $inner:path) => {
         /// `long double` scaling entry point with a C `long` exponent.
@@ -788,6 +793,7 @@ macro_rules! ld_scalbn_i64 {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_value_ptr {
     ($name:ident, $inner:path) => {
         /// `long double` value/pointer entry point.
@@ -812,6 +818,7 @@ macro_rules! ld_value_ptr {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_remquo {
     ($name:ident, $inner:path) => {
         /// `remquol` entry point.
@@ -837,6 +844,7 @@ macro_rules! ld_remquo {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_sincos {
     ($name:ident, $inner:path) => {
         /// `sincosl` entry point.
@@ -858,6 +866,7 @@ macro_rules! ld_sincos {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_to_i64 {
     ($name:ident, $inner:path) => {
         /// `long double` to integer entry point.
@@ -879,6 +888,7 @@ macro_rules! ld_to_i64 {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_to_i32 {
     ($name:ident, $inner:path) => {
         /// `long double` predicate entry point.
@@ -900,6 +910,7 @@ macro_rules! ld_to_i32 {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! ld_nan {
     ($name:ident, $inner:path) => {
         /// `nanl` entry point.
@@ -923,6 +934,7 @@ macro_rules! ld_nan {
     };
 }
 
+#[cfg(target_arch = "x86_64")]
 macro_rules! nexttoward {
     ($name:ident, $inner:path) => {
         /// `nexttoward` entry point.

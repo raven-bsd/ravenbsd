@@ -37,5 +37,8 @@ pub unsafe extern "C" fn __raven_va_makecontext(
     for slot in args.iter_mut().take(count) {
         *slot = source.next_u64() as usize;
     }
-    let _ = makecontext_core(unsafe { &mut *context }, function, &args[..count]);
+    if let Some(args) = args.get(..count) {
+        // SAFETY: the caller provides writable storage for the context.
+        let _ = makecontext_core(unsafe { &mut *context }, function, args);
+    }
 }

@@ -140,7 +140,7 @@ fn delivery_queue() -> Result<Handle, Errno> {
 struct KernelBackend;
 
 fn sys_error(error: raven_abi::errno::Errno) -> Errno {
-    Errno(error.0 as u16)
+    Errno(error.0)
 }
 
 fn to_ns(value: &Timespec) -> u64 {

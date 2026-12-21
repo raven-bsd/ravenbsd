@@ -40,11 +40,7 @@ pub unsafe extern "C" fn glob(
     let env = ShellGlobEnv;
     let locale = ShellPatternLocale;
     let mut callback = |path: &[u8], error: i32| -> c_int { call_errfunc(errfunc, path, error) };
-    let handler: Option<&mut dyn FnMut(&[u8], i32) -> c_int> = if errfunc.is_some() {
-        Some(&mut callback)
-    } else {
-        None
-    };
+    let handler = errfunc.map(|_| &mut callback as _);
     let code = raven_libc_glob::glob(
         &mut dir,
         &env,

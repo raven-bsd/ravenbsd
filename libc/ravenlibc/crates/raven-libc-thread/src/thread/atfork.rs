@@ -36,6 +36,12 @@ use crate::limits::{ATFORK_MAX, ENOMEM, Errno};
 use crate::sync::lock;
 use crate::sync::rank;
 
+/// ABI of callbacks stored by the target libc and the host model, respectively.
+#[cfg(target_os = "none")]
+pub type ForkHook = extern "C" fn();
+#[cfg(not(target_os = "none"))]
+pub type ForkHook = fn();
+
 /// A handler address; the three kinds are stored in parallel arrays.
 static PREPARE: [AtomicUsize; ATFORK_MAX] = [const { AtomicUsize::new(0) }; ATFORK_MAX];
 static PARENT: [AtomicUsize; ATFORK_MAX] = [const { AtomicUsize::new(0) }; ATFORK_MAX];
@@ -49,9 +55,9 @@ static LOCK: AtomicI32 = AtomicI32::new(0);
 ///
 /// `ENOMEM` when the fixed table is full.
 pub fn pthread_atfork(
-    prepare: Option<fn()>,
-    parent: Option<fn()>,
-    child: Option<fn()>,
+    prepare: Option<ForkHook>,
+    parent: Option<ForkHook>,
+    child: Option<ForkHook>,
 ) -> Result<(), Errno> {
     let kernel = crate::raw::SysKernel::new();
     pthread_atfork_with(&kernel, prepare, parent, child)
@@ -69,9 +75,9 @@ pub fn pthread_atfork(
 /// `ENOMEM` when the fixed table is full.
 pub fn pthread_atfork_with<K: ThreadKernel>(
     kernel: &K,
-    prepare: Option<fn()>,
-    parent: Option<fn()>,
-    child: Option<fn()>,
+    prepare: Option<ForkHook>,
+    parent: Option<ForkHook>,
+    child: Option<ForkHook>,
 ) -> Result<(), Errno> {
     lock::lock(kernel, &LOCK);
     let index = COUNT.load(Ordering::Acquire);

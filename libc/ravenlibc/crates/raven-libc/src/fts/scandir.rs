@@ -40,11 +40,7 @@ pub unsafe extern "C" fn scandir(
     } else {
         None
     };
-    let cmp: Option<&mut dyn FnMut(&DirEntry, &DirEntry) -> c_int> = if compare.is_some() {
-        Some(&mut comparator)
-    } else {
-        None
-    };
+    let cmp = compare.map(|_| &mut comparator as _);
     match raven_libc_fts::scandir::scandir(&mut sys, path, sel, cmp) {
         // SAFETY: the caller's namelist is writable; each entry is copied into a fresh block.
         Ok(entries) => unsafe { publish(namelist, &entries) },

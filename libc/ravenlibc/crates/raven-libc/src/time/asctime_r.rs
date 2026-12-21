@@ -23,7 +23,7 @@ pub unsafe extern "C" fn asctime_r(tm: *const AbiTm, buf: *mut c_char) -> *mut c
     let value = read_abi_tm(unsafe { &*tm });
     // SAFETY: the caller provides the 26-byte C buffer.
     let out = unsafe { &mut *(buf as *mut [u8; 26]) };
-    match unsafe { raven_libc_time::asctime::asctime_r(&value, out) } {
+    match raven_libc_time::asctime::asctime_r(&value, out) {
         Ok(()) => buf,
         Err(error) => {
             crate::ffi::errno::set(error);

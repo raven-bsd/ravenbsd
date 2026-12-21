@@ -57,6 +57,7 @@ pub(crate) unsafe extern "C" fn fopen_impl(
     }
     // SAFETY: both arguments are NUL-terminated by the C contract.
     let path = unsafe { crate::ffi::cstr::slice(path) };
+    // SAFETY: the caller supplies a NUL-terminated mode string.
     let mode = unsafe { crate::ffi::cstr::slice(mode) };
     match raven_libc_stdio::fopen(streams().state(), path, mode) {
         Ok(pointer) => pointer,
@@ -99,8 +100,10 @@ pub(crate) unsafe extern "C" fn freopen_impl(
     let name = if path.is_null() {
         None
     } else {
+        // SAFETY: the caller's non-null path is NUL terminated.
         Some(unsafe { crate::ffi::cstr::slice(path) })
     };
+    // SAFETY: the caller supplies a NUL-terminated mode string.
     let mode = unsafe { crate::ffi::cstr::slice(mode) };
     match raven_libc_stdio::freopen(streams().state(), name, mode, target) {
         Ok(pointer) => pointer,

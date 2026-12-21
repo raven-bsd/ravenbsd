@@ -211,6 +211,7 @@ fn build_array<P: EnvPlatform>(
 }
 
 /// Apply one mutation under the platform lock and publish a complete new array.
+#[cfg(test)]
 fn mutate_with<P, F>(platform: &P, state: &mut EnvState, op: F) -> Result<(), Errno>
 where
     P: EnvPlatform,
@@ -645,7 +646,7 @@ pub(crate) fn unset(name: &[u8]) -> Result<(), Errno> {
 /// `clearenv` plus the array publication.
 #[cfg(target_os = "none")]
 pub(crate) fn clear() -> Result<(), Errno> {
-    with_state(|platform, state| clear_with(platform, state))
+    with_state(clear_with)
 }
 
 fn errno(value: i32) -> Errno {

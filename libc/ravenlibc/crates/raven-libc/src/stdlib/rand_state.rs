@@ -25,20 +25,23 @@ const DEGREES: [usize; 5] = [0, 7, 15, 31, 63];
 
 /// The default generator.
 pub(crate) fn default_generator() -> &'static mut DefaultRandom {
+    let address = &raw mut RAND;
     // SAFETY: one process generator; single-threaded until C57.
-    unsafe { &mut *(&raw mut RAND) }
+    unsafe { &mut *address }
 }
 
 /// The 48-bit generator.
 pub(crate) fn generator48() -> &'static mut Rand48 {
+    let address = &raw mut RAND48;
     // SAFETY: one process generator; single-threaded until C57.
-    unsafe { &mut *(&raw mut RAND48) }
+    unsafe { &mut *address }
 }
 
 /// The three-word `seed48` result buffer.
 pub(crate) fn seed48_buffer() -> &'static mut [u16; 3] {
+    let address = &raw mut SEED48_PREV;
     // SAFETY: one process buffer; single-threaded until C57.
-    unsafe { &mut *(&raw mut SEED48_PREV) }
+    unsafe { &mut *address }
 }
 
 /// The current `random` state slice.
@@ -52,8 +55,9 @@ pub(crate) unsafe fn state_slice<'a>() -> &'a mut [u32] {
 
 /// The control block.
 pub(crate) fn control() -> &'static mut RandomCtl {
+    let address = &raw mut CTL;
     // SAFETY: one process control block; single-threaded until C57.
-    unsafe { &mut *(&raw mut CTL) }
+    unsafe { &mut *address }
 }
 
 /// Initialise the default state as `srandom(1)`.
@@ -90,10 +94,11 @@ pub(crate) unsafe fn init(
     if buffer.is_null() || bytes < 8 {
         return Err(Errno(raven_libc_abi::errno::EINVAL as u16));
     }
-    if (buffer as usize) % core::mem::align_of::<u32>() != 0 {
+    if !(buffer as usize).is_multiple_of(core::mem::align_of::<u32>()) {
         return Err(Errno(raven_libc_abi::errno::EINVAL as u16));
     }
-    let words = bytes / core::mem::size_of::<u32>();
+    const WORD_BYTES: usize = core::mem::size_of::<u32>();
+    let words = bytes / WORD_BYTES;
     // SAFETY: the caller's state buffer has `bytes` writable bytes.
     let state = unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u32>(), words) };
     let ctl = control();
@@ -116,7 +121,7 @@ pub(crate) unsafe fn restore(buffer: *mut c_char) -> Result<*mut c_char, Errno> 
     if buffer.is_null() {
         return Err(Errno(raven_libc_abi::errno::EINVAL as u16));
     }
-    if (buffer as usize) % core::mem::align_of::<u32>() != 0 {
+    if !(buffer as usize).is_multiple_of(core::mem::align_of::<u32>()) {
         return Err(Errno(raven_libc_abi::errno::EINVAL as u16));
     }
     // SAFETY: the first word of a state buffer is the type word.

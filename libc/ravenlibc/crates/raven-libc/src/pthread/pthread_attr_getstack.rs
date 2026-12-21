@@ -11,7 +11,8 @@ pub extern "C" fn pthread_attr_getstack(
     if attr.is_null() || addr.is_null() || size.is_null() {
         return 22;
     }
-    let attr_ref = unsafe { &*attr }; // SAFETY: attr is non-NULL after the check; the caller owns a live attribute for the call.
+    // SAFETY: attr is non-NULL after the check; the caller owns a live attribute for the call.
+    let attr_ref = unsafe { &*attr };
     match a::getstack(attr_ref) {
         Ok((base, length)) => {
             unsafe {

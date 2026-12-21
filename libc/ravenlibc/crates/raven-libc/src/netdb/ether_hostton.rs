@@ -89,11 +89,11 @@ fn parse_line(line: &[u8]) -> Option<([u8; 6], &[u8])> {
 /// Find `hostname` in the ethers text; copy the address only on a match.
 fn lookup(data: &[u8], hostname: &[u8], out: &mut [u8; 6]) -> bool {
     for line in data.split(|byte| *byte == b'\n') {
-        if let Some((address, host)) = parse_line(line) {
-            if host == hostname {
-                out.copy_from_slice(&address);
-                return true;
-            }
+        if let Some((address, host)) = parse_line(line)
+            && host == hostname
+        {
+            out.copy_from_slice(&address);
+            return true;
         }
     }
     false

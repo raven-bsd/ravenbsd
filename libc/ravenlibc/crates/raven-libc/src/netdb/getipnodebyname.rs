@@ -14,6 +14,7 @@
 //! pass is not applied: Raven's resolver has no sortlist and returns the lookup
 //! order; this is the one recorded divergence.
 
+use core::alloc::Layout;
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
 
@@ -31,25 +32,11 @@ const MAXADDRS: usize = 35;
 
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut c_void;
-    fn free(pointer: *mut c_void);
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn inet_pton(af: c_int, text: *const c_char, dst: *mut c_void) -> c_int;
     fn inet_aton(text: *const c_char, address: *mut [u8; 4]) -> c_int;
     fn gethostbyname2(name: *const c_char, af: c_int) -> *mut Hostent;
-}
-
-fn align8(value: usize) -> usize {
-    (value + 7) & !7
-}
-
-unsafe fn cstr_len(text: *const c_char) -> usize {
-    let mut length = 0;
-    // SAFETY: the caller's NUL-terminated string.
-    while unsafe { *text.add(length) } != 0 {
-        length += 1;
-    }
-    length
 }
 
 fn set_error(errp: *mut c_int, value: c_int) {
@@ -102,6 +89,7 @@ pub unsafe extern "C" fn getipnodebyname(
         let mut address = [0u8; 16];
         // SAFETY: a writable 16-byte address and a NUL-terminated name.
         if unsafe { inet_pton(AF_INET6, name, address.as_mut_ptr().cast()) } == 1 {
+            // SAFETY: name is NUL terminated and address is the parsed IPv6 literal.
             return unsafe { one_address(AF_INET6, name, &address, errp) };
         }
     }
@@ -110,6 +98,7 @@ pub unsafe extern "C" fn getipnodebyname(
     // SAFETY: a writable 4-byte address and a NUL-terminated name.
     if unsafe { inet_aton(name, &mut v4) } == 1 {
         if af == AF_INET {
+            // SAFETY: name is NUL terminated and v4 is the parsed IPv4 literal.
             return unsafe { one_address(AF_INET, name, &v4, errp) };
         }
         if flags & AI_V4MAPPED == 0 {
@@ -128,6 +117,7 @@ pub unsafe extern "C" fn getipnodebyname(
             // SAFETY: the IPv4 lookup uses the same name contract.
             let v4_record = unsafe { gethostbyname2(name, AF_INET) };
             if !v4_record.is_null() {
+                // SAFETY: the successful resolver result contains a live IPv4 record.
                 return unsafe { map_record(v4_record) };
             }
         }
@@ -141,11 +131,38 @@ pub unsafe extern "C" fn getipnodebyname(
         // SAFETY: the IPv4 lookup uses the same name contract.
         let v4_record = unsafe { gethostbyname2(name, AF_INET) };
         if !v4_record.is_null() {
+            // SAFETY: both resolver results are live records for the copy.
             return unsafe { merge_record(record, v4_record) };
         }
     }
     // SAFETY: the record is the resolver's static hostent.
     unsafe { copy_stub(&mut *record) }
+}
+
+fn copy_layout(
+    name: usize,
+    aliases: usize,
+    addresses: usize,
+    pointers: [usize; 2],
+) -> Option<([usize; 5], usize)> {
+    let region = |len| Layout::from_size_align(len, 8).ok();
+    let (layout, name_at) = Layout::new::<Hostent>().extend(region(name)?).ok()?;
+    let (layout, alias_bytes_at) = layout.extend(region(aliases)?).ok()?;
+    let (layout, address_bytes_at) = layout.extend(region(addresses)?).ok()?;
+    let [alias_count, address_count] = pointers;
+    let pointer_array = |count: usize| Layout::array::<*mut c_char>(count.checked_add(1)?).ok();
+    let (layout, alias_at) = layout.extend(pointer_array(alias_count)?).ok()?;
+    let (layout, address_at) = layout.extend(pointer_array(address_count)?).ok()?;
+    Some((
+        [
+            name_at,
+            alias_bytes_at,
+            address_bytes_at,
+            alias_at,
+            address_at,
+        ],
+        layout.pad_to_align().size(),
+    ))
 }
 
 /// A single fixed-size block holding a copied hostent.
@@ -154,11 +171,12 @@ unsafe fn allocate_copy(stub: &Hostent) -> *mut Hostent {
         0
     } else {
         // SAFETY: a NUL-terminated name.
-        (unsafe { cstr_len(stub.h_name) }) + 1
+        unsafe { crate::ffi::cstr::slice(stub.h_name) }
+            .len()
+            .saturating_add(1)
     };
-    let mut aliases = [ptr::null_mut::<c_char>(); MAXALIASES];
-    let mut alias_lengths = [0usize; MAXALIASES];
-    let mut alias_count = 0;
+    let mut aliases = [(ptr::null_mut::<c_char>(), 0usize); MAXALIASES];
+    let mut alias_count = 0usize;
     if !stub.h_aliases.is_null() {
         for index in 0..MAXALIASES {
             // SAFETY: the caller's alias array.
@@ -166,42 +184,62 @@ unsafe fn allocate_copy(stub: &Hostent) -> *mut Hostent {
             if alias.is_null() {
                 break;
             }
-            // SAFETY: the alias is a NUL-terminated string.
-            if unsafe { *alias } != 0 {
-                aliases[alias_count] = alias;
-                // SAFETY: as above.
-                alias_lengths[alias_count] = unsafe { cstr_len(alias) } + 1;
-                alias_count += 1;
+            // SAFETY: a non-null entry points to a NUL-terminated alias.
+            let bytes = unsafe { crate::ffi::cstr::slice(alias) };
+            if !bytes.is_empty() {
+                let Some(slot) = aliases.get_mut(alias_count) else {
+                    return ptr::null_mut();
+                };
+                *slot = (alias, bytes.len().saturating_add(1));
+                alias_count = alias_count.saturating_add(1);
             }
         }
     }
     let mut addresses = [ptr::null_mut::<c_char>(); MAXADDRS];
-    let mut address_count = 0;
+    let mut address_count = 0usize;
     if !stub.h_addr_list.is_null() {
-        for index in 0..MAXADDRS {
+        for (index, slot) in addresses.iter_mut().enumerate() {
             // SAFETY: the caller's address array.
             let address = unsafe { *stub.h_addr_list.add(index) };
             if address.is_null() {
                 break;
             }
-            addresses[address_count] = address;
-            address_count += 1;
+            *slot = address;
+            address_count = address_count.saturating_add(1);
         }
     }
     let address_len = usize::try_from(stub.h_length.max(0)).unwrap_or(0);
-    let stride = align8(address_len.max(1));
-    let alias_bytes: usize = alias_lengths[..alias_count].iter().sum();
-    let mut offset = core::mem::size_of::<Hostent>();
-    let name_at = offset;
-    offset = align8(offset + name_len);
-    let alias_bytes_at = offset;
-    offset = align8(offset + alias_bytes);
-    let address_bytes_at = offset;
-    offset = align8(offset + address_count * stride);
-    let alias_at = offset;
-    offset = align8(offset + (alias_count + 1) * core::mem::size_of::<*mut c_char>());
-    let address_at = offset;
-    let total = align8(offset + (address_count + 1) * core::mem::size_of::<*mut c_char>());
+    let Some(stride) = address_len.max(1).checked_next_multiple_of(8) else {
+        return ptr::null_mut();
+    };
+    let Some(alias_bytes) = aliases
+        .iter()
+        .take(alias_count)
+        .try_fold(0usize, |total, &(_, len)| total.checked_add(len))
+    else {
+        return ptr::null_mut();
+    };
+    let Some(address_bytes) = address_count.checked_mul(stride) else {
+        return ptr::null_mut();
+    };
+    let Some((
+        [
+            name_at,
+            alias_bytes_at,
+            address_bytes_at,
+            alias_at,
+            address_at,
+        ],
+        total,
+    )) = copy_layout(
+        name_len,
+        alias_bytes,
+        address_bytes,
+        [alias_count, address_count],
+    )
+    else {
+        return ptr::null_mut();
+    };
     // SAFETY: one allocation sized for every region above.
     let base = unsafe { malloc(total) }.cast::<u8>();
     if base.is_null() {
@@ -229,15 +267,15 @@ unsafe fn allocate_copy(stub: &Hostent) -> *mut Hostent {
         }
     }
     if !stub.h_aliases.is_null() {
-        // SAFETY: both offsets and the alias pointer array were reserved in this allocation.
+        // SAFETY: the alias byte region was reserved in this allocation.
         let mut cursor = unsafe { base.add(alias_bytes_at) };
+        // SAFETY: alias_at reserves alias_count + 1 aligned pointer slots in base.
         let array = unsafe { base.add(alias_at).cast::<*mut c_char>() };
-        for index in 0..alias_count {
-            let length = alias_lengths[index];
+        for (index, &(alias, length)) in aliases.iter().take(alias_count).enumerate() {
             // SAFETY: each source string was measured above; its destination and pointer
             // slot lie within the regions included in total.
             unsafe {
-                ptr::copy_nonoverlapping(aliases[index], cursor.cast(), length);
+                ptr::copy_nonoverlapping(alias, cursor.cast(), length);
                 *array.add(index) = cursor.cast();
                 cursor = cursor.add(length);
             }
@@ -251,14 +289,15 @@ unsafe fn allocate_copy(stub: &Hostent) -> *mut Hostent {
     if !stub.h_addr_list.is_null() {
         // SAFETY: address_at reserves address_count+1 pointer slots in base.
         let array = unsafe { base.add(address_at).cast::<*mut c_char>() };
-        for index in 0..address_count {
-            // SAFETY: each address region has stride bytes, and index is below address_count.
-            let destination = unsafe { base.add(address_bytes_at + index * stride) };
+        // SAFETY: the address byte region was reserved in this allocation.
+        let mut destination = unsafe { base.add(address_bytes_at) };
+        for (index, &address) in addresses.iter().take(address_count).enumerate() {
             // SAFETY: resolver records provide address_len readable bytes; stride is at
             // least address_len, and the destination pointer slot is in the array above.
             unsafe {
-                ptr::copy_nonoverlapping(addresses[index], destination.cast(), address_len);
+                ptr::copy_nonoverlapping(address, destination.cast(), address_len);
                 *array.add(index) = destination.cast();
+                destination = destination.add(stride);
             }
         }
         // SAFETY: the pointer array includes its address_count terminator slot.
@@ -307,9 +346,9 @@ unsafe fn map_record(source: *mut Hostent) -> *mut Hostent {
     let record = unsafe { &*source };
     let mut mapped = [[0u8; 16]; MAXADDRS];
     let mut list = [ptr::null_mut::<c_char>(); MAXADDRS + 1];
-    let mut count = 0;
     if !record.h_addr_list.is_null() {
-        for index in 0..MAXADDRS {
+        for (index, (bytes, slot)) in mapped.iter_mut().zip(&mut list).enumerate() {
+            // SAFETY: the resolver list is NUL terminated and iteration stops at its terminator.
             let address = unsafe { *record.h_addr_list.add(index) };
             if address.is_null() {
                 break;
@@ -317,19 +356,17 @@ unsafe fn map_record(source: *mut Hostent) -> *mut Hostent {
             let mut v4 = [0u8; 4];
             // SAFETY: an IPv4 address is four bytes by the record's h_length.
             unsafe { ptr::copy_nonoverlapping(address.cast::<u8>(), v4.as_mut_ptr(), 4) };
-            mapped[index] = map_v4(&v4);
-            list[index] = mapped[index].as_mut_ptr().cast();
-            count += 1;
+            *bytes = map_v4(&v4);
+            *slot = bytes.as_mut_ptr().cast();
         }
     }
-    let mut stub = Hostent {
+    let stub = Hostent {
         h_name: record.h_name,
         h_aliases: record.h_aliases,
         h_addrtype: AF_INET6,
         h_length: 16,
         h_addr_list: list.as_mut_ptr(),
     };
-    let _ = count;
     // SAFETY: the local mapped addresses and terminated list are live until the
     // deep copy returns; name/aliases remain owned by the resolver record.
     unsafe { allocate_copy(&stub) }
@@ -337,11 +374,12 @@ unsafe fn map_record(source: *mut Hostent) -> *mut Hostent {
 
 /// `_hpmerge`: merge the IPv6 record with the mapped IPv4 record.
 unsafe fn merge_record(v6: *mut Hostent, v4: *mut Hostent) -> *mut Hostent {
-    // SAFETY: both inputs are non-NULL readable resolver hostents supplied by the caller.
+    // SAFETY: the caller supplies a readable IPv6 resolver hostent.
     let first = unsafe { &*v6 };
+    // SAFETY: the caller supplies a readable IPv4 resolver hostent.
     let second = unsafe { &*v4 };
     let mut aliases = [ptr::null_mut::<c_char>(); MAXALIASES + 1];
-    let mut alias_count = 0;
+    let mut alias_count = 0usize;
     for record in [first, second] {
         if record.h_aliases.is_null() {
             continue;
@@ -361,27 +399,31 @@ unsafe fn merge_record(v6: *mut Hostent, v4: *mut Hostent) -> *mut Hostent {
                 }
             }
             if !duplicate && alias_count < MAXALIASES {
-                aliases[alias_count] = alias;
-                alias_count += 1;
+                let Some(slot) = aliases.get_mut(alias_count) else {
+                    return ptr::null_mut();
+                };
+                *slot = alias;
+                alias_count = alias_count.saturating_add(1);
             }
         }
     }
     let mut mapped = [[0u8; 16]; MAXADDRS];
     let mut list = [ptr::null_mut::<c_char>(); MAXADDRS + 1];
-    let mut count = 0;
+    let mut count = 0usize;
     if !first.h_addr_list.is_null() {
-        for index in 0..MAXADDRS {
+        for (index, slot) in list.iter_mut().take(MAXADDRS).enumerate() {
             // SAFETY: the first resolver address list is NULL-terminated within MAXADDRS.
             let address = unsafe { *first.h_addr_list.add(index) };
             if address.is_null() {
                 break;
             }
-            list[count] = address;
-            count += 1;
+            *slot = address;
+            count = count.saturating_add(1);
         }
     }
     if !second.h_addr_list.is_null() {
-        for index in 0..MAXADDRS.saturating_sub(count) {
+        let slots = list.iter_mut().take(MAXADDRS).skip(count);
+        for (index, (bytes, slot)) in mapped.iter_mut().zip(slots).enumerate() {
             // SAFETY: the second resolver address list is NULL-terminated within MAXADDRS.
             let address = unsafe { *second.h_addr_list.add(index) };
             if address.is_null() {
@@ -390,9 +432,8 @@ unsafe fn merge_record(v6: *mut Hostent, v4: *mut Hostent) -> *mut Hostent {
             let mut v4 = [0u8; 4];
             // SAFETY: the AF_INET resolver record provides four readable address bytes.
             unsafe { ptr::copy_nonoverlapping(address.cast::<u8>(), v4.as_mut_ptr(), 4) };
-            mapped[index] = map_v4(&v4);
-            list[count] = mapped[index].as_mut_ptr().cast();
-            count += 1;
+            *bytes = map_v4(&v4);
+            *slot = bytes.as_mut_ptr().cast();
         }
     }
     let stub = Hostent {
@@ -415,20 +456,14 @@ unsafe fn merge_record(v6: *mut Hostent, v4: *mut Hostent) -> *mut Hostent {
 }
 
 unsafe fn ascii_eq_ignore_case(left: *const c_char, right: *const c_char) -> bool {
-    let mut index = 0;
-    loop {
-        // SAFETY: the caller provides two readable NUL-terminated aliases; each
-        // iteration advances only after both current bytes were nonzero.
-        let a = (unsafe { *left.add(index) } as u8).to_ascii_lowercase();
-        let b = (unsafe { *right.add(index) } as u8).to_ascii_lowercase();
-        if a != b {
-            return false;
-        }
-        if a == 0 {
-            return true;
-        }
-        index += 1;
-    }
+    // SAFETY: the caller provides two readable NUL-terminated aliases.
+    let (left, right) = unsafe {
+        (
+            crate::ffi::cstr::slice(left),
+            crate::ffi::cstr::slice(right),
+        )
+    };
+    left.eq_ignore_ascii_case(right)
 }
 
 #[cfg(test)]

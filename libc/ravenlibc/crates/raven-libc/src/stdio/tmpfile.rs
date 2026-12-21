@@ -7,7 +7,7 @@ use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use raven_libc_stdio::{Fail, file_from_ptr};
+use raven_libc_stdio::Fail;
 
 use crate::stdio::streams::streams;
 
@@ -68,8 +68,9 @@ pub unsafe extern "C" fn tmpnam(buffer: *mut c_char) -> *mut c_char {
         core::ptr::copy_nonoverlapping(prefix.as_ptr(), target.cast::<u8>(), prefix.len());
         let mut suffix = [0u8; 6];
         random_name(&mut suffix);
-        core::ptr::copy_nonoverlapping(suffix.as_ptr(), target.cast::<u8>().add(prefix.len()), 6);
-        *target.cast::<u8>().add(prefix.len() + 6) = 0;
+        let tail = target.cast::<u8>().add(prefix.len());
+        core::ptr::copy_nonoverlapping(suffix.as_ptr(), tail, suffix.len());
+        *tail.add(suffix.len()) = 0;
     }
     target
 }
@@ -89,7 +90,7 @@ pub unsafe extern "C" fn cuserid(buffer: *mut c_char) -> *mut c_char {
     let mut length = 0usize;
     // SAFETY: `getenv` returned a NUL-terminated string.
     while unsafe { *value.add(length) } != 0 {
-        length += 1;
+        length = length.saturating_add(1);
     }
     let target = if buffer.is_null() {
         TMPNAME.0.get().cast::<c_char>()

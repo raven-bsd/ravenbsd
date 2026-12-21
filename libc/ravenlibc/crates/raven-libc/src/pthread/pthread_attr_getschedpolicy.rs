@@ -10,6 +10,7 @@ pub extern "C" fn pthread_attr_getschedpolicy(
     if attr.is_null() || out.is_null() {
         return 22;
     }
-    unsafe { *out = a::getschedpolicy(&*attr) }; // SAFETY: the null checks above guarantee a readable attribute and a writable policy slot.
+    // SAFETY: the caller provides a readable attribute and a writable policy slot.
+    unsafe { *out = a::getschedpolicy(&*attr) };
     0
 }

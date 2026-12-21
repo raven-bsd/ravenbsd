@@ -54,6 +54,7 @@ unsafe fn lookup_r(
     }
     // SAFETY: the caller's name and buffer.
     let name = unsafe { crate::ffi::cstr::slice(name) };
+    // SAFETY: the caller provides the record's separate writable buffer of buflen bytes.
     let buffer = unsafe { crate::ffi::cast::bytes_mut(buf.cast(), buflen) };
     match records::host_by_name(name, af) {
         None => {
@@ -63,6 +64,7 @@ unsafe fn lookup_r(
             }
             0
         }
+        // SAFETY: the caller provides a writable Hostent, disjoint from the buffer.
         Some(entry) => match pack_host_r(&entry, unsafe { &mut *record }, buffer) {
             Ok(()) => {
                 // SAFETY: the caller's output slot.
@@ -87,7 +89,8 @@ pub unsafe extern "C" fn gethostbyname_r(
     result: *mut *mut Hostent,
     herror: *mut c_int,
 ) -> c_int {
-    unsafe { lookup_r(name, 2, record, buf, buflen, result, herror) } // SAFETY: the caller follows the gethostbyname_r record/buffer/output contract; lookup_r only writes within buflen.
+    // SAFETY: the caller follows the gethostbyname_r record/buffer/output contract; lookup_r only writes within buflen.
+    unsafe { lookup_r(name, 2, record, buf, buflen, result, herror) }
 }
 
 /// `gethostbyname2_r(3)`.
@@ -104,5 +107,6 @@ pub unsafe extern "C" fn gethostbyname2_r(
     result: *mut *mut Hostent,
     herror: *mut c_int,
 ) -> c_int {
-    unsafe { lookup_r(name, af, record, buf, buflen, result, herror) } // SAFETY: the caller follows the gethostbyname2_r record/buffer/output contract; lookup_r only writes within buflen.
+    // SAFETY: the caller follows the gethostbyname2_r record/buffer/output contract; lookup_r only writes within buflen.
+    unsafe { lookup_r(name, af, record, buf, buflen, result, herror) }
 }

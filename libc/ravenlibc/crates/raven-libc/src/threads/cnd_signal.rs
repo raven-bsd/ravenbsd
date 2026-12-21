@@ -3,11 +3,12 @@
 //! `cnd_signal(3)`.
 use core::ffi::c_int;
 use raven_libc_thread::raw::SysKernel;
-use raven_libc_thread::{c11, cond::Cond, mutex::Mutex};
+use raven_libc_thread::{c11, cond::Cond};
 #[unsafe(no_mangle)]
 pub extern "C" fn cnd_signal(cond: *mut Cond) -> c_int {
     if cond.is_null() {
         return 2;
     }
-    c11::cnd_signal(&SysKernel, unsafe { &*cond }) // SAFETY: cond is non-NULL after the check and points to a live initialised condition variable.
+    // SAFETY: cond is non-NULL after the check and points to a live initialised condition variable.
+    c11::cnd_signal(&SysKernel, unsafe { &*cond })
 }

@@ -6,8 +6,6 @@
 //! `strtold` because the third argument (the locale) occupies the register that the inner
 //! writer replaces with the end pointer.
 
-use core::ffi::c_char;
-
 /// Parse a long double in the C locale (x86-64 x87 result).
 ///
 /// # Safety

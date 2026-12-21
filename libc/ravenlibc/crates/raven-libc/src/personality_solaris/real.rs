@@ -448,11 +448,7 @@ impl PosixThreads for RealThreads {
     }
 
     fn key_create(&mut self, dtor: Option<KeyDtor>) -> Result<u32, Errno> {
-        // SAFETY: a C destructor and a Rust `fn(usize)` both take one integer and return ();
-        // the thread crate stores the address and calls it with the TSD value.
-        let destructor: Option<fn(usize)> =
-            unsafe { core::mem::transmute::<Option<KeyDtor>, Option<fn(usize)>>(dtor) };
-        thread::tsd::key_create(&SysKernel::new(), destructor).map_err(thread_error)
+        thread::tsd::key_create(&SysKernel::new(), dtor).map_err(thread_error)
     }
 
     fn setspecific(&mut self, key: u32, value: usize) -> Result<(), Errno> {

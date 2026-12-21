@@ -2,14 +2,14 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! `pthread_join(3)`.
 use core::ffi::{c_int, c_void};
-use raven_libc_thread::raw::SysKernel;
-use raven_libc_thread::thread::{self, attr as a};
+use raven_libc_thread::thread::{self};
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_join(thread: usize, out: *mut *mut c_void) -> c_int {
     match thread::join(&raven_libc_thread::raw::SysKernel, thread) {
         Ok(value) => {
             if !out.is_null() {
-                unsafe { *out = value as *mut c_void }; // SAFETY: out is non-NULL after the check and writable for one thread return value.
+                // SAFETY: out is non-NULL after the check and writable for one thread return value.
+                unsafe { *out = value as *mut c_void };
             }
             0
         }

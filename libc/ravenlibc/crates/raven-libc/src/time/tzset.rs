@@ -64,7 +64,7 @@ pub unsafe extern "C" fn wcsftime(
     let mut length = 0usize;
     // SAFETY: the C contract gives a NUL-terminated wide format string.
     while unsafe { *format.add(length) } != 0 {
-        length += 1;
+        length = length.saturating_add(1);
     }
     // SAFETY: the loop above bounded the format by its NUL terminator.
     let fmt = unsafe { core::slice::from_raw_parts(format, length) };

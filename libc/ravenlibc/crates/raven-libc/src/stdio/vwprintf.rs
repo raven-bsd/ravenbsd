@@ -3,7 +3,7 @@
 //!
 //! The `v*` targets of the wide `printf`/`scanf` trampolines.
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_int, c_void};
 use core::sync::atomic::Ordering;
 
 use raven_libc_fmt::glue::vswprintf_core;

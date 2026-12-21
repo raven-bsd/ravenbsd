@@ -205,6 +205,10 @@ pub(crate) struct ShellFts {
     /// The C `FTS` object.
     pub cfts: *mut Cfts,
     /// Every materialised node, kept alive until close.
+    #[expect(
+        clippy::vec_box,
+        reason = "FTSENT pointers must survive growth of the owner vector"
+    )]
     pub nodes: Vec<Box<FtsNode>>,
     /// Node-id to C-pointer lookup for `fts_parent`/`fts_cycle`.
     pub index: Vec<(usize, *mut Cftsent)>,

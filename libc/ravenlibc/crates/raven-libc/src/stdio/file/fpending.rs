@@ -13,7 +13,7 @@ use super::{fail_int, file};
 /// `stream` is NULL or a FILE from this libc.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __fpending(stream: *mut c_void) -> usize {
-    file(stream).map_or(0, |target| raven_libc_stdio::ext::__fpending(target))
+    file(stream).map_or(0, raven_libc_stdio::ext::__fpending)
 }
 
 /// `__fpurge`: discard buffered input and output without writing.

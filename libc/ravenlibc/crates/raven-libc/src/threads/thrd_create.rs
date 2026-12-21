@@ -28,7 +28,8 @@ pub extern "C" fn thrd_create(
     let info = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(StartInfo { start, arg }));
     match c11::thrd_create(&SysKernel, trampoline, info as usize) {
         Ok(value) => {
-            unsafe { *thread = value }; // SAFETY: thread is non-NULL after the check and writable for one thrd_t.
+            // SAFETY: thread is non-NULL after the check and writable for one thrd_t.
+            unsafe { *thread = value };
             0
         }
         Err(code) => {

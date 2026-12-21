@@ -10,7 +10,7 @@ use raven_libc_abi::structs::{Sigaction, SigsetT};
 #[unsafe(no_mangle)]
 pub extern "C" fn sigignore(sig: c_int) -> c_int {
     let action = Sigaction {
-        sa_handler: 1usize as *mut core::ffi::c_void,
+        sa_handler: ptr::without_provenance_mut(1),
         sa_mask: SigsetT::ZERO,
         sa_flags: 0,
         sa_restorer: ptr::null_mut(),

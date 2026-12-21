@@ -53,6 +53,7 @@ pub unsafe extern "C" fn getspnam_r(
     }
     // SAFETY: the caller's name and buffer.
     let name = unsafe { crate::ffi::cstr::slice(name) };
+    // SAFETY: the caller supplies buflen writable bytes separate from the record.
     let buffer = unsafe { crate::ffi::cast::bytes_mut(buf.cast(), buflen) };
     match shadow::by_name(name) {
         None => 0,

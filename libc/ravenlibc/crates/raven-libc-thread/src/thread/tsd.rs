@@ -37,6 +37,12 @@ use crate::limits::{EAGAIN, EINVAL, Errno, PTHREAD_DESTRUCTOR_ITERATIONS, PTHREA
 use crate::raw;
 use crate::thread::list;
 
+/// ABI of destructors stored by the target libc and the host model, respectively.
+#[cfg(target_os = "none")]
+pub type KeyDestructor = extern "C" fn(*mut core::ffi::c_void);
+#[cfg(not(target_os = "none"))]
+pub type KeyDestructor = fn(usize);
+
 /// The destructor sentinel for "slot taken, no destructor".
 const NODTOR: usize = usize::MAX;
 
@@ -65,7 +71,7 @@ pub fn main_tsd() -> &'static [AtomicUsize] {
 /// `EAGAIN` when all `PTHREAD_KEYS_MAX` slots are taken.
 pub fn key_create<K: ThreadKernel>(
     kernel: &K,
-    destructor: Option<fn(usize)>,
+    destructor: Option<KeyDestructor>,
 ) -> Result<u32, Errno> {
     let _ = crate::rwlock::wrlock(kernel, raw::key_lock());
     let start = NEXT_KEY.load(Ordering::Acquire);
@@ -190,7 +196,7 @@ pub fn run_dtors<K: ThreadKernel>(kernel: &K) {
 
 /// `tss_create`: the C11 error mapping.
 #[must_use]
-pub fn tss_create<K: ThreadKernel>(kernel: &K, destructor: Option<fn(usize)>) -> i32 {
+pub fn tss_create<K: ThreadKernel>(kernel: &K, destructor: Option<KeyDestructor>) -> i32 {
     match key_create(kernel, destructor) {
         Ok(_) => 0,
         Err(_) => 2,

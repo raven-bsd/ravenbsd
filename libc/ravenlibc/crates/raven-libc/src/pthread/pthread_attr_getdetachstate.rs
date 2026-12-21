@@ -10,6 +10,7 @@ pub extern "C" fn pthread_attr_getdetachstate(
     if attr.is_null() || out.is_null() {
         return 22;
     }
-    unsafe { *out = a::getdetachstate(&*attr) }; // SAFETY: the null checks above guarantee a readable attribute and a writable out slot.
+    // SAFETY: the caller provides a readable attribute and a writable out slot.
+    unsafe { *out = a::getdetachstate(&*attr) };
     0
 }

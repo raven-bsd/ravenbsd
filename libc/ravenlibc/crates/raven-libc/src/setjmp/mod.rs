@@ -8,7 +8,7 @@ use raven_libc_tls::tcb::Pthread;
 #[path = "longjmp.rs"]
 mod longjmp;
 #[path = "setjmp.rs"]
-mod setjmp;
+mod save;
 #[path = "sigsetjmp.rs"]
 mod sigsetjmp;
 

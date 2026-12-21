@@ -67,23 +67,23 @@ fn render_line(
     out: &mut [u8],
 ) -> Option<usize> {
     let mut position = 0usize;
-    let mut ok = push(out, &mut position, name)
+    let ok = push(out, &mut position, name)
         && push(out, &mut position, b":")
         && push(out, &mut position, password)
         && push(out, &mut position, b":")
-        && push_signed(out, &mut position, entry.lstchg as i64)
+        && push_signed(out, &mut position, entry.lstchg)
         && push(out, &mut position, b":")
-        && push_signed(out, &mut position, entry.min as i64)
+        && push_signed(out, &mut position, entry.min)
         && push(out, &mut position, b":")
-        && push_signed(out, &mut position, entry.max as i64)
+        && push_signed(out, &mut position, entry.max)
         && push(out, &mut position, b":")
-        && push_signed(out, &mut position, entry.warn as i64)
+        && push_signed(out, &mut position, entry.warn)
         && push(out, &mut position, b":")
-        && push_signed(out, &mut position, entry.inact as i64)
+        && push_signed(out, &mut position, entry.inact)
         && push(out, &mut position, b":")
-        && push_signed(out, &mut position, entry.expire as i64)
+        && push_signed(out, &mut position, entry.expire)
         && push(out, &mut position, b":")
-        && push_unsigned(out, &mut position, entry.flag as u64)
+        && push_unsigned(out, &mut position, entry.flag)
         && push(out, &mut position, b"\n");
     if !ok {
         position = 0;
@@ -104,8 +104,13 @@ pub unsafe extern "C" fn putspent(entry: *const shadow::Spwd, stream: *mut c_voi
     }
     // SAFETY: the caller's record and FILE.
     let entry = unsafe { &*entry };
-    let name = unsafe { crate::ffi::cstr::slice(entry.namp) };
-    let password = unsafe { crate::ffi::cstr::slice(entry.pwdp) };
+    // SAFETY: the caller's shadow record supplies NUL-terminated name and password fields.
+    let (name, password) = unsafe {
+        (
+            crate::ffi::cstr::slice(entry.namp),
+            crate::ffi::cstr::slice(entry.pwdp),
+        )
+    };
     let Ok(name) = core::str::from_utf8(name) else {
         return crate::ffi::ret::int(Err(raven_libc_abi::errno::Errno(
             raven_libc_abi::errno::EINVAL as u16,

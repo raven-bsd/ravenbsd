@@ -37,6 +37,7 @@ pub unsafe extern "C" fn kevent(
     let changes = unsafe { core::slice::from_raw_parts(changes, nchanges) };
     // SAFETY: as above.
     let events = unsafe { core::slice::from_raw_parts_mut(events, nevents) };
+    // SAFETY: timeout is null or points to a readable timespec supplied by the caller.
     let timeout = unsafe { timespec(timeout) };
     ret_count(KQUEUES.with(|table| {
         raven_libc_personality_bsd::kqueue::kevent(

@@ -2,7 +2,6 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! `pthread_getaffinity_np(3)`.
 use core::ffi::c_int;
-use raven_libc_thread::raw::SysKernel;
 use raven_libc_thread::thread::sched;
 #[unsafe(no_mangle)]
 pub extern "C" fn pthread_getaffinity_np(
@@ -15,7 +14,8 @@ pub extern "C" fn pthread_getaffinity_np(
     }
     match sched::getaffinity() {
         Ok(value) => {
-            unsafe { *(mask as *mut u64) = value }; // SAFETY: mask is non-NULL after the check and writable for one cpu_set_t word.
+            // SAFETY: mask is non-NULL after the check and writable for one cpu_set_t word.
+            unsafe { *(mask as *mut u64) = value };
             0
         }
         Err(e) => super::common::err(e),

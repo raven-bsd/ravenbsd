@@ -7,7 +7,9 @@
 //! and its float hook do the actual formatting. The reader below presents the single value as the
 //! only variable argument.
 
-use core::ffi::{c_char, c_double, c_float, c_int};
+use core::ffi::{c_char, c_int};
+#[cfg(not(target_arch = "x86_64"))]
+use core::ffi::{c_double, c_float};
 
 use raven_libc_fmt::VaReader;
 use raven_libc_fmt::glue::vsnprintf_core;
@@ -67,9 +69,9 @@ fn format_float(s: *mut c_char, n: usize, format: *const c_char, value: f64) -> 
 ///
 /// # Safety
 /// As `strfromd`.
-unsafe fn format_float32(s: *mut c_char, n: usize, format: *const c_char, value: f32) -> c_int {
-    // SAFETY: the caller's buffer and format contract.
-    unsafe { format_float(s, n, format, f64::from(value)) }
+#[cfg(target_arch = "x86_64")]
+fn format_float32(s: *mut c_char, n: usize, format: *const c_char, value: f32) -> c_int {
+    format_float(s, n, format, f64::from(value))
 }
 
 /// `strfromd`: format one `double` into a bounded buffer.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! `readlink(2)`.
-use core::ffi::{c_char, c_int};
+use core::ffi::c_char;
 
 /// Read the target of `path` into `buf`.
 ///

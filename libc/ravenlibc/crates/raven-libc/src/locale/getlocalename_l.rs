@@ -31,5 +31,7 @@ pub unsafe extern "C" fn getlocalename_l(cat: c_int, locale: *mut c_void) -> *co
         // SAFETY: non-sentinel objects are Box<Locale> from `newlocale`/`duplocale`.
         unsafe { *(locale.cast::<Locale>()) }
     };
-    current_table().name(value.cat[category]).as_ptr().cast()
+    value.cat.get(category).map_or(ptr::null(), |&name| {
+        current_table().name(name).as_ptr().cast()
+    })
 }

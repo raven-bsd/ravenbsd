@@ -49,6 +49,7 @@ pub unsafe extern "C" fn gethostbyaddr_r(
     }
     // SAFETY: the caller's address and buffer.
     let bytes = unsafe { crate::ffi::sockaddr::view(addr, len) }.unwrap_or(&[]);
+    // SAFETY: the caller provides the record's separate writable buffer of buflen bytes.
     let buffer = unsafe { crate::ffi::cast::bytes_mut(buf.cast(), buflen) };
     match records::host_by_addr(bytes, af) {
         None => {
@@ -58,6 +59,7 @@ pub unsafe extern "C" fn gethostbyaddr_r(
             }
             0
         }
+        // SAFETY: the caller provides a writable Hostent, disjoint from the buffer.
         Some(entry) => match pack_host_r(&entry, unsafe { &mut *record }, buffer) {
             Ok(()) => {
                 // SAFETY: the caller's output slot.

@@ -765,8 +765,11 @@ pub fn set_tsd_base(current: &Pthread, value: usize) {
 
 /// Call an encoded destructor pointer.
 pub fn call_destructor(encoded: usize, value: usize) {
-    // SAFETY: the key table stores only `fn(usize)` pointers under this encoding.
-    let function: fn(usize) = unsafe { core::mem::transmute(encoded) };
+    // SAFETY: the key table stores only KeyDestructor pointers under this encoding.
+    let function: crate::thread::tsd::KeyDestructor = unsafe { core::mem::transmute(encoded) };
+    #[cfg(target_os = "none")]
+    function(value as *mut core::ffi::c_void);
+    #[cfg(not(target_os = "none"))]
     function(value);
 }
 
@@ -825,10 +828,10 @@ pub fn get_name(current: &Pthread, buffer: &mut [u8]) -> usize {
     length
 }
 
-/// Call a handler stored as an address (atfork and cleanup tables).
+/// Call an atfork handler stored as an address.
 pub fn call_handler(address: usize) {
-    // SAFETY: the table stores only `fn()` pointers under this encoding.
-    let function: fn() = unsafe { core::mem::transmute(address) };
+    // SAFETY: the atfork table stores only ForkHook pointers under this encoding.
+    let function: crate::thread::atfork::ForkHook = unsafe { core::mem::transmute(address) };
     function();
 }
 

@@ -37,6 +37,7 @@ pub unsafe extern "C" fn sysctlbyname(
     let new = if new.is_null() {
         None
     } else {
+        // SAFETY: the caller supplies newlen readable bytes for a non-null new value.
         Some(unsafe { core::slice::from_raw_parts(new.cast::<u8>(), newlen) })
     };
     if old.is_null() {

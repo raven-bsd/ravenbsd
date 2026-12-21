@@ -11,8 +11,10 @@ pub extern "C" fn pthread_rwlock_init(lock: *mut r::RwLock, attr: *const r::RwLo
     let a = if attr.is_null() {
         None
     } else {
-        Some(unsafe { &*attr }) // SAFETY: attr is non-NULL when Some; the caller owns a live rwlock attribute.
+        // SAFETY: attr is non-NULL when Some; the caller owns a live rwlock attribute.
+        Some(unsafe { &*attr })
     };
-    r::init(unsafe { &mut *lock }, a); // SAFETY: lock is non-NULL after the check and exclusively borrowed for initialisation.
+    // SAFETY: lock is non-NULL after the check and exclusively borrowed for initialisation.
+    r::init(unsafe { &mut *lock }, a);
     0
 }

@@ -29,7 +29,7 @@ pub unsafe extern "C" fn sysctl(
     newlen: usize,
 ) -> c_int {
     let count = usize::try_from(namelen).unwrap_or(usize::MAX);
-    if count < 2 || count > raven_libc_personality_bsd::sysctl::CTL_MAXNAME {
+    if !(2..=raven_libc_personality_bsd::sysctl::CTL_MAXNAME).contains(&count) {
         return ret_unit(Err(Errno::EINVAL));
     }
     if mib.is_null() {
@@ -42,6 +42,7 @@ pub unsafe extern "C" fn sysctl(
     let new = if new.is_null() {
         None
     } else {
+        // SAFETY: the caller supplies newlen readable bytes for a non-null new value.
         Some(unsafe { core::slice::from_raw_parts(new.cast::<u8>(), newlen) })
     };
     if old.is_null() {

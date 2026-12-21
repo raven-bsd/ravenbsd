@@ -7,7 +7,7 @@ use core::ffi::{c_int, c_void};
 
 use raven_libc_stdio::ext;
 
-use crate::stdio::ext_support::{bad_stream, unit};
+use crate::stdio::ext_support::bad_stream;
 use crate::stdio::file::file;
 use crate::stdio::streams::streams;
 

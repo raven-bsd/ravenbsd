@@ -197,7 +197,7 @@ impl SendFileIo for RealSendFile {
 /// whose bases are readable for their lengths.
 #[cfg(target_os = "none")]
 unsafe fn collect<'a>(pointer: *const Iovec, count: c_int) -> Result<Vec<&'a [u8]>, Errno> {
-    if count < 0 || count > IOV_MAX {
+    if !(0..=IOV_MAX).contains(&count) {
         return Err(invalid());
     }
     // SAFETY: the caller's `struct sf_hdtr` iovec contract.
@@ -210,6 +210,10 @@ unsafe fn collect<'a>(pointer: *const Iovec, count: c_int) -> Result<Vec<&'a [u8
 /// `hdtr` is NULL or points to a readable `struct sf_hdtr` whose iovec arrays are
 /// readable for their counts.
 #[cfg(target_os = "none")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The exported sendfile call forwards its ABI arguments together"
+)]
 unsafe fn call<F: SendFileIo>(
     io: &mut F,
     fd: c_int,

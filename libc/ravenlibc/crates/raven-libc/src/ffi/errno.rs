@@ -18,10 +18,10 @@
 //! `Pthread` so this module's exact `ptr`/`get`/`set` path runs on the host.
 
 use core::ffi::c_int;
-use core::sync::atomic::{AtomicI32, Ordering};
+use core::sync::atomic::AtomicI32;
 
 #[cfg(not(target_os = "none"))]
-use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use raven_libc_abi::errno::Errno;
 

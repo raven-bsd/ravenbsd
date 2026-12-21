@@ -194,12 +194,15 @@ pub fn cnd_broadcast<K: ThreadKernel>(kernel: &K, cond: &crate::cond::Cond) -> i
 }
 
 /// `call_once`.
-pub fn call_once<K: ThreadKernel>(kernel: &K, flag: &Once, function: fn()) {
+pub fn call_once<K: ThreadKernel>(kernel: &K, flag: &Once, function: impl FnOnce()) {
     crate::thread::once::call_once(kernel, flag, function);
 }
 
 /// `tss_create`.
-pub fn tss_create<K: ThreadKernel>(kernel: &K, destructor: Option<fn(usize)>) -> (i32, u32) {
+pub fn tss_create<K: ThreadKernel>(
+    kernel: &K,
+    destructor: Option<crate::thread::tsd::KeyDestructor>,
+) -> (i32, u32) {
     match crate::thread::tsd::key_create(kernel, destructor) {
         Ok(key) => (THRD_SUCCESS, key),
         Err(error) => (map(error), 0),

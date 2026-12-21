@@ -21,6 +21,7 @@ pub unsafe extern "C" fn lstat(path: *const c_char, buf: *mut Stat) -> c_int {
     match crate::ffi::platform::global().lstat(path) {
         // SAFETY: `buf` is the caller's writable struct stat.
         Ok(value) => {
+            // SAFETY: the caller supplies writable storage for one stat result.
             unsafe { core::ptr::write(buf, value) };
             0
         }

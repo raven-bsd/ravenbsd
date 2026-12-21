@@ -17,7 +17,7 @@ pub unsafe extern "C" fn fetestexceptflag(
     excepts: core::ffi::c_int,
 ) -> core::ffi::c_int {
     // SAFETY: the C contract requires a readable fexcept_t.
-    let flags = raven_libc_m::FexceptT(unsafe { u32::from(*flagp) });
+    let flags = raven_libc_m::FexceptT(super::widen_except(unsafe { *flagp }));
     raven_libc_m::fetestexceptflag(&flags, excepts)
 }
 

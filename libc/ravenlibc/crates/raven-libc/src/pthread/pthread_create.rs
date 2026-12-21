@@ -30,11 +30,13 @@ pub extern "C" fn pthread_create(
     let a = if attr.is_null() {
         None
     } else {
+        // SAFETY: a non-null attr points to the caller's live thread attributes.
         Some(unsafe { &*attr })
     };
     match thread::create(&SysKernel, a, trampoline, info as usize) {
         Ok(value) => {
-            unsafe { *thread = value }; // SAFETY: thread is non-NULL after the check and writable for one pthread_t.
+            // SAFETY: thread is non-NULL after the check and writable for one pthread_t.
+            unsafe { *thread = value };
             0
         }
         Err(error) => {

@@ -60,8 +60,8 @@ const ITERATIONS: usize = 4;
 static KEY: AtomicI32 = AtomicI32::new(-1);
 
 /// The pthread-key destructor: the TSD slot value is the list pointer.
-fn key_destructor(value: usize) {
-    run_thread_atexit(value as *mut c_void);
+extern "C" fn key_destructor(value: *mut c_void) {
+    run_thread_atexit(value);
 }
 
 /// The process-wide key, created once.

@@ -20,24 +20,6 @@ fn result(value: StrConv) -> isize {
     }
 }
 
-fn byte_length(src: *const c_char) -> usize {
-    let mut length = 0usize;
-    // SAFETY: the caller's source is NUL-terminated.
-    while unsafe { *src.add(length) } != 0 {
-        length += 1;
-    }
-    length
-}
-
-fn wide_length(src: *const u32) -> usize {
-    let mut length = 0usize;
-    // SAFETY: the caller's source is NUL-terminated.
-    while unsafe { *src.add(length) } != 0 {
-        length += 1;
-    }
-    length
-}
-
 fn update_byte_source(position: SrcPos, original: *const c_char, target: *mut *const c_char) {
     if target.is_null() {
         return;
@@ -83,15 +65,17 @@ pub unsafe extern "C" fn mbsrtowcs(
     if original.is_null() {
         return 0;
     }
-    let length = byte_length(original);
-    // SAFETY: the NUL is readable and part of the source.
-    let input = unsafe { core::slice::from_raw_parts(original.cast::<u8>(), length + 1) };
+    // SAFETY: the caller's source is a readable NUL-terminated string.
+    let length = unsafe { crate::ffi::cstr::slice(original) }.len();
+    // SAFETY: the conversion core also needs the readable terminating byte.
+    let input = unsafe { core::slice::from_raw_parts(original.cast(), length.saturating_add(1)) };
     let output = if dst.is_null() {
         None
     } else {
         // SAFETY: the caller grants `len` writable wide units.
         Some(unsafe { core::slice::from_raw_parts_mut(dst, len) })
     };
+    // SAFETY: ps is null or points to a live state supplied by the caller.
     let mut state = unsafe { ps.as_ref() }.copied().unwrap_or(MbState::INITIAL);
     let converted =
         raven_libc_ctype::utf8::mbsrtowcs(Some(&mut state), MbMode::Utf8, input, output);
@@ -133,6 +117,7 @@ pub unsafe extern "C" fn mbsnrtowcs(
         // SAFETY: the caller grants `len` writable wide units.
         Some(unsafe { core::slice::from_raw_parts_mut(dst, len) })
     };
+    // SAFETY: ps is null or points to a live state supplied by the caller.
     let mut state = unsafe { ps.as_ref() }.copied().unwrap_or(MbState::INITIAL);
     let converted =
         raven_libc_ctype::utf8::mbsnrtowcs(Some(&mut state), MbMode::Utf8, input, output);
@@ -165,15 +150,17 @@ pub unsafe extern "C" fn wcsrtombs(
     if original.is_null() {
         return 0;
     }
-    let length = wide_length(original);
-    // SAFETY: the NUL is readable and part of the source.
-    let input = unsafe { core::slice::from_raw_parts(original, length + 1) };
+    // SAFETY: the caller's wide source is NUL terminated.
+    let length = unsafe { super::wcs::wcslen_impl(original) };
+    // SAFETY: the length includes all preceding units and the readable NUL follows them.
+    let input = unsafe { core::slice::from_raw_parts(original, length.saturating_add(1)) };
     let output = if dst.is_null() {
         None
     } else {
         // SAFETY: the caller grants `len` writable bytes.
         Some(unsafe { core::slice::from_raw_parts_mut(dst.cast::<u8>(), len) })
     };
+    // SAFETY: ps is null or points to a live state supplied by the caller.
     let mut state = unsafe { ps.as_ref() }.copied().unwrap_or(MbState::INITIAL);
     let converted =
         raven_libc_ctype::utf8::wcsrtombs(Some(&mut state), MbMode::Utf8, input, output);
@@ -215,6 +202,7 @@ pub unsafe extern "C" fn wcsnrtombs(
         // SAFETY: the caller grants `len` writable bytes.
         Some(unsafe { core::slice::from_raw_parts_mut(dst.cast::<u8>(), len) })
     };
+    // SAFETY: ps is null or points to a live state supplied by the caller.
     let mut state = unsafe { ps.as_ref() }.copied().unwrap_or(MbState::INITIAL);
     let converted =
         raven_libc_ctype::utf8::wcsnrtombs(Some(&mut state), MbMode::Utf8, input, output);

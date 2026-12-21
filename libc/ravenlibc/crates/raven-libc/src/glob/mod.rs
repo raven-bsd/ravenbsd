@@ -9,8 +9,9 @@
 //! there is one directory parser in the tree. `ShellRun` is the C64 hand-over point: until
 //! `posix_spawn` lands, `wordexp` returns `WRDE_NOSYS` instead of pretending to expand.
 
+#[path = "glob.rs"]
+pub(crate) mod expand;
 pub(crate) mod fnmatch;
-pub(crate) mod glob;
 pub(crate) mod globfree;
 pub(crate) mod wordexp;
 pub(crate) mod wordfree;
@@ -196,6 +197,7 @@ pub(crate) unsafe fn state_of(pglob: *mut GlobT) -> Option<&'static mut ShellGlo
         // SAFETY: the mark means slot 0 is a Box pointer written below.
         let raw = unsafe { (*pglob).dummy2[0] } as *mut ShellGlob;
         if !raw.is_null() {
+            // SAFETY: the stored pointer is live and exclusively borrowed by this operation.
             return Some(unsafe { &mut *raw });
         }
     }
@@ -207,6 +209,7 @@ pub(crate) unsafe fn state_of(pglob: *mut GlobT) -> Option<&'static mut ShellGlo
         (*pglob).gl_pathc = 0;
         (*pglob).gl_pathv = core::ptr::null_mut();
     }
+    // SAFETY: Box::into_raw supplied the live state, and this call holds the only borrow.
     Some(unsafe { &mut *state })
 }
 

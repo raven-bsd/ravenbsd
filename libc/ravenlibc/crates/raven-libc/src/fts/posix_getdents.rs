@@ -28,6 +28,7 @@ pub unsafe extern "C" fn posix_getdents(
     let out: &mut [u8] = if len == 0 {
         &mut []
     } else {
+        // SAFETY: the caller provides len writable bytes for the directory entries.
         unsafe { core::slice::from_raw_parts_mut(buf.cast::<u8>(), len) }
     };
     let result = raven_libc_platform::compat::getdents(crate::ffi::platform::global(), fd, out);

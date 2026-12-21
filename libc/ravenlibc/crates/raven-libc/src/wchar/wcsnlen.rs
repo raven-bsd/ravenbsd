@@ -14,15 +14,13 @@ pub unsafe extern "C" fn wcsnlen(value: *const u32, max: usize) -> usize {
     if value.is_null() {
         return 0;
     }
-    let mut index = 0usize;
-    while index < max {
-        // SAFETY: the caller grants `max` readable units.
+    for index in 0..max {
+        // SAFETY: the caller grants max readable units or a readable NUL earlier.
         if unsafe { *value.add(index) } == 0 {
-            break;
+            return index;
         }
-        index += 1;
     }
-    index
+    max
 }
 
 /// `wcstok`: split a wide string on the wide delimiter set.
@@ -55,15 +53,17 @@ pub unsafe extern "C" fn wcstok(
             if d == ch {
                 return true;
             }
-            i += 1;
+            i = i.saturating_add(1);
         }
     };
     // SAFETY: `cursor` walks the caller's NUL-terminated string.
     while unsafe { *cursor } != 0 && is_delim(unsafe { *cursor }) {
+        // SAFETY: a non-NUL unit has a following unit within the string.
         cursor = unsafe { cursor.add(1) };
     }
     // SAFETY: as above.
     if unsafe { *cursor } == 0 {
+        // SAFETY: the caller provides a writable save slot.
         unsafe { *saveptr = cursor };
         return core::ptr::null_mut();
     }
@@ -84,17 +84,16 @@ pub unsafe extern "C" fn wcstok(
             }
             break;
         }
+        // SAFETY: the current unit was non-NUL, so the next unit is in the string.
         cursor = unsafe { cursor.add(1) };
     }
     token
 }
 
 fn compare_case(a: *const u32, b: *const u32, limit: usize) -> i32 {
-    let mut index = 0usize;
-    while index < limit {
-        // SAFETY: both arguments are NUL-terminated wide strings.
-        let left = unsafe { *a.add(index) };
-        let right = unsafe { *b.add(index) };
+    for index in 0..limit {
+        // SAFETY: both wide strings have at least limit units or an earlier readable NUL.
+        let (left, right) = unsafe { (*a.add(index), *b.add(index)) };
         let left_fold = raven_libc_ctype::towlower(left);
         let right_fold = raven_libc_ctype::towlower(right);
         if left_fold != right_fold {
@@ -103,7 +102,6 @@ fn compare_case(a: *const u32, b: *const u32, limit: usize) -> i32 {
         if left == 0 {
             return 0;
         }
-        index += 1;
     }
     0
 }

@@ -16,7 +16,9 @@ use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_void};
 use core::ops::{Deref, DerefMut};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(test)]
+use core::sync::atomic::AtomicUsize;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use raven_libc_abi::errno::Errno;
 use raven_libc_abi::misc::{
@@ -742,7 +744,9 @@ fn gettext_state() -> GettextGuard<'static> {
 #[cfg(target_os = "none")]
 fn message_locale_name() -> Vec<u8> {
     let loc = current_locale();
-    current_table().name(loc.cat[LC_MESSAGES as usize]).to_vec()
+    loc.cat
+        .get(LC_MESSAGES as usize)
+        .map_or_else(Vec::new, |&name| current_table().name(name).to_vec())
 }
 
 /// `gettext`.
@@ -1009,7 +1013,14 @@ mod mbrtoc16;
 mod mbrtoc32;
 #[cfg(target_os = "none")]
 mod mbrtoc8;
-#[cfg(target_os = "none")]
+#[cfg(all(
+    target_os = "none",
+    any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", raven_va_verified_aarch64),
+        all(target_arch = "riscv64", raven_va_verified_riscv64)
+    )
+))]
 mod monetary;
 #[cfg(target_os = "none")]
 mod rpmatch;

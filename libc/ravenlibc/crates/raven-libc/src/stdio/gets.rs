@@ -33,7 +33,7 @@ pub unsafe extern "C" fn gets(dst: *mut c_char) -> *mut c_char {
         }
         // SAFETY: the caller grants the unbounded C buffer.
         unsafe { *dst.add(index) = ch as c_char };
-        index += 1;
+        index = index.saturating_add(1);
     }
     // SAFETY: the caller grants the terminating byte.
     unsafe { *dst.add(index) = 0 };

@@ -25,7 +25,8 @@ pub unsafe extern "C" fn getfsstat(buf: *mut StatfsLinux, bufsize: c_int, flags:
         }
         None
     } else {
-        let count = bytes / core::mem::size_of::<StatfsLinux>();
+        const ENTRY_BYTES: usize = core::mem::size_of::<StatfsLinux>();
+        let count = bytes / ENTRY_BYTES;
         // SAFETY: the caller granted `bufsize` writable bytes.
         Some(unsafe { core::slice::from_raw_parts_mut(buf, count) })
     };

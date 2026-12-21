@@ -23,7 +23,7 @@ unsafe fn path<'a>(pointer: *const c_char) -> Result<&'a [u8], Errno> {
     if !(USER_MIN..=USER_END).contains(&start) {
         return Err(Errno(EFAULT as u16));
     }
-    let limit = usize::try_from((USER_END - start).min(PATH_MAX as u64))
+    let limit = usize::try_from(USER_END.saturating_sub(start).min(PATH_MAX as u64))
         .map_err(|_| Errno(EFAULT as u16))?;
     let mut length = 0usize;
     while length < limit {
@@ -32,7 +32,7 @@ unsafe fn path<'a>(pointer: *const c_char) -> Result<&'a [u8], Errno> {
             // SAFETY: the bytes before the NUL were readable in the user window.
             return Ok(unsafe { core::slice::from_raw_parts(pointer.cast::<u8>(), length) });
         }
-        length += 1;
+        length = length.saturating_add(1);
     }
     if limit < PATH_MAX as usize {
         Err(Errno(EFAULT as u16))

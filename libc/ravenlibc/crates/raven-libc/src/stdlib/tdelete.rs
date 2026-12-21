@@ -29,7 +29,9 @@ pub unsafe extern "C" fn tdelete(
     unsafe { *rootp = root_word(root) };
     match result {
         Some(raven_libc_stdlib::search::TDelete::Parent(node)) => node.cast::<c_void>(),
-        Some(raven_libc_stdlib::search::TDelete::RootDeleted) => 1usize as *mut c_void,
+        Some(raven_libc_stdlib::search::TDelete::RootDeleted) => {
+            core::ptr::without_provenance_mut(1)
+        }
         None => core::ptr::null_mut(),
     }
 }

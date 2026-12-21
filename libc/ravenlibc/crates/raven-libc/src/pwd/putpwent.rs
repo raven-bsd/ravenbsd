@@ -45,11 +45,15 @@ pub unsafe extern "C" fn putpwent(entry: *const CPasswd, stream: *mut c_void) ->
     let value = Passwd {
         // SAFETY: the record's fields are the caller's C strings.
         name: unsafe { field(record.pw_name) },
+        // SAFETY: the caller supplies a NUL-terminated password field.
         passwd: unsafe { field(record.pw_passwd) },
         uid: record.pw_uid,
         gid: record.pw_gid,
+        // SAFETY: the caller supplies a NUL-terminated GECOS field.
         gecos: unsafe { field(record.pw_gecos) },
+        // SAFETY: the caller supplies a NUL-terminated home directory.
         dir: unsafe { field(record.pw_dir) },
+        // SAFETY: the caller supplies a NUL-terminated shell path.
         shell: unsafe { field(record.pw_shell) },
     };
     let mut sink = FileSink(stream);

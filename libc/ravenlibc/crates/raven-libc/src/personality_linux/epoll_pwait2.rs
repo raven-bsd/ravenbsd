@@ -36,6 +36,7 @@ pub unsafe extern "C" fn epoll_pwait2(
         // SAFETY: the caller's sigset_t contract.
         Some(unsafe { &*sigmask })
     };
+    // SAFETY: the caller's timeout is null or points to a readable timespec.
     let ns = match unsafe { timespec(timeout) } {
         None => None,
         Some(value) => {

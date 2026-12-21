@@ -107,10 +107,10 @@ pub unsafe extern "C" fn tempnam(dir: *const c_char, prefix: *const c_char) -> *
         Some(unsafe { crate::ffi::cstr::slice(dir) })
     };
     let mut bases: Vec<&[u8]> = Vec::with_capacity(4);
-    if let Some(tmpdir) = crate::stdlib::env_support::get(b"TMPDIR") {
-        if !tmpdir.is_empty() {
-            bases.push(tmpdir);
-        }
+    if let Some(tmpdir) = crate::stdlib::env_support::get(b"TMPDIR")
+        && !tmpdir.is_empty()
+    {
+        bases.push(tmpdir);
     }
     if let Some(direction) = direction {
         bases.push(direction);

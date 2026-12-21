@@ -49,6 +49,7 @@ pub unsafe extern "C" fn recvfrom(
     };
     // SAFETY: the caller's writable buffers.
     let data = unsafe { crate::ffi::cast::bytes_mut(buf.cast(), len) };
+    // SAFETY: the caller's address buffer has capacity bytes available.
     let name = match unsafe { crate::ffi::sockaddr::view_mut(addr, capacity) } {
         Ok(name) => name,
         Err(error) => return crate::ffi::ret::ssize(Err(error)),

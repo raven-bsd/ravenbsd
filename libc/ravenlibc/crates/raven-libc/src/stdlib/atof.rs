@@ -59,6 +59,7 @@ pub(crate) unsafe fn strtod_c(s: *const c_char, endptr: *mut *mut c_char) -> c_d
 ///
 /// # Safety
 /// `s` is a NUL-terminated string.
+#[cfg(target_arch = "x86_64")]
 unsafe fn atof_entry(s: *const c_char) -> c_double {
     // SAFETY: as `strtod`.
     unsafe { strtod_impl(s, core::ptr::null_mut()) }

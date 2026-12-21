@@ -93,7 +93,7 @@ pub(crate) struct Hooks;
 /// control block exists and the id is a live, assigned thread. Everything else (early startup
 /// before the main TCB, an unassigned id, or an exiting id) keeps the kernel lookup.
 fn identity_from_tcb(ready: bool, thread_pointer: usize, tid: i32) -> Option<usize> {
-    (ready && thread_pointer != 0 && tid > 0).then(|| tid as usize)
+    (ready && thread_pointer != 0 && tid > 0).then_some(tid as usize)
 }
 
 /// The calling thread's stable identity from its live TCB, or `None` before that cache exists.

@@ -18,5 +18,5 @@ pub unsafe extern "C" fn seekdir(dir: *mut ShellDir, off: c_long) {
     // SAFETY: the caller's DIR.
     let state = unsafe { &mut *dir };
     let mut sys = ShellDirSys;
-    state.stream.seekdir(&mut sys, off as i64);
+    state.stream.seekdir(&mut sys, off);
 }

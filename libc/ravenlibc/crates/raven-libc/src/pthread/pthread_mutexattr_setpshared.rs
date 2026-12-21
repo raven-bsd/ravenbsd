@@ -12,7 +12,8 @@ pub extern "C" fn pthread_mutexattr_setpshared(
     }
     match m::attr_setpshared(
         &raven_libc_thread::raw::SysKernel,
-        unsafe { &mut *attr }, // SAFETY: attr is non-NULL after the check and exclusively borrowed for the call.
+        // SAFETY: attr is non-NULL after the check and exclusively borrowed for the call.
+        unsafe { &mut *attr },
         value,
     ) {
         Ok(()) => 0,

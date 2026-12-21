@@ -8,10 +8,7 @@ use raven_libc_ctype::MbState;
 ///
 /// # Safety
 /// `state` is NULL or writable.
-pub(crate) unsafe fn state_or_local<'a>(
-    state: *mut MbState,
-    local: &'a mut MbState,
-) -> &'a mut MbState {
+pub(crate) unsafe fn state_or_local(state: *mut MbState, local: &mut MbState) -> &mut MbState {
     // SAFETY: the caller's `mbstate_t` contract.
     unsafe { state.as_mut() }.unwrap_or(local)
 }

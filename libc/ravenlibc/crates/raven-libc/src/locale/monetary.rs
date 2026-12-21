@@ -216,7 +216,7 @@ unsafe fn format_strfmon(
         };
         if next == b'%' {
             index = index.saturating_add(1);
-            if !push(&mut out, &mut position, &[b'%']) {
+            if !push(&mut out, &mut position, b"%") {
                 crate::ffi::errno::set(raven_libc_abi::errno::Errno(7));
                 return -1;
             }

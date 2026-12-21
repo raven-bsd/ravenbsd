@@ -40,7 +40,7 @@ pub unsafe extern "C" fn getdate(string: *const c_char) -> *mut AbiTm {
     let mut length = 0usize;
     // SAFETY: `getenv` returned a NUL-terminated string.
     while unsafe { *path.add(length) } != 0 {
-        length += 1;
+        length = length.saturating_add(1);
     }
     // SAFETY: the path is NUL-terminated.
     let path = unsafe { core::slice::from_raw_parts(path.cast::<u8>(), length) };
@@ -59,7 +59,7 @@ pub unsafe extern "C" fn getdate(string: *const c_char) -> *mut AbiTm {
         if line.is_empty() {
             continue;
         }
-        let mut format = Vec::with_capacity(line.len() + 1);
+        let mut format = Vec::with_capacity(line.len().saturating_add(1));
         format.extend_from_slice(line);
         format.push(0);
         // SAFETY: the caller's input and the temporary format are NUL-terminated.
