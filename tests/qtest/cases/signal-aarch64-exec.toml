@@ -11,7 +11,7 @@ profile = "base"
 timeout_secs = 120
 pre = ["sh tests/conformance/aarch64/signal-exec/build.sh"]
 initfs = "build/conformance/aarch64/signal-exec/initfs.img"
-boot_cmdline = "console=ttyAMA0 test-exit=1"
+boot_cmdline = "console=ttyAMA0 log_destination=console test-exit=1"
 qemu_extra = ["-cpu", "max"]
 expect_exit = "any"
 

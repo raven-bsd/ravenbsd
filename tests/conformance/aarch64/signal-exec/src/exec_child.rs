@@ -10,8 +10,8 @@
 use core::arch::asm;
 
 use raven_abi::syscall::{PROC_SIGQUEUE, SIGACTION};
+use raven_rt::console_println;
 use raven_rt::entry;
-use raven_rt::println;
 use raven_rt::sys;
 
 entry!(main);
@@ -64,18 +64,18 @@ fn main(_args: raven_rt::Args) -> i32 {
         )
     } != 0
     {
-        println!("signal: fail sigaction-read");
+        console_println!("signal: fail sigaction-read");
         return 1;
     }
     if previous.handler != SIG_DFL {
-        println!("signal: fail exec-reset handler={:#x}", previous.handler);
+        console_println!("signal: fail exec-reset handler={:#x}", previous.handler);
         return 1;
     }
-    println!("signal: exec-reset ok");
+    console_println!("signal: exec-reset ok");
     if unsafe { syscall3(PROC_SIGQUEUE, 0, SIGUSR1 as usize, 0) } != 0 {
-        println!("signal: fail sigqueue");
+        console_println!("signal: fail sigqueue");
         return 1;
     }
-    println!("signal: fail exec-default survived");
+    console_println!("signal: fail exec-default survived");
     sys::thread_exit(1)
 }

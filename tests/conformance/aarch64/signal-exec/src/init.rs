@@ -14,8 +14,8 @@
 use core::arch::asm;
 
 use raven_abi::syscall::SIGACTION;
+use raven_rt::console_println;
 use raven_rt::entry;
-use raven_rt::println;
 
 entry!(main);
 
@@ -61,7 +61,7 @@ const CHILD: &[u8] = include_bytes!(concat!(
 ));
 
 fn main(_args: raven_rt::Args) -> i32 {
-    println!("signal: exec-default start");
+    console_println!("signal: exec-default start");
     let action = SigAction {
         handler: caught as *const () as u64,
         mask: [0; 16],
@@ -78,18 +78,18 @@ fn main(_args: raven_rt::Args) -> i32 {
         )
     } != 0
     {
-        println!("signal: fail sigaction");
+        console_println!("signal: fail sigaction");
         return 1;
     }
-    println!("signal: exec-default armed");
+    console_println!("signal: exec-default armed");
     const ARGV: [&[u8]; 1] = [b"exec-child"];
     match raven_rt::exec::exec_image(CHILD, b"/exec-child", &ARGV, &[], &[]) {
         Ok(()) => {
-            println!("signal: fail exec returned");
+            console_println!("signal: fail exec returned");
             1
         }
         Err(error) => {
-            println!("signal: fail exec {}", error.to_ret());
+            console_println!("signal: fail exec {}", error.to_ret());
             1
         }
     }
