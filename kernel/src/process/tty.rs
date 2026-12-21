@@ -11,6 +11,7 @@
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use raven_kmem::Shared;
 
 use raven_abi::errno::Errno;
 use spin::Mutex;
@@ -38,7 +39,7 @@ pub struct Ctty {
     key: (u64, u64),
     /// The terminal open-file description. `/dev/tty` opens this live object; FreeBSD keeps the
     /// controlling vnode alive for the session in the same way.
-    file: Arc<SchemeFile>,
+    file: Shared<SchemeFile>,
     fg_pgrp: AtomicI64,
     sid: AtomicU64,
     hung: AtomicBool,
@@ -51,7 +52,7 @@ impl Ctty {
     }
 
     /// The terminal open-file description for `/dev/tty`.
-    pub fn file(&self) -> &Arc<SchemeFile> {
+    pub fn file(&self) -> &Shared<SchemeFile> {
         &self.file
     }
 
@@ -119,13 +120,13 @@ pub fn session(sid: u64) -> Option<Arc<Ctty>> {
     None
 }
 
-fn get_or_create(file: &Arc<SchemeFile>) -> Arc<Ctty> {
+fn get_or_create(file: &Shared<SchemeFile>) -> Arc<Ctty> {
     if let Some(ctty) = find(file) {
         return ctty;
     }
     let ctty = Arc::new(Ctty {
         key: (file.server.id, file.server_id()),
-        file: Arc::clone(file),
+        file: file.clone(),
         fg_pgrp: AtomicI64::new(0),
         sid: AtomicU64::new(0),
         hung: AtomicBool::new(false),
@@ -137,7 +138,7 @@ fn get_or_create(file: &Arc<SchemeFile>) -> Arc<Ctty> {
 }
 
 /// `TIOCSCTTY`: acquire `file` as the calling session leader's controlling terminal.
-pub fn acquire(process: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<(), Errno> {
+pub fn acquire(process: &Arc<Process>, file: &Shared<SchemeFile>) -> Result<(), Errno> {
     let debug = debug_enabled();
     let ids = *process.ids.lock();
     if debug {
@@ -258,7 +259,7 @@ pub fn set_fg(process: &Process, file: &SchemeFile, pgrp: i32) -> Result<(), Err
 /// signal and `EINTR`; an orphaned group and a hung terminal get `EIO`.
 pub fn check_access(
     process: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     write: bool,
 ) -> Result<(), Errno> {
     let Some(ctty) = find(file) else {

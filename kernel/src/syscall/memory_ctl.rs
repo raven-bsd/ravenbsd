@@ -5,6 +5,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use raven_kmem::Shared;
 
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
@@ -88,10 +89,10 @@ fn vf16_fail_armed() -> bool {
 enum MappedObject {
     Anonymous,
     Initfs,
-    MemObject(Arc<MemObject>),
-    Grant(Arc<crate::syscall::file_backing::FileMapGrant>),
+    MemObject(Shared<MemObject>),
+    Grant(Shared<crate::syscall::file_backing::FileMapGrant>),
     Mmio(Arc<MmioRegion>),
-    BootBlob(Arc<MemObject>),
+    BootBlob(Shared<MemObject>),
     Dma(Arc<DmaBuffer>),
 }
 
@@ -209,7 +210,7 @@ pub fn pager_supply(frame: &SyscallFrame) -> Result<usize, Errno> {
     let object = {
         let handles = process.handles.lock();
         match handles.get(handle, Rights::WRITE) {
-            Ok(Object::Memory(object)) => Arc::clone(object),
+            Ok(Object::Memory(object)) => object.clone(),
             Ok(_) => return Err(Errno::EBADF),
             Err(Errno::EACCES) => return Err(Errno::EPERM),
             Err(error) => return Err(error),
@@ -438,7 +439,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
                 offset,
                 protection,
                 max_prot,
-                Arc::clone(grant.backing.object()),
+                grant.backing.object().clone(),
                 shared,
                 Some(grant),
             ),
@@ -515,7 +516,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
 /// batch is a bounded run of page calls and the backend sees one call per page in that run.
 fn writeback_batches(
     caller: &Arc<Process>,
-    dirty: &[(Arc<MemObject>, u64)],
+    dirty: &[(Shared<MemObject>, u64)],
     label: &str,
 ) -> Result<(), Errno> {
     let batches = dirty.len().div_ceil(PAGER_CLEAN_BATCH);
@@ -854,7 +855,7 @@ fn resolve_object(
                             .rights(handle)
                             .is_ok_and(|rights| rights.contains(Rights::WRITE));
                         Ok((
-                            MappedObject::MemObject(Arc::clone(object)),
+                            MappedObject::MemObject(object.clone()),
                             mapping_ceiling(
                                 protection,
                                 !shared || write_authorized,
@@ -898,7 +899,7 @@ fn resolve_object(
                 let handles = caller.handles.lock();
                 match handles.get(handle, Rights::MAP)? {
                     Object::BootBlob(object) => {
-                        Ok((MappedObject::BootBlob(Arc::clone(object)), protection))
+                        Ok((MappedObject::BootBlob(object.clone()), protection))
                     }
                     _ => Err(Errno::EBADF),
                 }

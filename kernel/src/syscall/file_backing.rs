@@ -11,10 +11,11 @@
 //! and `sys/vm/vm_object.c::vm_object_reference/deallocate` (BSD-3-Clause AND MIT-CMU); the Rust
 //! records, grants and page staging are Raven-specific.
 
-use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
 use alloc::vec::Vec;
+use raven_kmem::Shared;
+use raven_pager::index::SparseIndex;
 
 use spin::Mutex;
 
@@ -90,7 +91,7 @@ pub struct ProviderCtl {
     /// One interlock for identity, use acquisition, retirement and eviction.
     files: Arc<Mutex<Index>>,
     /// Input bytes captured by an open `BEGIN_WRITE`, keyed by token.
-    transactions: Mutex<BTreeMap<u64, PendingTransaction>>,
+    transactions: Mutex<SparseIndex<u64, PendingTransaction>>,
 }
 
 impl ProviderCtl {
@@ -141,7 +142,7 @@ pub struct FileMapGrant {
     access: GrantAccess,
     /// Origin namespace OFD, retained by the grant/mappings after the client fd closes.
     /// Its existing broker lease is the mount pin; no additional lease is minted.
-    origin: Mutex<Option<Arc<crate::ipc::SchemeFile>>>,
+    origin: Mutex<Option<Shared<crate::ipc::SchemeFile>>>,
 }
 
 impl FileMapGrant {
@@ -150,15 +151,15 @@ impl FileMapGrant {
     /// Direct provider replies need no namespace pin. The kernel-stamped request file,
     /// not a server-supplied path or mount id, identifies the broker OFD. Retaining it is
     /// the vnode reference held by NetBSD's `uvn_reference` until `uvn_detach`.
-    pub fn retain_origin(&self, file: &Arc<crate::ipc::SchemeFile>) {
+    pub fn retain_origin(&self, file: &Shared<crate::ipc::SchemeFile>) {
         if !self.backing.object.is_pager(&file.server) {
-            self.origin.lock().get_or_insert_with(|| Arc::clone(file));
+            self.origin.lock().get_or_insert_with(|| file.clone());
         }
     }
 
     /// Keep a temporary OFD reference across an explicit unmap. Otherwise a
     /// last grant drop queues a deferred CLOSE that a later grant can overtake.
-    pub(crate) fn origin(&self) -> Option<Arc<crate::ipc::SchemeFile>> {
+    pub(crate) fn origin(&self) -> Option<Shared<crate::ipc::SchemeFile>> {
         self.origin.lock().clone()
     }
 
@@ -217,7 +218,7 @@ impl ManagedPageRequest {
     }
 
     pub(crate) fn admit(
-        object: &Arc<MemObject>,
+        object: &Shared<MemObject>,
         packet: &raven_pager::managed::ManagedPacket,
         generation: u64,
         size: u64,
@@ -233,7 +234,7 @@ impl ManagedPageRequest {
             return Err(Errno::ESTALE);
         }
         let backing = ctl.backing(identity.backing).map_err(ctl_errno)?;
-        if !Arc::ptr_eq(&backing.object, object) {
+        if !Shared::ptr_eq(&backing.object, object) {
             return Err(Errno::ESTALE);
         }
         object.add_client_ref();
@@ -478,6 +479,14 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
     result.map_err(ctl_errno)
 }
 
+fn reservation_error(error: Errno) -> CtlError {
+    if error == Errno::ENOMEM {
+        CtlError::NoMemory
+    } else {
+        CtlError::Busy
+    }
+}
+
 fn ctl_errno(error: CtlError) -> Errno {
     match error {
         CtlError::TooShort | CtlError::BadVersion | CtlError::BadOp | CtlError::BadReserved => {
@@ -490,6 +499,7 @@ fn ctl_errno(error: CtlError) -> Errno {
         CtlError::Removed => Errno::ENODEV,
         CtlError::WrongLease => Errno::EPERM,
         CtlError::Busy => Errno::EBUSY,
+        CtlError::NoMemory => Errno::ENOMEM,
         CtlError::TextBusy => Errno::ETXTBSY,
         CtlError::Released => Errno::ENOENT,
     }
@@ -521,7 +531,7 @@ fn register(caller: &Arc<Process>, scheme_server: u32, flags: u32) -> Result<usi
             table,
             flags & REGISTER_INACTIVE != 0,
         ))),
-        transactions: Mutex::new(BTreeMap::new()),
+        transactions: Mutex::new(SparseIndex::new()),
     });
     let rights = Rights::READ.union(Rights::WRITE).union(Rights::DUP);
     caller
@@ -592,7 +602,7 @@ fn grant(
         .max(1);
     if !index.contains(backing_id) {
         let make = || {
-            let object = MemObject::new_paged(pages, caller).map_err(|_| CtlError::Busy)?;
+            let object = MemObject::new_paged(pages, caller).map_err(reservation_error)?;
             object.set_managed(ManagedBacking {
                 registration: Arc::downgrade(&ctl),
                 key,
@@ -611,16 +621,13 @@ fn grant(
                     seq,
                     token: lease.get(),
                 })
-                .map_err(|_| CtlError::Busy)?;
+                .map_err(reservation_error)?;
             Ok(object)
         };
-        match make() {
-            Ok(object) => index.insert(backing_id, object),
-            Err(error) => {
-                index.table.close(backing_id)?;
-                index.table.release(backing_id, lease)?;
-                return Err(error);
-            }
+        if let Err(error) = make().and_then(|object| index.insert(backing_id, object)) {
+            index.table.close(backing_id)?;
+            index.table.release(backing_id, lease)?;
+            return Err(error);
         }
     }
     let backing = index.acquire(&ctl.files, backing_id)?;
@@ -631,7 +638,7 @@ fn grant(
     backing
         .object
         .reserve_pages(pages)
-        .map_err(|_| CtlError::Busy)?;
+        .map_err(reservation_error)?;
     // A failed copyout must never close a backing shared by earlier grants.
     // Keep an owning reference through every fallible step.
     copy_to_user(
@@ -645,7 +652,7 @@ fn grant(
         return Err(CtlError::TextBusy);
     }
     backing.object.add_client_ref();
-    let grant = Arc::new(FileMapGrant {
+    let grant = Shared::try_new(FileMapGrant {
         backing,
         offset,
         len,
@@ -653,7 +660,8 @@ fn grant(
         max_prot,
         access,
         origin: Mutex::new(None),
-    });
+    })
+    .map_err(|_| CtlError::NoMemory)?;
     let mut rights = Rights::READ
         .union(Rights::MAP)
         .union(Rights::DUP)
@@ -668,7 +676,7 @@ fn grant(
         .lock()
         .insert(Object::FileMapGrant(grant), rights)
         .map(|handle| handle.0 as usize)
-        .map_err(|_| CtlError::Busy)
+        .map_err(reservation_error)
 }
 
 /// Resolve an owner-only provider control handle.
@@ -703,7 +711,12 @@ fn begin(
     if in_len > MAX_TRANSFER {
         return Err(CtlError::Invalid);
     }
-    let mut bytes = vec![0u8; usize::try_from(in_len).map_err(|_| CtlError::Invalid)?];
+    let len = usize::try_from(in_len).map_err(|_| CtlError::Invalid)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| CtlError::NoMemory)?;
+    bytes.resize(len, 0);
     if in_len != 0 {
         copy_from_user(
             &mut bytes,
@@ -715,12 +728,15 @@ fn begin(
     // Drop a rejected use after releasing both locks.
     let backing = ctl.backing(backing)?;
     let mut transactions = ctl.transactions.lock();
+    transactions
+        .reserve_entry()
+        .map_err(|_| CtlError::NoMemory)?;
     let token = ctl
         .files
         .lock()
         .table
         .begin(backing.id, kind, expected_seq, first, end, in_len)?;
-    transactions.insert(
+    transactions.insert_reserved(
         token,
         PendingTransaction {
             backing,
@@ -831,7 +847,7 @@ fn page_bytes(
     let request = {
         let handles = caller.handles.lock();
         match handles.get(request, Rights::WRITE) {
-            Ok(Object::SchemeRequest(request)) => Arc::clone(request),
+            Ok(Object::SchemeRequest(request)) => request.clone(),
             _ => return Err(CtlError::Invalid),
         }
     };
@@ -926,11 +942,11 @@ pub fn resolve_grant(
     len: u64,
     shared: bool,
     protection: u8,
-) -> Result<(Arc<FileMapGrant>, u8), Errno> {
+) -> Result<(Shared<FileMapGrant>, u8), Errno> {
     let (grant, rights) = {
         let handles = caller.handles.lock();
         match handles.get(handle, Rights::MAP.union(Rights::READ)) {
-            Ok(Object::FileMapGrant(grant)) => (Arc::clone(grant), handles.rights(handle)?),
+            Ok(Object::FileMapGrant(grant)) => (grant.clone(), handles.rights(handle)?),
             Ok(_) => return Err(Errno::EBADF),
             Err(error) => return Err(error),
         }

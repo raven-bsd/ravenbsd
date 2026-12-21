@@ -324,9 +324,12 @@ impl FdTable {
 
     /// Every open `(fd, entry)`, in ascending order.
     pub fn open_entries(&self) -> Vec<(i32, FdEntry)> {
-        let mut out = Vec::new();
-        let mut fd = 0u32;
-        while fd < self.hard_limit {
+        self.iter_open().collect()
+    }
+
+    /// Borrow the table for an allocation-free walk in descriptor order.
+    pub(crate) fn iter_open(&self) -> impl Iterator<Item = (i32, FdEntry)> + '_ {
+        (0..self.hard_limit).filter_map(|fd| {
             self.slot_visits
                 .set(self.slot_visits.get().saturating_add(1));
             if self.is_used(fd)
@@ -334,11 +337,10 @@ impl FdTable {
                 && let Some(entry) = self.entry(index)
                 && !entry.is_free()
             {
-                out.push((index, *entry));
+                return Some((index, *entry));
             }
-            fd = fd.saturating_add(1);
-        }
-        out
+            None
+        })
     }
 
     /// Close every descriptor `>= first`, returning the removed entries.

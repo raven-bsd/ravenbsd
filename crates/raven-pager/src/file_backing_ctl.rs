@@ -9,7 +9,7 @@
 //! selector and the provider relay use the same records; a second pager authority is not
 //! introduced here.
 
-use alloc::collections::BTreeMap;
+use crate::index::SparseIndex;
 
 use crate::backing::{BackingError, FileKey, LeaseState, LeaseToken};
 
@@ -120,6 +120,8 @@ pub enum CtlError {
     WrongLease,
     /// Earlier work is still in flight.
     Busy,
+    /// A reservation failed before publication.
+    NoMemory,
     /// A live text reference conflicts with write access, or vice versa.
     TextBusy,
     /// An issued id has retired; its FILE_RELEASE may still be queued.
@@ -734,9 +736,9 @@ pub struct BackingCtl {
     next_seq: u64,
     next_lease: u64,
     next_token: u64,
-    by_key: BTreeMap<FileKey, u64>,
-    entries: BTreeMap<u64, BackingEntry>,
-    tokens: BTreeMap<u64, Transaction>,
+    by_key: SparseIndex<FileKey, u64>,
+    entries: SparseIndex<u64, BackingEntry>,
+    tokens: SparseIndex<u64, Transaction>,
     revoked: bool,
 }
 
@@ -752,9 +754,9 @@ impl BackingCtl {
             next_seq: 1,
             next_lease: 1,
             next_token: 1,
-            by_key: BTreeMap::new(),
-            entries: BTreeMap::new(),
-            tokens: BTreeMap::new(),
+            by_key: SparseIndex::new(),
+            entries: SparseIndex::new(),
+            tokens: SparseIndex::new(),
             revoked: false,
         })
     }
@@ -838,13 +840,19 @@ impl BackingCtl {
             }
             return Ok((backing, entry.seq, entry.lease));
         }
+        self.entries
+            .reserve_entry()
+            .map_err(|_| CtlError::NoMemory)?;
+        self.by_key
+            .reserve_entry()
+            .map_err(|_| CtlError::NoMemory)?;
         let backing = self.next_backing;
         self.next_backing = backing.checked_add(1).ok_or(CtlError::Overflow)?;
         let seq = self.next_seq;
         self.next_seq = seq.checked_add(1).ok_or(CtlError::Overflow)?;
         let lease = LeaseToken::new(self.next_lease).ok_or(CtlError::Overflow)?;
         self.next_lease = self.next_lease.checked_add(1).ok_or(CtlError::Overflow)?;
-        self.entries.insert(
+        self.entries.insert_reserved(
             backing,
             BackingEntry {
                 key,
@@ -862,7 +870,7 @@ impl BackingCtl {
                 writers: 0,
             },
         );
-        self.by_key.insert(key, backing);
+        self.by_key.insert_reserved(key, backing);
         Ok((backing, seq, lease))
     }
 
@@ -955,9 +963,12 @@ impl BackingCtl {
         }
         // A provider must never commit a change which cannot be published.
         entry.seq.checked_add(1).ok_or(CtlError::Overflow)?;
+        self.tokens
+            .reserve_entry()
+            .map_err(|_| CtlError::NoMemory)?;
         let token = self.next_token;
         self.next_token = token.checked_add(1).ok_or(CtlError::Overflow)?;
-        self.tokens.insert(
+        self.tokens.insert_reserved(
             token,
             Transaction {
                 backing,

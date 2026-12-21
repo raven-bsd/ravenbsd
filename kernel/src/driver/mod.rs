@@ -313,9 +313,9 @@ pub(crate) mod irq;
 pub(crate) mod irq;
 /// Boot blobs built once during init.
 struct BlobSet {
-    acpi: Option<Arc<MemObject>>,
-    dtb: Option<Arc<MemObject>>,
-    memory_map: Option<Arc<MemObject>>,
+    acpi: Option<raven_kmem::Shared<MemObject>>,
+    dtb: Option<raven_kmem::Shared<MemObject>>,
+    memory_map: Option<raven_kmem::Shared<MemObject>>,
 }
 
 static BLOBS: Mutex<Option<BlobSet>> = Mutex::new(None);
@@ -407,7 +407,7 @@ pub fn init_aarch64(gicd: u64, gicc: u64, uart: u64) {
 static PLATFORM_OWNED: Mutex<[u64; 3]> = Mutex::new([0; 3]);
 
 /// Wrap the copied memory map in a read-only boot blob and record the global DMA budget.
-fn build_memory_map_blob() -> Option<Arc<MemObject>> {
+fn build_memory_map_blob() -> Option<raven_kmem::Shared<MemObject>> {
     let mut bytes = Vec::new();
     let mut usable = 0u64;
     for region in paging::memory_map() {

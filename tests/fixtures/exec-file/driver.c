@@ -28,6 +28,16 @@
 #define LARGE "/bin/libc-child"
 
 #if defined(__x86_64__)
+#if E06_TRACE
+static long raw_syscall3(long number, unsigned long a0, unsigned long a1, unsigned long a2)
+{
+    long result;
+    __asm__ volatile("syscall" : "=a"(result)
+                     : "a"(number), "D"(a0), "S"(a1), "d"(a2)
+                     : "rcx", "r11", "memory");
+    return result;
+}
+#endif
 static long debug_write(const char *text, size_t length)
 {
     long result;
@@ -66,6 +76,17 @@ static long open_exec_handle(const char *path)
     return result;
 }
 #elif defined(__aarch64__)
+#if E06_TRACE
+static long raw_syscall3(long number, unsigned long a0, unsigned long a1, unsigned long a2)
+{
+    register long x8 __asm__("x8") = number;
+    register unsigned long x0 __asm__("x0") = a0;
+    register unsigned long x1 __asm__("x1") = a1;
+    register unsigned long x2 __asm__("x2") = a2;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    return (long)x0;
+}
+#endif
 static long debug_write(const char *text, size_t length)
 {
     register long x8 __asm__("x8") = 3;
@@ -358,8 +379,9 @@ static void handler(int signo)
     (void)signo;
 }
 
-static volatile int sibling_alive;
-static volatile int sibling_stop;
+static _Atomic int sibling_alive;
+static _Atomic int sibling_stop;
+static _Atomic unsigned heartbeat;
 
 static void *sibling_worker(void *unused)
 {
@@ -369,6 +391,7 @@ static void *sibling_worker(void *unused)
     delay.tv_sec = 0;
     delay.tv_nsec = 1000000;
     while (!sibling_stop) {
+        ++heartbeat;
         nanosleep(&delay, NULL);
     }
     return (void *)42;
@@ -449,7 +472,19 @@ static int pressure_failure(void)
         64UL * 1024UL,
         4096UL,
     };
-    int handles[MAX_HANDLES];
+    uint64_t handles[MAX_HANDLES];
+    long image = open_exec_handle("file:" SELF);
+    if (image < 0) return 1;
+    char trace_token[32] = "off";
+#if E06_TRACE
+    long session = raw_syscall2(0x210, 0, 0);
+    if (session < 0) {
+        emit_errno("trace open", (int)-session);
+        return 1;
+    }
+    snprintf(trace_token, sizeof(trace_token), "%ld", session);
+    emit_line("signed DTrace session open");
+#endif
     int count = 0;
     for (size_t level = 0; level < sizeof(chunks) / sizeof(chunks[0]); level++) {
         for (;;) {
@@ -465,7 +500,7 @@ static int pressure_failure(void)
                 }
                 break;
             }
-            handles[count++] = (int)handle;
+            handles[count++] = (uint64_t)handle;
         }
     }
     if (count == 0) {
@@ -479,21 +514,95 @@ static int pressure_failure(void)
         emit_errno("pressure exec", errno);
         return 1;
     }
-    int close_failed = 0;
-    for (int index = 0; index < count; index++) {
-        if (raw_syscall1(0x50, (unsigned long)handles[index]) < 0) {
-            close_failed++;
-        }
-    }
-    if (close_failed != 0) {
-        emit_errno("pressure close", EBADF);
-        return 1;
-    }
+    // Release one large object for the new stack and page tables. All other
+    // pressure objects and the image description retire inside PROC_EXEC.
+    if (count < 2 || raw_syscall1(0x50, handles[0]) != 0) return 1;
+    handles[0] = (uint64_t)image;
     char line[128];
     int length = snprintf(line, sizeof(line), "exec-file: pressure failure ok handles=%d\n", count);
     if (length > 0) {
         emit(line);
     }
+    char *retry[] = { (char *)"exec-file", (char *)"pressure-retry", trace_token };
+    uint64_t request[] = {
+        (uint64_t)image, 0, (uintptr_t)SELF, sizeof(SELF) - 1,
+        (uintptr_t)retry, 3, 0, 0, (uintptr_t)handles, (uint64_t)count, 2,
+    };
+#if E06_TRACE
+    if (raw_syscall3(0x96, getpid(), 0, 0) || raw_syscall1(0x95, 0) ||
+        raw_syscall3(0x91, 1, 0, UINT32_MAX)) {
+        emit_line("FAIL native DTrace enable");
+        return 1;
+    }
+#endif
+    long result = raw_syscall1(0x6a, (uintptr_t)request);
+    emit_errno("pressure retry", (int)-result);
+    return 1;
+}
+
+static int rollback_rows(void)
+{
+    const pid_t pid = getpid();
+    const uid_t uid = geteuid();
+    const gid_t gid = getegid();
+    char stage[] = "e06-fail:A";
+    char *args[] = { stage, (char *)"never-start" };
+    long file = open_exec_handle("file:" LARGE);
+    long held = raw_syscall2(0x43, 4096, 0);
+    uint64_t list[] = { (uint64_t)file, (uint64_t)held };
+    uint64_t request[] = {
+        (uint64_t)file, 0, (uintptr_t)LARGE, sizeof(LARGE) - 1,
+        (uintptr_t)args, 2, 0, 0, (uintptr_t)list, 2, 2,
+    };
+    struct sigaction action = {0}, original;
+    action.sa_handler = handler;
+    if (file < 0 || held < 0 || sigaction(SIGUSR1, &action, &original)) return 1;
+    for (char site = 'A'; site <= 'N'; ++site) {
+        stage[sizeof(stage) - 2] = site;
+        long result = raw_syscall1(0x6a, (uintptr_t)request);
+        unsigned start = heartbeat;
+        for (int i = 0; i < 1000 && start == heartbeat; ++i) {
+            struct timespec delay = {0, 1000000};
+            nanosleep(&delay, NULL);
+        }
+        struct sigaction observed;
+        if (result != -ENOMEM || getpid() != pid || uid != geteuid() || gid != getegid() ||
+            start == heartbeat || sigaction(SIGUSR1, NULL, &observed) ||
+            observed.sa_handler != handler) {
+            emit_errno(stage, (int)-result);
+            return 1;
+        }
+    }
+    emit_line("14 preparation rollbacks ok");
+    /* Warm data and queue capacity are now stable. Refuse each successive
+     * actual heap allocation, from request copy through the last reservation.
+     * EAGAIN is the pre-commit stop when no more allocation sites remain. */
+    stage[sizeof(stage) - 2] = '0';
+    unsigned ordinal;
+    for (ordinal = 1; ordinal <= 512; ++ordinal) {
+        long result = raw_syscall2(0x6a, (uintptr_t)request, 0xe06a110c0000UL | ordinal);
+        if (result == -EAGAIN) break;
+        struct sigaction observed;
+        unsigned start = heartbeat;
+        for (int i = 0; i < 1000 && start == heartbeat; ++i) {
+            struct timespec delay = {0, 1000000};
+            nanosleep(&delay, NULL);
+        }
+        if (result != -ENOMEM || getpid() != pid || uid != geteuid() || gid != getegid() ||
+            start == heartbeat || sigaction(SIGUSR1, NULL, &observed) ||
+            observed.sa_handler != handler) {
+            char failure[80];
+            snprintf(failure, sizeof(failure), "allocation %u", ordinal);
+            emit_errno(failure, (int)-result);
+            return 1;
+        }
+    }
+    if (ordinal <= 20 || ordinal > 512) return 1;
+    if (sigaction(SIGUSR1, &original, NULL) || raw_syscall1(0x50, held) ||
+        raw_syscall1(0x50, file)) return 1;
+    char line[80];
+    snprintf(line, sizeof(line), "heap allocation rollbacks ok count=%u", ordinal - 1);
+    emit_line(line);
     return 0;
 }
 
@@ -611,6 +720,7 @@ static int failure_rows(void)
         free(large);
     }
     emit_line("stack failure ok");
+    if (rollback_rows() != 0) return 1;
 
     /* A script whose interpreter is itself a script is refused. */
     if (write_text("/tmp/exec-loop", "#!/tmp/exec-loop\n", 0755) != 0 ||
@@ -648,9 +758,9 @@ static int failure_rows(void)
         return 1;
     }
     emit_line("sibling preserved ok");
-    if (pressure_failure() != 0) {
-        return 1;
-    }
+    pid_t pressure = fork();
+    if (pressure == 0) _exit(pressure_failure());
+    if (pressure < 0 || wait_child(pressure, "pressure retry") != 0) return 1;
     return 0;
 }
 
@@ -882,6 +992,35 @@ int main(int argc, char **argv)
     } else if (argc > 1 && strcmp(argv[1], "pressure-child") == 0) {
         emit_line("FAIL pressure exec succeeded");
         status = 1;
+    } else if (argc > 1 && strcmp(argv[1], "pressure-retry") == 0) {
+#if E06_TRACE
+        if (raw_syscall1(0x92, 1)) return 1;
+        /* raven_dtrace_core::ring::Record: syscall, probe and pid at
+         * offsets 48, 58 and 60. Require the committing raw PROC_EXEC. */
+        unsigned char record[136];
+        unsigned execs = 0;
+        long count;
+        while ((count = raw_syscall2(0x93, (uintptr_t)record, 1)) == 1) {
+            uint32_t number, pid;
+            uint16_t probe;
+            memcpy(&number, record + 48, sizeof(number));
+            memcpy(&probe, record + 58, sizeof(probe));
+            memcpy(&pid, record + 60, sizeof(pid));
+            if (probe == 1 && number == 0x6a && pid == (uint32_t)getpid()) ++execs;
+        }
+        if (count != 0 || execs != 1 || raw_syscall3(0x96, 0, 0, 0)) {
+            char failure[100];
+            snprintf(failure, sizeof(failure), "FAIL native DTrace count=%ld execs=%u", count, execs);
+            emit_line(failure);
+            return 1;
+        }
+        emit_line("native DTrace exec observed");
+        if (argc != 3 || raw_syscall2(0x210, 2, (unsigned long)atol(argv[2])) != -EBADF)
+            return 1;
+        emit_line("signed DTrace session retired");
+#endif
+        emit_line("pressure retry ok");
+        status = 0;
     } else {
         status = run_parent();
     }

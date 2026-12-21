@@ -29,7 +29,7 @@ fn fork_shares_lineage_nodes_and_keeps_the_count() {
 
     let source_node = source.lineage_node(second).expect("source node");
     let destination_node = destination.lineage_node(second).expect("destination node");
-    assert!(std::sync::Arc::ptr_eq(&source_node, &destination_node));
+    assert!(raven_kmem::Shared::ptr_eq(&source_node, &destination_node));
     assert_eq!(destination.len(), 2);
     assert_eq!(destination.get(reused, Rights::MAP), Ok(&Value(3)));
     assert_eq!(destination.get(second, Rights::WRITE), Ok(&Value(2)));

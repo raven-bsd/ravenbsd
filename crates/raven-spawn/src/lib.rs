@@ -1147,13 +1147,18 @@ pub fn read_file_handle(file: Handle) -> Result<Vec<u8>, SpawnError> {
 /// absolute path becomes `file:` followed by the path; a bare relative path is treated as
 /// root-relative because the loader callers (init and libc's spawner) resolve `cwd` first.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-fn image_scheme_path(path: &str) -> alloc_crate::string::String {
-    use alloc_crate::format;
-    match path.find(':') {
-        Some(index) if !path[..index].contains('/') => path.into(),
-        _ if path.starts_with('/') => format!("file:{path}"),
-        _ => format!("file:/{path}"),
-    }
+fn image_scheme_path(path: &str) -> Result<alloc_crate::string::String, SpawnError> {
+    let prefix = match path.find(':') {
+        Some(index) if !path[..index].contains('/') => "",
+        _ if path.starts_with('/') => "file:",
+        _ => "file:/",
+    };
+    let mut name = alloc_crate::string::String::new();
+    name.try_reserve_exact(prefix.len().saturating_add(path.len()))
+        .map_err(|_| SpawnError::Sys(Errno::ENOMEM))?;
+    name.push_str(prefix);
+    name.push_str(path);
+    Ok(name)
 }
 
 /// The S11 wire flags for a read-only image open.
@@ -1172,7 +1177,7 @@ fn image_open_flags() -> Result<raven_proto_fs::OpenFlags, SpawnError> {
 /// Open a `file:` image path read-only, mapping a missing file to [`SpawnError::FileNotFound`].
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 fn open_image_file(client: &Client, path: &str) -> Result<Handle, SpawnError> {
-    let scheme_path = image_scheme_path(path);
+    let scheme_path = image_scheme_path(path)?;
     let flags = image_open_flags()?;
     client.open_flags(&scheme_path, flags).map_err(|error| {
         if error == Errno::ENOENT {

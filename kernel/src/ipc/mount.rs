@@ -27,14 +27,17 @@ pub struct MountControl {
     /// Owning process id.
     pub owner: u64,
     /// Provider root OFD this control is bound to.
-    pub target: Arc<SchemeFile>,
+    pub target: raven_kmem::Shared<SchemeFile>,
     /// Set by `MOUNT_CTL` kind 3; no fresh `BIND_OFD` may use a detached control.
     pub detached: AtomicBool,
 }
 
 impl MountControl {
     /// Allocate one control with the next boot-unique id.
-    pub fn allocate(owner: u64, target: Arc<SchemeFile>) -> Result<Arc<Self>, Errno> {
+    pub fn allocate(
+        owner: u64,
+        target: raven_kmem::Shared<SchemeFile>,
+    ) -> Result<Arc<Self>, Errno> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         if id == 0 {
             return Err(Errno::EOVERFLOW);

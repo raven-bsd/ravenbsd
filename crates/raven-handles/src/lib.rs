@@ -12,8 +12,8 @@
 //!
 //! Every live handle also has a [`LineageNode`]. A node created by `dup`, `HANDLE_TRANSFER` or a
 //! scheme reply attachment points at the node it was derived from; [`HandleTable::revoke_target`]
-//! records revoked bits on a node and the kernel walks the table's nodes to propagate the same
-//! mask to every descendant. A later lookup that needs a revoked bit returns `EPERM`, while a bit
+//! records revoked bits on a node and every descendant reads them through its parent chain.
+//! A later lookup that needs a revoked bit returns `EPERM`, while a bit
 //! that was never granted keeps the old `EACCES`. The node holds no process or address-space
 //! reference, so S36 teardown is unaffected.
 //!
@@ -25,9 +25,9 @@
 
 extern crate alloc;
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use raven_kmem::Shared as Arc;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
@@ -48,8 +48,7 @@ pub fn live_lineage_nodes() -> u64 {
 ///
 /// `rights` is the mask granted when the handle was created (already reduced by the parent and
 /// the caller's mask); `revoked` is the bit mask revoked on this node. `revoked()` walks the
-/// strong parent chain, so a completed ancestor revoke is visible even when this node was
-/// registered in the kernel's weak registry after the revoke snapshot.
+/// strong parent chain, so a completed ancestor revoke is visible even to a transfer in flight.
 /// `effective() = rights & !revoked()`.
 pub struct LineageNode {
     rights: Rights,
@@ -59,22 +58,23 @@ pub struct LineageNode {
 
 impl LineageNode {
     /// Create a root node for a fresh object handle.
-    pub fn root(rights: Rights) -> Arc<Self> {
+    pub fn root(rights: Rights) -> Result<Arc<Self>, Errno> {
         Self::new(rights, None)
     }
 
     /// Create a node derived from `parent`.
-    pub fn child(rights: Rights, parent: &Arc<LineageNode>) -> Arc<Self> {
+    pub fn child(rights: Rights, parent: &Arc<LineageNode>) -> Result<Arc<Self>, Errno> {
         Self::new(rights, Some(Arc::clone(parent)))
     }
 
-    fn new(rights: Rights, parent: Option<Arc<LineageNode>>) -> Arc<Self> {
+    fn new(rights: Rights, parent: Option<Arc<LineageNode>>) -> Result<Arc<Self>, Errno> {
         LIVE_NODES.fetch_add(1, Ordering::Relaxed);
-        Arc::new(Self {
+        Arc::try_new(Self {
             rights,
             revoked: AtomicU32::new(0),
             parent,
         })
+        .map_err(|_| Errno::ENOMEM)
     }
 
     /// Rights granted at creation, before any later revocation.
@@ -84,8 +84,7 @@ impl LineageNode {
 
     /// Rights revoked by this node or any ancestor, read through the strong parent chain.
     ///
-    /// The chain is the linearization point: a revoke that completed before this call is seen
-    /// even if this node was registered after the revoker's registry snapshot.
+    /// The chain is authoritative even if this node was installed after the revoke.
     pub fn revoked(&self) -> Rights {
         let mut revoked = Rights::NONE;
         let mut current = Some(self);
@@ -134,6 +133,12 @@ impl LineageNode {
 impl Drop for LineageNode {
     fn drop(&mut self) {
         LIVE_NODES.fetch_sub(1, Ordering::Relaxed);
+        // The last descriptor can own an arbitrarily deep chain of closed
+        // intermediates. Each detached node drops with its parent cleared.
+        let mut next = self.parent.take();
+        while let Some(mut parent) = next.and_then(Arc::into_inner) {
+            next = parent.parent.take();
+        }
     }
 }
 
@@ -227,7 +232,7 @@ impl<T: Clone> HandleTable<T> {
     ///
     /// Free slots are reused in table order; a retired slot is skipped permanently.
     pub fn insert(&mut self, value: T, rights: Rights) -> Result<Handle, Errno> {
-        let node = LineageNode::root(rights);
+        let node = LineageNode::root(rights)?;
         let index = self.allocate_index()?;
         Ok(self.fill(index, value, rights, node))
     }
@@ -242,7 +247,7 @@ impl<T: Clone> HandleTable<T> {
     /// time stays granted on the installed child, so an ancestor revoke that completed before
     /// the install reports `EPERM`; a right the parent never had is absent from the granted mask
     /// and reports `EACCES`. The returned handle's node is available through
-    /// [`Self::lineage_node`] for the kernel's cross-process revocation registry.
+    /// [`Self::lineage_node`] for subsequent transfers.
     pub fn insert_derived(
         &mut self,
         value: T,
@@ -251,7 +256,7 @@ impl<T: Clone> HandleTable<T> {
     ) -> Result<Handle, Errno> {
         let granted = parent.granted().intersect(rights);
         let effective = parent.effective().intersect(granted);
-        let node = LineageNode::child(granted, parent);
+        let node = LineageNode::child(granted, parent)?;
         let index = self.allocate_index()?;
         Ok(self.fill(index, value, effective, node))
     }
@@ -347,9 +352,7 @@ impl<T: Clone> HandleTable<T> {
     /// Revoke `mask` on `handle`'s lineage node and return the node and the applied mask.
     ///
     /// `mask == 0` means every right currently usable on the handle. Bits not held are ignored.
-    /// The caller propagates the returned mask to descendants (the kernel walks its registry;
-    /// host tests can call [`LineageNode::is_descendant_of`] on their own node set). The handle
-    /// stays open.
+    /// Descendants observe the applied mask through the strong parent chain. The handle stays open.
     pub fn revoke_target(
         &mut self,
         handle: Handle,
@@ -378,12 +381,19 @@ impl<T: Clone> HandleTable<T> {
     /// stale forever. The slot's lineage node is released; descendants keep their strong parent
     /// links and current revoked state.
     pub fn close(&mut self, handle: Handle) -> Result<(), Errno> {
+        self.take(handle).map(drop)
+    }
+
+    /// Invalidate a handle and return the detached object. Kernel callers
+    /// can release the table before running a last-close destructor that
+    /// may need a provider, event or wait queue lock.
+    pub fn take(&mut self, handle: Handle) -> Result<T, Errno> {
         let index = usize::try_from(handle.index()).map_err(|_| Errno::EBADF)?;
         let slot = self.slots.get_mut(index).ok_or(Errno::EBADF)?;
-        if slot.generation != handle.generation() || slot.value.is_none() {
+        if slot.generation != handle.generation() {
             return Err(Errno::EBADF);
         }
-        slot.value = None;
+        let value = slot.value.take().ok_or(Errno::EBADF)?;
         slot.rights = Rights::NONE;
         slot.lineage = None;
         if slot.generation == u8::MAX {
@@ -391,7 +401,7 @@ impl<T: Clone> HandleTable<T> {
         } else {
             slot.generation += 1;
         }
-        Ok(())
+        Ok(value)
     }
 
     /// Duplicate `handle` with `rights` intersected with the effective rights.
@@ -436,6 +446,7 @@ impl<T: Clone> HandleTable<T> {
             return Err(Errno::EMFILE);
         }
         let index = self.slots.len();
+        self.slots.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         self.slots.push(Slot::empty());
         Ok(index)
     }

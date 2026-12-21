@@ -21,15 +21,11 @@ pub fn transfer(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let destination = destination(&caller, destination_handle)?;
     let (object, rights, parent) = clone_transferable(&caller, source_handle)?;
-    let (installed, node) = {
-        let mut handles = destination.handles.lock();
-        let installed = handles.insert_derived(object, transfer_rights(rights, mask), &parent)?;
-        let node = handles.lineage_node(installed).ok();
-        (installed, node)
-    };
-    if let Some(node) = node {
-        crate::process::handle::register_lineage(node);
-    }
+    let installed = destination.handles.lock().insert_derived(
+        object,
+        transfer_rights(rights, mask),
+        &parent,
+    )?;
     Ok(installed.0 as usize)
 }
 
@@ -47,15 +43,11 @@ pub fn transfer_to_file(frame: &SyscallFrame) -> Result<usize, Errno> {
     let file = crate::ipc::file_from_handle(&caller, file_handle, Rights::READ)?;
     let destination = Arc::clone(&file.server);
     let (object, rights, parent) = clone_transferable(&caller, source_handle)?;
-    let (installed, node) = {
-        let mut handles = destination.handles.lock();
-        let installed = handles.insert_derived(object, transfer_rights(rights, mask), &parent)?;
-        let node = handles.lineage_node(installed).ok();
-        (installed, node)
-    };
-    if let Some(node) = node {
-        crate::process::handle::register_lineage(node);
-    }
+    let installed = destination.handles.lock().insert_derived(
+        object,
+        transfer_rights(rights, mask),
+        &parent,
+    )?;
     Ok(installed.0 as usize)
 }
 
@@ -115,15 +107,10 @@ pub fn copy(frame: &SyscallFrame) -> Result<usize, Errno> {
             Err(error) => return Err(error),
         }
     };
-    let (installed, node) = {
-        let mut handles = destination.handles.lock();
-        let installed = handles.insert_derived(object, mask, &lineage)?;
-        let node = handles.lineage_node(installed).ok();
-        (installed, node)
-    };
-    if let Some(node) = node {
-        crate::process::handle::register_lineage(node);
-    }
+    let installed = destination
+        .handles
+        .lock()
+        .insert_derived(object, mask, &lineage)?;
     Ok(installed.0 as usize)
 }
 
@@ -131,17 +118,17 @@ pub fn copy(frame: &SyscallFrame) -> Result<usize, Errno> {
 fn clone_for_copy(object: &Object) -> Result<Object, Errno> {
     match object {
         Object::Process(process) => Ok(Object::Process(Arc::clone(process))),
-        Object::Memory(memory) => Ok(Object::Memory(Arc::clone(memory))),
+        Object::Memory(memory) => Ok(Object::Memory(memory.clone())),
         Object::ProviderCtl(ctl) => Ok(Object::ProviderCtl(Arc::clone(ctl))),
-        Object::FileMapGrant(grant) => Ok(Object::FileMapGrant(Arc::clone(grant))),
+        Object::FileMapGrant(grant) => Ok(Object::FileMapGrant(grant.clone())),
         Object::Timer(timer) => Ok(Object::Timer(Arc::clone(timer))),
         Object::UserEvent(event) => Ok(Object::UserEvent(Arc::clone(event))),
         Object::RootDevice => Ok(Object::RootDevice),
         Object::MmioRegion(region) => Ok(Object::MmioRegion(Arc::clone(region))),
-        Object::BootBlob(blob) => Ok(Object::BootBlob(Arc::clone(blob))),
+        Object::BootBlob(blob) => Ok(Object::BootBlob(blob.clone())),
         Object::DmaBuffer(buffer) => Ok(Object::DmaBuffer(Arc::clone(buffer))),
         Object::Irq(irq) => Ok(Object::Irq(Arc::clone(irq))),
-        Object::SchemeFile(file) => Ok(Object::SchemeFile(Arc::clone(file))),
+        Object::SchemeFile(file) => Ok(Object::SchemeFile(file.clone())),
         Object::SchemeServer(server) => Ok(Object::SchemeServer(Arc::clone(server))),
         Object::Pipe(end) => Ok(Object::Pipe(Arc::clone(end))),
         Object::Duplex(end) => Ok(Object::Duplex(Arc::clone(end))),
@@ -183,7 +170,7 @@ const fn object_kind(object: &Object) -> ObjectKind {
 pub fn clone_transferable(
     caller: &Arc<Process>,
     handle: Handle,
-) -> Result<(Object, Rights, Arc<LineageNode>), Errno> {
+) -> Result<(Object, Rights, raven_kmem::Shared<LineageNode>), Errno> {
     let table = caller.handles.lock();
     let (entry, rights) = match table.get_with_rights(handle, Rights::TRANSFER) {
         Ok(item) => item,
@@ -197,16 +184,16 @@ pub fn clone_transferable(
     }
     let object = match entry {
         Object::MemObjectInitfs => Object::MemObjectInitfs,
-        Object::Memory(object) => Object::Memory(Arc::clone(object)),
-        Object::FileMapGrant(object) => Object::FileMapGrant(Arc::clone(object)),
+        Object::Memory(object) => Object::Memory(object.clone()),
+        Object::FileMapGrant(object) => Object::FileMapGrant(object.clone()),
         Object::Timer(object) => Object::Timer(Arc::clone(object)),
         Object::UserEvent(object) => Object::UserEvent(Arc::clone(object)),
         Object::RootDevice => Object::RootDevice,
         Object::MmioRegion(object) => Object::MmioRegion(Arc::clone(object)),
-        Object::BootBlob(object) => Object::BootBlob(Arc::clone(object)),
+        Object::BootBlob(object) => Object::BootBlob(object.clone()),
         Object::DmaBuffer(object) => Object::DmaBuffer(Arc::clone(object)),
         Object::Irq(object) => Object::Irq(Arc::clone(object)),
-        Object::SchemeFile(object) => Object::SchemeFile(Arc::clone(object)),
+        Object::SchemeFile(object) => Object::SchemeFile(object.clone()),
         Object::SchemeServer(object) => Object::SchemeServer(Arc::clone(object)),
         Object::Pipe(object) => Object::Pipe(Arc::clone(object)),
         Object::Duplex(object) => Object::Duplex(Arc::clone(object)),

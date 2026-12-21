@@ -236,7 +236,7 @@ fn a_failed_shell_fallback_returns_its_errno() {
 fn script_argv_replaces_argv_zero() {
     let argv = vec![b"script".to_vec(), b"one".to_vec(), b"two".to_vec()];
     assert_eq!(
-        script_argv(&argv, b"/tmp/script"),
+        script_argv(&argv, b"/tmp/script").unwrap(),
         vec![
             b"sh".to_vec(),
             b"/tmp/script".to_vec(),
@@ -249,7 +249,7 @@ fn script_argv_replaces_argv_zero() {
 #[test]
 fn script_argv_handles_an_empty_argv() {
     assert_eq!(
-        script_argv(&[], b"/tmp/script"),
+        script_argv(&[], b"/tmp/script").unwrap(),
         vec![b"sh".to_vec(), b"/tmp/script".to_vec()]
     );
 }

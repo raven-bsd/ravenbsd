@@ -38,7 +38,7 @@
 use alloc::vec::Vec;
 
 use crate::consts::DEFPATH;
-use crate::errors::{EACCES, EISDIR, ELOOP, ENAMETOOLONG, ENOENT, ENOEXEC, ENOTDIR, Errno};
+use crate::errors::{EACCES, EISDIR, ELOOP, ENAMETOOLONG, ENOENT, ENOEXEC, ENOMEM, ENOTDIR, Errno};
 use crate::limits::PATH_MAX;
 
 /// One path candidate offered to the try-exec closure.
@@ -77,14 +77,17 @@ pub fn search_path<T>(
             .checked_add(file.len())
             .and_then(|value| value.checked_add(2));
         let Some(total) = total else {
-            diag_too_long(diag_prefix, element, diag);
+            diag_too_long(diag_prefix, element, diag)?;
             continue;
         };
         if total > PATH_MAX {
-            diag_too_long(diag_prefix, element, diag);
+            diag_too_long(diag_prefix, element, diag)?;
             continue;
         }
-        let mut candidate = Vec::with_capacity(total);
+        let mut candidate = Vec::new();
+        candidate
+            .try_reserve_exact(total)
+            .map_err(|_| crate::errors::ENOMEM)?;
         candidate.extend_from_slice(element);
         candidate.push(b'/');
         candidate.extend_from_slice(file);
@@ -119,30 +122,65 @@ fn attempt<T>(
     }
 }
 
-fn diag_too_long(prefix: &[u8], element: &[u8], diag: &mut dyn FnMut(&[u8])) {
-    let mut message = Vec::with_capacity(
-        prefix
-            .len()
-            .saturating_add(element.len())
-            .saturating_add(20),
-    );
+fn diag_too_long(prefix: &[u8], element: &[u8], diag: &mut dyn FnMut(&[u8])) -> Result<(), Errno> {
+    let mut message = Vec::new();
+    message
+        .try_reserve_exact(
+            prefix
+                .len()
+                .saturating_add(element.len())
+                .saturating_add(20),
+        )
+        .map_err(|_| crate::errors::ENOMEM)?;
     message.extend_from_slice(prefix);
     message.extend_from_slice(b": ");
     message.extend_from_slice(element);
     message.extend_from_slice(b": path too long\n");
     diag(&message);
+    Ok(())
 }
 
 /// Build the shell argv for an `ENOEXEC` fallback.
-#[must_use]
-pub fn script_argv(argv: &[Vec<u8>], script_path: &[u8]) -> Vec<Vec<u8>> {
-    let mut result = Vec::new();
-    result.push(b"sh".to_vec());
-    result.push(script_path.to_vec());
-    if let Some(rest) = argv.get(1..) {
-        result.extend_from_slice(rest);
+pub fn script_argv(argv: &[Vec<u8>], script_path: &[u8]) -> Result<Vec<Vec<u8>>, Errno> {
+    interpreter_argv(b"sh", None, script_path, argv)
+}
+
+/// Copy a flat exec input, returning a recoverable error on exhaustion.
+pub fn try_copy<T: Copy>(input: &[T]) -> Result<Vec<T>, Errno> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(input.len()).map_err(|_| ENOMEM)?;
+    out.extend_from_slice(input);
+    Ok(out)
+}
+
+/// Copy argv or envp, unwinding earlier strings if a later copy fails.
+pub fn try_strings(input: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Errno> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(input.len()).map_err(|_| ENOMEM)?;
+    for item in input {
+        out.push(try_copy(item)?);
     }
-    result
+    Ok(out)
+}
+
+pub(crate) fn interpreter_argv(
+    interpreter: &[u8],
+    option: Option<&[u8]>,
+    script: &[u8],
+    argv: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, Errno> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(argv.len().saturating_add(3))
+        .map_err(|_| ENOMEM)?;
+    out.push(try_copy(interpreter)?);
+    if let Some(argument) = option {
+        out.push(try_copy(argument)?);
+    }
+    out.push(try_copy(script)?);
+    for argument in argv.iter().skip(1) {
+        out.push(try_copy(argument)?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

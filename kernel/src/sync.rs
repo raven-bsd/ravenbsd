@@ -578,6 +578,20 @@ impl<T> Mutex<T> {
 
 #[cfg(feature = "boot-modules")]
 impl Mutex<()> {
+    pub(crate) fn init_for_module(&self) {
+        let mut guard = TURNSTILES.lock();
+        guard
+            .get_or_insert_with(KernelTurnstile::new)
+            .graph
+            .init_lock(self.object_id());
+    }
+
+    pub(crate) fn destroy_for_module(&self) {
+        if let Some(kernel) = TURNSTILES.lock().as_mut() {
+            kernel.graph.destroy_lock(self.object_id());
+        }
+    }
+
     pub(crate) fn owner(&self) -> Option<ThreadId> {
         let id = self.object.load(Ordering::Acquire);
         TURNSTILES.lock().as_ref()?.graph.owner(id)

@@ -114,8 +114,12 @@ impl CpuSched {
         );
     }
 
-    fn new(idle: Arc<Thread>) -> Self {
-        Self {
+    fn new(idle: Arc<Thread>) -> Result<Self, Errno> {
+        let mut retire_pending = Vec::new();
+        retire_pending
+            .try_reserve_exact(raven_sched_core::MAX_THREADS)
+            .map_err(|_| Errno::ENOMEM)?;
+        Ok(Self {
             runqueue: ThreadQueue::new(),
             sleepers: ThreadSleepList::with_capacity(SLEEP_CAPACITY),
             current: Some(Arc::clone(&idle)),
@@ -124,8 +128,8 @@ impl CpuSched {
             switches: 0,
             next_token: 1,
             reap_handoff: None,
-            retire_pending: Vec::new(),
-        }
+            retire_pending,
+        })
     }
 }
 
@@ -500,7 +504,11 @@ pub fn init() -> Result<(), Errno> {
         }));
     }
     let idle_pointer = Arc::as_ptr(&idle) as u64;
-    *lock_cpu(0) = Some(CpuSched::new(idle));
+    REAP.lock()
+        .try_reserve_exact(raven_sched_core::MAX_THREADS)
+        .map_err(|_| Errno::ENOMEM)?;
+    thread::reserve_stack_cache()?;
+    *lock_cpu(0) = Some(CpuSched::new(idle)?);
     // Publish the boot context the same way `context::switch` publishes every later thread, so
     // the per-CPU shortcut resolves CPU 0 before its first switch.
     smp::percpu::set_current_thread(idle_pointer);
@@ -548,7 +556,7 @@ pub fn init_cpu(cpu: usize, idle: Arc<Thread>) -> Result<(), Errno> {
     if slot.is_some() {
         return Ok(());
     }
-    *slot = Some(CpuSched::new(idle));
+    *slot = Some(CpuSched::new(idle)?);
     Ok(())
 }
 
@@ -684,7 +692,6 @@ pub fn with_current_thread<R>(f: impl FnOnce(&Thread) -> R) -> Option<R> {
 }
 
 /// Read the published current thread without falling back to the CPU-slot lock.
-#[cfg(feature = "boot-modules")]
 pub(crate) fn with_current_thread_nosleep<R>(f: impl FnOnce(&Thread) -> R) -> Option<R> {
     with_current_thread_inner(f, false)
 }
@@ -2102,21 +2109,17 @@ fn push_reap(raw: usize) {
 /// The outgoing thread may still be executing on its own stack until `context::switch` completes;
 /// only the resumed thread may queue that stack for the reaper.
 fn publish_reap_handoff() {
-    let (handoff, retired) = {
-        let mut slot = lock_cpu(this_cpu());
-        match slot.as_mut() {
-            Some(state) => (
-                state.reap_handoff.take(),
-                core::mem::take(&mut state.retire_pending),
-            ),
-            None => (None, Vec::new()),
+    let mut slot = lock_cpu(this_cpu());
+    if let Some(state) = slot.as_mut()
+        && (state.reap_handoff.is_some() || !state.retire_pending.is_empty())
+    {
+        // Same slot -> REAP order as exit_thread. A ThreadSlot stays live
+        // until its final Arc drops, bounding the union by MAX_THREADS.
+        let mut reap = REAP.lock();
+        if let Some(raw) = state.reap_handoff.take() {
+            reap.push(raw);
         }
-    };
-    if let Some(raw) = handoff {
-        push_reap(raw);
-    }
-    for raw in retired {
-        push_reap(raw);
+        reap.append(&mut state.retire_pending);
     }
 }
 
@@ -2168,7 +2171,7 @@ pub fn holder_state(thread_id: u64) -> [u64; 4] {
     };
     for raw in reap.iter() {
         // SAFETY: every entry is an `Arc::into_raw` owned by REAP; the lock keeps it live and the
-        // reaper only takes the whole vector under the same lock.
+        // reaper only removes entries under the same lock.
         let thread = unsafe { &*(*raw as *const Thread) };
         if thread.id == thread_id {
             stats[3] = stats[3].saturating_add(1);
@@ -2197,11 +2200,9 @@ pub fn reap_thread(thread: Arc<Thread>) {
 /// here would break the next `allocate_kernel_stack` that reuses it (its guard unmap must find
 /// the page present - see S36's report).  The Thread and Process Arcs are released here.
 fn reap_dead() {
-    let pending = {
-        let mut queue = REAP.lock();
-        core::mem::take(&mut *queue)
-    };
-    for raw in pending {
+    let pending = REAP.lock().len();
+    for _ in 0..pending {
+        let Some(raw) = REAP.lock().pop() else { break };
         // SAFETY: each pointer was produced by `Arc::into_raw` exactly once and is owned by the
         // queue; the thread is neither current nor runnable.
         let thread = unsafe { Arc::from_raw(raw as *const Thread) };

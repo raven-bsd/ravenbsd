@@ -1991,6 +1991,7 @@ name = "raven-handles"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-kmem",
 ]
 
 [[package]]

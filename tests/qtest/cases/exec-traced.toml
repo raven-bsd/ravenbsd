@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "exec-traced"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/exec-file/build-traced.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1 e06-audit boot-module=dtrace"
+initfs = "build/fixtures/exec-traced/x86_64/initfs.img"
+loader_kernel = "build/fixtures/exec-traced/x86_64/kernel"
+qemu_extra = ["-cpu", "max", "-smp", "4"]
+expect_exit = "success"
+[[expect]]
+regex = '\bmodule(?:: | +)dtrace init ok$'
+[[expect]]
+regex = '^exec-file: 14 preparation rollbacks ok$'
+
+[[expect]]
+regex = '^exec-file: heap allocation rollbacks ok count=[1-9][0-9]+$'
+[[expect]]
+regex = '^exec-file: signed DTrace session open$'
+[[expect]]
+regex = '^exec-file: pressure failure ok handles=[0-9]+$'
+[[expect]]
+regex = 'commit pid=[0-9]+ allocations=0$'
+[[expect]]
+regex = '^exec-file: native DTrace exec observed$'
+[[expect]]
+regex = '^exec-file: signed DTrace session retired$'
+[[expect]]
+regex = '^exec-file: pressure retry child ok$'
+[[expect]]
+regex = '^exec-file: done$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|page fault|exec-file: FAIL|commit pid=[0-9]+ allocations=[1-9]|module(?:: | +)refused'

@@ -9,9 +9,8 @@
 //!
 //! The crate is pure `no_std` + `alloc` and has no global or static state: the caller builds a
 //! [`Vmem`] arena and hands it to [`Kmem::new`], which owns it. Everything is address-based and
-//! safe (the safe modules carry `#![forbid(unsafe_code)]`); the only `unsafe` in the crate is the
-//! [`KmemAlloc`] [`GlobalAlloc`] shim, whose raw-pointer contract is exactly the one the trait
-//! defines.
+//! safe (the safe modules carry `#![forbid(unsafe_code)]`). The [`KmemAlloc`] [`GlobalAlloc`]
+//! shim and the fallible [`Shared`] allocation own their raw pointers.
 //!
 //! ```
 //! use core::alloc::{GlobalAlloc, Layout};
@@ -39,6 +38,7 @@ mod error;
 mod global;
 mod kmem;
 mod magazine;
+mod shared;
 mod size;
 
 pub use cache::CacheStats;
@@ -48,4 +48,5 @@ pub use error::KmemError;
 pub use global::{KmemAlloc, KmemAllocGeneric};
 pub use kmem::{CacheId, DEFAULT_MAX_SLABS, Kmem, KmemGeneric, KmemStats};
 pub use magazine::{Cpu, MagCache, MagCacheStats, ROUNDS_MAX, ROUNDS_MIN, magazine_rounds};
+pub use shared::{Shared, SharedReservation, WeakShared};
 pub use size::{LARGE_THRESHOLD, SIZE_CLASSES, class_align, class_for, classify};

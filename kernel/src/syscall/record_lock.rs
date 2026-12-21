@@ -295,7 +295,7 @@ pub fn record_lock(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
 
-    let file: Arc<SchemeFile> = ipc::file_from_handle(&caller, handle, Rights::NONE)?;
+    let file = ipc::file_from_handle(&caller, handle, Rights::NONE)?;
     let stat = router::fstat_kernel(&caller, &file)?;
     let ino = u64::from_le_bytes([
         stat[0], stat[1], stat[2], stat[3], stat[4], stat[5], stat[6], stat[7],
@@ -390,7 +390,7 @@ pub fn has_locks_for(owner: u64) -> bool {
 }
 
 /// Release every lock `owner` holds on `file` (any descriptor close).
-pub fn release_file_for(caller: &Arc<Process>, file: &Arc<SchemeFile>) {
+pub fn release_file_for(caller: &Arc<Process>, file: &raven_kmem::Shared<SchemeFile>) {
     if !has_locks_for(caller.id) {
         return;
     }
@@ -514,7 +514,7 @@ fn flock_timeout(cmd: u32, lock: &RecordLock) -> Result<Option<u64>, Errno> {
 /// Apply the descriptor's `flock` request. The file identity and the OFD id are already
 /// resolved, so the lock belongs to the description and not to the calling process.
 fn flock_ofd(
-    file: &Arc<SchemeFile>,
+    file: &raven_kmem::Shared<SchemeFile>,
     ino: u64,
     lock: &RecordLock,
     cmd: u32,

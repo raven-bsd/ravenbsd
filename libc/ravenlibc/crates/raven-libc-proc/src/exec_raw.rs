@@ -18,7 +18,8 @@ use raven_abi::types::Handle;
 
 #[cfg(target_os = "none")]
 use crate::errors::E2BIG;
-use crate::errors::{EFBIG, EINVAL, ENAMETOOLONG, ENOENT, ENOEXEC, Errno};
+use crate::errors::{EFBIG, EINVAL, ENAMETOOLONG, ENOENT, ENOEXEC, ENOMEM, Errno};
+use crate::exec_path::{interpreter_argv, try_copy};
 #[cfg(target_os = "none")]
 use crate::exec_request::{encode_file_request, encode_script_request};
 #[cfg(target_os = "none")]
@@ -26,6 +27,7 @@ use crate::request::ExecRequest;
 
 /// Raw `proc_exec(request) -> 0` number (the ABI crate is reviewer-owned).
 pub const PROC_EXEC: usize = 0x6a;
+
 /// Maximum argv or envp entries, matching the kernel.
 #[cfg(target_os = "none")]
 const MAX_ARG_COUNT: usize = 4096;
@@ -89,7 +91,7 @@ fn exec_held(request: &ExecRequest) -> Result<usize, Errno> {
     let file = owned
         .as_ref()
         .map_or(Handle(request.fd_handle), |file| file.0);
-    let mut close = close_handles(&request.close_list);
+    let mut close = close_handles(&request.close_list)?;
     if owned.is_some() && !close.contains(&u64::from(file.0)) {
         close.push(u64::from(file.0));
     }
@@ -106,7 +108,7 @@ fn exec_held(request: &ExecRequest) -> Result<usize, Errno> {
     let path = core::str::from_utf8(&interp).map_err(|_| ENOEXEC)?;
     let interpreter = OpenExecFile(raven_spawn::open_exec_file(path).map_err(spawn_errno)?);
     // The kernel accepts only ELF on the main handle, so there is no recursive script retry.
-    let argv = shebang_argv(&shebang, &request.path, &request.argv);
+    let argv = shebang_argv(&shebang, &request.path, &request.argv)?;
     if !close.contains(&u64::from(interpreter.0.0)) {
         close.push(u64::from(interpreter.0.0));
     }
@@ -133,14 +135,9 @@ fn submit_file(
     let mut env_offsets = Vec::new();
     pack(&mut strings, &request.envp, &mut env_offsets)?;
     let base = strings.as_ptr() as u64;
-    let argv: Vec<u64> = argv_offsets
-        .iter()
-        .map(|offset| base.saturating_add(*offset))
-        .collect();
-    let envp: Vec<u64> = env_offsets
-        .iter()
-        .map(|offset| base.saturating_add(*offset))
-        .collect();
+    for pointer in argv_offsets.iter_mut().chain(&mut env_offsets) {
+        *pointer = base.checked_add(*pointer).ok_or(E2BIG)?;
+    }
     let kernel = encode_file_request(
         file.0,
         [
@@ -148,10 +145,10 @@ fn submit_file(
             0,
             request.path.as_ptr() as u64,
             request.path.len() as u64,
-            argv.as_ptr() as u64,
-            argv.len() as u64,
-            envp.as_ptr() as u64,
-            envp.len() as u64,
+            argv_offsets.as_ptr() as u64,
+            argv_offsets.len() as u64,
+            env_offsets.as_ptr() as u64,
+            env_offsets.len() as u64,
             close.as_ptr() as u64,
             close.len() as u64,
         ],
@@ -203,7 +200,7 @@ pub fn parse_shebang(image: &[u8]) -> Result<Option<Shebang>, Errno> {
     if index.saturating_sub(start) >= MAX_PATH {
         return Err(ENAMETOOLONG);
     }
-    let interpreter = image.get(start..index).ok_or(ENOEXEC)?.to_vec();
+    let interpreter = try_copy(image.get(start..index).ok_or(ENOEXEC)?)?;
     while matches!(image.get(index), Some(&b' ') | Some(&b'\t')) {
         index = index.saturating_add(1);
     }
@@ -227,7 +224,10 @@ pub fn parse_shebang(image: &[u8]) -> Result<Option<Shebang>, Errno> {
         option_end = option_end.saturating_sub(1);
     }
     let argument = if option_end > option_start {
-        image.get(option_start..option_end).map(<[u8]>::to_vec)
+        image
+            .get(option_start..option_end)
+            .map(try_copy)
+            .transpose()?
     } else {
         None
     };
@@ -241,27 +241,32 @@ pub fn parse_shebang(image: &[u8]) -> Result<Option<Shebang>, Errno> {
 ///
 /// `argv[0]` of the original call is replaced by the interpreter, the optional header argument
 /// follows, then the script path and every original argument after `argv[0]`.
-pub fn shebang_argv(shebang: &Shebang, script: &[u8], argv: &[Vec<u8>]) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    out.push(shebang.interpreter.clone());
-    if let Some(argument) = &shebang.argument {
-        out.push(argument.clone());
-    }
-    out.push(script.to_vec());
-    out.extend(argv.iter().skip(1).cloned());
-    out
+pub fn shebang_argv(
+    shebang: &Shebang,
+    script: &[u8],
+    argv: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, Errno> {
+    interpreter_argv(
+        &shebang.interpreter,
+        shebang.argument.as_deref(),
+        script,
+        argv,
+    )
 }
 
 /// Resolve an interpreter name against the caller's working directory.
 #[cfg(target_os = "none")]
 fn interpreter_path(name: &[u8], cwd: &[u8]) -> Result<Vec<u8>, Errno> {
     if name.starts_with(b"/") {
-        return Ok(name.to_vec());
+        return try_copy(name);
     }
     if cwd.is_empty() || !cwd.starts_with(b"/") {
         return Err(ENOEXEC);
     }
-    let mut path = cwd.to_vec();
+    let mut path = Vec::new();
+    path.try_reserve_exact(cwd.len().saturating_add(name.len()).saturating_add(1))
+        .map_err(|_| ENOMEM)?;
+    path.extend_from_slice(cwd);
     if !path.ends_with(b"/") {
         path.push(b'/');
     }
@@ -270,15 +275,18 @@ fn interpreter_path(name: &[u8], cwd: &[u8]) -> Result<Vec<u8>, Errno> {
 }
 
 /// The kernel's deduplicated handle word list.
-pub fn close_handles(handles: &[u32]) -> Vec<u64> {
+pub fn close_handles(handles: &[u32]) -> Result<Vec<u64>, Errno> {
     let mut out = Vec::new();
+    // Reserve room for the pathname and the optional script interpreter.
+    out.try_reserve_exact(handles.len().saturating_add(2))
+        .map_err(|_| ENOMEM)?;
     for handle in handles {
         let word = u64::from(*handle);
         if !out.contains(&word) {
             out.push(word);
         }
     }
-    out
+    Ok(out)
 }
 
 /// The bounded staged length for one header prefix.
@@ -312,6 +320,9 @@ fn pack(strings: &mut Vec<u8>, list: &[Vec<u8>], offsets: &mut Vec<u64>) -> Resu
         if next > MAX_ARG_BYTES {
             return Err(E2BIG);
         }
+        strings
+            .try_reserve(next.saturating_sub(strings.len()))
+            .map_err(|_| ENOMEM)?;
         strings.extend_from_slice(item);
         strings.push(0);
         offsets.push(offset);

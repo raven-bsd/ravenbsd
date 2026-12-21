@@ -380,6 +380,9 @@ static GLOBAL: Allocator = Allocator;
 /// Try the mapped heap once without waiting for its lock or growing it.
 #[cfg(feature = "boot-modules")]
 pub(crate) fn try_alloc_zeroed(layout: Layout) -> Option<*mut u8> {
+    if crate::process::exec::refuse_allocation() {
+        return None;
+    }
     let address = HEAP
         .try_lock()?
         .as_mut()?
@@ -1127,6 +1130,9 @@ unsafe fn central_dealloc(pointer: *mut u8, layout: Layout) {
 // re-enters this lock.
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if crate::process::exec::refuse_allocation() {
+            return core::ptr::null_mut();
+        }
         if layout.size() == 0 {
             // A zero-size allocation still needs a non-null, aligned address, and the success
             // path performs no diagnostic frame read.

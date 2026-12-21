@@ -11,6 +11,7 @@
 //! reported as `-EIO` and terminates the Linux process.
 
 use alloc::sync::Arc;
+use raven_kmem::Shared;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
@@ -70,15 +71,10 @@ pub fn install_handler(
         let parent = handles.lineage_node(handler)?;
         (object, rights, parent)
     };
-    let (installed, node) = {
-        let mut handles = target.handles.lock();
-        let installed = handles.insert_derived(object, rights, &parent)?;
-        let node = handles.lineage_node(installed).ok();
-        (installed, node)
-    };
-    if let Some(node) = node {
-        crate::process::handle::register_lineage(node);
-    }
+    let installed = target
+        .handles
+        .lock()
+        .insert_derived(object, rights, &parent)?;
     Ok(Some(installed))
 }
 
@@ -182,9 +178,9 @@ fn deliver(
         Opcode::Call,
         packet,
         RequestBuffers::default(),
-    );
+    )?;
     submit(caller, &server, &pending)?;
-    wait(caller, &pending)?;
+    wait(caller, &pending).inspect_err(|_| pending.cancel())?;
 
     let response = pending.response()?;
     if response.opcode != Opcode::Call.as_u16() || response.status != 0 {
@@ -264,8 +260,9 @@ fn handler_server(caller: &Arc<Process>, handler: Handle) -> Result<Arc<Process>
 fn submit(
     caller: &Arc<Process>,
     server: &Arc<Process>,
-    request: &Arc<PendingRequest>,
+    request: &Shared<PendingRequest>,
 ) -> Result<(), Errno> {
+    request.waiters.reserve_waiter()?;
     let state = server.state.lock();
     if *state != crate::process::ProcessState::Running {
         return Err(Errno::EIO);
@@ -275,16 +272,19 @@ fn submit(
         if requests.len() >= MAX_HANDLER_REQUESTS {
             return Err(Errno::EAGAIN);
         }
-        requests.push(Arc::clone(request));
+        requests.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        let mut queue = server.scheme_queue.lock();
+        queue.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        requests.push(request.clone());
+        queue.push_back(request.clone());
     }
-    server.scheme_queue.lock().push_back(Arc::clone(request));
     drop(state);
     server.scheme_waiters.wake(server.id, 0, usize::MAX);
     crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
     Ok(())
 }
 
-fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(), Errno> {
+fn wait(caller: &Arc<Process>, request: &Shared<PendingRequest>) -> Result<(), Errno> {
     loop {
         if request.done.load(core::sync::atomic::Ordering::Acquire) {
             break;
@@ -294,9 +294,12 @@ fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(), Errn
             sched::end_block(token);
             break;
         }
-        let queued = request.waiters.enqueue_if(request.id, 0, || {
-            Ok(!request.done.load(core::sync::atomic::Ordering::Acquire))
-        })?;
+        let queued = request
+            .waiters
+            .enqueue_if(request.id, 0, || {
+                Ok(!request.done.load(core::sync::atomic::Ordering::Acquire))
+            })
+            .inspect_err(|_| sched::end_block(token))?;
         if queued {
             let _ = sched::block_current();
         }
@@ -305,6 +308,6 @@ fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(), Errn
     caller
         .client_requests
         .lock()
-        .retain(|item| !Arc::ptr_eq(item, request));
+        .retain(|item| !Shared::ptr_eq(item, request));
     Ok(())
 }

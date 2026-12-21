@@ -21,7 +21,7 @@ pub(crate) fn check() -> Result<(), u8> {
         read_only: false,
         forward_fill: true,
         files: Arc::new(Mutex::new(Index::new(table, true))),
-        transactions: Mutex::new(BTreeMap::new()),
+        transactions: Mutex::new(SparseIndex::new()),
     });
     let object = MemObject::new_paged(4, &owner).map_err(|_| 75)?;
     object.set_content_size(size);
@@ -33,7 +33,10 @@ pub(crate) fn check() -> Result<(), u8> {
         seq,
         lease,
     });
-    ctl.files.lock().insert(id, Arc::clone(&object));
+    ctl.files
+        .lock()
+        .insert(id, object.clone())
+        .map_err(|_| 75)?;
     let active = ctl.backing(id).map_err(|_| 76)?;
     let stage = |seq| -> Result<ManagedPageRequest, u8> {
         let (action, generation, _) = object.begin_page_in_run(0, 1);

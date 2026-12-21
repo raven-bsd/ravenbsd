@@ -510,6 +510,10 @@ pub struct Thread {
     /// Set by an exec in this process: the thread must leave the CPU and never return to user
     /// mode. The caller performing the exec never carries this marker.
     pub exec_retire: AtomicBool,
+    /// Qtest commit audit: zero when inactive, otherwise one plus allocation attempts.
+    pub exec_allocs: AtomicUsize,
+    /// Qtest-only countdown to a single refused allocation during exec preparation.
+    pub exec_refuse: AtomicUsize,
     /// Registered `SIG_SETUP` entry point; zero means no signal delivery (S44).
     pub signal_entry: AtomicU64,
     /// Registered context-area offset relative to the TLS base.
@@ -725,6 +729,8 @@ impl Thread {
             signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             exec_retire: AtomicBool::new(false),
+            exec_allocs: AtomicUsize::new(0),
+            exec_refuse: AtomicUsize::new(0),
             signal_entry: AtomicU64::new(0),
             fault_kind: AtomicU32::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -864,6 +870,8 @@ impl Thread {
             signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             exec_retire: AtomicBool::new(false),
+            exec_allocs: AtomicUsize::new(0),
+            exec_refuse: AtomicUsize::new(0),
             signal_entry: AtomicU64::new(0),
             fault_kind: AtomicU32::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -945,6 +953,8 @@ impl Thread {
             signal_wake: AtomicBool::new(false),
             interruptible: AtomicBool::new(false),
             exec_retire: AtomicBool::new(false),
+            exec_allocs: AtomicUsize::new(0),
+            exec_refuse: AtomicUsize::new(0),
             signal_entry: AtomicU64::new(0),
             fault_kind: AtomicU32::new(0),
             signal_ctx_offset: AtomicU64::new(0),
@@ -986,6 +996,13 @@ static STACK_CACHE: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 /// Maximum cached stacks. The sched-core admission bound is the only way to exceed it; every
 /// live thread has one stack and every freed stack is cached here.
 const STACK_CACHE_MAX: usize = MAX_THREADS;
+
+pub(super) fn reserve_stack_cache() -> Result<(), Errno> {
+    STACK_CACHE
+        .lock()
+        .try_reserve_exact(STACK_CACHE_MAX)
+        .map_err(|_| Errno::ENOMEM)
+}
 /// Stacks freshly carved from the heap since boot (diagnostic counter).
 static STACK_FRESH: AtomicU64 = AtomicU64::new(0);
 /// Freed stack pairs the cache refused (the K530 defect); should stay zero.

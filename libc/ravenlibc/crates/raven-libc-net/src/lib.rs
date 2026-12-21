@@ -372,34 +372,37 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
     /// recorded fd would lose a socket whose original descriptor was closed after `dup2` onto
     /// stdio (the OpenSSH re-exec shape): the OFD still lives on the duplicated fd, but the
     /// original number is gone.
-    pub fn sync_meta(&self) {
-        let entries: Vec<(u32, SocketMeta)> = self.table_read(|table| {
-            table
-                .iter()
-                .map(|(ofd, rec)| {
-                    (
-                        *ofd,
-                        SocketMeta {
-                            domain: rec.domain,
-                            ty: rec.ty,
-                            proto: rec.proto,
-                            state: rec.state.code(),
-                            local: rec.local.map(|endpoint| SocketEndpoint {
-                                ip: endpoint.ip,
-                                port: endpoint.port,
-                            }),
-                            peer: rec.peer.map(|endpoint| SocketEndpoint {
-                                ip: endpoint.ip,
-                                port: endpoint.port,
-                            }),
-                        },
-                    )
-                })
-                .collect()
-        });
+    pub fn sync_meta(&self) -> Result<(), Errno> {
+        let entries = self.table_read(|table| {
+            let mut entries = Vec::new();
+            entries
+                .try_reserve_exact(table.len())
+                .map_err(|_| Errno::ENOMEM)?;
+            for (ofd, rec) in table.iter() {
+                entries.push((
+                    *ofd,
+                    SocketMeta {
+                        domain: rec.domain,
+                        ty: rec.ty,
+                        proto: rec.proto,
+                        state: rec.state.code(),
+                        local: rec.local.map(|endpoint| SocketEndpoint {
+                            ip: endpoint.ip,
+                            port: endpoint.port,
+                        }),
+                        peer: rec.peer.map(|endpoint| SocketEndpoint {
+                            ip: endpoint.ip,
+                            port: endpoint.port,
+                        }),
+                    },
+                ));
+            }
+            Ok::<_, Errno>(entries)
+        })?;
         for (ofd, meta) in entries {
             self.fds.set_meta(ofd, meta);
         }
+        Ok(())
     }
 
     /// The backend capabilities.

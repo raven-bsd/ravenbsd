@@ -36,6 +36,7 @@ use raven_abi::layout::x86_64::{USER_END, USER_MIN};
 use raven_abi::types::{Handle, prot};
 use raven_elf::{Elf, ElfError, LoadMode, Machine, MapStep, StepKind};
 use raven_handles::HandleTable;
+use raven_kmem::Shared;
 use raven_rmm::{MapError, PageFlags, PageSize, PhysAddr, VirtAddr};
 use raven_usercopy::UserSlice;
 use raven_vma::Backing;
@@ -326,7 +327,7 @@ pub fn leaked_process_stats() -> [u64; 16] {
                     stats[7] = stats[7].saturating_add(1);
                 }
             });
-            let mut check = |request: &Arc<crate::ipc::PendingRequest>| {
+            let mut check = |request: &Shared<crate::ipc::PendingRequest>| {
                 if Arc::ptr_eq(&request.server, process)
                     || request
                         .file
@@ -946,6 +947,10 @@ pub const MAX_COMMAND: usize = 256;
 /// Truncate a command name to [`MAX_COMMAND`] bytes without splitting UTF-8.
 #[must_use]
 pub fn truncate_command(text: &str) -> String {
+    String::from(command_prefix(text))
+}
+
+fn command_prefix(text: &str) -> &str {
     let mut end = 0usize;
     for (index, character) in text.char_indices() {
         let next = index.saturating_add(character.len_utf8());
@@ -954,19 +959,24 @@ pub fn truncate_command(text: &str) -> String {
         }
         end = next;
     }
-    String::from(&text[..end])
+    &text[..end]
 }
 
 /// Pick the command name from `argv[0]`, falling back to the image path.
-#[must_use]
-pub fn command_from_argv(argv: &[alloc::vec::Vec<u8>], path: &[u8]) -> String {
-    let bytes = argv.first().map_or(path, alloc::vec::Vec::as_slice);
+pub fn command_from_argv(argv: &[&[u8]], path: &[u8]) -> Result<String, Errno> {
+    let bytes = argv.first().copied().unwrap_or(path);
     let text = core::str::from_utf8(bytes)
         .ok()
         .filter(|text| !text.is_empty())
         .or_else(|| core::str::from_utf8(path).ok())
         .unwrap_or("?");
-    truncate_command(text)
+    let prefix = command_prefix(text);
+    let mut command = String::new();
+    command
+        .try_reserve_exact(prefix.len())
+        .map_err(|_| Errno::ENOMEM)?;
+    command.push_str(prefix);
+    Ok(command)
 }
 
 /// A process.
@@ -1406,8 +1416,8 @@ fn rewrite_start_stack(
 pub fn bind_exec_image(
     space: &mut UserAddressSpace,
     main_bytes: &[u8],
-    image: &Arc<handle::MemObject>,
-    interp: Option<&Arc<handle::MemObject>>,
+    image: &Shared<handle::MemObject>,
+    interp: Option<&Shared<handle::MemObject>>,
 ) -> Result<(Vec<u64>, Vec<ProtectDeferred>, ExecImage), Errno> {
     let main = Elf::parse(main_bytes, TARGET_MACHINE, 0..USER_END).map_err(|_| Errno::ENOEXEC)?;
     let mut bound: Vec<(MapStep, &[u8])> = Vec::new();
@@ -1508,7 +1518,7 @@ fn verified_image_steps(
     space: &UserAddressSpace,
     elf: &Elf<'_>,
     data: &[u8],
-    object: &Arc<handle::MemObject>,
+    object: &Shared<handle::MemObject>,
 ) -> Result<(u64, Vec<MapStep>), Errno> {
     let exec_segments: Vec<raven_elf::Segment> = elf
         .segments()
@@ -1560,7 +1570,7 @@ fn verified_image_steps(
 fn verify_image_step(
     space: &UserAddressSpace,
     data: &[u8],
-    object: &Arc<handle::MemObject>,
+    object: &Shared<handle::MemObject>,
     step: &MapStep,
 ) -> Result<(), Errno> {
     let vma = space.vmas().find(step.vaddr).ok_or(Errno::EPERM)?;
@@ -1631,7 +1641,7 @@ fn copy_page(data: &[u8], offset: u64, destination: &mut [u8]) -> Result<(), Err
 }
 
 /// Borrow `len` bytes at `offset` from a present memory-object page.
-fn object_bytes(object: &Arc<handle::MemObject>, offset: u64, len: u64) -> Result<&[u8], Errno> {
+fn object_bytes(object: &Shared<handle::MemObject>, offset: u64, len: u64) -> Result<&[u8], Errno> {
     let page = offset / PAGE;
     let inside = offset % PAGE;
     if inside.checked_add(len).is_none_or(|end| end > PAGE) {
@@ -1726,7 +1736,7 @@ pub struct Process {
     pub command: Mutex<String>,
     /// Trace-visible image basename and initial argv, owned by this exec image.
     #[cfg(feature = "boot-modules")]
-    pub(crate) exec_metadata: Mutex<Arc<crate::module::exec_metadata::ExecMetadata>>,
+    pub(crate) exec_metadata: Mutex<crate::module::exec_metadata::ExecMetadata>,
     #[cfg(feature = "boot-modules")]
     pub(crate) module_helper: AtomicPtr<core::ffi::c_void>,
     /// POSIX nice value (`-20..19`); inherited by `PROC_FORK` and preserved by exec.
@@ -1770,13 +1780,13 @@ pub struct Process {
     /// Scheme names registered by this process.
     pub schemes: Mutex<alloc::vec::Vec<Arc<SchemeServer>>>,
     /// Packets waiting for this process's `RECV`.
-    pub scheme_queue: Mutex<VecDeque<Arc<PendingRequest>>>,
+    pub scheme_queue: Mutex<VecDeque<Shared<PendingRequest>>>,
     /// Server threads blocked in `RECV`.
     pub scheme_waiters: WaitQueue,
     /// Requests received by this process and not yet replied to.
-    pub active_requests: Mutex<alloc::vec::Vec<Arc<PendingRequest>>>,
+    pub active_requests: Mutex<alloc::vec::Vec<Shared<PendingRequest>>>,
     /// Requests this process is waiting for as a client.
-    pub client_requests: Mutex<alloc::vec::Vec<Arc<PendingRequest>>>,
+    pub client_requests: Mutex<alloc::vec::Vec<Shared<PendingRequest>>>,
     /// Capture-window slots owned by this process as a server.
     ///
     /// `CaptureSlots` holds a fixed 1056-byte slot bitmap. `Process` is built as a large stack
@@ -2176,10 +2186,10 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         path: String::from("/kernel"),
         command: Mutex::new(String::from("/kernel")),
         #[cfg(feature = "boot-modules")]
-        exec_metadata: Mutex::new(Arc::new(crate::module::exec_metadata::ExecMetadata::new(
+        exec_metadata: Mutex::new(crate::module::exec_metadata::ExecMetadata::try_new(
             b"/kernel",
             &[],
-        ))),
+        )?),
         #[cfg(feature = "boot-modules")]
         module_helper: AtomicPtr::new(core::ptr::null_mut()),
         nice: AtomicI32::new(0),
@@ -2284,10 +2294,10 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         path: String::from("child"),
         command: Mutex::new(String::from("child")),
         #[cfg(feature = "boot-modules")]
-        exec_metadata: Mutex::new(Arc::new(crate::module::exec_metadata::ExecMetadata::new(
+        exec_metadata: Mutex::new(crate::module::exec_metadata::ExecMetadata::try_new(
             b"child",
             &[],
-        ))),
+        )?),
         #[cfg(feature = "boot-modules")]
         module_helper: AtomicPtr::new(core::ptr::null_mut()),
         nice: AtomicI32::new(0),
@@ -2359,7 +2369,10 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
 /// clone, the handle copy and the signal seed with the construction frame already popped. The
 /// aarch64 fork path overflowed its 7-page kernel stack when the temporary shared that frame.
 #[inline(never)]
-fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> Arc<Process> {
+fn build_forked_process(
+    source: &Arc<Process>,
+    address_space: AddressSpace,
+) -> Result<Arc<Process>, Errno> {
     let personality = *source.personality.lock();
     let ids = ProcessIds::inherited(&source.ids.lock(), source.id);
     let limits = *source.limits.lock();
@@ -2373,7 +2386,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         path: source.path.clone(),
         command: Mutex::new(source.command.lock().clone()),
         #[cfg(feature = "boot-modules")]
-        exec_metadata: Mutex::new(Arc::clone(&source.exec_metadata.lock())),
+        exec_metadata: Mutex::new(source.exec_metadata.lock().try_clone()?),
         #[cfg(feature = "boot-modules")]
         module_helper: AtomicPtr::new(core::ptr::null_mut()),
         nice: AtomicI32::new(source.nice()),
@@ -2434,7 +2447,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         usage: alloc::boxed::Box::new(UsageCounters::new()),
     });
     anchors::inherit(source.id, child.id);
-    child
+    Ok(child)
 }
 
 /// Deterministic alias-lifecycle qtest barrier at the fork address-space release boundary.
@@ -2500,7 +2513,7 @@ fn alias_fork_hold() {
 pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> {
     let _lifecycle = crate::memory::uspace::backing_lifecycle();
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
-    let child = build_forked_process(source, address_space);
+    let child = build_forked_process(source, address_space)?;
 
     let child_aliases = {
         let mut source_space = source.address_space.lock();
@@ -3513,9 +3526,10 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         path: String::from(path),
         command: Mutex::new(String::from(path)),
         #[cfg(feature = "boot-modules")]
-        exec_metadata: Mutex::new(Arc::new(crate::module::exec_metadata::ExecMetadata::new(
-            path_bytes, &argv,
-        ))),
+        exec_metadata: Mutex::new(
+            crate::module::exec_metadata::ExecMetadata::try_new(path_bytes, &argv)
+                .map_err(|_| ProcessError::OutOfFrames)?,
+        ),
         #[cfg(feature = "boot-modules")]
         module_helper: AtomicPtr::new(core::ptr::null_mut()),
         nice: AtomicI32::new(0),
@@ -3606,6 +3620,10 @@ fn load_segments(
         image_end = image_end.max(step.vaddr.saturating_add(step.len));
         address_space
             .vmas_mut()
+            .try_reserve(1)
+            .map_err(|_| ProcessError::OutOfFrames)?;
+        address_space
+            .vmas_mut()
             .insert(step.vaddr, step.len, step.prot, Backing::Anonymous)
             .map_err(|_| ProcessError::BadAddress)?;
         let mut mapper = address_space.mapper().map_err(ProcessError::Map)?;
@@ -3689,6 +3707,10 @@ pub(crate) fn load_segments_from_user(
     let mut image_end = 0u64;
     for step in plan {
         image_end = image_end.max(step.vaddr.saturating_add(step.len));
+        address_space
+            .vmas_mut()
+            .try_reserve(1)
+            .map_err(|_| ProcessError::OutOfFrames)?;
         address_space
             .vmas_mut()
             .insert(step.vaddr, step.len, step.prot, Backing::Anonymous)
@@ -4305,6 +4327,10 @@ fn build_stack(
 
     address_space
         .vmas_mut()
+        .try_reserve(1)
+        .map_err(|_| ProcessError::OutOfFrames)?;
+    address_space
+        .vmas_mut()
         .insert(
             stack_base,
             USER_STACK_SIZE,
@@ -4394,6 +4420,10 @@ fn build_stack(
 /// The handler's `sf_ra` points at the first byte; returning runs `mov eax, SIGRETURN; syscall`.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn install_sigcode(address_space: &mut UserAddressSpace) -> Result<(), ProcessError> {
+    address_space
+        .vmas_mut()
+        .try_reserve(1)
+        .map_err(|_| ProcessError::OutOfFrames)?;
     address_space
         .vmas_mut()
         .insert(
@@ -4600,7 +4630,7 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
                 && memory.has_release()
                 && !memory.is_pager(process)
             {
-                handles.push(Arc::clone(memory));
+                handles.push(memory.clone());
             }
         });
         handles
@@ -4654,12 +4684,12 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     // Keep this own-context only: a foreign teardown (terminate/reap) must return through the
     // caller's path, the S40 rule for every teardown evidence print.
     if own_context && cmdline_has("s16-teardowncheck") {
-        kprintln!(
+        crate::log::marker_line(format_args!(
             "s16: exit {} handles={} lineage={}",
             process.path,
             process.handles.lock().len(),
             crate::process::handle::lineage_nodes()
-        );
+        ));
     }
     // S17 pager evidence: once both the address space and the handle table are gone, no
     // pager-backed object may survive in this process. Own-context only, like every other

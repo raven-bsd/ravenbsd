@@ -75,7 +75,7 @@ pub fn spawn_model_pid(
                 b"posix_spawnp",
                 &mut |attempt| {
                     let (spawn_path, spawn_argv) = if attempt.shell_fallback {
-                        (b"/bin/sh".as_slice(), script_argv(argv, attempt.path))
+                        (b"/bin/sh".as_slice(), script_argv(argv, attempt.path)?)
                     } else {
                         (attempt.path, argv.to_vec())
                     };

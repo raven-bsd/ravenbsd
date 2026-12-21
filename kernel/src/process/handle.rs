@@ -9,7 +9,8 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::Rights;
-use raven_handles::{HandleTable, LineageNode};
+use raven_handles::HandleTable;
+use raven_kmem::Shared;
 use raven_pager::backing::{FileKey, LeaseToken, ProviderId};
 use raven_pager::managed::ManagedPacket;
 use spin::Mutex;
@@ -235,7 +236,7 @@ pub struct MemObject {
     pager: Option<PagerEndpoint>,
     pager_handle: core::sync::atomic::AtomicU32,
     /// Provider lease released at the last client handle/mapping.
-    release: Mutex<Option<PagerRelease>>,
+    release: Mutex<Option<(PagerRelease, Option<crate::ipc::router::PagerSlot>)>>,
     /// Managed provider backing, set by `FILE_BACKING_CTL GRANT`.
     managed: Mutex<Option<ManagedBacking>>,
     /// Published logical file size for managed page staging.
@@ -265,11 +266,11 @@ pub struct ManagedBacking {
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 impl MemObject {
     /// Allocate `pages` zeroed frames. On failure every frame allocated so far is returned.
-    pub fn new(pages: u64) -> Result<Arc<MemObject>, Errno> {
+    pub fn new(pages: u64) -> Result<Shared<MemObject>, Errno> {
         let pages = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
         // An ordinary object is plain eager frame storage: it carries no pager page table.
         let frames = FrameStore::resident(pages)?;
-        Ok(Arc::new(MemObject {
+        Shared::try_new(MemObject {
             id: NEXT_OBJECT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             pages,
             state: Mutex::new(MemState {
@@ -287,15 +288,16 @@ impl MemObject {
                     .saturating_mul(frame::PAGE_SIZE),
             ),
             client_refs: AtomicU32::new(0),
-        }))
+        })
+        .map_err(|_| Errno::ENOMEM)
     }
 
     /// Create a lazy pager-backed object; the caller becomes the pager.
-    pub fn new_paged(pages: u64, pager: &Arc<Process>) -> Result<Arc<MemObject>, Errno> {
+    pub fn new_paged(pages: u64, pager: &Arc<Process>) -> Result<Shared<MemObject>, Errno> {
         let pages = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
         let page_states = raven_pager::PagerObject::new(pages).ok_or(Errno::ENOMEM)?;
         PAGER_OBJECTS.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
-        Ok(Arc::new(MemObject {
+        Shared::try_new(MemObject {
             id: NEXT_OBJECT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             pages,
             state: Mutex::new(MemState {
@@ -315,7 +317,8 @@ impl MemObject {
                     .saturating_mul(frame::PAGE_SIZE),
             ),
             client_refs: AtomicU32::new(0),
-        }))
+        })
+        .map_err(|_| Errno::ENOMEM)
     }
 
     /// Attach the managed provider identity used by the page service.
@@ -658,7 +661,11 @@ impl MemObject {
         if slot.is_some() {
             return Err(Errno::EBUSY);
         }
-        *slot = Some(release);
+        let server = self.pager_process().ok_or(Errno::ESRCH)?;
+        *slot = Some((
+            release,
+            Some(crate::ipc::router::PagerSlot::reserve(&server)?),
+        ));
         Ok(())
     }
 
@@ -698,8 +705,15 @@ impl MemObject {
     /// it only builds the packet and queues it under the router's spin lock; it never waits for
     /// the provider.
     fn queue_release(&self) {
-        let Some(release) = *self.release.lock() else {
-            return;
+        // Keep the immutable descriptor after delivery: the pager must not
+        // attach a second lease or send FileRelease twice for this object.
+        let (release, slot) = {
+            let mut record = self.release.lock();
+            let Some((release, link)) = record.as_mut() else {
+                return;
+            };
+            let Some(slot) = link.take() else { return };
+            (*release, slot)
         };
         let Some(server) = self.pager_process() else {
             return;
@@ -714,11 +728,11 @@ impl MemObject {
             return;
         };
         let packet = ManagedPacket::release(key, release.backing, lease);
-        crate::ipc::router::defer_pager_release(&server, packet);
+        crate::ipc::router::defer_pager_release(&server, slot, packet);
     }
 
     /// Allocate page-rounded frames and copy `bytes` into them. Padding stays zeroed.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Arc<MemObject>, Errno> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Shared<MemObject>, Errno> {
         let pages = bytes.len().div_ceil(frame::PAGE_SIZE as usize);
         let pages = u64::try_from(pages.max(1)).map_err(|_| Errno::EINVAL)?;
         let object = MemObject::new(pages)?;
@@ -1313,11 +1327,11 @@ pub enum Object {
     /// The boot initfs memory object (well-known handle 1).
     MemObjectInitfs,
     /// An anonymous memory object created by `MEMOBJ_CREATE`.
-    Memory(Arc<MemObject>),
+    Memory(Shared<MemObject>),
     /// Owner-only provider control created by `FILE_BACKING_CTL REGISTER`.
     ProviderCtl(Arc<crate::syscall::file_backing::ProviderCtl>),
     /// One exact file-range grant created by `FILE_BACKING_CTL GRANT`.
-    FileMapGrant(Arc<crate::syscall::file_backing::FileMapGrant>),
+    FileMapGrant(Shared<crate::syscall::file_backing::FileMapGrant>),
     /// Root namespace placeholder (well-known handle 2).
     Namespace,
     /// A thread object (created by later tickets).
@@ -1333,17 +1347,17 @@ pub enum Object {
     /// A device-memory window created by `MMIO_CREATE`.
     MmioRegion(Arc<MmioRegion>),
     /// A read-only boot-time blob (`BOOT_BLOB`).
-    BootBlob(Arc<MemObject>),
+    BootBlob(Shared<MemObject>),
     /// A physically contiguous device buffer (`DMA_ALLOC`).
     DmaBuffer(Arc<DmaBuffer>),
     /// A device interrupt source (`IRQ_CREATE`).
     Irq(Arc<Irq>),
     /// An open scheme file.
-    SchemeFile(Arc<SchemeFile>),
+    SchemeFile(Shared<SchemeFile>),
     /// A registered scheme server capability.
     SchemeServer(Arc<SchemeServer>),
     /// A server-side request handle returned by `RECV`.
-    SchemeRequest(Arc<PendingRequest>),
+    SchemeRequest(Shared<PendingRequest>),
     /// An owner-only mount control created by `MOUNT_CTL`.
     MountControl(Arc<crate::ipc::mount::MountControl>),
     /// One end of an in-kernel pipe (`PIPE`/`PIPE2`).
@@ -1354,43 +1368,6 @@ pub enum Object {
 
 /// The kernel's handle table type.
 pub type Table = HandleTable<Object>;
-
-/// Weak registry of every derived lineage node, used to propagate a revoke across processes.
-///
-/// Root nodes do not need an entry: a revoke resolves its target from the caller's table and only
-/// derived nodes (dup/transfer/attachment) can be descendants. The list is pruned on every use;
-/// it holds no strong reference, so process exit and handle close drop their nodes normally.
-static LINEAGE: Mutex<Vec<Weak<LineageNode>>> = Mutex::new(Vec::new());
-
-/// Register a derived node for the next cross-process revocation walk.
-pub fn register_lineage(node: Arc<LineageNode>) {
-    let mut registry = LINEAGE.lock();
-    registry.retain(|entry| entry.strong_count() > 0);
-    registry.push(Arc::downgrade(&node));
-}
-
-/// Propagate `mask` from `target` to every live registered descendant.
-///
-/// The snapshot is taken under the registry lock and released before any node is touched, so a
-/// node's own state (atomics/parent chain) is never modified while the registry lock is held.
-pub fn revoke_descendants(target: &Arc<LineageNode>, mask: Rights) {
-    let nodes: Vec<Arc<LineageNode>> = {
-        let mut registry = LINEAGE.lock();
-        registry.retain(|entry| entry.strong_count() > 0);
-        registry.iter().filter_map(Weak::upgrade).collect()
-    };
-    for node in nodes {
-        if !Arc::ptr_eq(&node, target) && node.is_descendant_of(target) {
-            // Contract C17: only a bit this lineage actually held can be "revoked" (EPERM).
-            // A descendant that never granted the bit keeps EACCES, so propagate the granted
-            // subset instead of marking the whole mask.
-            let propagated = node.granted().intersect(mask);
-            if propagated != Rights::NONE {
-                node.revoke(propagated);
-            }
-        }
-    }
-}
 
 /// Live lineage nodes (S16 churn evidence).
 pub fn lineage_nodes() -> u64 {

@@ -40,11 +40,18 @@ impl PageList {
     /// A list that cannot fit inline reserves its heap vector now, so the pushes that follow do
     /// not reallocate. A short list reserves nothing.
     pub fn with_capacity(pages: usize) -> Self {
+        Self::try_with_capacity(pages).expect("page list capacity")
+    }
+
+    /// Reserve capture storage before pinning any client pages.
+    pub fn try_with_capacity(pages: usize) -> Result<Self, alloc::collections::TryReserveError> {
         let mut list = Self::new();
         if pages > INLINE_PAGES {
-            list.spill = Some(Vec::with_capacity(pages));
+            let mut spill = Vec::new();
+            spill.try_reserve_exact(pages)?;
+            list.spill = Some(spill);
         }
-        list
+        Ok(list)
     }
 
     /// Append one page number.

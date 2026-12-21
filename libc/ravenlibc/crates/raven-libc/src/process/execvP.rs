@@ -48,15 +48,18 @@ pub unsafe extern "C" fn execvP(
             let (candidate, final_argv) = if attempt.shell_fallback {
                 (
                     b"/bin/sh".as_slice(),
-                    raven_libc_proc::exec_path::script_argv(&arguments, attempt.path),
+                    raven_libc_proc::exec_path::script_argv(&arguments, attempt.path)?,
                 )
             } else {
-                (attempt.path, arguments.clone())
+                (
+                    attempt.path,
+                    raven_libc_proc::exec_path::try_strings(&arguments)?,
+                )
             };
             let value = crate::process::exec_common::run(
                 candidate,
                 final_argv,
-                environment.clone(),
+                raven_libc_proc::exec_path::try_strings(&environment)?,
                 None,
                 false,
             );

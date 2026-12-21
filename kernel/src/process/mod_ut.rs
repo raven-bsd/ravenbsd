@@ -4,7 +4,6 @@
 //! Host tests for the process command-name helpers.
 
 use super::*;
-use alloc::vec;
 
 #[test]
 fn truncation_is_byte_bounded_and_keeps_utf8() {
@@ -19,20 +18,31 @@ fn truncation_is_byte_bounded_and_keeps_utf8() {
 
 #[test]
 fn argv_zero_wins_over_the_path() {
-    let argv = vec![b"shell".to_vec(), b"-c".to_vec()];
-    assert_eq!(command_from_argv(&argv, b"/bin/shell"), "shell");
+    let argv: &[&[u8]] = &[b"shell", b"-c"];
+    assert_eq!(
+        command_from_argv(argv, b"/bin/shell").as_deref(),
+        Ok("shell")
+    );
 }
 
 #[test]
 fn an_empty_argv_falls_back_to_the_path() {
-    assert_eq!(command_from_argv(&[], b"/sbin/init"), "/sbin/init");
-    assert_eq!(command_from_argv(&[vec![]], b"/sbin/init"), "/sbin/init");
+    assert_eq!(
+        command_from_argv(&[], b"/sbin/init").as_deref(),
+        Ok("/sbin/init")
+    );
+    assert_eq!(
+        command_from_argv(&[b""], b"/sbin/init").as_deref(),
+        Ok("/sbin/init")
+    );
 }
 
 #[test]
 fn invalid_utf8_falls_back_to_the_path() {
-    let argv = vec![vec![0xff, 0xfe]];
-    assert_eq!(command_from_argv(&argv, b"/bin/bad"), "/bin/bad");
+    assert_eq!(
+        command_from_argv(&[&[0xff, 0xfe]], b"/bin/bad").as_deref(),
+        Ok("/bin/bad")
+    );
 }
 
 #[test]

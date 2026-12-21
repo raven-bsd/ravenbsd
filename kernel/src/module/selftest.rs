@@ -174,10 +174,11 @@ pub(super) fn finish(fini: ModuleFini) -> i32 {
 
     let process = crate::sched::current_process().expect("module selftest process");
     // Keep in sync with tests/fixtures/module/fixture.c.
-    let exec = Arc::new(super::exec_metadata::ExecMetadata::new(
+    let exec = super::exec_metadata::ExecMetadata::try_new(
         b"/usr/bin/fixture",
         &[b"alias", b"a", b"", b"z"],
-    ));
+    )
+    .expect("module selftest exec metadata");
     let saved_exec = core::mem::replace(&mut *process.exec_metadata.lock(), exec);
     let saved_ids = {
         let mut ids = process.ids.lock();

@@ -460,6 +460,9 @@ fn install_handles(
     handles: Vec<PendingHandle>,
 ) -> Result<Vec<u32>, Errno> {
     let mut installed = Vec::new();
+    installed
+        .try_reserve_exact(handles.len())
+        .map_err(|_| Errno::ENOMEM)?;
     for pending in handles {
         let (object, rights, lineage) = pending.into_parts();
         let inserted = {
@@ -468,19 +471,8 @@ fn install_handles(
         };
         match inserted {
             Ok(handle) => {
-                let node = caller.handles.lock().lineage_node(handle).ok();
-                if let Some(node) = node {
-                    // `insert_derived` stores the parent's *effective* rights, so a bit revoked
-                    // between the send and this install is otherwise indistinguishable from a bit
-                    // that was never granted (C17 wants EPERM, not EACCES). Register first, then
-                    // copy the parent's revoked mask onto the child; a revoke after this point
-                    // reaches the registered child through the normal descendant walk.
-                    crate::process::handle::register_lineage(Arc::clone(&node));
-                    let revoked = lineage.revoked();
-                    if revoked != Rights::NONE {
-                        node.revoke(revoked);
-                    }
-                }
+                // The child's granted mask and strong parent chain retain
+                // both send-time rights and revocations during transit.
                 installed.push(handle.0);
             }
             Err(error) => {

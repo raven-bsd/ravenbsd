@@ -346,19 +346,21 @@ fn open_node(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno
         .ok_or(Errno::EINVAL)?
         .union(Rights::TRANSFER)
         .union(Rights::DUP);
-    let file = Arc::new(crate::ipc::SchemeFile {
+    let file = raven_kmem::Shared::try_new(crate::ipc::SchemeFile {
+        close_slot: Some(router::reserve_close(caller)?),
         id: crate::ipc::next_file_id(),
         provider,
         server: Arc::clone(caller),
         server_cookie: AtomicU64::new(cookie),
-        server_refs: AtomicU32::new(1),
+        server_refs: AtomicU32::new(0),
         has_flock: AtomicBool::new(false),
         node_type: AtomicU32::new(0),
-    });
-    let handle = caller
-        .handles
-        .lock()
-        .insert(Object::SchemeFile(file), rights)?;
+    })
+    .map_err(|_| Errno::ENOMEM)?;
+    let mut handles = caller.handles.lock();
+    let handle = handles.insert(Object::SchemeFile(file.clone()), rights)?;
+    file.server_refs
+        .store(1, core::sync::atomic::Ordering::Release);
     Ok(handle.0 as usize)
 }
 

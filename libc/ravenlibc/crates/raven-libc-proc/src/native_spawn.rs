@@ -474,6 +474,7 @@ fn augment_stack(image: &[u8], pairs: &[(usize, usize)]) -> Result<(Vec<u8>, usi
     }
     let mut at_null = cursor;
     let mut auxv_count = 0usize;
+    let pair_size = word.checked_mul(2).ok_or(AbiErrno::E2BIG)?;
     loop {
         let key = read_word(image, at_null).ok_or(AbiErrno::E2BIG)?;
         let value = read_word(image, at_null.checked_add(word).ok_or(AbiErrno::E2BIG)?)
@@ -481,22 +482,17 @@ fn augment_stack(image: &[u8], pairs: &[(usize, usize)]) -> Result<(Vec<u8>, usi
         if key == 0 && value == 0 {
             break;
         }
-        at_null = at_null
-            .checked_add(word.checked_mul(2).ok_or(AbiErrno::E2BIG)?)
-            .ok_or(AbiErrno::E2BIG)?;
+        at_null = at_null.checked_add(pair_size).ok_or(AbiErrno::E2BIG)?;
         auxv_count = auxv_count.checked_add(1).ok_or(AbiErrno::E2BIG)?;
         if auxv_count > 64 {
             return Err(AbiErrno::E2BIG);
         }
     }
-    let extra = pairs
-        .len()
-        .checked_mul(word.checked_mul(2).ok_or(AbiErrno::E2BIG)?)
-        .ok_or(AbiErrno::E2BIG)?;
+    let extra = pairs.len().checked_mul(pair_size).ok_or(AbiErrno::E2BIG)?;
     let mut rewritten = Vec::with_capacity(
         at_null
             .checked_add(extra)
-            .and_then(|length| length.checked_add(word * 2))
+            .and_then(|length| length.checked_add(pair_size))
             .ok_or(AbiErrno::E2BIG)?,
     );
     rewritten.extend_from_slice(image.get(..at_null).ok_or(AbiErrno::E2BIG)?);

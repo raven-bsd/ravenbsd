@@ -130,7 +130,10 @@ impl FdMap {
     pub fn encode(&self) -> Result<Vec<u8>, Errno> {
         let count = u16::try_from(self.entries.len()).map_err(|_| Errno::E2BIG)?;
         let mut strings = Vec::new();
-        let mut offsets = Vec::with_capacity(self.entries.len());
+        let mut offsets = Vec::new();
+        offsets
+            .try_reserve_exact(self.entries.len())
+            .map_err(|_| Errno::ENOMEM)?;
         for entry in &self.entries {
             match &entry.path {
                 Some(path) => {
@@ -139,15 +142,20 @@ impl FdMap {
                     }
                     let offset = u32::try_from(strings.len()).map_err(|_| Errno::E2BIG)?;
                     offsets.push(offset);
+                    strings
+                        .try_reserve(path.len().saturating_add(1))
+                        .map_err(|_| Errno::ENOMEM)?;
                     strings.extend_from_slice(path);
                     strings.push(0);
                 }
                 None => offsets.push(NO_PATH),
             }
         }
-        let mut out = Vec::with_capacity(
+        let mut out = Vec::new();
+        out.try_reserve_exact(
             HEADER_LEN + ENTRY_LEN_V5.saturating_mul(self.entries.len()) + strings.len(),
-        );
+        )
+        .map_err(|_| Errno::ENOMEM)?;
         out.extend_from_slice(&FDMAP_MAGIC);
         out.extend_from_slice(&FDMAP_VERSION.to_le_bytes());
         out.extend_from_slice(&count.to_le_bytes());
@@ -183,7 +191,9 @@ impl FdMap {
     /// The environment cannot hold NUL bytes; hex is the one text form both sides use.
     pub fn encode_env(&self) -> Result<Vec<u8>, Errno> {
         let bytes = self.encode()?;
-        let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
+        let mut out = Vec::new();
+        out.try_reserve_exact(bytes.len().saturating_mul(2))
+            .map_err(|_| Errno::ENOMEM)?;
         for byte in bytes {
             out.push(hex_digit(byte >> 4));
             out.push(hex_digit(byte & 0x0f));

@@ -22,6 +22,7 @@ use core::sync::atomic::Ordering;
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights, prot};
 use raven_elf::{Elf, LoadMode, StepKind};
+use raven_kmem::Shared;
 use raven_proto_fs::{S_IFMT, S_IFREG, Stat};
 
 use super::handle::{MemObject, Object};
@@ -52,6 +53,82 @@ mod transition;
 pub use transition::ExecContext;
 pub(crate) use transition::{ExitDecision, Transition};
 
+fn string_views(strings: &[Vec<u8>]) -> Result<Vec<&[u8]>, Errno> {
+    let mut views = Vec::new();
+    views
+        .try_reserve_exact(strings.len())
+        .map_err(|_| Errno::ENOMEM)?;
+    views.extend(strings.iter().map(Vec::as_slice));
+    Ok(views)
+}
+
+// This guard keeps normal allocation independent of the current thread. The
+// per-thread counter follows a committing caller across SMP switch-outs.
+static AUDITS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Deterministic preparation failures on the qtest boot only. Each site
+/// returns through the ordinary error path, exercising all earlier owners.
+fn failpoint(argv0: Option<&[u8]>, stage: u8) -> Result<(), Errno> {
+    if argv0.and_then(|arg| arg.strip_prefix(b"e06-fail:")) == Some(&[stage][..])
+        && super::cmdline_has("e06-audit")
+    {
+        return Err(Errno::ENOMEM);
+    }
+    Ok(())
+}
+
+/// Under the explicit test boot option, the fixture passes a tagged ordinal
+/// in the unused second register. A probe that reaches the commit boundary
+/// unwinds with EAGAIN. It must never retire the calling image.
+pub(crate) struct PreparationProbe(Arc<Thread>);
+
+impl PreparationProbe {
+    pub(crate) fn arm(tag: u64) -> Option<Self> {
+        let ordinal = (tag & 0xffff) as usize;
+        if tag >> 16 != 0xe06a110c || ordinal == 0 || !super::cmdline_has("e06-audit") {
+            return None;
+        }
+        let thread = crate::sched::current_thread()?;
+        AUDITS.fetch_add(1, Ordering::AcqRel);
+        thread.exec_refuse.store(ordinal, Ordering::Release);
+        Some(Self(thread))
+    }
+}
+
+impl Drop for PreparationProbe {
+    fn drop(&mut self) {
+        self.0.exec_refuse.store(0, Ordering::Release);
+        AUDITS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[inline]
+pub(crate) fn refuse_allocation() -> bool {
+    if AUDITS.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    crate::sched::with_current_thread_nosleep(|thread| {
+        if thread.exec_allocs.load(Ordering::Relaxed) != 0 {
+            thread.exec_allocs.fetch_add(1, Ordering::Relaxed);
+        }
+        // MAX marks a consumed fault: cleanup must not receive another one.
+        match thread.exec_refuse.load(Ordering::Relaxed) {
+            0 | usize::MAX => false,
+            1 => {
+                thread.exec_refuse.store(usize::MAX, Ordering::Relaxed);
+                true
+            }
+            n => {
+                thread
+                    .exec_refuse
+                    .store(n.saturating_sub(1), Ordering::Relaxed);
+                false
+            }
+        }
+    })
+    .unwrap_or(false)
+}
+
 fn begin_commit(
     process: &Process,
     current: &Arc<Thread>,
@@ -59,6 +136,7 @@ fn begin_commit(
     files: [Option<&FileAuthority>; 2],
     has_aliases: bool,
     close: &[Handle],
+    argv0: Option<&[u8]>,
 ) -> Result<Vec<Arc<Thread>>, Errno> {
     let state = process.state.lock();
     if *state != ProcessState::Running || process.address_space.lock().is_none() {
@@ -74,6 +152,7 @@ fn begin_commit(
         }
     }
     let threads = process.threads_live.lock();
+    failpoint(argv0, b'M')?;
     let mut siblings = Vec::new();
     siblings
         .try_reserve_exact(threads.len())
@@ -100,10 +179,22 @@ fn begin_commit(
     // Reserve the index entry before retirement. Concurrent unmaps can empty it, but only
     // process exit removes the entry before publication.
     if has_aliases {
+        failpoint(argv0, b'N')?;
         crate::memory::uspace::reserve_exec_aliases(process.id)?;
+    }
+    match current.exec_refuse.load(Ordering::Acquire) {
+        0 => (),
+        // A swallowed allocation failure must be distinguishable from
+        // reaching the end of the sequence without refusing anything.
+        usize::MAX => return Err(Errno::EPROTO),
+        _ => return Err(Errno::EAGAIN),
     }
     // THREAD_CREATE holds the state guard, and SETCRED_EX the ids guard, when
     // checking the gate. Publish it while both guards exclude admission.
+    if super::cmdline_has("e06-audit") {
+        AUDITS.fetch_add(1, Ordering::AcqRel);
+        current.exec_allocs.store(1, Ordering::Release);
+    }
     *process.pending_exec.lock() = Transition::Retiring(current.id);
     Ok(siblings)
 }
@@ -209,7 +300,7 @@ pub fn replace_image_from_user(
     };
     let ids = *caller.ids.lock();
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
-    let mut new_space = UserAddressSpace::new(address_space);
+    let mut new_space = UserAddressSpace::try_new(address_space)?;
     if let (Some(interp), Some(data)) = (&interpreter, interpreter_data) {
         super::load_segments(&mut new_space, interp, data, interpreter_bias)
             .map_err(process_errno)?;
@@ -220,8 +311,8 @@ pub fn replace_image_from_user(
     let image_end =
         super::load_segments_from_user(&mut new_space, &elf, image_base, image_len, main_bias)
             .map_err(process_errno)?;
-    let argv_refs: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
-    let envp_refs: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
+    let argv_refs = string_views(argv)?;
+    let envp_refs = string_views(envp)?;
     let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
         .map_err(process_errno)?;
 
@@ -233,7 +324,7 @@ pub fn replace_image_from_user(
         initial_entry,
         stack,
         path,
-        argv,
+        &argv_refs,
         close,
         &ids,
         [None, None],
@@ -262,14 +353,18 @@ pub(crate) fn replace_image_from_file(
     }
     let thread = crate::sched::current_thread().ok_or(Errno::ESRCH)?;
 
+    let argv0 = argv.first().map(Vec::as_slice);
+    failpoint(argv0, b'A')?;
     let ids = *caller.ids.lock();
     let script_authority = script
         .as_ref()
         .map(|script| script.authorize(caller, &ids))
         .transpose()?;
+    failpoint(argv0, b'B')?;
     let authority = FileAuthority::acquire(caller, &file, &ids)?;
     let size = authority.stat.size;
 
+    failpoint(argv0, b'C')?;
     let metadata = read_file_metadata(caller, &file.description, size)?;
     let kind = elf_type(&metadata).ok_or(Errno::ENOEXEC)?;
     let parse_range = if kind == ET_DYN {
@@ -294,8 +389,11 @@ pub(crate) fn replace_image_from_file(
     if interp_path.is_some() && phdr.is_none() {
         return Err(Errno::ENOEXEC);
     }
+    failpoint(argv0, b'D')?;
     let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
-    let mut new_space = UserAddressSpace::new(address_space);
+    failpoint(argv0, b'E')?;
+    let mut new_space = UserAddressSpace::try_new(address_space)?;
+    failpoint(argv0, b'F')?;
     let (initial_entry, interpreter_bias, libc) = match interp_path {
         Some(path) => load_initfs_interpreter(&mut new_space, path)?,
         None => (main_entry, 0, 0),
@@ -307,6 +405,7 @@ pub(crate) fn replace_image_from_file(
         phnum: elf.phnum() as u64,
         libc,
     };
+    failpoint(argv0, b'G')?;
     let image_end = load_file_ranges(
         &mut new_space,
         caller,
@@ -315,11 +414,14 @@ pub(crate) fn replace_image_from_file(
         &elf,
         main_bias,
     )?;
-    let argv_refs: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
-    let envp_refs: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
+    failpoint(argv0, b'H')?;
+    let argv_refs = string_views(argv)?;
+    let envp_refs = string_views(envp)?;
+    failpoint(argv0, b'I')?;
     let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
         .map_err(process_errno)?;
 
+    failpoint(argv0, b'J')?;
     if let (Some(script), Some(authority)) = (script.as_ref(), script_authority.as_ref()) {
         authority.recheck(caller, &script.file.description)?;
     }
@@ -332,7 +434,7 @@ pub(crate) fn replace_image_from_file(
         initial_entry,
         stack,
         path,
-        argv,
+        &argv_refs,
         close,
         &ids,
         [Some(&authority), script_authority.as_ref()],
@@ -345,7 +447,7 @@ pub(crate) fn replace_image_from_file(
 fn load_file_ranges(
     new_space: &mut UserAddressSpace,
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     authority: &FileAuthority,
     elf: &Elf<'_>,
     main_bias: u64,
@@ -372,10 +474,10 @@ fn load_file_ranges(
                 let (grant, rights) =
                     router::map_file_kernel(caller, file, offset, step.len, u32::from(step.prot))?;
                 let ceiling = validate_file_grant(&grant, rights, offset, step.len, step.prot)?;
-                if !Arc::ptr_eq(grant.backing.object(), authority.grant.backing.object()) {
+                if !Shared::ptr_eq(grant.backing.object(), authority.grant.backing.object()) {
                     return Err(Errno::ESTALE);
                 }
-                let object = Arc::clone(grant.backing.object());
+                let object = grant.backing.object().clone();
                 new_space.map_memobj(
                     step.vaddr,
                     step.len,
@@ -403,7 +505,7 @@ fn load_file_ranges(
                     step.vaddr, step.len, 0, step.prot, step.prot, object, false, None,
                 )?;
                 if step.prot & prot::EXEC as u8 != 0 {
-                    new_space.hold_exec_tail(step.vaddr, Arc::clone(&authority.grant))?;
+                    new_space.hold_exec_tail(step.vaddr, authority.grant.clone())?;
                 }
             }
             StepKind::Zero => {
@@ -420,8 +522,8 @@ pub(crate) struct ExecScript {
 }
 
 pub(crate) struct ExecFile {
-    pub(crate) description: Arc<SchemeFile>,
-    pub(crate) lineage: Arc<raven_handles::LineageNode>,
+    pub(crate) description: Shared<SchemeFile>,
+    pub(crate) lineage: Shared<raven_handles::LineageNode>,
 }
 
 impl ExecScript {
@@ -450,8 +552,8 @@ impl ExecScript {
 }
 
 struct FileAuthority {
-    grant: Arc<FileMapGrant>,
-    lineage: Arc<raven_handles::LineageNode>,
+    grant: Shared<FileMapGrant>,
+    lineage: Shared<raven_handles::LineageNode>,
     stat: Stat,
     seq: u64,
 }
@@ -492,13 +594,13 @@ impl FileAuthority {
         }
         Ok(Self {
             grant,
-            lineage: Arc::clone(&source.lineage),
+            lineage: source.lineage.clone(),
             stat,
             seq: managed.seq,
         })
     }
 
-    fn recheck(&self, caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<(), Errno> {
+    fn recheck(&self, caller: &Arc<Process>, file: &Shared<SchemeFile>) -> Result<(), Errno> {
         // Link count and timestamps may change without replacing the authorized object.
         let stat = stat_file(caller, file)?;
         if (
@@ -515,13 +617,13 @@ impl FileAuthority {
     }
 }
 
-fn stat_file(caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<Stat, Errno> {
+fn stat_file(caller: &Arc<Process>, file: &Shared<SchemeFile>) -> Result<Stat, Errno> {
     Stat::decode(&router::fstat_kernel(caller, file)?).map_err(|_| Errno::EPROTO)
 }
 
 fn read_file_metadata(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     size: u64,
 ) -> Result<Vec<u8>, Errno> {
     const LIMIT: usize = 64 * 1024;
@@ -546,7 +648,7 @@ fn read_file_metadata(
 /// Append an exact bounded file range, accepting positive partial transfers.
 fn read_file_exact(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     target: &mut Vec<u8>,
     offset: u64,
     len: usize,
@@ -669,7 +771,7 @@ fn commit_prepared_image(
     initial_entry: u64,
     stack: u64,
     path: &[u8],
-    argv: &[Vec<u8>],
+    argv: &[&[u8]],
     close: &[Handle],
     ids: &super::ProcessIds,
     files: [Option<&FileAuthority>; 2],
@@ -679,27 +781,34 @@ fn commit_prepared_image(
         stack,
     };
     let new_root = new_space.root();
+    failpoint(argv.first().copied(), b'K')?;
     let aliases = new_space.alias_snapshot()?;
-    let command = super::command_from_argv(argv, path);
+    failpoint(argv.first().copied(), b'L')?;
+    let command = super::command_from_argv(argv, path)?;
     #[cfg(feature = "boot-modules")]
-    let metadata = {
-        let argv: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
-        Arc::new(crate::module::exec_metadata::ExecMetadata::new(path, &argv))
-    };
+    let metadata = crate::module::exec_metadata::ExecMetadata::try_new(path, argv)?;
 
     let control = super::cmdline_has("e06-transition")
         .then(|| transition_control(caller))
         .flatten();
     if let Some(page) = &control
-        && argv.first().is_some_and(|s| s == b"exit-first")
+        && argv.first().is_some_and(|s| *s == b"exit-first")
     {
         transition_barrier(caller, page);
     }
     // FreeBSD post_execve upgrades to SINGLE_EXIT only after successful
     // preparation. No recoverable failure below this point may retire siblings.
-    let siblings = begin_commit(caller, thread, ids, files, !aliases.is_empty(), close)?;
+    let siblings = begin_commit(
+        caller,
+        thread,
+        ids,
+        files,
+        !aliases.is_empty(),
+        close,
+        argv.first().copied(),
+    )?;
     if let Some(page) = &control
-        && argv.first().is_some_and(|s| s == b"exec-first")
+        && argv.first().is_some_and(|s| *s == b"exec-first")
     {
         transition_barrier(caller, page);
     }
@@ -797,7 +906,7 @@ fn commit_prepared_image(
     caller.reset_program_break(image_end);
     caller.pending_exec.lock().ready();
     if let Some(page) = &control
-        && argv.first().is_some_and(|s| s == b"return-frame")
+        && argv.first().is_some_and(|s| *s == b"return-frame")
     {
         transition_barrier(caller, page);
     }
@@ -807,7 +916,7 @@ fn commit_prepared_image(
 /// The S17 fixture's shared anonymous control object outlives the old root.
 /// Require a writable handle and exclude revocable pager frames.
 #[inline(never)]
-fn transition_control(process: &Process) -> Option<Arc<MemObject>> {
+fn transition_control(process: &Process) -> Option<Shared<MemObject>> {
     let (id, 0) = process
         .address_space
         .lock()
@@ -825,7 +934,7 @@ fn transition_control(process: &Process) -> Option<Arc<MemObject>> {
                 handles
                     .get(handle, Rights::READ.union(Rights::WRITE))
                     .ok()?;
-                Some(Arc::clone(page))
+                Some(page.clone())
             }
             _ => None,
         })
@@ -901,6 +1010,15 @@ pub fn finish(context: ExecContext, install: impl FnOnce(ExecContext)) {
         .pending_exec
         .lock()
         .finish(thread.id, context, install);
+    let measured = thread.exec_allocs.swap(0, Ordering::AcqRel);
+    if measured != 0 {
+        AUDITS.fetch_sub(1, Ordering::AcqRel);
+        crate::kprintln!(
+            "e06: commit pid={} allocations={}",
+            thread.process.id,
+            measured.saturating_sub(1)
+        );
+    }
     drop(thread);
     match result {
         Ok(true) => (),

@@ -145,6 +145,7 @@ pub enum InvariantViolation {
 /// One blocked thread and the priority it blocked at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Waiter {
+    object: ObjectId,
     thread: ThreadId,
     priority: Priority,
     arrival: u64,
@@ -154,7 +155,9 @@ struct Waiter {
 #[derive(Clone, Debug, Default)]
 struct Turnstile {
     owner: Option<ThreadId>,
-    waiters: Vec<Waiter>,
+    /// Locks whose initialization and destruction are explicit can keep
+    /// their record for the exact lifetime of the lock.
+    reserved: bool,
     pi: Option<Priority>,
     next_arrival: u64,
 }
@@ -162,7 +165,7 @@ struct Turnstile {
 impl PartialEq for Turnstile {
     fn eq(&self, other: &Self) -> bool {
         self.owner == other.owner
-            && self.waiters == other.waiters
+            && self.reserved == other.reserved
             && self.pi == other.pi
             && self.next_arrival == other.next_arrival
     }
@@ -173,7 +176,7 @@ impl Eq for Turnstile {}
 impl core::hash::Hash for Turnstile {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.owner.hash(state);
-        self.waiters.hash(state);
+        self.reserved.hash(state);
         self.pi.hash(state);
         self.next_arrival.hash(state);
     }
@@ -191,6 +194,10 @@ pub struct Turnstiles {
     threads: BTreeMap<ThreadId, Priority>,
     effective: BTreeMap<ThreadId, Priority>,
     objects: BTreeMap<ObjectId, Turnstile>,
+    // FreeBSD lends a turnstile from the waiting thread. One thread can
+    // block on at most one object. Reserve one entry per registered thread
+    // and keep each object's queue contiguous in priority/FIFO order.
+    waiters: Vec<Waiter>,
     /// Per-lock statistics keyed by object id. They outlive the transient turnstile: an idle
     /// turnstile is reclaimed (FreeBSD `turnstile_free`), while the counters belong to the lock
     /// object (FreeBSD `lock_profile_object` keyed by `lock_object`; NetBSD `lockdebug` is
@@ -205,6 +212,7 @@ impl PartialEq for Turnstiles {
         self.threads == other.threads
             && self.effective == other.effective
             && self.objects == other.objects
+            && self.waiters == other.waiters
     }
 }
 
@@ -215,6 +223,7 @@ impl Hash for Turnstiles {
         self.threads.hash(state);
         self.effective.hash(state);
         self.objects.hash(state);
+        self.waiters.hash(state);
     }
 }
 
@@ -232,7 +241,30 @@ impl Turnstiles {
         }
         self.threads.insert(thread, base);
         self.effective.insert(thread, base);
+        self.waiters
+            .reserve(self.threads.len().saturating_sub(self.waiters.len()));
         Ok(())
+    }
+
+    pub(crate) fn init_lock(&mut self, object: ObjectId) {
+        self.objects.entry(object).or_default().reserved = true;
+        #[cfg(feature = "lockstat")]
+        let _ = self.stat_entry(object);
+    }
+
+    pub(crate) fn destroy_lock(&mut self, object: ObjectId) {
+        assert!(self.owner(object).is_none() && self.waiter_count(object) == 0);
+        self.objects.remove(&object);
+    }
+
+    fn range(&self, object: ObjectId) -> core::ops::Range<usize> {
+        let start = self.waiters.partition_point(|w| w.object < object);
+        let end = self.waiters.partition_point(|w| w.object <= object);
+        start..end
+    }
+
+    fn queue(&self, object: ObjectId) -> &[Waiter] {
+        &self.waiters[self.range(object)]
     }
 
     /// Unregister a thread that is leaving (FreeBSD `thread_fini`, NetBSD `lwp_dtor`).
@@ -245,22 +277,21 @@ impl Turnstiles {
     pub fn unregister(&mut self, thread: ThreadId) -> bool {
         let was_registered = self.threads.remove(&thread).is_some();
         self.effective.remove(&thread);
+        self.waiters.retain(|waiter| waiter.thread != thread);
         for turnstile in self.objects.values_mut() {
-            turnstile.waiters.retain(|waiter| waiter.thread != thread);
             if turnstile.owner == Some(thread) {
                 turnstile.owner = None;
             }
-            turnstile.pi = turnstile.waiters.first().map(|waiter| waiter.priority);
         }
-        self.objects
-            .retain(|_, turnstile| turnstile.owner.is_some() || !turnstile.waiters.is_empty());
         self.refresh_without_alloc();
+        self.objects
+            .retain(|_, t| t.reserved || t.owner.is_some() || t.pi.is_some());
         was_registered
     }
 
     /// Recompute every effective priority in place, then re-sort the waiter lists.
     ///
-    /// [`Turnstiles::refresh`] clones the base map; the thread-exit path cannot allocate. Every
+    /// The lock, exec and thread-exit paths cannot allocate. Every
     /// registered thread has an `effective` entry (`register` and `unregister` maintain the pair),
     /// so resetting in place is exact and the fixed point is the same as `compute_effective`.
     fn refresh_without_alloc(&mut self) {
@@ -271,17 +302,10 @@ impl Turnstiles {
         }
         loop {
             let mut changed = false;
-            for turnstile in self.objects.values() {
-                let Some(owner) = turnstile.owner else {
-                    continue;
-                };
-                let mut pi = Priority::LOWEST;
-                for waiter in &turnstile.waiters {
-                    if let Some(priority) = self.effective.get(&waiter.thread).copied() {
-                        pi = pi.min(priority);
-                    }
-                }
-                if let Some(current) = self.effective.get_mut(&owner)
+            for waiter in &self.waiters {
+                if let Some(owner) = self.objects.get(&waiter.object).and_then(|t| t.owner)
+                    && let Some(pi) = self.effective.get(&waiter.thread).copied()
+                    && let Some(current) = self.effective.get_mut(&owner)
                     && pi < *current
                 {
                     *current = pi;
@@ -293,16 +317,18 @@ impl Turnstiles {
             }
         }
         for turnstile in self.objects.values_mut() {
-            for waiter in &mut turnstile.waiters {
-                if let Some(priority) = self.effective.get(&waiter.thread).copied() {
-                    waiter.priority = priority;
-                }
-            }
-            turnstile
-                .waiters
-                .sort_by_key(|waiter| (waiter.priority, waiter.arrival));
-            turnstile.pi = turnstile.waiters.first().map(|waiter| waiter.priority);
+            turnstile.pi = None;
         }
+        for waiter in &mut self.waiters {
+            if let Some(priority) = self.effective.get(&waiter.thread).copied() {
+                waiter.priority = priority;
+            }
+            if let Some(t) = self.objects.get_mut(&waiter.object) {
+                t.pi = Some(t.pi.unwrap_or(Priority::LOWEST).min(waiter.priority));
+            }
+        }
+        self.waiters
+            .sort_unstable_by_key(|w| (w.object, w.priority, w.arrival));
     }
 
     /// The thread's base priority, if it is registered.
@@ -360,7 +386,8 @@ impl Turnstiles {
         let turnstile = self.objects.entry(object).or_default();
         let arrival = turnstile.next_arrival;
         turnstile.next_arrival = arrival.saturating_add(1);
-        turnstile.waiters.push(Waiter {
+        self.waiters.push(Waiter {
+            object,
             thread,
             priority: waiter_priority,
             arrival,
@@ -387,18 +414,10 @@ impl Turnstiles {
     /// thread, it is no longer a waiter and cannot be woken again.
     #[must_use]
     pub fn wake_one(&mut self, object: ObjectId) -> Option<ThreadId> {
+        let range = self.range(object);
         let turnstile = self.objects.get_mut(&object)?;
-        let woken = match turnstile.waiters.first().map(|w| w.thread) {
-            Some(next) => {
-                turnstile.waiters.remove(0);
-                turnstile.owner = Some(next);
-                Some(next)
-            }
-            None => {
-                turnstile.owner = None;
-                None
-            }
-        };
+        let woken = (!range.is_empty()).then(|| self.waiters.remove(range.start).thread);
+        turnstile.owner = woken;
         self.refresh();
         #[cfg(feature = "lockstat")]
         if woken.is_some() {
@@ -409,7 +428,7 @@ impl Turnstiles {
         if self
             .objects
             .get(&object)
-            .is_some_and(|t| t.owner.is_none() && t.waiters.is_empty())
+            .is_some_and(|t| !t.reserved && t.owner.is_none() && t.pi.is_none())
         {
             self.objects.remove(&object);
         }
@@ -419,11 +438,12 @@ impl Turnstiles {
     /// Release `object` and wake every waiter, in priority order, at most once each.
     #[must_use]
     pub fn wake_all(&mut self, object: ObjectId) -> Vec<ThreadId> {
+        let range = self.range(object);
         let woken: Vec<ThreadId> = match self.objects.get_mut(&object) {
             None => return Vec::new(),
             Some(turnstile) => {
                 turnstile.owner = None;
-                turnstile.waiters.drain(..).map(|w| w.thread).collect()
+                self.waiters.drain(range).map(|w| w.thread).collect()
             }
         };
         #[cfg(feature = "lockstat")]
@@ -433,7 +453,7 @@ impl Turnstiles {
         if self
             .objects
             .get(&object)
-            .is_some_and(|t| t.owner.is_none() && t.waiters.is_empty())
+            .is_some_and(|t| !t.reserved && t.owner.is_none() && t.pi.is_none())
         {
             self.objects.remove(&object);
         }
@@ -446,21 +466,10 @@ impl Turnstiles {
     /// priority is recomputed, so cancelling the last boosted waiter restores the owner.
     pub fn cancel(&mut self, object: ObjectId, thread: ThreadId) -> CancelOutcome {
         let before = self.owner_snapshot(object);
-        let removed = match self.objects.get_mut(&object) {
-            None => {
-                return CancelOutcome {
-                    removed: false,
-                    effect: None,
-                };
-            }
-            Some(turnstile) => match turnstile.waiters.iter().position(|w| w.thread == thread) {
-                Some(pos) => {
-                    turnstile.waiters.remove(pos);
-                    true
-                }
-                None => false,
-            },
-        };
+        let old = self.waiters.len();
+        self.waiters
+            .retain(|w| w.object != object || w.thread != thread);
+        let removed = self.waiters.len() != old;
         self.refresh();
         let effect = if removed {
             before.and_then(|(owner, before)| {
@@ -482,7 +491,7 @@ impl Turnstiles {
         if self
             .objects
             .get(&object)
-            .is_some_and(|t| t.owner.is_none() && t.waiters.is_empty())
+            .is_some_and(|t| !t.reserved && t.owner.is_none() && t.pi.is_none())
         {
             self.objects.remove(&object);
         }
@@ -517,11 +526,7 @@ impl Turnstiles {
     /// This is the release-side counterpart of [`Turnstiles::boost`]: it is only legal once the
     /// object has no waiters (wake them first), and returns [`Error::WaitersRemain`] otherwise.
     pub fn unboost(&mut self, object: ObjectId) -> Result<Option<InheritEffect>, Error> {
-        if self
-            .objects
-            .get(&object)
-            .is_some_and(|t| !t.waiters.is_empty())
-        {
+        if !self.queue(object).is_empty() {
             return Err(Error::WaitersRemain);
         }
         let (owner, before) = self.owner_snapshot(object).ok_or(Error::NotOwned)?;
@@ -557,33 +562,28 @@ impl Turnstiles {
     /// The waiters of `object`, highest priority first.
     #[must_use]
     pub fn waiters(&self, object: ObjectId) -> Vec<ThreadId> {
-        self.objects
-            .get(&object)
-            .map(|t| t.waiters.iter().map(|w| w.thread).collect())
-            .unwrap_or_default()
+        self.queue(object).iter().map(|w| w.thread).collect()
     }
 
     /// The number of waiters on `object`.
     #[must_use]
     pub fn waiter_count(&self, object: ObjectId) -> usize {
-        self.objects.get(&object).map_or(0, |t| t.waiters.len())
+        self.range(object).len()
     }
 
     /// Whether `thread` waits on `object`.
     #[must_use]
     pub fn is_waiting(&self, object: ObjectId, thread: ThreadId) -> bool {
-        self.objects
-            .get(&object)
-            .is_some_and(|t| t.waiters.iter().any(|w| w.thread == thread))
+        self.queue(object).iter().any(|w| w.thread == thread)
     }
 
     /// The object `thread` waits on, if any.
     #[must_use]
     pub fn waiting_on(&self, thread: ThreadId) -> Option<ObjectId> {
-        self.objects
+        self.waiters
             .iter()
-            .find(|(_, t)| t.waiters.iter().any(|w| w.thread == thread))
-            .map(|(object, _)| *object)
+            .find(|w| w.thread == thread)
+            .map(|w| w.object)
     }
 
     /// The objects owned by `thread`, in key order.
@@ -609,10 +609,8 @@ impl Turnstiles {
     /// Visit every waiter on `object` without allocating (the donation teardown path is
     /// stack- and allocation-bounded).
     pub(crate) fn for_each_waiter(&self, object: ObjectId, mut visit: impl FnMut(ThreadId)) {
-        if let Some(turnstile) = self.objects.get(&object) {
-            for waiter in &turnstile.waiters {
-                visit(waiter.thread);
-            }
+        for waiter in self.queue(object) {
+            visit(waiter.thread);
         }
     }
 
@@ -621,10 +619,10 @@ impl Turnstiles {
     /// Returns the first violation. Used by the exhaustive model check and by the kernel glue in
     /// debug builds; it never panics and reads only the current state.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        for turnstile in self.objects.values() {
+        for (&object, turnstile) in &self.objects {
             let mut seen = BTreeSet::new();
             let mut prev: Option<(Priority, u64)> = None;
-            for waiter in &turnstile.waiters {
+            for waiter in self.queue(object) {
                 if Some(waiter.thread) == turnstile.owner {
                     return Err(InvariantViolation::OwnerAlsoWaiter);
                 }
@@ -641,17 +639,15 @@ impl Turnstiles {
                 }
                 prev = Some((waiter.priority, waiter.arrival));
             }
-            let expected_pi = turnstile.waiters.first().map(|w| w.priority);
+            let expected_pi = self.queue(object).first().map(|w| w.priority);
             if turnstile.pi != expected_pi {
                 return Err(InvariantViolation::PiMismatch);
             }
         }
         let mut waiting = BTreeSet::new();
-        for turnstile in self.objects.values() {
-            for waiter in &turnstile.waiters {
-                if !waiting.insert(waiter.thread) {
-                    return Err(InvariantViolation::ThreadBlockedTwice);
-                }
+        for waiter in &self.waiters {
+            if !waiting.insert(waiter.thread) {
+                return Err(InvariantViolation::ThreadBlockedTwice);
             }
         }
         if self.compute_effective() != self.effective {
@@ -678,12 +674,12 @@ impl Turnstiles {
         let mut effective = self.threads.clone();
         loop {
             let mut changed = false;
-            for turnstile in self.objects.values() {
+            for (&object, turnstile) in &self.objects {
                 let Some(owner) = turnstile.owner else {
                     continue;
                 };
                 let mut pi = Priority::LOWEST;
-                for waiter in &turnstile.waiters {
+                for waiter in self.queue(object) {
                     if let Some(priority) = effective.get(&waiter.thread).copied() {
                         pi = pi.min(priority);
                     }
@@ -704,19 +700,7 @@ impl Turnstiles {
     /// Recompute every effective priority, then re-sort waiter lists and refresh the stored
     /// inheritance links to match.
     fn refresh(&mut self) {
-        let effective = self.compute_effective();
-        for turnstile in self.objects.values_mut() {
-            for waiter in &mut turnstile.waiters {
-                if let Some(priority) = effective.get(&waiter.thread).copied() {
-                    waiter.priority = priority;
-                }
-            }
-            turnstile
-                .waiters
-                .sort_by_key(|waiter| (waiter.priority, waiter.arrival));
-            turnstile.pi = turnstile.waiters.first().map(|waiter| waiter.priority);
-        }
-        self.effective = effective;
+        self.refresh_without_alloc();
     }
 }
 
@@ -800,8 +784,19 @@ impl Turnstiles {
     fn chain_length(&self, thread: ThreadId) -> usize {
         let mut length = 0usize;
         let mut current = thread;
-        let mut visited = BTreeSet::new();
-        while visited.insert(current) {
+        // The chain has one successor per node. Detect a repeated owner by
+        // retracing its prefix; profiling must not allocate under a lock.
+        loop {
+            let mut seen = thread;
+            for _ in 0..length {
+                if seen == current {
+                    return length;
+                }
+                let Some(next) = self.waiting_on(seen).and_then(|id| self.owner(id)) else {
+                    return length;
+                };
+                seen = next;
+            }
             let Some(object) = self.waiting_on(current) else {
                 break;
             };

@@ -7,33 +7,37 @@
 //! Lock order: provider index -> object or queue. Selection releases the
 //! queue before taking the index. Final release runs outside both locks.
 
-use super::{Arc, BTreeMap, BackingCtl, CtlError, MemObject, Mutex, frame};
+use super::{Arc, BackingCtl, CtlError, MemObject, Mutex, frame};
+use crate::ipc::retirement::{Queue, Slot};
+use crate::ipc::router::PagerSlot;
 use alloc::sync::Weak;
 use core::sync::atomic::{AtomicU64, Ordering};
+use raven_kmem::Shared;
+use raven_pager::index::SparseIndex;
 use raven_pager::residency::Residency;
 
-type Candidate = (Weak<Mutex<Index>>, u64);
-static INACTIVE: Mutex<BTreeMap<u64, Candidate>> = Mutex::new(BTreeMap::new());
+type Candidate = (u64, Weak<Mutex<Index>>, u64);
+static INACTIVE: Mutex<Queue<Candidate>> = Mutex::new(Queue::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 pub(super) struct Resident {
-    object: Arc<MemObject>,
+    object: Shared<MemObject>,
     residency: Residency,
     cursor: usize,
+    inactive: Slot,
+    writeback: PagerSlot,
 }
 
 impl Drop for Resident {
     fn drop(&mut self) {
-        if let Some(ticket) = self.residency.ticket() {
-            INACTIVE.lock().remove(&ticket);
-        }
+        INACTIVE.lock().release(self.inactive.take());
         self.object.remove_client_ref();
     }
 }
 
 pub(super) struct Index {
     pub table: BackingCtl,
-    residents: BTreeMap<u64, Resident>,
+    residents: SparseIndex<u64, Resident>,
     retain: bool,
 }
 
@@ -41,13 +45,13 @@ impl Index {
     pub fn new(table: BackingCtl, retain: bool) -> Self {
         Self {
             table,
-            residents: BTreeMap::new(),
+            residents: SparseIndex::new(),
             retain,
         }
     }
 
     pub fn contains(&self, id: u64) -> bool {
-        self.residents.contains_key(&id)
+        self.residents.get(&id).is_some()
     }
 
     pub(super) fn footprint(&self) -> (usize, usize, usize) {
@@ -62,16 +66,25 @@ impl Index {
         (self.table.len(), frames, bytes)
     }
 
-    pub fn insert(&mut self, id: u64, object: Arc<MemObject>) {
+    pub fn insert(&mut self, id: u64, object: Shared<MemObject>) -> Result<(), CtlError> {
+        let server = object.pager_process().ok_or(CtlError::Stale)?;
+        self.residents
+            .reserve_entry()
+            .map_err(|_| CtlError::NoMemory)?;
+        let writeback = PagerSlot::reserve(&server).map_err(super::reservation_error)?;
+        let inactive = INACTIVE.lock().reserve().map_err(|_| CtlError::NoMemory)?;
         object.add_client_ref();
-        self.residents.insert(
+        self.residents.insert_reserved(
             id,
             Resident {
                 object,
                 residency: Residency::new(self.retain),
                 cursor: 0,
+                inactive,
+                writeback,
             },
         );
+        Ok(())
     }
 
     pub fn acquire(&mut self, files: &Arc<Mutex<Self>>, id: u64) -> Result<FileBacking, CtlError> {
@@ -80,17 +93,17 @@ impl Index {
             return Err(CtlError::Stale);
         }
         let file = self.residents.get_mut(&id).ok_or(CtlError::Stale)?;
-        if let Some(ticket) = file.residency.acquire()? {
-            INACTIVE.lock().remove(&ticket);
+        if file.residency.acquire()?.is_some() {
+            INACTIVE.lock().withdraw(&file.inactive);
         }
         Ok(FileBacking {
             id,
             files: Arc::clone(files),
-            object: Arc::clone(&file.object),
+            object: file.object.clone(),
         })
     }
 
-    pub fn revoke(&mut self) -> BTreeMap<u64, Resident> {
+    pub fn revoke(&mut self) -> SparseIndex<u64, Resident> {
         self.table.revoke();
         core::mem::take(&mut self.residents)
     }
@@ -131,7 +144,9 @@ impl Index {
                 && file.object.next_writeback(file.cursor).is_some()
                 && file.residency.queue_writeback()
             {
-                return Some(Detach::Writeback);
+                let server = file.object.pager_process()?;
+                crate::ipc::router::defer_pager_writeback(&server, &file.writeback, &file.object);
+                return Some(Detach::Writeback(server));
             }
             return None;
         }
@@ -142,7 +157,9 @@ impl Index {
                 NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             && file.residency.park(ticket)
         {
-            INACTIVE.lock().insert(ticket, (Arc::downgrade(files), id));
+            INACTIVE
+                .lock()
+                .push(&file.inactive, (ticket, Arc::downgrade(files), id));
             return None;
         }
         self.retire(id).map(Detach::Release)
@@ -151,14 +168,14 @@ impl Index {
 
 enum Detach {
     Release(Resident),
-    Writeback,
+    Writeback(Arc<crate::process::Process>),
 }
 
 /// Revalidate the queued weak reference and select one page on the shallow
 /// RECV stack. Its active use keeps the object out of both queues until
 /// completion. A delayed notice cannot operate on a reused inode.
 pub(crate) fn take_writeback(
-    object: &Arc<MemObject>,
+    object: &Shared<MemObject>,
 ) -> Option<(
     raven_pager::managed::ManagedPacket,
     super::ManagedPageRequest,
@@ -169,7 +186,7 @@ pub(crate) fn take_writeback(
     let (backing, page, seq, size) = {
         let mut files = ctl.files.lock();
         let file = files.residents.get_mut(&id)?;
-        if !Arc::ptr_eq(object, &file.object) || !file.residency.take_writeback() {
+        if !Shared::ptr_eq(object, &file.object) || !file.residency.take_writeback() {
             return None;
         }
         let page = object.next_writeback(file.cursor)?;
@@ -204,12 +221,12 @@ pub(crate) fn take_writeback(
 pub struct FileBacking {
     pub(super) id: u64,
     pub(super) files: Arc<Mutex<Index>>,
-    pub(super) object: Arc<MemObject>,
+    pub(super) object: Shared<MemObject>,
 }
 
 impl FileBacking {
     /// The shared file page object.
-    pub fn object(&self) -> &Arc<MemObject> {
+    pub fn object(&self) -> &Shared<MemObject> {
         &self.object
     }
 
@@ -247,11 +264,7 @@ impl Drop for FileBacking {
         let work = self.files.lock().detach(&self.files, self.id);
         match work {
             Some(Detach::Release(resident)) => drop(resident),
-            Some(Detach::Writeback) => {
-                if let Some(server) = self.object.pager_process() {
-                    crate::ipc::router::defer_pager_writeback(&server, &self.object);
-                }
-            }
+            Some(Detach::Writeback(server)) => crate::ipc::router::notify_pager(&server),
             None => {}
         }
     }
@@ -272,10 +285,7 @@ fn scan() {
     let Some((free, target)) = frame::reclaim_target() else {
         return;
     };
-    let candidate = INACTIVE
-        .lock()
-        .first_key_value()
-        .map(|(&ticket, (owner, id))| (ticket, owner.clone(), *id));
+    let candidate = INACTIVE.lock().iter().next().cloned();
     let Some((ticket, owner, id)) = candidate else {
         return;
     };

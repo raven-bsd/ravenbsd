@@ -49,7 +49,9 @@ pub const MAX_NO_ALLOC_AFFECTED: usize = 64;
 /// A turnstile registry extended with IPC call edges for priority donation.
 pub struct Donation {
     turnstiles: Turnstiles,
-    calls: BTreeMap<ThreadId, ThreadId>,
+    // At most one outgoing call per thread. Keep a slot for each thread
+    // from registration until exit; delivery and retirement cannot allocate.
+    calls: Vec<(ThreadId, ThreadId)>,
     effective: BTreeMap<ThreadId, Priority>,
     max_depth: usize,
     dirty: bool,
@@ -61,7 +63,7 @@ impl Donation {
     pub fn new() -> Self {
         Donation {
             turnstiles: Turnstiles::new(),
-            calls: BTreeMap::new(),
+            calls: Vec::new(),
             effective: BTreeMap::new(),
             max_depth: 0,
             dirty: false,
@@ -71,6 +73,9 @@ impl Donation {
     /// Register a thread with its base priority.
     pub fn register(&mut self, thread: ThreadId, base: Priority) -> Result<(), Error> {
         self.turnstiles.register(thread, base)?;
+        self.effective.insert(thread, base);
+        self.calls
+            .reserve(self.effective.len().saturating_sub(self.calls.len()));
         self.refresh();
         Ok(())
     }
@@ -82,8 +87,8 @@ impl Donation {
     /// fixed point in place. The exit path does not allocate, so the 3072-byte graph entries are
     /// released rather than carried into the next thread that reuses the id.
     pub fn unregister(&mut self, thread: ThreadId) -> bool {
-        self.calls.remove(&thread);
-        self.calls.retain(|_, server| *server != thread);
+        self.calls
+            .retain(|&(client, server)| client != thread && server != thread);
         let was_registered = self.turnstiles.unregister(thread);
         self.effective.remove(&thread);
         self.refresh_without_alloc();
@@ -109,24 +114,34 @@ impl Donation {
         if !self.is_registered(client) || !self.is_registered(server) {
             return Err(DonationError::UnknownThread);
         }
-        if self.calls.contains_key(&client) {
+        let Err(pos) = self.call_index(client) else {
             return Err(DonationError::DuplicateCall);
-        }
-        self.calls.insert(client, server);
+        };
+        self.calls.insert(pos, (client, server));
         self.refresh();
         Ok(())
     }
 
     /// Close a call edge after the server replies.
     pub fn end_call(&mut self, client: ThreadId, server: ThreadId) -> Result<(), DonationError> {
-        match self.calls.get(&client) {
-            Some(&actual) if actual == server => {
-                self.calls.remove(&client);
-                self.refresh();
-                Ok(())
-            }
-            _ => Err(DonationError::StaleCall),
+        self.remove_edge(client, server)?;
+        self.refresh();
+        Ok(())
+    }
+
+    fn call_index(&self, client: ThreadId) -> Result<usize, usize> {
+        self.calls.binary_search_by_key(&client, |edge| edge.0)
+    }
+
+    fn remove_edge(&mut self, client: ThreadId, server: ThreadId) -> Result<(), DonationError> {
+        let pos = self
+            .call_index(client)
+            .map_err(|_| DonationError::StaleCall)?;
+        if self.calls[pos].1 != server {
+            return Err(DonationError::StaleCall);
         }
+        self.calls.remove(pos);
+        Ok(())
     }
 
     /// Close a call edge without allocating or sorting (process death, fault and cancel context).
@@ -141,12 +156,7 @@ impl Donation {
         client: ThreadId,
         server: ThreadId,
     ) -> Result<(), DonationError> {
-        match self.calls.get(&client) {
-            Some(&actual) if actual == server => {
-                self.calls.remove(&client);
-            }
-            _ => return Err(DonationError::StaleCall),
-        }
+        self.remove_edge(client, server)?;
         self.restore_without_alloc(server);
         Ok(())
     }
@@ -194,8 +204,8 @@ impl Donation {
             {
                 add(owner);
             }
-            if let Some(&server) = self.calls.get(&thread) {
-                add(server);
+            if let Ok(pos) = self.call_index(thread) {
+                add(self.calls[pos].1);
             }
         }
         if overflow {
@@ -210,7 +220,7 @@ impl Donation {
                     continue;
                 };
                 let mut effective = base;
-                for (&client, &server) in &self.calls {
+                for &(client, server) in &self.calls {
                     if server == thread
                         && let Some(priority) = self.effective.get(&client)
                         && *priority < effective
@@ -253,26 +263,23 @@ impl Donation {
 
     /// Cancel a client's outstanding call.
     pub fn cancel_call(&mut self, client: ThreadId) -> Result<(), DonationError> {
-        if self.calls.remove(&client).is_none() {
-            return Err(DonationError::StaleCall);
-        }
+        let pos = self
+            .call_index(client)
+            .map_err(|_| DonationError::StaleCall)?;
+        self.calls.remove(pos);
         self.refresh();
         Ok(())
     }
 
     /// Remove a dead client's call edge. Returns the number of edges removed (0 or 1).
     pub fn client_death(&mut self, client: ThreadId) -> usize {
-        let removed = usize::from(self.calls.remove(&client).is_some());
-        if removed != 0 {
-            self.refresh();
-        }
-        removed
+        usize::from(self.cancel_call(client).is_ok())
     }
 
     /// Remove every call edge to a dead server. Returns the number of edges removed.
     pub fn server_death(&mut self, server: ThreadId) -> usize {
         let mut removed = 0usize;
-        self.calls.retain(|_, &mut actual| {
+        self.calls.retain(|&(_, actual)| {
             if actual == server {
                 removed = removed.saturating_add(1);
                 false
@@ -284,6 +291,16 @@ impl Donation {
             self.refresh();
         }
         removed
+    }
+
+    /// Reserve a lock record for a lock with an explicit lifetime.
+    pub fn init_lock(&mut self, object: ObjectId) {
+        self.turnstiles.init_lock(object);
+    }
+
+    /// Release a quiescent lock's reservation.
+    pub fn destroy_lock(&mut self, object: ObjectId) {
+        self.turnstiles.destroy_lock(object);
     }
 
     /// Take ownership of `object` (lock operation, delegated to the turnstile).
@@ -381,10 +398,7 @@ impl Donation {
     /// The outstanding call edges, in `(client, server)` order.
     #[must_use]
     pub fn call_edges(&self) -> Vec<(ThreadId, ThreadId)> {
-        self.calls
-            .iter()
-            .map(|(&client, &server)| (client, server))
-            .collect()
+        self.calls.clone()
     }
 
     /// Number of threads currently registered in the donation graph.
@@ -405,7 +419,7 @@ impl Donation {
     ///
     /// Returns the first violation. Never panics; reads only the current state.
     pub fn check_invariants(&self) -> Result<(), DonationViolation> {
-        for (&client, &server) in &self.calls {
+        for &(client, server) in &self.calls {
             if !self.is_registered(client) || !self.is_registered(server) {
                 return Err(DonationViolation::DanglingCall);
             }
@@ -415,7 +429,7 @@ impl Donation {
             return Err(DonationViolation::EffectiveMismatch);
         }
         for (thread, base) in self.turnstiles.threads() {
-            let has_donor = self.calls.values().any(|&server| server == thread)
+            let has_donor = self.calls.iter().any(|&(_, server)| server == thread)
                 || self
                     .turnstiles
                     .owned_objects(thread)
@@ -459,7 +473,7 @@ impl Donation {
                     }
                 }
             }
-            for (&client, &server) in &self.calls {
+            for &(client, server) in &self.calls {
                 let Some(priority) = effective.get(&client).copied() else {
                     continue;
                 };
@@ -478,10 +492,7 @@ impl Donation {
     }
 
     fn refresh(&mut self) {
-        let (effective, depth) = self.compute_effective();
-        self.effective = effective;
-        self.max_depth = self.max_depth.max(depth);
-        self.dirty = false;
+        self.refresh_without_alloc();
     }
 
     /// Recompute the combined fixed point in place, without cloning either map.
@@ -515,7 +526,7 @@ impl Donation {
                     changed = true;
                 }
             }
-            for (&client, &server) in &self.calls {
+            for &(client, server) in &self.calls {
                 if let Some(priority) = self.effective.get(&client).copied()
                     && let Some(current) = self.effective.get_mut(&server)
                     && priority < *current

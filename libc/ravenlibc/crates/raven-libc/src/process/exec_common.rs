@@ -35,7 +35,10 @@ pub(crate) fn run(
 ) -> c_int {
     let backend = crate::ffi::procbackend::backend();
     let platform = crate::ffi::platform::global();
-    let cwd = platform.cwd();
+    let cwd = match platform.try_cwd() {
+        Ok(cwd) => cwd,
+        Err(error) => return crate::ffi::ret::int(Err(Errno(error.0))),
+    };
     let mut envp = envp;
     // Replace stale stdio and fd-map entries with one snapshot of the live descriptor table.
     const FDMAP: &[u8] = raven_libc_platform::fd::inherit::ENV_NAME;
@@ -47,8 +50,12 @@ pub(crate) fn run(
                 .strip_prefix(FDMAP)
                 .is_some_and(|suffix| suffix.starts_with(b"=")))
     });
-    crate::socket::sync_exec_meta();
+    if let Err(error) = crate::socket::sync_exec_meta() {
+        return crate::ffi::ret::int(Err(error));
+    }
     let result = platform.with_exec_fds(|inheritance, close| {
+        envp.try_reserve(inheritance.len())
+            .map_err(|_| raven_libc_proc::errors::ENOMEM)?;
         envp.extend(inheritance);
         if !search {
             let value = crate::ffi::map_proc::exec(&backend, &cwd, path, &argv, &envp, fd, close);
@@ -60,22 +67,15 @@ pub(crate) fn run(
             path_env(),
             b"execvp",
             &mut |attempt| {
+                let fallback;
                 let (candidate, final_argv) = if attempt.shell_fallback {
-                    (
-                        b"/bin/sh".as_slice(),
-                        raven_libc_proc::exec_path::script_argv(&argv, attempt.path),
-                    )
+                    fallback = raven_libc_proc::exec_path::script_argv(&argv, attempt.path)?;
+                    (b"/bin/sh".as_slice(), &fallback)
                 } else {
-                    (attempt.path, argv.clone())
+                    (attempt.path, &argv)
                 };
                 let value = crate::ffi::map_proc::exec(
-                    &backend,
-                    &cwd,
-                    candidate,
-                    &final_argv,
-                    &envp,
-                    fd,
-                    close,
+                    &backend, &cwd, candidate, final_argv, &envp, fd, close,
                 );
                 Err(value)
             },

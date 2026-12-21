@@ -5,9 +5,11 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use alloc::collections::{BTreeMap, VecDeque};
+use super::retirement::{Queue, Slot};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use raven_kmem::{Shared, SharedReservation, WeakShared};
+use raven_pager::index::SparseIndex;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
@@ -142,7 +144,7 @@ struct CloseNotice {
 /// Deferred last-close notifications owned by one server, in creation order.
 struct ServerCloseNotices {
     server: Arc<Process>,
-    notices: VecDeque<CloseNotice>,
+    notices: Queue<CloseNotice>,
 }
 
 /// Last-close notifications produced by `SchemeFile::drop`, keyed by the owning server id.
@@ -152,11 +154,11 @@ struct ServerCloseNotices {
 /// FIFO entry: `recv` looks it up by id and services only that entry, so another server's
 /// backlog is never scanned, and an unrelated server's latency is not coupled to it. The entry
 /// keeps the owning `Arc<Process>` so a notice outlives the client but never the server.
-static CLOSE_NOTICES: Mutex<BTreeMap<u64, ServerCloseNotices>> = Mutex::new(BTreeMap::new());
+static CLOSE_NOTICES: Mutex<SparseIndex<u64, ServerCloseNotices>> = Mutex::new(SparseIndex::new());
 
 enum PagerWork {
     Release(ManagedPacket),
-    Writeback(Weak<MemObject>),
+    Writeback(WeakShared<MemObject>),
 }
 
 /// Deferred managed work owned by one provider, in creation order.
@@ -164,7 +166,7 @@ enum PagerWork {
 /// A pager object drops its last client handle or mapping in unmap/close/process-teardown
 /// context, including a retiring thread. The release is queued here and delivered to the
 /// provider by its next `RECV`, so the drop never builds a request or waits for the provider.
-static PAGER_WORK: Mutex<BTreeMap<u64, VecDeque<PagerWork>>> = Mutex::new(BTreeMap::new());
+static PAGER_WORK: Mutex<SparseIndex<u64, Queue<PagerWork>>> = Mutex::new(SparseIndex::new());
 
 /// Close requests one `RECV` may add to its own server queue.
 ///
@@ -193,19 +195,21 @@ pub fn open(
     let rights = model::open_rights(flags & WIRE_OPEN_ACCESS)
         .ok_or(Errno::EINVAL)?
         .union(Rights::TRANSFER);
-    let file = Arc::new(SchemeFile {
+    let file = Shared::try_new(SchemeFile {
+        close_slot: Some(reserve_close(&server)?),
         id: next_file_id(),
         provider,
         server: Arc::clone(&server),
         server_cookie: AtomicU64::new(0),
-        server_refs: AtomicU32::new(1),
+        server_refs: AtomicU32::new(0),
         has_flock: AtomicBool::new(false),
         node_type: AtomicU32::new(0),
-    });
+    })
+    .map_err(|_| Errno::ENOMEM)?;
     let handle = caller
         .handles
         .lock()
-        .insert(Object::SchemeFile(Arc::clone(&file)), rights)?;
+        .insert(Object::SchemeFile(file.clone()), rights)?;
     let mut packet = SchemePacket::request(Opcode::Open, next_request_id(), file.id);
     packet.trace_id = current_trace_id();
     packet.flags = flags as u16;
@@ -231,12 +235,19 @@ pub fn open(
     let request = PendingRequest::new(
         Arc::clone(caller),
         server,
-        Some(Arc::clone(&file)),
+        Some(file.clone()),
         Opcode::Open,
         packet,
         RequestBuffers::default(),
-    );
-    let result = submit(&request).and_then(|_| wait(caller, &request));
+    )
+    .inspect_err(|_| {
+        file.server_refs.store(0, Ordering::Release);
+        let _ = crate::event::close_handle(caller, handle);
+    })?;
+    let result = submit(&request).and_then(|_| {
+        file.server_refs.store(1, Ordering::Release);
+        wait(caller, &request)
+    });
     match result {
         Ok((0, _)) => {
             let response = request.response()?;
@@ -294,19 +305,21 @@ pub fn open_bytes(
     let rights = model::open_rights(flags & WIRE_OPEN_ACCESS)
         .ok_or(Errno::EINVAL)?
         .union(Rights::TRANSFER);
-    let file = Arc::new(SchemeFile {
+    let file = Shared::try_new(SchemeFile {
+        close_slot: Some(reserve_close(&server)?),
         id: next_file_id(),
         provider,
         server: Arc::clone(&server),
         server_cookie: AtomicU64::new(0),
-        server_refs: AtomicU32::new(1),
+        server_refs: AtomicU32::new(0),
         has_flock: AtomicBool::new(false),
         node_type: AtomicU32::new(0),
-    });
+    })
+    .map_err(|_| Errno::ENOMEM)?;
     let handle = caller
         .handles
         .lock()
-        .insert(Object::SchemeFile(Arc::clone(&file)), rights)?;
+        .insert(Object::SchemeFile(file.clone()), rights)?;
     let capture = match capture::create(caller, &server, path_address, path_len, Direction::Input) {
         Ok(capture) => capture,
         Err(error) => {
@@ -327,7 +340,7 @@ pub fn open_bytes(
     let request = PendingRequest::new(
         Arc::clone(caller),
         server,
-        Some(Arc::clone(&file)),
+        Some(file.clone()),
         Opcode::Open,
         packet,
         RequestBuffers {
@@ -335,8 +348,15 @@ pub fn open_bytes(
             response: None,
             kernel_data: None,
         },
-    );
-    let result = submit(&request).and_then(|_| wait(caller, &request));
+    )
+    .inspect_err(|_| {
+        file.server_refs.store(0, Ordering::Release);
+        let _ = crate::event::close_handle(caller, handle);
+    })?;
+    let result = submit(&request).and_then(|_| {
+        file.server_refs.store(1, Ordering::Release);
+        wait(caller, &request)
+    });
     match result {
         Ok((0, _)) => {
             let response = request.response()?;
@@ -365,7 +385,7 @@ pub fn open_bytes(
 /// Read from a scheme file at the open-file-description cursor.
 pub fn read(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     address: u64,
     len: u64,
 ) -> Result<usize, Errno> {
@@ -375,7 +395,7 @@ pub fn read(
 /// Positional read; the server cursor must not move (PG-22).
 pub fn pread(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     address: u64,
     len: u64,
     offset: u64,
@@ -389,7 +409,7 @@ pub fn pread(
 /// validated result prefix; a provider error delivers no bytes.
 pub fn pread_kernel(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     offset: u64,
     len: u64,
 ) -> Result<Vec<u8>, Errno> {
@@ -422,7 +442,7 @@ pub fn pread_kernel(
     let request = PendingRequest::new(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(file)),
+        Some(file.clone()),
         Opcode::Read,
         packet,
         RequestBuffers {
@@ -430,7 +450,7 @@ pub fn pread_kernel(
             response: None,
             kernel_data: Some(output),
         },
-    );
+    )?;
     let (status, result) = submit_kernel_request(caller, &request)?;
     if status != 0 {
         return Err(status_errno(status));
@@ -457,11 +477,11 @@ pub fn pread_kernel(
 /// table. The caller receives the grant and the effective rights reduced by the provider's mask.
 pub fn map_file_kernel(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     offset: u64,
     len: u64,
     protection: u32,
-) -> Result<(Arc<crate::syscall::file_backing::FileMapGrant>, Rights), Errno> {
+) -> Result<(Shared<crate::syscall::file_backing::FileMapGrant>, Rights), Errno> {
     ensure_server(&file.server)?;
     let map = raven_proto_fs::FileMapRequest::new(offset, len, false, protection);
     let mut encoded = [0u8; raven_proto_fs::FILE_MAP_LEN];
@@ -480,11 +500,11 @@ pub fn map_file_kernel(
     let request = PendingRequest::new(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(file)),
+        Some(file.clone()),
         Opcode::Call,
         scheme,
         RequestBuffers::default(),
-    );
+    )?;
     request.enable_kernel_attachments();
     let (status, _) = submit_kernel_request(caller, &request)?;
     if status != 0 {
@@ -507,7 +527,7 @@ pub fn map_file_kernel(
 
 fn read_at(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     address: u64,
     len: u64,
     positional: Option<u64>,
@@ -538,7 +558,7 @@ fn read_at(
     let request = PendingRequest::new(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(file)),
+        Some(file.clone()),
         Opcode::Read,
         packet,
         RequestBuffers {
@@ -546,7 +566,7 @@ fn read_at(
             response: None,
             kernel_data: None,
         },
-    );
+    )?;
     let trace_new = if trace { crate::time::now_ns() } else { 0 };
     submit(&request)?;
     let trace_submit = if trace { crate::time::now_ns() } else { 0 };
@@ -572,7 +592,7 @@ fn read_at(
 /// Write to a scheme file at the open-file-description cursor.
 pub fn write(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     address: u64,
     len: u64,
 ) -> Result<usize, Errno> {
@@ -582,7 +602,7 @@ pub fn write(
 /// Positional write; the server cursor must not move (PG-22).
 pub fn pwrite(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     address: u64,
     len: u64,
     offset: u64,
@@ -592,7 +612,7 @@ pub fn pwrite(
 
 fn write_at(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     address: u64,
     len: u64,
     positional: Option<u64>,
@@ -620,7 +640,7 @@ fn write_at(
     let request = PendingRequest::new(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(file)),
+        Some(file.clone()),
         Opcode::Write,
         packet,
         RequestBuffers {
@@ -628,7 +648,7 @@ fn write_at(
             response: None,
             kernel_data: None,
         },
-    );
+    )?;
     let (status, result) = submit(&request).and_then(|_| wait(caller, &request))?;
     if status != 0 {
         return Err(status_errno(status));
@@ -639,7 +659,7 @@ fn write_at(
 /// Move the server-side file cursor and return the new offset (PG-22).
 pub fn seek(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     offset: i64,
     whence: u32,
 ) -> Result<u64, Errno> {
@@ -652,11 +672,11 @@ pub fn seek(
     let request = PendingRequest::new(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(file)),
+        Some(file.clone()),
         Opcode::Seek,
         packet,
         RequestBuffers::default(),
-    );
+    )?;
     let (status, _) = submit(&request).and_then(|_| wait(caller, &request))?;
     if status != 0 {
         return Err(status_errno(status));
@@ -670,7 +690,7 @@ pub fn close(caller: &Arc<Process>, handle: Handle) -> Result<(), Errno> {
     let file = {
         let handles = caller.handles.lock();
         match handles.get(handle, Rights::NONE)? {
-            Object::SchemeFile(file) => Some(Arc::clone(file)),
+            Object::SchemeFile(file) => Some(file.clone()),
             // In-kernel endpoints have no userspace server to notify. `close_handle` drops the
             // last Arc; the endpoint's Drop then wakes its peer and releases the side lifetime.
             Object::Pipe(_) | Object::Duplex(_) => None,
@@ -687,19 +707,23 @@ pub fn close(caller: &Arc<Process>, handle: Handle) -> Result<(), Errno> {
 /// Explicit close and final unmap run outside handle and VM locks. Publish
 /// the last OFD close before the caller can submit a subsequent request.
 /// A deep drop (exit, failed delivery) still uses SchemeFile's deferred path.
-pub(crate) fn close_file(file: Arc<SchemeFile>) {
-    if let Some(file) = Arc::into_inner(file) {
+pub(crate) fn close_file(file: Shared<SchemeFile>) {
+    if let Some(file) = Shared::into_inner(file) {
         // No other handle, transfer or in-flight request references this open-file description.
         // Build the CLOSE requests here, in the shallow close-syscall context, so they are
         // queued before the caller's next request.
         let references = file.server_refs.swap(0, Ordering::AcqRel);
         if references > 0 {
-            close_notify(
+            let sent = close_notify(
                 &file.server,
                 file.server_id(),
                 file.server_cookie.load(Ordering::Acquire),
                 references,
             );
+            // Drop owns the reserved FIFO link even if shallow submission
+            // ran out of request or queue storage after a partial batch.
+            file.server_refs
+                .store(references.saturating_sub(sent), Ordering::Release);
         }
     }
 }
@@ -709,30 +733,25 @@ pub fn dup(caller: &Arc<Process>, handle: Handle, mask: u32) -> Result<Handle, E
     let file = {
         let handles = caller.handles.lock();
         match handles.get(handle, Rights::NONE)? {
-            Object::SchemeFile(file) => Arc::clone(file),
+            Object::SchemeFile(file) => file.clone(),
             _ => return Err(Errno::EBADF),
         }
     };
-    let (duplicate, node) = {
-        let mut handles = caller.handles.lock();
-        let duplicate = handles.dup(handle, Rights(mask))?;
-        let node = handles.lineage_node(duplicate).ok();
-        (duplicate, node)
-    };
-    if let Some(node) = node {
-        crate::process::handle::register_lineage(node);
-    }
+    let duplicate = caller.handles.lock().dup(handle, Rights(mask))?;
     let mut packet = SchemePacket::request(Opcode::Dup, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
     packet.server_cookie = file.server_cookie.load(Ordering::Acquire);
     let request = PendingRequest::new(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(&file)),
+        Some(file.clone()),
         Opcode::Dup,
         packet,
         RequestBuffers::default(),
-    );
+    )
+    .inspect_err(|_| {
+        let _ = crate::event::close_handle(caller, duplicate);
+    })?;
     // One server reference per duplicate. The notification must be enqueued; a failed submit
     // rolls the duplicate back instead of leaving the server's count short.
     file.server_refs.fetch_add(1, Ordering::AcqRel);
@@ -747,7 +766,7 @@ pub fn dup(caller: &Arc<Process>, handle: Handle, mask: u32) -> Result<Handle, E
 /// Stat a scheme file; the server returns inline bytes in the response packet.
 pub fn fstat(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     address: u64,
     len: u64,
 ) -> Result<(), Errno> {
@@ -769,7 +788,7 @@ pub fn fstat(
     let request = PendingRequest::new(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(file)),
+        Some(file.clone()),
         Opcode::Fstat,
         packet,
         RequestBuffers {
@@ -777,7 +796,7 @@ pub fn fstat(
             response,
             kernel_data: None,
         },
-    );
+    )?;
     let (status, _) = submit(&request).and_then(|_| wait(caller, &request))?;
     if status != 0 {
         return Err(status_errno(status));
@@ -789,7 +808,7 @@ pub fn fstat(
 ///
 /// This is the internal exec path. The server returns its 64-byte record inline; the client
 /// response buffer is zero-length and `reply_result` permits the inline record for `Fstat`.
-pub fn fstat_kernel(caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<[u8; 64], Errno> {
+pub fn fstat_kernel(caller: &Arc<Process>, file: &Shared<SchemeFile>) -> Result<[u8; 64], Errno> {
     ensure_server(&file.server)?;
     let mut packet = SchemePacket::request(Opcode::Fstat, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
@@ -798,11 +817,11 @@ pub fn fstat_kernel(caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<[u8
     let request = PendingRequest::new(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(file)),
+        Some(file.clone()),
         Opcode::Fstat,
         packet,
         RequestBuffers::default(),
-    );
+    )?;
     let (status, _) = submit_kernel_request(caller, &request)?;
     if status != 0 {
         return Err(status_errno(status));
@@ -818,7 +837,7 @@ pub fn fstat_kernel(caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<[u8
 /// Typed call with an optional response buffer.
 pub fn call(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     request_address: u64,
     request_len: u64,
     response_address: u64,
@@ -857,7 +876,7 @@ pub fn call(
 /// the caller's user range. The kernel `GET_CWD` uses this to ask the broker for the cwd path.
 pub fn call_inline(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     data: &[u8],
     response_address: u64,
     response_len: u64,
@@ -884,8 +903,8 @@ pub fn call_inline(
 /// thread-local delegation state is involved and a failed admission cannot affect a later request.
 pub fn fsnode(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
-    parent: &Arc<PendingRequest>,
+    file: &Shared<SchemeFile>,
+    parent: &Shared<PendingRequest>,
     request_address: u64,
     request_len: u64,
     response_address: u64,
@@ -913,8 +932,8 @@ pub fn fsnode(
 /// provider binding.
 pub fn forward_call(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
-    parent: &Arc<PendingRequest>,
+    file: &Shared<SchemeFile>,
+    parent: &Shared<PendingRequest>,
     request_address: u64,
     request_len: u64,
     response_address: u64,
@@ -938,7 +957,7 @@ pub fn forward_call(
 #[allow(clippy::too_many_arguments)] // The typed CALL carries two request and two response fields.
 fn typed_call(
     caller: &Arc<Process>,
-    file: &Arc<SchemeFile>,
+    file: &Shared<SchemeFile>,
     opcode: Opcode,
     request_address: u64,
     request_len: u64,
@@ -1019,7 +1038,7 @@ fn typed_call(
     let request = PendingRequest::new_with_stamp(
         Arc::clone(caller),
         Arc::clone(&file.server),
-        Some(Arc::clone(file)),
+        Some(file.clone()),
         opcode,
         packet,
         RequestBuffers {
@@ -1028,7 +1047,7 @@ fn typed_call(
             kernel_data: None,
         },
         stamp,
-    );
+    )?;
     let trace_new = if trace { crate::time::now_ns() } else { 0 };
     submit(&request)?;
     let trace_submit = if trace { crate::time::now_ns() } else { 0 };
@@ -1076,7 +1095,7 @@ fn typed_call(
 )]
 pub fn pager_call(
     client: &Arc<Process>,
-    object: &Arc<MemObject>,
+    object: &Shared<MemObject>,
     page: u64,
     kind: u16,
 ) -> Result<i32, Errno> {
@@ -1116,7 +1135,7 @@ pub fn pager_call_key(
         Opcode::Call,
         scheme,
         RequestBuffers::default(),
-    );
+    )?;
     submit(&request)?;
     let (status, _) = wait(client, &request)?;
     Ok(status)
@@ -1132,7 +1151,7 @@ pub fn managed_call_key(
     client: &Arc<Process>,
     server: Arc<Process>,
     packet: raven_pager::managed::ManagedPacket,
-    object: Arc<MemObject>,
+    object: Shared<MemObject>,
     generation: u64,
     size: u64,
 ) -> Result<i32, Errno> {
@@ -1156,7 +1175,7 @@ pub fn managed_call_key(
         Opcode::Call,
         scheme,
         RequestBuffers::default(),
-    );
+    )?;
     *request.managed.lock() = Some(managed);
     if let Err(error) = submit(&request) {
         request.fail(error);
@@ -1183,40 +1202,42 @@ pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result
         // Last-close and pager-release notifications can be produced by a drop in the deep SEND
         // or unmap path; submit them here, where the stack is shallow, before looking for the
         // next request.
-        drain_close_notices(caller);
-        drain_pager_work(caller);
-        let request = {
-            let mut queue = caller.scheme_queue.lock();
-            queue.pop_front()
-        };
-        if let Some(request) = request {
-            if request.cancelled.load(Ordering::Acquire) || request.done.load(Ordering::Acquire) {
-                // The server never received this request, so it cannot still touch the capture;
-                // release it now instead of waiting for a reply that can never be sent.
+        let close = drain_close_notices(caller);
+        let pager = drain_pager_work(caller);
+        if let Some((request, handle)) = dequeue(caller)? {
+            let Some(handle) = handle else {
                 request.release_captures();
                 continue;
+            };
+            if let Err(error) = deliver(caller, &request, packet_address) {
+                retire(caller, &request, handle);
+                return Err(error);
             }
-            return deliver(caller, request, packet_address);
+            return Ok(handle);
         }
+        // Never block on an idle queue with a notice still awaiting memory.
+        close?;
+        pager?;
 
         let token = sched::begin_block()?;
         let queued = {
-            let mut queue = caller.scheme_queue.lock();
-            if let Some(request) = queue.pop_front() {
+            let queue = caller.scheme_queue.lock();
+            if !queue.is_empty() {
                 drop(queue);
                 sched::end_block(token);
-                if request.cancelled.load(Ordering::Acquire) || request.done.load(Ordering::Acquire)
-                {
-                    request.release_captures();
-                    continue;
-                }
-                return deliver(caller, request, packet_address);
+                continue;
             }
             // Deferred producers wake this same queue but do not append
             // to scheme_queue. Close the gap between draining and sleeping.
             let queued = caller.scheme_waiters.enqueue_if(caller.id, 0, || {
-                Ok(!PAGER_WORK.lock().contains_key(&caller.id)
-                    && !CLOSE_NOTICES.lock().contains_key(&caller.id))
+                Ok(PAGER_WORK
+                    .lock()
+                    .get(&caller.id)
+                    .is_none_or(Queue::is_empty)
+                    && CLOSE_NOTICES
+                        .lock()
+                        .get(&caller.id)
+                        .is_none_or(|q| q.notices.is_empty()))
             });
             drop(queue);
             queued
@@ -1256,7 +1277,7 @@ pub fn send(
     let request = {
         let handles = caller.handles.lock();
         match handles.get(request_handle, Rights::WRITE)? {
-            Object::SchemeRequest(request) => Arc::clone(request),
+            Object::SchemeRequest(request) => request.clone(),
             _ => return Err(Errno::EBADF),
         }
     };
@@ -1272,7 +1293,7 @@ pub fn send(
             crate::kprintln!(
                 "s40: late send id={} refs={} cancelled={}",
                 request.id,
-                Arc::strong_count(&request),
+                Shared::strong_count(&request),
                 request.cancelled.load(Ordering::Acquire)
             );
         }
@@ -1289,7 +1310,7 @@ pub fn send(
         {
             crate::kprintln!(
                 "s40: late send retired refs={}",
-                Arc::strong_count(&request)
+                Shared::strong_count(&request)
             );
         }
         return Err(Errno::EIO);
@@ -1409,7 +1430,7 @@ pub fn send(
 }
 
 /// Remove a completed request from the server's accounting and close its request handle.
-fn retire(server: &Arc<Process>, request: &Arc<PendingRequest>, request_handle: Handle) {
+fn retire(server: &Arc<Process>, request: &Shared<PendingRequest>, request_handle: Handle) {
     server
         .active_requests
         .lock()
@@ -1420,7 +1441,7 @@ fn retire(server: &Arc<Process>, request: &Arc<PendingRequest>, request_handle: 
 /// Clone reply attachments directly into kernel storage for an internal file-map call.
 fn collect_kernel_attachments(
     server: &Arc<Process>,
-    request: &Arc<PendingRequest>,
+    request: &Shared<PendingRequest>,
     packet: &SchemePacket,
 ) -> Result<Vec<(Object, Rights)>, Errno> {
     let count = usize::try_from(packet.attach_count).map_err(|_| Errno::EPROTO)?;
@@ -1448,7 +1469,7 @@ fn collect_kernel_attachments(
 
 fn install_attachments(
     server: &Arc<Process>,
-    request: &Arc<PendingRequest>,
+    request: &Shared<PendingRequest>,
     packet: &mut SchemePacket,
 ) -> Result<[Option<Handle>; 4], Errno> {
     let count = usize::try_from(packet.attach_count).map_err(|_| Errno::EPROTO)?;
@@ -1481,7 +1502,6 @@ fn install_attachments(
         }
     }
     let mut installed = [None; 4];
-    let mut installed_nodes = [None, None, None, None];
     let mut failure = None;
     {
         let mut client = request.client.handles.lock();
@@ -1501,7 +1521,7 @@ fn install_attachments(
                     if memory.has_release() && !memory.is_pager(&request.client) =>
                 {
                     memory.add_client_ref();
-                    Some(Arc::clone(memory))
+                    Some(memory.clone())
                 }
                 _ => None,
             };
@@ -1517,9 +1537,6 @@ fn install_attachments(
                         break;
                     };
                     *slot = Some(handle);
-                    if let Some(node_slot) = installed_nodes.get_mut(index) {
-                        *node_slot = client.lineage_node(handle).ok();
-                    }
                 }
                 Err(error) => {
                     if let Some(memory) = tracked {
@@ -1538,18 +1555,16 @@ fn install_attachments(
         rollback_attachments(&request.client, &installed);
         return Err(error);
     }
-    // Register the derived nodes only after the client table lock is released; a revoke may
-    // snapshot the registry at any point after the handle becomes visible.
-    for node in installed_nodes.iter().flatten() {
-        crate::process::handle::register_lineage(Arc::clone(node));
-    }
     Ok(installed)
 }
 
 /// Put a non-Open reply's inline data and attachment pairs in the client reply buffer while its
 /// capture is still mapped into the server. `SEND` rolls back newly installed handles if this
 /// fails, so no unreachable client capabilities are left behind.
-fn write_reply_buffer(request: &Arc<PendingRequest>, packet: &SchemePacket) -> Result<(), Errno> {
+fn write_reply_buffer(
+    request: &Shared<PendingRequest>,
+    packet: &SchemePacket,
+) -> Result<(), Errno> {
     let count = usize::try_from(packet.attach_count).map_err(|_| Errno::EPROTO)?;
     if request.opcode == Opcode::Open {
         if count == 0 {
@@ -1663,11 +1678,36 @@ fn rollback_attachments(client: &Arc<Process>, installed: &[Option<Handle>; 4]) 
     }
 }
 
+type Delivery = (Shared<PendingRequest>, Option<Handle>);
+
+/// Move ownership from the server queue to its active list and handle
+/// table atomically. In particular a one-way close or pager release has
+/// no client that can resend it if the receiver is out of slots. Keep it
+/// at the head on ENOMEM/EMFILE. The handle table precedes the queue, as
+/// in event readiness; no completion, usercopy or wake under these locks.
+fn dequeue(server: &Process) -> Result<Option<Delivery>, Errno> {
+    let mut handles = server.handles.lock();
+    let mut active = server.active_requests.lock();
+    let mut queue = server.scheme_queue.lock();
+    let Some(front) = queue.front() else {
+        return Ok(None);
+    };
+    let handle = if front.cancelled.load(Ordering::Acquire) || front.done.load(Ordering::Acquire) {
+        None
+    } else {
+        active.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        let handle = handles.insert(Object::SchemeRequest(front.clone()), Rights::WRITE)?;
+        active.push(front.clone());
+        Some(handle)
+    };
+    Ok(queue.pop_front().map(|request| (request, handle)))
+}
+
 fn deliver(
     caller: &Arc<Process>,
-    request: Arc<PendingRequest>,
+    request: &Shared<PendingRequest>,
     packet_address: u64,
-) -> Result<Handle, Errno> {
+) -> Result<(), Errno> {
     let trace = super::trace_k147() && K147_DELIVER.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     caller.last_recv_id.store(request.id, Ordering::Relaxed);
@@ -1675,17 +1715,6 @@ fn deliver(
     if let Err(error) = request.encode_request(&mut bytes) {
         request.fail(error);
         return Err(error);
-    }
-    // Adopt the caller's trace id for the duration of this call: a nested call the server makes
-    // while serving it inherits the caller's trace. Cleared when SEND finishes.
-    if let Some(thread) = sched::current_thread() {
-        // The V1 hint is not an application TRACE_SET identity.
-        thread
-            .trace_id
-            .store(request.info.trace_id, Ordering::Release);
-        // L6: the receiving server thread runs with the blocked client's priority until the
-        // reply (or cancellation/death) removes this call edge.
-        request.begin_donation(&thread);
     }
     let destination = match UserSlice::new(packet_address, PACKET_SIZE as u64) {
         Ok(destination) => destination,
@@ -1700,18 +1729,13 @@ fn deliver(
         request.fail(Errno::EPROTO);
         return Err(error);
     }
-    let handle = match caller
-        .handles
-        .lock()
-        .insert(Object::SchemeRequest(Arc::clone(&request)), Rights::WRITE)
-    {
-        Ok(handle) => handle,
-        Err(error) => {
-            request.fail(error);
-            return Err(error);
-        }
-    };
-    caller.active_requests.lock().push(Arc::clone(&request));
+    // Only successful delivery adopts the caller's trace and priority.
+    if let Some(thread) = sched::current_thread() {
+        thread
+            .trace_id
+            .store(request.info.trace_id, Ordering::Release);
+        request.begin_donation(&thread);
+    }
     crate::syscall::dtrace::context::request_event(
         request.dtrace,
         4,
@@ -1726,34 +1750,30 @@ fn deliver(
             crate::time::now_ns().saturating_sub(trace_start)
         );
     }
-    Ok(handle)
+    Ok(())
 }
 
-fn submit(request: &Arc<PendingRequest>) -> Result<(), Errno> {
+fn submit(request: &Shared<PendingRequest>) -> Result<(), Errno> {
+    // Reserve the single client wait before exposing any buffers.
+    request.waiters.reserve_waiter()?;
     submit_checked(request, true)
 }
 
 fn submit_kernel_request(
     caller: &Arc<Process>,
-    request: &Arc<PendingRequest>,
+    request: &Shared<PendingRequest>,
 ) -> Result<(i32, u64), Errno> {
     submit(request)?;
-    let result = wait(caller, request);
-    if result.is_err() {
-        // The server can still be using the capture. Cancellation leaves it mapped until
-        // retirement but releases the waiter and outstanding client request immediately.
-        request.cancel();
-    }
-    result
+    wait(caller, request)
 }
 
 /// Enqueue one close notification without the client-request cap: the last-close handoff must
 /// not be dropped because the dying process has many other requests in flight.
-fn submit_close(request: &Arc<PendingRequest>) -> Result<(), Errno> {
+fn submit_close(request: &Shared<PendingRequest>) -> Result<(), Errno> {
     submit_checked(request, false)
 }
 
-fn submit_checked(request: &Arc<PendingRequest>, bounded: bool) -> Result<(), Errno> {
+fn submit_checked(request: &Shared<PendingRequest>, bounded: bool) -> Result<(), Errno> {
     // Hold the server state lock while enqueueing: `notify_exit` marks the process Exited under
     // the same lock and only then drains the queue, so a request cannot be pushed into a dead
     // server's queue after the drain.
@@ -1782,11 +1802,12 @@ fn submit_checked(request: &Arc<PendingRequest>, bounded: bool) -> Result<(), Er
             );
             return Err(Errno::EAGAIN);
         }
-        client_requests.push(Arc::clone(request));
-    }
-    {
+        client_requests.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         let mut queue = request.server.scheme_queue.lock();
-        queue.push_back(Arc::clone(request));
+        queue.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        client_requests.push(request.clone());
+        queue.push_back(request.clone());
+        drop(client_requests);
         crate::syscall::dtrace::context::request_event(request.dtrace, 3, 0, 0, 0);
     }
     request
@@ -1811,7 +1832,7 @@ fn ensure_server(server: &Arc<Process>) -> Result<(), Errno> {
     }
 }
 
-fn send_cancel(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(), Errno> {
+fn send_cancel(caller: &Arc<Process>, request: &Shared<PendingRequest>) -> Result<(), Errno> {
     let original = &request.info;
     let mut packet = SchemePacket::request(Opcode::Cancel, next_request_id(), original.file_id);
     packet.offset = request.id;
@@ -1823,15 +1844,27 @@ fn send_cancel(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(
         Opcode::Cancel,
         packet,
         RequestBuffers::default(),
-    );
+    )
+    .inspect_err(|_| request.cancel())?;
     if let Err(error) = submit_checked(&cancel, false) {
-        request.fail(error);
+        request.cancel();
         return Err(error);
     }
     Ok(())
 }
 
-fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(i32, u64), Errno> {
+fn wait(caller: &Arc<Process>, request: &Shared<PendingRequest>) -> Result<(i32, u64), Errno> {
+    wait_for_completion(caller, request).inspect_err(|_| {
+        if !request.done.load(Ordering::Acquire) {
+            request.cancel();
+        }
+    })
+}
+
+fn wait_for_completion(
+    caller: &Arc<Process>,
+    request: &Shared<PendingRequest>,
+) -> Result<(i32, u64), Errno> {
     let mut cancellation_sent = false;
     loop {
         if request.done.load(Ordering::Acquire) {
@@ -1857,7 +1890,8 @@ fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(i32, u6
         }
         let queued = request
             .waiters
-            .enqueue_if(request.id, 0, || Ok(!request.done.load(Ordering::Acquire)))?;
+            .enqueue_if(request.id, 0, || Ok(!request.done.load(Ordering::Acquire)))
+            .inspect_err(|_| sched::end_block(token))?;
         let mut kicked = false;
         if queued {
             let saved = crate::syscall::dtrace::context::wait_for(
@@ -1886,7 +1920,7 @@ fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(i32, u6
     caller
         .client_requests
         .lock()
-        .retain(|item| !Arc::ptr_eq(item, request));
+        .retain(|item| !Shared::ptr_eq(item, request));
     let status = request.status.load(Ordering::Acquire);
     if !model::valid_status(status) {
         return Err(Errno::EPROTO);
@@ -1898,9 +1932,27 @@ fn wait(caller: &Arc<Process>, request: &Arc<PendingRequest>) -> Result<(i32, u6
 ///
 /// Called from an explicit `close` syscall (shallow context); the requests are queued before the
 /// caller's next request.
-pub(crate) fn close_notify(server: &Arc<Process>, id: u64, cookie: u64, count: u32) {
+fn close_notify(server: &Arc<Process>, id: u64, cookie: u64, count: u32) -> u32 {
     let client = process::current().unwrap_or_else(|| Arc::clone(server));
-    close_requests(client, server, id, cookie, count);
+    close_requests(client, server, id, cookie, count)
+}
+
+pub(crate) fn reserve_close(server: &Arc<Process>) -> Result<Slot, Errno> {
+    let mut queues = CLOSE_NOTICES.lock();
+    if server.torn_down.load(Ordering::Acquire) {
+        return Err(Errno::EIO);
+    }
+    let queue = queues
+        .get_or_try_insert(server.id, || ServerCloseNotices {
+            server: Arc::clone(server),
+            notices: Queue::new(),
+        })
+        .map_err(|_| Errno::ENOMEM)?;
+    let slot = queue.notices.reserve().map_err(|_| Errno::ENOMEM);
+    if slot.is_err() && queue.notices.unused() {
+        queues.remove(&server.id);
+    }
+    slot
 }
 
 /// Queue a last-close notification for a server-side drain.
@@ -1908,10 +1960,7 @@ pub(crate) fn close_notify(server: &Arc<Process>, id: u64, cookie: u64, count: u
 /// `SchemeFile::drop` can run inside the deep `SEND` path when an in-flight request is the last
 /// holder; building requests there overflows the kernel stack. Only the owning server drains the
 /// notice, before it takes its next request.
-pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u32) {
-    if count == 0 || !registry::owner_running(server) {
-        return;
-    }
+pub(crate) fn defer_close(server: &Arc<Process>, slot: Slot, id: u64, cookie: u64, count: u32) {
     let client = process::current().map(|client| Arc::downgrade(&client));
     let notice = CloseNotice {
         client,
@@ -1921,14 +1970,17 @@ pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u3
     };
     {
         let mut queues = CLOSE_NOTICES.lock();
-        queues
-            .entry(server.id)
-            .or_insert_with(|| ServerCloseNotices {
-                server: Arc::clone(server),
-                notices: VecDeque::new(),
-            })
-            .notices
-            .push_back(notice);
+        let Some(queue) = queues.get_mut(&server.id) else {
+            return; // Server teardown already consumed its reservations.
+        };
+        if count == 0 || server.exiting.load(Ordering::Acquire) {
+            queue.notices.release(slot);
+            if queue.notices.unused() {
+                queues.remove(&server.id);
+            }
+            return;
+        }
+        queue.notices.push(&slot, notice);
     }
     server.scheme_waiters.wake_all();
     // The deferred close is a source transition: a server blocked in its event queue must see
@@ -1937,60 +1989,144 @@ pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u3
     crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
 }
 
+/// A pending release consumes this reservation; a dirty resident retains
+/// its reservation across writebacks. Server teardown drains both kinds.
+pub(crate) struct PagerSlot {
+    owner: u64,
+    slot: Option<Slot>,
+}
+
+impl PagerSlot {
+    pub(crate) fn reserve(server: &Arc<Process>) -> Result<Self, Errno> {
+        let mut queues = PAGER_WORK.lock();
+        if server.torn_down.load(Ordering::Acquire) {
+            return Err(Errno::EIO);
+        }
+        let queue = queues
+            .get_or_try_insert(server.id, Queue::new)
+            .map_err(|_| Errno::ENOMEM)?;
+        match queue.reserve() {
+            Ok(slot) => Ok(Self {
+                owner: server.id,
+                slot: Some(slot),
+            }),
+            Err(_) => {
+                if queue.unused() {
+                    queues.remove(&server.id);
+                }
+                Err(Errno::ENOMEM)
+            }
+        }
+    }
+}
+
+impl Drop for PagerSlot {
+    fn drop(&mut self) {
+        let Some(slot) = self.slot.take() else { return };
+        let mut queues = PAGER_WORK.lock();
+        if let Some(queue) = queues.get_mut(&self.owner) {
+            queue.release(slot);
+            if queue.unused() {
+                queues.remove(&self.owner);
+            }
+        }
+    }
+}
+
 /// Queue one managed `FileRelease` for `server`.
 ///
 /// The kernel pager object calls this at its last client handle/mapping. A drop can run inside
 /// unmap, close or process teardown, so the packet is queued and the provider submits it from
 /// `recv` on a shallow stack.
-pub(crate) fn defer_pager_release(server: &Arc<Process>, packet: ManagedPacket) {
-    defer_pager_work(server, PagerWork::Release(packet));
+pub(crate) fn defer_pager_release(
+    server: &Arc<Process>,
+    mut slot: PagerSlot,
+    packet: ManagedPacket,
+) {
+    if let Some(link) = slot.slot.take() {
+        defer_pager_work(server, &link, PagerWork::Release(packet));
+        notify_pager(server);
+    }
 }
 
 /// Schedule one object, never a request per page from the exit stack.
-pub(crate) fn defer_pager_writeback(server: &Arc<Process>, object: &Arc<MemObject>) {
-    defer_pager_work(server, PagerWork::Writeback(Arc::downgrade(object)));
+/// The caller notifies the provider after unlocking the backing index.
+pub(crate) fn defer_pager_writeback(
+    server: &Arc<Process>,
+    slot: &PagerSlot,
+    object: &Shared<MemObject>,
+) {
+    if let Some(link) = &slot.slot {
+        defer_pager_work(
+            server,
+            link,
+            PagerWork::Writeback(Shared::downgrade(object)),
+        );
+    }
 }
 
-fn defer_pager_work(server: &Arc<Process>, work: PagerWork) {
+fn defer_pager_work(server: &Arc<Process>, slot: &Slot, work: PagerWork) {
     {
         // Pair with the teardown drain, including for a concurrent last
         // detach that already holds the server's weak reference.
         let mut queues = PAGER_WORK.lock();
-        if server.torn_down.load(Ordering::Acquire) {
+        let Some(queue) = queues.get_mut(&server.id) else {
             return;
-        }
-        queues.entry(server.id).or_default().push_back(work);
+        };
+        queue.push(slot, work);
     }
+}
+
+pub(crate) fn notify_pager(server: &Arc<Process>) {
     server.scheme_waiters.wake_all();
     crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
 }
 
 /// Submit deferred work on the shallow receiving stack. Bound attempts
 /// even if every object on the queue has become active again.
-fn drain_pager_work(server: &Arc<Process>) {
+fn drain_pager_work(server: &Arc<Process>) -> Result<(), Errno> {
     let room = MAX_CLOSE_QUEUE.saturating_sub(server.scheme_queue.lock().len());
     for _ in 0..room {
-        let work = {
+        // A self-directed notification needs no client tracking or waiter.
+        // Like deferred CLOSE, exclude other producers until publication;
+        // reserve both allocations before consuming the provider's work.
+        let state = server.state.lock();
+        if *state != process::ProcessState::Running {
+            return Err(Errno::EIO);
+        }
+        let (work, storage) = {
+            let mut delivery = server.scheme_queue.lock();
+            if delivery.len() >= MAX_CLOSE_QUEUE {
+                break;
+            }
             let mut queues = PAGER_WORK.lock();
             let Some(queue) = queues.get_mut(&server.id) else {
                 break;
             };
-            let packet = queue.pop_front();
             if queue.is_empty() {
-                queues.remove(&server.id);
+                break;
             }
-            packet
+            delivery.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+            let storage = SharedReservation::reserve().map_err(|_| Errno::ENOMEM)?;
+            (queue.take_front(), storage)
         };
-        let (packet, managed) = match work {
-            Some(PagerWork::Release(packet)) => (packet, None),
-            Some(PagerWork::Writeback(object)) => {
+        let (packet, managed, _release) = match work {
+            Some((slot, PagerWork::Release(packet))) => (
+                packet,
+                None,
+                Some(PagerSlot {
+                    owner: server.id,
+                    slot: Some(slot),
+                }),
+            ),
+            Some((_, PagerWork::Writeback(object))) => {
                 let Some((packet, page)) = object
                     .upgrade()
                     .and_then(|object| crate::syscall::file_backing::take_writeback(&object))
                 else {
                     continue;
                 };
-                (packet, Some(page))
+                (packet, Some(page), None)
             }
             None => break,
         };
@@ -2004,33 +2140,34 @@ fn drain_pager_work(server: &Arc<Process>) {
         let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), 0);
         scheme.data_len = MANAGED_SIZE as u32;
         scheme.data[..MANAGED_SIZE].copy_from_slice(&bytes);
-        let request = PendingRequest::new(
+        let request = PendingRequest::construct(
+            storage,
             Arc::clone(server),
             Arc::clone(server),
             None,
             Opcode::Call,
             scheme,
             RequestBuffers::default(),
+            None,
         );
         *request.managed.lock() = managed;
-        if let Err(error) = submit_close(&request) {
-            // The unbounded notification path only refuses an exited
-            // server. Never recreate the queue behind its teardown drain.
-            request.fail(error);
-            break;
-        }
+        server.last_submit_id.store(request.id, Ordering::Relaxed);
+        server.scheme_queue.lock().push_back(request);
+        drop(state);
+        notify_pager(server);
     }
+    Ok(())
 }
 
 /// Withdraw an undelivered DUP notification from the server queue (client exit).
 ///
 /// Returns true when the notification was still queued and was removed. A delivered DUP stays
 /// with the server; its reference is then released by the client's CLOSE notification.
-pub(crate) fn withdraw_undelivered_dup(request: &Arc<PendingRequest>) -> bool {
+pub(crate) fn withdraw_undelivered_dup(request: &Shared<PendingRequest>) -> bool {
     let removed = {
         let mut queue = request.server.scheme_queue.lock();
         let before = queue.len();
-        queue.retain(|queued| !Arc::ptr_eq(queued, request));
+        queue.retain(|queued| !Shared::ptr_eq(queued, request));
         queue.len() != before
     };
     if removed && let Some(file) = request.file.as_ref() {
@@ -2100,27 +2237,20 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
             .count()
     });
     if trace && dropped > 0 {
-        crate::kprintln!(
+        crate::log::marker_line(format_args!(
             "s918: exit pid={} dropped={} before_notices={} before_dead_clients={}",
-            process.id,
-            dropped,
-            before_notices,
-            dead_before
-        );
+            process.id, dropped, before_notices, dead_before
+        ));
     }
     queues.remove(&process.id);
     drop(queues);
     PAGER_WORK.lock().remove(&process.id);
     if trace && dropped > 0 {
         let (queued, dead_clients, dead_servers) = close_notice_stats();
-        crate::kprintln!(
+        crate::log::marker_line(format_args!(
             "s918: exit pid={} dropped={} notices={} dead_clients={} dead_servers={}",
-            process.id,
-            dropped,
-            queued,
-            dead_clients,
-            dead_servers
-        );
+            process.id, dropped, queued, dead_clients, dead_servers
+        ));
     }
 }
 
@@ -2187,25 +2317,32 @@ fn close_notice_counts(server: &Arc<Process>) -> CloseNoticeCounts {
     counts
 }
 
-/// Take up to `limit` references from the front of `server`'s FIFO queue.
+/// Take up to the available room from the front of `server`'s FIFO queue.
 ///
 /// The keyed lookup visits only the caller's entry and the deque's front operations move no
 /// elements, so the drain records no global scan and no front shift. References are returned in
 /// creation order; the remainder stays at the head for the next drain.
 fn take_close_notices(
     server: &Arc<Process>,
-    limit: usize,
     stats: &mut DrainStats,
-) -> Vec<CloseNotice> {
+) -> Result<Vec<(CloseNotice, SharedReservation<PendingRequest>)>, Errno> {
     let mut taken = Vec::new();
+    let mut delivery = server.scheme_queue.lock();
+    let limit = MAX_CLOSE_QUEUE.saturating_sub(delivery.len());
     if limit == 0 {
-        return taken;
+        return Ok(taken);
     }
     let mut queues = CLOSE_NOTICES.lock();
     stats.locks = stats.locks.saturating_add(1);
     let Some(queue) = queues.get_mut(&server.id) else {
-        return taken;
+        return Ok(taken);
     };
+    if queue.notices.is_empty() {
+        return Ok(taken);
+    }
+    delivery.try_reserve(limit).map_err(|_| Errno::ENOMEM)?;
+    drop(delivery);
+    taken.try_reserve_exact(limit).map_err(|_| Errno::ENOMEM)?;
     // The keyed lookup visits only this entry and the deque's front operations move no element,
     // so `stats.scans` and `stats.shifts` stay zero; the instrumented baseline records the scan
     // and shift cost of the replaced vector path.
@@ -2213,40 +2350,30 @@ fn take_close_notices(
         let Some(notice) = queue.notices.front_mut() else {
             break;
         };
-        taken.push(CloseNotice {
-            client: notice.client.clone(),
-            id: notice.id,
-            cookie: notice.cookie,
-            count: 1,
-        });
+        let storage = match SharedReservation::reserve() {
+            Ok(storage) => storage,
+            Err(_) if !taken.is_empty() => break,
+            Err(_) => return Err(Errno::ENOMEM),
+        };
+        taken.push((
+            CloseNotice {
+                client: notice.client.clone(),
+                id: notice.id,
+                cookie: notice.cookie,
+                count: 1,
+            },
+            storage,
+        ));
         notice.count = notice.count.saturating_sub(1);
         let finished = notice.count == 0;
         if finished {
-            queue.notices.pop_front();
+            queue.notices.pop(|_| false);
         }
     }
-    if queue.notices.is_empty() {
+    if queue.notices.unused() {
         queues.remove(&server.id);
     }
-    taken
-}
-
-/// Return references that could not be submitted to the front of their server queue, in order.
-fn requeue_close_notices(server: &Arc<Process>, notices: Vec<CloseNotice>, stats: &mut DrainStats) {
-    if notices.is_empty() {
-        return;
-    }
-    let mut queues = CLOSE_NOTICES.lock();
-    stats.locks = stats.locks.saturating_add(1);
-    let queue = queues
-        .entry(server.id)
-        .or_insert_with(|| ServerCloseNotices {
-            server: Arc::clone(server),
-            notices: VecDeque::new(),
-        });
-    for notice in notices.into_iter().rev() {
-        queue.notices.push_front(notice);
-    }
+    Ok(taken)
 }
 
 /// Drain a bounded amount of this server's own deferred closes. Called at the top of the `RECV`
@@ -2255,7 +2382,7 @@ fn requeue_close_notices(server: &Arc<Process>, notices: Vec<CloseNotice>, stats
 /// Only the receiving server's queue is visited; another server's backlog is never submitted by
 /// this call. At most [`MAX_CLOSE_QUEUE`] close requests are added to the server queue, and the
 /// rest of a notice stays queued in creation order so a cap can never discard a final close.
-pub(crate) fn drain_close_notices(server: &Arc<Process>) {
+fn drain_close_notices(server: &Arc<Process>) -> Result<(), Errno> {
     let trace_s918 = s918_trace();
     let trace_s933 = s933_trace();
     let tracing = trace_s918 || trace_s933;
@@ -2270,10 +2397,15 @@ pub(crate) fn drain_close_notices(server: &Arc<Process>) {
     let mut submitted = 0usize;
     // Bound one batch by the room left in the server queue, taken from the FIFO front under a
     // single structure lock; the rest of a notice stays queued for later receives.
-    let room = MAX_CLOSE_QUEUE.saturating_sub(server.scheme_queue.lock().len());
-    let taken = take_close_notices(server, room, &mut stats);
-    let mut pending = taken.into_iter();
-    while let Some(notice) = pending.next() {
+    // All producers take server.state before enqueue. A receiver can only
+    // make more room. Deferred CLOSE has no waiting sender or capture, and
+    // must survive client exit, so only the delivery queue owns the request.
+    let state = server.state.lock();
+    if *state != process::ProcessState::Running {
+        return Err(Errno::EIO);
+    }
+    let taken = take_close_notices(server, &mut stats)?;
+    for (notice, storage) in taken {
         let client = notice
             .client
             .as_ref()
@@ -2281,40 +2413,40 @@ pub(crate) fn drain_close_notices(server: &Arc<Process>) {
             .unwrap_or_else(|| Arc::clone(server));
         let mut packet = SchemePacket::request(Opcode::Close, next_request_id(), notice.id);
         packet.server_cookie = notice.cookie;
-        let request = PendingRequest::new(
+        let request = PendingRequest::construct(
+            storage,
             client,
             Arc::clone(server),
             None,
             Opcode::Close,
             packet,
             RequestBuffers::default(),
+            None,
         );
-        if submit_close(&request).is_err() {
-            let mut again = Vec::new();
-            again.push(notice);
-            again.extend(pending);
-            requeue_close_notices(server, again, &mut stats);
-            break;
-        }
+        request
+            .client
+            .last_submit_id
+            .store(request.id, Ordering::Relaxed);
+        server.scheme_queue.lock().push_back(request);
         submitted = submitted.saturating_add(1);
     }
+    drop(state);
+    if submitted != 0 {
+        server.scheme_waiters.wake_all();
+        crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
+    }
     if !tracing || own.saturating_add(foreign) == 0 {
-        return;
+        return Ok(());
     }
     let after = close_notice_counts(server);
     if trace_s918 {
-        crate::kprintln!(
+        crate::log::marker_line(format_args!(
             "s918: recv pid={} own={} foreign={} submitted={} queued={} dead_clients={}",
-            server.id,
-            own,
-            foreign,
-            submitted,
-            after.refs,
-            after.own_dead
-        );
+            server.id, own, foreign, submitted, after.refs, after.own_dead
+        ));
     }
     if trace_s933 {
-        crate::kprintln!(
+        crate::log::marker_line(format_args!(
             "s933: recv pid={} own={} foreign={} submitted={} queued={} retained_bytes={} \
              scans={} shifts={} locks={} dead_clients={}",
             server.id,
@@ -2327,8 +2459,9 @@ pub(crate) fn drain_close_notices(server: &Arc<Process>) {
             stats.shifts,
             stats.locks,
             after.own_dead
-        );
+        ));
     }
+    Ok(())
 }
 
 fn close_requests(
@@ -2337,7 +2470,7 @@ fn close_requests(
     id: u64,
     cookie: u64,
     count: u32,
-) -> usize {
+) -> u32 {
     if count == 0 || !registry::owner_running(server) {
         return 0;
     }
@@ -2345,20 +2478,22 @@ fn close_requests(
     while remaining > 0 {
         let mut packet = SchemePacket::request(Opcode::Close, next_request_id(), id);
         packet.server_cookie = cookie;
-        let request = PendingRequest::new(
+        let Ok(request) = PendingRequest::new(
             Arc::clone(&client),
             Arc::clone(server),
             None,
             Opcode::Close,
             packet,
             RequestBuffers::default(),
-        );
+        ) else {
+            break;
+        };
         if submit_close(&request).is_err() {
             break;
         }
         remaining = remaining.saturating_sub(1);
     }
-    count.saturating_sub(remaining) as usize
+    count.saturating_sub(remaining)
 }
 
 fn status_errno(status: i32) -> Errno {

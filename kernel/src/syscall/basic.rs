@@ -5,7 +5,6 @@
 
 use alloc::format;
 use alloc::string::String;
-use alloc::sync::Arc;
 
 use raven_abi::errno::Errno;
 use raven_abi::syscall::Syscall;
@@ -262,15 +261,10 @@ fn handle_close(raw: u32) -> Result<usize, Errno> {
 
 fn handle_dup(raw: u32, mask: u32) -> Result<usize, Errno> {
     let process = process::current().ok_or(Errno::ESRCH)?;
-    let (duplicate, node) = {
-        let mut handles = process.handles.lock();
-        let duplicate = handles.dup(Handle(raw), raven_abi::types::Rights(mask))?;
-        let node = handles.lineage_node(duplicate).ok();
-        (duplicate, node)
-    };
-    if let Some(node) = node {
-        crate::process::handle::register_lineage(node);
-    }
+    let duplicate = process
+        .handles
+        .lock()
+        .dup(Handle(raw), raven_abi::types::Rights(mask))?;
     Ok(duplicate.0 as usize)
 }
 
@@ -278,19 +272,18 @@ fn handle_dup(raw: u32, mask: u32) -> Result<usize, Errno> {
 ///
 /// Contract C17: no right is required to reduce a handle the caller owns; `mask == 0` means every
 /// right currently usable; bits not held are ignored. The target node is revoked under the handle
-/// table lock, then the derived-node registry propagates the same mask across processes. The
+/// table lock. Derived nodes consult their strong parent chain on every lookup. The
 /// handle stays open, and a later lookup that needs a revoked bit returns `EPERM`.
 fn handle_revoke(raw: u32, mask: u32) -> Result<usize, Errno> {
     let process = process::current().ok_or(Errno::ESRCH)?;
-    let (node, applied) = {
+    let (_, applied) = {
         let mut handles = process.handles.lock();
         handles.revoke_target(Handle(raw), raven_abi::types::Rights(mask))?
     };
-    crate::process::handle::revoke_descendants(&node, applied);
     let request = {
         let handles = process.handles.lock();
         match handles.get(Handle(raw), raven_abi::types::Rights::NONE) {
-            Ok(crate::process::handle::Object::SchemeRequest(request)) => Some(Arc::clone(request)),
+            Ok(crate::process::handle::Object::SchemeRequest(request)) => Some(request.clone()),
             _ => None,
         }
     };
@@ -304,7 +297,7 @@ fn handle_revoke(raw: u32, mask: u32) -> Result<usize, Errno> {
             .server
             .active_requests
             .lock()
-            .retain(|item| !Arc::ptr_eq(item, &request));
+            .retain(|item| !raven_kmem::Shared::ptr_eq(item, &request));
         request.release_captures();
     }
     Ok(0)

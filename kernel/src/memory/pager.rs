@@ -331,7 +331,11 @@ fn vf13_wait() {
 /// Exactly one caller owns a writeback. A caller that finds another writeback in flight joins it
 /// and reports its terminal result instead of returning success. Every owner exit path, including
 /// a transport error or cancellation, publishes that terminal result and wakes the page.
-pub fn page_out(process: &Arc<Process>, object: &Arc<MemObject>, page: u64) -> Result<(), Errno> {
+pub fn page_out(
+    process: &Arc<Process>,
+    object: &raven_kmem::Shared<MemObject>,
+    page: u64,
+) -> Result<(), Errno> {
     let scope = crate::syscall::dtrace::context::PagerScope::begin(2, object.id());
     let result = page_out_traced(process, object, page, &scope);
     if let Err(error) = &result {
@@ -342,7 +346,7 @@ pub fn page_out(process: &Arc<Process>, object: &Arc<MemObject>, page: u64) -> R
 
 fn page_out_traced(
     process: &Arc<Process>,
-    object: &Arc<MemObject>,
+    object: &raven_kmem::Shared<MemObject>,
     page: u64,
     scope: &crate::syscall::dtrace::context::PagerScope,
 ) -> Result<(), Errno> {
@@ -381,7 +385,7 @@ fn page_out_traced(
                     process,
                     server,
                     packet,
-                    Arc::clone(object),
+                    object.clone(),
                     generation,
                     object.content_size(),
                 )

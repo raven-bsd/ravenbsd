@@ -363,9 +363,8 @@ fn seeded_bug_waiter_order_is_detected() {
     t.block(0, 1).unwrap();
     t.block(0, 2).unwrap();
     // Reverse priorities by hand to break the ordering invariant.
-    let turnstile = t.objects.get_mut(&0).unwrap();
-    turnstile.waiters[0].priority = prio(3);
-    turnstile.waiters[1].priority = prio(1);
+    t.waiters[0].priority = prio(3);
+    t.waiters[1].priority = prio(1);
     assert_eq!(
         t.check_invariants(),
         Err(InvariantViolation::WaiterOrdering)

@@ -8,8 +8,8 @@
 //! root) plus the memory-object mappings that keep shared or private object frames alive.
 
 use alloc::collections::BTreeMap;
-use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use raven_kmem::{Shared as Arc, WeakShared as Weak};
 
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
@@ -430,7 +430,7 @@ struct DmaMapping {
     start: u64,
     len: u64,
     offset: u64,
-    buffer: Arc<crate::driver::DmaBuffer>,
+    buffer: alloc::sync::Arc<crate::driver::DmaBuffer>,
 }
 
 impl DmaMapping {
@@ -711,7 +711,13 @@ impl UserAddressSpace {
 
     /// Wrap a fresh page-table root with an empty VMA tree.
     pub fn new(aspace: AddressSpace) -> Self {
+        Self::try_new(aspace).expect("initial capture window")
+    }
+
+    /// A recoverable replacement must be able to abandon even the first VMA.
+    pub(crate) fn try_new(aspace: AddressSpace) -> Result<Self, Errno> {
         let mut vmas = Vmas::new(USER_MIN..USER_END);
+        vmas.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         // The window is a compile-time constant inside `USER_MIN..USER_END` and the tree is
         // empty, so the insert cannot fail; keeping the VMA makes `MAP` skip and `UNMAP`/
         // `PROTECT` reject the range.
@@ -721,7 +727,7 @@ impl UserAddressSpace {
             0,
             Backing::Anonymous,
         );
-        Self {
+        Ok(Self {
             aspace,
             space_id: next_space_id(),
             vmas,
@@ -732,7 +738,7 @@ impl UserAddressSpace {
             mapping_generation: 0,
             mmap_base: aslr::mmap_base(),
             stack_base: aslr::stack_base(),
-        }
+        })
     }
 
     /// Randomized anonymous-mmap hint for this process image.
@@ -906,6 +912,7 @@ impl UserAddressSpace {
     /// batch, with the whole range rolled back if any batch fails. A `PROT_NONE` reservation keeps
     /// the per-page path because its user-seeded leaf is narrowed after installation.
     pub fn map_anonymous(&mut self, vaddr: u64, len: u64, prot: u8) -> Result<(), Errno> {
+        self.vmas.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         self.vmas
             .insert(vaddr, len, prot, Backing::Anonymous)
             .map_err(vma_errno)?;
@@ -1064,6 +1071,7 @@ impl UserAddressSpace {
         // The verified witness is the mapping authority: refuse a range the strict boot parse did
         // not cover so unverified bytes never reach a user address space.
         initfs::verified_range(offset, len).ok_or(Errno::EINVAL)?;
+        self.vmas.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         self.vmas
             .insert_with_max(vaddr, len, prot, max_prot, Backing::Initfs { offset })
             .map_err(vma_errno)?;
@@ -1190,6 +1198,7 @@ impl UserAddressSpace {
             return Err(Errno::EINVAL);
         }
         self.objects.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        self.vmas.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         let pages = pages_in(len)?;
         // A managed file may be entirely resident from an earlier client.
         // Enter its clean pages read-only until an actual write fault, as
@@ -1798,7 +1807,7 @@ impl UserAddressSpace {
         offset: u64,
         writable: bool,
         non_cacheable: bool,
-        buffer: Arc<crate::driver::DmaBuffer>,
+        buffer: alloc::sync::Arc<crate::driver::DmaBuffer>,
     ) -> Result<(), Errno> {
         if len == 0 || !vaddr.is_multiple_of(PAGE_SIZE) || !offset.is_multiple_of(PAGE_SIZE) {
             return Err(Errno::EINVAL);
@@ -3431,7 +3440,7 @@ impl UserAddressSpace {
         let left = (first_mapping.start < start).then(|| DmaMapping {
             len: start.saturating_sub(first_mapping.start),
             offset: first_mapping.offset,
-            buffer: Arc::clone(&first_mapping.buffer),
+            buffer: first_mapping.buffer.clone(),
             ..*first_mapping
         });
         let right =
@@ -3444,7 +3453,7 @@ impl UserAddressSpace {
                 offset: last_mapping
                     .offset
                     .saturating_add(end.saturating_sub(last_mapping.start)),
-                buffer: Arc::clone(&last_mapping.buffer),
+                buffer: last_mapping.buffer.clone(),
             });
         self.dma
             .splice(first..last, [left, right].into_iter().flatten());

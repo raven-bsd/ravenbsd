@@ -16,7 +16,7 @@ fn exec_commit_applies_shebang_cloexec_and_signal_inheritance() {
     assert_eq!(shebang.argument.as_deref(), Some(b"-e".as_slice()));
 
     let original = alloc::vec![b"/s714-script".to_vec(), b"one".to_vec()];
-    let argv = shebang_argv(&shebang, b"/s714-script", &original);
+    let argv = shebang_argv(&shebang, b"/s714-script", &original).unwrap();
     assert_eq!(argv.first().map(Vec::as_slice), Some(b"/bin/sh".as_slice()));
     assert_eq!(argv.get(1).map(Vec::as_slice), Some(b"-e".as_slice()));
     assert_eq!(
@@ -39,6 +39,6 @@ fn exec_commit_applies_shebang_cloexec_and_signal_inheritance() {
     header[96..104].copy_from_slice(&64u64.to_le_bytes());
     assert_eq!(staged_exec_image(&header, 32 * 1024 * 1024), Ok(120));
 
-    let handles = close_handles(&[0x4000_0002, 0x4000_0002, 0x4000_0003]);
+    let handles = close_handles(&[0x4000_0002, 0x4000_0002, 0x4000_0003]).unwrap();
     assert_eq!(handles, alloc::vec![0x4000_0002u64, 0x4000_0003u64]);
 }

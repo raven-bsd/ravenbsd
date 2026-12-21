@@ -152,6 +152,14 @@ impl Vmas {
         self.range.clone()
     }
 
+    /// Reserve table storage before a fallible image construction step.
+    pub fn try_reserve(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), alloc::collections::TryReserveError> {
+        self.entries.try_reserve(additional)
+    }
+
     /// Insert a new area with the full protection set as its creation ceiling.
     ///
     /// Overlapping any existing area is [`VmaError::Overlap`].

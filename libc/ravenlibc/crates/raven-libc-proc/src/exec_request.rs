@@ -78,7 +78,7 @@ pub(crate) fn encode_script_request(
     prefix: &[u8],
 ) -> [u8; (REQUEST_WORDS_EXTENDED + 3) * 8] {
     let mut request = [0; (REQUEST_WORDS_EXTENDED + 3) * 8];
-    request[..base.len()].copy_from_slice(&base);
+    request[..REQUEST_WORDS_EXTENDED * 8].copy_from_slice(&base);
     request[10 * 8] |= EXEC_FLAG_SCRIPT as u8;
     put_word(&mut request, REQUEST_WORDS_EXTENDED, u64::from(script));
     put_word(

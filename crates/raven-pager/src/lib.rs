@@ -21,6 +21,7 @@ extern crate alloc;
 
 pub mod backing;
 pub mod file_backing_ctl;
+pub mod index;
 pub mod managed;
 pub mod residency;
 

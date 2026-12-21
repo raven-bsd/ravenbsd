@@ -319,7 +319,7 @@ impl OwnedFrames {
     fn allocate(pages: u64) -> Result<Self, Errno> {
         let count = usize::try_from(pages).map_err(|_| Errno::ENOMEM)?;
         let mut owned = Self {
-            frames: PageList::with_capacity(count),
+            frames: PageList::try_with_capacity(count).map_err(|_| Errno::ENOMEM)?,
         };
         let mut batch = [frame::PhysAddr(0); CAPTURE_BATCH_FRAMES];
         let mut remaining = count;
@@ -924,7 +924,8 @@ pub fn create(
     let heap_before = if diagnose { heap_in_use() } else { 0 };
     let frames = OwnedFrames::allocate(pages)?;
     let mut pinned = if direction.copies_back() {
-        PageList::with_capacity(usize::try_from(pages).unwrap_or(0))
+        PageList::try_with_capacity(usize::try_from(pages).map_err(|_| Errno::ENOMEM)?)
+            .map_err(|_| Errno::ENOMEM)?
     } else {
         PageList::new()
     };

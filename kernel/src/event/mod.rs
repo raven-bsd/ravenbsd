@@ -1111,9 +1111,9 @@ fn deregister(process: &Arc<crate::process::Process>, handle: raven_abi::types::
 ///
 /// This is the single kernel-side close primitive: scheme-file and request-handle close,
 /// thread-creation rollback and the process-exit sweep all use it, and the user `HANDLE_CLOSE`
-/// path does too, so every close shares the same event hook. The handle is classified once under
-/// the table lock; the IRQ and request side effects run after the close commits, so a stale handle
-/// fails with `EBADF` and leaves every registration intact.
+/// path does too, so every close shares the same event hook. Detach under the table lock;
+/// run side effects and last-reference destructors after unlocking. A stale handle fails
+/// with `EBADF` and leaves every registration intact.
 #[inline(never)]
 pub fn close_handle(
     process: &Arc<crate::process::Process>,
@@ -1131,31 +1131,8 @@ fn close_handle_inner(
     handle: raven_abi::types::Handle,
 ) -> Result<(), Errno> {
     note_close_lock();
-    let (irq, request, memory) = {
-        let mut table = process.handles.lock();
-        #[cfg(target_arch = "x86_64")]
-        let irq = match table.get(handle, raven_abi::types::Rights::NONE) {
-            Ok(crate::process::handle::Object::Irq(irq)) => Some(Arc::clone(irq)),
-            _ => None,
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let irq = Option::<Arc<crate::driver::irq::Irq>>::None;
-        let request = match table.get(handle, raven_abi::types::Rights::NONE) {
-            Ok(crate::process::handle::Object::SchemeRequest(request)) => Some(Arc::clone(request)),
-            _ => None,
-        };
-        let memory = match table.get(handle, raven_abi::types::Rights::NONE) {
-            Ok(crate::process::handle::Object::Memory(memory))
-                if memory.has_release() && !memory.is_pager(process) =>
-            {
-                Some(Arc::clone(memory))
-            }
-            _ => None,
-        };
-        table.close(handle)?;
-        (irq, request, memory)
-    };
-    if let Some(request) = request {
+    let object = process.handles.lock().take(handle)?;
+    if let Object::SchemeRequest(request) = &object {
         // A server that closes the request capability cannot send the reply. Fail the client,
         // release the capture and drop the server's active-request record instead of leaving a
         // blocked client and a mapped slot until the server exits.
@@ -1164,17 +1141,18 @@ fn close_handle_inner(
             .server
             .active_requests
             .lock()
-            .retain(|item| !Arc::ptr_eq(item, &request));
+            .retain(|item| !raven_kmem::Shared::ptr_eq(item, request));
         request.release_captures();
     }
     #[cfg(target_arch = "x86_64")]
-    if let Some(irq) = irq {
+    if let Object::Irq(irq) = &object {
         irq.cancel_waiters(handle.0);
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = irq;
     deregister(process, handle);
-    if let Some(memory) = memory {
+    if let Object::Memory(memory) = &object
+        && memory.has_release()
+        && !memory.is_pager(process)
+    {
         memory.remove_client_ref();
     }
     Ok(())

@@ -232,6 +232,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         self.cwd.get()
     }
 
+    /// Take a working-directory snapshot for exec without aborting on exhaustion.
+    pub fn try_cwd(&self) -> Result<Vec<u8>, Errno> {
+        let _guard = guard(&self.lock);
+        self.cwd.try_get()
+    }
+
     /// Replace the cwd directly (after a successful `chdir` verification).
     pub fn set_cwd(&self, path: &[u8]) {
         self.cwd.set(path);
@@ -2597,18 +2603,18 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let mut close = Vec::new();
         {
             let _guard = guard(&self.lock);
-            let entries = self.fd.borrow().open_entries();
+            let table = self.fd.borrow();
+            let count = table.open_count();
             let mut arena = self.ofd.borrow_mut();
-            pins.try_reserve_exact(entries.len())
-                .map_err(|_| Errno::ENOMEM)?;
+            pins.try_reserve_exact(count).map_err(|_| Errno::ENOMEM)?;
             inherited
                 .entries
-                .try_reserve_exact(entries.len())
+                .try_reserve_exact(count)
                 .map_err(|_| Errno::ENOMEM)?;
             close
-                .try_reserve(entries.len().saturating_mul(2))
+                .try_reserve(count.saturating_mul(2))
                 .map_err(|_| Errno::ENOMEM)?;
-            for (fd, entry) in entries {
+            for (fd, entry) in table.iter_open() {
                 let ofd = arena.get(entry.ofd).ok_or(Errno::EBADF)?;
                 let handle = ofd.handle.get();
                 if !transferable(ofd.kind) || handle == Handle::NONE {
@@ -2632,7 +2638,12 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                             ofd.status.load(core::sync::atomic::Ordering::Relaxed),
                         ),
                     );
-                    row.path = ofd.path.as_ref().map(|path| path.to_vec());
+                    row.path = ofd
+                        .path
+                        .as_ref()
+                        .map(|path| raven_libc_proc::exec_path::try_copy(path))
+                        .transpose()
+                        .map_err(|_| Errno::ENOMEM)?;
                     row.event = event;
                     row.readiness = ofd.rearm.load(core::sync::atomic::Ordering::Relaxed);
                     row.socket = ofd.socket_meta();
@@ -2654,13 +2665,23 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         let mut env = Vec::new();
         if !inherited.entries.is_empty() {
             let value = inherited.encode_env()?;
-            let mut row = ENV_NAME.to_vec();
+            env.try_reserve_exact(4).map_err(|_| Errno::ENOMEM)?;
+            let mut row = Vec::new();
+            row.try_reserve_exact(ENV_NAME.len().saturating_add(1).saturating_add(value.len()))
+                .map_err(|_| Errno::ENOMEM)?;
+            row.extend_from_slice(ENV_NAME);
             row.push(b'=');
             row.extend_from_slice(&value);
             env.push(row);
             for entry in &inherited.entries {
                 if (0..=2).contains(&entry.fd) {
-                    env.push(alloc::format!("RSH_FD{}={}", entry.fd, entry.handle).into_bytes());
+                    use core::fmt::Write;
+                    let mut line = alloc::string::String::new();
+                    // Eight prefix bytes, ten decimal digits for a u32.
+                    line.try_reserve_exact(18).map_err(|_| Errno::ENOMEM)?;
+                    write!(line, "RSH_FD{}={}", entry.fd, entry.handle)
+                        .map_err(|_| Errno::ENOMEM)?;
+                    env.push(line.into_bytes());
                 }
             }
         }

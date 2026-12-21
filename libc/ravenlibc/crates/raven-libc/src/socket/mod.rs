@@ -116,8 +116,8 @@ pub(crate) fn refresh_after_fork() {
 }
 
 /// Publish the live socket records to the platform before `execve` serializes the fd map.
-pub(crate) fn sync_exec_meta() {
-    with_net(|net| net.sync_meta());
+pub(crate) fn sync_exec_meta() -> Result<(), Errno> {
+    with_net(|net| net.sync_meta())
 }
 
 pub(crate) use raven_libc_abi::structs::Mmsghdr;

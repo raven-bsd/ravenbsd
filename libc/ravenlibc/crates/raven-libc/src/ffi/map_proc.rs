@@ -63,18 +63,25 @@ pub(crate) fn exec<B: ProcBackend>(
     fd: Option<u32>,
     close: &[u32],
 ) -> ProcErrno {
-    backend.exec(&ExecRequest {
-        exec_flags: 0,
-        fd_handle: fd.unwrap_or(u32::MAX),
-        path: path.to_vec(),
-        cwd: cwd.to_vec(),
-        argv: argv.to_vec(),
-        envp: envp.to_vec(),
-        close_list: close.to_vec(),
-        fdmap: alloc::vec::Vec::new(),
-        sigmask: [0; 128],
-        ignored: [0; 128],
-    })
+    use raven_libc_proc::exec_path::{try_copy, try_strings};
+    let prepare = || -> Result<ExecRequest, ProcErrno> {
+        Ok(ExecRequest {
+            exec_flags: 0,
+            fd_handle: fd.unwrap_or(u32::MAX),
+            path: try_copy(path)?,
+            cwd: try_copy(cwd)?,
+            argv: try_strings(argv)?,
+            envp: try_strings(envp)?,
+            close_list: try_copy(close)?,
+            fdmap: alloc::vec::Vec::new(),
+            sigmask: [0; 128],
+            ignored: [0; 128],
+        })
+    };
+    match prepare() {
+        Ok(request) => backend.exec(&request),
+        Err(error) => error,
+    }
 }
 
 /// `posix_spawn`/`posix_spawnp` through C53's driver.

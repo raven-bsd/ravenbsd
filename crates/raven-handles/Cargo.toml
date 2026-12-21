@@ -12,6 +12,7 @@ rust-version.workspace = true
 
 [dependencies]
 raven-abi = { path = "../raven-abi" }
+raven-kmem = { path = "../raven-kmem" }
 
 [lints]
 workspace = true

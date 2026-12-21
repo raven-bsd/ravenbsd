@@ -23,7 +23,11 @@ pub(super) extern "C" fn online_cpus() -> u32 {
 
 pub(super) unsafe extern "C" fn mutex_init(storage: *mut c_void) {
     // SAFETY: the module supplies exclusive, aligned storage for a new mutex.
-    unsafe { storage.cast::<Mutex<()>>().write(Mutex::new(())) };
+    unsafe {
+        let mutex = storage.cast::<Mutex<()>>();
+        mutex.write(Mutex::new(()));
+        (*mutex).init_for_module();
+    }
 }
 
 pub(super) unsafe extern "C" fn mutex_destroy(storage: *mut c_void) {
@@ -31,6 +35,7 @@ pub(super) unsafe extern "C" fn mutex_destroy(storage: *mut c_void) {
     // SAFETY: the module has quiesced the mutex's users and owns the storage.
     unsafe {
         assert!((*mutex).owner().is_none(), "destroying a held module mutex");
+        (*mutex).destroy_for_module();
         mutex.drop_in_place();
     }
 }

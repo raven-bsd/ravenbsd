@@ -9,7 +9,7 @@ arch = "aarch64"
 profile = "libc-test"
 timeout_secs = 300
 pre = ["sh tests/fixtures/exec-file/build.sh"]
-boot_cmdline = "console=ttyAMA0 test-exit=1"
+boot_cmdline = "console=ttyAMA0 test-exit=1 e06-audit"
 qemu_extra = ["-cpu", "max", "-smp", "4"]
 expect_exit = "success"
 
@@ -32,6 +32,12 @@ regex = '^exec-file: writer exclusion ok$'
 regex = '^exec-file: stack failure ok$'
 
 [[expect]]
+regex = '^exec-file: 14 preparation rollbacks ok$'
+
+[[expect]]
+regex = '^exec-file: heap allocation rollbacks ok count=[1-9][0-9]+$'
+
+[[expect]]
 regex = '^exec-file: script recursion ok$'
 
 [[expect]]
@@ -39,6 +45,15 @@ regex = '^exec-file: sibling preserved ok$'
 
 [[expect]]
 regex = '^exec-file: pressure failure ok handles=[0-9]+$'
+
+[[expect]]
+regex = 'commit pid=[0-9]+ allocations=0$'
+
+[[expect]]
+regex = '^exec-file: pressure retry ok$'
+
+[[expect]]
+regex = '^exec-file: pressure retry child ok$'
 
 [[expect]]
 regex = '^exec-file: mask, alternate stack and auxv ok$'
@@ -80,4 +95,4 @@ regex = '^exec-file: done$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|page fault|exec-file: FAIL'
+regex = '(?i)panic|EXCEPTION|page fault|exec-file: FAIL|commit pid=[0-9]+ allocations=[1-9]'

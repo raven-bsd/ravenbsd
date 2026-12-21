@@ -229,6 +229,14 @@ impl WaitQueue {
         count
     }
 
+    /// Called while an IPC request is still private to the submitting client.
+    pub(crate) fn reserve_waiter(&self) -> Result<(), Errno> {
+        self.waiters
+            .lock()
+            .try_reserve_exact(1)
+            .map_err(|_| Errno::ENOMEM)
+    }
+
     /// Enqueue the current thread for `key` when `condition` returns true.
     ///
     /// The condition runs while the queue lock is held and may read user memory through the
@@ -286,6 +294,11 @@ impl WaitQueue {
             return Ok(false);
         }
         crate::sched::smp::percpu::note_wait_phase(3);
+        if waiters.try_reserve(1).is_err() {
+            drop(waiters);
+            crate::sched::smp::percpu::note_wait_phase(0);
+            return Err(Errno::ENOMEM);
+        }
         if let Some(link) = link {
             link.publish(self, space, addr);
         }

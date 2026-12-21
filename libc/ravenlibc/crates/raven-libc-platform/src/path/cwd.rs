@@ -49,6 +49,12 @@ impl Cwd {
         self.value.borrow().clone()
     }
 
+    /// Fallible snapshot for operations that can still return to the old image.
+    pub(crate) fn try_get(&self) -> Result<Vec<u8>, raven_abi::errno::Errno> {
+        raven_libc_proc::exec_path::try_copy(&self.value.borrow())
+            .map_err(|_| raven_abi::errno::Errno::ENOMEM)
+    }
+
     /// Replace the cwd; `path` must already be absolute and normalised.
     pub fn set(&self, path: &[u8]) {
         *self.value.borrow_mut() = path.to_vec();

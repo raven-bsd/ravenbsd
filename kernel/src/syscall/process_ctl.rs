@@ -1179,13 +1179,16 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
 }
 
 /// Resolve the image/interpreter object handle the caller presented for a credential transition.
-fn mapped_object(caller: &Arc<Process>, handle: Handle) -> Result<Option<Arc<MemObject>>, Errno> {
+fn mapped_object(
+    caller: &Arc<Process>,
+    handle: Handle,
+) -> Result<Option<raven_kmem::Shared<MemObject>>, Errno> {
     if handle == Handle::NONE {
         return Ok(None);
     }
     let handles = caller.handles.lock();
     match handles.get(handle, Rights::MAP) {
-        Ok(Object::Memory(object)) => Ok(Some(Arc::clone(object))),
+        Ok(Object::Memory(object)) => Ok(Some(object.clone())),
         Ok(_) => Err(Errno::EBADF),
         Err(Errno::EACCES) => Err(Errno::EPERM),
         Err(error) => Err(error),
@@ -1200,7 +1203,7 @@ fn mapped_object(caller: &Arc<Process>, handle: Handle) -> Result<Option<Arc<Mem
 /// is taken, and only around the map, the copy and the unmap.
 fn read_exec_image(
     caller: &Arc<Process>,
-    file: &Arc<crate::ipc::SchemeFile>,
+    file: &raven_kmem::Shared<crate::ipc::SchemeFile>,
     size: u64,
 ) -> Result<Vec<u8>, Errno> {
     const PAGE: u64 = raven_abi::PAGE_SIZE as u64;
@@ -1226,7 +1229,7 @@ fn read_exec_image(
             0,
             (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u8,
             (raven_abi::types::prot::READ | raven_abi::types::prot::WRITE) as u8,
-            Arc::clone(&object),
+            object.clone(),
             true,
             None,
         )?;

@@ -480,9 +480,7 @@ pub(crate) fn dispatch_annotation(
     let request = {
         let handles = thread.process.handles.lock();
         match handles.get(handle, Rights::WRITE) {
-            Ok(crate::process::handle::Object::SchemeRequest(request)) => {
-                alloc::sync::Arc::clone(request)
-            }
+            Ok(crate::process::handle::Object::SchemeRequest(request)) => request.clone(),
             Ok(_) => return Err(Errno::EBADF),
             Err(Errno::EACCES) => return Err(Errno::EPERM),
             Err(e) => return Err(e),

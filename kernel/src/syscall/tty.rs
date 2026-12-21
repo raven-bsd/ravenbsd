@@ -44,9 +44,9 @@ pub const PROC_CTTY_HANDLE: usize = 0x1e3;
 fn file_from_handle(
     caller: &Arc<process::Process>,
     handle: Handle,
-) -> Result<Arc<SchemeFile>, Errno> {
+) -> Result<raven_kmem::Shared<SchemeFile>, Errno> {
     match caller.handles.lock().get(handle, Rights::NONE)? {
-        Object::SchemeFile(file) => Ok(Arc::clone(file)),
+        Object::SchemeFile(file) => Ok(file.clone()),
         _ => Err(Errno::ENOTTY),
     }
 }
@@ -133,7 +133,7 @@ pub fn ctty_handle() -> Result<usize, Errno> {
         }
         return Err(Errno::ENXIO);
     }
-    let file = Arc::clone(ctty.file());
+    let file = ctty.file().clone();
     drop(ctty);
     let handle = caller
         .handles

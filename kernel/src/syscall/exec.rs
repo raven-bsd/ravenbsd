@@ -8,7 +8,6 @@
 //! fault-safe user-copy layer; the kernel parses the image, builds the replacement address space
 //! and only then switches. The runtime wrapper lives in `userland/rt/src/exec.rs`.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
@@ -117,6 +116,7 @@ impl Request {
 
 /// `proc_exec(request)`.
 pub fn exec(frame: &SyscallFrame) -> Result<exec::ExecContext, Errno> {
+    let _probe = exec::PreparationProbe::arm(frame.rsi);
     let caller = crate::process::current().ok_or(Errno::ESRCH)?;
     let request = Request::parse(frame.rdi)?;
     if request.flags & !(EXEC_FLAG_CWD | EXEC_FLAG_FILE | EXEC_FLAG_SCRIPT) != 0
@@ -215,7 +215,7 @@ fn exec_file(caller: &crate::process::Process, word: u64) -> Result<exec::ExecFi
             if rights.contains(Rights::READ) && !rights.contains(Rights::WRITE) =>
         {
             Ok(exec::ExecFile {
-                description: Arc::clone(file),
+                description: file.clone(),
                 lineage: handles.lineage_node(handle)?,
             })
         }

@@ -17,6 +17,7 @@ pub mod model;
 pub mod mount;
 pub mod protocol;
 pub mod registry;
+pub(crate) mod retirement;
 pub mod router;
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -50,6 +51,7 @@ pub(crate) fn trace_k147() -> bool {
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use raven_kmem::{Shared, SharedReservation};
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
@@ -94,6 +96,8 @@ impl SchemeServer {
 
 /// One open scheme file.
 pub struct SchemeFile {
+    /// Allocated with the OFD; a final drop cannot grow the provider FIFO.
+    pub(crate) close_slot: Option<retirement::Slot>,
     /// Kernel-assigned file id (also the `file_id` of the `OPEN` packet).
     pub id: u64,
     /// Provider instance identity of the serving registration.
@@ -129,11 +133,12 @@ impl Drop for SchemeFile {
             crate::syscall::record_lock::release_ofd(self.id);
         }
         let references = self.server_refs.swap(0, Ordering::AcqRel);
-        if references == 0 {
+        let Some(slot) = self.close_slot.take() else {
             return;
-        }
+        };
         router::defer_close(
             &self.server,
+            slot,
             self.server_id(),
             self.server_cookie.load(Ordering::Acquire),
             references,
@@ -220,11 +225,11 @@ pub struct RequestBinding {
     /// The live control, so a later detach is visible to the nested call.
     pub control: Arc<crate::ipc::mount::MountControl>,
     /// Exact provider root OFD.
-    pub file: Arc<SchemeFile>,
+    pub file: Shared<SchemeFile>,
     /// Final node type reported by the broker.
     pub node_type: u32,
     /// Exact provider OFD committed by the final `BIND_OFD`, once the walk reaches the entry.
-    pub final_ofd: Option<Arc<SchemeFile>>,
+    pub final_ofd: Option<Shared<SchemeFile>>,
 }
 
 /// These fields remain authoritative after the server replaces the wire packet.
@@ -255,7 +260,7 @@ pub struct PendingRequest {
     /// Server process.
     pub server: Arc<Process>,
     /// Scheme file, when the request operates on one.
-    pub file: Option<Arc<SchemeFile>>,
+    pub file: Option<Shared<SchemeFile>>,
     /// Operation.
     pub opcode: Opcode,
     info: RequestInfo,
@@ -294,7 +299,7 @@ pub struct PendingRequest {
     pub waiters: WaitQueue,
 }
 
-// A queued request including Arc's two counters must fit the 2 KiB slab class.
+// A queued request including Shared's two counters must fit the 2 KiB slab class.
 const _: () = assert!(size_of::<PendingRequest>() + 2 * size_of::<usize>() <= 2048);
 
 impl PendingRequest {
@@ -303,11 +308,11 @@ impl PendingRequest {
     pub fn new(
         client: Arc<Process>,
         server: Arc<Process>,
-        file: Option<Arc<SchemeFile>>,
+        file: Option<Shared<SchemeFile>>,
         opcode: Opcode,
         packet: SchemePacket,
         buffers: RequestBuffers,
-    ) -> Arc<Self> {
+    ) -> Result<Shared<Self>, Errno> {
         Self::new_with_stamp(client, server, file, opcode, packet, buffers, None)
     }
 
@@ -319,12 +324,29 @@ impl PendingRequest {
     pub fn new_with_stamp(
         client: Arc<Process>,
         server: Arc<Process>,
-        file: Option<Arc<SchemeFile>>,
+        file: Option<Shared<SchemeFile>>,
         opcode: Opcode,
         packet: SchemePacket,
         buffers: RequestBuffers,
         stamp: Option<CreationStamp>,
-    ) -> Arc<Self> {
+    ) -> Result<Shared<Self>, Errno> {
+        let storage = SharedReservation::reserve().map_err(|_| Errno::ENOMEM)?;
+        Ok(Self::construct(
+            storage, client, server, file, opcode, packet, buffers, stamp,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn construct(
+        storage: SharedReservation<Self>,
+        client: Arc<Process>,
+        server: Arc<Process>,
+        file: Option<Shared<SchemeFile>>,
+        opcode: Opcode,
+        packet: SchemePacket,
+        buffers: RequestBuffers,
+        stamp: Option<CreationStamp>,
+    ) -> Shared<Self> {
         let dtrace = if crate::syscall::dtrace::capture::enabled() {
             crate::syscall::dtrace::context::stamp(
                 &client,
@@ -384,7 +406,7 @@ impl PendingRequest {
         packet.groups = stamp.groups;
         packet.mode = stamp.mode;
         packet.umask = stamp.umask;
-        Arc::new(Self {
+        storage.init(Self {
             dtrace,
             id: packet.request_id,
             client,
@@ -545,7 +567,7 @@ impl PendingRequest {
     /// Idempotent.  A cancelled request deliberately keeps its captures mapped until the server
     /// retires or skips it, because the server may still touch the buffer.  Once that happens the
     /// server-side release must free them even if a dead client thread's abandoned syscall frame
-    /// still holds this request's `Arc` (the S40 teardown case).
+    /// still holds this request's `Shared` (the S40 teardown case).
     pub fn release_captures(&self) {
         self.buffers.lock().release();
     }
@@ -608,15 +630,15 @@ pub fn next_file_id() -> u64 {
 
 /// Pop one queued server request without holding the lock across completion.
 fn pop_queued(
-    queue: &Mutex<alloc::collections::VecDeque<Arc<PendingRequest>>>,
-) -> Option<Arc<PendingRequest>> {
+    queue: &Mutex<alloc::collections::VecDeque<Shared<PendingRequest>>>,
+) -> Option<Shared<PendingRequest>> {
     queue.lock().pop_front()
 }
 
 /// Pop one tracked request without holding the lock across completion.
 fn pop_request(
-    requests: &Mutex<alloc::vec::Vec<Arc<PendingRequest>>>,
-) -> Option<Arc<PendingRequest>> {
+    requests: &Mutex<alloc::vec::Vec<Shared<PendingRequest>>>,
+) -> Option<Shared<PendingRequest>> {
     requests.lock().pop()
 }
 
@@ -774,10 +796,10 @@ pub fn file_from_handle(
     process: &Arc<Process>,
     handle: raven_abi::types::Handle,
     rights: Rights,
-) -> Result<Arc<SchemeFile>, Errno> {
+) -> Result<Shared<SchemeFile>, Errno> {
     let handles = process.handles.lock();
     match handles.get(handle, rights)? {
-        crate::process::handle::Object::SchemeFile(file) => Ok(Arc::clone(file)),
+        crate::process::handle::Object::SchemeFile(file) => Ok(file.clone()),
         _ => Err(Errno::EBADF),
     }
 }

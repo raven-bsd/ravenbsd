@@ -287,7 +287,10 @@ fn get_cwd(caller: &Arc<Process>, cap: u32, dst: u64) -> Result<usize, Errno> {
 }
 
 /// Validate a live, writable parent request served by `caller`.
-fn live_parent(caller: &Arc<Process>, raw: u32) -> Result<Arc<PendingRequest>, Errno> {
+fn live_parent(
+    caller: &Arc<Process>,
+    raw: u32,
+) -> Result<raven_kmem::Shared<PendingRequest>, Errno> {
     let handle = Handle(raw);
     let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
     let Object::SchemeRequest(parent) = object else {
@@ -411,7 +414,7 @@ fn bind_ofd(
         },
     )?;
     if node_type == 0 {
-        if !Arc::ptr_eq(&file, &control.target) {
+        if !raven_kmem::Shared::ptr_eq(&file, &control.target) {
             return Err(Errno::EPERM);
         }
         *parent.binding.lock() = Some(RequestBinding {
@@ -490,7 +493,7 @@ fn forward(
         };
         if binding.control.detached()
             || binding.final_ofd.is_some()
-            || !Arc::ptr_eq(&binding.file, &file)
+            || !raven_kmem::Shared::ptr_eq(&binding.file, &file)
         {
             return Err(Errno::EPERM);
         }

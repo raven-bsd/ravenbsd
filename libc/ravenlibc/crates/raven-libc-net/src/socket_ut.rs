@@ -67,7 +67,7 @@ fn exec_meta_survives_the_original_fd_close() {
     rec.sock = Some(Sock(42));
     net.table.borrow_mut().insert(ofd, rec).expect("insert");
     assert!(fake.resolve(4).is_err(), "the original accepted fd is gone");
-    net.sync_meta();
+    net.sync_meta().unwrap();
     assert_eq!(
         fake.socket_meta(ofd),
         Some(crate::SocketMeta {

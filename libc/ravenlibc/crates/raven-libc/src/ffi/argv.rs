@@ -90,7 +90,11 @@ pub(crate) unsafe fn collect(
     // SAFETY: the caller's array contract; `walk` enforces both bounds.
     unsafe {
         walk(argv, &mut |argument| {
-            out.push(argument.to_vec());
+            out.try_reserve(1)
+                .map_err(|_| Errno::from_generated(raven_libc_abi::errno::ENOMEM))?;
+            out.push(
+                raven_libc_proc::exec_path::try_copy(argument).map_err(Errno::from_generated)?,
+            );
             Ok(())
         })?;
     }

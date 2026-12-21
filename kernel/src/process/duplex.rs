@@ -26,6 +26,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use raven_abi::errno::Errno;
 use raven_abi::types::Rights;
 use raven_handles::LineageNode;
+use raven_kmem::Shared;
 use raven_usercopy::UserSlice;
 use spin::Mutex;
 
@@ -602,11 +603,11 @@ pub struct PeerCredentials {
 pub(crate) struct PendingHandle {
     pub(crate) object: Object,
     pub(crate) rights: Rights,
-    pub(crate) lineage: Arc<LineageNode>,
+    pub(crate) lineage: Shared<LineageNode>,
 }
 
 impl PendingHandle {
-    pub(crate) fn new(object: Object, rights: Rights, lineage: Arc<LineageNode>) -> Self {
+    pub(crate) fn new(object: Object, rights: Rights, lineage: Shared<LineageNode>) -> Self {
         if LIVE_PENDING.fetch_add(1, Ordering::AcqRel) == 0 {
             // First right in flight: wake a collector sleeping without a timeout. While rights
             // remain in flight the collector uses the donor one-second timed wait, so later
@@ -626,7 +627,7 @@ impl PendingHandle {
     ///
     /// The caller installs the object in a handle table, so the in-flight reference ends here and
     /// the live counter is decremented exactly once.
-    pub(crate) fn into_parts(self) -> (Object, Rights, Arc<LineageNode>) {
+    pub(crate) fn into_parts(self) -> (Object, Rights, Shared<LineageNode>) {
         let this = core::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is consumed here, every field is read exactly once and the original
         // `PendingHandle` is never dropped, so no field is dropped twice.

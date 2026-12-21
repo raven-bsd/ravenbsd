@@ -3,7 +3,7 @@
 
 //! Bounded copies of executable identity from the image activation path.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{ffi::c_int, ptr};
 
 use raven_abi::errno::Errno;
@@ -15,14 +15,21 @@ const NAME_MAX: usize = 19;
 // Pinned FreeBSD's default kern.ps_arg_cache_limit, less its pargs header.
 const ARGV_MAX: usize = 4096 / 16 - 12;
 
-pub(crate) struct ExecMetadata {
-    name: [u8; NAME_MAX + 1],
-    name_len: usize,
-    argv: Vec<u8>,
-}
+/// NUL-terminated name in the first NAME_MAX + 1 bytes, packed argv after it.
+/// One bounded allocation; the process lock protects the entire snapshot.
+pub(crate) struct ExecMetadata(Box<[u8]>);
 
 impl ExecMetadata {
-    pub(crate) fn new(path: &[u8], argv: &[&[u8]]) -> Self {
+    pub(crate) fn try_clone(&self) -> Result<Self, Errno> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(self.0.len())
+            .map_err(|_| Errno::ENOMEM)?;
+        bytes.extend_from_slice(&self.0);
+        Ok(Self(bytes.into_boxed_slice()))
+    }
+
+    pub(crate) fn try_new(path: &[u8], argv: &[&[u8]]) -> Result<Self, Errno> {
         let basename = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
         let name_len = basename.len().min(NAME_MAX);
         let mut name = [0; NAME_MAX + 1];
@@ -34,26 +41,29 @@ impl ExecMetadata {
         let size = argv.iter().fold(0usize, |total, arg| {
             total.saturating_add(arg.len()).saturating_add(1)
         });
-        if size <= ARGV_MAX && packed.try_reserve_exact(size).is_ok() {
+        let cached = if size <= ARGV_MAX { size } else { 0 };
+        packed
+            .try_reserve_exact(name.len().saturating_add(cached))
+            .map_err(|_| Errno::ENOMEM)?;
+        packed.extend_from_slice(&name);
+        if cached != 0 {
             for arg in argv {
                 packed.extend_from_slice(arg);
                 packed.push(0);
             }
         }
-        Self {
-            name,
-            name_len,
-            argv: packed,
-        }
+        Ok(Self(packed.into_boxed_slice()))
     }
 
     fn bytes(&self, arguments: bool) -> Result<&[u8], Errno> {
+        let (name, argv) = self.0.split_at_checked(NAME_MAX + 1).ok_or(Errno::EINVAL)?;
         if !arguments {
-            self.name.get(..=self.name_len).ok_or(Errno::EINVAL)
-        } else if self.argv.is_empty() {
+            let end = name.iter().position(|&b| b == 0).ok_or(Errno::EINVAL)?;
+            name.get(..=end).ok_or(Errno::EINVAL)
+        } else if argv.is_empty() {
             Err(Errno::ENOENT)
         } else {
-            Ok(&self.argv)
+            Ok(argv)
         }
     }
 }
