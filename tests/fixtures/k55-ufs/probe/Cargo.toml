@@ -9,6 +9,15 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
+default-run = "raven-k55-probe"
+
+[features]
+exec-vm = []
+
+[[bin]]
+name = "p4-exec-vm"
+path = "src/bin/p4-exec-vm.rs"
+required-features = ["exec-vm"]
 
 [target.'cfg(target_os = "none")'.dependencies]
 fsd-ufs = { path = "../../../../userland/servers/fsd-ufs" }
@@ -17,6 +26,7 @@ raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
 raven-proto-svc = { path = "../../../../crates/raven-proto-svc" }
 raven-rt = { path = "../../../../userland/rt", features = ["alloc"] }
 raven-scheme = { path = "../../../../crates/raven-scheme" }
+raven-spawn = { path = "../../../../crates/raven-spawn", features = ["alloc"] }
 ufs-core = { path = "../../../../crates/ufs-core" }
 
 [lints]

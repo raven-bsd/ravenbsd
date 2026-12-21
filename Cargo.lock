@@ -2196,6 +2196,7 @@ dependencies = [
  "raven-proto-svc",
  "raven-rt",
  "raven-scheme",
+ "raven-spawn",
  "ufs-core",
 ]
 

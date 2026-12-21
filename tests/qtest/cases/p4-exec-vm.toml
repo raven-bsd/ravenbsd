@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "p4-exec-vm"
+arch = "x86_64"
+profile = "fsd-ufs-rw-test"
+timeout_secs = 240
+pre = ["sh tests/fixtures/k55-ufs/build.sh exec-vm"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^exec-vm: ufs ino=[1-9][0-9]* size=[0-9]+$'
+[[expect]]
+regex = '^exec-vm: data and bss ok$'
+[[expect]]
+regex = '^exec-vm: pager resident minor=[0-9]+ major=0 ns=[0-9]+$'
+[[expect]]
+regex = '^exec-vm: eager=0 dense=0$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|exec-vm: failed|user fault'

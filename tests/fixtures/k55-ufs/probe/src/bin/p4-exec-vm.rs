@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! P4-EXEC-VM: use the real UFS provider and a fresh open for each launch.
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg_attr(target_os = "none", no_main)]
+#![forbid(unsafe_code)]
+
+#[cfg(not(target_os = "none"))]
+fn main() {}
+
+#[cfg(target_os = "none")]
+mod guest {
+    use raven_abi::errno::Errno;
+    use raven_abi::types::Handle;
+    use raven_proto_fs::{FILE_MAP_LEN, FileMapRequest, PROT_READ};
+    use raven_rt::{entry, fs, observe, pipe, println, sys};
+    use raven_scheme::Client;
+    use raven_spawn::{
+        RtSys, SpawnFd, SpawnOptions, pid_for_handle, spawn_file_image_with_fdmap_cwd,
+    };
+
+    entry!(main);
+    const PATH: &str = "file:/ufs/exec-vm";
+    const IMAGE: &[u8] = include_bytes!(env!("EXEC_VM_CHILD"));
+
+    fn main(_: raven_rt::Args) -> i32 {
+        match run() {
+            Ok(()) => 0,
+            Err(error) => {
+                println!("exec-vm: failed {}", error.description());
+                1
+            }
+        }
+    }
+
+    struct Child {
+        process: Handle,
+        gate: Handle,
+        bytes: u64,
+        rss: u64,
+    }
+
+    fn launch(label: &str, pid: u32) -> Result<Child, Errno> {
+        let (reader, gate) = pipe::pipe()?;
+        let (ready, writer) = pipe::pipe()?;
+        let fd = |fd, handle: Handle| SpawnFd {
+            fd,
+            handle: handle.0,
+            status: fd as u32,
+            kind: 4,
+            event: 0,
+        };
+        let io = observe::io(pid)?;
+        let sys0 = observe::system()?;
+        let process = spawn_file_image_with_fdmap_cwd(
+            PATH,
+            &SpawnOptions {
+                args: &[PATH],
+                env: &[],
+            },
+            b"/",
+            &[fd(0, reader), fd(1, writer)],
+            true,
+            &mut RtSys,
+        )
+        .map_err(|error| {
+            println!("exec-vm: spawn {error:?}");
+            Errno::ENOEXEC
+        })?;
+        let after = observe::io(pid)?;
+        sys::handle_close(reader)?;
+        sys::handle_close(writer)?;
+        let mut byte = [0];
+        if sys::read(ready, &mut byte)? != 1 || byte != [1] {
+            println!("exec-vm: child status {}", sys::proc_wait(process)?);
+            return Err(Errno::EIO);
+        }
+        sys::handle_close(ready)?;
+        let sys1 = observe::system()?;
+        let child = observe::process(pid_for_handle(process.0)? as u32)?;
+        let bytes = after.read_bytes - io.read_bytes;
+        println!(
+            "exec-vm: {label} read_bytes={bytes} calls={} rss={} minor={} major={} free_delta={} ns={}",
+            after.read_calls - io.read_calls,
+            child.resident_bytes,
+            child.minor_faults,
+            child.major_faults,
+            sys0.free_memory_bytes as i64 - sys1.free_memory_bytes as i64,
+            sys1.uptime_ns - sys0.uptime_ns
+        );
+        Ok(Child {
+            process,
+            gate,
+            bytes,
+            rss: child.resident_bytes,
+        })
+    }
+
+    fn release(child: &Child) -> Result<(), Errno> {
+        if sys::write(child.gate, &[2])? != 1 || sys::proc_wait(child.process)? != 0 {
+            return Err(Errno::EIO);
+        }
+        sys::handle_close(child.gate)?;
+        sys::handle_close(child.process)
+    }
+
+    fn pager_control(pid: u32) -> Result<(), Errno> {
+        let client = Client::new();
+        let file = client.open(PATH, 1)?;
+        let len = 128 * 4096;
+        let request = FileMapRequest::new(0, len as u64, false, PROT_READ);
+        let mut encoded = [0; FILE_MAP_LEN];
+        request.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+        let mut reply = [0; 8];
+        if client.call(file, &encoded, &mut reply)? != 8 {
+            return Err(Errno::EPROTO);
+        }
+        let grant = Handle(u32::from_le_bytes(reply[..4].try_into().unwrap()));
+        for label in ["first", "resident"] {
+            let addr = sys::map_object(grant, 0, len, PROT_READ as usize, false)?;
+            let before = observe::process(pid)?;
+            let start = observe::system()?.uptime_ns;
+            for page in [0, 1, 2, 3, 4, 5, 6, 7, 63, 127] {
+                let offset = 4096 * page;
+                let mut byte = [0];
+                sys::copy_from_mapping(addr + offset, &mut byte);
+                if byte[0] != IMAGE[offset] {
+                    return Err(Errno::EIO);
+                }
+            }
+            let elapsed = observe::system()?.uptime_ns - start;
+            let after = observe::process(pid)?;
+            println!(
+                "exec-vm: pager {label} minor={} major={} ns={elapsed}",
+                after.minor_faults - before.minor_faults,
+                after.major_faults - before.major_faults
+            );
+            sys::unmap(Handle::SELF_PROC, addr, len)?;
+        }
+        sys::handle_close(grant)?;
+        client.close(file)
+    }
+
+    fn run() -> Result<(), Errno> {
+        fs::mount("/ufs", "ufs:")?;
+        let client = Client::new();
+        let file = client.open_at(Handle::NONE, 3 | 4, 0o755, PATH.as_bytes())?;
+        let mut done = 0;
+        while done < IMAGE.len() {
+            let n = client.write(file, done as u64, &IMAGE[done..])?;
+            if n == 0 {
+                return Err(Errno::EIO);
+            }
+            done += n;
+        }
+        let stat = client.fstat(file)?;
+        client.close(file)?;
+        println!("exec-vm: ufs ino={} size={}", stat.ino, stat.size);
+        let pid = pid_for_handle(Handle::SELF_PROC.0)? as u32;
+        let first = launch("first", pid)?;
+        let second = launch("overlap", pid)?;
+        release(&second)?;
+        release(&first)?;
+        let third = launch("reopen", pid)?;
+        release(&third)?;
+        println!("exec-vm: data and bss ok");
+        pager_control(pid)?;
+        let launches = [first, second, third];
+        let eager = launches.iter().filter(|x| x.bytes >= 512 * 1024).count();
+        let dense = launches.iter().filter(|x| x.rss >= 512 * 1024).count();
+        println!("exec-vm: eager={eager} dense={dense}");
+        Ok(())
+    }
+}
