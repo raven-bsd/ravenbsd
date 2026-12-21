@@ -115,13 +115,18 @@ pub(crate) fn install(
     }
     let mut brk = child.program_break.lock();
     let mut slot = child.address_space.lock();
-    if slot
-        .as_ref()
-        .ok_or(Errno::ESRCH)?
-        .vmas()
-        .iter()
-        .any(|v| v.start() != process::SIGCODE_BASE)
-    {
+    let old = slot.as_ref().ok_or(Errno::ESRCH)?;
+    // PROC_CREATE installs sigcode and reserves the IPC capture window.
+    // Neither belongs to the constructor; reject any other existing VMA.
+    if old.vmas().iter().any(|vma| {
+        let sigcode = vma.start() == process::SIGCODE_BASE
+            && vma.len() == process::PAGE
+            && vma.prot() == (prot::READ | prot::EXEC) as u8;
+        let capture = vma.start() == uspace::capture_window::BASE
+            && vma.len() == uspace::capture_window::SIZE
+            && vma.prot() == 0;
+        !sigcode && !capture
+    }) {
         return Err(Errno::EBUSY);
     }
     let current_ids = caller.ids.lock();
