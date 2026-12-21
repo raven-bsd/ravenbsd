@@ -64,15 +64,19 @@ pub fn epoll_create1<B: SysBackend, L: Lock>(
     if flags & !(fcntl::O_CLOEXEC) != 0 {
         return Err(Errno::EINVAL);
     }
+    let _change = platform.begin_fd_change()?;
     let queue = platform.backend().evq_create()?;
-    let fd = platform.install(
-        queue,
-        OfdKind::Epoll,
-        fcntl::O_RDWR as u32,
-        None,
-        flags & fcntl::O_CLOEXEC != 0,
-    )?;
-    Ok(fd)
+    platform
+        .install(
+            queue,
+            OfdKind::Epoll,
+            fcntl::O_RDWR as u32,
+            None,
+            flags & fcntl::O_CLOEXEC != 0,
+        )
+        .inspect_err(|_| {
+            let _ = platform.backend().handle_close(queue);
+        })
 }
 
 /// `epoll_ctl`.

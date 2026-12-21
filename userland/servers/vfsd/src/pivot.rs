@@ -13,9 +13,13 @@ use raven_vfs_core::MountTable;
 /// replacement atomically; the original table is untouched, so a held descriptor keeps the
 /// routing identity it resolved under.
 #[allow(dead_code)] // the mount handler is target-only; the host build omits it
-pub(crate) fn pivot_root(table: &MountTable, scheme: &str) -> Result<MountTable, Errno> {
+pub(crate) fn pivot_root(
+    table: &MountTable,
+    scheme: &str,
+    policy: u32,
+) -> Result<MountTable, Errno> {
     let mut replacement = table.clone();
-    replacement.replace_root(scheme)?;
+    replacement.replace_root_with_policy(scheme, policy)?;
     Ok(replacement)
 }
 

@@ -1004,6 +1004,13 @@ pub(crate) fn ret_int(
     crate::ffi::ret::platform_int(value)
 }
 
+/// Keep a personality's native descriptor and side-table publication together.
+pub(crate) fn create_fd(
+    create: impl FnOnce() -> Result<core::ffi::c_int, raven_libc_platform::Errno>,
+) -> core::ffi::c_int {
+    ret_int(platform().begin_fd_change().and_then(|_change| create()))
+}
+
 /// An `i64` result as a C `int` with the `errno`/`-1` contract.
 pub(crate) fn ret_i64(value: Result<i64, raven_libc_platform::Errno>) -> core::ffi::c_int {
     match value {

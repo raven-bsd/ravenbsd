@@ -61,10 +61,26 @@ pub(crate) fn exec<B: ProcBackend>(
     argv: &[alloc::vec::Vec<u8>],
     envp: &[alloc::vec::Vec<u8>],
     fd: Option<u32>,
-    close: &[u32],
+    actions: (&[u32], &[u32]),
 ) -> ProcErrno {
+    use raven_abi::exec::{EXEC_FD_RELEASE, EXEC_FD_UNLOCK};
     use raven_libc_proc::exec_path::{try_copy, try_strings};
     let prepare = || -> Result<ExecRequest, ProcErrno> {
+        let (close, unlock) = actions;
+        let mut close_list = alloc::vec::Vec::new();
+        close_list
+            .try_reserve_exact(close.len().saturating_add(unlock.len()))
+            .map_err(|_| raven_libc_proc::errors::ENOMEM)?;
+        close_list.extend(
+            close
+                .iter()
+                .map(|&handle| u64::from(handle) | EXEC_FD_RELEASE),
+        );
+        close_list.extend(
+            unlock
+                .iter()
+                .map(|&handle| u64::from(handle) | EXEC_FD_UNLOCK),
+        );
         Ok(ExecRequest {
             exec_flags: 0,
             fd_handle: fd.unwrap_or(u32::MAX),
@@ -72,7 +88,7 @@ pub(crate) fn exec<B: ProcBackend>(
             cwd: try_copy(cwd)?,
             argv: try_strings(argv)?,
             envp: try_strings(envp)?,
-            close_list: try_copy(close)?,
+            close_list,
             fdmap: alloc::vec::Vec::new(),
             sigmask: [0; 128],
             ignored: [0; 128],

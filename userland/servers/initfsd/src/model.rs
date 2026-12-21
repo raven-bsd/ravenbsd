@@ -352,7 +352,7 @@ impl Model {
         if flags.writable() || flags.create() {
             return Err(Errno::EROFS);
         }
-        if !flags.readable() {
+        if !flags.readable() && !flags.executable() {
             return Err(Errno::EBADF);
         }
         if file_type == S_IFLNK {

@@ -25,6 +25,9 @@ fn fail(error: raven_libc_platform::Errno) -> c_int {
 }
 
 fn raw_pipe2() -> Result<(i32, i32), raven_libc_platform::Errno> {
+    use raven_libc_platform::SysBackend;
+    let platform = platform::global();
+    let _change = platform.begin_fd_change()?;
     let mut handles = [0u32; 2];
     // SAFETY: PIPE2 writes two u32 handle ids into the caller's 8-byte buffer.
     let result = unsafe { raven_libc_sys::arch::syscall2(PIPE2, handles.as_mut_ptr() as usize, 0) };
@@ -33,11 +36,19 @@ fn raw_pipe2() -> Result<(i32, i32), raven_libc_platform::Errno> {
             u16::try_from(-result).unwrap_or(5),
         ));
     }
-    let platform = platform::global();
-    let read = platform.install(Handle(handles[0]), OfdKind::Pipe, O_RDONLY, None, true)?;
+    let read = match platform.install(Handle(handles[0]), OfdKind::Pipe, O_RDONLY, None, true) {
+        Ok(fd) => fd,
+        Err(error) => {
+            for handle in handles {
+                let _ = platform.backend().handle_close(Handle(handle));
+            }
+            return Err(error);
+        }
+    };
     let write = match platform.install(Handle(handles[1]), OfdKind::Pipe, O_WRONLY, None, true) {
         Ok(fd) => fd,
         Err(error) => {
+            let _ = platform.backend().handle_close(Handle(handles[1]));
             let _ = platform.close(read);
             return Err(error);
         }

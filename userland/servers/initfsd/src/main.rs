@@ -207,18 +207,27 @@ mod program {
             let (child, mut reply) =
                 self.model
                     .fsnode_open_final(parent, expected, flags, requires_dir, name)?;
+            if flags.executable() {
+                let stat = self.model.stat(child)?;
+                if stat.mode & S_IFMT != S_IFREG
+                    || !ctx
+                        .credentials
+                        .can_exec((stat.mode & 0o7777) as u16, stat.uid, stat.gid)
+                {
+                    return Err(Errno::EACCES.into());
+                }
+            }
             if self.opens.len() >= MAX_OPEN_FILES {
                 return Err(Errno::EMFILE.into());
             }
             let file_id = self.opens.insert(OpenState { node: child }, flags)?;
-            let attach =
-                match raven_scheme::Client::new().open_node(file_id, u32::from(wire_flags) & 3) {
-                    Ok(handle) => handle,
-                    Err(error) => {
-                        let _ = self.opens.close(file_id);
-                        return Err(error.into());
-                    }
-                };
+            let attach = match raven_scheme::Client::new().open_node(file_id, flags.access_wire()) {
+                Ok(handle) => handle,
+                Err(error) => {
+                    let _ = self.opens.close(file_id);
+                    return Err(error.into());
+                }
+            };
             reply.flags = FSNODE_FLAG_OFD;
             let mut header = [0u8; 64];
             let length = reply.encode(&mut header).map_err(|_| Errno::EPROTO)?;
@@ -290,7 +299,7 @@ mod program {
             path: &str,
             flags: OpenFlags,
             _mode: u32,
-            _ctx: &Ctx,
+            ctx: &Ctx,
         ) -> HandlerResult<Opened> {
             let Some((file_id, expected)) = self.pending.take() else {
                 return Err(Errno::EINVAL.into());
@@ -301,13 +310,23 @@ mod program {
             if flags.writable() || flags.create() {
                 return Err(Errno::EROFS.into());
             }
-            if !flags.readable() {
+            if !flags.readable() && !flags.executable() {
                 return Err(Errno::EBADF.into());
             }
             if self.opens.len() >= MAX_OPEN_FILES {
                 return Err(Errno::EMFILE.into());
             }
             let node = self.model.lookup(path)?;
+            if flags.executable() {
+                let stat = self.model.stat(node)?;
+                if stat.mode & S_IFMT != S_IFREG
+                    || !ctx
+                        .credentials
+                        .can_exec((stat.mode & 0o7777) as u16, stat.uid, stat.gid)
+                {
+                    return Err(Errno::EACCES.into());
+                }
+            }
             if flags.directory() && self.model.stat(node)?.mode & S_IFMT != S_IFDIR {
                 return Err(Errno::ENOTDIR.into());
             }

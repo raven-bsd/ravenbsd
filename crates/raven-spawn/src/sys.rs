@@ -562,7 +562,7 @@ pub fn wait_ex(idtype: u32, id: i32, options: u32) -> Result<(i32, i32), Errno> 
 }
 
 /// Close one process handle.
-#[cfg(target_os = "none")]
+#[cfg(any(target_os = "none", target_os = "ravenbsd"))]
 pub fn close_handle(handle: u32) -> Result<(), Errno> {
     // SAFETY: HANDLE_CLOSE takes a scalar handle.
     let raw = unsafe { syscall1(Syscall::HANDLE_CLOSE as usize, handle as usize) };

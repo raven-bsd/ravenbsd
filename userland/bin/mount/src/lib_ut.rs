@@ -22,7 +22,16 @@ fn scheme_and_path_are_parsed() {
         parse_args(["ramfs:", "/mnt"].into_iter()),
         Ok(Action::Mount {
             scheme: "ramfs:",
-            path: "/mnt"
+            path: "/mnt",
+            policy: 0,
+        })
+    );
+    assert_eq!(
+        parse_args(["-o", "noexec,nosuid", "ramfs:", "/mnt"].into_iter()),
+        Ok(Action::Mount {
+            scheme: "ramfs:",
+            path: "/mnt",
+            policy: raven_abi::exec::MOUNT_NOEXEC | raven_abi::exec::MOUNT_NOSUID,
         })
     );
 }

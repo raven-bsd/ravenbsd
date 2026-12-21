@@ -40,6 +40,17 @@ impl<'a, B: SysBackend, L: Lock> FdGlue<'a, B, L> {
 }
 
 impl<B: SysBackend, L: Lock> SocketFds for FdGlue<'_, B, L> {
+    type Change<'a>
+        = raven_libc_platform::platform::FdChange<'a>
+    where
+        Self: 'a;
+
+    fn begin_change(&self) -> Result<Self::Change<'_>, Errno> {
+        self.platform
+            .begin_fd_change()
+            .map_err(|error| Errno(error.0))
+    }
+
     fn install(&self, s: Option<Sock>, cloexec: bool, nonblock: bool) -> Result<i32, Errno> {
         let status = 2u32 | if nonblock { O_NONBLOCK as u32 } else { 0 };
         match s {
@@ -72,8 +83,9 @@ impl<B: SysBackend, L: Lock> SocketFds for FdGlue<'_, B, L> {
         let handle = self.platform.ofd_handle(ofd).unwrap_or(Handle(s.0));
         if let Ok(event) =
             crate::backend_platform::event_handle(self.platform.backend(), Sock(handle.0))
+            && self.platform.set_ofd_event(ofd, event).is_err()
         {
-            let _ = self.platform.set_ofd_event(ofd, event);
+            let _ = self.platform.backend().handle_close(event);
         }
     }
     fn resolve(&self, fd: i32) -> Result<FdInfo, Errno> {

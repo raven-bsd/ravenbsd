@@ -189,6 +189,8 @@ pub enum Call<'a> {
         path: &'a [u8],
         /// Scheme name such as `ramfs:`.
         scheme: &'a [u8],
+        /// Execution policy for this mount instance; zero keeps the legacy policy.
+        policy: u32,
     },
     /// Detach the mount at the absolute mount point `path`.
     Umount {
@@ -320,6 +322,7 @@ impl Call<'_> {
         match self {
             Self::Mkdir { mode, .. } | Self::Chmod { mode, .. } => (*mode, 0),
             Self::Access { mode, .. } => (*mode, 0),
+            Self::Mount { policy, .. } => (*policy, 0),
             Self::Truncate { size } => (*size as u32, (*size >> 32) as u32),
             Self::Fallocate { offset, .. } => (*offset as u32, (*offset >> 32) as u32),
             Self::Mmap { offset, .. } => (*offset as u32, (*offset >> 32) as u32),
@@ -371,7 +374,7 @@ impl Call<'_> {
             Self::Rename { from, to } => (Some(from), Some(to)),
             Self::Link { path, target } => (Some(path), Some(target)),
             Self::Symlink { path, target } => (Some(path), Some(target)),
-            Self::Mount { path, scheme } => (Some(path), Some(scheme)),
+            Self::Mount { path, scheme, .. } => (Some(path), Some(scheme)),
             Self::Truncate { .. }
             | Self::Fallocate { .. }
             | Self::Sync
@@ -503,6 +506,7 @@ impl<'a> CallRequest<'a> {
             OP_MOUNT => Call::Mount {
                 path: first.ok_or(ProtoError::Truncated)?,
                 scheme: second.ok_or(ProtoError::Truncated)?,
+                policy: arg0,
             },
             OP_UMOUNT => Call::Umount {
                 path: first.ok_or(ProtoError::Truncated)?,

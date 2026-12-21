@@ -159,6 +159,18 @@ pub trait Kernel: Clone {
         Err(Errno::ENOSYS)
     }
 
+    /// Create a mount control with explicit execution policy.
+    fn mount_ctl_create_with_policy(
+        &self,
+        target: Handle,
+        policy: u32,
+    ) -> Result<(Handle, u64), Errno> {
+        if policy != 0 {
+            return Err(Errno::ENOSYS);
+        }
+        self.mount_ctl_create(target)
+    }
+
     /// Close a mount control if no live request is bound through it.
     fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {
         let _ = mount;
@@ -401,7 +413,15 @@ impl Kernel for RtKernel {
     }
 
     fn mount_ctl_create(&self, target: Handle) -> Result<(Handle, u64), Errno> {
-        sys::mount_ctl_create(target)
+        sys::mount_ctl_create(target, 0)
+    }
+
+    fn mount_ctl_create_with_policy(
+        &self,
+        target: Handle,
+        policy: u32,
+    ) -> Result<(Handle, u64), Errno> {
+        sys::mount_ctl_create(target, policy)
     }
 
     fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {

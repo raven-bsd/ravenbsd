@@ -319,6 +319,11 @@ impl OfdArena {
         self.slots.iter().filter(|slot| slot.is_some()).count()
     }
 
+    /// Arena bound for walking held OFDs, including those without a public fd.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
     /// Sum of all reference counts (must equal the number of fds plus in-flight readers).
     pub fn total_refs(&self) -> u32 {
         self.slots.iter().flatten().fold(0u32, |sum, ofd| {
@@ -420,6 +425,10 @@ impl<'a, B: SysBackend, L: Lock> OfdRef<'a, B, L> {
     /// The arena slot.
     pub const fn index(&self) -> u32 {
         self.index
+    }
+
+    pub(crate) fn belongs_to(&self, platform: &Platform<B, L>) -> bool {
+        core::ptr::eq(self.platform, platform)
     }
 
     /// The kernel handle.

@@ -88,6 +88,8 @@ pub const BEGIN_WRITE: u32 = 1;
 pub const BEGIN_RESIZE: u32 = 2;
 /// Flush transaction.
 pub const BEGIN_FLUSH: u32 = 3;
+/// Bracket a permission/owner change without invalidating existing file pages.
+pub const BEGIN_AUTH: u32 = 4;
 /// Abort a transaction; the sequence is unchanged.
 pub const FINISH_ABORT: u32 = 0;
 /// Commit a transaction; the sequence advances once.
@@ -397,7 +399,7 @@ impl CtlRecord {
                 if out.len() < BEGIN_LEN {
                     return Err(CtlError::TooShort);
                 }
-                if !matches!(kind, BEGIN_WRITE | BEGIN_RESIZE | BEGIN_FLUSH)
+                if !matches!(kind, BEGIN_WRITE | BEGIN_RESIZE | BEGIN_FLUSH | BEGIN_AUTH)
                     || backing == 0
                     || first > end
                 {
@@ -575,7 +577,7 @@ impl CtlRecord {
                 let first = get_u64(input, 32)?;
                 let end = get_u64(input, 40)?;
                 let in_len = get_u64(input, 56)?;
-                if !matches!(kind, BEGIN_WRITE | BEGIN_RESIZE | BEGIN_FLUSH)
+                if !matches!(kind, BEGIN_WRITE | BEGIN_RESIZE | BEGIN_FLUSH | BEGIN_AUTH)
                     || backing == 0
                     || first > end
                     || (kind != BEGIN_WRITE && in_len != 0)
@@ -692,6 +694,10 @@ pub struct BackingEntry {
     pub size: u64,
     /// Published content sequence.
     pub seq: u64,
+    /// Permission and ownership generation (independent of file contents).
+    pub auth_seq: u64,
+    /// Metadata is being changed by the provider.
+    pub auth_pending: bool,
     /// Exact lease token.
     pub lease: LeaseToken,
     /// Lease lifecycle.
@@ -858,6 +864,8 @@ impl BackingCtl {
                 key,
                 size,
                 seq,
+                auth_seq: 1,
+                auth_pending: false,
                 lease,
                 state: LeaseState::Routable,
                 in_flight: 0,
@@ -946,7 +954,7 @@ impl BackingCtl {
         if entry.poisoned || entry.seq != expected_seq {
             return Err(CtlError::Stale);
         }
-        if !matches!(kind, BEGIN_WRITE | BEGIN_RESIZE | BEGIN_FLUSH)
+        if !matches!(kind, BEGIN_WRITE | BEGIN_RESIZE | BEGIN_FLUSH | BEGIN_AUTH)
             || first > end
             || (kind != BEGIN_WRITE && in_len != 0)
             || (kind == BEGIN_WRITE && in_len != end.saturating_sub(first))
@@ -955,14 +963,20 @@ impl BackingCtl {
         }
         // A provider must not commit two storage changes against one
         // sequence and discover the conflict only at the second FINISH.
-        if entry.in_flight != 0 {
+        if entry.in_flight != 0 || entry.auth_pending {
             return Err(CtlError::Busy);
         }
-        if entry.text != 0 && kind != BEGIN_FLUSH {
+        if entry.text != 0 && matches!(kind, BEGIN_WRITE | BEGIN_RESIZE) {
             return Err(CtlError::TextBusy);
         }
         // A provider must never commit a change which cannot be published.
-        entry.seq.checked_add(1).ok_or(CtlError::Overflow)?;
+        let next = if kind == BEGIN_AUTH {
+            entry.auth_seq
+        } else {
+            entry.seq
+        }
+        .checked_add(1)
+        .ok_or(CtlError::Overflow)?;
         self.tokens
             .reserve_entry()
             .map_err(|_| CtlError::NoMemory)?;
@@ -979,7 +993,12 @@ impl BackingCtl {
                 in_len,
             },
         );
-        entry.in_flight = entry.in_flight.saturating_add(1);
+        if kind == BEGIN_AUTH {
+            entry.auth_seq = next;
+            entry.auth_pending = true;
+        } else {
+            entry.in_flight = entry.in_flight.saturating_add(1);
+        }
         Ok(token)
     }
 
@@ -996,6 +1015,10 @@ impl BackingCtl {
             .entries
             .get_mut(&transaction.backing)
             .ok_or(CtlError::Stale)?;
+        if transaction.kind == BEGIN_AUTH {
+            entry.auth_pending = false;
+            return Ok(entry.seq);
+        }
         entry.in_flight = entry.in_flight.saturating_sub(1);
         if entry.state == LeaseState::Removed {
             return Err(CtlError::Removed);
@@ -1047,7 +1070,10 @@ impl BackingCtl {
             LeaseState::Removed => Err(CtlError::Removed),
             LeaseState::Routable => Err(CtlError::Busy),
             LeaseState::Closing
-                if entry.in_flight != 0 || entry.text != 0 || entry.writers != 0 =>
+                if entry.in_flight != 0
+                    || entry.auth_pending
+                    || entry.text != 0
+                    || entry.writers != 0 =>
             {
                 Err(CtlError::Busy)
             }

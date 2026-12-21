@@ -329,7 +329,7 @@ pub fn open_node_syscall(frame: &SyscallFrame) -> Result<usize, Errno> {
 fn open_node(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
     let cookie = frame.rdi;
     let flags = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
-    if cookie == 0 || flags & !(1 | 2) != 0 {
+    if cookie == 0 || flags & !(1 | 2 | model::OPEN_EXEC) != 0 {
         return Err(Errno::EINVAL);
     }
     if !caller.schemes.lock().iter().any(|server| server.is_live()) {
@@ -355,6 +355,8 @@ fn open_node(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno
         server_refs: AtomicU32::new(0),
         has_flock: AtomicBool::new(false),
         node_type: AtomicU32::new(0),
+        exec_origin: spin::Mutex::new(None),
+        execute_only: flags == model::OPEN_EXEC,
     })
     .map_err(|_| Errno::ENOMEM)?;
     let mut handles = caller.handles.lock();
@@ -372,6 +374,9 @@ pub fn open_bytes_syscall(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let target = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let file = crate::ipc::file_from_handle(&caller, target, Rights::NONE)?;
+    if file.execute_only {
+        return Err(Errno::EBADF);
+    }
     let length = usize::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
     if length == 0 || length > 4095 {
         return Err(Errno::EINVAL);

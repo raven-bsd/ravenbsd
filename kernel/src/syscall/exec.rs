@@ -11,6 +11,7 @@
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
+use raven_abi::exec::{EXEC_FD_RELEASE, EXEC_FD_UNLOCK, EXEC_FLAG_FD_ACTIONS};
 use raven_abi::types::{Handle, Rights};
 use raven_usercopy::UserSlice;
 
@@ -119,8 +120,10 @@ pub fn exec(frame: &SyscallFrame) -> Result<exec::ExecContext, Errno> {
     let _probe = exec::PreparationProbe::arm(frame.rsi);
     let caller = crate::process::current().ok_or(Errno::ESRCH)?;
     let request = Request::parse(frame.rdi)?;
-    if request.flags & !(EXEC_FLAG_CWD | EXEC_FLAG_FILE | EXEC_FLAG_SCRIPT) != 0
+    if request.flags & !(EXEC_FLAG_CWD | EXEC_FLAG_FILE | EXEC_FLAG_SCRIPT | EXEC_FLAG_FD_ACTIONS)
+        != 0
         || request.flags & EXEC_FLAG_SCRIPT != 0 && request.flags & EXEC_FLAG_FILE == 0
+        || request.flags & EXEC_FLAG_FD_ACTIONS != 0 && request.flags & EXEC_FLAG_FILE == 0
     {
         return Err(Errno::EINVAL);
     }
@@ -164,7 +167,11 @@ pub fn exec(frame: &SyscallFrame) -> Result<exec::ExecContext, Errno> {
     let mut total = 0usize;
     let argv = string_array(request.argv, request.argc, &mut total)?;
     let envp = string_array(request.envp, request.envc, &mut total)?;
-    let close = close_list(request.close_list, request.close_count)?;
+    let close = close_list(
+        request.close_list,
+        request.close_count,
+        request.flags & EXEC_FLAG_FD_ACTIONS != 0,
+    )?;
 
     // The caller's working directory is userspace state (the platform keeps it, not the
     // kernel), so `execve` passes it with the request. It becomes the new image's
@@ -184,7 +191,12 @@ pub fn exec(frame: &SyscallFrame) -> Result<exec::ExecContext, Errno> {
         }
     }
 
-    if let Some(file) = file {
+    let census = argv.get(1).is_some_and(|arg| arg == b"fd-count-child")
+        && crate::memory::paging::cmdline()
+            .split_ascii_whitespace()
+            .any(|token| token == "e06-audit");
+    let native_before = census.then(|| caller.handles.lock().len());
+    let result = if let Some(file) = file {
         let script = if request.flags & EXEC_FLAG_SCRIPT != 0 {
             Some(copy_script(&caller, frame.rdi)?)
         } else {
@@ -204,7 +216,17 @@ pub fn exec(frame: &SyscallFrame) -> Result<exec::ExecContext, Errno> {
             &close,
             &cwd,
         )
+    };
+    if let Some(before) = native_before {
+        let after = caller.handles.lock().len();
+        let outcome = if result.is_ok() { "commit" } else { "rollback" };
+        crate::log::marker_line(format_args!(
+            "e06: fd census {outcome} pid={} before={before} after={after} retired={}",
+            caller.id,
+            before as i64 - after as i64
+        ));
     }
+    result
 }
 
 fn exec_file(caller: &crate::process::Process, word: u64) -> Result<exec::ExecFile, Errno> {
@@ -212,11 +234,17 @@ fn exec_file(caller: &crate::process::Process, word: u64) -> Result<exec::ExecFi
     let handles = caller.handles.lock();
     match handles.get_with_rights(handle, Rights::NONE) {
         Ok((Object::SchemeFile(file), rights))
-            if rights.contains(Rights::READ) && !rights.contains(Rights::WRITE) =>
+            if (rights.contains(Rights::READ) || rights.contains(Rights::EXEC))
+                && !rights.contains(Rights::WRITE) =>
         {
             Ok(exec::ExecFile {
                 description: file.clone(),
                 lineage: handles.lineage_node(handle)?,
+                required: if file.execute_only {
+                    Rights::EXEC
+                } else {
+                    Rights::READ
+                },
             })
         }
         Ok(_) | Err(Errno::EACCES) => Err(Errno::EBADF),
@@ -416,10 +444,10 @@ fn copy_cstring(pointer: u64) -> Result<Vec<u8>, Errno> {
     }
 }
 
-fn close_list(pointer: u64, count: u64) -> Result<Vec<Handle>, Errno> {
+fn close_list(pointer: u64, count: u64, actions: bool) -> Result<exec::ExecCloses, Errno> {
     let count = usize::try_from(count).map_err(|_| Errno::EINVAL)?;
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(exec::ExecCloses::default());
     }
     let bytes_len = count.checked_mul(8).ok_or(Errno::EINVAL)?;
     let mut bytes = Vec::new();
@@ -429,15 +457,42 @@ fn close_list(pointer: u64, count: u64) -> Result<Vec<Handle>, Errno> {
     bytes.resize(bytes_len, 0);
     crate::process::fault_in_user_read(pointer, bytes_len as u64);
     copy_from_user(&mut bytes, UserSlice::new(pointer, bytes_len as u64)?)?;
-    let mut handles = Vec::new();
-    handles.try_reserve(count).map_err(|_| Errno::ENOMEM)?;
-    for index in 0..count {
-        let offset = index.checked_mul(8).ok_or(Errno::EINVAL)?;
-        let word = raw_word(&bytes, offset)?;
-        let value = u32::try_from(word).map_err(|_| Errno::EINVAL)?;
-        handles.push(Handle(value));
+    let mut result = exec::ExecCloses::default();
+    result
+        .release
+        .try_reserve_exact(count)
+        .map_err(|_| Errno::ENOMEM)?;
+    if actions {
+        result.public_aliases = Some(Vec::new());
     }
-    Ok(handles)
+    for offset in (0..bytes_len).step_by(8) {
+        let word = raw_word(&bytes, offset)?;
+        if let Some(public) = result.public_aliases.as_mut() {
+            let flags = word & !u64::from(u32::MAX);
+            if flags == 0 || flags & !(EXEC_FD_RELEASE | EXEC_FD_UNLOCK) != 0 {
+                return Err(Errno::EINVAL);
+            }
+            let handle = Handle(word as u32);
+            if flags & EXEC_FD_RELEASE != 0 {
+                result.release.push(handle);
+            }
+            if flags & EXEC_FD_UNLOCK != 0 {
+                public.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+                public.push(handle);
+            }
+        } else {
+            result
+                .release
+                .push(Handle(u32::try_from(word).map_err(|_| Errno::EINVAL)?));
+        }
+    }
+    result.release.sort_unstable_by_key(|handle| handle.0);
+    result.release.dedup();
+    if let Some(public) = result.public_aliases.as_mut() {
+        public.sort_unstable_by_key(|handle| handle.0);
+        public.dedup();
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

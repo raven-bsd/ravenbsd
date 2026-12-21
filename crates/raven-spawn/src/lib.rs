@@ -931,13 +931,26 @@ pub fn read_file_handle_at_staged(file: Handle) -> Result<Vec<u8>, SpawnError> {
     read_image_staged(&Client::new(), file)
 }
 
-/// Open one executable path read-only through the `file:` scheme.
+/// Open one executable path through the `file:` scheme. Execute-only
+/// files receive a native EXEC handle without public read access.
 ///
 /// The returned native handle is the held-file authority for the kernel file-based exec path;
 /// the caller owns it and must close it if the exec request fails.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 pub fn open_exec_file(path: &str) -> Result<Handle, SpawnError> {
-    open_image_file(&Client::new(), path)
+    let client = Client::new();
+    let path = image_scheme_path(path)?;
+    match client.open_flags(&path, image_open_flags()?) {
+        Err(Errno::EACCES) => client.open_flags(&path, raven_proto_fs::OpenFlags::EXEC),
+        result => result,
+    }
+    .map_err(|error| {
+        if error == Errno::ENOENT {
+            SpawnError::FileNotFound
+        } else {
+            SpawnError::Sys(error)
+        }
+    })
 }
 
 /// Read at most `buffer.len()` bytes from the start of an open file without moving its cursor.
@@ -968,7 +981,8 @@ pub fn read_file_prefix(file: Handle, buffer: &mut [u8]) -> Result<usize, SpawnE
 /// Close an executable handle opened by [`open_exec_file`] or [`read_file_image_staged`].
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 pub fn close_exec_file(file: Handle) {
-    let _ = Client::new().close(file);
+    // The loader's temporary reference is not a public descriptor close.
+    let _ = crate::sys::close_handle(file.0);
 }
 
 /// Read one file image with bounded staging.

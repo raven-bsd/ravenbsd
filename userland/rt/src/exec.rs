@@ -115,6 +115,7 @@ fn exec_file_handle(
     close: &[Handle],
     cwd: &[u8],
 ) -> Result<(), Errno> {
+    use raven_abi::exec::{EXEC_FD_RELEASE, EXEC_FD_UNLOCK, EXEC_FLAG_FD_ACTIONS};
     if path.len() > MAX_PATH {
         return Err(Errno::ENAMETOOLONG);
     }
@@ -138,11 +139,12 @@ fn exec_file_handle(
         .iter()
         .map(|offset| base.saturating_add(*offset))
         .collect();
-    let mut closes: Vec<u64> = close.iter().map(|handle| u64::from(handle.0)).collect();
+    let mut closes: Vec<u64> = close
+        .iter()
+        .map(|handle| u64::from(handle.0) | EXEC_FD_RELEASE | EXEC_FD_UNLOCK)
+        .collect();
     let owned = u64::from(file.0);
-    if !closes.contains(&owned) {
-        closes.push(owned);
-    }
+    closes.push(owned | EXEC_FD_RELEASE);
     let request = FileExecRequest {
         image: owned,
         image_len: 0,
@@ -154,7 +156,9 @@ fn exec_file_handle(
         envc: env_ptrs.len() as u64,
         close_list: closes.as_ptr() as u64,
         close_count: closes.len() as u64,
-        flags: EXEC_FLAG_FILE | if cwd.is_empty() { 0 } else { EXEC_FLAG_CWD },
+        flags: EXEC_FLAG_FILE
+            | EXEC_FLAG_FD_ACTIONS
+            | if cwd.is_empty() { 0 } else { EXEC_FLAG_CWD },
         cwd: cwd.as_ptr() as u64,
         cwd_len: cwd.len() as u64,
     };

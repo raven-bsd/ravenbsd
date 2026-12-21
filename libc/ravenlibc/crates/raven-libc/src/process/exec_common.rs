@@ -8,6 +8,7 @@
 use core::ffi::c_int;
 
 use raven_libc_abi::errno::{EFAULT, Errno};
+use raven_libc_platform::{RealSys, fd::OfdRef};
 
 /// The current `environ` as owned argument strings.
 pub(crate) fn current_envp() -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, Errno> {
@@ -24,13 +25,12 @@ pub(crate) fn path_env() -> Option<&'static [u8]> {
 
 /// Execute `path` with the given arrays; `search` walks `PATH` first.
 ///
-/// `fd` is the already-resolved native handle of an `fexecve` image, pinned by the caller for
-/// the duration of the call; the public descriptor number is never passed here.
+/// `image` pins the selected OFD even if the public fd closes or is reused.
 pub(crate) fn run(
     path: &[u8],
     argv: alloc::vec::Vec<alloc::vec::Vec<u8>>,
     envp: alloc::vec::Vec<alloc::vec::Vec<u8>>,
-    fd: Option<u32>,
+    image: Option<&OfdRef<'_, RealSys, crate::ffi::platform::ShellLock>>,
     search: bool,
 ) -> c_int {
     let backend = crate::ffi::procbackend::backend();
@@ -50,38 +50,54 @@ pub(crate) fn run(
                 .strip_prefix(FDMAP)
                 .is_some_and(|suffix| suffix.starts_with(b"=")))
     });
-    if let Err(error) = crate::socket::sync_exec_meta() {
-        return crate::ffi::ret::int(Err(error));
-    }
-    let result = platform.with_exec_fds(|inheritance, close| {
-        envp.try_reserve(inheritance.len())
-            .map_err(|_| raven_libc_proc::errors::ENOMEM)?;
-        envp.extend(inheritance);
-        if !search {
-            let value = crate::ffi::map_proc::exec(&backend, &cwd, path, &argv, &envp, fd, close);
-            return Err(value);
-        }
-        let mut diag = |_message: &[u8]| {};
-        raven_libc_proc::exec_path::search_path(
-            path,
-            path_env(),
-            b"execvp",
-            &mut |attempt| {
-                let fallback;
-                let (candidate, final_argv) = if attempt.shell_fallback {
-                    fallback = raven_libc_proc::exec_path::script_argv(&argv, attempt.path)?;
-                    (b"/bin/sh".as_slice(), &fallback)
-                } else {
-                    (attempt.path, &argv)
-                };
+    let fd = image.map(|file| file.handle().0);
+    let result = platform.with_exec_fds(
+        image,
+        || crate::socket::sync_exec_meta().map_err(|error| raven_libc_platform::Errno(error.0)),
+        |inheritance, close, unlock| {
+            envp.try_reserve(inheritance.len())
+                .map_err(|_| raven_libc_proc::errors::ENOMEM)?;
+            envp.extend(inheritance);
+            if !search {
                 let value = crate::ffi::map_proc::exec(
-                    &backend, &cwd, candidate, final_argv, &envp, fd, close,
+                    &backend,
+                    &cwd,
+                    path,
+                    &argv,
+                    &envp,
+                    fd,
+                    (close, unlock),
                 );
-                Err(value)
-            },
-            &mut diag,
-        )
-    });
+                return Err(value);
+            }
+            let mut diag = |_message: &[u8]| {};
+            raven_libc_proc::exec_path::search_path(
+                path,
+                path_env(),
+                b"execvp",
+                &mut |attempt| {
+                    let fallback;
+                    let (candidate, final_argv) = if attempt.shell_fallback {
+                        fallback = raven_libc_proc::exec_path::script_argv(&argv, attempt.path)?;
+                        (b"/bin/sh".as_slice(), &fallback)
+                    } else {
+                        (attempt.path, &argv)
+                    };
+                    let value = crate::ffi::map_proc::exec(
+                        &backend,
+                        &cwd,
+                        candidate,
+                        final_argv,
+                        &envp,
+                        fd,
+                        (close, unlock),
+                    );
+                    Err(value)
+                },
+                &mut diag,
+            )
+        },
+    );
     match result {
         Ok(Ok(())) => 0,
         Ok(Err(value)) => crate::ffi::ret::int(Err(crate::ffi::map_proc::error(value))),

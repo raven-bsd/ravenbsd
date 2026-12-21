@@ -228,13 +228,14 @@ mod program {
 
     impl Shared {
         fn new(table: MountTable, barrier: Option<crate::pinned::Barrier>) -> Self {
+            let table = Arc::new(SpinLock::new(table));
             Self {
-                table: Arc::new(SpinLock::new(table)),
+                pinned_roots: crate::pinned::RootCache::new(Arc::clone(&table)),
+                table,
                 opens: Mutex::new(OpenTable::new()),
                 snapshots: Mutex::new(SnapshotBudget::new()),
                 generation: AtomicU32::new(1),
                 lanes: Mutex::new(LaneSet::new()),
-                pinned_roots: crate::pinned::RootCache::new(),
                 barrier: barrier.map(Arc::new),
                 held_proxy: AtomicU64::new(0),
                 refs_seq: AtomicU32::new(0),
@@ -679,8 +680,6 @@ mod program {
         fn bump_mounts(&mut self) {
             self.reset_sync_roots();
             self.shared.bump_mounts();
-            let view = self.shared.table.lock().clone();
-            self.pinned_roots.retain(&view);
         }
 
         fn mount_of(&self, path: &[u8]) -> Result<(MountId, Vec<u8>), Errno> {
@@ -1333,6 +1332,15 @@ mod program {
     }
 
     fn check_stat_access(creds: &Credentials, stat: Stat, flags: OpenFlags) -> Result<(), Errno> {
+        if flags.executable() {
+            return if stat.mode & S_IFMT == S_IFREG
+                && creds.can_exec((stat.mode & 0o7777) as u16, stat.uid, stat.gid)
+            {
+                Ok(())
+            } else {
+                Err(Errno::EACCES)
+            };
+        }
         let mut want = 0;
         if flags.readable() {
             want |= ACCESS_READ;
@@ -2473,7 +2481,11 @@ mod program {
                     self.dump_refs();
                     Err(Errno::EINVAL.into())
                 }
-                Call::Mount { path, scheme } => {
+                Call::Mount {
+                    path,
+                    scheme,
+                    policy,
+                } => {
                     if !creds.is_root() {
                         return Err(Errno::EPERM.into());
                     }
@@ -2484,18 +2496,20 @@ mod program {
                         return Err(Errno::EDEADLK.into());
                     }
                     let before = self.shared.mount_generation();
-                    {
+                    let retired = {
                         let mut table = self.shared.table.lock();
                         if path == "/" {
                             // K176: a mount at `/` is the live root pivot. Open files keep their
                             // targets; the replacement table keeps /dev, /tmp and every other
                             // non-root mount.
-                            let replacement = crate::pivot::pivot_root(&table, &scheme)?;
+                            let replacement = crate::pivot::pivot_root(&table, &scheme, policy)?;
                             *table = replacement;
                         } else {
-                            table.mount(&path, &scheme)?;
+                            table.mount_with_policy(&path, &scheme, policy)?;
                         }
-                    }
+                        self.pinned_roots.detach_retired(&table.snapshot())
+                    };
+                    drop(retired);
                     self.bump_mounts();
                     if self.trace {
                         console_println!(
@@ -2515,14 +2529,19 @@ mod program {
                     let path = bytes_to_string(path)?;
                     let path = normalized(&path)?;
                     let before = self.shared.mount_generation();
-                    let result = { self.shared.table.lock().umount(&path) };
+                    let result = {
+                        let mut table = self.shared.table.lock();
+                        table
+                            .umount(&path)
+                            .map(|()| self.pinned_roots.detach_retired(&table.snapshot()))
+                    };
                     if self.trace {
                         console_println!(
                             "vfsd-trace: umount path={path} gen={before} result={}",
                             result.is_ok()
                         );
                     }
-                    result?;
+                    drop(result?);
                     self.bump_mounts();
                     if self.trace {
                         console_println!(

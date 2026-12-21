@@ -416,9 +416,15 @@ pub fn sync() -> Result<(), Errno> {
 
 /// Mount `scheme` at an absolute path.
 pub fn mount(path: &str, scheme: &str) -> Result<(), Errno> {
+    mount_with_policy(path, scheme, 0)
+}
+
+/// Mount with `raven_abi::exec` policy flags.
+pub fn mount_with_policy(path: &str, scheme: &str, policy: u32) -> Result<(), Errno> {
     root_call(Call::Mount {
         path: path.as_bytes(),
         scheme: scheme.as_bytes(),
+        policy,
     })
 }
 

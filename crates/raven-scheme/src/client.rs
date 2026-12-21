@@ -200,6 +200,15 @@ impl<K: Kernel> Client<K> {
         self.kernel.mount_ctl_create(target)
     }
 
+    /// Create an owner-only mount control with explicit execution policy.
+    pub fn mount_ctl_create_with_policy(
+        &self,
+        target: Handle,
+        policy: u32,
+    ) -> Result<(Handle, u64), Errno> {
+        self.kernel.mount_ctl_create_with_policy(target, policy)
+    }
+
     /// Close a mount control if no live request is bound through it.
     pub fn mount_ctl_close(&self, mount: Handle) -> Result<(), Errno> {
         self.kernel.mount_ctl_close(mount)

@@ -3,14 +3,12 @@
 //! `kqueue(2)`.
 use core::ffi::c_int;
 
-use crate::personality_common::{RealEvqBsd, RealFdTableBsd, ret_int};
+use crate::personality_common::{RealEvqBsd, RealFdTableBsd, create_fd};
 
 /// Create a kqueue.
 #[unsafe(no_mangle)]
 pub extern "C" fn kqueue() -> c_int {
-    ret_int(raven_libc_personality_bsd::kqueue::kqueue(
-        &mut RealEvqBsd,
-        &mut RealFdTableBsd,
-        false,
-    ))
+    create_fd(|| {
+        raven_libc_personality_bsd::kqueue::kqueue(&mut RealEvqBsd, &mut RealFdTableBsd, false)
+    })
 }

@@ -8,8 +8,8 @@ name = "exec-file-aarch64"
 arch = "aarch64"
 profile = "libc-test"
 timeout_secs = 300
-pre = ["sh tests/fixtures/exec-file/build.sh"]
-boot_cmdline = "console=ttyAMA0 test-exit=1 e06-audit"
+pre = ["env E06_AUTH_TEST=1 sh tests/fixtures/exec-file/build.sh"]
+boot_cmdline = "console=ttyAMA0 test-exit=1 e06-audit e06-transition"
 qemu_extra = ["-cpu", "max", "-smp", "4"]
 expect_exit = "success"
 
@@ -18,6 +18,18 @@ regex = '\bsmp(?:: | +)4 cpus online$'
 
 [[expect]]
 regex = '^exec-file: start$'
+
+[[expect]]
+regex = '^e06: fd census rollback pid=\d+ before=\d+ after=\d+ retired=0$'
+
+[[expect]]
+regex = '^exec-file: provider pins rollback=2$'
+
+[[expect]]
+regex = '^e06: fd census commit pid=\d+ before=\d+ after=\d+ retired=1$'
+
+[[expect]]
+regex = '^exec-file: provider pins commit=1 final=0$'
 
 [[expect]]
 regex = '^exec-file: bad image ok$'
@@ -81,6 +93,15 @@ regex = '^exec-file: renamed fd ok offset=32$'
 
 [[expect]]
 regex = '^exec-file: renamed-fd child ok$'
+
+[[expect]]
+regex = '^exec-file: record locks child ok$'
+
+[[expect]]
+regex = '^exec-file: final authority rejects chmod and rights reduction$'
+
+[[expect]]
+regex = '^exec-file: execute-only and mount policy child ok$'
 
 [[expect]]
 regex = '^exec-file: large-pie ok=1 size=9437184 token=pie$'

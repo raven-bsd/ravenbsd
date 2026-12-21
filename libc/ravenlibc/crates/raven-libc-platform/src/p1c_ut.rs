@@ -114,19 +114,24 @@ fn same_pid_exec_keeps_the_handle_shared_by_mixed_cloexec_fds() {
     platform.set_cloexec(separate, true).expect("cloexec");
     let handle = platform.get(surviving).expect("surviving OFD").handle();
     let close_handle = platform.get(separate).expect("separate OFD").handle();
-    let result = platform.with_exec_fds(|env, close| {
-        assert_eq!(close, &[close_handle.0]);
-        let value = env[0]
-            .strip_prefix(ENV_NAME)
-            .unwrap()
-            .strip_prefix(b"=")
-            .unwrap();
-        let map = FdMap::decode_env(value).expect("decode");
-        assert_eq!(map.entries.len(), 1);
-        assert_eq!(map.entries[0].fd, surviving);
-        assert_eq!(map.entries[0].handle, handle.0);
-        Err::<(), _>(Errno::ENOEXEC)
-    });
+    let result = platform.with_exec_fds(
+        None,
+        || Ok(()),
+        |env, close, unlock| {
+            assert_eq!(close, &[close_handle.0]);
+            assert!(unlock.contains(&handle.0) && unlock.contains(&close_handle.0));
+            let value = env[0]
+                .strip_prefix(ENV_NAME)
+                .unwrap()
+                .strip_prefix(b"=")
+                .unwrap();
+            let map = FdMap::decode_env(value).expect("decode");
+            assert_eq!(map.entries.len(), 1);
+            assert_eq!(map.entries[0].fd, surviving);
+            assert_eq!(map.entries[0].handle, handle.0);
+            Err::<(), _>(Errno::ENOEXEC)
+        },
+    );
     assert_eq!(result, Ok(Err(Errno::ENOEXEC)));
     assert_eq!(platform.cloexec(marked), Ok(true));
     assert_eq!(platform.cloexec(separate), Ok(true));
@@ -146,6 +151,123 @@ fn fstat_ofd_survives_close_and_reuse_of_public_fd() {
     assert_eq!(replacement, fd);
     assert_eq!(platform.fstat_ofd(&pinned).expect("pinned stat").st_size, 1);
     assert_eq!(platform.fstat(fd).expect("replacement stat").st_size, 4);
+}
+
+#[test]
+fn exec_retires_a_pinned_image_without_closing_the_reused_fd() {
+    use crate::fd::inherit::{ENV_NAME, FdMap};
+
+    let platform = platform();
+    platform.backend().file(b"/replacement", b"four");
+    let fd = platform.open(b"/a", 0, 0).unwrap();
+    let image = platform.get(fd).unwrap();
+    let old = image.handle();
+    let event = platform.backend().dup(old, 0).unwrap();
+    platform.set_ofd_event(image.index(), event).unwrap();
+    platform.close(fd).unwrap();
+    assert_eq!(platform.open(b"/replacement", 0, 0), Ok(fd));
+    let replacement = platform.get(fd).unwrap().handle();
+    let baseline = platform.backend().open_handles();
+
+    let active = platform.begin_fd_change().unwrap();
+    assert_eq!(
+        platform.with_exec_fds(Some(&image), || Ok(()), |_, _, _| unreachable!()),
+        Err::<(), _>(Errno::EBUSY)
+    );
+    drop(active);
+    for _ in 0..2 {
+        assert_eq!(
+            platform.with_exec_fds(
+                Some(&image),
+                || Ok(()),
+                |env, close, unlock| {
+                    assert!(unlock.is_empty());
+                    let map = FdMap::decode_env(&env[0][ENV_NAME.len() + 1..]).unwrap();
+                    assert_eq!(map.entries.len(), 1);
+                    assert_eq!(
+                        (map.entries[0].fd, map.entries[0].handle),
+                        (fd, replacement.0)
+                    );
+                    assert_eq!(close.len(), 2);
+                    assert!(close.contains(&old.0) && close.contains(&event.0));
+                    assert_eq!(platform.close(fd), Err(Errno::EBUSY));
+                    assert_eq!(platform.dup(fd, 0, false), Err(Errno::EBUSY));
+                    assert_eq!(platform.open(b"/a", 0, 0), Err(Errno::EBUSY));
+                    assert_eq!(platform.set_cloexec(fd, true), Err(Errno::EBUSY));
+                    assert_eq!(
+                        platform.fcntl(fd, fcntl::F_SETFL, i64::from(fcntl::O_NONBLOCK)),
+                        Err(Errno::EBUSY)
+                    );
+                    Err::<(), _>(Errno::ENOEXEC)
+                }
+            ),
+            Ok(Err(Errno::ENOEXEC))
+        );
+        assert_eq!(platform.backend().open_handles(), baseline);
+    }
+    drop(image);
+    assert_eq!(platform.backend().open_handles(), baseline - 2);
+    assert_eq!(platform.fstat(fd).unwrap().st_size, 4);
+}
+
+#[test]
+fn exec_keeps_nonblocking_stdio_and_drops_all_cloexec_aliases_once() {
+    use crate::fd::inherit::{ENV_NAME, FdMap};
+
+    let platform = platform();
+    let stdio = platform.open(b"/a", fcntl::O_NONBLOCK as u32, 0).unwrap();
+    assert_eq!(stdio, 0);
+    let alias = platform.dup(stdio, 3, false).unwrap();
+    let temporary = platform.open(b"/a", 0, 0).unwrap();
+    let duplicate = platform.dup(temporary, 3, true).unwrap();
+    platform.set_cloexec(temporary, true).unwrap();
+    let dropped = platform.get(temporary).unwrap().handle().0;
+    let held = platform.get(stdio).unwrap();
+    let event = platform.backend().dup(held.handle(), 0).unwrap();
+    platform.set_ofd_event(held.index(), event).unwrap();
+
+    let decode = |row: &[u8]| FdMap::decode_env(&row[ENV_NAME.len() + 1..]).unwrap();
+    platform
+        .with_exec_fds(
+            None,
+            || Ok(()),
+            |env, close, unlock| {
+                let map = decode(&env[0]);
+                assert_eq!(close, [dropped]);
+                assert_eq!(unlock, [dropped]);
+                assert_eq!(map.entries.len(), 2);
+                for (row, fd) in map.entries.iter().zip([stdio, alias]) {
+                    assert_eq!(row.fd, fd);
+                    assert_eq!(row.handle, held.handle().0);
+                    assert_eq!(row.event, event.0);
+                    assert_eq!(
+                        row.status & fcntl::O_NONBLOCK as u32,
+                        fcntl::O_NONBLOCK as u32
+                    );
+                }
+            },
+        )
+        .unwrap();
+
+    platform.set_cloexec(stdio, true).unwrap();
+    platform.set_cloexec(alias, true).unwrap();
+    assert_eq!(platform.cloexec(duplicate), Ok(true));
+    platform
+        .with_exec_fds(
+            None,
+            || Ok(()),
+            |env, close, unlock| {
+                assert!(decode(&env[0]).entries.is_empty());
+                assert_eq!(close.len(), 3);
+                assert_eq!(unlock.len(), 2);
+                assert!(
+                    close.contains(&event.0)
+                        && close.contains(&held.handle().0)
+                        && close.contains(&dropped)
+                );
+            },
+        )
+        .unwrap();
 }
 
 #[test]

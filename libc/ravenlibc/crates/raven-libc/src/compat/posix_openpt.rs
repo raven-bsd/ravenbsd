@@ -70,6 +70,11 @@ pub unsafe extern "C" fn posix_openpt(flags: c_int) -> c_int {
             return -1;
         }
     };
+    let platform = crate::ffi::platform::global();
+    let _change = match platform.begin_fd_change() {
+        Ok(change) => change,
+        Err(error) => return crate::ffi::ret::int(Err(raven_libc_abi::errno::Errno(error.0))),
+    };
     let handle = match open_scheme_path(&RealSys, b"pty:ptmx", spec.wire) {
         Ok(handle) => handle,
         Err(error) => {
@@ -78,7 +83,6 @@ pub unsafe extern "C" fn posix_openpt(flags: c_int) -> c_int {
             return -1;
         }
     };
-    let platform = crate::ffi::platform::global();
     let fd = match platform.install(handle, OfdKind::Tty, spec.status, None, spec.cloexec) {
         Ok(fd) => fd,
         Err(error) => {

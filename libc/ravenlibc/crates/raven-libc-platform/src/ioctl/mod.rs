@@ -30,6 +30,7 @@ pub fn ioctl<B: SysBackend, L: Lock>(
 ) -> Result<i32, Errno> {
     match xlat::ioctl_action(request) {
         IoctlAction::FionBio => {
+            let _change = platform.begin_fd_change()?;
             let reference = platform.get(fd)?;
             let status = reference.status();
             let bit = fcntl::O_NONBLOCK as u32;

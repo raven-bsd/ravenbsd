@@ -14,6 +14,8 @@
 use alloc::vec::Vec;
 
 #[cfg(target_os = "none")]
+use raven_abi::exec::{EXEC_FD_RELEASE, EXEC_FLAG_FD_ACTIONS};
+#[cfg(target_os = "none")]
 use raven_abi::types::Handle;
 
 #[cfg(target_os = "none")]
@@ -92,8 +94,8 @@ fn exec_held(request: &ExecRequest) -> Result<usize, Errno> {
         .as_ref()
         .map_or(Handle(request.fd_handle), |file| file.0);
     let mut close = close_handles(&request.close_list)?;
-    if owned.is_some() && !close.contains(&u64::from(file.0)) {
-        close.push(u64::from(file.0));
+    if owned.is_some() {
+        close.push(u64::from(file.0) | EXEC_FD_RELEASE);
     }
     let result = submit_file(request, file, &request.argv, &close, None);
     if result != Err(ENOEXEC) || request.path.is_empty() || request.path.len() > MAX_PATH {
@@ -109,9 +111,7 @@ fn exec_held(request: &ExecRequest) -> Result<usize, Errno> {
     let interpreter = OpenExecFile(raven_spawn::open_exec_file(path).map_err(spawn_errno)?);
     // The kernel accepts only ELF on the main handle, so there is no recursive script retry.
     let argv = shebang_argv(&shebang, &request.path, &request.argv)?;
-    if !close.contains(&u64::from(interpreter.0.0)) {
-        close.push(u64::from(interpreter.0.0));
-    }
+    close.push(u64::from(interpreter.0.0) | EXEC_FD_RELEASE);
     submit_file(request, interpreter.0, &argv, &close, Some((file, prefix)))
 }
 
@@ -138,7 +138,7 @@ fn submit_file(
     for pointer in argv_offsets.iter_mut().chain(&mut env_offsets) {
         *pointer = base.checked_add(*pointer).ok_or(E2BIG)?;
     }
-    let kernel = encode_file_request(
+    let mut kernel = encode_file_request(
         file.0,
         [
             0,
@@ -154,6 +154,7 @@ fn submit_file(
         ],
         &request.cwd,
     );
+    kernel[80] |= EXEC_FLAG_FD_ACTIONS as u8;
     let result = if let Some((script, prefix)) = script {
         let request = encode_script_request(kernel, script.0, prefix);
         raven_libc_sys::sys::proc_exec(&request)
@@ -275,13 +276,13 @@ fn interpreter_path(name: &[u8], cwd: &[u8]) -> Result<Vec<u8>, Errno> {
 }
 
 /// The kernel's deduplicated handle word list.
-pub fn close_handles(handles: &[u32]) -> Result<Vec<u64>, Errno> {
+pub fn close_handles(handles: &[u64]) -> Result<Vec<u64>, Errno> {
     let mut out = Vec::new();
     // Reserve room for the pathname and the optional script interpreter.
     out.try_reserve_exact(handles.len().saturating_add(2))
         .map_err(|_| ENOMEM)?;
     for handle in handles {
-        let word = u64::from(*handle);
+        let word = *handle;
         if !out.contains(&word) {
             out.push(word);
         }

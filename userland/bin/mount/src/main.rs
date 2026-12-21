@@ -56,8 +56,8 @@ mod program {
         0
     }
 
-    fn mount(scheme: &str, path: &str) -> i32 {
-        match raven_rt::fs::mount(path, scheme) {
+    fn mount(scheme: &str, path: &str, policy: u32) -> i32 {
+        match raven_rt::fs::mount_with_policy(path, scheme, policy) {
             Ok(()) => 0,
             Err(error) => {
                 raven_rt::eprintln!("{TOOL}: {path}: {}", error.description());
@@ -91,7 +91,11 @@ mod program {
     fn main(args: raven_rt::Args) -> i32 {
         match parse_args(args.iter().skip(1)) {
             Ok(Action::List) => list(),
-            Ok(Action::Mount { scheme, path }) => mount(scheme, path),
+            Ok(Action::Mount {
+                scheme,
+                path,
+                policy,
+            }) => mount(scheme, path, policy),
             Ok(Action::Selftest) => selftest(),
             Err(error) => {
                 raven_rt::eprintln!("{error}");

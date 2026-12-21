@@ -69,7 +69,8 @@ mkdir -p "$out/obj"
 compile() {
     "$CC" --target="$arch-unknown-ravenbsd" --sysroot="$sysroot" \
         -std=gnu11 -O1 -g0 -Wall -Wextra -Werror=implicit-function-declaration \
-        -D__ravenbsd__=1 -D__unix__=1 -DE06_TRACE="${E06_TRACE:-0}" $fp_flags \
+        -D__ravenbsd__=1 -D__unix__=1 -DE06_TRACE="${E06_TRACE:-0}" \
+        -DE06_AUTH_TEST="${E06_AUTH_TEST:-0}" $fp_flags \
         -I "$root/libc/ravenlibc/tests/c" -c "$1" -o "$2"
 }
 

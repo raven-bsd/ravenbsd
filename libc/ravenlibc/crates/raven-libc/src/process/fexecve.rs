@@ -63,11 +63,5 @@ pub unsafe extern "C" fn fexecve(
     if let Some(error) = image_check(reference.kind(), reference.status(), mode) {
         return crate::ffi::ret::int(Err(error));
     }
-    crate::process::exec_common::run(
-        &[],
-        arguments,
-        environment,
-        Some(reference.handle().0),
-        false,
-    )
+    crate::process::exec_common::run(&[], arguments, environment, Some(&reference), false)
 }

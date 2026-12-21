@@ -57,10 +57,14 @@ fn each_refusal_unwinds_before_submission_and_retry_succeeds() {
         let _cwd = platform.try_cwd()?;
         let copy = try_strings(&args).map_err(|_| Errno::ENOMEM)?;
         let _script = script_argv(&copy, b"/a").map_err(|_| Errno::ENOMEM)?;
-        platform.with_exec_fds(|env, close| {
-            submissions.set(submissions.get() + 1);
-            !env.is_empty() && close == [other_handle]
-        })
+        platform.with_exec_fds(
+            None,
+            || Ok(()),
+            |env, close, unlock| {
+                submissions.set(submissions.get() + 1);
+                !env.is_empty() && close == [other_handle] && unlock.len() == 2
+            },
+        )
     };
     for ordinal in 1..=64 {
         ORDINAL.with(|n| n.set(ordinal));

@@ -53,6 +53,23 @@ mod transition;
 pub use transition::ExecContext;
 pub(crate) use transition::{ExitDecision, Transition};
 
+/// Serializes final authorization with provider, mount, rights and metadata
+/// changes. No provider I/O or sibling wait may run while this is held.
+pub(crate) static EXEC_AUTHORITY: spin::Mutex<()> = spin::Mutex::new(());
+/// Native references to discard and, for the explicit action ABI, public
+/// descriptor closes. The legacy list treats every actual close as public.
+#[derive(Default)]
+pub(crate) struct ExecCloses {
+    pub(crate) release: Vec<Handle>,
+    pub(crate) public_aliases: Option<Vec<Handle>>,
+}
+
+impl ExecCloses {
+    fn public(&self) -> &[Handle] {
+        self.public_aliases.as_deref().unwrap_or(&self.release)
+    }
+}
+
 fn string_views(strings: &[Vec<u8>]) -> Result<Vec<&[u8]>, Errno> {
     let mut views = Vec::new();
     views
@@ -135,7 +152,8 @@ fn begin_commit(
     expected_ids: &super::ProcessIds,
     files: [Option<&FileAuthority>; 2],
     has_aliases: bool,
-    close: &[Handle],
+    close: &ExecCloses,
+    has_lock_plan: bool,
     argv0: Option<&[u8]>,
 ) -> Result<Vec<Arc<Thread>>, Errno> {
     let state = process.state.lock();
@@ -147,9 +165,12 @@ fn begin_commit(
     }
     if files[0].is_some() {
         let handles = process.handles.lock();
-        for &handle in close {
+        for &handle in close.release.iter().chain(close.public()) {
             handles.get(handle, Rights::NONE)?;
         }
+    }
+    if !has_lock_plan && crate::syscall::record_lock::has_locks_for(process.id) {
+        return Err(Errno::EAGAIN);
     }
     let threads = process.threads_live.lock();
     failpoint(argv0, b'M')?;
@@ -163,15 +184,6 @@ fn begin_commit(
             .filter_map(Weak::upgrade)
             .filter(|thread| !thread.idle && !Arc::ptr_eq(current, thread)),
     );
-    for file in files.into_iter().flatten() {
-        if !file.lineage.effective().contains(Rights::READ) {
-            return Err(Errno::EBADF);
-        }
-        file.grant
-            .backing
-            .validate_read(file.seq)
-            .map_err(|_| Errno::ESTALE)?;
-    }
     let ids = process.ids.lock();
     if *ids != *expected_ids {
         return Err(Errno::EAGAIN);
@@ -188,6 +200,10 @@ fn begin_commit(
         // reaching the end of the sequence without refusing anything.
         usize::MAX => return Err(Errno::EPROTO),
         _ => return Err(Errno::EAGAIN),
+    }
+    let _authority = EXEC_AUTHORITY.lock();
+    for file in files.into_iter().flatten() {
+        file.validate_authority()?;
     }
     // THREAD_CREATE holds the state guard, and SETCRED_EX the ids guard, when
     // checking the gate. Publish it while both guards exclude admission.
@@ -211,7 +227,7 @@ fn begin_commit(
 // would change that cross-module API, which is outside K418's Owns; the ticket permits this
 // narrowly scoped exception. No other lint is suppressed.
 #[allow(clippy::too_many_arguments)]
-pub fn replace_image_from_user(
+pub(crate) fn replace_image_from_user(
     caller: &Arc<Process>,
     header: &[u8],
     image_base: u64,
@@ -219,7 +235,7 @@ pub fn replace_image_from_user(
     path: &[u8],
     argv: &[Vec<u8>],
     envp: &[Vec<u8>],
-    close: &[Handle],
+    close: &ExecCloses,
     cwd: &[u8],
 ) -> Result<ExecContext, Errno> {
     if header.is_empty() || image_len == 0 || image_len > MAX_EXEC_IMAGE as u64 {
@@ -345,7 +361,7 @@ pub(crate) fn replace_image_from_file(
     path: &[u8],
     argv: &[Vec<u8>],
     envp: &[Vec<u8>],
-    close: &[Handle],
+    close: &ExecCloses,
     cwd: &[u8],
 ) -> Result<ExecContext, Errno> {
     if *caller.state.lock() != ProcessState::Running {
@@ -365,7 +381,7 @@ pub(crate) fn replace_image_from_file(
     let size = authority.stat.size;
 
     failpoint(argv0, b'C')?;
-    let metadata = read_file_metadata(caller, &file.description, size)?;
+    let metadata = read_file_metadata(caller, &authority.target, size)?;
     let kind = elf_type(&metadata).ok_or(Errno::ENOEXEC)?;
     let parse_range = if kind == ET_DYN {
         0..super::USER_END
@@ -406,14 +422,7 @@ pub(crate) fn replace_image_from_file(
         libc,
     };
     failpoint(argv0, b'G')?;
-    let image_end = load_file_ranges(
-        &mut new_space,
-        caller,
-        &file.description,
-        &authority,
-        &elf,
-        main_bias,
-    )?;
+    let image_end = load_file_ranges(&mut new_space, caller, &authority, &elf, main_bias)?;
     failpoint(argv0, b'H')?;
     let argv_refs = string_views(argv)?;
     let envp_refs = string_views(envp)?;
@@ -422,10 +431,6 @@ pub(crate) fn replace_image_from_file(
         .map_err(process_errno)?;
 
     failpoint(argv0, b'J')?;
-    if let (Some(script), Some(authority)) = (script.as_ref(), script_authority.as_ref()) {
-        authority.recheck(caller, &script.file.description)?;
-    }
-    authority.recheck(caller, &file.description)?;
     commit_prepared_image(
         caller,
         &thread,
@@ -447,7 +452,6 @@ pub(crate) fn replace_image_from_file(
 fn load_file_ranges(
     new_space: &mut UserAddressSpace,
     caller: &Arc<Process>,
-    file: &Shared<SchemeFile>,
     authority: &FileAuthority,
     elf: &Elf<'_>,
     main_bias: u64,
@@ -471,12 +475,18 @@ fn load_file_ranges(
                 if end > MAX_EXEC_IMAGE as u64 {
                     return Err(Errno::EFBIG);
                 }
-                let (grant, rights) =
-                    router::map_file_kernel(caller, file, offset, step.len, u32::from(step.prot))?;
+                let (grant, rights) = router::map_file_kernel(
+                    caller,
+                    &authority.target,
+                    offset,
+                    step.len,
+                    u32::from(step.prot),
+                )?;
                 let ceiling = validate_file_grant(&grant, rights, offset, step.len, step.prot)?;
                 if !Shared::ptr_eq(grant.backing.object(), authority.grant.backing.object()) {
                     return Err(Errno::ESTALE);
                 }
+                grant.retain_origin(&authority.source);
                 let object = grant.backing.object().clone();
                 new_space.map_memobj(
                     step.vaddr,
@@ -499,7 +509,7 @@ fn load_file_ranges(
                     });
                 }
                 let mut bytes = Vec::new();
-                read_file_exact(caller, file, &mut bytes, offset, len as usize)?;
+                read_file_exact(caller, &authority.target, &mut bytes, offset, len as usize)?;
                 let object = MemObject::from_bytes(&bytes)?;
                 new_space.map_memobj(
                     step.vaddr, step.len, 0, step.prot, step.prot, object, false, None,
@@ -524,6 +534,7 @@ pub(crate) struct ExecScript {
 pub(crate) struct ExecFile {
     pub(crate) description: Shared<SchemeFile>,
     pub(crate) lineage: Shared<raven_handles::LineageNode>,
+    pub(crate) required: Rights,
 }
 
 impl ExecScript {
@@ -532,6 +543,9 @@ impl ExecScript {
         caller: &Arc<Process>,
         ids: &super::ProcessIds,
     ) -> Result<FileAuthority, Errno> {
+        if self.file.description.execute_only {
+            return Err(Errno::EACCES);
+        }
         let authority = FileAuthority::acquire(caller, &self.file, ids)?;
         let mut current = Vec::new();
         if !self.prefix.starts_with(b"#!") || self.prefix.len() as u64 > authority.stat.size {
@@ -539,7 +553,7 @@ impl ExecScript {
         }
         read_file_exact(
             caller,
-            &self.file.description,
+            &authority.target,
             &mut current,
             0,
             self.prefix.len(),
@@ -555,7 +569,15 @@ struct FileAuthority {
     grant: Shared<FileMapGrant>,
     lineage: Shared<raven_handles::LineageNode>,
     stat: Stat,
-    seq: u64,
+    managed: crate::process::handle::ManagedBacking,
+    generation: u64,
+    source: Shared<SchemeFile>,
+    target: Shared<SchemeFile>,
+    origin: Option<(
+        Arc<crate::ipc::mount::MountControl>,
+        Shared<raven_handles::LineageNode>,
+    )>,
+    required: Rights,
 }
 
 impl FileAuthority {
@@ -565,7 +587,21 @@ impl FileAuthority {
         ids: &super::ProcessIds,
     ) -> Result<Self, Errno> {
         // Take the E02 write-exclusion hold before reading authorization or ELF metadata.
-        let file = &source.description;
+        let (target, origin) = {
+            let origin = source.description.exec_origin.lock();
+            if let Some(origin) = origin.as_ref() {
+                if origin.mount.exec_policy & raven_abi::exec::MOUNT_NOEXEC != 0 {
+                    return Err(Errno::EACCES);
+                }
+                (
+                    origin.file.clone(),
+                    Some((Arc::clone(&origin.mount), origin.lineage.clone())),
+                )
+            } else {
+                (source.description.clone(), None)
+            }
+        };
+        let file = &target;
         const TEXT: u8 = (prot::READ | prot::EXEC) as u8;
         let (grant, rights) =
             router::map_file_kernel(caller, file, 0, super::PAGE, u32::from(TEXT)).map_err(
@@ -580,36 +616,64 @@ impl FileAuthority {
         validate_file_grant(&grant, rights, 0, super::PAGE, TEXT)?;
         let object = grant.backing.object();
         let managed = object.managed().ok_or(Errno::ESTALE)?;
+        let generation = grant
+            .backing
+            .exec_generation(managed.clone(), object.content_size())
+            .map_err(|_| Errno::ESTALE)?;
         let stat = stat_file(caller, file)?;
         if stat.mode & S_IFMT != S_IFREG
             || !crate::syscall::process_ctl::executable(ids, stat.mode, stat.uid, stat.gid)
         {
             return Err(Errno::EACCES);
         }
-        if managed.key.ino != stat.ino || object.content_size() != stat.size {
+        if managed.key.provider.get() != target.provider
+            || !object.is_pager(&target.server)
+            || managed.key.ino != stat.ino
+            || object.content_size() != stat.size
+        {
             return Err(Errno::ESTALE);
         }
         if stat.size == 0 {
             return Err(Errno::ENOEXEC);
         }
+        grant.retain_origin(&source.description);
         Ok(Self {
             grant,
             lineage: source.lineage.clone(),
             stat,
-            seq: managed.seq,
+            managed,
+            generation,
+            source: source.description.clone(),
+            target,
+            origin,
+            required: source.required,
         })
     }
 
-    fn recheck(&self, caller: &Arc<Process>, file: &Shared<SchemeFile>) -> Result<(), Errno> {
-        // Link count and timestamps may change without replacing the authorized object.
-        let stat = stat_file(caller, file)?;
-        if (
-            self.stat.ino,
-            self.stat.size,
-            self.stat.mode,
-            self.stat.uid,
-            self.stat.gid,
-        ) != (stat.ino, stat.size, stat.mode, stat.uid, stat.gid)
+    fn validate_authority(&self) -> Result<(), Errno> {
+        if !self.lineage.effective().contains(self.required) {
+            return Err(Errno::EBADF);
+        }
+        if let Some((mount, lineage)) = &self.origin {
+            if mount.detached() {
+                return Err(Errno::ESTALE);
+            }
+            if mount.exec_policy & raven_abi::exec::MOUNT_NOEXEC != 0
+                || !lineage.effective().contains(self.required)
+            {
+                return Err(Errno::EACCES);
+            }
+            // MOUNT_NOSUID is part of the held mount policy. This route
+            // keeps the original IDs even on mounts that permit set-ID.
+        }
+        if self.source.server.exiting.load(Ordering::Acquire)
+            || self.target.server.exiting.load(Ordering::Acquire)
+            || self
+                .grant
+                .backing
+                .exec_generation(self.managed.clone(), self.stat.size)
+                .map_err(|_| Errno::ESTALE)?
+                != self.generation
         {
             return Err(Errno::ESTALE);
         }
@@ -772,7 +836,7 @@ fn commit_prepared_image(
     stack: u64,
     path: &[u8],
     argv: &[&[u8]],
-    close: &[Handle],
+    close: &ExecCloses,
     ids: &super::ProcessIds,
     files: [Option<&FileAuthority>; 2],
 ) -> Result<ExecContext, Errno> {
@@ -787,6 +851,8 @@ fn commit_prepared_image(
     let command = super::command_from_argv(argv, path)?;
     #[cfg(feature = "boot-modules")]
     let metadata = crate::module::exec_metadata::ExecMetadata::try_new(path, argv)?;
+    let locks =
+        crate::syscall::record_lock::prepare_exec(caller, close.public(), files[0].is_some())?;
 
     let control = super::cmdline_has("e06-transition")
         .then(|| transition_control(caller))
@@ -805,6 +871,7 @@ fn commit_prepared_image(
         files,
         !aliases.is_empty(),
         close,
+        locks.is_some(),
         argv.first().copied(),
     )?;
     if let Some(page) = &control
@@ -858,7 +925,10 @@ fn commit_prepared_image(
     drop(state);
     drop(old);
     drop(lifecycle);
-    for &handle in close {
+    if let Some(locks) = locks {
+        crate::syscall::record_lock::commit_exec(caller.id, &locks);
+    }
+    for &handle in &close.release {
         let _ = crate::event::close_handle(caller, handle);
     }
     close_cloexec_pipes(caller);

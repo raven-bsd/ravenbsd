@@ -275,6 +275,12 @@ impl<B: FifoBackend> RamfsHandler<B> {
         };
         let stat = self.fs.stat(ino)?;
         let is_dir = stat.mode & S_IFMT == S_IFDIR;
+        if flags.executable()
+            && (stat.mode & S_IFMT != S_IFREG
+                || !creds.can_exec((stat.mode & 0o7777) as u16, stat.uid, stat.gid))
+        {
+            return Err(Errno::EACCES);
+        }
         if flags.directory() && !is_dir {
             return Err(Errno::ENOTDIR);
         }
@@ -381,6 +387,12 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 }
                 let stat = self.fs.stat(ino)?;
                 let file_type = stat.mode & S_IFMT;
+                if flags.executable()
+                    && (file_type != S_IFREG
+                        || !creds.can_exec((stat.mode & 0o7777) as u16, stat.uid, stat.gid))
+                {
+                    return Err(Errno::EACCES);
+                }
                 if flags.nofollow() && file_type == S_IFLNK {
                     return Err(Errno::ELOOP);
                 }
@@ -467,8 +479,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 let _ = self.opens.close(file_id);
                 return Err(error);
             }
-            let access =
-                (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
+            let access = flags.access_wire();
             (self.mint)(file_id, access).inspect_err(|_| {
                 let _ = self.opens.close(file_id);
                 self.dereference(ino, flags.writable());
@@ -961,16 +972,21 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
                         if !ctx.credentials.is_root() && ctx.credentials.euid != stat.uid {
                             return Err(Errno::EPERM.into());
                         }
-                        self.fs.chmod_ino(
-                            ino,
-                            u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?,
-                            now,
+                        let mode = u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?;
+                        provider::change_exec_metadata(
+                            self.ctl,
+                            self.lease.get(&ino).copied(),
+                            || self.fs.chmod_ino(ino, mode, now),
                         )?;
                         CallResponse::Status(0)
                     }
                     Call::Chown { uid, gid, .. } | Call::Lchown { uid, gid, .. } => {
                         check_chown(&ctx.credentials, &stat, uid, gid)?;
-                        self.fs.chown_ino(ino, uid, gid, now)?;
+                        provider::change_exec_metadata(
+                            self.ctl,
+                            self.lease.get(&ino).copied(),
+                            || self.fs.chown_ino(ino, uid, gid, now),
+                        )?;
                         CallResponse::Status(0)
                     }
                     Call::Utimens { atime, mtime, .. } => {
@@ -1286,7 +1302,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
             let open = self.opens.get(file).ok_or(Errno::EBADF)?;
             (open.file.ino, open.flags)
         };
-        if !flags.readable() {
+        if !flags.readable() && !flags.executable() {
             return Err(Errno::EBADF.into());
         }
         let stat = self.fs.stat(ino)?;
@@ -1402,7 +1418,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
             let open = self.opens.get(file).ok_or(Errno::EBADF)?;
             (open.file.ino, open.flags)
         };
-        if !flags.readable() {
+        if !(flags.readable() || flags.executable() && !map.shared()) {
             return Err(Errno::EBADF.into());
         }
         if map.len == 0
@@ -1772,15 +1788,12 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 if !creds.is_root() && creds.euid != stat.uid {
                     return Self::status(response, Err(Errno::EPERM));
                 }
-                Self::status(
-                    response,
-                    self.fs.chmod_at(
-                        dir_ino,
-                        path,
-                        u16::try_from(mode).map_err(|_| Errno::EINVAL)?,
-                        now,
-                    ),
-                )
+                let mode = u16::try_from(mode).map_err(|_| Errno::EINVAL)?;
+                let result =
+                    provider::change_exec_metadata(self.ctl, self.lease.get(&ino).copied(), || {
+                        self.fs.chmod_ino(ino, mode, now)
+                    });
+                Self::status(response, result)
             }
             Call::Link { path, target } => {
                 let path = text(path)?;
@@ -1816,10 +1829,11 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 if let Err(error) = check_chown(creds, &stat, uid, gid) {
                     return Self::status(response, Err(error));
                 }
-                Self::status(
-                    response,
-                    self.fs.chown_at(dir_ino, path, uid, gid, follow, now),
-                )
+                let result =
+                    provider::change_exec_metadata(self.ctl, self.lease.get(&ino).copied(), || {
+                        self.fs.chown_ino(ino, uid, gid, now)
+                    });
+                Self::status(response, result)
             }
             Call::Fchown { uid, gid } => {
                 let ino = self.opens.get(file).ok_or(Errno::EBADF)?.file.ino;
@@ -1827,7 +1841,11 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 if let Err(error) = check_chown(creds, &stat, uid, gid) {
                     return Self::status(response, Err(error));
                 }
-                Self::status(response, self.fs.chown_ino(ino, uid, gid, now))
+                let result =
+                    provider::change_exec_metadata(self.ctl, self.lease.get(&ino).copied(), || {
+                        self.fs.chown_ino(ino, uid, gid, now)
+                    });
+                Self::status(response, result)
             }
             Call::Mkfifo { mode, path } => {
                 let path = text(path)?;

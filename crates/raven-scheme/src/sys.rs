@@ -384,12 +384,12 @@ pub(crate) fn set_cwd(dir: Handle) -> Result<(), Errno> {
 }
 
 /// Create an owner-only mount control for `target`; returns its handle and boot-unique id.
-pub(crate) fn mount_ctl_create(target: Handle) -> Result<(Handle, u64), Errno> {
+pub(crate) fn mount_ctl_create(target: Handle, policy: u32) -> Result<(Handle, u64), Errno> {
     let mut id = [0u8; 8];
     let record = PathCtl::MountCtl {
-        kind: 1,
+        kind: if policy == 0 { 1 } else { 4 },
         target: target.0,
-        mount: 0,
+        mount: u64::from(policy),
         out: id.as_mut_ptr() as u64,
     };
     let mut bytes = [0u8; 64];

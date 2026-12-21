@@ -52,6 +52,8 @@ pub const WIRE_OPEN_DIRECTORY: u16 = 1 << 6;
 pub const WIRE_OPEN_NOFOLLOW: u16 = 1 << 7;
 /// Wire flag: non-blocking open (`O_NONBLOCK`, the G-12 wire bit).
 pub const WIRE_OPEN_NONBLOCK: u16 = 1 << 8;
+/// Execute-only description; never admits a public data read or write.
+pub const WIRE_OPEN_EXEC: u16 = raven_abi::exec::OPEN_EXEC;
 
 /// Mask of every wire open flag defined by protocol version 1.
 pub const WIRE_OPEN_MASK: u16 = WIRE_OPEN_READ
@@ -62,7 +64,8 @@ pub const WIRE_OPEN_MASK: u16 = WIRE_OPEN_READ
     | WIRE_OPEN_APPEND
     | WIRE_OPEN_DIRECTORY
     | WIRE_OPEN_NOFOLLOW
-    | WIRE_OPEN_NONBLOCK;
+    | WIRE_OPEN_NONBLOCK
+    | WIRE_OPEN_EXEC;
 
 /// Permission bits requested for a file created by `O_CREAT`.
 pub const CREATE_FILE_MODE: u32 = 0o666;
@@ -80,11 +83,20 @@ impl OpenFlags {
     pub const WRITE: Self = Self(WIRE_OPEN_WRITE);
     /// Read-write access (`O_RDWR`).
     pub const READ_WRITE: Self = Self(WIRE_OPEN_READ | WIRE_OPEN_WRITE);
+    /// Execute-only access for a held executable.
+    pub const EXEC: Self = Self(WIRE_OPEN_EXEC);
 
     /// Validate a raw wire value.
     pub const fn from_wire(raw: u16) -> Result<Self, ProtoError> {
         if raw & !WIRE_OPEN_MASK != 0 {
             return Err(ProtoError::InvalidOpenFlags);
+        }
+        if raw & WIRE_OPEN_EXEC != 0 {
+            return if raw == WIRE_OPEN_EXEC {
+                Ok(Self::EXEC)
+            } else {
+                Err(ProtoError::InvalidOpenFlags)
+            };
         }
         let readable = raw & WIRE_OPEN_READ != 0;
         let writable = raw & WIRE_OPEN_WRITE != 0;
@@ -189,6 +201,16 @@ impl OpenFlags {
     /// Whether read access was requested.
     pub const fn readable(self) -> bool {
         self.0 & WIRE_OPEN_READ != 0
+    }
+
+    /// The description admits execution without public read access.
+    pub const fn executable(self) -> bool {
+        self.0 & WIRE_OPEN_EXEC != 0
+    }
+
+    /// Access bits used to mint the exact provider-side native handle.
+    pub const fn access_wire(self) -> u32 {
+        (self.0 & (WIRE_OPEN_READ | WIRE_OPEN_WRITE | WIRE_OPEN_EXEC)) as u32
     }
 
     /// Whether write access was requested.

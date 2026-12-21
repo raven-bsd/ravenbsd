@@ -258,7 +258,20 @@ fn encode(lock: &RecordLock, raw: &mut [u8; 32]) {
 }
 
 /// Try to set or clear a lock without blocking.
-fn try_set(owner: u64, server: u64, ino: u64, kind: i16, range: Range) -> Result<bool, Errno> {
+fn try_set(
+    caller: &Process,
+    server: u64,
+    ino: u64,
+    kind: i16,
+    range: Range,
+) -> Result<bool, Errno> {
+    let owner = caller.id;
+    // Exec's empty-owner fast path rechecks under this same guard before
+    // electing retirement. A sibling cannot publish a lock after that check.
+    let state = caller.state.lock();
+    if *state != process::ProcessState::Running || caller.pending_exec.lock().busy() {
+        return Err(Errno::EINTR);
+    }
     let mut table = TABLE.lock();
     if kind != UNLCK && table.conflict(owner, server, ino, kind, range).is_some() {
         return Ok(false);
@@ -275,6 +288,7 @@ fn try_set(owner: u64, server: u64, ino: u64, kind: i16, range: Range) -> Result
         });
     }
     drop(table);
+    drop(state);
     WAIT.wake(0, 0, usize::MAX);
     Ok(true)
 }
@@ -349,14 +363,14 @@ pub fn record_lock(frame: &SyscallFrame) -> Result<usize, Errno> {
             Ok(0)
         }
         SETLK => {
-            if try_set(owner, server, ino, lock.l_type, range)? {
+            if try_set(&caller, server, ino, lock.l_type, range)? {
                 Ok(0)
             } else {
                 Err(Errno::EAGAIN)
             }
         }
         SETLKW => loop {
-            if try_set(owner, server, ino, lock.l_type, range)? {
+            if try_set(&caller, server, ino, lock.l_type, range)? {
                 return Ok(0);
             }
             let token = sched::begin_block_interruptible()?;
@@ -389,20 +403,80 @@ pub fn has_locks_for(owner: u64) -> bool {
     TABLE.lock().has_owner(owner)
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct LockFile {
+    server: u64,
+    inode: u64,
+}
+
+fn lock_file(
+    caller: &Arc<Process>,
+    file: &raven_kmem::Shared<SchemeFile>,
+) -> Result<LockFile, Errno> {
+    let stat = router::fstat_kernel(caller, file)?;
+    let inode = stat.first_chunk::<8>().copied().ok_or(Errno::EPROTO)?;
+    Ok(LockFile {
+        server: file.server.id,
+        inode: u64::from_le_bytes(inode),
+    })
+}
+
+/// Resolve public CLOEXEC handles before retirement. If the owner has no
+/// locks yet, the commit gate must recheck that under the process state lock.
+pub(crate) fn prepare_exec(
+    caller: &Arc<Process>,
+    public: &[Handle],
+    strict: bool,
+) -> Result<Option<Vec<LockFile>>, Errno> {
+    if public.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    if !has_locks_for(caller.id) {
+        return Ok(None);
+    }
+    let mut keys = Vec::new();
+    for &handle in public {
+        let file = match caller.handles.lock().get(handle, Rights::NONE) {
+            Ok(crate::process::handle::Object::SchemeFile(file)) => file.clone(),
+            Ok(_) => continue,
+            Err(error) if strict => return Err(error),
+            Err(_) => continue,
+        };
+        let key = lock_file(caller, &file)?;
+        keys.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        keys.push(key);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    Ok(Some(keys))
+}
+
+/// Apply the prepared lock effects without touching the provider or allocating.
+pub(crate) fn commit_exec(owner: u64, files: &[LockFile]) {
+    if files.is_empty() {
+        return;
+    }
+    let mut table = TABLE.lock();
+    let before = table.entries.len();
+    for file in files {
+        table.remove_file(owner, file.server, file.inode);
+    }
+    let removed = table.entries.len() != before;
+    drop(table);
+    if removed {
+        WAIT.wake(0, 0, usize::MAX);
+    }
+}
+
 /// Release every lock `owner` holds on `file` (any descriptor close).
 pub fn release_file_for(caller: &Arc<Process>, file: &raven_kmem::Shared<SchemeFile>) {
     if !has_locks_for(caller.id) {
         return;
     }
-    let Ok(stat) = router::fstat_kernel(caller, file) else {
+    let Ok(key) = lock_file(caller, file) else {
         return;
     };
-    let ino = u64::from_le_bytes([
-        stat[0], stat[1], stat[2], stat[3], stat[4], stat[5], stat[6], stat[7],
-    ]);
-    let key = (caller.id, file.server.id, ino);
-    TABLE.lock().remove_file(key.0, key.1, key.2);
-    WAIT.wake(0, 0, usize::MAX);
+    commit_exec(caller.id, &[key]);
 }
 
 /// Release every lock `owner` holds (process exit or terminate).

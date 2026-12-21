@@ -5232,9 +5232,12 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     // Publish the strong zombie reference before `Exited` becomes visible, so a wait that sees
     // the state can always find the status even if the parent already closed its handle.
     ZOMBIES.lock().push(Arc::clone(process));
-    *state = ProcessState::Exited;
-    process.exit_code.store(code, Ordering::Release);
-    process.exiting.store(true, Ordering::Release);
+    {
+        let _authority = exec::EXEC_AUTHORITY.lock();
+        *state = ProcessState::Exited;
+        process.exit_code.store(code, Ordering::Release);
+        process.exiting.store(true, Ordering::Release);
+    }
     crate::syscall::dtrace::context::exiting(process, code);
     process.stop_signal.store(0, Ordering::Release);
     process.continued.store(false, Ordering::Release);

@@ -20,6 +20,8 @@ pub enum Action<'a> {
         scheme: &'a str,
         /// Absolute mount point.
         path: &'a str,
+        /// Execution policy requested for this mount.
+        policy: u32,
     },
     /// Check the mount server against the kernel.
     Selftest,
@@ -31,18 +33,38 @@ pub struct UsageError;
 
 impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("usage: mount | mount <scheme:> <path> | mount --selftest")
+        formatter.write_str(
+            "usage: mount | mount [-o noexec,nosuid] <scheme:> <path> | mount --selftest",
+        )
     }
 }
 
 /// Parse the arguments after `argv[0]`.
 pub fn parse_args<'a>(args: impl Iterator<Item = &'a str>) -> Result<Action<'a>, UsageError> {
     let mut args = args;
-    match (args.next(), args.next(), args.next()) {
+    let first = args.next();
+    let (first, policy) = if first == Some("-o") {
+        let mut policy = 0;
+        for option in args.next().ok_or(UsageError)?.split(',') {
+            policy |= match option {
+                "noexec" => raven_abi::exec::MOUNT_NOEXEC,
+                "nosuid" => raven_abi::exec::MOUNT_NOSUID,
+                _ => return Err(UsageError),
+            };
+        }
+        (Some(args.next().ok_or(UsageError)?), policy)
+    } else {
+        (first, 0)
+    };
+    match (first, args.next(), args.next()) {
         (None, _, _) => Ok(Action::List),
-        (Some("--selftest"), None, None) => Ok(Action::Selftest),
+        (Some("--selftest"), None, None) if policy == 0 => Ok(Action::Selftest),
         (Some(scheme), Some(path), None) if valid_scheme(scheme) && valid_path(path) => {
-            Ok(Action::Mount { scheme, path })
+            Ok(Action::Mount {
+                scheme,
+                path,
+                policy,
+            })
         }
         _ => Err(UsageError),
     }

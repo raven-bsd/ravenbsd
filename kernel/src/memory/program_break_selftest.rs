@@ -331,7 +331,7 @@ fn exec_check() -> Result<(), i32> {
         b"/init",
         &[],
         &[],
-        &[],
+        &process::exec::ExecCloses::default(),
         b"/",
     );
 

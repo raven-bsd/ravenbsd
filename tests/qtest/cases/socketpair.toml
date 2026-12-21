@@ -9,7 +9,7 @@ profile = "base"
 timeout_secs = 180
 initfs = "build/fixtures/socketpair/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 pre = ["sh tests/qtest/cases/socketpair-fixture/build.sh"]
 
@@ -47,7 +47,7 @@ regex = '^socketpair: peer-close ok$'
 regex = '^socketpair: ok$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^\d+\.\d+ +svcd +settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

@@ -23,6 +23,10 @@
 
 extern crate alloc;
 
+fn valid_exec_policy(policy: u32) -> bool {
+    policy & !(raven_abi::exec::MOUNT_NOEXEC | raven_abi::exec::MOUNT_NOSUID) == 0
+}
+
 pub mod lanes;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -80,6 +84,8 @@ pub struct Mount {
     pub path: String,
     /// Scheme name including the trailing colon.
     pub scheme: String,
+    /// Kernel execution flags, immutable for this mount id.
+    pub exec_policy: u32,
 }
 
 /// A live lease on one mount row.
@@ -244,7 +250,17 @@ impl MountTable {
     /// is `EEXIST`; a full table is `ENOSPC`; a scheme without a non-empty name
     /// and a trailing colon is `EINVAL`.
     pub fn mount(&mut self, path: &str, scheme: &str) -> Result<MountId, Errno> {
-        if normalized(path)? != path || !valid_scheme(scheme) {
+        self.mount_with_policy(path, scheme, 0)
+    }
+
+    /// Publish a mount with explicit executable policy.
+    pub fn mount_with_policy(
+        &mut self,
+        path: &str,
+        scheme: &str,
+        exec_policy: u32,
+    ) -> Result<MountId, Errno> {
+        if normalized(path)? != path || !valid_scheme(scheme) || !valid_exec_policy(exec_policy) {
             return Err(Errno::EINVAL);
         }
         if self
@@ -265,6 +281,7 @@ impl MountTable {
                     id,
                     path: path.to_string(),
                     scheme: scheme.to_string(),
+                    exec_policy,
                 }),
                 state: MountState::Routable,
                 leases: 0,
@@ -329,7 +346,16 @@ impl MountTable {
     /// root is removed immediately.  The new root always receives a fresh
     /// checked id; no row changes identity.
     pub fn replace_root(&mut self, scheme: &str) -> Result<MountId, Errno> {
-        if !valid_scheme(scheme) {
+        self.replace_root_with_policy(scheme, 0)
+    }
+
+    /// Replace the root with a fresh mount identity and policy.
+    pub fn replace_root_with_policy(
+        &mut self,
+        scheme: &str,
+        exec_policy: u32,
+    ) -> Result<MountId, Errno> {
+        if !valid_scheme(scheme) || !valid_exec_policy(exec_policy) {
             return Err(Errno::EINVAL);
         }
         let previous = self
@@ -358,6 +384,7 @@ impl MountTable {
                     id,
                     path: "/".to_string(),
                     scheme: scheme.to_string(),
+                    exec_policy,
                 }),
                 state: MountState::Routable,
                 leases: 0,

@@ -115,7 +115,10 @@ impl ProviderCtl {
     }
 
     fn revoke(&self) {
-        let retired = self.files.lock().revoke();
+        let retired = {
+            let _authority = crate::process::exec::EXEC_AUTHORITY.lock();
+            self.files.lock().revoke()
+        };
         drop(retired);
         self.transactions.lock().clear();
     }
@@ -731,11 +734,13 @@ fn begin(
     transactions
         .reserve_entry()
         .map_err(|_| CtlError::NoMemory)?;
-    let token = ctl
-        .files
-        .lock()
-        .table
-        .begin(backing.id, kind, expected_seq, first, end, in_len)?;
+    let token = {
+        let _authority = crate::process::exec::EXEC_AUTHORITY.lock();
+        ctl.files
+            .lock()
+            .table
+            .begin(backing.id, kind, expected_seq, first, end, in_len)?
+    };
     transactions.insert_reserved(
         token,
         PendingTransaction {

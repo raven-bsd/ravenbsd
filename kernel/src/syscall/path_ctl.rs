@@ -15,7 +15,7 @@ use alloc::sync::Arc;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
-use raven_proto_fs::fsnode::{FSNODE_FLAG_OFD, FsNodeReply, MAX_FSNODE_INPUT, OP_FSNODE};
+use raven_proto_fs::fsnode::{MAX_FSNODE_INPUT, OP_FSNODE};
 use raven_proto_fs::path_ctl::PathCtl;
 use raven_proto_fs::{Call, CallRequest};
 use raven_usercopy::UserSlice;
@@ -96,9 +96,15 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             mount,
             out,
         } => match kind {
-            1 => mount_create(&caller, target, out),
+            1 => mount_create(&caller, target, out, 0),
             2 => mount_close(&caller, mount),
             3 => mount_detach(&caller, mount),
+            4 => mount_create(
+                &caller,
+                target,
+                out,
+                u32::try_from(mount).map_err(|_| Errno::EINVAL)?,
+            ),
             _ => Err(Errno::EINVAL),
         },
         PathCtl::BindOfd {
@@ -328,7 +334,10 @@ fn mount_control(caller: &Arc<Process>, handle: Handle) -> Result<Arc<MountContr
 /// The caller must own at least one live scheme registration: only a broker minted by
 /// `SCHEME_REGISTER` can create mount controls. The syscall returns the control handle; `out`
 /// receives the u64 mount id.
-fn mount_create(caller: &Arc<Process>, target: u32, out: u64) -> Result<usize, Errno> {
+fn mount_create(caller: &Arc<Process>, target: u32, out: u64, policy: u32) -> Result<usize, Errno> {
+    if policy & !(raven_abi::exec::MOUNT_NOEXEC | raven_abi::exec::MOUNT_NOSUID) != 0 {
+        return Err(Errno::EINVAL);
+    }
     let handle = Handle(target);
     let object = caller.handles.lock().get(handle, Rights::NONE).cloned()?;
     let Object::SchemeFile(file) = object else {
@@ -341,7 +350,7 @@ fn mount_create(caller: &Arc<Process>, target: u32, out: u64) -> Result<usize, E
     if !owns_scheme {
         return Err(Errno::EPERM);
     }
-    let control = MountControl::allocate(caller.id, file)?;
+    let control = MountControl::allocate(caller.id, file, policy)?;
     let id = control.id;
     let rights = Rights::READ.union(Rights::WRITE).union(Rights::DUP);
     let handle = caller
@@ -373,6 +382,10 @@ fn mount_close(caller: &Arc<Process>, mount: u64) -> Result<usize, Errno> {
     if busy {
         return Err(Errno::EBUSY);
     }
+    {
+        let _authority = crate::process::exec::EXEC_AUTHORITY.lock();
+        control.detached.store(true, Ordering::Release);
+    }
     caller.handles.lock().close(handle)?;
     Ok(0)
 }
@@ -381,6 +394,7 @@ fn mount_close(caller: &Arc<Process>, mount: u64) -> Result<usize, Errno> {
 fn mount_detach(caller: &Arc<Process>, mount: u64) -> Result<usize, Errno> {
     let handle = Handle(u32::try_from(mount).map_err(|_| Errno::EINVAL)?);
     let control = mount_control(caller, handle)?;
+    let _authority = crate::process::exec::EXEC_AUTHORITY.lock();
     control.detached.store(true, Ordering::Release);
     Ok(0)
 }
@@ -417,7 +431,15 @@ fn bind_ofd(
         if !raven_kmem::Shared::ptr_eq(&file, &control.target) {
             return Err(Errno::EPERM);
         }
-        *parent.binding.lock() = Some(RequestBinding {
+        let mut binding = parent.binding.lock();
+        if binding
+            .as_ref()
+            .is_some_and(|binding| binding.final_ofd.is_some())
+        {
+            return Err(Errno::EINVAL);
+        }
+        *parent.fsnode_attach.lock() = None;
+        *binding = Some(RequestBinding {
             mount: control.id,
             control,
             file,
@@ -429,12 +451,13 @@ fn bind_ofd(
     if parent.opcode != Opcode::Open {
         return Err(Errno::EINVAL);
     }
-    if parent.fsnode_attach.lock().as_ref() != Some(&target) {
+    if parent.fsnode_attach.lock().as_ref() != Some(&(control.id, target)) {
         return Err(Errno::EPERM);
     }
-    if file.server.id != control.target.server.id {
+    if file.server.id != control.target.server.id || file.provider != control.target.provider {
         return Err(Errno::EPERM);
     }
+    let lineage = caller.handles.lock().lineage_node(target)?;
     let mut binding = parent.binding.lock();
     let Some(existing) = binding.as_mut() else {
         return Err(Errno::EPERM);
@@ -444,7 +467,11 @@ fn bind_ofd(
     }
     file.node_type.store(node_type, Ordering::Release);
     existing.node_type = node_type;
-    existing.final_ofd = Some(file);
+    existing.final_ofd = Some(crate::ipc::mount::ExecOrigin {
+        mount: control,
+        file,
+        lineage,
+    });
     Ok(0)
 }
 
@@ -486,7 +513,7 @@ fn forward(
     }
     let parent = live_parent(caller, parent_request)?;
     let file = file_from_handle(caller, Handle(target), Rights::NONE)?;
-    {
+    let mount = {
         let binding = parent.binding.lock();
         let Some(binding) = binding.as_ref() else {
             return Err(Errno::EPERM);
@@ -497,44 +524,23 @@ fn forward(
         {
             return Err(Errno::EPERM);
         }
-    }
+        binding.mount
+    };
     if operation == OP_FSNODE {
-        let written = router::fsnode(
+        router::fsnode(
             caller,
             &file,
-            &parent,
+            (&parent, mount),
             input,
             u64::from(len),
             output,
             u64::from(out_len),
-        )?;
-        if written >= 44 && written <= usize::try_from(out_len).unwrap_or(0) {
-            let mut header = [0u8; 36];
-            copy_from_user(&mut header, UserSlice::new(output, 36)?)?;
-            if let Ok(reply) = FsNodeReply::decode(&header)
-                && reply.flags & FSNODE_FLAG_OFD != 0
-            {
-                let mut pair = [0u8; 8];
-                let offset = written.checked_sub(8).ok_or(Errno::EINVAL)?;
-                copy_from_user(
-                    &mut pair,
-                    UserSlice::new(
-                        output
-                            .checked_add(u64::try_from(offset).map_err(|_| Errno::EINVAL)?)
-                            .ok_or(Errno::EINVAL)?,
-                        8,
-                    )?,
-                )?;
-                let handle = u32::from_le_bytes(pair[..4].try_into().map_err(|_| Errno::EINVAL)?);
-                *parent.fsnode_attach.lock() = Some(Handle(handle));
-            }
-        }
-        Ok(written)
+        )
     } else {
         router::forward_call(
             caller,
             &file,
-            &parent,
+            (&parent, mount),
             input,
             u64::from(len),
             output,

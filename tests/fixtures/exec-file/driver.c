@@ -18,7 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -26,9 +29,13 @@
 
 #define SELF "/bin/libc-test"
 #define LARGE "/bin/libc-child"
+#define LOCK_IMAGE "/tmp/exec-lock-target"
+#define LOCK_SCRIPT "/tmp/exec-lock-script"
+#define AUTH_IMAGE "/tmp/exec-authority"
+#define EXEC_ACCESS (1u << 9)
+#define AUTH_CONTROL ((_Atomic unsigned *)0x66000000UL)
 
 #if defined(__x86_64__)
-#if E06_TRACE
 static long raw_syscall3(long number, unsigned long a0, unsigned long a1, unsigned long a2)
 {
     long result;
@@ -37,7 +44,19 @@ static long raw_syscall3(long number, unsigned long a0, unsigned long a1, unsign
                      : "rcx", "r11", "memory");
     return result;
 }
-#endif
+static long raw_syscall6(long number, unsigned long a0, unsigned long a1,
+                         unsigned long a2, unsigned long a3, unsigned long a4,
+                         unsigned long a5)
+{
+    long result;
+    register unsigned long r10 __asm__("r10") = a3;
+    register unsigned long r8 __asm__("r8") = a4;
+    register unsigned long r9 __asm__("r9") = a5;
+    __asm__ volatile("syscall" : "=a"(result)
+                     : "a"(number), "D"(a0), "S"(a1), "d"(a2), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return result;
+}
 static long debug_write(const char *text, size_t length)
 {
     long result;
@@ -65,18 +84,11 @@ static long raw_syscall2(long number, unsigned long a0, unsigned long a1)
                      : "rcx", "r11", "memory");
     return result;
 }
-static long open_exec_handle(const char *path)
+static long open_handle(const char *path, unsigned long flags)
 {
-    long result;
-    register long mode __asm__("r10") = 0;
-    __asm__ volatile("syscall"
-                     : "=a"(result)
-                     : "a"(0x61L), "D"(path), "S"(strlen(path)), "d"(1L), "r"(mode)
-                     : "rcx", "r11", "memory");
-    return result;
+    return raw_syscall6(0x61, (uintptr_t)path, strlen(path), flags, 0, 0, 0);
 }
 #elif defined(__aarch64__)
-#if E06_TRACE
 static long raw_syscall3(long number, unsigned long a0, unsigned long a1, unsigned long a2)
 {
     register long x8 __asm__("x8") = number;
@@ -86,7 +98,20 @@ static long raw_syscall3(long number, unsigned long a0, unsigned long a1, unsign
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
     return (long)x0;
 }
-#endif
+static long raw_syscall6(long number, unsigned long a0, unsigned long a1,
+                         unsigned long a2, unsigned long a3, unsigned long a4,
+                         unsigned long a5)
+{
+    register long x8 __asm__("x8") = number;
+    register unsigned long x0 __asm__("x0") = a0;
+    register unsigned long x1 __asm__("x1") = a1;
+    register unsigned long x2 __asm__("x2") = a2;
+    register unsigned long x3 __asm__("x3") = a3;
+    register unsigned long x4 __asm__("x4") = a4;
+    register unsigned long x5 __asm__("x5") = a5;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+    return (long)x0;
+}
 static long debug_write(const char *text, size_t length)
 {
     register long x8 __asm__("x8") = 3;
@@ -110,19 +135,18 @@ static long raw_syscall2(long number, unsigned long a0, unsigned long a1)
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
     return (long)x0;
 }
-static long open_exec_handle(const char *path)
+static long open_handle(const char *path, unsigned long flags)
 {
-    register long x8 __asm__("x8") = 0x61;
-    register unsigned long x0 __asm__("x0") = (unsigned long)path;
-    register unsigned long x1 __asm__("x1") = strlen(path);
-    register unsigned long x2 __asm__("x2") = 1;
-    register unsigned long x3 __asm__("x3") = 0;
-    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
-    return (long)x0;
+    return raw_syscall6(0x61, (uintptr_t)path, strlen(path), flags, 0, 0, 0);
 }
 #else
 #error "unsupported architecture"
 #endif
+
+static long open_exec_handle(const char *path)
+{
+    return open_handle(path, 1);
+}
 
 static void emit(const char *text)
 {
@@ -310,7 +334,7 @@ static int pathname_mode(int argc, char **argv)
 
 static int fd_mode(int argc, char **argv)
 {
-    if (argc != 4) {
+    if (argc != 6) {
         emit_errno("fd argv", EINVAL);
         return 1;
     }
@@ -325,6 +349,17 @@ static int fd_mode(int argc, char **argv)
     int stat_ok = fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > 1024;
     int length = 0;
     char line[256];
+    int peer = parse_uint(argv[4]);
+    int closed = parse_uint(argv[5]);
+    char byte = 0;
+    int flags = fcntl(STDIN_FILENO, F_GETFL);
+    errno = 0;
+    if (peer < 0 || closed < 0 || flags < 0 || !(flags & O_NONBLOCK) ||
+        fcntl(closed, F_GETFD) != -1 || errno != EBADF ||
+        send(peer, "x", 1, 0) != 1 || recv(STDIN_FILENO, &byte, 1, 0) != 1 || byte != 'x') {
+        emit_line("FAIL inherited socket descriptor, CLOEXEC or status flags");
+        return 1;
+    }
     if (offset == expected && stat_ok) {
         length = snprintf(
             line,
@@ -372,6 +407,196 @@ static int wait_child(pid_t child, const char *label)
         emit(line);
     }
     return 0;
+}
+
+static int provider_free_inodes(uint64_t *free_inodes)
+{
+    struct statvfs stat;
+    if (statvfs("/tmp", &stat) != 0) return -1;
+    *free_inodes = stat.f_ffree;
+    return 0;
+}
+
+/* The broker and RAMFS may consume final CLOSE asynchronously. An unlinked
+ * inode stays allocated until the provider's final open reference is gone. */
+static int wait_provider_free(uint64_t expected, uint64_t *observed)
+{
+    const struct timespec delay = {0, 1000000};
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+        if (provider_free_inodes(observed) != 0) return -1;
+        if (*observed == expected) return 0;
+        nanosleep(&delay, NULL);
+    }
+    errno = EIO;
+    return -1;
+}
+
+static int fd_is_closed(int fd)
+{
+    return fcntl(fd, F_GETFD) == -1 && errno == EBADF;
+}
+
+static int fd_count_mode(int argc, char **argv)
+{
+    if (argc != 7) return 1;
+    uint64_t baseline = strtoull(argv[2], NULL, 10);
+    int discarded = parse_uint(argv[3]), duplicate = parse_uint(argv[4]);
+    int mixed = parse_uint(argv[5]), surviving = parse_uint(argv[6]);
+    uint64_t committed, released;
+    if (baseline < 2 || !fd_is_closed(discarded) || !fd_is_closed(duplicate) ||
+        !fd_is_closed(mixed) || fcntl(surviving, F_GETFD) != 0 ||
+        wait_provider_free(baseline - 1, &committed) || close(surviving) ||
+        wait_provider_free(baseline, &released)) {
+        emit_errno("descriptor commit census", errno);
+        return 1;
+    }
+    char line[120];
+    snprintf(line, sizeof(line), "provider pins commit=%lu final=%lu",
+             (unsigned long)(baseline - committed), (unsigned long)(baseline - released));
+    emit_line(line);
+    return 0;
+}
+
+static int fd_count_rows(void)
+{
+    const char drop_path[] = "/tmp/exec-count-drop", keep_path[] = "/tmp/exec-count-keep";
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        uint64_t baseline, rollback;
+        int image = open(SELF, O_RDONLY);
+        if (image < 0 || provider_free_inodes(&baseline) || baseline < 2) {
+            emit_errno("descriptor census baseline", errno);
+            _exit(1);
+        }
+        int flags = O_RDONLY | O_CLOEXEC | O_CREAT | O_EXCL;
+        int discarded = open(drop_path, flags, 0600);
+        int mixed = open(keep_path, flags, 0600);
+        int duplicate = fcntl(discarded, F_DUPFD_CLOEXEC, 3);
+        int surviving = dup(mixed);
+        if (duplicate < 0 || surviving < 0 || unlink(drop_path) || unlink(keep_path)) {
+            emit_errno("prepare unlinked descriptor pairs", errno);
+            _exit(1);
+        }
+        char values[5][24];
+        snprintf(values[0], sizeof(values[0]), "%lu", (unsigned long)baseline);
+        snprintf(values[1], sizeof(values[1]), "%d", discarded);
+        snprintf(values[2], sizeof(values[2]), "%d", duplicate);
+        snprintf(values[3], sizeof(values[3]), "%d", mixed);
+        snprintf(values[4], sizeof(values[4]), "%d", surviving);
+        char *args[] = {
+            (char *)"e06-fail:M", (char *)"fd-count-child",
+            values[0], values[1], values[2], values[3], values[4], NULL,
+        };
+        char *env[] = {NULL};
+        if (fexecve(image, args, env) != -1 || errno != ENOMEM ||
+            fcntl(discarded, F_GETFD) != FD_CLOEXEC || fcntl(duplicate, F_GETFD) != FD_CLOEXEC ||
+            fcntl(mixed, F_GETFD) != FD_CLOEXEC || fcntl(surviving, F_GETFD) != 0 ||
+            provider_free_inodes(&rollback) || rollback != baseline - 2) {
+            emit_errno("descriptor rollback census", errno);
+            _exit(1);
+        }
+        char line[120];
+        snprintf(line, sizeof(line), "provider pins rollback=%lu",
+                 (unsigned long)(baseline - rollback));
+        emit_line(line);
+        args[0] = (char *)"fd-count";
+        fexecve(image, args, env);
+        emit_errno("descriptor census retry", errno);
+        _exit(1);
+    }
+    return wait_child(child, "descriptor census");
+}
+
+static int lock_observed(int fd, int conflict)
+{
+    struct flock range = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+    return fcntl(fd, F_GETLK, &range) == 0 &&
+           range.l_type == (conflict ? F_RDLCK : F_UNLCK);
+}
+
+static int lock_mode(int argc, char **argv)
+{
+    if (argc != 6) return 1;
+    int held = parse_uint(argv[2]), discarded = parse_uint(argv[3]);
+    int report = parse_uint(argv[4]), proceed = parse_uint(argv[5]);
+    char byte;
+    if (fcntl(discarded, F_GETFD) != -1 || errno != EBADF ||
+        write(report, "x", 1) != 1 || read(proceed, &byte, 1) != 1 ||
+        close(held) != 0 || write(report, "c", 1) != 1) {
+        emit_errno("exec lock lifetime", errno);
+        return 1;
+    }
+    return 0;
+}
+
+static int lock_rows(void)
+{
+    int report[2], proceed[2];
+    if (write_text(LOCK_IMAGE, "not an elf", 0755) ||
+        write_text(LOCK_SCRIPT, "#!" LOCK_IMAGE "\n", 0755) ||
+        pipe(report) || pipe(proceed)) return 1;
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        close(report[0]);
+        close(proceed[1]);
+        int discarded = open(LOCK_IMAGE, O_RDONLY | O_CLOEXEC);
+        int held = dup(discarded);
+        int other = open(LOCK_SCRIPT, O_RDONLY);
+        struct flock range = { .l_type = F_RDLCK, .l_whence = SEEK_SET };
+        if (held < 0 || other < 0 || fcntl(held, F_SETLK, &range) ||
+            fcntl(other, F_SETLK, &range) || flock(held, LOCK_EX | LOCK_NB)) {
+            emit_errno("prepare locks", errno);
+            _exit(1);
+        }
+        char *bad[] = {(char *)"lock-failure", NULL};
+        char *env[] = {NULL};
+        char byte;
+        if (execve(LOCK_IMAGE, bad, env) != -1 || errno != ENOEXEC ||
+            write(report[1], "p", 1) != 1 || read(proceed[0], &byte, 1) != 1 ||
+            execve(LOCK_SCRIPT, bad, env) != -1 || errno != ENOEXEC ||
+            write(report[1], "s", 1) != 1 || read(proceed[0], &byte, 1) != 1 ||
+            fexecve(held, bad, env) != -1 || errno != ENOEXEC ||
+            write(report[1], "f", 1) != 1 || read(proceed[0], &byte, 1) != 1) {
+            emit_errno("failed exec locks", errno);
+            _exit(1);
+        }
+        char fd[4][24];
+        snprintf(fd[0], sizeof(fd[0]), "%d", held);
+        snprintf(fd[1], sizeof(fd[1]), "%d", discarded);
+        snprintf(fd[2], sizeof(fd[2]), "%d", report[1]);
+        snprintf(fd[3], sizeof(fd[3]), "%d", proceed[0]);
+        char *argv[] = {(char *)SELF, (char *)"lock-child", fd[0], fd[1], fd[2], fd[3], NULL};
+        execve(SELF, argv, env);
+        emit_errno("exec with locks", errno);
+        _exit(1);
+    }
+    close(report[1]);
+    close(proceed[0]);
+    int probe = open(LOCK_IMAGE, O_RDONLY);
+    int other = open(LOCK_SCRIPT, O_RDONLY);
+    int ok = probe >= 0 && other >= 0;
+    char byte;
+    for (const char *stage = "psfx"; ok && *stage; ++stage) {
+        ok = read(report[0], &byte, 1) == 1 && byte == *stage &&
+             lock_observed(probe, *stage != 'x') && lock_observed(other, 1) &&
+             flock(probe, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK &&
+             write(proceed[1], "a", 1) == 1;
+    }
+    if (ok) {
+        ok = read(report[0], &byte, 1) == 1 && byte == 'c' &&
+             flock(probe, LOCK_EX | LOCK_NB) == 0;
+    }
+    close(proceed[1]);
+    close(report[0]);
+    close(probe);
+    close(other);
+    int failed = wait_child(child, "record locks");
+    unlink(LOCK_IMAGE);
+    unlink(LOCK_SCRIPT);
+    if (!ok) emit_errno("record lock observer", errno);
+    return !ok || failed;
 }
 
 static void handler(int signo)
@@ -923,13 +1148,23 @@ static int renamed_fd_child(void)
         return 1;
     }
     if (child == 0) {
-        char fd_text[32];
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair) != 0 ||
+            dup2(pair[0], STDIN_FILENO) != STDIN_FILENO || fcntl(pair[1], F_SETFD, 0) != 0) {
+            emit_errno("prepare inherited socket", errno);
+            _exit(122);
+        }
+        char fd_text[32], peer_text[32], closed_text[32];
         snprintf(fd_text, sizeof(fd_text), "%d", fd);
+        snprintf(peer_text, sizeof(peer_text), "%d", pair[1]);
+        snprintf(closed_text, sizeof(closed_text), "%d", pair[0]);
         char *argv[] = {
             (char *)"exec-file",
             (char *)"fd-child",
             fd_text,
             (char *)"32",
+            peer_text,
+            closed_text,
             NULL,
         };
         char *envp[] = {NULL};
@@ -939,6 +1174,137 @@ static int renamed_fd_child(void)
     }
     close(fd);
     return wait_child(child, "renamed-fd");
+}
+
+static int mount_policy(const char *path, uint32_t policy)
+{
+    unsigned char request[64] = {0};
+    const char scheme[] = "ramfs:";
+    size_t path_len = strlen(path), scheme_len = sizeof(scheme) - 1;
+    put_u16(request, 0, 1);  /* protocol version */
+    put_u16(request, 2, 10); /* MOUNT */
+    put_u32(request, 8, policy);
+    put_u16(request, 16, (uint16_t)path_len);
+    memcpy(request + 18, path, path_len);
+    put_u16(request, 18 + path_len, (uint16_t)scheme_len);
+    memcpy(request + 20 + path_len, scheme, scheme_len);
+    long root = open_exec_handle("file:/");
+    int32_t status = -EIO;
+    if (root < 0) return 1;
+    long result = raw_syscall6(0x67, root, (uintptr_t)request, 20 + path_len + scheme_len,
+                               (uintptr_t)&status, sizeof(status), 0);
+    return raw_syscall1(0x50, root) != 0 || result != sizeof(status) || status != 0;
+}
+
+#if E06_AUTH_TEST
+struct authority_change {
+    long file;
+    int revoke;
+    long result;
+};
+
+static void *change_authority(void *argument)
+{
+    struct authority_change *change = argument;
+    const struct timespec delay = {0, 1000000};
+    for (int attempt = 0; attempt < 1000 && !AUTH_CONTROL[0]; ++attempt)
+        nanosleep(&delay, NULL);
+    if (AUTH_CONTROL[0]) {
+        change->result = change->revoke
+            ? raw_syscall2(0x53, change->file, 1)
+            : chmod(AUTH_IMAGE, 0644);
+    }
+    AUTH_CONTROL[1] = 1;
+    return NULL;
+}
+
+static int final_authority(void)
+{
+    long memory = raw_syscall2(0x43, 4096, 0);
+    if (memory < 0 ||
+        raw_syscall6(0x40, 0, memory, 0, (uintptr_t)AUTH_CONTROL, 4096, 0x303) !=
+            (long)AUTH_CONTROL) return 1;
+    for (int revoke = 0; revoke <= 1; ++revoke) {
+        AUTH_CONTROL[0] = AUTH_CONTROL[1] = 0;
+        long file = open_exec_handle("file:" AUTH_IMAGE);
+        struct authority_change change = { file, revoke, -1 };
+        pthread_t sibling;
+        if (file < 0 || pthread_create(&sibling, NULL, change_authority, &change)) return 1;
+        const char *args[] = { "exit-first", "authority-child" };
+        uint64_t request[] = {
+            (uint64_t)file, 0, (uintptr_t)AUTH_IMAGE, sizeof(AUTH_IMAGE) - 1,
+            (uintptr_t)args, 2, 0, 0, (uintptr_t)&file, 1, 2,
+        };
+        long result = raw_syscall1(0x6a, (uintptr_t)request);
+        if (pthread_join(sibling, NULL) || change.result || !AUTH_CONTROL[0] ||
+            result != (revoke ? -EBADF : -ESTALE) || raw_syscall1(0x50, file) ||
+            chmod(AUTH_IMAGE, 0755)) {
+            emit_errno(revoke ? "final rights check" : "final metadata check", (int)-result);
+            return 1;
+        }
+    }
+    if (raw_syscall3(0x41, 0, (uintptr_t)AUTH_CONTROL, 4096) ||
+        raw_syscall1(0x50, memory)) return 1;
+    int writer = open(AUTH_IMAGE, O_WRONLY);
+    if (writer < 0 || close(writer)) {
+        emit_errno("writer after authority rollback", errno);
+        return 1;
+    }
+    emit_line("final authority rejects chmod and rights reduction");
+    return 0;
+}
+#endif
+
+static int authority_rows(void)
+{
+    const char noexec[] = "/exec-noexec/exec-authority";
+    const char nosuid[] = "/exec-nosuid/exec-authority";
+    char *args[] = {(char *)"exec-authority", (char *)"authority-child", NULL};
+    char *env[] = {NULL};
+    if (copy_file(SELF, AUTH_IMAGE)
+#if E06_AUTH_TEST
+        || final_authority()
+#endif
+        || mount_policy("/exec-noexec", 1) ||
+        mount_policy("/exec-nosuid", 2)) {
+        emit_errno("prepare exec mount policy", errno);
+        return 1;
+    }
+    int held = open(AUTH_IMAGE, O_RDONLY);
+    int blocked = open(noexec, O_RDONLY);
+    if (held < 0 || blocked < 0 ||
+        fexecve(blocked, args, env) != -1 || errno != EACCES ||
+        execve(noexec, args, env) != -1 || errno != EACCES ||
+        chmod(AUTH_IMAGE, 0644) || fexecve(held, args, env) != -1 || errno != EACCES ||
+        close(held) || close(blocked) ||
+        chown(AUTH_IMAGE, 0, 1234) || chmod(AUTH_IMAGE, 04010)) {
+        emit_errno("held authority and noexec", errno);
+        return 1;
+    }
+
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) {
+        gid_t group = 1234;
+        if (setgroups(1, &group) || setgid(1235) || setuid(1235)) {
+            emit_errno("execute-only credentials", errno);
+            _exit(1);
+        }
+        char byte;
+        long handle = open_handle("file:/exec-nosuid/exec-authority", EXEC_ACCESS);
+        if (handle < 0 ||
+            raw_syscall3(0x62, handle, (uintptr_t)&byte, 1) != -EACCES ||
+            raw_syscall6(0x6b, handle, (uintptr_t)&byte, 1, 0, 0, 0) != -EACCES ||
+            raw_syscall1(0x50, handle) != 0 ||
+            open(nosuid, O_RDONLY) != -1 || errno != EACCES) {
+            emit_errno("execute-only data rights", handle < 0 ? (int)-handle : errno);
+            _exit(1);
+        }
+        execve(nosuid, args, env);
+        emit_errno("execute-only exec", errno);
+        _exit(1);
+    }
+    return wait_child(child, "execute-only and mount policy");
 }
 
 static int large_pie_child(void)
@@ -961,7 +1327,7 @@ static int large_pie_child(void)
 static int run_parent(void)
 {
     emit_line("start");
-    if (failure_rows() != 0) {
+    if (fd_count_rows() != 0 || failure_rows() != 0) {
         return 1;
     }
     struct sigaction action;
@@ -972,7 +1338,7 @@ static int run_parent(void)
         return 1;
     }
     if (pathname_child() != 0 || script_rows() != 0 || renamed_fd_child() != 0 ||
-        large_pie_child() != 0) {
+        lock_rows() != 0 || authority_rows() != 0 || large_pie_child() != 0) {
         return 1;
     }
     emit_line("done");
@@ -989,6 +1355,13 @@ int main(int argc, char **argv)
         status = pathname_mode(argc, argv);
     } else if (argc > 1 && strcmp(argv[1], "fd-child") == 0) {
         status = fd_mode(argc, argv);
+    } else if (argc > 1 && strcmp(argv[1], "fd-count-child") == 0) {
+        status = fd_count_mode(argc, argv);
+    } else if (argc > 1 && strcmp(argv[1], "lock-child") == 0) {
+        status = lock_mode(argc, argv);
+    } else if (argc > 1 && strcmp(argv[1], "authority-child") == 0) {
+        status = getuid() != 1235 || geteuid() != 1235 ||
+                 getgid() != 1235 || getegid() != 1235;
     } else if (argc > 1 && strcmp(argv[1], "pressure-child") == 0) {
         emit_line("FAIL pressure exec succeeded");
         status = 1;

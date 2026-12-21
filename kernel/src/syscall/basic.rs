@@ -278,6 +278,7 @@ fn handle_revoke(raw: u32, mask: u32) -> Result<usize, Errno> {
     let process = process::current().ok_or(Errno::ESRCH)?;
     let (_, applied) = {
         let mut handles = process.handles.lock();
+        let _authority = process::exec::EXEC_AUTHORITY.lock();
         handles.revoke_target(Handle(raw), raven_abi::types::Rights(mask))?
     };
     let request = {

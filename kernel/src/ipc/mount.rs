@@ -17,6 +17,13 @@ use raven_abi::errno::Errno;
 
 use super::SchemeFile;
 
+/// Exact provider file selected by the kernel-checked broker OPEN_FINAL.
+pub(crate) struct ExecOrigin {
+    pub(crate) mount: Arc<MountControl>,
+    pub(crate) file: raven_kmem::Shared<SchemeFile>,
+    pub(crate) lineage: raven_kmem::Shared<raven_handles::LineageNode>,
+}
+
 /// First control id. Zero is reserved as "no mount".
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -28,6 +35,7 @@ pub struct MountControl {
     pub owner: u64,
     /// Provider root OFD this control is bound to.
     pub target: raven_kmem::Shared<SchemeFile>,
+    pub(crate) exec_policy: u32,
     /// Set by `MOUNT_CTL` kind 3; no fresh `BIND_OFD` may use a detached control.
     pub detached: AtomicBool,
 }
@@ -37,6 +45,7 @@ impl MountControl {
     pub fn allocate(
         owner: u64,
         target: raven_kmem::Shared<SchemeFile>,
+        exec_policy: u32,
     ) -> Result<Arc<Self>, Errno> {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         if id == 0 {
@@ -46,6 +55,7 @@ impl MountControl {
             id,
             owner,
             target,
+            exec_policy,
             detached: AtomicBool::new(false),
         }))
     }

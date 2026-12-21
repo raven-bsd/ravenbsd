@@ -60,6 +60,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         }
         let (base, cloexec, nonblock) = flags::split_type(ty)?;
         validate_proto(base, proto)?;
+        let _change = self.fds.begin_change()?;
         let caps = self.backend.caps();
         let mptcp = proto == crate::mptcp::IPPROTO_MPTCP;
         let (handle, state) = if caps.bare_open || mptcp {
@@ -94,6 +95,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
             return Err(Errno::EPROTONOSUPPORT);
         }
         let unix = self.unix.as_ref().ok_or(Errno::EAFNOSUPPORT)?;
+        let _change = self.fds.begin_change()?;
         let (left, right) = unix.pair_flags(base, nonblock, cloexec)?;
         let first = self.install_pair_socket(base, left, cloexec, nonblock)?;
         let second = match self.install_pair_socket(base, right, cloexec, nonblock) {
@@ -124,6 +126,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
 
     /// `bind`.
     pub fn bind(&self, fd: i32, addr: &[u8]) -> Result<(), Errno> {
+        let _change = self.fds.begin_change()?;
         let info = self.fds.resolve(fd)?;
         let parsed = parse_sockaddr(addr)?;
         let (sock, endpoint, port0) = self.table_read(|table| {
@@ -171,6 +174,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
 
     /// `listen`.
     pub fn listen(&self, fd: i32, backlog: i32) -> Result<(), Errno> {
+        let _change = self.fds.begin_change()?;
         let info = self.fds.resolve(fd)?;
         let (existing, open, backlog) = self.table_read(|table| {
             let rec = table.get(info.ofd).ok_or(Errno::ENOTSOCK)?;
@@ -252,6 +256,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         })?;
         let deadline = Deadline::new(&self.env, rcvtimeo);
         loop {
+            let change = self.fds.begin_change()?;
             match self.backend.call(sock, Call::Accept) {
                 Ok(CallReply::Accepted(new_sock)) => {
                     let peer = match self.backend.call(new_sock, Call::GetPeerName) {
@@ -279,6 +284,9 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                 }
                 Ok(_) => return Err(Errno::EPROTO),
                 Err(error) if error == Errno::EAGAIN => {
+                    // This attempt installed nothing. An idle accept must
+                    // not keep exec from taking its descriptor snapshot.
+                    drop(change);
                     if nonblock {
                         return Err(Errno::EAGAIN);
                     }
@@ -294,6 +302,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
 
     /// `connect`.
     pub fn connect(&self, fd: i32, addr: &[u8]) -> Result<(), Errno> {
+        let _change = self.fds.begin_change()?;
         let info = self.fds.resolve(fd)?;
         let parsed = parse_sockaddr(addr)?;
         let endpoint = match parsed {
@@ -584,6 +593,10 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                 });
             }
             let endpoint = destination.unwrap_or_default();
+            let _change = self.fds.begin_change().map_err(|errno| SendErr {
+                errno,
+                raise_sigpipe: false,
+            })?;
             let mut buffer = [0u8; 64];
             let path = match crate::msg::socket_path_proto(proto, ty, endpoint, &mut buffer) {
                 Ok(path) => path,
@@ -977,6 +990,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
 
     /// `shutdown`.
     pub fn shutdown(&self, fd: i32, how: i32) -> Result<(), Errno> {
+        let _change = self.fds.begin_change()?;
         let info = self.fds.resolve(fd)?;
         let (domain, sock, state, wire) = self.table_read(|table| {
             let rec = table.get(info.ofd).ok_or(Errno::ENOTSOCK)?;

@@ -16,7 +16,8 @@ fn wire_bits_are_stable() {
     assert_eq!(WIRE_OPEN_DIRECTORY, 0x0040);
     assert_eq!(WIRE_OPEN_NOFOLLOW, 0x0080);
     assert_eq!(WIRE_OPEN_NONBLOCK, 0x0100);
-    assert_eq!(WIRE_OPEN_MASK, 0x01ff);
+    assert_eq!(WIRE_OPEN_EXEC, 0x0200);
+    assert_eq!(WIRE_OPEN_MASK, 0x03ff);
 }
 
 #[test]
@@ -45,7 +46,7 @@ fn linux_flags_round_trip() {
 #[test]
 fn unknown_bits_are_rejected() {
     assert_eq!(
-        OpenFlags::from_wire(0x0200),
+        OpenFlags::from_wire(0x0400),
         Err(ProtoError::InvalidOpenFlags)
     );
     assert_eq!(
@@ -61,6 +62,10 @@ fn unknown_bits_are_rejected() {
 #[test]
 fn invalid_combinations_are_rejected() {
     assert_eq!(OpenFlags::from_wire(0), Err(ProtoError::InvalidOpenFlags));
+    assert_eq!(
+        OpenFlags::from_wire(WIRE_OPEN_EXEC | WIRE_OPEN_READ),
+        Err(ProtoError::InvalidOpenFlags)
+    );
     assert_eq!(
         OpenFlags::from_wire(WIRE_OPEN_WRITE | WIRE_OPEN_EXCL),
         Err(ProtoError::InvalidOpenFlags)
@@ -91,6 +96,10 @@ fn create_mode_is_0644() {
 
 #[test]
 fn accessors_match_the_bits() {
+    let exec = OpenFlags::from_wire(WIRE_OPEN_EXEC).expect("execute-only");
+    assert_eq!(exec, OpenFlags::EXEC);
+    assert!(exec.executable());
+    assert!(!exec.readable() && !exec.writable());
     let flags = OpenFlags::from_linux(O_RDWR | O_CREAT | O_TRUNC | O_APPEND).expect("flags");
     assert!(flags.readable());
     assert!(flags.writable());

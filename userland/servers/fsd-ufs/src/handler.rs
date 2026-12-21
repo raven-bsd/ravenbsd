@@ -580,6 +580,14 @@ impl<F: FileSystem> FsHandler<F> {
             self.fs.resolve(path)?
         };
         let stat = self.fs.stat(ino)?;
+        if flags.executable()
+            && (stat.mode & S_IFMT != S_IFREG
+                || !ctx
+                    .credentials
+                    .can_exec((stat.mode & 0o7777) as u16, stat.uid, stat.gid))
+        {
+            return Err(Errno::EACCES.into());
+        }
         if flags.directory() && stat.mode & S_IFMT != S_IFDIR {
             return Err(Errno::ENOTDIR.into());
         }
@@ -807,6 +815,12 @@ impl<F: FileSystem> FsHandler<F> {
                 }
                 let stat = self.fs.stat(ino)?;
                 let file_type = stat.mode & S_IFMT;
+                if flags.executable()
+                    && (file_type != S_IFREG
+                        || !creds.can_exec((stat.mode & 0o7777) as u16, stat.uid, stat.gid))
+                {
+                    return Err(Errno::EACCES);
+                }
                 if flags.nofollow() && file_type == S_IFLNK {
                     return Err(Errno::ELOOP);
                 }
@@ -890,8 +904,7 @@ impl<F: FileSystem> FsHandler<F> {
             let _ = self.opens.close(file_id);
             return Err(error);
         }
-        let access =
-            (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
+        let access = flags.access_wire();
         let attach = match (self.mint)(file_id, access) {
             Ok(handle) => handle,
             Err(error) => {
@@ -1041,7 +1054,10 @@ impl<F: FileSystem> FsHandler<F> {
                 if !credentials.is_root() && credentials.euid != stat.uid {
                     return self.status(response, -i32::from(Errno::EPERM.0));
                 }
-                let result = self.fs.chmod_ino(ino, mode);
+                let result =
+                    provider::change_exec_metadata(self.ctl, self.lease.get(&ino).copied(), || {
+                        self.fs.chmod_ino(ino, mode)
+                    });
                 self.result(response, result)
             }
             Call::Link { path, target } => {
@@ -1071,7 +1087,10 @@ impl<F: FileSystem> FsHandler<F> {
                 if let Err(error) = check_chown(credentials, &stat, uid, gid) {
                     return self.status(response, -i32::from(error.0));
                 }
-                let result = self.fs.chown(path, uid, gid, follow);
+                let result =
+                    provider::change_exec_metadata(self.ctl, self.lease.get(&ino).copied(), || {
+                        self.fs.chown_ino(ino, uid, gid)
+                    });
                 self.result(response, result)
             }
             Call::Fchown { uid, gid } => {
@@ -1083,7 +1102,10 @@ impl<F: FileSystem> FsHandler<F> {
                 if let Err(error) = check_chown(credentials, &stat, uid, gid) {
                     return self.status(response, -i32::from(error.0));
                 }
-                let result = self.fs.fchown(ino, uid, gid);
+                let result =
+                    provider::change_exec_metadata(self.ctl, self.lease.get(&ino).copied(), || {
+                        self.fs.fchown(ino, uid, gid)
+                    });
                 self.result(response, result)
             }
             Call::Mkfifo { mode, path } => {
@@ -1750,15 +1772,21 @@ impl<F: FileSystem> Handler for FsHandler<F> {
                         if !ctx.credentials.is_root() && ctx.credentials.euid != stat.uid {
                             return Err(Errno::EPERM.into());
                         }
-                        self.fs.chmod_ino(
-                            ino,
-                            u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?,
+                        let mode = u16::try_from(mode & 0o7777).map_err(|_| Errno::EINVAL)?;
+                        provider::change_exec_metadata(
+                            self.ctl,
+                            self.lease.get(&ino).copied(),
+                            || self.fs.chmod_ino(ino, mode),
                         )?;
                         CallResponse::Status(0)
                     }
                     Call::Chown { uid, gid, .. } | Call::Lchown { uid, gid, .. } => {
                         check_chown(&ctx.credentials, &stat, uid, gid)?;
-                        self.fs.chown_ino(ino, uid, gid)?;
+                        provider::change_exec_metadata(
+                            self.ctl,
+                            self.lease.get(&ino).copied(),
+                            || self.fs.chown_ino(ino, uid, gid),
+                        )?;
                         CallResponse::Status(0)
                     }
                     Call::Utimens { atime, mtime, .. } => {
@@ -1922,7 +1950,9 @@ impl<F: FileSystem> Handler for FsHandler<F> {
             let open = self.opens.get(file).ok_or(Errno::EBADF)?;
             (open.file.ino, open.flags)
         };
-        if !flags.readable() {
+        // A public PREAD needs READ on its native handle. The kernel exec
+        // reader alone can submit PREAD on an execute-only description.
+        if !flags.readable() && !flags.executable() {
             return Err(Errno::EBADF.into());
         }
         let stat = self.fs.stat(ino)?;
@@ -2056,7 +2086,7 @@ impl<F: FileSystem> FsHandler<F> {
             let open = self.opens.get(file).ok_or(Errno::EBADF)?;
             (open.file.ino, open.flags)
         };
-        if !flags.readable() {
+        if !(flags.readable() || flags.executable() && !map.shared()) {
             return Err(Errno::EBADF.into());
         }
         if map.len == 0

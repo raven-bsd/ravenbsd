@@ -114,6 +114,10 @@ pub struct SchemeFile {
     pub has_flock: AtomicBool,
     /// Final `DT_*` node type committed with this OFD (zero until an `OPEN_FINAL` commit).
     pub node_type: AtomicU32,
+    /// Kernel-bound provider identity for broker opens.
+    pub(crate) exec_origin: Mutex<Option<mount::ExecOrigin>>,
+    /// Deny public data calls even when the file provider handles them via CALL.
+    pub(crate) execute_only: bool,
 }
 
 impl SchemeFile {
@@ -229,7 +233,7 @@ pub struct RequestBinding {
     /// Final node type reported by the broker.
     pub node_type: u32,
     /// Exact provider OFD committed by the final `BIND_OFD`, once the walk reaches the entry.
-    pub final_ofd: Option<Shared<SchemeFile>>,
+    pub final_ofd: Option<mount::ExecOrigin>,
 }
 
 /// These fields remain authoritative after the server replaces the wire packet.
@@ -277,8 +281,8 @@ pub struct PendingRequest {
     pub cancelled: AtomicBool,
     /// Provider authority recorded by `BIND_OFD` for a nested `FORWARD`.
     pub binding: Mutex<Option<RequestBinding>>,
-    /// Exact OFD installed by the last `OPEN_FINAL` reply for this request.
-    pub fsnode_attach: Mutex<Option<Handle>>,
+    /// Mount id and exact OFD installed by the last `OPEN_FINAL` reply.
+    pub fsnode_attach: Mutex<Option<(u64, Handle)>>,
     /// Managed page stage for a kernel-issued provider page request.
     pub managed: Mutex<Option<crate::syscall::file_backing::ManagedPageRequest>>,
     /// Kernel-owned reply attachments for an internal mapped-file request.

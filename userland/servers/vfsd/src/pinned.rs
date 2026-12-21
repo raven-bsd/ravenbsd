@@ -23,7 +23,7 @@ use raven_proto_fs::fsnode::{EXPECT_MISSING, FsNode, FsNodeReply};
 use raven_proto_fs::{CallResponse, DT_DIR, DT_LNK, Errno, OpenFlags};
 use raven_rt::console_println;
 use raven_scheme::{Client, SpinLock};
-use raven_vfs_core::MountId;
+use raven_vfs_core::{MountId, MountSnapshot, MountTable};
 
 use crate::route::mount_suffix;
 
@@ -66,48 +66,58 @@ impl Drop for ProviderRoot {
 /// Shared root/control ownership. Only lookup/publication holds the cache lock;
 /// candidate creation and destruction (including provider CLOSE) are unlocked.
 #[derive(Clone)]
-pub(crate) struct RootCache(Arc<SpinLock<BTreeMap<MountId, Arc<ProviderRoot>>>>);
+pub(crate) struct RootCache {
+    table: Arc<SpinLock<MountTable>>,
+    roots: Arc<SpinLock<BTreeMap<MountId, Arc<ProviderRoot>>>>,
+}
 
 impl RootCache {
-    pub(crate) fn new() -> Self {
-        Self(Arc::new(SpinLock::new(BTreeMap::new())))
+    pub(crate) fn new(table: Arc<SpinLock<MountTable>>) -> Self {
+        Self {
+            table,
+            roots: Arc::new(SpinLock::new(BTreeMap::new())),
+        }
     }
 
     pub(crate) fn get(&self, id: &MountId) -> Option<Arc<ProviderRoot>> {
-        self.0.lock().get(id).cloned()
+        self.roots.lock().get(id).cloned()
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.0.lock().len()
+        self.roots.lock().len()
     }
 
-    pub(crate) fn retain(&self, table: &raven_vfs_core::MountTable) {
+    /// Called under the live table lock. Return the retired roots for
+    /// provider CLOSE after the caller has released that lock.
+    pub(crate) fn detach_retired(&self, published: &MountSnapshot) -> Vec<Arc<ProviderRoot>> {
         let retired = {
-            let mut roots = self.0.lock();
+            let mut roots = self.roots.lock();
             let ids: Vec<_> = roots
                 .keys()
                 .copied()
-                .filter(|id| table.get(*id).is_none())
+                .filter(|id| published.get(*id).is_none())
                 .collect();
             ids.into_iter()
                 .filter_map(|id| roots.remove(&id))
                 .collect::<Vec<_>>()
         };
-        drop(retired);
+        for root in &retired {
+            let _ = Client::new().mount_ctl_detach(root.control);
+        }
+        retired
     }
 
     fn root(
         &self,
-        mount: MountId,
-        scheme: &str,
+        mount: &raven_vfs_core::Mount,
         parent: Handle,
     ) -> Result<Option<(Arc<ProviderRoot>, u64)>, Errno> {
-        if let Some(root) = self.get(&mount) {
+        if let Some(root) = self.get(&mount.id) {
             return root.bound(parent);
         }
         let client = Client::new();
-        let root = client.open(scheme, READ)?;
-        let (control, _) = match client.mount_ctl_create(root) {
+        let root = client.open(&mount.scheme, READ)?;
+        let (control, _) = match client.mount_ctl_create_with_policy(root, mount.exec_policy) {
             Ok(control) => control,
             Err(error) => {
                 let _ = client.close(root);
@@ -122,8 +132,12 @@ impl RootCache {
         candidate.root_ref = candidate.bind(parent, false)?;
         let candidate = Arc::new(candidate);
         let published = {
-            let mut roots = self.0.lock();
-            match roots.entry(mount) {
+            let table = self.table.lock();
+            if table.snapshot().get(mount.id).is_none() {
+                return Err(Errno::ESTALE);
+            }
+            let mut roots = self.roots.lock();
+            match roots.entry(mount.id) {
                 alloc::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(candidate.clone());
                     return Ok(candidate.root_ref.map(|id| (candidate, id)));
@@ -253,9 +267,9 @@ fn open_inner(
     if queue.is_empty() {
         return Ok(None);
     }
-    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
+    let row = table.get(mount).ok_or(Errno::ENOENT)?;
     let client = Client::new();
-    let Some((provider, mut dir)) = roots.root(mount, scheme, parent)? else {
+    let Some((provider, mut dir)) = roots.root(row, parent)? else {
         return Ok(None);
     };
     let (root, control) = (provider.root, provider.control);
@@ -510,9 +524,9 @@ pub(crate) fn open_under(
     if components.is_empty() {
         return Ok(None);
     }
-    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
+    let row = table.get(mount).ok_or(Errno::ENOENT)?;
     let client = Client::new();
-    let Some((provider, _)) = roots.root(mount, scheme, parent)? else {
+    let Some((provider, _)) = roots.root(row, parent)? else {
         return Ok(None);
     };
     let (root, control) = (provider.root, provider.control);
@@ -944,9 +958,9 @@ pub(crate) fn reverse_path_under(
     if dir_ref == root_ref {
         return Ok(Some(Vec::from(b"/".as_slice())));
     }
-    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
+    let row = table.get(mount).ok_or(Errno::ENOENT)?;
     let client = Client::new();
-    let Some((provider, _)) = roots.root(mount, scheme, parent)? else {
+    let Some((provider, _)) = roots.root(row, parent)? else {
         return Ok(None);
     };
     let root = provider.root;
@@ -1175,8 +1189,8 @@ fn resolve_target(
     let Some(components) = components(&suffix, false) else {
         return Ok(None);
     };
-    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
-    let Some((provider, mut dir)) = roots.root(mount, scheme, parent)? else {
+    let row = table.get(mount).ok_or(Errno::ENOENT)?;
+    let Some((provider, mut dir)) = roots.root(row, parent)? else {
         return Ok(None);
     };
     let root = provider.root;
@@ -1379,9 +1393,9 @@ pub(crate) fn reverse_path(
     mount: MountId,
     dir_ref: u64,
 ) -> Result<Option<Vec<u8>>, Errno> {
-    let scheme = &table.get(mount).ok_or(Errno::ENOENT)?.scheme;
+    let row = table.get(mount).ok_or(Errno::ENOENT)?;
     let client = Client::new();
-    let Some((provider, root_ref)) = roots.root(mount, scheme, parent)? else {
+    let Some((provider, root_ref)) = roots.root(row, parent)? else {
         return Ok(None);
     };
     let root = provider.root;

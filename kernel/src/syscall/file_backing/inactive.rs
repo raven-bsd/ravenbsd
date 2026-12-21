@@ -10,6 +10,7 @@
 use super::{Arc, BackingCtl, CtlError, MemObject, Mutex, frame};
 use crate::ipc::retirement::{Queue, Slot};
 use crate::ipc::router::PagerSlot;
+use crate::process::handle::ManagedBacking;
 use alloc::sync::Weak;
 use core::sync::atomic::{AtomicU64, Ordering};
 use raven_kmem::Shared;
@@ -244,6 +245,18 @@ impl FileBacking {
             seq,
             self.object.content_size(),
         )
+    }
+
+    pub(crate) fn exec_generation(&self, held: ManagedBacking, size: u64) -> Result<u64, CtlError> {
+        let index = self.files.lock();
+        let entry = index.table.lookup(self.id)?;
+        if entry.auth_pending {
+            return Err(CtlError::Busy);
+        }
+        index
+            .table
+            .validate_page(self.id, held.key, held.lease, held.seq, size)?;
+        Ok(entry.auth_seq)
     }
 
     pub(super) fn publish(&self, index: &Index, seq: u64) -> Result<(), CtlError> {

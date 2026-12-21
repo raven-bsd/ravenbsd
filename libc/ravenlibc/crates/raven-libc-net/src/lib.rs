@@ -226,6 +226,14 @@ pub trait NetBackend {
 
 /// The adapter over the C55 fd table.
 pub trait SocketFds {
+    /// Keep a handle-producing socket operation out of the exec snapshot
+    /// until its handle, event and socket record have all been published.
+    type Change<'a>
+    where
+        Self: 'a;
+    /// Enter descriptor-change admission before creating a native handle.
+    fn begin_change(&self) -> Result<Self::Change<'_>, Errno>;
+
     /// Install a pending (`None`) or already-open socket and return the libc fd.
     fn install(&self, s: Option<Sock>, cloexec: bool, nonblock: bool) -> Result<i32, Errno>;
     /// Attach the kernel handle to a pending socket.

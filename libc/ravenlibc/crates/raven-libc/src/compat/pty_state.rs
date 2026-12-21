@@ -79,11 +79,15 @@ impl PtyOps for RealPty {
 
     fn open(&mut self, path: &[u8], flags: i32) -> Result<i32, raven_libc_abi::errno::Errno> {
         if path.starts_with(b"pty:") {
+            let platform = crate::ffi::platform::global();
+            let _change = platform
+                .begin_fd_change()
+                .map_err(|error| raven_libc_abi::errno::Errno(error.0))?;
             let spec =
                 open_flags(flags as u32).map_err(|error| raven_libc_abi::errno::Errno(error.0))?;
             let handle = open_scheme_path(&RealSys, path, spec.wire)
                 .map_err(|error| raven_libc_abi::errno::Errno(error.0))?;
-            return crate::ffi::platform::global()
+            return platform
                 .install(handle, OfdKind::Tty, spec.status, None, spec.cloexec)
                 .map_err(|error| {
                     let _ = RealSys.close(handle);

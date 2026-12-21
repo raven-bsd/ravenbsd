@@ -40,8 +40,6 @@ const DUPLEX_PEERCRED: usize = 0x114;
 const DUPLEX_DATAGRAM: u32 = 1;
 /// `O_NONBLOCK` from the native descriptor flags.
 const DUPLEX_O_NONBLOCK: u32 = 0o4000;
-/// `O_CLOEXEC` from the native descriptor flags.
-const DUPLEX_O_CLOEXEC: u32 = 0o2000000;
 /// Suppress the kernel `SIGPIPE` queue for one send.
 const DUPLEX_MSG_NOSIGNAL: u32 = 0x4000;
 /// Maximum handles in one control message.
@@ -81,7 +79,7 @@ struct DuplexCred {
 const _: () = assert!(core::mem::size_of::<DuplexCred>() == CRED_BYTES);
 
 /// Build the kernel pair flag word from the libc socket type and descriptor flags.
-pub(crate) fn duplex_flags(ty: i32, nonblock: bool, cloexec: bool) -> u32 {
+pub(crate) fn duplex_flags(ty: i32, nonblock: bool) -> u32 {
     let mut flags = 0;
     // A connected duplex pair with queued messages is the kernel shape of both SOCK_DGRAM
     // and SOCK_SEQPACKET: reliable, ordered and boundary-preserving. The socket layer keeps
@@ -91,9 +89,6 @@ pub(crate) fn duplex_flags(ty: i32, nonblock: bool, cloexec: bool) -> u32 {
     }
     if nonblock {
         flags |= DUPLEX_O_NONBLOCK;
-    }
-    if cloexec {
-        flags |= DUPLEX_O_CLOEXEC;
     }
     flags
 }
@@ -107,8 +102,10 @@ impl UnixBackend for ShellUnix {
         self.pair_flags(ty, false, false)
     }
 
-    fn pair_flags(&self, ty: i32, nonblock: bool, cloexec: bool) -> Result<(Sock, Sock), Errno> {
-        let flags = duplex_flags(ty, nonblock, cloexec);
+    fn pair_flags(&self, ty: i32, nonblock: bool, _cloexec: bool) -> Result<(Sock, Sock), Errno> {
+        // The socket layer sets CLOEXEC on each public fd. An endpoint
+        // flag would also close a surviving dup of a marked descriptor.
+        let flags = duplex_flags(ty, nonblock);
         let mut handles = [0u32; 2];
         // SAFETY: `handles` is a live two-word array and the kernel writes exactly eight bytes
         // into it. The flags word is scalar and validated by the kernel.
@@ -181,6 +178,11 @@ impl UnixBackend for ShellUnix {
         control_capacity: usize,
         flags: i32,
     ) -> Result<UnixRecv, Errno> {
+        let platform = crate::ffi::platform::global();
+        let _change = (control_capacity != 0)
+            .then(|| platform.begin_fd_change())
+            .transpose()
+            .map_err(|error| Errno(error.0))?;
         let capacity = control_capacity.min(DUPLEX_CONTROL_MAX);
         let mut control = vec![0u8; capacity];
         let mut message = DuplexMessage {
@@ -277,7 +279,9 @@ impl UnixBackend for ShellUnix {
                                 platform.backend(),
                                 Sock(data.0),
                             ) {
-                                let _ = platform.set_ofd_event(index, event);
+                                if platform.set_ofd_event(index, event).is_err() {
+                                    let _ = platform.backend().handle_close(event);
+                                }
                             }
                         }
                         fds.push(fd);

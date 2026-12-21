@@ -901,6 +901,12 @@ impl NetBackend for FakeNetd {
 }
 
 impl SocketFds for FakeNetd {
+    type Change<'a> = ();
+
+    fn begin_change(&self) -> Result<Self::Change<'_>, Errno> {
+        Ok(())
+    }
+
     fn install(&self, s: Option<Sock>, cloexec: bool, nonblock: bool) -> Result<i32, Errno> {
         let _ = cloexec;
         let mut state = self.state.borrow_mut();

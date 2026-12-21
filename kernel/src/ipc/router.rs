@@ -118,13 +118,13 @@ fn s933_trace() -> bool {
 
 /// K66 wire open-flag bits (`raven-proto-fs::WIRE_OPEN_*`). The kernel carries the set and
 /// rejects unknown bits; combination checks are the server's typed `OpenFlags` job.
-const WIRE_OPEN_MASK: u32 = 0x1FF;
+const WIRE_OPEN_MASK: u32 = raven_proto_fs::WIRE_OPEN_MASK as u32;
 /// Read access bit.
 const WIRE_OPEN_READ: u32 = 1;
 /// Write access bit.
 const WIRE_OPEN_WRITE: u32 = 2;
 /// Access-mode mask.
-const WIRE_OPEN_ACCESS: u32 = WIRE_OPEN_READ | WIRE_OPEN_WRITE;
+const WIRE_OPEN_ACCESS: u32 = WIRE_OPEN_READ | WIRE_OPEN_WRITE | model::OPEN_EXEC;
 
 /// One deferred last-close notification: one `CLOSE` per server reference, delivered when the
 /// owning server drains its own queue from a shallow server context.
@@ -185,7 +185,7 @@ pub fn open(
     flags: u32,
     mode: u32,
 ) -> Result<Handle, Errno> {
-    if flags & !WIRE_OPEN_MASK != 0 {
+    if flags & !WIRE_OPEN_MASK != 0 || flags & model::OPEN_EXEC != 0 && flags != model::OPEN_EXEC {
         return Err(Errno::EINVAL);
     }
     // Rights follow only the access bits; O_TRUNC/O_APPEND/O_EXCL/O_DIRECTORY/O_NOFOLLOW travel
@@ -204,6 +204,8 @@ pub fn open(
         server_refs: AtomicU32::new(0),
         has_flock: AtomicBool::new(false),
         node_type: AtomicU32::new(0),
+        exec_origin: Mutex::new(None),
+        execute_only: flags == model::OPEN_EXEC,
     })
     .map_err(|_| Errno::ENOMEM)?;
     let handle = caller
@@ -296,7 +298,7 @@ pub fn open_bytes(
     base_proxy: u64,
     root_proxy: u64,
 ) -> Result<Handle, Errno> {
-    if flags & !WIRE_OPEN_MASK != 0 {
+    if flags & !WIRE_OPEN_MASK != 0 || flags & model::OPEN_EXEC != 0 && flags != model::OPEN_EXEC {
         return Err(Errno::EINVAL);
     }
     if path_len == 0 || path_len > MAX_TRANSFER {
@@ -314,6 +316,8 @@ pub fn open_bytes(
         server_refs: AtomicU32::new(0),
         has_flock: AtomicBool::new(false),
         node_type: AtomicU32::new(0),
+        exec_origin: Mutex::new(None),
+        execute_only: flags == model::OPEN_EXEC,
     })
     .map_err(|_| Errno::ENOMEM)?;
     let handle = caller
@@ -904,13 +908,12 @@ pub fn call_inline(
 pub fn fsnode(
     caller: &Arc<Process>,
     file: &Shared<SchemeFile>,
-    parent: &Shared<PendingRequest>,
+    parent: (&Shared<PendingRequest>, u64),
     request_address: u64,
     request_len: u64,
     response_address: u64,
     response_len: u64,
 ) -> Result<usize, Errno> {
-    let stamp = parent.stamp;
     typed_call(
         caller,
         file,
@@ -919,7 +922,7 @@ pub fn fsnode(
         request_len,
         response_address,
         response_len,
-        Some(stamp),
+        Some(parent),
         None,
         0,
     )
@@ -933,13 +936,12 @@ pub fn fsnode(
 pub fn forward_call(
     caller: &Arc<Process>,
     file: &Shared<SchemeFile>,
-    parent: &Shared<PendingRequest>,
+    parent: (&Shared<PendingRequest>, u64),
     request_address: u64,
     request_len: u64,
     response_address: u64,
     response_len: u64,
 ) -> Result<usize, Errno> {
-    let stamp = parent.stamp;
     typed_call(
         caller,
         file,
@@ -948,7 +950,7 @@ pub fn forward_call(
         request_len,
         response_address,
         response_len,
-        Some(stamp),
+        Some(parent),
         None,
         0,
     )
@@ -963,10 +965,13 @@ fn typed_call(
     request_len: u64,
     response_address: u64,
     response_len: u64,
-    stamp: Option<super::CreationStamp>,
+    parent: Option<(&Shared<PendingRequest>, u64)>,
     inline_request: Option<&[u8]>,
     root_proxy: u64,
 ) -> Result<usize, Errno> {
+    if file.execute_only {
+        return Err(Errno::EBADF);
+    }
     let trace = super::trace_k147() && K147_RT.fetch_add(1, Ordering::Relaxed) < 64;
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     ensure_server(&file.server)?;
@@ -1046,7 +1051,7 @@ fn typed_call(
             response: response_capture,
             kernel_data: None,
         },
-        stamp,
+        parent.map(|(request, _)| request.stamp),
     )?;
     let trace_new = if trace { crate::time::now_ns() } else { 0 };
     submit(&request)?;
@@ -1080,6 +1085,15 @@ fn typed_call(
     }
     if status != 0 {
         return Err(status_errno(status));
+    }
+    if opcode == Opcode::FsNode
+        && let Some((parent, mount)) = parent
+    {
+        let response = request.response()?;
+        // Use the handle installed by SEND, never one read back from a
+        // writable broker buffer.
+        *parent.fsnode_attach.lock() =
+            (response.attach_count == 1).then(|| (mount, Handle(response.attach[0].handle)));
     }
     Ok(usize::try_from(result).unwrap_or(usize::MAX))
 }
@@ -1318,6 +1332,14 @@ pub fn send(
     if packet.request_id != request.id || packet.opcode != request.opcode.as_u16() {
         return Err(Errno::EPROTO);
     }
+    if request.opcode == Opcode::Open
+        && request.file.as_ref().is_some_and(|file| file.execute_only)
+        && packet.attach_count != 0
+    {
+        request.fail(Errno::EPROTO);
+        retire(caller, &request, request_handle);
+        return Err(Errno::EPROTO);
+    }
     let (input, output) = request.capacities();
     let kernel_attachments = request.kernel_attachments.lock().is_some();
     let bounds = if kernel_attachments {
@@ -1378,6 +1400,15 @@ pub fn send(
     {
         file.server_cookie
             .store(packet.server_cookie, Ordering::Release);
+        if let Some(binding) = request.binding.lock().as_ref()
+            && let Some(target) = binding.final_ofd.as_ref()
+        {
+            *file.exec_origin.lock() = Some(super::mount::ExecOrigin {
+                mount: Arc::clone(&target.mount),
+                file: target.file.clone(),
+                lineage: target.lineage.clone(),
+            });
+        }
     }
     let status = packet.status;
     let trace_pager = request.opcode == Opcode::Call

@@ -134,6 +134,19 @@ fn text_and_writers_exclude_each_other_until_last_grant() {
         ctl.begin(b, BEGIN_WRITE, seq, 0, 1, 1),
         Err(CtlError::TextBusy)
     );
+    let before = ctl.entry(b).unwrap();
+    let metadata = ctl.begin(b, BEGIN_AUTH, seq, 0, 0, 0).unwrap();
+    let pending = ctl.entry(b).unwrap();
+    assert!(pending.auth_pending);
+    assert_ne!(before.auth_seq, pending.auth_seq);
+    assert_eq!(ctl.finish(metadata, FINISH_ABORT, 0, 0), Ok(seq));
+    let published = ctl.entry(b).unwrap();
+    assert!(!published.auth_pending);
+    assert_eq!(pending.auth_seq, published.auth_seq);
+    assert_eq!(
+        (before.seq, before.size, before.lease),
+        (published.seq, published.size, published.lease)
+    );
     ctl.unhold(b, GrantAccess::Text);
     ctl.check_write(b).unwrap();
     let token = ctl.begin(b, BEGIN_WRITE, seq, 0, 1, 1).unwrap();

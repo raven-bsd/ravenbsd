@@ -100,8 +100,8 @@ pub struct ExecRequest {
     pub argv: Vec<Vec<u8>>,
     /// Environment vector.
     pub envp: Vec<Vec<u8>>,
-    /// Handles to close before the image starts.
-    pub close_list: Vec<u32>,
+    /// Native descriptor actions to apply after successful exec.
+    pub close_list: Vec<u64>,
     /// Descriptor map.
     pub fdmap: Vec<FdMapEntry>,
     /// Signal mask.

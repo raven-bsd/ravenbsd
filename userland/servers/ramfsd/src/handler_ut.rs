@@ -520,6 +520,7 @@ fn call_path_operations_and_failures() {
             Call::Mount {
                 path: b"/m",
                 scheme: b"ramfs:",
+                policy: 0,
             }
         ),
         Err(Errno::ENOSYS)

@@ -138,6 +138,11 @@ fn open_rights_are_derived_from_flags() {
     let both = open_rights(OPEN_READ | OPEN_WRITE | OPEN_CREATE).unwrap();
     assert!(both.contains(Rights::READ.union(Rights::WRITE).union(Rights::DUP)));
 
+    assert_eq!(
+        open_rights(OPEN_EXEC),
+        Some(Rights::EXEC.union(Rights::DUP))
+    );
+    assert_eq!(open_rights(OPEN_EXEC | OPEN_READ), None);
     assert_eq!(open_rights(0), None);
     assert_eq!(open_rights(8), None);
 }

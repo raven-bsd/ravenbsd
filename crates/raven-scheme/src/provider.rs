@@ -10,9 +10,9 @@
 use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_pager::file_backing_ctl::{
-    BEGIN_FLUSH, BEGIN_RESIZE, BEGIN_WRITE, CTL_BEGIN, CTL_FINISH, CTL_GRANT, CTL_PAGE_BYTES,
-    CTL_READ_RESIDENT, CTL_REGISTER, CTL_REVOKE, CtlRecord, FINISH_ABORT, FINISH_COMMIT,
-    FINISH_POISON, GRANT_PRIVATE, GRANT_SHARED,
+    BEGIN_AUTH, BEGIN_FLUSH, BEGIN_RESIZE, BEGIN_WRITE, CTL_BEGIN, CTL_FINISH, CTL_GRANT,
+    CTL_PAGE_BYTES, CTL_READ_RESIDENT, CTL_REGISTER, CTL_REVOKE, CtlRecord, FINISH_ABORT,
+    FINISH_COMMIT, FINISH_POISON, GRANT_PRIVATE, GRANT_SHARED,
 };
 
 use crate::sys;
@@ -156,7 +156,7 @@ pub fn begin(
     end: u64,
     input: &[u8],
 ) -> Result<u64, Errno> {
-    if !matches!(kind, BEGIN_WRITE | BEGIN_RESIZE | BEGIN_FLUSH) {
+    if !matches!(kind, BEGIN_WRITE | BEGIN_RESIZE | BEGIN_FLUSH | BEGIN_AUTH) {
         return Err(Errno::EINVAL);
     }
     let value = send(&CtlRecord::Begin {
@@ -170,6 +170,33 @@ pub fn begin(
         in_len: input.len() as u64,
     })?;
     u64::try_from(value).map_err(|_| Errno::EINVAL)
+}
+
+/// Publish a metadata change to exec's authorization generation before
+/// changing mode or owner. Existing mappings keep their content sequence.
+/// The provider serializes the operation with its own grant handler.
+pub fn change_exec_metadata(
+    ctl: Handle,
+    current: Option<(u64, u64)>,
+    change: impl FnOnce() -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    let token = match current {
+        Some((backing, seq)) => match begin(ctl, BEGIN_AUTH, backing, seq, 0, 0, &[]) {
+            Ok(token) => Some(token),
+            Err(Errno::ENOENT) => None, // The exact monotonic backing id has retired.
+            Err(error) => return Err(error),
+        },
+        None => None,
+    };
+    let result = change();
+    if let Some(token) = token {
+        // BEGIN already invalidated older authorization snapshots. No file
+        // bytes changed, so FINISH only retires the metadata transaction.
+        let finished = finish(ctl, FINISH_ABORT, token, 0, 0);
+        result.and(finished.map(|_| ()))
+    } else {
+        result
+    }
 }
 
 /// Finish a transaction exactly once; returns the published sequence.

@@ -12,7 +12,6 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-#[cfg(test)]
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
@@ -155,10 +154,34 @@ pub(crate) struct Measure {
     poll_comparisons: AtomicUsize,
 }
 
+// Ordinary changes may overlap. Exec takes the exclusive bit only when none owns
+// a half-published descriptor or an outstanding last close. This is admission,
+// not the table lock: callers can perform provider I/O without holding the latter.
+const EXEC_FDS: usize = 1 << (usize::BITS - 1);
+
+/// Keep an unfinished descriptor change out of a same-PID exec snapshot.
+#[must_use]
+pub struct FdChange<'a>(&'a AtomicUsize);
+
+impl Drop for FdChange<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct ExecFds<'a>(&'a AtomicUsize);
+
+impl Drop for ExecFds<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_and(!EXEC_FDS, Ordering::Release);
+    }
+}
+
 /// The platform object.
 pub struct Platform<B: SysBackend, L: Lock = NoLock> {
     backend: B,
     lock: L,
+    fd_changes: AtomicUsize,
     fd: RefCell<FdTable>,
     ofd: RefCell<OfdArena>,
     /// Live socket handle -> OFD slot, so a wait resolves its endpoint by index, not by scan.
@@ -190,6 +213,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Self {
             backend,
             lock,
+            fd_changes: AtomicUsize::new(0),
             fd: RefCell::new(FdTable::new(rlimits.nofile_soft, rlimits.nofile_hard)),
             ofd: RefCell::new(OfdArena::new()),
             socket_ofd: RefCell::new(alloc::collections::BTreeMap::new()),
@@ -225,6 +249,18 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// The lock seam.
     pub fn lock(&self) -> &L {
         &self.lock
+    }
+
+    /// Admit a descriptor producer before it acquires a handle, and keep the
+    /// guard until publication or cleanup. Nested producers can join the count.
+    /// Do not wait on a sibling exec: this call can run in a signal handler.
+    pub fn begin_fd_change(&self) -> Result<FdChange<'_>, Errno> {
+        self.fd_changes
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                (state < EXEC_FDS - 1).then_some(state.saturating_add(1))
+            })
+            .map_err(|_| Errno::EBUSY)?;
+        Ok(FdChange(&self.fd_changes))
     }
 
     /// The current cwd.
@@ -378,9 +414,17 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     }
 
     pub(crate) fn release_ofd_ref(&self, index: u32) {
-        let (close, pipe) = {
+        let (close, pipe, _change) = {
             let _guard = guard(&self.lock);
-            self.take_close_handles(index)
+            let (close, pipe) = self.take_close_handles(index);
+            // Exec takes exclusivity under this same lock, then pins every
+            // arena entry. A last reference detached first must finish its
+            // backend close before a snapshot can start.
+            let change = (close != [Handle::NONE; 2]).then(|| {
+                self.fd_changes.fetch_add(1, Ordering::AcqRel);
+                FdChange(&self.fd_changes)
+            });
+            (close, pipe, change)
         };
         let _ = self.close_handles(close, pipe);
     }
@@ -444,6 +488,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     }
 
     pub(crate) fn set_ofd_status(&self, index: u32, status: u32) -> u32 {
+        let _guard = guard(&self.lock);
         let mut arena = self.ofd.borrow_mut();
         match arena.get_mut(index) {
             Some(ofd) => ofd
@@ -455,6 +500,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// Record the socket identity that an inherited OFD must restore after `execve`.
     pub fn set_ofd_socket_meta(&self, index: u32, meta: SocketMeta) {
+        let _guard = guard(&self.lock);
         if let Some(ofd) = self.ofd.borrow().get(index) {
             ofd.set_socket_meta(meta);
         }
@@ -526,6 +572,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     }
 
     pub(crate) fn set_ofd_pty_master(&self, index: u32) {
+        let _guard = guard(&self.lock);
         if let Some(ofd) = self.ofd.borrow_mut().get_mut(index) {
             ofd.set_pty_master();
         }
@@ -533,6 +580,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// Attach the notification event a scheme-backed socket uses for `poll` readiness.
     pub fn set_ofd_event(&self, index: u32, event: Handle) -> Result<(), Errno> {
+        let _change = self.begin_fd_change()?;
+        let _guard = guard(&self.lock);
         let mut arena = self.ofd.borrow_mut();
         let slot = arena.get_mut(index).ok_or(Errno::EBADF)?;
         slot.set_event(event)
@@ -586,6 +635,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if handle == Handle::NONE {
             return Err(Errno::EINVAL);
         }
+        let _change = self.begin_fd_change()?;
         let _guard = guard(&self.lock);
         {
             let mut arena = self.ofd.borrow_mut();
@@ -623,6 +673,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         cloexec: bool,
         tag: u64,
     ) -> Result<i32, Errno> {
+        let _change = self.begin_fd_change()?;
         let (installed, close) = {
             let _guard = guard(&self.lock);
             let mut table = self.fd.borrow_mut();
@@ -668,6 +719,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `dup`: share the OFD, lowest free fd `>= min_fd`.
     pub fn dup(&self, fd: i32, min_fd: u32, cloexec: bool) -> Result<i32, Errno> {
+        let _change = self.begin_fd_change()?;
         let _guard = guard(&self.lock);
         let (index, tag) = {
             let table = self.fd.borrow();
@@ -692,6 +744,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if new < 0 {
             return Err(Errno::EBADF);
         }
+        let _change = self.begin_fd_change()?;
         let (displaced, close) = {
             let _guard = guard(&self.lock);
             let (index, tag) = {
@@ -728,6 +781,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `close`; `EINTR` from the last `CLOSE` is success (A-sys-11).
     pub fn close(&self, fd: i32) -> Result<(), Errno> {
+        let _change = self.begin_fd_change()?;
         let (close, pipe) = {
             let _guard = guard(&self.lock);
             let entry = {
@@ -798,6 +852,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `closefrom`: close every descriptor `>= first`.
     pub fn close_from(&self, first: u32) -> Result<(), Errno> {
+        let _change = self.begin_fd_change()?;
         let handles = {
             let _guard = guard(&self.lock);
             let removed = self.fd.borrow_mut().close_from(first);
@@ -814,6 +869,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// `close_range`.
     pub fn close_range(&self, first: u32, last: u32) -> Result<(), Errno> {
+        let _change = self.begin_fd_change()?;
         let handles = {
             let _guard = guard(&self.lock);
             let removed = self.fd.borrow_mut().close_range(first, last);
@@ -830,6 +886,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
 
     /// Set or clear `FD_CLOEXEC`.
     pub fn set_cloexec(&self, fd: i32, cloexec: bool) -> Result<(), Errno> {
+        let _change = self.begin_fd_change()?;
         let _guard = guard(&self.lock);
         self.fd.borrow_mut().set_cloexec(fd, cloexec)
     }
@@ -923,6 +980,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 Ok(i64::from(status))
             }
             FcntlAction::SetFl => {
+                let _change = self.begin_fd_change()?;
                 let reference = self.get(fd)?;
                 let mutable = (fcntl::O_APPEND | fcntl::O_NONBLOCK | fcntl::O_NOATIME) as u32;
                 let requested =
@@ -993,6 +1051,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         }
         let resolved = self.resolve_at(dirfd, path)?;
         let spec = xlat::open_flags(flags)?;
+        let _change = self.begin_fd_change()?;
         // `/dev/tty` names the process's controlling terminal, not a VFS node. FreeBSD `cttyopen`
         // resolves it from the session's controlling vnode; Raven asks the kernel for the live
         // terminal handle. With no controlling terminal the kernel answers `ENXIO` (POSIX).
@@ -2358,6 +2417,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         self.root_call(Call::Mount {
             path: &resolved.abs,
             scheme: &scheme,
+            policy: 0,
         })
     }
 
@@ -2596,66 +2656,104 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// the replacement libc restores only the surviving descriptors.
     pub fn with_exec_fds<T>(
         &self,
-        exec: impl FnOnce(Vec<Vec<u8>>, &[u32]) -> T,
+        image: Option<&OfdRef<'_, B, L>>,
+        refresh: impl FnOnce() -> Result<(), Errno>,
+        exec: impl FnOnce(Vec<Vec<u8>>, &[u32], &[u32]) -> T,
     ) -> Result<T, Errno> {
         let mut pins = Vec::new();
+        let exclusive;
         let mut inherited = FdMap::empty();
         let mut close = Vec::new();
+        let mut unlock = Vec::new();
         {
             let _guard = guard(&self.lock);
+            self.fd_changes
+                .compare_exchange(0, EXEC_FDS, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| Errno::EBUSY)?;
+            exclusive = ExecFds(&self.fd_changes);
             let table = self.fd.borrow();
-            let count = table.open_count();
             let mut arena = self.ofd.borrow_mut();
+            if let Some(image) = image
+                && (!image.belongs_to(self)
+                    || arena.get(image.index()).map(|ofd| ofd.handle.get()) != Some(image.handle()))
+            {
+                return Err(Errno::EBADF);
+            }
+            let count = arena.live();
             pins.try_reserve_exact(count).map_err(|_| Errno::ENOMEM)?;
             inherited
                 .entries
-                .try_reserve_exact(count)
+                .try_reserve_exact(table.open_count())
+                .map_err(|_| Errno::ENOMEM)?;
+            unlock
+                .try_reserve(table.open_count())
                 .map_err(|_| Errno::ENOMEM)?;
             close
                 .try_reserve(count.saturating_mul(2))
                 .map_err(|_| Errno::ENOMEM)?;
+
+            // NetBSD fd_getfile keeps the selected file independently of its
+            // descriptor. In RavenBSD the old libc owns the native handle too:
+            // walk the OFDs so an image pin (or a sibling's I/O pin) whose last
+            // fd has gone is still represented in the native retirement list.
+            for index in 0..arena.slot_count() as u32 {
+                let Some(ofd) = arena.get(index) else {
+                    continue;
+                };
+                let view = OfdView::capture(ofd);
+                for handle in [ofd.handle.get(), ofd.event.get()] {
+                    if handle != Handle::NONE {
+                        close.push(handle.0);
+                    }
+                }
+                arena.add_ref(index)?;
+                pins.push(OfdRef::new(self, index, view));
+            }
+        }
+
+        // A socket operation cannot publish a new handle while the
+        // snapshot owns admission. Refresh without the table lock to
+        // preserve the socket table -> platform lock order.
+        refresh()?;
+        {
+            let _guard = guard(&self.lock);
+            let table = self.fd.borrow();
+            let arena = self.ofd.borrow();
+            // Like NetBSD fd_closeexec, select public entries by their own
+            // flags. A surviving alias keeps the native file and doorbell.
             for (fd, entry) in table.iter_open() {
                 let ofd = arena.get(entry.ofd).ok_or(Errno::EBADF)?;
                 let handle = ofd.handle.get();
-                if !transferable(ofd.kind) || handle == Handle::NONE {
+                if entry.cloexec() && handle != Handle::NONE {
+                    unlock.push(handle.0);
+                }
+                if entry.cloexec() || !transferable(ofd.kind) || handle == Handle::NONE {
                     continue;
                 }
-                let view = OfdView::capture(ofd);
-                let event = event_number(ofd.event.get());
-                if entry.cloexec() {
-                    close.push(handle.0);
-                    if event != 0 {
-                        close.push(event);
-                    }
-                } else {
-                    let mut row = FdMapEntry::new(
-                        fd,
-                        handle.0,
-                        ofd.kind,
-                        0,
-                        crate::fd::inherit::exec_status(
-                            fd,
-                            ofd.status.load(core::sync::atomic::Ordering::Relaxed),
-                        ),
-                    );
-                    row.path = ofd
-                        .path
-                        .as_ref()
-                        .map(|path| raven_libc_proc::exec_path::try_copy(path))
-                        .transpose()
-                        .map_err(|_| Errno::ENOMEM)?;
-                    row.event = event;
-                    row.readiness = ofd.rearm.load(core::sync::atomic::Ordering::Relaxed);
-                    row.socket = ofd.socket_meta();
-                    row.pty_master = ofd.is_pty_master();
-                    inherited.entries.push(row);
-                }
-                arena.add_ref(entry.ofd)?;
-                pins.push(OfdRef::new(self, entry.ofd, view));
+                let mut row = FdMapEntry::new(
+                    fd,
+                    handle.0,
+                    ofd.kind,
+                    0,
+                    ofd.status.load(Ordering::Relaxed),
+                );
+                row.path = ofd
+                    .path
+                    .as_ref()
+                    .map(|path| raven_libc_proc::exec_path::try_copy(path))
+                    .transpose()
+                    .map_err(|_| Errno::ENOMEM)?;
+                row.event = event_number(ofd.event.get());
+                row.readiness = ofd.rearm.load(Ordering::Relaxed);
+                row.socket = ofd.socket_meta();
+                row.pty_master = ofd.is_pty_master();
+                inherited.entries.push(row);
             }
         }
         close.sort_unstable();
         close.dedup();
+        unlock.sort_unstable();
+        unlock.dedup();
         close.retain(|handle| {
             !inherited
                 .entries
@@ -2663,7 +2761,9 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 .any(|entry| entry.handle == *handle || entry.event == *handle)
         });
         let mut env = Vec::new();
-        if !inherited.entries.is_empty() {
+        {
+            // Even the empty table is authoritative; startup must not
+            // re-adopt stdio after an all-CLOEXEC exec.
             let value = inherited.encode_env()?;
             env.try_reserve_exact(4).map_err(|_| Errno::ENOMEM)?;
             let mut row = Vec::new();
@@ -2685,7 +2785,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
                 }
             }
         }
-        let result = exec(env, &close);
+        let result = exec(env, &close, &unlock);
+        drop(exclusive);
         drop(pins);
         Ok(result)
     }
@@ -2821,6 +2922,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if flags & !known != 0 {
             return Err(Errno::EINVAL);
         }
+        let _change = self.begin_fd_change()?;
         // Libc owns descriptor flags. Passing CLOEXEC down to the shared endpoint would
         // close it even if dup() or F_SETFD made a surviving descriptor for the same OFD.
         const KERNEL_PIPE_NONBLOCK: u32 = 0o4000;
@@ -2831,13 +2933,20 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         } else {
             0
         };
-        let read = self.install(
+        let read = match self.install(
             read_handle,
             OfdKind::Pipe,
             fcntl::O_RDONLY as u32 | status,
             None,
             cloexec,
-        )?;
+        ) {
+            Ok(fd) => fd,
+            Err(error) => {
+                let _ = self.backend.handle_close(read_handle);
+                let _ = self.backend.handle_close(write_handle);
+                return Err(error);
+            }
+        };
         let write = match self.install(
             write_handle,
             OfdKind::Pipe,
@@ -2847,6 +2956,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         ) {
             Ok(fd) => fd,
             Err(error) => {
+                let _ = self.backend.handle_close(write_handle);
                 let _ = self.close(read);
                 return Err(error);
             }
@@ -3073,6 +3183,9 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// the accepted socket, the pty master and the privsep/channel pipes, and the parent's close
     /// must not release the server-side object while the session child still owns it.
     pub fn fork_child_inherit(&self) {
+        // The child's copied count may include operations from threads that
+        // exist only in the parent.
+        self.fd_changes.store(0, Ordering::Release);
         let mut seen = alloc::collections::BTreeSet::new();
         let mut ofds: Vec<(u32, OfdKind, Handle)> = Vec::new();
         for (_, entry) in self.fd.borrow().open_entries() {

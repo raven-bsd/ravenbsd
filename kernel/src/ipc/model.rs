@@ -17,6 +17,8 @@ pub const OPEN_READ: u32 = 1;
 pub const OPEN_WRITE: u32 = 2;
 /// Create the file if the server supports it.
 pub const OPEN_CREATE: u32 = 4;
+/// Open for execution without a public read capability.
+pub const OPEN_EXEC: u32 = raven_abi::exec::OPEN_EXEC as u32;
 /// All open flags understood in S11.
 pub const OPEN_MASK: u32 = OPEN_READ | OPEN_WRITE | OPEN_CREATE;
 
@@ -170,6 +172,9 @@ impl Namespace {
 
 /// Rights granted by `Open(flags)`, or `None` for invalid flags.
 pub fn open_rights(flags: u32) -> Option<Rights> {
+    if flags == OPEN_EXEC {
+        return Some(Rights::EXEC.union(Rights::DUP));
+    }
     if flags & !OPEN_MASK != 0 {
         return None;
     }

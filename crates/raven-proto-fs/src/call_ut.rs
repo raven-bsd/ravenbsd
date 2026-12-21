@@ -152,7 +152,8 @@ fn mount_golden_bytes() {
     assert_eq!(
         encoded(&CallRequest::new(Call::Mount {
             path: b"/tmp",
-            scheme: b"ramfs:"
+            scheme: b"ramfs:",
+            policy: 0,
         })),
         [
             0x01, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -217,6 +218,7 @@ fn every_call_roundtrips() {
         Call::Mount {
             path: b"/tmp",
             scheme: b"ramfs:",
+            policy: 0,
         },
         Call::Umount { path: b"/tmp" },
         Call::Statfs,

@@ -13,6 +13,7 @@ timeout_secs = 180
 pre = ["sh tests/qtest/fixtures/flock-ofd/build.sh"]
 initfs = "build/fixtures/flock-ofd/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
