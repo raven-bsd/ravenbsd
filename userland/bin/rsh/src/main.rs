@@ -847,14 +847,16 @@ mod program {
         fn run_external(&mut self, words: &[String], io: &Io) -> i32 {
             let name = &words[0];
             let Some(path) = self.resolve_program(name) else {
-                raven_rt::eprintln!("rsh: {}: command not found", name);
+                let message = format!("rsh: {name}: command not found\n");
+                let _ = io.stderr.write_all(self.tty, message.as_bytes());
                 return 127;
             };
             let args: Vec<&str> = words.iter().map(String::as_str).collect();
             match self.spawn_program(&path, &args, io) {
                 Ok(child) => wait_child(child, name),
                 Err(message) => {
-                    raven_rt::eprintln!("rsh: {}: {}", name, message);
+                    let message = format!("rsh: {name}: {message}\n");
+                    let _ = io.stderr.write_all(self.tty, message.as_bytes());
                     126
                 }
             }
