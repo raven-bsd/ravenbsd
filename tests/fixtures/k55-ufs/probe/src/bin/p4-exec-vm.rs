@@ -132,6 +132,8 @@ mod guest {
         let alias = sys::map_object(rw, 0, 4096, (PROT_READ | PROT_WRITE) as usize, true)?;
         client.close(writer)?;
         sys::handle_close(rw)?;
+        // Force a real dirty page and a final-unmap PageOut after fd close.
+        sys::copy_to_mapping(alias, &IMAGE[..4]);
         if grant(file, 4096, false, rx) != Err(Errno::ETXTBSY) {
             return Err(Errno::EBUSY);
         }

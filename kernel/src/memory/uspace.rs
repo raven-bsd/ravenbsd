@@ -511,6 +511,12 @@ impl UnmapDeferred {
     /// failure. Release happens only after the acknowledgement of the exact target set whose TLB
     /// could hold the range.
     pub fn finish(self) -> bool {
+        self.finish_holding_mappings().0
+    }
+
+    /// Keep grants, including the shared-writer exclusion, until the caller
+    /// has finished writing back dirty pages outside the address-space lock.
+    pub(crate) fn finish_holding_mappings(self) -> (bool, Vec<ObjectMapping>) {
         let Self {
             start,
             len,
@@ -535,9 +541,10 @@ impl UnmapDeferred {
             crate::memory::protect_complete::FrameDisposition::Quarantine => {
                 QUARANTINED_MAPPINGS.lock().extend(mappings);
                 quarantine(frames);
+                return (false, Vec::new());
             }
         }
-        completed
+        (completed, mappings)
     }
 
     /// Flush the replaced range without recycling the frames.

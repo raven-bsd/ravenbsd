@@ -546,21 +546,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
         // Collect before the mapping disappears; the object Arcs keep the pages alive for the
         // PageOut requests below. Collection also revokes write access on every alias.
         let (dirty, flush, covered) = address_space.collect_pager_writeback(addr, len);
-        // Hold one client reference across the deferred PageOut. The mapping's ObjectMapping
-        // drop otherwise queues the provider release before the writeback request reaches the
-        // pager, so the provider can retire the backing and reject the PageOut.
-        for (object, _) in &dirty {
-            object.add_client_ref();
-        }
-        let deferred = match address_space.unmap(addr, len) {
-            Ok(deferred) => deferred,
-            Err(error) => {
-                for (object, _) in &dirty {
-                    object.remove_client_ref();
-                }
-                return Err(error);
-            }
-        };
+        let deferred = address_space.unmap(addr, len)?;
         // A later map can reuse this address as soon as the guard is released.
         crate::memory::uspace::remove_mem_alias_range(target.id, addr, end);
         (dirty, flush, covered, shared_range, deferred, root, end)
@@ -571,7 +557,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     // The address-space lock is released above. Wait for the remote TLB acknowledgement and
     // recycle frames only now, so an aarch64 peer blocked on this mutex can take the TLB SGI.
     // An unconfirmed revocation quarantines the frames instead of recycling them.
-    let completed = deferred.finish();
+    let (completed, mappings) = deferred.finish_holding_mappings();
     if !completed {
         crate::kprintln!(
             "unmap: revocation unconfirmed pid={} quarantined={} ranges={}",
@@ -615,12 +601,10 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     if let Some((object, start, end)) = shared_range {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
     }
-    // C18: the address-space lock is released before the pager IPC wait. The extra client
-    // references keep the provider lease live until every PageOut of this unmap is terminal.
+    // Keep the backing and writer grant live until every PageOut is terminal.
+    // A client count on the page object alone cannot exclude a new text grant.
     let writeback = writeback_batches(&caller, &dirty, "unmap");
-    for (object, _) in &dirty {
-        object.remove_client_ref();
-    }
+    drop(mappings);
     writeback?;
     // The mapping is gone, but an unconfirmed revocation must not be reported as success.
     crate::memory::protect_complete::unmap_result(completed)?;
