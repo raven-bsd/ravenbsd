@@ -12,10 +12,11 @@ profile = "libc-test"
 timeout_secs = 240
 pre = ["sh tests/libc/target/build.sh pty-ssh-shape"]
 boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^ptyd: files=0 pairs=0$'
+regex = '^(?:ptyd: |\d+\.\d+\s+ptyd\s+)files=0 pairs=0$'
 
 [[expect]]
 regex = '^pty-ssh-shape: start uid=0$'
@@ -75,7 +76,7 @@ regex = '^pty-ssh-shape: step=12 call=close rv=0/0$'
 regex = '^pty-ssh-shape: ok$'
 
 [[expect]]
-regex = '^ptyd: files=0 pairs=0$'
+regex = '^(?:ptyd: |\d+\.\d+\s+ptyd\s+)files=0 pairs=0$'
 unordered = true
 
 [[expect]]

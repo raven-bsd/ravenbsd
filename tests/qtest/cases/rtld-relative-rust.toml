@@ -12,7 +12,7 @@ profile = "libc-test"
 timeout_secs = 300
 pre = ["sh tests/fixtures/rtld-relative/build-rust.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
@@ -22,7 +22,7 @@ regex = '^dynamic-exec: launching$'
 regex = '^rtld-relative-rust: main pid=\d+$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^(?:svcd: |\d+\.\d+\s+svcd\s+)settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

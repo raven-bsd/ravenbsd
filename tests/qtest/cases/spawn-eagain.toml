@@ -12,6 +12,7 @@ timeout_secs = 120
 pre = ["S32_SPAWN_EAGAIN=1 sh tests/fixtures/s32-capture/build.sh"]
 initfs = "build/fixtures/s32-capture/spawn-eagain.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
