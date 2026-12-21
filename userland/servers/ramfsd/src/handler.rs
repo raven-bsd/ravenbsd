@@ -63,9 +63,17 @@ fn head(bytes: &[u8]) -> [u8; 8] {
 /// One open-file description's server state.
 struct OpenState {
     ino: u64,
+    writer: bool,
     dir_generation: Option<u32>,
     /// Mutable OFD status, distinct from initial-open validation/access rights.
     append: bool,
+}
+
+/// Count open descriptions separately from handles; text grants exclude writers.
+#[derive(Default)]
+struct InodePins {
+    total: u32,
+    writers: u32,
 }
 
 /// Mint the exact client-visible OFD for a provider node (`OPEN_NODE`).
@@ -79,7 +87,7 @@ fn sys_node_mint(cookie: u64, flags: u32) -> Result<Handle, Errno> {
 pub struct RamfsHandler<B: FifoBackend = NoFifo> {
     fs: Ramfs,
     opens: OpenTable<OpenState>,
-    refs: BTreeMap<u64, u32>,
+    refs: BTreeMap<u64, InodePins>,
     /// Live managed backings mapped to their pinned inode.
     backings: BTreeMap<u64, u64>,
     /// Current backing id and published sequence for each live inode.
@@ -168,18 +176,27 @@ impl<B: FifoBackend> RamfsHandler<B> {
         (self.now)()
     }
 
-    fn reference(&mut self, ino: u64) -> Result<(), Errno> {
-        let count = self.refs.entry(ino).or_insert(0);
-        *count = count.checked_add(1).ok_or(Errno::EMFILE)?;
+    fn reference(&mut self, ino: u64, writer: bool) -> Result<(), Errno> {
+        let pins = self.refs.entry(ino).or_default();
+        pins.total = pins.total.checked_add(1).ok_or(Errno::EMFILE)?;
+        pins.writers += u32::from(writer);
         Ok(())
     }
 
-    fn dereference(&mut self, ino: u64) {
-        let Some(count) = self.refs.get_mut(&ino) else {
+    fn check_write(&self, ino: u64) -> Result<(), Errno> {
+        if let Some(&(backing, _)) = self.lease.get(&ino) {
+            provider::check_write(self.ctl, backing)?;
+        }
+        Ok(())
+    }
+
+    fn dereference(&mut self, ino: u64, writer: bool) {
+        let Some(pins) = self.refs.get_mut(&ino) else {
             return;
         };
-        if *count > 1 {
-            *count -= 1;
+        pins.writers -= u32::from(writer);
+        if pins.total > 1 {
+            pins.total -= 1;
             return;
         }
         self.refs.remove(&ino);
@@ -273,6 +290,9 @@ impl<B: FifoBackend> RamfsHandler<B> {
         }
         if want != 0 && !creds.permitted((stat.mode & 0o7777) as u16, stat.uid, stat.gid, want) {
             return Err(Errno::EACCES);
+        }
+        if flags.writable() || flags.truncate() {
+            self.check_write(ino)?;
         }
         if flags.truncate() {
             if is_dir {
@@ -386,6 +406,9 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 {
                     return Err(Errno::EACCES);
                 }
+                if flags.writable() || flags.truncate() {
+                    self.check_write(ino)?;
+                }
                 if flags.truncate() {
                     if file_type == S_IFDIR {
                         return Err(Errno::EISDIR);
@@ -434,12 +457,13 @@ impl<B: FifoBackend> RamfsHandler<B> {
             let file_id = self.opens.insert(
                 OpenState {
                     ino,
+                    writer: flags.writable(),
                     dir_generation: None,
                     append: flags.append(),
                 },
                 flags,
             )?;
-            if let Err(error) = self.reference(ino) {
+            if let Err(error) = self.reference(ino, flags.writable()) {
                 let _ = self.opens.close(file_id);
                 return Err(error);
             }
@@ -447,7 +471,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
                 (if flags.readable() { 1 } else { 0 }) | (if flags.writable() { 2 } else { 0 });
             (self.mint)(file_id, access).inspect_err(|_| {
                 let _ = self.opens.close(file_id);
-                self.dereference(ino);
+                self.dereference(ino, flags.writable());
             })
         })();
         if opened.is_err() && created {
@@ -1105,17 +1129,18 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
             ));
             return Ok(Opened::Attach(handle));
         }
-        self.reference(ino)?;
+        self.reference(ino, flags.writable())?;
         if let Err(error) = self.opens.insert_with_id(
             file_id,
             OpenState {
                 ino,
+                writer: flags.writable(),
                 dir_generation: None,
                 append: flags.append(),
             },
             flags,
         ) {
-            self.dereference(ino);
+            self.dereference(ino, flags.writable());
             return Err(error.into());
         }
         self.trace(core::format_args!(
@@ -1314,7 +1339,7 @@ impl<B: FifoBackend> Handler for RamfsHandler<B> {
 
     fn close(&mut self, file: u64) -> HandlerResult<()> {
         if let Some(state) = self.opens.close(file)? {
-            self.dereference(state.ino);
+            self.dereference(state.ino, state.writer);
         }
         Ok(())
     }
@@ -1369,7 +1394,8 @@ impl<B: FifoBackend> RamfsHandler<B> {
         {
             return Err(Errno::EINVAL.into());
         }
-        if map.prot & PROT_EXEC != 0 {
+        let text = map.prot & PROT_EXEC != 0;
+        if text && (map.shared() || map.prot & PROT_WRITE != 0) {
             return Err(Errno::EACCES.into());
         }
         let (ino, flags) = {
@@ -1394,7 +1420,12 @@ impl<B: FifoBackend> RamfsHandler<B> {
         if shared && map.prot & PROT_WRITE != 0 && !flags.writable() {
             return Err(Errno::EACCES.into());
         }
-        let max_prot = if shared && !flags.writable() {
+        if text && self.refs.get(&ino).is_some_and(|pins| pins.writers != 0) {
+            return Err(Errno::ETXTBSY.into());
+        }
+        let max_prot = if text {
+            map.prot
+        } else if shared && !flags.writable() {
             PROT_READ
         } else {
             PROT_READ | PROT_WRITE
@@ -1410,11 +1441,17 @@ impl<B: FifoBackend> RamfsHandler<B> {
             max_prot,
         )?;
         let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
+        if text {
+            rights = rights.union(Rights::EXEC);
+        }
         if shared && flags.writable() {
             rights = rights.union(Rights::WRITE);
         }
         if !self.backings.contains_key(&lease.backing) {
-            self.reference(ino)?;
+            if let Err(error) = self.reference(ino, false) {
+                let _ = provider::close_grant(grant);
+                return Err(error.into());
+            }
             self.backings.insert(lease.backing, ino);
         }
         self.lease.insert(ino, (lease.backing, lease.seq));
@@ -1474,7 +1511,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
                     {
                         self.lease.remove(&ino);
                     }
-                    self.dereference(ino);
+                    self.dereference(ino, false);
                 }
                 Ok(CallReply::new(0))
             }

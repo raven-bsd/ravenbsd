@@ -190,20 +190,33 @@ impl<T> HandleTable<T> {
     /// reference, the usable rights and the slot's lineage node. Holes and
     /// retired slots are skipped. The call is allocation-free.
     pub fn for_each_live(&self, mut visit: impl FnMut(Handle, &T, Rights, &Arc<LineageNode>)) {
-        for (index, slot) in self.slots.iter().enumerate() {
-            if slot.retired {
-                continue;
-            }
-            let (Some(value), Some(lineage)) = (slot.value.as_ref(), slot.lineage.as_ref()) else {
-                continue;
-            };
-            visit(
-                Handle::new(index as u32, slot.generation),
-                value,
-                slot.rights,
-                lineage,
-            );
+        for (handle, value, rights, lineage) in self.live_from(0) {
+            visit(handle, value, rights, lineage);
         }
+    }
+
+    /// Iterate over the live slots starting at a table index.
+    pub fn live_from(
+        &self,
+        index: usize,
+    ) -> impl Iterator<Item = (Handle, &T, Rights, &Arc<LineageNode>)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .skip(index)
+            .filter_map(|(index, slot)| {
+                if slot.retired {
+                    return None;
+                }
+                let value = slot.value.as_ref()?;
+                let lineage = slot.lineage.as_ref()?;
+                Some((
+                    Handle::new(index as u32, slot.generation),
+                    value,
+                    slot.rights,
+                    lineage,
+                ))
+            })
     }
 }
 

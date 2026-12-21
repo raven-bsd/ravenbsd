@@ -385,29 +385,14 @@ pub fn quiesce_process(process: &Arc<Process>) {
 ///
 /// The function returns only when the process has no sibling left, so the caller can release the
 /// old address space without another thread executing user code or touching its pages.
-pub fn quiesce_exec(process: &Arc<Process>) {
-    let caller = current_thread().filter(|thread| Arc::ptr_eq(&thread.process, process));
+pub fn quiesce_exec(process: &Arc<Process>, siblings: &[Arc<Thread>]) {
+    // The exec commit gate closes thread admission before this snapshot.
+    for thread in siblings {
+        thread.exec_retire.store(true, Ordering::Release);
+    }
     loop {
-        // Re-scan every pass: a sibling that is still finishing a syscall could create one more
-        // thread before it observes the marker. The marker and the wake are idempotent, so the
-        // next pass retires that new thread as well.
-        let siblings: Vec<Arc<Thread>> = process
-            .threads_live
-            .lock()
-            .iter()
-            .filter_map(|weak| weak.upgrade())
-            .filter(|thread| {
-                !thread.idle
-                    && caller
-                        .as_ref()
-                        .is_none_or(|caller| !Arc::ptr_eq(caller, thread))
-            })
-            .collect();
-        for thread in &siblings {
-            thread.exec_retire.store(true, Ordering::Release);
-        }
         request_reschedule_all(this_cpu());
-        for thread in &siblings {
+        for thread in siblings {
             if thread.state() == ThreadState::Blocked {
                 let token = thread.block_token.load(Ordering::SeqCst);
                 let token = (token != 0).then_some(token);

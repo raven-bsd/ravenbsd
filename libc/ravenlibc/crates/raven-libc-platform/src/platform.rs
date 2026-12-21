@@ -1535,6 +1535,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
     /// Raw `FSTAT` record followed by the libc conversion.
     pub fn fstat(&self, fd: i32) -> Result<Stat, Errno> {
         let reference = self.get(fd)?;
+        self.fstat_ofd(&reference)
+    }
+
+    /// Stat an already-pinned open-file description without resolving `fd` again.
+    pub fn fstat_ofd(&self, reference: &OfdRef<'_, B, L>) -> Result<Stat, Errno> {
         let wire = self.handle_stat(reference.handle())?;
         crate::stat::from_wire(&wire, StatSource::from_kind(reference.kind()))
     }

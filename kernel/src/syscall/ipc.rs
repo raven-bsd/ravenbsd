@@ -181,25 +181,12 @@ fn fault_in_read_buffer(address: u64, len: u64) {
 ///
 /// `copy_from_user` runs under the pipe/duplex state lock and its fixup reports a read fault as
 /// `EFAULT` without resolving it. A pager-backed page that has never been read, such as an
-/// openrsync `mmap`ed source file, is absent at that point; resolve each page here, in the shallow
-/// write-syscall context, so the locked copy only touches present pages. Bounded: the endpoint
-/// protocol buffers are 64 KiB, and the read path uses the same window.
+/// openrsync `mmap`ed source file or a demand-paged exec image page, is absent at that point;
+/// resolve each page here, in the shallow write-syscall context, so the locked copy only touches
+/// present pages. Bounded: the endpoint protocol buffers are 64 KiB, and the read path uses the
+/// same window.
 fn fault_in_source_buffer(address: u64, len: u64) {
-    const PAGE: u64 = 4096;
-    const MAX_FAULT_IN: u64 = 1 << 20;
-    if len == 0 || len > MAX_FAULT_IN {
-        return;
-    }
-    let end = address.saturating_add(len);
-    let mut page = address & !(PAGE - 1);
-    while page < end {
-        #[cfg(target_arch = "x86_64")]
-        let _ = crate::process::handle_page_fault_access(page, raven_pager::FaultAccess::Read);
-        #[cfg(target_arch = "aarch64")]
-        let _ =
-            crate::process::handle_page_fault_access_kernel(page, raven_pager::FaultAccess::Read);
-        page = page.saturating_add(PAGE);
-    }
+    crate::process::fault_in_user_read(address, len);
 }
 
 fn read(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
@@ -253,6 +240,7 @@ fn write(caller: &Arc<Process>, frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     let file = ipc::file_from_handle(caller, handle, Rights::WRITE)?;
     crate::process::tty::check_access(caller, &file, true)?;
+    fault_in_source_buffer(frame.rsi, frame.rdx);
     router::write(caller, &file, frame.rsi, frame.rdx)
 }
 
@@ -273,6 +261,7 @@ pub fn pwrite(frame: &SyscallFrame) -> Result<usize, Errno> {
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let file = ipc::file_from_handle(&caller, handle, Rights::WRITE)?;
     crate::process::tty::check_access(&caller, &file, true)?;
+    fault_in_source_buffer(frame.rsi, frame.rdx);
     router::pwrite(&caller, &file, frame.rsi, frame.rdx, frame.r10)
         .inspect(|&bytes| account_io(&caller, true, bytes))
 }

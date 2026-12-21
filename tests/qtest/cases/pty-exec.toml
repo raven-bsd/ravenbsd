@@ -12,6 +12,7 @@ profile = "libc-test"
 timeout_secs = 240
 pre = ["sh tests/libc/target/build.sh pty-exec"]
 boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]

@@ -12,10 +12,11 @@ profile = "libc-test"
 timeout_secs = 240
 pre = ["sh tests/libc/target/build.sh pty-privsep-exec"]
 boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^ptyd: files=0 pairs=0$'
+regex = '^\d+\.\d+ +ptyd +files=0 pairs=0$'
 
 [[expect]]
 regex = '^pty-privsep-exec: start uid=0$'
@@ -100,7 +101,7 @@ regex = '^pty-privsep-exec: negative ok$'
 regex = '^pty-privsep-exec: ok$'
 
 [[expect]]
-regex = '^ptyd: files=0 pairs=0$'
+regex = '^\d+\.\d+ +ptyd +files=0 pairs=0$'
 unordered = true
 
 [[expect]]

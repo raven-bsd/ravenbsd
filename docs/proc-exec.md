@@ -16,22 +16,68 @@ explicit `ld-elf.so.1 <program>` invocation is involved.
 ## Request
 
 `PROC_EXEC(request)` takes one user pointer to this `#[repr(C)]` request (88 bytes, all fields
-`u64`):
+`u64`, optionally followed by a 16-byte cwd extension):
 
 | Field | Meaning |
 |---|---|
-| `image`, `image_len` | ELF bytes in the caller's current address space |
+| `image`, `image_len` | legacy: ELF bytes in the caller's address space; file form: held file handle and zero |
 | `path`, `path_len` | path spelling for `AT_EXECFN` |
 | `argv`, `argc` | user pointer array of NUL-terminated string pointers |
 | `envp`, `envc` | environment pointer array |
 | `close_list`, `close_count` | handle values to close before the new image starts |
-| `flags` | reserved, must be zero |
+| `flags` | bit 0 `EXEC_FLAG_CWD`, bit 1 `EXEC_FLAG_FILE`; other bits `EINVAL` |
+| extension `cwd`, `cwd_len` | `AT_RAVEN_CWD`, present only with `EXEC_FLAG_CWD` |
 
-The runtime packs the argument strings into one owned block and builds the pointer arrays; the
-kernel copies the request, the image, the path, every string and the close list through the
-fault-safe user-copy layer.
+### Compatibility and file form (E06)
 
-## Replacement sequence
+The legacy request is unchanged: flags `0` or `EXEC_FLAG_CWD` carry a caller image pointer and
+nonzero `image_len` (at most 16 MiB); words 11–12 carry the cwd extension when bit 0 is set.
+
+`EXEC_FLAG_FILE` (bit 1) is opt-in and cannot overlap the legacy form because `image_len` must be
+zero. Word 0 is then one held native scheme-file handle. The kernel accepts only a live
+`SchemeFile` handle with the `READ` right and without `WRITE`; any other handle, including a
+writable descriptor, fails with `EBADF`. The operation starts at file offset zero and uses
+positional reads, so the open-file-description cursor is unchanged. The libc wrapper opens a
+pathname through `file:` and adds that temporary handle to `close_list`; `fexecve` pins the
+counted libc `OfdRef` and stats it with `fstat_ofd`, without resolving the public fd again.
+
+Script handling stays in the wrapper that owns the pathname rules: libc reads only a bounded
+4096-byte prefix, parses `#!`, resolves a relative interpreter against `cwd`, rejects a script as
+its own interpreter, rewrites `argv`, and submits the interpreter's held file. The kernel
+receives one ELF file handle and never accepts caller bytes as an ELF header.
+
+## File preparation and commit
+
+1. Acquire a private `READ|EXEC` text grant from the held file's provider before any FSTAT or
+   metadata read. This is the E02 authority: a live writer is rejected with `ETXTBSY`, and the
+   grant stays held through the switch.
+2. `FSTAT` the held object into a kernel buffer, require a non-empty regular file, and read only
+   the bounded ELF header/program-header/interpreter metadata (first page plus the required
+   prefix, at most 64 KiB) through a kernel-owned capture. No image-sized user copy or `Vec`
+   exists on this path.
+3. Parse with the shared `raven-elf` validator. Keep `PT_INTERP` anchored to the trusted boot
+   initfs (`ET_DYN`, no nested interpreter, at most 2 MiB), map that interpreter with the
+   initfs plan and publish its executable pages (including ARM64 cache maintenance), and build
+   `AT_PHDR`/`AT_BASE`/`AT_ENTRY`/`AT_PHNUM`/libc identity as before.
+4. Plan the main image with `plan_load_in` and iterate `LoadPlan::ranges()`. Whole file pages
+   become private managed `FileMapGrant` mappings through the E03 VM (`map_memobj`); each
+   mapped window is checked against its grant offset, length, mode and effective rights.
+   Copy-tail pages are read with one bounded kernel PREAD into a private zero-tailed page; zero
+   steps are mapped anonymous. Build the stack and all auxv/argv/envp before commit.
+5. Commit is the single boundary in `commit_prepared_image`: under the process state lock
+   `exec_committing` closes concurrent exec commits and `THREAD_CREATE` admission, then the
+   sibling snapshot is marked for retirement. Only after all fallible preparation succeeded are
+   siblings quiesced, the root swapped under the state/address-space locks, the old space freed,
+   listed and CLOEXEC handles/pipe ends closed once, signal state reset, tracing hooks retired,
+   command metadata updated and the break/exec context published. A concurrent process exit
+   before the swap leaves the dead slot empty; a failed preparation preserves the old image,
+   siblings, ids, signal state and descriptors.
+
+Legacy memory-image requests still copy caller bytes, but now perform every fallible step before
+sibling retirement as well. A live sibling is only retired after the image, grants, address
+space and stack are ready.
+
+## Legacy replacement sequence
 
 1. Copy and validate the request (`EINVAL`, `E2BIG`, `EFBIG`, `EFAULT`).
 2. Parse the ELF with the shared `raven-elf` validator. `ET_EXEC` maps at its link addresses;
@@ -42,15 +88,16 @@ fault-safe user-copy layer.
 3. Build a **fresh** `UserAddressSpace`: load the interpreter (if any) and the main segments,
    then build the C8 argv/envp/auxv stack (256 KiB, `ARG_MAX` 128 KiB) with the process's current
    uid/euid/gid/egid in the auxiliary vector.
-4. Only after every fallible step succeeded: swap the process's address space, activate the new
-   root, update the current thread's cached root, free the old frames/page tables, close the
-   explicit and `O_CLOEXEC` handles, clear pending signals, and publish the new entry/stack.
+4. Only after every fallible step succeeded: take the commit gate, retire siblings, swap the
+   process's address space, activate the new root, update the current thread's cached root, free
+   the old frames/page tables, close the explicit and `O_CLOEXEC` handles, clear pending
+   signals, and publish the new entry/stack.
 5. The syscall-return path installs the entry/stack on the saved user frame and clears the
    general registers. On success the call never returns.
 
-On any error the temporary address space is dropped, the old image and registers stay intact,
-and the error is returned. The qtest proves both an ELF-parser failure and a kernel-side
-oversize rejection leave the old process running.
+On any error before commit the temporary address space is dropped, the old image and registers
+stay intact, siblings remain runnable and the error is returned. The qtest proves ELF-parser,
+plan, grant, stack and memory-pressure failures leave the old process running.
 
 ## Dynamic image contract (S81)
 
@@ -104,27 +151,31 @@ Applying executable setuid/setgid bits on exec is a follow-up (the spawn path us
 
 ## Limits
 
-* Single-threaded callers only (`EBUSY` otherwise). The scheduler has no per-process thread list
-  to suspend siblings before the old address space is freed; terminating them needs a scheduler
-  ticket.
-* The image is copied into kernel memory, so the temporary main-image buffer is capped at 1 MiB
-  (`EFBIG`); release user programs are about 200 KiB. The interpreter is read from the initfs and
-  capped at 2 MiB. Mapping directly from the caller's memory object is a follow-up.
-* Dynamic main images are `ET_DYN`. A static-PIE `ET_DYN` without `PT_INTERP` is also accepted.
-  A dynamic main needs a `PT_INTERP` image present in the boot initfs; a missing interpreter is
+* Siblings are retired at commit and concurrent commits or thread admission observe the
+  `exec_committing` gate (`EBUSY` for a second commit). There is still no reset of in-flight IPC
+  client/server requests or capture slots; a server that execs needs an IPC-state reset ticket.
+* The legacy memory-image request stays capped at 16 MiB and copies caller bytes. The file form
+  copies no whole image: metadata is at most 64 KiB, each planned file range must end within
+  `MAX_EXEC_IMAGE` (16 MiB), and the >8 MiB dynamic PIE control maps nine MiB of file payload
+  through the managed plan.
+* The interpreter is read from the boot initfs and capped at 2 MiB; a missing interpreter is
   `ENOENT`, a non-`ET_DYN`/nested interpreter is `ENOEXEC`, and an oversized interpreter is
   `EFBIG`. The kernel does not load `DT_NEEDED` libraries; the interpreter does.
+* Dynamic main images are `ET_DYN`. A static-PIE `ET_DYN` without `PT_INTERP` is also accepted.
 * `Process.path` keeps the original `/init` spelling; `AT_EXECFN` and argv carry the new path.
-* In-flight IPC client/server requests and capture slots are not reset. The caller must be
-  single-threaded and not inside another scheme request; a server that execs needs an IPC-state
-  reset ticket.
-* The exposed client is `userland/rt`; the kernel `PROC_EXEC`/`execve` path is the contract. There is no userspace process server.
+* The exposed clients are `userland/rt` and libc `execve`/`fexecve`; the kernel
+  `PROC_EXEC`/`execve` path is the contract. There is no userspace process server.
 
 ## Tests
 
 ```
 cargo xtask qtest --case proc-exec --arch x86_64
-cargo xtask qtest --case proc-exec --arch aarch64
+cargo xtask qtest --case proc-exec-arg --arch x86_64
+cargo xtask qtest --case proc-exec-arg-aarch64 --arch aarch64
+cargo xtask qtest --case exec-file --arch x86_64
+cargo xtask qtest --case exec-file-aarch64 --arch aarch64
+cargo xtask qtest --case exec-large --arch x86_64
+cargo xtask qtest --case fexecve-fd --arch x86_64
 cargo xtask qtest --case dynamic-exec --arch x86_64
 cargo xtask qtest --case dynamic-exec-aarch64 --arch aarch64
 cargo xtask qtest --case libc-dynamic --arch aarch64
@@ -132,6 +183,16 @@ cargo xtask qtest --case libc-hello --arch aarch64
 cargo xtask qtest --case libc-stdio --arch aarch64
 cargo xtask qtest --case libc-time --arch aarch64
 ```
+
+`exec-file` and `exec-file-aarch64` exercise the file request end to end: malformed metadata,
+a plan-only range rejection, writer exclusion (`ETXTBSY`), stack failure with live CLOEXEC
+descriptors and sibling preservation, script optional-argument/relative-interpreter/recursion
+rules, a renamed unlinked `fexecve` descriptor whose shared cursor stays at offset 32, signal
+reset, memory-pressure failure with handle cleanup, and a 9 MiB dynamic PIE with
+`PT_INTERP /libexec/ld-elf.so.1`. `fexecve-fd` keeps the negative descriptor rows
+(closed/invalid/writable/duplicated-writable/non-executable/offset/directory). `exec-large`
+covers the libc pathname request with a >8 MiB static image; `proc-exec-arg` covers late-stack
+`E2BIG` preserving a legacy-request sibling.
 
 `dynamic-exec` builds a normally linked PIE with `PT_INTERP` and `DT_NEEDED libc.so.1`, embeds it
 in a static launcher, and runs the launcher as a `libc-test` service. The launcher replaces itself

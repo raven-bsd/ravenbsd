@@ -15,6 +15,8 @@ pub(crate) const REQUEST_WORDS_EXTENDED: usize = REQUEST_WORDS + 2;
 pub(crate) type KernelRequest = [u8; REQUEST_WORDS_EXTENDED * 8];
 /// `flags` bit 0: the extension words carry the caller's working directory.
 pub(crate) const EXEC_FLAG_CWD: u64 = 0x1;
+/// `flags` bit 1: `image` carries a held native scheme-file handle, and `image_len` is zero.
+pub(crate) const EXEC_FLAG_FILE: u64 = 0x2;
 
 fn put_word(request: &mut KernelRequest, index: usize, value: u64) {
     let offset = index.saturating_mul(8);
@@ -23,23 +25,46 @@ fn put_word(request: &mut KernelRequest, index: usize, value: u64) {
     }
 }
 
+fn encode(words: [u64; REQUEST_WORDS - 1], cwd: &[u8], file: Option<u32>) -> KernelRequest {
+    let mut kernel = [0u8; REQUEST_WORDS_EXTENDED * 8];
+    for (index, value) in words.iter().enumerate() {
+        put_word(&mut kernel, index, *value);
+    }
+    let mut flags = 0u64;
+    if let Some(handle) = file {
+        put_word(&mut kernel, 0, u64::from(handle));
+        put_word(&mut kernel, 1, 0);
+        flags |= EXEC_FLAG_FILE;
+    }
+    if cwd.is_empty() {
+        put_word(&mut kernel, 10, flags);
+    } else {
+        put_word(&mut kernel, 10, flags | EXEC_FLAG_CWD);
+        put_word(&mut kernel, 11, cwd.as_ptr() as u64);
+        put_word(&mut kernel, 12, cwd.len() as u64);
+    }
+    kernel
+}
+
 /// Pack the base request words and the optional cwd extension.
 ///
 /// The cwd is userspace platform state; the replacement image needs it as `AT_RAVEN_CWD`. An
 /// empty cwd keeps the base request only (`flags = 0`), so the kernel uses its default.
 pub(crate) fn encode_request(words: [u64; REQUEST_WORDS - 1], cwd: &[u8]) -> KernelRequest {
-    let mut kernel = [0u8; REQUEST_WORDS_EXTENDED * 8];
-    for (index, value) in words.iter().enumerate() {
-        put_word(&mut kernel, index, *value);
-    }
-    if cwd.is_empty() {
-        put_word(&mut kernel, 10, 0);
-    } else {
-        put_word(&mut kernel, 10, EXEC_FLAG_CWD);
-        put_word(&mut kernel, 11, cwd.as_ptr() as u64);
-        put_word(&mut kernel, 12, cwd.len() as u64);
-    }
-    kernel
+    encode(words, cwd, None)
+}
+
+/// Pack a file-based `PROC_EXEC` request using a held native scheme-file handle.
+///
+/// The base 88-byte layout is unchanged: with `EXEC_FLAG_FILE`, word 0 is the handle value and
+/// word 1 is zero, so an old image-pointer request cannot be confused with a file request.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+pub(crate) fn encode_file_request(
+    file: u32,
+    words: [u64; REQUEST_WORDS - 1],
+    cwd: &[u8],
+) -> KernelRequest {
+    encode(words, cwd, Some(file))
 }
 
 #[cfg(test)]

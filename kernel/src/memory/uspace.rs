@@ -1095,6 +1095,11 @@ impl UserAddressSpace {
                     };
                     match mapper.map_fresh_pages(virt, batch, flags) {
                         Ok(leaves) => {
+                            if prot & (prot::EXEC as u8) != 0 {
+                                for &physical in batch {
+                                    publish_executable(physical, prot);
+                                }
+                            }
                             mapped = mapped.saturating_add(leaves);
                             batches = batches.saturating_add(1);
                         }

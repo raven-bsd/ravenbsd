@@ -95,6 +95,9 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
     if *state == ProcessState::Exited {
         return Err(Errno::ESRCH);
     }
+    if target.exec_committing.load(Ordering::Acquire) {
+        return Err(Errno::EBUSY);
+    }
     // `exec_cred` holds this same state lock across its threadless check and image seal, so the
     // decision is atomic: an external start is admitted only before the seal, only at the
     // parsed ELF/interpreter entry (or the sealed parent's continuation for a fork), and only

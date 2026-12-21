@@ -14,6 +14,7 @@
 //! live kernel-owned memory. Server death releases the frames after the client has been woken.
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use raven_abi::errno::Errno;
@@ -443,6 +444,8 @@ pub struct Capture {
     copy_back_pending: bool,
     /// The frames are mapped into the server at `base`.
     mapped: bool,
+    /// Output frames belong to a kernel request and copy into heap storage, not a client range.
+    kernel: bool,
 }
 
 /// The per-capture page lists stay bounded even though they are carried by the request.
@@ -501,6 +504,46 @@ fn copyback_len(status: i32, result: u64, requested: u64) -> u64 {
 }
 
 impl Capture {
+    /// Whether this capture carries a kernel-only output buffer.
+    pub fn kernel_output(&self) -> bool {
+        self.kernel
+    }
+
+    /// Copy the validated output prefix into heap storage for an internal kernel read.
+    pub fn copy_back_kernel(&mut self, status: i32, result_len: u64) -> Option<Vec<u8>> {
+        if !self.kernel || !self.copy_back_pending {
+            return None;
+        }
+        self.copy_back_pending = false;
+        let len = copyback_len(status, result_len, self.len);
+        let length = usize::try_from(len).ok()?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(length).ok()?;
+        out.resize(length, 0);
+        let mut written = 0usize;
+        let mut page = 0u64;
+        while page < self.pages {
+            let Some((skip, count)) = copy_window(page, 0, len) else {
+                page = page.saturating_add(1);
+                continue;
+            };
+            let source = self
+                .frames
+                .physical(page)
+                .and_then(|value| non_null(frame::phys_to_virt(frame::PhysAddr(value))))?;
+            let end = written.checked_add(count)?;
+            let target = out.get_mut(written..end)?;
+            // SAFETY: the source is a live kernel-owned capture frame and `count` stays inside
+            // both that frame and the bounded output vector.
+            unsafe {
+                core::ptr::copy_nonoverlapping(source.add(skip), target.as_mut_ptr(), count);
+            }
+            written = end;
+            page = page.saturating_add(1);
+        }
+        (written == length).then_some(out)
+    }
+
     /// Server-side virtual address of the first requested byte.
     pub fn address(&self) -> u64 {
         self.address
@@ -854,6 +897,7 @@ pub fn create(
             pinned: PageList::new(),
             copy_back_pending: false,
             mapped: false,
+            kernel: false,
         });
     }
 
@@ -983,6 +1027,7 @@ pub fn create(
         pinned,
         copy_back_pending: direction.copies_back(),
         mapped: false,
+        kernel: false,
     };
 
     let allocation = match server.capture_slots.lock().acquire(pages) {
@@ -1082,6 +1127,72 @@ pub fn create(
             trace_map.saturating_sub(trace_start)
         );
     }
+    Ok(capture)
+}
+
+/// Map kernel-owned output frames into `server` for an internal kernel read.
+///
+/// No client range is copied in or pinned: the server writes only these fresh frames and the
+/// validated result is copied into a kernel buffer when the request completes.
+pub fn create_kernel(
+    client: &Arc<Process>,
+    server: &Arc<Process>,
+    len: u64,
+) -> Result<Capture, Errno> {
+    if len == 0 || len > MAX_TRANSFER {
+        return Err(Errno::E2BIG);
+    }
+    let span = len
+        .checked_add(PAGE - 1)
+        .map(|value| value & !(PAGE - 1))
+        .ok_or(Errno::EINVAL)?;
+    let pages = span / PAGE;
+    if pages == 0 || pages.saturating_mul(PAGE) > capture_window::SLOT_SIZE {
+        return Err(Errno::E2BIG);
+    }
+    let frames = OwnedFrames::allocate(pages)?;
+    let mut capture = Capture {
+        slot: None,
+        slot_page: 0,
+        client: Arc::clone(client),
+        server: Arc::clone(server),
+        address: 0,
+        base: 0,
+        client_start: 0,
+        offset: 0,
+        len,
+        pages,
+        frames,
+        client_root: 0,
+        direction: Direction::Output,
+        pinned: PageList::new(),
+        copy_back_pending: true,
+        mapped: false,
+        kernel: true,
+    };
+    let allocation = server
+        .capture_slots
+        .lock()
+        .acquire(pages)
+        .ok_or(Errno::ENOMEM)?;
+    capture.slot = Some(allocation.slot);
+    capture.slot_page = allocation.page;
+    let base = capture_window::BASE
+        .saturating_add((allocation.slot as u64).saturating_mul(capture_window::SLOT_SIZE))
+        .saturating_add((allocation.page as u64).saturating_mul(PAGE));
+    capture.base = base;
+    capture.address = base;
+    let flags = PageFlags::user_rw();
+    {
+        let mut server_space = server.address_space.lock();
+        let address_space = server_space.as_mut().ok_or(Errno::ESRCH)?;
+        let mut mapper = address_space.mapper().map_err(map_errno)?;
+        let virt = VirtAddr::new(base).ok_or(Errno::EINVAL)?;
+        mapper
+            .map_fresh_pages_counted(virt, capture.frames.pages(), flags)
+            .map_err(map_errno)?;
+    }
+    capture.mapped = true;
     Ok(capture)
 }
 

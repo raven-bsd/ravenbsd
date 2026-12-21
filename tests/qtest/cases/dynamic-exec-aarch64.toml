@@ -24,7 +24,7 @@ expect_exit = "success"
 regex = '^dynamic-exec: launching$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^\d+\.\d+ +svcd +settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

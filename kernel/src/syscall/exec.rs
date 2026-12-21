@@ -8,13 +8,15 @@
 //! fault-safe user-copy layer; the kernel parses the image, builds the replacement address space
 //! and only then switches. The runtime wrapper lives in `userland/rt/src/exec.rs`.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
-use raven_abi::types::Handle;
+use raven_abi::types::{Handle, Rights};
 use raven_usercopy::UserSlice;
 
 use crate::process::exec::{self, MAX_EXEC_IMAGE};
+use crate::process::handle::Object;
 use crate::syscall::SyscallFrame;
 use crate::usercopy::copy_from_user;
 
@@ -26,6 +28,12 @@ const REQUEST_BYTES: usize = 88;
 const EXTENSION_BYTES: usize = 16;
 /// `flags` bit 0: the request carries the caller's working directory in the extension words.
 const EXEC_FLAG_CWD: u64 = 0x1;
+/// `flags` bit 1: `image` is a held scheme-file handle and `image_len` is zero.
+///
+/// The legacy flags `0` and `EXEC_FLAG_CWD` retain their original caller-image meaning. The
+/// file form is opt-in and cannot be confused with an image pointer because both fields are
+/// checked before any file lookup.
+const EXEC_FLAG_FILE: u64 = 0x2;
 const MAX_CWD: usize = 4096;
 const MAX_PATH: usize = 4096;
 const MAX_COUNT: usize = 4096;
@@ -58,6 +66,7 @@ struct Request {
 
 impl Request {
     fn parse(pointer: u64) -> Result<Self, Errno> {
+        crate::process::fault_in_user_read(pointer, REQUEST_BYTES as u64);
         let mut bytes = [0u8; REQUEST_BYTES];
         copy_from_user(&mut bytes, UserSlice::new(pointer, REQUEST_BYTES as u64)?)?;
         let mut extension = [0u8; EXTENSION_BYTES];
@@ -65,6 +74,7 @@ impl Request {
             let address = pointer
                 .checked_add(REQUEST_BYTES as u64)
                 .ok_or(Errno::EFAULT)?;
+            crate::process::fault_in_user_read(address, EXTENSION_BYTES as u64);
             copy_from_user(
                 &mut extension,
                 UserSlice::new(address, EXTENSION_BYTES as u64)?,
@@ -107,14 +117,8 @@ impl Request {
 pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = crate::process::current().ok_or(Errno::ESRCH)?;
     let request = Request::parse(frame.rdi)?;
-    if request.flags & !EXEC_FLAG_CWD != 0 {
+    if request.flags & !(EXEC_FLAG_CWD | EXEC_FLAG_FILE) != 0 {
         return Err(Errno::EINVAL);
-    }
-    if request.image_len == 0 {
-        return Err(Errno::EINVAL);
-    }
-    if request.image_len > MAX_EXEC_IMAGE as u64 {
-        return Err(Errno::EFBIG);
     }
     if request.path_len > MAX_PATH as u64 {
         return Err(Errno::ENAMETOOLONG);
@@ -126,8 +130,35 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
 
-    let image_len = usize::try_from(request.image_len).map_err(|_| Errno::EFBIG)?;
-    let header = read_header(request.image, image_len)?;
+    let (header, image_len, file) = if request.flags & EXEC_FLAG_FILE != 0 {
+        if request.image_len != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let handle = Handle(u32::try_from(request.image).map_err(|_| Errno::EBADF)?);
+        let file = {
+            let handles = caller.handles.lock();
+            match handles.get_with_rights(handle, Rights::NONE) {
+                Ok((Object::SchemeFile(file), rights))
+                    if rights.contains(Rights::READ) && !rights.contains(Rights::WRITE) =>
+                {
+                    Arc::clone(file)
+                }
+                Ok(_) | Err(Errno::EACCES) => return Err(Errno::EBADF),
+                Err(error) => return Err(error),
+            }
+        };
+        (None, 0usize, Some(file))
+    } else {
+        if request.image_len == 0 {
+            return Err(Errno::EINVAL);
+        }
+        if request.image_len > MAX_EXEC_IMAGE as u64 {
+            return Err(Errno::EFBIG);
+        }
+        let image_len = usize::try_from(request.image_len).map_err(|_| Errno::EFBIG)?;
+        let header = read_header(request.image, image_len)?;
+        (Some(header), image_len, None)
+    };
 
     let path_len = usize::try_from(request.path_len).map_err(|_| Errno::ENAMETOOLONG)?;
     let mut path = Vec::new();
@@ -135,6 +166,7 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
         path.try_reserve_exact(path_len)
             .map_err(|_| Errno::ENOMEM)?;
         path.resize(path_len, 0);
+        crate::process::fault_in_user_read(request.path, request.path_len);
         copy_from_user(&mut path, UserSlice::new(request.path, request.path_len)?)?;
     }
 
@@ -154,23 +186,29 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
     if cwd_len != 0 {
         cwd.try_reserve_exact(cwd_len).map_err(|_| Errno::ENOMEM)?;
         cwd.resize(cwd_len, 0);
+        crate::process::fault_in_user_read(request.cwd, request.cwd_len);
         copy_from_user(&mut cwd, UserSlice::new(request.cwd, request.cwd_len)?)?;
         if cwd.first() != Some(&b'/') || cwd.contains(&0) {
             return Err(Errno::EINVAL);
         }
     }
 
-    exec::replace_image_from_user(
-        &caller,
-        &header,
-        request.image,
-        request.image_len,
-        &path,
-        &argv,
-        &envp,
-        &close,
-        &cwd,
-    )?;
+    if let Some(file) = file {
+        exec::replace_image_from_file(&caller, file, &path, &argv, &envp, &close, &cwd)?;
+    } else {
+        let header = header.ok_or(Errno::ENOEXEC)?;
+        exec::replace_image_from_user(
+            &caller,
+            &header,
+            request.image,
+            image_len as u64,
+            &path,
+            &argv,
+            &envp,
+            &close,
+            &cwd,
+        )?;
+    }
     Ok(0)
 }
 
@@ -182,6 +220,7 @@ fn read_header(image: u64, image_len: usize) -> Result<Vec<u8>, Errno> {
     if image_len < ELF_HEADER_BYTES {
         return Err(Errno::ENOEXEC);
     }
+    crate::process::fault_in_user_read(image, ELF_HEADER_BYTES as u64);
     let mut fixed = [0u8; ELF_HEADER_BYTES];
     copy_from_user(&mut fixed, UserSlice::new(image, ELF_HEADER_BYTES as u64)?)?;
     if !fixed.starts_with(b"\x7fELF") {
@@ -219,13 +258,9 @@ fn read_header(image: u64, image_len: usize) -> Result<Vec<u8>, Errno> {
     let table = header
         .get_mut(phoff..phoff.saturating_add(table_len))
         .ok_or(Errno::ENOEXEC)?;
-    copy_from_user(
-        table,
-        UserSlice::new(
-            image.checked_add(phoff as u64).ok_or(Errno::EFAULT)?,
-            table_len as u64,
-        )?,
-    )?;
+    let table_address = image.checked_add(phoff as u64).ok_or(Errno::EFAULT)?;
+    crate::process::fault_in_user_read(table_address, table_len as u64);
+    copy_from_user(table, UserSlice::new(table_address, table_len as u64)?)?;
 
     // A static OpenSSH helper has no PT_INTERP; a PIE image names one, and its bytes must be in
     // the header buffer for the parser to return the path.
@@ -257,10 +292,9 @@ fn read_header(image: u64, image_len: usize) -> Result<Vec<u8>, Errno> {
             let target = header
                 .get_mut(start..start.saturating_add(length))
                 .ok_or(Errno::ENOEXEC)?;
-            copy_from_user(
-                target,
-                UserSlice::new(image.checked_add(offset).ok_or(Errno::EFAULT)?, len)?,
-            )?;
+            let interp_address = image.checked_add(offset).ok_or(Errno::EFAULT)?;
+            crate::process::fault_in_user_read(interp_address, len);
+            copy_from_user(target, UserSlice::new(interp_address, len)?)?;
         }
         index = index.saturating_add(1);
     }
@@ -308,6 +342,7 @@ fn string_array(pointer: u64, count: u64, total: &mut usize) -> Result<Vec<Vec<u
     raw.try_reserve_exact(bytes_len)
         .map_err(|_| Errno::ENOMEM)?;
     raw.resize(bytes_len, 0);
+    crate::process::fault_in_user_read(pointer, bytes_len as u64);
     copy_from_user(&mut raw, UserSlice::new(pointer, bytes_len as u64)?)?;
     let mut result = Vec::new();
     result.try_reserve(count).map_err(|_| Errno::ENOMEM)?;
@@ -333,6 +368,9 @@ fn copy_cstring(pointer: u64) -> Result<Vec<u8>, Errno> {
         }
         let offset = u64::try_from(bytes.len()).map_err(|_| Errno::E2BIG)?;
         let address = pointer.checked_add(offset).ok_or(Errno::EFAULT)?;
+        if bytes.is_empty() || address.is_multiple_of(4096) {
+            crate::process::fault_in_user_read(address, 1);
+        }
         let mut byte = [0u8; 1];
         copy_from_user(&mut byte, UserSlice::new(address, 1)?)?;
         if byte[0] == 0 {
@@ -353,6 +391,7 @@ fn close_list(pointer: u64, count: u64) -> Result<Vec<Handle>, Errno> {
         .try_reserve_exact(bytes_len)
         .map_err(|_| Errno::ENOMEM)?;
     bytes.resize(bytes_len, 0);
+    crate::process::fault_in_user_read(pointer, bytes_len as u64);
     copy_from_user(&mut bytes, UserSlice::new(pointer, bytes_len as u64)?)?;
     let mut handles = Vec::new();
     handles.try_reserve(count).map_err(|_| Errno::ENOMEM)?;

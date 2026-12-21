@@ -931,6 +931,46 @@ pub fn read_file_handle_at_staged(file: Handle) -> Result<Vec<u8>, SpawnError> {
     read_image_staged(&Client::new(), file)
 }
 
+/// Open one executable path read-only through the `file:` scheme.
+///
+/// The returned native handle is the held-file authority for the kernel file-based exec path;
+/// the caller owns it and must close it if the exec request fails.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn open_exec_file(path: &str) -> Result<Handle, SpawnError> {
+    open_image_file(&Client::new(), path)
+}
+
+/// Read at most `buffer.len()` bytes from the start of an open file without moving its cursor.
+///
+/// A short result is EOF, not an error. This is bounded to the caller's buffer; it never stages
+/// the whole image.
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn read_file_prefix(file: Handle, buffer: &mut [u8]) -> Result<usize, SpawnError> {
+    let client = Client::new();
+    let mut done = 0usize;
+    while done < buffer.len() {
+        let remaining = buffer.len() - done;
+        let target = buffer.get_mut(done..).ok_or(SpawnError::TooLarge)?;
+        let read = client
+            .pread(file, done as u64, target)
+            .map_err(SpawnError::Sys)?;
+        if read == 0 {
+            break;
+        }
+        if read > remaining {
+            return Err(SpawnError::Sys(Errno::EIO));
+        }
+        done += read;
+    }
+    Ok(done)
+}
+
+/// Close an executable handle opened by [`open_exec_file`] or [`read_file_image_staged`].
+#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
+pub fn close_exec_file(file: Handle) {
+    let _ = Client::new().close(file);
+}
+
 /// Read one file image with bounded staging.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 pub fn read_file_image_staged(path: &str) -> Result<Vec<u8>, SpawnError> {

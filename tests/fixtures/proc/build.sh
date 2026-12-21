@@ -97,7 +97,9 @@ build_exec_large() {
     link "$stage/obj/exec-large-child.o" "$stage/libc-child"
     : > "$stage/libplug.so"
     : > "$stage/libc.so.1"
-    : > "$stage/ld-elf.so.1"
+    # The libc-test profile packs /libexec/ld-elf.so.1 and the image verifier
+    # requires the staged loader to match build/<arch>/ld-elf.so.1.
+    cp "$sysroot/libexec/ld-elf.so.1" "$stage/ld-elf.so.1"
     printf 'exec-large fixture: %s %s\n' "$stage/libc-test" "$stage/libc-child"
     ls -l "$stage/libc-test" "$stage/libc-child"
 }

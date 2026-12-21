@@ -12,7 +12,7 @@ timeout_secs = 180
 pre = ["sh tests/fixtures/proc/build.sh"]
 initfs = "build/fixtures/proc/exec.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]

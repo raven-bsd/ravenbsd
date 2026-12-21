@@ -103,6 +103,11 @@ int main(int argc, char **argv) {
             eof = 1;
             break;
         }
+        /* FreeBSD tty_pts.c:223: the master read reports EIO after the slave closes. */
+        if (errno == EIO) {
+            eof = 1;
+            break;
+        }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             usleep(1000);
             continue;

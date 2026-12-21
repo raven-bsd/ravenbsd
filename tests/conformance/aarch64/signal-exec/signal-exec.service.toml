@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 # S197 aarch64 exec-default row. The service owns the image lifetime and reports the post-exec
-# signal death through svcd's exit code; the kernel prints `init exited (-10)`.
+# signal death through svcd's exit code; the kernel prints `init exited (-30)`.
 
 name = "signal-exec-aarch64"
 exec = "/bin/signal-init"

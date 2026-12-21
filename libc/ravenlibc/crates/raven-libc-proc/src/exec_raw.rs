@@ -22,7 +22,7 @@ use raven_abi::types::Handle;
 use crate::errors::E2BIG;
 use crate::errors::{EFBIG, EINVAL, ENAMETOOLONG, ENOENT, ENOEXEC, Errno};
 #[cfg(target_os = "none")]
-use crate::exec_request::{KernelRequest, encode_request};
+use crate::exec_request::encode_file_request;
 #[cfg(target_os = "none")]
 use crate::request::ExecRequest;
 
@@ -43,58 +43,98 @@ const MAX_PATH: usize = 4096;
 /// positive `errno` and leaves the caller's image untouched.
 #[cfg(target_os = "none")]
 pub fn exec(request: &ExecRequest) -> Errno {
-    let mut image = match read_image(request) {
-        Ok(image) => image,
-        Err(error) => return error,
+    let mut owned = false;
+    let mut file = if request.fd_handle != u32::MAX {
+        Handle(request.fd_handle)
+    } else {
+        let path = match core::str::from_utf8(&request.path) {
+            Ok(path) if !path.is_empty() => path,
+            _ => return EINVAL,
+        };
+        match raven_spawn::open_exec_file(path) {
+            Ok(handle) => {
+                owned = true;
+                handle
+            }
+            Err(error) => return spawn_errno(error),
+        }
+    };
+    let fail = |owned: bool, file: Handle, error: Errno| -> Errno {
+        if owned {
+            raven_spawn::close_exec_file(file);
+        }
+        error
     };
     let mut argv = request.argv.clone();
-    match parse_shebang(&image) {
-        Ok(Some(shebang)) => {
-            if request.path.is_empty() || request.path.len() > MAX_PATH {
-                return ENOEXEC;
-            }
-            let interp = match interpreter_path(&shebang.interpreter, &request.cwd) {
-                Ok(path) => path,
-                Err(error) => return error,
-            };
-            let Ok(path) = core::str::from_utf8(&interp) else {
-                return ENOEXEC;
-            };
-            match raven_spawn::read_file_image_staged(path) {
-                Ok(staged) => image = staged,
-                Err(error) => return spawn_errno(error),
-            }
-            match parse_shebang(&image) {
-                Ok(None) => {}
-                // FreeBSD refuses a script as the interpreter of a script.
-                Ok(Some(_)) | Err(ENOEXEC) => return ENOEXEC,
-                Err(error) => return error,
-            }
-            argv = shebang_argv(&shebang, &request.path, &request.argv);
+    let mut prefix = [0u8; raven_spawn::SHEBANG_STAGE];
+    let prefix_len = match raven_spawn::read_file_prefix(file, &mut prefix) {
+        Ok(length) => length,
+        Err(error) => return fail(owned, file, spawn_errno(error)),
+    };
+    if prefix.get(..2) == Some(b"#!") {
+        if request.path.is_empty() || request.path.len() > MAX_PATH {
+            return fail(owned, file, ENOEXEC);
         }
-        Ok(None) => {}
-        Err(error) => return error,
-    }
-    if image.len() > raven_spawn::MAX_FILE_IMAGE {
-        return EFBIG;
+        let shebang = match parse_shebang(prefix.get(..prefix_len).unwrap_or(&[])) {
+            Ok(Some(shebang)) => shebang,
+            Ok(None) | Err(ENOEXEC) => return fail(owned, file, ENOEXEC),
+            Err(error) => return fail(owned, file, error),
+        };
+        let interp = match interpreter_path(&shebang.interpreter, &request.cwd) {
+            Ok(path) => path,
+            Err(error) => return fail(owned, file, error),
+        };
+        let Ok(interp_path) = core::str::from_utf8(&interp) else {
+            return fail(owned, file, ENOEXEC);
+        };
+        let interp_file = match raven_spawn::open_exec_file(interp_path) {
+            Ok(handle) => handle,
+            Err(error) => return fail(owned, file, spawn_errno(error)),
+        };
+        let mut interp_prefix = [0u8; raven_spawn::SHEBANG_STAGE];
+        let interp_len = match raven_spawn::read_file_prefix(interp_file, &mut interp_prefix) {
+            Ok(length) => length,
+            Err(error) => {
+                raven_spawn::close_exec_file(interp_file);
+                return fail(owned, file, spawn_errno(error));
+            }
+        };
+        match parse_shebang(interp_prefix.get(..interp_len).unwrap_or(&[])) {
+            Ok(None) => {}
+            // FreeBSD refuses a script as the interpreter of a script.
+            Ok(Some(_)) | Err(ENOEXEC) => {
+                raven_spawn::close_exec_file(interp_file);
+                return fail(owned, file, ENOEXEC);
+            }
+            Err(error) => {
+                raven_spawn::close_exec_file(interp_file);
+                return fail(owned, file, error);
+            }
+        }
+        if owned {
+            raven_spawn::close_exec_file(file);
+        }
+        file = interp_file;
+        owned = true;
+        argv = shebang_argv(&shebang, &request.path, &request.argv);
     }
     if request.path.len() > MAX_PATH {
-        return ENAMETOOLONG;
+        return fail(owned, file, ENAMETOOLONG);
     }
     if argv.len() > MAX_ARG_COUNT || request.envp.len() > MAX_ARG_COUNT {
-        return E2BIG;
+        return fail(owned, file, E2BIG);
     }
     let mut strings = Vec::new();
     let mut argv_offsets = Vec::new();
     if let Err(error) = pack(&mut strings, &argv, &mut argv_offsets) {
-        return error;
+        return fail(owned, file, error);
     }
     let mut env_offsets = Vec::new();
     if let Err(error) = pack(&mut strings, &request.envp, &mut env_offsets) {
-        return error;
+        return fail(owned, file, error);
     }
     if strings.len() > MAX_ARG_BYTES {
-        return E2BIG;
+        return fail(owned, file, E2BIG);
     }
     let base = strings.as_ptr() as u64;
     let argv: Vec<u64> = argv_offsets
@@ -105,11 +145,18 @@ pub fn exec(request: &ExecRequest) -> Errno {
         .iter()
         .map(|offset| base.saturating_add(*offset))
         .collect();
-    let close = close_handles(&request.close_list);
-    let kernel: KernelRequest = encode_request(
+    let mut close = close_handles(&request.close_list);
+    if owned {
+        let handle = u64::from(file.0);
+        if !close.contains(&handle) {
+            close.push(handle);
+        }
+    }
+    let kernel = encode_file_request(
+        file.0,
         [
-            image.as_ptr() as u64,
-            image.len() as u64,
+            0,
+            0,
             request.path.as_ptr() as u64,
             request.path.len() as u64,
             argv.as_ptr() as u64,
@@ -121,9 +168,14 @@ pub fn exec(request: &ExecRequest) -> Errno {
         ],
         &request.cwd,
     );
-    match raven_libc_sys::sys::proc_exec(&kernel) {
+    let result = match raven_libc_sys::sys::proc_exec(&kernel) {
         Ok(_) => 0,
         Err(error) => i32::from(error.0),
+    };
+    if result != 0 {
+        fail(owned, file, result)
+    } else {
+        0
     }
 }
 
@@ -245,21 +297,6 @@ pub fn close_handles(handles: &[u32]) -> Vec<u64> {
 /// The bounded staged length for one header prefix.
 pub fn staged_exec_image(header: &[u8], file_size: u64) -> Result<usize, Errno> {
     raven_spawn::staged_image_len(header, file_size).map_err(spawn_errno)
-}
-
-#[cfg(target_os = "none")]
-fn read_image(request: &ExecRequest) -> Result<Vec<u8>, Errno> {
-    if request.fd_handle != u32::MAX {
-        // The descriptor's cursor is not the image start: FreeBSD executes the file, not the
-        // current offset. Read positionally from zero and leave the caller's cursor alone.
-        return raven_spawn::read_file_handle_at_staged(Handle(request.fd_handle))
-            .map_err(spawn_errno);
-    }
-    let path = core::str::from_utf8(&request.path).map_err(|_| EINVAL)?;
-    if path.is_empty() {
-        return Err(EINVAL);
-    }
-    raven_spawn::read_file_image_staged(path).map_err(spawn_errno)
 }
 
 fn spawn_errno(error: raven_spawn::SpawnError) -> Errno {

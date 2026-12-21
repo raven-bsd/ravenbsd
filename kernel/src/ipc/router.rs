@@ -333,6 +333,7 @@ pub fn open_bytes(
         RequestBuffers {
             buffer: Some(capture),
             response: None,
+            kernel_data: None,
         },
     );
     let result = submit(&request).and_then(|_| wait(caller, &request));
@@ -382,6 +383,126 @@ pub fn pread(
     read_at(caller, file, address, len, Some(offset))
 }
 
+/// Positional read into kernel-owned output frames for the internal exec path.
+///
+/// The caller's address space is never mapped or written. The returned buffer is exactly the
+/// validated result prefix; a provider error delivers no bytes.
+pub fn pread_kernel(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    offset: u64,
+    len: u64,
+) -> Result<Vec<u8>, Errno> {
+    if len == 0 || offset.checked_add(len).is_none() {
+        return Err(if len == 0 {
+            Errno::EINVAL
+        } else {
+            Errno::EOVERFLOW
+        });
+    }
+    ensure_server(&file.server)?;
+    let capture = capture::create_kernel(caller, &file.server, len)?;
+    let mut packet = SchemePacket::request(Opcode::Read, next_request_id(), file.server_id());
+    packet.trace_id = current_trace_id();
+    packet.buffer_len = len;
+    packet.offset = offset;
+    packet.flags = OFFSET_EXPLICIT;
+    packet.server_cookie = file.server_cookie.load(Ordering::Acquire);
+    let request = PendingRequest::new(
+        Arc::clone(caller),
+        Arc::clone(&file.server),
+        Some(Arc::clone(file)),
+        Opcode::Read,
+        packet,
+        RequestBuffers {
+            buffer: Some(capture),
+            response: None,
+            kernel_data: None,
+        },
+    );
+    let (status, result) = submit(&request).and_then(|_| wait(caller, &request))?;
+    if status != 0 {
+        return Err(status_errno(status));
+    }
+    if result > len {
+        return Err(Errno::EPROTO);
+    }
+    let data = request
+        .buffers
+        .lock()
+        .kernel_data
+        .take()
+        .ok_or(Errno::ENOMEM)?;
+    if data.len() as u64 != result {
+        return Err(Errno::EPROTO);
+    }
+    Ok(data)
+}
+
+/// Ask a held file's provider for one exact private managed-file grant.
+///
+/// The attachment is collected into kernel storage rather than installed in the caller's handle
+/// table. The caller receives the grant and the effective rights reduced by the provider's mask.
+pub fn map_file_kernel(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    offset: u64,
+    len: u64,
+    protection: u32,
+) -> Result<(Arc<crate::syscall::file_backing::FileMapGrant>, Rights), Errno> {
+    ensure_server(&file.server)?;
+    let map = raven_proto_fs::FileMapRequest::new(offset, len, false, protection);
+    let mut encoded = [0u8; raven_proto_fs::FILE_MAP_LEN];
+    map.encode(&mut encoded).map_err(|_| Errno::EINVAL)?;
+    let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), file.server_id());
+    scheme.trace_id = current_trace_id();
+    scheme.server_cookie = file.server_cookie.load(Ordering::Acquire);
+    scheme.data_len = raven_proto_fs::FILE_MAP_LEN as u32;
+    scheme
+        .data
+        .get_mut(..raven_proto_fs::FILE_MAP_LEN)
+        .ok_or(Errno::EINVAL)?
+        .copy_from_slice(&encoded);
+    // The reply carries only an attachment pair; no user response capture exists.
+    scheme.response_len = 0;
+    let request = PendingRequest::new(
+        Arc::clone(caller),
+        Arc::clone(&file.server),
+        Some(Arc::clone(file)),
+        Opcode::Call,
+        scheme,
+        RequestBuffers::default(),
+    );
+    request.enable_kernel_attachments();
+    if let Err(error) = submit(&request) {
+        request.fail(error);
+        return Err(error);
+    }
+    let (status, _) = match wait(caller, &request) {
+        Ok(result) => result,
+        Err(error) => {
+            request.cancel();
+            return Err(error);
+        }
+    };
+    if status != 0 {
+        return Err(status_errno(status));
+    }
+    let mut objects = request
+        .kernel_attachments
+        .lock()
+        .take()
+        .ok_or(Errno::EPROTO)?;
+    if objects.len() != 1 {
+        return Err(Errno::EPROTO);
+    }
+    let (object, rights) = objects.pop().ok_or(Errno::EPROTO)?;
+    match object {
+        Object::FileMapGrant(grant) => Ok((grant, rights)),
+        _ => Err(Errno::EPROTO),
+    }
+}
+
 fn read_at(
     caller: &Arc<Process>,
     file: &Arc<SchemeFile>,
@@ -421,6 +542,7 @@ fn read_at(
         RequestBuffers {
             buffer: Some(capture),
             response: None,
+            kernel_data: None,
         },
     );
     let trace_new = if trace { crate::time::now_ns() } else { 0 };
@@ -502,6 +624,7 @@ fn write_at(
         RequestBuffers {
             buffer: Some(capture),
             response: None,
+            kernel_data: None,
         },
     );
     let (status, result) = submit(&request).and_then(|_| wait(caller, &request))?;
@@ -650,6 +773,7 @@ pub fn fstat(
         RequestBuffers {
             buffer: None,
             response,
+            kernel_data: None,
         },
     );
     let (status, _) = submit(&request).and_then(|_| wait(caller, &request))?;
@@ -898,6 +1022,7 @@ fn typed_call(
         RequestBuffers {
             buffer: request_capture,
             response: response_capture,
+            kernel_data: None,
         },
         stamp,
     );
@@ -1170,6 +1295,12 @@ pub fn send(
         return Err(Errno::EPROTO);
     }
     let (input, output) = request.capacities();
+    let kernel_attachments = request.kernel_attachments.lock().is_some();
+    let output = if kernel_attachments {
+        u64::from(packet.data_len).saturating_add(u64::from(packet.attach_count).saturating_mul(8))
+    } else {
+        output
+    };
     let bounds = protocol::reply_result(request.opcode, input, output, &packet);
     let result = match bounds {
         Ok(result) => result,
@@ -1181,15 +1312,29 @@ pub fn send(
             return Err(Errno::EPROTO);
         }
     };
-    let installed = match install_attachments(caller, &request, &mut packet) {
-        Ok(installed) => installed,
-        Err(error) => {
-            request.fail(error);
-            retire(caller, &request, request_handle);
-            return Err(error);
+    let installed = if kernel_attachments {
+        match collect_kernel_attachments(caller, &request, &packet) {
+            Ok(objects) => {
+                *request.kernel_attachments.lock() = Some(objects);
+                [None, None, None, None]
+            }
+            Err(error) => {
+                request.fail(error);
+                retire(caller, &request, request_handle);
+                return Err(error);
+            }
+        }
+    } else {
+        match install_attachments(caller, &request, &mut packet) {
+            Ok(installed) => installed,
+            Err(error) => {
+                request.fail(error);
+                retire(caller, &request, request_handle);
+                return Err(error);
+            }
         }
     };
-    if let Err(error) = write_reply_buffer(&request, &packet) {
+    if !kernel_attachments && let Err(error) = write_reply_buffer(&request, &packet) {
         rollback_attachments(&request.client, &installed);
         request.fail(error);
         retire(caller, &request, request_handle);
@@ -1259,6 +1404,35 @@ fn retire(server: &Arc<Process>, request: &Arc<PendingRequest>, request_handle: 
         .lock()
         .retain(|item| item.id != request.id);
     let _ = crate::event::close_handle(server, request_handle);
+}
+
+/// Clone reply attachments directly into kernel storage for an internal file-map call.
+fn collect_kernel_attachments(
+    server: &Arc<Process>,
+    request: &Arc<PendingRequest>,
+    packet: &SchemePacket,
+) -> Result<Vec<(Object, Rights)>, Errno> {
+    let count = usize::try_from(packet.attach_count).map_err(|_| Errno::EPROTO)?;
+    if count > 4 {
+        return Err(Errno::EPROTO);
+    }
+    let mut result = Vec::new();
+    result.try_reserve(count).map_err(|_| Errno::ENOMEM)?;
+    let mut index = 0usize;
+    while index < count {
+        let attachment = packet.attach.get(index).ok_or(Errno::EPROTO)?;
+        let (object, rights, _) =
+            crate::syscall::handle_xfer::clone_transferable(server, Handle(attachment.handle))?;
+        let rights = attachment_rights(rights, attachment.rights_mask);
+        if let Object::FileMapGrant(grant) = &object
+            && let Some(file) = request.file.as_ref()
+        {
+            grant.retain_origin(file);
+        }
+        result.push((object, rights));
+        index = index.saturating_add(1);
+    }
+    Ok(result)
 }
 
 fn install_attachments(

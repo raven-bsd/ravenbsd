@@ -1799,6 +1799,8 @@ pub struct Process {
     pub fork_signal: Mutex<Option<ForkSignalState>>,
     /// A successful exec's new user context, applied on syscall return.
     pub pending_exec: Mutex<Option<exec::ExecContext>>,
+    /// Blocks other exec commits and thread admission while siblings retire.
+    pub(crate) exec_committing: AtomicBool,
     /// True once an exec has replaced this process image; a child then refuses `setpgid`.
     pub exec_done: AtomicBool,
     /// Execution authority sealed by a successful `PROC_EXEC_CRED` credential transition.
@@ -2210,6 +2212,7 @@ pub fn new_kernel_process() -> Result<Arc<Process>, Errno> {
         sigacts: Mutex::new(SigActs::new()),
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
+        exec_committing: AtomicBool::new(false),
         exec_done: AtomicBool::new(false),
         exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
@@ -2318,6 +2321,7 @@ pub fn new_empty_process() -> Result<Arc<Process>, Errno> {
         sigacts: Mutex::new(SigActs::new()),
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
+        exec_committing: AtomicBool::new(false),
         exec_done: AtomicBool::new(false),
         exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
@@ -2404,6 +2408,7 @@ fn build_forked_process(source: &Arc<Process>, address_space: AddressSpace) -> A
         sigacts: Mutex::new((*source.sigacts.lock()).clone()),
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
+        exec_committing: AtomicBool::new(false),
         exec_done: AtomicBool::new(false),
         exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
@@ -3540,6 +3545,7 @@ pub fn start_init(cmdline: &CmdLine) -> Result<(), ProcessError> {
         sigacts: Mutex::new(SigActs::new()),
         fork_signal: Mutex::new(None),
         pending_exec: Mutex::new(None),
+        exec_committing: AtomicBool::new(false),
         exec_done: AtomicBool::new(false),
         exec_authority: AtomicPtr::new(core::ptr::null_mut()),
         signal_waiters: WaitQueue::new(),
@@ -3713,30 +3719,38 @@ fn map_step_from_user(
         let virt = VirtAddr::new(vaddr).ok_or(ProcessError::BadAddress)?;
         let physical = frame::alloc_zeroed_frame().ok_or(ProcessError::OutOfFrames)?;
         let destination = frame::phys_to_virt(physical);
-        if destination.is_null() {
-            return Err(ProcessError::OutOfFrames);
-        }
-        match step.kind {
-            StepKind::File { offset } => {
-                let file_offset = offset
-                    .checked_add(page.saturating_mul(PAGE))
-                    .ok_or(ProcessError::BadAddress)?;
-                copy_user_range(destination, image_base, image_len, file_offset, PAGE)?;
+        let result = (|| {
+            if destination.is_null() {
+                return Err(ProcessError::OutOfFrames);
             }
-            StepKind::CopyTail { offset, len } => {
-                copy_user_range(destination, image_base, image_len, offset, len)?;
+            match step.kind {
+                StepKind::File { offset } => {
+                    let file_offset = offset
+                        .checked_add(page.saturating_mul(PAGE))
+                        .ok_or(ProcessError::BadAddress)?;
+                    copy_user_range(destination, image_base, image_len, file_offset, PAGE)?;
+                }
+                StepKind::CopyTail { offset, len } => {
+                    copy_user_range(destination, image_base, image_len, offset, len)?;
+                }
+                StepKind::Zero => {}
             }
-            StepKind::Zero => {}
+            // Make the bytes written through the HHDM visible to instruction fetch.
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: `destination` is a whole 4 KiB frame mapped read/write through the HHDM.
+            unsafe {
+                crate::arch::mmu::dcache_clean_range(destination as u64, PAGE);
+            }
+            mapper
+                .map(virt, PhysAddr(physical.0), flags, PageSize::Size4K)
+                .map_err(ProcessError::Map)
+        })();
+        if result.is_err() {
+            // The new address space owns only installed leaves. A frame
+            // that failed during usercopy or map is still ours to release.
+            let _ = frame::free_frame(physical);
         }
-        // Make the bytes written through the HHDM visible to instruction fetch.
-        #[cfg(target_arch = "aarch64")]
-        // SAFETY: `destination` is a whole 4 KiB frame mapped read/write through the HHDM.
-        unsafe {
-            crate::arch::mmu::dcache_clean_range(destination as u64, PAGE);
-        }
-        mapper
-            .map(virt, PhysAddr(physical.0), flags, PageSize::Size4K)
-            .map_err(ProcessError::Map)?;
+        result?;
         page = page.saturating_add(1);
     }
     Ok(())
@@ -3760,6 +3774,7 @@ fn copy_user_range(
     // SAFETY: `destination` is a freshly zeroed frame mapped read/write through the HHDM and
     // `length` is at most one page; the slice is live for the duration of the copy.
     let destination = unsafe { core::slice::from_raw_parts_mut(destination, length) };
+    fault_in_user_read(address, length as u64);
     let source = UserSlice::new(address, length as u64).map_err(|_| ProcessError::BadAddress)?;
     copy_from_user(destination, source).map_err(|_| ProcessError::BadAddress)
 }
@@ -5368,6 +5383,29 @@ pub fn handle_page_fault_access(cr2: u64, access: raven_pager::FaultAccess) -> b
 /// non-interruptible. The IPC read/source buffers use it before taking endpoint locks.
 pub fn handle_page_fault_access_kernel(cr2: u64, access: raven_pager::FaultAccess) -> bool {
     resolve_page_fault(cr2, access, false)
+}
+
+/// Prefault a bounded user source range before a kernel copy or capture.
+///
+/// `copy_from_user` and capture creation require present leaves and deliberately do not resolve
+/// read faults under their callers' locks. Demand-paged managed file mappings, such as the
+/// replacement image, leave untouched text and rodata pages absent until first use, so syscall
+/// entry points that read user memory resolve the range here in the shallow syscall context.
+pub(crate) fn fault_in_user_read(address: u64, len: u64) {
+    const PAGE: u64 = 4096;
+    const MAX_FAULT_IN: u64 = 1 << 20;
+    if len == 0 || len > MAX_FAULT_IN {
+        return;
+    }
+    let end = address.saturating_add(len);
+    let mut page = address & !(PAGE - 1);
+    while page < end {
+        #[cfg(target_arch = "x86_64")]
+        let _ = handle_page_fault_access(page, raven_pager::FaultAccess::Read);
+        #[cfg(target_arch = "aarch64")]
+        let _ = handle_page_fault_access_kernel(page, raven_pager::FaultAccess::Read);
+        page = page.saturating_add(PAGE);
+    }
 }
 
 /// Page-fault handlers run through an interrupt gate, so the CPU clears IF on entry. The

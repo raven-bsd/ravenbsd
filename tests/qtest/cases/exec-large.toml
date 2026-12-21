@@ -12,7 +12,7 @@ profile = "libc-test"
 timeout_secs = 300
 pre = ["sh tests/fixtures/proc/build.sh exec-large"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]

@@ -56,7 +56,7 @@ pub unsafe extern "C" fn fexecve(
         Ok(reference) => reference,
         Err(error) => return crate::ffi::ret::int(Err(Errno(error.0))),
     };
-    let mode = match platform.fstat(fd) {
+    let mode = match platform.fstat_ofd(&reference) {
         Ok(stat) => stat.st_mode,
         Err(error) => return crate::ffi::ret::int(Err(Errno(error.0))),
     };

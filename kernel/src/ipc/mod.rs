@@ -49,6 +49,7 @@ pub(crate) fn trace_k147() -> bool {
 
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights};
@@ -147,12 +148,18 @@ pub struct RequestBuffers {
     pub buffer: Option<Capture>,
     /// Second buffer for `Call` responses.
     pub response: Option<Capture>,
+    /// Validated output bytes of a kernel-only capture.
+    pub kernel_data: Option<Vec<u8>>,
 }
 
 impl RequestBuffers {
     fn copy_back(&mut self, status: i32, result_len: u64) {
         if let Some(capture) = self.buffer.as_mut() {
-            capture.copy_back(status, result_len);
+            if capture.kernel_output() {
+                self.kernel_data = capture.copy_back_kernel(status, result_len);
+            } else {
+                capture.copy_back(status, result_len);
+            }
         }
         if let Some(capture) = self.response.as_mut() {
             capture.copy_back(status, result_len);
@@ -266,6 +273,9 @@ pub struct PendingRequest {
     pub fsnode_attach: Mutex<Option<Handle>>,
     /// Managed page stage for a kernel-issued provider page request.
     pub managed: Mutex<Option<crate::syscall::file_backing::ManagedPageRequest>>,
+    /// Kernel-owned reply attachments for an internal mapped-file request.
+    pub kernel_attachments:
+        Mutex<Option<Vec<(crate::process::handle::Object, raven_abi::types::Rights)>>>,
     /// Response status (0 or positive errno).
     pub status: AtomicI32,
     /// Result length reported by the server.
@@ -390,6 +400,7 @@ impl PendingRequest {
             binding: Mutex::new(None),
             fsnode_attach: Mutex::new(None),
             managed: Mutex::new(None),
+            kernel_attachments: Mutex::new(None),
             status: AtomicI32::new(0),
             result_len: AtomicU64::new(0),
             client_tid,
@@ -411,6 +422,11 @@ impl PendingRequest {
     /// Return the original input and output limits, even during a racing SEND.
     pub fn capacities(&self) -> (u64, u64) {
         (self.info.buffer_len, self.info.response_len)
+    }
+
+    /// Direct provider attachments to kernel storage instead of the caller's handle table.
+    pub fn enable_kernel_attachments(&self) {
+        *self.kernel_attachments.lock() = Some(Vec::new());
     }
 
     /// Only read a published reply. A failed request never echoes its input.

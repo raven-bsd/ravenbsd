@@ -11,11 +11,14 @@ timeout_secs = 180
 pre = ["sh tests/qtest/cases/proc-exec-arg/build.sh"]
 initfs = "build/fixtures/proc-exec-arg/aarch64/arg.img"
 boot_cmdline = "console=ttyAMA0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
 regex = '^proc-exec-arg: init$'
+
+[[expect]]
+regex = '^proc-exec-arg: stack failure preserved sibling$'
 
 [[expect]]
 regex = '^proc-exec-arg: child arg=0x[0-9a-f]+ sp=0x[0-9a-f]+ match=1 aligned=1 argc=1$'

@@ -19,7 +19,7 @@ use raven_rt::println;
 
 entry!(main);
 
-const SIGUSR1: i32 = 10;
+const SIGUSR1: i32 = 30;
 
 /// System V `struct sigaction` (152 bytes; the kernel parser is architecture-neutral).
 #[repr(C)]

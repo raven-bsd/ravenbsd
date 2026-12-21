@@ -16,7 +16,7 @@ use raven_rt::sys;
 
 entry!(main);
 
-const SIGUSR1: i32 = 10;
+const SIGUSR1: i32 = 30;
 const SIG_DFL: u64 = 0;
 
 /// System V `struct sigaction` (152 bytes; the kernel parser is architecture-neutral).

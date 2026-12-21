@@ -439,7 +439,8 @@ mod program {
             {
                 return Err(Errno::EINVAL.into());
             }
-            if map.prot & PROT_EXEC != 0 {
+            let text = map.prot & PROT_EXEC != 0;
+            if text && (map.shared() || map.prot & PROT_WRITE != 0) {
                 return Err(Errno::EACCES.into());
             }
             let node = self.opens.get(file).ok_or(Errno::EBADF)?.file.node;
@@ -461,7 +462,9 @@ mod program {
             if shared && map.prot & PROT_WRITE != 0 {
                 return Err(Errno::EACCES.into());
             }
-            let max_prot = if shared {
+            let max_prot = if text {
+                map.prot
+            } else if shared {
                 PROT_READ
             } else {
                 PROT_READ | PROT_WRITE
@@ -477,6 +480,9 @@ mod program {
                 max_prot,
             )?;
             let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
+            if text {
+                rights = rights.union(Rights::EXEC);
+            }
             if shared && map.prot & PROT_WRITE != 0 {
                 rights = rights.union(Rights::WRITE);
             }

@@ -26,6 +26,34 @@ pub const MAX_ARG_COUNT: usize = 4096;
 pub const MAX_ARG_BYTES: usize = 128 * 1024;
 /// Maximum path bytes carried as `AT_EXECFN`.
 pub const MAX_PATH: usize = 4096;
+#[cfg(all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd")))]
+/// `PROC_EXEC` flag: the extension carries a working directory.
+const EXEC_FLAG_CWD: u64 = 0x1;
+#[cfg(all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd")))]
+/// `PROC_EXEC` flag: `image` is a held native scheme-file handle and `image_len` is zero.
+const EXEC_FLAG_FILE: u64 = 0x2;
+
+/// The 104-byte file request: the legacy 88-byte base plus the cwd extension.
+#[cfg(all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd")))]
+#[repr(C)]
+struct FileExecRequest {
+    image: u64,
+    image_len: u64,
+    path: u64,
+    path_len: u64,
+    argv: u64,
+    argc: u64,
+    envp: u64,
+    envc: u64,
+    close_list: u64,
+    close_count: u64,
+    flags: u64,
+    cwd: u64,
+    cwd_len: u64,
+}
+
+#[cfg(all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd")))]
+const _: () = assert!(core::mem::size_of::<FileExecRequest>() == 104);
 
 /// One `PROC_EXEC` request. The kernel validates every pointer and length.
 #[repr(C)]
@@ -64,8 +92,75 @@ const _: () = assert!(core::mem::size_of::<ExecRequest>() == 88);
 #[cfg(all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd")))]
 pub fn execve(path: &[u8], argv: &[&[u8]], envp: &[&[u8]], close: &[Handle]) -> Result<(), Errno> {
     let path_text = core::str::from_utf8(path).map_err(|_| Errno::EINVAL)?;
-    let image = raven_spawn::read_file_image(path_text).map_err(spawn_errno)?;
-    exec_image(&image, path, argv, envp, close)
+    if path.is_empty() {
+        return Err(Errno::EINVAL);
+    }
+    let file = raven_spawn::open_exec_file(path_text).map_err(spawn_errno)?;
+    let cwd = crate::fs::cwd();
+    let result = exec_file_handle(file, path, argv, envp, close, cwd.as_bytes());
+    if result.is_err() {
+        raven_spawn::close_exec_file(file);
+    }
+    result
+}
+
+/// Execute from a held open file through the file-based `PROC_EXEC` request.
+#[cfg(all(feature = "alloc", any(target_os = "none", target_os = "ravenbsd")))]
+fn exec_file_handle(
+    file: Handle,
+    path: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    close: &[Handle],
+    cwd: &[u8],
+) -> Result<(), Errno> {
+    if path.len() > MAX_PATH {
+        return Err(Errno::ENAMETOOLONG);
+    }
+    if argv.len() > MAX_ARG_COUNT || envp.len() > MAX_ARG_COUNT {
+        return Err(Errno::E2BIG);
+    }
+    let mut strings = Vec::new();
+    let mut argv_offsets = Vec::new();
+    pack(&mut strings, argv, &mut argv_offsets)?;
+    let mut env_offsets = Vec::new();
+    pack(&mut strings, envp, &mut env_offsets)?;
+    if strings.len() > MAX_ARG_BYTES {
+        return Err(Errno::E2BIG);
+    }
+    let base = strings.as_ptr() as u64;
+    let argv_ptrs: Vec<u64> = argv_offsets
+        .iter()
+        .map(|offset| base.saturating_add(*offset))
+        .collect();
+    let env_ptrs: Vec<u64> = env_offsets
+        .iter()
+        .map(|offset| base.saturating_add(*offset))
+        .collect();
+    let mut closes: Vec<u64> = close.iter().map(|handle| u64::from(handle.0)).collect();
+    let owned = u64::from(file.0);
+    if !closes.contains(&owned) {
+        closes.push(owned);
+    }
+    let request = FileExecRequest {
+        image: owned,
+        image_len: 0,
+        path: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        argv: argv_ptrs.as_ptr() as u64,
+        argc: argv_ptrs.len() as u64,
+        envp: env_ptrs.as_ptr() as u64,
+        envc: env_ptrs.len() as u64,
+        close_list: closes.as_ptr() as u64,
+        close_count: closes.len() as u64,
+        flags: EXEC_FLAG_FILE | if cwd.is_empty() { 0 } else { EXEC_FLAG_CWD },
+        cwd: cwd.as_ptr() as u64,
+        cwd_len: cwd.len() as u64,
+    };
+    // SAFETY: the request and all referenced buffers are live; the kernel copies and validates
+    // every pointer through the fault-safe user-copy layer.
+    let result = unsafe { syscall1(PROC_EXEC, &request as *const FileExecRequest as usize) };
+    Errno::from_ret(result).map(|_| ())
 }
 
 /// Execute an in-memory ELF image.

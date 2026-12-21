@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# P4-EXEC-VM E06: native same-PID execution through the held file ABI. The static driver
+# exercises recoverable metadata/stack failures, writer exclusion, script argument rewriting,
+# relative interpreter lookup, recursion rejection, a renamed unlinked descriptor with an
+# unchanged shared cursor, signal reset and a >8 MiB dynamic PIE.
+
+name = "exec-file"
+arch = "x86_64"
+profile = "libc-test"
+timeout_secs = 300
+pre = ["sh tests/fixtures/exec-file/build.sh"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^exec-file: start$'
+
+[[expect]]
+regex = '^exec-file: bad image ok$'
+
+[[expect]]
+regex = '^exec-file: plan failure ok$'
+
+[[expect]]
+regex = '^exec-file: writer exclusion ok$'
+
+[[expect]]
+regex = '^exec-file: stack failure ok$'
+
+[[expect]]
+regex = '^exec-file: script recursion ok$'
+
+[[expect]]
+regex = '^exec-file: sibling preserved ok$'
+
+[[expect]]
+regex = '^exec-file: pressure failure ok handles=[0-9]+$'
+
+[[expect]]
+regex = '^exec-file: pathname ok pid-match=1 token=1 argc=4 signal=default$'
+
+[[expect]]
+regex = '^exec-file: pathname child ok$'
+
+[[expect]]
+regex = '^exec-file: script ok opt=script-opt path=/tmp/exec-script argv0=/bin/libc-test extras=one,two argc=5$'
+
+[[expect]]
+regex = '^exec-file: script child ok$'
+
+[[expect]]
+regex = '^exec-file: script ok opt=script-rel-opt path=/tmp/exec-rel-script argv0=bin/libc-test extras=arg,- argc=4$'
+
+[[expect]]
+regex = '^exec-file: relative-script child ok$'
+
+[[expect]]
+regex = '^exec-file: renamed fd ok offset=32$'
+
+[[expect]]
+regex = '^exec-file: renamed-fd child ok$'
+
+[[expect]]
+regex = '^exec-file: large-pie ok=1 size=9437184 token=pie$'
+
+[[expect]]
+regex = '^exec-file: large-pie child ok$'
+
+[[expect]]
+regex = '^exec-file: done$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|page fault|exec-file: FAIL'

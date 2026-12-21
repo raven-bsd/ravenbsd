@@ -39,3 +39,17 @@ fn a_cwd_is_published_in_the_extension_words() {
     assert_eq!(word_at(&request, 11), cwd.as_ptr() as u64);
     assert_eq!(word_at(&request, 12), cwd.len() as u64);
 }
+
+#[test]
+fn a_file_request_keeps_the_base_layout_and_sets_the_file_flag() {
+    let cwd = b"/";
+    let request = encode_file_request(0x1024, [7; 10], cwd);
+    assert_eq!(word_at(&request, 0), 0x1024);
+    assert_eq!(word_at(&request, 1), 0);
+    for (index, value) in [7u64; 10].iter().enumerate().skip(2) {
+        assert_eq!(word_at(&request, index), *value, "base word {index}");
+    }
+    assert_eq!(word_at(&request, 10), EXEC_FLAG_CWD | EXEC_FLAG_FILE);
+    assert_eq!(word_at(&request, 11), cwd.as_ptr() as u64);
+    assert_eq!(word_at(&request, 12), cwd.len() as u64);
+}
