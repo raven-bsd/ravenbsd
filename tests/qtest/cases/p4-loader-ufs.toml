@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+name = "p4-loader-ufs"
+arch = "x86_64"
+profile = "p4-loader-ufs"
+timeout_secs = 300
+pre = ["sh tests/qtest/fixtures/loader-lazy/build.sh ufs"]
+boot_cmdline = "console=ttyS0 test-exit=1 trace-file-leaves"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^ld-map: object=/ufs/vf01/libvf01lazy.so header_reads=[12] file_bytes=[0-9]+ copy_bytes=[0-9]+ steps=[0-9]+ source=file '
+
+[[expect]]
+regex = '^vf01: first pid=[1-9][0-9]* text=0x'
+
+[[expect]]
+regex = '^vf01: overlap pid=[1-9][0-9]* text=0x'
+
+[[expect]]
+regex = '^vf01: COW and TLS isolated$'
+
+[[expect]]
+regex = '^vf01: COW and TLS isolated$'
+
+[[expect]]
+regex = '^vf01: reopen pid=[1-9][0-9]* text=0x'
+
+[[expect]]
+regex = '^vf01: COW and TLS isolated$'
+
+[[expect]]
+regex = '^vf01: UFS overlap, reopen and writer readmission ok$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vf01: fail|ld-map: copy-fallback'

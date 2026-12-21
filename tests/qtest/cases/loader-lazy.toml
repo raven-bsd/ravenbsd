@@ -3,8 +3,8 @@
 
 # VF01 loader-lazy: the loader must map only round_up(p_filesz) file-backed pages, leave the
 # untouched pages for demand faults, zero the partial BSS tail from the exact p_filesz, map the
-# rest of BSS anonymously and keep the text non-writable. The target changes the provider byte of
-# the first data page after load and reads the mapping: a prefault would return the old 0x5a.
+# rest of BSS anonymously, keep the text non-writable and refuse a writer
+# while a text mapping still exists after the loader closed the descriptor.
 
 name = "loader-lazy"
 arch = "x86_64"
@@ -20,7 +20,10 @@ expect_exit = "success"
 regex = '^vf01: start$'
 
 [[expect]]
-regex = '^vf01: lazy byte=34$'
+regex = '^vf01: writer excluded$'
+
+[[expect]]
+regex = '^vf01: file byte=90$'
 
 [[expect]]
 regex = '^vf01: file tail=90$'
@@ -47,7 +50,7 @@ regex = '^vf01: child exit=0$'
 regex = '^vf01: runner ok$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^([0-9]+\.[0-9]+ +svcd +settled|svcd: settled)$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

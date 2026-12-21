@@ -34,6 +34,15 @@ case "$arch" in
 esac
 
 out=build/fixtures/loader-lazy
+case "${1:-ramfs}" in
+    ramfs) directory=/tmp/vf01; feature= ;;
+    ufs)
+        directory=/ufs/vf01
+        feature=ufs
+        sh tests/fixtures/k55-ufs/build.sh
+        ;;
+    *) exit 2 ;;
+esac
 gen=$out/gen
 mkdir -p "$gen"
 
@@ -44,6 +53,9 @@ fi
 cargo xtask libc-link --arch "$arch"
 
 profile=build/libc-test
+if [ "$feature" = ufs ]; then
+    profile=build/fixtures/loader-lazy/ufs
+fi
 mkdir -p "$profile"
 cp "$root/build/$arch/ld-elf.so.1" "$profile/ld-elf.so.1"
 cp "$root/build/$arch/libc.so.1" "$profile/libc.so.1"
@@ -85,7 +97,7 @@ case "$arch" in
     x86_64) canary_machine=X86-64 ;;
     aarch64) canary_machine=AArch64 ;;
 esac
-if [ ! -f "$canary" ] || ! "$readelf" -h "$canary" 2>/dev/null | grep -q "$canary_machine"; then
+if [ -z "$feature" ] && { [ ! -f "$canary" ] || ! "$readelf" -h "$canary" 2>/dev/null | grep -q "$canary_machine"; }; then
     rm -rf build/fixtures/exec-canary/target
     sh tests/fixtures/exec-canary/build.sh
 fi
@@ -96,10 +108,10 @@ dso=$gen/libvf01lazy.so
 
 "$CC" $common -fPIC -fuse-ld=lld $lld_flag -nostdlib -shared \
     -Wl,-soname,libvf01lazy.so -Wl,-z,separate-loadable-segments \
+    ${feature:+-DVF01_UFS} \
     -o "$dso" "$fixture/lazy-dso.c"
 
-# Resolve `vf01_file_data` to the absolute file offset of its page. The loader's pager request
-# uses the segment's page offset, so the fixture modifies exactly the page the mapping requests.
+# Check that the generated DSO still has the intended file/BSS boundary.
 symbol_line=$("$readelf" -sW "$dso" | awk '$8 == "vf01_file_data" { print; exit }')
 if [ -z "$symbol_line" ]; then
     printf 'loader-lazy: vf01_file_data is missing\n' >&2
@@ -124,10 +136,10 @@ layout=$("$readelf" -lW "$dso" | awk -v sym="$symbol_vaddr_hex" '
         return result
     }
     $1 == "LOAD" {
-        off = hex($2); va = hex($3); filesz = hex($5); memsz = hex($6)
+        va = hex($3); filesz = hex($5); memsz = hex($6)
         target = hex(sym)
         if (target >= va && target < va + filesz) {
-            print off, va, filesz, memsz, $7
+            print filesz, memsz, $7
             exit
         }
     }
@@ -137,32 +149,10 @@ if [ -z "$layout" ]; then
     exit 1
 fi
 set -- $layout
-segment_off=$1
-segment_vaddr=$2
-segment_filesz=$3
-segment_memsz=$4
-segment_flags=$5
+segment_filesz=$1
+segment_memsz=$2
+segment_flags=$3
 file_pages=$(((segment_filesz + 4095) / 4096))
-symbol_vaddr=$("$readelf" -sW "$dso" | awk '$8 == "vf01_file_data" { print $2; exit }')
-symbol_vaddr_dec=$(awk -v value="$symbol_vaddr" '
-    function hex(item,    i, c, digit, result) {
-        if (substr(item, 1, 2) == "0x") {
-            item = substr(item, 3)
-        }
-        result = 0
-        for (i = 1; i <= length(item); i++) {
-            c = tolower(substr(item, i, 1))
-            digit = index("0123456789abcdef", c) - 1
-            if (digit < 0) {
-                return -1
-            }
-            result = result * 16 + digit
-        }
-        return result
-    }
-    BEGIN { print hex(value) }
-')
-data_file_off=$((segment_off + symbol_vaddr_dec - segment_vaddr))
 tail=$((file_pages * 4096 - segment_filesz))
 if [ "$segment_flags" != "RW" ] || [ "$file_pages" -ne 4 ] || [ "$tail" -le 0 ] || \
     [ "$segment_memsz" -le "$segment_filesz" ]; then
@@ -171,11 +161,11 @@ if [ "$segment_flags" != "RW" ] || [ "$file_pages" -ne 4 ] || [ "$tail" -le 0 ] 
 fi
 
 "$CC" $common -fPIE -c "$fixture/lazy-main.c" \
-    -DVF01_DATA_FILE_OFF="$data_file_off" -o "$gen/lazy-main.o"
+    "-DVF01_DIR=\"$directory\"" ${feature:+-DVF01_UFS} -o "$gen/lazy-main.o"
 "$CC" $common -fuse-ld=lld $lld_flag \
     -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
-    -Wl,--enable-new-dtags '-Wl,-rpath,/tmp/vf01' \
+    -Wl,--enable-new-dtags "-Wl,-rpath,$directory" \
     "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/lazy-main.o" \
     -L"$gen" -lvf01lazy \
     -L"$sysroot/lib" -L"$sysroot/usr/lib" -Wl,--no-as-needed -lc -Wl,--as-needed \
@@ -196,10 +186,14 @@ if ! "$readelf" -d "$gen/lazy-main" | grep -q 'NEEDED.*libvf01lazy.so'; then
 fi
 
 target_dir=$out/target
-RUSTFLAGS="$rustflags -C link-arg=-T$root/userland/linker/$linker" \
+RAVEN_VF01_DIR="$directory" RUSTFLAGS="$rustflags -C link-arg=-T$root/userland/linker/$linker" \
     CARGO_TARGET_DIR="$root/$target_dir" \
     cargo build --manifest-path tests/qtest/fixtures/loader-lazy/Cargo.toml \
-        --bin raven-vf01-init --target "$rust_target" --release
-cp "$root/$target_dir/$rust_target/release/raven-vf01-init" "$profile/libc-test"
+        --bin raven-vf01-init --target "$rust_target" --release ${feature:+--features=ufs}
+if [ "$feature" = ufs ]; then
+    cp "$root/$target_dir/$rust_target/release/raven-vf01-init" build/fixtures/k55-ufs/probe
+else
+    cp "$root/$target_dir/$rust_target/release/raven-vf01-init" "$profile/libc-test"
+fi
 
 rm -f tests/qtest/fixtures/loader-lazy/Cargo.lock

@@ -11,7 +11,7 @@ profile = "libc-test"
 timeout_secs = 300
 pre = ["sh tests/qtest/fixtures/spawn-attrs/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
@@ -42,7 +42,7 @@ regex = '^spawn-attrs: setsid unsupported ok$'
 regex = '^spawn-attrs: done$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^([0-9]+\.[0-9]+ +svcd +settled|svcd: settled)$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

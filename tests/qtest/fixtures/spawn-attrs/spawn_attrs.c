@@ -53,10 +53,11 @@ static int spawn_attribute_case(int flags, int pgroup, char *const env[])
         (void)posix_spawnattr_destroy(&attr);
         return -1;
     }
-    if (pgroup >= 0 && posix_spawnattr_setpgroup(&attr, pgroup) != 0) {
+    result = (flags & POSIX_SPAWN_SETPGROUP) ? posix_spawnattr_setpgroup(&attr, pgroup) : 0;
+    if (result != 0) {
         (void)posix_spawn_file_actions_destroy(&actions);
         (void)posix_spawnattr_destroy(&attr);
-        return -1;
+        return -result;
     }
     if (posix_spawnattr_setflags(&attr, flags) != 0) {
         (void)posix_spawn_file_actions_destroy(&actions);

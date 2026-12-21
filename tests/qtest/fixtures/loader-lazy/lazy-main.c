@@ -1,26 +1,30 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //
-// VF01 loader-lazy target. It runs after the loader has mapped the DSO, changes the first page of
-// the DSO's file-backed data and then reads the mapping. A demand-paged mapping sees the new
-// byte; a prefaulted mapping still sees the old file byte. It also checks the exact p_filesz tail,
-// the anonymous BSS, the relocated RELRO pointer and that the executable text stays read-only.
+// Check writer exclusion while a DSO is live, the exact file tail, anonymous
+// BSS, the relocated RELRO pointer and non-writable executable text.
 
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #define VF01_DATA_BYTES (4 * 4096 - 0x100)
 #define VF01_BSS_BYTES 8192
-#define VF01_PATH "/tmp/vf01/libvf01lazy.so"
+#define VF01_PATH VF01_DIR "/libvf01lazy.so"
 
 extern unsigned char vf01_file_data[];
 extern unsigned char vf01_bss[];
 extern int vf01_value;
 extern const char *const vf01_relro_pointer;
 extern int vf01_value_fn(void);
+#ifdef VF01_UFS
+extern int *vf01_tls_slot(void);
+extern unsigned char *vf01_cow_page(void);
+#endif
 
 #if defined(__x86_64__)
 static long sys2(long nr, long a0, long a1) {
@@ -82,14 +86,13 @@ static void emit_value(const char *label, int value) {
     (void)sys2(3, (long)line, (long)at);
 }
 
-static int file_byte(unsigned char value) {
+static int excludes_writers(void) {
     int fd = open(VF01_PATH, O_WRONLY);
     if (fd < 0) {
-        return -1;
+        return errno == ETXTBSY;
     }
-    long written = pwrite(fd, &value, 1, VF01_DATA_FILE_OFF);
     (void)close(fd);
-    return written == 1 ? 0 : -1;
+    return 0;
 }
 
 static int bss_is_zero(void) {
@@ -117,20 +120,47 @@ static int text_is_read_only(void) {
     return WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV;
 }
 
+#ifdef VF01_UFS
+static int verify_overlap(char tag) {
+    int *tls = vf01_tls_slot();
+    unsigned char *data = vf01_cow_page();
+    if (*tls != 17 || *data != 0x5a) {
+        return 0;
+    }
+    *tls = tag;
+    *data = tag;
+    const uintptr_t text = (uintptr_t)vf01_value_fn;
+    char release;
+    if (write(STDOUT_FILENO, &text, sizeof(text)) != sizeof(text) ||
+        read(STDIN_FILENO, &release, 1) != 1 || release != 'y') {
+        return 0;
+    }
+    return *tls == tag && *data == tag && vf01_value_fn() == 45;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2 || !verify_overlap(argv[1][0])) {
+        emit("vf01: fail COW or TLS\n");
+        return 1;
+    }
+    emit("vf01: COW and TLS isolated\n");
+#else
 int main(void) {
+#endif
     emit("vf01: start\n");
     volatile unsigned char *page = (volatile unsigned char *)vf01_file_data;
 
-    // The first access to the page happens after the provider bytes changed. A prefault in the
-    // loader would have installed the old page and this read would return 0x5a.
-    if (file_byte(0x22) != 0) {
-        emit("vf01: fail pwrite\n");
+    // The loader has closed the original descriptor. Only the live text
+    // mappings own the file's writer exclusion now.
+    if (!excludes_writers()) {
+        emit("vf01: fail writer exclusion\n");
         return 1;
     }
-    int lazy = page[0];
-    emit_value("vf01: lazy byte=", lazy);
-    if (lazy != 0x22) {
-        emit("vf01: fail prefault\n");
+    emit("vf01: writer excluded\n");
+    int first = page[0];
+    emit_value("vf01: file byte=", first);
+    if (first != 0x5a) {
+        emit("vf01: fail file byte\n");
         return 1;
     }
 

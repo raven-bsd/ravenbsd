@@ -1281,6 +1281,7 @@ impl UserAddressSpace {
                                 object_page,
                                 physical,
                                 prot,
+                                virt.data(),
                             );
                         }
                         if writable {
@@ -2862,6 +2863,7 @@ impl UserAddressSpace {
                 object_page,
                 physical,
                 vma.prot(),
+                virt.data(),
             );
         }
         if mapping.shared {
@@ -3936,7 +3938,7 @@ pub(crate) fn trace_file_leaves() -> bool {
     ENABLED.load(Ordering::Relaxed) == 2
 }
 
-fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u8) {
+fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u8, address: u64) {
     static SAMPLES: AtomicU32 = AtomicU32::new(0);
     if !trace_file_leaves() || SAMPLES.load(Ordering::Relaxed) > 64 {
         return;
@@ -3952,6 +3954,9 @@ fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u
         crate::kprintln!(
             "file-leaf: space={space} object={object} page={page} frame={slot} prot={protection}"
         );
+        if protection & prot::EXEC as u8 != 0 {
+            crate::kprintln!("file-rx: va={address:#x} s={space} o={object} p={page} f={slot}");
+        }
     }
 }
 

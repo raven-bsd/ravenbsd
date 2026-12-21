@@ -210,7 +210,7 @@ static int test_unsupported_attribute(void)
     if (posix_spawnattr_init(&attr) != 0) {
         return 0;
     }
-    if (posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP) != 0) {
+    if (posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID) != 0) {
         (void)posix_spawnattr_destroy(&attr);
         return 0;
     }

@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the S82 aarch64 dynamic-exec fixture. The aarch64 sysroot must already contain
-# Scrt1.o, libc.so.1 and ld-elf.so.1 (cargo xtask libc-pack/libc-link --arch aarch64); this
-# script does not build a missing sysroot because the aarch64 libc build is a separate lane.
+# Build the S82 aarch64 dynamic-exec fixture against the current loader and libc.
 
 set -eu
 
@@ -21,6 +19,12 @@ out=build/fixtures/dynamic-exec-aarch64
 mkdir -p "$out"
 
 sysroot=${RAVENLIBC_SYSROOT:-$root/build/aarch64/sysroot}
+if [ "$sysroot" = "$root/build/aarch64/sysroot" ]; then
+    if [ ! -f "$sysroot/usr/lib/Scrt1.o" ]; then
+        cargo xtask libc-pack --arch aarch64
+    fi
+    cargo xtask libc-link --arch aarch64
+fi
 for file in \
     "$sysroot/usr/lib/Scrt1.o" \
     "$sysroot/usr/lib/crti.o" \

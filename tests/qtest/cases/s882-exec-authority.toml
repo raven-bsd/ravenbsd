@@ -15,7 +15,7 @@ timeout_secs = 240
 pre = ["sh tests/qtest/fixtures/s882-exec-authority/build.sh"]
 initfs = "build/fixtures/s882-exec-authority/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]

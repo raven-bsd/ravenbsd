@@ -39,7 +39,7 @@ regex = '^s945: child exit=0$'
 regex = '^s945: runner ok$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^([0-9]+\.[0-9]+ +svcd +settled|svcd: settled)$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

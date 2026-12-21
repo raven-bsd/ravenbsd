@@ -20,6 +20,9 @@ publish = false
 name = "raven-vf01-init"
 path = "src/main.rs"
 
+[features]
+ufs = []
+
 [dependencies]
 raven-abi = { path = "../../../../crates/raven-abi" }
 raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }

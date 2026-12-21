@@ -74,7 +74,7 @@ regex = '^s882: dynamic-ordinary exit=0$'
 regex = '^s882: ok$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^([0-9]+\.[0-9]+ +svcd +settled|svcd: settled)$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

@@ -13,6 +13,7 @@ extern crate alloc;
 use alloc::format;
 use raven_rt::entry;
 use raven_rt::println;
+#[cfg(not(feature = "ufs"))]
 use raven_rt::spawn::{
     RtSys, SpawnOptions, close_handle, spawn_file_image_with_fdmap_cwd, wait_process,
 };
@@ -27,6 +28,9 @@ const DSO: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../../build/fixtures/loader-lazy/gen/libvf01lazy.so"
 ));
+const DIRECTORY: &str = env!("RAVEN_VF01_DIR");
+const MAIN_PATH: &str = concat!(env!("RAVEN_VF01_DIR"), "/lazy-main");
+const DSO_PATH: &str = concat!(env!("RAVEN_VF01_DIR"), "/libvf01lazy.so");
 
 fn make_dir(path: &str) -> bool {
     if raven_rt::fs::mkdir(path, 0o755).is_err() && raven_rt::fs::stat(path).is_err() {
@@ -74,37 +78,38 @@ fn write_file(path: &str, bytes: &[u8]) -> bool {
 }
 
 fn main(_args: raven_rt::Args) -> i32 {
-    if !make_dir("/tmp/vf01") {
+    #[cfg(feature = "ufs")]
+    if let Err(error) = raven_rt::fs::mount("/ufs", "ufs:") {
+        println!("vf01: fail UFS mount {error:?}");
         return 1;
     }
-    for (name, bytes) in [
-        ("/tmp/vf01/lazy-main", MAIN),
-        ("/tmp/vf01/libvf01lazy.so", DSO),
-    ] {
+    if !make_dir(DIRECTORY) {
+        return 1;
+    }
+    for (name, bytes) in [(MAIN_PATH, MAIN), (DSO_PATH, DSO)] {
         if !write_file(name, bytes) {
             return 1;
         }
     }
+    exercise()
+}
+
+#[cfg(not(feature = "ufs"))]
+fn exercise() -> i32 {
     let options = SpawnOptions {
-        args: &["/tmp/vf01/lazy-main"],
+        args: &[MAIN_PATH],
         env: &["LD_DEBUG=files"],
     };
     let mut sys = RtSys;
-    let status = match spawn_file_image_with_fdmap_cwd(
-        "/tmp/vf01/lazy-main",
-        &options,
-        b"/",
-        &[],
-        false,
-        &mut sys,
-    ) {
-        Ok(handle) => {
-            let status = wait_process(handle.0).unwrap_or(-1);
-            let _ = close_handle(handle.0);
-            status
-        }
-        Err(_) => -1,
-    };
+    let status =
+        match spawn_file_image_with_fdmap_cwd(MAIN_PATH, &options, b"/", &[], false, &mut sys) {
+            Ok(handle) => {
+                let status = wait_process(handle.0).unwrap_or(-1);
+                let _ = close_handle(handle.0);
+                status
+            }
+            Err(_) => -1,
+        };
     println!("vf01: child exit={status}");
     if status != 0 {
         println!("vf01: fail exit={status}");
@@ -112,4 +117,17 @@ fn main(_args: raven_rt::Args) -> i32 {
     }
     println!("vf01: runner ok");
     0
+}
+
+#[cfg(feature = "ufs")]
+mod ufs;
+#[cfg(feature = "ufs")]
+fn exercise() -> i32 {
+    match ufs::exercise() {
+        Ok(()) => 0,
+        Err(error) => {
+            println!("vf01: fail UFS fixture {error:?}");
+            1
+        }
+    }
 }
