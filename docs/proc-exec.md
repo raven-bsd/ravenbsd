@@ -195,6 +195,43 @@ discovered from their endpoint flag and closed automatically.
 Applying executable setuid/setgid bits on exec is a follow-up (the spawn path uses
 `PROC_EXEC_CRED` for a new child).
 
+## Loading a new child from a held file
+
+`PROC_EXEC_CRED(child, file, EXEC_CRED_LOAD | optional EXEC_NOSUID, out, 56)`
+requires ADMIN on a fresh child and a readable or execute-only file without
+write authority. `EXEC_CRED_IMAGE` remains the separate S882 interface for
+caller-supplied objects. On success `out` contains seven little-endian u64s:
+initial PC, main entry, PHDR, PHNUM, interpreter bias, initfs libc offset
+(zero if absent), and secure mode. Ignore the buffer on failure.
+
+The kernel builds a separate address space with sigcode. Ordinary files use
+the exec metadata bound, trusted interpreter and managed ranges above. Only
+partial pages require private file bytes. The kernel checks the child's
+address-space limit, unchanged IDs, authority and generation before installing
+the space, alias index and program break. Either the pinned mount or the
+caller can suppress set-ID. Elevated loads retain S882: a bounded full reread,
+temporary kernel image objects for main and interpreter, and a private page
+rebind of each planned page. Text holds survive the rebind. The first thread
+must use the verified entry and stack argument. Its private stack is detached
+from constructor aliases before the kernel checks and rewrites secure auxv,
+including any supplied bootstrap libc offset.
+
+| Production caller | Source and policy |
+|---|---|
+| libc `posix_spawn` / `posix_spawnp` (`RtLoader`) | Held file, mount set-ID policy. `CommandSys` resolves the PID and applies group and signal setup before thread admission. |
+| `make`, `atd`, `crond` | Borrowed open executable, mount set-ID policy; caller closes on either result. |
+| init service manager | Held persistent executable with manifest exec name and set-ID suppressed; separate verified boot archive path. Namespace and service grants still go through `GrantSys`. |
+| `raven_rt::spawn`, `getty`, `su` | Archive first, held file on missing entry only. Preserve existing identity on fallback. |
+| `doas`, `man` pager | Held file, preserve the identity selected by the caller. |
+| `devd`, runtime attribute helpers | Initfs entries, including driver and service grant hooks. |
+| Explicit `spawn_image*` APIs | Caller-provided bytes and optional interpreter; attributed credentials still require S882. `spawn_managed_file` borrows a held file and suppresses set-ID. |
+
+All sources share the start path. It transfers descriptors and event handles,
+packs cwd, argv, environment and auxv, publishes the command and starts the
+first thread. On failure it waits on the unstarted child to reap its mappings
+and handles, then closes the process handle. Successful children retain the
+normal wait and job-control paths.
+
 ## Internal file operations and cancellation
 
 The kernel checks each reply against the original operation before exposing a result.

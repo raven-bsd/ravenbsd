@@ -241,6 +241,12 @@ pub const EXEC_NOSUID: u64 = 1;
 /// the image has no interpreter. The kernel attributes the target's executable VMAs to these
 /// objects; a set-ID transition without this flag is refused with `EPERM`.
 pub const EXEC_CRED_IMAGE: u64 = 1 << 1;
+/// Load a held ELF into a fresh child. Arguments four and five are the writable
+/// result pointer and byte length. Mutually exclusive with `EXEC_CRED_IMAGE`.
+pub const EXEC_CRED_LOAD: u64 = 1 << 2;
+/// Initial PC, main entry, PHDR, PHNUM, interpreter bias, initfs libc offset
+/// (zero when absent), and AT_SECURE, in little-endian 64-bit words.
+pub type SpawnImage = [u64; 7];
 
 /// `dma_sync(h: Handle, offset: u64, len: u64, op: u32) -> 0` (raw 0x77).
 ///

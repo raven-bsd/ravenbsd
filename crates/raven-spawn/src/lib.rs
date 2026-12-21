@@ -20,9 +20,8 @@ extern crate std;
 // first thread. The caller receives the child's process handle and may wait for it with
 // `PROC_WAIT`.
 //
-// Two image sources are supported: the read-only initfs archive (zero-copy segment mapping) and
-// an image read from a `file:` path straight into its memory object (no whole-file staging copy).
-// The latter is how root services start from a UFS root.
+// The kernel loads held files directly into the child. Boot archive and explicit memory
+// images use the local planner. All sources share the descriptor, stack and start path.
 //
 // PG-49 adds `PT_INTERP`: an `ET_DYN` interpreter is loaded at INTERP_BASE, the main image at
 // MAIN_PIE_BASE when it is `ET_DYN`, and the first thread starts at the interpreter entry with
@@ -51,11 +50,6 @@ use raven_elf::{Elf, LoadMode, LoadPlan, Machine, MapStep, StepKind};
 use raven_initfs::Initfs;
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 use raven_scheme::Client;
-
-#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-mod managed;
-#[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-pub use managed::spawn_managed_file;
 
 /// Options for [`spawn`].
 #[derive(Clone, Copy, Debug)]
@@ -242,6 +236,43 @@ impl ProcessIdentity {
 pub trait Sys {
     /// Create an empty process.
     fn proc_create(&mut self) -> Result<Handle, Errno>;
+    /// Ask the kernel to install the image before transferring descriptors or starting threads.
+    fn load_file(
+        &mut self,
+        child: Handle,
+        file: Handle,
+        nosuid: bool,
+    ) -> Result<raven_abi::syscall::SpawnImage, Errno> {
+        #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+        {
+            let mut image = raven_abi::syscall::SpawnImage::default();
+            let flags = raven_abi::syscall::EXEC_CRED_LOAD as usize | usize::from(nosuid);
+            // SAFETY: the result buffer remains writable for the entire synchronous call.
+            Errno::from_ret(unsafe {
+                crate::sys::syscall5(
+                    PROC_EXEC_CRED,
+                    child.0 as usize,
+                    file.0 as usize,
+                    flags,
+                    image.as_mut_ptr() as usize,
+                    core::mem::size_of_val(&image),
+                )
+            })?;
+            Ok(image)
+        }
+        #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
+        {
+            let _ = (child, file, nosuid);
+            Err(Errno::ENOSYS)
+        }
+    }
+
+    /// PROC_WAIT reaps a Created process and releases its transferred handles and mappings.
+    fn discard_child(&mut self, child: Handle) {
+        #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+        let _ = crate::sys::wait_process(child.0);
+        let _ = self.handle_close(child);
+    }
     /// Record the child's command before it starts.
     fn set_command(&mut self, proc: Handle, command: &str) -> Result<(), Errno> {
         #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
@@ -708,12 +739,8 @@ pub fn spawn_image(
     spawn_image_with(image, path, options, &mut sys)
 }
 
-/// Read a file image straight into a memory object and spawn it.
-///
-/// This is the persistent-root path: the length comes from `FSTAT` on the same open handle, the
-/// reader fills the final object, and `spawn_elf` maps that object into the child. No whole-file
-/// `Vec` staging buffer and no second full-file copy exist between the file server and the child.
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+/// Historical eager object reader for the original loader unit controls.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // the source, entry state, credential handle and syscall sink
 fn spawn_object_image_with<S, F, I>(
     size: usize,
@@ -776,7 +803,7 @@ where
 /// Fill a mapped object from the opened image and spawn it.
 ///
 /// `object` ownership passes to [`spawn_elf`] on success; every failure before that closes it.
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // the mapped bytes, source readers, entry state and syscall sink
 fn spawn_mapped_object_image<S, F, I>(
     data: &mut [u8],
@@ -1028,9 +1055,7 @@ fn read_image_staged(client: &Client, handle: Handle) -> Result<Vec<u8>, SpawnEr
 
 /// Spawn the persistent-root executable at `path` straight into its final memory object.
 ///
-/// The path is opened once read-only, `FSTAT` on that handle bounds the image, every byte is
-/// read with `PREAD` into the mapped object, and the ELF plan and mappings are built from that
-/// same object. No whole-file staging buffer is allocated and no second full-file copy is made.
+/// The kernel holds the original file and installs the image directly into the child.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 pub fn spawn_file_image_with<S: Sys>(
     path: &str,
@@ -1054,21 +1079,15 @@ pub fn spawn_file_image_with_exec<S: Sys>(
     options: &SpawnOptions<'_>,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
-    let client = Client::new();
-    let file = open_image_file(&client, path)?;
-    let result = spawn_open_image_with(&client, file, exec_path, options, b"/", &[], None, sys);
-    let _ = client.close(file);
+    let file = open_exec_file(path)?;
+    let result = spawn_open_image_with(file, exec_path, options, b"/", &[], true, sys);
+    close_exec_file(file);
     result
 }
 
 /// Spawn a file image from a path with an explicit child cwd and inherited descriptors.
 ///
-/// The image is opened once, read from that handle into its final memory object and passed to
-/// `PROC_EXEC_CRED` as the same open-file description, so the kernel checks and applies the
-/// setuid/setgid bits of exactly the bytes that were loaded. `nosuid` is the mount policy the
-/// caller obtained for the image's filesystem: the release root is not mounted `nosuid`, so the
-/// product spawn callers pass `false` (the `spawn_file` contract) until the mount table publishes
-/// its flags.
+/// `nosuid` can suppress set-ID in addition to the held mount's policy.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 pub fn spawn_file_image_with_fdmap_cwd<S: Sys>(
     path: &str,
@@ -1078,56 +1097,59 @@ pub fn spawn_file_image_with_fdmap_cwd<S: Sys>(
     nosuid: bool,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
-    let client = Client::new();
-    let file = open_image_file(&client, path)?;
-    let result = spawn_open_image_with(&client, file, path, options, cwd, fdmap, Some(nosuid), sys);
-    let _ = client.close(file);
+    let file = open_exec_file(path)?;
+    let result = spawn_open_image_with(file, path, options, cwd, fdmap, nosuid, sys);
+    close_exec_file(file);
     result
 }
 
-/// Spawn an open image handle directly into a memory object.
-///
-/// `FSTAT`, every `PREAD` and the credential transition all use `file`, so the loaded image is
-/// the same open-file description the kernel checks. `nosuid` is present only on the exec path.
+/// Spawn a borrowed managed file without applying set-ID bits.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-#[allow(clippy::too_many_arguments)] // the opened image, cwd/fdmap entry state and syscall sink
+pub fn spawn_managed_file<S: Sys>(
+    file: Handle,
+    path: &str,
+    options: &SpawnOptions<'_>,
+    cwd: &[u8],
+    fdmap: &[SpawnFd],
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    spawn_open_image_with(file, path, options, cwd, fdmap, true, sys)
+}
+
+#[cfg(any(
+    test,
+    all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc")
+))]
 fn spawn_open_image_with<S: Sys>(
-    client: &Client,
     file: Handle,
     exec_path: &str,
     options: &SpawnOptions<'_>,
     cwd: &[u8],
     fdmap: &[SpawnFd],
-    nosuid: Option<bool>,
+    nosuid: bool,
     sys: &mut S,
 ) -> Result<Handle, SpawnError> {
-    let size = image_size(client, file)?;
-    let mut offset = 0u64;
-    let exec = nosuid.map(|nosuid| (file, nosuid));
-    spawn_object_image_with(
-        size,
-        |buffer| {
-            let read = client.pread(file, offset, buffer)?;
-            offset = offset.saturating_add(read as u64);
-            Ok(read)
-        },
-        read_file_image,
-        exec_path,
-        options,
-        cwd,
-        fdmap,
-        exec,
-        sys,
-    )
+    let child = sys.proc_create().map_err(SpawnError::Sys)?;
+    let image = match sys.load_file(child, file, nosuid) {
+        Ok(image) => image,
+        Err(error) => {
+            sys.discard_child(child);
+            return Err(SpawnError::Sys(error));
+        }
+    };
+    let result = child_identity(child).and_then(|identity| {
+        start_child(child, image, identity, cwd, exec_path, options, fdmap, sys)
+    });
+    if result.is_err() {
+        sys.discard_child(child);
+    }
+    result
 }
 
 /// Spawn an ELF from an open scheme-file handle.
 ///
-/// The handle is stat'ed and read directly into the image memory object from offset zero; its
-/// open-file description keeps the inode stable while the image is loaded, and the same handle
-/// carries the credential transition. `nosuid` is the mount policy the caller obtained from the
-/// mount table. On success the child process has no credential transition until the kernel's
-/// `proc_exec_cred` has checked the execute bit and applied any setuid/setgid bits.
+/// The caller retains the handle and cursor. The kernel checks the held object and mount,
+/// then installs the image and any permitted credential transition before the first start.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
 pub fn spawn_file(
     file: Handle,
@@ -1135,18 +1157,7 @@ pub fn spawn_file(
     options: &SpawnOptions<'_>,
     nosuid: bool,
 ) -> Result<Handle, SpawnError> {
-    let client = Client::new();
-    let mut sys = RtSys;
-    spawn_open_image_with(
-        &client,
-        file,
-        path,
-        options,
-        b"/",
-        &[],
-        Some(nosuid),
-        &mut sys,
-    )
+    spawn_open_image_with(file, path, options, b"/", &[], nosuid, &mut RtSys)
 }
 
 /// Read an open `file:` handle into a bounded image buffer.
@@ -1281,9 +1292,6 @@ where
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 #[derive(Clone, Copy)]
 enum ImageSource<'a> {
-    /// Borrowed open description under an executable grant.
-    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-    Managed(Handle),
     /// A file inside the mapped initfs archive.
     Initfs {
         /// Offset of the ELF in the archive memory object.
@@ -1292,6 +1300,7 @@ enum ImageSource<'a> {
     /// An in-memory ELF image.
     Bytes(&'a [u8]),
     /// A memory object already holding the exact file bytes at offset zero.
+    #[cfg(test)]
     Object(Handle),
 }
 
@@ -1299,8 +1308,6 @@ enum ImageSource<'a> {
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 #[derive(Clone, Copy)]
 enum MapSource {
-    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-    Managed(Handle),
     /// The initfs memory object, with the archive offset already added per step.
     Initfs { data_offset: u64 },
     /// A memory object holding the whole file image at offset zero.
@@ -1313,11 +1320,10 @@ fn prepare_source<S: Sys>(
     sys: &mut S,
 ) -> Result<(MapSource, Option<Handle>), SpawnError> {
     match source {
-        #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-        ImageSource::Managed(file) => Ok((MapSource::Managed(file), None)),
         ImageSource::Initfs { data_offset } => Ok((MapSource::Initfs { data_offset }, None)),
         // The object already holds the file bytes; it is not a staging buffer, so the loader
         // maps it in place and closes it after the child has its own mappings.
+        #[cfg(test)]
         ImageSource::Object(handle) => Ok((MapSource::Object(handle), Some(handle))),
         ImageSource::Bytes(bytes) => {
             let page_len = bytes
@@ -1355,10 +1361,6 @@ fn map_plan<S: Sys>(
     source: MapSource,
     steps: LoadPlan,
 ) -> Result<(), SpawnError> {
-    #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-    if let MapSource::Managed(file) = source {
-        return managed::install(sys, child, file, steps.ranges());
-    }
     for step in steps {
         map_step(sys, child, source, step)?;
     }
@@ -1471,7 +1473,7 @@ fn spawn_elf<S: Sys>(
             main_object,
             interp_map.as_ref().and_then(|entry| entry.4),
         );
-        let _ = sys.handle_close(child);
+        sys.discard_child(child);
         return Err(error);
     }
     let interp_object = interp_map.as_ref().and_then(|entry| entry.4);
@@ -1479,7 +1481,7 @@ fn spawn_elf<S: Sys>(
         && let Err(error) = map_plan(sys, child, map, steps)
     {
         close_objects(sys, main_object, object);
-        let _ = sys.handle_close(child);
+        sys.discard_child(child);
         return Err(error);
     }
     // Apply the credential transition while the main image and interpreter objects are still
@@ -1491,19 +1493,43 @@ fn spawn_elf<S: Sys>(
         let interp = interp_object.unwrap_or(Handle::NONE);
         if let Err(error) = sys.exec_cred(child, file, nosuid, image, interp) {
             close_objects(sys, main_object, interp_object);
-            let _ = sys.handle_close(child);
+            sys.discard_child(child);
             return Err(SpawnError::Sys(error));
         }
     }
     close_objects(sys, main_object, interp_object);
 
-    let stack_base = match random_stack_base(sys) {
-        Ok(base) => base,
-        Err(error) => {
-            let _ = sys.handle_close(child);
-            return Err(error);
-        }
-    };
+    let result = (|| {
+        let (identity, secure) = if let Some((file, nosuid)) = exec {
+            (child_identity(child)?, file_secure(file, nosuid)?)
+        } else {
+            (caller_identity()?, false)
+        };
+        let mut image = local_image(main_elf, main_bias, interp_bias, libc, secure);
+        image[0] = entry_address as u64;
+        start_child(child, image, identity, cwd, path, options, fdmap, sys)
+    })();
+    if result.is_err() {
+        sys.discard_child(child);
+    }
+    result
+}
+
+/// All errors here precede a successful THREAD_CREATE. The owner reaps the child once.
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[allow(clippy::too_many_arguments)] // shared entry state for boot, memory and held files
+fn start_child<S: Sys>(
+    child: Handle,
+    image: raven_abi::syscall::SpawnImage,
+    identity: ProcessIdentity,
+    cwd: &[u8],
+    path: &str,
+    options: &SpawnOptions<'_>,
+    fdmap: &[SpawnFd],
+    sys: &mut S,
+) -> Result<Handle, SpawnError> {
+    let entry_address = usize::try_from(image[0]).map_err(|_| SpawnError::TooLarge)?;
+    let stack_base = random_stack_base(sys)?;
     let stack_base_address = usize::try_from(stack_base).map_err(|_| SpawnError::TooLarge)?;
     let stack_top = stack_base
         .checked_add(u64::try_from(STACK_SIZE).map_err(|_| SpawnError::TooLarge)?)
@@ -1513,28 +1539,24 @@ fn spawn_elf<S: Sys>(
     let fdmap_info = if fdmap.is_empty() {
         None
     } else {
-        let mut entries = alloc_crate::vec::Vec::with_capacity(fdmap.len());
+        let mut entries = alloc_crate::vec::Vec::new();
+        entries
+            .try_reserve_exact(fdmap.len())
+            .map_err(|_| SpawnError::Sys(Errno::ENOMEM))?;
         for entry in fdmap {
-            let handle = match sys.handle_transfer(child, Handle(entry.handle)) {
-                Ok(handle) => handle.0,
-                Err(error) => {
-                    let _ = sys.handle_close(child);
-                    return Err(SpawnError::Sys(error));
-                }
-            };
+            let handle = sys
+                .handle_transfer(child, Handle(entry.handle))
+                .map_err(SpawnError::Sys)?
+                .0;
             // The notification event is a separate kernel handle and the blocking read contract
             // depends on it; a scheme-backed stdio descriptor without its doorbell fails with
             // EAGAIN. Transfer it like the data handle and fail closed if that is impossible.
             let event = if entry.event == 0 {
                 0
             } else {
-                match sys.handle_transfer(child, Handle(entry.event)) {
-                    Ok(event) => event.0,
-                    Err(error) => {
-                        let _ = sys.handle_close(child);
-                        return Err(SpawnError::Sys(error));
-                    }
-                }
+                sys.handle_transfer(child, Handle(entry.event))
+                    .map_err(SpawnError::Sys)?
+                    .0
             };
             entries.push(SpawnFd {
                 fd: entry.fd,
@@ -1544,130 +1566,51 @@ fn spawn_elf<S: Sys>(
                 event,
             });
         }
-        let block = match encode_fdmap(&entries) {
-            Ok(block) => block,
-            Err(error) => {
-                let _ = sys.handle_close(child);
-                return Err(error);
-            }
-        };
-        let page_len = match block
+        let block = encode_fdmap(&entries)?;
+        let page_len = block
             .len()
             .checked_add(PAGE as usize - 1)
             .map(|len| len / PAGE as usize * PAGE as usize)
-        {
-            Some(page_len) if page_len != 0 => page_len,
-            _ => {
-                let _ = sys.handle_close(child);
-                return Err(SpawnError::TooLarge);
-            }
-        };
-        let address = match stack_base.checked_sub(page_len as u64) {
-            Some(address) => address,
-            None => {
-                let _ = sys.handle_close(child);
-                return Err(SpawnError::TooLarge);
-            }
-        };
-        let object = match sys.memobj_create(page_len) {
-            Ok(object) => object,
-            Err(error) => {
-                let _ = sys.handle_close(child);
-                return Err(SpawnError::Sys(error));
-            }
-        };
+            .filter(|len| *len != 0)
+            .ok_or(SpawnError::TooLarge)?;
+        let address = stack_base
+            .checked_sub(page_len as u64)
+            .ok_or(SpawnError::TooLarge)?;
+        let object = sys.memobj_create(page_len).map_err(SpawnError::Sys)?;
         let scratch_flags = map::pack(prot::READ | prot::WRITE, map::SHARED);
         let scratch = match sys.map(Handle::SELF_PROC, object, 0, 0, page_len, scratch_flags) {
             Ok(scratch) => scratch,
             Err(error) => {
                 let _ = sys.handle_close(object);
-                let _ = sys.handle_close(child);
                 return Err(SpawnError::Sys(error));
             }
         };
         sys.write_parent_mem(scratch, &block);
         if let Err(error) = sys.unmap(Handle::SELF_PROC, scratch, page_len) {
             let _ = sys.handle_close(object);
-            let _ = sys.handle_close(child);
             return Err(SpawnError::Sys(error));
         }
         let child_flags = map::pack(prot::READ, map::SHARED | map::FIXED);
         if let Err(error) = sys.map(child, object, 0, address as usize, page_len, child_flags) {
             let _ = sys.handle_close(object);
-            let _ = sys.handle_close(child);
             return Err(SpawnError::Sys(error));
         }
-        if let Err(error) = sys.handle_close(object) {
-            let _ = sys.handle_close(child);
-            return Err(SpawnError::Sys(error));
-        }
+        sys.handle_close(object).map_err(SpawnError::Sys)?;
         Some((address as usize, entries.len()))
     };
     // The fd map is an alloc-backed encoding; a no-alloc image cannot publish it.  Reject a
     // non-empty map instead of silently dropping inherited descriptors (K463).
     #[cfg(not(any(feature = "alloc", test)))]
-    let fdmap_info = match no_alloc_fdmap(fdmap) {
-        Ok(()) => None,
-        Err(error) => {
-            let _ = sys.handle_close(child);
-            return Err(error);
-        }
-    };
-    let (identity, secure) = if let Some((file, nosuid)) = exec {
-        let identity = match child_identity(child) {
-            Ok(identity) => identity,
-            Err(error) => {
-                let _ = sys.handle_close(child);
-                return Err(error);
-            }
-        };
-        let secure = match file_secure(file, nosuid) {
-            Ok(secure) => secure,
-            Err(error) => {
-                let _ = sys.handle_close(child);
-                return Err(error);
-            }
-        };
-        (identity, secure)
-    } else {
-        match caller_identity() {
-            Ok(identity) => (identity, false),
-            Err(error) => {
-                let _ = sys.handle_close(child);
-                return Err(error);
-            }
-        }
-    };
-    let (auxv, auxv_len) = build_auxv(
-        main_elf,
-        main_bias,
-        interp_bias,
-        libc,
-        fdmap_info,
-        identity,
-        secure,
-    );
-    let random = match random_bytes(sys) {
-        Ok(random) => random,
-        Err(error) => {
-            let _ = sys.handle_close(child);
-            return Err(error);
-        }
-    };
+    let fdmap_info = no_alloc_fdmap(fdmap).map(|()| None)?;
+    let (auxv, auxv_len) = image_auxv(image, fdmap_info, identity);
+    let random = random_bytes(sys)?;
 
-    let memobj = match sys.memobj_create(STACK_SIZE) {
-        Ok(handle) => handle,
-        Err(error) => {
-            let _ = sys.handle_close(child);
-            return Err(SpawnError::Sys(error));
-        }
-    };
+    let memobj = sys.memobj_create(STACK_SIZE).map_err(SpawnError::Sys)?;
     let scratch_flags = map::pack(prot::READ | prot::WRITE, map::SHARED);
     let scratch = match sys.map(Handle::SELF_PROC, memobj, 0, 0, STACK_SIZE, scratch_flags) {
         Ok(address) => address,
         Err(error) => {
             let _ = sys.handle_close(memobj);
-            let _ = sys.handle_close(child);
             return Err(SpawnError::Sys(error));
         }
     };
@@ -1696,7 +1639,6 @@ fn spawn_elf<S: Sys>(
         Err(error) => {
             let _ = sys.unmap(Handle::SELF_PROC, scratch, stack_size);
             let _ = sys.handle_close(memobj);
-            let _ = sys.handle_close(child);
             return Err(error);
         }
     };
@@ -1709,7 +1651,6 @@ fn spawn_elf<S: Sys>(
     else {
         let _ = sys.unmap(Handle::SELF_PROC, scratch, stack_size);
         let _ = sys.handle_close(memobj);
-        let _ = sys.handle_close(child);
         return Err(SpawnError::TooLarge);
     };
     let image = match stack_buffer.get(image_offset..) {
@@ -1717,7 +1658,6 @@ fn spawn_elf<S: Sys>(
         None => {
             let _ = sys.unmap(Handle::SELF_PROC, scratch, stack_size);
             let _ = sys.handle_close(memobj);
-            let _ = sys.handle_close(child);
             return Err(SpawnError::TooLarge);
         }
     };
@@ -1737,25 +1677,14 @@ fn spawn_elf<S: Sys>(
     ) {
         let _ = sys.unmap(Handle::SELF_PROC, scratch, stack_size);
         let _ = sys.handle_close(memobj);
-        let _ = sys.handle_close(child);
         return Err(SpawnError::Sys(error));
     }
     if let Err(error) = sys.unmap(Handle::SELF_PROC, scratch, stack_size) {
         let _ = sys.handle_close(memobj);
-        let _ = sys.handle_close(child);
         return Err(SpawnError::Sys(error));
     }
-    if let Err(error) = sys.handle_close(memobj) {
-        let _ = sys.handle_close(child);
-        return Err(SpawnError::Sys(error));
-    }
-    let sp0 = match usize::try_from(sp0) {
-        Ok(sp0) => sp0,
-        Err(_) => {
-            let _ = sys.handle_close(child);
-            return Err(SpawnError::TooLarge);
-        }
-    };
+    sys.handle_close(memobj).map_err(SpawnError::Sys)?;
+    let sp0 = usize::try_from(sp0).map_err(|_| SpawnError::TooLarge)?;
     let command = options
         .args
         .first()
@@ -1763,10 +1692,7 @@ fn spawn_elf<S: Sys>(
         .filter(|s| !s.is_empty())
         .unwrap_or(path);
     let command = &command[..command.floor_char_boundary(256)];
-    if let Err(error) = sys.set_command(child, command) {
-        let _ = sys.handle_close(child);
-        return Err(SpawnError::Sys(error));
-    }
+    sys.set_command(child, command).map_err(SpawnError::Sys)?;
     match sys.thread_create(child, entry_address, sp0, sp0) {
         Ok(thread) => {
             // The child keeps running; the caller only needs the process handle. Closing the
@@ -1774,10 +1700,7 @@ fn spawn_elf<S: Sys>(
             let _ = sys.handle_close(thread);
             Ok(child)
         }
-        Err(error) => {
-            let _ = sys.handle_close(child);
-            Err(SpawnError::Sys(error))
-        }
+        Err(error) => Err(SpawnError::Sys(error)),
     }
 }
 
@@ -1837,8 +1760,6 @@ fn map_step<S: Sys>(
 #[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
 fn source_request(source: MapSource, offset: u64) -> Result<(Handle, u64), SpawnError> {
     match source {
-        #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]
-        MapSource::Managed(_) => Err(SpawnError::Sys(Errno::EINVAL)),
         MapSource::Initfs { data_offset } => {
             let offset = data_offset
                 .checked_add(offset)
@@ -2354,9 +2275,9 @@ fn encode_fdmap(entries: &[SpawnFd]) -> Result<alloc_crate::vec::Vec<u8>, SpawnE
     /// One version-5 `FdMap` entry, the 53-byte record the decoder reads.
     const FDMAP_V5_ENTRY: usize = 53;
     let count = u16::try_from(entries.len()).map_err(|_| SpawnError::TooLarge)?;
-    let mut out = alloc_crate::vec::Vec::with_capacity(
-        8usize.saturating_add(FDMAP_V5_ENTRY.saturating_mul(entries.len())),
-    );
+    let mut out = alloc_crate::vec::Vec::new();
+    out.try_reserve_exact(8usize.saturating_add(FDMAP_V5_ENTRY.saturating_mul(entries.len())))
+        .map_err(|_| SpawnError::Sys(Errno::ENOMEM))?;
     out.extend_from_slice(b"RFDM");
     out.extend_from_slice(&5u16.to_le_bytes());
     out.extend_from_slice(&count.to_le_bytes());
@@ -2387,7 +2308,7 @@ fn encode_fdmap(entries: &[SpawnFd]) -> Result<alloc_crate::vec::Vec<u8>, SpawnE
 ///
 /// `AT_PLATFORM`, `AT_RANDOM` and `AT_EXECFN` carry zero here; [`build_stack_in`] replaces them with
 /// the stack addresses it creates.
-#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+#[cfg(test)]
 fn build_auxv(
     elf: &Elf<'_>,
     main_bias: u64,
@@ -2397,6 +2318,42 @@ fn build_auxv(
     identity: ProcessIdentity,
     secure: bool,
 ) -> ([(usize, usize); MAX_AUXV], usize) {
+    image_auxv(
+        local_image(elf, main_bias, interp_bias, libc, secure),
+        fdmap,
+        identity,
+    )
+}
+
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn local_image(
+    elf: &Elf<'_>,
+    main_bias: u64,
+    interp_bias: u64,
+    libc: Option<u64>,
+    secure: bool,
+) -> raven_abi::syscall::SpawnImage {
+    let phdr = elf
+        .phdr_vaddr()
+        .and_then(|v| v.checked_add(main_bias))
+        .unwrap_or(0);
+    [
+        0,
+        elf.entry().saturating_add(main_bias),
+        phdr,
+        elf.phnum() as u64,
+        interp_bias,
+        libc.unwrap_or(0),
+        u64::from(secure),
+    ]
+}
+
+#[cfg(any(any(target_os = "none", target_os = "ravenbsd"), test))]
+fn image_auxv(
+    [_, entry, phdr, phnum, interp_bias, libc, secure]: raven_abi::syscall::SpawnImage,
+    fdmap: Option<(usize, usize)>,
+    identity: ProcessIdentity,
+) -> ([(usize, usize); MAX_AUXV], usize) {
     let mut auxv = [(0usize, 0usize); MAX_AUXV];
     let mut len = 0usize;
     let mut push = |key: usize, value: usize| {
@@ -2405,21 +2362,13 @@ fn build_auxv(
             len += 1;
         }
     };
-    let phdr = elf
-        .phdr_vaddr()
-        .and_then(|value| value.checked_add(main_bias))
-        .and_then(|value| usize::try_from(value).ok())
-        .unwrap_or(0);
-    push(AT_PHDR, phdr);
+    push(AT_PHDR, phdr as usize);
     push(AT_PHENT, PHENT);
-    push(AT_PHNUM, elf.phnum());
+    push(AT_PHNUM, phnum as usize);
     push(AT_PAGESZ, PAGE as usize);
     push(AT_BASE, usize::try_from(interp_bias).unwrap_or_default());
     push(AT_FLAGS, 0);
-    push(
-        AT_ENTRY,
-        usize::try_from(elf.entry().saturating_add(main_bias)).unwrap_or_default(),
-    );
+    push(AT_ENTRY, entry as usize);
     push(AT_UID, identity.uid as usize);
     push(AT_EUID, identity.euid as usize);
     push(AT_GID, identity.gid as usize);
@@ -2427,14 +2376,14 @@ fn build_auxv(
     push(AT_PLATFORM, 0);
     push(AT_HWCAP, 0);
     push(AT_CLKTCK, 100);
-    push(AT_SECURE, usize::from(secure));
+    push(AT_SECURE, secure as usize);
     push(AT_RANDOM, 0);
     push(AT_HWCAP2, 0);
     push(AT_EXECFN, 0);
     push(AT_MINSIGSTKSZ, 8192);
     push(AT_RAVEN_CWD, 0);
-    if let Some(offset) = libc {
-        push(AT_RAVEN_LIBC, usize::try_from(offset).unwrap_or_default());
+    if libc != 0 {
+        push(AT_RAVEN_LIBC, libc as usize);
     }
     if let Some((address, count)) = fdmap {
         push(AT_RAVEN_FDMAP, address);

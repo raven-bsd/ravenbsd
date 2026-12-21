@@ -120,7 +120,7 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
         if stack_vma.prot() & (prot::WRITE as u8) == 0 {
             return Err(Errno::EACCES);
         }
-        target.authorize_stack(space, stack_top, external)?;
+        target.authorize_stack(space, stack_top, external, frame.r10, extended.is_some())?;
     }
 
     let thread = match sched::new_user_thread(&target, entry, stack_top, frame.r10) {

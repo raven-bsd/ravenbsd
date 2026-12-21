@@ -33,7 +33,9 @@ mod program {
     use raven_rt::fs;
     use raven_rt::priority::{PRIO_PROCESS, setpriority};
     use raven_rt::proc;
-    use raven_rt::spawn::{RtSys, SpawnError, SpawnFd, SpawnOptions, spawn_image_with_fdmap_cwd};
+    use raven_rt::spawn::{
+        RtSys, SpawnError, SpawnFd, SpawnOptions, spawn_file_image_with_fdmap_cwd,
+    };
 
     /// Stack for the console-to-pty forwarder thread.
     const RELAY_STACK: usize = 16 * 1024;
@@ -340,7 +342,7 @@ mod program {
     /// Spawn the session shell with the controlling terminal on child fds 0, 1 and 2.
     ///
     /// The initfs carries the shell in a boot image; after a root pivot it lives on the
-    /// mounted root, so the K176 file-server fallback reads the image and keeps the fd map.
+    /// mounted root, so the file-server fallback loads the held ELF with the same fd map.
     fn spawn_shell(
         initfs: &Initfs<'_>,
         path: &str,
@@ -375,17 +377,14 @@ mod program {
     ) -> Result<Handle, SpawnError> {
         match raven_rt::spawn::spawn_verified_with(initfs, path, options, cwd, fdmap, &mut RtSys) {
             Ok(child) => Ok(child),
-            Err(SpawnError::NotFound) => {
-                let image = raven_rt::spawn::read_file_image(path)?;
-                spawn_image_with_fdmap_cwd(
-                    &image,
-                    path,
-                    options,
-                    cwd,
-                    fdmap,
-                    &mut raven_rt::spawn::RtSys,
-                )
-            }
+            Err(SpawnError::NotFound) => spawn_file_image_with_fdmap_cwd(
+                path,
+                options,
+                cwd,
+                fdmap,
+                true,
+                &mut raven_rt::spawn::RtSys,
+            ),
             Err(error) => Err(error),
         }
     }

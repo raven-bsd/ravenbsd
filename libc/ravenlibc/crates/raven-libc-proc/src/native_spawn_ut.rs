@@ -22,6 +22,7 @@ struct FakeLoader {
     handle: u32,
     code: i32,
     close_calls: Cell<usize>,
+    started: Cell<bool>,
     waited: Cell<bool>,
     last_options: Cell<u32>,
 }
@@ -37,6 +38,7 @@ impl FakeLoader {
             handle,
             code,
             close_calls: Cell::new(0),
+            started: Cell::new(false),
             waited: Cell::new(false),
             last_options: Cell::new(0),
         }
@@ -54,14 +56,19 @@ impl Loader for FakeLoader {
         _fdmap: &[raven_spawn::SpawnFd],
         signals: &SpawnSignals,
         pgroup: Option<i32>,
-    ) -> Result<u32, Errno> {
+        info: &dyn HandleInfo,
+    ) -> Result<(i32, u32), Errno> {
         *self.load_path.borrow_mut() = path.into();
         *self.cwd.borrow_mut() = cwd.to_vec();
         *self.argv.borrow_mut() = argv.iter().map(|value| (*value).into()).collect();
         *self.signals.borrow_mut() = *signals;
         self.pgroup.set(pgroup);
         self.waited.set(false);
-        Ok(self.handle)
+        let pid = info.pid_for_handle(self.handle).inspect_err(|_| {
+            let _ = self.close(self.handle);
+        })?;
+        self.started.set(true);
+        Ok((pid, self.handle))
     }
 
     fn wait(&self, _idtype: u32, id: i32, options: u32) -> Result<ChildWait, Errno> {
@@ -203,6 +210,7 @@ fn spawn_closes_the_handle_when_pid_conversion_fails() {
     let spawner = NativeSpawner::new(loader, FakeInfo { pid: 0, fail: true });
     assert_eq!(spawner.spawn(&request(b"/bin/ls", b"/", &[])), Err(EBADF));
     assert_eq!(spawner.loader.close_calls.get(), 1);
+    assert!(!spawner.loader.started.get());
 }
 
 #[test]

@@ -25,7 +25,7 @@ mod program {
     use raven_proto_fs::{O_CREAT, O_EXCL, O_RDONLY, O_WRONLY};
     use raven_rt::entry;
     use raven_rt::fs;
-    use raven_rt::spawn::{RtSys, SpawnFd, SpawnOptions, spawn_image_with_fdmap};
+    use raven_rt::spawn::{RtSys, SpawnFd, SpawnOptions, spawn_file_image_with_fdmap_cwd};
     use raven_rt::sync::Mutex;
     use raven_rt::thread;
 
@@ -37,7 +37,6 @@ mod program {
     struct PagerJob {
         program: String,
         extra: Vec<String>,
-        image: Vec<u8>,
         page_file: String,
     }
 
@@ -162,7 +161,6 @@ mod program {
     }
 
     fn page_through(program: &str, extra: &[String], output: &str) -> Result<(), String> {
-        let image = read_bytes(program)?;
         let stamp = raven_rt::clock_get(1).map_err(|error| error.description().to_string())?;
         let directory = format!("/tmp/man.{}.{:09}", stamp.tv_sec, stamp.tv_nsec);
         fs::mkdir(&directory, 0o700).map_err(|error| error.description().to_string())?;
@@ -174,7 +172,6 @@ mod program {
         *PAGER_JOB.lock() = Some(PagerJob {
             program: program.to_string(),
             extra: extra.to_vec(),
-            image,
             page_file: page.path.clone(),
         });
         PAGER_DONE.store(0, Ordering::Release);
@@ -221,14 +218,15 @@ mod program {
                 event: entry.event.map_or(0, |event| event.0),
             })
             .collect();
-        let process = match spawn_image_with_fdmap(
-            &job.image,
+        let process = match spawn_file_image_with_fdmap_cwd(
             &job.program,
             &SpawnOptions {
                 args: &arguments,
                 env: &[],
             },
+            b"/",
             &fdmap,
+            true,
             &mut RtSys,
         ) {
             Ok(process) => process,

@@ -50,6 +50,8 @@ const ET_DYN: u16 = 3;
 const MAX_INTERP_IMAGE: usize = 2 * 1024 * 1024;
 
 pub(crate) mod resources;
+pub(crate) mod spawn;
+pub(super) mod spawn_policy;
 pub(crate) mod stack_audit;
 mod transition;
 pub use transition::ExecContext;
@@ -385,21 +387,7 @@ pub(crate) fn replace_image_from_file(
 
     failpoint(argv0, b'C')?;
     let metadata = read_file_metadata(caller, &authority.target, size)?;
-    let kind = elf_type(&metadata).ok_or(Errno::ENOEXEC)?;
-    let parse_range = if kind == ET_DYN {
-        0..super::USER_END
-    } else {
-        super::USER_MIN..super::USER_END
-    };
-    let elf = match Elf::parse_with_len(&metadata, size, super::TARGET_MACHINE, parse_range) {
-        Ok(elf) => elf,
-        Err(_) => return Err(Errno::ENOEXEC),
-    };
-    let main_bias = match kind {
-        ET_EXEC => 0,
-        ET_DYN => crate::memory::aslr::pie_bias(),
-        _ => return Err(Errno::ENOEXEC),
-    };
+    let (elf, main_bias) = parse_file(&metadata, size)?;
     let main_entry = elf.entry().checked_add(main_bias).ok_or(Errno::ENOEXEC)?;
     let interp_path = elf.interp();
     let phdr = elf
@@ -467,6 +455,22 @@ pub(crate) fn replace_image_from_file(
         &ids,
         [Some(&authority), script_authority.as_ref()],
     )
+}
+
+fn parse_file(metadata: &[u8], size: u64) -> Result<(Elf<'_>, u64), Errno> {
+    let (start, bias) = match elf_type(metadata) {
+        Some(ET_EXEC) => (super::USER_MIN, 0),
+        Some(ET_DYN) => (0, crate::memory::aslr::pie_bias()),
+        _ => return Err(Errno::ENOEXEC),
+    };
+    let elf = Elf::parse_with_len(
+        metadata,
+        size,
+        super::TARGET_MACHINE,
+        start..super::USER_END,
+    )
+    .map_err(|_| Errno::ENOEXEC)?;
+    Ok((elf, bias))
 }
 
 // Keep the fixed-size ELF plan out of the parent frame during metadata IPC and interpreter
@@ -742,7 +746,8 @@ fn read_file_exact(
     target.try_reserve_exact(len).map_err(|_| Errno::ENOMEM)?;
     let mut cursor = offset;
     while cursor < end {
-        let bytes = router::pread_kernel(caller, file, cursor, end.saturating_sub(cursor))?;
+        let remaining = end.saturating_sub(cursor);
+        let bytes = router::pread_kernel(caller, file, cursor, remaining.min(64 * 1024))?;
         if bytes.is_empty() {
             return Err(Errno::EIO);
         }

@@ -79,8 +79,7 @@ pub fn spawn(
             // Fall back to the file server for paths the initfs does not carry.
             #[cfg(feature = "alloc")]
             {
-                let image = read_file_image(path)?;
-                raven_spawn::spawn_image_with(&image, path, options, &mut sys)
+                raven_spawn::spawn_file_image_with(path, options, &mut sys)
             }
             #[cfg(not(feature = "alloc"))]
             {

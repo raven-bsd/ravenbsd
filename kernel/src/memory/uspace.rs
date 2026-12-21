@@ -1535,6 +1535,32 @@ impl UserAddressSpace {
         Ok(())
     }
 
+    /// Break constructor aliases before examining an elevated first stack. Only
+    /// ordinary private memory objects can supply this ABI stack. The fresh
+    /// child has never run, so no remote CPU can have translations to retire.
+    pub(crate) fn detach_start_stack(&mut self, start: u64, end: u64) -> Result<(), Errno> {
+        if end.saturating_sub(start) > 256 * 1024
+            || !self.objects.iter().any(|m| {
+                m.start == start
+                    && m.start.checked_add(m.len) == Some(end)
+                    && !m.shared
+                    && !m.object.is_paged()
+            })
+        {
+            return Err(Errno::EPERM);
+        }
+        let mut page = start;
+        while page < end {
+            self.resolve_fault(page, raven_pager::FaultAccess::Write)
+                .map_err(|error| match error {
+                    FaultError::Errno(error) => error,
+                    _ => Errno::EPERM,
+                })?;
+            page = page.checked_add(PAGE_SIZE).ok_or(Errno::EFAULT)?;
+        }
+        Ok(())
+    }
+
     /// Write `data` at `address` into this address space's present pages.
     ///
     /// Used by the credential boundary to rewrite the start-stack auxv before the first thread

@@ -25,11 +25,9 @@ mod program {
     use alloc::vec::Vec;
 
     use at::{Job, TargetSpool, due_queues};
-    use raven_proto_fs::OpenFlags;
     use raven_rt::entry;
     use raven_rt::fs;
-    use raven_rt::spawn::{RtSys, SpawnOptions, spawn_file};
-    use raven_scheme::Client;
+    use raven_rt::spawn::{RtSys, SpawnOptions, close_exec_file, open_exec_file, spawn_file};
 
     entry!(main);
 
@@ -106,17 +104,15 @@ mod program {
             }
             found
         };
-        let client = Client::new();
-        let handle = client
-            .open_flags(&scheme(&path), OpenFlags::READ)
-            .map_err(|error| error.description().to_string())?;
+        let handle =
+            open_exec_file(&scheme(&path)).map_err(|error| format!("open {path}: {error:?}"))?;
         let options = SpawnOptions {
             args: &args,
             env: &[],
         };
-        let process = spawn_file(handle, &path, &options, false)
-            .map_err(|error| format!("spawn {path}: {error:?}"))?;
-        let _ = client.close(handle);
+        let result = spawn_file(handle, &path, &options, false);
+        close_exec_file(handle);
+        let process = result.map_err(|error| format!("spawn {path}: {error:?}"))?;
         let mut code = 0i32;
         let waited = RtSys.proc_wait(process, &mut code);
         let _ = raven_rt::handle_close(process);

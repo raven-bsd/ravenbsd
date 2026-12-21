@@ -3,8 +3,8 @@
 
 //! P9a: the native `file:` image spawner and the pid -> process-handle table.
 //!
-//! `posix_spawn` takes a `file:` image path, not the initfs. The spawner reads the image, runs the
-//! shared `raven-spawn` loader extracted from `raven-rt`, turns the returned process handle into a
+//! `posix_spawn` passes a held `file:` image through the shared `raven-spawn` loader.
+//! The kernel installs it in the new child. The spawner turns the returned process handle into a
 //! pid with `PROC_HANDLE_INFO` (P9b), and records the pair so `waitpid` can call `PROC_WAIT` and
 //! encode the Linux wait status.
 //!
@@ -92,8 +92,8 @@ impl SpawnSignals {
 ///
 /// The real implementation lives in `raven-spawn`; host tests supply a fake.
 pub trait Loader {
-    /// Open `path`, read it and start the first thread, using the same open file description as
-    /// the exec credential source; return the child process handle.
+    /// Resolve the child PID before starting its first thread, so a failed
+    /// lookup can still reap an unstarted child. Return the PID and handle.
     #[allow(clippy::too_many_arguments)] // the native spawn boundary mirrors the spawn request
     fn load(
         &self,
@@ -104,7 +104,8 @@ pub trait Loader {
         fdmap: &[raven_spawn::SpawnFd],
         signals: &SpawnSignals,
         pgroup: Option<i32>,
-    ) -> Result<u32, Errno>;
+        info: &dyn HandleInfo,
+    ) -> Result<(i32, u32), Errno>;
     /// Wait for a child; a `WNOHANG` miss returns pid 0 with a zero event.
     fn wait(&self, idtype: u32, id: i32, options: u32) -> Result<ChildWait, Errno>;
     /// Close one process handle.
@@ -273,7 +274,7 @@ impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
         let argv = strings(&request.argv)?;
         let envp = strings(&request.envp)?;
         let slot = self.reserve()?;
-        let result = (|| {
+        let result = {
             let fds: Vec<raven_spawn::SpawnFd> = request
                 .fdmap
                 .iter()
@@ -292,7 +293,7 @@ impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
             };
             let pgroup = (request.spawn_flags & u32::from(POSIX_SPAWN_SETPGROUP as u16) != 0)
                 .then_some(request.pgroup);
-            let handle = self.loader.load(
+            self.loader.load(
                 &resolved,
                 &argv,
                 &envp,
@@ -300,16 +301,9 @@ impl<L: Loader, H: HandleInfo> EarlySpawn for NativeSpawner<L, H> {
                 &fds,
                 &signals,
                 pgroup,
-            )?;
-            let pid = match self.info.pid_for_handle(handle) {
-                Ok(pid) => pid,
-                Err(error) => {
-                    let _ = self.loader.close(handle);
-                    return Err(error);
-                }
-            };
-            Ok((pid, handle))
-        })();
+                &self.info,
+            )
+        };
         match result {
             Ok((pid, handle)) => {
                 Self::publish(slot, pid, handle);
@@ -515,8 +509,10 @@ fn read_word(image: &[u8], offset: usize) -> Option<usize> {
 
 /// A syscall sink that installs the child's signal sets before the first thread.
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-struct CommandSys {
+struct CommandSys<'a> {
     inner: raven_spawn::RtSys,
+    info: &'a dyn HandleInfo,
+    pid: i32,
     signals: SpawnSignals,
     pgroup: Option<i32>,
     child: Option<Handle>,
@@ -528,7 +524,7 @@ struct CommandSys {
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-impl CommandSys {
+impl CommandSys<'_> {
     /// Copy the signal sets into the lowest page of the child's stack and add the auxiliary
     /// pointers that name them.
     ///
@@ -561,14 +557,14 @@ impl CommandSys {
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-impl Drop for CommandSys {
+impl Drop for CommandSys<'_> {
     fn drop(&mut self) {
         let _ = self.unmap_deferred();
     }
 }
 
 #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
-impl raven_spawn::Sys for CommandSys {
+impl raven_spawn::Sys for CommandSys<'_> {
     fn proc_create(&mut self) -> Result<Handle, AbiErrno> {
         self.last_write = None;
         let child = self.inner.proc_create()?;
@@ -641,9 +637,13 @@ impl raven_spawn::Sys for CommandSys {
         stack_top: usize,
         arg: usize,
     ) -> Result<Handle, AbiErrno> {
+        self.pid = self
+            .info
+            .pid_for_handle(proc.0)
+            .map_err(|error| u16::try_from(error).map_or(AbiErrno::EIO, AbiErrno))?;
         if let Some(pgroup) = self.pgroup {
-            let pid = raven_spawn::pid_for_handle(proc.0).map_err(|error| AbiErrno(error.0))?;
-            raven_libc_sys::sys::proc_setpgid(pid, pgroup).map_err(|error| AbiErrno(error.0))?;
+            raven_libc_sys::sys::proc_setpgid(self.pid, pgroup)
+                .map_err(|error| AbiErrno(error.0))?;
         }
         if self.signals.is_empty() || self.child != Some(proc) {
             return self.inner.thread_create(proc, entry, stack_top, arg);
@@ -694,7 +694,7 @@ impl raven_spawn::Sys for CommandSys {
     }
 
     fn write_parent_mem(&mut self, addr: usize, bytes: &[u8]) {
-        // Keep the most recent parent write. The loader stages a file image and the descriptor
+        // Keep the most recent parent write. The loader stages the descriptor
         // block through this seam too; only the write immediately before the fixed writable
         // child stack map is the stack image, and it is at most one stack buffer.
         const MAX_STACK_WRITE: usize = 512 * 1024;
@@ -727,10 +727,13 @@ impl Loader for RtLoader {
         fdmap: &[raven_spawn::SpawnFd],
         signals: &SpawnSignals,
         pgroup: Option<i32>,
-    ) -> Result<u32, Errno> {
+        info: &dyn HandleInfo,
+    ) -> Result<(i32, u32), Errno> {
         let options = raven_spawn::SpawnOptions { args: argv, env };
         let mut sys = CommandSys {
             inner: raven_spawn::RtSys,
+            info,
+            pid: 0,
             signals: *signals,
             pgroup,
             child: None,
@@ -740,11 +743,9 @@ impl Loader for RtLoader {
             deferred_unmap: None,
             transferred: BTreeMap::new(),
         };
-        // The release root is not mounted `nosuid` and the file servers publish no mount flags;
-        // the product `spawn_file` callers pass `false` too. The opened image is the credential
-        // source, so the kernel's `proc_exec_cred` applies its setuid/setgid bits.
+        // The kernel enforces the pinned mount policy. POSIX spawn requests no extra suppression.
         raven_spawn::spawn_file_image_with_fdmap_cwd(path, &options, cwd, fdmap, false, &mut sys)
-            .map(|handle| handle.0)
+            .map(|handle| (sys.pid, handle.0))
             .map_err(map_spawn_error)
     }
 

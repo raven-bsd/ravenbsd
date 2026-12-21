@@ -69,10 +69,14 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
     if flags & CREATE_LINUX != 0 {
         child.personality.lock().personality = Personality::Linux;
     }
-    let raw = caller
+    let result = caller
         .handles
         .lock()
-        .insert(Object::Process(child), Rights::ALL)?;
+        .insert(Object::Process(Arc::clone(&child)), Rights::ALL);
+    let raw = result.inspect_err(|_| {
+        let _ = process::reap_unstarted(&child);
+        let _ = process::reap_pid(&child);
+    })?;
     Ok(raw.0 as usize)
 }
 
@@ -1064,7 +1068,14 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let file_handle = Handle(u32::try_from(frame.rsi).map_err(|_| Errno::EBADF)?);
     let flags = frame.rdx;
-    if flags & !(EXEC_NOSUID | raven_abi::syscall::EXEC_CRED_IMAGE) != 0 {
+    let load = flags & raven_abi::syscall::EXEC_CRED_LOAD != 0;
+    if flags
+        & !(EXEC_NOSUID | raven_abi::syscall::EXEC_CRED_IMAGE | raven_abi::syscall::EXEC_CRED_LOAD)
+        != 0
+        || (load
+            && (flags & raven_abi::syscall::EXEC_CRED_IMAGE != 0
+                || frame.r8 != core::mem::size_of::<raven_abi::syscall::SpawnImage>() as u64))
+    {
         return Err(Errno::EINVAL);
     }
     if handle == Handle::SELF_PROC {
@@ -1081,6 +1092,13 @@ pub fn exec_cred(frame: &SyscallFrame) -> Result<usize, Errno> {
     };
     if Arc::ptr_eq(&target, &caller) {
         return Err(Errno::EPERM);
+    }
+
+    if load {
+        let file = super::exec::exec_file(&caller, frame.rsi)?;
+        let output = UserSlice::new(frame.r10, frame.r8)?;
+        process::exec::spawn::install(&caller, &target, &file, flags & EXEC_NOSUID != 0, output)?;
+        return Ok(0);
     }
 
     // File authority is checked before the atomic section: the scheme round trip may block and

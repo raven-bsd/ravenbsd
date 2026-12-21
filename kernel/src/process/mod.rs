@@ -1202,6 +1202,7 @@ const AT_ENTRY: u64 = 9;
 const AT_SECURE: u64 = 23;
 const AT_RANDOM: u64 = 25;
 const AT_EXECFN: u64 = 31;
+const AT_RAVEN_LIBC: u64 = 0x7007;
 /// `AT_PHENT` and `AT_PAGESZ` for this ABI.
 const PHENT_SIZE: u64 = 56;
 const PAGE_SIZE_U64: u64 = raven_abi::PAGE_SIZE as u64;
@@ -1304,6 +1305,7 @@ fn rewrite_start_stack(
     if stack_top < start || stack_top >= end {
         return Err(Errno::EPERM);
     }
+    space.detach_start_stack(start, end)?;
     let argc = stack_word(space, start, end, stack_top)?;
     if argc > MAX_STACK_ARGC {
         return Err(Errno::EPERM);
@@ -1380,6 +1382,16 @@ fn rewrite_start_stack(
                 write_stack_word(space, start, end, value_address, PAGE_SIZE_U64)?;
             }
             AT_RANDOM => validate_stack_pointer(start, end, value, 16)?,
+            AT_RAVEN_LIBC => {
+                let offset = initfs::lookup("/lib/libc.so.1").map(|entry| entry.data_offset);
+                write_stack_word(
+                    space,
+                    start,
+                    end,
+                    value_address,
+                    exec::spawn_policy::bootstrap(image.base, offset),
+                )?;
+            }
             AT_EXECFN => validate_stack_string(space, start, end, value)?,
             _ => {}
         }
@@ -2811,6 +2823,8 @@ impl Process {
         space: &mut UserAddressSpace,
         stack_top: u64,
         external: bool,
+        argument: u64,
+        extended: bool,
     ) -> Result<(), Errno> {
         if !external {
             return Ok(());
@@ -2821,6 +2835,7 @@ impl Process {
         if authority.forked {
             return Ok(());
         }
+        exec::spawn_policy::start(stack_top, argument, extended)?;
         rewrite_start_stack(space, stack_top, &authority.image)
     }
 
@@ -4103,7 +4118,6 @@ fn build_stack(
     /// The Raven cwd slot consumed by the libc start (`raven-sys` `AT_RAVEN_CWD`).
     const AT_RAVEN_CWD: u64 = 0x7005;
     /// Initfs archive offset of `libc.so.1`, consumed by the dynamic loader.
-    const AT_RAVEN_LIBC: u64 = 0x7007;
     const PHENT: u64 = 56;
     const ARG_MAX: usize = 128 * 1024;
     const MAX_COUNT: usize = 4096;

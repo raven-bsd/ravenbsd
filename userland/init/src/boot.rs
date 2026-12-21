@@ -1301,13 +1301,13 @@ impl Sys for GrantSys<'_> {
         let proc = RtSys.proc_create()?;
         for name in self.exact {
             if let Err(error) = raven_scheme::namespace::allow_exact(proc, name) {
-                let _ = RtSys.handle_close(proc);
+                RtSys.discard_child(proc);
                 return Err(error);
             }
         }
         for prefix in &self.prefixes {
             if let Err(error) = raven_scheme::namespace::allow_prefix(proc, prefix) {
-                let _ = RtSys.handle_close(proc);
+                RtSys.discard_child(proc);
                 return Err(error);
             }
         }

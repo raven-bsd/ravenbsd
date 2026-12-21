@@ -18,7 +18,7 @@ mod program {
 
     use raven_rt::entry;
     use raven_rt::proc;
-    use raven_rt::spawn::{RtSys, SpawnFd, SpawnOptions, read_file_image, spawn_image_with_fdmap};
+    use raven_rt::spawn::{RtSys, SpawnFd, SpawnOptions, spawn_file_image_with_fdmap_cwd};
     use raven_userdb::rt::RtIo;
     use raven_userdb::store::{Paths, load};
 
@@ -87,7 +87,6 @@ mod program {
             return Err("credential switch did not take effect".to_string());
         }
         let command = resolve(args, options.command[0])?;
-        let image = read_file_image(&command).map_err(|_| format!("{command}: cannot execute"))?;
         let mut command_argv: Vec<&str> = Vec::with_capacity(options.command.len());
         command_argv.push(&command);
         command_argv.extend(options.command.iter().skip(1).copied());
@@ -118,8 +117,15 @@ mod program {
                 });
             }
         }
-        let child = spawn_image_with_fdmap(&image, &command, &spawn_options, &fdmap, &mut RtSys)
-            .map_err(|_| format!("{command}: cannot start command"))?;
+        let child = spawn_file_image_with_fdmap_cwd(
+            &command,
+            &spawn_options,
+            b"/",
+            &fdmap,
+            true,
+            &mut RtSys,
+        )
+        .map_err(|_| format!("{command}: cannot start command"))?;
         let mut code = 1;
         RtSys
             .proc_wait(child, &mut code)

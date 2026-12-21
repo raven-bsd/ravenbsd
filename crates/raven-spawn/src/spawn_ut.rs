@@ -7,6 +7,44 @@ use super::*;
 use raven_abi::layout::x86_64::USER_END;
 use std::cell::RefCell;
 
+#[path = "../../../kernel/src/process/exec/spawn_policy.rs"]
+mod spawn_policy;
+
+#[test]
+fn held_set_id_requires_trust_and_honors_both_suppressions() {
+    use spawn_policy::transition;
+    for mode in [0o4000, 0o2000, 0o6000] {
+        assert_eq!(transition(mode, false, false, false), Err(Errno::EPERM));
+        assert_eq!(transition(mode, true, true, false), Ok(0));
+        assert_eq!(transition(mode, true, false, true), Ok(0));
+        assert_eq!(transition(mode | 0o755, true, false, false), Ok(mode));
+    }
+    assert_eq!(transition(0o755, false, false, false), Ok(0));
+}
+
+#[test]
+fn held_image_break_is_biased_page_aligned_and_checked() {
+    use spawn_policy::image_end;
+    assert_eq!(image_end(0x8000, [(0x2000, 1), (0, 0x1000)]), Ok(0xb000));
+    assert_eq!(image_end(0, [(0x1000, 0x1000)]), Ok(0x2000));
+    assert_eq!(image_end(1, [(u64::MAX, 1)]), Err(Errno::ENOEXEC));
+}
+
+#[test]
+fn sealed_start_accepts_only_the_verified_bootstrap_offset() {
+    assert_eq!(spawn_policy::bootstrap(0, Some(0x5000)), 0);
+    assert_eq!(spawn_policy::bootstrap(0x1000, Some(0x5000)), 0x5000);
+    assert_eq!(spawn_policy::bootstrap(0x1000, None), 0);
+}
+
+#[test]
+fn sealed_first_start_binds_the_stack_argument_and_disallows_extra_thread_state() {
+    use spawn_policy::start;
+    assert_eq!(start(0x1000, 0x1000, false), Ok(()));
+    assert_eq!(start(0x1000, 0x1010, false), Err(Errno::EPERM));
+    assert_eq!(start(0x1000, 0x1000, true), Err(Errno::EPERM));
+}
+
 const TEST_TOP: u64 = 0x8000_0000;
 const TEST_BUFFER: usize = 64 * 1024;
 #[allow(clippy::too_many_arguments)]
@@ -498,6 +536,14 @@ impl Mock {
 }
 
 impl Sys for Mock {
+    fn load_file(&mut self, child: Handle, file: Handle, nosuid: bool) -> Result<[u64; 7], Errno> {
+        assert_eq!((child, file, nosuid), (CHILD, Handle(77), false));
+        if self.fail_exec {
+            return Err(Errno::ESTALE);
+        }
+        Ok([0x9000, 0x401000, 0x400040, 4, 0x8000, 0x18000, 1])
+    }
+
     fn proc_create(&mut self) -> Result<Handle, Errno> {
         self.push(Call::ProcCreate);
         if self.fail_proc {
@@ -683,6 +729,58 @@ impl Sys for Mock {
         }
         Ok(())
     }
+}
+
+#[test]
+fn held_spawn_uses_kernel_entry_and_only_stages_the_stack() {
+    let mut sys = Mock::default();
+    let options = SpawnOptions {
+        args: &["prog"],
+        env: &[],
+    };
+    let result =
+        spawn_open_image_with(Handle(77), "/prog", &options, b"/dir", &[], false, &mut sys);
+    assert_eq!(result, Ok(CHILD));
+    let calls = sys.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| matches!(c, Call::MemobjCreate(_)))
+            .count(),
+        1
+    );
+    assert!(calls.contains(&Call::MemobjCreate(STACK_SIZE)));
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, Call::ThreadCreate { entry: 0x9000, .. }))
+    );
+    let stack = sys.child_stack();
+    for (key, value) in [
+        (AT_ENTRY, 0x401000usize),
+        (AT_PHDR, 0x400040),
+        (AT_BASE, 0x8000),
+        (AT_RAVEN_LIBC, 0x18000),
+        (AT_SECURE, 1),
+    ] {
+        let pair = [key.to_ne_bytes(), value.to_ne_bytes()].concat();
+        assert!(stack.windows(pair.len()).any(|w| w == pair));
+    }
+}
+
+#[test]
+fn held_spawn_rejects_stale_load_without_a_copy_retry() {
+    let mut sys = Mock {
+        fail_exec: true,
+        ..Mock::default()
+    };
+    let options = SpawnOptions {
+        args: &[],
+        env: &[],
+    };
+    let result = spawn_open_image_with(Handle(77), "/prog", &options, b"/", &[], false, &mut sys);
+    assert_eq!(result, Err(SpawnError::Sys(Errno::ESTALE)));
+    assert_eq!(sys.calls(), [Call::ProcCreate, Call::HandleClose(CHILD.0)]);
 }
 
 #[test]

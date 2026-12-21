@@ -146,7 +146,10 @@ pub fn exec(frame: &SyscallFrame) -> Result<exec::ExecContext, Errno> {
     result
 }
 
-fn exec_file(caller: &crate::process::Process, word: u64) -> Result<exec::ExecFile, Errno> {
+pub(super) fn exec_file(
+    caller: &crate::process::Process,
+    word: u64,
+) -> Result<exec::ExecFile, Errno> {
     let handle = Handle(u32::try_from(word).map_err(|_| Errno::EBADF)?);
     let handles = caller.handles.lock();
     match handles.get_with_rights(handle, Rights::NONE) {
