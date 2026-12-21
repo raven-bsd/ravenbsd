@@ -1053,7 +1053,7 @@ fn read_image_staged(client: &Client, handle: Handle) -> Result<Vec<u8>, SpawnEr
     Ok(image)
 }
 
-/// Spawn the persistent-root executable at `path` straight into its final memory object.
+/// Load the persistent-root executable at `path` directly into a fresh child.
 ///
 /// The kernel holds the original file and installs the image directly into the child.
 #[cfg(all(any(target_os = "none", target_os = "ravenbsd"), feature = "alloc"))]

@@ -151,6 +151,44 @@ pub mod map {
     /// intersection. The flag requires `FIXED`, excludes `REPLACE`, and is only admitted for a
     /// private mapping whose pages come from a paged memory-object grant.
     pub const FILE_REPLACE: usize = 32;
+    /// MAP a held read-only library OFD in the calling process. A non-fixed
+    /// first page holds text while the loader reads the headers. Fixed mappings
+    /// overlay private reservations; low offset bits encode a partial page.
+    pub const ELF_WINDOW: usize = 64;
+
+    /// Decode the aligned provider offset and optional file prefix length.
+    #[must_use]
+    pub fn elf_window(flags: usize, offset: u64, len: u64) -> Option<(u64, u64)> {
+        let page = crate::PAGE_SIZE as u64;
+        if flags == ELF_WINDOW && offset == 0 && len == page {
+            return Some((0, 0));
+        }
+        let prefix = offset % page;
+        if flags != (FIXED | REPLACE | ELF_WINDOW)
+            || len == 0
+            || !len.is_multiple_of(page)
+            || (prefix != 0 && len != page)
+        {
+            return None;
+        }
+        let start = offset - prefix;
+        start.checked_add(len)?;
+        Some((start, prefix))
+    }
+
+    /// Full file mappings can include the zero-padded final page. A boundary
+    /// copy must have every requested byte in the file.
+    #[must_use]
+    pub fn elf_file_extent(start: u64, len: u64, prefix: u64, size: u64) -> bool {
+        if prefix == 0 {
+            start.checked_add(len).is_some_and(|end| {
+                size.checked_next_multiple_of(crate::PAGE_SIZE as u64)
+                    .is_some_and(|limit| end <= limit)
+            })
+        } else {
+            start.checked_add(prefix).is_some_and(|end| end <= size)
+        }
+    }
     /// Shift of `map_flags` inside the `MAP` flags argument.
     pub const SHIFT: usize = 8;
 

@@ -88,22 +88,13 @@ fn zero(address: usize, len: usize) {
 
 /// Map and register libc from the initfs archive at `data_offset`.
 ///
-/// Returns `false` on any malformed image or mapping failure, so the loader can fall back to the
-/// existing `file:` path instead of failing the process.
+/// A malformed image or mapping failure terminates bootstrap.
 pub(crate) fn map_premapped(loader: &mut TargetLoader, data_offset: u64) -> bool {
     let Ok(data_offset) = usize::try_from(data_offset) else {
         return false;
     };
     let header_base = SCRATCH;
-    if map_memobj(
-        INITFS,
-        data_offset,
-        header_base,
-        PAGE,
-        PROT_READ | PROT_WRITE,
-    )
-    .is_err()
-    {
+    if map_memobj(INITFS, data_offset, header_base, PAGE, PROT_READ).is_err() {
         return false;
     }
     // SAFETY: the header page is mapped for reading.
@@ -215,5 +206,9 @@ pub(crate) fn map_premapped(loader: &mut TargetLoader, data_offset: u64) -> bool
     let Some(phdr) = bias.checked_add(phdr_vaddr) else {
         return false;
     };
-    register_premapped(loader, phdr, ehdr.e_phnum, b"libc.so.1").is_ok()
+    if register_premapped(loader, phdr, ehdr.e_phnum, b"libc.so.1").is_err() {
+        return false;
+    }
+    loader.report_map_line(&plan, 0, b"/lib/libc.so.1", "initfs", LIBC_BASE as u64);
+    true
 }

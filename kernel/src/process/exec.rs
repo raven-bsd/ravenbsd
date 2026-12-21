@@ -51,7 +51,7 @@ const MAX_INTERP_IMAGE: usize = 2 * 1024 * 1024;
 
 pub(crate) mod resources;
 pub(crate) mod spawn;
-pub(super) mod spawn_policy;
+pub(crate) mod spawn_policy;
 pub(crate) mod stack_audit;
 mod transition;
 pub use transition::ExecContext;
@@ -593,8 +593,8 @@ impl ExecScript {
     }
 }
 
-struct FileAuthority {
-    grant: Shared<FileMapGrant>,
+pub(crate) struct FileAuthority {
+    pub(crate) grant: Shared<FileMapGrant>,
     lineage: Shared<raven_handles::LineageNode>,
     stat: Stat,
     managed: crate::process::handle::ManagedBacking,
@@ -615,6 +615,61 @@ impl FileAuthority {
         ids: &super::ProcessIds,
     ) -> Result<Self, Errno> {
         // Take the E02 write-exclusion hold before reading authorization or ELF metadata.
+        let authority = Self::window(
+            caller,
+            source,
+            0,
+            super::PAGE,
+            (prot::READ | prot::EXEC) as u8,
+        )?;
+        let stat = &authority.stat;
+        if !crate::syscall::process_ctl::executable(ids, stat.mode, stat.uid, stat.gid) {
+            return Err(Errno::EACCES);
+        }
+        Ok(authority)
+    }
+
+    /// A library requires readable bytes. Unlike a main program, a shared
+    /// object need not have an executable mode bit. File and mount authority,
+    /// immutable text grants and provider identity are checked in both cases.
+    pub(crate) fn library(
+        caller: &Arc<Process>,
+        source: &ExecFile,
+        offset: u64,
+        len: u64,
+        protection: u8,
+        prefix: u64,
+    ) -> Result<(Self, Option<Shared<MemObject>>), Errno> {
+        if source.description.execute_only || !source.lineage.effective().contains(Rights::READ) {
+            return Err(Errno::EACCES);
+        }
+        let authority = Self::window(caller, source, offset, len, protection)?;
+        if !raven_abi::types::map::elf_file_extent(offset, len, prefix, authority.stat.size) {
+            return Err(Errno::ENOEXEC);
+        }
+        let tail = if prefix == 0 {
+            None
+        } else {
+            let mut bytes = Vec::new();
+            read_file_exact(
+                caller,
+                &authority.target,
+                &mut bytes,
+                offset,
+                prefix as usize,
+            )?;
+            Some(MemObject::from_bytes(&bytes)?)
+        };
+        Ok((authority, tail))
+    }
+
+    fn window(
+        caller: &Arc<Process>,
+        source: &ExecFile,
+        offset: u64,
+        len: u64,
+        protection: u8,
+    ) -> Result<Self, Errno> {
         let (target, origin) = {
             let origin = source.description.exec_origin.lock();
             if let Some(origin) = origin.as_ref() {
@@ -630,8 +685,7 @@ impl FileAuthority {
             }
         };
         let file = &target;
-        const TEXT: u8 = (prot::READ | prot::EXEC) as u8;
-        let (grant, _) = router::map_file_kernel(caller, file, 0, super::PAGE, u32::from(TEXT))
+        let (grant, _) = router::map_file_kernel(caller, file, offset, len, u32::from(protection))
             .map_err(|error| {
                 if error == Errno::ENODEV {
                     Errno::EACCES
@@ -646,9 +700,7 @@ impl FileAuthority {
             .exec_generation(managed.clone(), object.content_size())
             .map_err(|_| Errno::ESTALE)?;
         let stat = stat_file(caller, file)?;
-        if stat.mode & S_IFMT != S_IFREG
-            || !crate::syscall::process_ctl::executable(ids, stat.mode, stat.uid, stat.gid)
-        {
+        if stat.mode & S_IFMT != S_IFREG {
             return Err(Errno::EACCES);
         }
         if managed.key.provider.get() != target.provider
@@ -675,7 +727,7 @@ impl FileAuthority {
         })
     }
 
-    fn validate_authority(&self) -> Result<(), Errno> {
+    pub(crate) fn validate_authority(&self) -> Result<(), Errno> {
         if !self.lineage.effective().contains(self.required) {
             return Err(Errno::EBADF);
         }

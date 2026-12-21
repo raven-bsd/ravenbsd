@@ -330,6 +330,7 @@ fn errno_values_are_stable() {
 struct HeaderPlatform {
     image: Vec<u8>,
     reads: Vec<(u64, usize)>,
+    log: Vec<u8>,
 }
 
 impl Mapper for HeaderPlatform {
@@ -384,7 +385,9 @@ impl Mapper for HeaderPlatform {
 }
 
 impl Platform for HeaderPlatform {
-    fn debug_write(&mut self, _bytes: &[u8]) {}
+    fn debug_write(&mut self, bytes: &[u8]) {
+        self.log.extend_from_slice(bytes);
+    }
     fn exit(&mut self, code: i32) -> ! {
         panic!("unexpected exit {code}")
     }
@@ -444,6 +447,7 @@ fn header_loader(
         HeaderPlatform {
             image,
             reads: Vec::new(),
+            log: Vec::new(),
         },
         SliceMem::new(0, &[]),
         NoApplier,
@@ -477,6 +481,70 @@ fn an_out_of_page_program_header_table_is_one_additional_read() {
     assert_eq!(headers.count, 2);
     assert_eq!(headers.reads, 2);
     assert_eq!(loader.platform.reads, vec![(0, 4096), (4096, 112)]);
+}
+
+#[test]
+fn map_counters_separate_shared_text_private_boundaries_and_bss() {
+    let (mut loader, _) = header_loader(Vec::new());
+    loader.debug = DebugWords(DebugWords::FILES);
+    let mut bytes = elf_image(64, 1, 4096);
+    put_u64(&mut bytes, 64 + 32, 0x2100);
+    put_u64(&mut bytes, 64 + 40, 0x4000);
+    let phdr = Phdr::parse(&bytes[64..120]).expect("phdr");
+    let plan = plan_segments(&[phdr], 4096).expect("plan");
+    for (name, source) in [
+        (b"/lib/test.so".as_slice(), "file"),
+        (b"/lib/libc.so.1".as_slice(), "initfs"),
+    ] {
+        loader.report_map_line(&plan, 1, name, source, 0x7000);
+        let line = core::str::from_utf8(&loader.platform.log).expect("line");
+        for field in [
+            "file_bytes=8192",
+            "copy_bytes=256",
+            "boundary_pages=1",
+            "bss_bytes=4096",
+            "base=0x7000",
+            &format!("source={source}"),
+        ] {
+            assert!(line.contains(field), "{line}");
+        }
+        let cow = if source == "initfs" { 4096 } else { 0 };
+        assert!(
+            line.contains(&format!("bootstrap_cow_bytes={cow}")),
+            "{line}"
+        );
+        loader.platform.log.clear();
+    }
+}
+
+#[test]
+fn phdr_must_reference_the_table_in_a_readable_file_segment() {
+    use raven_libc_elf::consts::PT_PHDR;
+    let mut bytes = elf_image(64, 2, 4096);
+    program_header(&mut bytes, 120, PT_PHDR, 4);
+    let (mut loader, file) = header_loader(bytes);
+    let mut headers = loader.read_elf_headers(&file).unwrap();
+    assert!(headers.table_vaddr().is_err());
+    headers.phdrs[1].p_vaddr = 0x1040;
+    assert_eq!(headers.table_vaddr().unwrap(), 0x1040);
+    headers.phdrs[1].p_type = 0;
+    assert_eq!(headers.table_vaddr().unwrap(), 0x1040);
+    headers.phdrs[0].p_filesz = 64 + 111;
+    assert!(headers.table_vaddr().is_err());
+    headers.phdrs[0].p_filesz = 4096;
+    headers.phdrs[0].p_flags = 1;
+    assert!(headers.table_vaddr().is_err());
+}
+
+#[test]
+fn a_short_program_table_and_excess_headers_are_rejected() {
+    for mut bytes in [elf_image(4096, 2, 8192), elf_image(64, 17, 4096)] {
+        if bytes.len() == 8192 {
+            bytes.truncate(4096 + 56);
+        }
+        let (mut loader, file) = header_loader(bytes);
+        assert!(loader.read_elf_headers(&file).is_err());
+    }
 }
 
 #[test]

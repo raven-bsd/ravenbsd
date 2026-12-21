@@ -996,6 +996,42 @@ fn an_offset_outside_a_load_segment_fails_before_any_write() {
 }
 
 #[test]
+fn rela_and_relr_never_write_executable_or_read_only_segments() {
+    let bias = 0x2000;
+    for flags in [PF_R | PF_X, PF_R, PF_W | PF_X] {
+        let image = Builder::new()
+            .symbol(elfbuild::global_func(b"f", 0x100))
+            .rela(SLOT, 0, R_X86_64_RELATIVE, 0x123)
+            .relr(SLOT)
+            .build();
+        let mut view =
+            ObjView::digest(&image.memory(bias), image.phdr_vaddr, image.phnum, bias).unwrap();
+        for segment in &mut view.segments {
+            segment.flags = flags;
+        }
+        let mut app = Applier::new(0);
+        app.seed64(bias + SLOT, 0x100);
+        assert_eq!(
+            apply(
+                Arch::X86_64,
+                &image,
+                &view,
+                bias,
+                &mut Resolver::with(None),
+                &mut app,
+                Phase::NonPlt
+            ),
+            Err(RelocError::BadOffset)
+        );
+        assert_eq!(
+            apply_relr(&view, &image.memory(bias), &mut app),
+            Err(RelocError::BadOffset)
+        );
+        assert_eq!(app.read(bias + SLOT), Some(0x100));
+    }
+}
+
+#[test]
 fn apply_relr_adds_the_bias_to_each_word() {
     let bias = 0x2000;
     let image = Builder::new()

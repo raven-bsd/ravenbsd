@@ -62,6 +62,26 @@ fn rights_only_shrink_on_dup() {
 }
 
 #[test]
+fn elf_windows_are_private_and_bound_partial_pages() {
+    let overlay = map::FIXED | map::REPLACE | map::ELF_WINDOW;
+    assert_eq!(map::pack(prot::READ | prot::EXEC, overlay), 0x4505);
+    assert_eq!(map::elf_window(overlay, 0x2000, 0x3000), Some((0x2000, 0)));
+    assert_eq!(
+        map::elf_window(overlay, 0x2134, 4096),
+        Some((0x2000, 0x134))
+    );
+    assert_eq!(map::elf_window(overlay, 0x2134, 8192), None);
+    assert_eq!(map::elf_window(overlay | map::SHARED, 0, 4096), None);
+    assert_eq!(map::elf_window(overlay, u64::MAX, 4096), None);
+    assert_eq!(map::elf_window(map::ELF_WINDOW, 0, 4096), Some((0, 0)));
+    assert_eq!(map::elf_window(map::ELF_WINDOW, 4096, 4096), None);
+    assert!(map::elf_file_extent(0x1000, 4096, 0, 0x1100));
+    assert!(!map::elf_file_extent(0x1000, 8192, 0, 0x1100));
+    assert!(!map::elf_file_extent(0x1000, 4096, 0x101, 0x1100));
+    assert!(map::elf_file_extent(0x1000, 4096, 0x100, 0x1100));
+}
+
+#[test]
 fn map_flag_packing() {
     let f = map::pack(prot::READ | prot::WRITE, map::FIXED | map::SHARED);
     assert_eq!(f & prot::MASK, 3);

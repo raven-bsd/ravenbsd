@@ -328,6 +328,29 @@ impl ObjView {
         if segments.is_empty() {
             return Err(DigestError::BadDynamic);
         }
+        if let Some(template) = tls
+            && template.filesz != 0
+        {
+            check_range(&segments, template.vaddr, template.filesz, "PT_TLS")?;
+        }
+        if let Some((start, end)) = relro {
+            // Linkers can extend RELRO through the padding of the final
+            // page. Only protect pages belonging to the object's data.
+            let first = start & !(PAGE_SIZE - 1);
+            if end > first
+                && !segments.iter().any(|segment| {
+                    segment.flags & PF_X == 0
+                        && first >= (segment.vaddr & !(PAGE_SIZE - 1))
+                        && segment
+                            .vaddr
+                            .checked_add(segment.memsz)
+                            .and_then(|limit| limit.checked_next_multiple_of(PAGE_SIZE))
+                            .is_some_and(|limit| end <= limit)
+                })
+            {
+                return Err(DigestError::RangeOutsideLoad("PT_GNU_RELRO"));
+            }
+        }
 
         let mut raw = Raw::default();
         for index in 0..MAX_DYN_ENTRIES {
@@ -336,6 +359,7 @@ impl ObjView {
                 .and_then(|value| value.checked_mul(DYNAMIC_ENTRY))
                 .ok_or(DigestError::BadDynamic)?;
             let address = dynamic.checked_add(offset).ok_or(DigestError::BadDynamic)?;
+            check_range(&segments, address, DYNAMIC_ENTRY, "PT_DYNAMIC")?;
             let bytes = mem.read(address, 16).ok_or(DigestError::BadDynamic)?;
             let entry = Dyn::parse(bytes).map_err(|_| DigestError::BadDynamic)?;
             if entry.tag == DT_NULL {

@@ -250,6 +250,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
 
     let allowed = prot::MASK
         | ((map::FIXED
+            | map::ELF_WINDOW
             | map::REPLACE
             | map::FILE_REPLACE
             | map::SHARED
@@ -291,7 +292,36 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
 
-    let (object, max_prot) = resolve_object(&caller, raw_memobj, offset, len, protection, shared)?;
+    // Provider IPC and any necessary boundary read precede VM locks. A
+    // nonfixed first page holds a text lease but is only mapped readable.
+    let mut authority = None;
+    let (object, max_prot, offset) = if map_flags & map::ELF_WINDOW != 0 {
+        if frame.rdi != u64::from(Handle::SELF_PROC.0)
+            || protection == 0
+            || (!fixed && (protection != prot::READ as u8 || addr != 0))
+        {
+            return Err(Errno::EINVAL);
+        }
+        let (start, prefix) = map::elf_window(map_flags, offset, len).ok_or(Errno::EINVAL)?;
+        let source = super::exec::exec_file(&caller, frame.rsi)?;
+        let request = if fixed {
+            protection
+        } else {
+            (prot::READ | prot::EXEC) as u8
+        };
+        let (held, tail) =
+            process::exec::FileAuthority::library(&caller, &source, start, len, request, prefix)?;
+        let (object, offset) = match tail {
+            Some(page) => (MappedObject::MemObject(page), 0),
+            None => (MappedObject::Grant(held.grant.clone()), start),
+        };
+        authority = Some(held);
+        (object, protection, offset)
+    } else {
+        let (object, ceiling) =
+            resolve_object(&caller, raw_memobj, offset, len, protection, shared)?;
+        (object, ceiling, offset)
+    };
     let inherit = if nofork {
         MapInherit::NoFork
     } else if zero_on_fork {
@@ -336,8 +366,9 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         .get(status::RLIMIT_AS)
         .map_or(status::RLIM_INFINITY, |limit| limit.cur);
 
-    let _lifecycle = (file_replace || matches!(&object, MappedObject::Grant(_)))
-        .then(crate::memory::uspace::backing_lifecycle);
+    let _lifecycle =
+        (file_replace || authority.is_some() || matches!(&object, MappedObject::Grant(_)))
+            .then(crate::memory::uspace::backing_lifecycle);
     let mut guard = target.address_space.lock();
     let probe = AddressSpaceLockProbe::held();
     let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
@@ -371,9 +402,16 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
     target.authorize_map(
         protection,
+        shared,
         replace || file_replace,
         !Arc::ptr_eq(&caller, &target),
     )?;
+    let publication = authority
+        .as_ref()
+        .map(|_| process::exec::EXEC_AUTHORITY.lock());
+    if let Some(held) = &authority {
+        held.validate_authority()?;
+    }
     let mut deferred = Vec::new();
     let mut saved_file = Vec::new();
     let mut injected_install = false;
@@ -430,9 +468,15 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             MappedObject::Initfs => {
                 address_space.map_initfs(vaddr, len, offset, protection, max_prot)
             }
-            MappedObject::MemObject(object) => address_space.map_memobj(
-                vaddr, len, offset, protection, max_prot, object, shared, None,
-            ),
+            MappedObject::MemObject(object) => {
+                let hold = authority
+                    .as_ref()
+                    .filter(|_| protection & prot::EXEC as u8 != 0)
+                    .map(|held| held.grant.clone());
+                address_space.map_memobj_with_hold(
+                    vaddr, len, offset, protection, max_prot, object, shared, None, hold,
+                )
+            }
             MappedObject::Grant(grant) => address_space.map_memobj(
                 vaddr,
                 len,
@@ -460,6 +504,7 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
             }
         }
     };
+    drop(publication);
     if let Err(error) = mapped {
         if file_replace {
             // The new install failed and rolled its own partial VMA back; put the old file

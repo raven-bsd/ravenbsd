@@ -282,6 +282,27 @@ fn an_executable_stack_is_recorded() {
 }
 
 #[test]
+fn tls_dynamic_and_relro_must_belong_to_this_object() {
+    for (kind, tag) in [
+        (PT_TLS, "PT_TLS"),
+        (PT_DYNAMIC, "PT_DYNAMIC"),
+        (PT_GNU_RELRO, "PT_GNU_RELRO"),
+    ] {
+        let mut image = Builder::new()
+            .symbol(elfbuild::global_func(b"f", 0x100))
+            .tls(&[1, 2, 3, 4], 16, 8)
+            .relro(0, 4096)
+            .build();
+        let at = (0..usize::from(image.phnum))
+            .map(|i| 64 + i * 56)
+            .find(|at| image.bytes[*at..*at + 4] == kind.to_le_bytes())
+            .unwrap();
+        image.bytes[at + 16..at + 24].copy_from_slice(&0x5000_0000u64.to_le_bytes());
+        assert_eq!(digest(&image, 0), Err(DigestError::RangeOutsideLoad(tag)));
+    }
+}
+
+#[test]
 fn the_tls_template_and_eh_frame_are_copied() {
     let image = Builder::new()
         .symbol(elfbuild::global_func(b"f", 0x100))

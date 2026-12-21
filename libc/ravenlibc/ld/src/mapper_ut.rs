@@ -5,11 +5,14 @@ use super::*;
 use crate::mapper::{FileId, LoaderFile, MapErrKind, Prot};
 use raven_libc_elf::{MapStep, SegmentPlan, StepKind};
 
+#[derive(Default)]
 struct Fake {
     base: u64,
     calls: Vec<u64>,
     sources: Vec<MapSource>,
     fail_first: usize,
+    releases: Vec<(u64, u64)>,
+    fail_after_first: Option<MapErrKind>,
 }
 
 impl Mapper for Fake {
@@ -28,7 +31,8 @@ impl Mapper for Fake {
     fn reserve(&mut self, _len: u64) -> Result<u64, MapErrKind> {
         Ok(self.base)
     }
-    fn release(&mut self, _base: u64, _len: u64) -> Result<(), MapErrKind> {
+    fn release(&mut self, base: u64, len: u64) -> Result<(), MapErrKind> {
+        self.releases.push((base, len));
         Ok(())
     }
     fn map_fixed(
@@ -43,6 +47,11 @@ impl Mapper for Fake {
             return Err(MapErrKind::Exists);
         }
         assert!(!prot.is_wx());
+        if !self.calls.is_empty()
+            && let Some(error) = self.fail_after_first
+        {
+            return Err(error);
+        }
         self.calls.push(addr);
         self.sources.push(src);
         Ok(())
@@ -79,12 +88,29 @@ fn project() -> SegmentPlan {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn host_overlay_requires_an_unused_part_of_its_own_reservation() {
+    let (mut owner, _, _) = crate::host_mapper::HostMapper::new();
+    let (mut other, _, _) = crate::host_mapper::HostMapper::new();
+    let base = owner.reserve(8192).unwrap();
+    let first = owner.map_fixed(base, 4096, Prot::RW, MapSource::Anonymous);
+    let duplicate = owner.map_fixed(base, 4096, Prot::READ, MapSource::Anonymous);
+    let foreign = other.map_fixed(base + 4096, 4096, Prot::READ, MapSource::Anonymous);
+    owner.release(base, 8192).unwrap();
+    assert_eq!(first, Ok(()));
+    assert_eq!(duplicate, Err(MapErrKind::Exists));
+    assert_eq!(foreign, Err(MapErrKind::Inval));
+    assert!(owner.ranges().is_empty());
+}
+
+#[test]
 fn the_mapping_sequence_maps_each_step() {
     let mut fake = Fake {
         base: 0x7f00_0000,
         calls: Vec::new(),
         sources: Vec::new(),
         fail_first: 0,
+        ..Fake::default()
     };
     let file = LoaderFile {
         handle: 1,
@@ -94,6 +120,49 @@ fn the_mapping_sequence_maps_each_step() {
     assert_eq!(mapped.bias, 0x7f00_0000 - 0x1000);
     assert_eq!(fake.calls.len(), 2);
     assert_eq!(fake.calls[0], 0x7f00_0000);
+    assert!(fake.releases.is_empty());
+    assert_eq!(fake.sources[0], MapSource::File { file: 1, offset: 0 });
+}
+
+#[test]
+fn failed_overlay_releases_the_entire_reservation_once() {
+    for error in [
+        MapErrKind::Access,
+        MapErrKind::Io,
+        MapErrKind::NoMem,
+        MapErrKind::NoSys,
+        MapErrKind::Inval,
+    ] {
+        let mut fake = Fake {
+            base: 0x7000,
+            fail_after_first: Some(error),
+            ..Fake::default()
+        };
+        let file = LoaderFile {
+            handle: 1,
+            id: FileId::default(),
+        };
+        assert_eq!(map_object(&project(), &file, &mut fake), Err(error));
+        assert_eq!(fake.releases, [(0x7000, 0x2000)]);
+        assert_eq!(fake.calls, [0x7000]);
+    }
+}
+
+#[test]
+fn a_step_outside_the_reservation_never_replaces_a_neighbor() {
+    let mut fake = Fake {
+        base: 0x7000,
+        ..Fake::default()
+    };
+    let file = LoaderFile {
+        handle: 1,
+        id: FileId::default(),
+    };
+    let mut plan = project();
+    plan.steps[1].vaddr = 0x3000;
+    assert_eq!(map_object(&plan, &file, &mut fake), Err(MapErrKind::Inval));
+    assert!(!fake.calls.contains(&0x9000));
+    assert_eq!(fake.releases, [(0x7000, 0x2000)]);
 }
 
 #[test]
@@ -103,6 +172,7 @@ fn a_fixed_collision_is_retried() {
         calls: Vec::new(),
         sources: Vec::new(),
         fail_first: 3,
+        ..Fake::default()
     };
     let file = LoaderFile {
         handle: 1,
@@ -118,6 +188,7 @@ fn more_than_eight_collisions_fail() {
         calls: Vec::new(),
         sources: Vec::new(),
         fail_first: 100,
+        ..Fake::default()
     };
     let file = LoaderFile {
         handle: 1,
@@ -140,6 +211,7 @@ fn a_write_execute_protection_is_refused() {
         calls: Vec::new(),
         sources: Vec::new(),
         fail_first: 0,
+        ..Fake::default()
     };
     let file = LoaderFile {
         handle: 1,
@@ -198,6 +270,7 @@ fn the_page_tail_is_zero_and_not_remapped() {
         calls: Vec::new(),
         sources: Vec::new(),
         fail_first: 0,
+        ..Fake::default()
     };
     let file = LoaderFile {
         handle: 1,

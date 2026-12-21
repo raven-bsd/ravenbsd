@@ -38,6 +38,34 @@ fn sealed_start_accepts_only_the_verified_bootstrap_offset() {
 }
 
 #[test]
+fn private_rebind_publishes_only_valid_executable_frames() {
+    let mut published = Vec::new();
+    for (frame, prot, result) in [
+        (0x3000, 3, Ok(())),
+        (0x4000, 5, Ok(())),
+        (0x5000, 7, Err(Errno::EPERM)),
+        (0x6001, 5, Err(Errno::EINVAL)),
+    ] {
+        assert_eq!(
+            spawn_policy::prepare_rebind(frame, prot, |address| published.push(address)),
+            result
+        );
+    }
+    assert_eq!(published, [0x4000]);
+}
+
+#[test]
+fn sealed_child_allows_only_new_non_executable_setup_mappings() {
+    use spawn_policy::constructor_map;
+    assert_eq!(constructor_map(0, 3, false, false), Ok(()));
+    assert_eq!(constructor_map(0, 1, true, false), Ok(()));
+    assert_eq!(constructor_map(0, 3, true, false), Err(Errno::EPERM));
+    assert_eq!(constructor_map(0, 5, false, false), Err(Errno::EPERM));
+    assert_eq!(constructor_map(0, 1, false, true), Err(Errno::EPERM));
+    assert_eq!(constructor_map(1, 1, false, false), Err(Errno::EPERM));
+}
+
+#[test]
 fn sealed_first_start_binds_the_stack_argument_and_disallows_extra_thread_state() {
     use spawn_policy::start;
     assert_eq!(start(0x1000, 0x1000, false), Ok(()));

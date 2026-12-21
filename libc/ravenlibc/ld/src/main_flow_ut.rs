@@ -83,6 +83,13 @@ fn the_main_id_is_zero() {
 }
 
 #[test]
+fn a_supplied_bootstrap_libc_is_authoritative() {
+    assert!(bootstrap_libc(0, |_| panic!("no bootstrap")));
+    assert!(bootstrap_libc(4096, |offset| offset == 4096));
+    assert!(!bootstrap_libc(4096, |_| false));
+}
+
+#[test]
 fn ld_debug_words_parse_and_are_ignored_when_untrusted() {
     let words = parse_ld_debug(
         b"files,reloc,bind,symbols,versions,tls,init,libs,statistics,all",

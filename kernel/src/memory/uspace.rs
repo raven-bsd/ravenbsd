@@ -1209,6 +1209,26 @@ impl UserAddressSpace {
         shared: bool,
         grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     ) -> Result<(), Errno> {
+        self.map_memobj_with_hold(
+            vaddr, len, offset, prot, max_prot, object, shared, grant, None,
+        )
+    }
+
+    /// A copied library text tail owns a grant but has no pager backing.
+    /// Publish that hold together with the mapping, including on fork/split.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn map_memobj_with_hold(
+        &mut self,
+        vaddr: u64,
+        len: u64,
+        offset: u64,
+        prot: u8,
+        max_prot: u8,
+        object: Arc<MemObject>,
+        shared: bool,
+        grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
+        text_hold: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
+    ) -> Result<(), Errno> {
         let object_len = object.len();
         let end = offset.checked_add(len).ok_or(Errno::EINVAL)?;
         if end > object_len {
@@ -1301,7 +1321,7 @@ impl UserAddressSpace {
             offset,
             object,
             grant,
-            text_hold: None,
+            text_hold,
             shared,
             next_file_fault: 0,
         });
@@ -1412,6 +1432,9 @@ impl UserAddressSpace {
                 let Some(physical) = object.frame_at(page) else {
                     return Err(Errno::ENOMEM);
                 };
+                crate::process::exec::spawn_policy::prepare_rebind(physical, prot, |frame| {
+                    publish_executable(PhysAddr(frame), prot);
+                })?;
                 // The old executable page is read-only and the target has no thread, so its
                 // frame is owned by the image object, not by a private copy this space must free.
                 let _ = mapper.unmap(virt);

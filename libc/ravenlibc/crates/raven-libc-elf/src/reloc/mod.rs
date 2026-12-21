@@ -15,7 +15,9 @@ pub mod x86_64;
 
 use alloc::vec::Vec;
 
-use crate::consts::{RELA_SIZE, TLS_DTV_OFFSET_RISCV, TLS_TCB_SIZE, TLS_TP_OFFSET_RISCV};
+use crate::consts::{
+    PF_W, PF_X, RELA_SIZE, TLS_DTV_OFFSET_RISCV, TLS_TCB_SIZE, TLS_TP_OFFSET_RISCV,
+};
 use crate::elf::{Arch, Rela};
 use crate::errors::{ApplyError, RelocError};
 use crate::limits::MAX_RELOCS_PER_OBJECT;
@@ -189,8 +191,12 @@ pub trait RelocApplier {
 fn check_offset(obj: &ObjView, addr: u64, len: u64) -> Result<(), RelocError> {
     let end = addr.checked_add(len).ok_or(RelocError::BadOffset)?;
     let inside = obj.segments.iter().any(|segment| {
-        let segment_end = segment.vaddr.saturating_add(segment.memsz);
-        addr >= segment.vaddr && end <= segment_end
+        segment.flags & (PF_W | PF_X) == PF_W
+            && addr >= segment.vaddr
+            && segment
+                .vaddr
+                .checked_add(segment.memsz)
+                .is_some_and(|limit| end <= limit)
     });
     if inside {
         Ok(())
@@ -590,6 +596,7 @@ pub fn apply_relr(
     for offset in relr_offsets(obj, mem)? {
         let offset = offset?;
         let place = obj.bias.checked_add(offset).ok_or(RelocError::BadOffset)?;
+        check_offset(obj, place, 8)?;
         let previous = app.read64(place).ok_or(RelocError::BadOffset)?;
         app.write64(place, previous.wrapping_add(obj.bias))
             .map_err(|_| RelocError::BadOffset)?;

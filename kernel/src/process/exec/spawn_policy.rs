@@ -4,6 +4,44 @@
 //! Pure decisions shared with the host spawn unit tests.
 
 use raven_abi::errno::Errno;
+use raven_abi::types::prot;
+
+/// Validate the new private frame and finish code publication before
+/// replacing the old translation. No cache maintenance is needed for data.
+pub(crate) fn prepare_rebind(
+    frame: u64,
+    protection: u8,
+    publish: impl FnOnce(u64),
+) -> Result<(), Errno> {
+    if !frame.is_multiple_of(raven_abi::PAGE_SIZE as u64) {
+        return Err(Errno::EINVAL);
+    }
+    if protection & prot::EXEC as u8 != 0 {
+        if protection & prot::WRITE as u8 != 0 {
+            return Err(Errno::EPERM);
+        }
+        publish(frame);
+    }
+    Ok(())
+}
+
+/// A constructor may populate a fresh stack and the read-only descriptor
+/// block. After first start only the child can extend its mappings.
+pub(crate) fn constructor_map(
+    threads: u32,
+    protection: u8,
+    shared: bool,
+    replace: bool,
+) -> Result<(), Errno> {
+    if threads != 0
+        || replace
+        || protection & prot::EXEC as u8 != 0
+        || (shared && protection & prot::WRITE as u8 != 0)
+    {
+        return Err(Errno::EPERM);
+    }
+    Ok(())
+}
 
 pub(crate) const SET_UID: u32 = 0o4000;
 pub(crate) const SET_GID: u32 = 0o2000;

@@ -85,6 +85,7 @@ struct StartAux<'a> {
     exec_name: &'a [u8],
     libc_offset: u64,
     library_path: &'a [u8],
+    debug: raven_libc_elf::debug::DebugWords,
     /// The secure-exec trust decision, made before any object is loaded.
     trust: bool,
 }
@@ -195,9 +196,14 @@ unsafe fn parse_start(sp: usize) -> Option<StartAux<'static>> {
     let exec_name = unsafe { stack_string(name_pointer) };
     // SAFETY: `envp` points at the NUL-terminated environment array measured above and the
     // start stack lives for the process lifetime.
-    let library_path =
-        unsafe { crate::main_flow::env_value(envp as *const *const u8, b"LD_LIBRARY_PATH") }
-            .unwrap_or(b"");
+    let trust = crate::main_flow::trust_from_aux(secure, uid, euid, gid, egid);
+    let env = |name| {
+        if !trust {
+            return &[][..];
+        }
+        // SAFETY: the C8 environment was bounded above and remains mapped at startup.
+        unsafe { crate::main_flow::env_value(envp as *const *const u8, name) }.unwrap_or(b"")
+    };
     Some(StartAux {
         phdr,
         phnum: u16::try_from(phnum).ok()?,
@@ -205,8 +211,9 @@ unsafe fn parse_start(sp: usize) -> Option<StartAux<'static>> {
         entry,
         exec_name,
         libc_offset,
-        library_path,
-        trust: crate::main_flow::trust_from_aux(secure, uid, euid, gid, egid),
+        library_path: env(b"LD_LIBRARY_PATH"),
+        debug: crate::main_flow::parse_ld_debug(env(b"LD_DEBUG"), trust),
+        trust,
     })
 }
 
@@ -446,6 +453,7 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
     let loader = init_loader();
     // The trust decision precedes every object load, constructor and environment search path.
     loader.trust = aux.trust;
+    loader.debug = aux.debug;
     if register_loader_object(loader, aux.base).is_none() {
         fail(b"ld-elf.so.1: cannot register the loader\n");
     }
@@ -453,8 +461,10 @@ pub extern "C" fn _rtld_main(sp: usize) -> ! {
         Ok(id) => id,
         Err(_) => fail(b"ld-elf.so.1: cannot register the main program\n"),
     };
-    if aux.libc_offset != 0 && !crate::raw::libc::map_premapped(loader, aux.libc_offset) {
-        sys::debug_write(b"ld-elf.so.1: libc pre-map failed; using the file server\n");
+    if !crate::main_flow::bootstrap_libc(aux.libc_offset, |offset| {
+        crate::raw::libc::map_premapped(loader, offset)
+    }) {
+        fail(b"ld-elf.so.1: cannot map bootstrap libc\n");
     }
     // FreeBSD `rtld-elf/rtld.c` reads `LD_LIBRARY_PATH` before the dependency closure; the
     // search list must exist before the first `DT_NEEDED` name is resolved.

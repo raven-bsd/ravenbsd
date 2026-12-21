@@ -49,15 +49,15 @@ layout cost.
    scratch address, parses `Ehdr`/`Phdr` with `raven-libc-elf`, plans the segments, maps every
    file-backed segment directly from the initfs at `LIBC_BASE` (`0x3000_0000_0000`), zeroes the
    file-tail page, and registers the object as `libc.so.1` before the `DT_NEEDED` closure.
-3. `load_needed_objects` finds `libc.so.1` by name and never opens `file:`. The old copy path
-   remains as the fallback for other libraries and for image-only spawns.
+3. `load_needed_objects` finds the registered `libc.so.1` by name. Other libraries and
+   launches without an archive offset now use [managed file mappings](proc-exec.md#shared-libraries-map-with-elf_window).
 
 The header page must be parsed at a scratch address, not at `LIBC_BASE`: the first `File` step maps
 at `LIBC_BASE`, and a fixed mapping over the header page fails.
 
-No kernel, loader-base (`--image-base=0x1000`), getty/login/consd or uutils change is part of this
-fix. A failed pre-map prints `ld-elf.so.1: libc pre-map failed; using the file server` and falls
-back instead of failing the process.
+K139 originally retried a failed pre-map via the file server. P4-EXEC-VM E08 makes a supplied
+bootstrap offset authoritative: failure terminates startup. The measurements below are from
+K139, before the E08 changes.
 
 ## Result
 

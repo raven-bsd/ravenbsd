@@ -1144,17 +1144,12 @@ impl ExecAuthority {
         self.ranges.iter().any(|range| range.contains(entry))
     }
 
-    /// Reject an external mapping that would introduce executable content or replace the image.
-    fn authorize_map(&self, protection: u8, replace: bool) -> Result<(), Errno> {
-        if replace || protection & (prot::EXEC as u8) != 0 {
-            return Err(Errno::EPERM);
-        }
-        Ok(())
-    }
-
-    /// Reject an external unmap or protection change over the authorized image.
+    /// The original constructor cannot edit any authenticated page, including
+    /// data, or swap out a checked startup stack. A sealed fork retains its
+    /// separate continuation and executable-range rules.
     fn authorize_image_write(&self, start: u64, end: u64, protection: u8) -> Result<(), Errno> {
-        if protection & (prot::EXEC as u8) != 0
+        if !self.forked
+            || protection & (prot::EXEC as u8) != 0
             || self.ranges.iter().any(|range| range.overlaps(start, end))
         {
             return Err(Errno::EPERM);
@@ -2761,6 +2756,7 @@ impl Process {
     pub fn authorize_map(
         &self,
         protection: u8,
+        shared: bool,
         replace: bool,
         external: bool,
     ) -> Result<(), Errno> {
@@ -2768,7 +2764,16 @@ impl Process {
             return Ok(());
         }
         match self.exec_authority() {
-            Some(authority) => authority.authorize_map(protection, replace),
+            Some(authority) => exec::spawn_policy::constructor_map(
+                if authority.forked {
+                    0
+                } else {
+                    self.threads.load(Ordering::Acquire)
+                },
+                protection,
+                shared && !authority.forked,
+                replace,
+            ),
             None => Ok(()),
         }
     }

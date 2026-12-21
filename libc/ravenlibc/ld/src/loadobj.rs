@@ -84,6 +84,30 @@ struct ElfHeaders {
     reads: usize,
 }
 
+impl ElfHeaders {
+    /// The live view must digest the same table used to construct the plan.
+    fn table_vaddr(&self) -> Result<u64, LoadError> {
+        use raven_libc_elf::consts::{PF_R, PT_LOAD, PT_PHDR};
+        let headers = &self.phdrs[..self.count];
+        let len = (self.count * PHDR_SIZE) as u64;
+        let declared = headers.iter().find(|p| p.p_type == PT_PHDR);
+        headers
+            .iter()
+            .filter(|p| p.p_type == PT_LOAD && p.p_flags & PF_R != 0)
+            .find_map(|p| {
+                let delta = self.header.e_phoff.checked_sub(p.p_offset)?;
+                if delta.checked_add(len)? > p.p_filesz {
+                    return None;
+                }
+                let address = p.p_vaddr.checked_add(delta)?;
+                declared
+                    .is_none_or(|ph| ph.p_vaddr == address)
+                    .then_some(address)
+            })
+            .ok_or(LoadError::Elf(ElfError::BadSegment))
+    }
+}
+
 /// A fixed byte string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Name {
@@ -331,6 +355,12 @@ pub struct Loader<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> {
     pub adds: u32,
     /// `dlpi_subs`: objects removed.
     pub subs: u32,
+}
+
+impl From<MapErrKind> for LoadError {
+    fn from(error: MapErrKind) -> Self {
+        Self::Map(error)
+    }
 }
 
 impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
@@ -720,6 +750,15 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         path: &[u8],
         requested: &[u8],
     ) -> Result<ObjId, LoadError> {
+        P::with_text_hold(file, || self.load_held_object(file, path, requested))
+    }
+
+    fn load_held_object(
+        &mut self,
+        file: &LoaderFile,
+        path: &[u8],
+        requested: &[u8],
+    ) -> Result<ObjId, LoadError> {
         let headers = self.read_elf_headers(file)?;
         let header = headers.header;
         // The loader maps ET_DYN objects; an ET_EXEC is the `ldd` static case.
@@ -729,15 +768,9 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         let phnum = headers.count;
         let plan = plan_segments(&headers.phdrs[..phnum], raven_libc_elf::object::PAGE_SIZE)
             .map_err(LoadError::Elf)?;
+        let phdr_vaddr = headers.table_vaddr()?;
         let mapped = map_object(&plan, file, &mut self.platform).map_err(LoadError::Map)?;
 
-        // `e_phoff` is a file offset; the view wants the link-time vaddr of the table. For an
-        // image whose first segment starts above zero these differ, so use `PT_PHDR` when the
-        // linker emitted it.
-        let phdr_vaddr = headers.phdrs[..phnum]
-            .iter()
-            .find(|header| header.p_type == raven_libc_elf::consts::PT_PHDR)
-            .map_or(header.e_phoff, |header| header.p_vaddr);
         let view = match ObjView::digest(&self.mem, phdr_vaddr, header.e_phnum, mapped.bias) {
             Ok(view) => view,
             Err(error) => {
@@ -785,7 +818,7 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
         let (base, span) = (object.mapped.base, object.mapped.span);
         match self.insert(object) {
             Some(id) => {
-                self.report_map_line(&plan, headers.reads, requested);
+                self.report_map_line(&plan, headers.reads, path, "file", base);
                 Ok(id)
             }
             None => {
@@ -811,9 +844,15 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
             .platform
             .read(file, 0, page)
             .map_err(|error| LoadError::Io(error.errno()))?;
+        if count < 64 || count > page.len() {
+            return Err(LoadError::Elf(ElfError::Truncated));
+        }
         let header = Ehdr::parse(page.get(..64).ok_or(LoadError::Elf(ElfError::Truncated))?)
             .map_err(LoadError::Elf)?;
-        let phnum = usize::from(header.e_phnum).min(MAX_PHDRS);
+        let phnum = usize::from(header.e_phnum);
+        if phnum == 0 || phnum > MAX_PHDRS {
+            return Err(LoadError::Elf(ElfError::BadEntry));
+        }
         let table_len = phnum
             .checked_mul(PHDR_SIZE)
             .ok_or(LoadError::Elf(ElfError::BadEntry))?;
@@ -837,9 +876,13 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
                 let table = table
                     .get_mut(..table_len)
                     .ok_or(LoadError::Elf(ElfError::BadEntry))?;
-                self.platform
+                let count = self
+                    .platform
                     .read(file, header.e_phoff, table)
                     .map_err(|error| LoadError::Io(error.errno()))?;
+                if count != table.len() {
+                    return Err(LoadError::Elf(ElfError::Truncated));
+                }
                 reads = reads.saturating_add(1);
                 table
             }
@@ -869,30 +912,45 @@ impl<P: Platform, M: MemView, A: raven_libc_elf::RelocApplier> Loader<P, M, A> {
 
     /// Emit the per-object mapping counters for `LD_DEBUG=files`.
     ///
-    /// The counters describe the plan the mapper executes: `file_bytes` is the non-executable
-    /// file content the pager can back, and `copy_bytes` is the executable file content and BSS
-    /// the copy-load path still fills. `mapper_real` reports a copy fallback separately, so the
-    /// line is not used to hide a failed file mapping.
-    fn report_map_line(&mut self, plan: &raven_libc_elf::SegmentPlan, reads: usize, name: &[u8]) {
+    /// Full file pages include text. Count the initialized bytes of private
+    /// boundary pages separately from the zero suffix and whole BSS pages.
+    pub(crate) fn report_map_line(
+        &mut self,
+        plan: &raven_libc_elf::SegmentPlan,
+        reads: usize,
+        name: &[u8],
+        source: &str,
+        base: u64,
+    ) {
         if !self.debug.contains(DebugWords::FILES) {
             return;
         }
         let mut file_bytes = 0u64;
         let mut copy_bytes = 0u64;
+        let mut boundary_pages = 0u64;
+        let mut bss_bytes = 0u64;
         for step in &plan.steps {
             match step.kind {
-                StepKind::File if u32::from(step.prot) & raven_libc_elf::consts::PF_X == 0 => {
-                    file_bytes = file_bytes.saturating_add(step.len);
+                StepKind::File => file_bytes = file_bytes.saturating_add(step.len),
+                StepKind::Zero => bss_bytes = bss_bytes.saturating_add(step.len),
+                StepKind::Tail => {
+                    let page = raven_libc_elf::object::PAGE_SIZE;
+                    file_bytes = file_bytes.saturating_sub(page);
+                    boundary_pages += 1;
+                    copy_bytes = copy_bytes.saturating_add(page.saturating_sub(step.len));
                 }
-                StepKind::File | StepKind::Zero => {
-                    copy_bytes = copy_bytes.saturating_add(step.len);
-                }
-                StepKind::Tail => {}
             }
         }
+        // Zeroing the initfs suffix faults a complete private COW page.
+        // This is the physical cost of the same logical boundary prefix.
+        let bootstrap_cow_bytes = if source == "initfs" {
+            boundary_pages * raven_libc_elf::object::PAGE_SIZE
+        } else {
+            0
+        };
         let name = core::str::from_utf8(name).unwrap_or("<object>");
         let line = format!(
-            "ld-map: object={name} header_reads={reads} file_bytes={file_bytes} copy_bytes={copy_bytes} steps={}\n",
+            "ld-map: object={name} header_reads={reads} file_bytes={file_bytes} copy_bytes={copy_bytes} steps={} source={source} base={base:#x} boundary_pages={boundary_pages} bss_bytes={bss_bytes} bootstrap_cow_bytes={bootstrap_cow_bytes}\n",
             plan.steps.len()
         );
         self.platform.debug_write(line.as_bytes());

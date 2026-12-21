@@ -56,3 +56,17 @@ pub mod raw;
 
 pub use mapper::{FileId, LoaderFile, MapErrKind, MapSource, Mapper, Platform, Prot, map_object};
 pub use table::RtldTable;
+
+#[cfg(all(test, target_os = "linux"))]
+extern crate self as raven_libc_rtld;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/support/host_mapper.rs"]
+mod host_mapper;
+
+#[cfg(all(test, not(target_os = "none")))]
+#[allow(unsafe_code)]
+mod raw {
+    pub mod mapper_real;
+    #[path = "mapper_sys_ut.rs"]
+    pub mod sys;
+}

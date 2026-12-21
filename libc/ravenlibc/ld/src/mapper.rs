@@ -139,9 +139,8 @@ pub enum MapSource {
         /// The file offset.
         offset: u64,
     },
-    /// Copy the file bytes into anonymous zero pages (the copy-load fallback); `len` is the
-    /// file-backed byte count, which may be shorter than the mapping length because the last
-    /// page tail is BSS.
+    /// Map a private file prefix followed by zeroes. Only a partial boundary
+    /// page needs a private copy; full pages retain their file backing.
     CopyOfFile {
         /// The file handle.
         file: u32,
@@ -154,6 +153,18 @@ pub enum MapSource {
 
 /// File, memory and process operations the loader needs.
 pub trait Mapper {
+    /// Exclude writers from the first metadata read until the image has
+    /// acquired its mapping leases. Host memory fixtures are immutable.
+    fn with_text_hold<T, E: From<MapErrKind>>(
+        _file: &LoaderFile,
+        work: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        Self: Sized,
+    {
+        work()
+    }
+
     /// Open a file.
     fn open(&mut self, path: &[u8]) -> Result<LoaderFile, MapErrKind>;
     /// Read at an offset.
@@ -165,7 +176,7 @@ pub trait Mapper {
     fn reserve(&mut self, len: u64) -> Result<u64, MapErrKind>;
     /// Release a reservation.
     fn release(&mut self, base: u64, len: u64) -> Result<(), MapErrKind>;
-    /// Map at a fixed address; fails on overlap.
+    /// Overlay part of the caller's reservation; fails on a live mapping.
     fn map_fixed(
         &mut self,
         addr: u64,
@@ -217,14 +228,13 @@ pub struct Mapped {
     pub bias: u64,
 }
 
-/// The maximum number of mapping retries on `Exists`/`NoMem`.
+/// The maximum number of placement retries on `Exists`.
 pub const MAP_RETRIES: usize = 8;
 
 /// The file scheme's per-request capture cap (`kernel/src/ipc/protocol.rs::MAX_TRANSFER`).
 ///
-/// The copy-load path reads a segment through `PREAD`, and the kernel scheme capture window
-/// refuses a request larger than this with `E2BIG`. An ELF segment can be larger, so the read
-/// loop splits the segment at this boundary.
+/// The kernel scheme capture window refuses a larger read with `E2BIG`.
+/// File-backed ELF segments use MAP and are independent of this limit.
 pub const MAX_TRANSFER: usize = 4 * 1024 * 1024;
 
 /// One file-scheme read request never exceeds the capture cap.
@@ -235,9 +245,8 @@ pub fn request_len(remaining: usize) -> usize {
 
 /// Map one object from `plan`; the file is already open.
 ///
-/// The sequence is reserve, release, then one `map_fixed` per plan step. On a fixed-address
-/// collision the mapped steps are released and the sequence is retried at most [`MAP_RETRIES`]
-/// times.
+/// Hold the reservation across all overlays and keep the gaps inaccessible.
+/// Only collisions justify another placement attempt.
 ///
 /// # Errors
 ///
@@ -250,17 +259,7 @@ pub fn map_object<M: Mapper>(
     let mut last = MapErrKind::NoMem;
     let mut attempt = 0usize;
     while attempt <= MAP_RETRIES {
-        let base = match mapper.reserve(plan.reserve_len) {
-            Ok(base) => base,
-            Err(error) => {
-                last = error;
-                attempt = attempt.saturating_add(1);
-                continue;
-            }
-        };
-        let _ = mapper.release(base, plan.reserve_len);
-        let mut mapped: [(u64, u64); 64] = [(0, 0); 64];
-        let mut mapped_count = 0usize;
+        let base = mapper.reserve(plan.reserve_len)?;
         let mut failed = None;
         for (index, step) in plan.steps.iter().enumerate() {
             // `Tail` describes the zero part of the page the preceding `File` step already
@@ -268,9 +267,20 @@ pub fn map_object<M: Mapper>(
             if step.kind == raven_libc_elf::StepKind::Tail {
                 continue;
             }
-            // `step.vaddr` may carry the segment's low bits; the mapping address is page-based.
-            let relative = (step.vaddr & !0xfff).saturating_sub(plan.base_vaddr & !0xfff);
-            let address = base.saturating_add(relative);
+            let Some(address) = step
+                .vaddr
+                .checked_sub(plan.base_vaddr)
+                .filter(|offset| {
+                    offset
+                        .checked_add(step.len)
+                        .is_some_and(|end| end <= plan.reserve_len)
+                })
+                .and_then(|offset| base.checked_add(offset))
+                .filter(|addr| addr.checked_add(step.len).is_some() && base >= plan.base_vaddr)
+            else {
+                failed = Some(MapErrKind::Inval);
+                break;
+            };
             let src = match step.kind {
                 raven_libc_elf::StepKind::Zero => MapSource::Anonymous,
                 raven_libc_elf::StepKind::File => {
@@ -283,10 +293,17 @@ pub fn map_object<M: Mapper>(
                                 && next.vaddr < step.vaddr.saturating_add(step.len)
                         })
                         .map_or(step.len, |next| next.vaddr.saturating_sub(step.vaddr));
-                    MapSource::CopyOfFile {
-                        file: file.handle,
-                        offset: step.file_off,
-                        len: copy_len,
+                    if copy_len == step.len {
+                        MapSource::File {
+                            file: file.handle,
+                            offset: step.file_off,
+                        }
+                    } else {
+                        MapSource::CopyOfFile {
+                            file: file.handle,
+                            offset: step.file_off,
+                            len: copy_len,
+                        }
                     }
                 }
                 raven_libc_elf::StepKind::Tail => continue,
@@ -312,14 +329,11 @@ pub fn map_object<M: Mapper>(
                 failed = Some(error);
                 break;
             }
-            if let Some(slot) = mapped.get_mut(mapped_count) {
-                *slot = (address, step.len);
-                mapped_count = mapped_count.saturating_add(1);
-            }
         }
         if let Some(error) = failed {
-            for (address, len) in mapped.iter().take(mapped_count) {
-                let _ = mapper.release(*address, *len);
+            mapper.release(base, plan.reserve_len)?;
+            if error != MapErrKind::Exists {
+                return Err(error);
             }
             last = error;
             attempt = attempt.saturating_add(1);

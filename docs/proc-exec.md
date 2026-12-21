@@ -214,7 +214,13 @@ temporary kernel image objects for main and interpreter, and a private page
 rebind of each planned page. Text holds survive the rebind. The first thread
 must use the verified entry and stack argument. Its private stack is detached
 from constructor aliases before the kernel checks and rewrites secure auxv,
-including any supplied bootstrap libc offset.
+including any supplied bootstrap libc offset. The kernel publishes each
+rebound executable frame to the instruction cache before installing the
+replacement translation on AArch64. A fresh sealed child's constructor can
+add non-executable setup mappings before first start, including the private
+stack and a read-only descriptor block. External replacement, shared writes,
+protection changes and unmaps are refused. A sealed fork keeps the separate
+continuation and range checks.
 
 | Production caller | Source and policy |
 |---|---|
@@ -231,6 +237,55 @@ packs cwd, argv, environment and auxv, publishes the command and starts the
 first thread. On failure it waits on the unstarted child to reap its mappings
 and handles, then closes the process handle. Successful children retain the
 normal wait and job-control paths.
+
+## Shared libraries: `MAP` with `ELF_WINDOW`
+
+The loader uses the successful search open for the entire load. For a held
+readable file with no write authority, `MAP(SELF_PROC, file, offset, addr,
+len, map::pack(protection, flags))` accepts two private forms:
+
+| Flags | Range and protection | Purpose |
+|---|---|---|
+| `ELF_WINDOW` (`64`) | Offset and address zero, 4096 bytes, read-only | Acquire an RX text grant before reading ELF metadata. The temporary VMA has a read-only ceiling and is released on return from the load. |
+| `ELF_WINDOW \| FIXED \| REPLACE` | Page-aligned address and length, final nonzero protection, W^X | Replace only an anonymous `PROT_NONE` reservation. Offset bits 12 and above identify the first file page. Low bits zero select full pages; 1–4095 select that many initialized bytes of one page. |
+
+`ld-elf.so.1` reserves the entire object at the kernel's randomized mmap
+hint. The loader keeps gaps inaccessible, maps complete file pages directly
+and uses anonymous overlays for whole BSS pages. A split file/BSS boundary
+gets a zero-filled private page containing just the requested prefix.
+The kernel checks the file size and prepares the prefix before installing
+the final protection. An executable boundary retains its text grant.
+Full pages retain their grant, including the existing namespace mount lease,
+after descriptor close. Clean file frames can be shared across different
+biases. Writable data and GOT pages are private COW. RELA and RELR writes
+must fit in a writable, non-executable load segment. RELRO follows IFUNC
+resolution. TLS templates, dynamic entries and RELRO pages are checked
+against the object's segments. Object unload and failed loads release the
+whole reservation. Only placement collisions allow a bounded retry.
+
+The kernel follows the pinned mount origin and checks `noexec`, lineage,
+provider, regular-file identity, size and generation. It sends a private
+`OP_FILE_MAP` for the aligned window and requested protection, then
+revalidates authority before publication. Shared objects require read
+access; the main executable's mode check is separate.
+
+| Source | Mapping and failure policy |
+|---|---|
+| `fsd-ufs` | Managed private grants; active writers exclude text (`ETXTBSY`). No ordinary bulk text `PREAD`. |
+| `ramfsd` | Managed private grants with writer exclusion on the live inode. |
+| `initfsd` | Managed private views of regular files from the immutable archive. |
+| `vfsd` | Relays file mapping requests. For an open with a bound final OFD the kernel uses that provider and keeps the namespace lease. |
+| Boot `Handle::INITFS` | Verified interpreter and optional `AT_RAVEN_LIBC` bootstrap. The loader maps libc directly, zeroes the suffix by private COW, and stops on a failed supplied offset. With no offset, normal dependency search applies. |
+| Unsupported providers | Missing controller or mapping support, denial, stale authority, malformed reply, I/O and allocation errors fail the mapping. There is no copy retry. |
+
+For trusted startup, `LD_DEBUG=files` emits `ld-map:` with the resolved path,
+source (`file` or `initfs`), base, header reads, step count, full file bytes,
+whole BSS bytes, boundary pages and initialized boundary bytes (`copy_bytes`).
+`bootstrap_cow_bytes` counts the complete initfs pages copied by suffix
+zeroing, including that prefix. Do not add these two counters together.
+These are plan counts; device reads, residency and cross-process sharing
+require separate target measurements. Secure startup ignores both
+`LD_LIBRARY_PATH` and `LD_DEBUG`.
 
 ## Internal file operations and cancellation
 

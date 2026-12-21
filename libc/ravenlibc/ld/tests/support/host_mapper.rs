@@ -26,7 +26,6 @@ const PROT_WRITE: i32 = 2;
 const PROT_EXEC: i32 = 4;
 const MAP_PRIVATE: i32 = 2;
 const MAP_ANONYMOUS: i32 = 0x20;
-const MAP_FIXED_NOREPLACE: i32 = 0x10;
 
 unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
@@ -70,6 +69,7 @@ pub enum Event {
 #[derive(Default)]
 struct State {
     files: Vec<FileData>,
+    reservations: Vec<(u64, u64)>,
     ranges: Vec<(u64, u64, bool)>,
     closes: usize,
     writes_outside: usize,
@@ -213,6 +213,9 @@ impl Mapper for HostMapper {
     }
 
     fn reserve(&mut self, len: u64) -> Result<u64, MapErrKind> {
+        if len == 0 || !len.is_multiple_of(4096) {
+            return Err(MapErrKind::Inval);
+        }
         let len = usize::try_from(len).map_err(|_| MapErrKind::Inval)?;
         // SAFETY: an anonymous PROT_NONE reservation.
         let pointer = unsafe {
@@ -228,15 +231,27 @@ impl Mapper for HostMapper {
         if failed(pointer) {
             return Err(MapErrKind::NoMem);
         }
+        self.state
+            .borrow_mut()
+            .reservations
+            .push((pointer as u64, len as u64));
         Ok(pointer as u64)
     }
 
     fn release(&mut self, base: u64, len: u64) -> Result<(), MapErrKind> {
+        let index = self
+            .state
+            .borrow()
+            .reservations
+            .iter()
+            .position(|range| *range == (base, len))
+            .ok_or(MapErrKind::Inval)?;
         let base = usize::try_from(base).map_err(|_| MapErrKind::Inval)?;
         let len = usize::try_from(len).map_err(|_| MapErrKind::Inval)?;
         // SAFETY: the range came from `reserve`.
         let result = unsafe { munmap(base as *mut c_void, len) };
         if result == 0 {
+            self.state.borrow_mut().reservations.swap_remove(index);
             let base64 = u64::try_from(base).unwrap_or(u64::MAX);
             let end64 = base64.saturating_add(u64::try_from(len).unwrap_or(0));
             self.state.borrow_mut().ranges.retain(|(start, length, _)| {
@@ -259,47 +274,43 @@ impl Mapper for HostMapper {
             self.fail_next = self.fail_next.saturating_sub(1);
             return Err(self.fail_kind);
         }
-        if prot.is_wx() {
+        if prot.is_wx()
+            || len == 0
+            || !(addr | len).is_multiple_of(4096)
+            || matches!(src, MapSource::CopyOfFile { len: count, .. } if count > len)
+        {
             return Err(MapErrKind::Inval);
+        }
+        let end = addr.checked_add(len).ok_or(MapErrKind::Inval)?;
+        {
+            let state = self.state.borrow();
+            if !state
+                .reservations
+                .iter()
+                .any(|&(base, size)| base <= addr && end <= base + size)
+            {
+                return Err(MapErrKind::Inval);
+            }
+            if state
+                .ranges
+                .iter()
+                .any(|&(base, size, _)| addr < base + size && base < end)
+            {
+                return Err(MapErrKind::Exists);
+            }
         }
         let len = usize::try_from(len).map_err(|_| MapErrKind::Inval)?;
         let copy_source = matches!(src, MapSource::File { .. } | MapSource::CopyOfFile { .. });
         let map_prot = if copy_source {
-            flags(prot) | PROT_WRITE
+            PROT_READ | PROT_WRITE
         } else {
             flags(prot)
         };
-        // SAFETY: the caller chose the fixed address and the mapping is private-anonymous.
-        let pointer = unsafe {
-            mmap(
-                addr as *mut c_void,
-                len,
-                map_prot,
-                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
-                -1,
-                0,
-            )
-        };
-        if failed(pointer) {
-            eprintln!(
-                "host mapper: fixed {addr:x} len {len:x} prot {:x} failed: {}",
-                prot.0,
-                std::io::Error::last_os_error()
-            );
-            return Err(MapErrKind::Exists);
-        }
-        if pointer as u64 != addr {
-            eprintln!(
-                "host mapper: requested {addr:x}, got {:x}, len {len:x}, prot {:x}",
-                pointer as u64, prot.0
-            );
-            // The kernel ignored `MAP_FIXED_NOREPLACE` (or chose a different address): do not
-            // write through the requested address, which is not our mapping.
-            // SAFETY: `pointer` is a fresh mapping from `mmap`.
-            unsafe {
-                let _ = munmap(pointer, len);
-            }
-            return Err(MapErrKind::Exists);
+        let pointer = addr as *mut c_void;
+        // SAFETY: only unused pages of this mapper's retained reservation
+        // can reach this point. No fixed mmap can displace an unrelated VMA.
+        if unsafe { mprotect(pointer, len, map_prot) } != 0 {
+            return Err(MapErrKind::NoMem);
         }
         let copy_len = match src {
             MapSource::CopyOfFile { len, .. } => usize::try_from(len).unwrap_or(0),

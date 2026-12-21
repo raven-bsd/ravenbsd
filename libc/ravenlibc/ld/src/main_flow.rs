@@ -65,6 +65,13 @@ pub fn trust_from_aux(
     }
 }
 
+/// A supplied boot offset selects the immutable archive. If it cannot be
+/// mapped, startup must stop before consulting the library search path.
+#[cfg(any(test, target_os = "none"))]
+pub(crate) fn bootstrap_libc(offset: u64, map: impl FnOnce(u64) -> bool) -> bool {
+    offset == 0 || map(offset)
+}
+
 /// Run the host-testable start-up steps.
 pub fn rtld_main<P: Platform, M: raven_libc_elf::MemView, A: raven_libc_elf::RelocApplier>(
     loader: &mut Loader<P, M, A>,
