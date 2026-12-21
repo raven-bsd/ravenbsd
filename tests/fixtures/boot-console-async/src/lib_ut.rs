@@ -312,8 +312,12 @@ fn actual_hdmi_consumer_uses_detected_columns_without_changing_uart_or_raw_bytes
         "HDMI still wraps at UART's 80 columns"
     );
     assert_eq!(hdmi_lines[1].len(), 48);
-    assert_eq!(uart_lines[0].len(), 80);
-    assert_eq!(uart_lines[1].len(), 76);
+    // Console::serial leaves visual wrapping to the attached terminal.
+    assert_eq!(
+        uart_lines[0],
+        format!("001.23  {:18}  {}", "devd", "x".repeat(100))
+    );
+    assert_eq!(uart_lines[1], "raw:unchanged");
     assert_eq!(*hdmi_lines.last().unwrap(), "-".repeat(108));
     assert_eq!(*uart_lines.last().unwrap(), "-".repeat(80));
     let raw = b"raw:\x1b[31munchanged\x1b[0m\n";

@@ -393,3 +393,47 @@ fn an_unavailable_display_keeps_the_real_serial_path_uart_only() {
     std::fmt::Write::write_str(&mut writer, "UART only").unwrap();
     assert_eq!(uart[0], u32::from(b'y'));
 }
+
+#[test]
+fn runtime_uart_irq_wakes_blocked_writer_and_preserves_rx() {
+    use raven_abi::errno::Errno;
+    use serial::tx;
+    let uart = Box::leak(vec![0u32; 0x100].into_boxed_slice());
+    serial::set_uart(uart.as_mut_ptr() as u64, 48_000_000);
+    tx::start();
+    assert!(!tx::active(), "unrouted UART needs the direct path");
+    arch::console::IRQ.store(153, Ordering::Release);
+    serial::enable_rx_interrupt();
+    tx::start();
+    assert!(tx::active());
+    uart[0x18 / 4] = 1 << 5; // TXFF
+    for _ in 0..4 {
+        assert_eq!(tx::submit(&[b'a'; 4096]), Ok(true));
+    }
+    assert_eq!(uart[0x38 / 4], 0x70);
+    serial::disable_rx_interrupt();
+    assert_eq!(uart[0x38 / 4], 0x20);
+    serial::enable_rx_interrupt();
+    tx::diagnostic(b"omitted\n");
+    assert_eq!(tx::submit(b"no room"), Ok(false));
+    sched::KICK.store(true, Ordering::Release);
+    assert_eq!(tx::wait_for_space(7), Err(Errno::EINTR));
+    let writer = std::thread::spawn(|| tx::wait_for_space(4096));
+    until(|| sched::BLOCKS.load(Ordering::Acquire) != 0);
+    uart[0x18 / 4] = 0;
+    uart[0x40 / 4] = 0x70; // all three masked causes
+    for _ in 0..256 {
+        tx::handle_irq();
+        assert_eq!(uart[0x44 / 4], 0x20, "ack only TX");
+    }
+    assert_eq!(writer.join().unwrap(), Ok(()));
+    assert_eq!(tx::wait_for_space(4096), Ok(()));
+    assert_eq!(tx::submit(b"last\n"), Ok(true));
+    tx::finish();
+    assert_eq!(uart[0], u32::from(b'\n'));
+    assert_eq!(uart[0x38 / 4], 0x50);
+    uart[0x40 / 4] = 0x10;
+    tx::handle_irq();
+    assert_eq!(&tx::counters()[..6], &[16389, 16390, 16384, 1, 8, 256]);
+    assert_eq!(tx::submit(b"late"), Err(Errno::EIO));
+}

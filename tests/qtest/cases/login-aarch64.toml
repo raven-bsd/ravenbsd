@@ -9,8 +9,8 @@ name = "login-aarch64"
 arch = "aarch64"
 profile = "release"
 timeout_secs = 240
-boot_cmdline = "console=ttyAMA0 test-exit=1"
-qemu_extra = []
+boot_cmdline = "console=ttyAMA0 test-exit=1 boot_border=ascii"
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
 expect_exit = "success"
 
 [[expect]]

@@ -17,8 +17,9 @@ name = "console-input-shell"
 arch = "x86_64"
 profile = "shell-test"
 timeout_secs = 180
-boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
+# Provide qualified entropy for service startup and retain the svcd transcript.
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]

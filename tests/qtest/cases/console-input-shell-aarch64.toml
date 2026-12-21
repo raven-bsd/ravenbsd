@@ -15,8 +15,9 @@ name = "console-input-shell-aarch64"
 arch = "aarch64"
 profile = "shell-test"
 timeout_secs = 180
-boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
+# The Cortex-A72 lacks RNDR. Use the same entropy device as the UFS guest.
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
 expect_exit = "success"
 
 [[expect]]

@@ -12,9 +12,30 @@ mod output;
 
 mod arch {
     pub const HHDM_BASE: u64 = 0;
+    pub mod console {
+        pub static IRQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        pub fn irq_line() -> u32 {
+            IRQ.load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+    pub use crate::fb;
 }
-mod fb {
+pub mod fb {
     pub use crate::output::write_text;
+}
+mod process {
+    pub struct Process {
+        pub id: u64,
+        pub signal_waiters: crate::sched::wait::WaitQueue,
+    }
+    impl Process {
+        pub fn has_pending_signal(&self) -> bool {
+            false
+        }
+    }
+    pub fn current() -> Option<Process> {
+        None
+    }
 }
 #[path = "../../../../kernel/src/arch/aarch64/serial.rs"]
 mod serial;
@@ -84,7 +105,14 @@ mod sched {
         Ok(1)
     }
     pub fn end_block(_: u64) {}
+    pub use begin_block as begin_block_interruptible;
+    pub static KICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub fn take_kick() -> bool {
+        KICK.swap(false, Ordering::SeqCst)
+    }
+    pub fn add_sleep(_: u64, _: u64, _: isize) {}
     pub fn block_current() -> isize {
+        assert_eq!(crate::sync::held(), 0, "sleep under IRQ lock");
         BLOCKS.fetch_add(1, Ordering::SeqCst);
         let thread = current_thread().unwrap();
         let pending = thread.pending.lock().unwrap();
@@ -140,6 +168,15 @@ mod sched {
             pub fn remove(&self, _: u64, _: u64, id: u64) {
                 self.0.lock().unwrap().retain(|t| t.id != id);
             }
+            pub fn len(&self) -> usize {
+                self.0.lock().unwrap().len()
+            }
+            pub fn wake_one(&self, _: u64, _: u64) {
+                if let Some(thread) = self.0.lock().unwrap().pop() {
+                    *thread.pending.lock().unwrap() = true;
+                    thread.wake.notify_one();
+                }
+            }
         }
     }
 }
@@ -173,7 +210,7 @@ fn clean_region_lines(_: usize, _: u32, bpp: usize, region: present::DirtyRect) 
         // The real Serial implementation must still reach PL011 without re-entering HDMI.
         assert!(sync::held() > 0);
         serial::enter_emergency();
-        let mut serial = serial::Serial;
+        let mut serial = serial::EmergencySerial;
         std::fmt::Write::write_str(&mut serial, "panic recovery").unwrap();
     }
     if DEFERRED.load(Ordering::SeqCst) {
