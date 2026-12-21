@@ -22,10 +22,36 @@ regex = '^exec-vm: demand, private data and bss ok$'
 [[expect]]
 regex = '^exec-vm: mapped-reopen read_bytes=[0-9]+ calls=[0-9]+ rss=[0-9]+ minor=[0-9]+ major=0 '
 [[expect]]
+regex = 'file-reclaim +object=[0-9]+ freed=2 left=0 '
+[[expect]]
+regex = '^exec-vm: pressure before=[0-9]+ held=[0-9]+ low=[0-9]+ after=[0-9]+$'
+[[expect]]
+regex = '^exec-vm: refault read_bytes=[0-9]+ calls=[0-9]+ rss=[0-9]+ minor=[0-9]+ major=2 '
+[[expect]]
+regex = '^exec-vm: overwrite, sparse shrink and regrow ok$'
+[[expect]]
+regex = '^exec-vm: aborted reservation and live COW shrink ok$'
+[[expect]]
+regex = 'file-writeback +provider=[0-9]+ page=1 status=0'
+[[expect]]
+regex = 'file-writeback +provider=[0-9]+ page=2 status=0'
+[[expect]]
+regex = 'file-reclaim +object=[0-9]+ freed=3 left=0 '
+[[expect]]
+regex = '^exec-vm: shared writes survive exit and reclaim$'
+[[expect]]
+regex = '^exec-vm: new bytes after partial EOF are zero$'
+[[expect]]
 regex = '^exec-vm: rollback, split and replacement ok$'
+[[expect]]
+regex = 'file-release +provider=[0-9]+ status=0 leases=0 frames=0 metadata=0 '
+[[expect]]
+regex = '^exec-vm: inactive remount, inode reuse=[1-9][0-9]* and drain ok$'
 [[expect]]
 regex = '^exec-vm: eager=0 dense=0$'
 [[expect]]
 regex = '^init exited \(0\)$'
+[[forbid]]
+regex = 'file-writeback +provider=[0-9]+ page=0 '
 [[forbid]]
 regex = '(?i)panic|EXCEPTION|exec-vm: failed|user fault'

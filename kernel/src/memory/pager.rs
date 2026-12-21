@@ -60,7 +60,17 @@ fn service_traced(
         return false;
     };
     let object_id = object.id();
-    match object.begin_page_in(page) {
+    if object.managed().is_some()
+        && page
+            >= object
+                .content_size()
+                .div_ceil(crate::memory::frame::PAGE_SIZE)
+    {
+        note_fault_kind(FAULT_PAGE_BUS_ADDR);
+        return false;
+    }
+    let (action, generation) = object.begin_page_in(page);
+    match action {
         PageIn::Present => {
             scope.branch(1);
             // The page became present before this caller owned a PageIn: the fault needed no
@@ -122,9 +132,12 @@ fn service_traced(
             // Do not keep a strong object reference on the faulting thread's kernel stack
             // across the provider wait: a client retired in that wait must not leak the object.
             let Some(server) = object.pager_process() else {
+                object.fail_page(page, generation);
+                note_fault_kind(FAULT_PAGE_BUS_OBJ);
                 return false;
             };
             let managed = object.managed();
+            let admitted_seq = managed.as_ref().map(|m| m.seq);
             let size = object.content_size();
             let result = if let Some(managed) = managed {
                 let packet = raven_pager::managed::ManagedPacket::page_in(
@@ -135,12 +148,7 @@ fn service_traced(
                     managed.lease,
                 );
                 crate::ipc::router::managed_call_key(
-                    process,
-                    server,
-                    packet,
-                    Arc::clone(&object),
-                    page,
-                    size,
+                    process, server, packet, object, generation, size,
                 )
             } else {
                 let key = object.pager_handle();
@@ -150,6 +158,13 @@ fn service_traced(
             let Some(object) = object_ref.upgrade() else {
                 return false;
             };
+            // A delayed request can cross a provider-serialized replacement.
+            // The old reply cannot fail the new generation or leave its
+            // joiners asleep. Re-enter through the mapping and EOF checks.
+            if admitted_seq.is_some() && admitted_seq != object.managed().map(|m| m.seq) {
+                object.abandon_page_in(page, generation);
+                return true;
+            }
             match result {
                 Ok(0) if object.page_ready(page) => {
                     map(process, cr2, write, object_id, page, space, mapping, access)
@@ -158,7 +173,7 @@ fn service_traced(
                     scope.finish(5, status);
                     let dying = *process.state.lock() != crate::process::ProcessState::Running;
                     if dying {
-                        object.abandon_page_in(page);
+                        object.abandon_page_in(page, generation);
                         return false;
                     }
                     note_fault_kind(if status == i32::from(raven_abi::errno::Errno::ENXIO.0) {
@@ -166,7 +181,7 @@ fn service_traced(
                     } else {
                         FAULT_PAGE_BUS_OBJ
                     });
-                    object.fail_page(page);
+                    object.fail_page(page, generation);
                     false
                 }
                 Err(error) => {
@@ -175,10 +190,10 @@ fn service_traced(
                     // available for surviving waiters; a terminal transport error is.
                     let dying = *process.state.lock() != crate::process::ProcessState::Running;
                     if dying || matches!(error, Errno::EINTR | Errno::ESRCH) {
-                        object.abandon_page_in(page);
+                        object.abandon_page_in(page, generation);
                     } else {
                         note_fault_kind(FAULT_PAGE_BUS_OBJ);
-                        object.fail_page(page);
+                        object.fail_page(page, generation);
                     }
                     false
                 }
@@ -275,6 +290,7 @@ fn page_out_traced(
     scope: &crate::syscall::dtrace::context::PagerScope,
 ) -> Result<(), Errno> {
     match object.begin_page_out(page) {
+        PageOut::Exhausted => Err(Errno::EOVERFLOW),
         PageOut::Clean => {
             scope.branch(1);
             scope.finish(2, 0);
@@ -309,7 +325,7 @@ fn page_out_traced(
                     server,
                     packet,
                     Arc::clone(object),
-                    page,
+                    generation,
                     object.content_size(),
                 )
             } else {

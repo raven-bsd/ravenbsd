@@ -499,8 +499,19 @@ impl<B: FifoBackend> RamfsHandler<B> {
         while done < buffer.len() {
             let mut next = 0u64;
             let target = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
-            let copied =
-                provider::read_resident(self.ctl, false, backing, seq, pos, target, &mut next)?;
+            let copied = match provider::read_resident(
+                self.ctl, false, backing, seq, pos, target, &mut next,
+            ) {
+                Err(Errno::ENOENT) => {
+                    // The retired backing still pins the inode until RELEASE.
+                    self.lease.remove(&ino);
+                    return self
+                        .fs
+                        .read(ino, pos, target, self.clock())
+                        .map(|n| done + n);
+                }
+                result => result?,
+            };
             done = done.saturating_add(copied);
             if done >= buffer.len() {
                 break;
@@ -537,7 +548,7 @@ impl<B: FifoBackend> RamfsHandler<B> {
         let end = offset
             .checked_add(u64::try_from(buffer.len()).map_err(|_| Errno::EOVERFLOW)?)
             .ok_or(Errno::EOVERFLOW)?;
-        let token = provider::begin(
+        let token = match provider::begin(
             self.ctl,
             provider::TX_WRITE,
             backing,
@@ -545,7 +556,13 @@ impl<B: FifoBackend> RamfsHandler<B> {
             offset,
             end,
             buffer,
-        )?;
+        ) {
+            Err(Errno::ENOENT) => {
+                self.lease.remove(&ino);
+                return self.fs.write(ino, offset, buffer, self.clock());
+            }
+            result => result?,
+        };
         match self.fs.write(ino, offset, buffer, self.clock()) {
             Ok(written) => {
                 let size = self.fs.stat(ino)?.size;
@@ -571,7 +588,14 @@ impl<B: FifoBackend> RamfsHandler<B> {
         let Some((backing, seq)) = self.lease.get(&ino).copied() else {
             return self.fs.truncate(ino, size, now);
         };
-        let token = provider::begin(self.ctl, provider::TX_RESIZE, backing, seq, 0, size, &[])?;
+        let token = match provider::begin(self.ctl, provider::TX_RESIZE, backing, seq, 0, size, &[])
+        {
+            Err(Errno::ENOENT) => {
+                self.lease.remove(&ino);
+                return self.fs.truncate(ino, size, now);
+            }
+            result => result?,
+        };
         match self.fs.truncate(ino, size, now) {
             Ok(()) => {
                 let seq = provider::finish(self.ctl, provider::TX_COMMIT, token, size, 0)?;

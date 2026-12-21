@@ -215,6 +215,11 @@ pub trait FileSystem {
     /// Read file data at `offset`; a short read is end-of-file.
     fn read(&mut self, ino: u32, offset: u64, buffer: &mut [u8]) -> Result<usize, Errno>;
 
+    /// Raw data source for a managed miss, without re-entering the pager.
+    fn read_pager(&mut self, ino: u32, offset: u64, buffer: &mut [u8]) -> Result<usize, Errno> {
+        self.read(ino, offset, buffer)
+    }
+
     /// Read the next packed directory entries from `cookie`; returns bytes and
     /// the next cookie.
     fn readdir(&mut self, ino: u32, cookie: u64, buffer: &mut [u8]) -> Result<(usize, u64), Errno>;
@@ -408,8 +413,8 @@ pub struct FsHandler<F: FileSystem> {
     next_incarnation: u32,
     /// `OPEN_NODE` binding; tests replace it with a fake.
     mint: NodeMint,
-    /// Live managed backings mapped to their pinned inode.
-    backings: BTreeMap<u64, u32>,
+    /// Live managed backings mapped to (pinned inode, exact lease token).
+    backings: BTreeMap<u64, (u32, u64)>,
     /// Current backing id and published sequence for each live inode.
     lease: BTreeMap<u32, (u64, u64)>,
     /// Owner-only provider control from `FILE_BACKING_CTL REGISTER`; `NONE` in host tests.
@@ -501,6 +506,12 @@ impl<F: FileSystem> FsHandler<F> {
     fn release_if_unreferenced(&mut self, ino: u32) {
         if !self.refs.contains_key(&ino) {
             self.retire(ino);
+        } else if let Some(&(backing, _)) = self.lease.get(&ino)
+            && self.fs.is_unlinked(ino).unwrap_or(true)
+        {
+            // Namespace mutation already committed. Keep the pin through
+            // FILE_RELEASE, including when a mapping outlives the last link.
+            let _ = provider::forget(self.ctl, backing);
         }
     }
 
@@ -1175,8 +1186,17 @@ impl<F: FileSystem> FsHandler<F> {
         while done < buffer.len() {
             let mut next = 0u64;
             let target = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
-            let copied =
-                provider::read_resident(self.ctl, false, backing, seq, pos, target, &mut next)?;
+            let copied = match provider::read_resident(
+                self.ctl, false, backing, seq, pos, target, &mut next,
+            ) {
+                Err(Errno::ENOENT) => {
+                    // The index retired this id while its exact release is
+                    // still queued. Keep its incarnation pin in `backings`.
+                    self.lease.remove(&ino);
+                    return self.fs.read(ino, pos, target).map(|n| done + n);
+                }
+                result => result?,
+            };
             done = done.saturating_add(copied);
             if done >= buffer.len() {
                 break;
@@ -1189,7 +1209,7 @@ impl<F: FileSystem> FsHandler<F> {
                 let slice = buffer
                     .get_mut(done..done.saturating_add(want))
                     .ok_or(Errno::EINVAL)?;
-                let read = self.fs.read(ino, pos, slice)?;
+                let read = self.fs.read_pager(ino, pos, slice)?;
                 done = done.saturating_add(read);
                 pos = pos.saturating_add(read as u64);
                 if read < want {
@@ -1197,7 +1217,7 @@ impl<F: FileSystem> FsHandler<F> {
                 }
             } else {
                 let slice = buffer.get_mut(done..).ok_or(Errno::EINVAL)?;
-                let read = self.fs.read(ino, pos, slice)?;
+                let read = self.fs.read_pager(ino, pos, slice)?;
                 done = done.saturating_add(read);
                 break;
             }
@@ -1205,26 +1225,65 @@ impl<F: FileSystem> FsHandler<F> {
         Ok(done)
     }
 
+    /// The serialized provider cannot mint another backing during this
+    /// operation. Only an already retired id allows a raw mutation.
+    fn begin_mutation(
+        &mut self,
+        ino: u32,
+        kind: u32,
+        first: u64,
+        end: u64,
+        data: &[u8],
+    ) -> Result<Option<(u64, u64)>, Errno> {
+        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+            return Ok(None);
+        };
+        match provider::begin(self.ctl, kind, backing, seq, first, end, data) {
+            Err(Errno::ENOENT) => {
+                self.lease.remove(&ino);
+                Ok(None)
+            }
+            result => result.map(|token| Some((backing, token))),
+        }
+    }
+
+    fn committed_size(&mut self, ino: u32, token: u64) -> Result<u64, Errno> {
+        match self.fs.stat(ino) {
+            Ok(stat) => Ok(stat.size),
+            Err(error) => {
+                let _ = provider::finish(self.ctl, provider::TX_POISON, token, 0, 0);
+                Err(error)
+            }
+        }
+    }
+
+    fn failed_mutation(&self, token: u64, error: Errno) -> Result<(), Errno> {
+        // A failed device write, journal commit or undo may have changed
+        // storage. An uncertain result cannot re-admit the old generation.
+        let outcome = if error == Errno::EIO {
+            provider::TX_POISON
+        } else {
+            provider::TX_ABORT
+        };
+        provider::finish(self.ctl, outcome, token, 0, 0).map(|_| ())
+    }
+
     /// Route an ordinary write through the live backing transaction when one exists.
     fn write_with_backing(&mut self, ino: u32, offset: u64, buffer: &[u8]) -> Result<usize, Errno> {
-        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+        if buffer.is_empty() {
             return self.fs.write(ino, offset, buffer);
         };
         let end = offset
             .checked_add(u64::try_from(buffer.len()).map_err(|_| Errno::EOVERFLOW)?)
             .ok_or(Errno::EOVERFLOW)?;
-        let token = provider::begin(
-            self.ctl,
-            provider::TX_WRITE,
-            backing,
-            seq,
-            offset,
-            end,
-            buffer,
-        )?;
+        let Some((backing, token)) =
+            self.begin_mutation(ino, provider::TX_WRITE, offset, end, buffer)?
+        else {
+            return self.fs.write(ino, offset, buffer);
+        };
         match self.fs.write(ino, offset, buffer) {
             Ok(written) => {
-                let size = self.fs.stat(ino)?.size;
+                let size = self.committed_size(ino, token)?;
                 let seq = provider::finish(
                     self.ctl,
                     provider::TX_COMMIT,
@@ -1236,7 +1295,7 @@ impl<F: FileSystem> FsHandler<F> {
                 Ok(written)
             }
             Err(error) => {
-                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                self.failed_mutation(token, error)?;
                 Err(error)
             }
         }
@@ -1244,10 +1303,10 @@ impl<F: FileSystem> FsHandler<F> {
 
     /// Route a truncate through the live backing resize transaction when one exists.
     fn truncate_with_backing(&mut self, ino: u32, size: u64) -> Result<(), Errno> {
-        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+        let Some((backing, token)) = self.begin_mutation(ino, provider::TX_RESIZE, 0, size, &[])?
+        else {
             return self.fs.truncate(ino, size);
         };
-        let token = provider::begin(self.ctl, provider::TX_RESIZE, backing, seq, 0, size, &[])?;
         match self.fs.truncate(ino, size) {
             Ok(()) => {
                 let seq = provider::finish(self.ctl, provider::TX_COMMIT, token, size, 0)?;
@@ -1255,7 +1314,7 @@ impl<F: FileSystem> FsHandler<F> {
                 Ok(())
             }
             Err(error) => {
-                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                self.failed_mutation(token, error)?;
                 Err(error)
             }
         }
@@ -1263,28 +1322,21 @@ impl<F: FileSystem> FsHandler<F> {
 
     /// Route a fallocate through the live backing resize transaction when one exists.
     fn fallocate_with_backing(&mut self, ino: u32, offset: u64, len: u64) -> Result<(), Errno> {
-        let Some((backing, seq)) = self.lease.get(&ino).copied() else {
+        let end = offset.checked_add(len).ok_or(Errno::EOVERFLOW)?;
+        let Some((backing, token)) =
+            self.begin_mutation(ino, provider::TX_RESIZE, offset, end, &[])?
+        else {
             return self.fs.fallocate(ino, offset, len);
         };
-        let end = offset.checked_add(len).ok_or(Errno::EOVERFLOW)?;
-        let token = provider::begin(
-            self.ctl,
-            provider::TX_RESIZE,
-            backing,
-            seq,
-            offset,
-            end,
-            &[],
-        )?;
         match self.fs.fallocate(ino, offset, len) {
             Ok(()) => {
-                let size = self.fs.stat(ino)?.size;
+                let size = self.committed_size(ino, token)?;
                 let seq = provider::finish(self.ctl, provider::TX_COMMIT, token, size, 0)?;
                 self.lease.insert(ino, (backing, seq));
                 Ok(())
             }
             Err(error) => {
-                let _ = provider::finish(self.ctl, provider::TX_ABORT, token, 0, 0);
+                self.failed_mutation(token, error)?;
                 Err(error)
             }
         }
@@ -2030,10 +2082,19 @@ impl<F: FileSystem> FsHandler<F> {
             max_prot,
         )?;
         if !self.backings.contains_key(&lease.backing) {
-            self.reference(ino, false)?;
-            self.backings.insert(lease.backing, ino);
+            if let Err(error) = self.reference(ino, false) {
+                let _ = provider::close_grant(grant);
+                return Err(error.into());
+            }
+            self.backings.insert(lease.backing, (ino, lease.lease));
         }
         self.lease.insert(ino, (lease.backing, lease.seq));
+        if stat.nlink == 0
+            && let Err(error) = provider::forget(self.ctl, lease.backing)
+        {
+            let _ = provider::close_grant(grant);
+            return Err(error.into());
+        }
         let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
         if text {
             rights = rights.union(Rights::EXEC);
@@ -2042,7 +2103,10 @@ impl<F: FileSystem> FsHandler<F> {
             rights = rights.union(Rights::WRITE);
         }
         let mut reply = CallReply::new(0);
-        reply.attach(grant, rights.bits())?;
+        if let Err(error) = reply.attach(grant, rights.bits()) {
+            let _ = provider::close_grant(grant);
+            return Err(error);
+        }
         Ok(reply)
     }
 
@@ -2052,6 +2116,13 @@ impl<F: FileSystem> FsHandler<F> {
             return Err(Errno::EINVAL.into());
         };
         let ino = u32::try_from(key.ino).map_err(|_| Errno::EINVAL)?;
+        if self.backings.get(&packet.backing) != Some(&(ino, packet.token))
+            || self.live.get(&ino).map(|live| live >> 32) != Some(key.incarnation)
+            || (packet.op != FILE_RELEASE
+                && self.lease.get(&ino) != Some(&(packet.backing, packet.seq)))
+        {
+            return Err(Errno::ESTALE.into());
+        }
         match packet.op {
             FILE_PAGE_IN => {
                 let offset = packet.page.saturating_mul(PAGE);
@@ -2062,7 +2133,7 @@ impl<F: FileSystem> FsHandler<F> {
                 let valid =
                     usize::try_from((stat.size - offset).min(PAGE)).map_err(|_| Errno::EIO)?;
                 let mut buffer = alloc::vec![0u8; valid];
-                let read = self.fs.read(ino, offset, &mut buffer)?;
+                let read = self.fs.read_pager(ino, offset, &mut buffer)?;
                 if read != valid {
                     return Err(Errno::EIO.into());
                 }
@@ -2090,7 +2161,7 @@ impl<F: FileSystem> FsHandler<F> {
                 Ok(CallReply::new(0))
             }
             FILE_RELEASE => {
-                if let Some(ino) = self.backings.remove(&packet.backing) {
+                if self.backings.remove(&packet.backing).is_some() {
                     if self
                         .lease
                         .get(&ino)

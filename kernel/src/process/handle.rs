@@ -67,6 +67,39 @@ pub struct PagerRelease {
     pub token: u64,
 }
 
+/// An unpublished pager frame. Only the request owns these bytes until
+/// the successful completion hands the frame to the object. Failure,
+/// cancellation and stale completions all return it to the allocator.
+pub(crate) struct FillFrame(frame::PhysAddr);
+
+impl FillFrame {
+    pub(crate) fn new() -> Result<Self, Errno> {
+        frame::alloc_zeroed_frame().map(Self).ok_or(Errno::ENOMEM)
+    }
+
+    pub(crate) fn prefix(&mut self, len: usize) -> Result<&mut [u8], Errno> {
+        if len == 0 || len > frame::PAGE_SIZE as usize {
+            return Err(Errno::EINVAL);
+        }
+        let address = frame::phys_to_virt(self.0);
+        // SAFETY: alloc_zeroed_frame verified the direct mapping. The
+        // unique borrow ends before publication or release of the frame.
+        Ok(unsafe { core::slice::from_raw_parts_mut(address, len) })
+    }
+
+    fn into_physical(self) -> u64 {
+        let physical = self.0.0;
+        core::mem::forget(self);
+        physical
+    }
+}
+
+impl Drop for FillFrame {
+    fn drop(&mut self) {
+        let _ = frame::free_frame(self.0);
+    }
+}
+
 /// A pager-backed object is lazy: only a page the pager has supplied has a frame, so the store
 /// holds just those pages. This is the resident-frame half of the NetBSD `uvm_pagelookup`
 /// seam (`sys/uvm/uvm_page.c`): a page the pager never populated has no entry.
@@ -125,19 +158,6 @@ impl FrameStore {
         Self::Sparse(Vec::new())
     }
 
-    /// Remove the resident frame of `page` and return it.
-    fn remove(&mut self, page: usize) -> Option<u64> {
-        match self {
-            Self::Resident(frames) => frames.get_mut(page).map(core::mem::take),
-            Self::Sparse(frames) => {
-                let position = frames
-                    .binary_search_by_key(&page, |(index, _)| *index)
-                    .ok()?;
-                Some(frames.remove(position).1)
-            }
-        }
-    }
-
     /// Resident frame of `page`.
     fn get(&self, page: usize) -> Option<u64> {
         match self {
@@ -147,32 +167,6 @@ impl FrameStore {
                     .binary_search_by_key(&page, |(index, _)| *index)
                     .ok()?;
                 frames.get(position).map(|(_, physical)| *physical)
-            }
-        }
-    }
-
-    /// Record `physical` as the resident frame of `page`.
-    ///
-    /// False for an eager store (it never takes a new frame after construction) or when the sparse
-    /// index cannot grow; the caller then frees the frame it allocated.
-    fn insert(&mut self, page: usize, physical: u64) -> bool {
-        let Self::Sparse(frames) = self else {
-            return false;
-        };
-        match frames.binary_search_by_key(&page, |(index, _)| *index) {
-            Ok(position) => match frames.get_mut(position) {
-                Some((_, slot)) => {
-                    *slot = physical;
-                    true
-                }
-                None => false,
-            },
-            Err(position) => {
-                if frames.try_reserve(1).is_err() {
-                    return false;
-                }
-                frames.insert(position, (page, physical));
-                true
             }
         }
     }
@@ -207,7 +201,9 @@ impl FrameStore {
             }
             Self::Sparse(frames) => {
                 for (_, physical) in frames.drain(..) {
-                    let _ = frame::free_frame(frame::PhysAddr(physical));
+                    if !frame::defer_pinned_free(physical) {
+                        let _ = frame::free_frame(frame::PhysAddr(physical));
+                    }
                 }
             }
         }
@@ -245,8 +241,11 @@ pub struct MemObject {
 }
 
 /// Exact provider identity of one managed backing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct ManagedBacking {
+    /// Resolve a live operation against the original registration. An
+    /// inactive object must never keep that registration or its owner alive.
+    pub registration: alloc::sync::Weak<crate::syscall::file_backing::ProviderCtl>,
     /// Provider file identity.
     pub key: FileKey,
     /// Live backing id.
@@ -320,7 +319,57 @@ impl MemObject {
 
     /// The managed backing, when this object is provider-owned.
     pub fn managed(&self) -> Option<ManagedBacking> {
-        *self.managed.lock()
+        self.managed.lock().clone()
+    }
+
+    /// Only the backing index's lease may remain. File mapping drops run
+    /// after TLB acknowledgement. A PageIn/Out or failed write is ineligible.
+    pub fn inactive_clean(&self) -> bool {
+        let state = self.state.lock();
+        self.client_refs.load(Ordering::Acquire) == 1
+            && state
+                .pages
+                .as_ref()
+                .is_some_and(|p| p.records() == state.frames.slots() && p.inactive_clean())
+    }
+
+    /// Only the index may own the object while starting last-use writeback.
+    pub fn next_writeback(&self, cursor: usize) -> Option<usize> {
+        let state = self.state.lock();
+        if self.client_refs.load(Ordering::Acquire) != 1 {
+            return None;
+        }
+        state.pages.as_ref()?.next_writeback(cursor)
+    }
+
+    /// Caller holds the provider index and has revalidated the idle ticket.
+    /// Remove only paired sparse records. Return detached frames to the
+    /// allocator after leaving both locks, respecting outstanding usercopy pins.
+    pub fn reclaim_inactive(&self, out: &mut [frame::PhysAddr]) -> usize {
+        let mut state = self.state.lock();
+        if self.client_refs.load(Ordering::Acquire) != 1 {
+            return 0;
+        }
+        let MemState {
+            frames: FrameStore::Sparse(frames),
+            pages: Some(pages),
+        } = &mut *state
+        else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for slot in out {
+            let Some(&(page, physical)) = frames.last() else {
+                break;
+            };
+            if !pages.reclaim_last(page) {
+                break;
+            }
+            frames.pop();
+            *slot = frame::PhysAddr(physical);
+            count = count.saturating_add(1);
+        }
+        count
     }
 
     /// Publish the logical file size used to bound one staged page body.
@@ -337,7 +386,12 @@ impl MemObject {
     ///
     /// The caller supplies the exact length derived from the published size; a shorter or
     /// longer request never exposes bytes outside the page or the file.
-    pub fn copy_page_out(&self, index: u64, out: &mut [u8]) -> Result<usize, Errno> {
+    pub fn copy_page_out(
+        &self,
+        index: u64,
+        generation: u64,
+        out: &mut [u8],
+    ) -> Result<usize, Errno> {
         let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
         let valid = usize::try_from(
             self.content_size().saturating_sub(
@@ -351,16 +405,21 @@ impl MemObject {
         if out.len() != valid {
             return Err(Errno::EINVAL);
         }
-        let physical = {
-            let state = self.state.lock();
-            state.frames.get(index).ok_or(Errno::ENOENT)?
-        };
+        let state = self.state.lock();
+        if !state
+            .pages
+            .as_ref()
+            .is_some_and(|p| p.page_out_pending(index, generation))
+        {
+            return Err(Errno::ESTALE);
+        }
+        let physical = state.frames.get(index).ok_or(Errno::ENOENT)?;
         let source = frame::phys_to_virt(frame::PhysAddr(physical));
         if source.is_null() {
             return Err(Errno::EFAULT);
         }
         // SAFETY: `physical` is the live frame of `index`; `valid` stays inside the page and
-        // `out`, and the state lock was released before the read.
+        // `out`, and the state lock excludes a simultaneous truncate.
         unsafe {
             core::ptr::copy_nonoverlapping(source, out.as_mut_ptr(), valid);
         }
@@ -382,7 +441,8 @@ impl MemObject {
             let chunk = (frame::PAGE_SIZE as usize)
                 .saturating_sub(inside)
                 .min(data.len().saturating_sub(done));
-            if let Some(physical) = self.frame_at(page) {
+            let state = self.state.lock();
+            if let Some(physical) = state.frames.get(page as usize) {
                 let destination = frame::phys_to_virt(frame::PhysAddr(physical));
                 if destination.is_null() {
                     return Err(Errno::EFAULT);
@@ -422,8 +482,8 @@ impl MemObject {
                 .unwrap_or(usize::MAX)
                 .min((frame::PAGE_SIZE as usize).saturating_sub(inside))
                 .min(out.len().saturating_sub(done));
+            let state = self.state.lock();
             let physical = {
-                let state = self.state.lock();
                 let Some(physical) = state
                     .frames
                     .get(usize::try_from(page).map_err(|_| Errno::EINVAL)?)
@@ -448,7 +508,9 @@ impl MemObject {
                         .as_ref()
                         .map(|pages| pages.state(usize::try_from(page).unwrap_or(usize::MAX))),
                     Some(Some(
-                        raven_pager::PageState::Present | raven_pager::PageState::Dirty
+                        raven_pager::PageState::Present
+                            | raven_pager::PageState::Dirty
+                            | raven_pager::PageState::Writing
                     ))
                 ) {
                     let next = state
@@ -485,6 +547,34 @@ impl MemObject {
         Ok((done, offset.saturating_add(done as u64)))
     }
 
+    /// An mmap store into the unused end of the last page must never
+    /// become file contents. Clear the padding before extending, then
+    /// merge just the bytes actually written by the provider.
+    pub fn clear_eof_padding(&self, eof: u64) -> Result<(), Errno> {
+        let tail = (eof % frame::PAGE_SIZE) as usize;
+        if tail == 0 {
+            return Ok(());
+        }
+        let index = usize::try_from(eof / frame::PAGE_SIZE).map_err(|_| Errno::EINVAL)?;
+        let state = self.state.lock();
+        if let Some(physical) = state.frames.get(index) {
+            let destination = frame::phys_to_virt(frame::PhysAddr(physical));
+            if destination.is_null() {
+                return Err(Errno::EFAULT);
+            }
+            // SAFETY: the state lock pins this frame and the suffix
+            // tail..PAGE_SIZE is entirely inside its direct mapping.
+            unsafe {
+                core::ptr::write_bytes(
+                    destination.add(tail),
+                    0,
+                    (frame::PAGE_SIZE as usize).saturating_sub(tail),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Drop resident state at or above `new_size` after a committed shrink.
     ///
     /// The partial page keeps its prefix up to the new EOF and its tail is zeroed; full pages
@@ -492,42 +582,27 @@ impl MemObject {
     /// is unchanged so a later grow can fault fresh zero-backed pages.
     pub fn truncate_from(&self, new_size: u64) -> Result<(), Errno> {
         self.set_content_size(new_size);
-        let partial = new_size % frame::PAGE_SIZE;
-        let partial_page = new_size / frame::PAGE_SIZE;
+        self.clear_eof_padding(new_size)?;
         let first = new_size.div_ceil(frame::PAGE_SIZE);
-        let mut freed: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
         {
             let mut state = self.state.lock();
-            if partial != 0 {
-                let index = usize::try_from(partial_page).map_err(|_| Errno::EINVAL)?;
-                if let Some(physical) = state.frames.get(index) {
-                    let destination = frame::phys_to_virt(frame::PhysAddr(physical));
-                    if !destination.is_null() {
-                        let tail = usize::try_from(partial).map_err(|_| Errno::EINVAL)?;
-                        // SAFETY: the destination is the live partial page; `tail..PAGE` is
-                        // inside it and is the portion beyond the new EOF.
-                        unsafe {
-                            core::ptr::write_bytes(
-                                destination.add(tail),
-                                0,
-                                (frame::PAGE_SIZE as usize).saturating_sub(tail),
-                            );
-                        }
-                    }
-                }
-            }
             if let Some(pages) = state.pages.as_mut() {
                 pages.truncate_from(usize::try_from(first).map_err(|_| Errno::EINVAL)?);
             }
-            let mut page = usize::try_from(first).map_err(|_| Errno::EINVAL)?;
-            while let Some(physical) = state.frames.remove(page) {
-                freed.push(physical);
-                page = page.saturating_add(1);
+            // Sparse pages may be separated by any number of absent pages.
+            // Do not stop at the first hole or allocate a second frame list.
+            if let FrameStore::Sparse(frames) = &mut state.frames {
+                let at = frames.partition_point(|&(page, _)| (page as u64) < first);
+                for (_, physical) in frames.drain(at..) {
+                    if !frame::defer_pinned_free(physical) {
+                        let _ = frame::free_frame(frame::PhysAddr(physical));
+                    }
+                }
             }
         }
-        for physical in freed {
-            let _ = frame::free_frame(frame::PhysAddr(physical));
-        }
+        // Joined fills and writebacks must recheck the retired operation
+        // even if its later reply now fails the generation check.
+        self.waiters.wake_all();
         Ok(())
     }
 
@@ -737,30 +812,43 @@ impl MemObject {
     }
 
     /// Mark a fault's page: the first fault owns the PageIn, later faults wait.
-    pub fn begin_page_in(&self, index: u64) -> raven_pager::PageIn {
+    pub fn begin_page_in(&self, index: u64) -> (raven_pager::PageIn, u64) {
         let Ok(index) = usize::try_from(index) else {
-            return raven_pager::PageIn::Failed;
+            return (raven_pager::PageIn::Failed, 0);
         };
         let mut state = self.state.lock();
         let resident = state.frames.get(index).is_some();
         match state.pages.as_mut() {
-            Some(pages) => pages.begin_page_in(index),
-            None if resident => raven_pager::PageIn::Present,
-            None => raven_pager::PageIn::Failed,
+            Some(pages) => {
+                let action = pages.begin_page_in(index);
+                let generation = pages.page_in_owner(index).unwrap_or(0);
+                (action, generation)
+            }
+            None if resident => (raven_pager::PageIn::Present, 0),
+            None => (raven_pager::PageIn::Failed, 0),
         }
     }
 
-    /// Supply one page from the pager's user buffer.
-    pub fn supply_page(&self, index: u64, data: &[u8]) -> Result<(), Errno> {
-        if data.is_empty() || data.len() > frame::PAGE_SIZE as usize {
-            return Err(Errno::EINVAL);
-        }
+    /// Publish under the frame-store lock. Managed replies must still own
+    /// the fill. Reserve both sparse records before either becomes visible.
+    pub(crate) fn supply_frame(
+        &self,
+        index: u64,
+        fill: FillFrame,
+        generation: Option<u64>,
+    ) -> Result<(), Errno> {
         let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
         let mut state = self.state.lock();
-        let MemState { frames, pages } = &mut *state;
-        let Some(pager) = pages.as_mut() else {
+        let MemState {
+            frames: FrameStore::Sparse(frames),
+            pages: Some(pager),
+        } = &mut *state
+        else {
             return Err(Errno::EINVAL);
         };
+        if generation.is_some() && pager.page_in_owner(index) != generation {
+            return Err(Errno::ESTALE);
+        }
         let current = pager.state(index);
         if !matches!(
             current,
@@ -768,50 +856,31 @@ impl MemObject {
         ) {
             return Err(Errno::EBUSY);
         }
-        let physical = match frames.get(index) {
-            Some(physical) => physical,
-            None => {
-                let Some(frame) = frame::alloc_zeroed_frame() else {
-                    return Err(Errno::ENOMEM);
-                };
-                if !frames.insert(index, frame.0) {
-                    let _ = frame::free_frame(frame);
-                    return Err(Errno::ENOMEM);
-                }
-                frame.0
-            }
+        let Err(position) = frames.binary_search_by_key(&index, |(page, _)| *page) else {
+            return Err(Errno::EBUSY);
         };
-        let destination = frame::phys_to_virt(frame::PhysAddr(physical));
-        if destination.is_null() {
-            return Err(Errno::ENOMEM);
-        }
-        // SAFETY: `destination` is a whole live frame; zero the page and copy at most one page of
-        // caller data, so no stale bytes remain and no write leaves the frame.
-        unsafe {
-            core::ptr::write_bytes(destination, 0, frame::PAGE_SIZE as usize);
-            core::ptr::copy_nonoverlapping(data.as_ptr(), destination, data.len());
-        }
+        frames.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         match pager.supply(index) {
             Ok(()) => {}
             Err(raven_pager::SupplyError::NoMemory) => return Err(Errno::ENOMEM),
             Err(_) => return Err(Errno::EBUSY),
         }
+        frames.insert(position, (index, fill.into_physical()));
         drop(state);
         let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
         Ok(())
     }
 
     /// Abandon an in-flight PageIn after the initiating client died.
-    pub fn abandon_page_in(&self, index: u64) -> bool {
+    pub fn abandon_page_in(&self, index: u64, generation: u64) -> bool {
         let Ok(index) = usize::try_from(index) else {
             return false;
         };
         let abandoned = {
             let mut state = self.state.lock();
-            state
-                .pages
-                .as_mut()
-                .is_some_and(|pages| pages.abandon_page_in(index))
+            state.pages.as_mut().is_some_and(|pages| {
+                pages.page_in_owner(index) == Some(generation) && pages.abandon_page_in(index)
+            })
         };
         if abandoned {
             let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
@@ -820,14 +889,16 @@ impl MemObject {
     }
 
     /// Fail a page and wake every waiter with the failed state.
-    pub fn fail_page(&self, index: u64) {
+    pub fn fail_page(&self, index: u64, generation: u64) {
         let index = match usize::try_from(index) {
             Ok(index) => index,
             Err(_) => return,
         };
         let failed = {
             let mut state = self.state.lock();
-            state.pages.as_mut().is_some_and(|pages| pages.fail(index))
+            state.pages.as_mut().is_some_and(|pages| {
+                pages.page_in_owner(index) == Some(generation) && pages.fail(index)
+            })
         };
         if failed {
             let _ = self.waiters.wake(self.id, index as u64, usize::MAX);
@@ -1063,6 +1134,12 @@ impl MemObject {
 
     /// Publish a failed writeback, leave the page dirty for a retry and wake its waiters.
     pub fn page_out_fail(&self, index: u64, generation: u64) -> bool {
+        self.page_out_error(index, generation, false)
+    }
+
+    /// A cancelled or superseded owner still owes its waiters a terminal
+    /// result, but the next last-use pass can retry the current contents.
+    pub fn page_out_error(&self, index: u64, generation: u64, retry: bool) -> bool {
         let Ok(index) = usize::try_from(index) else {
             return false;
         };
@@ -1071,7 +1148,7 @@ impl MemObject {
             state
                 .pages
                 .as_mut()
-                .is_some_and(|pages| pages.page_out_fail(index, generation))
+                .is_some_and(|pages| pages.page_out_error(index, generation, retry))
         };
         if changed {
             let _ = self.waiters.wake(self.id, index as u64, usize::MAX);

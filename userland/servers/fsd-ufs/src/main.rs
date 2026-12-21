@@ -127,13 +127,17 @@ mod program {
                 return 1;
             }
         };
-        let ctl = match raven_scheme::provider::register(server.provider_handle(), read_only) {
-            Ok(ctl) => ctl,
-            Err(error) => {
-                raven_rt::console_eprintln!("fsd-ufs: provider register: {}", error.description());
-                return 1;
-            }
-        };
+        let ctl =
+            match raven_scheme::provider::register_inactive(server.provider_handle(), read_only) {
+                Ok(ctl) => ctl,
+                Err(error) => {
+                    raven_rt::console_eprintln!(
+                        "fsd-ufs: provider register: {}",
+                        error.description()
+                    );
+                    return 1;
+                }
+            };
         handler.set_provider_ctl(ctl);
         log_started("fsd-ufs");
         let mut probe = crate::trace::Probe::server();

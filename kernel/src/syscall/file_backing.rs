@@ -15,24 +15,29 @@ use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
 
-use core::sync::atomic::{AtomicU64, Ordering};
-
 use spin::Mutex;
 
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights, prot};
-use raven_pager::backing::{FileKey, LeaseToken, ProviderId};
+use raven_pager::backing::{FileKey, ProviderId};
 use raven_pager::file_backing_ctl::{
     BEGIN_RESIZE, BEGIN_WRITE, BackingCtl, CTL_GRANT, CTL_PAGE_BYTES, CTL_REGISTER, CtlError,
-    CtlRecord, FINISH_COMMIT, GRANT_PRIVATE, GRANT_SHARED, GrantAccess, PAGE_BYTES_LEN,
+    CtlRecord, FINISH_COMMIT, FINISH_POISON, GRANT_PRIVATE, GRANT_SHARED, GrantAccess,
+    PAGE_BYTES_LEN, REGISTER_INACTIVE,
 };
 use raven_usercopy::UserSlice;
 
 use crate::memory::frame;
-use crate::process::handle::{ManagedBacking, MemObject, Object, PagerRelease};
+use crate::process::handle::{FillFrame, ManagedBacking, MemObject, Object, PagerRelease};
 use crate::process::{self, Process};
 use crate::syscall::SyscallFrame;
 use crate::usercopy::{copy_from_user, copy_to_user};
+
+mod inactive;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod selftest;
+use inactive::{FileBacking, Index};
+pub(crate) use inactive::{reclaim, take_writeback};
 
 /// `FILE_BACKING_CTL` native selector.
 pub const FILE_BACKING_CTL: usize = 0x101;
@@ -42,10 +47,30 @@ const MAX_TRANSFER: u64 = 4 * 1024 * 1024;
 
 /// One provider transaction awaiting `FINISH`.
 struct PendingTransaction {
-    backing: u64,
+    backing: FileBacking,
     kind: u32,
     first: u64,
     bytes: alloc::vec::Vec<u8>,
+}
+
+impl PendingTransaction {
+    /// Merge the committed prefix only. Extension may expose a previous
+    /// page's padding, including bytes never sent to the filesystem.
+    fn update_resident(&self, size: u64, count: u64) -> Result<(), Errno> {
+        let object = &self.backing.object;
+        let old = object.content_size();
+        if size > old && matches!(self.kind, BEGIN_RESIZE | BEGIN_WRITE) {
+            object.clear_eof_padding(old)?;
+        }
+        match self.kind {
+            BEGIN_WRITE => {
+                let bytes = self.bytes.get(..count as usize).ok_or(Errno::EINVAL)?;
+                object.write_resident(self.first, bytes)
+            }
+            BEGIN_RESIZE if size < old => crate::memory::uspace::revoke_backing_pages(object, size),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// One provider instance registered by its scheme publisher.
@@ -56,13 +81,11 @@ pub struct ProviderCtl {
     /// Kernel-assigned provider instance (the scheme registration identity).
     id: u64,
     /// Publishing process, also the page owner.
-    owner: Arc<Process>,
+    owner: Weak<Process>,
     /// Bit 0 of the registration flags.
     read_only: bool,
-    /// Pure backing/sequence/lease transaction table.
-    table: Mutex<BackingCtl>,
-    /// Weak live backing objects by backing id; the grants and mappings own the strong refs.
-    backings: Mutex<BTreeMap<u64, Weak<FileBacking>>>,
+    /// One interlock for identity, use acquisition, retirement and eviction.
+    files: Arc<Mutex<Index>>,
     /// Input bytes captured by an open `BEGIN_WRITE`, keyed by token.
     transactions: Mutex<BTreeMap<u64, PendingTransaction>>,
 }
@@ -73,11 +96,6 @@ impl ProviderCtl {
         self.id
     }
 
-    /// The page-owning process.
-    pub fn owner(&self) -> &Arc<Process> {
-        &self.owner
-    }
-
     /// True for a read-only registration.
     pub fn read_only(&self) -> bool {
         self.read_only
@@ -85,90 +103,30 @@ impl ProviderCtl {
 
     /// True when `process` is the registered publisher.
     pub fn is_owner(&self, process: &Arc<Process>) -> bool {
-        Arc::ptr_eq(&self.owner, process)
+        self.owner.ptr_eq(&Arc::downgrade(process))
     }
 
-    fn backing(&self, id: u64) -> Option<Arc<FileBacking>> {
-        self.backings.lock().get(&id).and_then(Weak::upgrade)
+    fn backing(&self, id: u64) -> Result<FileBacking, CtlError> {
+        self.files.lock().acquire(&self.files, id)
     }
 
     fn revoke(&self) {
-        self.table.lock().revoke();
-        self.backings.lock().clear();
+        let retired = self.files.lock().revoke();
+        drop(retired);
         self.transactions.lock().clear();
     }
 }
 
-/// One live file backing: identity, pages and the provider lease.
-pub struct FileBacking {
-    /// Backing identity in the provider table.
-    id: u64,
-    /// Provider that owns the bytes.
-    ctl: Arc<ProviderCtl>,
-    /// Sparse paged object indexed by absolute file page.
-    object: Arc<MemObject>,
-    /// Published logical size.
-    size: AtomicU64,
-    /// Published content sequence.
-    seq: AtomicU64,
-    /// Exact lease token.
-    lease: LeaseToken,
-}
-
-impl FileBacking {
-    /// The backing id.
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    /// The page object.
-    pub fn object(&self) -> &Arc<MemObject> {
-        &self.object
-    }
-
-    /// The published size.
-    pub fn size(&self) -> u64 {
-        self.size.load(Ordering::Acquire)
-    }
-
-    /// The published sequence.
-    pub fn seq(&self) -> u64 {
-        self.seq.load(Ordering::Acquire)
-    }
-
-    /// The lease token.
-    pub fn lease(&self) -> LeaseToken {
-        self.lease
-    }
-
-    /// Publish a committed size/sequence and update the VM content bound.
-    pub fn publish(&self, size: u64, seq: u64) {
-        self.size.store(size, Ordering::Release);
-        self.seq.store(seq, Ordering::Release);
-        self.object.set_content_size(size);
-    }
-}
-
-impl Drop for FileBacking {
+impl Drop for ProviderCtl {
     fn drop(&mut self) {
-        {
-            // Serialize final retirement with lookup/creation. Never allow
-            // a new object for this id while its old lease is being retired.
-            let mut index = self.ctl.backings.lock();
-            let mut table = self.ctl.table.lock();
-            index.remove(&self.id);
-            if table.close(self.id).is_ok() {
-                let _ = table.release(self.id, self.lease);
-            }
-        }
-        self.object.remove_client_ref();
+        self.revoke();
     }
 }
 
 /// One exact range grant on a file backing.
 pub struct FileMapGrant {
     /// The backing and its pages.
-    pub backing: Arc<FileBacking>,
+    pub backing: FileBacking,
     /// Absolute byte offset of the granted window.
     pub offset: u64,
     /// Window length.
@@ -190,9 +148,15 @@ impl FileMapGrant {
     /// not a server-supplied path or mount id, identifies the broker OFD. Retaining it is
     /// the vnode reference held by NetBSD's `uvn_reference` until `uvn_detach`.
     pub fn retain_origin(&self, file: &Arc<crate::ipc::SchemeFile>) {
-        if !self.backing.ctl.is_owner(&file.server) {
+        if !self.backing.object.is_pager(&file.server) {
             self.origin.lock().get_or_insert_with(|| Arc::clone(file));
         }
+    }
+
+    /// Keep a temporary OFD reference across an explicit unmap. Otherwise a
+    /// last grant drop queues a deferred CLOSE that a later grant can overtake.
+    pub(crate) fn origin(&self) -> Option<Arc<crate::ipc::SchemeFile>> {
+        self.origin.lock().clone()
     }
 
     /// True when `[offset, offset + len)` is inside this grant with the same mode.
@@ -211,28 +175,171 @@ impl Drop for FileMapGrant {
     fn drop(&mut self) {
         if self.access != GrantAccess::Read {
             self.backing
-                .ctl
-                .table
+                .files
                 .lock()
+                .table
                 .unhold(self.backing.id, self.access);
         }
         self.backing.object.remove_client_ref();
     }
 }
 
+/// PAGE_BYTES is a transfer, not the provider's final I/O result. Keep
+/// incoming data private until SEND. Reserve an outgoing transfer before
+/// releasing the request lock for usercopy so a second caller cannot race it.
+enum Transfer {
+    Empty,
+    Fill(FillFrame),
+    Copying,
+    Exported,
+}
+
 /// One kernel-issued managed page request bound to its backing object.
-#[derive(Clone)]
 pub struct ManagedPageRequest {
-    /// Backing object that owns the staging frame.
-    pub object: Arc<MemObject>,
-    /// Absolute file page index.
-    pub page: u64,
-    /// Exact lease token the provider must present.
-    pub token: u64,
-    /// Managed operation (`FILE_PAGE_IN` or `FILE_PAGE_OUT`).
-    pub op: u16,
-    /// Published logical size at admission.
-    pub size: u64,
+    // An admitted request outlives the initiating VMA on cancellation.
+    // Keep the index use until the last request reference is retired.
+    backing: FileBacking,
+    page: u64,
+    op: u16,
+    seq: u64,
+    generation: u64,
+    size: u64,
+    transfer: Transfer,
+}
+
+impl ManagedPageRequest {
+    pub(crate) fn page(&self) -> u64 {
+        self.page
+    }
+
+    pub(crate) fn admit(
+        object: &Arc<MemObject>,
+        packet: &raven_pager::managed::ManagedPacket,
+        generation: u64,
+        size: u64,
+    ) -> Result<Self, Errno> {
+        let identity = object.managed().ok_or(Errno::ESTALE)?;
+        let ctl = identity.registration.upgrade().ok_or(Errno::ENODEV)?;
+        if packet.key() != Some(identity.key)
+            || packet.backing != identity.backing
+            || packet.token != identity.lease.get()
+            || packet.seq != identity.seq
+        {
+            return Err(Errno::ESTALE);
+        }
+        let backing = ctl.backing(identity.backing).map_err(ctl_errno)?;
+        if !Arc::ptr_eq(&backing.object, object) {
+            return Err(Errno::ESTALE);
+        }
+        object.add_client_ref();
+        Ok(Self {
+            backing,
+            page: packet.page,
+            op: packet.op,
+            seq: packet.seq,
+            generation,
+            size,
+            transfer: Transfer::Empty,
+        })
+    }
+
+    /// Called by the single IPC completion winner. Even if the client
+    /// thread has already retired, no page may remain busy indefinitely.
+    /// A zero status without an exact PAGE_BYTES transfer is not success.
+    pub(crate) fn complete(&mut self, status: i32, cancelled: bool) -> i32 {
+        let object = &self.backing.object;
+        let status = if cancelled {
+            i32::from(Errno::EIO.0)
+        } else if status == 0 {
+            // Serialize publication with BEGIN, sequence changes and
+            // provider retirement. An old operation cannot end a newer fill.
+            let index = self.backing.files.lock();
+            let transfer = core::mem::replace(&mut self.transfer, Transfer::Empty);
+            let result =
+                self.validate(&index)
+                    .map_err(ctl_errno)
+                    .and_then(|()| match (self.op, transfer) {
+                        (raven_pager::managed::FILE_PAGE_IN, Transfer::Fill(fill)) => {
+                            object.supply_frame(self.page, fill, Some(self.generation))
+                        }
+                        (raven_pager::managed::FILE_PAGE_OUT, Transfer::Exported) => {
+                            if object.page_out_done(self.page, self.generation) {
+                                Ok(())
+                            } else {
+                                Err(Errno::ESTALE)
+                            }
+                        }
+                        _ => Err(Errno::EIO),
+                    });
+            match result {
+                Ok(()) => return 0,
+                Err(error) => i32::from(error.0),
+            }
+        } else {
+            status
+        };
+        let stale = self.backing.seq() != Some(self.seq);
+        if self.op == raven_pager::managed::FILE_PAGE_OUT {
+            object.page_out_error(self.page, self.generation, cancelled || stale);
+        } else if cancelled || stale || status == i32::from(Errno::EINTR.0) {
+            object.abandon_page_in(self.page, self.generation);
+        } else {
+            object.fail_page(self.page, self.generation);
+        }
+        status
+    }
+
+    fn validate(&self, index: &Index) -> Result<(), CtlError> {
+        let identity = self.backing.object.managed().ok_or(CtlError::Stale)?;
+        index.table.validate_page(
+            self.backing.id,
+            identity.key,
+            identity.lease,
+            self.seq,
+            self.size,
+        )
+    }
+
+    fn stage(
+        &mut self,
+        token: u64,
+        buffer: &mut Option<FillFrame>,
+        len: usize,
+    ) -> Result<(), CtlError> {
+        if !matches!(self.transfer, Transfer::Empty) {
+            return Err(CtlError::Stale);
+        }
+        let index = self.backing.files.lock();
+        self.validate(&index)?;
+        if index.table.lookup(self.backing.id)?.lease.get() != token {
+            return Err(CtlError::WrongLease);
+        }
+        self.transfer = match self.op {
+            raven_pager::managed::FILE_PAGE_IN => {
+                Transfer::Fill(buffer.take().ok_or(CtlError::Invalid)?)
+            }
+            raven_pager::managed::FILE_PAGE_OUT => {
+                let bytes = buffer
+                    .as_mut()
+                    .ok_or(CtlError::Invalid)?
+                    .prefix(len)
+                    .map_err(|_| CtlError::Invalid)?;
+                self.backing
+                    .object
+                    .copy_page_out(self.page, self.generation, bytes)
+                    .map_err(|_| CtlError::Stale)?;
+                Transfer::Copying
+            }
+            _ => return Err(CtlError::Invalid),
+        };
+        Ok(())
+    }
+}
+
+impl Drop for ManagedPageRequest {
+    fn drop(&mut self) {
+        self.backing.object.remove_client_ref();
+    }
 }
 
 /// Decoded `FILE_BACKING_CTL` call.
@@ -336,8 +443,13 @@ pub fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
             len,
         } => page_bytes(&caller, Handle(request), token, data_ptr, len),
         CtlRecord::CheckWrite { ctl, backing } => ctl_for(&caller, Handle(ctl))
-            .and_then(|owner| owner.table.lock().check_write(backing))
+            .and_then(|owner| owner.files.lock().table.check_write(backing))
             .map(|()| 0),
+        CtlRecord::Forget { ctl, backing } => ctl_for(&caller, Handle(ctl)).and_then(|owner| {
+            let retired = owner.files.lock().forget(backing)?;
+            drop(retired);
+            Ok(0)
+        }),
         CtlRecord::Revoke { ctl, errno } => revoke(&caller, Handle(ctl), errno),
     };
     result.map_err(ctl_errno)
@@ -356,11 +468,12 @@ fn ctl_errno(error: CtlError) -> Errno {
         CtlError::WrongLease => Errno::EPERM,
         CtlError::Busy => Errno::EBUSY,
         CtlError::TextBusy => Errno::ETXTBSY,
+        CtlError::Released => Errno::ENOENT,
     }
 }
 
 fn register(caller: &Arc<Process>, scheme_server: u32, flags: u32) -> Result<usize, CtlError> {
-    if flags & !1 != 0 {
+    if flags & !(1 | REGISTER_INACTIVE) != 0 {
         return Err(CtlError::BadReserved);
     }
     let server = {
@@ -378,10 +491,12 @@ fn register(caller: &Arc<Process>, scheme_server: u32, flags: u32) -> Result<usi
     };
     let ctl = Arc::new(ProviderCtl {
         id: server.provider_id(),
-        owner,
+        owner: Arc::downgrade(&owner),
         read_only: flags & 1 != 0,
-        table: Mutex::new(table),
-        backings: Mutex::new(BTreeMap::new()),
+        files: Arc::new(Mutex::new(Index::new(
+            table,
+            flags & REGISTER_INACTIVE != 0,
+        ))),
         transactions: Mutex::new(BTreeMap::new()),
     });
     let rights = Rights::READ.union(Rights::WRITE).union(Rights::DUP);
@@ -441,41 +556,21 @@ fn grant(
     } else {
         GrantAccess::Read
     };
-    // Lock order: provider index, then transaction table. Never hold the
-    // index across a user copy, page wait or the last drop of a FileBacking.
-    let mut index = ctl.backings.lock();
-    let (backing_id, seq, lease) = ctl
-        .table
-        .lock()
-        .grant(key, mode, size, offset, len, max_prot)?;
+    let mut index = ctl.files.lock();
+    let (backing_id, seq, lease) = index.table.grant(key, mode, size, offset, len, max_prot)?;
     let mut tuple = [0u8; 24];
     tuple[..8].copy_from_slice(&backing_id.to_le_bytes());
     tuple[8..16].copy_from_slice(&seq.to_le_bytes());
     tuple[16..].copy_from_slice(&lease.get().to_le_bytes());
-    let backing = match index.get(&backing_id) {
-        Some(weak) => {
-            let backing = weak.upgrade().ok_or(CtlError::Draining)?;
-            drop(index);
-            if backing.size() != size || backing.seq() != seq || backing.lease() != lease {
-                return Err(CtlError::Stale);
-            }
-            backing
-                .object
-                .reserve_pages(
-                    size.max(offset.saturating_add(len))
-                        .div_ceil(frame::PAGE_SIZE)
-                        .max(1),
-                )
-                .map_err(|_| CtlError::Busy)?;
-            backing
-        }
-        None => {
-            let pages = size
-                .max(offset.saturating_add(len))
-                .div_ceil(frame::PAGE_SIZE)
-                .max(1);
-            let object = MemObject::new_paged(pages, ctl.owner()).map_err(|_| CtlError::Busy)?;
+    let pages = size
+        .max(offset.saturating_add(len))
+        .div_ceil(frame::PAGE_SIZE)
+        .max(1);
+    if !index.contains(backing_id) {
+        let make = || {
+            let object = MemObject::new_paged(pages, caller).map_err(|_| CtlError::Busy)?;
             object.set_managed(ManagedBacking {
+                registration: Arc::downgrade(&ctl),
                 key,
                 backing: backing_id,
                 seq,
@@ -492,20 +587,26 @@ fn grant(
                     token: lease.get(),
                 })
                 .map_err(|_| CtlError::Busy)?;
-            let backing = Arc::new(FileBacking {
-                id: backing_id,
-                ctl: Arc::clone(&ctl),
-                object,
-                size: AtomicU64::new(size),
-                seq: AtomicU64::new(seq),
-                lease,
-            });
-            backing.object.add_client_ref();
-            index.insert(backing.id(), Arc::downgrade(&backing));
-            drop(index);
-            backing
+            Ok(object)
+        };
+        match make() {
+            Ok(object) => index.insert(backing_id, object),
+            Err(error) => {
+                index.table.close(backing_id)?;
+                index.table.release(backing_id, lease)?;
+                return Err(error);
+            }
         }
-    };
+    }
+    let backing = index.acquire(&ctl.files, backing_id)?;
+    drop(index);
+    if backing.object.content_size() != size || backing.seq() != Some(seq) {
+        return Err(CtlError::Stale);
+    }
+    backing
+        .object
+        .reserve_pages(pages)
+        .map_err(|_| CtlError::Busy)?;
     // A failed copyout must never close a backing shared by earlier grants.
     // Keep an owning reference through every fallible step.
     copy_to_user(
@@ -513,9 +614,9 @@ fn grant(
         &tuple,
     )
     .map_err(|_| CtlError::Invalid)?;
-    ctl.table.lock().hold(backing_id, seq, access)?;
+    ctl.files.lock().table.hold(backing_id, seq, access)?;
     if access == GrantAccess::Text && backing.object.has_writable_pages() {
-        ctl.table.lock().unhold(backing_id, access);
+        ctl.files.lock().table.unhold(backing_id, access);
         return Err(CtlError::TextBusy);
     }
     backing.object.add_client_ref();
@@ -585,11 +686,16 @@ fn begin(
         )
         .map_err(|_| CtlError::Invalid)?;
     }
+    // Pair transaction admission and inserting its owner with revoke.
+    // Drop a rejected use after releasing both locks.
+    let backing = ctl.backing(backing)?;
+    let mut transactions = ctl.transactions.lock();
     let token = ctl
-        .table
+        .files
         .lock()
-        .begin(backing, kind, expected_seq, first, end, in_len)?;
-    ctl.transactions.lock().insert(
+        .table
+        .begin(backing.id, kind, expected_seq, first, end, in_len)?;
+    transactions.insert(
         token,
         PendingTransaction {
             backing,
@@ -611,34 +717,24 @@ fn finish(
     count: u64,
 ) -> Result<usize, CtlError> {
     let ctl = ctl_for(caller, handle)?;
-    let pending = ctl.transactions.lock().remove(&token);
-    let seq = ctl.table.lock().finish(token, outcome, size, count)?;
-    if outcome == FINISH_COMMIT
-        && let Some(pending) = pending
-        && let Some(backing) = ctl.backing(pending.backing)
-    {
-        match pending.kind {
-            BEGIN_WRITE => {
-                let n = usize::try_from(count.min(pending.bytes.len() as u64))
-                    .map_err(|_| CtlError::Invalid)?;
-                let bytes = pending.bytes.get(..n).ok_or(CtlError::Invalid)?;
-                backing
-                    .object
-                    .write_resident(pending.first, bytes)
-                    .map_err(|_| CtlError::Busy)?;
-                backing.publish(size, seq);
-            }
-            BEGIN_RESIZE => {
-                crate::memory::uspace::revoke_backing_pages(&backing.object, size);
-                backing
-                    .object
-                    .truncate_from(size)
-                    .map_err(|_| CtlError::Busy)?;
-                backing.publish(size, seq);
-            }
-            _ => {}
-        }
+    let pending = ctl
+        .transactions
+        .lock()
+        .remove(&token)
+        .ok_or(CtlError::Stale)?;
+    // Keep the transaction admitted while the committed storage change is
+    // made visible in memory. In particular no new text can be acquired
+    // between a disk write and its corresponding resident-page merge.
+    if outcome == FINISH_COMMIT && pending.update_resident(size, count).is_err() {
+        ctl.files.lock().table.finish(token, FINISH_POISON, 0, 0)?;
+        return Err(CtlError::Stale);
     }
+    let mut index = ctl.files.lock();
+    let seq = index.table.finish(token, outcome, size, count)?;
+    if outcome == FINISH_COMMIT {
+        pending.backing.publish(&index, seq)?;
+    }
+    drop(index);
     usize::try_from(seq).map_err(|_| CtlError::Overflow)
 }
 
@@ -659,15 +755,14 @@ fn read_resident(
         return Err(CtlError::Invalid);
     }
     let ctl = ctl_for(caller, handle)?;
-    let backing = ctl.backing(id).ok_or(CtlError::Stale)?;
-    if backing.seq() != seq {
-        return Err(CtlError::Stale);
-    }
+    let backing = ctl.backing(id)?;
+    backing.validate_read(seq)?;
     let mut out = vec![0u8; usize::try_from(len).map_err(|_| CtlError::Invalid)?];
     let (copied, next) = backing
         .object
         .read_resident(offset, &mut out)
         .map_err(|_| CtlError::Busy)?;
+    backing.validate_read(seq)?;
     let copied_bytes = out.get(..copied).ok_or(CtlError::Invalid)?;
     copy_to_user(
         UserSlice::new(dst, copied as u64).map_err(|_| CtlError::Invalid)?,
@@ -718,48 +813,53 @@ fn page_bytes(
     if !Arc::ptr_eq(&request.server, caller) {
         return Err(CtlError::WrongLease);
     }
-    let managed = request
-        .managed
-        .lock()
-        .as_ref()
-        .cloned()
-        .ok_or(CtlError::Stale)?;
-    if managed.token != token {
-        return Err(CtlError::WrongLease);
-    }
-    let page_start = managed.page.saturating_mul(frame::PAGE_SIZE);
-    let valid = managed
-        .size
-        .saturating_sub(page_start)
-        .min(frame::PAGE_SIZE);
-    if len != valid || len > frame::PAGE_SIZE {
-        return Err(CtlError::Invalid);
-    }
-    let mut buffer = vec![0u8; len as usize];
-    match managed.op {
-        raven_pager::managed::FILE_PAGE_IN => {
-            copy_from_user(
-                &mut buffer,
-                UserSlice::new(data_ptr, len).map_err(|_| CtlError::Invalid)?,
-            )
-            .map_err(|_| CtlError::Invalid)?;
-            managed
-                .object
-                .supply_page(managed.page, &buffer)
-                .map_err(|_| CtlError::Busy)?;
+    let op = {
+        let guard = request.managed.lock();
+        let managed = guard.as_ref().ok_or(CtlError::Stale)?;
+        let page_start = managed.page.saturating_mul(frame::PAGE_SIZE);
+        let valid = managed
+            .size
+            .saturating_sub(page_start)
+            .min(frame::PAGE_SIZE);
+        if len != valid || len == 0 {
+            return Err(CtlError::Invalid);
         }
-        raven_pager::managed::FILE_PAGE_OUT => {
-            managed
-                .object
-                .copy_page_out(managed.page, &mut buffer)
-                .map_err(|_| CtlError::Stale)?;
-            copy_to_user(
-                UserSlice::new(data_ptr, len).map_err(|_| CtlError::Invalid)?,
-                &buffer,
-            )
-            .map_err(|_| CtlError::Invalid)?;
+        managed.op
+    };
+    let mut buffer = FillFrame::new().map_err(|_| CtlError::Busy)?;
+    let user = UserSlice::new(data_ptr, len).map_err(|_| CtlError::Invalid)?;
+    if op == raven_pager::managed::FILE_PAGE_IN {
+        copy_from_user(
+            buffer.prefix(len as usize).map_err(|_| CtlError::Invalid)?,
+            user,
+        )
+        .map_err(|_| CtlError::Invalid)?;
+    }
+    let mut buffer = Some(buffer);
+    {
+        let mut guard = request.managed.lock();
+        if request
+            .cancelled
+            .load(core::sync::atomic::Ordering::Acquire)
+            || request.done.load(core::sync::atomic::Ordering::Acquire)
+        {
+            return Err(CtlError::Stale);
         }
-        _ => return Err(CtlError::Invalid),
+        let managed = guard.as_mut().ok_or(CtlError::Stale)?;
+        managed.stage(token, &mut buffer, len as usize)?;
+    }
+    if let Some(mut buffer) = buffer {
+        copy_to_user(
+            user,
+            buffer.prefix(len as usize).map_err(|_| CtlError::Invalid)?,
+        )
+        .map_err(|_| CtlError::Invalid)?;
+        let mut guard = request.managed.lock();
+        let managed = guard.as_mut().ok_or(CtlError::Stale)?;
+        if !matches!(managed.transfer, Transfer::Copying) {
+            return Err(CtlError::Stale);
+        }
+        managed.transfer = Transfer::Exported;
     }
     Ok(0)
 }
@@ -800,7 +900,38 @@ pub fn resolve_grant(
 /// Live backing count (leak evidence).
 #[allow(dead_code)] // the managed-leak qtest row reads this through the provider state.
 pub fn live_backings(ctl: &ProviderCtl) -> usize {
-    ctl.table.lock().len()
+    ctl.files.lock().table.len()
+}
+
+/// Opt-in measurements after the provider has replied to the kernel's
+/// one-way lease release and its request handle has been closed.
+#[cold]
+pub(crate) fn trace_release(owner: &Arc<Process>, status: i32) {
+    let mut ctl = None;
+    let handles = {
+        let table = owner.handles.lock();
+        table.for_each_live(|_, object, _, _| {
+            if let Object::ProviderCtl(provider) = object {
+                ctl = Some(Arc::clone(provider));
+            }
+        });
+        table.len()
+    };
+    if let Some(ctl) = ctl {
+        let (leases, frames, metadata) = ctl.files.lock().footprint();
+        let rss = owner.resident_rss_bytes();
+        let heap = crate::memory::heap::stats().0;
+        crate::kprintln!(
+            "file-release: provider={} status={status} leases={leases} frames={frames} metadata={metadata} handles={handles} rss={rss} heap={heap}",
+            owner.id
+        );
+        crate::kprintln!(
+            "file-memory: heap-mapped={} tables={} request={}",
+            crate::memory::heap::high_water(),
+            crate::memory::paging::page_table_frames(),
+            core::mem::size_of::<crate::ipc::PendingRequest>()
+        );
+    }
 }
 
 #[cfg(test)]

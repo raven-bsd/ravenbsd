@@ -57,7 +57,31 @@ const HIGH_WATERMARK: usize = 48;
 /// Frames pulled from the buddy per refill.
 const REFILL_BATCH: usize = 32;
 /// Frames pushed to the buddy per drain.
-const DRAIN_BATCH: usize = 32;
+pub(crate) const DRAIN_BATCH: usize = 32;
+static RECLAIM: AtomicBool = AtomicBool::new(false);
+
+/// Refills signal pressure, but may be under VM, heap or scheduler locks.
+/// Only perform a scan on a shallow stack with the allocation locks gone.
+#[inline]
+pub(crate) fn reclaim_requested() -> bool {
+    RECLAIM.load(Ordering::Relaxed)
+}
+
+pub(crate) fn request_reclaim() {
+    RECLAIM.store(true, Ordering::Release);
+}
+
+pub(crate) fn reclaim_target() -> Option<(u64, u64)> {
+    if !RECLAIM.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    let snapshot = stats();
+    let available = snapshot.total_bytes.saturating_sub(snapshot.reserved_bytes) / PAGE_SIZE;
+    let (_, target) =
+        raven_pager::residency::watermarks(available, crate::sched::smp::online_cpus());
+    let free = snapshot.free_bytes / PAGE_SIZE;
+    (free < target).then_some((free, target))
+}
 /// Frames in one CPU's local allocation magazine.
 const LOCAL_CAP: usize = 16;
 
@@ -566,6 +590,7 @@ pub fn alloc_frame() -> Option<PhysAddr> {
                     }
                 }
                 local.refills = local.refills.saturating_add(1);
+                state.note_pressure();
                 if let Some(number) = local.pop() {
                     local.hits = local.hits.saturating_add(1);
                     return number.checked_mul(PAGE_SIZE).map(PhysAddr);
@@ -578,11 +603,12 @@ pub fn alloc_frame() -> Option<PhysAddr> {
     let state = state.as_mut()?;
     let frame = if state.percpu {
         let cpu = crate::sched::smp::percpu::this_cpu();
-        state.cache.alloc(&mut state.buddy, cpu).ok()?
+        state.cache.alloc(&mut state.buddy, cpu).ok()
     } else {
-        state.buddy.alloc(0).ok()?
+        state.buddy.alloc(0).ok()
     };
-    frame.checked_mul(PAGE_SIZE).map(PhysAddr)
+    state.note_pressure();
+    frame?.checked_mul(PAGE_SIZE).map(PhysAddr)
 }
 
 /// Local-magazine counters `(hits, misses, refills, cached_frames)` across all CPUs.
@@ -721,6 +747,7 @@ pub fn alloc_zeroed_batch(frames: &mut [PhysAddr]) -> usize {
             offset = offset.saturating_add(1);
         }
         count = offset;
+        state.note_pressure();
         let hold_end = read_cycles();
         drop(guard);
         wait_cycles = wait_end.saturating_sub(wait_start);
@@ -817,11 +844,13 @@ pub fn alloc_contiguous_range(
     drain_local_magazines();
     let mut state = ALLOCATOR.lock();
     let state = state.as_mut()?;
-    state
+    let result = state
         .buddy
         .alloc_contiguous_range(pages, align_pages, min_frame, max_frame)
         .ok()
-        .map(|frame| PhysAddr(frame.saturating_mul(PAGE_SIZE)))
+        .map(|frame| PhysAddr(frame.saturating_mul(PAGE_SIZE)));
+    state.note_pressure();
+    result
 }
 
 /// Result of the bounded frame-cache probe used by the S929 guest test.
@@ -973,6 +1002,17 @@ pub fn free_batch(frames: &[PhysAddr]) -> usize {
 }
 
 impl State {
+    fn note_pressure(&self) {
+        let stats = self.buddy.stats();
+        let (low, _) = raven_pager::residency::watermarks(
+            stats.total.saturating_sub(stats.reserved),
+            crate::sched::smp::online_cpus(),
+        );
+        if stats.free < low {
+            request_reclaim();
+        }
+    }
+
     fn free(&mut self, frame: u64) -> Result<(), FreeError> {
         match self.buddy.state(frame) {
             None => return Err(FreeError::OutOfRange),

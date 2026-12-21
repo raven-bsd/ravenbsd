@@ -48,9 +48,8 @@ pub fn run() {
         kprintln!("selftest: uspace frame balance before={free_before} after={free_after}");
         fail(30);
     }
-    kprintln!(
-        "selftest: uspace ok stale=retry frame=kept ro-vma=EFAULT absent=EFAULT futex=absolute free={free_after}"
-    );
+    kprintln!("selftest: uspace ok stale=retry frame=kept ro-vma=EFAULT");
+    kprintln!("selftest: absent=EFAULT futex=absolute free={free_after}");
 }
 
 fn check() -> Result<(), u8> {
@@ -91,6 +90,7 @@ fn check() -> Result<(), u8> {
     }
     futex_identity(&mut space)?;
     private_pager_window(&mut space)?;
+    crate::syscall::file_backing::selftest::check()?;
     alias_registry()?;
     alias_unmap_registry()?;
     Ok(())
@@ -174,7 +174,9 @@ fn private_pager_window(space: &mut UserAddressSpace) -> Result<(), u8> {
             return Err(44);
         }
     }
-    object.supply_page(1, &[0x5a; 32]).map_err(|_| 45)?;
+    let mut fill = crate::process::handle::FillFrame::new().map_err(|_| 45)?;
+    fill.prefix(32).map_err(|_| 45)?.fill(0x5a);
+    object.supply_frame(1, fill, None).map_err(|_| 45)?;
     let source = object.frame_at(1).ok_or(46)?;
     space
         .handle_fault(FIRST + PAGE_SIZE, raven_pager::FaultAccess::Read)
@@ -250,9 +252,51 @@ fn private_pager_window(space: &mut UserAddressSpace) -> Result<(), u8> {
     {
         return Err(65);
     }
-    kprintln!(
-        "selftest: private-pager-window ok absent=installed cow=private source=kept ro=denied read=source shared=source stale=kept"
+    kprintln!("selftest: private-pager-window ok absent=installed cow=private");
+    kprintln!("selftest: source=kept ro=denied read=source shared=source");
+    kprintln!("selftest: stale=kept");
+    // Two flushes may cover the first revocation. After the first one
+    // succeeds, a new store and another sync must have a distinct id.
+    let (_, _, old) = space.collect_pager_writeback(SHARED, PAGE_SIZE);
+    if old.len() != 1 {
+        return Err(66);
+    }
+    space.confirm_pager_revocations(&old);
+    space
+        .handle_fault(SHARED, raven_pager::FaultAccess::Write)
+        .map_err(|_| 67)?;
+    let (_, _, new) = space.collect_pager_writeback(SHARED, PAGE_SIZE);
+    space.confirm_pager_revocations(&old);
+    let (_, _, pending) = space.collect_pager_writeback(SHARED, PAGE_SIZE);
+    if new.len() != 1 || new == old || pending != new {
+        return Err(68);
+    }
+    space.confirm_pager_revocations(&new);
+    space
+        .handle_fault(SHARED, raven_pager::FaultAccess::Write)
+        .map_err(|_| 91)?;
+    // Drop the completion to exercise exactly the state left behind by a
+    // missed shootdown acknowledgement, then identify it for a later sync.
+    drop(
+        space
+            .protect(SHARED, PAGE_SIZE, prot::READ as u8)
+            .map_err(|_| 92)?,
     );
+    let (_, _, pending) = space.collect_pager_writeback(SHARED, PAGE_SIZE);
+    if pending.len() != 1 || pending == new {
+        return Err(93);
+    }
+    // This root was never active. Teardown must settle the outstanding
+    // alias count before its last mapping can detach and trigger pageout.
+    space.free_user_frames();
+    let raven_pager::PageOut::Send(generation) = object.begin_page_out(1) else {
+        return Err(69);
+    };
+    if !object.page_out_done(1, generation) || object.has_writable_pages() {
+        return Err(70);
+    }
+    kprintln!("selftest: revocation delayed=ignored protect=retry");
+    kprintln!("selftest: revocation teardown=settled");
     Ok(())
 }
 

@@ -452,11 +452,20 @@ impl PendingRequest {
         response: Option<SchemePacket>,
         sender: u32,
     ) {
+        let mut managed;
         {
             let mut exchange = self.completion.lock();
             if self.done.load(Ordering::Acquire) {
                 return;
             }
+            managed = if self.opcode == Opcode::Call && self.file.is_none() {
+                self.managed.lock().take()
+            } else {
+                None
+            };
+            let status = managed.as_mut().map_or(status, |page| {
+                page.complete(status, self.cancelled.load(Ordering::Acquire))
+            });
             self.status.store(status, Ordering::Release);
             self.result_len.store(result_len, Ordering::Release);
             exchange.packet = response;
@@ -496,6 +505,9 @@ impl PendingRequest {
             );
             self.done.store(true, Ordering::Release);
         }
+        // Last use can wake the provider and enqueue delayed writeback.
+        // No IPC completion lock may be held across that handoff.
+        drop(managed);
         // The call is over (reply, cancellation or either side's death): the client's priority no
         // longer donates to the server.
         self.end_donation();

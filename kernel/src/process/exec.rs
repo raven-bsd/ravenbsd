@@ -197,11 +197,15 @@ pub fn replace_image_from_user(
     #[cfg(feature = "boot-modules")]
     crate::module::process_hooks::retire(caller);
     let new_root = new_space.root();
+    let lifecycle = crate::memory::uspace::backing_lifecycle();
+    let aliases = new_space.alias_snapshot();
     let old = {
         let mut slot = caller.address_space.lock();
         if slot.is_none() {
             return Err(Errno::ESRCH);
         }
+        crate::memory::uspace::forget_mem_aliases(caller.id);
+        crate::memory::uspace::publish_mem_aliases(caller.id, aliases);
         slot.replace(new_space)
     };
     let Some(mut old) = old else {
@@ -225,6 +229,7 @@ pub fn replace_image_from_user(
     }
     old.free_user_frames();
     drop(old);
+    drop(lifecycle);
     for handle in to_close {
         let _ = crate::event::close_handle(caller, handle);
     }

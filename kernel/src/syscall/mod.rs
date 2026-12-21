@@ -67,6 +67,7 @@ fn dispatch(frame: &SyscallFrame) -> Result<usize, Errno> {
         #[cfg(feature = "boot-modules")]
         &mut trace_native,
     );
+    file_backing::reclaim();
     #[cfg(feature = "boot-modules")]
     {
         crate::module::record_syscall_result(&result);

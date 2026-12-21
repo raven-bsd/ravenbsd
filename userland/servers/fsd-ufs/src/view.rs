@@ -488,6 +488,10 @@ impl<D: BlockIo> FileSystem for UfsView<D> {
         self.ufs.read(ino, offset, buffer).map_err(errno)
     }
 
+    fn read_pager(&mut self, ino: u32, offset: u64, buffer: &mut [u8]) -> Result<usize, Errno> {
+        self.ufs.read_pager(ino, offset, buffer).map_err(errno)
+    }
+
     fn readdir(&mut self, ino: u32, cookie: u64, buffer: &mut [u8]) -> Result<(usize, u64), Errno> {
         let mut written = 0usize;
         let mut next = cookie;

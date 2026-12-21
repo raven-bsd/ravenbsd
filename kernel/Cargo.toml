@@ -45,7 +45,7 @@ raven-proto-fs = { path = "../crates/raven-proto-fs" }
 raven-vma = { path = "../crates/raven-vma" }
 raven-vmem = { path = "../crates/raven-vmem" }
 sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"], optional = true }
-spin = { version = "0.9", default-features = false, features = ["spin_mutex"] }
+spin = { version = "0.9", default-features = false, features = ["spin_mutex", "rwlock"] }
 
 # `raven-mem` exports the C `memcpy` family for x86-64. On aarch64 the same export makes the
 # debug build recurse (core's `write_unaligned` calls `memcpy`, which is `raven_mem::memcpy`),

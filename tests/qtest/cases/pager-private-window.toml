@@ -12,10 +12,31 @@ qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^selftest: private-pager-window ok absent=installed cow=private source=kept ro=denied read=source shared=source stale=kept$'
+regex = 'selftest +private-pager-window ok absent=installed cow=private$'
 
 [[expect]]
-regex = '^selftest: uspace ok .*futex=absolute'
+regex = 'selftest +source=kept ro=denied read=source shared=source$'
+
+[[expect]]
+regex = 'selftest +stale=kept$'
+
+[[expect]]
+regex = 'selftest +revocation delayed=ignored protect=retry$'
+
+[[expect]]
+regex = 'selftest +revocation teardown=settled$'
+
+[[expect]]
+regex = 'selftest +managed fill joined cancel=absent revoke=discard$'
+
+[[expect]]
+regex = 'selftest +managed fill old-sequence=discard send=publish$'
+
+[[expect]]
+regex = 'selftest +uspace ok stale=retry frame=kept ro-vma=EFAULT$'
+
+[[expect]]
+regex = 'selftest +absent=EFAULT futex=absolute free=[0-9]+$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|selftest: uspace failed|selftest: uspace frame balance'
+regex = '(?i)panic|EXCEPTION|selftest:? +uspace (failed|frame balance)'

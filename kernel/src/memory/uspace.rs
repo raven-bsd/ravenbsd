@@ -146,11 +146,14 @@ pub enum FaultError {
 type MemAliasMap = BTreeMap<u64, Vec<(u64, u64, u64)>>;
 static MEM_ALIASES: Mutex<MemAliasMap> = Mutex::new(BTreeMap::new());
 
-/// Serialize backing revocation with fork publication so a cloned mapping cannot escape the
-/// shrink scan while its process is not yet visible in the pid registry.
-pub(crate) fn backing_lifecycle() -> spin::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock()
+/// A shrink cannot miss a fork being published, a new mapping between PTE
+/// install and alias publication, or an unmap awaiting remote invalidation.
+/// Readers do not serialize unrelated address spaces. Acquire before the
+/// address-space lock and release before any provider I/O.
+static BACKING_LIFECYCLE: spin::RwLock<()> = spin::RwLock::new(());
+
+pub(crate) fn backing_lifecycle() -> spin::RwLockReadGuard<'static, ()> {
+    BACKING_LIFECYCLE.read()
 }
 
 /// Record one managed-file mapping for a process.
@@ -286,20 +289,44 @@ struct PagerRevocation {
 struct PagerRevocations {
     root: u64,
     entries: Vec<PagerRevocation>,
-    /// Monotonic id of the next entry; a flush settles exactly the ids it observed, never one
-    /// that a later store re-armed while the flush was in flight.
-    next_id: u64,
 }
 
 static PAGER_REVOCATIONS: Mutex<Vec<PagerRevocations>> = Mutex::new(Vec::new());
+static NEXT_REVOCATION: AtomicU64 = AtomicU64::new(1);
 
-impl PagerRevocations {
-    fn new(root: u64) -> Self {
-        Self {
-            root,
-            entries: Vec::new(),
-            next_id: 1,
-        }
+fn record_pager_revocations(
+    root: u64,
+    revoked: Vec<(u64, Arc<MemObject>, u64)>,
+    covered: &mut Vec<(u64, u64)>,
+) {
+    if revoked.is_empty() {
+        return;
+    }
+    let mut table = PAGER_REVOCATIONS.lock();
+    let slot = table
+        .iter()
+        .position(|item| item.root == root)
+        .unwrap_or_else(|| {
+            let index = table.len();
+            table.push(PagerRevocations {
+                root,
+                entries: Vec::new(),
+            });
+            index
+        });
+    let Some(pending) = table.get_mut(slot) else {
+        return;
+    };
+    for (address, object, page) in revoked {
+        // A late flush can outlive an empty queue or even the old root.
+        let id = NEXT_REVOCATION.fetch_add(1, Ordering::Relaxed);
+        pending.entries.push(PagerRevocation {
+            id,
+            object,
+            page,
+            address,
+        });
+        covered.push((id, address));
     }
 }
 
@@ -437,16 +464,21 @@ impl DeferredWrites {
         else {
             return Ok(());
         };
-        let page = (mapping.offset + (addr - mapping.start)) / PAGE_SIZE;
+        let page = mapping
+            .offset
+            .checked_add(addr.saturating_sub(mapping.start))
+            .ok_or(Errno::EINVAL)?
+            / PAGE_SIZE;
         if let Some((object, _, end)) = self.0.last_mut()
             && Arc::ptr_eq(object, &mapping.object)
             && *end == page
         {
-            *end += 1;
+            *end = end.saturating_add(1);
             return Ok(());
         }
         self.0.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
-        self.0.push((Arc::clone(&mapping.object), page, page + 1));
+        self.0
+            .push((Arc::clone(&mapping.object), page, page.saturating_add(1)));
         Ok(())
     }
 
@@ -562,7 +594,7 @@ pub struct ProtectDeferred {
     start: u64,
     len: u64,
     root: u64,
-    writes: DeferredWrites,
+    covered: Vec<(u64, u64)>,
 }
 
 impl ProtectDeferred {
@@ -575,7 +607,7 @@ impl ProtectDeferred {
         let completed =
             crate::sched::smp::shootdown::flush_range_for_root(self.root, self.start, self.len);
         if completed {
-            self.writes.confirm();
+            UserAddressSpace::confirm_revocations(self.root, &self.covered);
         }
         crate::memory::protect_complete::protect_result(completed)
     }
@@ -1102,7 +1134,11 @@ impl UserAddressSpace {
         }
         self.objects.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         let pages = pages_in(len)?;
-        let writable = shared && prot & (prot::WRITE as u8) != 0;
+        // A managed file may be entirely resident from an earlier client.
+        // Enter its clean pages read-only until an actual write fault, as
+        // in NetBSD uvm_fault_lower_enter. A writable VMA alone must not
+        // turn a cache hit into a disk write on unmap or exit.
+        let writable = grant.is_none() && shared && prot & (prot::WRITE as u8) != 0;
         let flags = leaf_flags(prot, writable);
         let mut writable_pages: Vec<u64> = Vec::new();
         if writable {
@@ -1259,7 +1295,7 @@ impl UserAddressSpace {
             start,
             len,
             root: self.root().0,
-            writes: DeferredWrites::default(),
+            covered: Vec::new(),
         })
     }
 
@@ -1479,7 +1515,10 @@ impl UserAddressSpace {
                     return Err(Errno::EFAULT);
                 };
                 let private = private_frame(vma, &objects, address, physical.0);
+                // Preserve a write trap installed by mapping or msync.
+                // Fork must not silently bypass the first-store dirty hook.
                 let writable = !private
+                    && pte_flags.is_writable()
                     && vma.prot() & (prot::WRITE as u8) != 0
                     && objects
                         .iter()
@@ -2146,7 +2185,22 @@ impl UserAddressSpace {
         let pages = pages_in(len)?;
         let trace = trace_s931();
         let mut find_probes = 0usize;
-        let mut writes = DeferredWrites::default();
+        let root = self.root().0;
+        let end = start.checked_add(len).ok_or(Errno::EINVAL)?;
+        let mut covered = PAGER_REVOCATIONS
+            .lock()
+            .iter()
+            .find(|pending| pending.root == root)
+            .map(|pending| {
+                pending
+                    .entries
+                    .iter()
+                    .filter(|entry| (start..end).contains(&entry.address))
+                    .map(|entry| (entry.id, entry.address))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut revoked = Vec::new();
         {
             let mut mapper = self.aspace.mapper().map_err(map_errno)?;
             // First pass: validate every page before changing any PTE, without planning a page
@@ -2169,18 +2223,14 @@ impl UserAddressSpace {
                 {
                     return Err(Errno::EACCES);
                 }
-                if let Some((_, flags, _)) = mapper.translate(virt) {
-                    if flags.is_writable() {
-                        writes.record(&self.objects, virt.data())?;
-                    }
-                } else {
-                    let pager_page = self
+                if mapper.translate(virt).is_none()
+                    && vma.backing() != Backing::Anonymous
+                    && !self
                         .objects
                         .iter()
-                        .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged());
-                    if !pager_page && vma.backing() != Backing::Anonymous {
-                        return Err(Errno::ENOMEM);
-                    }
+                        .any(|mapping| mapping.contains(virt.data()) && mapping.object.is_paged())
+                {
+                    return Err(Errno::ENOMEM);
                 }
                 page = page.saturating_add(1);
             }
@@ -2201,7 +2251,7 @@ impl UserAddressSpace {
                 } else {
                     self.vmas.find(virt.data()).ok_or(Errno::ENOMEM)?
                 };
-                let Some((physical, _, _)) = mapper.translate(virt) else {
+                let Some((physical, previous, _)) = mapper.translate(virt) else {
                     page = page.saturating_add(1);
                     continue;
                 };
@@ -2212,10 +2262,28 @@ impl UserAddressSpace {
                 if vma.prot() & prot::EXEC as u8 == 0 {
                     publish_executable(physical, new_prot);
                 }
-                mapper.protect(virt, flags).map_err(map_errno)?;
+                if let Err(error) = mapper.protect(virt, flags) {
+                    record_pager_revocations(root, revoked, &mut covered);
+                    return Err(map_errno(error));
+                }
+                if previous.is_writable() && !writable_now {
+                    let index = self
+                        .objects
+                        .partition_point(|m| m.start.saturating_add(m.len) <= virt.data());
+                    if let Some(mapping) = self.objects.get(index).filter(|mapping| {
+                        mapping.contains(virt.data()) && mapping.shared && mapping.object.is_paged()
+                    }) {
+                        let object_page = mapping
+                            .offset
+                            .saturating_add(virt.data().saturating_sub(mapping.start))
+                            / PAGE_SIZE;
+                        revoked.push((virt.data(), Arc::clone(&mapping.object), object_page));
+                    }
+                }
                 page = page.saturating_add(1);
             }
         }
+        record_pager_revocations(root, revoked, &mut covered);
         let stats = self.vmas.protect(start, len, new_prot).map_err(vma_errno)?;
         if trace {
             crate::kprintln!(
@@ -2230,8 +2298,8 @@ impl UserAddressSpace {
         Ok(ProtectDeferred {
             start,
             len,
-            root: self.root().0,
-            writes,
+            root,
+            covered,
         })
     }
 
@@ -2456,7 +2524,7 @@ impl UserAddressSpace {
     pub fn map_pager_page(
         &mut self,
         cr2: u64,
-        _write: bool,
+        write: bool,
         expected_object: u64,
         expected_page: u64,
         expected_space: u64,
@@ -2473,10 +2541,15 @@ impl UserAddressSpace {
             .offset
             .saturating_add(cr2.saturating_sub(mapping.start))
             / PAGE_SIZE;
+        // A PageIn may have completed before a shrink dropped this leaf.
+        // Do not reinstall it while other address spaces are being revoked.
+        if mapping.grant.is_some()
+            && object_page >= mapping.object.content_size().div_ceil(PAGE_SIZE)
+        {
+            return Err(Errno::ENXIO);
+        }
         let physical = mapping.object.frame_at(object_page).ok_or(Errno::ENOENT)?;
         let vma = self.vmas.find(cr2).ok_or(Errno::EFAULT)?;
-        let writable = mapping.shared && vma.prot() & (prot::WRITE as u8) != 0;
-        let flags = leaf_flags(vma.prot(), writable);
         let virt = VirtAddr::new(cr2 & !(PAGE_SIZE - 1)).ok_or(Errno::EFAULT)?;
         let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         let previous = mapper.translate(virt);
@@ -2519,6 +2592,12 @@ impl UserAddressSpace {
             raven_pager::CompletionAction::PermissionDenied => return Err(Errno::EFAULT),
         }
         let was_writable = previous.is_some_and(|(_, flags, _)| flags.is_writable());
+        // A joined read may finish after a store to this same mapping.
+        // Preserve the newer writable leaf and its existing alias count.
+        let writable = mapping.shared
+            && vma.prot() & (prot::WRITE as u8) != 0
+            && (mapping.grant.is_none() || write || was_writable);
+        let flags = leaf_flags(vma.prot(), writable);
         publish_executable(PhysAddr(physical), vma.prot());
         match previous {
             Some((current, _, _)) if current.0 == physical => {
@@ -2713,36 +2792,11 @@ impl UserAddressSpace {
                 }
             }
         }
-        if !newly_revoked.is_empty() {
-            let mut table = PAGER_REVOCATIONS.lock();
-            let slot = match table
-                .iter()
-                .position(|revocations| revocations.root == root)
-            {
-                Some(index) => Some(index),
-                None => {
-                    table.push(PagerRevocations::new(root));
-                    table.len().checked_sub(1)
-                }
-            };
-            if let Some(revocations) = slot.and_then(|slot| table.get_mut(slot)) {
-                for (address, object, page) in newly_revoked {
-                    let id = revocations.next_id;
-                    revocations.next_id = id.wrapping_add(1);
-                    revocations.entries.push(PagerRevocation {
-                        id,
-                        object,
-                        page,
-                        address,
-                    });
-                    // The alias stays counted until the invalidation is confirmed; the fault
-                    // path re-arms a new write after the pager reads the frame.
-                    covered.push((id, address));
-                    flush_start = flush_start.min(address);
-                    flush_end = flush_end.max(address.saturating_add(PAGE_SIZE));
-                }
-            }
+        for (address, _, _) in &newly_revoked {
+            flush_start = flush_start.min(*address);
+            flush_end = flush_end.max(address.saturating_add(PAGE_SIZE));
         }
+        record_pager_revocations(root, newly_revoked, &mut covered);
         let flush = (flush_end > flush_start).then_some((flush_start, flush_end));
 
         // Object/page order is the bounded batch order the transport walks. It is stable, so a
@@ -2775,7 +2829,13 @@ impl UserAddressSpace {
     /// an alias while the flush was in flight created a new id and stays pending for the next
     /// sync.
     pub fn confirm_pager_revocations(&mut self, covered: &[(u64, u64)]) {
-        let root = self.root().0;
+        Self::confirm_revocations(self.root().0, covered);
+    }
+
+    fn confirm_revocations(root: u64, covered: &[(u64, u64)]) {
+        if covered.is_empty() {
+            return;
+        }
         let trace = trace_s930();
         let mut table = PAGER_REVOCATIONS.lock();
         let Some(index) = table
@@ -2922,6 +2982,22 @@ impl UserAddressSpace {
         if trace && share_releases > 0 {
             crate::kprintln!("s928: teardown share-releases={share_releases} pin-releases=0");
         }
+        // The retiring root can no longer run on a peer. Read-only PTEs
+        // with deferred invalidations did not drop these alias counts in
+        // the frame walk; settle them before releasing the last mappings.
+        let revocations = {
+            let mut table = PAGER_REVOCATIONS.lock();
+            let root = self.root().0;
+            table
+                .iter()
+                .position(|entry| entry.root == root)
+                .map(|index| table.remove(index))
+        };
+        if let Some(revocations) = revocations {
+            for entry in revocations.entries {
+                entry.object.writable_alias_unmapped(entry.page);
+            }
+        }
         self.vmas = Vmas::new(USER_MIN..USER_END);
         self.objects.clear();
         self.mmio.clear();
@@ -2997,17 +3073,22 @@ impl UserAddressSpace {
     ///
     /// Full pages past the new EOF lose their leaf; the VMA and grant stay so a later fault
     /// classifies the current EOF and the provider returns the terminal bus error. The partial
-    /// page keeps its prefix and its private copy-on-write tail is zeroed. Returns the virtual
-    /// range whose remote TLB entries must be retired after the address-space lock is released.
-    pub fn revoke_object_beyond(&mut self, object_id: u64, new_size: u64) -> Option<(u64, u64)> {
+    /// page keeps its prefix and its private copy-on-write tail is zeroed.
+    /// Reuse normal unmap's acknowledgement, COW release and quarantine rules.
+    fn revoke_object_beyond(
+        &mut self,
+        object_id: u64,
+        new_size: u64,
+    ) -> Result<Option<UnmapDeferred>, Errno> {
         let first = new_size.div_ceil(PAGE_SIZE);
         let tail = new_size % PAGE_SIZE;
         let mut range_start = u64::MAX;
         let mut range_end = 0u64;
         let mut private_tails: Vec<(u64, usize)> = Vec::new();
-        let Ok(mut mapper) = self.aspace.mapper() else {
-            return None;
-        };
+        let root = self.root().0;
+        let mut frames = Vec::new();
+        let mut mappings = Vec::new();
+        let mut mapper = self.aspace.mapper().map_err(map_errno)?;
         for mapping in self
             .objects
             .iter()
@@ -3017,6 +3098,7 @@ impl UserAddressSpace {
             let map_first = mapping.offset / PAGE_SIZE;
             let map_last = map_end.div_ceil(PAGE_SIZE);
             let mut page = map_first.max(first);
+            let mut retained = false;
             while page < map_last {
                 let Some(offset) = page
                     .checked_mul(PAGE_SIZE)
@@ -3027,8 +3109,16 @@ impl UserAddressSpace {
                 let Some(address) = mapping.start.checked_add(offset) else {
                     break;
                 };
-                if let Some(virt) = VirtAddr::new(address) {
-                    let _ = mapper.unmap(virt);
+                let virt = VirtAddr::new(address).ok_or(Errno::EINVAL)?;
+                if let Some((physical, _, _)) = mapper.translate(virt) {
+                    if !retained {
+                        mappings.push(mapping.clone());
+                        retained = true;
+                    }
+                    mapper.unmap(virt).map_err(map_errno)?;
+                    if !mapping.shared && mapping.object.frame_at(page) != Some(physical.0) {
+                        frames.push(physical.0);
+                    }
                     range_start = range_start.min(address);
                     range_end = range_end.max(address.saturating_add(PAGE_SIZE));
                 }
@@ -3071,7 +3161,16 @@ impl UserAddressSpace {
                 );
             }
         }
-        (range_start != u64::MAX).then_some((range_start, range_end))
+        Ok((range_start != u64::MAX).then(|| UnmapDeferred {
+            start: range_start,
+            len: range_end.saturating_sub(range_start),
+            root,
+            frames,
+            mappings,
+            // These page records disappear with their frames after all
+            // aliases are retired. They cannot be made writable again.
+            writes: DeferredWrites::default(),
+        }))
     }
 
     /// Clip the object side table to the range. Returns true when the table intersecting the
@@ -3247,10 +3346,6 @@ impl UserAddressSpace {
 impl Drop for UserAddressSpace {
     fn drop(&mut self) {
         self.free_user_frames();
-        let root = self.root().0;
-        PAGER_REVOCATIONS
-            .lock()
-            .retain(|revocations| revocations.root != root);
     }
 }
 
@@ -3285,30 +3380,46 @@ impl Drop for ObjectMapping {
 ///
 /// The provider calls this from `FILE_BACKING_CTL FINISH` after committing a shrink. One
 /// address space is edited at a time; the lock is dropped before the root-scoped shootdown.
-pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) {
-    let _lifecycle = backing_lifecycle();
+pub fn revoke_backing_pages(object: &Arc<MemObject>, new_size: u64) -> Result<(), Errno> {
+    let _lifecycle = BACKING_LIFECYCLE.write();
+    if QUARANTINED_MAPPINGS
+        .lock()
+        .iter()
+        .any(|m| Arc::ptr_eq(&m.object, object))
+    {
+        return Err(Errno::EIO);
+    }
+    // Close fault admission first. The object still owns all physical pages
+    // until the final acknowledgement, even if an address space disappears.
+    object.set_content_size(new_size);
     for process in crate::process::processes() {
         if !has_mem_alias(process.id, object.id()) {
             continue;
         }
-        let (range, root) = {
+        let work = {
             let mut guard = process.address_space.lock();
             let Some(space) = guard.as_mut() else {
                 continue;
             };
-            (
-                space.revoke_object_beyond(object.id(), new_size),
-                space.root().0,
-            )
+            space.revoke_object_beyond(object.id(), new_size)?
         };
-        if let Some((start, end)) = range {
-            let _ = crate::sched::smp::shootdown::flush_range_for_root(
-                root,
-                start,
-                end.saturating_sub(start),
-            );
+        if let Some(work) = work
+            && !work.finish()
+        {
+            return Err(Errno::EIO);
         }
     }
+    // No acknowledgement from the removed leaves can apply to a page
+    // instantiated later at the same offset. This also consumes entries
+    // left by an earlier write-protect whose flush had not completed.
+    let first = new_size.div_ceil(PAGE_SIZE);
+    PAGER_REVOCATIONS.lock().retain_mut(|pending| {
+        pending
+            .entries
+            .retain(|entry| !Arc::ptr_eq(&entry.object, object) || entry.page < first);
+        !pending.entries.is_empty()
+    });
+    object.truncate_from(new_size)
 }
 
 /// True when this address space owns a private frame at `address`.
@@ -3472,17 +3583,21 @@ fn trace_s915_failed(trace: S915Trace) {
 /// Bounded boot diagnostics for comparing concurrent file mappings. The
 /// opaque slot identifies the physical frame only while both views are live;
 /// a recycled frame may occupy the same slot in a later generation.
-fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u8) {
+pub(crate) fn trace_file_leaves() -> bool {
     static ENABLED: AtomicU8 = AtomicU8::new(0);
-    static SAMPLES: AtomicU32 = AtomicU32::new(0);
-    static FRAMES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
     if ENABLED.load(Ordering::Relaxed) == 0 {
         let enabled = crate::memory::paging::cmdline()
             .split_ascii_whitespace()
             .any(|token| token == "trace-file-leaves");
         ENABLED.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
     }
-    if ENABLED.load(Ordering::Relaxed) != 2 || SAMPLES.load(Ordering::Relaxed) > 64 {
+    ENABLED.load(Ordering::Relaxed) == 2
+}
+
+fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u8) {
+    static SAMPLES: AtomicU32 = AtomicU32::new(0);
+    static FRAMES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+    if !trace_file_leaves() || SAMPLES.load(Ordering::Relaxed) > 64 {
         return;
     }
     let n = SAMPLES.fetch_add(1, Ordering::Relaxed);

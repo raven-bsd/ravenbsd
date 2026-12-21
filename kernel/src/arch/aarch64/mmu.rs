@@ -536,7 +536,7 @@ pub unsafe fn publish_code(address: u64, len: u64) {
         let end = address.saturating_add(len);
         if ctr & (1 << 28) == 0 {
             let line = 4u64 << ((ctr >> 16) & 15);
-            let mut va = address & !(line - 1);
+            let mut va = address & !line.saturating_sub(1);
             while va < end {
                 asm!("dc cvau, {}", in(reg) va, options(nostack, preserves_flags));
                 va = va.saturating_add(line);
@@ -546,7 +546,7 @@ pub unsafe fn publish_code(address: u64, len: u64) {
         if ctr & (1 << 29) == 0 {
             if (ctr >> 14) & 3 == 3 {
                 let line = 4u64 << (ctr & 15);
-                let mut va = address & !(line - 1);
+                let mut va = address & !line.saturating_sub(1);
                 while va < end {
                     asm!("ic ivau, {}", in(reg) va, options(nostack, preserves_flags));
                     va = va.saturating_add(line);

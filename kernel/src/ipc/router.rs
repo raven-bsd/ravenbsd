@@ -154,12 +154,17 @@ struct ServerCloseNotices {
 /// keeps the owning `Arc<Process>` so a notice outlives the client but never the server.
 static CLOSE_NOTICES: Mutex<BTreeMap<u64, ServerCloseNotices>> = Mutex::new(BTreeMap::new());
 
-/// Deferred managed `FileRelease` packets owned by one provider, in creation order.
+enum PagerWork {
+    Release(ManagedPacket),
+    Writeback(Weak<MemObject>),
+}
+
+/// Deferred managed work owned by one provider, in creation order.
 ///
 /// A pager object drops its last client handle or mapping in unmap/close/process-teardown
 /// context, including a retiring thread. The release is queued here and delivered to the
 /// provider by its next `RECV`, so the drop never builds a request or waits for the provider.
-static PAGER_RELEASES: Mutex<BTreeMap<u64, VecDeque<ManagedPacket>>> = Mutex::new(BTreeMap::new());
+static PAGER_WORK: Mutex<BTreeMap<u64, VecDeque<PagerWork>>> = Mutex::new(BTreeMap::new());
 
 /// Close requests one `RECV` may add to its own server queue.
 ///
@@ -548,9 +553,17 @@ pub fn close(caller: &Arc<Process>, handle: Handle) -> Result<(), Errno> {
         }
     };
     crate::event::close_handle(caller, handle)?;
-    if let Some(file) = file
-        && Arc::strong_count(&file) == 1
-    {
+    if let Some(file) = file {
+        close_file(file);
+    }
+    Ok(())
+}
+
+/// Explicit close and final unmap run outside handle and VM locks. Publish
+/// the last OFD close before the caller can submit a subsequent request.
+/// A deep drop (exit, failed delivery) still uses SchemeFile's deferred path.
+pub(crate) fn close_file(file: Arc<SchemeFile>) {
+    if let Some(file) = Arc::into_inner(file) {
         // No other handle, transfer or in-flight request references this open-file description.
         // Build the CLOSE requests here, in the shallow close-syscall context, so they are
         // queued before the caller's next request.
@@ -564,7 +577,6 @@ pub fn close(caller: &Arc<Process>, handle: Handle) -> Result<(), Errno> {
             );
         }
     }
-    Ok(())
 }
 
 /// Duplicate a scheme-file handle.
@@ -993,9 +1005,13 @@ pub fn managed_call_key(
     server: Arc<Process>,
     packet: raven_pager::managed::ManagedPacket,
     object: Arc<MemObject>,
-    page: u64,
+    generation: u64,
     size: u64,
 ) -> Result<i32, Errno> {
+    let managed = crate::syscall::file_backing::ManagedPageRequest::admit(
+        &object, &packet, generation, size,
+    )?;
+    drop(object);
     let mut bytes = [0u8; raven_pager::managed::MANAGED_SIZE];
     let length = packet.encode(&mut bytes).map_err(|_| Errno::EINVAL)?;
     let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), 0);
@@ -1012,16 +1028,18 @@ pub fn managed_call_key(
         scheme,
         RequestBuffers::default(),
     );
-    *request.managed.lock() = Some(crate::syscall::file_backing::ManagedPageRequest {
-        object,
-        page,
-        token: packet.token,
-        op: packet.op,
-        size,
-    });
-    submit(&request)?;
-    let (status, _) = wait(client, &request)?;
-    Ok(status)
+    *request.managed.lock() = Some(managed);
+    if let Err(error) = submit(&request) {
+        request.fail(error);
+        return Err(error);
+    }
+    match wait(client, &request) {
+        Ok((status, _)) => Ok(status),
+        Err(error) => {
+            request.cancel();
+            Err(error)
+        }
+    }
 }
 
 /// Receive the next request packet; returns a server-side request handle.
@@ -1037,7 +1055,7 @@ pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result
         // or unmap path; submit them here, where the stack is shallow, before looking for the
         // next request.
         drain_close_notices(caller);
-        drain_pager_releases(caller);
+        drain_pager_work(caller);
         let request = {
             let mut queue = caller.scheme_queue.lock();
             queue.pop_front()
@@ -1065,7 +1083,12 @@ pub fn recv(caller: &Arc<Process>, packet_address: u64, capacity: u64) -> Result
                 }
                 return deliver(caller, request, packet_address);
             }
-            let queued = caller.scheme_waiters.enqueue_if(caller.id, 0, || Ok(true));
+            // Deferred producers wake this same queue but do not append
+            // to scheme_queue. Close the gap between draining and sleeping.
+            let queued = caller.scheme_waiters.enqueue_if(caller.id, 0, || {
+                Ok(!PAGER_WORK.lock().contains_key(&caller.id)
+                    && !CLOSE_NOTICES.lock().contains_key(&caller.id))
+            });
             drop(queue);
             queued
         };
@@ -1179,6 +1202,19 @@ pub fn send(
             .store(packet.server_cookie, Ordering::Release);
     }
     let status = packet.status;
+    let trace_pager = request.opcode == Opcode::Call
+        && request.file.is_none()
+        && Arc::ptr_eq(&request.client, caller)
+        && crate::memory::uspace::trace_file_leaves();
+    let writeback = if trace_pager {
+        request
+            .managed
+            .lock()
+            .as_ref()
+            .map(|request| request.page())
+    } else {
+        None
+    };
     // The reply is part of the same trace as its request: carry the request's trace id back so
     // the id survives the full call/reply cycle.
     packet.trace_id = request.info.trace_id;
@@ -1189,6 +1225,15 @@ pub fn send(
         sched::current_thread().map_or(0, |thread| thread.tid),
     );
     retire(caller, &request, request_handle);
+    if let Some(page) = writeback {
+        crate::kprintln!(
+            "file-writeback: provider={} page={page} status={}",
+            caller.id,
+            request.status.load(Ordering::Acquire)
+        );
+    } else if trace_pager {
+        crate::syscall::file_backing::trace_release(caller, status);
+    }
     // SEND finished: clear the inherited trace id so the server's later requests are untraced
     // unless they adopt their own caller.
     if let Some(thread) = sched::current_thread() {
@@ -1698,24 +1743,35 @@ pub(crate) fn defer_close(server: &Arc<Process>, id: u64, cookie: u64, count: u3
 /// unmap, close or process teardown, so the packet is queued and the provider submits it from
 /// `recv` on a shallow stack.
 pub(crate) fn defer_pager_release(server: &Arc<Process>, packet: ManagedPacket) {
-    if !registry::owner_running(server) {
-        return;
-    }
+    defer_pager_work(server, PagerWork::Release(packet));
+}
+
+/// Schedule one object, never a request per page from the exit stack.
+pub(crate) fn defer_pager_writeback(server: &Arc<Process>, object: &Arc<MemObject>) {
+    defer_pager_work(server, PagerWork::Writeback(Arc::downgrade(object)));
+}
+
+fn defer_pager_work(server: &Arc<Process>, work: PagerWork) {
     {
-        let mut queues = PAGER_RELEASES.lock();
-        queues.entry(server.id).or_default().push_back(packet);
+        // Pair with the teardown drain, including for a concurrent last
+        // detach that already holds the server's weak reference.
+        let mut queues = PAGER_WORK.lock();
+        if server.torn_down.load(Ordering::Acquire) {
+            return;
+        }
+        queues.entry(server.id).or_default().push_back(work);
     }
     server.scheme_waiters.wake_all();
     crate::event::notify_source(Arc::as_ptr(server) as usize as u64);
 }
 
-/// Submit queued managed releases for the receiving provider, bounded by its queue room.
-fn drain_pager_releases(server: &Arc<Process>) {
+/// Submit deferred work on the shallow receiving stack. Bound attempts
+/// even if every object on the queue has become active again.
+fn drain_pager_work(server: &Arc<Process>) {
     let room = MAX_CLOSE_QUEUE.saturating_sub(server.scheme_queue.lock().len());
-    let mut submitted = 0usize;
-    while submitted < room {
-        let packet = {
-            let mut queues = PAGER_RELEASES.lock();
+    for _ in 0..room {
+        let work = {
+            let mut queues = PAGER_WORK.lock();
             let Some(queue) = queues.get_mut(&server.id) else {
                 break;
             };
@@ -1725,11 +1781,24 @@ fn drain_pager_releases(server: &Arc<Process>) {
             }
             packet
         };
-        let Some(packet) = packet else {
-            break;
+        let (packet, managed) = match work {
+            Some(PagerWork::Release(packet)) => (packet, None),
+            Some(PagerWork::Writeback(object)) => {
+                let Some((packet, page)) = object
+                    .upgrade()
+                    .and_then(|object| crate::syscall::file_backing::take_writeback(&object))
+                else {
+                    continue;
+                };
+                (packet, Some(page))
+            }
+            None => break,
         };
         let mut bytes = [0u8; MANAGED_SIZE];
         if packet.encode(&mut bytes).is_err() {
+            if let Some(mut page) = managed {
+                page.complete(i32::from(Errno::EPROTO.0), false);
+            }
             continue;
         }
         let mut scheme = SchemePacket::request(Opcode::Call, next_request_id(), 0);
@@ -1743,13 +1812,13 @@ fn drain_pager_releases(server: &Arc<Process>) {
             scheme,
             RequestBuffers::default(),
         );
-        if submit_close(&request).is_err() {
-            // A transient refusal must not lose the release; put it back at the front.
-            let mut queues = PAGER_RELEASES.lock();
-            queues.entry(server.id).or_default().push_front(packet);
+        *request.managed.lock() = managed;
+        if let Err(error) = submit_close(&request) {
+            // The unbounded notification path only refuses an exited
+            // server. Never recreate the queue behind its teardown drain.
+            request.fail(error);
             break;
         }
-        submitted = submitted.saturating_add(1);
     }
 }
 
@@ -1841,7 +1910,7 @@ pub(crate) fn on_process_exit(process: &Arc<Process>) {
     }
     queues.remove(&process.id);
     drop(queues);
-    PAGER_RELEASES.lock().remove(&process.id);
+    PAGER_WORK.lock().remove(&process.id);
     if trace && dropped > 0 {
         let (queued, dead_clients, dead_servers) = close_notice_stats();
         crate::kprintln!(

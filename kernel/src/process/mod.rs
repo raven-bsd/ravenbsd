@@ -4552,7 +4552,11 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
     }
     // The RSS high-water mark is snapshotted in `terminate_once` before IPC teardown; do not
     // walk the address space again after that teardown has altered the mappings.
+    // Exiting siblings and a detached root can still reference file
+    // frames. Serialize removal with shrink through the final frame walk.
+    let lifecycle = crate::memory::uspace::backing_lifecycle();
     let address_space = process.address_space.lock().take();
+    crate::memory::uspace::forget_mem_aliases(process.id);
     if let Some(mut address_space) = address_space {
         if own_context {
             address_space.release();
@@ -4563,6 +4567,7 @@ fn teardown(process: &Arc<Process>, code: i32, own_context: bool) {
             drop(address_space);
         }
     }
+    drop(lifecycle);
     // A dead process can no longer call syscalls: drop its handle table so DMA buffers and
     // every other object release their resources even while a last reference to the process
     // survives elsewhere (for example on the abandoned stack of its dead thread). Object drops
@@ -5176,7 +5181,6 @@ fn terminate_once(process: &Arc<Process>, code: i32, own_context: bool) -> bool 
     process.exit_code.store(code, Ordering::Release);
     process.exiting.store(true, Ordering::Release);
     crate::syscall::dtrace::context::exiting(process, code);
-    crate::memory::uspace::forget_mem_aliases(process.id);
     process.stop_signal.store(0, Ordering::Release);
     process.continued.store(false, Ordering::Release);
     // A user thread of this process may still be running on another CPU. Ask every other CPU to
@@ -5436,6 +5440,11 @@ fn resolve_page_fault(cr2: u64, access: raven_pager::FaultAccess, interruptible:
         outcome
     };
     crate::sched::smp::percpu::note_page_fault_phase(5);
+    // Anonymous first-touch can consume memory indefinitely without a
+    // syscall. A kernel usercopy fault can still hold unrelated locks.
+    if interruptible {
+        crate::syscall::file_backing::reclaim();
+    }
     match outcome {
         // `minor` is set by the address space only when the fault installed or made accessible a
         // page without object I/O (zero fill, present object page, or a COW/private copy):

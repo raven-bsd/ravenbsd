@@ -222,10 +222,10 @@ pub fn pager_supply(frame: &SyscallFrame) -> Result<usize, Errno> {
     if end > object.len() {
         return Err(Errno::EINVAL);
     }
-    let mut buffer = alloc::vec![0u8; data_len];
+    let mut fill = crate::process::handle::FillFrame::new()?;
     let source = UserSlice::new(frame.rdx, data_len as u64)?;
-    copy_from_user(&mut buffer, source)?;
-    object.supply_page(offset / PAGE_SIZE, &buffer)?;
+    copy_from_user(fill.prefix(data_len)?, source)?;
+    object.supply_frame(offset / PAGE_SIZE, fill, None)?;
     if trace_s927() {
         crate::kprintln!(
             "s927: supply page={} pager-records={} pager-bytes={}",
@@ -335,6 +335,8 @@ pub fn map(frame: &SyscallFrame) -> Result<usize, Errno> {
         .get(status::RLIMIT_AS)
         .map_or(status::RLIM_INFINITY, |limit| limit.cur);
 
+    let _lifecycle = (file_replace || matches!(&object, MappedObject::Grant(_)))
+        .then(crate::memory::uspace::backing_lifecycle);
     let mut guard = target.address_space.lock();
     let probe = AddressSpaceLockProbe::held();
     let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
@@ -535,6 +537,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     let addr = frame.rsi;
     let len = frame.rdx;
     validate_range(addr, len)?;
+    let lifecycle = crate::memory::uspace::backing_lifecycle();
     let (dirty, flush, covered, shared_range, deferred, root, end) = {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
@@ -597,6 +600,7 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
             }
         }
     }
+    drop(lifecycle);
     crate::syscall::futex::remove_private_range(target.id, addr, addr.saturating_add(len));
     if let Some((object, start, end)) = shared_range {
         crate::syscall::futex::remove_shared_range(target.id, object, start, end);
@@ -604,7 +608,13 @@ pub fn unmap(frame: &SyscallFrame) -> Result<usize, Errno> {
     // Keep the backing and writer grant live until every PageOut is terminal.
     // A client count on the page object alone cannot exclude a new text grant.
     let writeback = writeback_batches(&caller, &dirty, "unmap");
-    drop(mappings);
+    for mapping in mappings {
+        let origin = mapping.grant.as_ref().and_then(|grant| grant.origin());
+        drop(mapping);
+        if let Some(file) = origin {
+            crate::ipc::router::close_file(file);
+        }
+    }
     writeback?;
     // The mapping is gone, but an unconfirmed revocation must not be reported as success.
     crate::memory::protect_complete::unmap_result(completed)?;
@@ -632,6 +642,7 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     validate_range(addr, len)?;
+    let lifecycle = crate::memory::uspace::backing_lifecycle();
     let (dirty, flush, covered, root) = {
         let mut guard = target.address_space.lock();
         let address_space = guard.as_mut().ok_or(Errno::ESRCH)?;
@@ -658,6 +669,7 @@ pub fn msync(frame: &SyscallFrame) -> Result<usize, Errno> {
             address_space.confirm_pager_revocations(&covered);
         }
     }
+    drop(lifecycle);
     let label = if flags & MS_SYNC != 0 {
         "msync-sync"
     } else {
@@ -682,6 +694,7 @@ pub fn unmap_current(addr: u64, len: u64) {
     let Some(end) = addr.checked_add(len) else {
         return;
     };
+    let _lifecycle = crate::memory::uspace::backing_lifecycle();
     let deferred = {
         let mut guard = caller.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
@@ -710,6 +723,7 @@ pub fn protect(frame: &SyscallFrame) -> Result<usize, Errno> {
     {
         return Err(Errno::EINVAL);
     }
+    let _lifecycle = crate::memory::uspace::backing_lifecycle();
     let deferred = {
         let mut guard = target.address_space.lock();
         let _probe = AddressSpaceLockProbe::held();
@@ -965,13 +979,22 @@ fn trace_s927() -> bool {
 fn trace_s927_create(object: &MemObject, paged: bool, heap_before: usize) {
     let heap_after = crate::memory::heap::stats().0;
     crate::kprintln!(
-        "s927: create paged={} pages={} pager-records={} pager-bytes={} frame-slots={} frame-slot-bytes={} heap-allocated-bytes={}",
+        "s927: create paged={} pages={}",
         paged as u8,
         object.len() / PAGE_SIZE,
+    );
+    crate::kprintln!(
+        "s927: pager-records={} pager-bytes={}",
         object.pager_records(),
         object.pager_bytes(),
+    );
+    crate::kprintln!(
+        "s927: frame-slots={} frame-slot-bytes={}",
         object.frame_slots(),
         object.frame_slot_bytes(),
+    );
+    crate::kprintln!(
+        "s927: heap-allocated-bytes={}",
         heap_after.saturating_sub(heap_before)
     );
 }

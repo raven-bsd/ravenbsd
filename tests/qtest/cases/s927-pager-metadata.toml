@@ -24,24 +24,36 @@ expect_exit = "success"
 
 # R02: an ordinary 4 MiB object is plain frame storage only: 1024 dense frame slots, no pager record.
 [[expect]]
-regex = '^s927: create paged=0 pages=1024 pager-records=0 pager-bytes=0 frame-slots=1024 frame-slot-bytes=[0-9]{4,6} heap-allocated-bytes=[0-9]{1,6}$'
+regex = '^[0-9]+\.[0-9]{2} +s927 +create paged=0 pages=1024$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2} +s927 +pager-records=0 pager-bytes=0$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2} +s927 +frame-slots=1024 frame-slot-bytes=8192$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2} +s927 +heap-allocated-bytes=[0-9]{1,6}$'
 
 [[expect]]
 regex = '^s927: eager ok pages=1024 allocated=[0-9]+ free-before=[0-9]+ free-after=[0-9]+$'
 
 # R01/R02: a 262,144-page lazy object builds no resident record and no frame slot before first touch.
 [[expect]]
-regex = '^s927: create paged=1 pages=262144 pager-records=0 pager-bytes=0 frame-slots=0 frame-slot-bytes=0 heap-allocated-bytes=[0-9]{1,4}$'
+regex = '^[0-9]+\.[0-9]{2} +s927 +create paged=1 pages=262144$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2} +s927 +pager-records=0 pager-bytes=0$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2} +s927 +frame-slots=0 frame-slot-bytes=0$'
+[[expect]]
+regex = '^[0-9]+\.[0-9]{2} +s927 +heap-allocated-bytes=[0-9]{1,4}$'
 
 [[expect]]
 regex = '^s927: lazy ok pages=262144 free-before=[0-9]+ free-after=[0-9]+$'
 
 # R02: resident records exist only for the two supplied pages.
 [[expect]]
-regex = '^s927: supply page=0 pager-records=1 pager-bytes=[0-9]{1,5}$'
+regex = '^[0-9]+\.[0-9]{2} +s927 +supply page=0 pager-records=1 pager-bytes=[1-9][0-9]{0,4}$'
 
 [[expect]]
-regex = '^s927: supply page=1 pager-records=2 pager-bytes=[0-9]{1,5}$'
+regex = '^[0-9]+\.[0-9]{2} +s927 +supply page=1 pager-records=2 pager-bytes=[1-9][0-9]{0,4}$'
 
 [[expect]]
 regex = '^s927: supply ok pages=2 data=ok$'
@@ -50,7 +62,7 @@ regex = '^s927: supply ok pages=2 data=ok$'
 regex = '^s927: release ok$'
 
 [[expect]]
-regex = '^s17: exit /init pager_objects=0$'
+regex = '^[0-9]+\.[0-9]{2} +s17 +exit /init pager_objects=0$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

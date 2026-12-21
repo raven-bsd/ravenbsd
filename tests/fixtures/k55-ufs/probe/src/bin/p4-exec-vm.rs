@@ -41,6 +41,7 @@ mod guest {
 
     struct Child {
         location: usize,
+        major: u64,
         process: Handle,
         gate: Handle,
         bytes: u64,
@@ -100,6 +101,7 @@ mod guest {
         );
         Ok(Child {
             location: usize::from_le_bytes(address),
+            major: child.major_faults,
             process,
             gate,
             bytes,
@@ -302,6 +304,251 @@ mod guest {
         Ok(())
     }
 
+    fn pressure() -> Result<(), Errno> {
+        // Cross the 512 MiB guest's 256-frame minimum even on UP. Keep
+        // 224 frames free. Hold ordinary allocated objects, with no mapped
+        // aliases and no special eviction operation in the guest or kernel.
+        const PAGE: u64 = 4096;
+        const RESERVE: u64 = 224;
+        let before = observe::system()?.free_memory_bytes / PAGE;
+        let mut held = [Handle::NONE; 64];
+        let mut requested = 0;
+        for handle in &mut held {
+            let free = observe::system()?.free_memory_bytes / PAGE;
+            if free <= RESERVE + 16 {
+                break;
+            }
+            let pages = (free - RESERVE).min(2048);
+            *handle = sys::memobj_create((pages * PAGE) as usize)?;
+            requested += pages;
+        }
+        let low = observe::system()?.free_memory_bytes / PAGE;
+        for handle in held {
+            if handle != Handle::NONE {
+                sys::handle_close(handle)?;
+            }
+        }
+        let after = observe::system()?.free_memory_bytes / PAGE;
+        println!("exec-vm: pressure before={before} held={requested} low={low} after={after}");
+        if low >= 256 || requested == 0 {
+            return Err(Errno::EIO);
+        }
+        Ok(())
+    }
+
+    fn mapped_byte(offset: usize) -> Result<u8, Errno> {
+        let client = Client::new();
+        let file = client.open(PATH, 1)?;
+        let len = (offset + 1).next_multiple_of(4096);
+        let grant = grant(file, len, false, PROT_READ)?;
+        let address = sys::map_object(grant, 0, len, PROT_READ as usize, false)?;
+        sys::handle_close(grant)?;
+        client.close(file)?;
+        let mut value = [0];
+        sys::copy_from_mapping(address + offset, &mut value);
+        sys::unmap(Handle::SELF_PROC, address, len)?;
+        Ok(value[0])
+    }
+
+    fn change_generation() -> Result<(), Errno> {
+        // Page 131 was touched by the child. Pages 1..130 were not.
+        // Truncating across that gap must retire the high resident frame.
+        let client = Client::new();
+        let offset = 132 * 4096 - 1;
+        let marker = !PIE[offset];
+        let file = client.open(PATH, 3)?;
+        if client.pwrite(file, offset as u64, &[marker])? != 1
+            || client.fstat(file)?.size != PIE.len() as u64
+        {
+            return Err(Errno::EIO);
+        }
+        let request = CallRequest::new(Call::Fallocate {
+            offset: 0,
+            len: 1 << 40,
+        });
+        let mut reply = [0; 128];
+        let n = client.call_typed(file, &request, &mut reply)?;
+        if !matches!(
+            CallResponse::decode(request.op(), &reply[..n]),
+            Ok(CallResponse::Status(code)) if code == -i32::from(Errno::ENOSPC.0)
+        ) || client.fstat(file)?.size != PIE.len() as u64
+        {
+            return Err(Errno::EPROTO);
+        }
+        client.close(file)?;
+        if mapped_byte(offset)? != marker {
+            return Err(Errno::EIO);
+        }
+        fs::truncate(PATH, 4096)?;
+        fs::truncate(PATH, PIE.len() as u64)?;
+        if mapped_byte(offset)? != 0 || mapped_byte(0)? != 0x7f {
+            return Err(Errno::EIO);
+        }
+        println!("exec-vm: overwrite, sparse shrink and regrow ok");
+        Ok(())
+    }
+
+    fn live_resize() -> Result<(), Errno> {
+        let client = Client::new();
+        let file = client.open(PATH, 3)?;
+        let rw = PROT_READ | PROT_WRITE;
+        if client.pwrite(file, 8192, b"x")? != 1 {
+            return Err(Errno::EIO);
+        }
+        let object = grant(file, 12288, false, rw)?;
+        let a = sys::map_object(object, 0, 12288, rw as usize, false)?;
+        let b = sys::map_object(object, 0, 12288, rw as usize, false)?;
+        sys::handle_close(object)?;
+        client.close(file)?;
+        let mut data = [0];
+        sys::copy_from_mapping(a + 8192, &mut data);
+        if data != *b"x" {
+            return Err(Errno::EIO);
+        }
+        sys::copy_to_mapping(b + 8192, b"y");
+        sys::copy_from_mapping(b + 8192, &mut data);
+        if data != *b"y" {
+            return Err(Errno::EIO);
+        }
+        fs::truncate(PATH, 2048)?;
+        fs::truncate(PATH, PIE.len() as u64)?;
+        for base in [a, b] {
+            sys::copy_from_mapping(base + 8192, &mut data);
+            if data != [0] {
+                return Err(Errno::EIO);
+            }
+            sys::unmap(Handle::SELF_PROC, base, 12288)?;
+        }
+        println!("exec-vm: aborted reservation and live COW shrink ok");
+        Ok(())
+    }
+
+    extern "C" fn dirty_child(addr: usize) -> ! {
+        let mut header = [0; 4];
+        sys::copy_from_mapping(addr, &mut header);
+        if header != *b"\x7fELF" {
+            sys::exit(1);
+        }
+        sys::copy_to_mapping(addr + 4096, b"one");
+        sys::copy_to_mapping(addr + 8192, b"two");
+        // No msync or unmap. The VM owns the only modified bytes.
+        sys::exit(0)
+    }
+
+    fn dirty_exit() -> Result<(), Errno> {
+        const STACK: usize = 32768;
+        let stack = sys::map_anonymous(STACK)?;
+        let client = Client::new();
+        let file = client.open(PATH, 3)?;
+        let rw = PROT_READ | PROT_WRITE;
+        let object = grant(file, 12288, true, rw)?;
+        let addr = sys::map_object(object, 0, 12288, rw as usize, true)?;
+        sys::handle_close(object)?;
+        client.close(file)?;
+        let child = sys::proc_fork(Handle::SELF_PROC)?;
+        sys::unmap(Handle::SELF_PROC, addr, 12288)?;
+        sys::unmap(Handle::SELF_PROC, stack, STACK)?;
+        let thread = sys::thread_create(
+            child,
+            dirty_child as *const () as usize,
+            stack + STACK,
+            addr,
+        )?;
+        if sys::proc_wait(child)? != 0 {
+            return Err(Errno::EIO);
+        }
+        sys::handle_close(thread)?;
+        sys::handle_close(child)?;
+        for phase in ["after exit", "after reclaim"] {
+            let file = client.open(PATH, 1)?;
+            for (offset, wanted) in [(4096, b"one"), (8192, b"two")] {
+                let mut bytes = [0; 3];
+                if client.pread(file, offset, &mut bytes)? != 3 || &bytes != wanted {
+                    println!("exec-vm: dirty bytes lost {phase} at {offset}: {bytes:?}");
+                    return Err(Errno::EIO);
+                }
+            }
+            client.close(file)?;
+            if phase == "after exit" {
+                pressure()?;
+            }
+        }
+        println!("exec-vm: shared writes survive exit and reclaim");
+        Ok(())
+    }
+
+    fn reuse() -> Result<(), Errno> {
+        let client = Client::new();
+        // Give the replacement its own idle page. A dormant lease cannot
+        // pin the namespace, and its last unlink must release the inode.
+        if mapped_byte(0)? != b'n' {
+            return Err(Errno::EIO);
+        }
+        fs::umount("/ufs")?;
+        fs::mount("/ufs", "ufs:")?;
+        if mapped_byte(0)? != b'n' {
+            return Err(Errno::EIO);
+        }
+        let mut previous = None;
+        let mut same = 0;
+        for byte in b"12345678" {
+            fs::unlink("/ufs/exec-vm")?;
+            let file = client.open_at(Handle::NONE, 3 | 4, 0o755, PATH.as_bytes())?;
+            let ino = client.fstat(file)?.ino;
+            if previous == Some(ino) {
+                same += 1;
+            }
+            previous = Some(ino);
+            if client.write(file, 0, &[*byte; 4])? != 4 {
+                return Err(Errno::EIO);
+            }
+            client.close(file)?;
+            if mapped_byte(0)? != *byte {
+                return Err(Errno::EIO);
+            }
+        }
+        if same == 0 {
+            return Err(Errno::EIO);
+        }
+        fs::unlink("/ufs/exec-vm")?;
+        // A synchronous operation on this provider follows its last
+        // queued FILE_RELEASE, even when the namespace can already detach.
+        fs::stat("file:/ufs")?;
+        fs::umount("/ufs")?;
+        println!("exec-vm: inactive remount, inode reuse={same} and drain ok");
+        Ok(())
+    }
+
+    fn partial_eof() -> Result<(), Errno> {
+        let client = Client::new();
+        for by_write in [false, true] {
+            fs::truncate(PATH, 2048)?;
+            let file = client.open(PATH, 3)?;
+            let rw = PROT_READ | PROT_WRITE;
+            let object = grant(file, 4096, true, rw)?;
+            let addr = sys::map_object(object, 0, 4096, rw as usize, true)?;
+            sys::handle_close(object)?;
+            // Stores into page padding are outside the file. They must
+            // never become file contents through a later extension.
+            sys::copy_to_mapping(addr + 3072, b"!");
+            sys::unmap(Handle::SELF_PROC, addr, 4096)?;
+            if by_write {
+                if client.pwrite(file, 4095, b"z")? != 1 {
+                    return Err(Errno::EIO);
+                }
+            } else {
+                fs::truncate(PATH, 4096)?;
+            }
+            client.close(file)?;
+            if mapped_byte(3072)? != 0 || mapped_byte(4095)? != if by_write { b'z' } else { 0 } {
+                println!("exec-vm: exposed EOF padding write={by_write}");
+                return Err(Errno::EIO);
+            }
+        }
+        println!("exec-vm: new bytes after partial EOF are zero");
+        Ok(())
+    }
+
     fn run() -> Result<(), Errno> {
         fs::mount("/ufs", "ufs:")?;
         let client = Client::new();
@@ -333,7 +580,18 @@ mod guest {
         println!("exec-vm: demand, private data and bss ok");
         let reopened = launch("mapped-reopen", pid, true)?;
         release(&reopened)?;
+        pressure()?;
+        let refault = launch("refault", pid, true)?;
+        release(&refault)?;
+        if refault.major == 0 {
+            return Err(Errno::EIO);
+        }
+        change_generation()?;
+        live_resize()?;
+        dirty_exit()?;
+        partial_eof()?;
         replacement()?;
+        reuse()?;
         let launches = [first, second, third];
         let eager = launches.iter().filter(|x| x.bytes >= 512 * 1024).count();
         let dense = launches.iter().filter(|x| x.rss >= 512 * 1024).count();
