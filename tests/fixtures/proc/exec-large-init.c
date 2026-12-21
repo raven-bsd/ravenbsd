@@ -23,7 +23,7 @@ int main(void) {
     printf("exec-large: start pid=%s\n", pid_text);
     fflush(stdout);
 
-    int fd = open("/tmp/not-an-elf", O_CREAT | O_TRUNC | O_WRONLY, 0644);
+    int fd = open("/tmp/not-an-elf", O_CREAT | O_TRUNC | O_WRONLY, 0755);
     if (fd < 0)
         return fail("open", fd);
     if (write(fd, "not an elf", 10) != 10)

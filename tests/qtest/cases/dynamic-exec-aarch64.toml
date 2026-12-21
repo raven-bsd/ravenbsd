@@ -9,7 +9,10 @@ name = "dynamic-exec-aarch64"
 arch = "aarch64"
 profile = "libc-test"
 timeout_secs = 300
-pre = ["sh tests/fixtures/dynamic-exec-aarch64/build.sh"]
+pre = [
+    "sh tests/fixtures/exec-canary/build.sh",
+    "sh tests/fixtures/dynamic-exec-aarch64/build.sh",
+]
 boot_cmdline = "console=ttyAMA0 test-exit=1"
 # The aarch64 `virt` machine has no RNDR. The kernel entropy pool is weak without a qualified
 # source, and init/svcd's service bring-up takes the EAGAIN path when GETRANDOM cannot satisfy

@@ -510,16 +510,19 @@ impl Capture {
     }
 
     /// Copy the validated output prefix into heap storage for an internal kernel read.
-    pub fn copy_back_kernel(&mut self, status: i32, result_len: u64) -> Option<Vec<u8>> {
+    pub fn copy_back_kernel(
+        &mut self,
+        status: i32,
+        result_len: u64,
+        mut out: Vec<u8>,
+    ) -> Option<Vec<u8>> {
         if !self.kernel || !self.copy_back_pending {
             return None;
         }
         self.copy_back_pending = false;
         let len = copyback_len(status, result_len, self.len);
         let length = usize::try_from(len).ok()?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(length).ok()?;
-        out.resize(length, 0);
+        out.truncate(length);
         let mut written = 0usize;
         let mut page = 0u64;
         while page < self.pages {

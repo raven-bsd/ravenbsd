@@ -37,76 +37,55 @@ pub(crate) fn run(
     let platform = crate::ffi::platform::global();
     let cwd = platform.cwd();
     let mut envp = envp;
-    // The first-party `rsh` selects its standard streams from these variables (its pipeline
-    // children already receive them). A host that execs `rsh` directly, such as OpenSSH's command
-    // child, has only fd numbers; publish the current fd 0/1/2 scheme handles so the shell writes
-    // to the inherited pipes instead of falling back to the console. The current fd table is
-    // authoritative: replace stale inherited values rather than preserving them.
-    // The first-party `rsh` selects its standard streams from these variables (its pipeline
-    // children already receive them). A host that execs `rsh` directly, such as OpenSSH's command
-    // child, has only fd numbers; publish the current fd 0/1/2 scheme handles so the shell writes
-    // to the inherited pipes instead of falling back to the console. The current fd table is
-    // authoritative: replace stale inherited values rather than preserving them.
+    // Replace stale stdio and fd-map entries with one snapshot of the live descriptor table.
+    const FDMAP: &[u8] = raven_libc_platform::fd::inherit::ENV_NAME;
     envp.retain(|row| {
         !(row.starts_with(b"RSH_FD0=")
             || row.starts_with(b"RSH_FD1=")
-            || row.starts_with(b"RSH_FD2="))
+            || row.starts_with(b"RSH_FD2=")
+            || row
+                .strip_prefix(FDMAP)
+                .is_some_and(|suffix| suffix.starts_with(b"=")))
     });
-    envp.extend(platform.stdio_env());
     crate::socket::sync_exec_meta();
-    let mut close = alloc::vec::Vec::new();
-    if let Ok(Some(fdmap)) = platform.exec_fdmap_env() {
-        let prefix = raven_libc_platform::fd::inherit::ENV_NAME;
-        if let Some(value) = fdmap
-            .strip_prefix(prefix)
-            .and_then(|row| row.strip_prefix(b"="))
-            && let Ok(block) = raven_libc_platform::fd::inherit::FdMap::decode_env(value)
-        {
-            for entry in block.entries {
-                if entry.fd_flags & raven_libc_platform::fd::FD_CLOEXEC != 0
-                    && !close.contains(&entry.handle)
-                {
-                    close.push(entry.handle);
-                }
-            }
+    let result = platform.with_exec_fds(|inheritance, close| {
+        envp.extend(inheritance);
+        if !search {
+            let value = crate::ffi::map_proc::exec(&backend, &cwd, path, &argv, &envp, fd, close);
+            return Err(value);
         }
-        envp.retain(|row| !row.starts_with(prefix));
-        envp.push(fdmap);
-    }
-    if !search {
-        let value = crate::ffi::map_proc::exec(&backend, &cwd, path, &argv, &envp, fd, &close);
-        return crate::ffi::ret::int(Err(crate::ffi::map_proc::error(value)));
-    }
-    let mut diag = |_message: &[u8]| {};
-    let result = raven_libc_proc::exec_path::search_path(
-        path,
-        path_env(),
-        b"execvp",
-        &mut |attempt| {
-            let (candidate, final_argv) = if attempt.shell_fallback {
-                (
-                    b"/bin/sh".as_slice(),
-                    raven_libc_proc::exec_path::script_argv(&argv, attempt.path),
-                )
-            } else {
-                (attempt.path, argv.clone())
-            };
-            let value = crate::ffi::map_proc::exec(
-                &backend,
-                &cwd,
-                candidate,
-                &final_argv,
-                &envp,
-                fd,
-                &close,
-            );
-            Err(value)
-        },
-        &mut diag,
-    );
+        let mut diag = |_message: &[u8]| {};
+        raven_libc_proc::exec_path::search_path(
+            path,
+            path_env(),
+            b"execvp",
+            &mut |attempt| {
+                let (candidate, final_argv) = if attempt.shell_fallback {
+                    (
+                        b"/bin/sh".as_slice(),
+                        raven_libc_proc::exec_path::script_argv(&argv, attempt.path),
+                    )
+                } else {
+                    (attempt.path, argv.clone())
+                };
+                let value = crate::ffi::map_proc::exec(
+                    &backend,
+                    &cwd,
+                    candidate,
+                    &final_argv,
+                    &envp,
+                    fd,
+                    close,
+                );
+                Err(value)
+            },
+            &mut diag,
+        )
+    });
     match result {
-        Ok(()) => 0,
-        Err(value) => crate::ffi::ret::int(Err(crate::ffi::map_proc::error(value))),
+        Ok(Ok(())) => 0,
+        Ok(Err(value)) => crate::ffi::ret::int(Err(crate::ffi::map_proc::error(value))),
+        Err(error) => crate::ffi::ret::int(Err(Errno(error.0))),
     }
 }
 

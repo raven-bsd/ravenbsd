@@ -17,8 +17,10 @@ pub(crate) type KernelRequest = [u8; REQUEST_WORDS_EXTENDED * 8];
 pub(crate) const EXEC_FLAG_CWD: u64 = 0x1;
 /// `flags` bit 1: `image` carries a held native scheme-file handle, and `image_len` is zero.
 pub(crate) const EXEC_FLAG_FILE: u64 = 0x2;
+#[cfg(target_os = "none")]
+const EXEC_FLAG_SCRIPT: u64 = 0x4;
 
-fn put_word(request: &mut KernelRequest, index: usize, value: u64) {
+fn put_word(request: &mut [u8], index: usize, value: u64) {
     let offset = index.saturating_mul(8);
     if let Some(slot) = request.get_mut(offset..offset.saturating_add(8)) {
         slot.copy_from_slice(&value.to_le_bytes());
@@ -50,6 +52,7 @@ fn encode(words: [u64; REQUEST_WORDS - 1], cwd: &[u8], file: Option<u32>) -> Ker
 ///
 /// The cwd is userspace platform state; the replacement image needs it as `AT_RAVEN_CWD`. An
 /// empty cwd keeps the base request only (`flags = 0`), so the kernel uses its default.
+#[cfg(test)]
 pub(crate) fn encode_request(words: [u64; REQUEST_WORDS - 1], cwd: &[u8]) -> KernelRequest {
     encode(words, cwd, None)
 }
@@ -65,6 +68,30 @@ pub(crate) fn encode_file_request(
     cwd: &[u8],
 ) -> KernelRequest {
     encode(words, cwd, Some(file))
+}
+
+/// Append the held script and the exact prefix libc used to select its interpreter.
+#[cfg(target_os = "none")]
+pub(crate) fn encode_script_request(
+    base: KernelRequest,
+    script: u32,
+    prefix: &[u8],
+) -> [u8; (REQUEST_WORDS_EXTENDED + 3) * 8] {
+    let mut request = [0; (REQUEST_WORDS_EXTENDED + 3) * 8];
+    request[..base.len()].copy_from_slice(&base);
+    request[10 * 8] |= EXEC_FLAG_SCRIPT as u8;
+    put_word(&mut request, REQUEST_WORDS_EXTENDED, u64::from(script));
+    put_word(
+        &mut request,
+        REQUEST_WORDS_EXTENDED + 1,
+        prefix.as_ptr() as u64,
+    );
+    put_word(
+        &mut request,
+        REQUEST_WORDS_EXTENDED + 2,
+        prefix.len() as u64,
+    );
+    request
 }
 
 #[cfg(test)]

@@ -217,7 +217,7 @@ impl FileBacking {
         self.object.managed().map(|m| m.seq)
     }
 
-    pub(super) fn validate_read(&self, seq: u64) -> Result<(), CtlError> {
+    pub(crate) fn validate_read(&self, seq: u64) -> Result<(), CtlError> {
         let index = self.files.lock();
         let managed = self.object.managed().ok_or(CtlError::Stale)?;
         index.table.validate_page(

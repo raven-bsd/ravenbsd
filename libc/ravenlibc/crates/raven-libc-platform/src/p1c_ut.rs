@@ -103,6 +103,52 @@ fn exec_fdmap_env_carries_the_table_and_closes_cloexec() {
 }
 
 #[test]
+fn same_pid_exec_keeps_the_handle_shared_by_mixed_cloexec_fds() {
+    use crate::fd::inherit::{ENV_NAME, FdMap};
+
+    let platform = platform();
+    let marked = platform.open(b"/a", 0, 0).expect("open");
+    platform.set_cloexec(marked, true).expect("cloexec");
+    let surviving = platform.dup(marked, 0, false).expect("dup");
+    let separate = platform.open(b"/a", 0, 0).expect("separate OFD");
+    platform.set_cloexec(separate, true).expect("cloexec");
+    let handle = platform.get(surviving).expect("surviving OFD").handle();
+    let close_handle = platform.get(separate).expect("separate OFD").handle();
+    let result = platform.with_exec_fds(|env, close| {
+        assert_eq!(close, &[close_handle.0]);
+        let value = env[0]
+            .strip_prefix(ENV_NAME)
+            .unwrap()
+            .strip_prefix(b"=")
+            .unwrap();
+        let map = FdMap::decode_env(value).expect("decode");
+        assert_eq!(map.entries.len(), 1);
+        assert_eq!(map.entries[0].fd, surviving);
+        assert_eq!(map.entries[0].handle, handle.0);
+        Err::<(), _>(Errno::ENOEXEC)
+    });
+    assert_eq!(result, Ok(Err(Errno::ENOEXEC)));
+    assert_eq!(platform.cloexec(marked), Ok(true));
+    assert_eq!(platform.cloexec(separate), Ok(true));
+    assert_eq!(platform.cloexec(surviving), Ok(false));
+}
+
+#[test]
+fn fstat_ofd_survives_close_and_reuse_of_public_fd() {
+    let platform = platform();
+    platform.backend().file(b"/replacement", b"four");
+    let fd = platform.open(b"/a", 0, 0).expect("open original");
+    let pinned = platform.get(fd).expect("pin original");
+    platform.close(fd).expect("close public fd");
+    let replacement = platform
+        .open(b"/replacement", 0, 0)
+        .expect("open replacement");
+    assert_eq!(replacement, fd);
+    assert_eq!(platform.fstat_ofd(&pinned).expect("pinned stat").st_size, 1);
+    assert_eq!(platform.fstat(fd).expect("replacement stat").st_size, 4);
+}
+
+#[test]
 fn exec_fdmap_env_excludes_the_closed_session_fds() {
     use crate::fd::inherit::{ENV_NAME, FdMap};
 

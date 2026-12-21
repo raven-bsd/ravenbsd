@@ -2519,7 +2519,7 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
         if child_space.vmas().find(SIGCODE_BASE).is_none() {
             install_sigcode(child_space).map_err(|_| Errno::ENOMEM)?;
         }
-        child_space.alias_snapshot()
+        child_space.alias_snapshot()?
     };
     alias_fork_hold();
 
@@ -2546,17 +2546,24 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
             source_space.inherited_handles(),
         )
     };
+    // Reserve and publish under the backing lifecycle guard before cloning the handle table.
+    // After cloning it can hold the child's self-reference and counted pager client handles.
+    crate::memory::uspace::publish_mem_aliases(child.id, child_aliases)?;
     {
         let source_table = source.handles.lock();
         let mut child_table = child.handles.lock();
-        child_table.fork_into(&source_table, |object| {
+        let result = child_table.fork_into(&source_table, |object| {
             Ok(match object {
                 Object::Process(process) if Arc::ptr_eq(process, source) => {
                     Object::Process(Arc::clone(&child))
                 }
                 other => other.clone(),
             })
-        })?;
+        });
+        if let Err(error) = result {
+            crate::memory::uspace::forget_mem_aliases(child.id);
+            return Err(error);
+        }
         for entry in nofork {
             if inherited.contains(&entry.handle) {
                 continue;
@@ -2587,7 +2594,6 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
     child.inherit_exec_authority(source);
     #[cfg(feature = "boot-modules")]
     crate::module::process_hooks::fork(source, &child);
-    crate::memory::uspace::publish_mem_aliases(child.id, child_aliases);
     register_pid(&child);
     Ok(child)
 }
@@ -4168,7 +4174,11 @@ fn build_stack(
     let buffer_base = stack_base
         .checked_add(u64::try_from(staging_start).map_err(|_| ProcessError::BadAddress)?)
         .ok_or(ProcessError::BadAddress)?;
-    let mut buffer = vec![0u8; used];
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(used)
+        .map_err(|_| ProcessError::OutOfFrames)?;
+    buffer.resize(used, 0);
     let mut cursor = buffer.len();
 
     // AT_RANDOM comes from the same qualified pool as GETRANDOM. A weak-only or absent pool is
@@ -5394,16 +5404,28 @@ pub fn handle_page_fault_access_kernel(cr2: u64, access: raven_pager::FaultAcces
 pub(crate) fn fault_in_user_read(address: u64, len: u64) {
     const PAGE: u64 = 4096;
     const MAX_FAULT_IN: u64 = 1 << 20;
-    if len == 0 || len > MAX_FAULT_IN {
+    if len == 0 || len > MAX_FAULT_IN || UserSlice::new(address, len).is_err() {
         return;
     }
+    let Some(process) = current() else {
+        return;
+    };
     let end = address.saturating_add(len);
     let mut page = address & !(PAGE - 1);
     while page < end {
-        #[cfg(target_arch = "x86_64")]
-        let _ = handle_page_fault_access(page, raven_pager::FaultAccess::Read);
-        #[cfg(target_arch = "aarch64")]
-        let _ = handle_page_fault_access_kernel(page, raven_pager::FaultAccess::Read);
+        let present = {
+            let mut slot = process.address_space.lock();
+            slot.as_mut()
+                .and_then(|space| space.mapper().ok())
+                .and_then(|mut mapper| mapper.translate(VirtAddr::new(page)?))
+                .is_some_and(|(_, flags, _)| flags.is_present())
+        };
+        if !present {
+            #[cfg(target_arch = "x86_64")]
+            let _ = handle_page_fault_access(page, raven_pager::FaultAccess::Read);
+            #[cfg(target_arch = "aarch64")]
+            let _ = handle_page_fault_access_kernel(page, raven_pager::FaultAccess::Read);
+        }
         page = page.saturating_add(PAGE);
     }
 }

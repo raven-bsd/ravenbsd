@@ -156,7 +156,10 @@ impl RequestBuffers {
     fn copy_back(&mut self, status: i32, result_len: u64) {
         if let Some(capture) = self.buffer.as_mut() {
             if capture.kernel_output() {
-                self.kernel_data = capture.copy_back_kernel(status, result_len);
+                self.kernel_data = self
+                    .kernel_data
+                    .take()
+                    .and_then(|output| capture.copy_back_kernel(status, result_len, output));
             } else {
                 capture.copy_back(status, result_len);
             }

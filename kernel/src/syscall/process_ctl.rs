@@ -893,6 +893,9 @@ pub fn setcred_ex(frame: &SyscallFrame) -> Result<usize, Errno> {
         ([0u32; process::MAX_GROUPS], 0)
     };
     let mut ids = caller.ids.lock();
+    if caller.exec_committing.load(Ordering::Acquire) {
+        return Err(Errno::EBUSY);
+    }
     let privileged = ids.euid == 0;
     match which {
         1 | 5 => {
@@ -1283,7 +1286,7 @@ fn read_exec_image(
     result.map(|()| bytes)
 }
 
-fn executable(ids: &process::ProcessIds, mode: u32, uid: u32, gid: u32) -> bool {
+pub(crate) fn executable(ids: &process::ProcessIds, mode: u32, uid: u32, gid: u32) -> bool {
     if ids.euid == 0 {
         return mode & 0o111 != 0;
     }

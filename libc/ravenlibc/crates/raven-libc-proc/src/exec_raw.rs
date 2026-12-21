@@ -3,11 +3,9 @@
 
 //! Native `PROC_EXEC` (`0x6a`) for the libc `execve`/`execv` path.
 //!
-//! The image is read through the shared `raven-spawn` reader with bounded staging: a `#!` script
-//! is staged only to its first line and an ELF only through its last loadable file byte. The
-//! kernel is given the user image pointer and the path/argv/envp/CLOEXEC request. The kernel
-//! copies only the ELF headers and streams the `PT_LOAD` segments; this module never builds a
-//! kernel-side image copy.
+//! Libc submits a held file to the kernel first, so an ELF needs no userspace prefix read.
+//! On `ENOEXEC` a pathname caller can examine a bounded script prefix and resubmit with the
+//! held interpreter and script. The kernel checks both descriptions before changing images.
 //!
 //! Shell-script dispatch follows FreeBSD `sys/kern/imgact_shell.c::exec_shell_imgact`: the
 //! interpreter name and one optional argument string are taken from the first line, followed by
@@ -22,7 +20,7 @@ use raven_abi::types::Handle;
 use crate::errors::E2BIG;
 use crate::errors::{EFBIG, EINVAL, ENAMETOOLONG, ENOENT, ENOEXEC, Errno};
 #[cfg(target_os = "none")]
-use crate::exec_request::encode_file_request;
+use crate::exec_request::{encode_file_request, encode_script_request};
 #[cfg(target_os = "none")]
 use crate::request::ExecRequest;
 
@@ -37,105 +35,103 @@ const MAX_ARG_BYTES: usize = 128 * 1024;
 /// Maximum path bytes, matching the kernel.
 const MAX_PATH: usize = 4096;
 
+#[cfg(target_os = "none")]
+struct OpenExecFile(Handle);
+
+#[cfg(target_os = "none")]
+impl Drop for OpenExecFile {
+    fn drop(&mut self) {
+        raven_spawn::close_exec_file(self.0);
+    }
+}
+
 /// Execute one backend [`ExecRequest`] through `PROC_EXEC`.
 ///
 /// On success the kernel replaces the caller and this function does not return. A failure is a
 /// positive `errno` and leaves the caller's image untouched.
 #[cfg(target_os = "none")]
 pub fn exec(request: &ExecRequest) -> Errno {
-    let mut owned = false;
-    let mut file = if request.fd_handle != u32::MAX {
-        Handle(request.fd_handle)
-    } else {
+    match exec_held(request) {
+        Ok(_) => 0,
+        Err(error) => error,
+    }
+}
+
+#[cfg(target_os = "none")]
+fn exec_held(request: &ExecRequest) -> Result<usize, Errno> {
+    let owned = if request.fd_handle == u32::MAX {
         let path = match core::str::from_utf8(&request.path) {
             Ok(path) if !path.is_empty() => path,
-            _ => return EINVAL,
+            _ => return Err(EINVAL),
         };
-        match raven_spawn::open_exec_file(path) {
-            Ok(handle) => {
-                owned = true;
-                handle
-            }
-            Err(error) => return spawn_errno(error),
-        }
+        let resolved = if path.starts_with('/')
+            || path
+                .split('/')
+                .next()
+                .is_some_and(|head| head.contains(':'))
+        {
+            None
+        } else {
+            Some(interpreter_path(path.as_bytes(), &request.cwd)?)
+        };
+        let path = resolved
+            .as_deref()
+            .map(core::str::from_utf8)
+            .transpose()
+            .map_err(|_| EINVAL)?
+            .unwrap_or(path);
+        Some(OpenExecFile(
+            raven_spawn::open_exec_file(path).map_err(spawn_errno)?,
+        ))
+    } else {
+        None
     };
-    let fail = |owned: bool, file: Handle, error: Errno| -> Errno {
-        if owned {
-            raven_spawn::close_exec_file(file);
-        }
-        error
-    };
-    let mut argv = request.argv.clone();
-    let mut prefix = [0u8; raven_spawn::SHEBANG_STAGE];
-    let prefix_len = match raven_spawn::read_file_prefix(file, &mut prefix) {
-        Ok(length) => length,
-        Err(error) => return fail(owned, file, spawn_errno(error)),
-    };
-    if prefix.get(..2) == Some(b"#!") {
-        if request.path.is_empty() || request.path.len() > MAX_PATH {
-            return fail(owned, file, ENOEXEC);
-        }
-        let shebang = match parse_shebang(prefix.get(..prefix_len).unwrap_or(&[])) {
-            Ok(Some(shebang)) => shebang,
-            Ok(None) | Err(ENOEXEC) => return fail(owned, file, ENOEXEC),
-            Err(error) => return fail(owned, file, error),
-        };
-        let interp = match interpreter_path(&shebang.interpreter, &request.cwd) {
-            Ok(path) => path,
-            Err(error) => return fail(owned, file, error),
-        };
-        let Ok(interp_path) = core::str::from_utf8(&interp) else {
-            return fail(owned, file, ENOEXEC);
-        };
-        let interp_file = match raven_spawn::open_exec_file(interp_path) {
-            Ok(handle) => handle,
-            Err(error) => return fail(owned, file, spawn_errno(error)),
-        };
-        let mut interp_prefix = [0u8; raven_spawn::SHEBANG_STAGE];
-        let interp_len = match raven_spawn::read_file_prefix(interp_file, &mut interp_prefix) {
-            Ok(length) => length,
-            Err(error) => {
-                raven_spawn::close_exec_file(interp_file);
-                return fail(owned, file, spawn_errno(error));
-            }
-        };
-        match parse_shebang(interp_prefix.get(..interp_len).unwrap_or(&[])) {
-            Ok(None) => {}
-            // FreeBSD refuses a script as the interpreter of a script.
-            Ok(Some(_)) | Err(ENOEXEC) => {
-                raven_spawn::close_exec_file(interp_file);
-                return fail(owned, file, ENOEXEC);
-            }
-            Err(error) => {
-                raven_spawn::close_exec_file(interp_file);
-                return fail(owned, file, error);
-            }
-        }
-        if owned {
-            raven_spawn::close_exec_file(file);
-        }
-        file = interp_file;
-        owned = true;
-        argv = shebang_argv(&shebang, &request.path, &request.argv);
+    let file = owned
+        .as_ref()
+        .map_or(Handle(request.fd_handle), |file| file.0);
+    let mut close = close_handles(&request.close_list);
+    if owned.is_some() && !close.contains(&u64::from(file.0)) {
+        close.push(u64::from(file.0));
     }
+    let result = submit_file(request, file, &request.argv, &close, None);
+    if result != Err(ENOEXEC) || request.path.is_empty() || request.path.len() > MAX_PATH {
+        return result;
+    }
+
+    let mut prefix = [0u8; raven_spawn::SHEBANG_STAGE];
+    let prefix_len = raven_spawn::read_file_prefix(file, &mut prefix).map_err(spawn_errno)?;
+    let prefix = prefix.get(..prefix_len).ok_or(ENOEXEC)?;
+    let shebang = parse_shebang(prefix)?.ok_or(ENOEXEC)?;
+    let interp = interpreter_path(&shebang.interpreter, &request.cwd)?;
+    let path = core::str::from_utf8(&interp).map_err(|_| ENOEXEC)?;
+    let interpreter = OpenExecFile(raven_spawn::open_exec_file(path).map_err(spawn_errno)?);
+    // The kernel accepts only ELF on the main handle, so there is no recursive script retry.
+    let argv = shebang_argv(&shebang, &request.path, &request.argv);
+    if !close.contains(&u64::from(interpreter.0.0)) {
+        close.push(u64::from(interpreter.0.0));
+    }
+    submit_file(request, interpreter.0, &argv, &close, Some((file, prefix)))
+}
+
+#[cfg(target_os = "none")]
+fn submit_file(
+    request: &ExecRequest,
+    file: Handle,
+    argv: &[Vec<u8>],
+    close: &[u64],
+    script: Option<(Handle, &[u8])>,
+) -> Result<usize, Errno> {
     if request.path.len() > MAX_PATH {
-        return fail(owned, file, ENAMETOOLONG);
+        return Err(ENAMETOOLONG);
     }
     if argv.len() > MAX_ARG_COUNT || request.envp.len() > MAX_ARG_COUNT {
-        return fail(owned, file, E2BIG);
+        return Err(E2BIG);
     }
     let mut strings = Vec::new();
     let mut argv_offsets = Vec::new();
-    if let Err(error) = pack(&mut strings, &argv, &mut argv_offsets) {
-        return fail(owned, file, error);
-    }
+    pack(&mut strings, argv, &mut argv_offsets)?;
     let mut env_offsets = Vec::new();
-    if let Err(error) = pack(&mut strings, &request.envp, &mut env_offsets) {
-        return fail(owned, file, error);
-    }
-    if strings.len() > MAX_ARG_BYTES {
-        return fail(owned, file, E2BIG);
-    }
+    pack(&mut strings, &request.envp, &mut env_offsets)?;
     let base = strings.as_ptr() as u64;
     let argv: Vec<u64> = argv_offsets
         .iter()
@@ -145,13 +141,6 @@ pub fn exec(request: &ExecRequest) -> Errno {
         .iter()
         .map(|offset| base.saturating_add(*offset))
         .collect();
-    let mut close = close_handles(&request.close_list);
-    if owned {
-        let handle = u64::from(file.0);
-        if !close.contains(&handle) {
-            close.push(handle);
-        }
-    }
     let kernel = encode_file_request(
         file.0,
         [
@@ -168,15 +157,13 @@ pub fn exec(request: &ExecRequest) -> Errno {
         ],
         &request.cwd,
     );
-    let result = match raven_libc_sys::sys::proc_exec(&kernel) {
-        Ok(_) => 0,
-        Err(error) => i32::from(error.0),
-    };
-    if result != 0 {
-        fail(owned, file, result)
+    let result = if let Some((script, prefix)) = script {
+        let request = encode_script_request(kernel, script.0, prefix);
+        raven_libc_sys::sys::proc_exec(&request)
     } else {
-        0
-    }
+        raven_libc_sys::sys::proc_exec(&kernel)
+    };
+    result.map_err(|error| i32::from(error.0))
 }
 
 /// One parsed shell-script header.

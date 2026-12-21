@@ -53,6 +53,16 @@ static long raw_syscall2(long number, unsigned long a0, unsigned long a1)
                      : "rcx", "r11", "memory");
     return result;
 }
+static long open_exec_handle(const char *path)
+{
+    long result;
+    register long mode __asm__("r10") = 0;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"(0x61L), "D"(path), "S"(strlen(path)), "d"(1L), "r"(mode)
+                     : "rcx", "r11", "memory");
+    return result;
+}
 #elif defined(__aarch64__)
 static long debug_write(const char *text, size_t length)
 {
@@ -75,6 +85,16 @@ static long raw_syscall2(long number, unsigned long a0, unsigned long a1)
     register unsigned long x0 __asm__("x0") = a0;
     register unsigned long x1 __asm__("x1") = a1;
     __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1) : "memory");
+    return (long)x0;
+}
+static long open_exec_handle(const char *path)
+{
+    register long x8 __asm__("x8") = 0x61;
+    register unsigned long x0 __asm__("x0") = (unsigned long)path;
+    register unsigned long x1 __asm__("x1") = strlen(path);
+    register unsigned long x2 __asm__("x2") = 1;
+    register unsigned long x3 __asm__("x3") = 0;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3) : "memory");
     return (long)x0;
 }
 #else
@@ -212,8 +232,8 @@ static int script_mode(int argc, char **argv)
              strcmp(argv[2], "/tmp/exec-script") == 0 && strcmp(argv[3], "one") == 0 &&
              strcmp(argv[4], "two") == 0;
     } else if (strcmp(argv[1], "script-rel-opt") == 0) {
-        ok = argc == 4 && strcmp(argv[0], "bin/libc-test") == 0 &&
-             strcmp(argv[2], "/tmp/exec-rel-script") == 0 && strcmp(argv[3], "arg") == 0;
+        ok = argc == 4 && strcmp(argv[0], "exec-rel-interp") == 0 &&
+             strcmp(argv[2], "./exec-rel-script") == 0 && strcmp(argv[3], "arg") == 0;
     }
     return ok ? 0 : 1;
 }
@@ -231,7 +251,15 @@ static int pathname_mode(int argc, char **argv)
     int pid_match = pid_text != NULL && atoi(pid_text) == (int)getpid();
     int token_match = token != NULL && strcmp(token, "path") == 0;
     int args_match = argc == 4 && strcmp(argv[1], "pathname-child") == 0 &&
-                     strcmp(argv[2], "alpha") == 0 && strcmp(argv[3], "beta") == 0;
+                      strcmp(argv[2], "alpha") == 0 && strcmp(argv[3], "beta") == 0;
+    int surviving = parse_uint(getenv("EXEC_KEEP_FD"));
+    int closed = parse_uint(getenv("EXEC_CLOSE_FD"));
+    char byte = 0;
+    if (surviving < 0 || closed < 0 || read(surviving, &byte, 1) != 1 || byte != 'p' ||
+        fcntl(closed, F_GETFD) != -1 || errno != EBADF) {
+        emit_errno("mixed CLOEXEC", errno);
+        return 1;
+    }
     int length = snprintf(
         line,
         sizeof(line),
@@ -527,7 +555,7 @@ static int failure_rows(void)
     /* Stack-budget failure after opening the file leaves the image, descriptors
      * and a CLOEXEC-tagged descriptor intact. */
     {
-        const size_t chunk = 64 * 1024 - 1;
+        const size_t chunk = 64 * 1024;
         char *large = malloc(chunk);
         if (large == NULL) {
             emit_errno("malloc argv", ENOMEM);
@@ -535,24 +563,38 @@ static int failure_rows(void)
         }
         memset(large, 'a', chunk);
         large[chunk - 1] = '\0';
-        char *argv_huge[] = {large, large, NULL};
-        int fds[2];
-        if (pipe(fds) != 0 || fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
-            fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
-            emit_errno("pipe", errno);
+        uint64_t argv_huge[] = {(uintptr_t)large, (uintptr_t)large};
+        long file = open_exec_handle("file:" SELF);
+        long close_handle = raw_syscall2(0x43, 4096, 0);
+        if (file < 0 || close_handle < 0) {
+            emit_errno("open stack control handles", EIO);
             return 1;
         }
-        errno = 0;
-        if (execve(SELF, argv_huge, empty_env) != -1 || errno != E2BIG) {
-            emit_errno("stack failure", errno);
+        uint64_t close_list[] = {(uint64_t)close_handle, UINT32_MAX};
+        uint64_t request[] = {
+            (uint64_t)file, 0, (uintptr_t)SELF, sizeof(SELF) - 1,
+            (uintptr_t)argv_huge, 0, 0, 0, (uintptr_t)close_list, 2, 2,
+        };
+        // A bad entry after a valid one must reject the transaction without closing either.
+        long result = raw_syscall1(0x6a, (uintptr_t)request);
+        if (result != -EBADF) {
+            emit_errno("bad close list", (int)-result);
             return 1;
         }
-        if (fcntl(fds[0], F_GETFD) < 0 || fcntl(fds[1], F_GETFD) < 0) {
-            emit_errno("descriptor lost", errno);
+        request[5] = 2;
+        request[9] = 1;
+        // Exactly ARG_MAX before adding the path/platform strings: only the kernel stack
+        // builder can reject this with E2BIG. The close list is valid and must stay untouched.
+        result = raw_syscall1(0x6a, (uintptr_t)request);
+        if (result != -E2BIG) {
+            emit_errno("stack failure", (int)-result);
             return 1;
         }
-        close(fds[0]);
-        close(fds[1]);
+        if (raw_syscall1(0x50, (unsigned long)close_handle) < 0 ||
+            raw_syscall1(0x50, (unsigned long)file) < 0) {
+            emit_errno("descriptor lost", EBADF);
+            return 1;
+        }
         free(large);
     }
     emit_line("stack failure ok");
@@ -618,16 +660,36 @@ static int pathname_child(void)
             (char *)"beta",
             NULL,
         };
-        char *envp[] = {pid_env, (char *)"EXEC_FILE_TOKEN=path", NULL};
+        int fds[2];
+        if (pipe2(fds, O_CLOEXEC) != 0 || write(fds[1], "p", 1) != 1) {
+            emit_errno("CLOEXEC pipe", errno);
+            _exit(120);
+        }
+        int surviving = dup(fds[0]);
+        if (surviving < 0 || close(fds[1]) != 0) {
+            emit_errno("CLOEXEC duplicate", errno);
+            _exit(120);
+        }
+        char keep_env[40], close_env[40];
+        snprintf(keep_env, sizeof(keep_env), "EXEC_KEEP_FD=%d", surviving);
+        snprintf(close_env, sizeof(close_env), "EXEC_CLOSE_FD=%d", fds[0]);
+        char *envp[] = {pid_env, (char *)"EXEC_FILE_TOKEN=path", keep_env, close_env, NULL};
         /* Leave a live sibling behind: the successful commit must retire it. */
         sibling_alive = 0;
         sibling_stop = 0;
         pthread_t sibling;
-        if (pthread_create(&sibling, NULL, sibling_worker, NULL) == 0) {
-            for (int spins = 0; spins < 1000 && !sibling_alive; spins++) {
-                struct timespec delay = {0, 1000000};
-                nanosleep(&delay, NULL);
-            }
+        int error = pthread_create(&sibling, NULL, sibling_worker, NULL);
+        if (error != 0) {
+            emit_errno("success sibling create", error);
+            _exit(120);
+        }
+        for (int spins = 0; spins < 1000 && !sibling_alive; spins++) {
+            struct timespec delay = {0, 1000000};
+            nanosleep(&delay, NULL);
+        }
+        if (!sibling_alive) {
+            emit_errno("success sibling start", ETIMEDOUT);
+            _exit(120);
         }
         (void)execve(SELF, argv, envp);
         emit_errno("pathname exec", errno);
@@ -639,11 +701,19 @@ static int pathname_child(void)
 static int script_rows(void)
 {
     if (write_text("/tmp/exec-script", "#!/bin/libc-test script-opt\n", 0755) != 0 ||
-        write_text("/tmp/exec-rel-script", "#!bin/libc-test script-rel-opt\n", 0755) != 0) {
+        write_text("/tmp/exec-rel-script", "#!exec-rel-interp script-rel-opt\n", 0755) != 0 ||
+        copy_file(SELF, "/tmp/exec-rel-interp") != 0) {
         emit_errno("write script fixtures", errno);
         return 1;
     }
     char *empty_env[] = {NULL};
+    char *deny_argv[] = {(char *)"exec-denied", NULL};
+    if (write_text("/tmp/exec-script-denied", "#!/bin/libc-test script-opt\n", 0644) != 0 ||
+        execve("/tmp/exec-script-denied", deny_argv, empty_env) != -1 || errno != EACCES ||
+        unlink("/tmp/exec-script-denied") != 0) {
+        emit_errno("script execute permission", errno);
+        return 1;
+    }
 
     pid_t child = fork();
     if (child < 0) {
@@ -667,11 +737,11 @@ static int script_rows(void)
     }
     if (child == 0) {
         char *argv[] = {(char *)"exec-rel-script", (char *)"arg", NULL};
-        if (chdir("/") != 0) {
+        if (chdir("/tmp") != 0) {
             emit_errno("chdir", errno);
             _exit(122);
         }
-        (void)execve("/tmp/exec-rel-script", argv, empty_env);
+        (void)execve("./exec-rel-script", argv, empty_env);
         emit_errno("relative script exec", errno);
         _exit(121);
     }
@@ -680,6 +750,7 @@ static int script_rows(void)
     }
     unlink("/tmp/exec-script");
     unlink("/tmp/exec-rel-script");
+    unlink("/tmp/exec-rel-interp");
     return 0;
 }
 
@@ -687,6 +758,14 @@ static int renamed_fd_child(void)
 {
     if (copy_file(SELF, "/tmp/exec-fd-source") != 0) {
         emit_errno("copy fd image", errno);
+        return 1;
+    }
+    char *deny_argv[] = {(char *)"exec-denied", NULL};
+    char *empty_env[] = {NULL};
+    if (chmod("/tmp/exec-fd-source", 0644) != 0 ||
+        execve("/tmp/exec-fd-source", deny_argv, empty_env) != -1 || errno != EACCES ||
+        chmod("/tmp/exec-fd-source", 0755) != 0) {
+        emit_errno("ELF execute permission", errno);
         return 1;
     }
     int fd = open("/tmp/exec-fd-source", O_RDONLY);

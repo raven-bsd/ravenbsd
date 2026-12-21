@@ -95,8 +95,9 @@ pub fn execve(path: &[u8], argv: &[&[u8]], envp: &[&[u8]], close: &[Handle]) -> 
     if path.is_empty() {
         return Err(Errno::EINVAL);
     }
-    let file = raven_spawn::open_exec_file(path_text).map_err(spawn_errno)?;
     let cwd = crate::fs::cwd();
+    let resolved = crate::fs::resolve_with_pwd(path_text, &cwd);
+    let file = raven_spawn::open_exec_file(&resolved).map_err(spawn_errno)?;
     let result = exec_file_handle(file, path, argv, envp, close, cwd.as_bytes());
     if result.is_err() {
         raven_spawn::close_exec_file(file);

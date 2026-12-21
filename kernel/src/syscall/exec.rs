@@ -34,6 +34,8 @@ const EXEC_FLAG_CWD: u64 = 0x1;
 /// file form is opt-in and cannot be confused with an image pointer because both fields are
 /// checked before any file lookup.
 const EXEC_FLAG_FILE: u64 = 0x2;
+/// Three words after the cwd slot identify the held script and its parsed prefix.
+const EXEC_FLAG_SCRIPT: u64 = 0x4;
 const MAX_CWD: usize = 4096;
 const MAX_PATH: usize = 4096;
 const MAX_COUNT: usize = 4096;
@@ -117,7 +119,9 @@ impl Request {
 pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = crate::process::current().ok_or(Errno::ESRCH)?;
     let request = Request::parse(frame.rdi)?;
-    if request.flags & !(EXEC_FLAG_CWD | EXEC_FLAG_FILE) != 0 {
+    if request.flags & !(EXEC_FLAG_CWD | EXEC_FLAG_FILE | EXEC_FLAG_SCRIPT) != 0
+        || request.flags & EXEC_FLAG_SCRIPT != 0 && request.flags & EXEC_FLAG_FILE == 0
+    {
         return Err(Errno::EINVAL);
     }
     if request.path_len > MAX_PATH as u64 {
@@ -134,20 +138,7 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
         if request.image_len != 0 {
             return Err(Errno::EINVAL);
         }
-        let handle = Handle(u32::try_from(request.image).map_err(|_| Errno::EBADF)?);
-        let file = {
-            let handles = caller.handles.lock();
-            match handles.get_with_rights(handle, Rights::NONE) {
-                Ok((Object::SchemeFile(file), rights))
-                    if rights.contains(Rights::READ) && !rights.contains(Rights::WRITE) =>
-                {
-                    Arc::clone(file)
-                }
-                Ok(_) | Err(Errno::EACCES) => return Err(Errno::EBADF),
-                Err(error) => return Err(error),
-            }
-        };
-        (None, 0usize, Some(file))
+        (None, 0usize, Some(exec_file(&caller, request.image)?))
     } else {
         if request.image_len == 0 {
             return Err(Errno::EINVAL);
@@ -194,7 +185,12 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
     }
 
     if let Some(file) = file {
-        exec::replace_image_from_file(&caller, file, &path, &argv, &envp, &close, &cwd)?;
+        let script = if request.flags & EXEC_FLAG_SCRIPT != 0 {
+            Some(copy_script(&caller, frame.rdi)?)
+        } else {
+            None
+        };
+        exec::replace_image_from_file(&caller, file, script, &path, &argv, &envp, &close, &cwd)?;
     } else {
         let header = header.ok_or(Errno::ENOEXEC)?;
         exec::replace_image_from_user(
@@ -210,6 +206,46 @@ pub fn exec(frame: &SyscallFrame) -> Result<usize, Errno> {
         )?;
     }
     Ok(0)
+}
+
+fn exec_file(caller: &crate::process::Process, word: u64) -> Result<exec::ExecFile, Errno> {
+    let handle = Handle(u32::try_from(word).map_err(|_| Errno::EBADF)?);
+    let handles = caller.handles.lock();
+    match handles.get_with_rights(handle, Rights::NONE) {
+        Ok((Object::SchemeFile(file), rights))
+            if rights.contains(Rights::READ) && !rights.contains(Rights::WRITE) =>
+        {
+            Ok(exec::ExecFile {
+                description: Arc::clone(file),
+                lineage: handles.lineage_node(handle)?,
+            })
+        }
+        Ok(_) | Err(Errno::EACCES) => Err(Errno::EBADF),
+        Err(error) => Err(error),
+    }
+}
+
+fn copy_script(caller: &crate::process::Process, request: u64) -> Result<exec::ExecScript, Errno> {
+    let address = request
+        .checked_add((REQUEST_BYTES + EXTENSION_BYTES) as u64)
+        .ok_or(Errno::EFAULT)?;
+    let mut bytes = [0; 24];
+    crate::process::fault_in_user_read(address, bytes.len() as u64);
+    copy_from_user(&mut bytes, UserSlice::new(address, 24)?)?;
+    let file = exec_file(caller, word(&bytes, 0))?;
+    let pointer = word(&bytes, 8);
+    let len = word(&bytes, 16);
+    if !(3..=raven_abi::PAGE_SIZE as u64).contains(&len) {
+        return Err(Errno::EINVAL);
+    }
+    let mut prefix = Vec::new();
+    prefix
+        .try_reserve_exact(len as usize)
+        .map_err(|_| Errno::ENOMEM)?;
+    prefix.resize(len as usize, 0);
+    crate::process::fault_in_user_read(pointer, len);
+    copy_from_user(&mut prefix, UserSlice::new(pointer, len)?)?;
+    Ok(exec::ExecScript { file, prefix })
 }
 
 /// Read the ELF header, the complete program-header table and any `PT_INTERP` string.
@@ -376,6 +412,7 @@ fn copy_cstring(pointer: u64) -> Result<Vec<u8>, Errno> {
         if byte[0] == 0 {
             return Ok(bytes);
         }
+        bytes.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
         bytes.push(byte[0]);
     }
 }

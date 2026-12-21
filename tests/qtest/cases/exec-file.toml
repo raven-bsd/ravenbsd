@@ -52,7 +52,7 @@ regex = '^exec-file: script ok opt=script-opt path=/tmp/exec-script argv0=/bin/l
 regex = '^exec-file: script child ok$'
 
 [[expect]]
-regex = '^exec-file: script ok opt=script-rel-opt path=/tmp/exec-rel-script argv0=bin/libc-test extras=arg,- argc=4$'
+regex = '^exec-file: script ok opt=script-rel-opt path=\./exec-rel-script argv0=exec-rel-interp extras=arg,- argc=4$'
 
 [[expect]]
 regex = '^exec-file: relative-script child ok$'

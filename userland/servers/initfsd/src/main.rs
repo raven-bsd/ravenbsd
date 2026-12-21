@@ -444,7 +444,7 @@ mod program {
                 return Err(Errno::EACCES.into());
             }
             let node = self.opens.get(file).ok_or(Errno::EBADF)?.file.node;
-            let NodeRef::File(index) = node else {
+            let NodeRef::File(_) = node else {
                 return Err(Errno::ENODEV.into());
             };
             if map.len == 0
@@ -470,14 +470,7 @@ mod program {
                 PROT_READ | PROT_WRITE
             };
             let (grant, _lease) = provider::grant(
-                self.ctl,
-                shared,
-                index as u64,
-                1,
-                stat.size,
-                map.offset,
-                map.len,
-                max_prot,
+                self.ctl, shared, stat.ino, 1, stat.size, map.offset, map.len, max_prot,
             )?;
             let mut rights = Rights::READ.union(Rights::MAP).union(Rights::TRANSFER);
             if text {
@@ -496,7 +489,9 @@ mod program {
             let Some(key) = packet.key() else {
                 return Err(Errno::EINVAL.into());
             };
-            let index = usize::try_from(key.ino).map_err(|_| Errno::EINVAL)?;
+            // Model file inodes are the zero-based file index plus one.
+            let index = key.ino.checked_sub(1).ok_or(Errno::EINVAL)?;
+            let index = usize::try_from(index).map_err(|_| Errno::EINVAL)?;
             let node = NodeRef::File(index);
             match packet.op {
                 FILE_PAGE_IN => {

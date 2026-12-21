@@ -102,6 +102,12 @@ impl LoadPlan {
     /// Emit one range for adjacent full pages within a load segment. Keep
     /// every partial boundary as a separate, privately initialized page.
     pub fn ranges(mut self) -> Self {
+        self.ranges_mut();
+        self
+    }
+
+    /// Iterate over coalesced ranges without moving the fixed-size plan again.
+    pub fn ranges_mut(&mut self) -> &mut Self {
         self.ranges = true;
         self
     }

@@ -14,6 +14,7 @@ default-run = "raven-k55-probe"
 [features]
 exec-vm = []
 pager-io = ["exec-vm"]
+same-pid = ["exec-vm"]
 
 [[bin]]
 name = "p4-exec-vm"

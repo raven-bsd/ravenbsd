@@ -3,10 +3,8 @@
 
 # Same-pid exec (`execve`)
 
-P2k adds image replacement in the calling process: `raven_rt::exec::execve` reads an image through
-the shared `raven-spawn` file reader, `exec_image` accepts an in-memory image, and the kernel
-performs the replacement through the kernel-owned raw call `PROC_EXEC` (`0x6a`). The ABI contract
-crate is unchanged.
+`raven_rt::exec::execve` and libc `execve`/`fexecve` replace the calling process through
+`PROC_EXEC` (`0x6a`) using a held file. `exec_image` retains the memory-image form.
 
 S81 extends the same path to dynamic userland: an `ET_DYN` main with `PT_INTERP` maps the
 interpreter from the boot initfs, builds the dynamic auxiliary vector and transfers control to
@@ -25,8 +23,9 @@ explicit `ld-elf.so.1 <program>` invocation is involved.
 | `argv`, `argc` | user pointer array of NUL-terminated string pointers |
 | `envp`, `envc` | environment pointer array |
 | `close_list`, `close_count` | handle values to close before the new image starts |
-| `flags` | bit 0 `EXEC_FLAG_CWD`, bit 1 `EXEC_FLAG_FILE`; other bits `EINVAL` |
+| `flags` | bit 0 `EXEC_FLAG_CWD`, bit 1 `EXEC_FLAG_FILE`, bit 2 `EXEC_FLAG_SCRIPT`; other bits `EINVAL` |
 | extension `cwd`, `cwd_len` | `AT_RAVEN_CWD`, present only with `EXEC_FLAG_CWD` |
+| script extension at byte 104 | held script handle, prefix pointer, prefix length; file form only |
 
 ### Compatibility and file form (E06)
 
@@ -41,17 +40,20 @@ positional reads, so the open-file-description cursor is unchanged. The libc wra
 pathname through `file:` and adds that temporary handle to `close_list`; `fexecve` pins the
 counted libc `OfdRef` and stats it with `fstat_ofd`, without resolving the public fd again.
 
-Script handling stays in the wrapper that owns the pathname rules: libc reads only a bounded
-4096-byte prefix, parses `#!`, resolves a relative interpreter against `cwd`, rejects a script as
-its own interpreter, rewrites `argv`, and submits the interpreter's held file. The kernel
-receives one ELF file handle and never accepts caller bytes as an ELF header.
+Libc submits the original file first. On pathname `ENOEXEC` it inspects at most 4096 bytes for
+`#!`, resolves the interpreter against `cwd`, rewrites `argv`, and submits both held handles.
+The kernel checks the script's execute permission and rereads the prefix under a text hold. The
+main handle must contain an ELF, so a nested script is rejected. Neither the script prefix nor a
+legacy memory-image request authorizes a credential transition.
 
 ## File preparation and commit
 
 1. Acquire a private `READ|EXEC` text grant from the held file's provider before any FSTAT or
    metadata read. This is the E02 authority: a live writer is rejected with `ETXTBSY`, and the
    grant stays held through the switch.
-2. `FSTAT` the held object into a kernel buffer, require a non-empty regular file, and read only
+2. `FSTAT` the held object into a kernel buffer, require a non-empty regular file and apply the
+   effective-credential execution-mode check used by `PROC_EXEC_CRED`. Check the inode and size
+   against the backing, then read only
    the bounded ELF header/program-header/interpreter metadata (first page plus the required
    prefix, at most 64 KiB) through a kernel-owned capture. No image-sized user copy or `Vec`
    exists on this path.
@@ -62,10 +64,13 @@ receives one ELF file handle and never accepts caller bytes as an ELF header.
 4. Plan the main image with `plan_load_in` and iterate `LoadPlan::ranges()`. Whole file pages
    become private managed `FileMapGrant` mappings through the E03 VM (`map_memobj`); each
    mapped window is checked against its grant offset, length, mode and effective rights.
-   Copy-tail pages are read with one bounded kernel PREAD into a private zero-tailed page; zero
-   steps are mapped anonymous. Build the stack and all auxv/argv/envp before commit.
-5. Commit is the single boundary in `commit_prepared_image`: under the process state lock
-   `exec_committing` closes concurrent exec commits and `THREAD_CREATE` admission, then the
+   Copy tails use bounded positional reads into private zero-tailed pages. An executable tail
+   retains its text hold through fork, replacement and the last unmap; it has no pager backing.
+   Zero steps map anonymously. Build the stack and all auxv/argv/envp before commit.
+5. Recheck the held descriptions' authorization metadata after preparing the stack. The commit
+   gate checks the backing sequence and prepared credential snapshot before retiring any thread.
+   `exec_committing` closes concurrent exec commits, credential change and `THREAD_CREATE`
+   admission, then the
    sibling snapshot is marked for retirement. Only after all fallible preparation succeeded are
    siblings quiesced, the root swapped under the state/address-space locks, the old space freed,
    listed and CLOEXEC handles/pipe ends closed once, signal state reset, tracing hooks retired,
@@ -81,9 +86,9 @@ space and stack are ready.
 
 1. Copy and validate the request (`EINVAL`, `E2BIG`, `EFBIG`, `EFAULT`).
 2. Parse the ELF with the shared `raven-elf` validator. `ET_EXEC` maps at its link addresses;
-   `ET_DYN` maps at `MAIN_PIE_BASE` (`0x0000_1000_0000_0000`, the same base `raven-spawn` uses).
+   `ET_DYN` maps at a randomized main-image bias.
    If the image declares `PT_INTERP`, read the interpreter from the boot initfs, parse it as
-   `ET_DYN`, map it at `INTERP_BASE` (`0x0000_2000_0000_0000`), and reject a missing, nested or
+   `ET_DYN`, map it at a randomized interpreter bias, and reject a missing, nested or
    malformed interpreter with `ENOENT`/`ENOEXEC`. Plan both images with `plan_load_biased`.
 3. Build a **fresh** `UserAddressSpace`: load the interpreter (if any) and the main segments,
    then build the C8 argv/envp/auxv stack (256 KiB, `ARG_MAX` 128 KiB) with the process's current
@@ -116,9 +121,9 @@ The kernel owns the load biases and the initial auxiliary vector; the loader own
 | initial PC | main entry | main entry | interpreter `e_entry` + `INTERP_BASE` |
 | `AT_EXECFN` | request path | request path | request path |
 
-`MAIN_PIE_BASE` and `INTERP_BASE` are the same constants `raven-spawn` uses, so an exec'd
-process and a spawned process have the same image layout. `AT_PHDR` is required for a dynamic
-main: an image whose program-header table is not covered by a `PT_LOAD`/`PT_PHDR` is rejected
+The table names the selected biases; they need not be identical across launches. `AT_PHDR`
+is required for a dynamic main: an image whose program-header table is not covered by a
+`PT_LOAD`/`PT_PHDR` is rejected
 with `ENOEXEC`. The interpreter path must be absolute; the kernel looks it up in the boot initfs
 only (there is no userspace file server call in this path).
 
@@ -141,9 +146,10 @@ boot.
 ## Identity and handles
 
 The process id, parent, process group, session, credentials, namespace and handle table are
-untouched. Non-CLOEXEC handles survive. The explicit `close_list` covers the libc fd-table
-CLOEXEC set; pipe ends created with `O_CLOEXEC` are discovered from their endpoint flag and closed
-automatically. The qtest verifies a surviving pipe and both close paths.
+preserved. Libc includes a data or event handle in `close_list` only when no surviving descriptor
+in the snapshot needs it. Libc owns `FD_CLOEXEC` for its pipes, so `dup` and `F_SETFD` can change
+it independently of the endpoint. Pipe ends created by raw callers with `O_CLOEXEC` are still
+discovered from their endpoint flag and closed automatically.
 
 `AT_UID`/`AT_EUID`/`AT_GID`/`AT_EGID` come from the preserved credentials; `AT_SECURE` is zero.
 Applying executable setuid/setgid bits on exec is a follow-up (the spawn path uses
@@ -158,6 +164,9 @@ Applying executable setuid/setgid bits on exec is a follow-up (the spawn path us
   copies no whole image: metadata is at most 64 KiB, each planned file range must end within
   `MAX_EXEC_IMAGE` (16 MiB), and the >8 MiB dynamic PIE control maps nine MiB of file payload
   through the managed plan.
+* The file request requires read access. An execute-only open and mount-level `noexec`/`nosuid`
+  propagation are not implemented by this filesystem/exec ABI. The same-PID route never applies
+  set-ID bits.
 * The interpreter is read from the boot initfs and capped at 2 MiB; a missing interpreter is
   `ENOENT`, a non-`ET_DYN`/nested interpreter is `ENOEXEC`, and an oversized interpreter is
   `EFBIG`. The kernel does not load `DT_NEEDED` libraries; the interpreter does.
@@ -174,6 +183,8 @@ cargo xtask qtest --case proc-exec-arg --arch x86_64
 cargo xtask qtest --case proc-exec-arg-aarch64 --arch aarch64
 cargo xtask qtest --case exec-file --arch x86_64
 cargo xtask qtest --case exec-file-aarch64 --arch aarch64
+cargo xtask qtest --case p4-exec-vm-e06 --arch x86_64
+cargo xtask qtest --case p4-exec-vm-e06 --arch aarch64
 cargo xtask qtest --case exec-large --arch x86_64
 cargo xtask qtest --case fexecve-fd --arch x86_64
 cargo xtask qtest --case dynamic-exec --arch x86_64
@@ -193,6 +204,10 @@ reset, memory-pressure failure with handle cleanup, and a 9 MiB dynamic PIE with
 (closed/invalid/writable/duplicated-writable/non-executable/offset/directory). `exec-large`
 covers the libc pathname request with a >8 MiB static image; `proc-exec-arg` covers late-stack
 `E2BIG` preserving a legacy-request sibling.
+
+`p4-exec-vm-e06` compares same-PID staged and held-file exec of one persistent UFS fixture.
+It checks sparse demand, COW and zero-fill, overlapping clean text, reuse after the last client
+exits, and writer exclusion and readmission. The independent `p4-exec-vm` case exercises spawn.
 
 `dynamic-exec` builds a normally linked PIE with `PT_INTERP` and `DT_NEEDED libc.so.1`, embeds it
 in a static launcher, and runs the launcher as a `libc-test` service. The launcher replaces itself

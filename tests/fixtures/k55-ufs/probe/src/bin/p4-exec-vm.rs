@@ -11,6 +11,8 @@ fn main() {}
 
 #[cfg(target_os = "none")]
 mod guest {
+    extern crate alloc;
+    use alloc::string::ToString;
     use raven_abi::errno::Errno;
     use raven_abi::types::{Handle, map};
     use raven_proto_fs::{
@@ -29,8 +31,13 @@ mod guest {
     const IMAGE: &[u8] = include_bytes!(env!("EXEC_VM_CHILD"));
     const PIE: &[u8] = include_bytes!(env!("EXEC_VM_PIE"));
 
-    fn main(_: raven_rt::Args) -> i32 {
-        match run() {
+    fn main(args: raven_rt::Args) -> i32 {
+        let result = match args.get(1) {
+            Some("stage") => replace_self(false),
+            Some("file") => replace_self(true),
+            _ => run(),
+        };
+        match result {
             Ok(()) => 0,
             Err(error) => {
                 println!("exec-vm: failed {}", error.description());
@@ -46,6 +53,121 @@ mod guest {
         gate: Handle,
         bytes: u64,
         rss: u64,
+    }
+
+    fn replace_self(managed: bool) -> Result<(), Errno> {
+        let gate = raven_rt::stdio::inherited_fd(0)?
+            .ok_or(Errno::EBADF)?
+            .handle;
+        let ready = raven_rt::stdio::inherited_fd(1)?
+            .ok_or(Errno::EBADF)?
+            .handle;
+        let gate = gate.0.to_string();
+        let ready = ready.0.to_string();
+        let args = [PATH.as_bytes(), gate.as_bytes(), ready.as_bytes()];
+        if managed {
+            raven_rt::exec::execve(PATH.as_bytes(), &args, &[], &[])
+        } else {
+            let image = raven_spawn::read_file_image_staged(PATH).map_err(|_| Errno::EIO)?;
+            raven_rt::exec::exec_image(&image, PATH.as_bytes(), &args, &[], &[])
+        }
+    }
+
+    fn sample_same_pid(mode: &str) -> Result<Child, Errno> {
+        let disk_before = raven_kstat::block_stats()?;
+        let memory_before = observe::system()?.free_memory_bytes;
+        let (reader, gate) = pipe::pipe()?;
+        let (ready, writer) = pipe::pipe()?;
+        let fds = [
+            SpawnFd {
+                fd: 0,
+                handle: reader.0,
+                status: 0,
+                kind: 4,
+                event: 0,
+            },
+            SpawnFd {
+                fd: 1,
+                handle: writer.0,
+                status: 1,
+                kind: 4,
+                event: 0,
+            },
+        ];
+        let initfs = sys::map_initfs_metadata()?;
+        let path = "/sbin/fsd-ufs-rw-probe";
+        let options = SpawnOptions {
+            args: &[path, mode],
+            env: &[],
+        };
+        let process =
+            raven_rt::spawn::spawn_verified_with(&initfs, path, &options, b"/", &fds, &mut RtSys)
+                .map_err(|_| Errno::ENOEXEC)?;
+        let pid = pid_for_handle(process.0)? as u32;
+        sys::handle_close(reader)?;
+        sys::handle_close(writer)?;
+        let mut address = [0; 8];
+        if sys::read(ready, &mut address)? != address.len() {
+            return Err(Errno::EIO);
+        }
+        sys::handle_close(ready)?;
+        let stats = observe::process(pid)?;
+        let io = observe::io(pid)?;
+        let disk_after = raven_kstat::block_stats()?;
+        let memory_after = observe::system()?.free_memory_bytes;
+        println!(
+            "same-pid: {mode} read_bytes={} calls={} rss={} minor={} major={} block_reads={} block_bytes={} free_delta={}",
+            io.read_bytes,
+            io.read_calls,
+            stats.resident_bytes,
+            stats.minor_faults,
+            stats.major_faults,
+            disk_after.reads - disk_before.reads,
+            disk_after.read_bytes - disk_before.read_bytes,
+            memory_before as i64 - memory_after as i64,
+        );
+        Ok(Child {
+            location: usize::from_le_bytes(address),
+            major: stats.major_faults,
+            process,
+            gate,
+            bytes: io.read_bytes,
+            rss: stats.resident_bytes,
+        })
+    }
+
+    fn same_pid() -> Result<(), Errno> {
+        write_image(PIE)?;
+        let before = sample_same_pid("stage")?;
+        release(&before)?;
+        let first = sample_same_pid("file")?;
+        let overlap = sample_same_pid("file")?;
+        if before.bytes < 512 * 1024
+            || before.rss < 512 * 1024
+            || first.bytes > 32 * 1024
+            || overlap.bytes > 32 * 1024
+            || first.rss >= 512 * 1024
+            || overlap.rss >= 512 * 1024
+            || first.major == 0
+            || overlap.major != 0
+            || first.location == overlap.location
+        {
+            return Err(Errno::EIO);
+        }
+        if Client::new().open(PATH, 3) != Err(Errno::ETXTBSY) {
+            return Err(Errno::EBUSY);
+        }
+        release(&first)?;
+        release(&overlap)?;
+        let reopened = sample_same_pid("file")?;
+        if reopened.major != 0 {
+            return Err(Errno::EIO);
+        }
+        release(&reopened)?;
+        let writer = Client::new().open(PATH, 3)?;
+        Client::new().close(writer)?;
+        println!("same-pid: file paging, COW and text lifetime ok");
+        Ok(())
     }
 
     fn launch(label: &str, pid: u32, managed: bool) -> Result<Child, Errno> {
@@ -644,6 +766,9 @@ mod guest {
         fs::mount("/ufs", "ufs:")?;
         if cfg!(feature = "pager-io") {
             return pager_io();
+        }
+        if cfg!(feature = "same-pid") {
+            return same_pid();
         }
         let client = Client::new();
         write_image(IMAGE)?;

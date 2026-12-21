@@ -401,6 +401,17 @@ pub fn pread_kernel(
         });
     }
     ensure_server(&file.server)?;
+    let length = usize::try_from(len).map_err(|_| Errno::E2BIG)?;
+    if len > MAX_TRANSFER {
+        return Err(Errno::E2BIG);
+    }
+    // Reserve in the client before submitting. The provider's SEND path only copies into
+    // the prepared buffer, avoiding allocator growth under the IPC completion stack.
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(length)
+        .map_err(|_| Errno::ENOMEM)?;
+    output.resize(length, 0);
     let capture = capture::create_kernel(caller, &file.server, len)?;
     let mut packet = SchemePacket::request(Opcode::Read, next_request_id(), file.server_id());
     packet.trace_id = current_trace_id();
@@ -417,10 +428,10 @@ pub fn pread_kernel(
         RequestBuffers {
             buffer: Some(capture),
             response: None,
-            kernel_data: None,
+            kernel_data: Some(output),
         },
     );
-    let (status, result) = submit(&request).and_then(|_| wait(caller, &request))?;
+    let (status, result) = submit_kernel_request(caller, &request)?;
     if status != 0 {
         return Err(status_errno(status));
     }
@@ -436,6 +447,7 @@ pub fn pread_kernel(
     if data.len() as u64 != result {
         return Err(Errno::EPROTO);
     }
+    crate::syscall::ipc::account_io(caller, false, data.len());
     Ok(data)
 }
 
@@ -474,17 +486,7 @@ pub fn map_file_kernel(
         RequestBuffers::default(),
     );
     request.enable_kernel_attachments();
-    if let Err(error) = submit(&request) {
-        request.fail(error);
-        return Err(error);
-    }
-    let (status, _) = match wait(caller, &request) {
-        Ok(result) => result,
-        Err(error) => {
-            request.cancel();
-            return Err(error);
-        }
-    };
+    let (status, _) = submit_kernel_request(caller, &request)?;
     if status != 0 {
         return Err(status_errno(status));
     }
@@ -801,7 +803,7 @@ pub fn fstat_kernel(caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<[u8
         packet,
         RequestBuffers::default(),
     );
-    let (status, _) = submit(&request).and_then(|_| wait(caller, &request))?;
+    let (status, _) = submit_kernel_request(caller, &request)?;
     if status != 0 {
         return Err(status_errno(status));
     }
@@ -950,6 +952,7 @@ fn typed_call(
     let trace_start = if trace { crate::time::now_ns() } else { 0 };
     ensure_server(&file.server)?;
     let request_capture = if inline_request.is_none() && request_len > 0 {
+        crate::process::fault_in_user_read(request_address, request_len);
         Some(capture::create(
             caller,
             &file.server,
@@ -1296,12 +1299,20 @@ pub fn send(
     }
     let (input, output) = request.capacities();
     let kernel_attachments = request.kernel_attachments.lock().is_some();
-    let output = if kernel_attachments {
-        u64::from(packet.data_len).saturating_add(u64::from(packet.attach_count).saturating_mul(8))
+    let bounds = if kernel_attachments {
+        let success = packet.status == 0;
+        // A kernel file-map reply carries exactly one pair on success, and no data.
+        if packet.data_len == 0
+            && packet.attach_count == u32::from(success)
+            && packet.buffer_len == if success { 8 } else { 0 }
+        {
+            Ok(packet.buffer_len)
+        } else {
+            Err(protocol::ReplyBoundError::ExceedsCapacity)
+        }
     } else {
-        output
+        protocol::reply_result(request.opcode, input, output, &packet)
     };
-    let bounds = protocol::reply_result(request.opcode, input, output, &packet);
     let result = match bounds {
         Ok(result) => result,
         Err(_) => {
@@ -1720,6 +1731,20 @@ fn deliver(
 
 fn submit(request: &Arc<PendingRequest>) -> Result<(), Errno> {
     submit_checked(request, true)
+}
+
+fn submit_kernel_request(
+    caller: &Arc<Process>,
+    request: &Arc<PendingRequest>,
+) -> Result<(i32, u64), Errno> {
+    submit(request)?;
+    let result = wait(caller, request);
+    if result.is_err() {
+        // The server can still be using the capture. Cancellation leaves it mapped until
+        // retirement but releases the waiter and outstanding client request immediately.
+        request.cancel();
+    }
+    result
 }
 
 /// Enqueue one close notification without the client-request cap: the last-close handoff must
@@ -2359,6 +2384,7 @@ pub fn user_string(
     }
     let mut buffer = alloc::vec![0u8; length];
     let source = UserSlice::new(address, u64::try_from(length).map_err(|_| Errno::EINVAL)?)?;
+    crate::process::fault_in_user_read(address, length as u64);
     copy_from_user(&mut buffer, source)?;
     // Reuse the owned bytes as the result string. `String::from_utf8` validates in place and keeps
     // the vector's allocation; `core::str::from_utf8(..).to_owned()` allocated a second buffer and

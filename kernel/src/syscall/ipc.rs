@@ -56,7 +56,7 @@ pub fn dispatch(call: raven_abi::syscall::Syscall, frame: &SyscallFrame) -> Resu
     }
 }
 
-fn account_io(caller: &Process, write: bool, bytes: usize) {
+pub(crate) fn account_io(caller: &Process, write: bool, bytes: usize) {
     use core::sync::atomic::Ordering;
 
     let [read_bytes, write_bytes, read_calls, write_calls] = &caller.usage.io;

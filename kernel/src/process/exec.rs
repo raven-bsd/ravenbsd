@@ -10,9 +10,9 @@
 //! temporary space and returns the error with the old image and registers intact.
 //!
 //! The loader uses the kernel's `raven-elf` planner and the C8 stack builder used by `/init`.
-//! Only the ELF header, program headers and `PT_INTERP` string are copied into kernel memory;
-//! each `PT_LOAD` page is copied directly from the caller's still-live image, so the 4 MiB kernel
-//! heap never holds the multi-MiB image.
+//! Held files map full `PT_LOAD` pages through their managed backing. The legacy memory-image
+//! request streams those pages directly from the caller. Neither route stages the main image
+//! in the kernel heap.
 
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
@@ -22,6 +22,7 @@ use core::sync::atomic::Ordering;
 use raven_abi::errno::Errno;
 use raven_abi::types::{Handle, Rights, prot};
 use raven_elf::{Elf, LoadMode, StepKind};
+use raven_proto_fs::{S_IFMT, S_IFREG, Stat};
 
 use super::handle::{MemObject, Object};
 use super::{
@@ -30,6 +31,7 @@ use super::{
 };
 use crate::ipc::{SchemeFile, router};
 use crate::sched::thread::Thread;
+use crate::syscall::file_backing::FileMapGrant;
 
 /// Largest exec image accepted from the caller.
 ///
@@ -66,6 +68,10 @@ impl Drop for ExecCommit<'_> {
 fn begin_commit<'a>(
     process: &'a Process,
     current: &Arc<Thread>,
+    expected_ids: &super::ProcessIds,
+    files: [Option<&FileAuthority>; 2],
+    has_aliases: bool,
+    close: &[Handle],
 ) -> Result<(ExecCommit<'a>, Vec<Arc<Thread>>), Errno> {
     let state = process.state.lock();
     if *state != ProcessState::Running || process.address_space.lock().is_none() {
@@ -73,6 +79,12 @@ fn begin_commit<'a>(
     }
     if process.exec_committing.load(Ordering::Acquire) {
         return Err(Errno::EBUSY);
+    }
+    if files[0].is_some() {
+        let handles = process.handles.lock();
+        for &handle in close {
+            handles.get(handle, Rights::NONE)?;
+        }
     }
     let threads = process.threads_live.lock();
     let mut siblings = Vec::new();
@@ -85,7 +97,26 @@ fn begin_commit<'a>(
             .filter_map(Weak::upgrade)
             .filter(|thread| !thread.idle && !Arc::ptr_eq(current, thread)),
     );
-    // THREAD_CREATE holds the same state guard until the new thread is admitted.
+    for file in files.into_iter().flatten() {
+        if !file.lineage.effective().contains(Rights::READ) {
+            return Err(Errno::EBADF);
+        }
+        file.grant
+            .backing
+            .validate_read(file.seq)
+            .map_err(|_| Errno::ESTALE)?;
+    }
+    let ids = process.ids.lock();
+    if *ids != *expected_ids {
+        return Err(Errno::EAGAIN);
+    }
+    // Reserve the index entry before retirement. Concurrent unmaps can empty it, but only
+    // process exit removes the entry before publication.
+    if has_aliases {
+        crate::memory::uspace::reserve_exec_aliases(process.id)?;
+    }
+    // THREAD_CREATE holds the state guard, and SETCRED_EX the ids guard, when
+    // checking the gate. Publish it while both guards exclude admission.
     process.exec_committing.store(true, Ordering::Release);
     Ok((ExecCommit(process), siblings))
 }
@@ -217,6 +248,8 @@ pub fn replace_image_from_user(
         path,
         argv,
         close,
+        &ids,
+        [None, None],
     )
 }
 
@@ -227,9 +260,10 @@ pub fn replace_image_from_user(
 /// ranges through the E03 planner; no image bytes are copied into kernel heap or an anonymous
 /// text mapping. Every fallible preparation step precedes the destructive commit.
 #[allow(clippy::too_many_arguments)]
-pub fn replace_image_from_file(
+pub(crate) fn replace_image_from_file(
     caller: &Arc<Process>,
-    file: Arc<SchemeFile>,
+    file: ExecFile,
+    script: Option<ExecScript>,
     path: &[u8],
     argv: &[Vec<u8>],
     envp: &[Vec<u8>],
@@ -241,118 +275,106 @@ pub fn replace_image_from_file(
     }
     let thread = crate::sched::current_thread().ok_or(Errno::ESRCH)?;
 
-    // E02 authority first: acquire a private text hold before FSTAT and metadata reads.
-    let (text_hold, text_rights) = router::map_file_kernel(
-        caller,
-        &file,
-        0,
-        super::PAGE,
-        u32::try_from(prot::READ | prot::EXEC).map_err(|_| Errno::EINVAL)?,
-    )?;
-    validate_file_grant(
-        &text_hold,
-        text_rights,
-        0,
-        super::PAGE,
-        (prot::READ | prot::EXEC) as u8,
-    )?;
-    let _text_hold = text_hold;
+    let ids = *caller.ids.lock();
+    let script_authority = script
+        .as_ref()
+        .map(|script| script.authorize(caller, &ids))
+        .transpose()?;
+    let authority = FileAuthority::acquire(caller, &file, &ids)?;
+    let size = authority.stat.size;
 
-    let stat = router::fstat_kernel(caller, &file)?;
-    let size = stat_u64(&stat, 8)?;
-    let mode = stat_u32(&stat, 48)?;
-    const S_IFMT: u32 = 0o170000;
-    const S_IFREG: u32 = 0o100000;
-    if mode & S_IFMT != S_IFREG {
-        return Err(Errno::EACCES);
-    }
-    if size == 0 {
-        return Err(Errno::ENOEXEC);
-    }
-
-    let metadata = read_file_metadata(caller, &file, size)?;
+    let metadata = read_file_metadata(caller, &file.description, size)?;
     let kind = elf_type(&metadata).ok_or(Errno::ENOEXEC)?;
     let parse_range = if kind == ET_DYN {
         0..super::USER_END
     } else {
         super::USER_MIN..super::USER_END
     };
-    let elf = Elf::parse_with_len(&metadata, size, super::TARGET_MACHINE, parse_range)
-        .map_err(|_| Errno::ENOEXEC)?;
+    let elf = match Elf::parse_with_len(&metadata, size, super::TARGET_MACHINE, parse_range) {
+        Ok(elf) => elf,
+        Err(_) => return Err(Errno::ENOEXEC),
+    };
     let main_bias = match kind {
         ET_EXEC => 0,
         ET_DYN => crate::memory::aslr::pie_bias(),
         _ => return Err(Errno::ENOEXEC),
     };
     let main_entry = elf.entry().checked_add(main_bias).ok_or(Errno::ENOEXEC)?;
-    let (interpreter, interpreter_entry) = match elf.interp() {
-        Some(interp_path) => {
-            if !interp_path.starts_with('/') {
-                return Err(Errno::ENOEXEC);
-            }
-            let entry = crate::initfs::lookup(interp_path).ok_or(Errno::ENOENT)?;
-            if entry.data.len() > MAX_INTERP_IMAGE {
-                return Err(Errno::EFBIG);
-            }
-            if elf_type(entry.data) != Some(ET_DYN) {
-                return Err(Errno::ENOEXEC);
-            }
-            let parsed = Elf::parse(entry.data, super::TARGET_MACHINE, 0..super::USER_END)
-                .map_err(|_| Errno::ENOEXEC)?;
-            if parsed.interp().is_some() {
-                return Err(Errno::ENOEXEC);
-            }
-            (Some(parsed), Some(entry))
-        }
-        None => (None, None),
-    };
-    let interpreter_bias = if interpreter.is_some() {
-        crate::memory::aslr::interp_bias()
-    } else {
-        0
-    };
-    let initial_entry = match &interpreter {
-        Some(interp) => interp
-            .entry()
-            .checked_add(interpreter_bias)
-            .ok_or(Errno::ENOEXEC)?,
-        None => main_entry,
-    };
+    let interp_path = elf.interp();
     let phdr = elf
         .phdr_vaddr()
         .and_then(|value| value.checked_add(main_bias));
-    if interpreter.is_some() && phdr.is_none() {
+    if interp_path.is_some() && phdr.is_none() {
         return Err(Errno::ENOEXEC);
     }
+    let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
+    let mut new_space = UserAddressSpace::new(address_space);
+    let (initial_entry, interpreter_bias, libc) = match interp_path {
+        Some(path) => load_initfs_interpreter(&mut new_space, path)?,
+        None => (main_entry, 0, 0),
+    };
     let aux = StackAuxv {
         phdr: phdr.unwrap_or(0),
         base: interpreter_bias,
         entry: main_entry,
         phnum: elf.phnum() as u64,
-        libc: match &interpreter {
-            Some(_) => crate::initfs::lookup("/lib/libc.so.1")
-                .map(|entry| entry.data_offset)
-                .unwrap_or(0),
-            None => 0,
-        },
+        libc,
     };
-    let ids = *caller.ids.lock();
-    let address_space = AddressSpace::new().map_err(|_| Errno::ENOMEM)?;
-    let mut new_space = UserAddressSpace::new(address_space);
-    if let (Some(interp), Some(entry)) = (&interpreter, interpreter_entry) {
-        load_initfs_interpreter(&mut new_space, &entry, interp, interpreter_bias)?;
-    }
-
-    let mut image_end = 0u64;
-    let plan = raven_elf::plan_load_in(
+    let image_end = load_file_ranges(
+        &mut new_space,
+        caller,
+        &file.description,
+        &authority,
         &elf,
+        main_bias,
+    )?;
+    let argv_refs: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
+    let envp_refs: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
+    let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
+        .map_err(process_errno)?;
+
+    if let (Some(script), Some(authority)) = (script.as_ref(), script_authority.as_ref()) {
+        authority.recheck(caller, &script.file.description)?;
+    }
+    authority.recheck(caller, &file.description)?;
+    commit_prepared_image(
+        caller,
+        &thread,
+        new_space,
+        image_end,
+        initial_entry,
+        stack,
+        path,
+        argv,
+        close,
+        &ids,
+        [Some(&authority), script_authority.as_ref()],
+    )
+}
+
+// Keep the fixed-size ELF plan out of the parent frame during metadata IPC and interpreter
+// mapping. Debug AArch64 kernels keep several plan temporaries in this frame.
+#[inline(never)]
+fn load_file_ranges(
+    new_space: &mut UserAddressSpace,
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    authority: &FileAuthority,
+    elf: &Elf<'_>,
+    main_bias: u64,
+) -> Result<u64, Errno> {
+    let mut image_end = 0u64;
+    let mut plan = match raven_elf::plan_load_in(
+        elf,
         super::PAGE,
         main_bias,
         LoadMode::Copy,
         super::USER_MIN..super::USER_END,
-    )
-    .map_err(|_| Errno::ENOEXEC)?;
-    for step in plan.ranges() {
+    ) {
+        Ok(plan) => plan,
+        Err(_) => return Err(Errno::ENOEXEC),
+    };
+    for step in plan.ranges_mut() {
         image_end = image_end.max(step.vaddr.checked_add(step.len).ok_or(Errno::ENOEXEC)?);
         match step.kind {
             StepKind::File { offset } => {
@@ -361,8 +383,11 @@ pub fn replace_image_from_file(
                     return Err(Errno::EFBIG);
                 }
                 let (grant, rights) =
-                    router::map_file_kernel(caller, &file, offset, step.len, u32::from(step.prot))?;
+                    router::map_file_kernel(caller, file, offset, step.len, u32::from(step.prot))?;
                 let ceiling = validate_file_grant(&grant, rights, offset, step.len, step.prot)?;
+                if !Arc::ptr_eq(grant.backing.object(), authority.grant.backing.object()) {
+                    return Err(Errno::ESTALE);
+                }
                 let object = Arc::clone(grant.backing.object());
                 new_space.map_memobj(
                     step.vaddr,
@@ -384,52 +409,127 @@ pub fn replace_image_from_file(
                         Errno::ENOEXEC
                     });
                 }
-                let bytes = router::pread_kernel(caller, &file, offset, len)?;
-                if bytes.len() as u64 != len {
-                    return Err(Errno::EIO);
-                }
+                let mut bytes = Vec::new();
+                read_file_exact(caller, file, &mut bytes, offset, len as usize)?;
                 let object = MemObject::from_bytes(&bytes)?;
                 new_space.map_memobj(
                     step.vaddr, step.len, 0, step.prot, step.prot, object, false, None,
                 )?;
+                if step.prot & prot::EXEC as u8 != 0 {
+                    new_space.hold_exec_tail(step.vaddr, Arc::clone(&authority.grant))?;
+                }
             }
             StepKind::Zero => {
                 new_space.map_anonymous(step.vaddr, step.len, step.prot)?;
             }
         }
     }
-    let argv_refs: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
-    let envp_refs: Vec<&[u8]> = envp.iter().map(Vec::as_slice).collect();
-    let stack = super::build_stack(&mut new_space, path, &argv_refs, &envp_refs, cwd, &ids, aux)
-        .map_err(process_errno)?;
-
-    commit_prepared_image(
-        caller,
-        &thread,
-        new_space,
-        image_end,
-        initial_entry,
-        stack,
-        path,
-        argv,
-        close,
-    )
+    Ok(image_end)
 }
 
-fn stat_u32(bytes: &[u8; 64], offset: usize) -> Result<u32, Errno> {
-    let end = offset.checked_add(4).ok_or(Errno::ENOEXEC)?;
-    let value = bytes.get(offset..end).ok_or(Errno::ENOEXEC)?;
-    Ok(u32::from_le_bytes(
-        value.try_into().map_err(|_| Errno::ENOEXEC)?,
-    ))
+pub(crate) struct ExecScript {
+    pub(crate) file: ExecFile,
+    pub(crate) prefix: Vec<u8>,
 }
 
-fn stat_u64(bytes: &[u8; 64], offset: usize) -> Result<u64, Errno> {
-    let end = offset.checked_add(8).ok_or(Errno::ENOEXEC)?;
-    let value = bytes.get(offset..end).ok_or(Errno::ENOEXEC)?;
-    Ok(u64::from_le_bytes(
-        value.try_into().map_err(|_| Errno::ENOEXEC)?,
-    ))
+pub(crate) struct ExecFile {
+    pub(crate) description: Arc<SchemeFile>,
+    pub(crate) lineage: Arc<raven_handles::LineageNode>,
+}
+
+impl ExecScript {
+    fn authorize(
+        &self,
+        caller: &Arc<Process>,
+        ids: &super::ProcessIds,
+    ) -> Result<FileAuthority, Errno> {
+        let authority = FileAuthority::acquire(caller, &self.file, ids)?;
+        let mut current = Vec::new();
+        if !self.prefix.starts_with(b"#!") || self.prefix.len() as u64 > authority.stat.size {
+            return Err(Errno::ENOEXEC);
+        }
+        read_file_exact(
+            caller,
+            &self.file.description,
+            &mut current,
+            0,
+            self.prefix.len(),
+        )?;
+        if current != self.prefix {
+            return Err(Errno::ESTALE);
+        }
+        Ok(authority)
+    }
+}
+
+struct FileAuthority {
+    grant: Arc<FileMapGrant>,
+    lineage: Arc<raven_handles::LineageNode>,
+    stat: Stat,
+    seq: u64,
+}
+
+impl FileAuthority {
+    fn acquire(
+        caller: &Arc<Process>,
+        source: &ExecFile,
+        ids: &super::ProcessIds,
+    ) -> Result<Self, Errno> {
+        // Take the E02 write-exclusion hold before reading authorization or ELF metadata.
+        let file = &source.description;
+        const TEXT: u8 = (prot::READ | prot::EXEC) as u8;
+        let (grant, rights) =
+            router::map_file_kernel(caller, file, 0, super::PAGE, u32::from(TEXT)).map_err(
+                |error| {
+                    if error == Errno::ENODEV {
+                        Errno::EACCES
+                    } else {
+                        error
+                    }
+                },
+            )?;
+        validate_file_grant(&grant, rights, 0, super::PAGE, TEXT)?;
+        let object = grant.backing.object();
+        let managed = object.managed().ok_or(Errno::ESTALE)?;
+        let stat = stat_file(caller, file)?;
+        if stat.mode & S_IFMT != S_IFREG
+            || !crate::syscall::process_ctl::executable(ids, stat.mode, stat.uid, stat.gid)
+        {
+            return Err(Errno::EACCES);
+        }
+        if managed.key.ino != stat.ino || object.content_size() != stat.size {
+            return Err(Errno::ESTALE);
+        }
+        if stat.size == 0 {
+            return Err(Errno::ENOEXEC);
+        }
+        Ok(Self {
+            grant,
+            lineage: Arc::clone(&source.lineage),
+            stat,
+            seq: managed.seq,
+        })
+    }
+
+    fn recheck(&self, caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<(), Errno> {
+        // Link count and timestamps may change without replacing the authorized object.
+        let stat = stat_file(caller, file)?;
+        if (
+            self.stat.ino,
+            self.stat.size,
+            self.stat.mode,
+            self.stat.uid,
+            self.stat.gid,
+        ) != (stat.ino, stat.size, stat.mode, stat.uid, stat.gid)
+        {
+            return Err(Errno::ESTALE);
+        }
+        Ok(())
+    }
+}
+
+fn stat_file(caller: &Arc<Process>, file: &Arc<SchemeFile>) -> Result<Stat, Errno> {
+    Stat::decode(&router::fstat_kernel(caller, file)?).map_err(|_| Errno::EPROTO)
 }
 
 fn read_file_metadata(
@@ -439,10 +539,8 @@ fn read_file_metadata(
 ) -> Result<Vec<u8>, Errno> {
     const LIMIT: usize = 64 * 1024;
     let first = usize::try_from(size.min(super::PAGE)).map_err(|_| Errno::ENOEXEC)?;
-    let mut metadata = router::pread_kernel(caller, file, 0, first as u64)?;
-    if metadata.len() != first {
-        return Err(Errno::EIO);
-    }
+    let mut metadata = Vec::new();
+    read_file_exact(caller, file, &mut metadata, 0, first)?;
     loop {
         let required =
             raven_elf::metadata_len(&metadata, size, LIMIT).map_err(|_| Errno::ENOEXEC)?;
@@ -454,17 +552,34 @@ fn read_file_metadata(
         }
         let want = required.saturating_sub(metadata.len());
         let offset = u64::try_from(metadata.len()).map_err(|_| Errno::EFBIG)?;
-        let extra = router::pread_kernel(caller, file, offset, want as u64)?;
-        if extra.len() != want {
-            return Err(Errno::EIO);
-        }
-        metadata.try_reserve(want).map_err(|_| Errno::ENOMEM)?;
-        metadata.extend_from_slice(&extra);
+        read_file_exact(caller, file, &mut metadata, offset, want)?;
     }
 }
 
+/// Append an exact bounded file range, accepting positive partial transfers.
+fn read_file_exact(
+    caller: &Arc<Process>,
+    file: &Arc<SchemeFile>,
+    target: &mut Vec<u8>,
+    offset: u64,
+    len: usize,
+) -> Result<(), Errno> {
+    let end = offset.checked_add(len as u64).ok_or(Errno::EOVERFLOW)?;
+    target.try_reserve_exact(len).map_err(|_| Errno::ENOMEM)?;
+    let mut cursor = offset;
+    while cursor < end {
+        let bytes = router::pread_kernel(caller, file, cursor, end.saturating_sub(cursor))?;
+        if bytes.is_empty() {
+            return Err(Errno::EIO);
+        }
+        cursor = cursor.saturating_add(bytes.len() as u64);
+        target.extend_from_slice(&bytes);
+    }
+    Ok(())
+}
+
 fn validate_file_grant(
-    grant: &crate::syscall::file_backing::FileMapGrant,
+    grant: &FileMapGrant,
     rights: Rights,
     offset: u64,
     len: u64,
@@ -483,21 +598,53 @@ fn validate_file_grant(
     Ok(ceiling)
 }
 
+#[inline(never)]
 fn load_initfs_interpreter(
+    space: &mut UserAddressSpace,
+    path: &str,
+) -> Result<(u64, u64, u64), Errno> {
+    if !path.starts_with('/') {
+        return Err(Errno::ENOEXEC);
+    }
+    let entry = crate::initfs::lookup(path).ok_or(Errno::ENOENT)?;
+    if entry.data.len() > MAX_INTERP_IMAGE {
+        return Err(Errno::EFBIG);
+    }
+    if elf_type(entry.data) != Some(ET_DYN) {
+        return Err(Errno::ENOEXEC);
+    }
+    let elf = match Elf::parse(entry.data, super::TARGET_MACHINE, 0..super::USER_END) {
+        Ok(elf) => elf,
+        Err(_) => return Err(Errno::ENOEXEC),
+    };
+    if elf.interp().is_some() {
+        return Err(Errno::ENOEXEC);
+    }
+    let bias = crate::memory::aslr::interp_bias();
+    let pc = elf.entry().checked_add(bias).ok_or(Errno::ENOEXEC)?;
+    map_initfs_interpreter(space, &entry, &elf, bias)?;
+    let libc = crate::initfs::lookup("/lib/libc.so.1").map_or(0, |entry| entry.data_offset);
+    Ok((pc, bias, libc))
+}
+
+#[inline(never)]
+fn map_initfs_interpreter(
     space: &mut UserAddressSpace,
     entry: &raven_initfs::Entry<'_>,
     elf: &Elf<'_>,
     bias: u64,
 ) -> Result<(), Errno> {
-    let plan = raven_elf::plan_load_in(
+    let mut plan = match raven_elf::plan_load_in(
         elf,
         super::PAGE,
         bias,
         LoadMode::Copy,
         super::USER_MIN..super::USER_END,
-    )
-    .map_err(|_| Errno::ENOEXEC)?;
-    for step in plan.ranges() {
+    ) {
+        Ok(plan) => plan,
+        Err(_) => return Err(Errno::ENOEXEC),
+    };
+    for step in plan.ranges_mut() {
         match step.kind {
             StepKind::File { offset } => {
                 let file_offset = entry
@@ -537,9 +684,11 @@ fn commit_prepared_image(
     path: &[u8],
     argv: &[Vec<u8>],
     close: &[Handle],
+    ids: &super::ProcessIds,
+    files: [Option<&FileAuthority>; 2],
 ) -> Result<(), Errno> {
     let new_root = new_space.root();
-    let aliases = new_space.alias_snapshot();
+    let aliases = new_space.alias_snapshot()?;
     let command = super::command_from_argv(argv, path);
     #[cfg(feature = "boot-modules")]
     let metadata = {
@@ -549,7 +698,7 @@ fn commit_prepared_image(
 
     // FreeBSD post_execve upgrades to SINGLE_EXIT only after successful
     // preparation. No recoverable failure below this point may retire siblings.
-    let (_commit, siblings) = begin_commit(caller, thread)?;
+    let (_commit, siblings) = begin_commit(caller, thread, ids, files, !aliases.is_empty(), close)?;
     crate::sched::quiesce_exec(caller, &siblings);
     drop(siblings);
     if caller.exiting.load(Ordering::Acquire) {
@@ -564,11 +713,10 @@ fn commit_prepared_image(
     if *state == ProcessState::Exited {
         return Err(Errno::ESRCH);
     }
-    let mut old = {
+    let old = {
         let mut slot = caller.address_space.lock();
         let old = slot.take().ok_or(Errno::ESRCH)?;
-        crate::memory::uspace::forget_mem_aliases(caller.id);
-        crate::memory::uspace::publish_mem_aliases(caller.id, aliases);
+        crate::memory::uspace::replace_exec_aliases(caller.id, aliases);
         *slot = Some(new_space);
         old
     };
@@ -588,7 +736,6 @@ fn commit_prepared_image(
         (*raw).cr3 = new_root.0;
     }
     drop(state);
-    old.free_user_frames();
     drop(old);
     drop(lifecycle);
     for &handle in close {

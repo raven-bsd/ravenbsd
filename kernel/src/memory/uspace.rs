@@ -50,6 +50,8 @@ pub struct ObjectMapping {
     pub object: Arc<MemObject>,
     /// The exact file grant this mapping was installed from, when managed.
     pub grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
+    /// An executable private copy tail has text authority but no pager backing.
+    text_hold: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     /// True for a shared mapping; false for a private copy-on-write mapping.
     pub shared: bool,
     /// Next virtual address expected to fault after the last supplied run.
@@ -83,6 +85,7 @@ pub(crate) struct SavedFileMapping {
     max_prot: u8,
     object: Arc<MemObject>,
     grant: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
+    text_hold: Option<Arc<crate::syscall::file_backing::FileMapGrant>>,
     shared: bool,
     inherit: MapInherit,
     identity: InheritIdentity,
@@ -145,8 +148,36 @@ pub enum FaultError {
 ///
 /// The map is keyed by process id so `Process` keeps its measured 1552-byte bound; the shrink
 /// path only needs the candidate process set, then validates the live `ObjectMapping` table.
-type MemAliasMap = BTreeMap<u64, Vec<(u64, u64, u64)>>;
-static MEM_ALIASES: Mutex<MemAliasMap> = Mutex::new(BTreeMap::new());
+type MemAliases = Vec<(u64, u64, u64)>;
+type MemAliasMap = Vec<(u64, MemAliases)>;
+static MEM_ALIASES: Mutex<MemAliasMap> = Mutex::new(Vec::new());
+
+fn alias_index(aliases: &MemAliasMap, process_id: u64) -> Result<usize, usize> {
+    aliases.binary_search_by_key(&process_id, |(pid, _)| *pid)
+}
+
+/// Reserve a slot while exec can still report out-of-memory. A live process keeps its
+/// slot even after unmapping its last alias, so a sibling cannot undo the reservation.
+pub(crate) fn reserve_exec_aliases(process_id: u64) -> Result<(), Errno> {
+    let mut aliases = MEM_ALIASES.lock();
+    if let Err(index) = alias_index(&aliases, process_id) {
+        aliases.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        aliases.insert(index, (process_id, Vec::new()));
+    }
+    Ok(())
+}
+
+/// Replace the alias list after the exec gate closes. The destination slot is reserved.
+pub(crate) fn replace_exec_aliases(process_id: u64, snapshot: MemAliases) {
+    let mut aliases = MEM_ALIASES.lock();
+    if let Ok(index) = alias_index(&aliases, process_id)
+        && let Some((_, ranges)) = aliases.get_mut(index)
+    {
+        *ranges = snapshot;
+    } else {
+        debug_assert!(snapshot.is_empty());
+    }
+}
 
 /// A shrink cannot miss a fork being published, a new mapping between PTE
 /// install and alias publication, or an unmap awaiting remote invalidation.
@@ -161,7 +192,13 @@ pub(crate) fn backing_lifecycle() -> spin::RwLockReadGuard<'static, ()> {
 /// Record one managed-file mapping for a process.
 pub fn note_mem_alias(process_id: u64, object_id: u64, start: u64, len: u64) {
     let mut aliases = MEM_ALIASES.lock();
-    let ranges = aliases.entry(process_id).or_default();
+    let index = alias_index(&aliases, process_id).unwrap_or_else(|index| {
+        aliases.insert(index, (process_id, Vec::new()));
+        index
+    });
+    let Some((_, ranges)) = aliases.get_mut(index) else {
+        return;
+    };
     let entry = (object_id, start, len);
     if !ranges.contains(&entry) {
         ranges.push(entry);
@@ -174,7 +211,10 @@ pub fn remove_mem_alias_range(process_id: u64, start: u64, end: u64) {
         return;
     }
     let mut aliases = MEM_ALIASES.lock();
-    let Some(ranges) = aliases.get_mut(&process_id) else {
+    let Ok(index) = alias_index(&aliases, process_id) else {
+        return;
+    };
+    let Some((_, ranges)) = aliases.get_mut(index) else {
         return;
     };
     let splits = ranges
@@ -215,46 +255,47 @@ pub fn remove_mem_alias_range(process_id: u64, start: u64, end: u64) {
             ranges.swap_remove(index);
         }
     }
-    if ranges.is_empty() {
-        aliases.remove(&process_id);
-    }
 }
 
 /// Publish the alias ranges derived from the child's cloned object table.
-pub fn publish_mem_aliases(process_id: u64, snapshot: Vec<(u64, u64, u64)>) {
-    if snapshot.is_empty() {
-        return;
+pub fn publish_mem_aliases(process_id: u64, snapshot: MemAliases) -> Result<(), Errno> {
+    if !snapshot.is_empty() {
+        reserve_exec_aliases(process_id)?;
+        replace_exec_aliases(process_id, snapshot);
     }
-    let mut aliases = MEM_ALIASES.lock();
-    let ranges = aliases.entry(process_id).or_default();
-    for entry in snapshot {
-        if !ranges.contains(&entry) {
-            ranges.push(entry);
-        }
-    }
+    Ok(())
 }
 
 /// Drop a process's alias ranges after exit.
 pub fn forget_mem_aliases(process_id: u64) {
-    MEM_ALIASES.lock().remove(&process_id);
+    let mut aliases = MEM_ALIASES.lock();
+    if let Ok(index) = alias_index(&aliases, process_id) {
+        aliases.remove(index);
+    }
 }
 
 /// Number of alias ranges recorded for a process (diagnostic).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn mem_alias_count(process_id: u64) -> usize {
-    MEM_ALIASES
-        .lock()
-        .get(&process_id)
-        .map_or(0, |ranges| ranges.len())
+    let aliases = MEM_ALIASES.lock();
+    alias_index(&aliases, process_id)
+        .ok()
+        .and_then(|index| aliases.get(index))
+        .map_or(0, |(_, ranges)| ranges.len())
 }
 
 /// Check the alias index at the file-replacement qtest's unmap commit boundary.
 pub(crate) fn check_file_unmap_aliases(process_id: u64, start: u64, end: u64) {
-    let remaining = MEM_ALIASES.lock().get(&process_id).is_some_and(|ranges| {
-        ranges
-            .iter()
-            .any(|&(_, base, len)| base < end && start < base.saturating_add(len))
-    });
+    let aliases = MEM_ALIASES.lock();
+    let remaining = alias_index(&aliases, process_id)
+        .ok()
+        .and_then(|index| aliases.get(index))
+        .is_some_and(|(_, ranges)| {
+            ranges
+                .iter()
+                .any(|&(_, base, len)| base < end && start < base.saturating_add(len))
+        });
+    drop(aliases);
     if remaining {
         crate::log::marker_line(format_args!(
             "mmap-rights: fail alias present after unmap commit"
@@ -266,10 +307,11 @@ pub(crate) fn check_file_unmap_aliases(process_id: u64, start: u64, end: u64) {
 
 /// True when `process_id` published a mapping of `object_id`.
 fn has_mem_alias(process_id: u64, object_id: u64) -> bool {
-    MEM_ALIASES
-        .lock()
-        .get(&process_id)
-        .is_some_and(|ranges| ranges.iter().any(|(id, _, _)| *id == object_id))
+    let aliases = MEM_ALIASES.lock();
+    alias_index(&aliases, process_id)
+        .ok()
+        .and_then(|index| aliases.get(index))
+        .is_some_and(|(_, ranges)| ranges.iter().any(|(id, _, _)| *id == object_id))
 }
 
 /// One writable pager alias made read-only while its cross-CPU invalidation is unconfirmed.
@@ -654,11 +696,17 @@ const ANON_BATCH_PAGES: usize = 64;
 
 impl UserAddressSpace {
     /// Alias ranges represented by this address space's live object mappings.
-    pub(crate) fn alias_snapshot(&self) -> Vec<(u64, u64, u64)> {
-        self.objects
-            .iter()
-            .map(|mapping| (mapping.object.id(), mapping.start, mapping.len))
-            .collect()
+    pub(crate) fn alias_snapshot(&self) -> Result<MemAliases, Errno> {
+        let mut aliases = Vec::new();
+        aliases
+            .try_reserve_exact(self.objects.len())
+            .map_err(|_| Errno::ENOMEM)?;
+        aliases.extend(
+            self.objects
+                .iter()
+                .map(|mapping| (mapping.object.id(), mapping.start, mapping.len)),
+        );
+        Ok(aliases)
     }
 
     /// Wrap a fresh page-table root with an empty VMA tree.
@@ -1227,10 +1275,28 @@ impl UserAddressSpace {
             offset,
             object,
             grant,
+            text_hold: None,
             shared,
             next_file_fault: 0,
         });
         self.bump_generation();
+        Ok(())
+    }
+
+    /// Tie a privately initialized executable page to the original file's text hold.
+    pub(crate) fn hold_exec_tail(
+        &mut self,
+        start: u64,
+        grant: Arc<crate::syscall::file_backing::FileMapGrant>,
+    ) -> Result<(), Errno> {
+        let index = self
+            .objects
+            .partition_point(|mapping| mapping.start < start);
+        let mapping = self.objects.get_mut(index).ok_or(Errno::EINVAL)?;
+        if mapping.start != start || mapping.grant.is_some() {
+            return Err(Errno::EINVAL);
+        }
+        mapping.text_hold = Some(grant);
         Ok(())
     }
 
@@ -1298,6 +1364,7 @@ impl UserAddressSpace {
             offset: 0,
             object,
             grant: None,
+            text_hold: None,
             shared: false,
             next_file_fault: 0,
         });
@@ -1888,6 +1955,7 @@ impl UserAddressSpace {
                 max_prot: vma.max_prot(),
                 object: Arc::clone(&mapping.object),
                 grant: mapping.grant.clone(),
+                text_hold: mapping.text_hold.clone(),
                 shared: mapping.shared,
                 inherit,
                 identity,
@@ -1993,6 +2061,7 @@ impl UserAddressSpace {
                 offset: segment.offset,
                 object: Arc::clone(&segment.object),
                 grant: segment.grant.clone(),
+                text_hold: segment.text_hold.clone(),
                 shared: segment.shared,
                 next_file_fault: 0,
             });
@@ -2969,16 +3038,11 @@ impl UserAddressSpace {
     pub fn free_user_frames(&mut self) {
         let trace = trace_s928();
         let mut share_releases = 0u64;
-        let vmas: Vec<Vma> = self.vmas.iter().copied().collect();
-        let objects = self.objects.clone();
-        let mmio = self.mmio.clone();
-        let dma = self
-            .dma
-            .iter()
-            .map(|mapping| (mapping.start, mapping.len))
-            .collect::<Vec<_>>();
+        let objects = &self.objects;
+        let mmio = &self.mmio;
+        let dma = &self.dma;
         if let Ok(mut mapper) = self.aspace.mapper() {
-            for vma in vmas {
+            for vma in self.vmas.iter().copied() {
                 let pages = pages_in(vma.len()).unwrap_or(0);
                 let mut page = 0u64;
                 while page < pages {
@@ -2987,8 +3051,9 @@ impl UserAddressSpace {
                         break;
                     };
                     let in_device_range = mmio.iter().any(|mapping| mapping.contains(address))
-                        || dma.iter().any(|(map_start, map_len)| {
-                            address >= *map_start && address < map_start.saturating_add(*map_len)
+                        || dma.iter().any(|mapping| {
+                            address >= mapping.start
+                                && address < mapping.start.saturating_add(mapping.len)
                         })
                         || is_capture_address(address);
                     if let Some((physical, pte_flags, _)) = mapper.translate(virt)
@@ -3007,12 +3072,12 @@ impl UserAddressSpace {
                                 / PAGE_SIZE;
                             mapping.object.writable_alias_unmapped(object_page);
                         }
-                        if private_frame(vma, &objects, address, physical.0) {
+                        if private_frame(vma, objects, address, physical.0) {
                             let physical = frame::PhysAddr(physical.0);
                             if frame::is_shared(physical) {
                                 frame::release_shared(physical);
                                 share_releases = share_releases.saturating_add(1);
-                            } else if page_owned(vma, &objects, address, physical.0)
+                            } else if page_owned(vma, objects, address, physical.0)
                                 && !frame::defer_pinned_free(physical.0)
                             {
                                 let _ = frame::free_frame(physical);
@@ -3409,6 +3474,7 @@ impl Clone for ObjectMapping {
             offset: self.offset,
             object: Arc::clone(&self.object),
             grant: self.grant.clone(),
+            text_hold: self.text_hold.clone(),
             shared: self.shared,
             next_file_fault: self.next_file_fault,
         }

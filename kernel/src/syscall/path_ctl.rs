@@ -156,6 +156,7 @@ pub(crate) fn open_at(
         return Err(Errno::EINVAL);
     }
     let mut bytes = alloc::vec![0u8; length];
+    crate::process::fault_in_user_read(path, u64::from(len));
     copy_from_user(
         &mut bytes,
         UserSlice::new(path, u64::try_from(length).map_err(|_| Errno::EINVAL)?)?,

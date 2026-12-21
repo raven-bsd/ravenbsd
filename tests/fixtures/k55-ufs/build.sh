@@ -25,7 +25,7 @@ case "$arch" in
     *) exit 2 ;;
 esac
 probe=raven-k55-probe
-if [ "${1:-}" = exec-vm ] || [ "${1:-}" = pager-io ]; then
+if [ "${1:-}" = exec-vm ] || [ "${1:-}" = pager-io ] || [ "${1:-}" = same-pid ]; then
     feature=${1}
     probe=p4-exec-vm
     src=tests/fixtures/k55-ufs/exec-vm

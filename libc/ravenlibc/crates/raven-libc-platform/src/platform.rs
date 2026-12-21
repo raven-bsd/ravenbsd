@@ -2583,6 +2583,92 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Ok(Some(out))
     }
 
+    /// Prepare a same-PID descriptor snapshot and hold its OFDs through the exec attempt.
+    ///
+    /// Data and notification handles are already in the target process. Borrow them rather than
+    /// duplicating them: on failure the temporary OFD references unwind normally, and on success
+    /// the replacement libc restores only the surviving descriptors.
+    pub fn with_exec_fds<T>(
+        &self,
+        exec: impl FnOnce(Vec<Vec<u8>>, &[u32]) -> T,
+    ) -> Result<T, Errno> {
+        let mut pins = Vec::new();
+        let mut inherited = FdMap::empty();
+        let mut close = Vec::new();
+        {
+            let _guard = guard(&self.lock);
+            let entries = self.fd.borrow().open_entries();
+            let mut arena = self.ofd.borrow_mut();
+            pins.try_reserve_exact(entries.len())
+                .map_err(|_| Errno::ENOMEM)?;
+            inherited
+                .entries
+                .try_reserve_exact(entries.len())
+                .map_err(|_| Errno::ENOMEM)?;
+            close
+                .try_reserve(entries.len().saturating_mul(2))
+                .map_err(|_| Errno::ENOMEM)?;
+            for (fd, entry) in entries {
+                let ofd = arena.get(entry.ofd).ok_or(Errno::EBADF)?;
+                let handle = ofd.handle.get();
+                if !transferable(ofd.kind) || handle == Handle::NONE {
+                    continue;
+                }
+                let view = OfdView::capture(ofd);
+                let event = event_number(ofd.event.get());
+                if entry.cloexec() {
+                    close.push(handle.0);
+                    if event != 0 {
+                        close.push(event);
+                    }
+                } else {
+                    let mut row = FdMapEntry::new(
+                        fd,
+                        handle.0,
+                        ofd.kind,
+                        0,
+                        crate::fd::inherit::exec_status(
+                            fd,
+                            ofd.status.load(core::sync::atomic::Ordering::Relaxed),
+                        ),
+                    );
+                    row.path = ofd.path.as_ref().map(|path| path.to_vec());
+                    row.event = event;
+                    row.readiness = ofd.rearm.load(core::sync::atomic::Ordering::Relaxed);
+                    row.socket = ofd.socket_meta();
+                    row.pty_master = ofd.is_pty_master();
+                    inherited.entries.push(row);
+                }
+                arena.add_ref(entry.ofd)?;
+                pins.push(OfdRef::new(self, entry.ofd, view));
+            }
+        }
+        close.sort_unstable();
+        close.dedup();
+        close.retain(|handle| {
+            !inherited
+                .entries
+                .iter()
+                .any(|entry| entry.handle == *handle || entry.event == *handle)
+        });
+        let mut env = Vec::new();
+        if !inherited.entries.is_empty() {
+            let value = inherited.encode_env()?;
+            let mut row = ENV_NAME.to_vec();
+            row.push(b'=');
+            row.extend_from_slice(&value);
+            env.push(row);
+            for entry in &inherited.entries {
+                if (0..=2).contains(&entry.fd) {
+                    env.push(alloc::format!("RSH_FD{}={}", entry.fd, entry.handle).into_bytes());
+                }
+            }
+        }
+        let result = exec(env, &close);
+        drop(pins);
+        Ok(result)
+    }
+
     /// `RSH_FD0/1/2` environment entries for the shell's standard descriptors.
     ///
     /// The first-party `rsh` takes its standard streams as scheme handles in these variables. A
@@ -2714,14 +2800,10 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         if flags & !known != 0 {
             return Err(Errno::EINVAL);
         }
-        // The kernel pipe flags are a private wire encoding, not the public open flags.
-        const KERNEL_PIPE_CLOEXEC: u32 = 0o2000000;
+        // Libc owns descriptor flags. Passing CLOEXEC down to the shared endpoint would
+        // close it even if dup() or F_SETFD made a surviving descriptor for the same OFD.
         const KERNEL_PIPE_NONBLOCK: u32 = 0o4000;
-        let mut kernel_flags = KERNEL_PIPE_NONBLOCK;
-        if flags & fcntl::O_CLOEXEC as u32 != 0 {
-            kernel_flags |= KERNEL_PIPE_CLOEXEC;
-        }
-        let (read_handle, write_handle) = raven_libc_sys::sys::pipe2(kernel_flags)?;
+        let (read_handle, write_handle) = raven_libc_sys::sys::pipe2(KERNEL_PIPE_NONBLOCK)?;
         let cloexec = flags & fcntl::O_CLOEXEC as u32 != 0;
         let status = if flags & fcntl::O_NONBLOCK as u32 != 0 {
             fcntl::O_NONBLOCK as u32

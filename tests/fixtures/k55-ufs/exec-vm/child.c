@@ -26,18 +26,36 @@ call(word op, word handle, void *p, word n)
 }
 
 static int
+decimal(const char *text, unsigned int *value)
+{
+    *value = 0;
+    if (!text || !*text) return 0;
+    while (*text >= '0' && *text <= '9') {
+        *value = *value * 10 + (unsigned int)(*text++ - '0');
+    }
+    return *text == 0;
+}
+
+static int
 check(word *stack)
 {
-    word *aux = stack + 2 + stack[0];
-    while (*aux++ != 0) {}
-    while (aux[0] && aux[0] != 0x7003) aux += 2;
-    if (!aux[0]) return 10;
-    /* AT_RAVEN_FDMAP, version 5, two pipe records, 53 bytes each. */
-    const unsigned char *map = (void *)aux[1];
-    if (map[4] != 5 || map[6] != 2) return 11;
     unsigned int gate, ready;
-    __builtin_memcpy(&gate, map + 12, 4);
-    __builtin_memcpy(&ready, map + 12 + 53, 4);
+    if (stack[0] == 3) {
+        /* Same-PID exec inherits the native handles; only the spawn ABI publishes an FDMAP. */
+        if (!decimal((const char *)stack[2], &gate) ||
+            !decimal((const char *)stack[3], &ready))
+            return 10;
+    } else {
+        word *aux = stack + 2 + stack[0];
+        while (*aux++ != 0) {}
+        while (aux[0] && aux[0] != 0x7003) aux += 2;
+        if (!aux[0]) return 10;
+        /* AT_RAVEN_FDMAP, version 5, two pipe records, 53 bytes each. */
+        const unsigned char *map = (void *)aux[1];
+        if (map[4] != 5 || map[6] != 2) return 11;
+        __builtin_memcpy(&gate, map + 12, 4);
+        __builtin_memcpy(&ready, map + 12 + 53, 4);
+    }
     if (data[0] != 77 || data[4096] != 93 || bss[0] || bss[8191]) return 12;
     data[0]++;
     bss[8191] = 42;
