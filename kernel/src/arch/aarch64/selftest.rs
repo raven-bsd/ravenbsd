@@ -17,6 +17,10 @@ pub fn run(cmdline: &CmdLine) {
         Some("kernel-worker-exit") => crate::sched::selftest::kernel_exit::run(),
         #[cfg(not(raven_pi4))]
         Some("boot-console-async") => crate::log::boot_output_selftest(),
+        #[cfg(not(raven_pi4))]
+        Some("uart-tx") => super::serial::tx::selftest(false),
+        #[cfg(not(raven_pi4))]
+        Some("uart-tx-panic") => super::serial::tx::selftest(true),
         Some("user-return-retirement") => crate::sched::selftest::retirement::run(),
         Some("smp") => crate::sched::smp::selftest::run(),
         Some("cyclic-smp") => crate::time::cyclic_smp_selftest(),

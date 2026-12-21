@@ -4,7 +4,7 @@
 //! Kernel logging, log levels and the panic handler.
 //!
 //! Pi boot output is queued for independent HDMI and UART consumers until `finish_boot` drains
-//! them. Interactive output parses synchronously, with coalesced HDMI painting and synchronous
+//! them. Interactive output parses synchronously, with coalesced HDMI painting and interrupt-driven
 //! UART mirroring. The macros never allocate;
 //! the panic path writes directly to a fresh [`Serial`] so it cannot deadlock on a lock held by
 //! the panicking thread.
@@ -402,6 +402,8 @@ static PRESENTATION: IrqSpinLock<raven_boot_console::Console> =
 
 /// Select diagnostic destination before any normal kernel initialization output.
 pub fn configure(cmdline: &CmdLine<'_>) {
+    #[cfg(target_arch = "aarch64")]
+    UART_STATS.store(cmdline.get("uart-tx-stats") == Some("1"), Ordering::Relaxed);
     let mut presentation = PRESENTATION.lock();
     presentation.debug = cmdline.get("log_destination") == Some("console");
     presentation.ascii = cmdline.get("boot_border") == Some("ascii");
@@ -421,11 +423,14 @@ pub fn finish_boot() -> Result<(), raven_abi::errno::Errno> {
         // and presented the closing separator; this copy only silences routine diagnostics.
         let _serial = SERIAL.lock();
         let _ = PRESENTATION.lock().finish(&mut LineBuffer::new());
+        crate::arch::serial::tx::start();
     }
     #[cfg(not(raven_pi4))]
     {
         let mut serial = SERIAL.lock();
         let _ = PRESENTATION.lock().finish(&mut *serial);
+        #[cfg(target_arch = "aarch64")]
+        crate::arch::serial::tx::start();
     }
     Ok(())
 }
@@ -497,9 +502,24 @@ pub fn write_bytes(bytes: &[u8]) -> Result<(), raven_abi::errno::Errno> {
         }
         return Ok(());
     }
+    #[cfg(target_arch = "x86_64")]
     {
         let _guard = SERIAL.lock();
         crate::arch::serial::write_bytes(bytes);
+    }
+    #[cfg(target_arch = "aarch64")]
+    loop {
+        use crate::arch::serial::{self, tx};
+        let guard = SERIAL.lock();
+        if !tx::active() {
+            serial::write_bytes(bytes);
+            break;
+        }
+        if tx::submit(bytes) {
+            break;
+        }
+        drop(guard);
+        tx::wait_for_space(bytes.len())?;
     }
     // S51b qtest injection: `klog-test=1` lets the fixture write ring records through the
     // existing DEBUG_WRITE path without adding a second user-facing logging syscall.
@@ -507,6 +527,26 @@ pub fn write_bytes(bytes: &[u8]) -> Result<(), raven_abi::errno::Errno> {
         record_bytes(LogLevel::Info, 0, bytes);
     }
     Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+static UART_STATS: AtomicBool = AtomicBool::new(false);
+
+/// Opt-in measurements on a privileged fresh klog read. Never feed this
+/// record back into the console, or produce records for the log follower.
+#[cfg(target_arch = "aarch64")]
+pub fn snapshot_uart() {
+    use crate::arch::serial::tx;
+    if UART_STATS.load(Ordering::Relaxed) && tx::active() {
+        let mut line = LineBuffer::new();
+        let [input, wire, high, waits, omitted, irqs, ns, longest] = tx::counters();
+        let gap = tx::timer_gap();
+        let _ = write!(
+            line,
+            "uart-tx: bytes={input} wire={wire} high={high} waits={waits} omitted={omitted} irqs={irqs} irq_ns={ns} max_ns={longest} timer_gap_ns={gap}"
+        );
+        record_bytes(LogLevel::Info, 0, line.as_bytes());
+    }
 }
 
 /// Write raw formatted output, without a trailing newline.

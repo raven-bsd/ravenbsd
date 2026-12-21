@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "uart-tx-panic-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 30
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=uart-tx-panic"
+qemu_extra = []
+expect_exit = "failure"
+
+[[expect]]
+regex = '^KERNEL PANIC: uart-tx emergency takeover at '

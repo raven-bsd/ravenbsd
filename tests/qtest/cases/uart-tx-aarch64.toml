@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "uart-tx-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 30
+boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=uart-tx"
+qemu_extra = []
+expect_exit = "success"
+
+[[expect]]
+regex = '^uart-tx: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$'
+[[expect]]
+regex = '^uart-tx: ok bytes=21600 wire=21900 irqs=[1-9][0-9]*$'
+[[forbid]]
+regex = '(?i)panic|exception|TX stalled'

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! PL011 polled serial output for QEMU `virt` and the Raspberry Pi 4.
+//! PL011 serial output for QEMU `virt` and the Raspberry Pi 4.
 //!
 //! The frame is reached through the HHDM with device attributes. The base and input clock are
 //! configured by the boot path: QEMU `virt` defaults to `0x0900_0000` at 24 MHz, while the Pi 4
@@ -11,6 +11,9 @@ use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::HHDM_BASE;
+
+#[path = "serial_tx.rs"]
+pub mod tx;
 
 /// Physical base of the PL011 UART on QEMU `virt`.
 const QEMU_VIRT_PL011: u64 = 0x0900_0000;
@@ -32,6 +35,8 @@ const CR_OFFSET: u64 = 0x30;
 const ICR_OFFSET: u64 = 0x44;
 /// PL011 interrupt mask set/clear register offset.
 const IMSC_OFFSET: u64 = 0x38;
+const MIS_OFFSET: u64 = 0x40;
+const TXIM: u32 = 1 << 5;
 /// PL011 interrupt FIFO level select register offset.
 const IFLS_OFFSET: u64 = 0x34;
 /// Receive FIFO not empty (active-low: clear means data is available).
@@ -64,10 +69,16 @@ static EMERGENCY: AtomicBool = AtomicBool::new(false);
 /// Keep panic output on the direct recovery UART, including a panic inside the HDMI lock.
 pub fn enter_emergency() {
     EMERGENCY.store(true, Ordering::Release);
+    // Never wait on a lock that may already be held by the panicking CPU.
+    // init() masks the UART before the first emergency write.
 }
 
 impl fmt::Write for Serial {
     fn write_str(&mut self, text: &str) -> fmt::Result {
+        if tx::active() && !EMERGENCY.load(Ordering::Acquire) {
+            tx::diagnostic(text.as_bytes());
+            return Ok(());
+        }
         // HDMI1: mirror every kernel line to the HDMI console when it is live. The UART write
         // below is unconditional, so a missing/failed display console never changes the serial
         // transcript or the boot/login gate.
@@ -139,20 +150,12 @@ pub fn rx_available() -> bool {
 
 /// Enable the PL011 receive and receive-timeout interrupts.
 pub fn enable_rx_interrupt() {
-    let base = BASE.load(Ordering::Acquire);
-    // SAFETY: the PL011 frame is mapped through the HHDM; IMSC is its mask register.
-    unsafe {
-        write32(base, IMSC_OFFSET, RXIM | RTIM);
-    }
+    tx::set_rx(true);
 }
 
 /// Disable the PL011 receive interrupt.
 pub fn disable_rx_interrupt() {
-    let base = BASE.load(Ordering::Acquire);
-    // SAFETY: the PL011 frame is mapped through the HHDM; IMSC is its mask register.
-    unsafe {
-        write32(base, IMSC_OFFSET, 0);
-    }
+    tx::set_rx(false);
 }
 
 /// Clear a pending receive or receive-timeout interrupt after draining the FIFO.
@@ -166,16 +169,9 @@ pub fn clear_rx_interrupt() {
 
 /// Write one byte, waiting for the transmit FIFO to accept it.
 pub fn write_byte(byte: u8) {
-    let base = BASE.load(Ordering::Acquire);
     for _ in 0..TX_SPIN_LIMIT {
-        // SAFETY: the PL011 frame is mapped through the HHDM; reading FR is a register read.
-        let full = unsafe { read32(base, FR_OFFSET) } & FR_TXFF != 0;
-        if !full {
-            // SAFETY: the transmit FIFO has room; writing DR queues the byte.
-            unsafe {
-                write32(base, DR_OFFSET, u32::from(byte));
-            }
-            return;
+        if try_write_byte(byte) {
+            break;
         }
     }
 }

@@ -54,10 +54,12 @@ pub fn halt() -> ! {
 /// QEMU `virt` implements this. A real Pi 4 firmware that lacks PSCI SYSTEM_OFF falls back to
 /// `halt`; the board power path remains a named hardware blocker in `docs/power.md`.
 pub fn poweroff() -> ! {
+    serial::tx::finish();
     psci::system_off()
 }
 
 /// Reset the machine through PSCI `SYSTEM_RESET`.
 pub fn reset() -> ! {
+    serial::tx::finish();
     psci::system_reset()
 }

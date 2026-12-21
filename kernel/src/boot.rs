@@ -276,6 +276,7 @@ pub fn exit_qemu(code: u8) -> ! {
     }
     #[cfg(target_arch = "aarch64")]
     {
+        crate::arch::serial::tx::finish();
         EXIT_QEMU_HLT.store(true, Ordering::Release);
         // Semihosting SYS_EXIT_EXTENDED (0x20): `x1` points at {ADP_Stopped_ApplicationExit,
         // status}. The status keeps the C5 numbers: 0x10 -> 33 success, 0x11 -> 35 failure.

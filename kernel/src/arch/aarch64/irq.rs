@@ -108,6 +108,7 @@ pub fn dispatch(from_user: bool, frame: &mut TrapFrame) {
     if timer_irq {
         if sched::smp::percpu::this_cpu() == 0 {
             timer::handle();
+            super::serial::tx::tick();
         } else {
             timer::rearm();
             crate::time::on_ap_tick();

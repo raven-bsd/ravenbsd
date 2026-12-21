@@ -46,6 +46,10 @@ pub fn read(frame: &SyscallFrame) -> Result<usize, Errno> {
     if !permitted {
         return Err(Errno::EACCES);
     }
+    #[cfg(target_arch = "aarch64")]
+    if frame.rdi == 0 {
+        crate::log::snapshot_uart();
+    }
     read_authorized(frame)
 }
 

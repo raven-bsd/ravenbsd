@@ -9,6 +9,7 @@
 use core::fmt::{self, Write};
 
 pub mod queue;
+pub mod tx;
 
 /// Width used when a sink has not supplied usable terminal geometry.
 pub const DEFAULT_COLUMNS: usize = 80;

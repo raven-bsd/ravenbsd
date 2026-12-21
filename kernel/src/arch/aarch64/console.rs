@@ -70,6 +70,7 @@ pub fn irq_line() -> u32 {
 /// receive-timeout cause belonging to the bytes just consumed. If the FIFO still holds data
 /// (the drain bound was reached), leave the cause set so the remaining bytes are delivered.
 pub fn handle_irq() {
+    serial::tx::handle_irq();
     serial::clear_rx_interrupt();
     let mut any = false;
     let mut count = 0usize;
