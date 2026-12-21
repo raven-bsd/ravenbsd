@@ -16,7 +16,10 @@ use raven_usercopy::UserSlice;
 use super::SyscallFrame;
 use crate::process::{self, ProcessState};
 use crate::sched::thread::ThreadState;
-use crate::usercopy::copy_to_user;
+use crate::usercopy;
+
+#[path = "observe_output.rs"]
+mod output;
 
 pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
     match frame.rdi as usize {
@@ -33,7 +36,7 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
                 for (field, pid) in bytes.chunks_exact_mut(4).zip(rows) {
                     field.copy_from_slice(&pid.to_le_bytes());
                 }
-                copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, bytes)?;
+                output::write(frame.rdx, bytes)?;
             }
             Ok(count)
         }
@@ -98,7 +101,7 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
                     size_of::<ProcessStats>(),
                 )
             };
-            copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, bytes)?;
+            output::write(frame.rdx, bytes)?;
             Ok(1)
         }
         SYSTEM_V1 if frame.r10 == 1 && frame.rsi == 0 => {
@@ -120,7 +123,7 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
                     size_of::<SystemStats>(),
                 )
             };
-            copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, bytes)?;
+            output::write(frame.rdx, bytes)?;
             Ok(1)
         }
         CPU_V1 if (1..=CPU_BATCH as u64).contains(&frame.r10) && frame.rsi <= CPU_BATCH as u64 => {
@@ -143,7 +146,7 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
                         count.saturating_mul(size_of::<CpuStats>()),
                     )
                 };
-                copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, bytes)?;
+                output::write(frame.rdx, bytes)?;
             }
             Ok(count)
         }
@@ -176,7 +179,7 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
                     size_of::<IoStats>(),
                 )
             };
-            copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, bytes)?;
+            output::write(frame.rdx, bytes)?;
             Ok(1)
         }
         WAIT_V1 if frame.r10 == 1 => {
@@ -198,7 +201,7 @@ pub(super) fn get(frame: &SyscallFrame) -> Result<usize, Errno> {
                 NO_WAIT_SYSCALL
             };
             let bytes = syscall.to_le_bytes();
-            copy_to_user(UserSlice::new(frame.rdx, bytes.len() as u64)?, &bytes)?;
+            output::write(frame.rdx, &bytes)?;
             Ok(1)
         }
         NET_ACCOUNT => account_net(frame),

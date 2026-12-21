@@ -166,3 +166,7 @@ pub fn is_user_address(address: u64) -> bool {
 #[cfg(test)]
 #[path = "lib_ut.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "observe_ut.rs"]
+mod observe_tests;

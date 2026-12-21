@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "observe-copyout"
+arch = "x86_64"
+profile = "0.1.0-ufs"
+timeout_secs = 420
+pre = ["sh tests/fixtures/observe/copyout.sh"]
+image = "build/qtest/copyout-x86_64/esp.img"
+boot_cmdline = "console=ttyS0 loglevel=info log_destination=console"
+qemu_extra = [
+    "-cpu", "qemu64,+rdrand",
+    "-nic", "none", "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/copyout-x86_64/root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^copyout: three passed$'
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 120
+[[step]]
+send = "root\n"
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+[[step]]
+send = "raven\n"
+[[step]]
+wait = '^raven# '
+timeout_secs = 120
+[[step]]
+send = "n=0; for i in 1 2 3; do /bin/copyout && n=$((n+1)); done; test $n = 3 && echo copyout: three passed\n"
+[[step]]
+wait = '^raven# '
+timeout_secs = 60
+[[step]]
+send = "/sbin/poweroff\n"
+[[step]]
+wait = '^power: poweroff$'
+timeout_secs = 60
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|copyout: failed'
