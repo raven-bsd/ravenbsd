@@ -483,6 +483,9 @@ impl<D: BlockIo> Ufs<D> {
     fn update_group(&mut self, cg: u32, group: &mut CylinderGroup) -> Result<(), UfsError> {
         self.store_cg(cg, group)?;
         if let Some(slot) = self.cs.get_mut(cg as usize) {
+            if let Some(undo) = self.undo.as_mut() {
+                undo.groups.entry(cg).or_insert(*slot);
+            }
             *slot = group.cs;
         } else {
             return Err(UfsError::Corrupt("summary index"));
@@ -601,7 +604,11 @@ impl<D: BlockIo> Ufs<D> {
         group.recompute_blocks(&self.fs)?;
         if let Some(active) = self.journal.as_mut() {
             let offset = self.fs.frag_offset(addr)?;
-            active.revoke(offset, u64::from(size));
+            active.revoke(
+                offset,
+                u64::from(size),
+                self.undo.as_mut().map(|u| &mut u.overlay),
+            );
         }
         self.update_group(cg, &mut group)
     }

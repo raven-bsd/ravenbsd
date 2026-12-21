@@ -46,6 +46,37 @@ fn create_file(fs: &mut Ufs<MemDisk>) -> Ino {
 }
 
 #[test]
+fn failed_reservation_after_partial_allocation_restores_pager_source() {
+    let mut fs = filesystem(4 * 1024 * 1024);
+    let ino = create_file(&mut fs);
+    let filler = fs.create(fs.root(), b"filler", 0o600, 0, 0).unwrap();
+    fs.write(filler, 0, &vec![0; 2 * 1024 * 1024]).unwrap();
+    fs.write(ino, 0, b"preserve").unwrap();
+    let before = fs.statfs();
+    assert_eq!(
+        fs.fallocate(ino, 0, 2 * 1024 * 1024),
+        Err(UfsError::NoSpace)
+    );
+    assert_eq!(fs.statfs(), before);
+    let mut bytes = [0; 16];
+    assert_eq!(fs.read_pager(ino, 0, &mut bytes), Ok(8));
+    assert_eq!(&bytes[..8], b"preserve");
+}
+
+#[test]
+fn allocation_failure_reports_the_committed_write_prefix() {
+    let mut fs = filesystem(4 * 1024 * 1024);
+    let ino = create_file(&mut fs);
+    let input = vec![0x67; 4 * 1024 * 1024];
+    let written = fs.write(ino, 0, &input).expect("committed prefix");
+    assert!(written > 0 && written < input.len());
+    assert_eq!(fs.getattr(ino).unwrap().size, written as u64);
+    let mut tail = [0; 8];
+    assert_eq!(fs.read_pager(ino, written as u64 - 4, &mut tail), Ok(4));
+    assert_eq!(tail, [0x67, 0x67, 0x67, 0x67, 0, 0, 0, 0]);
+}
+
+#[test]
 fn fallocate_allocates_an_existing_hole_and_preserves_data() {
     let mut fs = filesystem(4 * 1024 * 1024);
     let ino = create_file(&mut fs);

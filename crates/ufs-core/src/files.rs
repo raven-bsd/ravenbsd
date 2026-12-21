@@ -48,8 +48,9 @@ impl<D: BlockIo> Ufs<D> {
     /// Write `data` at `offset`, extending the file and allocating blocks/fragments as needed.
     ///
     /// A write past EOF leaves a sparse gap that reads as zeros; the block that holds the new
-    /// last byte is allocated. On `NoSpace` the inode is updated to the bytes already written
-    /// and the error is returned.
+    /// last byte is allocated. As in BSD `ffs_write`, an allocation failure
+    /// after progress returns the committed prefix. A caller maintaining
+    /// resident pages must merge that prefix even on a short write.
     pub fn write(&mut self, ino: Ino, offset: u64, data: &[u8]) -> Result<usize, UfsError> {
         self.ensure_writable()?;
         let mut inode = self.load_inode(ino)?;
@@ -80,21 +81,21 @@ impl<D: BlockIo> Ufs<D> {
                 }
             }
         }
+        let mut written = 0;
         if result.is_ok() {
-            result = self.write_range(ino, &mut inode, offset, data);
+            result = self.write_range(ino, &mut inode, offset, data, &mut written);
         }
         if result.is_ok() && inode.size < end {
             inode.size = end;
         }
         inode.mtime = Timespec { sec: now, nsec: 0 };
         inode.ctime = inode.mtime;
-        let stored = self.store_inode(ino, &inode);
-        if let Err(error) = result {
-            let _ = stored;
-            return Err(error);
+        self.store_inode(ino, &inode)?;
+        match result {
+            Ok(()) => Ok(written),
+            Err(UfsError::NoSpace) if written != 0 => Ok(written),
+            Err(error) => Err(error),
         }
-        stored?;
-        Ok(data.len())
     }
 
     /// Truncate or grow a regular file or symlink to `size`.
@@ -102,22 +103,7 @@ impl<D: BlockIo> Ufs<D> {
     /// Shrinking clears pointers and frees data and indirect blocks; growing creates a sparse hole.
     pub fn truncate(&mut self, ino: Ino, size: u64) -> Result<(), UfsError> {
         self.ensure_writable()?;
-        self.begin_transaction()?;
-        match self.truncate_inner(ino, size) {
-            Ok(()) => {
-                self.commit_transaction();
-                Ok(())
-            }
-            Err(error) => {
-                if self.postcommit {
-                    self.undo.clear();
-                    self.undo_active = false;
-                    return Err(error);
-                }
-                self.rollback_transaction()?;
-                Err(error)
-            }
-        }
+        self.resize_transaction(|fs| fs.truncate_inner(ino, size))
     }
 
     fn truncate_inner(&mut self, ino: Ino, size: u64) -> Result<(), UfsError> {
@@ -282,35 +268,34 @@ impl<D: BlockIo> Ufs<D> {
     /// failure returns before the size is changed.
     pub fn fallocate(&mut self, ino: Ino, offset: u64, len: u64) -> Result<(), UfsError> {
         self.ensure_writable()?;
-        self.begin_transaction()?;
-        match self.fallocate_inner(ino, offset, len) {
-            Ok(()) => {
-                self.commit_transaction();
-                Ok(())
-            }
-            Err(error) => {
-                if self.postcommit {
-                    self.undo.clear();
-                    self.undo_active = false;
-                    return Err(error);
-                }
-                self.rollback_transaction()?;
-                Err(error)
-            }
-        }
-    }
-
-    fn fallocate_inner(&mut self, ino: Ino, offset: u64, len: u64) -> Result<(), UfsError> {
         if len == 0 {
             return Err(UfsError::Invalid);
         }
         let end = offset.checked_add(len).ok_or(UfsError::Invalid)?;
-        let mut inode = self.load_inode(ino)?;
+        let inode = self.load_inode(ino)?;
         match inode.file_type()? {
             FileType::Regular => {}
             FileType::Directory => return Err(UfsError::IsDir),
             _ => return Err(UfsError::Invalid),
         }
+        // Even counting every existing allocation in the requested range,
+        // the range cannot contain more data fragments than the filesystem.
+        // Check the span (a high offset may be sparse) before taking undo
+        // copies of every free block on an impossible reservation.
+        let fragment = u64::from(self.fs.fsize);
+        if end.div_ceil(fragment) - offset / fragment > self.fs.dsize {
+            return Err(UfsError::NoSpace);
+        }
+        self.resize_transaction(|fs| fs.fallocate_inner(ino, inode.clone(), offset, end))
+    }
+
+    fn fallocate_inner(
+        &mut self,
+        ino: Ino,
+        mut inode: Inode,
+        offset: u64,
+        end: u64,
+    ) -> Result<(), UfsError> {
         let bsize = u64::from(self.fs.bsize);
         let old_size = inode.size;
         let mut changed = false;
@@ -393,6 +378,7 @@ impl<D: BlockIo> Ufs<D> {
         inode: &mut Inode,
         offset: u64,
         data: &[u8],
+        written: &mut usize,
     ) -> Result<(), UfsError> {
         let bsize = u64::from(self.fs.bsize);
         let old_size = inode.size;
@@ -449,6 +435,7 @@ impl<D: BlockIo> Ufs<D> {
             self.write_frags(addr, &buffer)?;
             inode.size = inode.size.max(pos + chunk as u64);
             done += chunk;
+            *written = done;
         }
         Ok(())
     }

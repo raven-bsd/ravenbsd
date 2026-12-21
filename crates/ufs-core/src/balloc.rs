@@ -65,7 +65,11 @@ impl<D: BlockIo> Ufs<D> {
         let offset = self.fs.frag_offset(addr)?;
         self.record_undo(offset, data.len())?;
         if let Some(active) = self.journal.as_mut() {
-            active.revoke(offset, data.len() as u64);
+            active.revoke(
+                offset,
+                data.len() as u64,
+                self.undo.as_mut().map(|u| &mut u.overlay),
+            );
         }
         self.disk.write_at(offset, data).map_err(|_| UfsError::Io)?;
         self.blocks.retain(|entry| entry.frag != addr);

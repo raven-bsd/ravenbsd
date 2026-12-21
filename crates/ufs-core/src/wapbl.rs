@@ -210,7 +210,12 @@ impl Journal {
     /// WAPBL revocations have the same job in a committed log; in the live overlay a freed
     /// block must not keep returning its pre-free directory bytes to a later reader. This is
     /// especially visible while populating a directory that grows across 512-byte blocks.
-    pub(crate) fn revoke(&mut self, offset: u64, len: u64) {
+    pub(crate) fn revoke(
+        &mut self,
+        offset: u64,
+        len: u64,
+        mut undo: Option<&mut BTreeMap<u64, Option<Vec<u8>>>>,
+    ) {
         if !self.active || len == 0 {
             return;
         }
@@ -238,6 +243,27 @@ impl Journal {
                 let skip = (end - key) as usize;
                 if let Some(suffix) = data.get(skip..) {
                     self.pending.insert(end, suffix.to_vec());
+                    if let Some(saved) = undo.as_mut() {
+                        saved.entry(end).or_insert(None);
+                    }
+                }
+            }
+            if let Some(saved) = undo.as_mut() {
+                saved.entry(key).or_insert(Some(data));
+            }
+        }
+    }
+
+    /// Undo one resize without losing unrelated unsynced metadata or
+    /// changing the live orphan set.
+    pub(crate) fn restore(&mut self, saved: BTreeMap<u64, Option<Vec<u8>>>) {
+        for (offset, prior) in saved {
+            match prior {
+                Some(data) => {
+                    self.pending.insert(offset, data);
+                }
+                None => {
+                    self.pending.remove(&offset);
                 }
             }
         }
@@ -363,6 +389,7 @@ impl Journal {
     ///
     /// Nothing has reached the home locations before the commit header, so discarding the overlay
     /// restores the last durable state without any disk write.
+    #[cfg(test)]
     pub(crate) fn discard(&mut self) {
         self.pending.clear();
         self.inodes.clone_from(&self.committed_inodes);

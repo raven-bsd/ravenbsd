@@ -28,6 +28,112 @@ impl BlockIo for Disk {
 }
 
 #[test]
+fn rollback_restores_first_preimages_across_overlapping_fragment_writes() {
+    let size = 4 * 1024 * 1024;
+    let opts = MkfsOptions::default_ufs2(size as u64, 1);
+    let mut ufs = format(Disk(vec![0; size], false), &opts).unwrap();
+    let ino = ufs.create(ufs.root(), b"prior", 0o644, 0, 0).unwrap();
+    let block = ufs.fs.bsize as usize;
+    let frag = u64::from(ufs.fs.fsize);
+    let before = vec![0x31; block];
+    ufs.write(ino, 0, &before).unwrap();
+    let inode = ufs.load_inode(ino).unwrap();
+    let start = ufs.bmap(&inode, 0).unwrap().unwrap();
+    let offset = ufs.fs.frag_offset(start).unwrap();
+    ufs.begin_transaction().unwrap();
+    for (pos, len) in [(0, 2 * frag), (frag, 2 * frag), (0, block as u64)] {
+        ufs.record_undo(offset + pos, len as usize).unwrap();
+        ufs.disk
+            .write_at(offset + pos, &vec![0x54; len as usize])
+            .unwrap();
+    }
+    ufs.rollback_transaction().unwrap();
+    let mut bytes = vec![0; block];
+    assert_eq!(ufs.read_pager(ino, 0, &mut bytes), Ok(block));
+    assert_eq!(bytes.iter().position(|&b| b != 0x31), None);
+}
+
+#[test]
+fn rollback_preserves_the_prior_journal_overlay_and_allocation_summary() {
+    let size = 8 * 1024 * 1024;
+    let opts = MkfsOptions::default_ufs2(size as u64, 1);
+    let mut ufs =
+        crate::mkfs::format_journaled(Disk(vec![0; size], false), &opts, 1024 * 1024).unwrap();
+    let ino = ufs.create(ufs.root(), b"prior", 0o644, 0, 0).unwrap();
+    ufs.write(ino, 0, b"prior").unwrap();
+    let before = ufs.statfs();
+    ufs.begin_transaction().unwrap();
+    ufs.write(ino, 4096, b"rolled back").unwrap();
+    ufs.rollback_transaction().unwrap();
+    assert_eq!(ufs.lookup(ufs.root(), b"prior"), Ok(ino));
+    assert_eq!(ufs.statfs(), before);
+    assert_eq!(ufs.getattr(ino).unwrap().size, 5);
+    let mut bytes = [0; 5];
+    assert_eq!(ufs.read_pager(ino, 0, &mut bytes), Ok(5));
+    assert_eq!(bytes, *b"prior");
+    ufs.verify_allocation().unwrap();
+    let disk = ufs.unmount().unwrap();
+    let mut reopened = Ufs::mount(disk, MountOptions { read_only: false }).unwrap();
+    assert_eq!(reopened.lookup(reopened.root(), b"prior"), Ok(ino));
+    assert_eq!(reopened.statfs(), before);
+    reopened.verify_allocation().unwrap();
+}
+
+#[test]
+fn impossible_reservation_never_starts_undo_io() {
+    let size = 4 * 1024 * 1024;
+    let opts = MkfsOptions::default_ufs2(size as u64, 1);
+    let mut ufs = format(Disk(vec![0; size], false), &opts).unwrap();
+    let ino = ufs.create(ufs.root(), b"mapped", 0o644, 0, 0).unwrap();
+    ufs.write(ino, 0, b"record").unwrap();
+    ufs.getattr(ino).unwrap();
+    ufs.disk.1 = true;
+    assert_eq!(ufs.fallocate(ino, 0, size as u64), Err(UfsError::NoSpace));
+    assert!(ufs.undo.is_none());
+}
+
+#[test]
+fn pager_owns_payload_after_first_fill_and_reads_holes_without_io() {
+    let size = 8 * 1024 * 1024;
+    let opts = MkfsOptions {
+        size: size as u64,
+        version: 2,
+        block_size: 8192,
+        fragment_size: 1024,
+        bytes_per_inode: 4096,
+        minfree: 5,
+        label: "pager",
+        timestamp: 0,
+    };
+    let mut ufs = format(Disk(vec![0; size], false), &opts).unwrap();
+    let ino = ufs.create(2, b"mapped", 0o644, 0, 0).unwrap();
+    ufs.write(ino, 0, &[17; 4096]).unwrap();
+    ufs.write(ino, 4096, &[42; 4096]).unwrap();
+    ufs.write(ino, 16384, &[33; 5]).unwrap();
+    let inode = ufs.load_inode(ino).unwrap();
+    let frag = ufs.bmap(&inode, 0).unwrap().unwrap();
+    let mut page = [0; 4096];
+    ufs.read(ino, 0, &mut page).unwrap();
+    assert!(ufs.blocks.find(frag).is_some());
+    ufs.disk.1 = true;
+    assert_eq!(ufs.read_pager(ino, 4096, &mut page), Ok(4096));
+    assert_eq!(page, [42; 4096]);
+    assert!(
+        ufs.blocks.find(frag).is_none(),
+        "managed data left duplicated in block cache"
+    );
+    assert_eq!(ufs.read_pager(ino, 8192, &mut page), Ok(4096));
+    assert_eq!(page, [0; 4096]);
+    ufs.disk.1 = false;
+    assert_eq!(ufs.read_pager(ino, 0, &mut page), Ok(4096));
+    assert_eq!(page, [17; 4096]);
+    assert!(ufs.blocks.find(frag).is_none());
+    assert_eq!(ufs.read_pager(ino, 16384, &mut page), Ok(5));
+    assert_eq!(&page[..5], &[33; 5]);
+    assert_eq!(page[5], 17);
+}
+
+#[test]
 fn cache_budget_is_lazy_bounded_and_survives_rollback() {
     let size = 8 * 1024 * 1024;
     let opts = MkfsOptions {
@@ -86,6 +192,7 @@ fn cache_budget_is_lazy_bounded_and_survives_rollback() {
     assert_eq!(ufs.blocks.entries.len(), 32);
     assert_eq!(ufs.blocks.entries[0].frag, 71);
     ufs.set_block_cache_budget(64 * 4096).unwrap();
+    ufs.begin_transaction().unwrap();
     ufs.rollback_transaction().unwrap();
     assert_eq!(ufs.blocks.capacity, 64);
     assert!(ufs.blocks.entries.is_empty());
