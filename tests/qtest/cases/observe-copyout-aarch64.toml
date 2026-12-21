@@ -35,6 +35,9 @@ timeout_secs = 120
 [[step]]
 send = "n=0; for i in 1 2 3; do /bin/copyout && n=$((n+1)); done; test $n = 3 && echo copyout: three passed\n"
 [[step]]
+wait = '^copyout: three passed$'
+timeout_secs = 60
+[[step]]
 wait = '^raven# '
 timeout_secs = 60
 [[step]]

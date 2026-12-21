@@ -8,6 +8,12 @@ boot_cmdline = "console=ttyAMA0 test-exit=1 selftest=uart-tx"
 qemu_extra = []
 expect_exit = "success"
 
+[[step]]
+wait = '^uart-tx: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$'
+timeout_secs = 15
+[[step]]
+send = "rx!"
+
 [[expect]]
 regex = '^uart-tx: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$'
 [[expect]]

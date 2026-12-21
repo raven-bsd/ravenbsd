@@ -18,6 +18,8 @@ const BURST: usize = 16;
 const MAX_WRITE: usize = 4096;
 const STALL_NS: u64 = 4_000_000_000;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static CLOSING: AtomicBool = AtomicBool::new(false);
+static PUMPING: AtomicBool = AtomicBool::new(false);
 static SPACE: WaitQueue = WaitQueue::new();
 static TX: IrqSpinLock<Transmitter<CAPACITY>> = IrqSpinLock::new(Transmitter::new());
 static ADMITTED: AtomicU64 = AtomicU64::new(0);
@@ -48,11 +50,7 @@ fn mask(bits: u32, enabled: bool) {
     // SAFETY: IMSC is a readable mask register in the mapped PL011 frame.
     unsafe {
         let current = super::read32(base, IMSC_OFFSET);
-        let next = if enabled {
-            current | bits
-        } else {
-            current & !bits
-        };
+        let next = raven_boot_console::tx::interrupt_mask(current, bits, enabled);
         if next != current && !EMERGENCY.load(Ordering::Acquire) {
             super::write32(base, IMSC_OFFSET, next);
         }
@@ -65,20 +63,37 @@ pub(super) fn set_rx(enabled: bool) {
 }
 
 fn pump(queue: &mut Transmitter<CAPACITY>) {
+    // Only one pump can hold TX. Publish before checking takeover so the
+    // panic CPU can fence an in-flight MMIO write without acquiring TX.
+    PUMPING.store(true, Ordering::SeqCst);
     let n = queue.service(BURST, |b| {
-        !EMERGENCY.load(Ordering::Acquire) && super::try_write_byte(b)
+        !EMERGENCY.load(Ordering::SeqCst) && super::try_write_byte(b)
     });
     SENT.fetch_add(n as u64, Ordering::Relaxed);
     mask(TXIM, queue.pending() != 0);
+    PUMPING.store(false, Ordering::SeqCst);
+}
+
+pub(super) fn quiesce() {
+    EMERGENCY.store(true, Ordering::SeqCst);
+    for _ in 0..super::TX_SPIN_LIMIT {
+        if !PUMPING.load(Ordering::SeqCst) {
+            break;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 /// Try a whole write. The caller releases SERIAL before waiting for space.
-pub fn submit(bytes: &[u8]) -> bool {
+pub fn submit(bytes: &[u8]) -> Result<bool, Errno> {
     let start = now_ns();
     {
         let mut queue = TX.lock();
+        if CLOSING.load(Ordering::Acquire) || EMERGENCY.load(Ordering::Acquire) {
+            return Err(Errno::EIO);
+        }
         if !queue.enqueue(bytes) {
-            return false;
+            return Ok(false);
         }
         HIGH.fetch_max(queue.pending() as u64, Ordering::Relaxed);
         ADMITTED.fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -88,13 +103,13 @@ pub fn submit(bytes: &[u8]) -> bool {
     #[cfg(raven_pi4)]
     crate::arch::fb::write_text(bytes);
     MAX_NS.fetch_max(now_ns().saturating_sub(start), Ordering::Relaxed);
-    true
+    Ok(true)
 }
 
 /// Diagnostics can originate under scheduler locks. The log retains the
 /// original record even when the optional console mirror is saturated.
 pub fn diagnostic(bytes: &[u8]) {
-    if !submit(bytes) {
+    if submit(bytes) != Ok(true) {
         OMITTED.fetch_add(bytes.len() as u64, Ordering::Relaxed);
     }
 }
@@ -105,7 +120,12 @@ pub fn wait_for_space(len: usize) -> Result<(), Errno> {
         return Err(Errno::EINVAL);
     }
     let id = sched::current_thread().ok_or(Errno::ESRCH)?.id;
+    let process = crate::process::current();
     let token = sched::begin_block_interruptible()?;
+    if sched::take_kick() || process.as_ref().is_some_and(|p| p.has_pending_signal()) {
+        sched::end_block(token);
+        return Err(Errno::EINTR);
+    }
     sched::add_sleep(
         token,
         now_ns().saturating_add(STALL_NS),
@@ -115,9 +135,26 @@ pub fn wait_for_space(len: usize) -> Result<(), Errno> {
     let result = match queued {
         Ok(true) => {
             WAITS.fetch_add(1, Ordering::Relaxed);
-            let status = sched::block_current();
+            let status = if let Some(p) = &process {
+                match p
+                    .signal_waiters
+                    .enqueue_if(p.id, 0, || Ok(!p.has_pending_signal()))
+                {
+                    Ok(true) => {
+                        let status = sched::block_current();
+                        p.signal_waiters.remove(p.id, 0, id);
+                        status
+                    }
+                    Ok(false) => Errno::EINTR.to_ret(),
+                    Err(error) => error.to_ret(),
+                }
+            } else {
+                sched::block_current()
+            };
             SPACE.remove(0, 0, id);
-            if status == Errno::ETIMEDOUT.to_ret() {
+            if sched::take_kick() || process.as_ref().is_some_and(|p| p.has_pending_signal()) {
+                Err(Errno::EINTR)
+            } else if status == Errno::ETIMEDOUT.to_ret() {
                 Err(Errno::ETIMEDOUT)
             } else if status != 0 {
                 Err(Errno::EINTR)
@@ -201,6 +238,7 @@ pub fn finish() {
     if !active() || EMERGENCY.load(Ordering::Acquire) {
         return;
     }
+    CLOSING.store(true, Ordering::Release);
     let start = now_ns();
     loop {
         {
@@ -233,8 +271,14 @@ pub fn selftest(fatal: bool) -> ! {
         panic!("uart-tx emergency takeover");
     }
     let line = b"uart-tx: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\n";
-    for _ in 0..300 {
-        crate::log::write_bytes(line).expect("console admission");
+    let mut batch = [0; 3600];
+    for chunk in batch.chunks_exact_mut(line.len()) {
+        chunk.copy_from_slice(line);
+    }
+    // Generate more than one queue of data. The harness injects one
+    // short RX burst as soon as the first line reaches the UART.
+    for _ in 0..6 {
+        crate::log::write_bytes(&batch).expect("console admission");
     }
     let start = now_ns();
     while TX.lock().pending() != 0 {
@@ -246,6 +290,18 @@ pub fn selftest(fatal: bool) -> ! {
     assert_eq!(wire, input.saturating_add(300));
     assert_eq!(omitted, 0);
     assert!(irqs > 0);
+    let mut input_bytes = [0; 3];
+    let mut received = 0;
+    while let Some(rest) = input_bytes.get_mut(received..) {
+        if rest.is_empty() {
+            break;
+        }
+        assert!(now_ns().saturating_sub(start) < STALL_NS, "RX stalled");
+        received = received.saturating_add(crate::arch::console::read_into(rest));
+        sched::sleep::sleep_ns(1_000_000);
+    }
+    assert_eq!(&input_bytes, b"rx!");
+    assert_eq!(crate::arch::console::dropped(), 0);
     sched::sleep::sleep_ns(10_000_000);
     assert_eq!(counters()[5], irqs);
     crate::log::marker_line(format_args!(

@@ -120,7 +120,9 @@ mod program {
             match raven_rt::debug_write(bytes) {
                 // A cancelled queue admission consumed no bytes. Preserve
                 // this sink and its pending bytes for the normal flusher.
-                Ok(0) | Err(Errno::EINTR | Errno::EAGAIN) => Err(OutputError::Full),
+                Ok(0) | Err(Errno::EINTR | Errno::EAGAIN | Errno::ETIMEDOUT | Errno::ENOMEM) => {
+                    Err(OutputError::Full)
+                }
                 Ok(count) => Ok(count),
                 Err(_) => Err(OutputError::Closed),
             }

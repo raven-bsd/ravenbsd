@@ -68,15 +68,14 @@ static EMERGENCY: AtomicBool = AtomicBool::new(false);
 
 /// Keep panic output on the direct recovery UART, including a panic inside the HDMI lock.
 pub fn enter_emergency() {
-    EMERGENCY.store(true, Ordering::Release);
+    tx::quiesce();
     // Never wait on a lock that may already be held by the panicking CPU.
     // init() masks the UART before the first emergency write.
 }
 
 impl fmt::Write for Serial {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        if tx::active() && !EMERGENCY.load(Ordering::Acquire) {
-            tx::diagnostic(text.as_bytes());
+        if EMERGENCY.load(Ordering::Acquire) {
             return Ok(());
         }
         // HDMI1: mirror every kernel line to the HDMI console when it is live. The UART write
@@ -86,6 +85,16 @@ impl fmt::Write for Serial {
         if !EMERGENCY.load(Ordering::Acquire) {
             super::fb::write_text(text.as_bytes());
         }
+        write_uart_bytes(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// Only the fatal path may bypass emergency exclusion of normal writers.
+pub struct EmergencySerial;
+
+impl fmt::Write for EmergencySerial {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
         for &byte in text.as_bytes() {
             if byte == b'\n' {
                 write_byte(b'\r');
@@ -168,9 +177,9 @@ pub fn clear_rx_interrupt() {
 }
 
 /// Write one byte, waiting for the transmit FIFO to accept it.
-pub fn write_byte(byte: u8) {
+fn write_byte(byte: u8) {
     for _ in 0..TX_SPIN_LIMIT {
-        if try_write_byte(byte) {
+        if put(byte) {
             break;
         }
     }
@@ -191,6 +200,9 @@ pub fn write_bytes(bytes: &[u8]) {
 /// UART-only sink for the boot transmitter; never calls the HDMI parser.
 pub fn write_uart_bytes(bytes: &[u8]) {
     for &byte in bytes {
+        if EMERGENCY.load(Ordering::Acquire) {
+            return;
+        }
         if byte == b'\n' {
             write_byte(b'\r');
         }
@@ -200,6 +212,13 @@ pub fn write_uart_bytes(bytes: &[u8]) {
 
 /// One FIFO attempt for the scheduled boot transmitter; never polls or waits.
 pub fn try_write_byte(byte: u8) -> bool {
+    if EMERGENCY.load(Ordering::Acquire) {
+        return false;
+    }
+    put(byte)
+}
+
+fn put(byte: u8) -> bool {
     let base = BASE.load(Ordering::Acquire);
     // SAFETY: the configured PL011 frame is mapped; FR reports FIFO capacity.
     if unsafe { read32(base, FR_OFFSET) } & FR_TXFF != 0 {

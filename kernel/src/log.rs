@@ -38,6 +38,10 @@ pub fn boot_output_selftest() -> ! {
     assert!(boot_output::raw(b"boot-async: queued raw\n").expect("raw admission"));
     boot_output::finish().expect("boot output handoff");
     assert!(!boot_output::raw(b"Welcome").expect("synchronous admission"));
+    // Ordinary late messages stay in klog. Only the explicit debug
+    // destination hands them back to the runtime transmitter.
+    assert!(boot_output::diagnostic(999, b"late boot output"));
+    boot_output::configure(true, true);
     assert!(!boot_output::diagnostic(999, b"late boot output"));
     boot_output::finish().expect("idempotent handoff");
     crate::kprintln!("selftest: boot async ok");
@@ -285,16 +289,18 @@ impl<const N: usize> Ring<N> {
 }
 
 /// A bounded UTF-8 formatter for one ring record body.
-struct LineBuffer {
-    bytes: [u8; RECORD_MAX_BODY],
+type LineBuffer = FormattedLine<RECORD_MAX_BODY>;
+
+struct FormattedLine<const N: usize> {
+    bytes: [u8; N],
     len: usize,
     overflow: bool,
 }
 
-impl LineBuffer {
+impl<const N: usize> FormattedLine<N> {
     const fn new() -> Self {
         Self {
-            bytes: [0; RECORD_MAX_BODY],
+            bytes: [0; N],
             len: 0,
             overflow: false,
         }
@@ -305,7 +311,7 @@ impl LineBuffer {
     }
 }
 
-impl fmt::Write for LineBuffer {
+impl<const N: usize> fmt::Write for FormattedLine<N> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         if self.overflow {
             return Ok(());
@@ -314,7 +320,7 @@ impl fmt::Write for LineBuffer {
             self.overflow = true;
             return Ok(());
         };
-        if end > RECORD_MAX_BODY {
+        if end > N {
             self.overflow = true;
             return Ok(());
         }
@@ -448,10 +454,20 @@ pub fn diagnostic_bytes(level: LogLevel, body: &[u8]) {
         let mut serial = SERIAL.lock();
         #[cfg(raven_pi4)]
         crate::arch::aarch64::fb::begin_batch();
-        let _ =
-            PRESENTATION
-                .lock()
-                .diagnostic(&mut *serial, crate::time::now_ns() / 1_000_000, body);
+        let ms = crate::time::now_ns() / 1_000_000;
+        #[cfg(target_arch = "aarch64")]
+        if crate::arch::serial::tx::active() {
+            // Admit the body and its optional trailing LF as one record.
+            let mut line = FormattedLine::<{ RECORD_MAX_BODY + 1 }>::new();
+            let _ = PRESENTATION.lock().diagnostic(&mut line, ms, body);
+            if line.len != 0 {
+                crate::arch::serial::tx::diagnostic(line.as_bytes());
+            }
+        } else {
+            let _ = PRESENTATION.lock().diagnostic(&mut *serial, ms, body);
+        }
+        #[cfg(target_arch = "x86_64")]
+        let _ = PRESENTATION.lock().diagnostic(&mut *serial, ms, body);
         #[cfg(raven_pi4)]
         crate::arch::aarch64::fb::end_batch();
     }
@@ -515,7 +531,7 @@ pub fn write_bytes(bytes: &[u8]) -> Result<(), raven_abi::errno::Errno> {
             serial::write_bytes(bytes);
             break;
         }
-        if tx::submit(bytes) {
+        if tx::submit(bytes)? {
             break;
         }
         drop(guard);
@@ -683,6 +699,13 @@ pub fn _print_line_emergency(args: fmt::Arguments<'_>) {
 /// the console, but the exit status line must remain visible to the harness.
 pub fn marker_line(args: fmt::Arguments<'_>) {
     let mut serial = SERIAL.lock();
+    #[cfg(target_arch = "aarch64")]
+    if crate::arch::serial::tx::active() {
+        let mut line = FormattedLine::<{ RECORD_MAX_BODY + 1 }>::new();
+        let _ = writeln!(line, "{args}");
+        crate::arch::serial::tx::diagnostic(line.as_bytes());
+        return;
+    }
     let _ = serial.write_fmt(args);
     let _ = serial.write_str("\n");
 }
@@ -776,6 +799,9 @@ fn panic(info: &PanicInfo<'_>) -> ! {
     #[cfg(target_arch = "aarch64")]
     crate::arch::serial::enter_emergency();
     crate::arch::serial::init();
+    #[cfg(target_arch = "aarch64")]
+    let mut serial = crate::arch::serial::EmergencySerial;
+    #[cfg(target_arch = "x86_64")]
     let mut serial = Serial;
     let location = info.location();
     let (file, line) = match location {

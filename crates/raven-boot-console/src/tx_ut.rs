@@ -61,3 +61,41 @@ fn maximum_write_all_newlines_and_restart() {
         assert_eq!(n, 8192);
     }
 }
+#[test]
+fn shared_irq_preserves_other_sources() {
+    use super::interrupt_mask;
+    let rx = (1 << 4) | (1 << 6);
+    let tx = 1 << 5;
+    let both = interrupt_mask(rx, tx, true);
+    assert_eq!(both, rx | tx);
+    assert_eq!(interrupt_mask(both, tx, false), rx);
+    assert_eq!(interrupt_mask(both, rx, false), tx);
+    assert_eq!(interrupt_mask(0, tx, false), 0);
+}
+
+#[test]
+fn cancelled_writer_and_restart_do_not_lose_space_notification() {
+    let mut tx = Transmitter::<8>::new();
+    assert!(tx.enqueue(b"12345678"));
+    assert!(!tx.enqueue(b"lost"));
+    // Completion before waiter registration must cancel the sleep.
+    assert_eq!(tx.service(4, |_| true), 4);
+    assert!(tx.available() >= 4);
+    assert!(tx.enqueue(b"next"));
+    assert!(!tx.enqueue(b"x"));
+    let mut bytes = [0; 16];
+    let mut i = 0;
+    for _ in 0..2 {
+        assert_eq!(
+            tx.service(8, |b| {
+                bytes[i] = b;
+                i += 1;
+                true
+            }),
+            8
+        );
+        assert_eq!(tx.pending(), 0);
+        assert!(tx.enqueue(b"abcdefgh"));
+    }
+    assert_eq!(bytes, *b"5678nextabcdefgh");
+}

@@ -3,6 +3,15 @@
 
 //! PL011 transmit decisions, with register access supplied by the kernel.
 
+/// Change only the selected causes on a shared UART interrupt line.
+pub const fn interrupt_mask(current: u32, bits: u32, enabled: bool) -> u32 {
+    if enabled {
+        current | bits
+    } else {
+        current & !bits
+    }
+}
+
 /// A full FIFO defers this byte to the next transmit interrupt.
 fn send(byte: u8, put: impl FnOnce(u8) -> bool) -> bool {
     put(byte)

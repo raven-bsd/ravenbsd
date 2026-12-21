@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Production UFS session, including the getty boot handoff and a second
+# login prompt after logout. Keep the same shell burst as console-input-shell.
+name = "uart-login-aarch64"
+arch = "aarch64"
+profile = "0.1.0-ufs"
+timeout_secs = 240
+pre = ["sh tests/fixtures/aarch64-ufs-login/stage.sh"]
+image = "build/qtest/aarch64-ufs-login-esp.img"
+boot_cmdline = "console=ttyAMA0 loglevel=info log_destination=console"
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none", "-netdev", "user,id=n0",
+    "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
+    "-drive", "if=none,id=ufs,format=raw,file=build/qtest/aarch64-ufs-login-root.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+
+[[expect]]
+regex = '^console: PL011 rx irq 33 \(level\)$'
+[[expect]]
+regex = '^Welcome to RavenBSD 0\.1 aarch64$'
+[[expect]]
+regex = '^RavenBSD 0\.1\.0$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|fatal runtime error|console: dropped'
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 60
+[[step]]
+send = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+delay_ms = 100
+[[step]]
+wait = '^Login incorrect$'
+timeout_secs = 30
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 30
+[[step]]
+send = "r"
+delay_ms = 150
+[[step]]
+send = "oot\n"
+delay_ms = 100
+[[step]]
+wait = '(?i)^password: ?$'
+timeout_secs = 30
+[[step]]
+send = "raven\n"
+[[step]]
+wait = '^raven# '
+timeout_secs = 60
+[[step]]
+send = "echo UART-OK\n"
+delay_ms = 200
+[[step]]
+wait = '^UART-OK$'
+timeout_secs = 15
+[[step]]
+wait = '^raven# '
+timeout_secs = 15
+[[step]]
+send = "echo BURST-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ-abcdefghijklmn\n"
+[[step]]
+wait = '^BURST-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ-abcdefghijklmn$'
+timeout_secs = 15
+[[step]]
+wait = '^raven# '
+timeout_secs = 15
+[[step]]
+send = "exit 0\n"
+[[step]]
+wait = '(?i)^.*login: ?$'
+timeout_secs = 30
