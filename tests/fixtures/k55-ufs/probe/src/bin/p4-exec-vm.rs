@@ -287,6 +287,78 @@ mod guest {
         client.close(file)
     }
 
+    fn pager_io() -> Result<(), Errno> {
+        const PAGE: usize = 4096;
+        const PAGES: usize = 128;
+        const LENGTH: usize = PAGES * PAGE;
+        let client = Client::new();
+        let pid = pid_for_handle(Handle::SELF_PROC.0)? as u32;
+        let mut fill = [0; PAGE];
+        for sample in 0..3 {
+            let patterns = if sample % 2 == 0 {
+                ["sequential", "sparse", "random"]
+            } else {
+                ["random", "sparse", "sequential"]
+            };
+            for pattern in patterns {
+                let sparse = pattern == "sparse";
+                let writer = client.open_at(Handle::NONE, 3 | 4, 0o644, PATH.as_bytes())?;
+                fs::truncate("/ufs/exec-vm", LENGTH as u64)?;
+                for page in 0..PAGES {
+                    if !sparse || page % 16 == 0 {
+                        fill.fill(page as u8 + 1);
+                        if client.pwrite(writer, (page * PAGE) as u64, &fill)? != PAGE {
+                            return Err(Errno::EIO);
+                        }
+                    }
+                }
+                client.close(writer)?;
+                let file = client.open(PATH, 1)?;
+                let grant = grant(file, LENGTH, false, PROT_READ)?;
+                for pass in ["first", "resident"] {
+                    let address = sys::map_object(grant, 0, LENGTH, PROT_READ as usize, false)?;
+                    let before = observe::process(pid)?;
+                    let start = observe::system()?.uptime_ns;
+                    for i in 0..32 {
+                        let page = match pattern {
+                            "sequential" => i,
+                            "sparse" => i * 4,
+                            _ => (19 + i * 53) % PAGES,
+                        };
+                        let expected = if sparse && page % 16 != 0 {
+                            0
+                        } else {
+                            page as u8 + 1
+                        };
+                        let mut byte = [0];
+                        sys::copy_from_mapping(address + page * PAGE, &mut byte);
+                        if byte[0] != expected {
+                            return Err(Errno::EIO);
+                        }
+                    }
+                    let elapsed = observe::system()?.uptime_ns - start;
+                    let after = observe::process(pid)?;
+                    let major = after.major_faults - before.major_faults;
+                    let cpu =
+                        (after.user_ns - before.user_ns) + (after.system_ns - before.system_ns);
+                    let switches = after.voluntary_switches - before.voluntary_switches;
+                    println!(
+                        "pager-io: sample={sample} {pattern} {pass} major={major} ns={elapsed} cpu_ns={cpu} switches={switches}"
+                    );
+                    if (pass == "first") != (major != 0) {
+                        return Err(Errno::EIO);
+                    }
+                    sys::unmap(Handle::SELF_PROC, address, LENGTH)?;
+                }
+                sys::handle_close(grant)?;
+                client.close(file)?;
+                fs::unlink("/ufs/exec-vm")?;
+            }
+        }
+        println!("pager-io: complete");
+        Ok(())
+    }
+
     fn write_image(image: &[u8]) -> Result<(), Errno> {
         let client = Client::new();
         let file = client.open_at(Handle::NONE, 3 | 4, 0o755, PATH.as_bytes())?;
@@ -551,6 +623,9 @@ mod guest {
 
     fn run() -> Result<(), Errno> {
         fs::mount("/ufs", "ufs:")?;
+        if cfg!(feature = "pager-io") {
+            return pager_io();
+        }
         let client = Client::new();
         write_image(IMAGE)?;
         let pid = pid_for_handle(Handle::SELF_PROC.0)? as u32;

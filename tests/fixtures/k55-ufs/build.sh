@@ -25,7 +25,8 @@ case "$arch" in
     *) exit 2 ;;
 esac
 probe=raven-k55-probe
-if [ "${1:-}" = exec-vm ]; then
+if [ "${1:-}" = exec-vm ] || [ "${1:-}" = pager-io ]; then
+    feature=${1}
     probe=p4-exec-vm
     src=tests/fixtures/k55-ufs/exec-vm
     clang --target="$arch-none-elf" -ffreestanding -fno-stack-protector -fpie -O2 \
@@ -36,7 +37,7 @@ if [ "${1:-}" = exec-vm ]; then
     readelf -lW "$out/child" "$out/child-pie"
     export EXEC_VM_CHILD="$root/$out/child"
     export EXEC_VM_PIE="$root/$out/child-pie"
-    set -- --features exec-vm
+    set -- --features "$feature"
 else
     set --
 fi

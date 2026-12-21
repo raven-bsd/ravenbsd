@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# Read each pattern on a fresh inode, then remap while its grant is live.
+name = "p4-pager-io"
+arch = "x86_64"
+profile = "fsd-ufs-rw-test"
+timeout_secs = 240
+pre = ["sh tests/fixtures/k55-ufs/build.sh pager-io"]
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+
+[[expect]]
+regex = '^pager-io: sample=0 sequential first major=[1-9][0-9]* '
+[[expect]]
+regex = '^pager-io: sample=0 sequential resident major=0 '
+[[expect]]
+regex = '^pager-io: sample=0 sparse first major=[1-9][0-9]* '
+[[expect]]
+regex = '^pager-io: sample=0 sparse resident major=0 '
+[[expect]]
+regex = '^pager-io: sample=0 random first major=[1-9][0-9]* '
+[[expect]]
+regex = '^pager-io: sample=0 random resident major=0 '
+[[expect]]
+regex = '^pager-io: complete$'
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|exec-vm: failed|user fault'
