@@ -13,27 +13,27 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
-regex = '^svcd: blockd up$'
+regex = '^[0-9]+\.[0-9]{2} +svcd +blockd up$'
 unordered = true
 
 [[expect]]
-regex = '^blockd: gpt ok partitions=1$'
+regex = '^[0-9]+\.[0-9]{2} +blockd +gpt ok partitions=1$'
 unordered = true
 
 [[expect]]
-regex = '^blockd: part 1 ufs-root 34\.\.12321$'
+regex = '^[0-9]+\.[0-9]{2} +blockd +part 1 ufs-root 34\.\.12321$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: fsd-ufs up$'
+regex = '^[0-9]+\.[0-9]{2} +svcd +fsd-ufs up$'
 unordered = true
 
 [[expect]]
-regex = '^fsd-ufs: mounted block:0 partition 1 as ufs: \(6291456 bytes\)$'
+regex = '^[0-9]+\.[0-9]{2} +fsd-ufs +mounted block:0 partition 1 as ufs: \(6291456 bytes\)$'
 unordered = true
 
 [[expect]]
-regex = '^fsd-ufs: mode=rw journal=none$'
+regex = '^[0-9]+\.[0-9]{2} +fsd-ufs +mode=rw journal=none$'
 unordered = true
 
 [[expect]]
@@ -91,7 +91,7 @@ regex = '^fsd-ufs-rw: probe remount ok$'
 regex = '^fsd-ufs-rw: probe crash findings=[0-9]+ clean=(true|false)$'
 
 [[expect]]
-regex = '^fsd-ufs: repaired [0-9]+ findings on block:0$'
+regex = '^[0-9]+\.[0-9]{2} +fsd-ufs +repaired [0-9]+ findings on block:0$'
 
 [[expect]]
 regex = '^fsd-ufs-rw: probe crash replay=mounted$'
@@ -106,7 +106,7 @@ regex = '^fsd-ufs-rw: probe refuse ok$'
 regex = '^fsd-ufs-rw: probe refuse-clean ok$'
 
 [[expect]]
-regex = '^fsd-ufs: mode=rw journal=active$'
+regex = '^[0-9]+\.[0-9]{2} +fsd-ufs +mode=rw journal=active$'
 
 [[expect]]
 regex = '^fsd-ufs-rw: probe journal mount ok$'
@@ -124,7 +124,7 @@ regex = '^fsd-ufs-rw: probe ref-exhaustion ok \([0-9]+ held\)$'
 regex = '^fsd-ufs-rw: probe ok$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^[0-9]+\.[0-9]{2} +svcd +settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'
