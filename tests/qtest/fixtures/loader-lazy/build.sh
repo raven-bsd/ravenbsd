@@ -34,12 +34,26 @@ case "$arch" in
 esac
 
 out=build/fixtures/loader-lazy
+crypto=
 case "${1:-ramfs}" in
     ramfs) directory=/tmp/vf01; feature= ;;
-    ufs)
+    ufs|ufs-crypto)
         directory=/ufs/vf01
         feature=ufs
         sh tests/fixtures/k55-ufs/build.sh
+        if [ "$1" = ufs-crypto ]; then
+            feature=crypto
+            crypto=$root/build/tls/$arch/lib/libcrypto.so.3
+            if [ ! -f "$crypto" ]; then
+                printf 'loader-lazy: run sh addons/tls/build.sh --arch %s first\n' "$arch" >&2
+                exit 2
+            fi
+            disk=build/fixtures/k55-ufs
+            cargo run -q -p ufs-mkfs -- -O 2 -s 12m -T 0 "$disk/ufs.img"
+            cargo run -q -p ufs-inject -- "$disk/ufs.img" put "$crypto" \
+                /vf01/libcrypto.so.3 --mode 0755 --parents
+            cargo run -q -p raven-k54-mkimage -- "$disk/ufs.img" "$disk/disk.img"
+        fi
         ;;
     *) exit 2 ;;
 esac
@@ -53,7 +67,7 @@ fi
 cargo xtask libc-link --arch "$arch"
 
 profile=build/libc-test
-if [ "$feature" = ufs ]; then
+if [ -n "$feature" ]; then
     profile=build/fixtures/loader-lazy/ufs
 fi
 mkdir -p "$profile"
@@ -160,14 +174,19 @@ if [ "$segment_flags" != "RW" ] || [ "$file_pages" -ne 4 ] || [ "$tail" -le 0 ] 
     exit 1
 fi
 
+set --
+if [ -n "$crypto" ]; then
+    set -- "$crypto"
+fi
 "$CC" $common -fPIE -c "$fixture/lazy-main.c" \
-    "-DVF01_DIR=\"$directory\"" ${feature:+-DVF01_UFS} -o "$gen/lazy-main.o"
+    "-DVF01_DIR=\"$directory\"" ${feature:+-DVF01_UFS} ${crypto:+-DVF01_CRYPTO} \
+    -o "$gen/lazy-main.o"
 "$CC" $common -fuse-ld=lld $lld_flag \
     -nostdlib -nostartfiles -pie -Wl,-dynamic-linker,/libexec/ld-elf.so.1 \
     -Wl,--image-base=0x400000 -Wl,-z,max-page-size=4096 -Wl,-z,common-page-size=4096 \
     -Wl,--enable-new-dtags "-Wl,-rpath,$directory" \
     "$sysroot/usr/lib/Scrt1.o" "$sysroot/usr/lib/crti.o" "$gen/lazy-main.o" \
-    -L"$gen" -lvf01lazy \
+    -L"$gen" -lvf01lazy "$@" \
     -L"$sysroot/lib" -L"$sysroot/usr/lib" -Wl,--no-as-needed -lc -Wl,--as-needed \
     "$sysroot/usr/lib/crtn.o" -o "$gen/lazy-main"
 
@@ -189,8 +208,8 @@ target_dir=$out/target
 RAVEN_VF01_DIR="$directory" RUSTFLAGS="$rustflags -C link-arg=-T$root/userland/linker/$linker" \
     CARGO_TARGET_DIR="$root/$target_dir" \
     cargo build --manifest-path tests/qtest/fixtures/loader-lazy/Cargo.toml \
-        --bin raven-vf01-init --target "$rust_target" --release ${feature:+--features=ufs}
-if [ "$feature" = ufs ]; then
+        --bin raven-vf01-init --target "$rust_target" --release ${feature:+--features="$feature"}
+if [ -n "$feature" ]; then
     cp "$root/$target_dir/$rust_target/release/raven-vf01-init" build/fixtures/k55-ufs/probe
 else
     cp "$root/$target_dir/$rust_target/release/raven-vf01-init" "$profile/libc-test"

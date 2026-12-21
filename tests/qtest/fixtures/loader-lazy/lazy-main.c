@@ -25,6 +25,9 @@ extern int vf01_value_fn(void);
 extern int *vf01_tls_slot(void);
 extern unsigned char *vf01_cow_page(void);
 #endif
+#ifdef VF01_CRYPTO
+extern unsigned long OpenSSL_version_num(void);
+#endif
 
 #if defined(__x86_64__)
 static long sys2(long nr, long a0, long a1) {
@@ -129,7 +132,17 @@ static int verify_overlap(char tag) {
     }
     *tls = tag;
     *data = tag;
-    const uintptr_t text = (uintptr_t)vf01_value_fn;
+    const uintptr_t text[] = {
+        (uintptr_t)vf01_value_fn,
+#ifdef VF01_CRYPTO
+        (uintptr_t)OpenSSL_version_num,
+#endif
+    };
+#ifdef VF01_CRYPTO
+    if (OpenSSL_version_num() == 0) {
+        return 0;
+    }
+#endif
     char release;
     if (write(STDOUT_FILENO, &text, sizeof(text)) != sizeof(text) ||
         read(STDIN_FILENO, &release, 1) != 1 || release != 'y') {

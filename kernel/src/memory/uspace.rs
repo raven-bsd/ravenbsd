@@ -3928,19 +3928,46 @@ fn trace_s915_failed(trace: S915Trace) {
 /// opaque slot identifies the physical frame only while both views are live;
 /// a recycled frame may occupy the same slot in a later generation.
 pub(crate) fn trace_file_leaves() -> bool {
-    static ENABLED: AtomicU8 = AtomicU8::new(0);
-    if ENABLED.load(Ordering::Relaxed) == 0 {
-        let enabled = crate::memory::paging::cmdline()
-            .split_ascii_whitespace()
-            .any(|token| token == "trace-file-leaves");
-        ENABLED.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+    file_leaf_trace_mode() != FileLeafTrace::Off
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum FileLeafTrace {
+    Off = 1,
+    All = 2,
+    Executable = 3,
+}
+
+fn file_leaf_trace_mode() -> FileLeafTrace {
+    static MODE: AtomicU8 = AtomicU8::new(0);
+    match MODE.load(Ordering::Relaxed) {
+        1 => FileLeafTrace::Off,
+        2 => FileLeafTrace::All,
+        3 => FileLeafTrace::Executable,
+        _ => {
+            let mut cmdline = crate::memory::paging::cmdline().split_ascii_whitespace();
+            let mode = if cmdline.clone().any(|token| token == "trace-file-leaves") {
+                FileLeafTrace::All
+            } else if cmdline.any(|token| token == "trace-file-rx") {
+                FileLeafTrace::Executable
+            } else {
+                FileLeafTrace::Off
+            };
+            MODE.store(mode as u8, Ordering::Relaxed);
+            mode
+        }
     }
-    ENABLED.load(Ordering::Relaxed) == 2
 }
 
 fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u8, address: u64) {
     static SAMPLES: AtomicU32 = AtomicU32::new(0);
-    if !trace_file_leaves() || SAMPLES.load(Ordering::Relaxed) > 64 {
+    let mode = file_leaf_trace_mode();
+    let executable = protection & prot::EXEC as u8 != 0;
+    if mode == FileLeafTrace::Off
+        || (mode == FileLeafTrace::Executable && !executable)
+        || SAMPLES.load(Ordering::Relaxed) > 64
+    {
         return;
     }
     let n = SAMPLES.fetch_add(1, Ordering::Relaxed);
@@ -3954,7 +3981,7 @@ fn trace_file_leaf(space: u32, object: u64, page: u64, frame: u64, protection: u
         crate::kprintln!(
             "file-leaf: space={space} object={object} page={page} frame={slot} prot={protection}"
         );
-        if protection & prot::EXEC as u8 != 0 {
+        if executable {
             crate::kprintln!("file-rx: va={address:#x} s={space} o={object} p={page} f={slot}");
         }
     }

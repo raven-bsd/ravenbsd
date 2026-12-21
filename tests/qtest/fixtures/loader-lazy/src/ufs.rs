@@ -39,7 +39,10 @@ fn launch(label: &str, tag: &str) -> Result<Child, Errno> {
             })?;
     sys::handle_close(reader)?;
     sys::handle_close(writer)?;
+    #[cfg(not(feature = "crypto"))]
     let mut address = [0; 8];
+    #[cfg(feature = "crypto")]
+    let mut address = [0; 16];
     if sys::read(ready, &mut address)? != address.len() {
         return Err(Errno::EIO);
     }
@@ -48,7 +51,7 @@ fn launch(label: &str, tag: &str) -> Result<Child, Errno> {
     let pid = pid_for_handle(process.0)? as u32;
     let io = observe::io(pid)?;
     let stats = observe::process(pid)?;
-    let text = u64::from_le_bytes(address);
+    let text = u64::from_le_bytes(address[..8].try_into().map_err(|_| Errno::EIO)?);
     println!(
         "vf01: {label} pid={pid} text={text:#x} read_bytes={} minor={} major={} rss={} ns={}",
         io.read_bytes,
@@ -57,6 +60,11 @@ fn launch(label: &str, tag: &str) -> Result<Child, Errno> {
         stats.resident_bytes,
         after - before,
     );
+    #[cfg(feature = "crypto")]
+    {
+        let crypto = u64::from_le_bytes(address[8..].try_into().map_err(|_| Errno::EIO)?);
+        println!("vf01: {label} crypto={crypto:#x}");
+    }
     if io.read_bytes >= 512 * 1024 {
         return Err(Errno::EFBIG);
     }
