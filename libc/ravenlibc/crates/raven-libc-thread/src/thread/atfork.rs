@@ -40,6 +40,7 @@ use crate::sync::rank;
 #[cfg(target_os = "none")]
 pub type ForkHook = extern "C" fn();
 #[cfg(not(target_os = "none"))]
+/// Fork callback used by the host thread model.
 pub type ForkHook = fn();
 
 /// A handler address; the three kinds are stored in parallel arrays.

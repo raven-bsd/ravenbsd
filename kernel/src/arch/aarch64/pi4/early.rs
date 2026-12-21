@@ -244,10 +244,7 @@ pub extern "C" fn pi4_early(dtb_phys: u64, bias: u64) -> ! {
     let image_end = align_up(image_end_low);
 
     // HHDM of the DTB, read from the firmware header before the MMU is on.
-    let dtb_len = match read_be_u32_phys(dtb_phys.wrapping_add(4)) {
-        Some(length) => length,
-        None => 0,
-    };
+    let dtb_len = read_be_u32_phys(dtb_phys.wrapping_add(4)).unwrap_or_default();
     if dtb_len >= 40 {
         let start = dtb_phys & !(PAGE_SIZE - 1);
         let end = align_up(dtb_phys.wrapping_add(u64::from(dtb_len)));
@@ -389,7 +386,7 @@ fn appended_initfs_len(physical: u64) -> Option<u64> {
         length |= (byte & 0xff) << (index << 3);
         index = index.wrapping_add(1);
     }
-    if length >= 64 && length <= raven_initfs::MAX_PI4_APPENDED_INITFS {
+    if (64..=raven_initfs::MAX_PI4_APPENDED_INITFS).contains(&length) {
         Some(length)
     } else {
         None

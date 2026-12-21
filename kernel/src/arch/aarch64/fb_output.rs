@@ -331,8 +331,8 @@ fn snapshot(out: &mut [u8]) -> Option<Frame> {
     // SAFETY: the snapshot holds STATE; writers cannot change SHADOW during the copy.
     let shadow = unsafe { &*SHADOW.0.get() };
     for band in dirty.ranges() {
-        let first = band.first as usize * stride;
-        let end = (band.last as usize + 1) * stride;
+        let first = (band.first as usize).checked_mul(stride)?;
+        let end = (band.last as usize).checked_add(1)?.checked_mul(stride)?;
         out.get_mut(first..end)?
             .copy_from_slice(shadow.get(first..end)?);
     }

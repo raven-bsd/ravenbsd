@@ -188,13 +188,12 @@ pub fn map_platform_devices() {
                     );
                 }
                 // The kernel keeps RNG200 for boot seeding and later reseeds.
-                if label == "rng200" {
-                    if let Some(reg) = mapped.first()
-                        && let Ok(length) = usize::try_from(reg.length)
-                        && crate::time::seed_rng200(reg.virtual_address as usize, length)
-                    {
-                        kprintln!("entropy: rng200 seed ok");
-                    }
+                if label == "rng200"
+                    && let Some(reg) = mapped.first()
+                    && let Ok(length) = usize::try_from(reg.length)
+                    && crate::time::seed_rng200(reg.virtual_address as usize, length)
+                {
+                    kprintln!("entropy: rng200 seed ok");
                 }
             }
             Err(error) => kprintln!("platform: {label} map failed: {error:?}"),
@@ -234,7 +233,7 @@ fn appended_initfs(physical: u64) -> PhysRange {
     let mut word = [0u8; 8];
     word.copy_from_slice(&bytes);
     let length = u64::from_le_bytes(word);
-    if length < 64 || length > MAX_INITFS {
+    if !(64..=MAX_INITFS).contains(&length) {
         return PhysRange { base: 0, len: 0 };
     }
     PhysRange {

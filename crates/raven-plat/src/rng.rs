@@ -143,8 +143,7 @@ impl<R: Registers> Rng for Rng200<R> {
             return Err(Errno::E2BIG);
         }
         let mut written = 0usize;
-        let mut words = 0usize;
-        while written < out.len() && words < MAX_WORDS {
+        for chunk in out.chunks_mut(4).take(MAX_WORDS) {
             if !self.healthy()? {
                 let _ = self.init();
                 return Err(Errno::EIO);
@@ -154,15 +153,9 @@ impl<R: Registers> Rng for Rng200<R> {
                 break;
             }
             let word = self.registers.read32(RNG_DATA)?;
-            let take = core::cmp::min(4, out.len() - written);
-            if let (Some(destination), Some(source)) = (
-                out.get_mut(written..written + take),
-                word.to_le_bytes().get(..take),
-            ) {
-                destination.copy_from_slice(source);
-            }
-            written += take;
-            words += 1;
+            let bytes = word.to_le_bytes();
+            chunk.copy_from_slice(bytes.get(..chunk.len()).ok_or(Errno::EIO)?);
+            written = written.checked_add(chunk.len()).ok_or(Errno::EIO)?;
         }
         if written == 0 {
             Err(Errno::EAGAIN)
@@ -193,7 +186,7 @@ impl<R: Registers, const N: usize> Rng200Seed<R, N> {
     pub fn poll(&mut self) -> Result<Option<[u8; N]>, Errno> {
         let remaining = self.bytes.get_mut(self.filled..).ok_or(Errno::EIO)?;
         match self.rng.fill(remaining) {
-            Ok(written) => self.filled += written,
+            Ok(written) => self.filled = self.filled.checked_add(written).ok_or(Errno::EIO)?,
             Err(Errno::EAGAIN) => return Ok(None),
             Err(error) => {
                 self.bytes.fill(0);
@@ -240,7 +233,7 @@ impl Rng for FakeRng {
             self.state ^= self.state >> 7;
             self.state ^= self.state << 17;
             let bytes = self.state.to_le_bytes();
-            chunk.copy_from_slice(&bytes[..chunk.len()]);
+            chunk.copy_from_slice(bytes.get(..chunk.len()).ok_or(Errno::EIO)?);
         }
         Ok(out.len())
     }

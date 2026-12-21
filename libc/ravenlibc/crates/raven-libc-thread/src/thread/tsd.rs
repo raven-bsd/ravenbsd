@@ -41,6 +41,7 @@ use crate::thread::list;
 #[cfg(target_os = "none")]
 pub type KeyDestructor = extern "C" fn(*mut core::ffi::c_void);
 #[cfg(not(target_os = "none"))]
+/// Key destructor used by the host thread model.
 pub type KeyDestructor = fn(usize);
 
 /// The destructor sentinel for "slot taken, no destructor".
