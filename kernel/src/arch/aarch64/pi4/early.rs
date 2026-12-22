@@ -386,7 +386,10 @@ fn appended_initfs_len(physical: u64) -> Option<u64> {
         length |= (byte & 0xff) << (index << 3);
         index = index.wrapping_add(1);
     }
-    if (64..=raven_initfs::MAX_PI4_APPENDED_INITFS).contains(&length) {
+    // RangeInclusive::contains can be outlined into high .text and read
+    // high .rodata. Neither is addressable until enable_mmu returns.
+    #[allow(clippy::manual_range_contains)]
+    if length >= 64 && length <= raven_initfs::MAX_PI4_APPENDED_INITFS {
         Some(length)
     } else {
         None
