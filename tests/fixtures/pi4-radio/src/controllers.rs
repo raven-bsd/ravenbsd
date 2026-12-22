@@ -8,9 +8,75 @@ use raven_pi4::{
     sdio::{Error, Sdpcm},
 };
 
+#[cfg(feature = "firmware")]
+#[derive(Default)]
+pub struct ClmFifo {
+    next: u8,
+    reply: [u8; 28],
+    pending: usize,
+    done: bool,
+}
+
+#[cfg(feature = "firmware")]
+impl ClmFifo {
+    pub fn exchange(&mut self, write: bool, frame: &mut [u8]) -> Result<(), Error> {
+        if !write {
+            if frame.len() > self.pending {
+                return Err(Error::Protocol);
+            }
+            let start = self.reply.len() - self.pending;
+            self.pending -= frame.len();
+            frame.copy_from_slice(&self.reply[start..start + frame.len()]);
+            return Ok(());
+        }
+        assert!(!self.done && self.pending == 0);
+        let len = usize::from(u16::from_le_bytes([frame[0], frame[1]]));
+        assert_eq!(frame[2..4], (!(len as u16)).to_le_bytes());
+        assert_eq!(frame[4..8], [self.next, 0, 0, 12]);
+        let body = &frame[12..len];
+        assert_eq!(&body[..4], &263u32.to_le_bytes());
+        assert_eq!(body[4..8], ((body.len() - 16) as u32).to_le_bytes());
+        assert_eq!(&body[16..24], b"clmload\0");
+        let flags = u16::from_le_bytes([body[24], body[25]]);
+        assert_eq!(
+            flags & !(1 << 2),
+            0x1000 | if self.next == 0 { 2 } else { 0 }
+        );
+        assert_eq!(body[26..28], [2, 0]);
+        assert_eq!(body[28..32], ((body.len() - 36) as u32).to_le_bytes());
+        assert_eq!(body[32..36], [0; 4]);
+        assert!(!body[36..].is_empty());
+        assert!(frame[len..].iter().all(|&b| b == 0));
+        self.done = flags & (1 << 2) != 0;
+        self.reply[..12].copy_from_slice(&[
+            28,
+            0,
+            227,
+            255,
+            self.next,
+            0,
+            0,
+            12,
+            0,
+            self.next.wrapping_add(2),
+            0,
+            0,
+        ]);
+        self.reply[12..16].copy_from_slice(&body[..4]);
+        self.reply[20..24].copy_from_slice(&body[8..12]);
+        self.pending = self.reply.len();
+        self.next = self.next.wrapping_add(1);
+        Ok(())
+    }
+
+    pub fn finished(&self) -> bool {
+        self.done && self.pending == 0
+    }
+}
+
 /// Script an AI enumeration table, two wrappers and three TCM banks.
 #[cfg(feature = "firmware")]
-pub fn chip_model() -> impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error> {
+pub fn chip_model(mailbox: u32) -> impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error> {
     extern crate alloc;
     let rom: [u32; 19] = [
         0x80001, 0x80001, 0x18000005, 0x18100085, 0x81201, 0x4001, 3, 0x18001005, 0x181010c5,
@@ -19,6 +85,9 @@ pub fn chip_model() -> impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error> {
     let mut ram = alloc::vec![0u8;0xc0000];
     let mut regs = [1u32, 0, 1, 0];
     let mut banks = 0;
+    let mut vector = 0;
+    let mut version_advertised = false;
+    let mut device_irqs = 0x40u32; // frame indication remains pending after mailbox ACK
     move |addr, write, data| {
         if let Some(offset) = addr.checked_sub(0x198000).filter(|&n| n < ram.len() as u32) {
             assert_eq!(regs, [33, 0, 5, 0]);
@@ -32,6 +101,43 @@ pub fn chip_model() -> impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error> {
             return Ok(());
         }
         let value = match (addr, write) {
+            (0, true) => {
+                assert_eq!(regs, [33, 0, 5, 0]);
+                vector = u32::from_le_bytes(data.try_into().unwrap());
+                assert_eq!(&vector.to_le_bytes(), &ram[..4]);
+                return Ok(());
+            }
+            (0, false) => vector,
+            (0x18003020, true) => {
+                let bits = u32::from_le_bytes(data.try_into().unwrap());
+                match bits {
+                    u32::MAX => assert_eq!(regs, [33, 0, 5, 0]),
+                    0x80 => assert!(version_advertised && regs == [1, 0, 5, 0]),
+                    _ => panic!(),
+                }
+                device_irqs &= !bits;
+                return Ok(());
+            }
+            (0x18003048, true) => {
+                assert_ne!(vector, 0);
+                assert_eq!(regs, [1, 0, 5, 0]);
+                assert_eq!(data, &0x40000u32.to_le_bytes());
+                version_advertised = true;
+                device_irqs = 0xc0;
+                return Ok(());
+            }
+            (0x18003024, true) => {
+                assert!(version_advertised);
+                assert_eq!(data, &0x200000f0u32.to_le_bytes());
+                return Ok(());
+            }
+            (0x18003020, false) => device_irqs,
+            (0x1800304c, false) => mailbox,
+            (0x18003040, true) => {
+                assert_eq!(device_irqs, 0x40);
+                assert_eq!(data, &2u32.to_le_bytes());
+                return Ok(());
+            }
             (0x180000fc, false) => 0x180ff000,
             (0x180ff000..=0x180ffffc, false) => rom[((addr - 0x180ff000) / 4) as usize],
             (0x18005004, false) => 0x21,

@@ -112,10 +112,25 @@ fn verify_ufs(args: raven_rt::Args) -> Option<()> {
         .ok()?;
     raven_rt::console_println!("pi4-radio: UFS Wi-Fi exact budget and hashes ok");
     assert!(matches!(
-        exercise_card(Some((image, &check)))?,
+        exercise_card(Some((image, &check, None)))?,
         CardProbe::Staged
     ));
     raven_rt::console_println!("pi4-radio: SDIO AI discovery CR4 halted TCM readback ok");
+    for (mailbox, expect, message) in [
+        (
+            0x30008,
+            CardProbe::Retired,
+            "SDIO wrong mailbox version retired",
+        ),
+        (0x40008, CardProbe::Booted, "SDIO CR4 boot and CLM ready"),
+    ] {
+        let image = firmware::wifi(&client, chip, PI4_B, &mut space[..wifi], check).ok()?;
+        assert!(
+            core::mem::discriminant(&exercise_card(Some((image, &check, Some(mailbox))))?)
+                == core::mem::discriminant(&expect)
+        );
+        raven_rt::console_println!("pi4-radio: {message}");
+    }
     controllers::patch(&client, &mut space[..bt], deadline, now)?;
     raven_rt::console_println!("pi4-radio: UFS Bluetooth HCD verified");
     Some(())
@@ -189,7 +204,7 @@ fn exercise(mode: Option<&str>) -> Option<()> {
     )? {
         CardProbe::Frames(bus) => exercise_network(mode, bus),
         #[cfg(feature = "firmware")]
-        CardProbe::Staged => None,
+        CardProbe::Staged | CardProbe::Booted | CardProbe::Retired => None,
     }
 }
 
@@ -197,18 +212,25 @@ fn exercise(mode: Option<&str>) -> Option<()> {
 type Upload<'a> = (
     raven_pi4::firmware::Wifi<'a>,
     &'a dyn Fn() -> Result<(), raven_abi::errno::Errno>,
+    Option<u32>,
 );
 
 enum CardProbe {
     #[cfg(feature = "firmware")]
     Staged,
+    #[cfg(feature = "firmware")]
+    Booted,
+    #[cfg(feature = "firmware")]
+    Retired,
     Frames(sdio::Sdpcm),
 }
 
 fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Option<CardProbe> {
     let mut window = [0; 4];
     #[cfg(feature = "firmware")]
-    let mut model = controllers::chip_model();
+    let mut model = controllers::chip_model(upload.as_ref().and_then(|u| u.2).unwrap_or(0));
+    #[cfg(feature = "firmware")]
+    let mut clm = controllers::ClmFifo::default();
     let mut clock = 0;
     let mut ioex = 4;
     let mut fbr = [0, 1];
@@ -252,11 +274,11 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
                     if cmd.argument >> 31 != 0 {
                         clock = cmd.argument & 0xff;
                     }
-                    clock | 0x40
+                    clock | if clock & 0x10 != 0 { 0xc0 } else { 0x40 }
                 }
                 _ => 0,
             },
-            53 if clock == 0x21 && (cmd.argument >> 26) & 0x1d == 5 => {
+            53 if matches!(clock, 0x21 | 0x12) && (cmd.argument >> 26) & 0x1d == 5 => {
                 assert_eq!(cmd.argument & 0x0300_0000, 0x0100_0000);
                 let count = (cmd.argument & 511) as usize;
                 let length = if cmd.argument & (1 << 27) != 0 {
@@ -278,6 +300,25 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
                     #[cfg(not(feature = "firmware"))]
                     return Err(sdio::Error::Protocol);
                 }
+                0
+            }
+            #[cfg(feature = "firmware")]
+            53 if clock == 0x10 && (cmd.argument >> 28) & 7 == 2 => {
+                let write = cmd.argument >> 31 != 0;
+                let count = cmd.argument as usize & 511;
+                let len = if cmd.argument & (1 << 27) != 0 {
+                    usize::from(u16::from_le_bytes(fbr2)) * count
+                } else if count == 0 {
+                    512
+                } else {
+                    count
+                };
+                assert_eq!(len, data.len());
+                assert_eq!(
+                    cmd.argument & 0x07fffe00,
+                    if write { 0x05000000 } else { 0x01000000 }
+                );
+                clm.exchange(write, data)?;
                 0
             }
             53 if cmd.argument == 0xa5000010 => {
@@ -311,13 +352,34 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
         .ok()?;
     raven_pi4::radio::wifi_firmware(chip, revision, "raspberrypi,4-model-b")?;
     #[cfg(feature = "firmware")]
-    if let Some((image, check)) = upload {
-        let (staged, sdiod) = card
-            .stage_wifi(
+    if let Some((image, check, mailbox)) = upload {
+        let delay =
+            |us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout);
+        if mailbox.is_some() {
+            match card.boot_wifi(
                 image,
+                4,
                 || check().map_err(|_| sdio::Error::Timeout),
-                |us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout),
-            )
+                delay,
+            ) {
+                Ok((bus, _control)) => {
+                    assert_eq!(bus.credits(), 1);
+                    assert_eq!(card.direct(0, 2, None).ok()? & 6, 6);
+                    assert!(clm.finished());
+                    return Some(CardProbe::Booted);
+                }
+                Err(sdio::Error::RecoveryRequired) => {
+                    assert_eq!(card.direct(0, 2, None), Err(sdio::Error::RecoveryRequired));
+                    return Some(CardProbe::Retired);
+                }
+                Err(e) => {
+                    raven_rt::console_println!("pi4-radio: SDIO boot {e:?}");
+                    return None;
+                }
+            }
+        }
+        let (staged, sdiod) = card
+            .stage_wifi(image, || check().map_err(|_| sdio::Error::Timeout), delay)
             .inspect_err(|e| raven_rt::console_println!("pi4-radio: staging {e:?}"))
             .ok()?;
         assert_eq!(sdiod, 0x18003000);

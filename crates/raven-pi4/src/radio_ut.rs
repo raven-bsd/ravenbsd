@@ -576,7 +576,7 @@ fn sdio_fault(fault: u32, write: bool, stuck: bool) {
                     }
                     2
                 }
-            9 => 0x40,
+                9 => 0x40,
                 0x40..=0x45 => [0x20, 4, 0xd0, 2, 0xa6, 0xa9][(reg - 0x40) as usize],
                 0x110 | 0x111 => {
                     let slot = &mut block[(reg - 0x110) as usize];
@@ -937,6 +937,79 @@ fn bwfm_discovery_requires_complete_distinct_cores_and_bounded_reads() {
 
 #[test]
 #[cfg(feature = "bwfm")]
+fn bwfm_activation_writes_vector_before_releasing_halted_cr4() {
+    use crate::{
+        chip::{Core, Cores},
+        sdio::Error,
+    };
+    let cpu = Core {
+        base: 0x18005000,
+        wrapper: 0x18105000,
+    };
+    let cores = Cores {
+        cpu,
+        sdio: Core {
+            base: 0x18003000,
+            wrapper: 0x18103000,
+        },
+        d11: Core::default(),
+    };
+    for (halted, vector_read, expected) in [
+        (false, 0xdeadbeef, Err(Error::Protocol)),
+        (true, 0, Err(Error::Firmware)),
+        (true, 0xdeadbeef, Ok(())),
+    ] {
+        let mut ctl = if halted { 33 } else { 1 };
+        let mut reset = 0;
+        let mut vector_written = false;
+        let mut writes = 0;
+        let result = cores.activate(
+            0xdeadbeef,
+            |addr, write| {
+                writes += usize::from(write.is_some());
+                match (addr, write) {
+                    (0x18105408, None) => Ok(ctl),
+                    (0x18105800, None) => Ok(reset),
+                    (0x18003020, Some(u32::MAX)) => Ok(0),
+                    (0, Some(0xdeadbeef)) => {
+                        vector_written = true;
+                        Ok(0)
+                    }
+                    (0, None) => Ok(vector_read),
+                    (0x18105408, Some(value)) => {
+                        assert!(vector_written && vector_read == 0xdeadbeef);
+                        ctl = value;
+                        Ok(0)
+                    }
+                    (0x18105800, Some(value)) => {
+                        reset = value;
+                        Ok(0)
+                    }
+                    _ => panic!(),
+                }
+            },
+            |_| Ok(()),
+        );
+        assert_eq!(result, expected);
+        assert_eq!(
+            writes,
+            if !halted {
+                0
+            } else if vector_read == 0 {
+                2
+            } else {
+                7
+            }
+        );
+        assert_eq!(
+            (ctl, reset),
+            (if expected.is_ok() || !halted { 1 } else { 33 }, 0)
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "bwfm")]
 fn bwfm_passive_reset_requires_readback_and_halts_on_timeout() {
     use crate::{chip::Core, sdio::Error};
     let core = Core {
@@ -1019,6 +1092,71 @@ fn bwfm_tcm_requires_halted_cpu_and_counts_both_bank_groups() {
             assert_eq!(bank, 0);
         }
     }
+}
+
+#[test]
+fn sdpcm_control_fifo_returns_only_the_matching_reply_after_credit_update() {
+    use crate::sdio::{Error, Sdpcm};
+    let mut bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut frame = [0; 1536];
+    let mut input = [0xa5; 16];
+    let mut calls = 0;
+    let mut wait = 0;
+    let n = bus.exchange_control(
+        &mut input,
+        16,
+        &mut frame,
+        |write, b| {
+            calls += 1;
+            match calls {
+                1 => {
+                    assert!(write);
+                    assert_eq!(&b[12..28], &[0xa5; 16]);
+                }
+                2 => {
+                    assert!(!write);
+                    b.fill(0);
+                }
+                3 => {
+                    assert!(!write);
+                    b.copy_from_slice(&[12, 0, 243, 255, 0, 0, 0, 12, 0, 2, 0, 0]);
+                }
+                4 => {
+                    assert!(!write);
+                    b.copy_from_slice(&[28, 0, 227, 255, 1, 0, 0, 12, 0, 2, 0, 0]);
+                }
+                5 => {
+                    assert!(!write);
+                    b.fill(0x5a);
+                }
+                _ => panic!(),
+            }
+            Ok(())
+        },
+        || {
+            wait += 1;
+            Ok(())
+        },
+    );
+    assert_eq!(n, Ok(16));
+    assert_eq!(input, [0x5a; 16]);
+    assert_eq!(bus.credits(), 1);
+    assert_eq!(wait, 2);
+    assert_eq!(
+        bus.exchange_control(
+            &mut input,
+            16,
+            &mut frame,
+            |write, b| {
+                if !write {
+                    b.fill(0);
+                }
+                Ok(())
+            },
+            || Err(Error::Timeout)
+        ),
+        Err(Error::Timeout)
+    );
 }
 
 #[test]

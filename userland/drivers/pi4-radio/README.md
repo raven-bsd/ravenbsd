@@ -102,7 +102,10 @@ remap register. Missing, duplicate or overlapping required cores fail
 before reset. The host halts CR4, resets D11 and sizes TCM from both
 bank groups before uploading and checking the code and calibration.
 Failure after entering the passive sequence retires the card. Success
-leaves CR4 halted. CPU release and physical RF remain disabled.
+leaves CR4 halted. `Card::boot_wifi` additionally verifies the reset vector,
+starts CR4, waits for HT and a matching SDPCM mailbox, and sends the
+authenticated CLM over function 2. That sequence is exercised by the
+simulated card. The physical profile still uses the identification probe.
 
 `start_bluetooth` takes the exclusive AUX transport only after verifying
 the HCD. Its deadline includes the file operations, each H4 exchange

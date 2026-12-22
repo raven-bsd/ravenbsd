@@ -120,6 +120,19 @@ pub(crate) fn discover(
 }
 
 impl Core {
+    fn check_halted(
+        self,
+        reg: &mut impl FnMut(u32, Option<u32>) -> Result<u32, Error>,
+    ) -> Result<(), Error> {
+        // bwfm_chip_ai_isup plus CR4 CPUHALT.
+        if reg(self.wrapper + 0x408, None)? & 0x23 != 0x21
+            || reg(self.wrapper + 0x800, None)? & 1 != 0
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
     // NetBSD bwfm_chip_ai_disable/reset. Keep the donor delays in us and
     // poll limits, propagating transport and reset failures to the owner.
     pub fn reset(
@@ -166,13 +179,7 @@ impl Core {
         self,
         mut reg: impl FnMut(u32, Option<u32>) -> Result<u32, Error>,
     ) -> Result<u32, Error> {
-        // bwfm_chip_ai_isup plus CR4 CPUHALT. Never select a bank on a
-        // running CPU or a core whose clock is still forced during reset.
-        if reg(self.wrapper + 0x408, None)? & 0x23 != 0x21
-            || reg(self.wrapper + 0x800, None)? & 1 != 0
-        {
-            return Err(Error::Protocol);
-        }
+        self.check_halted(&mut reg)?;
         let cap = reg(self.base + 4, None)?;
         let banks = (cap & 15) + ((cap >> 4) & 15);
         if banks == 0 {
@@ -191,6 +198,27 @@ impl Core {
 }
 
 impl Cores {
+    // NetBSD bwfm_sdio_buscore_activate and bwfm_chip_cr4_set_active.
+    pub fn activate(
+        &self,
+        vector: u32,
+        mut reg: impl FnMut(u32, Option<u32>) -> Result<u32, Error>,
+        delay: impl FnMut(u32) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        const SDIOD_INTSTATUS: u32 = 0x20;
+        const HALT: u32 = 0x20;
+        self.cpu.check_halted(&mut reg)?;
+        if vector == 0 {
+            return Err(Error::Firmware);
+        }
+        reg(self.sdio.base + SDIOD_INTSTATUS, Some(u32::MAX))?;
+        reg(0, Some(vector))?;
+        if reg(0, None)? != vector {
+            return Err(Error::Firmware);
+        }
+        self.cpu.reset(HALT, 0, reg, delay)
+    }
+
     pub fn passive(
         &self,
         mut reg: impl FnMut(u32, Option<u32>) -> Result<u32, Error>,

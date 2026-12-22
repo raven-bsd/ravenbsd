@@ -7,6 +7,8 @@ use crate::command::{DataDirection, encode_registers};
 use crate::{DataTransfer, EncodedCommand, ResponseKind};
 
 pub(crate) const CHIPCOMMON_BASE: u32 = 0x1800_0000;
+const CHIPCLKCSR: u32 = 0x1000e;
+const CLOCK_AVAILABLE: u8 = 0xc0;
 
 /// Controllers feeding the BCM2711 MMC interrupt OR gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,6 +390,7 @@ pub struct Sdpcm {
 }
 
 impl Sdpcm {
+    const VERSION: u32 = 4 << 16;
     /// Fetch one frame from function 2 without speculative reads. As in
     /// NetBSD bwfm_sdio_rx_frames, read the header before the rounded tail.
     /// A zero hardware header signals that there is no frame queued.
@@ -419,8 +422,14 @@ impl Sdpcm {
         attempts: u16,
         mut access: impl FnMut(u32, Option<u32>) -> Result<u32, Error>,
     ) -> Result<Self, Error> {
-        const VERSION: u32 = 4 << 16;
-        access(0x48, Some(VERSION))?;
+        access(0x48, Some(Self::VERSION))?;
+        Self::ready(attempts, access)
+    }
+
+    fn ready(
+        attempts: u16,
+        mut access: impl FnMut(u32, Option<u32>) -> Result<u32, Error>,
+    ) -> Result<Self, Error> {
         for _ in 0..attempts {
             if access(0x20, None)? & 0x80 == 0 {
                 continue;
@@ -432,7 +441,7 @@ impl Sdpcm {
                 return Err(Error::Firmware);
             }
             if msg & 8 != 0 {
-                if msg & 0xff0000 != VERSION {
+                if msg & 0xff0000 != Self::VERSION {
                     return Err(Error::Firmware);
                 }
                 return Ok(Self {
@@ -469,6 +478,17 @@ impl Sdpcm {
         scratch: &mut [u8],
         write: impl FnOnce(&[u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        self.send_to(channel, header, data, scratch, |frame| write(frame))
+    }
+
+    fn send_to(
+        &mut self,
+        channel: u8,
+        header: &[u8],
+        data: &[u8],
+        scratch: &mut [u8],
+        write: impl FnOnce(&mut [u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if self.credits() == 0 {
             return Err(Error::NoCredit);
         }
@@ -490,6 +510,37 @@ impl Sdpcm {
         write(frame)?;
         self.tx = self.tx.wrapping_add(1);
         Ok(())
+    }
+
+    /// One pre-interface BCDC request. Header-only windows replenish TX
+    /// independently of replies; an empty FIFO waits within the host's
+    /// budget. A running interface must dispatch events and data separately.
+    pub fn exchange_control(
+        &mut self,
+        data: &mut [u8],
+        request_len: usize,
+        scratch: &mut [u8],
+        mut fifo: impl FnMut(bool, &mut [u8]) -> Result<(), Error>,
+        mut wait: impl FnMut() -> Result<(), Error>,
+    ) -> Result<usize, Error> {
+        let request = data.get(..request_len).ok_or(Error::Range)?;
+        let mut sent = false;
+        loop {
+            if !sent && self.credits() != 0 {
+                self.send_to(0, &[], request, scratch, |frame| fifo(true, frame))?;
+                sent = true;
+            }
+            match self.receive_fifo(scratch, |bytes| fifo(false, bytes))? {
+                None | Some((_, [])) => wait()?,
+                Some((0, reply)) if sent => {
+                    data.get_mut(..reply.len())
+                        .ok_or(Error::Range)?
+                        .copy_from_slice(reply);
+                    return Ok(reply.len());
+                }
+                _ => return Err(Error::Protocol),
+            }
+        }
     }
 
     /// Validate one frame before changing receive sequence or transmit
@@ -776,6 +827,104 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         })
     }
 
+    /// Upload and start an authenticated controller on the exclusive bus.
+    /// The platform owner establishes regulatory restrictions and reset
+    /// authority before calling this. The PHY stays under firmware control;
+    /// this path loads the authenticated CLM before returning the control
+    /// session. It does not configure a country or publish an interface.
+    /// Retire the card on any failure once reset or upload has begun.
+    #[cfg(feature = "bwfm")]
+    pub fn boot_wifi(
+        &mut self,
+        image: crate::firmware::Wifi<'_>,
+        attempts: u16,
+        mut check: impl FnMut() -> Result<(), Error>,
+        mut delay_us: impl FnMut(u32) -> Result<(), Error>,
+    ) -> Result<(Sdpcm, crate::bcdc::Control), Error> {
+        check()?;
+        if attempts == 0 || self.blocks[1] == 0 || self.prior[2].is_some() {
+            return Err(Error::Range);
+        }
+        let (staged, sdiod) = self.with_alp(&mut delay_us, |card, delay| {
+            let (staged, cores) = image.prepare(&mut check, &mut *delay, |addr, write, data| {
+                card.backplane(addr, write, data)
+            })?;
+            cores
+                .activate(
+                    staged.vector(),
+                    |addr, value| {
+                        check()?;
+                        card.register(addr, value)
+                    },
+                    delay,
+                )
+                .map_err(|_| Error::RecoveryRequired)?;
+            Ok((staged, cores.sdio.base))
+        })?;
+        let ready = (|| {
+            // if_bwfm_sdio.c waits after release before requesting HT.
+            delay_us(1000 * 1000)?;
+            check()?;
+            let clock = self.direct(1, CHIPCLKCSR, None)? & !CLOCK_AVAILABLE;
+            const REQUEST_HT: u8 = 0x10;
+            const FORCE_HT: u8 = 0x02;
+            const HT_POLL_DELAY_US: u32 = 100_000;
+            self.direct(1, CHIPCLKCSR, Some(clock | REQUEST_HT))?;
+            for _ in 0..attempts {
+                check()?;
+                if self.direct(1, CHIPCLKCSR, None)? & CLOCK_AVAILABLE == CLOCK_AVAILABLE {
+                    self.direct(1, CHIPCLKCSR, Some(clock | REQUEST_HT | FORCE_HT))?;
+                    self.register(sdiod + 0x48, Some(Sdpcm::VERSION))?;
+                    self.enable(2, 512, attempts)?;
+                    self.register(sdiod + 0x24, Some(0xf0 | (1 << 29)))?;
+                    self.direct(1, 0x10008, Some(8))?;
+                    let mut bus = Sdpcm::ready(attempts, |offset, value| {
+                        check()?;
+                        let result = self.register(sdiod + offset, value)?;
+                        check()?;
+                        Ok(result)
+                    })?;
+                    self.direct(1, CHIPCLKCSR, Some(clock | REQUEST_HT))?;
+                    check()?;
+                    let mut wire = [0; 1536];
+                    let mut control = crate::bcdc::Control::default();
+                    staged.load_clm(
+                        &mut control,
+                        &mut [0; 1436],
+                        || Ok(()),
+                        |data, len| {
+                            bus.exchange_control(
+                                data,
+                                len,
+                                &mut wire,
+                                |write, frame| {
+                                    check()?;
+                                    self.frame_fifo(write, frame)?;
+                                    check()
+                                },
+                                || delay_us(HT_POLL_DELAY_US),
+                            )
+                        },
+                    )?;
+                    return Ok((bus, control));
+                }
+                delay_us(HT_POLL_DELAY_US)?;
+            }
+            Err(Error::Timeout)
+        })();
+        if ready.is_err() {
+            return self.retire();
+        }
+        ready
+    }
+
+    #[cfg(feature = "bwfm")]
+    fn register(&mut self, addr: u32, value: Option<u32>) -> Result<u32, Error> {
+        let mut bytes = value.unwrap_or_default().to_le_bytes();
+        self.backplane(addr, value.is_some(), &mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
     pub(crate) fn with_alp<T, D: FnMut(u32) -> Result<(), Error>>(
         &mut self,
         mut delay_us: D,
@@ -783,22 +932,20 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
     ) -> Result<T, Error> {
         // NetBSD bwfm_sdio_buscore_prepare, bwfmreg.h. Only request the
         // clock for this read. Leave bus pulls and firmware state alone.
-        const CHIPCLKCSR: u32 = 0x1000e;
-        const AVAILABLE: u8 = 0xc0;
         const REQUEST_ALP: u8 = 0x20 | 0x08;
         const FORCE_ALP: u8 = 0x20 | 0x01;
         if self.blocks[1] == 0 {
             return Err(Error::Range);
         }
-        let prior = self.direct(1, CHIPCLKCSR, None)? & !AVAILABLE;
+        let prior = self.direct(1, CHIPCLKCSR, None)? & !CLOCK_AVAILABLE;
         let result = (|| {
             self.direct(1, CHIPCLKCSR, Some(REQUEST_ALP))?;
             for _ in 0..1000 {
                 let csr = self.direct(1, CHIPCLKCSR, None)?;
-                if csr & !AVAILABLE != REQUEST_ALP {
+                if csr & !CLOCK_AVAILABLE != REQUEST_ALP {
                     return Err(Error::Protocol);
                 }
-                if csr & AVAILABLE != 0 {
+                if csr & CLOCK_AVAILABLE != 0 {
                     self.direct(1, CHIPCLKCSR, Some(FORCE_ALP))?;
                     delay_us(65)?;
                     return run(self, delay_us);
@@ -809,7 +956,10 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         // A missing completion does not prove that the request was ignored.
         // Restore even on the first write error, under the same host deadline.
         if self.direct(1, CHIPCLKCSR, Some(prior)).is_err()
-            || self.direct(1, CHIPCLKCSR, None).map(|v| v & !AVAILABLE) != Ok(prior)
+            || self
+                .direct(1, CHIPCLKCSR, None)
+                .map(|v| v & !CLOCK_AVAILABLE)
+                != Ok(prior)
             || matches!(result, Err(Error::RecoveryRequired))
         {
             return self.retire();

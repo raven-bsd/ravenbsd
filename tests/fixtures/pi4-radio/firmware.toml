@@ -24,6 +24,10 @@ regex = '^\d+\.\d+ +pi4-radio +UFS Wi-Fi exact budget and hashes ok$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +SDIO AI discovery CR4 halted TCM readback ok$'
 [[expect]]
+regex = '^\d+\.\d+ +pi4-radio +SDIO wrong mailbox version retired$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +SDIO CR4 boot and CLM ready$'
+[[expect]]
 regex = '^\d+\.\d+ +pi4-radio +simulated AUX overrun retired transport$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +simulated AUX exact HCD and final reset$'

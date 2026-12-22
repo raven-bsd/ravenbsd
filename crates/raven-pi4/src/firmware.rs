@@ -128,10 +128,20 @@ impl<'a> Wifi<'a> {
     /// or upload. No CPU release, scan or transmit occurs here.
     pub fn stage_on_bus(
         self,
+        check: impl FnMut() -> Result<(), sdio::Error>,
+        delay_us: impl FnMut(u32) -> Result<(), sdio::Error>,
+        backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), sdio::Error>,
+    ) -> Result<(Staged<'a>, u32), sdio::Error> {
+        self.prepare(check, delay_us, backplane)
+            .map(|(staged, cores)| (staged, cores.sdio.base))
+    }
+
+    pub(crate) fn prepare(
+        self,
         mut check: impl FnMut() -> Result<(), sdio::Error>,
         delay_us: impl FnMut(u32) -> Result<(), sdio::Error>,
         mut backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), sdio::Error>,
-    ) -> Result<(Staged<'a>, u32), sdio::Error> {
+    ) -> Result<(Staged<'a>, crate::chip::Cores), sdio::Error> {
         let mut reg = |addr, write: Option<u32>| {
             check()?;
             let mut bytes = write.unwrap_or_default().to_le_bytes();
@@ -146,7 +156,7 @@ impl<'a> Wifi<'a> {
         let staged = self
             .stage(ram, check, backplane)
             .map_err(|_| sdio::Error::RecoveryRequired)?;
-        Ok((staged, cores.sdio.base))
+        Ok((staged, cores))
     }
 
     /// Host RAM fixtures have no controller or enumeration ROM.
