@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! A single pinned WPA2-Personal/CCMP network. Only the derived PMK is
 //! stored, encrypted. Network identity is authenticated and supplied by
 //! the caller on each use. Never expose a PMK through a client operation.

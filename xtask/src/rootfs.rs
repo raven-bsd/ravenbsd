@@ -413,7 +413,7 @@ pub fn build_for_profile(
     Ok(Some(disk))
 }
 
-const RADIO_SOURCE: &str = "proprietary/firmware/cypress";
+const RADIO_SOURCE: &str = raven_pi4::firmware::SOURCE_DIRECTORY;
 const RADIO_PATH: &str = raven_pi4::firmware::UFS_DIRECTORY;
 
 // pi4-radio shares its base spec with pi4-rootfs. Extend only the opt-in
@@ -435,10 +435,9 @@ fn sd_root_spec(path: &Path, arch: Arch, profile: &str) -> Result<RootSpec> {
 // the actual tree in scan_tree's sorted order; never use manifest text as
 // a filesystem path. A changed binary plus a regenerated list must fail.
 fn verify_radio_firmware(dir: &Path) -> Result<()> {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write;
-    let mut actual = String::new();
-    for entry in scan_tree(dir)? {
+    let entries = scan_tree(dir)?;
+    let mut files = Vec::new();
+    for entry in &entries {
         let name = entry
             .relative
             .to_str()
@@ -449,17 +448,14 @@ fn verify_radio_firmware(dir: &Path) -> Result<()> {
             _ => bail!("invalid Cypress package entry: {name}"),
         }
         if name != "SHA256SUMS" {
-            let bytes = fs::read(dir.join(name))?;
-            writeln!(actual, "{:x}  {name}", Sha256::digest(bytes))?;
+            files.push(name);
         }
     }
     let list = fs::read(dir.join("SHA256SUMS")).context("missing Cypress firmware checksums")?;
+    let package = raven_pi4::firmware::Package::verify(&list)
+        .context("unapproved Cypress firmware manifest")?;
     ensure!(
-        raven_pi4::firmware::Package::verify(&list).is_some(),
-        "unapproved Cypress firmware manifest"
-    );
-    ensure!(
-        actual.as_bytes() == list,
+        package.verify_files(files, |name| fs::read(dir.join(name)))?,
         "Cypress firmware package differs from SHA256SUMS"
     );
     Ok(())

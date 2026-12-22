@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 # Explicit local test only. Use the reviewed pi4-radio UFS staging tree
 # from an SD image build. No firmware goes into an initfs or ESP.
 set -eu

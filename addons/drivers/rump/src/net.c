@@ -221,7 +221,7 @@ if_input(struct ifnet *ifp, struct mbuf *m)
 		memcpy(captured.source, frame + 6, ETHER_ADDR_LEN);
 	}
 	if (captured.ether_type == ETHERTYPE_ARP && length >= 42) {
-		captured.arp_op = ((int)frame[20] << 8) | frame[21];
+		captured.arp_opcode = ((int)frame[20] << 8) | frame[21];
 		captured.sender = ((uint32_t)frame[28] << 24) |
 		    ((uint32_t)frame[29] << 16) |
 		    ((uint32_t)frame[30] << 8) | frame[31];
@@ -234,7 +234,7 @@ if_input(struct ifnet *ifp, struct mbuf *m)
 		    ifp->if_xname, length, captured.ether_type);
 		if (captured.ether_type == ETHERTYPE_ARP) {
 			rump_host_printf(" op=%d src=%s sender=0x%08x target=0x%08x",
-			    captured.arp_op, ether_sprintf(captured.source),
+			    captured.arp_opcode, ether_sprintf(captured.source),
 			    captured.sender, captured.target);
 		}
 		rump_host_printf("\n");

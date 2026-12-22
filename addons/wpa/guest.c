@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 /* Use donor memory helpers. RavenBSD's no_std driver has no libc startup,
  * file descriptors or libc time base. CLOCK_BOOTTIME aliases MONOTONIC. */
 #include <time.h>

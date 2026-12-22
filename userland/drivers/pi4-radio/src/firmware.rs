@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Read the radio package after root pivot, before acquiring the controller.
 //! The caller lends a private, fixed budget. The returned object keeps the
 //! verified bytes borrowed until the last transfer that depends on them.

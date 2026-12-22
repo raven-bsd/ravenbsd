@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Guest-only hostapd BSS and simulated controllers. All credentials are synthetic.
 use pi4_radio::{
     bonds::{ProtectedBonds, Record},
@@ -306,6 +307,7 @@ fn pump(wire: &mut Wire, wlan: &mut Wlan<'_, Wpa<FirmwareKeys>>, air: &mut [u8])
     }
     let h = RingHeader::read_from(air).ok()?;
     if h.tx_prod == h.tx_cons {
+        wire.complete(wlan).ok()?;
         wlan.transmit(|p| {
             wire.send(p, |data| {
                 let offset = layout.buffer_offset(RING_RX_BUFFERS).ok_or(Error::Range)?;

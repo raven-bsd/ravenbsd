@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #[cfg(feature = "firmware")]
 mod firmware;
 use crate::scheme::WlanScheme;
@@ -80,6 +81,63 @@ fn post(region: &mut [u8], ty: u16) {
         .unwrap()
         .push(Desc::new(off as u64, 19, DESC_FIRST | DESC_LAST))
         .unwrap();
+}
+
+#[test]
+fn sdpcm_credit_update_unblocks_tx_without_revoking_or_delivering_data() {
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut wlan = Wlan::new(MAC, bus, Auth(0), &mut region).unwrap();
+    wlan.receive(&wire(0, 0x886c)).unwrap();
+    wlan.receive(&wire(1, 0x888e)).unwrap();
+    let mut installed = wire(2, 0x888e);
+    installed[9] = 0;
+    wlan.receive(&installed).unwrap();
+    assert!(wlan.info().link);
+    post(wlan.region(), 0x800);
+    assert_eq!(wlan.transmit(|_| panic!()), Err(Error::NoCredit));
+    assert_eq!(wlan.tx_credits(), 0);
+    let mut update = [12, 0, 243, 255, 3, 1, 0, 12, 0, 1, 0, 0];
+    wlan.receive(&update).unwrap();
+    assert_eq!(wlan.tx_credits(), 1);
+    assert!(wlan.info().link);
+    assert_eq!(wlan.supplicant().0, 2);
+    assert_eq!(RingHeader::read_from(wlan.region()).unwrap().rx_prod, 0);
+    assert!(
+        wlan.transmit(|frame| {
+            assert_eq!(frame[4], 0);
+            Ok(())
+        })
+        .unwrap()
+    );
+    assert!(!wlan.transmit(|_| panic!()).unwrap());
+    update[4] += 1;
+    update[7] = 11;
+    assert_eq!(wlan.receive(&update), Err(Error::Protocol));
+    assert!(!wlan.info().link);
+}
+
+#[test]
+#[ignore = "uses tests/rump-host/check-bwfm.sh with pinned NetBSD headers"]
+fn donor_sdpcm_event_and_credit_wire() {
+    extern crate std;
+    let bytes = std::process::Command::new(std::env::var_os("RAVEN_BWFM_WIRE").unwrap())
+        .output()
+        .unwrap();
+    assert!(bytes.status.success());
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut wlan = Wlan::new(MAC, bus, Auth(0), &mut region).unwrap();
+    let (link, credits) = bytes.stdout.split_at(wire(0, 0x886c).len());
+    wlan.receive(link).unwrap();
+    assert!(!wlan.info().link);
+    wlan.receive(&wire(1, 0x888e)).unwrap();
+    wlan.receive(&wire(2, 0x888e)).unwrap();
+    assert!(wlan.info().link);
+    assert_eq!(credits.len(), 12);
+    wlan.receive(credits).unwrap();
+    assert!(wlan.info().link);
+    assert_eq!(RingHeader::read_from(wlan.region()).unwrap().rx_prod, 0);
 }
 
 #[test]

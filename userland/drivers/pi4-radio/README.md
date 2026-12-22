@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: BSD-3-Clause -->
+<!-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors -->
+
 # Hosted Pi radio services
 
 The WLAN service uses a private supplicant and an Ethernet ring for `netd`.
@@ -6,6 +9,20 @@ configuration and simulated AP.
 WLAN profiles and Classic keyboard bonds share `storage::Sealed`, the
 UFS publication code and the single-use pipe reader. Each uses its own
 wrapping key, authenticated context, filename and fixed record length.
+
+## SDPCM transmit credits
+
+The controller advertises one sequence window for EAPOL and ordinary TX.
+`Wlan::receive` applies validated header-only updates before BCDC dispatch.
+On `NoCredit` the reply or ring descriptor stays queued. Resume when the
+controller advertises space. The simulated AP returns its slot on acceptance;
+the guest returns the virtio slot after the consumer advances.
+
+With the rump host include tree built, run
+`RAVEN_NETBSD=/path/to/netbsd sh tests/rump-host/check-bwfm.sh` to
+feed the station a link event and a credit update built from pinned
+NetBSD headers. The test stages the original headers and notices under
+`build/rump-host-tests/bwfm`. It exercises the wire layout only.
 
 ## Consumer grants
 

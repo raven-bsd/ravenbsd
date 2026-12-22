@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Opt-in BCM2711 MMC OR gate. Never clear a controller's status or mask
 //! the other controller while waiting for a userland completion.
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Control messages for the libc SOL_MPTCP extension. An address announcement
 //! is not a negotiated subflow. Report no data paths on a fallback stream.
 

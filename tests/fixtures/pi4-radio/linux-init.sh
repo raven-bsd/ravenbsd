@@ -1,5 +1,6 @@
 #!/bin/busybox sh
 # SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 # This is /init inside the diskless test VM. Never configure a host NIC.
 set -eu
 [ "$$" = 1 ]

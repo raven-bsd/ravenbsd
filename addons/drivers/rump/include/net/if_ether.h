@@ -13,27 +13,16 @@
 #include <rump_kpi.h>
 #include <net/if.h>
 #include <net/if_dl.h>
+#include <net/ethernet.h>
 
-#define ETHER_ADDR_LEN		6
-#define ETHER_TYPE_LEN		2
-#define ETHER_CRC_LEN		4
-#define ETHER_HDR_LEN		(ETHER_ADDR_LEN * 2 + ETHER_TYPE_LEN)
-#define ETHER_MIN_LEN		64
-#define ETHER_MAX_LEN		1518
+/* Share libc's wire types with NetBSD Ethernet and wireless drivers. */
+_Static_assert(sizeof(struct ether_addr) == ETHER_ADDR_LEN, "ether_addr");
+_Static_assert(sizeof(struct ether_header) == ETHER_HDR_LEN, "ether_header");
 #define ETHER_ALIGN		2
-#define ETHER_MTU		1500
-
-#define ETHERTYPE_IP		0x0800
-#define ETHERTYPE_ARP		0x0806
+#define ETHER_MTU		ETHERMTU
 
 #define ETHERCAP_VLAN_MTU	0x00000001
 #define ETHER_F_ALLMULTI	0x00000001
-
-struct ether_header {
-	uint8_t ether_dhost[ETHER_ADDR_LEN];
-	uint8_t ether_shost[ETHER_ADDR_LEN];
-	uint16_t ether_type;
-} __packed;
 
 struct ether_multi {
 	uint8_t enm_addrlo[ETHER_ADDR_LEN];

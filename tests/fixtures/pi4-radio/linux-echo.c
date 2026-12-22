@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 /* Runs only in the isolated Linux peer guest. */
 #include <arpa/inet.h>
 #include <errno.h>

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 """Probe workers on diskless BCM2711 with a scripted AUX HCI peer."""
 import os
 from pathlib import Path

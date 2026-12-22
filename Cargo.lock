@@ -3578,6 +3578,7 @@ name = "raven-provenance"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "raven-pi4",
  "regex",
  "serde",
  "serde_json",

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Private UFS slot for the trusted, single-writer controller owner.
 extern crate alloc;
 

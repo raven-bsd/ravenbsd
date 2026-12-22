@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Hosted Pi radio services. Controller access belongs to the hosting process.
 #![no_std]
 #![forbid(unsafe_code)]

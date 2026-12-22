@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! In-memory hostapd authenticator and SDPCM firmware for host and QEMU.
 use super::*;
 use pi4_radio::wlan::Wlan;
@@ -87,8 +88,32 @@ type Station<'a> = Wlan<'a, Wpa<FirmwareKeys>>;
 pub struct Wire {
     rx: u8,
     tx: u8,
+    pending: bool,
 }
 impl Wire {
+    // Both the synchronous AP and the guest's single outstanding virtio
+    // descriptor have one slot. RX cannot free a busy TX slot.
+    fn header(&mut self, len: u16, channel: u8, available: bool) -> [u8; 12] {
+        let mut h = [0; 12];
+        h[..2].copy_from_slice(&len.to_le_bytes());
+        h[2..4].copy_from_slice(&(!len).to_le_bytes());
+        h[4] = self.rx;
+        self.rx = self.rx.wrapping_add(1);
+        h[5] = channel;
+        h[7] = h.len() as u8;
+        h[9] = self.tx.wrapping_add(u8::from(available && !self.pending));
+        h
+    }
+
+    /// Called after the AP or virtio consumer has taken the frame.
+    pub fn complete(&mut self, wlan: &mut Station<'_>) -> Result<(), Error> {
+        if self.pending {
+            self.pending = false;
+            wlan.receive(&self.header(12, 1, true))?;
+        }
+        Ok(())
+    }
+
     pub fn receive(
         &mut self,
         wlan: &mut Station<'_>,
@@ -100,13 +125,7 @@ impl Wire {
             return Err(Error::Range);
         }
         let n = (16 + data.len()) as u16;
-        p[..2].copy_from_slice(&n.to_le_bytes());
-        p[2..4].copy_from_slice(&(!n).to_le_bytes());
-        p[4] = self.rx;
-        self.rx = self.rx.wrapping_add(1);
-        p[5] = channel;
-        p[7] = 12;
-        p[9] = self.tx.wrapping_add(32);
+        p[..12].copy_from_slice(&self.header(n, channel, true));
         p[12] = 0x20;
         p[16..usize::from(n)].copy_from_slice(data);
         wlan.receive(&p[..usize::from(n)])
@@ -116,12 +135,16 @@ impl Wire {
         p: &[u8],
         write: impl FnOnce(&[u8]) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        if self.pending {
+            return Err(Error::NoCredit);
+        }
         if p.len() < 16 || p[4] != self.tx || p[5] != 2 || p[12] != 0x20 {
             return Err(Error::Protocol);
         }
         let n = usize::from(u16::from_le_bytes([p[0], p[1]]));
         write(p.get(16..n).ok_or(Error::Range)?)?;
         self.tx = self.tx.wrapping_add(1);
+        self.pending = true;
         Ok(())
     }
     fn closed(&mut self, wlan: &mut Station<'_>) -> Result<(), Error> {
@@ -160,6 +183,13 @@ impl Wire {
     }
     fn outgoing(&mut self, wlan: &mut Station<'_>) -> Result<(), Error> {
         let ap = wlan.supplicant().driver.keys.ap;
+        // Stall the queued reply at the SDPCM window, then replenish
+        // credits without supplying a BCDC event or rotating keys.
+        wlan.receive(&self.header(12, 1, false))?;
+        if wlan.flush_eapol(|_| Err(Error::Protocol)) != Err(Error::NoCredit) {
+            return Err(Error::Protocol);
+        }
+        wlan.receive(&self.header(12, 1, true))?;
         if !wlan.flush_eapol(|p| {
             self.send(p, |frame| {
                 // SAFETY: AP uses a private copy and never invokes the station.
@@ -171,7 +201,7 @@ impl Wire {
         })? {
             return Err(Error::Protocol);
         }
-        Ok(())
+        self.complete(wlan)
     }
     fn confirmed(&self, wlan: &Station<'_>) -> Result<(), Error> {
         let d = &wlan.supplicant().driver.keys;

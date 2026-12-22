@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 use crate::credentials::{Network, RECORD_LEN};
 use crate::simulation::{AP, MAC, PASS, SSID, Scenario, Wire};
 use crate::{Error, derive};
@@ -155,12 +156,12 @@ fn hostapd_and_supplicant_control_the_hosted_port() {
     assert!(*start(AP, 7).unwrap().pmk == *derive(SSID, PASS).unwrap());
     assert!(wire.exercise_protected(&vault(&d, 8), &mut region).is_err());
     assert!(region.iter().all(|b| *b == 0x55));
-    assert!(
-        wire.exercise_protected(&vault(&d, 7), &mut region)
-            .unwrap()
-            .info()
-            .link
-    );
+    {
+        let station = wire.exercise_protected(&vault(&d, 7), &mut region).unwrap();
+        assert!(station.info().link);
+        // DHCP must be able to start without any unsolicited AP traffic.
+        assert_eq!(station.tx_credits(), 1);
+    }
     vault(&d, 7).forget(SSID, AP).unwrap();
     vault(&d, 7).provision(SSID, AP, b"wrong-fixture").unwrap();
     assert!(wire.exercise_protected(&vault(&d, 7), &mut region).is_err());

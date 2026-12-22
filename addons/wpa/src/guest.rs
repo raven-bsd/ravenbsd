@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Private donor allocator and OS services in a no_std driver process.
 extern crate alloc;
 use alloc::alloc::{Layout, alloc, dealloc};

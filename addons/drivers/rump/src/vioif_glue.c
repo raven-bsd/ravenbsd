@@ -118,9 +118,9 @@ rump_vioif_prove(void)
 		    ARP_WAIT_LOOPS);
 		return 1;
 	}
-	if (capture->ether_type != ETHERTYPE_ARP || capture->arp_op != 2) {
+	if (capture->ether_type != ETHERTYPE_ARP || capture->arp_opcode != 2) {
 		rump_host_printf("rump-vioif: unexpected frame ethertype=0x%04x "
-		    "op=%d\n", capture->ether_type, capture->arp_op);
+		    "op=%d\n", capture->ether_type, capture->arp_opcode);
 		return 1;
 	}
 	if (capture->target != ARP_PROBE_SOURCE) {

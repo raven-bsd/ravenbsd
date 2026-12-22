@@ -51,7 +51,37 @@ pub fn check(options: &CheckOptions) -> Result<CheckReport> {
         )),
     }
 
+    // Firmware is distributed as bytes with a separate licence and notices.
+    // Authenticate every tracked member, including text metadata, before
+    // allowing any device data to be handled as binary.
+    let firmware = raven_pi4::firmware::SOURCE_DIRECTORY;
+    let members: Vec<_> = files
+        .iter()
+        .filter_map(|file| file.strip_prefix(firmware)?.strip_prefix('/'))
+        .collect();
+    let verified = if members.is_empty() {
+        false
+    } else {
+        match verify_firmware(&root.join(firmware), &members) {
+            Ok(()) => true,
+            Err(error) => {
+                report.violations.push(Violation::new(
+                    firmware,
+                    "firmware-inventory",
+                    error.to_string(),
+                ));
+                false
+            }
+        }
+    };
     for file in &files {
+        if verified
+            && Path::new(file).starts_with(firmware)
+            && !spdx::is_checked_file(file)
+            && provenance::find_entry(&loaded.imports, file).is_none()
+        {
+            continue;
+        }
         check_file(root, file, &loaded.imports, &mut report);
     }
 
@@ -62,6 +92,27 @@ pub fn check(options: &CheckOptions) -> Result<CheckReport> {
     report.warnings.sort();
     report.warnings.dedup();
     Ok(report)
+}
+
+fn verify_firmware(dir: &Path, members: &[&str]) -> Result<()> {
+    let read = |name: &str| -> Result<Vec<u8>> {
+        let path = dir.join(name);
+        if !path.symlink_metadata()?.is_file() {
+            bail!("expected a regular file: {name}");
+        }
+        Ok(fs::read(path)?)
+    };
+    if !members.contains(&"SHA256SUMS") {
+        bail!("missing firmware checksums");
+    }
+    let list = read("SHA256SUMS")?;
+    let package =
+        raven_pi4::firmware::Package::verify(&list).context("unapproved firmware manifest")?;
+    let files = members.iter().copied().filter(|name| *name != "SHA256SUMS");
+    if !package.verify_files(files, read)? {
+        bail!("firmware package differs from the approved inventory");
+    }
+    Ok(())
 }
 
 fn check_file(root: &Path, file: &str, imports: &[provenance::Import], report: &mut CheckReport) {
@@ -274,6 +325,58 @@ mod tests {
              license = \"{license}\"\ntier = \"{tier}\"\ncopied = \"2026-11-09\"\n\
              modified = false\n"
         )
+    }
+
+    #[test]
+    fn firmware_inventory_covers_binary_and_text_and_rejects_replacement() {
+        let temp = repo();
+        let dir = "proprietary/firmware/cypress";
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(dir);
+        let dst = temp.path().join(dir);
+        let list = fs::read_to_string(src.join("SHA256SUMS")).unwrap();
+        temp.write(&format!("{dir}/SHA256SUMS"), &list);
+        for line in list.lines() {
+            let (_, name) = line.split_once("  ").unwrap();
+            fs::create_dir_all(dst.join(name).parent().unwrap()).unwrap();
+            fs::copy(src.join(name), dst.join(name)).unwrap();
+        }
+        let result = run(&temp);
+        assert!(result.violations.is_empty(), "{:?}", result.violations);
+        let rejected = || {
+            let report = run(&temp);
+            assert!(
+                report
+                    .violations
+                    .iter()
+                    .any(|v| v.rule == "firmware-inventory"),
+                "{:?}",
+                report.violations
+            );
+        };
+        for name in list.lines().map(|line| line.split_once("  ").unwrap().1) {
+            fs::write(dst.join(name), "changed").unwrap();
+            rejected();
+            fs::remove_file(dst.join(name)).unwrap();
+            rejected();
+            fs::copy(src.join(name), dst.join(name)).unwrap();
+        }
+        fs::write(dst.join("extra.txt"), "extra").unwrap();
+        rejected();
+        fs::remove_file(dst.join("extra.txt")).unwrap();
+        fs::write(dst.join("SHA256SUMS"), list.replace("  ", "   ")).unwrap();
+        rejected();
+        fs::remove_file(dst.join("SHA256SUMS")).unwrap();
+        rejected();
+    }
+
+    #[test]
+    fn arbitrary_binary_is_still_an_error() {
+        let temp = repo();
+        temp.write("proprietary/firmware/other/x.bin", "");
+        fs::write(temp.path().join("proprietary/firmware/other/x.bin"), [0xff]).unwrap();
+        assert!(run(&temp).violations.iter().any(|v| v.rule == "io"));
     }
 
     #[test]

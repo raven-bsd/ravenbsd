@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! SDPCM/BCDC to the same Ethernet ring consumed by netd. Only the
 //! descriptor region is shared. The supplicant and all wire buffers are private.
 use raven_pi4::{
@@ -109,6 +110,11 @@ impl<'a, S: Supplicant> Wlan<'a, S> {
             .bus
             .receive(packet)
             .inspect_err(|_| self.disconnect())?;
+        // NetBSD if_bwfm_sdio.c consumes header-only credit updates
+        // before BCDC dispatch. The sequence and window are now current.
+        if body.is_empty() {
+            return Ok(());
+        }
         let frame = self.station.receive(channel, body).inspect_err(|_| {
             if channel == 1 {
                 self.disconnect();
@@ -187,6 +193,11 @@ impl<'a, S: Supplicant> Wlan<'a, S> {
     /// Run from the controller event loop on timer wakeups, including idle waits.
     pub fn poll_auth(&mut self) -> Result<(), Error> {
         self.auth.poll().inspect_err(|_| self.disconnect())
+    }
+
+    /// Controller window shared by private EAPOL and ordinary TX.
+    pub fn tx_credits(&self) -> u8 {
+        self.bus.credits()
     }
 
     /// Private outbound path. No scheme request or ring opcode dispatches here.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Readiness roots are public. Data operations require a direct grant from
 //! the service manager, even if the caller inherited an already-open file.
 use crate::keyboard::{Bonds, KeyboardService};

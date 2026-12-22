@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Drive the production file client over the reviewed package with short
 //! reads, bad metadata and a changing source. No controller is present.
 extern crate std;

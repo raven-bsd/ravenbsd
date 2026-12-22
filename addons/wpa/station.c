@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 /* Host glue for NetBSD's wpa_supplicant 2.11 RSN state machine. See
  * wpa_supplicant/ibss_rsn.c for the subset of callbacks used with PSK. */
 #include "utils/includes.h"

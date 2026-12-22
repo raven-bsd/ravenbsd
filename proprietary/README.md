@@ -1,4 +1,5 @@
 <!-- SPDX-License-Identifier: BSD-3-Clause -->
+<!-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors -->
 # Separately licensed firmware
 
 The [Cypress agreement](firmware/cypress/LICENSE) says that downloading,

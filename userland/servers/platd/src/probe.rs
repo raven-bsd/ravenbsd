@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Finite controller probes. Each runs in a separate platform process.
 //! Handle 3 is the dedicated controller page. For SDIO, handle 4 holds
 //! the isolated IRQ source until exit. Bootstrap uses PIO with signals off.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! One Classic HID pair in Basic Mode. Wire fields and channel order follow
 //! NetBSD sys/netbt/l2cap{.h,_signal.c} and sys/dev/bluetooth/bthidev.c.
 //! Complete single-command SDUs only; no allocation or continuation state.

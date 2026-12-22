@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Verify the UFS package at point of use. Keep immutable private input
 //! buffers for the lifetime of the operation; never reopen a verified path.
 //! Each radio needs only its own files and the common checksum list.
@@ -8,9 +9,12 @@ use sha2::{Digest, Sha256};
 /// Installation directory on the pivoted, persistent radio root.
 pub const UFS_DIRECTORY: &str = "/lib/firmware/cypress";
 
+/// Reviewed package in the source tree, shared by build and provenance checks.
+pub const SOURCE_DIRECTORY: &str = "proprietary/firmware/cypress";
+
 /// Trust anchor for proprietary/firmware/cypress/SHA256SUMS. The image
 /// builder and both runtime consumers verify exactly the same inventory.
-const INVENTORY: &str = "7493727dbd9479399105691a044645e7d2ddaf40ebe3c92ee72dd3610add541d";
+const INVENTORY: &str = "ce3bbd959ee3633d35c20c871e47c7f82bea2f7c1803110bba09463c913948ab";
 
 fn matches_digest(expected: &str, data: &[u8]) -> bool {
     let digest = Sha256::digest(data);
@@ -34,13 +38,33 @@ impl<'a> Package<'a> {
         Some(Self(core::str::from_utf8(list).ok()?))
     }
 
+    fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.lines().filter_map(|line| line.split_once("  "))
+    }
+
+    /// Compare a sorted directory listing (excluding SHA256SUMS) with the
+    /// authenticated inventory. Only caller-supplied paths reach the reader.
+    pub fn verify_files<'b, B: AsRef<[u8]>, E>(
+        &self,
+        files: impl IntoIterator<Item = &'b str>,
+        mut read: impl FnMut(&'b str) -> Result<B, E>,
+    ) -> Result<bool, E> {
+        let mut entries = self.entries();
+        for name in files {
+            let Some((hash, path)) = entries.next() else {
+                return Ok(false);
+            };
+            if name != path || !matches_digest(hash, read(name)?.as_ref()) {
+                return Ok(false);
+            }
+        }
+        Ok(entries.next().is_none())
+    }
+
     fn matches(&self, dir: &str, name: &str, data: &[u8]) -> bool {
-        self.0
-            .lines()
-            .filter_map(|line| line.split_once("  "))
-            .any(|(hash, path)| {
-                path.split_once('/') == Some((dir, name)) && matches_digest(hash, data)
-            })
+        self.entries().any(|(hash, path)| {
+            path.split_once('/') == Some((dir, name)) && matches_digest(hash, data)
+        })
     }
 
     pub(crate) fn pair_matches(

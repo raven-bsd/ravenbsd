@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 #ifndef RAVEN_GENET_MDIO_H
 #define RAVEN_GENET_MDIO_H
 

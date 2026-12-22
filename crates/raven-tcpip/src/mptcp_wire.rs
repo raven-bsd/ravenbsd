@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! RFC 8684 subflow. Translate the meta-socket's zero-based offsets to
 //! wire sequence numbers only here. TCP owns retransmission and segmentation.
 

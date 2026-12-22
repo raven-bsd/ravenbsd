@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Linux initiates MP_CAPABLE and MP_JOIN. Keep the same accepted handle
 //! for every carrier transition and verify the bytes at both endpoints.
 extern crate alloc;

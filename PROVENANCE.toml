@@ -4,6 +4,17 @@
 # xtask checks the entire package including the licence and inventory before UFS assembly.
 
 [[import]]
+path = "crates/raven-pi4/src/bcdc.rs"
+upstream = "netbsd"
+upstream_path = "sys/dev/ic/bwfm.c; sys/dev/ic/bwfmreg.h"
+upstream_rev = "36eddebcc36cb0775aa2962005b9c05419a6ff01"
+license = "ISC"
+tier = "A"
+copied = "2026-12-22"
+modified = true
+notes = "BCDC commands, CLM chunks and link events adapted to a single station with bounded buffers and a controlled data port. Broadcom and Patrick Wildt notice retained."
+
+[[import]]
 path = "kernel/src/driver/dma_fdt.rs"
 upstream = "netbsd"
 upstream_path = "sys/arch/arm/broadcom/bcm2838_pcie.c"

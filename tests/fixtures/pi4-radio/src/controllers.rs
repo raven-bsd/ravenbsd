@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Script the firmware and trusted service responses. No keys or RF traffic.
 use raven_pi4::{
     bcdc::{Control, Frame, Station},

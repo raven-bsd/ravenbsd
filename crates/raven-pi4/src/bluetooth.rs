@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Broadcom bootstrap over H4. Sequence and settling delays follow NetBSD
 //! usr.sbin/btattach/init_bcm43xx.c. Keep the bootstrap baud rate throughout.
 use crate::radio::H4;

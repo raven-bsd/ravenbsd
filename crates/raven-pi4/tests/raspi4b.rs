@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Device-model tests. Use QEMU's qtest register interface while CPUs are
 //! stopped. No disk image, host network, or physical serial port is opened.
 #![cfg(unix)]

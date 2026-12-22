@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 """Pair RavenBSD and a diskless MPTCP-enabled Linux guest over two private links.
 
 Run from the repo root: python3 tests/fixtures/pi4-radio/linux-peer.py VMLINUZ E1000.KO [--passive]

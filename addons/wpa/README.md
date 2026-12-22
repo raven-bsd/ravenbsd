@@ -1,3 +1,6 @@
+<!-- SPDX-License-Identifier: BSD-3-Clause -->
+<!-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors -->
+
 # Hosted WPA2-Personal
 
 `raven-wpa` implements `pi4_radio::wlan::Supplicant` with the RSN state

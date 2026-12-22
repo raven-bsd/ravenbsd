@@ -56,6 +56,15 @@ int main(void)
 	if_input(&interface, packet(1519));
 	if_input(&interface, packet(13));
 	assert(delivered == 1026 && allocations == 0);
+	struct mbuf *arp = packet(sizeof(expected));
+	expected[12] = ETHERTYPE_ARP >> 8;
+	expected[13] = ETHERTYPE_ARP & 0xff;
+	expected[20] = 0;
+	expected[21] = 2;
+	memcpy(arp->m_data, expected, 22);
+	if_input(&interface, arp);
+	assert(delivered == 1027 && allocations == 0);
+	assert(rump_host_capture()->arp_opcode == 2);
 	puts("ethernet: complete fragmented frame delivered; oversized and short frames rejected");
 	return 0;
 }

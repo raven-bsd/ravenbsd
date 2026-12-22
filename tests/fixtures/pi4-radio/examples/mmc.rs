@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Diskless raspi4b only. Use SDHCI force-event registers, never issue a card command.
 #![no_std]
 #![no_main]

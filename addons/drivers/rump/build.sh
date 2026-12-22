@@ -134,7 +134,7 @@ cp addons/drivers/rump/licenses/BSD-2-Clause.txt \
     "$out/licenses/BSD-2-Clause.txt"
 cp addons/drivers/rump/NOTICE "$out/NOTICE"
 if [ "$driver" = genet ]; then
-    python3 addons/drivers/rump/stage-genet.py "$donor" "$out"
+    python3 addons/drivers/rump/stage-driver.py "$donor" "$out" genet
     cat addons/drivers/rump/licenses/GENET-ACKNOWLEDGEMENTS.txt >> "$out/NOTICE"
 fi
 

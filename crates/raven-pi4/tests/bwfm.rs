@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Exercise firmware staging only in RAM, with no board attached.
 #![cfg(feature = "bwfm")]
 use raven_pi4::sdio::download;

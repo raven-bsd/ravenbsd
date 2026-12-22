@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Synthetic controller and launcher. Only the launcher outlives each
 //! service process. Each trusted child gets a fresh one-use pipe.
 use alloc::{format, string::String};

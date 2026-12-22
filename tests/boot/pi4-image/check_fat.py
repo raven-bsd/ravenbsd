@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 """Use the image verifier for both Pi SD maintenance commands."""
 import sys
 from pathlib import Path

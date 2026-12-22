@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Short-lived station workers for the UFS guest. The synthetic AP owns
 //! its own credential. Only the provisioner receives a station passphrase.
 use pi4_radio::storage::{FileSlot, Slot, receive};

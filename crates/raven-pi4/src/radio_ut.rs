@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 use crate::radio::*;
 
 #[test]
@@ -485,7 +486,7 @@ fn bwfm_ready_mailbox_and_sdpcm_credits_require_valid_frames() {
     })
     .unwrap();
     let mut frame = [13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 9, 0, 0, 0];
-    for (index, bad) in [(0, 12), (2, 0), (7, 11), (7, 16), (4, 1), (9, 200)] {
+    for (index, bad) in [(0, 12), (2, 0), (7, 11), (7, 13), (7, 16), (4, 1), (9, 200)] {
         let mut broken = frame;
         broken[index] = bad;
         assert!(bus.receive(&broken).is_err());

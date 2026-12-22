@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! One encrypted Classic keyboard bond, independent of WLAN credentials.
 use crate::keyboard::Bonds;
 use crate::storage::{Error, OVERHEAD, Sealed, Slot};

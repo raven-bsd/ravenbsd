@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
+ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  * Run the actual BCM54213PE tick and status callbacks through if_link_state_change.
  * The register bank and clock are the hardware boundary.
  */

@@ -592,7 +592,7 @@ int rump_bus_dma_selftest(void *tag);
 struct rump_capture {
 	int valid;
 	uint16_t ether_type;
-	int arp_op;
+	int arp_opcode;
 	uint8_t source[6];
 	uint32_t sender;
 	uint32_t target;

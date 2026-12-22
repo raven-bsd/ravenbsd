@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 /* Test-only, one in-memory hostapd BSS. Never linked by the station build. */
 /* Access the same GTK timer callback without enabling CONFIG_TESTING_OPTIONS. */
 #include "ap/wpa_auth.c"

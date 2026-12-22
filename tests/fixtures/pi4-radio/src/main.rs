@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! Two real virtio rings and deterministic controller transports in one guest.
 #![no_std]
 #![no_main]

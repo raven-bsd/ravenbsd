@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! SDIO transport for the non-removable WLAN card. The host callback issues
 //! one bounded command on the WLAN controller only. Command fields follow
 //! NetBSD sys/dev/sdmmc/sdmmc_ioreg.h; use the existing SDHCI encoder.
@@ -467,6 +468,7 @@ impl Sdpcm {
 
     /// Validate one frame before changing receive sequence or transmit
     /// credits. Control, event and data payloads retain their BCDC headers.
+    /// An empty slice signals a header-only update, never a BCDC message.
     pub fn receive<'a>(&mut self, frame: &'a [u8]) -> Result<(u8, &'a [u8]), Error> {
         let [lo, hi, a, b, seq, flags, _, offset, _, limit, _, _, ..] = frame else {
             return Err(Error::Protocol);
@@ -476,6 +478,7 @@ impl Sdpcm {
         if len != !u16::from_le_bytes([*a, *b])
             || *seq != self.rx
             || *offset < 12
+            || (len > 12 && u16::from(*offset) == len)
             || channel > 2
             || limit.wrapping_sub(self.tx) > 64
         {

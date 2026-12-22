@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! WPA2-Personal integration with the NetBSD hostap distribution.
 #![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]

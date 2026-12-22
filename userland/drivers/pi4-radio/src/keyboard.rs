@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //! One operator-approved Classic keyboard. Only the private controller
 //! channel supplies HCI events. Console readers receive decoded bytes only.
 use crate::l2cap::{Channels, SIGNAL_MTU};
