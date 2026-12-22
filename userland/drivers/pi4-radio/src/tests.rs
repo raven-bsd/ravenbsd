@@ -306,6 +306,8 @@ mod hid {
         }
     }
     const OPEN: [u8; 14] = [4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0];
+    const REQUEST: [u8; 13] = [4, 4, 10, 2, 1, 2, 3, 4, 5, 0, 0, 0, 1];
+    const ACCEPTED: [u8; 7] = [4, 0x0f, 4, 0, 1, 9, 4];
     const CLOSE: [u8; 7] = [4, 5, 4, 0, 9, 0, 19];
     const AUTH: [u8; 6] = [4, 6, 3, 0, 9, 0];
     const ENCRYPT: [u8; 7] = [4, 8, 4, 0, 9, 0, 1];
@@ -436,11 +438,90 @@ mod hid {
 
     fn private_input() -> crate::keyboard::ControllerInput {
         use crate::keyboard::ControllerInput;
-        ControllerInput::open_private(&mut |_, resp, _| {
-            resp[..14].copy_from_slice(&[4, 14, 11, 1, 5, 16, 0, 64, 0, 0, 1, 0, 0, 0]);
-            Ok(14)
+        ControllerInput::open_private(&mut |command, resp, _| {
+            let event: &[u8] = match command {
+                [1, 5, 16, 0] => &[4, 14, 11, 1, 5, 16, 0, 64, 0, 0, 1, 0, 0, 0],
+                [1, 0x15, 0x0c, 0] => &[4, 14, 6, 1, 0x15, 0x0c, 0, 0xa0, 0x1f],
+                _ => panic!("unexpected bootstrap command"),
+            };
+            resp[..event.len()].copy_from_slice(event);
+            Ok(event.len())
         })
         .unwrap()
+    }
+
+    #[test]
+    fn private_hci_unanswered_security_status_has_absolute_deadline() {
+        let mut keys = KeyboardService::new(Vault(true));
+        keys.approve(AP).unwrap();
+        let mut input = private_input();
+        assert_eq!(input.wait_budget(0, u32::MAX), Ok(u32::MAX));
+        input.receive(&mut keys, Ok(&REQUEST), |_| {}).unwrap();
+        assert!(input.flush(&mut keys, |_| Ok(())).unwrap());
+        for frame in [&ACCEPTED[..], &OPEN] {
+            input.receive(&mut keys, Ok(frame), |_| {}).unwrap();
+        }
+        assert!(input.flush(&mut keys, |_| Ok(())).unwrap());
+        let start = 10;
+        let limit = input.wait_budget(start, u32::MAX).unwrap();
+        assert!(limit > 1 && limit < u32::MAX);
+        input
+            .receive(
+                &mut keys,
+                Ok(&[4, 0x3e, 12, 2, 1, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0xc0]),
+                |_| panic!("unexpected HID input"),
+            )
+            .unwrap();
+        let expire = start + u64::from(limit);
+        assert_eq!(input.wait_budget(expire - 1, u32::MAX), Ok(1));
+        assert_eq!(input.wait_budget(expire, u32::MAX), Err(Error::Timeout));
+    }
+
+    #[test]
+    fn private_hci_declines_unapproved_or_unbonded_peers() {
+        for bonded in [false, true] {
+            let mut keys = KeyboardService::new(Vault(bonded));
+            keys.approve(AP).unwrap();
+            let mut input = private_input();
+            let mut request = REQUEST;
+            if bonded {
+                request[8] ^= 1;
+            }
+            input.receive(&mut keys, Ok(&request), |_| {}).unwrap();
+            assert_eq!(
+                input.flush(&mut keys, |cmd| {
+                    assert_eq!(&cmd[..4], &[1, 10, 4, 7]);
+                    assert_eq!(&cmd[4..10], &request[3..9]);
+                    assert_eq!(cmd[10], 0x0f);
+                    Ok(())
+                }),
+                Ok(true)
+            );
+            input
+                .receive(&mut keys, Ok(&[4, 0x0f, 4, 0, 1, 10, 4]), |_| {})
+                .unwrap();
+            let mut rejected = OPEN;
+            rejected[3..6].copy_from_slice(&[0x0f, 0, 0]);
+            rejected[6..12].copy_from_slice(&request[3..9]);
+            input.receive(&mut keys, Ok(&rejected), |_| {}).unwrap();
+            assert_eq!(keys.start_hid(), Err(Error::Identity));
+            assert_eq!(input.flush(&mut keys, |_| panic!()), Ok(false));
+        }
+    }
+
+    #[test]
+    fn private_hci_requires_accept_status_before_connection_complete() {
+        for request in [false, true] {
+            let mut keys = KeyboardService::new(Vault(true));
+            keys.approve(AP).unwrap();
+            let mut input = private_input();
+            if request {
+                input.receive(&mut keys, Ok(&REQUEST), |_| {}).unwrap();
+                assert!(input.flush(&mut keys, |_| Ok(())).unwrap());
+            }
+            assert!(input.receive(&mut keys, Ok(&OPEN), |_| {}).is_err());
+            assert_eq!(keys.start_hid(), Err(Error::Identity));
+        }
     }
 
     #[test]
@@ -451,7 +532,17 @@ mod hid {
             let mut keys = KeyboardService::new(Vault(true));
             keys.approve(AP).unwrap();
             let mut input = private_input();
-            input.receive(&mut keys, Ok(&OPEN), |_| {}).unwrap();
+            input.receive(&mut keys, Ok(&REQUEST), |_| {}).unwrap();
+            assert_eq!(
+                input.flush(&mut keys, |cmd| {
+                    assert_eq!(cmd, &[1, 9, 4, 7, 2, 1, 2, 3, 4, 5, 1]);
+                    Ok(())
+                }),
+                Ok(true)
+            );
+            for frame in [&ACCEPTED[..], &OPEN] {
+                input.receive(&mut keys, Ok(frame), |_| {}).unwrap();
+            }
             assert_eq!(keys.start_hid(), Err(Error::Identity));
             assert_eq!(
                 input.flush(&mut keys, |_| Err(Error::Transport)),

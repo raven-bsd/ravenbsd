@@ -128,7 +128,7 @@ impl OwnedAux {
             uart(&mut self.registers),
             &mut self.irq,
             keys,
-            || now().map_err(|_| Errno::EIO),
+            &|| now().map_err(|_| Errno::EIO),
             |ms| raven_rt::nanosleep(u64::from(ms) * 1_000_000).map_err(|_| Error::Transport),
         )
     }

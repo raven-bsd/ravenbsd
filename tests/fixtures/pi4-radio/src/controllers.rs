@@ -193,6 +193,8 @@ pub fn patch(
         AUTH, CONNECT, ENCRYPT, KEY_REQUEST, PEER, TestSlot, report, signal,
     };
 
+    const OTHER_PEER: [u8; 6] = [2, 1, 2, 3, 4, 6];
+
     #[derive(Default)]
     struct Controller {
         reply: VecDeque<u8>,
@@ -209,9 +211,24 @@ pub fn patch(
         keys_confirmed: u8,
         security_step: u8,
         verified_links: u8,
+        page_scan: bool,
+        requesting: Option<[u8; 6]>,
+        connected: bool,
+        accepted: u8,
+        declined: u8,
+        suppress_auth_status: bool,
+        auth_commands: u8,
     }
 
     impl Controller {
+        fn request(&mut self, peer: [u8; 6]) {
+            assert!(self.page_scan && self.reply.is_empty() && self.requesting.is_none());
+            self.requesting = Some(peer);
+            self.reply.extend([4, 4, 10]);
+            self.reply.extend(peer);
+            self.reply.extend([0, 0, 0, 1]);
+        }
+
         fn register(&mut self, offset: usize, value: Option<u32>) -> Result<u32, Error> {
             match (offset, value) {
                 (0, None) => Ok(u32::from(self.pending_irq())),
@@ -301,11 +318,43 @@ pub fn patch(
                     extra[..7].copy_from_slice(&[64, 0, 0, 1, 0, 0, 0]);
                     7
                 }
-                (5, [1, 0x11, 4, 2, 9, 0]) if self.security_step == 0 => {
+                (5, [1, 0x15, 0x0c, 0]) => {
+                    extra[..2].copy_from_slice(&0x1fa0u16.to_le_bytes());
+                    2
+                }
+                (5, [1, 0x1a, 0x0c, 1, 2]) => {
+                    self.page_scan = true;
+                    0
+                }
+                (5, [1, 9, 4, 7, peer @ .., 1]) if peer == PEER => {
+                    assert!(!self.connected);
+                    assert_eq!(self.requesting.take(), Some(PEER));
+                    self.accepted += 1;
+                    self.connected = true;
+                    self.reply.extend([4, 0x0f, 4, 0, 1, 9, 4]);
+                    self.reply.extend(CONNECT);
+                    self.command.clear();
+                    return Ok(());
+                }
+                (5, [1, 10, 4, 7, peer @ .., 0x0f]) if peer == OTHER_PEER => {
+                    assert_eq!(self.requesting.take(), Some(OTHER_PEER));
+                    self.declined += 1;
+                    self.reply.extend([4, 0x0f, 4, 0, 1, 10, 4]);
+                    self.reply.extend([4, 3, 11, 0x0f, 0, 0]);
+                    self.reply.extend(OTHER_PEER);
+                    self.reply.extend([1, 0]);
+                    self.command.clear();
+                    return Ok(());
+                }
+                (5, [1, 0x11, 4, 2, 9, 0]) if self.connected && self.security_step == 0 => {
+                    self.auth_commands += 1;
+                    self.command.clear();
+                    if self.suppress_auth_status {
+                        return Ok(());
+                    }
                     self.security_step = 1;
                     self.reply.extend([4, 0x0f, 4, 0, 1, 0x11, 4]);
                     self.reply.extend(KEY_REQUEST);
-                    self.command.clear();
                     return Ok(());
                 }
                 (5, [1, 11, 4, 22, body @ ..])
@@ -345,10 +394,12 @@ pub fn patch(
 
     struct Interrupt<'a>(&'a RefCell<Controller>);
     impl AuxInterrupt for Interrupt<'_> {
-        fn wait(&mut self, _: u32) -> Result<(), Error> {
+        fn wait(&mut self, timeout_ms: u32) -> Result<(), Error> {
             if self.0.borrow().pending_irq() {
                 Ok(())
             } else {
+                raven_rt::nanosleep(u64::from(timeout_ms) * 1_000_000)
+                    .map_err(|_| Error::Transport)?;
                 Err(Error::Timeout)
             }
         }
@@ -376,6 +427,9 @@ pub fn patch(
                         chip.received.clear();
                         chip.acl.clear();
                         chip.security_step = 0;
+                        chip.requesting = None;
+                        chip.page_scan = false;
+                        chip.connected = false;
                     }
                     reply[0] = 0;
                 }
@@ -419,6 +473,26 @@ pub fn patch(
     );
     bonds.store(PEER, &[37; 16]).ok()?;
     let mut keys = KeyboardService::new(bonds);
+    let unapproved = attach(
+        client,
+        Bootstrap {
+            board: PI4_B,
+            space,
+            deadline_ms: deadline,
+        },
+        Aux::new(access),
+        &mut irq,
+        &mut keys,
+        &now,
+        |ms| wait(u64::from(ms)),
+    )
+    .err();
+    assert_eq!(
+        unapproved,
+        Some(BluetoothStartError::BeforeInstall(Errno::EACCES))
+    );
+    assert_eq!(chip.borrow().stage, 0);
+    assert!(!chip.borrow().page_scan);
     keys.approve(PEER).ok()?;
     let mut expander = Expander(&chip);
     let failed = attach(
@@ -499,7 +573,21 @@ pub fn patch(
     .ok()?;
     check_patch(space)?;
     raven_rt::console_println!("pi4-radio: simulated AUX exact HCD and final reset");
+    chip.borrow_mut().request(OTHER_PEER);
+    for _ in 0..2 {
+        assert!(link.service(100, |keys| assert_eq!(keys.count, 0)).ok()?);
+    }
+    assert_eq!(chip.borrow().declined, 1);
+    assert_eq!(chip.borrow().auth_commands, 0);
+    assert_eq!(link.start_hid(), Err(Error::Identity));
     let cid = reconnect(&chip, &mut link)?;
+    chip.borrow_mut().request(OTHER_PEER);
+    for _ in 0..2 {
+        assert!(link.service(100, |keys| assert_eq!(keys.count, 0)).ok()?);
+    }
+    assert_eq!(chip.borrow().declined, 2);
+    assert_eq!(chip.borrow().auth_commands, 1);
+    raven_rt::console_println!("pi4-radio: AUX declined unapproved peers before and during HID");
     let mut pressed = 0;
     chip.borrow_mut().reply.extend(report(cid));
     link.service(100, |keys| {
@@ -560,8 +648,35 @@ pub fn patch(
     assert_eq!(input, [b'a', 0]);
     assert_eq!(chip.borrow().keys_confirmed, 2);
     assert_eq!(chip.borrow().verified_links, 2);
+    assert_eq!(chip.borrow().accepted, 2);
     raven_rt::console_println!("pi4-radio: AUX host verified encryption on both ACLs");
     raven_rt::console_println!("pi4-radio: AUX HCD reloaded; fresh HID reconnect");
+    {
+        let mut chip = chip.borrow_mut();
+        chip.connected = false;
+        chip.security_step = 0;
+        chip.suppress_auth_status = true;
+        chip.reply.extend([4, 5, 4, 0, 9, 0, 0x13]);
+    }
+    assert!(link.service(100, |keys| assert_eq!(keys.count, 1)).ok()?);
+    chip.borrow_mut().request(PEER);
+    for _ in 0..2 {
+        assert!(link.service(100, |keys| assert_eq!(keys.count, 0)).ok()?);
+    }
+    assert_eq!(chip.borrow().accepted, 3);
+    assert_eq!(chip.borrow().auth_commands, 3);
+    assert_eq!(link.service(10, |_| panic!()), Ok(false));
+    let command_limit = bluetooth::HCI_COMMAND_TIMEOUT_MS;
+    assert_eq!(link.service(2 * command_limit, |_| {}), Err(Error::Timeout));
+    assert!(!chip.borrow().uart);
+    assert_eq!(chip.borrow().ier, 0);
+    assert_eq!(link.start_hid(), Err(Error::Identity));
+    assert_eq!(link.read(&mut input), 0);
+    // A status that arrives after expiry cannot revive the private stream.
+    chip.borrow_mut().reply.extend([4, 0x0f, 4, 0, 1, 0x11, 4]);
+    assert_eq!(link.service(100, |_| panic!()), Err(Error::Transport));
+    raven_rt::console_println!("pi4-radio: AUX auth deadline retired transport");
+
     fn reconnect<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt, B: Bonds>(
         chip: &RefCell<Controller>,
         link: &mut BluetoothLink<'_, F, I, B>,
@@ -572,7 +687,10 @@ pub fn patch(
             assert!(link.service(100, |keys| assert_eq!(keys.count, 0)).ok()?);
             Some(())
         };
-        feed(link, &CONNECT)?;
+        chip.borrow_mut().request(PEER);
+        for _ in 0..2 {
+            assert!(link.service(100, |keys| assert_eq!(keys.count, 0)).ok()?);
+        }
         // The modeled controller sends security events only in response to
         // the matching host command, and HID stays closed until key size.
         for expected in [2, 3, 4, 4] {

@@ -127,12 +127,22 @@ Report a lost fragment as an error: the service releases held keys,
 clears queued input and requires a fresh stream and link authentication.
 `session::attach` joins the authenticated post-mount firmware loader to
 that IRQ stream. It keeps both hardware handles with the platform owner
-and exposes only the existing `btkbd:` console handler. On each ACL the
-host requests authentication, answers the Link Key Request via the private
-UART queue, and checks that the controller acknowledged the approved
-peer. The host then requests encryption and reads the negotiated key
-size. L2CAP remains blocked until both operations complete for that ACL
-and the key meets the BR/EDR minimum checked by the NetBSD donor.
+and exposes only the existing `btkbd:` console handler. The opt-in
+attachment checks for an approved stored bond before enabling page scan.
+It accepts an incoming ACL for that peer and rejects other addresses or
+synchronous links. Command Status and the matching Connection Complete
+are both required before starting authentication. The host answers the
+Link Key Request via the private UART queue and checks that the controller
+acknowledged the approved peer. It then requests encryption and reads its
+key size. L2CAP remains blocked until both operations complete for the
+current ACL and the key meets the BR/EDR minimum checked by NetBSD.
+
+IRQ waits honor absolute HCI response deadlines. Only a matching event
+advances the security sequence; quiet polls and unrelated traffic do not
+extend its deadline. The controller supplies the connection accept
+timeout, local command responses use the existing HCI command limit, and
+over-the-air security phases use the BR/EDR LMP response limit. Expiry
+retires the stream before any late event can authorize input.
 When the transport fails, keep the bond but discard the live ACL, H4
 parser, credit count and unread keys. After platform recovery, attach
 again to reload firmware and negotiate fresh channel IDs. The physical

@@ -4,7 +4,7 @@
 //! Private Bluetooth service bound to one platform-owned UART and IRQ.
 
 use raven_abi::errno::Errno;
-use raven_pi4::bluetooth::{Aux, AuxInterrupt, AuxRx, Error};
+use raven_pi4::bluetooth::{Aux, AuxInterrupt, AuxRx, Error, enable_page_scan};
 use raven_scheme::{Client, Handler, Kernel};
 use usb_hid::KeyEvents;
 
@@ -35,6 +35,7 @@ where
     irq: &'a mut I,
     keys: &'a mut KeyboardService<B>,
     input: ControllerInput,
+    now_ms: &'a dyn Fn() -> Result<u64, Errno>,
 }
 
 /// Result of attaching a fresh private UART session to the keyboard.
@@ -49,7 +50,7 @@ pub fn attach<'a, F, I, B>(
     mut aux: Aux<F>,
     irq: &'a mut I,
     keys: &'a mut KeyboardService<B>,
-    now_ms: impl Fn() -> Result<u64, Errno>,
+    now_ms: &'a dyn Fn() -> Result<u64, Errno>,
     delay_ms: impl FnMut(u32) -> Result<(), Error>,
 ) -> Attachment<'a, F, I, B>
 where
@@ -58,13 +59,21 @@ where
     B: Bonds,
 {
     use BluetoothStartError::{BeforeInstall, RecoveryRequired};
-    let patch = bluetooth(client, start.board, start.space, || {
+    let check_deadline = || {
         if now_ms()? >= start.deadline_ms {
             return Err(Errno::ETIMEDOUT);
         }
         Ok(())
-    })
-    .map_err(BeforeInstall)?;
+    };
+    check_deadline().map_err(BeforeInstall)?;
+    if !keys
+        .has_approved_bond()
+        .map_err(|_| BeforeInstall(Errno::EIO))?
+    {
+        return Err(BeforeInstall(Errno::EACCES));
+    }
+    let patch =
+        bluetooth(client, start.board, start.space, check_deadline).map_err(BeforeInstall)?;
     let clock = || now_ms().map_err(|_| Error::Transport);
     let input = {
         let mut exchange = |frame: &[u8], reply: &mut [u8], limit: u32| {
@@ -78,8 +87,12 @@ where
                 irq,
             )
         };
-        install_bluetooth(patch, start.deadline_ms, clock, delay_ms, &mut exchange)
-            .and_then(|_| ControllerInput::open_private(&mut exchange))
+        (|| {
+            install_bluetooth(patch, start.deadline_ms, clock, delay_ms, &mut exchange)?;
+            let input = ControllerInput::open_private(&mut exchange)?;
+            enable_page_scan(&mut exchange)?;
+            Ok(input)
+        })()
     };
     match input {
         Ok(input) => {
@@ -89,6 +102,7 @@ where
                 irq,
                 keys,
                 input,
+                now_ms,
             })
         }
         Err(error) => {
@@ -120,8 +134,9 @@ where
         self.keys.start_hid()
     }
 
-    /// Handle one bounded UART wakeup. A quiet timeout leaves the session
-    /// intact. A register or protocol failure retires input and masks UART.
+    /// Handle one bounded UART wakeup. A quiet poll leaves the session
+    /// intact. An expired HCI deadline or protocol error retires input and
+    /// disables UART; the owner must recover the controller before reattaching.
     pub fn service(
         &mut self,
         timeout_ms: u32,
@@ -130,13 +145,10 @@ where
         if self.input.is_retired() {
             return Err(Error::Transport);
         }
-        if timeout_ms == 0 {
-            return Ok(false);
-        }
         let result = self.service_irq(timeout_ms, &mut emit);
         if result.is_err() {
             emit(self.input.retire(self.keys));
-            self.uart.stop()?;
+            self.uart.quiesce()?;
             self.irq.ack()?;
         }
         result
@@ -147,18 +159,32 @@ where
         timeout_ms: u32,
         mut emit: impl FnMut(KeyEvents),
     ) -> Result<bool, Error> {
+        self.wait_budget(timeout_ms)?;
+        if timeout_ms == 0 {
+            return Ok(false);
+        }
         self.queue_tx()?;
-        match self.irq.wait(timeout_ms) {
+        let wait_ms = self.wait_budget(timeout_ms)?;
+        let interrupt = self.irq.wait(wait_ms);
+        self.wait_budget(timeout_ms)?;
+        match interrupt {
             Err(Error::Timeout) => return Ok(false),
             other => other?,
         }
         let mut fifo = [0; 32];
         let n = self.uart.drain(&mut fifo)?;
+        self.wait_budget(timeout_ms)?;
         self.input.receive(self.keys, Ok(&fifo[..n]), &mut emit)?;
         self.queue_tx()?;
         self.uart.drain_tx(fifo.len())?;
+        self.wait_budget(timeout_ms)?;
         self.irq.ack()?;
         Ok(true)
+    }
+
+    fn wait_budget(&mut self, limit_ms: u32) -> Result<u32, Error> {
+        self.input
+            .wait_budget((self.now_ms)().map_err(|_| Error::Transport)?, limit_ms)
     }
 
     fn queue_tx(&mut self) -> Result<(), Error> {
@@ -182,7 +208,7 @@ where
 {
     fn drop(&mut self) {
         let _ = self.input.retire(self.keys);
-        if self.uart.stop().is_ok() {
+        if self.uart.quiesce().is_ok() {
             let _ = self.irq.ack();
         }
     }

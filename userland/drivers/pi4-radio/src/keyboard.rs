@@ -4,7 +4,8 @@
 //! channel supplies HCI events. Console readers receive decoded bytes only.
 use crate::l2cap::{Channels, SIGNAL_MTU};
 use raven_pi4::bluetooth::{
-    Advertisement, Error, KeyboardBond, acl_buffers, acl_payload, le_reports,
+    Advertisement, Error, HCI_COMMAND_TIMEOUT_MS, KeyboardBond, acl_buffers, acl_payload,
+    connection_accept_timeout, le_reports,
 };
 use usb_hid::{ConsoleInput, KeyEvents};
 use zeroize::Zeroizing;
@@ -15,10 +16,22 @@ const SET_ENCRYPTION: u8 = 0x13;
 const LINK_KEY_REPLY: u8 = 0x0b;
 const READ_KEY_SIZE: u8 = 0x08;
 const MIN_KEY_SIZE: u8 = 7; // Minimum BR/EDR encryption key size checked by NetBSD.
+const ACCEPT_CONNECTION: u8 = 0x09;
+const REJECT_CONNECTION: u8 = 0x0a;
+const REJECT_SYNCHRONOUS_CONNECTION: u8 = 0x2a;
+const ACL_LINK: u8 = 1;
+const REMAIN_PERIPHERAL: u8 = 1;
+const UNACCEPTABLE_ADDRESS: u8 = 0x0f;
+const SECURITY_REJECTION: u8 = 0x0e;
+// Bluetooth Core, Vol 2 Part C, 2.4.1: LMP Response Timeout.
+const LMP_RESPONSE_TIMEOUT_MS: u32 = 30_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BondAuth {
     Idle,
+    Accept([u8; 6]),
+    AcceptStatus([u8; 6]),
+    Connect([u8; 6]),
     RequestAuth,
     AuthStatus,
     KeyRequest,
@@ -32,6 +45,36 @@ enum BondAuth {
     Secured,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RejectStage {
+    Queued,
+    Status,
+    Complete,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Rejection {
+    peer: [u8; 6],
+    link_type: u8,
+    stage: RejectStage,
+}
+
+impl Rejection {
+    fn opcode(self) -> u8 {
+        if self.link_type == ACL_LINK {
+            REJECT_CONNECTION
+        } else {
+            REJECT_SYNCHRONOUS_CONNECTION
+        }
+    }
+}
+
+fn connection_response(opcode: u8, peer: [u8; 6], parameter: u8) -> [u8; 11] {
+    let mut frame = [1, opcode, 4, 7, 0, 0, 0, 0, 0, 0, parameter];
+    frame[4..10].copy_from_slice(&peer);
+    frame
+}
+
 /// One private controller stream. The largest event is a three-byte H4
 /// header plus 255 bytes; the supported HID and signalling frames fit too.
 #[derive(Default)]
@@ -43,6 +86,10 @@ pub struct ControllerInput {
     pending: u16,
     bond_auth: Option<BondAuth>,
     reply: Option<Zeroizing<[u8; 26]>>,
+    rejection: Option<Rejection>,
+    accept_timeout_ms: u32,
+    auth_deadline: Option<(BondAuth, u64)>,
+    reject_deadline: Option<(Rejection, u64)>,
 }
 
 impl ControllerInput {
@@ -70,8 +117,57 @@ impl ControllerInput {
     ) -> Result<Self, Error> {
         Ok(Self {
             bond_auth: Some(BondAuth::Idle),
+            accept_timeout_ms: connection_accept_timeout(uart)?,
             ..Self::open(uart)?
         })
+    }
+
+    /// Limit an IRQ wait by the outstanding protocol deadlines. Call before
+    /// waiting and again before consuming an event; a quiet poll does not
+    /// renew a deadline, nor does traffic for a different transaction.
+    pub fn wait_budget(&mut self, now_ms: u64, limit_ms: u32) -> Result<u32, Error> {
+        use BondAuth::*;
+        let auth = self.bond_auth.and_then(|phase| {
+            let budget = match phase {
+                Idle | Secured => return None,
+                Accept(_) | Connect(_) => self.accept_timeout_ms,
+                KeyRequest | AuthComplete | EncryptionChange => LMP_RESPONSE_TIMEOUT_MS,
+                _ => HCI_COMMAND_TIMEOUT_MS,
+            };
+            Some((phase, budget))
+        });
+        let reject = self.rejection.map(|rejection| {
+            let budget = match rejection.stage {
+                RejectStage::Status => HCI_COMMAND_TIMEOUT_MS,
+                _ => self.accept_timeout_ms,
+            };
+            (rejection, budget)
+        });
+        let limit = limit_ms.min(Self::time_left(&mut self.auth_deadline, auth, now_ms)?);
+        Ok(limit.min(Self::time_left(&mut self.reject_deadline, reject, now_ms)?))
+    }
+
+    fn time_left<T: Copy + Eq>(
+        deadline: &mut Option<(T, u64)>,
+        phase: Option<(T, u32)>,
+        now_ms: u64,
+    ) -> Result<u32, Error> {
+        let Some((phase, budget)) = phase else {
+            *deadline = None;
+            return Ok(u32::MAX);
+        };
+        let end = match *deadline {
+            Some((previous, end)) if previous == phase => end,
+            _ => {
+                let end = now_ms.saturating_add(u64::from(budget));
+                *deadline = Some((phase, end));
+                end
+            }
+        };
+        match end.saturating_sub(now_ms) {
+            0 => Err(Error::Timeout),
+            remaining => Ok(u32::try_from(remaining).unwrap_or(u32::MAX)),
+        }
     }
 
     /// Queue a complete HCI command or signalling frame.
@@ -84,12 +180,34 @@ impl ControllerInput {
         if self.retired {
             return Err(Error::Transport);
         }
+        use BondAuth::*;
+        // Only one command awaiting status/completion. Asynchronous events
+        // (Connection Complete, Authentication Complete, etc.) may overlap.
+        if self
+            .rejection
+            .is_some_and(|r| r.stage == RejectStage::Status)
+            || matches!(
+                self.bond_auth,
+                Some(AcceptStatus(_) | AuthStatus | EncryptionStatus | KeySizeComplete)
+            )
+            || matches!(self.bond_auth, Some(KeyReply)) && self.reply.is_none()
+        {
+            return Ok(false);
+        }
         if let Some(reply) = &self.reply {
             write(reply.as_slice())?;
             self.reply = None;
             return Ok(true);
         }
-        use BondAuth::*;
+        if let Some(Accept(peer)) = self.bond_auth {
+            write(&connection_response(
+                ACCEPT_CONNECTION,
+                peer,
+                REMAIN_PERIPHERAL,
+            ))?;
+            self.bond_auth = Some(AcceptStatus(peer));
+            return Ok(true);
+        }
         let command = match self.bond_auth {
             Some(RequestAuth) => Some((AUTH_REQUEST, 4, 2, AuthStatus)),
             Some(RequestEncryption) => Some((SET_ENCRYPTION, 4, 3, EncryptionStatus)),
@@ -101,6 +219,22 @@ impl ControllerInput {
             let frame = [1, opcode, group, parameters, lo, hi, 1];
             write(&frame[..4 + usize::from(parameters)])?;
             self.bond_auth = Some(next);
+            return Ok(true);
+        }
+        if let Some(rejection) = &mut self.rejection
+            && rejection.stage == RejectStage::Queued
+        {
+            let reason = if rejection.link_type == ACL_LINK {
+                UNACCEPTABLE_ADDRESS
+            } else {
+                SECURITY_REJECTION
+            };
+            write(&connection_response(
+                rejection.opcode(),
+                rejection.peer,
+                reason,
+            ))?;
+            rejection.stage = RejectStage::Status;
             return Ok(true);
         }
         if self.pending == self.slots {
@@ -167,9 +301,17 @@ impl ControllerInput {
                         }
                     }
                     [2, ..] => emit(keys.packet(frame)?),
-                    _ if let Some(phase) = self.bond_auth => {
-                        self.bond_auth =
-                            Some(Self::bond_event(&mut self.reply, keys, phase, frame)?);
+                    _ if let Some(mut phase) = self.bond_auth => {
+                        if !Self::rejected_event(&mut self.rejection, frame)? {
+                            phase = Self::bond_event(
+                                &mut self.reply,
+                                &mut self.rejection,
+                                keys,
+                                phase,
+                                frame,
+                            )?;
+                        }
+                        self.bond_auth = Some(phase);
                     }
                     [4, 3, ..] => keys.connect(frame)?,
                     _ => emit(keys.packet(frame)?),
@@ -183,17 +325,74 @@ impl ControllerInput {
         result
     }
 
+    fn rejected_event(rejection: &mut Option<Rejection>, frame: &[u8]) -> Result<bool, Error> {
+        let Some(pending) = rejection else {
+            return Ok(false);
+        };
+        match (pending.stage, frame) {
+            (RejectStage::Status, [4, 0x0f, 4, status, 1..=255, opcode, 4])
+                if *opcode == pending.opcode() =>
+            {
+                if *status != 0 {
+                    return Err(Error::Completion);
+                }
+                pending.stage = RejectStage::Complete;
+                Ok(true)
+            }
+            (RejectStage::Complete, [4, 3, 11, 1..=255, _, _, a, b, c, d, e, f, ACL_LINK, _])
+                if pending.link_type == ACL_LINK && pending.peer == [*a, *b, *c, *d, *e, *f] =>
+            {
+                *rejection = None;
+                Ok(true)
+            }
+            (RejectStage::Complete, [4, 0x2c, 17, 1..=255, _, _, a, b, c, d, e, f, ..])
+                if pending.link_type != ACL_LINK && pending.peer == [*a, *b, *c, *d, *e, *f] =>
+            {
+                *rejection = None;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn bond_event(
         reply: &mut Option<Zeroizing<[u8; 26]>>,
+        rejection: &mut Option<Rejection>,
         keys: &mut KeyboardService<impl Bonds>,
         phase: BondAuth,
         frame: &[u8],
     ) -> Result<BondAuth, Error> {
         use BondAuth::*;
         let next = match (phase, frame) {
-            (Idle, [4, 3, ..]) => {
-                keys.connect(frame)?;
-                RequestAuth
+            (_, [4, 4, 10, a, b, c, d, e, f, _, _, _, link_type @ 0..=2]) => {
+                let peer = [*a, *b, *c, *d, *e, *f];
+                if phase == Idle && *link_type == ACL_LINK && keys.has_bond(peer)? {
+                    Accept(peer)
+                } else {
+                    if rejection.is_some()
+                        || *link_type == ACL_LINK
+                            && matches!(phase, Accept(p) | AcceptStatus(p) | Connect(p) if p == peer)
+                    {
+                        return Err(Error::Completion);
+                    }
+                    *rejection = Some(Rejection {
+                        peer,
+                        link_type: *link_type,
+                        stage: RejectStage::Queued,
+                    });
+                    phase
+                }
+            }
+            (AcceptStatus(peer), [4, 0x0f, 4, status, 1..=255, ACCEPT_CONNECTION, 4]) => {
+                if *status == 0 { Connect(peer) } else { Idle }
+            }
+            (Connect(peer), [4, 3, 11, status, _, _, addr @ .., ACL_LINK, _]) if addr == peer => {
+                if *status == 0 {
+                    keys.connect(frame)?;
+                    RequestAuth
+                } else {
+                    Idle
+                }
             }
             (AuthStatus, [4, 0x0f, 4, 0, 1..=255, AUTH_REQUEST, 4]) => KeyRequest,
             (KeyRequest, [4, 0x17, 6, peer @ ..]) => {
@@ -250,6 +449,7 @@ impl ControllerInput {
         }
         self.retired = true;
         self.reply = None;
+        self.rejection = None;
         keys.disconnect()
     }
 }
@@ -412,6 +612,22 @@ impl<B: Bonds> KeyboardService<B> {
         self.approved = Some(address);
         Ok(())
     }
+
+    fn has_bond(&self, address: [u8; 6]) -> Result<bool, Error> {
+        if self.approved != Some(address) {
+            return Ok(false);
+        }
+        self.bonds.contains(address)
+    }
+
+    #[cfg(feature = "firmware")]
+    pub(crate) fn has_approved_bond(&self) -> Result<bool, Error> {
+        match self.approved {
+            Some(peer) => self.has_bond(peer),
+            None => Ok(false),
+        }
+    }
+
     /// Reserve a fresh pair of local channel IDs for this ACL connection.
     pub fn connect(&mut self, event: &[u8]) -> Result<(), Error> {
         self.keyboard.connect(event, self.channels.interrupt())?;

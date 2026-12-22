@@ -444,12 +444,23 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
 
     /// Mask only the mini-UART. A failed mask requires platform recovery.
     pub fn stop(&mut self) -> Result<(), Error> {
+        self.discard();
+        (self.uart.0)(AUX_IER, Some(0))?;
+        Ok(())
+    }
+
+    /// Retire the asynchronous stream and disable the mini-UART's RX and TX
+    /// before the platform owner recovers the controller.
+    pub fn quiesce(&mut self) -> Result<(), Error> {
+        self.discard();
+        self.uart.quiesce()
+    }
+
+    fn discard(&mut self) {
         self.active = false;
         self.tx.fill(0);
         self.sent = 0;
         self.end = 0;
-        (self.uart.0)(AUX_IER, Some(0))?;
-        Ok(())
     }
 }
 
@@ -635,6 +646,9 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
     }
 }
 
+/// Host deadline for a local HCI command response.
+pub const HCI_COMMAND_TIMEOUT_MS: u32 = 2000;
+
 fn command<'a>(
     uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
     record: &[u8],
@@ -649,7 +663,7 @@ fn command<'a>(
     let mut frame = [0; 259];
     frame[0] = 1;
     frame[1..=record.len()].copy_from_slice(record);
-    let n = uart(&frame[..=record.len()], event, 2000)?;
+    let n = uart(&frame[..=record.len()], event, HCI_COMMAND_TIMEOUT_MS)?;
     match event.get(..n) {
         Some([4, 14, size, credits, a, b, 0, reply @ ..])
             if usize::from(*size) + 3 == n && *credits > 0 && a == lo && b == hi =>
@@ -830,6 +844,33 @@ pub fn acl_buffers(
         (0, _) | (_, 0) => Err(Error::Completion),
         limits => Ok(limits),
     }
+}
+
+/// Read the BR/EDR Connection Accept Timeout, rounded up to milliseconds.
+pub fn connection_accept_timeout(
+    uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+) -> Result<u32, Error> {
+    let mut event = [0; 258];
+    let [lo, hi] = command(uart, &[0x15, 0x0c, 0], &mut event)? else {
+        return Err(Error::Completion);
+    };
+    // Bluetooth Core, Vol 4 Part E, 7.3.13: 625 µs per baseband slot.
+    let slots = u32::from(u16::from_le_bytes([*lo, *hi]));
+    if !(1..=0xb540).contains(&slots) {
+        return Err(Error::Completion);
+    }
+    Ok((slots * 625).div_ceil(1000))
+}
+
+/// Enable BR/EDR page scan without enabling inquiry scan.
+pub fn enable_page_scan(
+    uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+) -> Result<(), Error> {
+    let mut event = [0; 258];
+    if !command(uart, &[0x1a, 0x0c, 1, 2], &mut event)?.is_empty() {
+        return Err(Error::Completion);
+    }
+    Ok(())
 }
 
 /// Configure passive LE discovery (10 ms window each 100 ms) or disable it.
