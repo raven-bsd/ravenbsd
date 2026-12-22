@@ -353,6 +353,24 @@ kmem_free(void *ptr, size_t size)
 void
 delay(unsigned int microseconds)
 {
+#ifdef RUMP_HOST_GENET
+	/* An MDIO poll is 10 us. Sleeping for a scheduler tick here stalls
+	 * both rings on this single-threaded host. Bound clock reads even
+	 * when the counter is unavailable or has coarse resolution. */
+	if (microseconds == 10) {
+		int64_t sec, start;
+		long ns, first;
+		if (!rumpuser_clock_gettime(RUMPUSER_CLOCK_ABSMONO, &start, &first)) {
+			for (int i = 0; i < 64; i++) {
+				if (rumpuser_clock_gettime(RUMPUSER_CLOCK_ABSMONO,
+				    &sec, &ns))
+					break;
+				if ((sec - start) * 1000000000L + ns - first >= 10000)
+					return;
+			}
+		}
+	}
+#endif
 	if (rumpuser_clock_sleep(RUMPUSER_CLOCK_RELWALL, 0,
 	    (long)microseconds * 1000L) != 0)
 		panic("delay: clock_sleep failed");

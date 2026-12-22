@@ -22,7 +22,7 @@ use raven_scheme::Client;
 use virtio_net::{ControlInfo, MAX_FRAME_LEN, RING_RX_BUFFERS, frame_desc};
 
 use crate::network::StaticConfig;
-use crate::{FilterPolicy, Loopback, Netd, NicConfig};
+use crate::{FilterPolicy, Interface, Loopback, Netd, NicConfig};
 
 /// Address QEMU user-mode assigns to the guest.
 pub const GUEST_ADDR: [u8; 4] = [10, 0, 2, 15];
@@ -73,25 +73,66 @@ pub fn attach(
     tx_debug: bool,
     queue: EventQueue,
 ) -> Result<NicConfig, String> {
-    let (mut device, config) = NicDevice::open(mode, static_config.as_ref(), tx_debug)?;
-    // Older drivers only expose the shared ring. Enable each direction
-    // independently and retain the polling fallback if registration fails.
-    let client = Client::new();
-    device.tx_event = client.open("nic:tx-event", OPEN_WRITE).ok();
-    let notified = client.open("nic:rx-event", OPEN_READ).is_ok_and(|handle| {
-        if queue.add(handle, SIGNALED, 2).is_ok() {
-            true
-        } else {
-            let _ = client.close(handle);
-            false
-        }
-    });
+    let (device, config, notified) =
+        open_ring("nic", mode, static_config.as_ref(), tx_debug, queue, 2)?;
     netd.attach_nic_with_filter(device, config, now_ms, filter);
     netd.set_nic_notifications(notified);
     if let Some(static_config) = static_config {
         netd.set_nic_dns(static_config.dns);
     }
     Ok(config)
+}
+
+/// Check each link independently only for profiles requesting a second ring.
+pub fn refresh_links(
+    netd: &mut Netd<Loopback>,
+    now: i64,
+    filter: Option<FilterPolicy>,
+    queue: EventQueue,
+) -> Result<(), String> {
+    let client = Client::new();
+    for (name, interface, attached) in [
+        ("nic", Interface::Nic, netd.has_nic()),
+        ("wlan", Interface::Wlan, netd.has_wlan()),
+    ] {
+        if attached {
+            if let Ok(info) = read_info(&client, name) {
+                netd.set_carrier(interface, info.link);
+            }
+        } else if interface == Interface::Wlan {
+            let (device, config, notified) =
+                open_ring(name, NicMode::DhcpFirst, None, false, queue, 3)?;
+            netd.attach_wlan(device, config, now, filter.clone());
+            netd.set_wlan_notifications(notified);
+        }
+    }
+    Ok(())
+}
+
+fn open_ring(
+    name: &str,
+    mode: NicMode,
+    static_config: Option<&StaticConfig>,
+    tx_debug: bool,
+    queue: EventQueue,
+    cookie: u64,
+) -> Result<(NicDevice, NicConfig, bool), String> {
+    let (mut device, config) = NicDevice::open(name, mode, static_config, tx_debug)?;
+    // Older drivers only expose the shared ring. Enable each direction
+    // independently and retain the polling fallback if registration fails.
+    let client = Client::new();
+    device.tx_event = client.open(&format!("{name}:tx-event"), OPEN_WRITE).ok();
+    let notified = client
+        .open(&format!("{name}:rx-event"), OPEN_READ)
+        .is_ok_and(|handle| {
+            if queue.add(handle, SIGNALED, cookie).is_ok() {
+                true
+            } else {
+                let _ = client.close(handle);
+                false
+            }
+        });
+    Ok((device, config, notified))
 }
 
 struct NicDevice {
@@ -128,18 +169,19 @@ impl NicDevice {
 
 impl NicDevice {
     fn open(
+        name: &str,
         mode: NicMode,
         static_config: Option<&StaticConfig>,
         tx_debug: bool,
     ) -> Result<(Self, NicConfig), String> {
         let client = Client::new();
-        let info = read_info(&client)?;
+        let info = read_info(&client, name)?;
         if !info.link {
             return Err("link is down".to_string());
         }
         let ring_handle = client
-            .open("nic:ring", OPEN_READ)
-            .map_err(|error| format!("open nic:ring: {}", error.description()))?;
+            .open(&format!("{name}:ring"), OPEN_READ)
+            .map_err(|error| format!("open {name}:ring: {}", error.description()))?;
         let window = raven_rt::map_mmio_mut(ring_handle, info.dma_len)
             .map_err(|error| format!("map nic ring: {}", error.description()))?;
         let end = info
@@ -163,9 +205,9 @@ impl NicDevice {
         for index in RING_RX_BUFFERS..layout.buffer_count() {
             tx_free.push_back(index);
         }
-        write_control(&client, "nic:start")?;
+        write_control(&client, &format!("{name}:start"))?;
         raven_rt::console_println!(
-            "netd: nic ring mapped and started rx={} tx={}",
+            "netd: {name} ring mapped and started rx={} tx={}",
             info.rx_count,
             info.tx_count
         );
@@ -365,15 +407,16 @@ impl Device for NicDevice {
     }
 }
 
-fn read_info(client: &Client) -> Result<ControlInfo, String> {
+fn read_info(client: &Client, name: &str) -> Result<ControlInfo, String> {
     let handle = client
-        .open("nic:info", OPEN_READ)
-        .map_err(|error| format!("open nic:info: {}", error.description()))?;
+        .open(&format!("{name}:info"), OPEN_READ)
+        .map_err(|error| format!("open {name}:info: {}", error.description()))?;
     let mut data = [0u8; 256];
     let length = client
         .read(handle, 0, &mut data)
-        .map_err(|error| format!("read nic:info: {}", error.description()))?;
+        .map_err(|error| format!("read {name}:info: {}", error.description()));
     let _ = client.close(handle);
+    let length = length?;
     let text = core::str::from_utf8(
         data.get(..length)
             .ok_or_else(|| "short nic:info".to_string())?,

@@ -13,6 +13,7 @@
 static uint32_t reg_read(bus_size_t);
 static void reg_write(bus_size_t, uint32_t);
 #include <bcmgenet.c>
+#include <genet_mdio.h>
 #undef bus_space_read_4
 #undef bus_space_write_4
 
@@ -20,6 +21,7 @@ static uint8_t dma[1024 * 1024] __attribute__((aligned(4096)));
 static struct ifnet interface;
 struct ifnet *rump_host_ifnet = &interface;
 static unsigned waits, signals, fired;
+static bool signal_failed;
 static long tx_handle = -1;
 static long next_handle = 16;
 static uint64_t now;
@@ -29,6 +31,8 @@ static struct genet_softc sc;
 static struct device dev = {.dv_private = &sc};
 static unsigned busy, sleeps, ticks, acks, freed, restarts, syncs;
 static uint32_t pending_irq;
+static unsigned clock_step, mdio_reads, mdio_failed;
+static uint16_t mdio_data = 0x1234;
 static bool rx_pending;
 static struct mbuf packets[2];
 
@@ -62,6 +66,8 @@ struct mbuf *rump_m_getcl_tx(void) { abort(); }
 const char *ether_sprintf(const uint8_t *mac) { (void)mac; return "02:00:00:00:00:01"; }
 int rumpuser_clock_gettime(int clock, int64_t *sec, long *nsec)
 {
+	if (clock == RUMPUSER_CLOCK_ABSMONO)
+		now += clock_step;
 	*sec = now / 1000000;
 	*nsec = now % 1000000 * 1000;
 	return 0;
@@ -84,8 +90,10 @@ static uint32_t reg_read(bus_size_t reg)
 {
 	switch (reg) {
 	case GENET_MDIO_CMD:
+		if (mdio_failed)
+			return (1u << 28) | 0xffff;
 		if (!busy)
-			return 0x1234;
+			return mdio_data;
 		busy--;
 		return GENET_MDIO_START_BUSY;
 	case GENET_INTRL2_CPU_STAT: return pending_irq;
@@ -99,6 +107,9 @@ static void reg_write(bus_size_t reg, uint32_t value)
 {
 	if (reg == GENET_MDIO_CMD) {
 		assert(value & GENET_MDIO_START_BUSY);
+		mdio_reads++;
+		if (mdio_failed)
+			mdio_failed--;
 		return;
 	}
 	assert(reg == GENET_INTRL2_CPU_CLEAR && value == GENET_IRQ_TXDMA_DONE);
@@ -129,6 +140,27 @@ static void mdio_delay_preserves_earliest_callout(void)
 	static struct rump_bus_dmamap maps[2];
 	static bus_dma_segment_t segments[2];
 	uint16_t value;
+	/* No tick-sized sleep on a short MDIO poll, even across a second. */
+	clock_step = 1;
+	now = 999995;
+	busy = 2;
+	assert(genet_mii_readreg(&dev, 1, 2, &value) == 0);
+	assert(!sleeps && now >= 1000015 && now <= 1000020);
+	clock_step = 0;
+	now = 0;
+	mdio_reads = 0;
+	mdio_failed = 2;
+	/* Ignore stale payload on READ_FAILED; a valid down never gets retried. */
+	assert(rump_genet_read(&dev, 1, MII_BMSR, &value, genet_mii_readreg) == 0);
+	assert(mdio_reads == 2 && value == 0x1234);
+	mdio_data = 0;
+	assert(rump_genet_read(&dev, 1, MII_BMSR, &value, genet_mii_readreg) == 0);
+	assert(mdio_reads == 3 && value == 0);
+	mdio_failed = 3;
+	assert(rump_genet_read(&dev, 1, MII_BMSR, &value, genet_mii_readreg) == EIO);
+	assert(mdio_reads == 5 && value == 0);
+	mdio_failed = 0;
+	mdio_data = 0x1234;
 	assert(genet_mii_readreg(&dev, 1, 2, &value) == 0 && value == 0x1234);
 	assert(genet_mii_writereg(&dev, 1, 2, value) == 0 && sleeps == 0);
 	busy = 1001;
@@ -199,6 +231,10 @@ long raven_syscall2(long nr, long arg, long value)
 		return 0;
 	}
 	assert(nr == RAVEN_SYSCALL_EVENT_SIGNAL && arg != tx_handle);
+	if (!signal_failed) {
+		signal_failed = true;
+		return -EINTR;
+	}
 	signals++;
 	return 0;
 }
@@ -254,19 +290,24 @@ long raven_syscall6(long nr, long a, long b, long c, long d, long e, long f)
 		cookie = 2;
 		break;
 	case 5:
+		/* A failed RX wake must be retried before the 250ms watchdog. */
+		assert(signal_failed && signals == 0 && d <= 1000000);
+		now += 1000;
+		return 0;
+	case 6:
 		assert(signals == 1 && ring.rx_prod == 1 && acks == 3);
 		/* Simulate a full private TX queue: leave a valid descriptor
 		 * pending until the next retry. */
 		*tx = (struct raven_nic_desc){18432, 64, 3};
 		h->tx_prod = 1;
 		return -EINTR;
-	case 6:
+	case 7:
 		assert(d == 1000000 && signals == 1 && ring.tx_cons == 0);
 		/* Discard a malformed descriptor and report new TX space. */
 		tx->addr++;
 		return 0;
 	default:
-		assert(waits == 8 && d == 250000000 && signals == 2);
+		assert(waits == 9 && d == 250000000 && signals == 2);
 		assert(ring.tx_bad == 1 && ring.tx_cons == 1);
 		return -EIO;
 	}
@@ -280,9 +321,9 @@ int main(void)
 	rump_host_dma_configure(4, dma, sizeof(dma), 0x100000);
 	mdio_delay_preserves_earliest_callout();
 	assert(rump_nic_serve(NULL, 4, sizeof(dma), 6, false) == EIO);
-	assert(waits == 8 && ticks == 1 && sleeps == 2);
-	assert(rump_host_callout_wait_ns(1000000000) == 999800000);
-	now += 999800;
+	assert(waits == 9 && ticks == 1 && sleeps == 2);
+	assert(rump_host_callout_wait_ns(1000000000) == 998800000);
+	now += 998800;
 	rump_host_callout_run();
 	assert(ticks == 2 && callout_pending(&sc.sc_stat_ch));
 	sc.sc_if_flags = 0;

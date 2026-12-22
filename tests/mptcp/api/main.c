@@ -5,9 +5,8 @@
  *
  * The test creates a loopback MPTCP connection, adds a backup path, marks it backup,
  * queries the connection state, sends and receives through the pair, and checks the exact
- * errno for a wrong socket type. On the current tree the first socket() call reaches netd
- * but `net:mptcp` is not implemented yet; the qtest fails on the missing fd line and the
- * report records the errno. The expectation is not weakened while MPTCP2c2 lands. */
+ * errno for a wrong socket type. This checks the libc/netd API and stream fallback.
+ * The peer does not independently verify MPTCP wire negotiation. */
 
 #include <errno.h>
 #include <netinet/in.h>

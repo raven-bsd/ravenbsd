@@ -21,7 +21,7 @@ genet=${RAVEN_GENET_PACKAGE:-build/rump-host-aarch64-genet}
 # Use the donor's full MII declarations but the current shared KPI headers.
 mkdir -p "$out/genet/net"
 cp "$genet/include/net/if_media.h" "$out/genet/net/"
-clang -D_KERNEL=1 -Itests/rump-host/include -I"$out/genet" $cflags -I"$genet/include" -I"$genet/src/genet" \
+clang -D_KERNEL=1 -DRUMP_HOST_GENET -Itests/rump-host/include -I"$out/genet" $cflags -I"$genet/include" -I"$genet/src/genet" \
     tests/rump-host/nic_wait.c addons/drivers/rump/src/kpi.c \
     addons/drivers/rump/src/bus_dma.c addons/drivers/rump/src/callout.c \
     addons/drivers/rump/src/nic_ring.c -Wl,--gc-sections -o "$out/nic_wait"

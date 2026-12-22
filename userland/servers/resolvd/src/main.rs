@@ -322,7 +322,11 @@ mod program {
                     } else {
                         *LAST_LEASE.lock() = Some(lease.clone());
                     }
-                    let delay = u64::from(lease.refresh_delay_ms());
+                    let mut delay = u64::from(lease.refresh_delay_ms());
+                    // A route change can precede the next DHCP renewal.
+                    if plan.iface == "auto" {
+                        delay = delay.min(5000);
+                    }
                     let _ = raven_rt::nanosleep(delay.saturating_mul(1_000_000));
                 }
                 Err(error) => {

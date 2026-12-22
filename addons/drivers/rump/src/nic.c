@@ -61,7 +61,10 @@ wait_ns(void)
 	struct raven_nic_header *h = (void *)ring.memory;
 	/* Legacy clients publish silently. Also retry promptly if the driver
 	 * left a descriptor queued for lack of private TX clusters. */
+	/* A failed doorbell leaves the last published counters behind. Retry
+	 * that notification even when the TX ring has already drained. */
 	bool retry = started && (!notified_tx ||
+	    reported_rx_prod != ring.rx_prod || reported_tx_cons != ring.tx_cons ||
 	    __atomic_load_n(&h->tx_prod, __ATOMIC_ACQUIRE) != ring.tx_cons);
 	return rump_host_callout_wait_ns(retry ? 1000000 : 250000000);
 }

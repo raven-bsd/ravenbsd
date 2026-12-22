@@ -26,7 +26,7 @@ const NIC_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 2];
 
 #[test]
 fn platform_filtered_nic_emits_discover_on_its_first_poll() {
-    assert_platform_discover(None);
+    assert_platform_discover(None, Interface::Nic);
 }
 
 #[test]
@@ -34,10 +34,18 @@ fn shipped_ufs_policy_allows_platform_dhcp_discover() {
     let policy =
         crate::FilterPolicy::from_text(include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf"))
             .expect("shipped policy");
-    assert_platform_discover(Some(policy));
+    assert_platform_discover(Some(policy), Interface::Nic);
 }
 
-fn assert_platform_discover(policy: Option<crate::FilterPolicy>) {
+#[test]
+fn wlan_dhcp_works_with_shipped_filter_before_wired_attach() {
+    let policy =
+        crate::FilterPolicy::from_text(include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf"))
+            .unwrap();
+    assert_platform_discover(Some(policy), Interface::Wlan);
+}
+
+fn assert_platform_discover(policy: Option<crate::FilterPolicy>, interface: Interface) {
     use alloc::rc::Rc;
     use core::cell::RefCell;
     use raven_netcore::{DeviceCaps, Instant, TxError};
@@ -67,12 +75,13 @@ fn assert_platform_discover(policy: Option<crate::FilterPolicy>) {
 
     let frames = Rc::new(RefCell::new(Vec::new()));
     let mut netd = new_netd();
-    netd.attach_nic_with_filter(
-        Capture(Rc::clone(&frames)),
-        NicConfig::platform(NIC_MAC, 1500),
-        10_000,
-        policy,
-    );
+    let capture = Capture(Rc::clone(&frames));
+    let config = NicConfig::platform(NIC_MAC, 1500);
+    if interface == Interface::Wlan {
+        netd.attach_wlan(capture, config, 10_000, policy);
+    } else {
+        netd.attach_nic_with_filter(capture, config, 10_000, policy);
+    }
     netd.poll(10_000);
     assert!(netd.published_nic().is_none());
     let frames = frames.borrow();
@@ -101,6 +110,172 @@ fn new_netd_with_nic() -> Netd<Loopback> {
     let mut netd = new_netd();
     netd.attach_nic(Loopback::new(NIC_MAC), NicConfig::qemu(NIC_MAC, 1500), 0);
     netd
+}
+
+#[test]
+fn mptcp_bare_open_ephemeral_listener_and_plain_stream() {
+    let mut netd = new_netd();
+    let listener = netd.open("net:mptcp").unwrap();
+    assert_eq!(
+        call_socket(
+            &mut netd,
+            listener,
+            Call::Bind(Endpoint { port: 0, ..SERVER })
+        ),
+        Response::Ok
+    );
+    let Response::Endpoint(assigned) = call_socket(&mut netd, listener, Call::GetSockName) else {
+        panic!("missing bound address")
+    };
+    assert_ne!(
+        assigned.port, 0,
+        "libc needs the assigned port before listen"
+    );
+    assert_eq!(
+        call_socket(&mut netd, listener, Call::Listen { backlog: 1 }),
+        Response::Ok
+    );
+    let Some(File::Socket(socket)) = netd.files.get(&listener) else {
+        panic!()
+    };
+    let endpoint = socket.local;
+    assert_eq!(assigned, endpoint);
+    assert_ne!(endpoint.port, 0);
+    let client = netd.open("net:mptcp").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, client, Call::Connect(endpoint)),
+        Response::Ok
+    );
+    let mut now = 0;
+    let id = accept(&mut netd, listener, &mut now);
+    let peer = netd.open(&alloc::format!("net:accept/{id}")).unwrap();
+    assert_eq!(netd.write(client, 0, b"hello"), Ok(5));
+    let mut buf = [0; 5];
+    assert_eq!(read_retry(&mut netd, peer, &mut buf, &mut now), 5);
+    assert_eq!(&buf, b"hello");
+}
+
+#[test]
+fn mptcp_control_tracks_backup_without_inventing_a_connected_subflow() {
+    let mut netd = new_netd();
+    let file = netd.open("net:mptcp").expect("MPTCP stream");
+    let mut buf = [0; 128];
+    let mut request = [1, 0, 4, 0, 12, 0, 2, 1, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0];
+    assert_eq!(netd.call(file, &request, &mut buf), Ok(2));
+    assert_eq!(&buf[..2], &[0, 0]);
+    request[4] = 14;
+    request[8] = 1;
+    assert_eq!(netd.call(file, &request, &mut buf), Ok(2));
+    assert_eq!(&buf[..2], &[0, 0]);
+    assert_eq!(netd.call(file, &[1, 0, 4, 0, 15, 0], &mut buf), Ok(16));
+    assert_eq!(&buf[..4], &[8, 0, 12, 0]);
+    assert_eq!(&buf[8..16], &[0; 8]);
+    netd.close(file).unwrap();
+}
+
+#[test]
+fn automatic_dns_lease_respects_carrier_and_admin_state() {
+    let mut netd = new_netd_with_nic();
+    let fd = netd.open("net:").unwrap();
+    let get = |netd: &mut Netd<Loopback>| {
+        let response = call_iface(
+            netd,
+            fd,
+            IfaceRequest::DhcpLease {
+                name: IfName::new("auto").unwrap(),
+            },
+        );
+        IfaceResponse::decode(&response).unwrap()
+    };
+    assert!(matches!(get(&mut netd),IfaceResponse::DhcpLease(info) if info.addr==[10,0,2,15]));
+    netd.set_carrier(Interface::Nic, false);
+    assert!(matches!(get(&mut netd), IfaceResponse::Err(Errno::ENOENT)));
+    netd.set_carrier(Interface::Nic, true);
+    let _ = call_iface(
+        &mut netd,
+        fd,
+        IfaceRequest::SetState {
+            name: IfName::new("eth0").unwrap(),
+            up: false,
+        },
+    );
+    assert!(matches!(get(&mut netd), IfaceResponse::Err(Errno::ENOENT)));
+}
+
+#[test]
+fn same_subnet_bind_never_moves_to_the_other_source() {
+    let mut netd = new_netd_with_nic();
+    let mac = [2, 0, 0, 0, 0, 3];
+    let wifi = NicConfig::static_config(mac, 1500, [10, 0, 2, 16], 24, Some([10, 0, 2, 2]));
+    netd.attach_wlan(Loopback::new(mac), wifi, 0, None);
+    netd.set_carrier(Interface::Wlan, false);
+    let fd = netd.open("net:mptcp").unwrap();
+    let local = Endpoint {
+        ip: wifi.addr,
+        port: 0,
+    };
+    assert_eq!(call_socket(&mut netd, fd, Call::Bind(local)), Response::Ok);
+    assert_eq!(netd.socket_interface(fd), Some(Interface::Wlan));
+    let remote = Endpoint {
+        ip: [10, 0, 2, 2],
+        port: 443,
+    };
+    assert_eq!(
+        call_socket(&mut netd, fd, Call::Connect(remote)),
+        Response::Err(Errno::ENETDOWN)
+    );
+    netd.set_carrier(Interface::Wlan, true);
+    assert_eq!(
+        call_socket(&mut netd, fd, Call::Connect(remote)),
+        Response::Ok
+    );
+    assert_eq!(netd.socket_interface(fd), Some(Interface::Wlan));
+    let bad = netd.open("net:mptcp").unwrap();
+    assert_eq!(
+        call_socket(&mut netd, bad, Call::Bind(remote)),
+        Response::Err(Errno::EADDRNOTAVAIL)
+    );
+}
+
+#[test]
+fn wlan_attach_preserves_eth0_sessions() {
+    let mut netd = new_netd_with_nic();
+    let old = netd.open("net:tcp/10.0.2.2:22").unwrap();
+    let mac = [2, 0, 0, 0, 0, 3];
+    let wifi = NicConfig::static_config(mac, 1500, [192, 168, 4, 10], 24, Some([192, 168, 4, 1]));
+    netd.attach_wlan(Loopback::new(mac), wifi, 0, None);
+    let local = netd.open("net:tcp/192.168.4.20:22").unwrap();
+    assert_eq!(netd.socket_interface(local), Some(Interface::Wlan));
+    assert_eq!(netd.socket_interface(old), Some(Interface::Nic));
+    let remote = netd.open("net:tcp/203.0.113.8:443").unwrap();
+    assert_eq!(netd.socket_interface(remote), Some(Interface::Nic));
+    netd.set_carrier(Interface::Nic, false);
+    let backup = netd.open("net:tcp/203.0.113.8:443").unwrap();
+    assert_eq!(netd.socket_interface(backup), Some(Interface::Wlan));
+    assert_eq!(netd.socket_interface(old), Some(Interface::Nic));
+}
+
+#[test]
+fn icmp_dispatch_excludes_idle_wait() {
+    let mut netd = new_netd();
+    let fd = netd.open("net:icmp/127.0.0.1").unwrap();
+    netd.begin_dispatch(224);
+    call_request(
+        &mut netd,
+        fd,
+        &SocketRequest::IcmpEcho {
+            id: 20,
+            seq: 1,
+            timeout_ms: 2000,
+            data: b"rtt",
+        },
+    );
+    netd.poll(225);
+    let out = call_request(&mut netd, fd, &SocketRequest::Read { len: 16 });
+    assert!(matches!(
+        Response::decode(&out[..22]),
+        Ok(Response::Icmp { rtt_ms: 1, .. })
+    ));
 }
 
 #[test]

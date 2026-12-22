@@ -63,8 +63,9 @@ pub struct SubflowInfo {
     pub bytes_in_flight: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct PathInfo {
+struct PathInfo<D: Device> {
+    stack: Rc<RefCell<Stack<D>>>,
+    transport: SubflowId,
     local: IpAddr,
     remote: (IpAddr, u16),
     backup: bool,
@@ -74,7 +75,7 @@ struct PathInfo {
 pub struct MptcpSocket<D: Device + 'static> {
     stack: Rc<RefCell<Stack<D>>>,
     meta: MetaSocket,
-    paths: BTreeMap<u32, PathInfo>,
+    paths: BTreeMap<u32, PathInfo<D>>,
     fallback: Option<SocketId>,
     closed: bool,
 }
@@ -136,6 +137,8 @@ impl<D: Device + 'static> MptcpSocket<D> {
         paths.insert(
             subflow.0,
             PathInfo {
+                stack: Rc::clone(&stack),
+                transport: subflow,
                 local,
                 remote,
                 backup: false,
@@ -186,7 +189,8 @@ impl<D: Device + 'static> MptcpSocket<D> {
             None => {
                 self.meta.refresh();
                 let id = self.meta.active().ok_or(Errno::ENOTCONN)?;
-                self.stack.borrow_mut().recv_from(SubflowId(id), buffer)
+                let path = self.paths.get(&id).ok_or(Errno::ENOTCONN)?;
+                path.stack.borrow_mut().recv_from(path.transport, buffer)
             }
         }
     }
@@ -202,7 +206,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
                 error: true,
             }),
             None => {
-                let Some(active) = self.meta.active() else {
+                let Some(path) = self.meta.active().and_then(|id| self.paths.get(&id)) else {
                     return Readiness {
                         readable: false,
                         writable: false,
@@ -210,7 +214,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
                         error: false,
                     };
                 };
-                SubflowOps::readiness(&*self.stack.borrow(), SubflowId(active))
+                SubflowOps::readiness(&*path.stack.borrow(), path.transport)
             }
         }
     }
@@ -222,30 +226,63 @@ impl<D: Device + 'static> MptcpSocket<D> {
         local_if: Option<Ipv4Addr>,
         backup: bool,
     ) -> Result<u32, Errno> {
+        self.add_path_on(Rc::clone(&self.stack), remote, local_if, backup)
+    }
+
+    /// Add a subflow on a separately addressed stack. Transport IDs are
+    /// local to the stack; meta-socket path IDs must be unique across NICs.
+    pub fn add_path_on(
+        &mut self,
+        stack: Rc<RefCell<Stack<D>>>,
+        remote: (IpAddr, u16),
+        local_if: Option<Ipv4Addr>,
+        backup: bool,
+    ) -> Result<u32, Errno> {
         if self.fallback.is_some() {
             return Err(Errno::EOPNOTSUPP);
         }
         if self.closed {
             return Err(Errno::EBADF);
         }
-        let subflow = self.stack.borrow_mut().open_subflow(remote, local_if)?;
-        let local = local_address(&self.stack.borrow(), local_if);
+        if self.paths.len() >= raven_mptcp::MAX_PATHS {
+            return Err(Errno::ENOSPC);
+        }
+        let subflow = stack.borrow_mut().open_subflow(remote, local_if)?;
+        let mut id = subflow.0;
+        while self.paths.contains_key(&id) {
+            id = id.wrapping_add(1);
+        }
+        let local = local_address(&stack.borrow(), local_if);
         self.meta
             .add_subflow(
-                subflow.0,
+                id,
                 backup,
-                Box::new(StackSubflow::new(Rc::clone(&self.stack), subflow)),
+                Box::new(StackSubflow::new(Rc::clone(&stack), subflow)),
             )
             .map_err(map_meta)?;
         self.paths.insert(
-            subflow.0,
+            id,
             PathInfo {
+                stack,
+                transport: subflow,
                 local,
                 remote,
                 backup,
             },
         );
-        Ok(subflow.0)
+        Ok(id)
+    }
+
+    /// Update carrier state without tearing down the other NIC or changing
+    /// path priority. Unacknowledged mappings are reinjected by MetaSocket.
+    pub fn set_path_available(&mut self, id: u32, up: bool) -> Result<(), Errno> {
+        if self.closed {
+            return Err(Errno::EBADF);
+        }
+        if !self.paths.contains_key(&id) {
+            return Err(Errno::ENOENT);
+        }
+        self.meta.set_alive(id, up).map_err(map_meta)
     }
 
     /// Remove a path (Linux `REMOVE_ADDR` equivalent).

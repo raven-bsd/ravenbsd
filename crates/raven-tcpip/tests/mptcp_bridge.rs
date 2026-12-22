@@ -131,6 +131,20 @@ fn payload(length: usize) -> Vec<u8> {
 }
 
 #[test]
+fn backpressure_never_queues_half_a_mapping() {
+    let mut rig = Rig::new();
+    let mut stack = rig.a.borrow_mut();
+    let fill = vec![0; 65535];
+    assert_eq!(stack.send_on(rig.primary, &fill), Ok(fill.len()));
+    drop(stack);
+    assert_eq!(rig.socket.send(b"ab"), Ok(2));
+    assert!(rig.primary_log.borrow().is_empty());
+    // The failed mapping must have left the last byte free; otherwise
+    // reinjection duplicates the prefix already queued on this path.
+    assert_eq!(rig.a.borrow_mut().send_on(rig.primary, b"z"), Ok(1));
+}
+
+#[test]
 fn phase1_handshake_and_dss_reorder_over_two_real_subflows() {
     let mut rig = Rig::new();
     let key_a = 0x1112_1314_1516_1718u64;

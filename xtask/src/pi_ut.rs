@@ -76,6 +76,100 @@ fn fake_firmware(dir: &Path) {
 }
 
 #[test]
+fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let baseline = Profile::load_relaxed(root, "pi4-rootfs").unwrap();
+    let mut radio = Profile::load_relaxed(root, "pi4-radio").unwrap();
+    assert!(radio.boot.cmdline.contains("pi4-bt=mini"));
+    assert!(!baseline.boot.cmdline.contains("pi4-bt="));
+    for service in ["netd", "resolvd"] {
+        let name = format!("/etc/services.d/{service}.toml");
+        let file = radio
+            .initfs
+            .files
+            .iter_mut()
+            .find(|f| f.path == name)
+            .unwrap();
+        let config: toml::Value =
+            toml::from_str(&fs::read_to_string(root.join(&file.src)).unwrap()).unwrap();
+        if service == "netd" {
+            let needs = config["needs"].as_array().unwrap();
+            assert!(
+                !needs
+                    .iter()
+                    .any(|key| matches!(key.as_str(), Some("scheme:nic" | "scheme:wlan")))
+            );
+            for name in ["sys", "nic", "wlan"] {
+                assert!(
+                    config["namespace_exact"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|key| key.as_str() == Some(name))
+                );
+            }
+            assert!(
+                config["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|arg| arg.as_str() == Some("wlan"))
+            );
+        } else {
+            assert_eq!(config["env"]["RESOLVD_IFACE"].as_str(), Some("auto"));
+        }
+        file.src = baseline
+            .initfs
+            .files
+            .iter()
+            .find(|f| f.path == name)
+            .unwrap()
+            .src
+            .clone();
+    }
+    assert_eq!(radio.initfs, baseline.initfs);
+    assert_eq!(radio.image, baseline.image);
+    assert_eq!(
+        fs::read(root.join("profiles/pi4-radio/rootfs.toml")).unwrap(),
+        fs::read(root.join("profiles/pi4-rootfs/rootfs.toml")).unwrap()
+    );
+}
+
+#[test]
+fn mini_uart_rejects_unknown_wiring_inputs() {
+    for file in [
+        "bcm2711-rpi-4-b.dtb",
+        "overlays/miniuart-bt.dtbo",
+        "overlays/overlay_map.dtb",
+    ] {
+        assert!(check_radio_wiring(file, b"unexpected dtb").is_err());
+    }
+}
+
+#[test]
+fn pi4_bluetooth_keeps_pl011_console() {
+    let dir = temporary_dir("bluetooth");
+    fake_firmware(&dir);
+    fs::write(dir.join("overlays/miniuart-bt.dtbo"), b"radio").unwrap();
+    let mut esp = build_esp(&[1, 2, 3], &dir, Some("console=ttyAMA0 pi4-bt=mini")).unwrap();
+    assert!(verify_radio_fat(&mut esp).is_err());
+    let fat = fatfs::FileSystem::new(Cursor::new(esp), fatfs::FsOptions::new()).unwrap();
+    let root = fat.root_dir();
+    let mut config = String::new();
+    root.open_file("config.txt")
+        .unwrap()
+        .read_to_string(&mut config)
+        .unwrap();
+    assert!(config.contains("dtoverlay=miniuart-bt\n"));
+    assert!(!config.contains("disable-bt"));
+    assert!(config.contains("core_freq=250\n"));
+    assert!(config.contains("enable_uart=1\n"));
+    assert!(root.open_file("overlays/miniuart-bt.dtbo").is_ok());
+    assert!(root.open_file("overlays/disable-bt.dtbo").is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pi4_initfs_limit_accepts_the_parity_image_and_rejects_oversize() {
     let limit = usize::try_from(raven_initfs::MAX_PI4_APPENDED_INITFS).unwrap();
     assert!(ensure_pi4_initfs_size(64 * 1024 * 1024).is_ok());

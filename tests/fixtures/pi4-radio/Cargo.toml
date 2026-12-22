@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "pi4-radio-probe"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+
+[workspace]
+
+[dependencies]
+raven-rt = { path = "../../../userland/rt", features = ["alloc"] }
+raven-scheme = { path = "../../../crates/raven-scheme" }
+raven-proto-net = { path = "../../../crates/raven-proto-net" }
+raven-pi4 = { path = "../../../crates/raven-pi4" }

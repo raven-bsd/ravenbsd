@@ -66,8 +66,8 @@ mod program {
         CAP_COMMON_CFG, CAP_DEVICE_CFG, CAP_ISR_CFG, CAP_NOTIFY_CFG, ControlInfo, DESC_F_WRITE,
         Descriptor, F_VERSION_1, Features, MAX_FRAME_LEN, MacAddress, NET_F_MAC, NET_F_MTU,
         NET_F_STATUS, NET_HEADER_LEN, NIC_INFO, NIC_LINK, NIC_MAC, NIC_MTU, NIC_QUIT, NIC_RING,
-        NIC_SCHEME, NIC_START, NIC_STOP, RING_REGION_LEN, RING_REGION_OFFSET, RING_RX_BUFFERS,
-        RING_RX_COUNT, RING_TX_COUNT, RingLayout as SplitLayout, STATUS_ACKNOWLEDGE, STATUS_DRIVER,
+        NIC_START, NIC_STOP, RING_REGION_LEN, RING_REGION_OFFSET, RING_RX_BUFFERS, RING_RX_COUNT,
+        RING_TX_COUNT, RingLayout as SplitLayout, STATUS_ACKNOWLEDGE, STATUS_DRIVER,
         STATUS_DRIVER_OK, STATUS_FEATURES_OK, VIRTIO_NET_HEADER, build_arp_request, decode_used,
         encode_descriptor, frame_desc, parse_arp_reply, queue_size, ring_layout, rx_desc,
     };
@@ -140,6 +140,7 @@ mod program {
         let mut irq_line = 0u32;
         let mut test = false;
         let mut serve = false;
+        let mut wlan = None;
         let mut mmio = false;
         let mut msix = false;
         let mut msix_addr_lo = None;
@@ -214,6 +215,10 @@ mod program {
                 test = true;
             } else if argument == "serve" {
                 serve = true;
+            } else if let Some(value) = argument.strip_prefix("wlan-mac=") {
+                wlan = Some(
+                    virtio_net::parse_mac(value).ok_or_else(|| "invalid WLAN MAC".to_string())?,
+                );
             } else if argument == "transport=mmio" {
                 mmio = true;
             }
@@ -309,6 +314,7 @@ mod program {
             return run_legacy(&mut nic);
         }
         let info = nic.info();
+        let scheme = virtio_net::frame_scheme(info.mac, wlan);
         *INFO.lock() = Some(info);
         LINK_UP.store(info.link, Ordering::Release);
         STARTED.store(false, Ordering::Release);
@@ -329,13 +335,13 @@ mod program {
             .map_err(|error| format!("pump thread: {}", error.description()))?;
 
         let mut handler = NicHandler::new(test, dma_handle, resume);
-        let mut server = match Server::register(NIC_SCHEME) {
+        let mut server = match Server::register(scheme) {
             Ok(server) => server,
             Err(error) => {
-                return Err(format!("register {}: {}", NIC_SCHEME, error.description()));
+                return Err(format!("register {}: {}", scheme, error.description()));
             }
         };
-        raven_rt::console_println!("virtio-net: serving {NIC_SCHEME}:");
+        raven_rt::console_println!("virtio-net: serving {scheme}:");
         loop {
             let Some(packet) = server.poll(None) else {
                 continue;

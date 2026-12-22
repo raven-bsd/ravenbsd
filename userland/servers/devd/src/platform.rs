@@ -144,6 +144,10 @@ pub enum PlatformError {
     DuplicateWindow(usize),
     /// `resources=irq` was requested but the device has no GIC interrupt.
     MissingInterrupt,
+    /// SPI 126 is already the root storage interrupt on BCM2711.
+    SharedStorageInterrupt,
+    /// AUX is shared with the two SPI devices on the same MMIO page.
+    SharedAux,
     /// The requested DMA length is zero or cannot be represented.
     BadDmaLength,
 }
@@ -152,6 +156,10 @@ impl core::fmt::Display for PlatformError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::BadArgument => formatter.write_str("invalid platform driver argument"),
+            Self::SharedAux => formatter.write_str("AUX UART needs a mediated platform handle"),
+            Self::SharedStorageInterrupt => {
+                formatter.write_str("SDIO requires source isolation on the shared EMMC2 interrupt")
+            }
             Self::BarOutOfRange(index) => write!(formatter, "platform bar{index} does not exist"),
             Self::DuplicateWindow(index) => write!(formatter, "platform bar{index} selected twice"),
             Self::MissingInterrupt => {
@@ -160,6 +168,14 @@ impl core::fmt::Display for PlatformError {
             Self::BadDmaLength => formatter.write_str("platform DMA length is zero or too large"),
         }
     }
+}
+
+/// Only onboard SDIO and the AUX mini-UART are optional. Never classify
+/// EMMC2 or the PL011 console as optional based on a driver name.
+pub fn optional_radio(device: &DeviceSpec) -> bool {
+    device
+        .first_reg()
+        .is_some_and(|reg| matches!(reg.base, 0xfe30_0000 | 0xfe21_5040))
 }
 
 /// Parse the platform driver selectors.
@@ -258,6 +274,15 @@ pub fn plan(device: &DeviceSpec, args: &[String]) -> Result<PlatformPlan, Platfo
             .get(*bar)
             .copied()
             .ok_or(PlatformError::BarOutOfRange(*bar))?;
+        // Check every mapped page, including secondary BARs and aliases.
+        // Omitting the IRQ property cannot make a polled BAR safe.
+        let overlaps = |page| reg.base < page + 4096 && reg.base.saturating_add(reg.size) > page;
+        if overlaps(0xfe30_0000) {
+            return Err(PlatformError::SharedStorageInterrupt);
+        }
+        if overlaps(0xfe21_5000) {
+            return Err(PlatformError::SharedAux);
+        }
         regs.push(reg);
     }
     let irq = if parsed.irq {

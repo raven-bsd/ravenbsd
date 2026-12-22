@@ -74,6 +74,8 @@ mod program {
     fn main(args: raven_rt::Args) -> i32 {
         let now = now_ms();
         let require_nic = args.get(1) == Some("nic");
+        let wlan = args.iter().any(|arg| arg == "wlan");
+        let mut wlan_deferred = false;
         // Fail closed: a present but malformed ruleset stops netd instead of starting
         // unfiltered. An absent file keeps the historical no-filter behaviour.
         let pf = match load_pf_policy() {
@@ -152,8 +154,16 @@ mod program {
         let mut events = [EvqEvent::default(); 4];
         loop {
             let now = now_ms();
-            if !handler.netd.has_nic() && now >= handler.nic_retry_ms {
+            if (wlan || !handler.netd.has_nic()) && now >= handler.nic_retry_ms {
                 let _ = handler.try_nic(now, queue);
+                if wlan
+                    && let Err(error) =
+                        netd::nic::refresh_links(&mut handler.netd, now, handler.pf.clone(), queue)
+                    && !wlan_deferred
+                {
+                    raven_rt::console_eprintln!("netd: WLAN deferred: {error}");
+                    wlan_deferred = true;
+                }
                 handler.nic_retry_ms = now.saturating_add(1_000);
             }
             let ready = handler.netd.poll(now);
@@ -183,6 +193,7 @@ mod program {
             let Some(packet) = server.poll(None) else {
                 continue;
             };
+            handler.netd.begin_dispatch(now_ms());
             let _ = server.dispatch(packet, &mut handler);
             let now = now_ms();
             let ready = handler.netd.poll(now);

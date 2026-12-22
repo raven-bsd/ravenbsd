@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[[initfs.file_overrides]]
+src = "profiles/pi4-radio.d/netd.manifest"
+path = "/etc/services.d/netd.toml"
+
+[[initfs.file_overrides]]
+src = "profiles/pi4-radio.d/resolvd.manifest"
+path = "/etc/services.d/resolvd.toml"

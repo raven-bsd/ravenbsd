@@ -524,6 +524,16 @@ fn hex_digit(byte: u8) -> Option<u8> {
 
 /// Control scheme and paths served by the persistent driver.
 pub const NIC_SCHEME: &str = "nic";
+
+/// Give a designated second adapter the WLAN ring endpoint in virtual
+/// machines. Match the configured MAC so enumeration order cannot swap routes.
+pub fn frame_scheme(mac: MacAddress, wlan: Option<MacAddress>) -> &'static str {
+    if Some(mac) == wlan {
+        "wlan"
+    } else {
+        NIC_SCHEME
+    }
+}
 /// Machine-readable control summary.
 pub const NIC_INFO: &str = "info";
 /// MAC address line.

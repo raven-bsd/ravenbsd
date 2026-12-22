@@ -19,14 +19,20 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod bluetooth;
 pub mod command;
 pub mod dma;
 pub mod fdt;
 pub mod init;
+pub mod radio;
 pub mod registers;
 pub mod response;
+pub mod sdio;
 pub mod timing;
 pub mod transfer;
+
+#[cfg(test)]
+mod radio_ut;
 
 pub use command::{Command, CommandFailure, DataTransfer, EncodedCommand, SdCommand};
 pub use dma::{

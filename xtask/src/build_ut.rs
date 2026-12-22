@@ -64,6 +64,8 @@ fn kernel_rustflags_match_c2() {
             "relocation-model=static",
             "-C",
             "force-frame-pointers=yes",
+            "--cfg",
+            "curve25519_dalek_backend=\"serial\"",
             "--remap-path-prefix=/r=/ravenbsd",
         ]
     );

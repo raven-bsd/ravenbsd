@@ -80,6 +80,24 @@ impl<D: Device + 'static> StackSubflow<D> {
 impl<D: Device + 'static> Subflow for StackSubflow<D> {
     fn send(&mut self, _mapping: Mapping, payload: &[u8], _data_fin: bool) -> Result<(), Error> {
         let mut stack = self.stack.borrow_mut();
+        // MetaSocket retries a complete mapping after WouldBlock. Plain TCP
+        // permits short writes, so reserve space for all bytes before sending
+        // any of them. The exclusive stack borrow covers both operations.
+        let entry = stack
+            .sockets
+            .subflows
+            .entry(self.id)
+            .map_err(|_| Error::Closed)?;
+        let record = stack
+            .sockets
+            .record(entry.socket)
+            .map_err(|_| Error::Closed)?;
+        if entry.closed || record.closed || record.tx_shutdown {
+            return Err(Error::Closed);
+        }
+        if record.tx_cap.saturating_sub(record.tx.len()) < payload.len() {
+            return Err(Error::WouldBlock);
+        }
         match stack.send_on(self.id, payload) {
             Ok(count) if count == payload.len() => {
                 #[cfg(any(test, feature = "testutil"))]

@@ -12,11 +12,40 @@
 #include <net/if_media.h>
 #include <dev/mii/miivar.h>
 #include <dev/ic/bcmgenetvar.h>
+#include <genet_mdio.h>
 #include <fcntl.h>
 #include <unistd.h>
 
 static int attach_error;
 extern struct cfdata rump_cfdata[];
+
+/* One GENET per host. Capture the PHY's own samples without issuing extra
+ * latch-clearing reads or changing the donor's autonegotiation policy. */
+static mii_readreg_t driver_read;
+static mii_statchg_t driver_change;
+static uint16_t previous_status, current_status;
+static unsigned status_failures;
+
+static int
+read_phy(device_t dev, int phy, int reg, uint16_t *value)
+{
+	if (reg != MII_BMSR)
+		return driver_read(dev, phy, reg, value);
+	int error = rump_genet_read(dev, phy, reg, value, driver_read);
+	previous_status = current_status;
+	current_status = *value;
+	if (error)
+		status_failures++;
+	return error;
+}
+
+static void
+phy_change(struct ifnet *ifp)
+{
+	driver_change(ifp);
+	rump_host_printf("%s: BMSR %04x/%04x MDIO failures=%u\n",
+	    ifp->if_xname, previous_status, current_status, status_failures);
+}
 
 static int
 genet_match(device_t parent, cfdata_t cf, void *aux)
@@ -53,8 +82,13 @@ genet_platform_attach(device_t parent, device_t self, void *aux)
 	    &sc->sc_bsh);
 	if (attach_error == 0)
 		attach_error = genet_attach(sc);
-	if (attach_error == 0)
+	if (attach_error == 0) {
+		driver_read = sc->sc_mii.mii_readreg;
+		driver_change = sc->sc_mii.mii_statchg;
+		sc->sc_mii.mii_readreg = read_phy;
+		sc->sc_mii.mii_statchg = phy_change;
 		attach_error = rump_host_intr_establish(genet_intr, sc);
+	}
 }
 
 CFATTACH_DECL_NEW(genet, sizeof(struct genet_softc), genet_match,

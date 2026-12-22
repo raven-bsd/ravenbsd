@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "pi4-radio"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["sh tests/fixtures/pi4-radio/build.sh"]
+initfs = "build/fixtures/pi4-radio/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "max",
+    "-nic", "none",
+    "-netdev", "user,id=n0,net=10.0.2.0/24",
+    "-device", "virtio-net-pci,netdev=n0,mac=02:00:00:00:00:01,disable-legacy=on",
+    "-netdev", "user,id=n1,net=10.0.3.0/24",
+    "-device", "virtio-net-pci,netdev=n1,mac=02:00:00:00:00:02,disable-legacy=on",
+]
+expect_exit = "success"
+
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +simulated shared IRQ disk survived WLAN exit$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +simulated H4 reset patch LE scan passed$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +simulated SDIO CIS CMD52 CMD53 passed$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +eth0 10\.0\.2\.15 wlan0 10\.0\.3\.15$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +wired WLAN wired DNS and ICMP passed$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +ok$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = 'panic|EXCEPTION|pi4-radio +failed'

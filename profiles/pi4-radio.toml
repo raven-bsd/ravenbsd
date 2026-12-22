@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Opt-in bring-up profile. The shared UFS fragments and release settings
+# match pi4-rootfs. No radio MMIO or firmware is granted by this profile.
+name = "pi4-radio"
+extends = "base"
+
+[image]
+release = true
+
+[initfs]
+release = true
+dynamic = true
+
+[boot]
+cmdline = "console=ttyAMA0 loglevel=info pi4-bt=mini"
+log_level = "info"

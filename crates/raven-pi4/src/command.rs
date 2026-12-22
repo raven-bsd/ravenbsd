@@ -263,49 +263,63 @@ impl Command {
             }
         };
 
-        let response = self.command.response();
-        let mut command = u16::from(self.command.number()) << 8;
-        command |= response.register_bits();
-        if response.crc_check() {
-            command |= COMMAND_CRC_CHECK;
-        }
-        if response.index_check() {
-            command |= COMMAND_INDEX_CHECK;
-        }
-        if transfer.is_some() {
-            command |= COMMAND_DATA_PRESENT;
-        }
+        Ok(encode_registers(
+            self.command.number(),
+            self.argument,
+            self.command.response(),
+            transfer,
+        ))
+    }
+}
 
-        let (transfer_mode, block_size, block_count) = match transfer {
-            Some(transfer) => {
-                let mut mode = 0u16;
-                if transfer.dma {
-                    mode |= TRANSFER_DMA_ENABLE;
-                }
-                mode |= TRANSFER_BLOCK_COUNT_ENABLE;
-                if transfer.block_count > 1
-                    || u32::from(transfer.block_size) * u32::from(transfer.block_count) > 512
-                {
-                    mode |= TRANSFER_MULTI_BLOCK;
-                }
-                if transfer.auto_cmd12 {
-                    mode |= TRANSFER_AUTO_CMD12_ENABLE;
-                }
-                if transfer.direction == DataDirection::Read {
-                    mode |= TRANSFER_READ;
-                }
-                (mode, transfer.block_size, transfer.block_count)
+/// Shared SDHCI register encoder. Callers validate the command family and payload.
+pub(crate) fn encode_registers(
+    number: u8,
+    argument: u32,
+    response: ResponseKind,
+    transfer: Option<DataTransfer>,
+) -> EncodedCommand {
+    let mut command = u16::from(number) << 8;
+    command |= response.register_bits();
+    if response.crc_check() {
+        command |= COMMAND_CRC_CHECK;
+    }
+    if response.index_check() {
+        command |= COMMAND_INDEX_CHECK;
+    }
+    if transfer.is_some() {
+        command |= COMMAND_DATA_PRESENT;
+    }
+
+    let (transfer_mode, block_size, block_count) = match transfer {
+        Some(transfer) => {
+            let mut mode = 0u16;
+            if transfer.dma {
+                mode |= TRANSFER_DMA_ENABLE;
             }
-            None => (0, 0, 0),
-        };
+            mode |= TRANSFER_BLOCK_COUNT_ENABLE;
+            if transfer.block_count > 1
+                || u32::from(transfer.block_size) * u32::from(transfer.block_count) > 512
+            {
+                mode |= TRANSFER_MULTI_BLOCK;
+            }
+            if transfer.auto_cmd12 {
+                mode |= TRANSFER_AUTO_CMD12_ENABLE;
+            }
+            if transfer.direction == DataDirection::Read {
+                mode |= TRANSFER_READ;
+            }
+            (mode, transfer.block_size, transfer.block_count)
+        }
+        None => (0, 0, 0),
+    };
 
-        Ok(EncodedCommand {
-            argument: self.argument,
-            command,
-            transfer_mode,
-            block_size,
-            block_count,
-        })
+    EncodedCommand {
+        argument,
+        command,
+        transfer_mode,
+        block_size,
+        block_count,
     }
 }
 

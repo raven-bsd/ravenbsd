@@ -230,12 +230,12 @@ mod program {
     fn run_dtb(launch: bool) -> Result<(), String> {
         let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
         let drivers = load_drivers(&initfs)?;
-        let devices = match live_dtb_devices() {
-            Ok(Some(devices)) => devices,
-            Ok(None) => archive_dtb_devices(&initfs)?,
+        let (devices, live) = match live_dtb_devices() {
+            Ok(Some(devices)) => (devices, true),
+            Ok(None) => (archive_dtb_devices(&initfs)?, false),
             Err(error) => {
                 raven_rt::console_println!("devd: live dtb: {error}");
-                archive_dtb_devices(&initfs)?
+                (archive_dtb_devices(&initfs)?, false)
             }
         };
         raven_rt::console_println!("devd: dtb devices={}", devices.len());
@@ -266,10 +266,21 @@ mod program {
         if launch {
             let mut children = Vec::with_capacity(matched.len());
             for (device, driver) in &matched {
+                let optional = platform::optional_radio(device);
+                if optional && !live {
+                    raven_rt::console_println!("devd: skipping {} without live DTB", driver.name);
+                    continue;
+                }
                 match spawn_platform(&initfs, device, driver) {
-                    Ok(child) => children.push(child),
+                    Ok(child) => children.push((child, optional)),
+                    Err(error) if optional => {
+                        raven_rt::console_println!(
+                            "devd: optional {} deferred: {error}",
+                            driver.name
+                        );
+                    }
                     Err(error) => {
-                        for child in children.drain(..) {
+                        for (child, _) in children.drain(..) {
                             abort_platform(child);
                         }
                         return Err(error);
@@ -277,9 +288,13 @@ mod program {
                 }
             }
             let mut remaining = children.into_iter();
-            while let Some(child) = remaining.next() {
+            while let Some((child, optional)) = remaining.next() {
                 if let Err(error) = finish_platform(child) {
-                    for child in remaining {
+                    if optional {
+                        raven_rt::console_println!("devd: optional radio exit: {error}");
+                        continue;
+                    }
+                    for (child, _) in remaining {
                         abort_platform(child);
                     }
                     return Err(error);

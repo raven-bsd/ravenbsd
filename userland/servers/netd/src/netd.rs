@@ -37,6 +37,7 @@ pub const SOCKET_FILE: u32 = S_IFSOCK | 0o666;
 const LOOPBACK_NAME: &str = "lo";
 const LOOPBACK_MTU: u16 = 65_535;
 const NIC_NAME: &str = "eth0";
+const WLAN_NAME: &str = "wlan0";
 /// QEMU user-mode (slirp) DNS server; the fixed address is `10.0.2.15/24`, gateway `10.0.2.2`.
 const QEMU_USER_DNS: [u8; 4] = [10, 0, 2, 3];
 /// Legacy frame rings have no wakeup on packet arrival.
@@ -53,6 +54,8 @@ pub enum Interface {
     Loopback,
     /// The persistent `nic:` frame service.
     Nic,
+    /// Independent `wlan:` frame service.
+    Wlan,
 }
 
 /// One readiness transition with the interface that produced it.
@@ -375,6 +378,7 @@ impl<D: Device> SocketCore for NetCore<D> {
 /// One accepted connection waiting for its client-side file open.
 #[derive(Clone, Copy)]
 struct Accepted {
+    multipath: bool,
     socket: SocketId,
     local: Endpoint,
     remote: Option<Endpoint>,
@@ -402,6 +406,7 @@ struct IcmpState {
 }
 
 struct SocketFile {
+    paths: Option<raven_mptcp::PathManager>,
     transport: Transport,
     interface: Interface,
     socket: Option<SocketId>,
@@ -431,6 +436,7 @@ impl SocketFile {
     fn new(transport: Transport, interface: Interface, path_endpoint: Endpoint) -> Self {
         let icmp = transport == Transport::Icmp;
         Self {
+            paths: None,
             transport,
             interface,
             socket: None,
@@ -463,6 +469,7 @@ impl SocketFile {
 
     fn accepted(accepted: Accepted) -> Self {
         Self {
+            paths: accepted.multipath.then(raven_mptcp::PathManager::new),
             transport: accepted.transport,
             interface: accepted.interface,
             socket: Some(accepted.socket),
@@ -522,11 +529,21 @@ struct NicControl {
     up: bool,
 }
 
+struct Wlan {
+    core: Box<dyn SocketCore>,
+    config: NicConfig,
+    control: Option<NicControl>,
+    notifications: bool,
+    carrier: bool,
+}
+
 /// The host-testable `net:` server.
 pub struct Netd<D: Device> {
     core: NetCore<FilterDevice<D>>,
     filter_log: FilterLog,
     nic: Option<Box<dyn SocketCore>>,
+    wired_carrier: bool,
+    wlan: Option<Wlan>,
     nic_notifications: bool,
     nic_config: Option<NicConfig>,
     nic_control: Option<NicControl>,
@@ -561,6 +578,8 @@ impl<D: Device> Netd<D> {
             core,
             filter_log,
             nic: None,
+            wired_carrier: true,
+            wlan: None,
             nic_notifications: false,
             nic_config: None,
             nic_control: None,
@@ -593,7 +612,7 @@ impl<D: Device> Netd<D> {
     /// The original `listen` already returned success to the caller, so a late attach has no
     /// error channel; the same port and `SO_REUSEADDR` flag make the NIC registration identical
     /// to the one `listen` would have made had the core been present.
-    fn register_late_wildcard_listeners(&mut self) {
+    fn register_late_wildcard_listeners(&mut self, target: Interface) {
         let pending: Vec<(u64, u16, u16, bool)> = self
             .files
             .iter()
@@ -604,7 +623,7 @@ impl<D: Device> Netd<D> {
                         && !socket
                             .listeners
                             .iter()
-                            .any(|(interface, _)| *interface == Interface::Nic) =>
+                            .any(|(interface, _)| *interface == target) =>
                 {
                     Some((
                         *file,
@@ -620,15 +639,13 @@ impl<D: Device> Netd<D> {
             if port == 0 {
                 continue;
             }
-            let created = self.core_mut(Interface::Nic).tcp_listen_reuse(
-                port,
-                usize::from(backlog),
-                reuse_addr,
-            );
+            let created =
+                self.core_mut(target)
+                    .tcp_listen_reuse(port, usize::from(backlog), reuse_addr);
             if let Ok(id) = created
                 && let Some(File::Socket(socket)) = self.files.get_mut(&file)
             {
-                socket.listeners.push((Interface::Nic, id));
+                socket.listeners.push((target, id));
             }
         }
     }
@@ -641,11 +658,37 @@ impl<D: Device> Netd<D> {
         now_ms: i64,
         policy: Option<FilterPolicy>,
     ) {
-        let mut core = NetCore::new(
-            FilterDevice::new(device, policy, "eth0"),
-            config.mac,
-            now_ms,
-        );
+        self.nic = Some(Self::physical_core(
+            device, config, now_ms, policy, NIC_NAME,
+        ));
+        self.nic_notifications = false;
+        self.register_late_wildcard_listeners(Interface::Nic);
+        self.nic_config = Some(config);
+        self.nic_lease = None;
+        self.nic_dns.clear();
+        self.nic_control = Self::initial_control(config);
+        if config.is_qemu_user() {
+            self.set_nic_dns(vec![QEMU_USER_DNS]);
+        }
+    }
+
+    fn initial_control(config: NicConfig) -> Option<NicControl> {
+        config.is_configured().then_some(NicControl {
+            addr: config.addr,
+            prefix: config.prefix,
+            gateway: config.gateway,
+            up: true,
+        })
+    }
+
+    fn physical_core<N: Device + 'static>(
+        device: N,
+        config: NicConfig,
+        now_ms: i64,
+        policy: Option<FilterPolicy>,
+        name: &'static str,
+    ) -> Box<dyn SocketCore> {
+        let mut core = NetCore::new(FilterDevice::new(device, policy, name), config.mac, now_ms);
         if config.is_configured() {
             core.set_ipv4(
                 Ipv4Addr::from_octets(config.addr),
@@ -665,24 +708,103 @@ impl<D: Device> Netd<D> {
             #[cfg(not(target_os = "none"))]
             let _ = result;
         }
-        self.nic = Some(Box::new(core));
-        self.nic_notifications = false;
-        self.register_late_wildcard_listeners();
-        self.nic_config = Some(config);
-        self.nic_lease = None;
-        self.nic_dns.clear();
-        self.nic_control = config.is_configured().then_some(NicControl {
-            addr: config.addr,
-            prefix: config.prefix,
-            gateway: config.gateway,
-            up: true,
-        });
-        if config.is_qemu_user() {
-            // QEMU user-mode has an immediate fixed address but is not `Static`; resolvd still
-            // asks for `net:`'s DHCP lease. Publish the synthetic lease with slirp's DNS so the
-            // resolver starts instead of reporting ENOENT for a configured interface.
-            self.set_nic_dns(vec![QEMU_USER_DNS]);
+        Box::new(core)
+    }
+
+    /// Attach an authenticated frame service without replacing the wired stack.
+    pub fn attach_wlan<N: Device + 'static>(
+        &mut self,
+        device: N,
+        config: NicConfig,
+        now_ms: i64,
+        policy: Option<FilterPolicy>,
+    ) {
+        if self.wlan.is_some() {
+            return;
         }
+        self.wlan = Some(Wlan {
+            core: Self::physical_core(device, config, now_ms, policy, WLAN_NAME),
+            config,
+            control: Self::initial_control(config),
+            notifications: false,
+            carrier: true,
+        });
+        self.register_late_wildcard_listeners(Interface::Wlan);
+    }
+
+    /// Whether a WLAN ring has been attached, including while DHCP is pending.
+    pub fn has_wlan(&self) -> bool {
+        self.wlan.is_some()
+    }
+
+    /// Enable event-driven polling for this ring only.
+    pub fn set_wlan_notifications(&mut self, enabled: bool) {
+        if let Some(wlan) = &mut self.wlan {
+            wlan.notifications = enabled;
+        }
+    }
+
+    /// Carrier controls new route selection. Existing sockets keep their core.
+    pub fn set_carrier(&mut self, interface: Interface, up: bool) {
+        match interface {
+            Interface::Loopback => (),
+            Interface::Nic => self.wired_carrier = up,
+            Interface::Wlan => {
+                if let Some(wlan) = &mut self.wlan {
+                    wlan.carrier = up;
+                }
+            }
+        }
+    }
+
+    fn local_interface(&self, ip: [u8; 4]) -> Result<Interface, Errno> {
+        if ip == self.control.addr {
+            Ok(Interface::Loopback)
+        } else if self.nic_control.as_ref().is_some_and(|c| c.addr == ip) {
+            Ok(Interface::Nic)
+        } else if self
+            .wlan
+            .as_ref()
+            .and_then(|w| w.control.as_ref())
+            .is_some_and(|c| c.addr == ip)
+        {
+            Ok(Interface::Wlan)
+        } else {
+            Err(Errno::EADDRNOTAVAIL)
+        }
+    }
+
+    fn route_interface(&self, ip: [u8; 4]) -> Interface {
+        if ip[0] == 127 {
+            return Interface::Loopback;
+        }
+        let wired = self.nic_control.as_ref().filter(|_| self.wired_carrier);
+        let wlan = self
+            .wlan
+            .as_ref()
+            .filter(|w| w.carrier)
+            .and_then(|w| w.control.as_ref());
+        let mut best = None;
+        for (interface, control) in [(Interface::Nic, wired), (Interface::Wlan, wlan)] {
+            let Some(control) = control.filter(|c| c.up) else {
+                continue;
+            };
+            let common =
+                (u32::from_be_bytes(ip) ^ u32::from_be_bytes(control.addr)).leading_zeros();
+            let score = if ip == control.addr {
+                34
+            } else if common >= u32::from(control.prefix) {
+                1 + control.prefix
+            } else if control.gateway.is_some() {
+                1
+            } else {
+                0
+            };
+            if best.is_none_or(|(current, _)| score > current) {
+                best = Some((score, interface));
+            }
+        }
+        best.map_or(Interface::Loopback, |(_, interface)| interface)
     }
 
     /// Keep the configured DNS list for resolvd and publish a synthetic lease in static or
@@ -855,10 +977,13 @@ impl<D: Device> Netd<D> {
         if !self.core.tx_idle() {
             return false;
         }
-        match self.nic.as_mut() {
-            Some(nic) => nic.tx_idle(),
-            None => true,
-        }
+        self.nic.as_mut().is_none_or(|nic| nic.tx_idle())
+            && self.wlan.as_mut().is_none_or(|w| w.core.tx_idle())
+    }
+
+    /// Timestamp requests after the event queue wait, before scheme dispatch.
+    pub fn begin_dispatch(&mut self, now_ms: i64) {
+        self.now_ms = now_ms;
     }
 
     /// Drive both stacks and return readiness transitions.
@@ -882,6 +1007,19 @@ impl<D: Device> Netd<D> {
         if let Some(lease) = self.nic.as_ref().and_then(|nic| nic.dhcp_lease()) {
             let _ = self.apply_nic_lease(&lease);
         }
+        if let Some(wlan) = self.wlan.as_mut() {
+            events.extend(wlan.core.poll(now_ms).into_iter().map(|event| NetEvent {
+                interface: Interface::Wlan,
+                event,
+            }));
+            if !wlan.config.is_configured() {
+                let mut control = wlan.core.dhcp_lease().as_ref().and_then(lease_control);
+                if let (Some(new), Some(old)) = (&mut control, &wlan.control) {
+                    new.up = old.up;
+                }
+                wlan.control = control;
+            }
+        }
         events
     }
 
@@ -893,14 +1031,20 @@ impl<D: Device> Netd<D> {
     /// Time until the next stack poll, in milliseconds.
     pub fn next_poll_delay_ms(&mut self, now_ms: i64) -> Option<u64> {
         let mut delay = self.core.next_poll_delay_ms(now_ms);
-        if let Some(nic) = self.nic.as_mut() {
+        for (nic, notifications) in [
+            self.nic.as_mut().map(|core| (core, self.nic_notifications)),
+            self.wlan.as_mut().map(|w| (&mut w.core, w.notifications)),
+        ]
+        .into_iter()
+        .flatten()
+        {
             let nic_delay = nic.next_poll_delay_ms(now_ms);
             delay = match (delay, nic_delay) {
                 (Some(left), Some(right)) => Some(left.min(right)),
                 (Some(value), None) | (None, Some(value)) => Some(value),
                 (None, None) => None,
             };
-            let limit = if self.nic_notifications {
+            let limit = if notifications {
                 NIC_WATCHDOG_MS
             } else {
                 NIC_POLL_MS
@@ -913,6 +1057,7 @@ impl<D: Device> Netd<D> {
     fn core_mut(&mut self, interface: Interface) -> &mut dyn SocketCore {
         match interface {
             Interface::Loopback => &mut self.core,
+            Interface::Wlan => self.wlan.as_mut().expect("attached WLAN").core.as_mut(),
             Interface::Nic => self
                 .nic
                 .as_mut()
@@ -924,6 +1069,7 @@ impl<D: Device> Netd<D> {
     fn core_ref(&self, interface: Interface) -> &dyn SocketCore {
         match interface {
             Interface::Loopback => &self.core,
+            Interface::Wlan => self.wlan.as_ref().expect("attached WLAN").core.as_ref(),
             Interface::Nic => self
                 .nic
                 .as_ref()
@@ -996,6 +1142,11 @@ impl<D: Device> Netd<D> {
         }
         let file = if path == "net:" {
             File::Control
+        } else if path == "net:mptcp" {
+            let mut socket =
+                SocketFile::new(Transport::Tcp, Interface::Loopback, Endpoint::default());
+            socket.paths = Some(raven_mptcp::PathManager::new());
+            File::Socket(socket)
         } else if let Some(id) = path::parse_accepted(path) {
             let accepted = self.accepted.remove(&id).ok_or(Errno::ENOENT)?;
             File::Socket(SocketFile::accepted(accepted))
@@ -1004,11 +1155,7 @@ impl<D: Device> Netd<D> {
         } else {
             let parsed = path::parse(path).map_err(|_| Errno::EINVAL)?;
             let endpoint = parsed.endpoint.ok_or(Errno::EINVAL)?;
-            let interface = if self.nic_control.is_some() && endpoint.ip[0] != 127 {
-                Interface::Nic
-            } else {
-                Interface::Loopback
-            };
+            let interface = self.route_interface(endpoint.ip);
             File::Socket(SocketFile::new(parsed.transport, interface, endpoint))
         };
         let id = self.next_file;
@@ -1092,6 +1239,12 @@ impl<D: Device> Netd<D> {
         };
         if kind == 0 {
             return self.control_call(request, response);
+        }
+        if let [1, 0, 4, 0, op @ 12..=16, 0, payload @ ..] = request {
+            let Some(File::Socket(socket)) = self.files.get_mut(&file) else {
+                return Err(Errno::EBADF);
+            };
+            return crate::multipath::control(socket.paths.as_mut(), *op, payload, response);
         }
         let request = SocketRequest::decode(request).map_err(|_| Errno::EINVAL)?;
         match request {
@@ -1446,7 +1599,18 @@ impl<D: Device> Netd<D> {
         }
     }
 
-    fn bind(&mut self, file: u64, endpoint: Endpoint) -> Result<Response, Errno> {
+    fn listener_port(&self, port: u16) -> Result<u16, Errno> {
+        if port != 0 {
+            return Ok(port);
+        }
+        // Bare opens need a port at bind time. Include bindings which have
+        // not reached listen yet and therefore are absent from core tables.
+        (49152..=u16::MAX).find(|candidate| !self.files.values().any(|entry| {
+            matches!(entry, File::Socket(s) if s.transport==Transport::Tcp && s.bound && s.local.port==*candidate)
+        })).ok_or(Errno::EADDRINUSE)
+    }
+
+    fn bind(&mut self, file: u64, mut endpoint: Endpoint) -> Result<Response, Errno> {
         let (interface, transport, has_socket) = match self.files.get(&file).ok_or(Errno::EBADF)? {
             File::Control => return Err(Errno::EINVAL),
             File::Socket(socket) => (socket.interface, socket.transport, socket.socket.is_some()),
@@ -1454,12 +1618,19 @@ impl<D: Device> Netd<D> {
         if has_socket {
             return Err(Errno::EINVAL);
         }
+        let interface = if endpoint.ip == [0; 4] {
+            interface
+        } else {
+            self.local_interface(endpoint.ip)?
+        };
         match transport {
             Transport::Tcp => {
+                endpoint.port = self.listener_port(endpoint.port)?;
                 let socket = match self.files.get_mut(&file).ok_or(Errno::EBADF)? {
                     File::Socket(socket) => socket,
                     File::Control => return Err(Errno::EINVAL),
                 };
+                socket.interface = interface;
                 socket.local = endpoint;
                 socket.bound = true;
                 Ok(Response::Ok)
@@ -1471,6 +1642,7 @@ impl<D: Device> Netd<D> {
                     File::Control => return Err(Errno::EINVAL),
                 };
                 socket.socket = Some(id);
+                socket.interface = interface;
                 socket.local = endpoint;
                 socket.bound = true;
                 self.apply_options(file);
@@ -1503,15 +1675,12 @@ impl<D: Device> Netd<D> {
         // `Stack` per interface, so register the same port on every available core and aggregate
         // accept/readiness over them. This is the per-interface divergence recorded in the
         // report: NetBSD `solisten`/`soreceive` demultiplex one socket by local port.
-        let mut interfaces = Vec::with_capacity(2);
-        if wildcard {
-            interfaces.push(Interface::Loopback);
-            if self.nic.is_some() {
-                interfaces.push(Interface::Nic);
-            }
+        let interfaces = if wildcard {
+            self.interfaces()
         } else {
-            interfaces.push(interface);
-        }
+            vec![interface]
+        };
+        let port = self.listener_port(port)?;
         let mut created: Vec<(Interface, SocketId)> = Vec::with_capacity(interfaces.len());
         for core_interface in interfaces {
             match self
@@ -1550,7 +1719,7 @@ impl<D: Device> Netd<D> {
     }
 
     fn accept(&mut self, file: u64) -> Result<Response, Errno> {
-        let (listeners, local, ip_tos, keepalive) =
+        let (listeners, local, ip_tos, keepalive, multipath) =
             match self.files.get(&file).ok_or(Errno::EBADF)? {
                 File::Control => return Err(Errno::EINVAL),
                 File::Socket(socket) => {
@@ -1562,6 +1731,7 @@ impl<D: Device> Netd<D> {
                         socket.local,
                         socket.ip_tos,
                         socket.keepalive,
+                        socket.paths.is_some(),
                     )
                 }
             };
@@ -1622,6 +1792,7 @@ impl<D: Device> Netd<D> {
         self.accepted.insert(
             accept_id,
             Accepted {
+                multipath,
                 socket,
                 local: accepted_local,
                 remote,
@@ -1650,6 +1821,27 @@ impl<D: Device> Netd<D> {
         if has_socket {
             return Err(Errno::EISCONN);
         }
+        let interface = if bound && local.ip != [0; 4] {
+            if self.local_interface(local.ip)? != interface {
+                return Err(Errno::EADDRNOTAVAIL);
+            }
+            let available = match interface {
+                Interface::Loopback => self.control.up,
+                Interface::Nic => {
+                    self.wired_carrier && self.nic_control.as_ref().is_some_and(|c| c.up)
+                }
+                Interface::Wlan => self
+                    .wlan
+                    .as_ref()
+                    .is_some_and(|w| w.carrier && w.control.as_ref().is_some_and(|c| c.up)),
+            };
+            if !available {
+                return Err(Errno::ENETDOWN);
+            }
+            interface
+        } else {
+            self.route_interface(endpoint.ip)
+        };
         match transport {
             Transport::Tcp => {
                 let local_port = bound.then_some(local.port);
@@ -1680,6 +1872,7 @@ impl<D: Device> Netd<D> {
                     File::Control => return Err(Errno::EINVAL),
                 };
                 socket.socket = Some(id);
+                socket.interface = interface;
                 socket.remote = Some(endpoint);
                 self.apply_options(file);
                 Ok(Response::Ok)
@@ -1903,11 +2096,12 @@ impl<D: Device> Netd<D> {
         match request {
             IfaceRequest::List => {
                 let nic = self.nic_iface();
-                let count = 1 + u16::from(nic.is_some());
+                let wlan = self.wlan_iface();
+                let count = 1 + u16::from(nic.is_some()) + u16::from(wlan.is_some());
                 let mut offset = 0usize;
                 append_iface(response, &mut offset, IfaceResponse::Count { count })?;
                 append_iface(response, &mut offset, IfaceResponse::Iface(self.iface()))?;
-                if let Some(nic) = nic {
+                for nic in [nic, wlan].into_iter().flatten() {
                     append_iface(response, &mut offset, IfaceResponse::Iface(nic))?;
                 }
                 Ok(offset)
@@ -1917,6 +2111,8 @@ impl<D: Device> Netd<D> {
                     Some(self.iface())
                 } else if name.as_str() == NIC_NAME {
                     self.nic_iface()
+                } else if name.as_str() == WLAN_NAME {
+                    self.wlan_iface()
                 } else {
                     None
                 };
@@ -1943,14 +2139,14 @@ impl<D: Device> Netd<D> {
                     self.core
                         .set_ipv4(Ipv4Addr::from_octets(addr), prefix, None);
                     self.iface_ok(response)
-                } else if name.as_str() == NIC_NAME {
-                    let Some(nic) = self.nic_control.as_mut() else {
+                } else if let Some(interface) = self.interface_for_name(name.as_str()) {
+                    let Some(nic) = self.control_mut(interface) else {
                         return self.iface_error(response, Errno::ENODEV);
                     };
                     nic.addr = addr;
                     nic.prefix = prefix;
                     let gateway = nic.gateway;
-                    self.core_mut(Interface::Nic).set_ipv4(
+                    self.core_mut(interface).set_ipv4(
                         Ipv4Addr::from_octets(addr),
                         prefix,
                         gateway.map(Ipv4Addr::from_octets),
@@ -1964,8 +2160,8 @@ impl<D: Device> Netd<D> {
                 if name.as_str() == LOOPBACK_NAME {
                     self.control.up = up;
                     self.iface_ok(response)
-                } else if name.as_str() == NIC_NAME {
-                    let Some(nic) = self.nic_control.as_mut() else {
+                } else if let Some(interface) = self.interface_for_name(name.as_str()) {
+                    let Some(nic) = self.control_mut(interface) else {
                         return self.iface_error(response, Errno::ENODEV);
                     };
                     nic.up = up;
@@ -2026,7 +2222,13 @@ impl<D: Device> Netd<D> {
                 self.iface_ok(response)
             }
             IfaceRequest::DhcpLease { name } => {
-                let Some(interface) = self.interface_for_name(name.as_str()) else {
+                let interface = if name.as_str() == "auto" {
+                    // Same default route as new outbound connections. An expired
+                    // or unavailable link must not continue supplying its DNS.
+                    self.route_interface([0; 4])
+                } else if let Some(interface) = self.interface_for_name(name.as_str()) {
+                    interface
+                } else {
                     return self.iface_error(response, Errno::ENODEV);
                 };
                 // The NIC lease may be a live DHCP lease or the synthetic static lease that
@@ -2114,7 +2316,18 @@ impl<D: Device> Netd<D> {
         if self.nic.is_some() {
             interfaces.push(Interface::Nic);
         }
+        if self.has_wlan() {
+            interfaces.push(Interface::Wlan);
+        }
         interfaces
+    }
+
+    fn control_mut(&mut self, interface: Interface) -> Option<&mut NicControl> {
+        match interface {
+            Interface::Loopback => None,
+            Interface::Nic => self.nic_control.as_mut(),
+            Interface::Wlan => self.wlan.as_mut()?.control.as_mut(),
+        }
     }
 
     fn interface_for_name(&self, name: &str) -> Option<Interface> {
@@ -2122,6 +2335,8 @@ impl<D: Device> Netd<D> {
             Some(Interface::Loopback)
         } else if name == NIC_NAME && self.nic.is_some() {
             Some(Interface::Nic)
+        } else if name == WLAN_NAME && self.has_wlan() {
+            Some(Interface::Wlan)
         } else {
             None
         }
@@ -2130,6 +2345,11 @@ impl<D: Device> Netd<D> {
     fn interface_mtu(&self, interface: Interface) -> Result<usize, Errno> {
         match interface {
             Interface::Loopback => Ok(usize::from(LOOPBACK_MTU)),
+            Interface::Wlan => self
+                .wlan
+                .as_ref()
+                .map(|w| usize::from(w.config.mtu))
+                .ok_or(Errno::ENODEV),
             Interface::Nic => self
                 .nic_config
                 .map(|config| usize::from(config.mtu))
@@ -2179,6 +2399,19 @@ impl<D: Device> Netd<D> {
         }
     }
 
+    fn wlan_iface(&self) -> Option<IfaceInfo> {
+        let wlan = self.wlan.as_ref()?;
+        let control = wlan.control.as_ref()?;
+        Some(IfaceInfo {
+            name: IfName::new(WLAN_NAME)?,
+            addr: control.addr,
+            prefix: control.prefix,
+            flags: if wlan.carrier { IF_LINK_UP } else { 0 } | if control.up { IF_UP } else { 0 },
+            mtu: wlan.config.mtu,
+            mac: wlan.config.mac,
+        })
+    }
+
     fn nic_iface(&self) -> Option<IfaceInfo> {
         let config = self.nic_config?;
         let control = self.nic_control.as_ref()?;
@@ -2187,7 +2420,8 @@ impl<D: Device> Netd<D> {
             .as_ref()
             .map(|lease| (lease.address.octets(), lease.prefix_len))
             .unwrap_or((control.addr, control.prefix));
-        let flags = IF_LINK_UP | if control.up { IF_UP } else { 0 };
+        let flags =
+            if self.wired_carrier { IF_LINK_UP } else { 0 } | if control.up { IF_UP } else { 0 };
         Some(IfaceInfo {
             name: IfName::new(NIC_NAME)?,
             addr,
@@ -2294,6 +2528,7 @@ fn interface_name(interface: Interface) -> &'static str {
     match interface {
         Interface::Loopback => LOOPBACK_NAME,
         Interface::Nic => NIC_NAME,
+        Interface::Wlan => WLAN_NAME,
     }
 }
 

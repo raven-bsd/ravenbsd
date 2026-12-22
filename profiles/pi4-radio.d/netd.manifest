@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Start loopback first. Both frame services can register independently.
+name = "netd"
+exec = "/sbin/netd"
+args = ["netd", "wlan", "dhcp-first"]
+needs = ["logd", "scheme:initfs"]
+namespace_exact = ["sys", "nic", "wlan"]
+provides = ["scheme:net"]
+readiness = "scheme"
+ready_timeout_ms = 60_000
+restart = "on-failure"

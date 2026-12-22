@@ -234,6 +234,11 @@ def rel(path):
 inputs = []
 genet_inputs = os.path.join(out, "genet-inputs.json")
 if os.path.exists(genet_inputs):
+    for name in ("addons/drivers/rump/src/genet_glue.c",
+                 "addons/drivers/rump/include/genet_mdio.h"):
+        inputs.append({"kind": "host", "source": "host", "path": name,
+                       "sha256": sha256(os.path.join(root, name)),
+                       "revision": host_revision})
     with open(genet_inputs, encoding="utf-8") as handle:
         for item in json.load(handle):
             inputs.append(dict(item, kind="donor", source="donor", revision=revision))

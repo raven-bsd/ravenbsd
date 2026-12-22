@@ -90,6 +90,47 @@ impl Rig {
 }
 
 #[test]
+fn independent_stacks_with_colliding_local_ids_fail_over_and_recover() {
+    let mut wired = Rig::new();
+    let mut wlan = Rig::new();
+    let mut socket = wired.open(true);
+    let primary = socket.subflows()[0].subflow_id;
+    let wired_peer = wired.accept();
+    let secondary = socket
+        .add_path_on(
+            Rc::clone(&wlan.a),
+            (IpAddr::V4(address(B)), 80),
+            Some(address(A)),
+            true,
+        )
+        .unwrap();
+    let wlan_peer = wlan.accept();
+    assert_ne!(primary, secondary);
+    socket.set_path_available(primary, false).unwrap();
+    assert_eq!(socket.send(b"wifi"), Ok(4));
+    wlan.pump_to(500);
+    assert_eq!(wlan.drain(wlan_peer), b"wifi");
+    wlan.b.borrow_mut().send(wlan_peer, b"reply").unwrap();
+    wlan.pump_to(800);
+    let mut buf = [0; 5];
+    assert!(socket.readiness().readable);
+    assert_eq!(socket.recv(&mut buf), Ok(5));
+    assert_eq!(&buf, b"reply");
+    socket.set_path_available(primary, true).unwrap();
+    assert_eq!(socket.send(b"wired"), Ok(5));
+    wired.pump_to(500);
+    assert_eq!(wired.drain(wired_peer), b"wired");
+    socket.set_backup(secondary, false).unwrap();
+    socket.set_aggregation(true);
+    assert_eq!(socket.send(&[7; 2920]), Ok(2920));
+    wired.pump_to(1200);
+    wlan.pump_to(1200);
+    assert_eq!(wired.drain(wired_peer), [7; 1460]);
+    assert_eq!(wlan.drain(wlan_peer), [7; 1460]);
+    socket.close().unwrap();
+}
+
+#[test]
 fn ipproto_mptcp_opens_two_paths_and_moves_data() {
     let mut rig = Rig::new();
     let mut socket = rig.open(true);

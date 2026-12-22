@@ -16,6 +16,7 @@ extern crate alloc;
 pub mod account;
 mod filter;
 mod loopback;
+mod multipath;
 mod netd;
 pub mod network;
 #[cfg(target_os = "none")]

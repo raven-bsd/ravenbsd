@@ -106,8 +106,14 @@ pub(crate) fn build(
     }
     // The SD layout (`image::build_pi4_sd`) rebuilds this FAT and appends `cmdline.txt` itself;
     // the boot-only image writes it here.
-    let cmdline = (!crate::rootfs::profile_exists(root, profile_name)).then_some(cmdline);
-    let esp = build_esp(&kernel8, &firmware, cmdline)?;
+    let write_cmdline = !crate::rootfs::profile_exists(root, profile_name);
+    let mut esp = build_boot_fat(&kernel8, &firmware, Some(cmdline), write_cmdline)?;
+    if cmdline
+        .split_ascii_whitespace()
+        .any(|word| word == "pi4-bt=mini")
+    {
+        verify_radio_fat(&mut esp)?;
+    }
     let gpt = GptLayout::new(
         IMAGE_BYTES / SECTOR_SIZE,
         vec![
@@ -349,12 +355,71 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64> {
 ///
 /// `cmdline` is written as `cmdline.txt`, the file the Pi firmware publishes as the kernel
 /// `/chosen/bootargs`; `None` leaves the file to the SD layout, which rebuilds the FAT.
+#[cfg(test)]
 fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<Vec<u8>> {
+    build_boot_fat(kernel8, firmware, cmdline, true)
+}
+
+// Pin the wiring reviewed for rpi-firmware ab5c7f86283c. Check the packed
+// bytes so changing the firmware directory can't switch the console pins.
+fn check_radio_wiring(name: &str, data: &[u8]) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let expected = match name {
+        DTB_NAME => "9b572c00662cd3acab6a2b1ae5187bfb30faa78c3d3f0ded17e6910a5541d8fb",
+        "overlays/miniuart-bt.dtbo" => {
+            "c38c12945f14ac0c71b609a48c94566b3c323a9cfd39d8cb286799e87e14197e"
+        }
+        "overlays/overlay_map.dtb" => {
+            "2d4617de880e377a6a63ee1a642ec69b22700ed1b74d0e89bc5e7653b333121a"
+        }
+        _ => anyhow::bail!("unexpected Pi radio input {name}"),
+    };
+    ensure!(
+        format!("{:x}", Sha256::digest(data)) == expected,
+        "unverified Pi radio wiring: {name}"
+    );
+    Ok(())
+}
+
+fn verify_radio_fat(bytes: &mut [u8]) -> Result<()> {
+    use std::io::{Cursor, Read};
+    let fat = fatfs::FileSystem::new(Cursor::new(bytes), fatfs::FsOptions::new())?;
+    let root = fat.root_dir();
+    for name in [DTB_NAME, "overlays/miniuart-bt.dtbo", OVERLAY_FILES[1]] {
+        let mut data = Vec::new();
+        root.open_file(name)?.read_to_end(&mut data)?;
+        check_radio_wiring(name, &data)?;
+    }
+    Ok(())
+}
+
+fn build_boot_fat(
+    kernel8: &[u8],
+    firmware: &Path,
+    cmdline: Option<&str>,
+    write_cmdline: bool,
+) -> Result<Vec<u8>> {
     let size = usize::try_from(ESP_SECTORS * SECTOR_SIZE)?;
     let mut fat = FatImageBuilder::new(size)?.with_epoch(source_date_epoch());
-    fat.add_file("config.txt", CONFIG_TXT.as_bytes())?;
+    let mut overlays = OVERLAY_FILES;
+    let mut config = CONFIG_TXT.to_owned();
+    let mut bt = cmdline
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .filter_map(|word| word.strip_prefix("pi4-bt="));
+    if let Some(mode) = bt.next() {
+        ensure!(
+            bt.next().is_none() && matches!(mode, "mini" | "off"),
+            "expected one pi4-bt=mini or pi4-bt=off"
+        );
+        if mode == "mini" {
+            config = config.replace("dtoverlay=disable-bt", "dtoverlay=miniuart-bt");
+            overlays[0] = "overlays/miniuart-bt.dtbo";
+        }
+    }
+    fat.add_file("config.txt", config.as_bytes())?;
     fat.add_file("kernel8.img", kernel8)?;
-    if let Some(cmdline) = cmdline {
+    if write_cmdline && let Some(cmdline) = cmdline {
         fat.add_file("cmdline.txt", format!("{cmdline}\n").as_bytes())?;
     }
     for name in FIRMWARE_FILES {
@@ -368,7 +433,7 @@ fn build_esp(kernel8: &[u8], firmware: &Path, cmdline: Option<&str>) -> Result<V
         fat.add_file(name, &bytes)?;
     }
     fat.add_dir("overlays")?;
-    for name in OVERLAY_FILES {
+    for name in overlays {
         let overlay = firmware.join(name);
         let bytes = fs::read(&overlay).with_context(|| {
             format!(

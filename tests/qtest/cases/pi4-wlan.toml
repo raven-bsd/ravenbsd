@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "pi4-wlan"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["sh tests/fixtures/pi4-radio/build.sh wlan"]
+initfs = "build/fixtures/pi4-wlan/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "max",
+    "-nic", "none",
+    "-netdev", "user,id=n1,net=10.0.3.0/24",
+    "-device", "virtio-net-pci,netdev=n1,mac=02:00:00:00:00:02,disable-legacy=on",
+]
+expect_exit = "success"
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +WLAN only DHCP and ICMP passed$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +ok$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = 'panic|EXCEPTION|pi4-radio +failed|interface eth0 '

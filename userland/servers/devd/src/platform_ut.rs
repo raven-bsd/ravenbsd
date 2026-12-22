@@ -41,6 +41,50 @@ fn args(items: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn optional_radio_failure_keeps_disk_and_genet_alive() {
+    let mut device = device();
+    for (base, optional) in [
+        (0xfe34_0000, false),
+        (0xfd58_0000, false),
+        (0xfe30_0000, true),
+        (0xfe21_5040, true),
+        (0xfe20_1000, false),
+    ] {
+        device.regs[0].base = base;
+        assert_eq!(optional_radio(&device), optional);
+    }
+}
+
+#[test]
+fn radio_windows_require_mediation_even_when_irq_metadata_is_missing() {
+    let mut device = device();
+    device.interrupts.clear();
+    for base in [0xfe30_0000, 0xfe21_5040, 0xfe21_5000, 0xfe2f_fffc] {
+        device.regs[1] = RegWindow { base, size: 0x40 };
+        assert!(plan(&device, &args(&["bar=1"])).is_err(), "{base:#x}");
+        assert!(plan(&device, &args(&["bar=0"])).is_ok());
+    }
+}
+
+#[test]
+fn pi4_sdio_preserves_emmc2_irq() {
+    let mut host = device();
+    host.path = "/soc/mmcnr@7e300000".into();
+    host.compatibles = vec!["brcm,bcm2835-mmc".into(), "brcm,bcm2835-sdhci".into()];
+    host.regs[0].base = 0xfe30_0000;
+    host.interrupts[0].number = 126;
+    let resources = args(&["resources=dma+irq"]);
+    assert!(
+        plan(&host, &resources).is_err(),
+        "SDIO cannot take exclusive ownership of the boot disk interrupt"
+    );
+    host.path = "/emmc2bus/mmc@7e340000".into();
+    host.compatibles = vec!["brcm,bcm2711-emmc2".into()];
+    host.regs[0].base = 0xfe34_0000;
+    assert_eq!(plan(&host, &resources).unwrap().irq.unwrap().intid(), 158);
+}
+
+#[test]
 fn defaults_to_the_first_window_without_resources() {
     let plan = plan(&device(), &[]).expect("plan");
     assert_eq!(plan.bars, [0]);

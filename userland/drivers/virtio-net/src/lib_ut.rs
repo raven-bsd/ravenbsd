@@ -10,6 +10,15 @@ use alloc::string::ToString;
 use super::*;
 
 #[test]
+fn second_frame_service_follows_mac_in_either_probe_order() {
+    let wired = MacAddress([2, 0, 0, 0, 0, 1]);
+    let wireless = MacAddress([2, 0, 0, 0, 0, 2]);
+    assert_eq!(frame_scheme(wireless, None), "nic");
+    assert_eq!(frame_scheme(wireless, Some(wireless)), "wlan");
+    assert_eq!(frame_scheme(wired, Some(wireless)), "nic");
+}
+
+#[test]
 fn a_queue_layout_is_aligned_and_bounded() {
     let layout = RingLayout::new(0x120, 8);
     assert_eq!(layout.desc % 16, 0);

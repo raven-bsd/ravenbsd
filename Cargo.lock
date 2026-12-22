@@ -916,6 +916,7 @@ name = "netd"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+ "raven-mptcp",
  "raven-netcore",
  "raven-pf",
  "raven-proto-fs",

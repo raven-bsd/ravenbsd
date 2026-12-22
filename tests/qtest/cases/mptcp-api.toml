@@ -3,15 +3,16 @@
 
 # MPTCP2c1: the guest userland IPPROTO_MPTCP API contract. The probe creates a loopback
 # MPTCP listener/client pair, adds a backup path, marks it backup, queries state, sends and
-# receives, closes and checks the exact errno for a wrong socket type. Until MPTCP2c2 lands
-# the `net:mptcp` open is rejected by netd; the case stays red and the serial names the errno.
+# receives, closes and checks the exact errno for a wrong socket type.
+# This exercises the fallback stream and control ABI.
 
 name = "mptcp-api"
 arch = "x86_64"
-profile = "network-config-test"
-timeout_secs = 240
+profile = "base"
+timeout_secs = 60
 initfs = "build/mptcp-api/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 pre = ["sh tests/mptcp/api/build.sh"]
 
@@ -46,7 +47,8 @@ regex = '^mptcp-api: roundtrip=5$'
 regex = '^mptcp-api: close=ok$'
 
 [[expect]]
-regex = '^mptcp-api: wrong-type errno=(93|95)$'
+# RavenBSD EPROTONOSUPPORT, also checked by the C probe against errno.h.
+regex = '^mptcp-api: wrong-type errno=43$'
 
 [[expect]]
 regex = '^mptcp-api: ok$'

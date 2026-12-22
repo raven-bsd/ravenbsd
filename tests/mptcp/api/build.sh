@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 #
-# Build the MPTCP2c1 guest API probe and pack a test-only initfs. The base is the static
-# `libc-test` profile; the probe replaces `/bin/libc-test`, which the profile already runs as
-# its one-shot exit service.
+# Build the libc probe and a loopback-only initfs. An overlay on the shell
+# image leaves its precomputed service plan pointing at getty.
 
 set -eu
 
@@ -80,14 +79,23 @@ else
         "$sysroot/usr/lib/crtn.o" -o "$out/mptcp-api"
 fi
 
-cargo xtask initfs --arch "$arch" --profile network-config-test > /dev/null
-cp "build/$arch/initfs.img" "$out/base.img"
-
-cargo build -q -p raven-b70-overlay
-overlay=$root/target/debug/raven-b70-overlay
-"$overlay" "$out/base.img" "$out/initfs.img" \
+cargo xtask build user --arch "$arch" --release \
+    -p raven-init -p raven-initfsd -p raven-logd -p raven-consd -p netd
+user=build/$arch/user
+sed 's/^needs = .*/needs = ["logd", "scheme:initfs"]/' etc/services.d/netd.toml > "$out/netd.toml"
+cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+    "$out/initfs.img" \
+    "/init=$user/raven-init:0755" \
+    "/sbin/logd=$user/raven-logd:0755" \
+    "/sbin/consd=$user/raven-consd:0755" \
+    "/sbin/initfsd=$user/raven-initfsd:0755" \
+    "/sbin/netd=$user/netd:0755" \
+    "/etc/services.d/logd.toml=etc/services.d/logd.toml:0644" \
+    "/etc/services.d/consd.toml=etc/services.d/consd.toml:0644" \
+    "/etc/services.d/initfsd.toml=etc/services.d/initfsd.toml:0644" \
+    "/etc/services.d/netd.toml=$out/netd.toml:0644" \
     "/bin/mptcp-api=$out/mptcp-api:0755" \
-    "/etc/services.d/mptcp-api.toml=$root/tests/mptcp/api/service.toml" \
-    "/etc/svcd.conf=$root/tests/mptcp/api/svcd.conf"
+    "/etc/services.d/mptcp-api.toml=$root/tests/mptcp/api/service.toml:0644" \
+    "/etc/svcd.conf=$root/tests/mptcp/api/svcd.conf:0644"
 
 echo "mptcp-api fixture: staged $out/initfs.img"

@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+set -eu
+root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
+cd "$root"
+mode=${1:-dual}
+case "$mode" in
+    dual) out=build/fixtures/pi4-radio ;;
+    wlan) out=build/fixtures/pi4-wlan ;;
+    *) exit 2 ;;
+esac
+src=tests/fixtures/pi4-radio
+mkdir -p "$out"
+cargo xtask build user --arch x86_64 --release \
+    -p raven-init -p raven-initfsd -p raven-devd -p raven-pcid -p virtio-net -p netd
+RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld" \
+    cargo build --manifest-path "$src/Cargo.toml" --release \
+    --target x86_64-unknown-none --target-dir "$out/probe"
+sed 's/^provides = .*/provides = ["scheme:wlan"]/' \
+    etc/services.d/devd.toml > "$out/devd.toml"
+sed '/^needs = /d' etc/services.d/initfsd.toml > "$out/initfsd.toml"
+sed 's/"test"/"serve", "wlan-mac=02:00:00:00:00:02"/' \
+    tests/fixtures/msix-multi-nic/etc/drivers.toml > "$out/drivers.toml"
+sed 's/^needs = .*/needs = ["scheme:initfs"]/' \
+    profiles/pi4-radio.d/netd.manifest > "$out/netd.toml"
+cat > "$out/probe.toml" <<EOF
+name = "radio-probe"
+exec = "/sbin/radio-probe"
+args = ["radio-probe", "$mode"]
+needs = ["scheme:net"]
+readiness = "none"
+restart = "never"
+EOF
+echo "exit_when_exits = radio-probe" > "$out/svcd.conf"
+user=build/x86_64/user
+cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+    "$out/initfs.img" \
+    "/init=$user/raven-init:0755" \
+    "/sbin/initfsd=$user/raven-initfsd:0755" \
+    "/etc/services.d/initfsd.toml=$out/initfsd.toml:0644" \
+    "/etc/pf.conf=profiles/0.1.0-ufs.d/pf.conf:0644" \
+    "/sbin/pcid=$user/raven-pcid:0755" \
+    "/sbin/devd=$user/raven-devd:0755" \
+    "/sbin/virtio-net=$user/virtio-net:0755" \
+    "/sbin/netd=$user/netd:0755" \
+    "/sbin/radio-probe=$out/probe/x86_64-unknown-none/release/pi4-radio-probe:0755" \
+    "/etc/services.d/pcid.toml=etc/services.d/pcid.toml:0644" \
+    "/etc/services.d/devd.toml=$out/devd.toml:0644" \
+    "/etc/services.d/netd.toml=$out/netd.toml:0644" \
+    "/etc/services.d/radio-probe.toml=$out/probe.toml:0644" \
+    "/etc/drivers.toml=$out/drivers.toml:0644" \
+    "/etc/svcd.conf=$out/svcd.conf:0644"
