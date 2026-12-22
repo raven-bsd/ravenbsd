@@ -139,7 +139,7 @@ if [ "$driver" = genet ]; then
 fi
 if [ "$driver" = bwfm ]; then
     python3 addons/drivers/rump/stage-driver.py "$donor" "$out" bwfm
-    : > "$inc/opt_fdt.h"
+    printf '#define FDT 1\n' > "$inc/opt_fdt.h"
     : > "$inc/opt_sdmmc.h"
     : > "$inc/opt_inet.h"
     : > "$inc/opt_compat_netbsd.h"
@@ -206,7 +206,7 @@ if [ "$driver" = genet ]; then
     done
 fi
 if [ "$driver" = bwfm ]; then
-    bwfmcflags="-Iaddons/drivers/rump/bwfm-include $kerncflags -D__NetBSD__=1 -DAES_BEAR64 -Wno-pointer-sign"
+    bwfmcflags="-Iaddons/drivers/rump/bwfm-include $kerncflags -D_KERNEL_OPT=1 -D__NetBSD__=1 -DAES_BEAR64 -Wno-pointer-sign"
     clang $bwfmcflags -c addons/drivers/rump/src/sdmmc_glue.c -o "$obj/sdmmc_glue.o"
     clang $bwfmcflags -c addons/drivers/rump/src/bwfm_services.c -o "$obj/bwfm_services.o"
     clang $bwfmcflags -c addons/drivers/rump/src/bwfm_glue.c -o "$obj/bwfm_glue.o"

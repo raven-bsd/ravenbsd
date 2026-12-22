@@ -5,6 +5,7 @@
 #define _RUMP_BWFM_DEV_FDT_FDTVAR_H_
 
 #include <rump_kpi.h>
+#include <prop/proplib.h>
 
 struct device_compatible_entry {
 	const char *compat;
@@ -13,5 +14,6 @@ struct device_compatible_entry {
 
 const char *fdtbus_get_string_index(int phandle, const char *prop, int index);
 int of_compatible_match(int phandle, const struct device_compatible_entry *compat);
+void fdtbus_intr_disestablish(int phandle, void *ih);
 
 #endif /* _RUMP_BWFM_DEV_FDT_FDTVAR_H_ */

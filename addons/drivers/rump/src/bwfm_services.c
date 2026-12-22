@@ -12,6 +12,7 @@
 #include <sys/mbuf.h>
 #include <sys/sysctl.h>
 #include <sys/device.h>
+#include <prop/proplib.h>
 #include <net/if.h>
 #include <net/if_ether.h>
 #include <net/bpf.h>
@@ -614,6 +615,17 @@ pmf_get_platform(const char *key)
 	if (key != NULL && strcmp(key, "system-product") == 0)
 		return raven_bwfm_board_compatible();
 	return NULL;
+}
+
+bool
+prop_dictionary_get_string(prop_dictionary_t dict, const char *key,
+    const char **out)
+{
+	(void)dict;
+	(void)key;
+	if (out != NULL)
+		*out = NULL;
+	return false;
 }
 
 int

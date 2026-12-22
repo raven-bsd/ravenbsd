@@ -28,6 +28,7 @@
 #include <dev/ofw/openfirm.h>
 #include <dev/ic/bwfmreg.h>
 #include <dev/ic/bwfmvar.h>
+#include <prop/proplib.h>
 
 #undef malloc
 #undef free
@@ -151,12 +152,23 @@ main(void)
 	pool_cache_destroy(pc);
 	assert(dtor_calls == 4);
 
-	/* 2. Live board compatible (no default). */
+	/* 2. Live board compatible (no default) and __BITS(lo, hi) ordering. */
 	assert(OF_finddevice("/") == -1);
 	assert(raven_bwfm_set_board("") == EINVAL);
 	assert(raven_bwfm_set_board("raspberrypi,4-model-b") == 0);
 	assert(OF_finddevice("/") == 1);
 	assert(strcmp(fdtbus_get_string_index(1, "compatible", 0), "raspberrypi,4-model-b") == 0);
+	const char *prop_str = "stale";
+	assert(!prop_dictionary_get_string(NULL, "device-path", &prop_str) && prop_str == NULL);
+	assert(__BITS(0, 8) == 0x1ffUL);
+	assert(__BITS(8, 0) == 0x1ffUL);
+	assert(__BITS(11, 13) == 0x3800UL);
+	assert(__BITS(11, 12) == 0x1800UL);
+	assert(__BITS(0, 3) == 0xfUL);
+	assert(__BITS(7, 3) == 0xf8UL);
+	assert(__BITS(0, 31) == 0xffffffffUL);
+	assert(((BWFM_FWSEL_REV_LE(8) + BWFM_FWSEL_REV_GE(10)) & __BIT(6)) != 0);
+	assert(((BWFM_FWSEL_REV_LE(8) + BWFM_FWSEL_REV_GE(10)) & __BIT(9)) == 0);
 
 	/* 3. firmload rejects bad driver, traversal and unknown images. */
 	const uint8_t code_stub[] = { 1, 2, 3, 4 };

@@ -117,7 +117,10 @@ static __inline uint64_t bswap64(uint64_t v) { return __builtin_bswap64(v); }
 #define ISSET(t, f) (((t) & (f)) != 0)
 #endif
 #ifndef __BITS
-#define __BITS(hi, lo) ((~0UL << (lo)) & (~0UL >> (sizeof(unsigned long) * 8 - 1 - (hi))))
+#define __BITS(m, n) ( \
+	((m) >= (n)) ? \
+	((~0UL << (n)) & (~0UL >> (sizeof(unsigned long) * 8 - 1 - (m)))) : \
+	((~0UL << (m)) & (~0UL >> (sizeof(unsigned long) * 8 - 1 - (n)))))
 #endif
 #ifndef __CONCAT
 #define __CONCAT1(x, y) x##y

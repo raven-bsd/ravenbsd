@@ -142,6 +142,13 @@ of_compatible_match(int phandle, const struct device_compatible_entry *compat)
 	return 0;
 }
 
+void
+fdtbus_intr_disestablish(int phandle, void *ih)
+{
+	(void)phandle;
+	(void)ih;
+}
+
 /* ---------------------------------------------------------------------- */
 /* Authenticated post-mount firmware loading (firmload(9))                 */
 /* ---------------------------------------------------------------------- */
