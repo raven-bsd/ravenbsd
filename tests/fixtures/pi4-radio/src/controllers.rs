@@ -70,6 +70,39 @@ pub fn station(bus: &mut Sdpcm) -> Result<(), Error> {
     wire[16] = 0;
     assert!(ctl.complete(bus.receive(&wire)?.1)?.is_empty());
 
+    // Synthetic two-part regulatory transfer through the real SDPCM credit
+    // and sequence checks. The simulated peer returns one DCMD per part.
+    let mut blob = [0x55; 2676];
+    blob[1400..].fill(0xaa);
+    let mut part = 0;
+    ctl.load_clm(&blob, &mut [0; 1436], |buf, n| {
+        let mut frame = [0; 1536];
+        let (size, flags, byte) = match part {
+            0 => (1400, 2, 0x55),
+            1 => (1276, 4, 0xaa),
+            _ => return Err(Error::Protocol),
+        };
+        bus.send_control(&buf[..n], &mut frame, |wire| {
+            assert_eq!(wire.len(), 1536);
+            assert_eq!(wire[4], part + 3);
+            assert_eq!(&wire[28..36], b"clmload\0");
+            assert_eq!(&wire[36..40], &[flags, 0x10, 2, 0]);
+            assert_eq!(n, 36 + size);
+            assert!(wire[48..48 + size].iter().all(|b| *b == byte));
+            assert!(wire[48 + size..].iter().all(|b| *b == 0));
+            Ok(())
+        })?;
+        frame[..4].copy_from_slice(&[28, 0, 227, 255]);
+        frame[9] = 12;
+        frame[16..20].fill(0);
+        let (channel, response) = bus.receive(&frame[..28])?;
+        assert_eq!(channel, 0);
+        buf[..response.len()].copy_from_slice(response);
+        part += 1;
+        Ok(response.len())
+    })?;
+    assert_eq!(part, 2);
+
     let mut link = Station::default();
     let mut event = [0; 88];
     event[..12].copy_from_slice(&[88, 0, 167, 255, 3, 1, 0, 12, 0, 10, 0, 0]);
@@ -82,7 +115,7 @@ pub fn station(bus: &mut Sdpcm) -> Result<(), Error> {
     data[0] = 0x20;
     data[4..10].copy_from_slice(&event[64..70]);
     let mut old = None;
-    for seq in [3, 6] {
+    for seq in [5, 8] {
         event[4] = seq;
         event[43] = 1;
         let (ch, body) = bus.receive(&event)?;

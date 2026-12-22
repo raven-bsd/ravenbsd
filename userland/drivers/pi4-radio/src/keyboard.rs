@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! One operator-approved Classic keyboard. Only the private controller
 //! channel supplies HCI events. Console readers receive decoded bytes only.
-use crate::l2cap::Channels;
+use crate::l2cap::{Channels, SIGNAL_MTU};
 use raven_pi4::bluetooth::{Error, KeyboardBond, acl_payload};
 use usb_hid::{ConsoleInput, KeyEvents};
 use zeroize::Zeroizing;
@@ -19,8 +19,86 @@ pub trait Bonds {
     fn remove(&mut self, address: [u8; 6]) -> Result<(), Error>;
 }
 
+// NetBSD sys/netbt/hci_link.c: keep one incomplete L2CAP frame per
+// connection. This profile accepts signalling and HID boot reports only.
+// Retain the H4 header so complete and fragmented input take the same path.
+struct Acl {
+    frame: [u8; 9 + SIGNAL_MTU],
+    used: usize,
+    end: usize,
+}
+
+impl Default for Acl {
+    fn default() -> Self {
+        Self {
+            frame: [0; 9 + SIGNAL_MTU],
+            used: 0,
+            end: 0,
+        }
+    }
+}
+
+impl Acl {
+    fn push<'a>(
+        &'a mut self,
+        handle: u16,
+        channels: &Channels,
+        packet: &'a [u8],
+    ) -> Result<Option<&'a [u8]>, Error> {
+        // Any malformed fragment aborts the partial frame. A new start
+        // replaces an incomplete frame, including after a controller flush.
+        let used = core::mem::take(&mut self.used);
+        let [2, lo, hi, a, b, payload @ ..] = packet else {
+            return Err(Error::Completion);
+        };
+        if payload.is_empty() || usize::from(u16::from_le_bytes([*a, *b])) != payload.len() {
+            return Err(Error::Completion);
+        }
+        let tag = u16::from_le_bytes([*lo, *hi]);
+        let next = if tag == handle | 0x2000 {
+            let [c, d, e, f, ..] = payload else {
+                return Err(Error::Completion);
+            };
+            let len = usize::from(u16::from_le_bytes([*c, *d]));
+            let cid = u16::from_le_bytes([*e, *f]);
+            if cid == 1 {
+                if !(4..=SIGNAL_MTU).contains(&len) {
+                    return Err(Error::Completion);
+                }
+            } else if !channels.ready() || cid != channels.interrupt() || len != 10 {
+                return Err(Error::Identity);
+            }
+            self.end = 9 + len;
+            if packet.len() == self.end {
+                return Ok(Some(packet));
+            }
+            if packet.len() > self.end {
+                return Err(Error::Completion);
+            }
+            self.frame[..packet.len()].copy_from_slice(packet);
+            packet.len()
+        } else if tag == handle | 0x1000 && used != 0 {
+            let next = used + payload.len();
+            if next > self.end {
+                return Err(Error::Completion);
+            }
+            self.frame[used..next].copy_from_slice(payload);
+            next
+        } else {
+            return Err(Error::Completion);
+        };
+        if next < self.end {
+            self.used = next;
+            return Ok(None);
+        }
+        self.frame[3..5].copy_from_slice(&((next - 5) as u16).to_le_bytes());
+        Ok(Some(&self.frame[..next]))
+    }
+}
+
 #[derive(Default)]
 struct Security {
+    acl: Acl,
     store_failed: bool,
     paired: bool,
     pending: Option<Zeroizing<[u8; 16]>>,
@@ -142,6 +220,9 @@ impl<B: Bonds> KeyboardService<B> {
                 if !s.verified() {
                     return Err(Error::Identity);
                 }
+                let Some(p) = s.acl.push(handle, &self.channels, p)? else {
+                    return Ok(KeyEvents::default());
+                };
                 let (cid, body) = acl_payload(handle, p)?;
                 if cid == 1 {
                     if self.channels.receive(body)? {

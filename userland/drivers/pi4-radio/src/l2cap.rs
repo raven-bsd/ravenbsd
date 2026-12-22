@@ -7,6 +7,7 @@ use raven_pi4::bluetooth::Error;
 const CONTROL: u16 = 0x11;
 const INTERRUPT: u16 = 0x13;
 const DYNAMIC: u16 = 0x40;
+pub(crate) const SIGNAL_MTU: usize = 48;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -95,7 +96,9 @@ impl Channels {
         let [code, id, lo, hi, data @ ..] = body else {
             return Err(Error::Completion);
         };
-        if *id == 0 || usize::from(u16::from_le_bytes([*lo, *hi])) != data.len() || body.len() > 48
+        if *id == 0
+            || usize::from(u16::from_le_bytes([*lo, *hi])) != data.len()
+            || body.len() > SIGNAL_MTU
         {
             return Err(Error::Completion);
         }

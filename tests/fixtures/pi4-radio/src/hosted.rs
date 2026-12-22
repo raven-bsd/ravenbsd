@@ -99,14 +99,23 @@ fn incoming(keys: &mut Keys, code: u8, id: u8, words: &[u16]) -> Option<()> {
     for (dst, word) in p[13..].chunks_exact_mut(2).zip(words) {
         dst.copy_from_slice(&word.to_le_bytes());
     }
+    // Split a signalling PDU across ACL packets, then deliver both H4
+    // frames byte by byte. The continuation has no L2CAP header of its own.
     let mut h4 = H4::<32>::default();
-    for &byte in p.get(..13 + n)? {
+    p[3] = 6;
+    let continuation = [2, 9, 0x10, 2 + n as u8, 0];
+    let mut count = 0;
+    for &byte in p[..11]
+        .iter()
+        .chain(&continuation)
+        .chain(p.get(11..13 + n)?)
+    {
         if let Some(frame) = h4.push(byte).ok()? {
             keys.packet(frame).ok()?;
-            return Some(());
+            count += 1;
         }
     }
-    None
+    (count == 2).then_some(())
 }
 
 fn report(cid: u16) -> [u8; 19] {
@@ -203,7 +212,12 @@ fn keyboard_session() -> Option<(Keys, u16)> {
             return None;
         }
         keys.packet(&report(old)).err()?;
-        let pressed = keys.packet(&report(cid)).ok()?;
+        let mut first = report(cid);
+        first[3] = 9;
+        if keys.packet(&first[..14]).ok()?.count != 0 || keys.read(&mut [0; 1]) != 0 {
+            return None;
+        }
+        let pressed = keys.packet(&[2, 9, 0x10, 5, 0, 0, 0, 0, 0, 0]).ok()?;
         pressed.iter().find(|k| k.usage == 4 && k.pressed)?;
         if keys.packet(&report(cid)).ok()?.count != 0 {
             return None;

@@ -321,6 +321,69 @@ mod hid {
     }
 
     #[test]
+    fn fragmented_signal_and_report_dispatch_only_at_the_declared_length() {
+        let mut k = secure();
+        k.start_hid().unwrap();
+        tx(&mut k, 2, 1, [0x11, 0, 0x40, 0]);
+        let first = [2, 9, 0x20, 6, 0, 12, 0, 1, 0, 3, 1];
+        let last = [2, 9, 0x10, 10, 0, 8, 0, 0x70, 0, 0x40, 0, 0, 0, 0, 0];
+        assert_eq!(k.packet(&first).unwrap().count, 0);
+        assert!(!k.flush_signal(|_| panic!("partial command")).unwrap());
+        k.packet(&last).unwrap();
+        tx(&mut k, 4, 2, [0x70, 0, 0, 0]);
+        assert!(k.packet(&last).is_err());
+
+        for split in 9..19 {
+            let mut k = secure();
+            negotiate(&mut k, 0x40, 1);
+            let mut data = report(0x41);
+            data[3] = (split - 5) as u8;
+            assert_eq!(k.packet(&data[..split]).unwrap().count, 0);
+            for (i, &byte) in data[split..].iter().enumerate() {
+                assert_eq!(k.read(&mut [0; 1]), 0);
+                let keys = k.packet(&[2, 9, 0x10, 1, 0, byte]).unwrap();
+                assert_eq!(keys.count, usize::from(i + split == 18));
+            }
+            let mut out = [0; 2];
+            assert_eq!(k.read(&mut out), 1);
+            assert_eq!(out[0], b'a');
+            assert!(k.packet(&[2, 9, 0x10, 1, 0, 0]).is_err());
+        }
+    }
+
+    #[test]
+    fn acl_reassembly_rejects_splices_oversize_and_retired_links() {
+        let mut k = secure();
+        let first = [2, 9, 0x20, 4, 0, 10, 0, 0x41, 0];
+        let last = [2, 9, 0x10, 10, 0, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0];
+        // A report started before the channel is ready cannot be completed later.
+        assert!(k.packet(&first).is_err());
+        negotiate(&mut k, 0x40, 1);
+        assert!(k.packet(&last).is_err());
+        for bad in [
+            &[2, 10, 0x10, 1, 0, 0][..], // other handle
+            &[2, 9, 0x50, 1, 0, 0],      // broadcast
+            &[2, 9, 0x10, 0, 0],         // no progress
+            &[2, 9, 0x10, 2, 0, 0],      // truncated HCI
+            &[2, 9, 0x10, 11, 0, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0, 0],
+            &[2, 9, 0x20, 4, 0, 0xa1, 2, 1, 0], // 673 > Basic Mode MTU
+        ] {
+            k.packet(&first).unwrap();
+            assert!(k.packet(bad).is_err());
+            assert!(k.packet(&last).is_err());
+            assert_eq!(k.read(&mut [0; 1]), 0);
+        }
+        k.packet(&first).unwrap();
+        k.packet(&CLOSE).unwrap();
+        k.connect(&OPEN).unwrap();
+        k.packet(&REPLY).unwrap();
+        k.packet(&AUTH).unwrap();
+        k.packet(&ENCRYPT).unwrap();
+        assert!(k.packet(&last).is_err());
+        assert_eq!(k.read(&mut [0; 1]), 0);
+    }
+
+    #[test]
     fn authenticated_acl_alone_cannot_deliver_a_report() {
         let mut k = secure();
         assert!(k.packet(&report(0x41)).is_err());

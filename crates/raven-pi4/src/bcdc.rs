@@ -33,7 +33,7 @@ impl Control {
         size: usize,
         out: &'a mut [u8],
     ) -> Result<&'a mut [u8], Error> {
-        self.request(name, None, size, out)
+        self.request(name, false, size, out)
     }
     /// Encode SET_VAR. Only a trusted driver should choose variable names.
     pub fn set<'a>(
@@ -42,12 +42,14 @@ impl Control {
         value: &[u8],
         out: &'a mut [u8],
     ) -> Result<&'a mut [u8], Error> {
-        self.request(name, Some(value), value.len(), out)
+        let frame = self.request(name, true, value.len(), out)?;
+        frame[17 + name.len()..].copy_from_slice(value);
+        Ok(frame)
     }
     fn request<'a>(
         &mut self,
         name: &str,
-        value: Option<&[u8]>,
+        set: bool,
         size: usize,
         out: &'a mut [u8],
     ) -> Result<&'a mut [u8], Error> {
@@ -59,7 +61,7 @@ impl Control {
             .filter(|n| *n <= 8192)
             .ok_or(Error::Range)?;
         let buf = out.get_mut(..16 + len).ok_or(Error::Range)?;
-        let set = u32::from(value.is_some());
+        let set = u32::from(set);
         let cmd = 262 + set;
         let flags = (u32::from(self.next) << 16) | (set << 1);
         buf.fill(0);
@@ -67,9 +69,6 @@ impl Control {
         buf[4..8].copy_from_slice(&(len as u32).to_le_bytes());
         buf[8..12].copy_from_slice(&flags.to_le_bytes());
         buf[16..16 + name.len()].copy_from_slice(name.as_bytes());
-        if let Some(data) = value {
-            buf[17 + name.len()..].copy_from_slice(data);
-        }
         self.pending = Some((cmd, flags, len));
         self.next = self.next.wrapping_add(1);
         Ok(buf)
@@ -94,6 +93,47 @@ impl Control {
         let result = data.get(..len).ok_or(Error::Protocol)?;
         self.pending = None;
         Ok(result)
+    }
+
+    /// Send a previously authenticated country locale matrix to firmware.
+    /// NetBSD bwfm_process_blob / bwfm_dload_data. The trusted caller checks
+    /// board and firmware compatibility and enforces a single deadline across
+    /// all exchanges. A partial failure requires device recovery before use.
+    /// `exchange` sends the first `n` bytes and replaces them with a BCDC
+    /// control reply. Success here does not select or authorize a country.
+    pub fn load_clm(
+        &mut self,
+        blob: &[u8],
+        scratch: &mut [u8],
+        mut exchange: impl FnMut(&mut [u8], usize) -> Result<usize, Error>,
+    ) -> Result<(), Error> {
+        const MAX: usize = 1400;
+        const NAME: &str = "clmload";
+        const VERSION: u16 = 1 << 12;
+        const BEGIN: u16 = 1 << 1;
+        const END: u16 = 1 << 2;
+        if blob.is_empty() {
+            return Err(Error::Firmware);
+        }
+        let mut chunks = blob.chunks(MAX);
+        let mut flags = VERSION | BEGIN;
+        while let Some(chunk) = chunks.next() {
+            if chunks.len() == 0 {
+                flags |= END;
+            }
+            let frame = self.request(NAME, true, 12 + chunk.len(), scratch)?;
+            let value = &mut frame[17 + NAME.len()..];
+            value[..2].copy_from_slice(&flags.to_le_bytes());
+            value[2..4].copy_from_slice(&2u16.to_le_bytes()); // DLOAD_TYPE_CLM
+            value[4..8].copy_from_slice(&(chunk.len() as u32).to_le_bytes());
+            // request() already zeroed the CRC at offset 8.
+            value[12..].copy_from_slice(chunk);
+            let n = frame.len();
+            let received = exchange(scratch, n)?;
+            self.complete(scratch.get(..received).ok_or(Error::Range)?)?;
+            flags = VERSION;
+        }
+        Ok(())
     }
 }
 

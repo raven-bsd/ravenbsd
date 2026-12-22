@@ -165,6 +165,74 @@ fn sdio_pio_uses_word_accesses_and_never_arms_dma_or_storage_signals() {
 }
 
 #[test]
+fn clm_transfer_waits_for_matching_completions_and_preserves_every_byte() {
+    use crate::bcdc::Control;
+    for len in [1, 1399, 1400, 1401, 2676, 2800, 2801] {
+        let data: Vec<u8> = (0..len).map(|i| i as u8).collect();
+        let mut received = Vec::new();
+        let mut index = 0u16;
+        let mut ctl = Control::default();
+        ctl.load_clm(&data, &mut [0xff; 1436], |buf, n| {
+            let size = (len - received.len()).min(1400);
+            assert_eq!(n, 36 + size);
+            assert_eq!(&buf[..4], &263u32.to_le_bytes());
+            assert_eq!(&buf[4..8], &((n - 16) as u32).to_le_bytes());
+            assert_eq!(&buf[8..14], &[2, 0, index as u8, 0, 0, 0]);
+            assert_eq!(&buf[16..24], b"clmload\0");
+            let flags = (u8::from(index == 0) << 1) | (u8::from(received.len() + size == len) << 2);
+            assert_eq!(&buf[24..28], &[flags, 0x10, 2, 0]);
+            assert_eq!(&buf[28..32], &(size as u32).to_le_bytes());
+            assert_eq!(&buf[32..36], &[0; 4]);
+            received.extend_from_slice(&buf[36..n]);
+            index += 1;
+            buf[4..8].fill(0);
+            Ok(16)
+        })
+        .unwrap();
+        assert_eq!(received, data);
+        assert_eq!(index as usize, len.div_ceil(1400));
+    }
+}
+
+#[test]
+fn clm_stops_on_missing_input_short_buffer_or_failed_command() {
+    use crate::{bcdc::Control, sdio::Error};
+    let mut ctl = Control::default();
+    assert_eq!(
+        ctl.load_clm(&[], &mut [0; 1436], |_, _| panic!()),
+        Err(Error::Firmware)
+    );
+    assert_eq!(
+        ctl.load_clm(&[1; 1401], &mut [0; 1435], |_, _| panic!()),
+        Err(Error::Range)
+    );
+    for failure in [
+        Error::Timeout,
+        Error::Firmware,
+        Error::Protocol,
+        Error::Range,
+    ] {
+        let mut ctl = Control::default();
+        let mut calls = 0;
+        let result = ctl.load_clm(&[1; 2801], &mut [0; 1436], |buf, _| {
+            calls += 1;
+            buf[4..8].fill(0);
+            if calls == 2 {
+                match failure {
+                    Error::Timeout => return Err(Error::Timeout),
+                    Error::Firmware => buf[12] = 1,
+                    Error::Protocol => buf[10] = 0,
+                    _ => return Ok(buf.len() + 1),
+                }
+            }
+            Ok(16)
+        });
+        assert_eq!(result, Err(failure));
+        assert_eq!(calls, 2);
+    }
+}
+
+#[test]
 fn bcdc_matches_one_command_and_never_treats_an_event_as_data() {
     use crate::{bcdc::Control, sdio::Error};
     let mut ctl = Control::default();
