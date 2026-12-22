@@ -90,7 +90,12 @@ impl<'a> Package<'a> {
         if !self.matches("wifi", files.clm, clm) || !self.pair_matches(&files, code, nvram) {
             return Err(sdio::Error::Firmware);
         }
-        Ok(Wifi { code, nvram, clm })
+        Ok(Wifi {
+            chip,
+            code,
+            nvram,
+            clm,
+        })
     }
 
     /// Authenticate and parse the patch before UART traffic. Live version
@@ -110,15 +115,54 @@ impl<'a> Package<'a> {
 
 /// The executable, board data and CLM from a single approved release.
 pub struct Wifi<'a> {
+    chip: (u32, u8),
     code: &'a [u8],
     nvram: &'a [u8],
     clm: &'a [u8],
 }
 
 impl<'a> Wifi<'a> {
+    /// Discover the authenticated chip again on the exclusive SDIO bus,
+    /// halt CR4 and stage into its reported TCM. Return the SDIOD register
+    /// base for mailbox setup. The owner must recover after a failed reset
+    /// or upload. No CPU release, scan or transmit occurs here.
+    pub fn stage_on_bus(
+        self,
+        mut check: impl FnMut() -> Result<(), sdio::Error>,
+        delay_us: impl FnMut(u32) -> Result<(), sdio::Error>,
+        mut backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), sdio::Error>,
+    ) -> Result<(Staged<'a>, u32), sdio::Error> {
+        let mut reg = |addr, write: Option<u32>| {
+            check()?;
+            let mut bytes = write.unwrap_or_default().to_le_bytes();
+            backplane(addr, write.is_some(), &mut bytes)?;
+            check()?;
+            Ok(u32::from_le_bytes(bytes))
+        };
+        let cores = crate::chip::discover(self.chip, |addr| reg(addr, None))?;
+        let ram = cores
+            .passive(reg, delay_us)
+            .map_err(|_| sdio::Error::RecoveryRequired)?;
+        let staged = self
+            .stage(ram, check, backplane)
+            .map_err(|_| sdio::Error::RecoveryRequired)?;
+        Ok((staged, cores.sdio.base))
+    }
+
+    /// Host RAM fixtures have no controller or enumeration ROM.
+    #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
+    pub fn download(
+        self,
+        ram_bytes: u32,
+        check: impl FnMut() -> Result<(), sdio::Error>,
+        backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), sdio::Error>,
+    ) -> Result<Staged<'a>, sdio::Error> {
+        self.stage(ram_bytes, check, backplane)
+    }
+
     /// Stage while the device CPU is held in reset. `check` enforces the
     /// caller's absolute deadline; bound each transport operation by it too.
-    pub fn download(
+    fn stage(
         self,
         ram_bytes: u32,
         mut check: impl FnMut() -> Result<(), sdio::Error>,

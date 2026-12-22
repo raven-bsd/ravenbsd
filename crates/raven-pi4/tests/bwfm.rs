@@ -30,6 +30,33 @@ fn inputs() -> [Vec<u8>; 5] {
 }
 
 #[test]
+fn live_chip_rechecked_before_passive_reset_and_upload() {
+    let [_, code, nvram, clm, _] = inputs();
+    for (id, err) in [
+        (0x10054345, sdio::Error::Unsupported),
+        (0x10064345, sdio::Error::Timeout),
+    ] {
+        let image = approved()
+            .wifi((0x4345, 6), BOARD, &code, &nvram, &clm)
+            .unwrap();
+        let result = image.stage_on_bus(
+            || Ok(()),
+            |_| panic!(),
+            |addr, write, data| {
+                assert!(!write);
+                match addr {
+                    0x18000000 => data.copy_from_slice(&u32::to_le_bytes(id)),
+                    0x180000fc => return Err(sdio::Error::Timeout),
+                    _ => panic!(),
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result.err(), Some(err));
+    }
+}
+
+#[test]
 fn runtime_verifies_each_radio_before_writing_and_keeps_failures_independent() {
     let [mut sums, mut code, mut nvram, mut clm, mut patch] = inputs();
     sums[0] ^= 1;

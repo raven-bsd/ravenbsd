@@ -7,6 +7,46 @@ use raven_pi4::bluetooth::{Error, KeyboardBond, acl_payload};
 use usb_hid::{ConsoleInput, KeyEvents};
 use zeroize::Zeroizing;
 
+/// One private controller stream. The largest event is a three-byte H4
+/// header plus 255 bytes; the supported HID and signalling frames fit too.
+#[derive(Default)]
+pub struct ControllerInput {
+    decoder: raven_pi4::radio::H4<258>,
+    retired: bool,
+}
+
+impl ControllerInput {
+    /// Feed FIFO fragments in order. Never scan for a new packet indicator
+    /// after a stream failure. Start a fresh stream only after recovery.
+    pub fn receive(
+        &mut self,
+        keys: &mut KeyboardService<impl Bonds>,
+        bytes: Result<&[u8], Error>,
+        mut emit: impl FnMut(KeyEvents),
+    ) -> Result<(), Error> {
+        if self.retired {
+            return Err(Error::Transport);
+        }
+        let result = bytes.and_then(|bytes| {
+            for &byte in bytes {
+                let Some(frame) = self.decoder.push(byte).map_err(|_| Error::Completion)? else {
+                    continue;
+                };
+                match frame {
+                    [4, 3, ..] => keys.connect(frame)?,
+                    _ => emit(keys.packet(frame)?),
+                }
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            self.retired = true;
+            emit(keys.disconnect());
+        }
+        result
+    }
+}
+
 /// Trusted storage/transport owner. `reply` must submit the stored link
 /// key to the controller for this peer or return an error.
 pub trait Bonds {
@@ -182,15 +222,19 @@ impl<B: Bonds> KeyboardService<B> {
         self.channels
             .flush(self.handle.ok_or(Error::Identity)?, write)
     }
-    /// Revoke live input first. On storage failure retain the removal target
-    /// and deny reapproval until a subsequent forget succeeds.
-    #[must_use = "deliver key releases and check that persistent removal succeeded"]
-    pub fn forget(&mut self) -> (KeyEvents, Result<(), Error>) {
+    fn disconnect(&mut self) -> KeyEvents {
         self.console.clear();
         self.handle = None;
         self.security = Security::default();
         self.channels = self.channels.next();
-        let releases = self.keyboard.forget();
+        self.keyboard.disconnect()
+    }
+    /// Revoke live input first. On storage failure retain the removal target
+    /// and deny reapproval until a subsequent forget succeeds.
+    #[must_use = "deliver key releases and check that persistent removal succeeded"]
+    pub fn forget(&mut self) -> (KeyEvents, Result<(), Error>) {
+        let releases = self.disconnect();
+        let _ = self.keyboard.forget();
         if let Some(peer) = self.approved.take().or(self.pending_removal) {
             self.pending_removal = Some(peer);
             if let Err(error) = self.bonds.remove(peer) {

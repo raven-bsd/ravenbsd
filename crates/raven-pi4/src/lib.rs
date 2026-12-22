@@ -21,6 +21,8 @@
 
 pub mod bcdc;
 pub mod bluetooth;
+#[cfg(feature = "bwfm")]
+mod chip;
 pub mod command;
 pub mod dma;
 pub mod fdt;

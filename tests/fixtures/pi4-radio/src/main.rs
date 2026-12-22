@@ -107,11 +107,12 @@ fn verify_ufs(args: raven_rt::Args) -> Option<()> {
         }
     }
     raven_rt::console_println!("pi4-radio: UFS deadline and short buffers rejected");
-    if let Err(error) = firmware::wifi(&client, chip, PI4_B, &mut space[..wifi], check) {
-        raven_rt::console_println!("pi4-radio: UFS Wi-Fi error {error:?}");
-        return None;
-    }
+    let image = firmware::wifi(&client, chip, PI4_B, &mut space[..wifi], check)
+        .inspect_err(|error| raven_rt::console_println!("pi4-radio: UFS Wi-Fi error {error:?}"))
+        .ok()?;
     raven_rt::console_println!("pi4-radio: UFS Wi-Fi exact budget and hashes ok");
+    exercise_card(Some((image, &check)))?;
+    raven_rt::console_println!("pi4-radio: SDIO AI discovery CR4 halted TCM readback ok");
     controllers::patch(&client, &mut space[..bt], deadline, now)?;
     raven_rt::console_println!("pi4-radio: UFS Bluetooth HCD verified");
     Some(())
@@ -179,6 +180,23 @@ fn exercise(mode: Option<&str>) -> Option<()> {
     raven_rt::console_println!("pi4-radio: simulated H4 reset patch LE scan passed");
     controllers::keyboard().ok()?;
     raven_rt::console_println!("pi4-radio: simulated HID approval reconnect release passed");
+    exercise_card(
+        #[cfg(feature = "firmware")]
+        None,
+    )?;
+    exercise_network(mode)
+}
+
+#[cfg(feature = "firmware")]
+type Upload<'a> = (
+    raven_pi4::firmware::Wifi<'a>,
+    &'a dyn Fn() -> Result<(), raven_abi::errno::Errno>,
+);
+
+fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Option<()> {
+    let mut window = [0; 4];
+    #[cfg(feature = "firmware")]
+    let mut model = controllers::chip_model();
     let mut clock = 0;
     let mut ioex = 4;
     let mut fbr = [0, 1];
@@ -212,6 +230,10 @@ fn exercise(mode: Option<&str>) -> Option<()> {
                 0x43 => 2,
                 0x44 => 0x45,
                 0x45 => 0x43,
+                reg @ 0x1000a..=0x1000c => {
+                    window[(reg - 0x10009) as usize] = cmd.argument as u8;
+                    0
+                }
                 0x1000e => {
                     if cmd.argument >> 31 != 0 {
                         clock = cmd.argument & 0xff;
@@ -220,8 +242,28 @@ fn exercise(mode: Option<&str>) -> Option<()> {
                 }
                 _ => 0,
             },
-            53 if cmd.argument == 0x1500_0004 && data.len() == 4 && clock == 0x21 => {
-                data.copy_from_slice(&0x00064345u32.to_le_bytes());
+            53 if clock == 0x21 && (cmd.argument >> 26) & 0x1d == 5 => {
+                assert_eq!(cmd.argument & 0x0300_0000, 0x0100_0000);
+                let count = (cmd.argument & 511) as usize;
+                let length = if cmd.argument & (1 << 27) != 0 {
+                    count * usize::from(u16::from_le_bytes(fbr))
+                } else if count == 0 {
+                    512
+                } else {
+                    count
+                };
+                assert_eq!(data.len(), length);
+                let address = u32::from_le_bytes(window) | ((cmd.argument >> 9) & 0x7fff);
+                let write = cmd.argument >> 31 != 0;
+                if address == 0x18000000 && !write && data.len() == 4 {
+                    assert_eq!(cmd.argument, 0x1500_0004);
+                    data.copy_from_slice(&0x10064345u32.to_le_bytes());
+                } else {
+                    #[cfg(feature = "firmware")]
+                    model(address, write, data)?;
+                    #[cfg(not(feature = "firmware"))]
+                    return Err(sdio::Error::Protocol);
+                }
                 0
             }
             _ => return Err(sdio::Error::Protocol),
@@ -240,11 +282,28 @@ fn exercise(mode: Option<&str>) -> Option<()> {
     let (chip, revision) = card
         .bwfm_chip(|us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout))
         .ok()?;
+    #[cfg(feature = "firmware")]
+    if let Some((image, check)) = upload {
+        let (staged, sdiod) = card
+            .stage_wifi(
+                image,
+                || check().map_err(|_| sdio::Error::Timeout),
+                |us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout),
+            )
+            .inspect_err(|e| raven_rt::console_println!("pi4-radio: staging {e:?}"))
+            .ok()?;
+        assert_eq!(sdiod, 0x18003000);
+        assert_ne!(staged.vector(), 0);
+    }
     card.release(1).ok()?;
     if clock != 0 || ioex != 4 || fbr != [0, 1] {
         return None;
     }
     raven_pi4::radio::wifi_firmware(chip, revision, "raspberrypi,4-model-b")?;
+    Some(())
+}
+
+fn exercise_network(mode: Option<&str>) -> Option<()> {
     let mut bus = sdio::Sdpcm::start(4, |offset, _| {
         Ok(if offset == 0x20 { 128 } else { 0x40008 })
     })

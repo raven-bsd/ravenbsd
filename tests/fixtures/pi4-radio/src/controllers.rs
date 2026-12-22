@@ -8,6 +8,56 @@ use raven_pi4::{
     sdio::{Error, Sdpcm},
 };
 
+/// Script an AI enumeration table, two wrappers and three TCM banks.
+#[cfg(feature = "firmware")]
+pub fn chip_model() -> impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error> {
+    extern crate alloc;
+    let rom: [u32; 19] = [
+        0x80001, 0x80001, 0x18000005, 0x18100085, 0x81201, 0x4001, 3, 0x18001005, 0x181010c5,
+        0x82901, 0x80001, 0x18003005, 0x18103085, 0x83e01, 0x4001, 3, 0x18005005, 0x181050c5, 15,
+    ];
+    let mut ram = alloc::vec![0u8;0xc0000];
+    let mut regs = [1u32, 0, 1, 0];
+    let mut banks = 0;
+    move |addr, write, data| {
+        if let Some(offset) = addr.checked_sub(0x198000).filter(|&n| n < ram.len() as u32) {
+            assert_eq!(regs, [33, 0, 5, 0]);
+            assert_eq!(banks, 3);
+            let dst = &mut ram[offset as usize..offset as usize + data.len()];
+            if write {
+                dst.copy_from_slice(data);
+            } else {
+                data.copy_from_slice(dst);
+            }
+            return Ok(());
+        }
+        let value = match (addr, write) {
+            (0x180000fc, false) => 0x180ff000,
+            (0x180ff000..=0x180ffffc, false) => rom[((addr - 0x180ff000) / 4) as usize],
+            (0x18005004, false) => 0x21,
+            (0x18005040, true) => {
+                assert_eq!(data, &u32::to_le_bytes(banks));
+                banks += 1;
+                return Ok(());
+            }
+            (0x18005044, false) => 31,
+            _ => {
+                let i = [0x18105408, 0x18105800, 0x18101408, 0x18101800]
+                    .iter()
+                    .position(|&a| a == addr)
+                    .ok_or(Error::Range)?;
+                if write {
+                    regs[i] = u32::from_le_bytes(data.try_into().unwrap());
+                    return Ok(());
+                }
+                regs[i]
+            }
+        };
+        data.copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+}
+
 /// Model the controller side of the AUX FIFO, with no MMIO or RF grants.
 /// Check the bytes received on the wire against the signed-off package.
 #[cfg(feature = "firmware")]

@@ -381,6 +381,44 @@ mod hid {
     }
 
     #[test]
+    fn uart_loss_releases_keys_and_never_resyncs_on_payload() {
+        extern crate std;
+        let mut keys = secure();
+        negotiate(&mut keys, 0x40, 1);
+        let mut input = crate::keyboard::ControllerInput::default();
+        let mut events = std::vec::Vec::new();
+        let mut emit = |keys: usb_hid::KeyEvents| events.extend(keys.iter().map(|k| k.pressed));
+        let report = report(0x41);
+        for bytes in report.chunks(3) {
+            input.receive(&mut keys, Ok(bytes), &mut emit).unwrap();
+        }
+        input
+            .receive(&mut keys, Ok(&report[..6]), &mut emit)
+            .unwrap();
+        assert_eq!(
+            input.receive(&mut keys, Err(Error::Overrun), &mut emit),
+            Err(Error::Overrun)
+        );
+        assert_eq!(
+            input.receive(&mut keys, Ok(&OPEN), &mut emit),
+            Err(Error::Transport)
+        );
+        assert_eq!(events, [true, false]);
+        assert_eq!(keys.read(&mut [0; 1]), 0);
+        assert!(keys.packet(&report).is_err());
+        let mut fresh = crate::keyboard::ControllerInput::default();
+        for p in [&OPEN[..], &REPLY, &AUTH, &ENCRYPT] {
+            fresh.receive(&mut keys, Ok(p), |_| {}).unwrap();
+        }
+        keys.start_hid().unwrap();
+        assert_eq!(
+            fresh.receive(&mut keys, Ok(&[0xff]), |_| {}),
+            Err(Error::Completion)
+        );
+        assert!(keys.start_hid().is_err());
+    }
+
+    #[test]
     fn fragmented_signal_and_report_dispatch_only_at_the_declared_length() {
         let mut k = secure();
         k.start_hid().unwrap();

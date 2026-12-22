@@ -806,6 +806,11 @@ fn sdio_chipcommon_waits_for_backplane_clock_and_releases_it() {
             1 => assert_eq!(result, Err(Error::Protocol)),
             _ => assert_eq!(result, Ok((0x4345, 6))),
         }
+        if result.is_ok() {
+            let failure = card.with_alp(|_| Ok(()), |_, _| Err::<(), _>(Error::RecoveryRequired));
+            assert_eq!(failure, Err(Error::RecoveryRequired));
+            assert_eq!(card.direct(1, 0, None), Err(Error::RecoveryRequired));
+        }
         assert_eq!(clock, 0);
         assert_eq!(waited, if available >= 0x40 { 65 } else { 0 });
         assert_eq!(reads, usize::from(available >= 0x40));
@@ -881,6 +886,173 @@ fn sdio_probe_preserves_rejected_ocr_and_manfid() {
         reject(0xa0ff8000, 0xcf, 0x45),
         Error::Manfid(0x02cf, 0x4345)
     );
+}
+
+#[test]
+#[cfg(feature = "bwfm")]
+fn bwfm_discovery_requires_complete_distinct_cores_and_bounded_reads() {
+    use crate::{chip::discover, sdio::Error};
+    let rom = [
+        0x80001, 0x80001, 0x18000005, 0x18100085, 0x81201, 0x4001, 3, 0x18001005, 0x181010c5,
+        0x82901, 0x80001, 0x18002005, 0x18102085, 0x83e01, 0x4001, 3, 0x18005005, 0x181050c5, 15,
+    ];
+    let scan = |words: &[u32], fail: usize| {
+        let mut count = 0;
+        discover((0x4345, 6), |addr| match addr {
+            0x18000000 => Ok(0x10064345),
+            0x180000fc => Ok(0x180ff000),
+            0x180ff000..=0x180ffffc => {
+                let i = ((addr - 0x180ff000) / 4) as usize;
+                count += 1;
+                assert!(count <= 1024);
+                if i == fail {
+                    return Err(Error::Timeout);
+                }
+                Ok(words.get(i).copied().unwrap_or(0))
+            }
+            _ => panic!("read beyond EROM"),
+        })
+    };
+    let cores = scan(&rom, usize::MAX).unwrap();
+    assert_eq!(cores.cpu.base, 0x18005000);
+    assert_eq!(cores.cpu.wrapper, 0x18105000);
+    assert_eq!(cores.sdio.base, 0x18002000);
+    for i in 0..rom.len() {
+        assert_eq!(scan(&rom, i).err(), Some(Error::Timeout));
+    }
+    for (index, value) in [
+        (0, 0x82901),
+        (1, 3),
+        (4, 0x83e01),
+        (9, 0x12301),
+        (16, 0x18002005),
+        (17, 0x181010c5),
+        (18, 0),
+    ] {
+        let mut bad = rom;
+        bad[index] = value;
+        assert!(scan(&bad, usize::MAX).is_err());
+    }
+}
+
+#[test]
+#[cfg(feature = "bwfm")]
+fn bwfm_passive_reset_requires_readback_and_halts_on_timeout() {
+    use crate::{chip::Core, sdio::Error};
+    let core = Core {
+        base: 0x18005000,
+        wrapper: 0x18105000,
+    };
+    for stuck in [false, true] {
+        let mut ctl = 1;
+        let mut reset = 0;
+        let mut waits = 0;
+        let mut reads = 0;
+        let result = core.reset(
+            0,
+            32,
+            |addr, write| {
+                reads += 1;
+                assert!(reads < 350);
+                match (addr, write) {
+                    (0x18105408, Some(value)) => {
+                        ctl = value;
+                        Ok(0)
+                    }
+                    (0x18105408, None) => Ok(ctl),
+                    (0x18105800, Some(value)) => {
+                        if !stuck {
+                            reset = value;
+                        }
+                        Ok(0)
+                    }
+                    (0x18105800, None) => Ok(reset),
+                    _ => panic!(),
+                }
+            },
+            |us| {
+                waits += us;
+                Ok(())
+            },
+        );
+        if stuck {
+            assert_eq!(result, Err(Error::Timeout));
+            assert_eq!(waits, 20);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!((ctl, reset, waits), (33, 0, 80));
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "bwfm")]
+fn bwfm_tcm_requires_halted_cpu_and_counts_both_bank_groups() {
+    use crate::{chip::Core, sdio::Error};
+    let cpu = Core {
+        base: 0x18005000,
+        wrapper: 0x18105000,
+    };
+    for (ioctl, cap, expected) in [
+        (1, 0x12, Err(Error::Protocol)),
+        (33, 0, Err(Error::Range)),
+        (33, 0x12, Ok(0xc0000)),
+        (33, 0x22, Err(Error::Range)),
+    ] {
+        let mut bank = 0;
+        assert_eq!(
+            cpu.tcm(|addr, write| match (addr, write) {
+                (0x18105408, None) => Ok(ioctl),
+                (0x18105800, None) => Ok(0),
+                (0x18005004, None) => Ok(cap),
+                (0x18005040, Some(i)) => {
+                    assert_eq!(bank, i);
+                    bank += 1;
+                    Ok(0)
+                }
+                (0x18005044, None) => Ok(31),
+                _ => panic!(),
+            }),
+            expected
+        );
+        if ioctl == 1 {
+            assert_eq!(bank, 0);
+        }
+    }
+}
+
+#[test]
+fn aux_rx_irq_is_bounded_and_leaves_spi_alone() {
+    use crate::bluetooth::{Aux, Error};
+    use core::cell::Cell;
+    let pending = Cell::new(6);
+    let ier = Cell::new(0);
+    let reads = Cell::new(0);
+    let mut rx = Aux::new(|offset, value| match (offset, value) {
+        (0x44, Some(v)) => {
+            ier.set(v);
+            Ok(0)
+        }
+        (0, None) => Ok(pending.get()),
+        (0x54, None) => Ok(if reads.get() == 3 { 2 } else { 1 }),
+        (0x40, None) => {
+            reads.set(reads.get() + 1);
+            Ok(reads.get())
+        }
+        _ => panic!("unexpected register {offset:x}"),
+    })
+    .receive_irq()
+    .unwrap();
+    assert_eq!(ier.get(), 1);
+    let mut b = [0; 2];
+    assert_eq!(rx.drain(&mut b), Ok(0));
+    pending.set(7);
+    assert_eq!(rx.drain(&mut b), Ok(2));
+    assert_eq!(b, [1, 2]);
+    assert_eq!(rx.drain(&mut b), Err(Error::Overrun));
+    assert_eq!(ier.get(), 0);
+    pending.set(6);
+    assert_eq!(rx.drain(&mut b), Err(Error::Transport));
 }
 
 #[test]

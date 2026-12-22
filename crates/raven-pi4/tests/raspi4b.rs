@@ -200,5 +200,22 @@ fn aux_h4_reset() {
         })
         .unwrap();
     assert_eq!(&event[..n], &[4, 14, 4, 1, 3, 12, 0]);
-    controller.join().unwrap();
+    let mut serial = controller.join().unwrap();
+    let mut rx = aux.receive_irq().unwrap();
+    let mut buf = [0; 3];
+    assert_eq!(rx.drain(&mut buf), Ok(0));
+    let disconnected = [4, 5, 4, 0, 9, 0, 19];
+    serial.write_all(&disconnected).unwrap();
+    let mut received = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while received.len() < disconnected.len() {
+        assert!(Instant::now() < deadline);
+        let count = rx.drain(&mut buf).unwrap();
+        received.extend_from_slice(&buf[..count]);
+    }
+    assert_eq!(received, disconnected);
+    assert_eq!(rx.drain(&mut buf), Ok(0));
+    rx.stop().unwrap();
+    drop(rx);
+    assert_eq!(pi.reg(0xfe21_5044, None) & 3, 0);
 }

@@ -82,6 +82,11 @@ impl KeyboardBond {
     /// Revoke approval before returning any held-key releases.
     pub fn forget(&mut self) -> KeyEvents {
         self.approved = None;
+        self.disconnect()
+    }
+
+    /// Drop the entire live channel on controller loss, retaining approval.
+    pub fn disconnect(&mut self) -> KeyEvents {
         self.channel
             .take()
             .map_or_else(KeyEvents::default, |mut keys| keys.close())
@@ -288,7 +293,65 @@ pub fn le_reports<'a>(
 /// A separate radio client should never receive the shared AUX MMIO page.
 pub struct Aux<F>(F);
 
+/// Platform-owned UART after bootstrap. The shared interrupt also covers SPI.
+pub struct AuxRx<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> {
+    uart: Aux<F>,
+    active: bool,
+}
+
+impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
+    /// Drain at most one caller buffer before acknowledging the level IRQ.
+    /// On error discard the whole buffer and notify the H4 consumer of loss.
+    pub fn drain(&mut self, bytes: &mut [u8]) -> Result<usize, Error> {
+        if !self.active || bytes.is_empty() {
+            return Err(Error::Transport);
+        }
+        let result = self.read_pending(bytes);
+        if result.is_err() {
+            self.stop()?;
+        }
+        result
+    }
+
+    fn read_pending(&mut self, bytes: &mut [u8]) -> Result<usize, Error> {
+        if (self.uart.0)(0, None)? & 1 == 0 {
+            return Ok(0);
+        }
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            let Some(byte) = self.uart.try_read()? else {
+                return Ok(i);
+            };
+            *slot = byte;
+        }
+        Ok(bytes.len())
+    }
+
+    /// Mask only the mini-UART. A failed mask requires platform recovery.
+    pub fn stop(&mut self) -> Result<(), Error> {
+        self.active = false;
+        (self.uart.0)(0x44, Some(0))?;
+        Ok(())
+    }
+}
+
+impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Drop for AuxRx<F> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.stop();
+        }
+    }
+}
+
 impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
+    /// After registering the shared interrupt, enable only IER_ERXRDY.
+    pub fn receive_irq(mut self) -> Result<AuxRx<F>, Error> {
+        self.0(0x44, Some(1))?;
+        Ok(AuxRx {
+            uart: self,
+            active: true,
+        })
+    }
+
     /// Use a 32-bit read (`None`) or write (`Some`) register accessor.
     pub fn new(access: F) -> Self {
         Self(access)

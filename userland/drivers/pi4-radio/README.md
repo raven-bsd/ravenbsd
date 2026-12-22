@@ -96,11 +96,27 @@ It authenticates the inventory before opening payloads. The returned
 `Wifi` or `Patch` borrows the verified data. The host still owns controller
 reset, device deadlines, regulatory enforcement and transport access.
 
+`Card::stage_wifi` requests the backplane clock and checks ChipCommon
+again before using the AI enumeration ROM. The scan stops before the
+remap register. Missing, duplicate or overlapping required cores fail
+before reset. The host halts CR4, resets D11 and sizes TCM from both
+bank groups before uploading and checking the code and calibration.
+Failure after entering the passive sequence retires the card. Success
+leaves CR4 halted. CPU release and physical RF remain disabled.
+
 `start_bluetooth` takes the exclusive AUX transport only after verifying
 the HCD. Its deadline includes the file operations, each H4 exchange
 and both controller settling delays. On `RecoveryRequired`, the host
 must keep the device offline until platform recovery. The early probe
 does not invoke this operation.
+
+After bootstrap the platform owner can arm `Aux::receive_irq` and drain
+bounded FIFO fragments when the UART source asserts. Only the private
+controller channel may supply these fragments to `ControllerInput`.
+Report a lost fragment as an error: the service releases held keys,
+clears queued input and requires a fresh stream and link authentication.
+The receive tests use QEMU AUX registers and a simulated keyboard;
+the boot profile does not start a physical IRQ service.
 
 For the local AArch64 test, point `PI4_RADIO_STAGING` at the
 `build/aarch64/rootfs-staging` directory from a `pi4-radio` SD image
@@ -108,6 +124,8 @@ build. The fixture copies its package onto a separate UFS test disk and
 starts a file-only probe after pivot. It supplies simulated identities
 and checks an expired deadline and both one-byte-short budgets before
 reading each radio's files with exactly the space they need. A simulated
+SDIO card exercises CMD52 and CMD53, passive reset and TCM readback.
+A simulated
 AUX FIFO injects overrun during transfer. An independent simulated
 controller receives the complete patch, verifies its bytes against the
 authenticated inventory and completes the final reset. Keep this

@@ -575,7 +575,7 @@ pub(crate) fn stage(
     let mut scratch = [0; 2048];
     let nvram = pack_nvram(calibration, &mut scratch)?;
     if !ram_bytes.is_multiple_of(4)
-        || ram_bytes > 0xc0000
+        || ram_bytes > crate::chip::MAX_TCM
         || code.len().next_multiple_of(4) + nvram.len() > ram_bytes as usize
     {
         return Err(Error::Range);
@@ -712,8 +712,37 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
     /// The caller delays in microseconds under the same deadline as PIO.
     pub fn bwfm_chip(
         &mut self,
-        delay_us: impl FnOnce(u32) -> Result<(), Error>,
+        delay_us: impl FnMut(u32) -> Result<(), Error>,
     ) -> Result<(u32, u8), Error> {
+        self.with_alp(delay_us, |card, _| {
+            let mut bytes = [0; 4];
+            card.backplane(0x1800_0000, false, &mut bytes)?;
+            Ok((u32::from_le_bytes(bytes) & 0xffff, bytes[2] & 0xf))
+        })
+    }
+
+    /// Stage authenticated firmware on this card, leaving CR4 halted. The
+    /// host bounds every CMD52/53 and delay under the same deadline.
+    #[cfg(feature = "bwfm")]
+    pub fn stage_wifi<'b>(
+        &mut self,
+        image: crate::firmware::Wifi<'b>,
+        mut check: impl FnMut() -> Result<(), Error>,
+        delay_us: impl FnMut(u32) -> Result<(), Error>,
+    ) -> Result<(crate::firmware::Staged<'b>, u32), Error> {
+        check()?;
+        self.with_alp(delay_us, |card, delay| {
+            image.stage_on_bus(check, delay, |addr, write, data| {
+                card.backplane(addr, write, data)
+            })
+        })
+    }
+
+    pub(crate) fn with_alp<T, D: FnMut(u32) -> Result<(), Error>>(
+        &mut self,
+        mut delay_us: D,
+        run: impl FnOnce(&mut Self, D) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         // NetBSD bwfm_sdio_buscore_prepare, bwfmreg.h. Only request the
         // clock for this read. Leave bus pulls and firmware state alone.
         const CHIPCLKCSR: u32 = 0x1000e;
@@ -734,11 +763,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
                 if csr & AVAILABLE != 0 {
                     self.direct(1, CHIPCLKCSR, Some(FORCE_ALP))?;
                     delay_us(65)?;
-                    let mut bytes = [0; 4];
-                    self.backplane(0x1800_0000, false, &mut bytes)?;
-                    // The upper bits include bus type and package.
-                    let raw = u32::from_le_bytes(bytes);
-                    return Ok((raw & 0xffff, bytes[2] & 0xf));
+                    return run(self, delay_us);
                 }
             }
             Err(Error::Timeout)
@@ -747,6 +772,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         // Restore even on the first write error, under the same host deadline.
         if self.direct(1, CHIPCLKCSR, Some(prior)).is_err()
             || self.direct(1, CHIPCLKCSR, None).map(|v| v & !AVAILABLE) != Ok(prior)
+            || matches!(result, Err(Error::RecoveryRequired))
         {
             return self.retire();
         }

@@ -3,7 +3,7 @@
 //! Guest-only hostapd BSS and simulated controllers. All credentials are synthetic.
 use pi4_radio::{
     bonds::{ProtectedBonds, Record},
-    keyboard::KeyboardService,
+    keyboard::{ControllerInput, KeyboardService},
     scheme::WlanScheme,
     storage::Slot,
     wlan::Wlan,
@@ -183,8 +183,14 @@ fn keyboard_session() -> Option<(Keys, u16)> {
     keys.approve(PEER).ok()?;
     let close = [4, 5, 4, 0, 9, 0, 19];
     let mut old = 0;
+    let mut input = ControllerInput::default();
     for round in 0..3 {
-        keys.connect(&[4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0])
+        input
+            .receive(
+                &mut keys,
+                Ok(&[4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0]),
+                |_| {},
+            )
             .ok()?;
         if round == 2 {
             keys.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).ok()?;
@@ -215,11 +221,43 @@ fn keyboard_session() -> Option<(Keys, u16)> {
         keys.packet(&report(old)).err()?;
         let mut first = report(cid);
         first[3] = 9;
-        if keys.packet(&first[..14]).ok()?.count != 0 || keys.read(&mut [0; 1]) != 0 {
+        let continuation = [2, 9, 0x10, 5, 0, 0, 0, 0, 0, 0];
+        let mut fifo = first[..14].iter().chain(&continuation).peekable();
+        let mut rx = raven_pi4::bluetooth::Aux::new(|offset, write| match (offset, write) {
+            (0x44, Some(0 | 1)) => Ok(0),
+            (0 | 0x54, None) => Ok(u32::from(fifo.peek().is_some())),
+            (0x40, None) => fifo
+                .next()
+                .copied()
+                .map(u32::from)
+                .ok_or(BtError::Transport),
+            _ => Err(BtError::Transport),
+        })
+        .receive_irq()
+        .ok()?;
+        let mut buf = [0; 7];
+        let mut pressed = 0;
+        let mut total = 0;
+        loop {
+            let count = rx.drain(&mut buf).ok()?;
+            if count == 0 {
+                break;
+            }
+            total += count;
+            input
+                .receive(&mut keys, Ok(&buf[..count]), |events| {
+                    pressed += events.iter().filter(|k| k.usage == 4 && k.pressed).count();
+                })
+                .ok()?;
+            if total <= 14 && (pressed != 0 || keys.read(&mut [0; 1]) != 0) {
+                return None;
+            }
+        }
+        rx.stop().ok()?;
+        if total != 14 + continuation.len() || pressed != 1 {
             return None;
         }
-        let pressed = keys.packet(&[2, 9, 0x10, 5, 0, 0, 0, 0, 0, 0]).ok()?;
-        pressed.iter().find(|k| k.usage == 4 && k.pressed)?;
+        raven_rt::console_println!("pi4-radio: AUX IRQ fragmented HID press verified");
         if keys.packet(&report(cid)).ok()?.count != 0 {
             return None;
         }
