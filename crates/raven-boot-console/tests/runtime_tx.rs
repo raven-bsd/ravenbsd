@@ -7,6 +7,61 @@
 use raven_boot_console::tx::Transmitter;
 
 #[test]
+fn concurrent_writers_preserve_admission_order_through_restart() {
+    use std::sync::{Barrier, Mutex};
+
+    // The kernel serializes the two sinks at admission and serializes
+    // service/disarm with enqueue. The FIFO can interrupt between writes.
+    let sinks = Mutex::new((Transmitter::<64>::new(), Vec::new()));
+    let barrier = Barrier::new(3);
+    let mut wire = Vec::new();
+    for round in 0..4 {
+        let sinks = &sinks;
+        let barrier = &barrier;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            for source in ["diagnostic", "raw"] {
+                scope.spawn(move || {
+                    barrier.wait();
+                    for seq in 0..100 {
+                        let record = format!("{source}:{round}:{seq}\n");
+                        loop {
+                            let mut sinks = sinks.lock().unwrap();
+                            if sinks.0.enqueue(record.as_bytes()) {
+                                sinks.1.extend_from_slice(record.as_bytes());
+                                break;
+                            }
+                            drop(sinks);
+                            assert!(std::time::Instant::now() < deadline);
+                            std::thread::yield_now();
+                        }
+                    }
+                });
+            }
+            barrier.wait();
+            loop {
+                let mut sinks = sinks.lock().unwrap();
+                sinks.0.service(7, |byte| {
+                    wire.push(byte);
+                    true
+                });
+                if sinks.0.pending() == 0
+                    && sinks.1.iter().filter(|&&b| b == b'\n').count() == (round + 1) * 200
+                {
+                    break;
+                }
+                drop(sinks);
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        });
+    }
+    let (_, display) = sinks.into_inner().unwrap();
+    let text = String::from_utf8(display).unwrap();
+    assert_eq!(wire, text.replace('\n', "\r\n").as_bytes());
+}
+
+#[test]
 fn saturated_console_preserves_both_streams() {
     let mut tx = Transmitter::<128>::new();
     let mut display = Vec::new();
