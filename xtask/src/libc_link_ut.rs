@@ -4,6 +4,75 @@
 use super::*;
 
 #[test]
+fn static_aarch64_exec_maps_the_final_program_header_table() {
+    use raven_elf::{Elf, LoadMode, Machine, metadata_len, plan_load_in};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let linker = find_linker(root).unwrap();
+    let dir = std::env::temp_dir().join(format!("static-elf-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let script = root.join("userland/linker/aarch64.ld");
+    // lld removes empty LOADs after sizing the headers. Exercise both
+    // the zero-initialized-only layout and a full image with static TLS.
+    for data in [
+        "",
+        ".data\n.quad 1\n.section .tdata,\"awT\",%progbits\n.quad 2\n",
+    ] {
+        let asm = format!(
+            ".text\n.globl _start\n_start: ret\n.section .rodata\n.quad 0\n.bss\n.zero 8\n{data}"
+        );
+        std::fs::write(dir.join("main.s"), asm).unwrap();
+        assert!(
+            Command::new("clang")
+                .current_dir(&dir)
+                .args([
+                    "-target",
+                    "aarch64-none-elf",
+                    "-c",
+                    "main.s",
+                    "-o",
+                    "main.o"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let args = [
+            "-flavor",
+            "gnu",
+            "-T",
+            script.to_str().unwrap(),
+            "main.o",
+            "-o",
+            "main",
+        ];
+        assert_eq!(run_link(&linker, &args.map(String::from), &dir).unwrap(), 0);
+        let file = std::fs::read(dir.join("main")).unwrap();
+        let size = file.len() as u64;
+        let prefix = &file[..4096];
+        let end = metadata_len(prefix, size, 65536).expect("file exec metadata");
+        let range = 4096..u64::MAX;
+        let elf = Elf::parse_with_len(prefix, size, Machine::Aarch64, range.clone()).unwrap();
+        let first = elf.segments().next().unwrap();
+        assert_eq!(first.offset, 0);
+        assert!(first.filesz >= end as u64);
+        let offset = u64::from_le_bytes(prefix[32..40].try_into().unwrap());
+        assert_eq!(elf.phdr_vaddr(), Some(first.vaddr + offset));
+        plan_load_in(&elf, 4096, 0, LoadMode::Strict, range).unwrap();
+        if !data.is_empty() {
+            let table = &prefix[offset as usize..end];
+            const PT_TLS: u32 = 7;
+            let stride = u16::from_le_bytes(prefix[54..56].try_into().unwrap());
+            assert!(
+                table
+                    .chunks_exact(usize::from(stride))
+                    .any(|p| p[..4] == PT_TLS.to_le_bytes() && p[32..40] != [0; 8])
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn parse_defaults_to_x86_64_server() {
     let options = parse(&[]).expect("parse");
     assert_eq!(options.arch, Arch::X86_64);

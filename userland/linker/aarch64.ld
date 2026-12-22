@@ -13,7 +13,9 @@
 ENTRY(_start)
 
 PHDRS {
-    phdr PT_PHDR PHDRS;
+    /* lld sizes an explicit PT_PHDR before dropping empty PT_LOADs,
+       leaving its length larger than e_phnum * e_phentsize. For ET_EXEC,
+       raven_elf derives AT_PHDR from the table mapped by this LOAD. */
     text PT_LOAD FILEHDR PHDRS FLAGS(5);
     rodata PT_LOAD FLAGS(4);
     data PT_LOAD FLAGS(6);
