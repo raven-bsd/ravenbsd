@@ -62,17 +62,9 @@ void rump_nic_set_irq_hook(int (*f)(void *), void *c) { (void)f; (void)c; }
 void rump_nic_input(const void *f, size_t n) { (void)f; (void)n; }
 int rumpuser_getrandom(void *b, size_t n, int f, size_t *d) { (void)f; memset(b, 0x5a, n); *d = n; return 0; }
 void getmicrouptime(struct timeval *tv) { tv->tv_sec = 1; tv->tv_usec = 0; }
-struct mbuf *rump_m_get(int pkthdr, int how) {
-	(void)how;
-	struct mbuf *m = calloc(1, sizeof(*m));
-	m->m_data = m->m_dat;
-	if (pkthdr) m->m_flags = M_PKTHDR;
-	return m;
-}
-struct mbuf *m_getcl(int h, int t, int f) { (void)h; (void)t; (void)f; return NULL; }
-void m_copydata(const struct mbuf *m, int o, int l, void *d) { memcpy(d, (const uint8_t *)m->m_data + o, (size_t)l); }
-int m_length(struct mbuf *m) { return m ? m->m_len : 0; }
-void m_freem(struct mbuf *m) { free(m); }
+void *rump_dma_cluster_alloc(void) { return malloc(MCLBYTES); }
+void *rump_dma_tx_cluster_alloc(void) { return malloc(MCLBYTES); }
+void rump_dma_cluster_free(void *p) { free(p); }
 void if_attach(struct ifnet *ifp) { (void)ifp; }
 int ether_ioctl(struct ifnet *ifp, u_long cmd, void *d) { (void)ifp; (void)cmd; (void)d; return 0; }
 void rust_eh_personality(void) { abort(); }
@@ -266,6 +258,22 @@ main(void)
 	assert(raven_bwfm_cv_timedwait(&test_cv, &test_mtx, 5) == EWOULDBLOCK);
 	mutex_exit(&test_mtx);
 	mutex_destroy(&test_mtx);
+
+	/* 7. MGET and MGETHDR must retain m_type (bwfm_sdio uses MT_CONTROL),
+	 * and negative m_adj must trim the tail without moving m_data. */
+	struct mbuf *mc = NULL, *mh = NULL;
+	MGET(mc, M_DONTWAIT, MT_CONTROL);
+	assert(mc != NULL && mc->m_type == MT_CONTROL && (mc->m_flags & M_PKTHDR) == 0);
+	m_freem(mc);
+	MGETHDR(mh, M_DONTWAIT, MT_HEADER);
+	assert(mh != NULL && mh->m_type == MT_HEADER && (mh->m_flags & M_PKTHDR) != 0);
+	mh->m_len = mh->m_pkthdr.len = 20;
+	void *orig_data = mh->m_data;
+	m_adj(mh, -6);
+	assert(mh->m_data == orig_data && mh->m_len == 14 && mh->m_pkthdr.len == 14);
+	m_adj(mh, 4);
+	assert(mh->m_data == (uint8_t *)orig_data + 4 && mh->m_len == 10 && mh->m_pkthdr.len == 10);
+	m_freem(mh);
 
 	printf("bwfm-host: pool_cache, firmload, cypress verify and regulatory gate passed\n");
 	return 0;

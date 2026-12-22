@@ -87,10 +87,16 @@ int m_length(struct mbuf *);
 void m_copydata(const struct mbuf *, int, int, void *);
 struct mbuf *m_pullup(struct mbuf *, int);
 
-#define MGETHDR(m, how, type) do { (m) = rump_m_get(1, (how)); \
-	(void)(type); } while (0)
-#define MGET(m, how, type) do { (m) = rump_m_get(0, (how)); \
-	(void)(type); } while (0)
+#define MGETHDR(m, how, type) do { \
+	(m) = rump_m_get(1, (how)); \
+	if ((m) != NULL) \
+		(m)->m_type = (type); \
+} while (0)
+#define MGET(m, how, type) do { \
+	(m) = rump_m_get(0, (how)); \
+	if ((m) != NULL) \
+		(m)->m_type = (type); \
+} while (0)
 #define MCLGET(m, how) do { (void)(how); rump_m_clget((m)); } while (0)
 #define MCLAIM(m, mo) ((m)->m_mowner = (void *)(mo))
 #define m_set_rcvif(m, ifp) ((m)->m_pkthdr.rcvif = (ifp))

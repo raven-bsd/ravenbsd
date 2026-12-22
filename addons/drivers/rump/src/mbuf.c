@@ -99,27 +99,50 @@ m_freem(struct mbuf *m)
 }
 
 void
-m_adj(struct mbuf *m, int len)
+m_adj(struct mbuf *mp, int req_len)
 {
-	while (m != NULL && len != 0) {
-		if (len > 0) {
-			int take = len < m->m_len ? len : m->m_len;
+	int len = req_len;
+	struct mbuf *m = mp;
+	int count;
 
-			m->m_data = (uint8_t *)m->m_data + take;
-			m->m_len -= take;
-			if ((m->m_flags & M_PKTHDR) != 0)
-				m->m_pkthdr.len -= take;
-			len -= take;
-		} else {
-			int give = -len;
-
-			m->m_data = (uint8_t *)m->m_data - give;
-			m->m_len += give;
-			if ((m->m_flags & M_PKTHDR) != 0)
-				m->m_pkthdr.len += give;
-			len = 0;
+	if (m == NULL || len == 0)
+		return;
+	if (len > 0) {
+		while (m != NULL && len > 0) {
+			if (m->m_len <= len) {
+				len -= m->m_len;
+				m->m_len = 0;
+				m = m->m_next;
+			} else {
+				m->m_len -= len;
+				m->m_data = (uint8_t *)m->m_data + len;
+				len = 0;
+			}
 		}
-		m = m->m_next;
+		if ((mp->m_flags & M_PKTHDR) != 0)
+			mp->m_pkthdr.len -= (req_len - len);
+		return;
+	}
+	len = -len;
+	count = m_length(mp);
+	if (len >= count) {
+		for (; m != NULL; m = m->m_next)
+			m->m_len = 0;
+		if ((mp->m_flags & M_PKTHDR) != 0)
+			mp->m_pkthdr.len = 0;
+		return;
+	}
+	count -= len;
+	if ((mp->m_flags & M_PKTHDR) != 0)
+		mp->m_pkthdr.len = count;
+	for (; m != NULL; m = m->m_next) {
+		if (m->m_len >= count) {
+			m->m_len = count;
+			for (m = m->m_next; m != NULL; m = m->m_next)
+				m->m_len = 0;
+			break;
+		}
+		count -= m->m_len;
 	}
 }
 
