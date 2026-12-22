@@ -21,6 +21,10 @@ required-features = ["firmware"]
 name = "bwfm-binding"
 required-features = ["bwfm-binding"]
 
+[[example]]
+name = "wifi-irq"
+required-features = ["bwfm-binding"]
+
 [dependencies]
 raven-wpa = { path = "../../../addons/wpa", features = ["simulated-ap"], optional = true }
 pi4-radio = { path = "../../../userland/drivers/pi4-radio", default-features = false }

@@ -30,20 +30,32 @@ for alias in $aliases; do
     ln -sfn "$donor/sys/arch/$alias/include" "$out/native/$alias"
 done
 python3 addons/drivers/rump/stage-driver.py "$donor" "$out" bwfm "$revision"
-set -- --target="$arch-unknown-netbsd" -std=gnu11 -O2 -ffreestanding -nostdinc \
+mkdir -p "$out/include/sys"
+cp "$donor/sys/sys/queue.h" "$out/include/sys/queue.h"
+cp "$donor/sys/sys/null.h" "$out/include/sys/null.h"
+builtin_include=$(clang -print-resource-dir)/include
+hostflags="--target=$arch-unknown-netbsd -std=gnu11 -O2 -ffreestanding -nostdinc \
     -fno-stack-protector -fno-pic -ffunction-sections -fdata-sections \
-    -D_KERNEL -D_MODULE -I"$out/native" -I"$out/include" \
-    -I"$donor/sys" -I"$donor/common/include" \
-    -I"$out/src/bwfm" -Iaddons/drivers/rump/include
-clang "$@" -Wall -Wextra -Werror -c addons/drivers/rump/src/sdmmc_glue.c -o "$out/sdmmc_glue.o"
-clang "$@" -Wno-pointer-sign -c tests/rump-host/bwfm_sdio.c -o "$out/bwfm_sdio.o"
+    -Wno-error=infinite-recursion -D_KERNEL -D_MODULE \
+    -Iaddons/drivers/rump/include -I$out/include \
+    -Ilibc/ravenlibc/include -Ilibc/ravenlibc/arch/$arch/include \
+    -Ilibc/ravenlibc/abi/generated/include -I$builtin_include \
+    -I$out/native -I$donor/sys -I$donor/common/include -I$out/src/bwfm"
+donorflags="--target=$arch-unknown-netbsd -std=gnu11 -O2 -ffreestanding -nostdinc \
+    -fno-stack-protector -fno-pic -ffunction-sections -fdata-sections \
+    -D_KERNEL -D_MODULE -I$out/native -I$out/include -I$donor/sys \
+    -I$donor/common/include -I$out/src/bwfm -Iaddons/drivers/rump/include"
+clang $donorflags -Wno-pointer-sign -Wall -Wextra -Werror -c addons/drivers/rump/src/sdmmc_glue.c -o "$out/sdmmc_glue.o"
+clang $hostflags -c addons/drivers/rump/src/host_services.c -o "$out/host_services.o"
+clang $donorflags -Wno-pointer-sign -c tests/rump-host/bwfm_sdio.c -o "$out/bwfm_sdio.o"
 for unit in sdmmc sdmmc_io; do
-    clang "$@" -c "$out/src/bwfm/$unit.c" -o "$out/$unit.o"
+    clang $donorflags -Wno-pointer-sign -c "$out/src/bwfm/$unit.c" -o "$out/$unit.o"
 done
 archive=$out/libraven_bwfm_binding.a
 rm -f "$archive"
 llvm-ar rcs "$archive" \
-    "$out/sdmmc_glue.o" "$out/bwfm_sdio.o" "$out/sdmmc.o" "$out/sdmmc_io.o"
+    "$out/sdmmc_glue.o" "$out/bwfm_sdio.o" "$out/host_services.o" \
+    "$out/sdmmc.o" "$out/sdmmc_io.o"
 
 libc_dir=${RAVEN_LIBC_DIR:-$root/build/$arch}
 if [ ! -s "$libc_dir/libc.a" ]; then

@@ -766,6 +766,12 @@ impl FunctionInventory {
 pub trait CommandHost {
     /// Submit the encoded command and its exact data buffer.
     fn issue(&mut self, command: EncodedCommand, data: &mut [u8]) -> Result<u32, Error>;
+
+    /// Enable or disable the SDHCI card-interrupt status and signal bits.
+    fn set_card_interrupt(&mut self, enable: bool) -> Result<(), Error> {
+        let _ = enable;
+        Err(Error::Unsupported)
+    }
 }
 
 impl<F: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> CommandHost for F {
@@ -823,7 +829,9 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
 }
 
 impl<'a, H: CommandHost> Card<'a, H> {
-    fn probe_host(host: &'a mut H, attempts: u16) -> Result<Self, Error> {
+    /// Probe through a host that also owns register-level transport state
+    /// such as card-interrupt enable bits.
+    pub fn probe_host(host: &'a mut H, attempts: u16) -> Result<Self, Error> {
         let mut issue = |index, arg, response| {
             host.issue(encode_registers(index, arg, response, None), &mut [])
         };

@@ -47,6 +47,11 @@ impl<H: CommandHost> NetbsdCard<'_, H> {
         IO_BLOCK_MAX
     }
 
+    /// Program the owner's SDHCI card-interrupt status and signal enables.
+    pub fn set_card_interrupt(&mut self, enable: bool) -> Result<(), Error> {
+        self.card.host.set_card_interrupt(enable)
+    }
+
     /// Issue one donor CMD52 or CMD53. Return the complete R5 on success.
     /// No other command class or SD memory access is part of this handoff.
     pub fn execute(

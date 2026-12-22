@@ -15,6 +15,8 @@ regex = '^\d+\.\d+ +bwfm-binding +CMD52 scalar timeout retained$'
 [[expect]]
 regex = '^\d+\.\d+ +bwfm-binding +CMD53 buffer read returned R5 error$'
 [[expect]]
+regex = '^\d+\.\d+ +bwfm-binding +deferred SDIO work coalesced and removed$'
+[[expect]]
 regex = '^init exited \(0\)$'
 [[forbid]]
 regex = '(?i)panic|EXCEPTION'

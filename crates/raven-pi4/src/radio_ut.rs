@@ -189,6 +189,30 @@ fn sdio_pio_uses_word_accesses_and_never_arms_dma_or_storage_signals() {
 }
 
 #[test]
+fn sdio_card_interrupt_enable_preserves_other_status_and_signal_sources() {
+    use crate::sdio::Sdhci;
+    use core::cell::RefCell;
+    let regs = RefCell::new([0u32; 64]);
+    regs.borrow_mut()[0x34 / 4] = 0x03ff_0033;
+    regs.borrow_mut()[0x38 / 4] = 0x0001_0000;
+    let mut io = |reg: usize, value: Option<u32>| {
+        if let Some(value) = value {
+            regs.borrow_mut()[reg / 4] = value;
+        }
+        Ok(regs.borrow()[reg / 4])
+    };
+    let mut check = || Ok(());
+    let mut delay = |_: u32| Ok(());
+    let mut host = Sdhci::new(100_000_000, &mut io, &mut check, &mut delay);
+    assert_eq!(host.set_card_interrupt(true), Ok(()));
+    assert_eq!(regs.borrow()[0x34 / 4], 0x03ff_0133);
+    assert_eq!(regs.borrow()[0x38 / 4], 0x0001_0100);
+    assert_eq!(host.set_card_interrupt(false), Ok(()));
+    assert_eq!(regs.borrow()[0x34 / 4], 0x03ff_0033);
+    assert_eq!(regs.borrow()[0x38 / 4], 0x0001_0000);
+}
+
+#[test]
 fn sdio_pio_reports_cmd53_r5_error_before_waiting_for_data() {
     use crate::{
         DataTransfer, Register, ResponseKind,

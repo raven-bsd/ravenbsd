@@ -97,6 +97,34 @@ impl<'a> Sdhci<'a> {
         Ok(())
     }
 
+    /// Enable or disable SDHCI card interrupt status and signal bits without
+    /// disturbing PIO completion or error status enables or other sources.
+    pub fn set_card_interrupt(&mut self, enable: bool) -> Result<(), Error> {
+        const CARD_INTERRUPT: u32 = 1 << 8;
+        let status = self.read(Register::NormalInterruptStatusEnable)?;
+        let signal = self.read(Register::NormalInterruptSignalEnable)?;
+        let status = if enable {
+            status | CARD_INTERRUPT
+        } else {
+            status & !CARD_INTERRUPT
+        };
+        let signal = if enable {
+            signal | CARD_INTERRUPT
+        } else {
+            signal & !CARD_INTERRUPT
+        };
+        self.write(Register::NormalInterruptStatusEnable, status)?;
+        self.write(Register::NormalInterruptSignalEnable, signal)?;
+        let actual_status = self.read(Register::NormalInterruptStatusEnable)?;
+        let actual_signal = self.read(Register::NormalInterruptSignalEnable)?;
+        if actual_status & CARD_INTERRUPT != status & CARD_INTERRUPT
+            || actual_signal & CARD_INTERRUPT != signal & CARD_INTERRUPT
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, timing: HostTiming) -> Result<(), Error> {
         use Register::*;
         let inhibit = PRESENT_CMD_INHIBIT | PRESENT_DAT_INHIBIT;
@@ -144,6 +172,10 @@ impl CommandHost for Sdhci<'_> {
             (self.check)()?;
         }
         Ok(response)
+    }
+
+    fn set_card_interrupt(&mut self, enable: bool) -> Result<(), Error> {
+        Sdhci::set_card_interrupt(self, enable)
     }
 }
 

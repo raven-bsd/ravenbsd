@@ -350,6 +350,29 @@ kmem_free(void *ptr, size_t size)
 	rumpuser_free(ptr, size);
 }
 
+void *
+kern_malloc(unsigned long size, int flags)
+{
+	void *ptr = kmem_zalloc(size, KM_SLEEP);
+
+	(void)flags;
+	return ptr;
+}
+
+void *
+kern_realloc(void *ptr, unsigned long size, int flags)
+{
+	(void)ptr;
+	(void)flags;
+	return NULL;
+}
+
+void
+kern_free(void *ptr)
+{
+	kmem_free(ptr, 0);
+}
+
 void
 delay(unsigned int microseconds)
 {
