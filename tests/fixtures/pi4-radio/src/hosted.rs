@@ -61,10 +61,10 @@ fn reply(addr: [u8; 6], key: &[u8; 16]) -> Result<(), BtError> {
 
 // Independent keyboard-side H4 peer. Learn the local CIDs and transaction
 // identifiers from the service's actual transmitted signalling commands.
-fn outgoing(keys: &mut Keys, code: u8, n: usize) -> Option<[u8; 21]> {
+fn outgoing(input: &mut ControllerInput, keys: &mut Keys, code: u8, n: usize) -> Option<[u8; 21]> {
     let mut p = [0; 21];
-    let sent = keys
-        .flush_signal(|data| {
+    let sent = input
+        .flush(keys, |data| {
             if data.len() != 13 + n
                 || data[..10] != [2, 9, 0, 8 + n as u8, 0, 4 + n as u8, 0, 1, 0, code]
                 || data[10] == 0
@@ -76,7 +76,24 @@ fn outgoing(keys: &mut Keys, code: u8, n: usize) -> Option<[u8; 21]> {
             Ok(())
         })
         .ok()?;
-    sent.then_some(p)
+    if !sent || input.flush(keys, |_| panic!()).ok()? {
+        return None;
+    }
+    let mut reports = 0;
+    input
+        .receive_with_discovery(
+            keys,
+            Ok(&[
+                4, 0x3e, 12, 2, 1, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0xc0, 4, 0x13, 5, 1, 9, 0, 1, 0,
+            ]),
+            |_| panic!(),
+            |r| {
+                assert_eq!(r.rssi, -64);
+                reports += 1;
+            },
+        )
+        .ok()?;
+    (reports == 1).then_some(p)
 }
 
 fn incoming(keys: &mut Keys, code: u8, id: u8, words: &[u16]) -> Option<()> {
@@ -126,7 +143,7 @@ fn report(cid: u16) -> [u8; 19] {
     ]
 }
 
-fn hid_channels(keys: &mut Keys, reconnect: bool) -> Option<u16> {
+fn hid_channels(input: &mut ControllerInput, keys: &mut Keys, reconnect: bool) -> Option<u16> {
     if !reconnect {
         keys.start_hid().ok()?;
     }
@@ -135,13 +152,13 @@ fn hid_channels(keys: &mut Keys, reconnect: bool) -> Option<u16> {
         let local = if reconnect {
             // Device-initiated channel setup after fresh link authentication.
             incoming(keys, 2, 7, &[psm, remote])?;
-            let reply = outgoing(keys, 3, 8)?;
+            let reply = outgoing(input, keys, 3, 8)?;
             if reply[10] != 7 || reply[15..17] != remote.to_le_bytes() || reply[17..] != [0; 4] {
                 return None;
             }
             u16::from_le_bytes([reply[13], reply[14]])
         } else {
-            let req = outgoing(keys, 2, 4)?;
+            let req = outgoing(input, keys, 2, 4)?;
             if req[13..15] != psm.to_le_bytes() {
                 return None;
             }
@@ -152,7 +169,7 @@ fn hid_channels(keys: &mut Keys, reconnect: bool) -> Option<u16> {
         if local < 0x40 || control == Some(local) {
             return None;
         }
-        let config = outgoing(keys, 4, 4)?;
+        let config = outgoing(input, keys, 4, 4)?;
         if config[13..15] != remote.to_le_bytes() || config[15..17] != [0, 0] {
             return None;
         }
@@ -161,7 +178,7 @@ fn hid_channels(keys: &mut Keys, reconnect: bool) -> Option<u16> {
         // before the service commits its response, even on reconnect.
         incoming(keys, 4, 8, &[local, 0, 0x0201, 672])?;
         keys.packet(&report(local)).err()?;
-        let reply = outgoing(keys, 5, 6)?;
+        let reply = outgoing(input, keys, 5, 6)?;
         if reply[10] != 8 || reply[13..15] != remote.to_le_bytes() || reply[15..19] != [0; 4] {
             return None;
         }
@@ -183,7 +200,12 @@ fn keyboard_session() -> Option<(Keys, u16)> {
     keys.approve(PEER).ok()?;
     let close = [4, 5, 4, 0, 9, 0, 19];
     let mut old = 0;
-    let mut input = ControllerInput::default();
+    let mut input = ControllerInput::open(&mut |command, reply, _| {
+        assert_eq!(command, &[1, 5, 16, 0]);
+        reply[..14].copy_from_slice(&[4, 14, 11, 1, 5, 16, 0, 27, 0, 0, 1, 0, 0, 0]);
+        Ok(14)
+    })
+    .ok()?;
     for round in 0..3 {
         input
             .receive(
@@ -214,7 +236,8 @@ fn keyboard_session() -> Option<(Keys, u16)> {
             raven_rt::console_println!("pi4-radio: HID unverified reconnect blocked");
             continue;
         }
-        let cid = hid_channels(&mut keys, round == 2)?;
+        let cid = hid_channels(&mut input, &mut keys, round == 2)?;
+        raven_rt::console_println!("pi4-radio: ACL completions and concurrent LE reports verified");
         if old == cid {
             return None;
         }

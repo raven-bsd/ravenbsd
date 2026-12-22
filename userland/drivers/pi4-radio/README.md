@@ -113,6 +113,9 @@ does not invoke this operation.
 After bootstrap the platform owner can arm `Aux::receive_irq` and drain
 bounded FIFO fragments when the UART source asserts. Only the private
 controller channel may supply these fragments to `ControllerInput`.
+Query `ControllerInput::open` after reset for BR/EDR ACL buffer size and
+count. L2CAP signalling waits for the matching HCI completion; LE
+advertisements can be observed through a separate callback.
 Report a lost fragment as an error: the service releases held keys,
 clears queued input and requires a fresh stream and link authentication.
 The receive tests use QEMU AUX registers and a simulated keyboard;
@@ -125,8 +128,7 @@ starts a file-only probe after pivot. It supplies simulated identities
 and checks an expired deadline and both one-byte-short budgets before
 reading each radio's files with exactly the space they need. A simulated
 SDIO card exercises CMD52 and CMD53, passive reset and TCM readback.
-A simulated
-AUX FIFO injects overrun during transfer. An independent simulated
+A simulated AUX FIFO injects overrun during transfer. An independent simulated
 controller receives the complete patch, verifies its bytes against the
 authenticated inventory and completes the final reset. Keep this
 test disk private under the same distribution conditions as the package.

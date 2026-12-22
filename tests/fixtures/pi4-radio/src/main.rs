@@ -111,7 +111,10 @@ fn verify_ufs(args: raven_rt::Args) -> Option<()> {
         .inspect_err(|error| raven_rt::console_println!("pi4-radio: UFS Wi-Fi error {error:?}"))
         .ok()?;
     raven_rt::console_println!("pi4-radio: UFS Wi-Fi exact budget and hashes ok");
-    exercise_card(Some((image, &check)))?;
+    assert!(matches!(
+        exercise_card(Some((image, &check)))?,
+        CardProbe::Staged
+    ));
     raven_rt::console_println!("pi4-radio: SDIO AI discovery CR4 halted TCM readback ok");
     controllers::patch(&client, &mut space[..bt], deadline, now)?;
     raven_rt::console_println!("pi4-radio: UFS Bluetooth HCD verified");
@@ -180,11 +183,14 @@ fn exercise(mode: Option<&str>) -> Option<()> {
     raven_rt::console_println!("pi4-radio: simulated H4 reset patch LE scan passed");
     controllers::keyboard().ok()?;
     raven_rt::console_println!("pi4-radio: simulated HID approval reconnect release passed");
-    exercise_card(
+    match exercise_card(
         #[cfg(feature = "firmware")]
         None,
-    )?;
-    exercise_network(mode)
+    )? {
+        CardProbe::Frames(bus) => exercise_network(mode, bus),
+        #[cfg(feature = "firmware")]
+        CardProbe::Staged => None,
+    }
 }
 
 #[cfg(feature = "firmware")]
@@ -193,13 +199,21 @@ type Upload<'a> = (
     &'a dyn Fn() -> Result<(), raven_abi::errno::Errno>,
 );
 
-fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Option<()> {
+enum CardProbe {
+    #[cfg(feature = "firmware")]
+    Staged,
+    Frames(sdio::Sdpcm),
+}
+
+fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Option<CardProbe> {
     let mut window = [0; 4];
     #[cfg(feature = "firmware")]
     let mut model = controllers::chip_model();
     let mut clock = 0;
     let mut ioex = 4;
     let mut fbr = [0, 1];
+    let mut fbr2 = [0, 0];
+    let mut fifo = &[13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 9, 0, 0, 0][..];
     let mut fail_ready = true;
     let mut host = |cmd: raven_pi4::EncodedCommand, data: &mut [u8]| {
         Ok(match cmd.command >> 8 {
@@ -207,11 +221,11 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
             3 => 0x12340000,
             7 => 0,
             52 => match (cmd.argument >> 9) & 0x1ffff {
-                reg @ (2 | 0x110 | 0x111) => {
-                    let slot = if reg == 2 {
-                        &mut ioex
-                    } else {
-                        &mut fbr[(reg - 0x110) as usize]
+                reg @ (2 | 0x110 | 0x111 | 0x210 | 0x211) => {
+                    let slot = match reg {
+                        2 => &mut ioex,
+                        0x110 | 0x111 => &mut fbr[(reg - 0x110) as usize],
+                        _ => &mut fbr2[(reg - 0x210) as usize],
                     };
                     if cmd.argument >> 31 != 0 {
                         *slot = cmd.argument as u8;
@@ -266,6 +280,19 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
                 }
                 0
             }
+            53 if cmd.argument == 0xa5000010 => {
+                assert_eq!(
+                    data,
+                    &[14, 0, 241, 255, 0, 0, 0, 12, 0, 0, 0, 0, 1, 2, 0, 0]
+                );
+                0
+            }
+            53 if cmd.argument == (0x21000000 | data.len() as u32) && data.len() <= 12 => {
+                let (bytes, rest) = fifo.split_at(data.len());
+                data.copy_from_slice(bytes);
+                fifo = rest;
+                0
+            }
             _ => return Err(sdio::Error::Protocol),
         })
     };
@@ -282,6 +309,7 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
     let (chip, revision) = card
         .bwfm_chip(|us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout))
         .ok()?;
+    raven_pi4::radio::wifi_firmware(chip, revision, "raspberrypi,4-model-b")?;
     #[cfg(feature = "firmware")]
     if let Some((image, check)) = upload {
         let (staged, sdiod) = card
@@ -294,34 +322,48 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
             .ok()?;
         assert_eq!(sdiod, 0x18003000);
         assert_ne!(staged.vector(), 0);
+        card.release(1).ok()?;
+        assert_eq!((clock, ioex, fbr), (0, 4, [0, 1]));
+        return Some(CardProbe::Staged);
     }
     card.release(1).ok()?;
-    if clock != 0 || ioex != 4 || fbr != [0, 1] {
-        return None;
-    }
-    raven_pi4::radio::wifi_firmware(chip, revision, "raspberrypi,4-model-b")?;
-    Some(())
-}
-
-fn exercise_network(mode: Option<&str>) -> Option<()> {
+    card.enable(2, 512, 4).ok()?;
     let mut bus = sdio::Sdpcm::start(4, |offset, _| {
         Ok(if offset == 0x20 { 128 } else { 0x40008 })
     })
     .ok()?;
     bus.send_control(&[1, 2], &mut [0; 16], |packet| {
         if packet[4] == 0 && packet[7] == 12 {
-            Ok(())
+            let mut tx = [0; 16];
+            tx.copy_from_slice(packet);
+            card.frame_fifo(true, &mut tx)
         } else {
             Err(sdio::Error::Protocol)
         }
     })
     .ok()?;
-    bus.receive(&[13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 9])
-        .ok()?;
-    if bus.credits() != 2 {
+    if bus
+        .receive_fifo(&mut [0; 16], |dst| card.frame_fifo(false, dst))
+        .ok()?
+        != Some((0, &[9][..]))
+    {
+        return None;
+    }
+    card.release(2).ok()?;
+    if clock != 0
+        || ioex != 4
+        || fbr != [0, 1]
+        || fbr2 != [0, 0]
+        || !fifo.is_empty()
+        || bus.credits() != 2
+    {
         return None;
     }
     raven_rt::console_println!("pi4-radio: simulated SDIO CIS CMD52 CMD53 passed");
+    Some(CardProbe::Frames(bus))
+}
+
+fn exercise_network(mode: Option<&str>, mut bus: sdio::Sdpcm) -> Option<()> {
     controllers::station(&mut bus).ok()?;
     raven_rt::console_println!("pi4-radio: simulated BCDC controls EAPOL and reconnect passed");
     let client = Client::new();

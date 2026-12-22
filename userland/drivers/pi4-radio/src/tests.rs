@@ -381,6 +381,52 @@ mod hid {
     }
 
     #[test]
+    fn hci_credits_are_per_connection_and_le_is_observation_only() {
+        use crate::keyboard::ControllerInput;
+        let mut keys = secure();
+        let mut input = ControllerInput::open(&mut |cmd, reply, limit| {
+            assert_eq!(cmd, &[1, 5, 16, 0]);
+            assert!(limit > 0);
+            reply[..14].copy_from_slice(&[4, 14, 11, 1, 5, 16, 0, 27, 0, 0, 1, 0, 0, 0]);
+            Ok(14)
+        })
+        .unwrap();
+        keys.start_hid().unwrap();
+        assert_eq!(input.flush(&mut keys, |_| Ok(())), Ok(true));
+        rx(&mut keys, 3, 1, [0x70, 0, 0x40, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(input.flush(&mut keys, |_| panic!()), Ok(false));
+        let mut reports = 0;
+        input
+            .receive_with_discovery(
+                &mut keys,
+                Ok(&[4, 0x3e, 12, 2, 1, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0xc0]),
+                |_| panic!(),
+                |r| {
+                    assert_eq!(r.rssi, -64);
+                    reports += 1;
+                },
+            )
+            .unwrap();
+        assert_eq!(reports, 1);
+        assert_eq!(input.flush(&mut keys, |_| panic!()), Ok(false));
+        let done = [4, 0x13, 5, 1, 9, 0, 1, 0];
+        input.receive(&mut keys, Ok(&done), |_| panic!()).unwrap();
+        assert_eq!(
+            input.flush(&mut keys, |p| {
+                assert_eq!(p[9], 4);
+                Ok(())
+            }),
+            Ok(true)
+        );
+        input.receive(&mut keys, Ok(&done), |_| panic!()).unwrap();
+        assert_eq!(
+            input.receive(&mut keys, Ok(&done), |_| {}),
+            Err(Error::Completion)
+        );
+        assert!(keys.start_hid().is_err());
+    }
+
+    #[test]
     fn uart_loss_releases_keys_and_never_resyncs_on_payload() {
         extern crate std;
         let mut keys = secure();

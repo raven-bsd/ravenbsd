@@ -3,7 +3,9 @@
 //! One operator-approved Classic keyboard. Only the private controller
 //! channel supplies HCI events. Console readers receive decoded bytes only.
 use crate::l2cap::{Channels, SIGNAL_MTU};
-use raven_pi4::bluetooth::{Error, KeyboardBond, acl_payload};
+use raven_pi4::bluetooth::{
+    Advertisement, Error, KeyboardBond, acl_buffers, acl_payload, le_reports,
+};
 use usb_hid::{ConsoleInput, KeyEvents};
 use zeroize::Zeroizing;
 
@@ -13,16 +15,68 @@ use zeroize::Zeroizing;
 pub struct ControllerInput {
     decoder: raven_pi4::radio::H4<258>,
     retired: bool,
+    max_payload: u16,
+    slots: u16,
+    pending: u16,
 }
 
 impl ControllerInput {
+    /// Query the reset controller before enabling asynchronous receive.
+    /// A default stream supports reception only.
+    pub fn open(
+        uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+    ) -> Result<Self, Error> {
+        let (max_payload, slots) = acl_buffers(uart)?;
+        Ok(Self {
+            max_payload,
+            slots,
+            ..Self::default()
+        })
+    }
+
+    /// Queue a complete signalling frame only when the controller has room.
+    /// The writer must accept all bytes atomically or consume none.
+    pub fn flush(
+        &mut self,
+        keys: &mut KeyboardService<impl Bonds>,
+        write: impl FnOnce(&[u8]) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        if self.retired {
+            return Err(Error::Transport);
+        }
+        if self.pending == self.slots {
+            return Ok(false);
+        }
+        let sent = keys.flush_signal(|p| {
+            if p.len() - 5 > usize::from(self.max_payload) {
+                return Err(Error::Transport);
+            }
+            write(p)
+        })?;
+        if sent {
+            self.pending += 1;
+        }
+        Ok(sent)
+    }
+
     /// Feed FIFO fragments in order. Never scan for a new packet indicator
     /// after a stream failure. Start a fresh stream only after recovery.
     pub fn receive(
         &mut self,
         keys: &mut KeyboardService<impl Bonds>,
         bytes: Result<&[u8], Error>,
+        emit: impl FnMut(KeyEvents),
+    ) -> Result<(), Error> {
+        self.receive_with_discovery(keys, bytes, emit, |_| {})
+    }
+
+    /// Keep observations separate from the single authenticated Classic ACL.
+    pub fn receive_with_discovery(
+        &mut self,
+        keys: &mut KeyboardService<impl Bonds>,
+        bytes: Result<&[u8], Error>,
         mut emit: impl FnMut(KeyEvents),
+        mut observe: impl FnMut(Advertisement<'_>),
     ) -> Result<(), Error> {
         if self.retired {
             return Err(Error::Transport);
@@ -34,6 +88,22 @@ impl ControllerInput {
                 };
                 match frame {
                     [4, 3, ..] => keys.connect(frame)?,
+                    [4, 0x3e, ..] => le_reports(frame, &mut observe)?,
+                    // Number Of Completed Packets, one live ACL. A count for
+                    // another handle must never authorize this link's TX.
+                    [4, 0x13, 5, 1, a, b, c, d]
+                        if keys.handle == Some(u16::from_le_bytes([*a, *b])) =>
+                    {
+                        self.pending = self
+                            .pending
+                            .checked_sub(u16::from_le_bytes([*c, *d]))
+                            .ok_or(Error::Completion)?;
+                    }
+                    [4, 0x13, ..] => return Err(Error::Completion),
+                    [4, 5, ..] => {
+                        emit(keys.packet(frame)?);
+                        self.pending = 0;
+                    }
                     _ => emit(keys.packet(frame)?),
                 }
             }

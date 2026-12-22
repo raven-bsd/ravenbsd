@@ -631,6 +631,21 @@ fn apply(
     reset(uart, &mut event)
 }
 
+/// Read BR/EDR ACL payload size and controller buffer count after reset.
+/// NetBSD sys/netbt/hci.h, hci_read_buffer_size_rp (excluding status).
+pub fn acl_buffers(
+    uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+) -> Result<(u16, u16), Error> {
+    let mut event = [0; 258];
+    let [a, b, _, c, d, _, _] = command(uart, &[5, 16, 0], &mut event)? else {
+        return Err(Error::Completion);
+    };
+    match (u16::from_le_bytes([*a, *b]), u16::from_le_bytes([*c, *d])) {
+        (0, _) | (_, 0) => Err(Error::Completion),
+        limits => Ok(limits),
+    }
+}
+
 /// Configure passive LE discovery (10 ms window each 100 ms) or disable it.
 pub fn scan_le(
     uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,

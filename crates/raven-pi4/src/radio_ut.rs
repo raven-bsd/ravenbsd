@@ -576,7 +576,7 @@ fn sdio_fault(fault: u32, write: bool, stuck: bool) {
                     }
                     2
                 }
-                9 => 0x40,
+            9 => 0x40,
                 0x40..=0x45 => [0x20, 4, 0xd0, 2, 0xa6, 0xa9][(reg - 0x40) as usize],
                 0x110 | 0x111 => {
                     let slot = &mut block[(reg - 0x110) as usize];
@@ -1017,6 +1017,157 @@ fn bwfm_tcm_requires_halted_cpu_and_counts_both_bank_groups() {
         );
         if ioctl == 1 {
             assert_eq!(bank, 0);
+        }
+    }
+}
+
+#[test]
+fn sdpcm_function2_preserves_fixed_reads_and_incrementing_padded_writes() {
+    use crate::sdio::*;
+    let mut regs = [0u8; 0x112];
+    let mut seen = Vec::new();
+    let mut fail = false;
+    let mut chunks = 0;
+    let mut host = |cmd: crate::EncodedCommand, data: &mut [u8]| match cmd.command >> 8 {
+        5 => Ok(0xa0ff8000),
+        3 => Ok(0x12340000),
+        7 => Ok(0),
+        52 => {
+            let reg = ((cmd.argument >> 9) & 0x1ffff) as usize;
+            Ok(match reg {
+                3 => 6,
+                9 => 0x40,
+                10 | 11 => 0,
+                0x40 => 0x20,
+                0x41 => 4,
+                0x42 => 0xd0,
+                0x43 => 2,
+                0x44 => 0x45,
+                0x45 => 0x43,
+                0x210 | 0x211 | 2 => {
+                    let slot = &mut regs[if reg == 2 { 2 } else { reg - 0x100 }];
+                    if cmd.argument >> 31 != 0 {
+                        *slot = cmd.argument as u8;
+                    }
+                    u32::from(*slot)
+                }
+                0x1000a..=0x1000c => 0,
+                _ => panic!("CMD52 {reg:x}"),
+            })
+        }
+        53 => {
+            seen.push((cmd.argument, data.len()));
+            chunks += 1;
+            if chunks == 5 {
+                fail = true;
+                return Err(Error::Timeout);
+            }
+            Ok(0)
+        }
+        _ => panic!(),
+    };
+    let mut card = Card::probe(&mut host, 1).unwrap();
+    card.enable(2, 512, 1).unwrap();
+    assert_eq!(card.frame_fifo(true, &mut [0; 16]), Ok(()));
+    assert_eq!(card.frame_fifo(false, &mut [0; 1032]), Ok(()));
+    assert_eq!(card.frame_fifo(false, &mut [0; 12]), Ok(()));
+    assert_eq!(
+        card.frame_fifo(true, &mut [0; 512]),
+        Err(Error::RecoveryRequired)
+    );
+    assert_eq!(card.direct(2, 0, None), Err(Error::RecoveryRequired));
+    assert!(fail);
+    assert_eq!(
+        seen,
+        [
+            (0xa5000010, 16),
+            (0x29000002, 1024),
+            (0x21000008, 8),
+            (0x2100000c, 12),
+            (0xad000001, 512)
+        ]
+    );
+}
+
+#[test]
+fn sdpcm_fifo_reads_exactly_one_padded_frame_and_recognizes_empty() {
+    use crate::sdio::{Error, Sdpcm};
+    let mut bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut scratch = [0; 32];
+    for (header, expected) in [
+        ([0; 12], Ok(None)),
+        (
+            [12, 0, 243, 255, 0, 0, 0, 12, 0, 2, 0, 0],
+            Ok(Some((0, &[][..]))),
+        ),
+        (
+            [13, 0, 242, 255, 1, 0, 0, 12, 0, 3, 0, 0],
+            Ok(Some((0, &[0x5a][..]))),
+        ),
+        (
+            [13, 0, 241, 255, 2, 0, 0, 12, 0, 3, 0, 0],
+            Err(Error::Protocol),
+        ),
+        (
+            [33, 0, 222, 255, 2, 0, 0, 12, 0, 3, 0, 0],
+            Err(Error::Range),
+        ),
+    ] {
+        let mut reads = 0;
+        assert_eq!(
+            bus.receive_fifo(&mut scratch, |part| {
+                reads += 1;
+                match reads {
+                    1 => part.copy_from_slice(&header),
+                    2 => {
+                        assert_eq!(part.len(), 4);
+                        part.fill(0x5a);
+                    }
+                    _ => panic!(),
+                }
+                Ok(())
+            }),
+            expected
+        );
+        assert_eq!(
+            reads,
+            if expected == Ok(Some((0, &[0x5a][..]))) {
+                2
+            } else {
+                1
+            }
+        );
+    }
+    assert_eq!(bus.credits(), 3);
+}
+
+#[test]
+fn read_acl_buffers_rejects_empty_or_malformed_capacity() {
+    use crate::bluetooth::{Error, acl_buffers};
+    for (size, slots, extra) in [(0, 1, 0), (27, 0, 0), (27, 1, 1), (27, 1, 0)] {
+        let result = acl_buffers(&mut |_, event, _| {
+            event[..14].copy_from_slice(&[
+                4,
+                14,
+                11 + extra,
+                1,
+                5,
+                16,
+                0,
+                size,
+                0,
+                0,
+                slots,
+                0,
+                0,
+                0,
+            ]);
+            Ok(14 + usize::from(extra))
+        });
+        if (size, slots, extra) == (27, 1, 0) {
+            assert_eq!(result, Ok((27, 1)));
+        } else {
+            assert_eq!(result, Err(Error::Completion));
         }
     }
 }

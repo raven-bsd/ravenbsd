@@ -15,9 +15,8 @@
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //! NetBSD bwfm_chip_dmp_erom_scan and bwfm_chip_tcm_ramsize, with fallible
 //! reads, a finite enumeration table and distinct SDIO/CR4/D11 mappings.
-use crate::sdio::Error;
+use crate::sdio::{CHIPCOMMON_BASE as CHIPCOMMON, Error};
 
-const CHIPCOMMON: u32 = 0x1800_0000;
 const WRAPPERS: u32 = 0x1810_0000;
 // BCMA EROM register map: remap control follows the enumeration table
 // (FreeBSD sys/dev/bhnd/bcma/bcma_eromreg.h).

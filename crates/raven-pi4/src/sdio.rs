@@ -6,6 +6,8 @@
 use crate::command::{DataDirection, encode_registers};
 use crate::{DataTransfer, EncodedCommand, ResponseKind};
 
+pub(crate) const CHIPCOMMON_BASE: u32 = 0x1800_0000;
+
 /// Controllers feeding the BCM2711 MMC interrupt OR gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -386,6 +388,30 @@ pub struct Sdpcm {
 }
 
 impl Sdpcm {
+    /// Fetch one frame from function 2 without speculative reads. As in
+    /// NetBSD bwfm_sdio_rx_frames, read the header before the rounded tail.
+    /// A zero hardware header signals that there is no frame queued.
+    /// A framing or transport failure requires retiring the FIFO session.
+    pub fn receive_fifo<'a>(
+        &mut self,
+        frame: &'a mut [u8],
+        mut read: impl FnMut(&mut [u8]) -> Result<(), Error>,
+    ) -> Result<Option<(u8, &'a [u8])>, Error> {
+        let header = frame.get_mut(..12).ok_or(Error::Range)?;
+        read(header)?;
+        let len = sdpcm_length(header)?;
+        if len == 0 {
+            return Ok(None);
+        }
+        let tail = frame
+            .get_mut(12..len.next_multiple_of(4))
+            .ok_or(Error::Range)?;
+        if !tail.is_empty() {
+            read(tail)?;
+        }
+        self.receive(&frame[..len]).map(Some)
+    }
+
     /// Advertise the host protocol and wait for firmware after CPU release.
     /// The callback operates relative to the discovered SDIOD core. Only
     /// acknowledge the mailbox bit: simultaneous frame indications survive.
@@ -470,26 +496,38 @@ impl Sdpcm {
     /// credits. Control, event and data payloads retain their BCDC headers.
     /// An empty slice signals a header-only update, never a BCDC message.
     pub fn receive<'a>(&mut self, frame: &'a [u8]) -> Result<(u8, &'a [u8]), Error> {
-        let [lo, hi, a, b, seq, flags, _, offset, _, limit, _, _, ..] = frame else {
+        let [_, _, _, _, seq, flags, _, offset, _, limit, _, _, ..] = frame else {
             return Err(Error::Protocol);
         };
-        let len = u16::from_le_bytes([*lo, *hi]);
+        let len = sdpcm_length(frame)?;
         let channel = flags & 15;
-        if len != !u16::from_le_bytes([*a, *b])
-            || *seq != self.rx
+        if *seq != self.rx
             || *offset < 12
-            || (len > 12 && u16::from(*offset) == len)
+            || (len > 12 && usize::from(*offset) == len)
             || channel > 2
             || limit.wrapping_sub(self.tx) > 64
         {
             return Err(Error::Protocol);
         }
         let payload = frame
-            .get(usize::from(*offset)..usize::from(len))
+            .get(usize::from(*offset)..len)
             .ok_or(Error::Protocol)?;
         self.rx = self.rx.wrapping_add(1);
         self.limit = *limit;
         Ok((channel, payload))
+    }
+}
+
+fn sdpcm_length(frame: &[u8]) -> Result<usize, Error> {
+    let [a, b, c, d, ..] = frame else {
+        return Err(Error::Protocol);
+    };
+    let len = u16::from_le_bytes([*a, *b]);
+    let sum = u16::from_le_bytes([*c, *d]);
+    match (len, sum) {
+        (0, 0) => Ok(0),
+        (12.., _) if len == !sum => Ok(usize::from(len)),
+        _ => Err(Error::Protocol),
     }
 }
 
@@ -716,7 +754,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
     ) -> Result<(u32, u8), Error> {
         self.with_alp(delay_us, |card, _| {
             let mut bytes = [0; 4];
-            card.backplane(0x1800_0000, false, &mut bytes)?;
+            card.backplane(CHIPCOMMON_BASE, false, &mut bytes)?;
             Ok((u32::from_le_bytes(bytes) & 0xffff, bytes[2] & 0xf))
         })
     }
@@ -797,10 +835,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         }
         while !data.is_empty() {
             let offset = address & 0x7fff;
-            let [_, low, mid, high] = (address & !0x7fff).to_le_bytes();
-            for (reg, value) in [(0x1000a, low), (0x1000b, mid), (0x1000c, high)] {
-                self.direct(1, reg, Some(value))?;
-            }
+            self.select_window(address)?;
             let size = data.len().min(0x8000 - offset as usize);
             let (page, rest) = data.split_at_mut(size);
             let mut reg = offset | 0x8000;
@@ -812,6 +847,50 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             if !data.is_empty() {
                 address += size as u32;
             }
+        }
+        Ok(())
+    }
+
+    fn select_window(&mut self, address: u32) -> Result<(), Error> {
+        let [_, low, mid, high] = (address & !0x7fff).to_le_bytes();
+        for (reg, value) in [(0x1000a, low), (0x1000b, mid), (0x1000c, high)] {
+            self.direct(1, reg, Some(value))?;
+        }
+        Ok(())
+    }
+
+    /// Function 2 frame FIFO, following NetBSD bwfm_sdio_frame_read_write.
+    /// Reads keep the address fixed. Writes increment within one padded
+    /// SDPCM frame. After a lost completion the FIFO cannot safely retry.
+    pub fn frame_fifo(&mut self, write: bool, frame: &mut [u8]) -> Result<(), Error> {
+        const FIFO: u32 = 0x8000;
+        const FUNC: u8 = 2;
+        if self.retired {
+            return Err(Error::RecoveryRequired);
+        }
+        let block = usize::from(self.blocks[usize::from(FUNC)]);
+        if frame.is_empty()
+            || !frame.len().is_multiple_of(4)
+            || block == 0
+            || frame.len() > u16::MAX as usize + 1
+            || (write
+                && frame.len() > 512
+                && (!frame.len().is_multiple_of(block) || frame.len() / block > 511))
+        {
+            return Err(Error::Range);
+        }
+        self.select_window(CHIPCOMMON_BASE)?;
+        let result = if write {
+            self.transfer(FUNC, FIFO, true, true, frame)
+        } else {
+            let blocks = frame.len() / block * block;
+            let (full, tail) = frame.split_at_mut(blocks);
+            full.chunks_mut(block * 511)
+                .chain(tail.chunks_mut(512))
+                .try_for_each(|chunk| self.transfer(FUNC, FIFO, false, false, chunk))
+        };
+        if result.is_err() {
+            return self.retire();
         }
         Ok(())
     }

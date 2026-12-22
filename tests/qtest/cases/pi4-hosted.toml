@@ -14,6 +14,9 @@ qemu_extra = [
 ]
 expect_exit = "success"
 [[expect]]
+regex = 'pi4-radio +ACL completions and concurrent LE reports verified$'
+unordered = true
+[[expect]]
 regex = 'pi4-radio +HID L2CAP control and interrupt configured$'
 unordered = true
 [[expect]]

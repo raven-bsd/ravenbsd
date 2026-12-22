@@ -15,6 +15,9 @@ qemu_extra = [
 ]
 expect_exit = "success"
 [[expect]]
+regex = 'pi4-radio +ACL completions and concurrent LE reports verified$'
+unordered = true
+[[expect]]
 regex = 'WPA2 WrongPassphrase port closed$'
 [[expect]]
 regex = 'WPA2 RejectPairwise port closed$'
