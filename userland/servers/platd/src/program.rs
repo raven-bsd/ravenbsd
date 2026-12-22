@@ -77,14 +77,19 @@ fn hardware_backend(args: &raven_rt::Args) -> Result<PiPlatform, Errno> {
     if let (Ok(one), Ok(three)) = (gpio.read_u32(4), gpio.read_u32(12)) {
         let (console, aux, sdio) = raven_platd::pi4_pin_state(one, three);
         console_println!("platd: pinmux PL011={console} AUX={aux} SDIO={sdio}");
+        if resources.sdio_pins || resources.aux_pins {
+            console_println!("platd: initial GPFSEL3={three:#010x}");
+        }
     }
     let buffer = map_dma(resources.dma.handle, resources.dma.len)?;
-    Ok(PiPlatform::new(
-        mailbox,
-        buffer,
-        Handle(resources.dma.handle),
-        gpio,
-    ))
+    let mut platform = PiPlatform::new(mailbox, buffer, Handle(resources.dma.handle), gpio);
+    if resources.sdio_pins {
+        platform.prepare_radio(true);
+    }
+    if resources.aux_pins {
+        platform.prepare_radio(false);
+    }
+    Ok(platform)
 }
 
 fn page_len(length: usize) -> Result<usize, Errno> {

@@ -13,6 +13,16 @@ fn valid() -> [&'static str; 3] {
 }
 
 #[test]
+fn pi4_pins_require_the_extended_bcm2711_window() {
+    for mode in ["pi4-pins=both", "pi4-pins=aux", "pi4-pins=sdio"] {
+        assert!(parse(&["mailbox=3:64", "gpio=4:180", "dma=5:256", mode]).is_err());
+        assert!(parse(&["mailbox=3:64", "gpio=4:240", "dma=5:256", mode]).is_ok());
+        assert!(parse(&["mailbox=3:64", "gpio=4:240", "dma=5:256", mode, mode]).is_err());
+    }
+    assert!(parse(&["mailbox=3:64", "gpio=4:240", "dma=5:256", "pi4-pins=all"]).is_err());
+}
+
+#[test]
 fn hardware_plan_does_not_require_the_kernel_rng_window() {
     let plan = parse(&valid()).expect("plan");
     assert_eq!(

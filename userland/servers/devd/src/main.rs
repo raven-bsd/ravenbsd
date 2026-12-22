@@ -278,7 +278,8 @@ mod program {
                     && wiring.0
                     && device.path == "/emmc2bus/mmc@7e340000"
                     && driver.exec == "/sbin/emmc2";
-                match spawn_platform(&initfs, device, driver, share, &mut shared_disk) {
+                let workers = platform::radio_workers(radio_probe && live, wiring, shared_disk);
+                match spawn_platform(&initfs, device, driver, share, &mut shared_disk, workers) {
                     Ok(child) => children.push((child, optional)),
                     Err(error) if optional => {
                         raven_rt::console_println!(
@@ -392,9 +393,13 @@ mod program {
         driver: &DriverSpec,
         share: bool,
         shared_disk: &mut bool,
+        workers: [Option<platform::RadioWorker>; 2],
     ) -> Result<PlatformChild, String> {
-        let plan = platform::plan(device, &driver.args)
+        let mut plan = platform::plan(device, &driver.args)
             .map_err(|error| alloc::format!("{}: {error}", driver.name))?;
+        if device.path == "/platd" && driver.exec == "/sbin/platd" {
+            plan.radio_pins(workers);
+        }
         let root = Handle::ROOT_DEVICE;
         let mut handles = Vec::with_capacity(3);
         let mut dma_size = 0usize;

@@ -65,6 +65,12 @@ fn pi4_sdio_preserves_emmc2_irq_and_uart_aliases() {
         ("/soc/mmcnr@7e300000", "clocks", (false, true)),
         (
             "/soc/gpio@7e200000/uart1_bt_pins",
+            "brcm,pull",
+            (true, false),
+        ),
+        ("/soc/gpio@7e200000/sdio_pins", "brcm,pull", (false, true)),
+        (
+            "/soc/gpio@7e200000/uart1_bt_pins",
             "brcm,pins",
             (true, false),
         ),
@@ -217,6 +223,38 @@ fn appends_the_pi4_platform_device_from_live_windows() {
             .expect("platd");
         let plan = crate::platform::plan(platform, &platd.args).expect("platd launch plan");
         assert!(plan.rest.iter().any(|arg| arg == "dma=5:256"));
+        for (opt_in, disk, wiring, expected) in [
+            (false, true, (true, true), None),
+            (true, false, (true, false), None),
+            (true, true, (false, false), None),
+            (true, false, (true, true), Some("pi4-pins=aux")),
+            (true, true, (true, false), Some("pi4-pins=sdio")),
+            (true, true, (true, true), Some("pi4-pins=both")),
+        ] {
+            let workers = crate::platform::radio_workers(opt_in, wiring, disk);
+            let mut selected = plan.clone();
+            selected.radio_pins(workers);
+            assert_eq!(selected.grants(), plan.grants());
+            assert_eq!(
+                selected
+                    .rest
+                    .iter()
+                    .find(|s| s.starts_with("pi4-pins="))
+                    .map(String::as_str),
+                expected
+            );
+            assert!(selected.rest.iter().any(|s| s
+                == if expected.is_some() {
+                    "gpio=4:240"
+                } else {
+                    "gpio=4:180"
+                }));
+            let mut wrong = plan.clone();
+            wrong.regs[1].base += 4096;
+            let original = wrong.clone();
+            wrong.radio_pins(workers);
+            assert_eq!(wrong, original);
+        }
         assert!(!drivers.iter().any(|driver| driver.name == "rng200"));
     }
 }

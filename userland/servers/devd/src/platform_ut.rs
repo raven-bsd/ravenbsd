@@ -41,6 +41,13 @@ fn args(items: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn static_driver_arguments_cannot_enable_radio_pins() {
+    for mode in ["sdio", "aux", "both"] {
+        assert!(parse_args(&args(&[&alloc::format!("pi4-pins={mode}")])).is_err());
+    }
+}
+
+#[test]
 fn only_the_verified_platform_worker_gets_radio_resources() {
     for (sdio, aux) in [(true, true), (false, true), (true, false), (false, false)] {
         let plan = radio_workers(true, (sdio, aux), true);

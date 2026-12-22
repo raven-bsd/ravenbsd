@@ -79,6 +79,35 @@ pub enum Grant {
 }
 
 impl PlatformPlan {
+    /// Only the Pi 4 B platform owner can configure the verified worker groups.
+    /// The firmware tree reports the legacy 0xb4 GPIO extent. BCM2711's pull
+    /// registers at 0xe8/0xec are in the same exclusively held MMIO page.
+    pub fn radio_pins(&mut self, workers: [Option<RadioWorker>; 2]) {
+        let mode = match workers {
+            [Some(_), Some(_)] => "pi4-pins=both",
+            [Some(_), None] => "pi4-pins=sdio",
+            [None, Some(_)] => "pi4-pins=aux",
+            [None, None] => return,
+        };
+        if self.regs
+            != [
+                RegWindow {
+                    base: 0xfe00_b880,
+                    size: 0x40,
+                },
+                RegWindow {
+                    base: 0xfe20_0000,
+                    size: 0xb4,
+                },
+            ]
+            || self.rest != ["mailbox=3:64", "gpio=4:180", "dma=5:256"]
+        {
+            return;
+        }
+        self.rest[1] = "gpio=4:240".into();
+        self.rest.push(mode.into());
+    }
+
     /// The child argv tokens after the executable name.
     ///
     /// The first window keeps the existing `bar`/`bar_size` tokens. Additional windows are
@@ -225,6 +254,9 @@ pub fn parse_args(args: &[String]) -> Result<LaunchArgs, PlatformError> {
         rest: Vec::with_capacity(args.len()),
     };
     for argument in args {
+        if argument.starts_with("pi4-pins=") {
+            return Err(PlatformError::BadArgument);
+        }
         if let Some(value) = argument.strip_prefix("device_id=") {
             let id: u32 = value.parse().map_err(|_| PlatformError::BadArgument)?;
             if id == 0 || parsed.device_id.replace(id).is_some() {

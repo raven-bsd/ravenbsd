@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod pins;
 pub mod resources;
 
 /// Pi 4 B console, Bluetooth and SDIO are dedicated board functions. Opening

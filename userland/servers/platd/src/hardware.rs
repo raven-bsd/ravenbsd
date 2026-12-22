@@ -213,6 +213,7 @@ fn delay() {
 pub struct PiPlatform {
     mailbox: HardwareMailbox,
     gpio: HardwareGpio,
+    radio_ready: [bool; 2],
 }
 
 impl PiPlatform {
@@ -226,6 +227,48 @@ impl PiPlatform {
         Self {
             mailbox: HardwareMailbox::new(mailbox, mailbox_buffer, mailbox_handle),
             gpio: HardwareGpio::new(gpio),
+            radio_ready: [false; 2],
+        }
+    }
+
+    /// One startup operation per DT-approved group. Reading plat:radio/* cannot
+    /// configure pins or retry a failed operation. No reset or regulator writes.
+    pub fn prepare_radio(&mut self, sdio: bool) {
+        use raven_rt::console_println;
+        let name = if sdio { "SDIO" } else { "AUX" };
+        let enable = self.radio_enabled(sdio);
+        let clock = self.clock_rate(if sdio { 1 } else { 4 });
+        console_println!("platd: {name} enable={enable:?} clock={clock:?}");
+        if enable != Ok(true) || !matches!(clock, Ok(1..)) {
+            return;
+        }
+        let regs = &mut self.gpio.registers;
+        let result = raven_platd::pins::configure(sdio, |offset, value| {
+            if let Some(word) = value {
+                regs.write_u32(offset, word).ok()?;
+                Some(word)
+            } else {
+                regs.read_u32(offset).ok()
+            }
+        });
+        match result {
+            Ok(()) => {
+                self.radio_ready[usize::from(sdio)] = true;
+                console_println!("platd: {name} pinmux verified");
+            }
+            Err(reason) => console_println!("platd: {name} pinmux deferred: {reason}"),
+        }
+    }
+
+    fn radio_enabled(&mut self, sdio: bool) -> Result<bool, Errno> {
+        // NetBSD evbarm/rpi/vcprop.h GET_GPIO_STATE: expander 0 BT_ON, 1 WL_ON.
+        let mut reply = [0; 2];
+        let len = self
+            .mailbox
+            .query(0x0003_0041, &[128 + u32::from(sdio), 0], &mut reply)?;
+        match (len, reply) {
+            (2, [0, level @ 0..=1]) => Ok(level == 1),
+            _ => Err(Errno::EPROTO),
         }
     }
 }
@@ -267,21 +310,12 @@ impl Platform for PiPlatform {
     }
 
     fn radio_clock(&mut self, sdio: bool) -> Result<u32, Errno> {
-        let read = |offset| self.gpio.registers.read_u32(offset).map_err(|_| Errno::EIO);
-        let (console, aux, sd) = raven_platd::pi4_pin_state(read(4)?, read(12)?);
-        if !console || !(if sdio { sd } else { aux }) {
+        if !self.radio_ready[usize::from(sdio)] {
             return Err(Errno::ENODEV);
         }
-        // NetBSD evbarm/rpi/vcprop.h GET_GPIO_STATE. The reviewed firmware
-        // expander names lines 0 and 1 BT_ON and WL_ON. No arbitrary GPIO
-        // operation is exported and no reset is performed by this read.
-        let mut reply = [0; 2];
-        if self
-            .mailbox
-            .query(0x0003_0041, &[128 + u32::from(sdio), 0], &mut reply)?
-            != 2
-            || reply != [0, 1]
-        {
+        let read = |offset| self.gpio.registers.read_u32(offset).map_err(|_| Errno::EIO);
+        let (console, aux, sd) = raven_platd::pi4_pin_state(read(4)?, read(12)?);
+        if !console || !(if sdio { sd } else { aux }) || !self.radio_enabled(sdio)? {
             return Err(Errno::ENODEV);
         }
         self.clock_rate(if sdio { 1 } else { 4 })

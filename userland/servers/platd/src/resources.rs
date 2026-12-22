@@ -44,6 +44,10 @@ pub struct PlatResources {
     pub dma: Window,
     /// Page offset of the first MMIO window (the mailbox registers inside the mapped page).
     pub mailbox_offset: usize,
+    /// Pin groups authorized by devd from the applied tree and disk IRQ claim.
+    pub sdio_pins: bool,
+    /// AUX mini-UART group, independent of SDIO.
+    pub aux_pins: bool,
 }
 
 /// Why a capability plan is unusable.
@@ -98,9 +102,15 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
     let mut gpio = None;
     let mut dma = None;
     let mut mailbox_offset = 0usize;
+    let mut pins = None;
 
     for argument in args {
-        if let Some(value) = argument.strip_prefix("mailbox=") {
+        if let Some(mode) = argument.strip_prefix("pi4-pins=") {
+            if pins.is_some() || !matches!(mode, "sdio" | "aux" | "both") {
+                return Err(ResourceError::BadArgument(String::from(*argument)));
+            }
+            pins = Some(mode);
+        } else if let Some(value) = argument.strip_prefix("mailbox=") {
             mailbox = Some(parse_window("mailbox", value)?);
         } else if let Some(value) = argument.strip_prefix("gpio=") {
             gpio = Some(parse_window("gpio", value)?);
@@ -136,7 +146,7 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
     let dma = dma.ok_or(ResourceError::Missing("dma"))?;
 
     check_minimum("mailbox", mailbox, MAILBOX_LEN)?;
-    check_minimum("gpio", gpio, GPIO_LEN)?;
+    check_minimum("gpio", gpio, if pins.is_some() { 0xf0 } else { GPIO_LEN })?;
     check_minimum("dma", dma, DMA_LEN)?;
 
     let handles = [mailbox.handle, gpio.handle, dma.handle];
@@ -154,6 +164,8 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
         gpio,
         dma,
         mailbox_offset,
+        sdio_pins: matches!(pins, Some("sdio" | "both")),
+        aux_pins: matches!(pins, Some("aux" | "both")),
     })
 }
 

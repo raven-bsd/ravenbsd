@@ -206,7 +206,7 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
             && decode_interrupts(&fdt, node).ok()? == [irq])
         .then_some(node)
     };
-    let pins = |node: Node<'_>, expected: &[u32], function: &[u32]| {
+    let pins = |node: Node<'_>, expected: &[u32], function: &[u32], pulls: Option<&[u32]>| {
         let phandle = node.property("pinctrl-0")?.try_into().ok()?;
         let group = find_phandle(&fdt, u32::from_be_bytes(phandle))?;
         let exact = |name, values: &[u32]| {
@@ -219,8 +219,14 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
         };
         Some(
             group.parent()?.compatible_with("brcm,bcm2711-gpio")
+                && decode_regs(group.parent()?).ok()?
+                    == [RegWindow {
+                        base: 0xfe20_0000,
+                        size: 0xb4,
+                    }]
                 && exact("brcm,pins", expected)
-                && exact("brcm,function", function),
+                && exact("brcm,function", function)
+                && pulls.is_none_or(|values| exact("brcm,pull", values)),
         )
     };
     let Some(expander) = enabled("/soc/firmware/gpio")
@@ -258,7 +264,12 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
                 && sdio.u32_property("bus-width") == Some(4)
                 && child.compatible_with("brcm,bcm4329-fmac")
                 && child.property("reg") == Some(&1u32.to_be_bytes())
-                && pins(sdio, &[34, 35, 36, 37, 38, 39], &[7])?,
+                && pins(
+                    sdio,
+                    &[34, 35, 36, 37, 38, 39],
+                    &[7],
+                    Some(&[0, 2, 2, 2, 2, 2]),
+                )?,
         )
     };
     let bluetooth = || {
@@ -281,9 +292,9 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
             && bt.property("shutdown-gpios")?.len()==12
             && bt.cells("shutdown-gpios",4).eq([u64::from(expander),0,0])
             && bt.u32_property("max-speed")==Some(230_400)
-            && pins(aux,&[32,33,30,31],&[2])?
+            && pins(aux,&[32,33,30,31],&[2], Some(&[0,2,2,0]))?
             // miniuart-bt leaves PL011 pin programming to firmware.
-            && (pins(console,&[],&[])? || pins(console,&[14,15],&[4])?),
+            && (pins(console,&[],&[],None)? || pins(console,&[14,15],&[4],None)?),
         )
     };
     (wifi() == Some(true), bluetooth() == Some(true))
