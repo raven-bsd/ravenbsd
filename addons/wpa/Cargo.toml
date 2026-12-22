@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "raven-wpa"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+
+[workspace]
+
+[features]
+simulated-ap = []
+
+[dependencies]
+pi4-radio = { path = "../../userland/drivers/pi4-radio" }
+raven-pi4 = { path = "../../crates/raven-pi4" }
+zeroize = { version = "1", default-features = false }
+
+[target.'cfg(target_os = "none")'.dependencies]
+raven-rt = { path = "../../userland/rt", features = ["alloc"] }
+raven-abi = { path = "../../crates/raven-abi" }
+
+[dev-dependencies]
+virtio-net = { path = "../../userland/drivers/virtio-net" }

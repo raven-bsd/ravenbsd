@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Guest-only peers. The trusted responses here must never be linked into
-//! a hardware profile. No actual WLAN credentials or link keys are used.
+//! Guest-only hostapd BSS and simulated controllers. All credentials are synthetic.
 use pi4_radio::{
     keyboard::{Bonds, KeyboardService},
     scheme::WlanScheme,
-    wlan::{Decision, Supplicant, Wlan},
+    wlan::Wlan,
 };
-use raven_abi::types::Rights;
-use raven_pi4::{
-    bcdc::Association,
-    bluetooth::Error as BtError,
-    sdio::{Error, Sdpcm},
-};
+use raven_abi::types::{Handle, Rights};
+use raven_pi4::{bluetooth::Error as BtError, sdio::Error};
 use raven_proto_net::ring::{
     DESC_FIRST, DESC_LAST, Desc, Ring, RingConsumer, RingHeader, RingProducer,
 };
 use raven_rt::event::{EventQueue, EvqEvent, HUP, READABLE};
 use raven_scheme::{Client, Server};
+use raven_wpa::{
+    Wpa,
+    simulation::{FirmwareKeys, MAC, Scenario, Wire},
+};
 use virtio_net::{ControlInfo, RING_REGION_LEN, RING_RX_BUFFERS, frame_desc, ring_layout};
 
-const MAC: [u8; 6] = [2, 0, 0, 0, 0, 2];
 const PEER: [u8; 6] = [2, 1, 2, 3, 4, 5];
 
 struct TestBond(bool);
@@ -77,89 +75,24 @@ pub fn keyboard() -> Option<()> {
     Server::register("btkbd").ok()?.run(&mut keys)
 }
 
-// The scripted exchange runs before opening the uplink. Packets from
-// virtio can never provide the trusted confirmation.
-struct TestAuth(bool);
-impl Supplicant for TestAuth {
-    fn eapol(&mut self, id: Association, data: &[u8]) -> Result<Decision, Error> {
-        if id.bssid != PEER || data[14..] != [2, 3, 0, 1, 7] || self.0 {
-            return Err(Error::Protocol);
+// At most one outstanding virtio TX. The transport owns its own
+// buffers and cannot write descriptors or EAPOL in the public ring.
+fn pump(wire: &mut Wire, wlan: &mut Wlan<'_, Wpa<FirmwareKeys>>, air: &mut [u8]) -> Option<()> {
+    let layout = ring_layout().ok()?;
+    for _ in 0..layout.rx_count() {
+        let Some(d) = RingConsumer::new(air, layout, Ring::Rx).ok()?.peek() else {
+            break;
+        };
+        let data = frame_desc(air, &layout, d)?;
+        if matches!(data.get(12..14), Some([8, 0 | 6] | [0x86, 0xdd])) {
+            wire.receive(wlan, 2, data).ok()?;
         }
-        self.0 = true;
-        Ok(Decision::Installed(id))
+        RingConsumer::new(air, layout, Ring::Rx).ok()?.pop()?;
     }
-    fn revoke(&mut self) {
-        self.0 = false;
-    }
-}
-
-struct Firmware {
-    seq: u8,
-    tx: u8,
-}
-impl Firmware {
-    fn receive(
-        &mut self,
-        wlan: &mut Wlan<'_, TestAuth>,
-        channel: u8,
-        data: &[u8],
-    ) -> Result<(), Error> {
-        let mut p = [0u8; 1536];
-        let n = (16 + data.len()) as u16;
-        p[..2].copy_from_slice(&n.to_le_bytes());
-        p[2..4].copy_from_slice(&(!n).to_le_bytes());
-        p[4] = self.seq;
-        self.seq = self.seq.wrapping_add(1);
-        p[5] = channel;
-        p[7] = 12;
-        p[9] = self.tx.wrapping_add(32);
-        p[12] = 0x20;
-        p[16..usize::from(n)].copy_from_slice(data);
-        wlan.receive(&p[..usize::from(n)])
-    }
-    fn associate(&mut self, wlan: &mut Wlan<'_, TestAuth>) -> Option<()> {
-        let mut event = [0; 72];
-        event[12..14].copy_from_slice(&[0x88, 0x6c]);
-        event[19..24].copy_from_slice(&[0, 16, 24, 0, 1]);
-        event[27] = 1;
-        event[31] = 16;
-        event[48..54].copy_from_slice(&PEER);
-        self.receive(wlan, 1, &event).ok()?;
-        let mut data = [0; 19];
-        data[..6].copy_from_slice(&MAC);
-        data[6..12].copy_from_slice(&PEER);
-        data[12] = 8;
-        self.receive(wlan, 2, &data).err()?;
-        if wlan.info().link {
-            return None;
-        }
-        data[12..].copy_from_slice(&[0x88, 0x8e, 2, 3, 0, 1, 7]);
-        self.receive(wlan, 2, &data).ok()?;
-        wlan.info().link.then_some(())
-    }
-
-    // At most one outstanding virtio TX. The transport owns its own
-    // buffers and cannot write descriptors or EAPOL in the public ring.
-    fn pump(&mut self, wlan: &mut Wlan<'_, TestAuth>, air: &mut [u8]) -> Option<()> {
-        let layout = ring_layout().ok()?;
-        for _ in 0..layout.rx_count() {
-            let Some(d) = RingConsumer::new(air, layout, Ring::Rx).ok()?.peek() else {
-                break;
-            };
-            let data = frame_desc(air, &layout, d)?;
-            if matches!(data.get(12..14), Some([8, 0 | 6] | [0x86, 0xdd])) {
-                self.receive(wlan, 2, data).ok()?;
-            }
-            RingConsumer::new(air, layout, Ring::Rx).ok()?.pop()?;
-        }
-        let h = RingHeader::read_from(air).ok()?;
-        if h.tx_prod == h.tx_cons {
-            wlan.transmit(|p| {
-                let n = usize::from(u16::from_le_bytes([p[0], p[1]]));
-                if p[4] != self.tx || p[5] != 2 || p[12] != 0x20 {
-                    return Err(Error::Protocol);
-                }
-                let data = &p[16..n];
+    let h = RingHeader::read_from(air).ok()?;
+    if h.tx_prod == h.tx_cons {
+        wlan.transmit(|p| {
+            wire.send(p, |data| {
                 let offset = layout.buffer_offset(RING_RX_BUFFERS).ok_or(Error::Range)?;
                 air[offset..offset + data.len()].copy_from_slice(data);
                 let d = Desc::new(offset as u64, data.len() as u32, DESC_FIRST | DESC_LAST);
@@ -167,23 +100,44 @@ impl Firmware {
                     .map_err(|_| Error::Range)?
                     .push(d)
                     .map_err(|_| Error::NoCredit)?;
-                self.tx = self.tx.wrapping_add(1);
                 Ok(())
             })
-            .ok()?;
-        }
-        Some(())
+        })
+        .ok()?;
     }
+    Some(())
+}
+
+type Session = Wlan<'static, Wpa<FirmwareKeys>>;
+
+pub fn authenticate() -> Option<(Handle, Wire, Session)> {
+    let mem = raven_rt::sys::memobj_create(RING_REGION_LEN).ok()?;
+    let region = raven_rt::sys::map_shared_ring(mem, RING_REGION_LEN).ok()?;
+    let mut fw = Wire::default();
+    for case in [
+        Scenario::WrongPassphrase,
+        Scenario::RejectPairwise,
+        Scenario::RejectGroup,
+        Scenario::RekeyFailure,
+        Scenario::RekeyTimeout,
+    ] {
+        let station = fw.exercise(case, region).ok()?;
+        if station.info().link {
+            return None;
+        }
+        raven_rt::console_println!("pi4-radio: WPA2 {:?} port closed", case);
+    }
+    let wlan = fw.exercise(Scenario::Reconnect, region).ok()?;
+    if !wlan.info().link {
+        return None;
+    }
+    raven_rt::console_println!("pi4-radio: WPA2 hostapd CCMP rekey and reconnect passed");
+    raven_rt::console_println!("pi4-radio: private EAPOL and key confirmation passed");
+    Some((mem, fw, wlan))
 }
 
 pub fn wlan() -> Option<()> {
-    let mem = raven_rt::sys::memobj_create(RING_REGION_LEN).ok()?;
-    let region = raven_rt::sys::map_shared_ring(mem, RING_REGION_LEN).ok()?;
-    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).ok()?;
-    let mut wlan = Wlan::new(MAC, bus, TestAuth(false), region).ok()?;
-    let mut fw = Firmware { seq: 0, tx: 0 };
-    fw.associate(&mut wlan)?;
-    raven_rt::console_println!("pi4-radio: private EAPOL and key confirmation passed");
+    let (mem, mut fw, wlan) = authenticate()?;
     let grant = raven_rt::handle_dup(
         mem,
         Rights::READ
@@ -226,8 +180,9 @@ pub fn wlan() -> Option<()> {
                 server.dispatch(p, &mut handler).ok()?;
             }
         }
+        handler.wlan.poll_auth().ok()?;
         if handler.started() {
-            fw.pump(&mut handler.wlan, air)?;
+            pump(&mut fw, &mut handler.wlan, air)?;
         }
     }
 }

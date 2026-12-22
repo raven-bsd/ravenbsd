@@ -9,14 +9,34 @@ case "$mode" in
     wlan) out=build/fixtures/pi4-wlan ;;
     linux) out=build/fixtures/pi4-linux ;;
     hosted) out=build/fixtures/pi4-hosted ;;
+    wpa-arm64) out=build/fixtures/pi4-wpa-arm64 ;;
     *) exit 2 ;;
 esac
 src=tests/fixtures/pi4-radio
 mkdir -p "$out"
+set --
+if [ "$mode" = hosted ] || [ "$mode" = wpa-arm64 ]; then
+    arch=x86_64
+    if [ "$mode" = wpa-arm64 ]; then arch=aarch64; fi
+    if [ ! -f "build/$arch/sysroot/usr/include/time.h" ]; then
+        cargo xtask libc-pack --arch "$arch"
+    fi
+    sh addons/wpa/build.sh notice > "$out/hostap.NOTICE"
+    set -- --features hosted
+fi
+if [ "$mode" = wpa-arm64 ]; then
+    target=aarch64-unknown-none-softfloat
+    RUSTFLAGS="-C relocation-model=static -C force-frame-pointers=yes -C link-arg=-T$root/userland/linker/aarch64.ld" \
+        cargo build --locked --manifest-path "$src/Cargo.toml" --release "$@" \
+        --target "$target" --target-dir "$out/probe"
+    exec cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+        "$out/initfs.img" "/init=$out/probe/$target/release/pi4-radio-probe:0755" \
+        "/usr/share/licenses/hostap=$out/hostap.NOTICE:0644"
+fi
 cargo xtask build user --arch x86_64 --release \
     -p raven-init -p raven-initfsd -p raven-devd -p raven-pcid -p virtio-net -p netd
 RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld" \
-    cargo build --manifest-path "$src/Cargo.toml" --release \
+    cargo build --locked --manifest-path "$src/Cargo.toml" --release "$@" \
     --target x86_64-unknown-none --target-dir "$out/probe"
 sed 's/^provides = .*/provides = ["scheme:wlan"]/' \
     etc/services.d/devd.toml > "$out/devd.toml"
@@ -42,6 +62,7 @@ EOF
 echo "exit_when_exits = radio-probe" > "$out/svcd.conf"
 set --
 if [ "$mode" = hosted ]; then
+    set -- "/usr/share/licenses/hostap=$out/hostap.NOTICE:0644"
     # Keep the backing virtio device out of netd's NIC discovery.
     sed -i 's/scheme:wlan/scheme:air/' "$out/devd.toml"
     sed -i 's/"serve"/"serve", "simulated-air"/' "$out/drivers.toml"

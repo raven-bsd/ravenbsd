@@ -13,6 +13,18 @@ qemu_extra = [
 ]
 expect_exit = "success"
 [[expect]]
+regex = 'pi4-radio +WPA2 WrongPassphrase port closed$'
+[[expect]]
+regex = 'pi4-radio +WPA2 RejectPairwise port closed$'
+[[expect]]
+regex = 'pi4-radio +WPA2 RejectGroup port closed$'
+[[expect]]
+regex = 'pi4-radio +WPA2 RekeyFailure port closed$'
+[[expect]]
+regex = 'pi4-radio +WPA2 RekeyTimeout port closed$'
+[[expect]]
+regex = 'pi4-radio +WPA2 hostapd CCMP rekey and reconnect passed$'
+[[expect]]
 regex = 'pi4-radio +private EAPOL and key confirmation passed$'
 [[expect]]
 regex = 'netd +wlan ring mapped and started rx=8 tx=8$'

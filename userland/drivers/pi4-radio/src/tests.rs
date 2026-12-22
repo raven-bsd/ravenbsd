@@ -64,6 +64,81 @@ fn post(region: &mut [u8], ty: u16) {
 }
 
 #[test]
+fn idle_authentication_timeout_discards_pending_reply_and_keys() {
+    struct Timeout(Option<Association>);
+    impl Supplicant for Timeout {
+        fn eapol(&mut self, peer: Association, _: &[u8]) -> Result<Decision, Error> {
+            self.0 = Some(peer);
+            Ok(Decision::Installed(peer))
+        }
+        fn poll(&mut self) -> Result<(), Error> {
+            Err(Error::Timeout)
+        }
+        fn revoke(&mut self) {
+            self.0 = None;
+        }
+    }
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut wlan = Wlan::new(MAC, bus, Timeout(None), &mut region).unwrap();
+    wlan.receive(&wire(0, 0x886c)).unwrap();
+    wlan.receive(&wire(1, 0x888e)).unwrap();
+    assert!(wlan.info().link);
+    assert_eq!(wlan.poll_auth(), Err(Error::Timeout));
+    assert!(!wlan.info().link);
+    assert!(wlan.supplicant().0.is_none());
+    assert!(wlan.receive(&wire(2, 0x800)).is_err());
+}
+
+#[test]
+fn private_eapol_reply_must_reach_firmware_before_carrier() {
+    struct Reply(Option<Association>, [u8; 19]);
+    impl Supplicant for Reply {
+        fn eapol(&mut self, peer: Association, _: &[u8]) -> Result<Decision, Error> {
+            self.0 = Some(peer);
+            Ok(Decision::Pending)
+        }
+        fn reply(&self) -> Option<(Association, &[u8])> {
+            Some((self.0?, &self.1))
+        }
+        fn sent(&mut self) -> Result<Decision, Error> {
+            Ok(Decision::Installed(self.0.take().unwrap()))
+        }
+        fn revoke(&mut self) {
+            self.0 = None;
+        }
+    }
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut reply: [u8; 19] = wire(0, 0x888e)[16..35].try_into().unwrap();
+    reply[..12].rotate_left(6);
+    let mut wlan = Wlan::new(MAC, bus, Reply(None, reply), &mut region).unwrap();
+    wlan.receive(&wire(0, 0x886c)).unwrap();
+    wlan.receive(&wire(1, 0x888e)).unwrap();
+    assert_eq!(
+        wlan.flush_eapol(|_| Err(Error::NoCredit)),
+        Err(Error::NoCredit)
+    );
+    assert!(!wlan.info().link);
+    assert!(
+        wlan.flush_eapol(|p| {
+            assert_eq!(&p[16..35], &reply);
+            Ok(())
+        })
+        .unwrap()
+    );
+    assert!(wlan.info().link);
+    assert!(!wlan.flush_eapol(|_| panic!()).unwrap());
+    wlan.receive(&wire(2, 0x888e)).unwrap();
+    assert_eq!(
+        wlan.flush_eapol(|_| Err(Error::Timeout)),
+        Err(Error::Timeout)
+    );
+    assert!(!wlan.info().link);
+    assert!(!wlan.flush_eapol(|_| panic!()).unwrap());
+}
+
+#[test]
 fn controlled_ring_separates_eapol_discards_old_tx_and_revokes_link() {
     let mut region = [0; RING_REGION_LEN];
     let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();

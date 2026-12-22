@@ -7,7 +7,11 @@ license = "BSD-3-Clause"
 
 [workspace]
 
+[features]
+hosted = ["dep:raven-wpa"]
+
 [dependencies]
+raven-wpa = { path = "../../../addons/wpa", features = ["simulated-ap"], optional = true }
 pi4-radio = { path = "../../../userland/drivers/pi4-radio" }
 virtio-net = { path = "../../../userland/drivers/virtio-net" }
 raven-abi = { path = "../../../crates/raven-abi" }

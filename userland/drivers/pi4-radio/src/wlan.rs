@@ -24,8 +24,24 @@ pub enum Decision {
 
 /// Host-private authenticated key management. No control methods on the frame ring.
 pub trait Supplicant {
+    /// Begin a fresh handshake after the previous association was revoked.
+    fn associate(&mut self, _peer: Association) -> Result<(), Error> {
+        Ok(())
+    }
     /// Process a validated EAPOL envelope from this association's AP.
     fn eapol(&mut self, peer: Association, frame: &[u8]) -> Result<Decision, Error>;
+    /// Advance handshake deadlines even when the AP sends no more frames.
+    fn poll(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    /// Pending Ethernet reply retained across SDPCM credit exhaustion.
+    fn reply(&self) -> Option<(Association, &[u8])> {
+        None
+    }
+    /// Commit the reply only after the complete function 2 transfer.
+    fn sent(&mut self) -> Result<Decision, Error> {
+        Err(Error::Protocol)
+    }
     /// Cancel outstanding operations and remove keys before changing peers.
     fn revoke(&mut self);
 }
@@ -99,7 +115,13 @@ impl<'a, S: Supplicant> Wlan<'a, S> {
             }
         })?;
         match frame {
-            Frame::Disconnected | Frame::Associated(_) => self.auth.revoke(),
+            Frame::Disconnected => self.auth.revoke(),
+            Frame::Associated(peer) => {
+                self.auth.revoke();
+                self.auth
+                    .associate(peer)
+                    .inspect_err(|_| self.disconnect())?;
+            }
             Frame::Other => (),
             Frame::Eapol(data) => {
                 let peer = self.station.association().ok_or(Error::Protocol)?;
@@ -111,27 +133,11 @@ impl<'a, S: Supplicant> Wlan<'a, S> {
                 {
                     return Err(Error::Protocol);
                 }
-                match self
+                let decision = self
                     .auth
                     .eapol(peer, data)
-                    .inspect_err(|_| self.disconnect())?
-                {
-                    Decision::Pending => (),
-                    Decision::Installed(id) => {
-                        if id != peer {
-                            return Err(Error::Protocol);
-                        }
-                        if !self.station.authorized() {
-                            // Never replay TX enqueued before authentication or on an old AP.
-                            let mut tx = RingConsumer::new(self.region, self.layout, Ring::Tx)
-                                .map_err(|_| Error::Range)?;
-                            for _ in 0..tx.len() {
-                                tx.pop();
-                            }
-                        }
-                        self.station.keys_installed(id)?;
-                    }
-                }
+                    .inspect_err(|_| self.disconnect())?;
+                self.apply(decision)?;
             }
             Frame::Ethernet(data) => {
                 if !ordinary(data) || (data[0] & 1 == 0 && data[..6] != self.mac) {
@@ -154,18 +160,58 @@ impl<'a, S: Supplicant> Wlan<'a, S> {
         Ok(())
     }
 
+    fn apply(&mut self, decision: Decision) -> Result<(), Error> {
+        let Decision::Installed(peer) = decision else {
+            return Ok(());
+        };
+        if self.station.association() != Some(peer) || self.auth.reply().is_some() {
+            self.disconnect();
+            return Err(Error::Protocol);
+        }
+        if !self.station.authorized() {
+            // Never replay TX enqueued before authentication or on an old AP.
+            let mut tx =
+                RingConsumer::new(self.region, self.layout, Ring::Tx).map_err(|_| Error::Range)?;
+            for _ in 0..tx.len() {
+                tx.pop();
+            }
+        }
+        self.station.keys_installed(peer)
+    }
+
+    /// Controller-side access to negotiated parameters, never exposed by the scheme.
+    pub fn supplicant(&self) -> &S {
+        &self.auth
+    }
+
+    /// Run from the controller event loop on timer wakeups, including idle waits.
+    pub fn poll_auth(&mut self) -> Result<(), Error> {
+        self.auth.poll().inspect_err(|_| self.disconnect())
+    }
+
     /// Private outbound path. No scheme request or ring opcode dispatches here.
-    pub fn send_eapol(
+    pub fn flush_eapol(
         &mut self,
-        peer: Association,
-        frame: &[u8],
         write: impl FnOnce(&[u8]) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
+        self.poll_auth()?;
+        let Some((peer, frame)) = self.auth.reply() else {
+            return Ok(false);
+        };
         if frame.get(6..12) != Some(self.mac.as_slice()) {
+            self.disconnect();
             return Err(Error::Protocol);
         }
         self.station
             .send_eapol(peer, &mut self.bus, frame, &mut [0; 1536], write)
+            .inspect_err(|e| {
+                if *e != Error::NoCredit {
+                    self.disconnect()
+                }
+            })?;
+        let decision = self.auth.sent().inspect_err(|_| self.disconnect())?;
+        self.apply(decision)?;
+        Ok(true)
     }
 
     /// A busy transport retains the descriptor. Invalid descriptors are

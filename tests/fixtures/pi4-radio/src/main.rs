@@ -11,14 +11,20 @@ use raven_rt::entry;
 use raven_scheme::Client;
 
 mod controllers;
+#[cfg(feature = "hosted")]
 mod hosted;
 
 entry!(main);
 
 fn main(args: raven_rt::Args) -> i32 {
     let result = match args.get(1) {
+        #[cfg(all(feature = "hosted", target_arch = "aarch64"))]
+        None => hosted::authenticate().map(drop),
+        #[cfg(feature = "hosted")]
         Some("wlan-sim") => hosted::wlan(),
+        #[cfg(feature = "hosted")]
         Some("btkbd-sim") => hosted::keyboard(),
+        #[cfg(feature = "hosted")]
         Some("hosted") => hosted::check(),
         mode => exercise(mode == Some("wlan"), mode == Some("linux")),
     };

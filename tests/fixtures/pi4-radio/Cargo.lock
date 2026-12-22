@@ -27,6 +27,7 @@ dependencies = [
  "raven-proto-net",
  "raven-rt",
  "raven-scheme",
+ "raven-wpa",
  "virtio-net",
 ]
 
@@ -152,6 +153,17 @@ version = "0.1.0"
 [[package]]
 name = "raven-usb-hid"
 version = "0.1.0"
+
+[[package]]
+name = "raven-wpa"
+version = "0.1.0"
+dependencies = [
+ "pi4-radio",
+ "raven-abi",
+ "raven-pi4",
+ "raven-rt",
+ "zeroize",
+]
 
 [[package]]
 name = "usb-hid"
