@@ -531,6 +531,47 @@ fn readiness_exit_marks_up_when_clean() {
 }
 
 #[test]
+fn optional_ssh_waits_for_its_own_prerequisites_only() {
+    for (chmod_exit, key_exit) in [(0, 0), (1, 0), (0, 1)] {
+        let mut resolver = service("resolvd");
+        resolver.provides.push("scheme:resolv".to_string());
+        resolver.readiness = Readiness::Scheme;
+        let one_shot = |name| Manifest {
+            readiness: Readiness::Exit,
+            restart: Restart::Never,
+            ..service(name)
+        };
+        let mut supervisor = supervisor(vec![
+            resolver,
+            one_shot("ssh-chmod"),
+            one_shot("ssh-hostkeys"),
+            with_needs("sshd", &["ssh-chmod", "ssh-hostkeys"]),
+            with_needs("sntpd", &["scheme:resolv"]),
+        ]);
+        let mut pending = vec![0, 1, 2, 3, 4];
+        let starts = supervisor.start_optional_ready(&mut pending, 0);
+        assert_eq!(
+            starts.iter().map(|start| start.index).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        supervisor.exited(1, starts[1].generation, chmod_exit, 10);
+        assert!(supervisor.start_optional_ready(&mut pending, 10).is_empty());
+        supervisor.exited(2, starts[2].generation, key_exit, 20);
+        let admitted = supervisor.start_optional_ready(&mut pending, 20);
+        if chmod_exit == 0 && key_exit == 0 {
+            assert_eq!(admitted.len(), 1);
+            assert_eq!(admitted[0].index, 3);
+            assert_eq!(pending, [4]);
+        } else {
+            assert!(admitted.is_empty());
+            assert_eq!(pending, [3, 4]);
+            assert_eq!(supervisor.runtime()[3].state, State::Stopped);
+        }
+        assert_eq!(supervisor.runtime()[0].state, State::Starting);
+    }
+}
+
+#[test]
 fn health_ready_waits_for_required_exit_services() {
     let mut required = service("required");
     required.readiness = Readiness::Exit;

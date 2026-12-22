@@ -165,21 +165,37 @@ fn explicit_debug_destination_survives_handoff() {
 }
 
 #[test]
-fn keyboard_milestones_use_status_colors_without_changing_plain_text() {
-    for (body, color) in [
-        ("keyboard: Apple 05ac:021d ready (2 hubs)\n", "\x1b[32m"),
-        (
-            "keyboard: unavailable; hotplug remains active\n",
-            "\x1b[33m",
-        ),
-        ("keyboard: setup failed\n", "\x1b[31m"),
-    ] {
-        let mut output = String::new();
-        Console::new()
-            .diagnostic(&mut output, 2500, body.as_bytes())
-            .unwrap();
-        assert!(output.contains(color));
-        assert!(plain(&output).starts_with("002.50  keyboard"));
-        assert!(plain(&output).ends_with(body.split_once(": ").unwrap().1));
+fn diagnostic_color_uses_only_the_level_and_does_not_print_it() {
+    use raven_cmdline::LogLevel;
+
+    for console in [Console::new(), Console::serial()] {
+        for (level, body, color, expected) in [
+            (
+                LogLevel::Info,
+                b"genet0: idle-errors=0".as_slice(),
+                None,
+                "002.50  genet0              idle-errors=0\n",
+            ),
+            (
+                LogLevel::Warn,
+                b"genet0: link is down".as_slice(),
+                Some("\x1b[33m"),
+                "002.50  genet0              link is down\n",
+            ),
+            (
+                LogLevel::Error,
+                b"genet0: device removed".as_slice(),
+                Some("\x1b[31m"),
+                "002.50  genet0              device removed\n",
+            ),
+        ] {
+            let mut output = String::new();
+            console
+                .diagnostic_at(&mut output, 2500, level, body)
+                .unwrap();
+            assert_eq!(output.contains("\x1b[31m"), color == Some("\x1b[31m"));
+            assert_eq!(output.contains("\x1b[33m"), color == Some("\x1b[33m"));
+            assert_eq!(plain(&output), expected);
+        }
     }
 }

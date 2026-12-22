@@ -112,6 +112,8 @@ pub(crate) struct Core {
     pub(crate) exit_code: Option<i32>,
     pub(crate) pending_starts: Vec<StartRequest>,
     pub(crate) pending_terminations: Vec<Handle>,
+    /// Optional boot jobs waiting for their individual providers.
+    optional_starts: Vec<usize>,
     /// Keep worker stacks owned until the kernel has finished their thread exits.
     worker_threads: Vec<raven_rt::thread::Thread>,
     pub(crate) all_up_printed: bool,
@@ -221,6 +223,7 @@ pub fn run() -> i32 {
         exit_code: None,
         pending_starts: Vec::new(),
         pending_terminations: Vec::new(),
+        optional_starts: Vec::new(),
         worker_threads: Vec::new(),
         all_up_printed: false,
         health: None,
@@ -460,79 +463,6 @@ fn wait_for_console_ready() {
     }
 }
 
-/// Start the optional services after the console handoff.
-///
-/// Running the optional wave preserves manifest order: ssh-chmod and
-/// ssh-hostkeys reach their dependencies before sshd, and sshd only starts once
-/// the host key exists. Console output stays suppressed by [`console_quiet`].
-fn start_optional(core: &Arc<Mutex<Core>>, optional: &[usize], only_unstarted: bool) {
-    let (prerequisites, rest) = {
-        let guard = core.lock();
-        let services = guard.supervisor.services();
-        let mut prerequisites = alloc::vec![false; services.len()];
-        for index in optional.iter().copied() {
-            let Some(service) = services.get(index) else {
-                continue;
-            };
-            for need in &service.needs {
-                let provider = if need.starts_with("scheme:") {
-                    services.iter().position(|candidate| {
-                        candidate.enable
-                            && candidate
-                                .provides
-                                .iter()
-                                .any(|provide| provide.as_str() == need.as_str())
-                    })
-                } else {
-                    services
-                        .iter()
-                        .position(|candidate| candidate.enable && candidate.name == *need)
-                };
-                if let Some(provider) = provider
-                    && optional.contains(&provider)
-                    && let Some(slot) = prerequisites.get_mut(provider)
-                {
-                    *slot = true;
-                }
-            }
-        }
-        let rest: Vec<usize> = optional
-            .iter()
-            .copied()
-            .filter(|index| !prerequisites.get(*index).copied().unwrap_or(false))
-            .collect();
-        (prerequisites, rest)
-    };
-    // The prompt is already on the console; waiting for the optional prerequisites cannot
-    // affect the boot budget, but it keeps ssh-chmod/ssh-hostkeys ahead of sshd.
-    let _ = run_waves(
-        core,
-        Some(prerequisites.as_slice()),
-        only_unstarted,
-        false,
-        Some(prerequisites.as_slice()),
-    );
-    if !rest.is_empty() {
-        let mut mask = {
-            let guard = core.lock();
-            alloc::vec![false; guard.supervisor.len()]
-        };
-        for index in rest {
-            if let Some(slot) = mask.get_mut(index) {
-                *slot = true;
-            }
-        }
-        let no_critical = alloc::vec![false; mask.len()];
-        let _ = run_waves(
-            core,
-            Some(mask.as_slice()),
-            only_unstarted,
-            false,
-            Some(no_critical.as_slice()),
-        );
-    }
-}
-
 /// The getty banner/login is the user-visible last line; printing the concise boot report before
 /// it keeps later service lines from scrolling the prompt away. A getty failure still prints and
 /// still fails the boot.
@@ -642,7 +572,7 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         // inherits this value.
         let _ =
             raven_rt::priority::setpriority(raven_rt::priority::PRIO_PROCESS, 0, BACKGROUND_NICE);
-        start_optional(core, &optional, only_unstarted);
+        core.lock().optional_starts = optional;
     }
     None
 }
@@ -990,6 +920,15 @@ pub(crate) fn pump(core: &Arc<Mutex<Core>>) {
         if guard.supervisor.recovery_pending() {
             let recovered = guard.supervisor.resume_shutdown_services(now_ms());
             guard.pending_starts.extend(recovered);
+        }
+        if !guard.optional_starts.is_empty() {
+            let Core {
+                supervisor,
+                optional_starts,
+                pending_starts,
+                ..
+            } = &mut *guard;
+            pending_starts.extend(supervisor.start_optional_ready(optional_starts, now_ms()));
         }
         let finished: Vec<_> = guard
             .worker_threads

@@ -9,5 +9,8 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[dependencies]
+raven-cmdline = { path = "../raven-cmdline" }
+
 [lints]
 workspace = true

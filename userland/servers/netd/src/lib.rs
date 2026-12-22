@@ -23,6 +23,11 @@ pub mod network;
 pub mod nic;
 #[cfg(any(test, target_os = "none"))]
 mod port;
+#[cfg(any(test, target_os = "none"))]
+mod wlan;
+#[cfg(test)]
+#[path = "wlan_ut.rs"]
+mod wlan_tests;
 
 #[cfg(target_os = "none")]
 pub use filter::load as load_pf;

@@ -25,6 +25,7 @@ boot-modules = ["dep:raven-libc-str", "dep:raven-module", "dep:sha2"]
 
 [dependencies]
 raven-boot-console = { path = "../crates/raven-boot-console" }
+raven-cmdline = { path = "../crates/raven-cmdline" }
 raven-abi = { path = "../crates/raven-abi" }
 raven-bootinfo = { path = "../crates/raven-bootinfo" }
 raven-elf = { path = "../crates/raven-elf" }

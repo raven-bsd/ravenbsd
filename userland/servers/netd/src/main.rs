@@ -35,7 +35,7 @@ mod program {
 
     use crate::hostname::Hostname;
     use netd::network::{LoadError, NetworkConfig, NetworkMode};
-    use netd::nic::NicMode;
+    use netd::nic::{NicMode, WLAN_CARRIER_EVENT, WLAN_CONTROL_EVENT, WLAN_EVENT, WlanWorker};
     use netd::{FilterPolicy, LoadError as FilterLoadError, Loopback, NetEvent, Netd};
 
     entry!(main);
@@ -124,6 +124,17 @@ mod program {
                 return 1;
             }
         };
+        let wlan = if wlan {
+            match WlanWorker::start(queue) {
+                Ok(worker) => Some(worker),
+                Err(error) => {
+                    raven_rt::console_eprintln!("netd: WLAN worker: {}", error.description());
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // A `nic:` driver may register a moment after svcd launches netd. Register `net:` for
         // loopback first and retry the NIC from the main loop so a late driver never fails netd
         // or delays getty. The service manifest still waits for `scheme:nic` where available.
@@ -155,32 +166,35 @@ mod program {
         }
         raven_rt::console_println!("netd: interface lo 127.0.0.1/8");
         raven_rt::console_println!("netd: ready");
-        let mut events = [EvqEvent::default(); 4];
+        let mut events = [EvqEvent::default(); 8];
         let mut carrier_changed = false;
+        let mut wlan_changed = false;
         loop {
             let now = now_ms();
-            if carrier_changed
-                || ((wlan || !handler.wired.connected()) && now >= handler.nic_retry_ms)
-            {
+            let refresh_nic = carrier_changed
+                || ((wlan.is_some() || !handler.wired.connected()) && now >= handler.nic_retry_ms);
+            if refresh_nic {
                 let _ = handler.try_nic(now, queue);
-                if (wlan || carrier_changed) && handler.wired.connected() {
+                if (wlan.is_some() || carrier_changed) && handler.wired.connected() {
                     handler
                         .netd
                         .set_carrier(netd::Interface::Nic, handler.wired.carrier("nic"));
                 }
-                if wlan
-                    && let Err(error) = handler.wireless.refresh_wlan(
-                        &mut handler.netd,
-                        now,
-                        handler.pf.clone(),
-                        queue,
-                    )
-                    && !wlan_deferred
-                {
-                    raven_rt::console_eprintln!("netd: WLAN deferred: {error}");
-                    wlan_deferred = true;
-                }
                 handler.nic_retry_ms = now.saturating_add(1_000);
+            }
+            if let Some(worker) = &wlan
+                && (refresh_nic || wlan_changed)
+                && let Err(error) = worker.refresh(
+                    &mut handler.wireless,
+                    &mut handler.netd,
+                    now,
+                    handler.pf.clone(),
+                    queue,
+                )
+                && !wlan_deferred
+            {
+                raven_rt::console_eprintln!("netd: WLAN deferred: {error}");
+                wlan_deferred = true;
             }
             let ready = handler.netd.poll(now);
             handler.signal_events(&ready);
@@ -203,13 +217,19 @@ mod program {
             carrier_changed = events[..count]
                 .iter()
                 .any(|e| e.cookie == netd::nic::CARRIER_EVENT);
+            wlan_changed = events[..count]
+                .iter()
+                .any(|e| matches!(e.cookie, WLAN_CARRIER_EVENT | WLAN_CONTROL_EVENT));
             for event in events[..count].iter().filter(|e| e.events & HUP != 0) {
                 let interface = match event.cookie {
                     2 => {
                         handler.wired.disconnect();
                         netd::Interface::Nic
                     }
-                    3 => {
+                    WLAN_EVENT => {
+                        if let Some(worker) = &wlan {
+                            worker.provider_exited();
+                        }
                         handler.wireless.disconnect();
                         netd::Interface::Wlan
                     }

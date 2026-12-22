@@ -30,7 +30,11 @@ mod boot_output;
 pub fn boot_output_selftest() -> ! {
     boot_output::configure(false, true);
     for ms in 0..200 {
-        assert!(boot_output::diagnostic(ms, b"boot-async: ready"));
+        assert!(boot_output::diagnostic(
+            ms,
+            LogLevel::Info,
+            b"boot-async: ready"
+        ));
     }
     boot_output::start().expect("boot output workers");
     // Let a consumer enter its ordinary open-boot sleep/wait path before closing admission.
@@ -40,9 +44,17 @@ pub fn boot_output_selftest() -> ! {
     assert!(!boot_output::raw(b"Welcome").expect("synchronous admission"));
     // Ordinary late messages stay in klog. Only the explicit debug
     // destination hands them back to the runtime transmitter.
-    assert!(boot_output::diagnostic(999, b"late boot output"));
+    assert!(boot_output::diagnostic(
+        999,
+        LogLevel::Info,
+        b"late boot output"
+    ));
     boot_output::configure(true, true);
-    assert!(!boot_output::diagnostic(999, b"late boot output"));
+    assert!(!boot_output::diagnostic(
+        999,
+        LogLevel::Info,
+        b"late boot output"
+    ));
     boot_output::finish().expect("idempotent handoff");
     crate::kprintln!("selftest: boot async ok");
     crate::boot::exit_qemu(0x10)
@@ -444,7 +456,7 @@ pub fn finish_boot() -> Result<(), raven_abi::errno::Errno> {
 /// Retain a diagnostic regardless of its console destination.
 pub fn diagnostic_bytes(level: LogLevel, body: &[u8]) {
     #[cfg(raven_pi4)]
-    if boot_output::diagnostic(crate::time::now_ns() / 1_000_000, body) {
+    if boot_output::diagnostic(crate::time::now_ns() / 1_000_000, level, body) {
         record_bytes(level, 0, body);
         return;
     }
@@ -459,15 +471,21 @@ pub fn diagnostic_bytes(level: LogLevel, body: &[u8]) {
         if crate::arch::serial::tx::active() {
             // Admit the body and its optional trailing LF as one record.
             let mut line = FormattedLine::<{ RECORD_MAX_BODY + 1 }>::new();
-            let _ = PRESENTATION.lock().diagnostic(&mut line, ms, body);
+            let _ = PRESENTATION
+                .lock()
+                .diagnostic_at(&mut line, ms, level, body);
             if line.len != 0 {
                 crate::arch::serial::tx::diagnostic(line.as_bytes());
             }
         } else {
-            let _ = PRESENTATION.lock().diagnostic(&mut *serial, ms, body);
+            let _ = PRESENTATION
+                .lock()
+                .diagnostic_at(&mut *serial, ms, level, body);
         }
         #[cfg(target_arch = "x86_64")]
-        let _ = PRESENTATION.lock().diagnostic(&mut *serial, ms, body);
+        let _ = PRESENTATION
+            .lock()
+            .diagnostic_at(&mut *serial, ms, level, body);
         #[cfg(raven_pi4)]
         crate::arch::aarch64::fb::end_batch();
     }

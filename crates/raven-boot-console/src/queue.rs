@@ -20,7 +20,7 @@ pub enum Sink {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// A diagnostic body, formatted by the consumer using its captured timestamp.
-    Diagnostic,
+    Diagnostic(raven_cmdline::LogLevel),
     /// Unmodified terminal bytes.
     Raw,
 }
@@ -67,6 +67,7 @@ pub struct Record {
 }
 
 const HEADER: usize = 11;
+const RAW_TAG: u8 = u8::MAX;
 /// Largest payload copied by a consumer on its bounded kernel stack.
 pub const MAX_PAYLOAD: usize = 4096;
 
@@ -137,7 +138,7 @@ impl<const N: usize> BootQueue<N> {
         let len = u16::try_from(body.len()).map_err(|_| QueueError::TooLarge)?;
         let size = HEADER + usize::from(len);
         if !self.room(body.len()) {
-            if kind == Kind::Diagnostic {
+            if matches!(kind, Kind::Diagnostic(_)) {
                 self.dropped = self.dropped.saturating_add(1);
             }
             return Err(QueueError::Full);
@@ -151,7 +152,10 @@ impl<const N: usize> BootQueue<N> {
             uart: !self.pending(Sink::Uart),
         };
         let mut header = [0; HEADER];
-        header[0] = u8::from(kind == Kind::Raw);
+        header[0] = match kind {
+            Kind::Diagnostic(level) => level as u8,
+            Kind::Raw => RAW_TAG,
+        };
         header[1..9].copy_from_slice(&ms.to_le_bytes());
         header[9..11].copy_from_slice(&len.to_le_bytes());
         for (offset, byte) in header.iter().chain(body).copied().enumerate() {
@@ -172,10 +176,14 @@ impl<const N: usize> BootQueue<N> {
         let len = usize::from(u16::from_le_bytes([byte(9), byte(10)]));
         let destination = out.get_mut(..len)?;
         let ms = u64::from_le_bytes(core::array::from_fn(|i| byte(i + 1)));
-        let kind = if byte(0) == 0 {
-            Kind::Diagnostic
-        } else {
-            Kind::Raw
+        use raven_cmdline::LogLevel;
+        let kind = match byte(0) {
+            RAW_TAG => Kind::Raw,
+            tag if tag == LogLevel::Error as u8 => Kind::Diagnostic(LogLevel::Error),
+            tag if tag == LogLevel::Warn as u8 => Kind::Diagnostic(LogLevel::Warn),
+            tag if tag == LogLevel::Info as u8 => Kind::Diagnostic(LogLevel::Info),
+            tag if tag == LogLevel::Debug as u8 => Kind::Diagnostic(LogLevel::Debug),
+            _ => unreachable!("invalid boot console record tag"),
         };
         for (offset, slot) in destination.iter_mut().enumerate() {
             *slot = byte(HEADER + offset);

@@ -7,22 +7,28 @@
 //! window, `nic:ring` returns the mapping attachment, and `nic:start` arms the pump. This module
 //! maps that window, drains the RX ring and fills the TX ring without a per-device thread.
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
+use core::sync::atomic::{AtomicU32, Ordering};
 
+use raven_abi::errno::Errno;
 use raven_abi::types::Handle;
 use raven_netcore::{ChecksumOffload, Device, DeviceCaps, Instant, Medium, TxError};
 use raven_proto_net::ring::{
     BUFFER_SIZE, DESC_FIRST, DESC_LAST, Desc, Ring, RingConsumer, RingHeader, RingLayout,
     RingProducer,
 };
-use raven_rt::event::{EventQueue, HUP, SIGNALED, event_signal};
+use raven_rt::event::{EventQueue, HUP, SIGNALED, event_create, event_signal};
+use raven_rt::sync::Mutex;
+use raven_rt::thread::{self, Thread};
 use raven_scheme::Client;
 use virtio_net::{ControlInfo, MAX_FRAME_LEN, RING_RX_BUFFERS, frame_desc};
 
 use crate::network::StaticConfig;
 use crate::port::{Doorbell, Port};
+use crate::wlan::WlanControl;
 use crate::{FilterPolicy, Interface, Loopback, Netd, NicConfig};
 
 /// Address QEMU user-mode assigns to the guest.
@@ -34,8 +40,123 @@ pub const GUEST_PREFIX: u8 = 24;
 
 const OPEN_READ: u32 = 1;
 const OPEN_WRITE: u32 = 2;
+/// Wireless provider lifetime and receive events.
+pub const WLAN_EVENT: u64 = 3;
 /// A separate carrier wake needs one fresh status read, even with no RX traffic.
 pub const CARRIER_EVENT: u64 = 4;
+/// Wake to check wireless carrier on the control worker.
+pub const WLAN_CARRIER_EVENT: u64 = 5;
+/// The control worker published a result.
+pub const WLAN_CONTROL_EVENT: u64 = 6;
+
+const WLAN_NAME: &str = "wlan";
+const WLAN_CONTROL_STACK: usize = 96 * 1024;
+
+enum WlanRequest {
+    Attach(EventQueue),
+    Carrier { mac: [u8; 6], mtu: u16 },
+}
+
+enum WlanResult {
+    Attached(Box<NicDevice>, NicConfig, bool),
+    Carrier(bool),
+}
+
+static WLAN_CONTROL: Mutex<WlanControl<WlanRequest, Result<WlanResult, String>>> =
+    Mutex::new(WlanControl::new());
+static WLAN_WAKE: AtomicU32 = AtomicU32::new(0);
+
+/// Keep all WLAN provider calls off the packet and socket thread.
+pub struct WlanWorker {
+    _thread: Thread,
+}
+
+impl WlanWorker {
+    /// Register the completion event and start the process-lifetime worker.
+    pub fn start(queue: EventQueue) -> Result<Self, Errno> {
+        let ready = event_create()?;
+        let result = queue
+            .add(ready, SIGNALED, WLAN_CONTROL_EVENT)
+            .and_then(|()| thread::spawn(wlan_worker, ready.0 as usize, WLAN_CONTROL_STACK));
+        if result.is_err() {
+            let _ = raven_rt::handle_close(ready);
+        }
+        result.map(|thread| Self { _thread: thread })
+    }
+
+    /// Discard work for a provider that sent HUP, including a queued attachment.
+    pub fn provider_exited(&self) {
+        WLAN_CONTROL.lock().invalidate();
+    }
+
+    /// Apply a completed result or submit one request. The main thread owns the socket core.
+    pub fn refresh(
+        &self,
+        link: &mut Link,
+        netd: &mut Netd<Loopback>,
+        now: i64,
+        filter: Option<FilterPolicy>,
+        queue: EventQueue,
+    ) -> Result<(), String> {
+        let result = WLAN_CONTROL.lock().take_result();
+        if let Some((current, result)) = result {
+            if !current {
+                return Ok(());
+            }
+            match result? {
+                WlanResult::Attached(device, config, notified) => {
+                    if let Some(port) = link.install(*device)? {
+                        netd.attach_wlan(port, config, now, filter);
+                    }
+                    netd.set_carrier(Interface::Wlan, true);
+                    netd.set_wlan_notifications(notified);
+                }
+                WlanResult::Carrier(up) => netd.set_carrier(Interface::Wlan, up),
+            }
+            return Ok(());
+        }
+        let request = link
+            .identity()
+            .map_or(WlanRequest::Attach(queue), |(mac, mtu)| {
+                WlanRequest::Carrier { mac, mtu }
+            });
+        if WLAN_CONTROL.lock().submit(request) {
+            WLAN_WAKE.fetch_add(1, Ordering::Release);
+            let _ = raven_rt::futex_wake(&WLAN_WAKE, 1);
+        }
+        Ok(())
+    }
+}
+
+fn wlan_worker(ready: usize) {
+    let ready = Handle(ready as u32);
+    loop {
+        let observed = WLAN_WAKE.load(Ordering::Acquire);
+        let request = WLAN_CONTROL.lock().take_request();
+        let Some(request) = request else {
+            let _ = raven_rt::futex_wait(&WLAN_WAKE, observed, None);
+            continue;
+        };
+        let result = match request {
+            WlanRequest::Attach(queue) => open_ring(
+                WLAN_NAME,
+                NicMode::DhcpFirst,
+                None,
+                false,
+                queue,
+                WLAN_EVENT,
+            )
+            .map(|(device, config, notified)| {
+                WlanResult::Attached(Box::new(device), config, notified)
+            }),
+            WlanRequest::Carrier { mac, mtu } => {
+                Ok(WlanResult::Carrier(carrier(WLAN_NAME, mac, mtu)))
+            }
+        };
+        WLAN_CONTROL.lock().finish(result);
+        let _ = event_signal(ready, 1);
+    }
+}
 
 /// How the target selects the NIC address source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,12 +207,13 @@ impl Link {
 
     /// Only a live ring with the original identity may restore a route.
     pub fn carrier(&self, name: &str) -> bool {
-        let Some(port) = &self.port else { return false };
-        let slot = port.ring.borrow();
-        slot.as_ref().is_some_and(|device| {
-            read_info(&Client::new(), name)
-                .is_ok_and(|info| info.link && info.mac.0 == device.mac && info.mtu == device.mtu)
-        })
+        self.identity()
+            .is_some_and(|(mac, mtu)| carrier(name, mac, mtu))
+    }
+
+    fn identity(&self) -> Option<([u8; 6], u16)> {
+        let slot = self.port.as_ref()?.ring.borrow();
+        slot.as_ref().map(|device| (device.mac, device.mtu))
     }
 
     /// Retry a failed transmit wake, returning the next retry delay if any.
@@ -151,28 +273,11 @@ impl Link {
         }
         Ok(config)
     }
+}
 
-    /// Check each link independently only for profiles requesting a second ring.
-    pub fn refresh_wlan(
-        &mut self,
-        netd: &mut Netd<Loopback>,
-        now: i64,
-        filter: Option<FilterPolicy>,
-        queue: EventQueue,
-    ) -> Result<(), String> {
-        if self.connected() {
-            netd.set_carrier(Interface::Wlan, self.carrier("wlan"));
-            return Ok(());
-        }
-        let (device, config, notified) =
-            open_ring("wlan", NicMode::DhcpFirst, None, false, queue, 3)?;
-        if let Some(port) = self.install(device)? {
-            netd.attach_wlan(port, config, now, filter);
-        }
-        netd.set_carrier(Interface::Wlan, true);
-        netd.set_wlan_notifications(notified);
-        Ok(())
-    }
+fn carrier(name: &str, mac: [u8; 6], mtu: u16) -> bool {
+    read_info(&Client::new(), name)
+        .is_ok_and(|info| info.link && info.mac.0 == mac && info.mtu == mtu)
 }
 
 fn open_ring(
@@ -214,7 +319,12 @@ fn open_ring(
         }
     };
     device.rx_event = subscribe("rx-event", cookie);
-    device.link_event = subscribe("link-event", CARRIER_EVENT);
+    let carrier_event = if name == WLAN_NAME {
+        WLAN_CARRIER_EVENT
+    } else {
+        CARRIER_EVENT
+    };
+    device.link_event = subscribe("link-event", carrier_event);
     let notified = device.rx_event.is_some();
     Ok((device, config, notified))
 }
@@ -245,7 +355,9 @@ impl Drop for NicDevice {
     fn drop(&mut self) {
         if let Some((queue, file)) = self.monitor {
             let _ = queue.delete(file);
-            let _ = Client::new().close(file);
+            // Handle close queues the provider's final CLOSE without waiting
+            // on its scheme, including when a WLAN result has become stale.
+            let _ = raven_rt::handle_close(file);
             for event in [self.rx_event, self.link_event].into_iter().flatten() {
                 let _ = queue.delete(event);
             }

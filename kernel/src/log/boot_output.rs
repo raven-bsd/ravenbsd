@@ -81,7 +81,7 @@ fn notify(wake: Wake) {
 }
 
 /// True means handled here (including counted overload), false means synchronous ownership.
-pub fn diagnostic(ms: u64, body: &[u8]) -> bool {
+pub fn diagnostic(ms: u64, level: crate::cmdline::LogLevel, body: &[u8]) -> bool {
     let result = {
         let mut state = OUTPUT.lock();
         if state.queue.phase() == Phase::Synchronous {
@@ -94,7 +94,7 @@ pub fn diagnostic(ms: u64, body: &[u8]) -> bool {
             // Retained by the caller in klog, not admitted behind the closing separator.
             return true;
         }
-        state.queue.push(Kind::Diagnostic, ms, body)
+        state.queue.push(Kind::Diagnostic(level), ms, body)
     };
     if let Ok(wake) = result {
         notify(wake);
@@ -244,8 +244,8 @@ fn worker(sink: Sink, early: bool) {
                 .get(..record.len)
                 .unwrap_or_else(|| panic!("boot console: invalid record length"));
             match record.kind {
-                Kind::Diagnostic => {
-                    let _ = console.diagnostic(&mut out, record.ms, bytes);
+                Kind::Diagnostic(level) => {
+                    let _ = console.diagnostic_at(&mut out, record.ms, level, bytes);
                 }
                 Kind::Raw => out.bytes(bytes),
             }

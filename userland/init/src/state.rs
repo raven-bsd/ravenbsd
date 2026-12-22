@@ -354,6 +354,51 @@ impl Supervisor {
         self.boot_complete
     }
 
+    /// Admit optional boot jobs independently, as their own providers become ready.
+    /// A scheme without a manifest provider is still resolved at runtime by the consumer.
+    pub fn start_optional_ready(
+        &mut self,
+        pending: &mut Vec<usize>,
+        now: u64,
+    ) -> Vec<StartRequest> {
+        let mut starts = Vec::new();
+        if self.shutdown.is_some() {
+            return starts;
+        }
+        pending.retain(|&index| {
+            if self.runtime[index].started {
+                return false;
+            }
+            if !self.services[index].needs.iter().all(|need| {
+                let provider = if need.starts_with("scheme:") {
+                    self.services
+                        .iter()
+                        .position(|service| service.enable && service.provides.contains(need))
+                } else {
+                    self.find(need)
+                };
+                provider.is_none_or(|provider| self.provider_ready(provider))
+            }) {
+                return true;
+            }
+            if let Some(start) = self.request_start(index, now) {
+                starts.push(start);
+                return false;
+            }
+            true
+        });
+        starts
+    }
+
+    fn provider_ready(&self, index: usize) -> bool {
+        let runtime = &self.runtime[index];
+        !runtime.stop_requested
+            && (runtime.state == State::Running
+                || (self.services[index].readiness == Readiness::Exit
+                    && runtime.state == State::Stopped
+                    && runtime.ever_ready))
+    }
+
     /// Start `index` and return its generation, or `None` for an invalid index.
     pub fn start(&mut self, index: usize, now: u64) -> Option<u64> {
         if self.shutdown.is_some() {
@@ -1001,20 +1046,11 @@ impl Supervisor {
             {
                 continue;
             }
-            let deps_ready =
-                self.dependency_closure(index)
-                    .iter()
-                    .enumerate()
-                    .all(|(dep, needed)| {
-                        let runtime = &self.runtime[dep];
-                        !needed
-                            || dep == index
-                            || (!runtime.stop_requested
-                                && (runtime.state == State::Running
-                                    || (self.services[dep].readiness == Readiness::Exit
-                                        && runtime.state == State::Stopped
-                                        && runtime.ever_ready)))
-                    });
+            let deps_ready = self
+                .dependency_closure(index)
+                .iter()
+                .enumerate()
+                .all(|(dep, needed)| !needed || dep == index || self.provider_ready(dep));
             if deps_ready && let Some(start) = self.request_start(index, now) {
                 starts.push(start);
             } else {

@@ -75,6 +75,17 @@ impl Console {
 
     /// Emit one diagnostic, or leave it exclusively in the retained log.
     pub fn diagnostic(&self, out: &mut impl Write, ms: u64, body: &[u8]) -> fmt::Result {
+        self.diagnostic_at(out, ms, raven_cmdline::LogLevel::Info, body)
+    }
+
+    /// Render a diagnostic using the producer's severity without printing a level label.
+    pub fn diagnostic_at(
+        &self,
+        out: &mut impl Write,
+        ms: u64,
+        level: raven_cmdline::LogLevel,
+        body: &[u8],
+    ) -> fmt::Result {
         if self.debug || !self.booting {
             if self.debug {
                 out.write_str(core::str::from_utf8(body).unwrap_or("?"))?;
@@ -85,6 +96,7 @@ impl Console {
             return Ok(());
         }
         let body = body.strip_suffix(b"\n").unwrap_or(body);
+        let color = status_color(level);
         for line in body.split(|byte| *byte == b'\n') {
             let (name, message) = match line.iter().position(|byte| *byte == b':') {
                 Some(index) if index > 0 && index <= 18 => (
@@ -94,7 +106,6 @@ impl Console {
                 _ => (&b"kernel"[..], line),
             };
             let message = message.strip_prefix(b" ").unwrap_or(message);
-            let color = status_color(message);
             // Sanitized bytes are exactly one terminal column each. The retained log is never
             // sanitized or truncated; only its boot presentation is bounded.
             let width = if self.wrap {
@@ -145,16 +156,12 @@ impl Console {
     }
 }
 
-fn status_color(message: &[u8]) -> &'static str {
-    let has = |needle: &[u8]| message.windows(needle.len()).any(|part| part == needle);
-    if has(b"failed") || has(b"error") {
-        "\x1b[31m"
-    } else if has(b"unavailable") || has(b"timeout") {
-        "\x1b[33m"
-    } else if has(b"ready") || message == b"ok" {
-        "\x1b[32m"
-    } else {
-        ""
+fn status_color(level: raven_cmdline::LogLevel) -> &'static str {
+    use raven_cmdline::LogLevel;
+    match level {
+        LogLevel::Error => "\x1b[31m",
+        LogLevel::Warn => "\x1b[33m",
+        LogLevel::Info | LogLevel::Debug => "",
     }
 }
 

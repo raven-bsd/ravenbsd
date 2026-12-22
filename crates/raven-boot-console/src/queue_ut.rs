@@ -4,7 +4,10 @@
 extern crate std;
 
 use super::queue::{BootQueue, Kind, Phase, QueueError, Sink};
+use raven_cmdline::LogLevel;
 use std::vec::Vec;
+
+const INFO: Kind = Kind::Diagnostic(LogLevel::Info);
 
 fn take<const N: usize>(queue: &mut BootQueue<N>, sink: Sink) -> (Kind, u64, Vec<u8>) {
     let mut bytes = [0; 4096];
@@ -15,13 +18,14 @@ fn take<const N: usize>(queue: &mut BootQueue<N>, sink: Sink) -> (Kind, u64, Vec
 #[test]
 fn producers_only_append_and_each_sink_consumes_independently() {
     let mut queue = BootQueue::<128>::new();
-    let wake = queue.push(Kind::Diagnostic, 123, b"kernel: ready").unwrap();
+    let warning = Kind::Diagnostic(LogLevel::Warn);
+    let wake = queue.push(warning, 123, b"kernel: link down").unwrap();
     assert!(wake.display && wake.uart);
     let wake = queue.push(Kind::Raw, 124, b"raw\x1b[31m").unwrap();
     assert!(!wake.display && !wake.uart);
     assert_eq!(
         take(&mut queue, Sink::Display),
-        (Kind::Diagnostic, 123, b"kernel: ready".to_vec())
+        (warning, 123, b"kernel: link down".to_vec())
     );
     assert_eq!(
         take(&mut queue, Sink::Display),
@@ -29,14 +33,17 @@ fn producers_only_append_and_each_sink_consumes_independently() {
     );
     assert!(!queue.pending(Sink::Display));
     assert!(queue.pending(Sink::Uart));
-    assert_eq!(take(&mut queue, Sink::Uart).2, b"kernel: ready");
+    assert_eq!(
+        take(&mut queue, Sink::Uart),
+        (warning, 123, b"kernel: link down".to_vec())
+    );
     assert_eq!(take(&mut queue, Sink::Uart).2, b"raw\x1b[31m");
 }
 
 #[test]
 fn handoff_requires_both_sinks_to_finish_after_the_last_record() {
     let mut queue = BootQueue::<128>::new();
-    queue.push(Kind::Diagnostic, 1, b"last boot event").unwrap();
+    queue.push(INFO, 1, b"last boot event").unwrap();
     assert!(!queue.complete(Sink::Display));
     assert!(queue.close());
     assert!(!queue.close());
@@ -46,10 +53,7 @@ fn handoff_requires_both_sinks_to_finish_after_the_last_record() {
         queue.push(Kind::Raw, 2, b"Welcome"),
         Err(QueueError::Closed)
     );
-    assert_eq!(
-        queue.push(Kind::Diagnostic, 2, b"late"),
-        Err(QueueError::Closed)
-    );
+    assert_eq!(queue.push(INFO, 2, b"late"), Err(QueueError::Closed));
     take(&mut queue, Sink::Display);
     assert!(queue.complete(Sink::Display));
     assert_eq!(queue.phase(), Phase::Draining);
@@ -67,10 +71,7 @@ fn handoff_requires_both_sinks_to_finish_after_the_last_record() {
 fn overload_drops_whole_diagnostics_without_overwriting_raw_or_partial_escapes() {
     let mut queue = BootQueue::<48>::new();
     queue.push(Kind::Raw, 1, b"\x1b[31mimportant").unwrap();
-    assert_eq!(
-        queue.push(Kind::Diagnostic, 2, &[b'x'; 40]),
-        Err(QueueError::Full)
-    );
+    assert_eq!(queue.push(INFO, 2, &[b'x'; 40]), Err(QueueError::Full));
     assert_eq!(queue.dropped(), 1);
     assert_eq!(queue.push(Kind::Raw, 3, &[b'x'; 40]), Err(QueueError::Full));
     assert_eq!(queue.dropped(), 1);
@@ -103,8 +104,5 @@ fn tiny_and_oversized_queues_reject_without_panicking() {
         Err(QueueError::TooLarge)
     );
     let mut queue = BootQueue::<8192>::new();
-    assert_eq!(
-        queue.push(Kind::Diagnostic, 0, &[0; 4097]),
-        Err(QueueError::TooLarge)
-    );
+    assert_eq!(queue.push(INFO, 0, &[0; 4097]), Err(QueueError::TooLarge));
 }

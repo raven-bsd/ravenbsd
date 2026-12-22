@@ -1589,6 +1589,9 @@ dependencies = [
 [[package]]
 name = "raven-boot-console"
 version = "0.1.0"
+dependencies = [
+ "raven-cmdline",
+]
 
 [[package]]
 name = "raven-bootinfo"
@@ -2368,6 +2371,7 @@ dependencies = [
  "raven-abi",
  "raven-boot-console",
  "raven-bootinfo",
+ "raven-cmdline",
  "raven-elf",
  "raven-esr",
  "raven-handles",
