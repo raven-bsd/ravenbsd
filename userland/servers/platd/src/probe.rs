@@ -52,6 +52,8 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
     let hz = clock(wifi)?;
     let mut regs = super::program::map_mmio(3, if wifi { 256 } else { 128 })?;
     if wifi {
+        let mut last_cmd = 0;
+        let mut rate = 0;
         let limit = now()?.saturating_add(1000);
         let mut io = |reg, v| access(&mut regs, reg, v).map_err(|_| sdio::Error::Protocol);
         let check = || {
@@ -61,44 +63,98 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
                 Err(sdio::Error::Timeout)
             }
         };
-        let mut identify = || -> Result<_, sdio::Error> {
-            let rate = sdio::initialize_host(&mut io, hz, check)?;
+        let result = (|| -> Result<_, sdio::Error> {
+            rate = sdio::initialize_host(&mut io, hz, check)?;
             // Supply at least 74 identification clocks before CMD5.
             raven_rt::nanosleep(2_000_000).map_err(|_| sdio::Error::Timeout)?;
-            let mut issue = |cmd, bytes: &mut [u8]| {
+            let mut issue = |cmd: raven_pi4::command::EncodedCommand, bytes: &mut [u8]| {
                 check()?;
-                sdio::pio(&mut io, cmd, bytes, check)
+                last_cmd = cmd.command >> 8;
+                let response = sdio::pio(&mut io, cmd, bytes, check)?;
+                // NetBSD sdmmc_io_send_op_cond: allow the card 10 ms after
+                // a not-ready CMD5. Never delay the initial voltage query.
+                if last_cmd == 5 && cmd.argument != 0 && response & (1 << 31) == 0 {
+                    raven_rt::nanosleep(10_000_000).map_err(|_| sdio::Error::Timeout)?;
+                    check()?;
+                }
+                Ok(response)
             };
             let mut card = sdio::Card::probe(&mut issue, 100)?;
             card.enable(1, 64, 100)?;
             let (chip, rev) = card.bwfm_chip()?;
-            Ok((rate, card.product(), chip, rev))
-        };
-        let (rate, product, chip, rev) = identify().map_err(|e| {
+            Ok((card.product(), chip, rev))
+        })();
+        let (product, chip, rev) = result.map_err(|e| {
+            match e {
+                sdio::Error::Clock(base, version) => {
+                    console_println!("platd: SDIO divider base={base} version={version:#06x}")
+                }
+                sdio::Error::Ocr(ocr) => console_println!("platd: SDIO CMD5 R4={ocr:#010x}"),
+                sdio::Error::Manfid(vendor, product) => {
+                    console_println!("platd: SDIO CIS vendor={vendor:#06x} product={product:#06x}")
+                }
+                _ => {}
+            }
+            if last_cmd != 0 {
+                console_println!("platd: SDIO clock={rate} last CMD{last_cmd}");
+            }
             console_println!("platd: SDIO identification: {e:?}");
-            Errno::EIO
+            if e == sdio::Error::Timeout {
+                Errno::ETIMEDOUT
+            } else {
+                Errno::EIO
+            }
         })?;
         console_println!("platd: SDIO {rate} Hz product={product:#x} chip={chip:#x} rev={rev}");
         raven_pi4::radio::wifi_firmware(chip, rev, "raspberrypi,4-model-b").ok_or(Errno::ENODEV)?;
         console_println!("platd: WLAN deferred: firmware and regulatory inputs required");
     } else {
+        let mut opcode = 0;
+        let mut tx = 0;
+        let mut rx = 0;
         let mut aux = bluetooth::Aux::new(|reg, v| {
-            access(&mut regs, reg, v).map_err(|_| bluetooth::Error::Transport)
+            let word = access(&mut regs, reg, v).map_err(|_| bluetooth::Error::Transport)?;
+            // Count FIFO accesses across the probe without recording payloads.
+            if reg == 0x40 {
+                if v.is_some() {
+                    tx += 1;
+                } else {
+                    rx += 1;
+                }
+            }
+            Ok(word)
         });
         aux.configure(hz, 115_200).map_err(|_| Errno::EIO)?;
         let version = bluetooth::probe_version(&mut |command, event, timeout| {
+            opcode = u16::from_le_bytes([command[1], command[2]]);
             let deadline = now()
                 .map_err(|_| bluetooth::Error::Transport)?
                 .saturating_add(i64::from(timeout));
             aux.exchange(command, event, || {
-                if now().is_ok_and(|t| t < deadline) {
+                if now().map_err(|_| bluetooth::Error::Transport)? < deadline {
                     Ok(())
                 } else {
-                    Err(bluetooth::Error::Transport)
+                    Err(bluetooth::Error::Timeout)
                 }
             })
         });
-        let (manufacturer, hci, lmp) = version.map_err(|_| Errno::EPROTO)?;
+        let (manufacturer, hci, lmp) = version.map_err(|error| {
+            console_println!("platd: AUX HCI={opcode:#06x} {error:?} total tx={tx} rx={rx}");
+            // STAT is non-destructive. Reading IO or LSR would drain data
+            // or clear the overrun indication.
+            if let (Ok(stat), Ok(control), Ok(baud)) = (
+                regs.read_u32(0x64),
+                regs.read_u32(0x60),
+                regs.read_u32(0x68),
+            ) {
+                console_println!("platd: AUX STAT={stat:#010x} CNTL={control:#x} BAUD={baud}");
+            }
+            match error {
+                bluetooth::Error::Timeout => Errno::ETIMEDOUT,
+                bluetooth::Error::Overrun | bluetooth::Error::Transport => Errno::EIO,
+                _ => Errno::EPROTO,
+            }
+        })?;
         console_println!(
             "platd: BT manufacturer={manufacturer:#x} HCI={hci:#x} LMP={lmp:#x}; approved patch required"
         );

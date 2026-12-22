@@ -201,8 +201,10 @@ impl ClassicKeyboard {
 pub enum Error {
     /// Input bytes were lost. Reset the H4 stream and the controller.
     Overrun,
-    /// Timeout or transport failure.
+    /// Transport or time source failure.
     Transport,
+    /// The absolute command deadline expired.
+    Timeout,
     /// Wrong event, length, opcode, command credits or status.
     Completion,
     /// Controller name differs from the approved patch manifest.
@@ -333,38 +335,40 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
         Ok(true)
     }
 
-    /// Send a bootstrap command and receive one H4 event. The wait callback
+    /// Send a bootstrap command and receive one H4 event. The check callback
     /// must enforce a single absolute deadline across both halves, including
     /// partial FIFO progress. Reset the controller after any framing error.
     pub fn exchange(
         &mut self,
         command: &[u8],
         event: &mut [u8],
-        mut wait: impl FnMut() -> Result<(), Error>,
+        mut check: impl FnMut() -> Result<(), Error>,
     ) -> Result<usize, Error> {
         if !matches!(command,[1,_,_,n,payload @ ..] if usize::from(*n)==payload.len()) {
             return Err(Error::Transport);
         }
         for &byte in command {
-            while !self.try_write(byte)? {
-                wait()?;
+            loop {
+                check()?;
+                if self.try_write(byte)? {
+                    break;
+                }
             }
         }
         let mut decoder = H4::<258>::default();
         loop {
-            if let Some(byte) = self.try_read()? {
-                if let Some(packet) = decoder.push(byte).map_err(|_| Error::Completion)? {
-                    if packet[0] != 4 {
-                        return Err(Error::Completion);
-                    }
-                    event
-                        .get_mut(..packet.len())
-                        .ok_or(Error::Transport)?
-                        .copy_from_slice(packet);
-                    return Ok(packet.len());
+            check()?;
+            if let Some(byte) = self.try_read()?
+                && let Some(packet) = decoder.push(byte).map_err(|_| Error::Completion)?
+            {
+                if packet[0] != 4 {
+                    return Err(Error::Completion);
                 }
-            } else {
-                wait()?;
+                event
+                    .get_mut(..packet.len())
+                    .ok_or(Error::Transport)?
+                    .copy_from_slice(packet);
+                return Ok(packet.len());
             }
         }
     }

@@ -498,6 +498,109 @@ fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
 }
 
 #[test]
+fn sdio_pi4_clock_rejection_is_distinct_from_card_rejection() {
+    use crate::sdio::*;
+    let mut regs = [0u32; 64];
+    regs[63] = 1 << 16;
+    let clock = initialize_host(&mut |reg, _| Ok(regs[reg / 4]), 250_000_000, || {
+        Err(Error::Timeout)
+    })
+    .unwrap_err();
+    let ocr = Card::probe(&mut |_, _| Ok(0x10ff8000), 1).err().unwrap();
+    assert_eq!(clock, Error::Clock(250_000_000, 1));
+    assert_eq!(ocr, Error::Ocr(0x10ff8000));
+    regs[63] = 2 << 16;
+    let rate = initialize_host(
+        &mut |reg, val| {
+            if let Some(word) = val {
+                regs[reg / 4] = if reg == 0x2c {
+                    (word & 0xffffff) | ((word & 1) << 1)
+                } else {
+                    word
+                };
+            }
+            Ok(regs[reg / 4])
+        },
+        250_000_000,
+        || Err(Error::Timeout),
+    )
+    .unwrap();
+    assert_eq!(rate, 250_000_000 / 626);
+    assert_eq!(regs[11] & 0xffc0, 0x3940);
+}
+
+#[test]
+fn sdio_probe_preserves_rejected_ocr_and_manfid() {
+    use crate::sdio::*;
+    let reject = |ocr, vendor, product| {
+        let mut host = |cmd: crate::command::EncodedCommand, _: &mut [u8]| {
+            Ok(match cmd.command >> 8 {
+                5 => ocr,
+                3 => 1 << 16,
+                7 => 0,
+                52 => {
+                    assert_eq!(cmd.argument >> 31, 0);
+                    match cmd.argument >> 9 {
+                        9 => 0x40,
+                        0x40 => 0x20,
+                        0x41 => 4,
+                        0x42 => vendor,
+                        0x43 => 2,
+                        0x44 => product,
+                        0x45 => 0x43,
+                        _ => 0,
+                    }
+                }
+                _ => panic!("unexpected command"),
+            })
+        };
+        Card::probe(&mut host, 1).err().unwrap()
+    };
+    assert_eq!(reject(0xa0000000, 0, 0), Error::Ocr(0xa0000000));
+    assert_eq!(reject(0x90ff8000, 0, 0), Error::Ocr(0x90ff8000));
+    assert_eq!(
+        reject(0xa0ff8000, 0xd0, 0x46),
+        Error::Manfid(0x02d0, 0x4346)
+    );
+    assert_eq!(
+        reject(0xa0ff8000, 0xcf, 0x45),
+        Error::Manfid(0x02cf, 0x4345)
+    );
+}
+
+#[test]
+fn aux_bootstrap_deadline_also_bounds_continuous_progress() {
+    use crate::bluetooth::{Aux, Error};
+    let mut incoming = [4, 14, 4, 1, 3, 12, 0].into_iter();
+    let mut sent = Vec::new();
+    let mut port = Aux::new(|offset, value| match (offset, value) {
+        (0x54, None) => Ok(0x21),
+        (0x40, None) => Ok(incoming.next().unwrap()),
+        (0x40, Some(byte)) => {
+            sent.push(byte);
+            Ok(0)
+        }
+        _ => panic!(),
+    });
+    let mut budget = 6;
+    let mut event = [0; 258];
+    assert_eq!(
+        port.exchange(&[1, 3, 12, 0], &mut event, || {
+            budget -= 1;
+            if budget < 0 {
+                Err(Error::Timeout)
+            } else {
+                Ok(())
+            }
+        }),
+        Err(Error::Timeout)
+    );
+    assert_eq!(sent, [1, 3, 12, 0]);
+    assert_eq!(incoming.len(), 5);
+    assert_eq!(event, [0; 258]);
+}
+
+#[test]
 fn sdio_not_ready_has_a_bounded_timeout() {
     use crate::sdio::*;
     let mut attempts = 0;

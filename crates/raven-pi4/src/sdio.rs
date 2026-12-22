@@ -215,8 +215,14 @@ pub enum Error {
     Timeout,
     /// R5 error, invalid RCA or malformed CIS.
     Protocol,
-    /// Unsupported vendor/product, voltage or function count.
+    /// Unsupported command or missing host clock.
     Unsupported,
+    /// No safe identification divider for this clock and host version.
+    Clock(u32, u16),
+    /// CMD5 returned no supported voltage or fewer than two functions.
+    Ocr(u32),
+    /// Rejected common CIS manufacturer and product IDs.
+    Manfid(u16, u16),
     /// Invalid address, function or transfer length.
     Range,
     /// Firmware identity, board data or controller RAM verification failed.
@@ -241,7 +247,7 @@ pub fn initialize_host(
     let version = io(SlotInterruptStatus.offset(), None)?;
     let spec = SpecVersion::from_register((version >> 16) as u8);
     let clock = ClockPlan::for_frequency(base_hz, SpeedMode::Identification.frequency_hz(), spec)
-        .map_err(|_| Error::Unsupported)?;
+        .map_err(|_| Error::Clock(base_hz, (version >> 16) as u16))?;
     io(NormalInterruptSignalEnable.offset(), Some(0))?;
     io(ClockControl.offset(), Some(1 << 24))?;
     while io(ClockControl.offset(), None)? & (1 << 24) != 0 {
@@ -612,7 +618,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         let voltage = ocr & 0x00ff_8000;
         let functions = ((ocr >> 28) & 7) as u8;
         if voltage == 0 || functions < 2 {
-            return Err(Error::Unsupported);
+            return Err(Error::Ocr(ocr));
         }
         let mut ready = false;
         for _ in 0..attempts {
@@ -661,7 +667,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
                 let vendor = u16::from_le_bytes([read(0)?, read(1)?]);
                 let product = u16::from_le_bytes([read(2)?, read(3)?]);
                 if vendor != 0x02d0 || !matches!(product, 0x4345 | 0xa9bf) {
-                    return Err(Error::Unsupported);
+                    return Err(Error::Manfid(vendor, product));
                 }
                 card.product = product;
                 return Ok(card);
