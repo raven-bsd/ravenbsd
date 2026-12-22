@@ -3,6 +3,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "protected-bonds")]
+pub mod bonds;
 pub mod keyboard;
 mod l2cap;
 pub mod scheme;

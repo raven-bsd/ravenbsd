@@ -86,6 +86,10 @@ fn user_rustflags_include_small_code_model_on_x86_64() {
         vec![
             "-C",
             "code-model=small",
+            "--cfg",
+            "poly1305_force_soft",
+            "--cfg",
+            "chacha20_force_soft",
             "-C",
             "relocation-model=static",
             "-C",

@@ -15,6 +15,9 @@
 extern crate alloc;
 
 #[cfg(target_os = "none")]
+mod bonds;
+
+#[cfg(target_os = "none")]
 mod program {
     use alloc::format;
     use alloc::string::String;
@@ -32,7 +35,10 @@ mod program {
     const KNOWN_PATH: &str = "file:/root/ten.txt";
     const PAYLOAD: &[u8] = b"pi4-rw-persist\n";
 
-    fn main(_args: raven_rt::Args) -> i32 {
+    fn main(args: raven_rt::Args) -> i32 {
+        if let Some(role) = args.get(1) {
+            return crate::bonds::worker(role);
+        }
         match run() {
             Ok(()) => {
                 println!("pi4-root-rw: probe ok");
@@ -82,6 +88,11 @@ mod program {
             return Err(format!("ten.txt has {} bytes", known.len()));
         }
         println!("pi4-root-rw: known file ok");
+
+        crate::bonds::exercise(|| {
+            fs::umount(ROOT).map_err(|error| format!("bond umount: {error:?}"))?;
+            mount_root()
+        })?;
 
         // Leave the root mounted for the remaining service graph; svcd owns the mount.
         Ok(())

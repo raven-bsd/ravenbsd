@@ -99,6 +99,21 @@ pub(crate) fn rustflags_for(
     dynamic: bool,
 ) -> Vec<String> {
     let mut flags = Vec::new();
+    if matches!(component, Component::User) && arch == Arch::X86_64 {
+        // The bare-metal target disables SIMD. LLVM 22 traps while selecting
+        // instructions for the Poly1305 AVX2 backend even with runtime dispatch.
+        flags.extend(
+            [
+                "-C",
+                "code-model=small",
+                "--cfg",
+                "poly1305_force_soft",
+                "--cfg",
+                "chacha20_force_soft",
+            ]
+            .map(str::to_string),
+        );
+    }
     match component {
         Component::Kernel => {
             flags.extend(["-C".to_string(), "relocation-model=static".to_string()]);
@@ -113,11 +128,6 @@ pub(crate) fn rustflags_for(
         }
         Component::User if dynamic && dynamic_supported(arch) => {
             let wrapper = root.join("userland/linker/rust-lld-dynamic.sh");
-            // `small` is the x86_64 user-program model K06 established; aarch64's default is
-            // already the small model, so leaving it unset keeps its static flag set unchanged.
-            if arch == Arch::X86_64 {
-                flags.extend(["-C".to_string(), "code-model=small".to_string()]);
-            }
             flags.extend(["-C".to_string(), "relocation-model=pic".to_string()]);
             flags.extend(["-C".to_string(), "force-frame-pointers=yes".to_string()]);
             flags.extend(["-C".to_string(), format!("linker={}", wrapper.display())]);
@@ -166,9 +176,6 @@ pub(crate) fn rustflags_for(
             flags.extend(["--cfg".to_string(), "sha2_backend=\"soft\"".to_string()]);
         }
         Component::User => {
-            if arch == Arch::X86_64 {
-                flags.extend(["-C".to_string(), "code-model=small".to_string()]);
-            }
             flags.extend(["-C".to_string(), "relocation-model=static".to_string()]);
             flags.extend(["-C".to_string(), "force-frame-pointers=yes".to_string()]);
             // sha2 0.11.1 currently hits an LLVM codegen bug on x86_64-unknown-none; the

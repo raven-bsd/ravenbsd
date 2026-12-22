@@ -14,6 +14,10 @@ rust-version.workspace = true
 raven-abi = { path = "../../../../crates/raven-abi" }
 raven-proto-fs = { path = "../../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../../../userland/rt", features = ["alloc"] }
+pi4-radio = { path = "../../../../userland/drivers/pi4-radio" }
+raven-pi4 = { path = "../../../../crates/raven-pi4", features = ["bt-hid"] }
+raven-initfs = { path = "../../../../crates/raven-initfs" }
+zeroize = { version = "1", default-features = false }
 
 [lints]
 workspace = true

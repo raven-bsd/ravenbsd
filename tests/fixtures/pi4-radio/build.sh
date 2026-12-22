@@ -35,7 +35,8 @@ if [ "$mode" = wpa-arm64 ]; then
 fi
 cargo xtask build user --arch x86_64 --release \
     -p raven-init -p raven-initfsd -p raven-devd -p raven-pcid -p virtio-net -p netd
-RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld" \
+# Match xtask's portable RustCrypto backends on x86_64-unknown-none.
+RUSTFLAGS="--cfg poly1305_force_soft --cfg chacha20_force_soft -C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld" \
     cargo build --locked --manifest-path "$src/Cargo.toml" --release "$@" \
     --target x86_64-unknown-none --target-dir "$out/probe"
 sed 's/^provides = .*/provides = ["scheme:wlan"]/' \

@@ -8,11 +8,12 @@ license = "BSD-3-Clause"
 [workspace]
 
 [features]
-hosted = ["dep:raven-wpa"]
+hosted = ["dep:raven-wpa", "pi4-radio/protected-bonds", "dep:zeroize"]
 
 [dependencies]
 raven-wpa = { path = "../../../addons/wpa", features = ["simulated-ap"], optional = true }
-pi4-radio = { path = "../../../userland/drivers/pi4-radio" }
+pi4-radio = { path = "../../../userland/drivers/pi4-radio", default-features = false }
+zeroize = { version = "1", default-features = false, optional = true }
 virtio-net = { path = "../../../userland/drivers/virtio-net" }
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-rt = { path = "../../../userland/rt", features = ["alloc"] }

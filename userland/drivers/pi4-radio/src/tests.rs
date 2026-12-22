@@ -13,6 +13,8 @@ use virtio_net::{RING_REGION_LEN, RING_RX_BUFFERS, frame_desc, ring_layout};
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 2];
 const AP: [u8; 6] = [2, 1, 2, 3, 4, 5];
+#[cfg(feature = "protected-bonds")]
+mod persistence;
 struct Auth(u8);
 impl Supplicant for Auth {
     fn eapol(&mut self, peer: Association, frame: &[u8]) -> Result<Decision, Error> {
@@ -215,8 +217,9 @@ mod hid {
                 Err(Error::Identity)
             }
         }
-        fn remove(&mut self, _: [u8; 6]) {
+        fn remove(&mut self, _: [u8; 6]) -> Result<(), Error> {
             self.0 = false;
+            Ok(())
         }
     }
     const OPEN: [u8; 14] = [4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0];
@@ -460,7 +463,9 @@ mod hid {
         k.packet(&encrypted).unwrap();
         negotiate(&mut k, 0x46, 9);
         k.packet(&self::report(0x47)).unwrap();
-        assert!(k.forget().iter().any(|e| !e.pressed));
+        let (releases, removed) = k.forget();
+        removed.unwrap();
+        assert!(releases.iter().any(|e| !e.pressed));
         assert_eq!(k.read(&mut buf), 0);
         assert!(k.connect(&open).is_err());
     }

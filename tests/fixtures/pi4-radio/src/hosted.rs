@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Guest-only hostapd BSS and simulated controllers. All credentials are synthetic.
 use pi4_radio::{
-    keyboard::{Bonds, KeyboardService},
+    bonds::{BondSlot, ProtectedBonds, Record},
+    keyboard::KeyboardService,
     scheme::WlanScheme,
     wlan::Wlan,
 };
@@ -17,36 +18,40 @@ use raven_wpa::{
     simulation::{FirmwareKeys, MAC, Scenario, Wire},
 };
 use virtio_net::{ControlInfo, RING_REGION_LEN, RING_RX_BUFFERS, frame_desc, ring_layout};
+use zeroize::Zeroizing;
 
 const PEER: [u8; 6] = [2, 1, 2, 3, 4, 5];
 
 // Private fixture vault. The simulated controller accepts exactly the key
 // issued at pairing; no keys or HCI commands travel over btkbd:console.
-struct TestBond(Option<[u8; 16]>);
-impl Bonds for TestBond {
-    fn contains(&self, addr: [u8; 6]) -> Result<bool, BtError> {
-        Ok(self.0.is_some() && addr == PEER)
+struct TestSlot(Option<Record>);
+impl BondSlot for TestSlot {
+    fn read(&self) -> Result<Option<Record>, BtError> {
+        Ok(self.0)
     }
-    fn store(&mut self, addr: [u8; 6], key: &[u8; 16]) -> Result<(), BtError> {
-        if self.0.is_some() || addr != PEER || key != &[37; 16] {
+    fn insert(&mut self, record: &Record) -> Result<(), BtError> {
+        if self.0.is_some() || record.windows(16).any(|s| s == [37; 16]) {
             return Err(BtError::Identity);
         }
-        self.0 = Some(*key);
+        self.0 = Some(*record);
         Ok(())
     }
-    fn reply(&mut self, addr: [u8; 6]) -> Result<(), BtError> {
-        if addr == PEER && self.0 == Some([37; 16]) {
-            Ok(())
-        } else {
-            Err(BtError::Identity)
-        }
-    }
-    fn remove(&mut self, _: [u8; 6]) {
+    fn erase(&mut self) -> Result<(), BtError> {
         self.0 = None;
+        Ok(())
     }
 }
 
-type Keys = KeyboardService<TestBond>;
+type Reply = fn([u8; 6], &[u8; 16]) -> Result<(), BtError>;
+type Keys = KeyboardService<ProtectedBonds<TestSlot, Reply>>;
+
+fn reply(addr: [u8; 6], key: &[u8; 16]) -> Result<(), BtError> {
+    if addr != PEER || key != &[37; 16] {
+        return Err(BtError::Identity);
+    }
+    raven_rt::console_println!("pi4-radio: HID sealed bond reply verified");
+    Ok(())
+}
 
 // Independent keyboard-side H4 peer. Learn the local CIDs and transaction
 // identifiers from the service's actual transmitted signalling commands.
@@ -155,7 +160,11 @@ fn hid_channels(keys: &mut Keys, reconnect: bool) -> Option<u16> {
 }
 
 fn keyboard_session() -> Option<Keys> {
-    let mut keys = KeyboardService::new(TestBond(None));
+    let mut wrapping = Zeroizing::new([0; 32]);
+    if raven_rt::sys::getrandom_nonblock(&mut wrapping[..]) != Ok(32) {
+        return None;
+    }
+    let mut keys: Keys = KeyboardService::new(ProtectedBonds::new(TestSlot(None), wrapping, reply));
     keys.approve(PEER).ok()?;
     let close = [4, 5, 4, 0, 9, 0, 19];
     let mut old = 0;

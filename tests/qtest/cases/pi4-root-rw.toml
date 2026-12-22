@@ -92,6 +92,18 @@ unordered = true
 [[expect]]
 regex = '^pi4-root-rw: known file ok$'
 unordered = true
+[[expect]]
+regex = '^bt-bonds: failed commit blocked input and duplicate key$'
+[[expect]]
+regex = '^bt-bonds: sealed UFS record committed$'
+[[expect]]
+regex = '^bt-bonds: unprivileged access denied$'
+[[expect]]
+regex = '^bt-bonds: wrong key and storage faults rejected$'
+[[expect]]
+regex = '^bt-bonds: fresh service restored bond after remount$'
+[[expect]]
+regex = '^bt-bonds: forget survived restart and remount$'
 
 [[expect]]
 regex = '^pi4-root-rw: probe ok$'

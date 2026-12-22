@@ -16,11 +16,12 @@ pub trait Bonds {
     /// Handle one HCI Link Key Request without exposing the key to readers.
     fn reply(&mut self, address: [u8; 6]) -> Result<(), Error>;
     /// Revoke the stored credential on operator request.
-    fn remove(&mut self, address: [u8; 6]);
+    fn remove(&mut self, address: [u8; 6]) -> Result<(), Error>;
 }
 
 #[derive(Default)]
 struct Security {
+    store_failed: bool,
     paired: bool,
     pending: Option<Zeroizing<[u8; 16]>>,
     replied: bool,
@@ -38,6 +39,7 @@ pub struct KeyboardService<B> {
     bonds: B,
     keyboard: KeyboardBond,
     approved: Option<[u8; 6]>,
+    pending_removal: Option<[u8; 6]>,
     handle: Option<u16>,
     security: Security,
     channels: Channels,
@@ -51,6 +53,7 @@ impl<B: Bonds> KeyboardService<B> {
             bonds,
             keyboard: KeyboardBond::default(),
             approved: None,
+            pending_removal: None,
             handle: None,
             security: Security::default(),
             channels: Channels::new(0x40, 1),
@@ -59,6 +62,9 @@ impl<B: Bonds> KeyboardService<B> {
     }
     /// Called by the trusted operator interface only.
     pub fn approve(&mut self, address: [u8; 6]) -> Result<(), Error> {
+        if self.pending_removal.is_some() {
+            return Err(Error::Transport);
+        }
         self.keyboard.approve(address)?;
         self.approved = Some(address);
         Ok(())
@@ -90,17 +96,23 @@ impl<B: Bonds> KeyboardService<B> {
         self.channels
             .flush(self.handle.ok_or(Error::Identity)?, write)
     }
-    /// Revoke the bond and release all held keys.
-    pub fn forget(&mut self) -> KeyEvents {
+    /// Revoke live input first. On storage failure retain the removal target
+    /// and deny reapproval until a subsequent forget succeeds.
+    #[must_use = "deliver key releases and check that persistent removal succeeded"]
+    pub fn forget(&mut self) -> (KeyEvents, Result<(), Error>) {
         self.console.clear();
         self.handle = None;
         self.security = Security::default();
         self.channels = self.channels.next();
         let releases = self.keyboard.forget();
-        if let Some(peer) = self.approved.take() {
-            self.bonds.remove(peer);
+        if let Some(peer) = self.approved.take().or(self.pending_removal) {
+            self.pending_removal = Some(peer);
+            if let Err(error) = self.bonds.remove(peer) {
+                return (releases, Err(error));
+            }
+            self.pending_removal = None;
         }
-        releases
+        (releases, Ok(()))
     }
     /// Drain the read-only console queue.
     pub fn read(&mut self, buf: &mut [u8]) -> usize {
@@ -113,6 +125,11 @@ impl<B: Bonds> KeyboardService<B> {
         let peer = self.approved.ok_or(Error::Identity)?;
         let handle = self.handle.ok_or(Error::Identity)?;
         let s = &mut self.security;
+        // A failed commit can have an uncertain outcome. Consume the key
+        // notification and require a new ACL before any further exchange.
+        if s.store_failed && !matches!(p, [4, 5, ..]) {
+            return Err(Error::Transport);
+        }
         match p {
             [2, ..] => {
                 if !s.verified() {
@@ -190,7 +207,13 @@ impl<B: Bonds> KeyboardService<B> {
         }
         if s.authenticated && s.encrypted {
             if let Some(key) = s.pending.take() {
-                self.bonds.store(peer, &key)?;
+                if let Err(error) = self.bonds.store(peer, &key) {
+                    *s = Security {
+                        store_failed: true,
+                        ..Security::default()
+                    };
+                    return Err(error);
+                }
                 s.replied = true;
             }
             if s.replied {

@@ -19,6 +19,9 @@ unordered = true
 regex = 'pi4-radio +HID unverified reconnect blocked$'
 unordered = true
 [[expect]]
+regex = 'pi4-radio +HID sealed bond reply verified$'
+unordered = true
+[[expect]]
 regex = 'pi4-radio +HID authenticated reconnect on fresh CIDs passed$'
 unordered = true
 [[expect]]

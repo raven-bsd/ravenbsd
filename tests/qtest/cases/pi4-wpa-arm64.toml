@@ -28,6 +28,8 @@ regex = 'HID L2CAP control and interrupt configured$'
 [[expect]]
 regex = 'HID unverified reconnect blocked$'
 [[expect]]
+regex = 'HID sealed bond reply verified$'
+[[expect]]
 regex = 'HID authenticated reconnect on fresh CIDs passed$'
 [[expect]]
 regex = 'HID exactly one console byte passed$'

@@ -11,7 +11,7 @@ license = "BSD-3-Clause"
 simulated-ap = []
 
 [dependencies]
-pi4-radio = { path = "../../userland/drivers/pi4-radio" }
+pi4-radio = { path = "../../userland/drivers/pi4-radio", default-features = false }
 raven-pi4 = { path = "../../crates/raven-pi4" }
 zeroize = { version = "1", default-features = false }
 
