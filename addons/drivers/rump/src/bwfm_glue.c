@@ -433,14 +433,14 @@ raven_bwfm_cv_wake(kcondvar_t *cv)
 }
 
 int
-raven_bwfm_cv_timedwait(kcondvar_t *cv, kmutex_t *mtx, int ticks)
+raven_bwfm_cv_timedwait(kcondvar_t *cv, kmutex_t *mtx, int timeout_ticks)
 {
 	uint64_t start_gen, deadline;
 	int rc = EWOULDBLOCK;
 
-	if (active_sdmmc == NULL || cv_in_wait || ticks <= 0) {
-		int sec = ticks > 0 ? ticks / 1000 : 0;
-		long ns = ticks > 0 ? (long)(ticks % 1000) * 1000000L : 0;
+	if (active_sdmmc == NULL || cv_in_wait || timeout_ticks <= 0) {
+		int sec = timeout_ticks > 0 ? timeout_ticks / 1000 : 0;
+		long ns = timeout_ticks > 0 ? (long)(timeout_ticks % 1000) * 1000000L : 0;
 		struct timespec delay = { sec, ns };
 
 		mutex_exit(mtx);
@@ -451,7 +451,7 @@ raven_bwfm_cv_timedwait(kcondvar_t *cv, kmutex_t *mtx, int ticks)
 	cv_in_wait = true;
 	cv_waiting_on = cv;
 	start_gen = cv_wake_gen;
-	deadline = host_now_ms(NULL) + (uint64_t)ticks;
+	deadline = host_now_ms(NULL) + (uint64_t)timeout_ticks;
 	mutex_exit(mtx);
 	for (;;) {
 		(void)raven_sdmmc_work_run(active_sdmmc);

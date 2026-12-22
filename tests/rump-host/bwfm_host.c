@@ -110,6 +110,7 @@ static int fake_init(struct ifnet *ifp) { (void)ifp; init_calls++; return 0; }
 static void fake_start(struct ifnet *ifp) { (void)ifp; start_calls++; }
 static int fake_newstate(struct ieee80211com *ic, enum ieee80211_state s, int a) { (void)ic; (void)s; (void)a; newstate_calls++; return 0; }
 
+extern int raven_bwfm_cv_timedwait(kcondvar_t *, kmutex_t *, int);
 extern int raven_sdio_owner_verify_firmware(uint32_t chip, uint8_t rev,
     const char *board, const uint8_t *sums, size_t sums_len,
     const uint8_t *code, size_t code_len, const uint8_t *nvram, size_t nvram_len,
@@ -256,6 +257,15 @@ main(void)
 	sc.sc_if.if_start(&sc.sc_if);
 	assert(start_calls == 1);
 	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_SCAN, 0) == 0 && newstate_calls == 2);
+
+	/* 6. cv_timedwait parameter must not collide with ieee80211_netbsd.h ticks macro. */
+	kcondvar_t test_cv = { 0 };
+	kmutex_t test_mtx = { 0 };
+	mutex_init(&test_mtx, MUTEX_DEFAULT, IPL_NONE);
+	mutex_enter(&test_mtx);
+	assert(raven_bwfm_cv_timedwait(&test_cv, &test_mtx, 5) == EWOULDBLOCK);
+	mutex_exit(&test_mtx);
+	mutex_destroy(&test_mtx);
 
 	printf("bwfm-host: pool_cache, firmload, cypress verify and regulatory gate passed\n");
 	return 0;
