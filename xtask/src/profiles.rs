@@ -259,6 +259,9 @@ fn load_profile(
         .boot
         .ok_or_else(|| anyhow::anyhow!("profile `{name}` has no [boot] section"))?;
     validate_boot(name, &boot)?;
+    for file in &entries.files {
+        check_profile_source(&file.src)?;
+    }
     if validate_files {
         entries.validate_files(root, name)?;
     }
@@ -429,6 +432,20 @@ impl EntrySet {
             dynamic_override: None,
         }
     }
+}
+
+/// A profile may only obtain proprietary assets through a verified package.
+/// Check the declaration even when the source has not been staged yet.
+pub(crate) fn check_profile_source(src: &str) -> Result<()> {
+    let path = Path::new(src);
+    if path
+        .strip_prefix(".")
+        .unwrap_or(path)
+        .starts_with("proprietary")
+    {
+        bail!("direct proprietary source `{src}` requires a verified package");
+    }
+    Ok(())
 }
 
 fn validate_initfs_path(path: &str, source: &str) -> Result<()> {

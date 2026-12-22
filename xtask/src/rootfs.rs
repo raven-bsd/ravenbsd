@@ -413,6 +413,59 @@ pub fn build_for_profile(
     Ok(Some(disk))
 }
 
+const RADIO_SOURCE: &str = "proprietary/firmware/cypress";
+const RADIO_PATH: &str = "/lib/firmware/cypress";
+
+// pi4-radio shares its base spec with pi4-rootfs. Extend only the opt-in
+// persistent root, keeping these files out of the FAT, kernel and initfs.
+fn sd_root_spec(path: &Path, arch: Arch, profile: &str) -> Result<RootSpec> {
+    let mut spec = load_spec(path)?;
+    if profile == "pi4-radio" {
+        ensure!(arch == Arch::Aarch64, "pi4-radio requires aarch64");
+        spec.trees.push(RootTree {
+            src: RADIO_SOURCE.into(),
+            path: RADIO_PATH.into(),
+            generated: false,
+        });
+    }
+    Ok(spec)
+}
+
+// Pin the entire list, including licence and provenance. Recompute it from
+// the actual tree in scan_tree's sorted order; never use manifest text as
+// a filesystem path. A changed binary plus a regenerated list must fail.
+fn verify_radio_firmware(dir: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    const MANIFEST: &str = "7493727dbd9479399105691a044645e7d2ddaf40ebe3c92ee72dd3610add541d";
+    let mut actual = String::new();
+    for entry in scan_tree(dir)? {
+        let name = entry
+            .relative
+            .to_str()
+            .context("non-UTF8 Cypress package path")?;
+        match entry.kind {
+            TreeEntryKind::Directory if matches!(name, "wifi" | "bluetooth") => continue,
+            TreeEntryKind::File { mode } if mode & 0o7111 == 0 => (),
+            _ => bail!("invalid Cypress package entry: {name}"),
+        }
+        if name != "SHA256SUMS" {
+            let bytes = fs::read(dir.join(name))?;
+            writeln!(actual, "{:x}  {name}", Sha256::digest(bytes))?;
+        }
+    }
+    let list = fs::read(dir.join("SHA256SUMS")).context("missing Cypress firmware checksums")?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&list)) == MANIFEST,
+        "unapproved Cypress firmware manifest"
+    );
+    ensure!(
+        actual.as_bytes() == list,
+        "Cypress firmware package differs from SHA256SUMS"
+    );
+    Ok(())
+}
+
 /// Build the raw UFS image for the Pi 4 SD root from the resolved profile's initfs
 /// userland plus the profile-adjacent rootfs spec.
 ///
@@ -427,7 +480,7 @@ pub(crate) fn build_sd_root(
     let Some(spec_path) = spec_path(root, profile_name) else {
         bail!("no rootfs spec for profile `{profile_name}`");
     };
-    let spec = load_spec(&spec_path)?;
+    let spec = sd_root_spec(&spec_path, arch, profile_name)?;
     ensure!(
         spec.size >= 1024 * 1024 && spec.size.is_multiple_of(4096),
         "{}: rootfs size must be a 4 KiB multiple of at least 1 MiB",
@@ -841,6 +894,10 @@ fn stage_trees(
             bail!("{kind} `{}` is not a directory", tree.src);
         }
         let destination = staging_path(spec_path, &tree.path, staging)?;
+        let radio = tree.src == RADIO_SOURCE;
+        if radio {
+            verify_radio_firmware(&source_path)?;
+        }
         let entries = scan_tree(&source_path)?;
         for entry in &entries {
             if matches!(entry.kind, TreeEntryKind::File { .. }) {
@@ -865,7 +922,7 @@ fn stage_trees(
                     fs::copy(source_path.join(&entry.relative), &target).with_context(|| {
                         format!("cannot copy rootfs tree file {}", target.display())
                     })?;
-                    set_mode(&target, mode)?;
+                    set_mode(&target, if radio { 0o444 } else { mode })?;
                 }
                 TreeEntryKind::Symlink {
                     target: link_target,
@@ -883,6 +940,9 @@ fn stage_trees(
                     })?;
                 }
             }
+        }
+        if radio {
+            verify_radio_firmware(&destination)?;
         }
     }
     Ok(())
@@ -951,7 +1011,17 @@ fn validate_tree_paths(
 pub(crate) fn load_spec(path: &Path) -> Result<RootSpec> {
     let text =
         fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))
+    let spec: RootSpec =
+        toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))?;
+    for src in spec
+        .files
+        .iter()
+        .map(|f| &f.src)
+        .chain(spec.trees.iter().map(|t| &t.src))
+    {
+        crate::profiles::check_profile_source(src)?;
+    }
+    Ok(spec)
 }
 
 fn reset_directory(path: &Path) -> Result<()> {

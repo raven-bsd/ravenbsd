@@ -44,6 +44,15 @@ impl Drop for Tree {
 const BASE: &str = "name = \"base\"\n[initfs]\nprograms = [{ package = \"raven-init\", path = \"/init\" }]\n[boot]\ncmdline = \"console=ttyS0\"\nlog_level = \"info\"\n";
 
 #[test]
+fn cypress_firmware_cannot_be_added_to_initfs() {
+    let tree = Tree::new();
+    tree.write("proprietary/firmware/cypress/test.bin", "test");
+    tree.profile("base", &format!("{BASE}\n[[initfs.files]]\nsrc = './proprietary/firmware/cypress/test.bin'\npath = '/lib/test.bin'\n"));
+    let error = Profile::load(&tree.root, "base").unwrap_err();
+    assert!(error.to_string().contains("proprietary"), "{error}");
+}
+
+#[test]
 fn vfs_trace_profile_stages_exactly_one_explicitly_traced_service() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let profile = Profile::load(root, "vfsd-test").expect("trace profile must load");

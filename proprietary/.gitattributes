@@ -1,0 +1,6 @@
+# Firmware and vendor notices must survive checkout byte-for-byte.
+firmware/** -text
+firmware/**/wifi/*.txt binary
+firmware/**/*.bin binary
+firmware/**/*.clm_blob binary
+firmware/**/*.hcd binary

@@ -19,6 +19,7 @@
 *.elf
 *.img
 *.bin
+!proprietary/firmware/cypress/wifi/brcmfmac43455-sdio.bin
 *.swp
 .DS_Store
 .raven-env.mk

@@ -1,5 +1,7 @@
 # Provenance of every file copied from a donor. Format and rules: ravenbsd-prjmgmt/architecture/12-licensing-and-provenance.md
 # One [[import]] table per copied file group. `make provenance` validates this file.
+# Separately licensed device data: proprietary/firmware/cypress/PROVENANCE.toml.
+# xtask checks the entire package including the licence and inventory before UFS assembly.
 
 [[import]]
 path = "kernel/src/driver/dma_fdt.rs"

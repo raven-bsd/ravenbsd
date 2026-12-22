@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Opt-in bring-up profile. The shared UFS fragments and release settings
 # match pi4-rootfs. Only platform probe workers access the radio controllers.
-# No firmware, credentials or transmit service is installed.
+# xtask stages the verified Cypress package on UFS only. The probes do
+# identification only. No firmware upload, credentials or RF service.
 name = "pi4-radio"
 extends = "base"
 

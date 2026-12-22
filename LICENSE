@@ -27,3 +27,9 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+----
+Repository scope: separately licensed third-party assets are excluded from
+the BSD grant above. The Cypress device files under proprietary/firmware/
+are governed by proprietary/firmware/cypress/LICENSE. See NOTICE and the
+accompanying PROVENANCE.toml for attribution.

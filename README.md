@@ -24,7 +24,7 @@ successor.
 | **Userland** | POSIX libc, Rust runtime, brush shell, uutils base tools |
 | **Targets** | QEMU x86_64 and aarch64 `virt`; Raspberry Pi 4 bring-up |
 | **Language** | Stable Rust only; C-free base |
-| **Licence** | BSD-3-Clause |
+| **Licence** | BSD-3-Clause; [separate firmware terms](proprietary/README.md) |
 
 ## Why RavenBSD
 
@@ -161,6 +161,8 @@ exact acceptance evidence, no unrelated changes.
 
 ## Licence
 
-RavenBSD is released under the BSD-3-Clause licence. Third-party components and donor references
-are recorded in `PROVENANCE.toml` and `NOTICE`. Provenance is not identity: RavenBSD is an
-independent implementation with an explicit licensing boundary.
+RavenBSD code is released under the BSD-3-Clause licence. See `PROVENANCE.toml`
+and `NOTICE` for third-party components. The [Pi 4 radio firmware](proprietary/README.md)
+has a separate [Cypress licence](proprietary/firmware/cypress/LICENSE). Read it
+before downloading, installing or using the firmware. A full checkout includes
+these files even when the selected image omits them.

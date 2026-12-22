@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# The four unmodified files below are separately licensed under LICENSE.
+board = "raspberrypi,4-model-b"
+license_file = "LICENSE"
+copied = "2026-12-22"
+
+[[firmware]]
+path = "wifi/brcmfmac43455-sdio.bin"
+controller = "SDIO ChipCommon 0x4345 revision 6"
+upstream = "https://github.com/RPi-Distro/firmware-nonfree"
+revision = "323b1ec66b69c7b8f0f5cfa47e282d085b2e129e"
+source = "debian/added-firmware/cypress/cyfmac43455-sdio-standard.bin"
+blob = "fd7a32dedd4cee4fcca7b6a91f327dc5530dbe98"
+copyright = "Cypress Semiconductor Corporation"
+license = "LicenseRef-Cypress"
+
+[[firmware]]
+path = "wifi/brcmfmac43455-sdio.raspberrypi,4-model-b.txt"
+controller = "SDIO ChipCommon 0x4345 revision 6"
+upstream = "https://github.com/RPi-Distro/firmware-nonfree"
+revision = "323b1ec66b69c7b8f0f5cfa47e282d085b2e129e"
+source = "debian/added-firmware/brcm/brcmfmac43455-sdio.txt"
+blob = "9a20cb7e4e0ec2c3b6aa2563a31a1a04a3baa066"
+copyright = "Cypress Semiconductor Corporation"
+license = "LicenseRef-Cypress"
+
+[[firmware]]
+path = "wifi/cyfmac43455-sdio.clm_blob"
+controller = "SDIO ChipCommon 0x4345 revision 6"
+upstream = "https://github.com/RPi-Distro/firmware-nonfree"
+revision = "323b1ec66b69c7b8f0f5cfa47e282d085b2e129e"
+source = "debian/added-firmware/cypress/cyfmac43455-sdio.clm_blob"
+blob = "c905a503e0182c5d4eae657a587949b3df7ef7ae"
+copyright = "Cypress Semiconductor Corporation"
+license = "LicenseRef-Cypress"
+
+[[firmware]]
+path = "bluetooth/BCM4345C0.hcd"
+controller = "BCM4345C0, manufacturer 0x000f, HCI revision 0x0000, LMP subversion 0x6119"
+upstream = "https://github.com/RPi-Distro/bluez-firmware"
+revision = "924fde7d1f0613d796e4512ac44ac33e4b91c4e3"
+source = "debian/firmware/broadcom/BCM4345C0.hcd"
+blob = "007611e37b40542c8358c70c4023aef8cdceac07"
+copyright = "Copyright (c) 2000-2003 Broadcom Corporation"
+license = "LicenseRef-Cypress"

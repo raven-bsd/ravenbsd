@@ -2,6 +2,13 @@ RavenBSD
 Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors.
 Licensed under the BSD 3-Clause License (see LICENSE).
 
+The firmware in proprietary/firmware/cypress/ is separately licensed for
+use with Cypress integrated circuits. Wi-Fi: Cypress Semiconductor Corporation.
+Bluetooth: Copyright (c) 2000-2003 Broadcom Corporation. See the accompanying
+LICENSE for the Cypress Wireless Connectivity Devices Driver End User License
+Agreement and PROVENANCE.toml for the per-file notices. Preserve the package
+and its notices together. See proprietary/README.md before redistribution.
+
 Third-party code included in this repository is listed in PROVENANCE.toml together with its
 upstream project, revision and licence. Each such file keeps its original copyright notice.
 The FreeBSD login-cap port uses LicenseRef-FreeBSD-login-cap, not BSD-3-Clause.

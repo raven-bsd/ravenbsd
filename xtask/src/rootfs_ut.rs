@@ -9,6 +9,156 @@ use std::os::unix::net::UnixListener;
 use super::*;
 
 #[test]
+fn cypress_rejects_direct_spec_imports_outside_radio_profile() {
+    let tmp = temp_root("radio-recovery");
+    let path = tmp.join("rootfs.toml");
+    for (kind, src) in [
+        ("trees", "proprietary/firmware/cypress"),
+        ("trees", "./proprietary/firmware"),
+        (
+            "files",
+            "proprietary/firmware/cypress/bluetooth/BCM4345C0.hcd",
+        ),
+    ] {
+        fs::write(
+            &path,
+            format!("size = 16777216\n[[{kind}]]\nsrc = '{src}'\npath = '/lib/firmware'\n"),
+        )
+        .unwrap();
+        assert!(
+            sd_root_spec(&path, Arch::Aarch64, "pi4-rootfs").is_err(),
+            "{src}"
+        );
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cypress_ufs_contains_exact_read_only_package() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let tmp = temp_root("radio-ufs");
+    let path = spec_path(root, "pi4-radio").unwrap();
+    let spec = sd_root_spec(&path, Arch::Aarch64, "pi4-radio").unwrap();
+    let staging = tmp.join("staging");
+    stage_trees(root, Arch::Aarch64, &path, &spec.trees, &staging).unwrap();
+    let image = tmp.join("radio.ufs");
+    build_ufs_root(&staging, 16 * 1024 * 1024, &image).unwrap();
+    let image = ufs_inject::Image::new(image, 0, 0);
+    ufs_inject::fsck(&image).unwrap();
+    let package = root.join(RADIO_SOURCE);
+    for entry in scan_tree(&package).unwrap() {
+        if matches!(entry.kind, TreeEntryKind::File { .. }) {
+            let path = format!("{RADIO_PATH}/{}", entry.relative.display());
+            let attr = ufs_inject::lstat(&image, &path).unwrap();
+            assert_eq!(
+                (attr.uid, attr.gid, attr.mode & 0o7777),
+                (0, 0, 0o444),
+                "{path}"
+            );
+            assert_eq!(
+                ufs_inject::cat(&image, &path).unwrap(),
+                fs::read(package.join(entry.relative)).unwrap(),
+                "{path}"
+            );
+        }
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cypress_only_in_pi4_radio_ufs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut radio = None;
+    for profile in ["pi4-rootfs", "pi4-radio"] {
+        let path = spec_path(root, profile).unwrap();
+        let spec = sd_root_spec(&path, Arch::Aarch64, profile).unwrap();
+        let package = spec
+            .trees
+            .iter()
+            .find(|t| t.src == "proprietary/firmware/cypress");
+        assert_eq!(package.is_some(), profile == "pi4-radio");
+        let initfs = Profile::load_relaxed(root, profile).unwrap().initfs;
+        assert!(
+            initfs
+                .files
+                .iter()
+                .all(|f| !f.src.starts_with("proprietary/"))
+        );
+        if let Some(tree) = package {
+            assert_eq!(tree.path, "/lib/firmware/cypress");
+            assert!(sd_root_spec(&path, Arch::X86_64, profile).is_err());
+            radio = Some((path, tree.clone()));
+        }
+    }
+    let (path, tree) = radio.unwrap();
+    let tmp = temp_root("radio-firmware");
+    stage_trees(root, Arch::Aarch64, &path, &[tree], &tmp).unwrap();
+    let staged = tmp.join("lib/firmware/cypress");
+    verify_radio_firmware(&staged).unwrap();
+    let manifest: toml::Value =
+        toml::from_str(&fs::read_to_string(staged.join("PROVENANCE.toml")).unwrap()).unwrap();
+    let records = manifest["firmware"].as_array().unwrap();
+    assert_eq!(records.len(), 4);
+    for name in [
+        "wifi/brcmfmac43455-sdio.bin",
+        "wifi/brcmfmac43455-sdio.raspberrypi,4-model-b.txt",
+        "wifi/cyfmac43455-sdio.clm_blob",
+        "bluetooth/BCM4345C0.hcd",
+    ] {
+        let item = records
+            .iter()
+            .find(|r| r["path"].as_str() == Some(name))
+            .unwrap();
+        assert_eq!(item["license"].as_str(), Some("LicenseRef-Cypress"));
+        assert_eq!(item["revision"].as_str().unwrap().len(), 40);
+        assert_eq!(item["blob"].as_str().unwrap().len(), 40);
+        assert_eq!(
+            fs::read(staged.join(name)).unwrap(),
+            fs::read(root.join("proprietary/firmware/cypress").join(name)).unwrap()
+        );
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn cypress_rejects_replaced_extra_or_unlicensed_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let tmp = temp_root("radio-corrupt");
+    let package = root.join("proprietary/firmware/cypress");
+    for e in scan_tree(&package).unwrap() {
+        if matches!(e.kind, TreeEntryKind::File { .. }) {
+            write_tree_file(
+                &tmp.join(&e.relative),
+                &fs::read(package.join(e.relative)).unwrap(),
+                0o644,
+            );
+        }
+    }
+    verify_radio_firmware(&tmp).unwrap();
+    let extra = tmp.join("wifi/unreviewed.bin");
+    fs::write(&extra, b"other").unwrap();
+    assert!(verify_radio_firmware(&tmp).is_err());
+    fs::remove_file(extra).unwrap();
+    for name in [
+        "LICENSE",
+        "PROVENANCE.toml",
+        "SHA256SUMS",
+        "bluetooth/BCM4345C0.hcd",
+        "wifi/cyfmac43455-sdio.clm_blob",
+    ] {
+        let path = tmp.join(name);
+        fs::remove_file(&path).unwrap();
+        assert!(verify_radio_firmware(&tmp).is_err(), "missing {name}");
+        let mut bytes = fs::read(package.join(name)).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        assert!(verify_radio_firmware(&tmp).is_err(), "changed {name}");
+        fs::copy(package.join(name), path).unwrap();
+    }
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
 fn pi4_rootfs_preserves_qemu_user_directory_metadata_and_shell() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let pi4 = load_spec(&root.join("profiles/pi4-rootfs/rootfs.toml")).unwrap();
