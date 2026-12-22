@@ -146,7 +146,7 @@ fn sdio_pio_uses_word_accesses_and_never_arms_dma_or_storage_signals() {
         Ok(match reg {
             0x30 => status,
             0x20 => 0x44332211,
-            0x10 => 0x1234,
+            0x10 => 0x1034, // R5 state and data, with no error flags.
             _ => 0,
         })
     };
@@ -157,7 +157,7 @@ fn sdio_pio_uses_word_accesses_and_never_arms_dma_or_storage_signals() {
         ResponseKind::R1,
         Some(DataTransfer::new(5, 1, DataDirection::Read).unwrap()),
     );
-    assert_eq!(pio(&mut io, cmd, &mut data, || Ok(())), Ok(0x1234));
+    assert_eq!(pio(&mut io, cmd, &mut data, || Ok(())), Ok(0x1034));
     assert_eq!(data, [0x11, 0x22, 0x33, 0x44, 0x11]);
     assert!(
         writes
@@ -186,6 +186,157 @@ fn sdio_pio_uses_word_accesses_and_never_arms_dma_or_storage_signals() {
         ),
         Err(Error::Protocol)
     );
+}
+
+#[test]
+fn sdio_pio_reports_cmd53_r5_error_before_waiting_for_data() {
+    use crate::{
+        DataTransfer, Register, ResponseKind,
+        command::{DataDirection, encode_registers},
+        sdio::{Error, pio},
+    };
+    let cmd = encode_registers(
+        53,
+        0x11000004,
+        ResponseKind::R1,
+        Some(DataTransfer::new(4, 1, DataDirection::Read).unwrap()),
+    );
+    let mut status = 0;
+    let mut data = [0x5a; 4];
+    let mut io = |reg, value: Option<u32>| {
+        if reg == Register::TransferMode.offset() {
+            status = 1 | (1 << 8); // CMD done and unrelated card IRQ; there is no data.
+        }
+        if reg == Register::NormalInterruptStatus.offset() {
+            if let Some(value) = value {
+                status &= !value;
+            }
+            return Ok(status);
+        }
+        assert_ne!(reg, Register::DataPort.offset());
+        Ok(if reg == Register::Response0.offset() {
+            1 << 9 // R5 FUNCTION_NUMBER, as defined in the pinned Linux sdio.h.
+        } else {
+            0
+        })
+    };
+    assert_eq!(
+        pio(&mut io, cmd, &mut data, || Err(Error::Timeout)),
+        Err(Error::Protocol)
+    );
+    assert_eq!(data, [0x5a; 4]);
+    assert_eq!(status, 1 << 8);
+}
+
+#[test]
+fn sdio_inventory_uses_each_functions_own_fbr_and_cis() {
+    use crate::sdio::{Card, Error};
+
+    // Function 0 is an approved card, but it does not supply the MANFID for
+    // function 1. Its attach arguments come from its own CIS and FBR.
+    let mut host = |cmd: crate::EncodedCommand, _: &mut [u8]| {
+        Ok(match cmd.command >> 8 {
+            5 => 0xb0ff8000,
+            3 => 1 << 16,
+            7 => 0,
+            52 => {
+                assert_eq!(cmd.argument >> 26, 0, "inventory must use function 0 reads");
+                let reg = cmd.argument >> 9;
+                let value: u8 = match reg {
+                    10 => 0x10,
+                    0x100 => 0xcf,
+                    0x101 => 0x21,
+                    0x10a => 0x11,
+                    0x200 => 0x87,
+                    0x20a => 0x12,
+                    0x300 => 0x40,
+                    0x30a => 0x13,
+                    0x1000..=0x1006 => {
+                        [0x20, 4, 0xd0, 2, 0x45, 0x43, 0xff][(reg - 0x1000) as usize]
+                    }
+                    0x1100..=0x110a => [0, 0x80, 1, 0x77, 0x20, 4, 0xd0, 2, 0xa6, 0xa9, 0xff]
+                        [(reg - 0x1100) as usize],
+                    0x1200 => 0xff, // Function 2 need not have its own MANFID to attach.
+                    0x1300..=0x1306 => {
+                        [0x20, 4, 0x34, 0x12, 0xcd, 0xab, 0xff][(reg - 0x1300) as usize]
+                    }
+                    _ => 0,
+                };
+                u32::from(value)
+            }
+            _ => return Err(Error::Protocol),
+        })
+    };
+    let mut card = Card::probe(&mut host, 1).unwrap();
+    assert_eq!(card.function_count(), 3); // OCR excludes function 0.
+    let inventory = card.inventory().unwrap();
+    let functions = inventory.functions();
+    assert_eq!(functions.len(), 4);
+    for (number, function) in functions.iter().enumerate() {
+        assert_eq!(usize::from(function.number), number);
+    }
+    assert_eq!(functions[0].cis.manfid, Some((0x02d0, 0x4345)));
+    assert_eq!(functions[1].interface, 0x21);
+    assert_eq!(functions[1].cis.manfid, Some((0x02d0, 0xa9a6)));
+    assert_eq!(functions[1].cis.range(), 0x1100..0x110b);
+    assert_eq!(functions[2].interface, 7);
+    assert_eq!(functions[2].cis.manfid, None);
+    assert_eq!(functions[3].interface, 0);
+    assert_eq!(functions[3].cis.manfid, Some((0x1234, 0xabcd)));
+}
+
+#[test]
+fn sdio_inventory_does_not_publish_partial_results_after_cmd52_or_cis_failure() {
+    use crate::sdio::{Card, Error};
+    #[derive(PartialEq, Eq)]
+    enum Fault {
+        RejectedInterface,
+        TimedOutCis,
+        NullCisPointer,
+        TupleOutOfBounds,
+        ShortManfid,
+    }
+    use Fault::*;
+    for (fault, expected) in [
+        (RejectedInterface, Error::Protocol),
+        (TimedOutCis, Error::Timeout),
+        (NullCisPointer, Error::Protocol),
+        (TupleOutOfBounds, Error::Protocol),
+        (ShortManfid, Error::Protocol),
+    ] {
+        let mut host = |cmd: crate::EncodedCommand, _: &mut [u8]| {
+            Ok(match cmd.command >> 8 {
+                5 => 0xa0ff8000,
+                3 => 1 << 16,
+                7 => 0,
+                52 => {
+                    assert_eq!(cmd.argument >> 26, 0);
+                    match cmd.argument >> 9 {
+                        10 => 0x10,
+                        reg @ 0x1000..=0x1006 => {
+                            [0x20, 4, 0xd0, 2, 0xa6, 0xa9, 0xff][(reg - 0x1000) as usize]
+                        }
+                        0x100 if fault == RejectedInterface => 0x0800, // R5 ERROR.
+                        0x10a if fault == NullCisPointer => 0,
+                        0x109 if fault == TupleOutOfBounds => 0xef,
+                        0x10a if fault == TupleOutOfBounds => 0x7f,
+                        0x10b if fault == TupleOutOfBounds => 1,
+                        0x10a => 0x11,
+                        0x1100 if fault == TimedOutCis => return Err(Error::Timeout),
+                        0x1100 => 0x20,
+                        0x1101 => 3, // Truncated MANFID.
+                        0x17fef => 0x80,
+                        0x17ff0 => 0x20, // Unknown tuple crosses the end of CIS space.
+                        reg if reg >= 0x200 => panic!("read past failed function: {reg:#x}"),
+                        _ => 0,
+                    }
+                }
+                _ => panic!("unexpected command"),
+            })
+        };
+        let mut card = Card::probe(&mut host, 1).unwrap();
+        assert_eq!(card.inventory().err(), Some(expected));
+    }
 }
 
 #[test]

@@ -247,6 +247,7 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
     let mut fifo = &[13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 9, 0, 0, 0][..];
     let mut fail_block = true;
     let mut fail_ready = true;
+    let mut fail_cis = true;
     // Independent wire expectations for a mixed-length SDMMC region read.
     let mut region = [
         (0x1c020040, 4096, 1),
@@ -292,13 +293,23 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
                     return Err(sdio::Error::Protocol);
                 }
                 3 => u32::from(ioex),
-                9 => 0x40,
-                0x40 => 0x20,
-                0x41 => 4,
-                0x42 => 0xd0,
-                0x43 => 2,
-                0x44 => 0x45,
-                0x45 => 0x43,
+                10 => 0x10,
+                0x100 => 0x4f, // Extended interface with the unrelated CSA bit set.
+                0x101 => 0x28,
+                0x10a => 0x11,
+                0x200 => 0x80,
+                0x20a => 0x12,
+                reg @ 0x1000..=0x1006 => {
+                    [0x20, 4, 0xd0, 2, 0x45, 0x43, 0xff][(reg - 0x1000) as usize]
+                }
+                0x1102 if fail_cis => {
+                    fail_cis = false;
+                    (1 << 11) | 0xd0 // R5 ERROR with the expected data byte.
+                }
+                reg @ 0x1100..=0x1106 => {
+                    [0x20, 4, 0xd0, 2, 0xa6, 0xa9, 0xff][(reg - 0x1100) as usize]
+                }
+                0x1200 => 0xff,
                 reg @ 0x1000a..=0x1000c => {
                     window[(reg - 0x10009) as usize] = cmd.argument as u8;
                     0
@@ -383,6 +394,21 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
         })
     };
     let mut card = sdio::Card::probe(&mut host, 4).ok()?;
+    assert_eq!(card.inventory().err(), Some(sdio::Error::Protocol));
+    let inventory = card.inventory().ok()?;
+    let [common, f1, f2] = inventory.functions() else {
+        return None;
+    };
+    // NetBSD bwfm_sdio_match consumes F1's manufacturer/product and accepts
+    // it once when F2 exists. The C driver does not match on F0's product.
+    assert_eq!(card.function_count(), 2);
+    assert_eq!(common.cis.manfid, Some((0x02d0, 0x4345)));
+    assert_eq!(
+        (f1.number, f1.interface, f1.cis.manfid),
+        (1, 0x28, Some((0x02d0, 0xa9a6)))
+    );
+    assert_eq!((f2.number, f2.interface, f2.cis.manfid), (2, 0, None));
+    raven_rt::console_println!("pi4-radio: SDMMC donor attach inventory and CMD52 errors passed");
     card.set_block_size(1, 64).ok()?;
     if card.set_block_size(2, 512) != Err(sdio::Error::Timeout)
         || card.direct(0, 2, None).ok()? != 4

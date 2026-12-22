@@ -19,6 +19,7 @@ enum Fault {
     CardCompletion,
     ClockLock,
     Restore,
+    CardDataRejected,
 }
 
 struct Controller {
@@ -164,9 +165,14 @@ impl Controller {
                 assert_eq!(self.read(HostControl) & 4 != 0, self.speed & 2 != 0);
                 assert_eq!(self.ioex & 2, 2);
                 assert_eq!(self.read(BlockSize), 0x10004);
-                self.write(DataPort, 0x4241_4443);
-                status |= 2 | 32;
-                0
+                if self.fault == Fault::CardDataRejected {
+                    self.fault = Fault::Clean;
+                    1 << 9 // R5 FUNCTION_NUMBER, so there is no buffer-ready event.
+                } else {
+                    self.write(DataPort, 0x4241_4443);
+                    status |= 2 | 32;
+                    0
+                }
             }
             _ => panic!("unexpected command CMD{index}"),
         };
@@ -183,11 +189,14 @@ fn exercise(
     expected: Result<BusTiming, Error>,
 ) {
     let original = (model.interface, model.speed);
+    let reject_data = model.fault == Fault::CardDataRejected;
     let mut io = |reg, val| model.access(reg, val);
     assert_eq!(initialize_host(&mut io, BASE_HZ, || Ok(())), Ok(400_000));
     let elapsed = Cell::new(0);
+    let checks = Cell::new(0);
     let check = &mut || {
-        if elapsed.get() < 100_000 {
+        checks.set(checks.get() + 1);
+        if elapsed.get() < 100_000 && checks.get() < 100_000 {
             Ok(())
         } else {
             Err(Error::Timeout)
@@ -207,6 +216,13 @@ fn exercise(
         // the restored identification mode in recoverable failure cases.
         card.enable(1, 64, 1).unwrap();
         let mut data = [0; 4];
+        if reject_data {
+            assert_eq!(
+                card.transfer(1, 0, true, false, &mut data),
+                Err(Error::Protocol)
+            );
+            assert_eq!(data, [0; 4]);
+        }
         card.transfer(1, 0, true, false, &mut data).unwrap();
         assert_eq!(data, [0x43, 0x44, 0x41, 0x42]);
     }
@@ -227,7 +243,7 @@ pub fn verify() {
     use BusWidth::{Bit1, Bit4};
     use Fault::*;
     exercise(
-        Controller::new(true, true, 0, 0x32, Clean),
+        Controller::new(true, true, 0, 0x32, CardDataRejected),
         Bit4,
         None,
         Ok(BusTiming {
@@ -236,6 +252,7 @@ pub fn verify() {
             high_speed: true,
         }),
     );
+    raven_rt::console_println!("pi4-radio: SDMMC CMD53 rejection before data passed");
     exercise(
         Controller::new(true, true, 0, 0x32, Clean),
         Bit1,

@@ -360,6 +360,9 @@ pub fn pio(
     ready(io, 1)?;
     let result = io(Response0.offset(), None)?;
     if cmd.data_present() {
+        // A rejected CMD53 may never produce buffer-ready or transfer-complete.
+        // Keep the response error rather than waiting for unrelated data.
+        r5(result)?;
         for block in data.chunks_mut(size) {
             ready(io, if read { 32 } else { 16 })?;
             for bytes in block.chunks_mut(4) {
@@ -698,6 +701,57 @@ pub(crate) fn stage(
 mod link;
 pub use link::{BusTiming, Sdhci};
 
+// NetBSD sdmmc_ioreg.h and sdmmc_cis.c.
+const FBR_SIZE: u32 = 0x100;
+const CIS_POINTER: u32 = 0x09;
+const CIS_START: u32 = 0x1000;
+const CIS_END: u32 = CIS_START + 0x17000;
+const CIS_NULL: u8 = 0;
+const CIS_END_TUPLE: u8 = 0xff;
+const CIS_MANFID: u8 = 0x20;
+
+/// One function's CIS in function 0 address space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FunctionCis {
+    start: u32,
+    end: u32,
+    /// Manufacturer and product from this CIS, if it supplies MANFID.
+    pub manfid: Option<(u16, u16)>,
+}
+
+impl FunctionCis {
+    /// Extent of the tuple chain, including the END byte. Read it via CMD52
+    /// on function 0 if the consumer needs tuples beyond MANFID.
+    pub fn range(&self) -> core::ops::Range<u32> {
+        self.start..self.end
+    }
+}
+
+/// SDIO data used to construct NetBSD's per-function attach arguments.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FunctionInfo {
+    /// Function number. Zero is the common function.
+    pub number: u8,
+    /// Basic or extended SDIO interface code (zero for the common function).
+    pub interface: u8,
+    /// This function's own information structure.
+    pub cis: FunctionCis,
+}
+
+/// Complete inventory read by one SDIO owner before attaching clients.
+#[derive(Debug)]
+pub struct FunctionInventory {
+    functions: [FunctionInfo; 8],
+    count: u8,
+}
+
+impl FunctionInventory {
+    /// Common function followed by every OCR-advertised I/O function.
+    pub fn functions(&self) -> &[FunctionInfo] {
+        &self.functions[..=usize::from(self.count)]
+    }
+}
+
 /// Issue SDIO commands on one exclusively owned bus.
 pub trait CommandHost {
     /// Submit the encoded command and its exact data buffer.
@@ -794,16 +848,12 @@ impl<'a, H: CommandHost> Card<'a, H> {
             configured: [None; 8],
             retired: false,
         };
-        for byte in 0..3 {
-            card.common_cis |= u32::from(card.direct(0, 9 + byte, None)?) << (byte * 8);
-        }
+        card.common_cis = card.cis_pointer(0)?;
         if card.common_cis == 0 {
             return Err(Error::Protocol);
         }
-        let ptr = card.common_tuple(0x20, 4)?;
-        let mut read = |offset| card.direct(0, ptr + offset, None);
-        let vendor = u16::from_le_bytes([read(0)?, read(1)?]);
-        let product = u16::from_le_bytes([read(2)?, read(3)?]);
+        let ptr = card.common_tuple(CIS_MANFID, 4)?;
+        let (vendor, product) = card.read_manfid(ptr)?;
         // NetBSD sdmmcdevs / if_bwfm_sdio.c: BCM4345, BCM43430,
         // BCM43455. The CIS permits identification only. Firmware
         // still requires a matching ChipCommon revision and board.
@@ -817,25 +867,108 @@ impl<'a, H: CommandHost> Card<'a, H> {
     fn common_tuple(&mut self, kind: u8, min_size: u32) -> Result<u32, Error> {
         let mut ptr = self.common_cis;
         for _ in 0..128 {
-            let code = self.direct(0, ptr, None)?;
-            ptr += 1;
-            if code == 0xff {
+            let (code, body) = self.next_cis_tuple(&mut ptr, 0x20000)?;
+            if code == CIS_END_TUPLE {
                 break;
             }
-            if code == 0 {
-                continue;
+            if code == kind && body.end - body.start >= min_size {
+                return Ok(body.start);
             }
-            let size = u32::from(self.direct(0, ptr, None)?);
-            ptr += 1;
-            if ptr + size > 0x20000 {
-                return Err(Error::Protocol);
-            }
-            if code == kind && size >= min_size {
-                return Ok(ptr);
-            }
-            ptr += size;
         }
         Err(Error::Protocol)
+    }
+
+    fn cis_pointer(&mut self, function: u8) -> Result<u32, Error> {
+        let register = u32::from(function) * FBR_SIZE + CIS_POINTER;
+        let mut bytes = [0; 4];
+        for (reg, byte) in (register..).zip(&mut bytes[..3]) {
+            *byte = self.direct(0, reg, None)?;
+        }
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn next_cis_tuple(
+        &mut self,
+        ptr: &mut u32,
+        limit: u32,
+    ) -> Result<(u8, core::ops::Range<u32>), Error> {
+        if *ptr >= limit {
+            return Err(Error::Protocol);
+        }
+        let code = self.direct(0, *ptr, None)?;
+        *ptr += 1;
+        if matches!(code, CIS_NULL | CIS_END_TUPLE) {
+            return Ok((code, *ptr..*ptr));
+        }
+        if *ptr >= limit {
+            return Err(Error::Protocol);
+        }
+        let size = u32::from(self.direct(0, *ptr, None)?);
+        let start = *ptr + 1;
+        let end = start + size;
+        if end > limit {
+            return Err(Error::Protocol);
+        }
+        *ptr = end;
+        Ok((code, start..end))
+    }
+
+    fn read_manfid(&mut self, ptr: u32) -> Result<(u16, u16), Error> {
+        let mut read = |offset| self.direct(0, ptr + offset, None);
+        let vendor = u16::from_le_bytes([read(0)?, read(1)?]);
+        let product = u16::from_le_bytes([read(2)?, read(3)?]);
+        Ok((vendor, product))
+    }
+
+    /// Number of I/O functions reported by CMD5, excluding function 0.
+    pub fn function_count(&self) -> u8 {
+        self.functions
+    }
+
+    /// Read FBR interfaces and each function's own CIS without enabling I/O.
+    /// Return the complete inventory only after all register reads and tuple
+    /// bounds needed for attachment have been verified.
+    pub fn inventory(&mut self) -> Result<FunctionInventory, Error> {
+        let mut functions = [FunctionInfo::default(); 8];
+        for number in 0..=self.function_count() {
+            let (interface, start) = if number == 0 {
+                (0, self.common_cis)
+            } else {
+                let fbr = u32::from(number) * FBR_SIZE;
+                let mut interface = self.direct(0, fbr, None)? & 0x0f;
+                if interface == 0x0f {
+                    interface = self.direct(0, fbr + 1, None)?;
+                }
+                (interface, self.cis_pointer(number)?)
+            };
+            // Same initial CIS pointer range as NetBSD's sdmmc_read_cis.
+            if !(CIS_START..CIS_END - 16).contains(&start) {
+                return Err(Error::Protocol);
+            }
+            let mut end = start;
+            let mut manfid = None;
+            loop {
+                let (code, body) = self.next_cis_tuple(&mut end, CIS_END)?;
+                match code {
+                    CIS_END_TUPLE => break,
+                    CIS_NULL => {}
+                    CIS_MANFID if body.end - body.start >= 4 => {
+                        manfid = Some(self.read_manfid(body.start)?);
+                    }
+                    _ if body.is_empty() || code == CIS_MANFID => return Err(Error::Protocol),
+                    _ => {}
+                }
+            }
+            functions[usize::from(number)] = FunctionInfo {
+                number,
+                interface,
+                cis: FunctionCis { start, end, manfid },
+            };
+        }
+        Ok(FunctionInventory {
+            functions,
+            count: self.function_count(),
+        })
     }
 
     /// SDIO product ID, independent of the chip revision read on the backplane.
@@ -1223,7 +1356,7 @@ impl<'a, H: CommandHost> Card<'a, H> {
 
     fn block_register(function: u8) -> u32 {
         // NetBSD sdmmc_ioreg.h: SD_IO_FBR(function) + SD_IO_FBR_BLOCKLEN.
-        u32::from(function) * 256 + 16
+        u32::from(function) * FBR_SIZE + 16
     }
 
     fn restore_block(&mut self, function: u8, block: [u8; 2]) -> Result<(), Error> {
