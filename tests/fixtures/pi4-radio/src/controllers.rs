@@ -76,7 +76,10 @@ impl ClmFifo {
 
 /// Script an AI enumeration table, two wrappers and three TCM banks.
 #[cfg(feature = "firmware")]
-pub fn chip_model(mailbox: u32) -> impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error> {
+pub fn chip_model(
+    mailbox: u32,
+    version_advertised: &core::cell::Cell<bool>,
+) -> impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error> + '_ {
     extern crate alloc;
     let rom: [u32; 19] = [
         0x80001, 0x80001, 0x18000005, 0x18100085, 0x81201, 0x4001, 3, 0x18001005, 0x181010c5,
@@ -86,7 +89,6 @@ pub fn chip_model(mailbox: u32) -> impl FnMut(u32, bool, &mut [u8]) -> Result<()
     let mut regs = [1u32, 0, 1, 0];
     let mut banks = 0;
     let mut vector = 0;
-    let mut version_advertised = false;
     let mut device_irqs = 0x40u32; // frame indication remains pending after mailbox ACK
     move |addr, write, data| {
         if let Some(offset) = addr.checked_sub(0x198000).filter(|&n| n < ram.len() as u32) {
@@ -112,7 +114,7 @@ pub fn chip_model(mailbox: u32) -> impl FnMut(u32, bool, &mut [u8]) -> Result<()
                 let bits = u32::from_le_bytes(data.try_into().unwrap());
                 match bits {
                     u32::MAX => assert_eq!(regs, [33, 0, 5, 0]),
-                    0x80 => assert!(version_advertised && regs == [1, 0, 5, 0]),
+                    0x80 => assert!(version_advertised.get() && regs == [1, 0, 5, 0]),
                     _ => panic!(),
                 }
                 device_irqs &= !bits;
@@ -122,12 +124,12 @@ pub fn chip_model(mailbox: u32) -> impl FnMut(u32, bool, &mut [u8]) -> Result<()
                 assert_ne!(vector, 0);
                 assert_eq!(regs, [1, 0, 5, 0]);
                 assert_eq!(data, &0x40000u32.to_le_bytes());
-                version_advertised = true;
+                version_advertised.set(true);
                 device_irqs = 0xc0;
                 return Ok(());
             }
             (0x18003024, true) => {
-                assert!(version_advertised);
+                assert!(version_advertised.get());
                 assert_eq!(data, &0x200000f0u32.to_le_bytes());
                 return Ok(());
             }

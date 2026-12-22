@@ -633,6 +633,109 @@ fn sdio_fault(fault: u32, write: bool, stuck: bool) {
 }
 
 #[test]
+fn sdmmc_prepares_both_block_sizes_before_claiming_functions() {
+    use crate::sdio::{Card, Error};
+    use core::cell::{Cell, RefCell};
+
+    let ioex = Cell::new(0b1100); // Function 2 and a sibling were already enabled.
+    let fbr = RefCell::new([[0, 1], [0, 1]]);
+    let writes = RefCell::new(Vec::new());
+    let fail_block = Cell::new(true);
+    let fail_restore = Cell::new(false);
+    let fail_ready = Cell::new(true);
+    let mut host = |cmd: crate::EncodedCommand, data: &mut [u8]| match cmd.command >> 8 {
+        5 => Ok(0xb0ff8000),
+        3 => Ok(0x12340000),
+        7 => Ok(0),
+        52 => {
+            let reg = (cmd.argument >> 9) & 0x1ffff;
+            let value = cmd.argument as u8;
+            let write = cmd.argument >> 31 != 0;
+            if write {
+                writes.borrow_mut().push((reg, value));
+            }
+            Ok(match reg {
+                2 => {
+                    if write {
+                        assert_ne!(value & 8, 0, "sibling IOEx bit lost");
+                        ioex.set(value);
+                    }
+                    u32::from(ioex.get())
+                }
+                3 if fail_ready.replace(false) => return Err(Error::Timeout),
+                3 => u32::from(ioex.get()),
+                9 => 0x40,
+                10 | 11 => 0,
+                0x40..=0x45 => [0x20, 4, 0xd0, 2, 0xa6, 0xa9][(reg - 0x40) as usize],
+                0x110 | 0x111 | 0x210 | 0x211 => {
+                    let mut blocks = fbr.borrow_mut();
+                    let slot = &mut blocks[((reg >> 8) - 1) as usize][(reg & 1) as usize];
+                    if write {
+                        *slot = value;
+                        if reg == 0x211 && (fail_block.replace(false) || fail_restore.get()) {
+                            return Err(Error::Timeout);
+                        }
+                    }
+                    u32::from(*slot)
+                }
+                _ => panic!("unexpected register {reg:#x}"),
+            })
+        }
+        53 => {
+            assert_ne!(ioex.get() & 4, 0);
+            assert_eq!(cmd.block_size, 512);
+            assert_eq!(cmd.block_count, 1);
+            assert_eq!(data.len(), 512);
+            Ok(0)
+        }
+        _ => panic!("unexpected command"),
+    };
+    let mut card = Card::probe(&mut host, 1).unwrap();
+    card.set_block_size(1, 64).unwrap();
+    assert_eq!(card.set_block_size(2, 512), Err(Error::Timeout));
+    assert_eq!(*fbr.borrow(), [[64, 0], [0, 1]]);
+    assert_eq!(ioex.get(), 0b1100);
+    card.set_block_size(2, 512).unwrap();
+    assert_eq!(
+        *writes.borrow(),
+        [
+            (0x110, 64),
+            (0x111, 0),
+            (0x210, 0),
+            (0x211, 2),
+            (0x211, 1),
+            (0x210, 0),
+            (0x211, 2)
+        ]
+    );
+    assert_eq!(
+        card.transfer(2, 0, false, false, &mut [0; 512]),
+        Err(Error::Range),
+        "programming FBR must not authorize transfers"
+    );
+    assert_eq!(card.enable_function(1, 1), Err(Error::Timeout));
+    assert_eq!(ioex.get(), 0b1100);
+    assert_eq!(*fbr.borrow(), [[64, 0], [0, 2]]);
+    card.enable_function(1, 1).unwrap();
+    card.disable_function(2).unwrap();
+    assert_eq!(ioex.get(), 0b1010);
+    card.enable_function(2, 1).unwrap();
+    card.transfer(2, 0, false, false, &mut [0; 512]).unwrap();
+    card.release(2).unwrap();
+    assert_eq!(ioex.get(), 0b1110);
+    assert_eq!(*fbr.borrow(), [[64, 0], [0, 1]]);
+    card.release(1).unwrap();
+    assert_eq!(ioex.get(), 0b1100);
+    assert_eq!(*fbr.borrow(), [[0, 1], [0, 1]]);
+
+    fail_restore.set(true);
+    assert_eq!(card.set_block_size(2, 512), Err(Error::RecoveryRequired));
+    assert_eq!(ioex.get(), 0b1100);
+    assert_eq!(card.direct(0, 2, None), Err(Error::RecoveryRequired));
+    assert_eq!(card.enable_function(1, 1), Err(Error::RecoveryRequired));
+}
+
+#[test]
 fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
     use crate::sdio::*;
     let mut commands = Vec::new();

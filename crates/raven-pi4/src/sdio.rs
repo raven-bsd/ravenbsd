@@ -695,19 +695,20 @@ pub(crate) fn stage(
     ))
 }
 
-/// Selected SDIO card and the block sizes of enabled functions.
+/// Selected SDIO card and the state owned for each claimed function.
 pub struct Card<'a, H> {
     host: &'a mut H,
     product: u16,
     functions: u8,
-    blocks: [u16; 8],
-    prior: [Option<FunctionState>; 8],
+    configured: [Option<FunctionState>; 8],
     retired: bool,
 }
 
 #[derive(Clone, Copy)]
 struct FunctionState {
-    block: [u8; 2],
+    size: u16,
+    previous_block: [u8; 2],
+    previous_enabled: Option<bool>,
     enabled: bool,
 }
 
@@ -752,8 +753,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             host,
             functions,
             product: 0,
-            blocks: [0; 8],
-            prior: [None; 8],
+            configured: [None; 8],
             retired: false,
         };
         let mut ptr = 0;
@@ -832,6 +832,8 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
     /// authority before calling this. The PHY stays under firmware control;
     /// this path loads the authenticated CLM before returning the control
     /// session. It does not configure a country or publish an interface.
+    /// The attach phase programs both block sizes, enables function 1
+    /// and holds function 2 disabled until the firmware mailbox is ready.
     /// Retire the card on any failure once reset or upload has begun.
     #[cfg(feature = "bwfm")]
     pub fn boot_wifi(
@@ -842,7 +844,9 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         mut delay_us: impl FnMut(u32) -> Result<(), Error>,
     ) -> Result<(Sdpcm, crate::bcdc::Control), Error> {
         check()?;
-        if attempts == 0 || self.blocks[1] == 0 || self.prior[2].is_some() {
+        self.active_block_size(1)?;
+        let data = self.function_state(2)?;
+        if attempts == 0 || data.enabled || data.previous_enabled.is_none() {
             return Err(Error::Range);
         }
         let (staged, sdiod) = self.with_alp(&mut delay_us, |card, delay| {
@@ -875,7 +879,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
                 if self.direct(1, CHIPCLKCSR, None)? & CLOCK_AVAILABLE == CLOCK_AVAILABLE {
                     self.direct(1, CHIPCLKCSR, Some(clock | REQUEST_HT | FORCE_HT))?;
                     self.register(sdiod + 0x48, Some(Sdpcm::VERSION))?;
-                    self.enable(2, 512, attempts)?;
+                    self.enable_function(2, attempts)?;
                     self.register(sdiod + 0x24, Some(0xf0 | (1 << 29)))?;
                     self.direct(1, 0x10008, Some(8))?;
                     let mut bus = Sdpcm::ready(attempts, |offset, value| {
@@ -934,9 +938,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         // clock for this read. Leave bus pulls and firmware state alone.
         const REQUEST_ALP: u8 = 0x20 | 0x08;
         const FORCE_ALP: u8 = 0x20 | 0x01;
-        if self.blocks[1] == 0 {
-            return Err(Error::Range);
-        }
+        self.active_block_size(1)?;
         let prior = self.direct(1, CHIPCLKCSR, None)? & !CLOCK_AVAILABLE;
         let result = (|| {
             self.direct(1, CHIPCLKCSR, Some(REQUEST_ALP))?;
@@ -976,11 +978,8 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         mut data: &mut [u8],
     ) -> Result<(), Error> {
         let length = u32::try_from(data.len()).map_err(|_| Error::Range)?;
-        if self.blocks[1] == 0
-            || length == 0
-            || (address | length) & 3 != 0
-            || address.checked_add(length - 1).is_none()
-        {
+        self.active_block_size(1)?;
+        if length == 0 || (address | length) & 3 != 0 || address.checked_add(length - 1).is_none() {
             return Err(Error::Range);
         }
         while !data.is_empty() {
@@ -1011,13 +1010,9 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
     pub fn frame_fifo(&mut self, write: bool, frame: &mut [u8]) -> Result<(), Error> {
         const FIFO: u32 = 0x8000;
         const FUNC: u8 = 2;
-        if self.retired {
-            return Err(Error::RecoveryRequired);
-        }
-        let block = usize::from(self.blocks[usize::from(FUNC)]);
+        let block = usize::from(self.active_block_size(FUNC)?);
         if frame.is_empty()
             || !frame.len().is_multiple_of(4)
-            || block == 0
             || frame.len() > u16::MAX as usize + 1
             || (write && frame.len() > 512 && !frame.len().is_multiple_of(block))
         {
@@ -1049,81 +1044,178 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
 
     fn retire<T>(&mut self) -> Result<T, Error> {
         self.retired = true;
-        self.blocks.fill(0);
         Err(Error::RecoveryRequired)
     }
 
-    /// Set FBR block size and wait for IO_READY. Save the original state
-    /// before the first write so even a lost CMD52 reply can be unwound.
-    pub fn enable(&mut self, function: u8, size: u16, attempts: u16) -> Result<(), Error> {
+    fn function_state(&self, function: u8) -> Result<FunctionState, Error> {
+        if self.retired {
+            return Err(Error::RecoveryRequired);
+        }
+        self.configured
+            .get(usize::from(function))
+            .copied()
+            .flatten()
+            .ok_or(Error::Range)
+    }
+
+    fn active_block_size(&self, function: u8) -> Result<u16, Error> {
+        let state = self.function_state(function)?;
+        if !state.enabled {
+            return Err(Error::Range);
+        }
+        Ok(state.size)
+    }
+
+    /// Program FBR block size without changing IOEx. Claim each function
+    /// once; its original block length is restored on `release`.
+    pub fn set_block_size(&mut self, function: u8, size: u16) -> Result<(), Error> {
+        if self.retired {
+            return Err(Error::RecoveryRequired);
+        }
         if function == 0
             || function > self.functions
             || !(1..=512).contains(&size)
-            || self.prior[usize::from(function)].is_some()
+            || self.configured[usize::from(function)].is_some()
         {
             return Err(Error::Range);
         }
-        let base = u32::from(function) * 256 + 16;
-        let mask = 1 << function;
-        let block = [self.direct(0, base, None)?, self.direct(0, base + 1, None)?];
-        let enabled = self.direct(0, 2, None)? & mask != 0;
-        self.prior[usize::from(function)] = Some(FunctionState { block, enabled });
-        let result = (|| {
-            let [lo, hi] = size.to_le_bytes();
-            self.direct(0, base, Some(lo))?;
-            self.direct(0, base + 1, Some(hi))?;
-            if !enabled {
-                let current = self.direct(0, 2, None)?;
-                self.direct(0, 2, Some(current | mask))?;
+        let base = Self::block_register(function);
+        let previous_block = [self.direct(0, base, None)?, self.direct(0, base + 1, None)?];
+        let [lo, hi] = size.to_le_bytes();
+        if let Err(error) = self
+            .direct(0, base, Some(lo))
+            .and_then(|_| self.direct(0, base + 1, Some(hi)))
+        {
+            // A lost completion may follow an accepted CMD52 write.
+            if self.restore_block(function, previous_block).is_err() {
+                return self.retire();
             }
-            for _ in 0..attempts {
-                if self.direct(0, 3, None)? & mask != 0 {
-                    self.blocks[usize::from(function)] = size;
-                    return Ok(());
-                }
-            }
-            Err(Error::Timeout)
-        })();
-        if result.is_err() {
-            self.release(function)?;
+            return Err(error);
         }
-        result
+        self.configured[usize::from(function)] = Some(FunctionState {
+            size,
+            previous_block,
+            previous_enabled: None,
+            enabled: false,
+        });
+        Ok(())
+    }
+
+    /// Set only this function's IOEx bit and wait for IO_READY. If the
+    /// request fails, retain the configured FBR and restore the old bit.
+    pub fn enable_function(&mut self, function: u8, attempts: u16) -> Result<(), Error> {
+        self.change_io(function, Some(attempts))
+    }
+
+    /// Hold a configured function disabled without releasing its FBR.
+    pub fn disable_function(&mut self, function: u8) -> Result<(), Error> {
+        self.change_io(function, None)
+    }
+
+    fn change_io(&mut self, function: u8, ready_attempts: Option<u16>) -> Result<(), Error> {
+        let mut state = self.function_state(function)?;
+        let mask = 1 << function;
+        let current = self.direct(0, 2, None)?;
+        let previous_enabled = current & mask != 0;
+        let enabled = ready_attempts.is_some();
+        let result = (|| {
+            self.write_ioex(current, mask, enabled)?;
+            if let Some(attempts) = ready_attempts {
+                for _ in 0..attempts {
+                    if self.direct(0, 3, None)? & mask != 0 {
+                        return Ok(());
+                    }
+                }
+                return Err(Error::Timeout);
+            }
+            self.verify_ioex(mask, enabled)
+        })();
+        if let Err(error) = result {
+            if self.restore_ioex(mask, previous_enabled).is_err() {
+                return self.retire();
+            }
+            return Err(error);
+        }
+        state.previous_enabled.get_or_insert(previous_enabled);
+        state.enabled = enabled;
+        self.configured[usize::from(function)] = Some(state);
+        Ok(())
+    }
+
+    /// Configure and enable a single function as one operation. Used by
+    /// identification and callers which do not need the split attach order.
+    pub fn enable(&mut self, function: u8, size: u16, attempts: u16) -> Result<(), Error> {
+        self.set_block_size(function, size)?;
+        if let Err(error) = self.enable_function(function, attempts) {
+            self.release(function)?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Finish a function session, including an identification-only probe.
-    /// Like NetBSD sdmmc_io_function_disable, change only our IOEx bit.
-    /// A failed restoration prevents any further commands on this card.
+    /// Restore the original block length and, if claimed, the original
+    /// IOEx bit. A failed restoration prevents further use of the card.
     pub fn release(&mut self, function: u8) -> Result<(), Error> {
-        let state = self
-            .prior
-            .get_mut(usize::from(function))
-            .and_then(Option::take)
-            .ok_or(Error::Range)?;
-        self.blocks[usize::from(function)] = 0;
-        let mask = 1 << function;
-        let base = u32::from(function) * 256 + 16;
-        let restore = (|| {
-            let current = self.direct(0, 2, None)?;
-            if !state.enabled && current & mask != 0 {
-                self.direct(0, 2, Some(current & !mask))?;
+        let state = self.function_state(function)?;
+        let restore = (|| -> Result<(), Error> {
+            let mask = 1 << function;
+            if state.previous_enabled == Some(false) {
+                self.restore_ioex(mask, false)?;
             }
-            if (self.direct(0, 2, None)? & mask != 0) != state.enabled {
-                return Err(Error::Protocol);
-            }
-            for (reg, byte) in (base..).zip(state.block) {
-                if self.direct(0, reg, None)? != byte {
-                    self.direct(0, reg, Some(byte))?;
-                    if self.direct(0, reg, None)? != byte {
-                        return Err(Error::Protocol);
-                    }
-                }
+            self.restore_block(function, state.previous_block)?;
+            if state.previous_enabled == Some(true) {
+                self.restore_ioex(mask, true)?;
             }
             Ok(())
         })();
         if restore.is_err() {
             return self.retire();
         }
+        self.configured[usize::from(function)] = None;
         Ok(())
+    }
+
+    fn block_register(function: u8) -> u32 {
+        // NetBSD sdmmc_ioreg.h: SD_IO_FBR(function) + SD_IO_FBR_BLOCKLEN.
+        u32::from(function) * 256 + 16
+    }
+
+    fn restore_block(&mut self, function: u8, block: [u8; 2]) -> Result<(), Error> {
+        for (reg, byte) in (Self::block_register(function)..).zip(block) {
+            if self.direct(0, reg, None)? != byte {
+                self.direct(0, reg, Some(byte))?;
+                if self.direct(0, reg, None)? != byte {
+                    return Err(Error::Protocol);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn write_ioex(&mut self, current: u8, mask: u8, enabled: bool) -> Result<(), Error> {
+        let next = if enabled {
+            current | mask
+        } else {
+            current & !mask
+        };
+        if next != current {
+            self.direct(0, 2, Some(next))?;
+        }
+        Ok(())
+    }
+
+    fn verify_ioex(&mut self, mask: u8, enabled: bool) -> Result<(), Error> {
+        if (self.direct(0, 2, None)? & mask != 0) != enabled {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
+    fn restore_ioex(&mut self, mask: u8, enabled: bool) -> Result<(), Error> {
+        let current = self.direct(0, 2, None)?;
+        self.write_ioex(current, mask, enabled)?;
+        self.verify_ioex(mask, enabled)
     }
 
     /// Transfer an exact SDMMC region or a fixed-address stream. Follow
@@ -1138,12 +1230,9 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         write: bool,
         data: &mut [u8],
     ) -> Result<(), Error> {
-        if self.retired {
-            return Err(Error::RecoveryRequired);
-        }
-        let size = *self.blocks.get(usize::from(function)).ok_or(Error::Range)?;
+        let size = self.active_block_size(function)?;
         let len = u32::try_from(data.len()).map_err(|_| Error::Range)?;
-        if size == 0 || len == 0 || reg >= 0x20000 || (increment && len > 0x20000 - reg) {
+        if len == 0 || reg >= 0x20000 || (increment && len > 0x20000 - reg) {
             return Err(Error::Range);
         }
         // NetBSD sdmmc_ioreg.h: SD_ARG_CMD53_LENGTH_MAX for region/multi

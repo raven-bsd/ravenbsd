@@ -230,7 +230,11 @@ enum CardProbe {
 fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Option<CardProbe> {
     let mut window = [0; 4];
     #[cfg(feature = "firmware")]
-    let mut model = controllers::chip_model(upload.as_ref().and_then(|u| u.2).unwrap_or(0));
+    let mailbox = upload.as_ref().and_then(|u| u.2);
+    #[cfg(feature = "firmware")]
+    let mailbox_written = core::cell::Cell::new(false);
+    #[cfg(feature = "firmware")]
+    let mut model = controllers::chip_model(mailbox.unwrap_or(0), &mailbox_written);
     #[cfg(feature = "firmware")]
     let mut clm = controllers::ClmFifo::default();
     let mut clock = 0;
@@ -238,6 +242,7 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
     let mut fbr = [0, 1];
     let mut fbr2 = [0, 0];
     let mut fifo = &[13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 9, 0, 0, 0][..];
+    let mut fail_block = true;
     let mut fail_ready = true;
     // Independent wire expectations for a mixed-length SDMMC region read.
     let mut region = [
@@ -253,13 +258,29 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
             7 => 0,
             52 => match (cmd.argument >> 9) & 0x1ffff {
                 reg @ (2 | 0x110 | 0x111 | 0x210 | 0x211) => {
+                    let value = cmd.argument as u8;
+                    let write = cmd.argument >> 31 != 0;
+                    if write && reg == 2 && value & 2 != 0 && ioex & 2 == 0 {
+                        assert_eq!((fbr, fbr2), ([64, 0], [0, 2]));
+                    }
+                    #[cfg(feature = "firmware")]
+                    if mailbox.is_some() && write && reg == 2 && value & 4 != 0 && ioex & 4 == 0 {
+                        assert!(
+                            mailbox_written.get(),
+                            "function 2 enabled before the firmware mailbox"
+                        );
+                    }
                     let slot = match reg {
                         2 => &mut ioex,
                         0x110 | 0x111 => &mut fbr[(reg - 0x110) as usize],
                         _ => &mut fbr2[(reg - 0x210) as usize],
                     };
-                    if cmd.argument >> 31 != 0 {
-                        *slot = cmd.argument as u8;
+                    if write {
+                        *slot = value;
+                        if reg == 0x211 && fail_block {
+                            fail_block = false;
+                            return Err(sdio::Error::Timeout);
+                        }
                     }
                     u32::from(*slot)
                 }
@@ -311,7 +332,13 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
                     data.copy_from_slice(&0x10064345u32.to_le_bytes());
                 } else {
                     #[cfg(feature = "firmware")]
-                    model(address, write, data)?;
+                    {
+                        let was_written = mailbox_written.get();
+                        model(address, write, data)?;
+                        if !was_written && mailbox_written.get() {
+                            assert_eq!(ioex & 4, 0, "function 2 must be held disabled");
+                        }
+                    }
                     #[cfg(not(feature = "firmware"))]
                     return Err(sdio::Error::Protocol);
                 }
@@ -353,15 +380,27 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
         })
     };
     let mut card = sdio::Card::probe(&mut host, 4).ok()?;
-    if card.enable(1, 64, 4) != Err(sdio::Error::Protocol)
+    card.set_block_size(1, 64).ok()?;
+    if card.set_block_size(2, 512) != Err(sdio::Error::Timeout)
         || card.direct(0, 2, None).ok()? != 4
-        || card.direct(0, 0x110, None).ok()? != 0
-        || card.direct(0, 0x111, None).ok()? != 1
+        || card.direct(0, 0x110, None).ok()? != 64
+        || card.direct(0, 0x111, None).ok()? != 0
+        || card.direct(0, 0x210, None).ok()? != 0
+        || card.direct(0, 0x211, None).ok()? != 0
+    {
+        return None;
+    }
+    card.set_block_size(2, 512).ok()?;
+    if card.enable_function(1, 4) != Err(sdio::Error::Protocol)
+        || card.direct(0, 2, None).ok()? != 4
+        || card.direct(0, 0x110, None).ok()? != 64
+        || card.direct(0, 0x211, None).ok()? != 2
         || card.transfer(1, 0, false, false, &mut [0; 4]) != Err(sdio::Error::Range)
     {
         return None;
     }
-    card.enable(1, 64, 4).ok()?;
+    card.enable_function(1, 4).ok()?;
+    raven_rt::console_println!("pi4-radio: SDMMC split setup rollback passed");
     let mut bulk = [0xff; 66 * 64 + 12];
     card.transfer(1, 0x100, true, false, &mut bulk).ok()?;
     assert!(bulk[..4096].iter().all(|&byte| byte == 1));
@@ -372,6 +411,8 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
         .bwfm_chip(|us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout))
         .ok()?;
     raven_pi4::radio::wifi_firmware(chip, revision, "raspberrypi,4-model-b")?;
+    card.disable_function(2).ok()?;
+    assert_eq!(card.direct(0, 2, None).ok()? & 6, 2);
     #[cfg(feature = "firmware")]
     if let Some((image, check, mailbox)) = upload {
         let delay =
@@ -405,12 +446,12 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
             .ok()?;
         assert_eq!(sdiod, 0x18003000);
         assert_ne!(staged.vector(), 0);
+        card.release(2).ok()?;
         card.release(1).ok()?;
-        assert_eq!((clock, ioex, fbr), (0, 4, [0, 1]));
+        assert_eq!((clock, ioex, fbr, fbr2), (0, 4, [0, 1], [0, 0]));
         return Some(CardProbe::Staged);
     }
-    card.release(1).ok()?;
-    card.enable(2, 512, 4).ok()?;
+    card.enable_function(2, 4).ok()?;
     let mut bus = sdio::Sdpcm::start(4, |offset, _| {
         Ok(if offset == 0x20 { 128 } else { 0x40008 })
     })
@@ -433,6 +474,7 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
         return None;
     }
     card.release(2).ok()?;
+    card.release(1).ok()?;
     if clock != 0
         || ioex != 4
         || fbr != [0, 1]
