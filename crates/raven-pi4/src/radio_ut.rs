@@ -448,6 +448,7 @@ fn le_reports_are_validated_before_discovery_and_do_not_create_trust() {
 fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
     use crate::sdio::*;
     let mut commands = Vec::new();
+    let mut csr = 0x20;
     let mut host = |cmd: crate::command::EncodedCommand, data: &mut [u8]| {
         let index = cmd.command >> 8;
         commands.push(index);
@@ -467,6 +468,12 @@ fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
                 0x43 => 2,
                 0x44 => 0x45,
                 0x45 => 0x43,
+                0x1000e => {
+                    if cmd.argument >> 31 != 0 {
+                        csr = cmd.argument & 0xff;
+                    }
+                    csr | 0x40
+                }
                 _ => 0,
             },
             53 if cmd.argument == 0x1500_0004 => {
@@ -487,14 +494,130 @@ fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
     let mut card = Card::probe(&mut host, 4).unwrap();
     assert_eq!(card.product(), 0x4345);
     card.enable(1, 64, 4).unwrap();
-    assert_eq!(card.bwfm_chip().unwrap(), (0x4345, 6));
+    assert_eq!(
+        card.bwfm_chip(|us| {
+            assert_eq!(us, 65);
+            Ok(())
+        })
+        .unwrap(),
+        (0x4345, 6)
+    );
     let mut data = [0; 128];
     card.transfer(1, 0, true, false, &mut data).unwrap();
     assert_eq!(data, [0x55; 128]);
     assert!(card.transfer(1, 0x1ffff, true, false, &mut data).is_err());
     assert!(card.transfer(2, 0, false, false, &mut data).is_err());
     assert_eq!(commands.last(), Some(&53));
-    assert_eq!(&commands[commands.len() - 5..], &[52, 52, 52, 53, 53]);
+    assert_eq!(&commands[commands.len() - 6..], &[52, 52, 52, 53, 52, 53]);
+    assert_eq!(csr, 0x20);
+}
+
+#[test]
+fn sdio_physical_cis_allows_identification_without_firmware_approval() {
+    use crate::sdio::*;
+    for (vendor, product, accepted) in [
+        (0x02d0u16, 0xa9a6u16, true),
+        (0x02d0, 0xa9bf, true),
+        (0x02d1, 0xa9a6, false),
+        (0x02d0, 0xa9a7, false),
+    ] {
+        let [v0, v1] = vendor.to_le_bytes();
+        let [p0, p1] = product.to_le_bytes();
+        let mut host = |cmd: crate::EncodedCommand, _: &mut [u8]| {
+            Ok(match cmd.command >> 8 {
+                5 => 0xa0ff8000,
+                3 => 1 << 16,
+                7 => 0,
+                52 if cmd.argument >> 31 == 0 => match cmd.argument >> 9 {
+                    10 => 0x10,
+                    0x1000..=0x1005 => {
+                        u32::from([0x20, 4, v0, v1, p0, p1][(cmd.argument >> 9) as usize - 0x1000])
+                    }
+                    _ => 0,
+                },
+                _ => panic!("a CIS check must not enable a function"),
+            })
+        };
+        assert_eq!(
+            Card::probe(&mut host, 1).map(|card| card.product()),
+            if accepted {
+                Ok(product)
+            } else {
+                Err(Error::Manfid(vendor, product))
+            }
+        );
+    }
+    for rev in 0..=15 {
+        assert!(crate::radio::wifi_firmware(43430, rev, "raspberrypi,4-model-b").is_none());
+    }
+}
+
+#[test]
+fn sdio_chipcommon_waits_for_backplane_clock_and_releases_it() {
+    use crate::sdio::*;
+    for available in [0x40, 0x80, 0, 1] {
+        let mut clock = 0u8;
+        let mut polls = 0;
+        let mut reads = 0;
+        let mut host = |cmd: crate::EncodedCommand, data: &mut [u8]| {
+            Ok(match cmd.command >> 8 {
+                5 => 0xa0ff8000,
+                3 => 1 << 16,
+                7 => 0,
+                52 => match (cmd.argument >> 9) & 0x1ffff {
+                    3 => 2,
+                    9 => 0x40,
+                    0x40 => 0x20,
+                    0x41 => 4,
+                    0x42 => 0xd0,
+                    0x43 => 2,
+                    0x44 => 0x45,
+                    0x45 => 0x43,
+                    0x1000e => {
+                        assert_eq!((cmd.argument >> 28) & 7, 1);
+                        if cmd.argument >> 31 != 0 {
+                            clock = cmd.argument as u8;
+                        } else if clock == 0x28 {
+                            polls += 1;
+                            assert!(polls <= 1001);
+                            if polls >= 2 {
+                                return Ok(0x28 | available);
+                            }
+                        }
+                        u32::from(clock)
+                    }
+                    0x1000a..=0x1000c => {
+                        assert_eq!(clock, 0x21);
+                        0
+                    }
+                    _ => 0,
+                },
+                53 => {
+                    assert_eq!(cmd.argument, 0x1500_0004);
+                    assert_eq!(clock, 0x21);
+                    reads += 1;
+                    data.copy_from_slice(&0x1006_4345u32.to_le_bytes());
+                    0
+                }
+                _ => panic!(),
+            })
+        };
+        let mut card = Card::probe(&mut host, 1).unwrap();
+        card.enable(1, 64, 1).unwrap();
+        let mut waited = 0;
+        let result = card.bwfm_chip(|us| {
+            waited += us;
+            Ok(())
+        });
+        match available {
+            0 => assert_eq!(result, Err(Error::Timeout)),
+            1 => assert_eq!(result, Err(Error::Protocol)),
+            _ => assert_eq!(result, Ok((0x4345, 6))),
+        }
+        assert_eq!(clock, 0);
+        assert_eq!(waited, if available >= 0x40 { 65 } else { 0 });
+        assert_eq!(reads, usize::from(available >= 0x40));
+    }
 }
 
 #[test]
@@ -675,7 +798,9 @@ fn aux_uart_keeps_shared_enable_bits_and_aborts_on_overrun() {
     assert_eq!(port.try_write(1), Ok(false));
     assert_eq!(regs[1], 7);
     assert_eq!(regs[0x68 / 4], 270);
-    assert_eq!(regs[0x60 / 4] & 3, 3);
+    // BCM2711 table 13: RX/TX enabled, hardware RTS/CTS, both active low.
+    // The physical 0x0f configuration left RTS high with an empty RX FIFO.
+    assert_eq!(regs[0x60 / 4], 0xcf);
 }
 
 #[test]

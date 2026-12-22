@@ -666,7 +666,10 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
                 let mut read = |offset| card.direct(0, ptr + offset, None);
                 let vendor = u16::from_le_bytes([read(0)?, read(1)?]);
                 let product = u16::from_le_bytes([read(2)?, read(3)?]);
-                if vendor != 0x02d0 || !matches!(product, 0x4345 | 0xa9bf) {
+                // NetBSD sdmmcdevs / if_bwfm_sdio.c: BCM4345, BCM43430,
+                // BCM43455. The CIS permits identification only. Firmware
+                // still requires a matching ChipCommon revision and board.
+                if vendor != 0x02d0 || !matches!(product, 0x4345 | 0xa9a6 | 0xa9bf) {
                     return Err(Error::Manfid(vendor, product));
                 }
                 card.product = product;
@@ -682,13 +685,45 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         self.product
     }
 
-    /// Read ChipCommon over the function-1 backplane window. The upper
-    /// bits include the bus type and package; only bits 19:16 are revision.
-    pub fn bwfm_chip(&mut self) -> Result<(u32, u8), Error> {
-        let mut bytes = [0; 4];
-        self.backplane(0x1800_0000, false, &mut bytes)?;
-        let raw = u32::from_le_bytes(bytes);
-        Ok((raw & 0xffff, bytes[2] & 0xf))
+    /// Identify ChipCommon using the low-power backplane clock (ALP).
+    /// The caller delays in microseconds under the same deadline as PIO.
+    pub fn bwfm_chip(
+        &mut self,
+        delay_us: impl FnOnce(u32) -> Result<(), Error>,
+    ) -> Result<(u32, u8), Error> {
+        // NetBSD bwfm_sdio_buscore_prepare, bwfmreg.h. Only request the
+        // clock for this read. Leave bus pulls and firmware state alone.
+        const CHIPCLKCSR: u32 = 0x1000e;
+        const AVAILABLE: u8 = 0xc0;
+        const REQUEST_ALP: u8 = 0x20 | 0x08;
+        const FORCE_ALP: u8 = 0x20 | 0x01;
+        if self.blocks[1] == 0 {
+            return Err(Error::Range);
+        }
+        let prior = self.direct(1, CHIPCLKCSR, None)? & !AVAILABLE;
+        self.direct(1, CHIPCLKCSR, Some(REQUEST_ALP))?;
+        let result = (|| {
+            for _ in 0..1000 {
+                let csr = self.direct(1, CHIPCLKCSR, None)?;
+                if csr & !AVAILABLE != REQUEST_ALP {
+                    return Err(Error::Protocol);
+                }
+                if csr & AVAILABLE != 0 {
+                    self.direct(1, CHIPCLKCSR, Some(FORCE_ALP))?;
+                    delay_us(65)?;
+                    let mut bytes = [0; 4];
+                    self.backplane(0x1800_0000, false, &mut bytes)?;
+                    // The upper bits include bus type and package.
+                    let raw = u32::from_le_bytes(bytes);
+                    return Ok((raw & 0xffff, bytes[2] & 0xf));
+                }
+            }
+            Err(Error::Timeout)
+        })();
+        let restore = self.direct(1, CHIPCLKCSR, Some(prior));
+        let identity = result?;
+        restore?;
+        Ok(identity)
     }
 
     /// Access word-aligned backplane memory, changing windows at each 32 KiB

@@ -53,6 +53,7 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
     let mut regs = super::program::map_mmio(3, if wifi { 256 } else { 128 })?;
     if wifi {
         let mut last_cmd = 0;
+        let mut stage = "host";
         let mut rate = 0;
         let limit = now()?.saturating_add(1000);
         let mut io = |reg, v| access(&mut regs, reg, v).map_err(|_| sdio::Error::Protocol);
@@ -79,9 +80,18 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
                 }
                 Ok(response)
             };
+            stage = "enumeration";
             let mut card = sdio::Card::probe(&mut issue, 100)?;
+            console_println!("platd: SDIO CIS accepted product={:#06x}", card.product());
+            stage = "function 1";
             card.enable(1, 64, 100)?;
-            let (chip, rev) = card.bwfm_chip()?;
+            stage = "ALP clock";
+            let (chip, rev) = card.bwfm_chip(|us| {
+                raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout)?;
+                check()?;
+                stage = "ChipCommon";
+                Ok(())
+            })?;
             Ok((card.product(), chip, rev))
         })();
         let (product, chip, rev) = result.map_err(|e| {
@@ -98,7 +108,7 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
             if last_cmd != 0 {
                 console_println!("platd: SDIO clock={rate} last CMD{last_cmd}");
             }
-            console_println!("platd: SDIO identification: {e:?}");
+            console_println!("platd: SDIO identification: {e:?} stage={stage}");
             if e == sdio::Error::Timeout {
                 Errno::ETIMEDOUT
             } else {
@@ -106,7 +116,10 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
             }
         })?;
         console_println!("platd: SDIO {rate} Hz product={product:#x} chip={chip:#x} rev={rev}");
-        raven_pi4::radio::wifi_firmware(chip, rev, "raspberrypi,4-model-b").ok_or(Errno::ENODEV)?;
+        if raven_pi4::radio::wifi_firmware(chip, rev, "raspberrypi,4-model-b").is_none() {
+            console_println!("platd: WLAN deferred: no approved firmware for chip and board");
+            return Err(Errno::ENODEV);
+        }
         console_println!("platd: WLAN deferred: firmware and regulatory inputs required");
     } else {
         let mut opcode = 0;

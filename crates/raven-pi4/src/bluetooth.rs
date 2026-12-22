@@ -306,7 +306,13 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
         self.0(0x50, Some(0))?;
         self.0(0x48, Some(6))?;
         self.0(0x68, Some(divisor))?;
-        self.0(0x60, Some(0xf))?;
+        // BCM2711 ARM Peripherals table 13: the BT UART handshake
+        // signals CTS_N and RTS_N both assert low. Keep automatic flow
+        // control with three free RX slots at the deassert threshold.
+        const RX_TX_AUTO_FLOW: u32 = 0x0f;
+        const RTS_LOW: u32 = 1 << 6;
+        const CTS_LOW: u32 = 1 << 7;
+        self.0(0x60, Some(RX_TX_AUTO_FLOW | RTS_LOW | CTS_LOW))?;
         Ok(())
     }
 

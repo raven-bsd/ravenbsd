@@ -105,6 +105,7 @@ fn exercise(mode: Option<&str>) -> Option<()> {
     raven_rt::console_println!("pi4-radio: simulated H4 reset patch LE scan passed");
     controllers::keyboard().ok()?;
     raven_rt::console_println!("pi4-radio: simulated HID approval reconnect release passed");
+    let mut clock = 0;
     let mut host = |cmd: raven_pi4::EncodedCommand, data: &mut [u8]| {
         Ok(match cmd.command >> 8 {
             5 => 0xa0ff8000,
@@ -119,9 +120,15 @@ fn exercise(mode: Option<&str>) -> Option<()> {
                 0x43 => 2,
                 0x44 => 0x45,
                 0x45 => 0x43,
+                0x1000e => {
+                    if cmd.argument >> 31 != 0 {
+                        clock = cmd.argument & 0xff;
+                    }
+                    clock | 0x40
+                }
                 _ => 0,
             },
-            53 if cmd.argument == 0x1500_0004 && data.len() == 4 => {
+            53 if cmd.argument == 0x1500_0004 && data.len() == 4 && clock == 0x21 => {
                 data.copy_from_slice(&0x00064345u32.to_le_bytes());
                 0
             }
@@ -130,7 +137,12 @@ fn exercise(mode: Option<&str>) -> Option<()> {
     };
     let mut card = sdio::Card::probe(&mut host, 4).ok()?;
     card.enable(1, 64, 4).ok()?;
-    let (chip, revision) = card.bwfm_chip().ok()?;
+    let (chip, revision) = card
+        .bwfm_chip(|us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout))
+        .ok()?;
+    if clock != 0 {
+        return None;
+    }
     raven_pi4::radio::wifi_firmware(chip, revision, "raspberrypi,4-model-b")?;
     let mut bus = sdio::Sdpcm::start(4, |offset, _| {
         Ok(if offset == 0x20 { 128 } else { 0x40008 })
