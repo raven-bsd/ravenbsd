@@ -46,10 +46,6 @@ pub fn read(frame: &SyscallFrame) -> Result<usize, Errno> {
     if !permitted {
         return Err(Errno::EACCES);
     }
-    #[cfg(target_arch = "aarch64")]
-    if frame.rdi == 0 {
-        crate::log::snapshot_uart();
-    }
     read_authorized(frame)
 }
 
@@ -66,6 +62,12 @@ fn read_authorized(frame: &SyscallFrame) -> Result<usize, Errno> {
     // contract; a bad data buffer is the usual EFAULT.
     let info_slice = UserSlice::new(frame.r10, INFO_LEN as u64).map_err(|_| Errno::EINVAL)?;
     let _buffer = UserSlice::new(frame.rsi, len as u64)?;
+    // Both ADMIN readers and root SYSTEM_LOG sessions reach this point.
+    // Only a fresh read requests a sample; continued reads must catch up.
+    #[cfg(target_arch = "aarch64")]
+    if cursor == 0 {
+        crate::log::snapshot_uart();
+    }
 
     // Size the staging buffer from a lock-free snapshot, then allocate it
     // outside the ring lock. A writer that extends the backlog between the
