@@ -70,33 +70,31 @@ pub fn run(board: &str) -> Result<(), Errno> {
             rate = sdio::initialize_host(&mut io, hz, check)?;
             // Supply at least 74 identification clocks before CMD5.
             raven_rt::nanosleep(2_000_000).map_err(|_| sdio::Error::Timeout)?;
-            let mut issue = |cmd: raven_pi4::command::EncodedCommand, bytes: &mut [u8]| {
-                check()?;
-                last_cmd = cmd.command >> 8;
-                let response = sdio::pio(&mut io, cmd, bytes, check)?;
-                // NetBSD sdmmc_io_send_op_cond: allow the card 10 ms after
-                // a not-ready CMD5. Never delay the initial voltage query.
-                if last_cmd == 5 && cmd.argument != 0 && response & (1 << 31) == 0 {
-                    raven_rt::nanosleep(10_000_000).map_err(|_| sdio::Error::Timeout)?;
-                    check()?;
-                }
-                Ok(response)
-            };
-            stage = "enumeration";
-            let mut card = sdio::Card::probe(&mut issue, 100)?;
-            console_println!("platd: SDIO CIS accepted product={:#06x}", card.product());
-            stage = "function 1";
-            card.enable(1, 64, 100)?;
-            stage = "ALP clock";
-            let identity = card.bwfm_chip(|us| {
+            let mut delay_us = |us| {
                 raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout)?;
-                check()?;
-                stage = "ChipCommon";
-                Ok(())
-            });
-            card.release(1)?;
-            let (chip, rev) = identity?;
-            Ok((card.product(), chip, rev))
+                check()
+            };
+            let mut check_host = check;
+            let mut host = sdio::Sdhci::new(hz, &mut io, &mut check_host, &mut delay_us);
+            let identified = (|| {
+                stage = "enumeration";
+                let mut card = host.select_card(100)?;
+                console_println!("platd: SDIO CIS accepted product={:#06x}", card.product());
+                stage = "function 1";
+                card.enable(1, 64, 100)?;
+                stage = "ALP clock";
+                let identity = card.bwfm_chip(|us| {
+                    raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout)?;
+                    check()?;
+                    stage = "ChipCommon";
+                    Ok(())
+                });
+                card.release(1)?;
+                let (chip, rev) = identity?;
+                Ok((card.product(), chip, rev))
+            })();
+            last_cmd = host.last_command();
+            identified
         })();
         let (product, chip, rev) = result.map_err(|e| {
             match e {

@@ -36,6 +36,16 @@ fn sdio_identification_clock_starts_only_after_reset_and_stability() {
 }
 
 #[test]
+fn sdio_common_cis_speed_rejects_reserved_values() {
+    use crate::sdio::{Error, cis_transfer_hz};
+    assert_eq!(cis_transfer_hz(0x32), Ok(25_000_000));
+    assert_eq!(cis_transfer_hz(0x59), Ok(5_000_000));
+    assert_eq!(cis_transfer_hz(0x00), Err(Error::Protocol));
+    assert_eq!(cis_transfer_hz(0x36), Err(Error::Protocol));
+    assert_eq!(cis_transfer_hz(0xb2), Err(Error::Protocol));
+}
+
+#[test]
 fn bluetooth_reset_rejects_unexpected_return_data_before_version() {
     use crate::bluetooth::*;
     let mut count = 0;

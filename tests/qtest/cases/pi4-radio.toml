@@ -24,6 +24,10 @@ regex = '^\d+\.\d+ +pi4-radio +simulated H4 reset patch LE scan passed$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +simulated HID approval reconnect release passed$'
 [[expect]]
+regex = '^\d+\.\d+ +pi4-radio +SDMMC width and clock negotiated$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +SDMMC timing rollback and retirement passed$'
+[[expect]]
 regex = '^\d+\.\d+ +pi4-radio +SDMMC split setup rollback passed$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +SDMMC region split and tail passed$'

@@ -19,6 +19,7 @@ mod keyboard_peer;
 mod passive;
 #[cfg(feature = "hosted")]
 mod profile;
+mod sdio_timing;
 
 entry!(main);
 
@@ -113,6 +114,7 @@ fn verify_ufs(args: raven_rt::Args) -> Option<()> {
         .inspect_err(|error| raven_rt::console_println!("pi4-radio: UFS Wi-Fi error {error:?}"))
         .ok()?;
     raven_rt::console_println!("pi4-radio: UFS Wi-Fi exact budget and hashes ok");
+    sdio_timing::verify();
     assert!(matches!(
         exercise_card(Some((image, &check, None)))?,
         CardProbe::Staged
@@ -200,6 +202,7 @@ fn exercise(mode: Option<&str>) -> Option<()> {
     raven_rt::console_println!("pi4-radio: simulated H4 reset patch LE scan passed");
     controllers::keyboard().ok()?;
     raven_rt::console_println!("pi4-radio: simulated HID approval reconnect release passed");
+    sdio_timing::verify();
     match exercise_card(
         #[cfg(feature = "firmware")]
         None,

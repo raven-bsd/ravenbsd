@@ -695,11 +695,27 @@ pub(crate) fn stage(
     ))
 }
 
+mod link;
+pub use link::{BusTiming, Sdhci};
+
+/// Issue SDIO commands on one exclusively owned bus.
+pub trait CommandHost {
+    /// Submit the encoded command and its exact data buffer.
+    fn issue(&mut self, command: EncodedCommand, data: &mut [u8]) -> Result<u32, Error>;
+}
+
+impl<F: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> CommandHost for F {
+    fn issue(&mut self, command: EncodedCommand, data: &mut [u8]) -> Result<u32, Error> {
+        self(command, data)
+    }
+}
+
 /// Selected SDIO card and the state owned for each claimed function.
 pub struct Card<'a, H> {
     host: &'a mut H,
     product: u16,
     functions: u8,
+    common_cis: u32,
     configured: [Option<FunctionState>; 8],
     retired: bool,
 }
@@ -719,12 +735,33 @@ fn r5(value: u32) -> Result<u8, Error> {
     Ok(value.to_le_bytes()[0])
 }
 
+// NetBSD sdmmc_cis.c, decode_funce_common. Values are in tenths of a unit.
+pub(crate) fn cis_transfer_hz(code: u8) -> Result<u32, Error> {
+    const VALUES: [u32; 16] = [
+        0, 10, 12, 13, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80,
+    ];
+    const UNITS: [u32; 4] = [10_000, 100_000, 1_000_000, 10_000_000];
+    let value = VALUES.get(usize::from(code >> 3)).ok_or(Error::Protocol)?;
+    let unit = UNITS.get(usize::from(code & 7)).ok_or(Error::Protocol)?;
+    if *value == 0 {
+        return Err(Error::Protocol);
+    }
+    Ok(value * unit)
+}
+
 impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> {
     /// Query voltage, negotiate IO readiness, select RCA and read the common
     /// CIS MANFID. R4 uses R3's SDHCI flags; R5 uses R1's flags.
     pub fn probe(host: &'a mut H, attempts: u16) -> Result<Self, Error> {
-        let mut issue =
-            |index, arg, response| host(encode_registers(index, arg, response, None), &mut []);
+        Self::probe_host(host, attempts)
+    }
+}
+
+impl<'a, H: CommandHost> Card<'a, H> {
+    fn probe_host(host: &'a mut H, attempts: u16) -> Result<Self, Error> {
+        let mut issue = |index, arg, response| {
+            host.issue(encode_registers(index, arg, response, None), &mut [])
+        };
         let ocr = issue(5, 0, ResponseKind::R3)?;
         let voltage = ocr & 0x00ff_8000;
         let functions = ((ocr >> 28) & 7) as u8;
@@ -753,18 +790,34 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             host,
             functions,
             product: 0,
+            common_cis: 0,
             configured: [None; 8],
             retired: false,
         };
-        let mut ptr = 0;
         for byte in 0..3 {
-            ptr |= u32::from(card.direct(0, 9 + byte, None)?) << (byte * 8);
+            card.common_cis |= u32::from(card.direct(0, 9 + byte, None)?) << (byte * 8);
         }
-        if ptr == 0 {
+        if card.common_cis == 0 {
             return Err(Error::Protocol);
         }
+        let ptr = card.common_tuple(0x20, 4)?;
+        let mut read = |offset| card.direct(0, ptr + offset, None);
+        let vendor = u16::from_le_bytes([read(0)?, read(1)?]);
+        let product = u16::from_le_bytes([read(2)?, read(3)?]);
+        // NetBSD sdmmcdevs / if_bwfm_sdio.c: BCM4345, BCM43430,
+        // BCM43455. The CIS permits identification only. Firmware
+        // still requires a matching ChipCommon revision and board.
+        if vendor != 0x02d0 || !matches!(product, 0x4345 | 0xa9a6 | 0xa9bf) {
+            return Err(Error::Manfid(vendor, product));
+        }
+        card.product = product;
+        Ok(card)
+    }
+
+    fn common_tuple(&mut self, kind: u8, min_size: u32) -> Result<u32, Error> {
+        let mut ptr = self.common_cis;
         for _ in 0..128 {
-            let code = card.direct(0, ptr, None)?;
+            let code = self.direct(0, ptr, None)?;
             ptr += 1;
             if code == 0xff {
                 break;
@@ -772,22 +825,15 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             if code == 0 {
                 continue;
             }
-            let size = card.direct(0, ptr, None)?;
+            let size = u32::from(self.direct(0, ptr, None)?);
             ptr += 1;
-            if code == 0x20 && size >= 4 {
-                let mut read = |offset| card.direct(0, ptr + offset, None);
-                let vendor = u16::from_le_bytes([read(0)?, read(1)?]);
-                let product = u16::from_le_bytes([read(2)?, read(3)?]);
-                // NetBSD sdmmcdevs / if_bwfm_sdio.c: BCM4345, BCM43430,
-                // BCM43455. The CIS permits identification only. Firmware
-                // still requires a matching ChipCommon revision and board.
-                if vendor != 0x02d0 || !matches!(product, 0x4345 | 0xa9a6 | 0xa9bf) {
-                    return Err(Error::Manfid(vendor, product));
-                }
-                card.product = product;
-                return Ok(card);
+            if ptr + size > 0x20000 {
+                return Err(Error::Protocol);
             }
-            ptr += u32::from(size);
+            if code == kind && size >= min_size {
+                return Ok(ptr);
+            }
+            ptr += size;
         }
         Err(Error::Protocol)
     }
@@ -1036,10 +1082,9 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         let arg = u32::from(function) << 28
             | reg << 9
             | write.map_or(0, |byte| 1 << 31 | u32::from(byte));
-        r5((self.host)(
-            encode_registers(52, arg, ResponseKind::R1, None),
-            &mut [],
-        )?)
+        r5(self
+            .host
+            .issue(encode_registers(52, arg, ResponseKind::R1, None), &mut [])?)
     }
 
     fn retire<T>(&mut self) -> Result<T, Error> {
@@ -1260,7 +1305,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             let transfer =
                 DataTransfer::new(block_size, count, direction).map_err(|_| Error::Range)?;
             let command = encode_registers(53, arg, ResponseKind::R1, Some(transfer));
-            r5((self.host)(command, chunk)?)?;
+            r5(self.host.issue(command, chunk)?)?;
             if increment {
                 reg += chunk.len() as u32;
             }

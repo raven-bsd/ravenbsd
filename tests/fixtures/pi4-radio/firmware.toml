@@ -22,6 +22,10 @@ regex = '^\d+\.\d+ +pi4-radio +UFS deadline and short buffers rejected$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +UFS Wi-Fi exact budget and hashes ok$'
 [[expect]]
+regex = '^\d+\.\d+ +pi4-radio +SDMMC width and clock negotiated$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +SDMMC timing rollback and retirement passed$'
+[[expect]]
 regex = '^\d+\.\d+ +pi4-radio +SDMMC split setup rollback passed$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +SDMMC region split and tail passed$'
