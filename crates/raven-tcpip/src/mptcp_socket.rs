@@ -327,7 +327,6 @@ impl<D: Device + 'static> MptcpSocket<D> {
         let socket = owner.connect_with_options(remote, bind.0, bind.1, |c| {
             // Reserve room for DSS with a 64-bit mapping and Data ACK.
             c.offer_timestamps = false;
-            c.offer_sack = false;
             c.multipath = Some(Box::new(wire));
         })?;
         let transport = owner.sockets.subflows.insert(socket, None)?;
@@ -494,7 +493,9 @@ impl<D: Device + 'static> MptcpSocket<D> {
                     .data_ack()
                     .wrapping_add(u64::from(self.meta.peer_fin()));
                 wire.acknowledge(highest_ack);
-                if !record.closed
+                // Leave the cumulative Data ACK pending during carrier loss.
+                // The next service after recovery sends one current ACK.
+                if self.meta.is_alive(id)
                     && (wire.data_ack != ack || wire.retry_control(now).unwrap_or(false))
                 {
                     wire.data_ack = ack;

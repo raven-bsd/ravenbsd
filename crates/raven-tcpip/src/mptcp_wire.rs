@@ -3,7 +3,10 @@
 //! wire sequence numbers only here. TCP owns retransmission and segmentation.
 
 use crate::syncache::PassiveHandshake;
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec::Vec,
+};
 use raven_abi::errno::Errno;
 use raven_mptcp::{
     DataSequenceSignal, Mapping, MpCapableHandshake, MpJoinInitiator, MptcpOption, dss,
@@ -125,6 +128,9 @@ pub(crate) struct Wire {
     pub peer_ack: Option<u64>,
     pub ack_reference: u64,
     partial: Option<(Mapping, bool, usize)>,
+    // Payload stays in TCP's bounded reassembly queue. Keep just its DSS
+    // metadata until the missing prefix arrives, keyed by TCP sequence.
+    deferred: BTreeMap<u32, Option<DataSequenceSignal>>,
     pub fin: Option<u64>,
     retry_at: Option<i64>,
     backoff: u8,
@@ -146,6 +152,7 @@ impl Wire {
             peer_ack: None,
             ack_reference: 0,
             partial: None,
+            deferred: BTreeMap::new(),
             fin: None,
             retry_at: None,
             backoff: 0,
@@ -386,6 +393,30 @@ impl Wire {
             fin,
         ));
         true
+    }
+
+    pub fn defer(&mut self, seq: u32, options: &[u8]) -> bool {
+        if !self.confirmed {
+            return false;
+        }
+        let Ok(parsed) = parse_options(options) else {
+            return false;
+        };
+        let signal = match parsed.as_slice() {
+            [] => None,
+            [MptcpOption::Dss(s)] if !s.data_fin => Some(s.clone()),
+            _ => return false,
+        };
+        self.deferred.insert(seq, signal);
+        true
+    }
+
+    pub fn reassemble(&mut self, seq: u32, ssn: u32, data: &[u8], queued: &VecDeque<u8>) -> bool {
+        let Some(signal) = self.deferred.remove(&seq) else {
+            return false;
+        };
+        // The original ACK can be stale by now. Only consume the mapping.
+        !data.is_empty() && self.receive_mapping(signal.as_ref(), ssn, data, queued)
     }
 
     pub fn input(

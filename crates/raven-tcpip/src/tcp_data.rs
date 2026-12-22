@@ -914,8 +914,13 @@ impl<D: Device> Stack<D> {
                 }
                 connection.ack_segments = connection.ack_segments.saturating_add(1);
                 let delack_segments = u8::try_from(self.tunables.delack_segments).unwrap_or(2);
-                if take >= usize::from(connection.mss) || connection.ack_segments >= delack_segments
-                {
+                // The MPTCP service sends a fresh Data ACK when the mapping
+                // completes. ACK every second segment of a split mapping
+                // instead of spending a ring slot on every full-size piece.
+                let full = take >= usize::from(connection.mss);
+                #[cfg(feature = "mptcp")]
+                let full = full && connection.multipath.is_none();
+                if full || connection.ack_segments >= delack_segments {
                     immediate_ack = true;
                 } else {
                     connection.ack_deadline =
@@ -934,6 +939,14 @@ impl<D: Device> Stack<D> {
                     let skip = usize::try_from(connection.rcv_nxt.wrapping_sub(segment_seq))
                         .unwrap_or(usize::MAX)
                         .min(data.len());
+                    #[cfg(feature = "mptcp")]
+                    if let Some(wire) = &mut connection.multipath {
+                        let ssn = connection.rcv_nxt.wrapping_sub(connection.irs);
+                        immediate_ack = true;
+                        if !wire.reassemble(segment_seq, ssn, &data[skip..], &record.rx) {
+                            continue;
+                        }
+                    }
                     if skip >= data.len() {
                         continue;
                     }

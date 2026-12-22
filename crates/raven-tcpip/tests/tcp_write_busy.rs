@@ -5,7 +5,7 @@
 //! momentarily out of transmit buffers (K231).
 //!
 //! `Stack::send` queues the bytes first and then tries to put segments on the wire. When the
-//! device answers `TxError::Busy` (the netd NIC has three transmit buffers), `send` used to return
+//! device answers `TxError::Busy` (e.g. a three-buffer NIC), `send` used to return
 //! `EAGAIN` with the bytes already queued. A non-blocking caller then retried the same bytes, the
 //! queue held them twice, and the peer received the data duplicated: `sshd-session` sent its
 //! KEXINIT twice and the client aborted with `strict KEX violation`.
@@ -148,6 +148,24 @@ fn settle(rig: &mut Rig, millis: i64) {
     let end = rig.now + millis;
     pump(&mut rig.client, &mut rig.server, rig.now, end);
     rig.now = end;
+}
+
+#[test]
+fn a_busy_full_segment_ack_retries_before_the_peer_times_out() {
+    let mut rig = rig();
+    let size = usize::from(rig.client.socket_info(rig.connected).unwrap().mss);
+    for _ in 0..12 {
+        rig.refuse.set(1);
+        assert_eq!(rig.client.send(rig.connected, &payload(size)), Ok(size));
+        // One 100 ms round trip plus one 5 ms poll to retry the ACK.
+        settle(&mut rig, LinkConfig::default().rtt_ms as i64 + 5);
+        assert_eq!(rig.client.socket_info(rig.connected).unwrap().send_queue, 0);
+    }
+    assert_eq!(rig.refused.get(), 12);
+    assert_eq!(
+        rig.client.socket_info(rig.connected).unwrap().retransmits,
+        0
+    );
 }
 
 #[test]

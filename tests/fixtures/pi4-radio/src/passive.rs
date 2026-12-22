@@ -158,6 +158,7 @@ pub fn run(c: &Client, control: Handle) -> Option<()> {
             console_println!("pi4-radio: passive {cycle} {label}");
             wait_link(c, control, iface, up)?;
             wait_paths(c, fd, 2, active)?;
+            console_println!("pi4-radio: carrier {cycle} {iface} up={up} active={active}");
             exchange(c, fd, cycle * 4 + i)?;
             if call(Call::Accept)? != Response::Err(Errno::EAGAIN) {
                 return None;

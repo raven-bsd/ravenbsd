@@ -240,11 +240,48 @@ fn mac_addresses_parse_strictly() {
 }
 
 #[test]
+fn repeated_failover_has_a_distinct_frame_for_every_tx_slot() {
+    let layout = ring_layout().unwrap();
+    assert!(RING_REGION_OFFSET + layout.region_len() <= 65536);
+    let mut region = [0; RING_REGION_LEN];
+    layout.header(0, 0).write_to(&mut region).unwrap();
+    for cycle in 0..12 {
+        for i in 0..usize::from(layout.tx_count()) {
+            let offset = layout
+                .buffer_offset(RING_RX_BUFFERS + i)
+                .expect("TX credit");
+            region[offset] = cycle + i as u8;
+            let desc =
+                netring::Desc::new(offset as u64, 64, netring::DESC_FIRST | netring::DESC_LAST);
+            netring::RingProducer::new(&mut region, layout, netring::Ring::Tx)
+                .unwrap()
+                .push(desc)
+                .unwrap();
+        }
+        assert!(
+            netring::RingProducer::new(&mut region, layout, netring::Ring::Tx)
+                .unwrap()
+                .is_full()
+        );
+        for i in 0..layout.tx_count() {
+            let desc = netring::RingConsumer::new(&mut region, layout, netring::Ring::Tx)
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(
+                frame_desc(&region, &layout, desc).unwrap()[0],
+                cycle + i as u8
+            );
+        }
+    }
+}
+
+#[test]
 fn the_b39_region_layout_matches_the_contract() {
     let layout = ring_layout().unwrap();
     assert_eq!(layout.region_len(), RING_REGION_LEN);
     assert_eq!(layout.pool_offset(), 2048);
-    assert_eq!(layout.buffer_count(), 11);
+    assert_eq!(layout.buffer_count(), 17);
     assert_eq!(layout.count(raven_proto_net::ring::Ring::Rx), 8);
     assert_eq!(layout.count(raven_proto_net::ring::Ring::Tx), 8);
 }
@@ -375,7 +412,17 @@ fn mmio_queue_registers_are_the_spec_offsets() {
 #[test]
 fn radio_frame_nodes_require_consumer_grants_but_wired_and_readiness_stay_available() {
     for scheme in ["air", "wlan"] {
-        for path in ["info", "start", "ring", "stop", "mac", "link", "mtu"] {
+        for path in [
+            "info",
+            "start",
+            "ring",
+            "stop",
+            "mac",
+            "link",
+            "mtu",
+            "rx-event",
+            "link-event",
+        ] {
             assert!(super::requires_consumer(scheme, path, false));
             assert!(!super::requires_consumer("nic", path, false));
         }

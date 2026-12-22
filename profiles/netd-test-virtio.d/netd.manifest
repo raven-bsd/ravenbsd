@@ -6,7 +6,7 @@
 name = "netd"
 exec = "/sbin/netd"
 args = ["netd", "nic"]
-needs = ["logd", "scheme:nic"]
+needs = ["logd", "scheme:initfs", "scheme:nic"]
 provides = ["scheme:net"]
 readiness = "scheme"
 ready_timeout_ms = 60_000

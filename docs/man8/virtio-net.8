@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-3-Clause
 .\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-.Dd November 12, 2026
+.Dd December 22, 2026
 .Dt VIRTIO-NET 8
 .Os RavenBSD
 .Sh NAME
@@ -41,7 +41,7 @@ control scheme.
 The B39
 .Xr raven-proto-net 3
 ring lives at a documented offset in the same DMA buffer:
-.Bl -tag -width "nic:ring" -compact
+.Bl -tag -width "nic:link-event" -compact
 .It Pa nic:info
 MAC, MTU, link, ring offset/length, descriptor counts, pool length and DMA
 length as
@@ -52,6 +52,15 @@ one line each.
 .It Pa nic:ring
 attaches the DMA buffer; the consumer maps it and slices
 .Ql ring_offset..ring_offset+ring_len .
+.It Pa nic:rx-event
+attaches a read-only event for received frames and TX completions.
+Check both ring indices after each wakeup.
+.It Pa nic:link-event
+attaches a read-only event for carrier changes.
+Read
+.Pa nic:link
+after each wakeup.
+Consumers can poll if either event is unavailable.
 .It Pa nic:start , nic:stop
 arm or pause the frame pump (write one byte).
 .It Pa nic:quit
@@ -60,18 +69,20 @@ test-only clean shutdown; ignored with
 otherwise.
 .El
 .Pp
-The ring has 8 RX and 8 TX descriptors and an 11-buffer pool of 2 KiB buffers.
+The ring has 8 RX and 8 TX descriptors and a pool of 17 buffers of 2 KiB each.
 RX pool buffers 0..7 are the device receive buffers; the virtio-net header lands
 before the frame, so the RX descriptor points past it.
-A TX descriptor names a
-pool buffer holding a complete Ethernet frame; the driver submits a
+Buffers 8..15 hold one complete frame per TX descriptor.
+The spare buffer comes from page alignment and adds no descriptor.
+The driver submits a
 two-descriptor chain (a zero virtio header then the frame) and only advances the
 TX consumer index after the device completed the frame.
+It can submit the next queued frame in the same pass.
 Every index, length,
 buffer offset and frame flag is checked.
 Completion is driven by the ISR byte
-and the transferred interrupt with a bounded 10 ms wait; a timeout or a malformed
-ring resets the device and the driver reports the pump error.
+and the transferred interrupt with a requested 1 ms wait.
+The driver also checks for work when the wait times out.
 .Pp
 A pump thread owns the device so the control scheme stays responsive while
 frames flow.
@@ -95,8 +106,7 @@ the net-b qtest uses
 .Pp
 The device must be a modern-only function (for example QEMU's
 .Ql virtio-net-pci,disable-legacy=on ) whose registers live in a memory BAR.
-Legacy virtio, MSI and MSI-X are not supported yet; the driver uses the
-function's legacy INTx line.
+The driver uses MSI-X when available and can fall back to INTx.
 .Sh FILES
 .Bl -tag -width /etc/drivers.toml -compact
 .It Pa /etc/drivers.toml

@@ -12,6 +12,7 @@ timeout_secs = 240
 pre = ["sh tests/fixtures/b12b-net/build.sh"]
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = [
+    "-cpu", "max",
     "-nic", "none",
     "-netdev", "user,id=n0",
     "-device", "virtio-net-pci,netdev=n0,disable-legacy=on",
@@ -19,34 +20,40 @@ qemu_extra = [
 expect_exit = "success"
 
 [[expect]]
-regex = '^pcid: devices=[1-9][0-9]*$'
+regex = '^\d+\.\d+ +pcid +devices=[1-9][0-9]*$'
 
 [[expect]]
-regex = '^svcd: pcid up$'
+regex = '^\d+\.\d+ +svcd +pcid up$'
 
 [[expect]]
-regex = '^devd: matched [0-9a-f]{2}:[0-9a-f]{2}\.[0-9] vendor=0x1af4 device=0x1041 irq_line=[0-9]+ irq_pin=[0-9]+$'
+regex = '^\d+\.\d+ +devd +matched [0-9a-f]{2}:[0-9a-f]{2}\.[0-9] vendor=0x1af4 device=0x1041 irq_line$'
 
 [[expect]]
-regex = '^devd: driver virtio-net bar=4 size=16384$'
+regex = '^\d+\.\d+ +devd +=[0-9]+ irq_pin=[0-9]+$'
 
 [[expect]]
-regex = '^devd: driver virtio-net dma bus=0x[0-9a-f]+ len=65536$'
+regex = '^\d+\.\d+ +devd +driver virtio-net bar=4 size=16384$'
 
 [[expect]]
-regex = '^virtio-net: id=1af4:1041$'
+regex = '^\d+\.\d+ +devd +driver virtio-net dma bus=0x[0-9a-f]+ len=65536$'
 
 [[expect]]
-regex = '^virtio-net: mac=[0-9a-f]{2}(:[0-9a-f]{2}){5} mtu=[0-9]+ link=up$'
+regex = '^\d+\.\d+ +virtio-net +id=1af4:1041$'
 
 [[expect]]
-regex = '^virtio-net: ring offset=0x1000 len=24576 rx=8 tx=8 pool=22528 dma=65536$'
+regex = '^\d+\.\d+ +virtio-net +mac=[0-9a-f]{2}(:[0-9a-f]{2}){5} mtu=[0-9]+ link=up$'
 
 [[expect]]
-regex = '^virtio-net: serving nic:$'
+regex = '^\d+\.\d+ +virtio-net +ring offset=0x1000 len=36864 rx=8 tx=8 pool=34816 dm$'
 
 [[expect]]
-regex = '^net-b: cycle 1 mac=[0-9a-f]{2}(:[0-9a-f]{2}){5} mtu=[0-9]+ link=up ring offset=0x1000 len=24576 rx=8 tx=8 dma=65536$'
+regex = '^\d+\.\d+ +virtio-net +a=65536$'
+
+[[expect]]
+regex = '^\d+\.\d+ +virtio-net +serving nic:$'
+
+[[expect]]
+regex = '^net-b: cycle 1 mac=[0-9a-f]{2}(:[0-9a-f]{2}){5} mtu=[0-9]+ link=up ring offset=0x1000 len=36864 rx=8 tx=8 dma=65536$'
 
 [[expect]]
 regex = '^net-b: cycle 1 tx frame 42 bytes$'
@@ -62,28 +69,31 @@ regex = '^net-b: cycle 1 quit$'
 unordered = true
 
 [[expect]]
-regex = '^virtio-net: stats rx=[1-9][0-9]* tx=[1-9][0-9]* drops=0$'
+regex = '^\d+\.\d+ +virtio-net +stats rx=[1-9][0-9]* tx=[1-9][0-9]* drops=0$'
 unordered = true
 
 [[expect]]
-regex = '^virtio-net: serve done$'
+regex = '^\d+\.\d+ +virtio-net +serve done$'
 unordered = true
 
 [[expect]]
-regex = '^devd: driver virtio-net cycle 1 exit=0$'
+regex = '^\d+\.\d+ +devd +driver virtio-net cycle 1 exit=0$'
 unordered = true
 
 [[expect]]
-regex = '^virtio-net: id=1af4:1041$'
+regex = '^\d+\.\d+ +virtio-net +id=1af4:1041$'
 
 [[expect]]
-regex = '^virtio-net: ring offset=0x1000 len=24576 rx=8 tx=8 pool=22528 dma=65536$'
+regex = '^\d+\.\d+ +virtio-net +ring offset=0x1000 len=36864 rx=8 tx=8 pool=34816 dm$'
+
+[[expect]]
+regex = '^\d+\.\d+ +virtio-net +a=65536$'
 
 [[expect]]
 regex = '^net-b: nic: reappeared$'
 
 [[expect]]
-regex = '^net-b: cycle 2 mac=[0-9a-f]{2}(:[0-9a-f]{2}){5} mtu=[0-9]+ link=up ring offset=0x1000 len=24576 rx=8 tx=8 dma=65536$'
+regex = '^net-b: cycle 2 mac=[0-9a-f]{2}(:[0-9a-f]{2}){5} mtu=[0-9]+ link=up ring offset=0x1000 len=36864 rx=8 tx=8 dma=65536$'
 
 [[expect]]
 regex = '^net-b: cycle 2 tx frame 42 bytes$'
@@ -99,19 +109,19 @@ regex = '^net-b: cycle 2 quit$'
 unordered = true
 
 [[expect]]
-regex = '^virtio-net: stats rx=[1-9][0-9]* tx=[1-9][0-9]* drops=0$'
+regex = '^\d+\.\d+ +virtio-net +stats rx=[1-9][0-9]* tx=[1-9][0-9]* drops=0$'
 unordered = true
 
 [[expect]]
-regex = '^virtio-net: serve done$'
+regex = '^\d+\.\d+ +virtio-net +serve done$'
 unordered = true
 
 [[expect]]
-regex = '^devd: driver virtio-net cycle 2 exit=0$'
+regex = '^\d+\.\d+ +devd +driver virtio-net cycle 2 exit=0$'
 unordered = true
 
 [[expect]]
-regex = '^devd: driver virtio-net cycles=2$'
+regex = '^\d+\.\d+ +devd +driver virtio-net cycles=2$'
 unordered = true
 
 [[expect]]
@@ -123,10 +133,10 @@ regex = '^net-b: probe ok$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^\d+\.\d+ +svcd +settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|net-b: error:|virtio-net: pump:'
+regex = '(?i)panic|EXCEPTION|net-b: error:|virtio-net:? +pump:'

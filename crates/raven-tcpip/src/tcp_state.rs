@@ -96,6 +96,8 @@ pub(crate) struct TcpConnection {
     /// Per-socket IPv4 type-of-service byte.
     pub ip_tos: u8,
     pub ack_deadline: Option<Instant>,
+    /// Consecutive ACK submissions blocked by the device.
+    ack_busy: u8,
     pub ack_segments: u8,
     pub ooo: Vec<(u32, Vec<u8>)>,
     pub ooo_limit: usize,
@@ -261,6 +263,7 @@ impl TcpConnection {
             nodelay: false,
             ip_tos: 0,
             ack_deadline: None,
+            ack_busy: 0,
             ack_segments: 0,
             ooo: Vec::new(),
             ooo_limit: 8,
@@ -373,6 +376,7 @@ impl TcpConnection {
             nodelay: false,
             ip_tos: 0,
             ack_deadline: None,
+            ack_busy: 0,
             ack_segments: 0,
             ooo: Vec::new(),
             ooo_limit: 8,
@@ -2109,10 +2113,37 @@ impl<D: Device> Stack<D> {
                                 let gap = segment.seq.wrapping_sub(connection.rcv_nxt);
                                 let free = record.rx_cap.saturating_sub(record.rx.len());
                                 let ack_only = gap != 0;
+                                if ack_only && !segment.payload.is_empty() {
+                                    // Keep future payload off the readable queue until
+                                    // both TCP ordering and the complete DSS check pass.
+                                    let size = segment.payload.len();
+                                    let end = (gap as usize).saturating_add(size);
+                                    if !segment.syn()
+                                        && !segment.fin()
+                                        && end <= free.min(usize::from(connection.rcv_wnd))
+                                        && connection.ooo.len() < connection.ooo_limit
+                                        && connection.ooo.iter().all(|(seq, bytes)| {
+                                            let start =
+                                                seq.wrapping_sub(connection.rcv_nxt) as usize;
+                                            end <= start
+                                                || start.saturating_add(bytes.len()) <= gap as usize
+                                        })
+                                        && wire.defer(segment.seq, segment.options)
+                                    {
+                                        connection
+                                            .ooo
+                                            .push((segment.seq, segment.payload.to_vec()));
+                                        self.counters.in_ooo_segments =
+                                            self.counters.in_ooo_segments.wrapping_add(1);
+                                        self.counters.in_ooo_bytes =
+                                            self.counters.in_ooo_bytes.wrapping_add(size as u64);
+                                    }
+                                    send_ack = true;
+                                    break 'transition;
+                                }
                                 if (ack_only
                                     && (segment.syn()
                                         || segment.fin()
-                                        || !segment.payload.is_empty()
                                         || gap >= u32::from(connection.rcv_wnd)
                                         || gap as usize >= free))
                                     || segment.payload.len() > free
@@ -2951,14 +2982,30 @@ impl<D: Device> Stack<D> {
     }
 
     pub(crate) fn send_ack_for(&mut self, socket: SocketId) -> Result<(), Errno> {
-        self.send_ack_segment(socket, false)?;
-        #[cfg(feature = "mptcp")]
-        if let Kind::Tcp(connection) = &mut self.sockets.record_mut(socket)?.kind
-            && let Some(wire) = connection.multipath.as_mut()
-        {
-            wire.sent_ack(self.now.as_millis());
+        let sent = self.send_ack_segment(socket, false);
+        if let Kind::Tcp(connection) = &mut self.sockets.record_mut(socket)?.kind {
+            if sent == Err(Errno::EAGAIN) && connection.state == TcpState::Established {
+                // Retry the latest cumulative ACK, never a saved frame. Back
+                // off to 64 ms if the device remains unable to make progress.
+                let delay = 1 << connection.ack_busy;
+                let retry = self.now.saturating_add(crate::Duration::from_millis(delay));
+                connection.ack_busy = (connection.ack_busy + 1).min(6);
+                connection.ack_deadline =
+                    Some(connection.ack_deadline.map_or(retry, |d| d.min(retry)));
+            } else if sent.is_ok() {
+                if connection.ack_busy != 0 {
+                    connection.ack_busy = 0;
+                    connection.ack_deadline = None;
+                }
+                #[cfg(feature = "mptcp")]
+                if let Some(wire) = connection.multipath.as_mut() {
+                    connection.ack_segments = 0;
+                    connection.ack_deadline = None;
+                    wire.sent_ack(self.now.as_millis());
+                }
+            }
         }
-        Ok(())
+        sent
     }
 
     fn send_ack_segment(&mut self, socket: SocketId, keepalive: bool) -> Result<(), Errno> {
@@ -2971,10 +3018,17 @@ impl<D: Device> Stack<D> {
                 timestamp_options(connection, u32::try_from(self.now.as_millis()).unwrap_or(0));
             if connection.sack_permitted && !connection.ooo.is_empty() {
                 let max_ranges = usize::try_from(self.tunables.sack_ranges_max).unwrap_or(16);
+                // A DSS ACK uses 12 of TCP's 40 option bytes. A DATA_FIN
+                // also carries a mapping and optional checksum (28 total).
+                #[cfg(feature = "mptcp")]
+                let max_ranges = match &connection.multipath {
+                    Some(wire) => max_ranges.min(if wire.fin.is_some() { 1 } else { 3 }),
+                    None => max_ranges,
+                };
                 let holes: Vec<(u32, u32)> = connection
                     .ooo
                     .iter()
-                    .take(max_ranges)
+                    .skip(connection.ooo.len().saturating_sub(max_ranges))
                     .map(|(seq, data)| {
                         (
                             *seq,

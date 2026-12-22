@@ -12,17 +12,18 @@
 //! * `nic:mac`, `nic:mtu`, `nic:link` - one line each;
 //! * `nic:ring` - an attachment of the DMA buffer; the consumer maps it and slices
 //!   `ring_offset..ring_offset+ring_len` (the B39 `raven-proto-net::ring` region);
+//! * `nic:rx-event` / `nic:link-event` - read-only RX/TX progress and carrier notifications;
 //! * `nic:start` / `nic:stop` - arm or pause the pump (write one byte);
 //! * `nic:quit` - test-only clean shutdown (the production driver serves until the machine stops).
 //!
 //! The B39 region lives at `RING_REGION_OFFSET` in the DMA buffer: header, 8 RX descriptors, 8 TX
-//! descriptors and an 11-buffer pool.  RX pool buffers 0..7 are the device receive buffers; the
+//! descriptors and a page-rounded pool. RX pool buffers 0..7 are the device receive buffers; the
 //! virtio-net header lands before the frame, so the B39 RX descriptor points past it.  A TX
 //! descriptor names a pool buffer holding an Ethernet frame; the driver submits a two-descriptor
 //! chain (a 12-byte zero virtio header then the frame) and only advances `tx_cons` after the
 //! device completed the frame.
 //!
-//! A pump thread owns the device: it waits on the ISR/IRQ with a 10 ms bound, drains RX used
+//! A pump thread owns the device: it requests a 1 ms IRQ wait, drains RX used
 //! entries into the RX ring, re-arms buffers the consumer retired and consumes TX descriptors
 //! after completion.  Every index, length, buffer offset and frame flag is checked; a timeout or
 //! a malformed ring resets the device and reports `EIO`.
@@ -314,6 +315,11 @@ mod program {
             return run_legacy(&mut nic);
         }
         let info = nic.info();
+        let progress = event_create().ok();
+        let carrier = event_create().ok();
+        nic.progress = progress;
+        nic.carrier = carrier;
+        nic.reported_link = info.link;
         let scheme = virtio_net::frame_scheme(
             info.mac,
             wlan,
@@ -338,7 +344,7 @@ mod program {
         thread::spawn(pump_thread, argument, 128 * 1024)
             .map_err(|error| format!("pump thread: {}", error.description()))?;
 
-        let mut handler = NicHandler::new(scheme, test, dma_handle, resume);
+        let mut handler = NicHandler::new(scheme, test, dma_handle, resume, progress, carrier);
         let mut server = match Server::register(scheme) {
             Ok(server) => server,
             Err(error) => {
@@ -481,6 +487,10 @@ mod program {
         rx_cons_seen: u32,
         tx_busy: bool,
         tx_waits: u32,
+        progress: Option<Handle>,
+        carrier: Option<Handle>,
+        reported_link: bool,
+        reported_progress: (u32, u16),
         last_fired: usize,
         last_isr: u8,
         broken: bool,
@@ -712,6 +722,10 @@ mod program {
                 rx_cons_seen: 0,
                 tx_busy: false,
                 tx_waits: 0,
+                progress: None,
+                carrier: None,
+                reported_link: link,
+                reported_progress: (0, 0),
                 last_fired: 0,
                 last_isr: 0,
                 broken: false,
@@ -813,7 +827,14 @@ mod program {
                     .bar
                     .read_u16(self.caps.device.offset + 6)
                     .map_err(describe)?;
-                LINK_UP.store(status & 1 != 0, Ordering::Release);
+                let up = status & 1 != 0;
+                LINK_UP.store(up, Ordering::Release);
+                if self.reported_link != up
+                    && let Some(event) = self.carrier
+                    && event_signal(event, 1).is_ok()
+                {
+                    self.reported_link = up;
+                }
             }
             Ok(())
         }
@@ -860,6 +881,15 @@ mod program {
             self.drain_rx()?;
             self.retire_rx()?;
             self.pump_tx()?;
+            // Same contract as the rump NIC: publish both indices first,
+            // then wake once per batch. A failed signal stays pending.
+            let progress = (self.rx_prod, self.tx.used);
+            if self.reported_progress != progress
+                && let Some(event) = self.progress
+                && event_signal(event, 1).is_ok()
+            {
+                self.reported_progress = progress;
+            }
             Ok(())
         }
 
@@ -1003,8 +1033,10 @@ mod program {
                             self.last_isr
                         );
                     }
+                    return Ok(());
                 }
-                return Ok(());
+                // Completion releases the descriptor chain. Submit the next
+                // queued frame now; an idle queue will not generate an IRQ.
             }
 
             let desc = {
@@ -1060,6 +1092,8 @@ mod program {
         test: bool,
         dma_handle: Handle,
         resume: Option<Handle>,
+        progress: Option<Handle>,
+        carrier: Option<Handle>,
         pending: Option<(u64, String)>,
         opens: BTreeMap<u64, OpenKind>,
         next_id: u64,
@@ -1079,12 +1113,16 @@ mod program {
             test: bool,
             dma_handle: Handle,
             resume: Option<Handle>,
+            progress: Option<Handle>,
+            carrier: Option<Handle>,
         ) -> Self {
             Self {
                 scheme,
                 test,
                 dma_handle,
                 resume,
+                progress,
+                carrier,
                 pending: None,
                 opens: BTreeMap::new(),
                 next_id: 1,
@@ -1154,9 +1192,26 @@ mod program {
                 if !flags.readable() {
                     return Err(Errno::EACCES.into());
                 }
-                let data = b"info\nmac\nmtu\nlink\nring\nstart\nstop\nquit\n".to_vec();
+                let data = b"info\nmac\nmtu\nlink\nring\nrx-event\nlink-event\nstart\nstop\nquit\n"
+                    .to_vec();
                 self.insert(file_id, OpenKind::Text { data, cursor: 0 })?;
                 return Ok(Opened::File(file_id));
+            }
+            if matches!(path, "rx-event" | "link-event") {
+                if !flags.readable() {
+                    return Err(Errno::EACCES.into());
+                }
+                let event = if path == "rx-event" {
+                    self.progress
+                } else {
+                    self.carrier
+                };
+                // OPEN clones the attachment into the consumer's table. Like
+                // the DMA grant below, keep one provider handle across opens.
+                return Ok(Opened::attach_with_rights(
+                    event.ok_or(Errno::ENOENT)?,
+                    Rights::READ,
+                )?);
             }
             if path == NIC_RING {
                 if !flags.readable() {

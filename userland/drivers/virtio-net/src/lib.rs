@@ -567,8 +567,9 @@ pub const NIC_QUIT: &str = "quit";
 
 /// Offset of the B39 ring region inside the 64 KiB DMA buffer.
 pub const RING_REGION_OFFSET: usize = 0x1000;
-/// Length of the B39 ring region.
-pub const RING_REGION_LEN: usize = 0x6000;
+/// Page-rounded B39 header/descriptor area plus one frame per RX and TX
+/// descriptor. The split queues still occupy only the first DMA page.
+pub const RING_REGION_LEN: usize = 0x9000;
 /// RX descriptors in the B39 ring.
 pub const RING_RX_COUNT: u16 = 8;
 /// TX descriptors in the B39 ring.

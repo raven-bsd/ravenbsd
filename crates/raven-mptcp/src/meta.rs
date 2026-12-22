@@ -177,6 +177,14 @@ impl MetaSocket {
         Ok(())
     }
 
+    /// Whether a transport can currently carry control traffic, including backups.
+    #[must_use]
+    pub fn is_alive(&self, id: u32) -> bool {
+        self.subflows
+            .iter()
+            .any(|entry| entry.id == id && entry.alive)
+    }
+
     /// The selected active subflow: a regular alive path first, otherwise an alive backup.
     #[must_use]
     pub fn active(&self) -> Option<u32> {

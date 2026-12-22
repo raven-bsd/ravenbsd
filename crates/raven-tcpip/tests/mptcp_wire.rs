@@ -57,7 +57,10 @@ impl Peer {
         } else {
             TcpFlags::ACK
         };
-        let options = option.map_or_else(Vec::new, |o| o.to_vec());
+        let mut options = option.map_or_else(Vec::new, |o| o.to_vec());
+        if syn {
+            options.extend_from_slice(&[4, 2]);
+        }
         inject_segment_with_options(
             &mut self.stack.borrow_mut(),
             B,
@@ -102,6 +105,98 @@ fn dss(dsn: u64, len: u16, ack: u64) -> MptcpOption {
         }),
         data_fin: false,
     })
+}
+
+#[test]
+fn restored_subflow_reports_holes_within_the_dss_option_budget() {
+    let mut peer = Peer::new();
+    let stream = peer.connect();
+    let first = peer.seq;
+    let start = peer.link.trace().entries().len();
+    for offset in [2, 4, 6, 8] {
+        peer.seq = first.wrapping_add(offset);
+        peer.reply(false, Some(dss(0, 10, 0)), b"x");
+        assert!(matches!(peer.last(&[]), Some(MptcpOption::Dss(_))));
+    }
+    assert_eq!(common::trace_sack_blocks(&peer.link, start), [1, 2, 3, 3]);
+    assert!(!stream.readiness().readable);
+}
+
+#[test]
+fn both_ends_negotiate_sack_on_joined_paths() {
+    let Joined {
+        c,
+        d,
+        mut client,
+        mut server,
+        ..
+    } = joined(true);
+    for (stack, socket) in [(c, &mut client), (d, &mut server)] {
+        socket.service().unwrap();
+        let fd = socket.transport_id(1).unwrap();
+        assert_eq!(stack.borrow().test_tcp_sack_permitted(fd), Some(true));
+    }
+}
+
+#[test]
+fn reordered_tail_must_pass_the_mapping_checksum_before_delivery() {
+    let mut peer = Peer::new();
+    let mut stream = peer.negotiate(true);
+    let mut mapping = dss(0, 6, 0);
+    if let MptcpOption::Dss(signal) = &mut mapping {
+        let m = signal.mapping.as_mut().unwrap();
+        m.checksum = Some(raven_mptcp::dss::checksum(m.data_seq, 1, 6, b"abcdef"));
+    }
+    let first = peer.seq;
+    peer.seq += 3;
+    peer.reply(false, None, b"bad");
+    peer.seq = first;
+    peer.reply(false, Some(mapping), b"abc");
+    let mut buf = [0; 6];
+    assert_eq!(stream.recv(&mut buf), Err(raven_abi::errno::Errno::EAGAIN));
+    peer.reply(false, None, b"def");
+    assert_eq!(stream.recv(&mut buf), Ok(6));
+    assert_eq!(&buf, b"abcdef");
+}
+
+#[test]
+fn restored_subflow_drains_split_dss_tail_without_waiting_for_another_timeout() {
+    let mut peer = Peer::new();
+    let mut stream = peer.connect();
+    let first = peer.seq;
+    let mapping = dss(0, 9, 0);
+    for (offset, bytes) in [(6, b"ghi"), (3, b"def"), (3, b"def")] {
+        peer.seq = first.wrapping_add(offset);
+        peer.reply(false, Some(mapping.clone()), bytes);
+        stream.service().unwrap();
+        assert!(!stream.readiness().readable);
+    }
+    peer.seq = first;
+    peer.reply(false, Some(mapping), b"abc");
+    let mut buf = [0; 9];
+    assert_eq!(stream.recv(&mut buf), Ok(9));
+    assert_eq!(&buf, b"abcdefghi");
+    assert!(!stream.readiness().readable);
+}
+
+#[test]
+fn full_segment_burst_shares_tcp_and_data_acks_without_spending_each_tx_slot() {
+    let mut peer = Peer::new();
+    let mut stream = peer.connect();
+    let start = peer.link.trace().entries().len();
+    let mapping = dss(0, 2048, 0);
+    for _ in 0..4 {
+        peer.reply(false, Some(mapping.clone()), &[0x5a; 512]);
+    }
+    stream.service().unwrap();
+    let acks = common::trace_link_tcp(&peer.link, start);
+    assert_eq!(acks.last().unwrap().2, peer.seq);
+    assert!(acks.len() <= 3, "{} ACKs for four segments", acks.len());
+    let count = acks.len();
+    peer.stack
+        .borrow_mut()
+        .poll(raven_tcpip::Instant::from_millis(100));
+    assert_eq!(common::trace_link_tcp(&peer.link, start).len(), count);
 }
 
 #[test]
@@ -171,6 +266,7 @@ fn live_path_mtu_update_preserves_negotiated_dss_space() {
 type Host = Rc<RefCell<Stack<Endpoint>>>;
 
 struct Joined {
+    primary: Link,
     link: Link,
     c: Host,
     d: Host,
@@ -180,7 +276,7 @@ struct Joined {
 }
 
 fn joined(backup: bool) -> Joined {
-    let (_, a, b) = pair();
+    let (wired, a, b) = pair();
     let (link, c, d) = pair();
     let (a, b) = (Rc::new(RefCell::new(a)), Rc::new(RefCell::new(b)));
     let (c, d) = (Rc::new(RefCell::new(c)), Rc::new(RefCell::new(d)));
@@ -201,6 +297,7 @@ fn joined(backup: bool) -> Joined {
     client.join(c.clone(), remote, 1, 7, backup).unwrap();
     common::pump(&mut c.borrow_mut(), &mut d.borrow_mut(), 0, 60);
     Joined {
+        primary: wired,
         link,
         c,
         d,
@@ -208,6 +305,40 @@ fn joined(backup: bool) -> Joined {
         client,
         server,
     }
+}
+
+#[test]
+fn carrier_loss_defers_data_ack_on_the_unavailable_subflow_until_recovery() {
+    let Joined {
+        primary,
+        c,
+        d,
+        mut client,
+        mut server,
+        ..
+    } = joined(true);
+    for socket in [&mut client, &mut server] {
+        socket.service().unwrap();
+        socket.set_path_available(0, false).unwrap();
+    }
+    let start = primary.trace().entries().len();
+    for n in 0..12 {
+        assert_eq!(client.send(&[n]), Ok(1));
+        common::pump(
+            &mut c.borrow_mut(),
+            &mut d.borrow_mut(),
+            300 + 300 * n as i64,
+            50,
+        );
+        let mut buf = [0];
+        assert_eq!(server.recv(&mut buf), Ok(1));
+        assert_eq!(buf, [n]);
+    }
+    assert_eq!(common::trace_link_tcp(&primary, start).len(), 0);
+    server.set_path_available(0, true).unwrap();
+    server.service().unwrap();
+    server.service().unwrap();
+    assert_eq!(common::trace_link_tcp(&primary, start).len(), 1);
 }
 
 #[test]

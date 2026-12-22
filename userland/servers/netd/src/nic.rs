@@ -301,7 +301,12 @@ impl NicDevice {
             return Err("ring pool has no TX buffers".to_string());
         }
         let mut tx_free = VecDeque::new();
-        for index in RING_RX_BUFFERS..layout.buffer_count() {
+        // Page-aligned pools can have a spare buffer, but it does not add
+        // another descriptor. Older rings can have fewer buffers than slots.
+        let end = layout
+            .buffer_count()
+            .min(RING_RX_BUFFERS + usize::from(info.tx_count));
+        for index in RING_RX_BUFFERS..end {
             tx_free.push_back(index);
         }
         let ring_handle = client

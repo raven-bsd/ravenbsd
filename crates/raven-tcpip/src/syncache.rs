@@ -484,7 +484,6 @@ impl Syncache {
         // original responder key across the entire SYN/ACK retry budget.
         let entry = &mut self.buckets[bucket][0];
         entry.timestamp = None;
-        entry.sack = false;
         entry.passive = Some(alloc::boxed::Box::new(passive));
     }
 

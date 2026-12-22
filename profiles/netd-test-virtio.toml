@@ -10,6 +10,7 @@ name = "netd-test-virtio"
 programs = [
     { package = "raven-init", path = "/init" },
     { package = "raven-logd", path = "/sbin/logd" },
+    { package = "raven-initfsd", path = "/sbin/initfsd" },
     { package = "raven-pcid", path = "/sbin/pcid" },
     { package = "raven-devd", path = "/sbin/devd" },
     { package = "virtio-net", path = "/sbin/virtio-net" },

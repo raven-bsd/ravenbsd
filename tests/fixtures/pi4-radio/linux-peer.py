@@ -79,6 +79,27 @@ regex = 'panic|EXCEPTION|pi4-radio +failed'
 """
 
 
+def verify_progress(serial):
+    """Include QMP, carrier detection and the full 16 KiB round trip in each budget."""
+    log = serial.read_text(errors="replace")
+    marks = [float(t) for t in re.findall(
+        r"^(\d+\.\d+) +pi4-radio +passive (?:[0-2] (?:joined|backup|restored|wired)|3 cycles)", log, re.M)]
+    if len(marks) != 13:
+        raise RuntimeError("Incomplete carrier transition timing")
+    times = [round(b - a, 2) for a, b in zip(marks, marks[1:])]
+    warnings = re.findall(r"netd +TX (?:buffers exhausted|ring full|ring layout rejected)", log)
+    print(f"passive: TX queue warnings={len(warnings)}, 16 KiB stage seconds={times}")
+    ready = [float(t) for t in re.findall(r"^(\d+\.\d+) +pi4-radio +carrier ", log, re.M)]
+    if ready:
+        if len(ready) != 12 or not all(a <= r <= b for a, r, b in zip(marks, ready, marks[1:])):
+            raise RuntimeError("Missing or misplaced carrier confirmation")
+        print("passive: QMP through active path seconds=", [round(r-a, 2) for a, r in zip(marks, ready)])
+        print("passive: exchange through next marker seconds=", [round(b-r, 2) for r, b in zip(ready, marks[1:])])
+    # One second for polled carrier changes, two for traffic and recovery.
+    if warnings or max(times) > 3 or min(times) < 0:
+        raise RuntimeError(f"TX warnings={len(warnings)}, slowest stage={max(times):.2f}s (limit 3s)")
+
+
 def verify_passive(directory):
     # Keep decoded MPTCP options private; only report direction and byte counts.
     base = None
@@ -192,6 +213,7 @@ regex = 'panic|EXCEPTION|pi4-radio +failed'
             if peer.poll() is None:
                 peer.kill()
     if passive:
+        verify_progress(Path("build/qtest") / f"{out.name}.log")
         return verify_passive(out)
     if b"linux-peer: extra=1 flags=2 echo backup" not in (out / "linux.log").read_bytes():
         raise RuntimeError("Linux did not confirm the second path")
