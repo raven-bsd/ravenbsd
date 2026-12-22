@@ -269,6 +269,11 @@ mod program {
             let mut children = Vec::with_capacity(matched.len());
             let mut shared_disk = false;
             for (device, driver) in &matched {
+                if device.compatible() == Some("brcm,bcm2835-aux-uart")
+                    || device.compatible() == Some("brcm,bcm2835-aux")
+                {
+                    continue;
+                }
                 let optional = platform::optional_radio(device);
                 if optional && !live {
                     raven_rt::console_println!("devd: skipping {} without live DTB", driver.name);
@@ -279,14 +284,15 @@ mod program {
                     && wiring.0
                     && device.path == "/emmc2bus/mmc@7e340000"
                     && driver.exec == "/sbin/emmc2";
-                let workers = platform::radio_workers(radio_probe && live, wiring, shared_disk);
+                let sdio = platform::sdio_worker(radio_probe && live, wiring.0, shared_disk);
+                let aux = radio.aux.filter(|_| radio_probe && live);
                 match spawn_platform(
                     &initfs,
                     device,
                     driver,
                     share,
                     &mut shared_disk,
-                    (workers, radio.shutdown),
+                    (sdio.is_some(), aux),
                 ) {
                     Ok(child) => children.push((child, optional)),
                     Err(error) if optional => {
@@ -303,10 +309,9 @@ mod program {
                     }
                 }
             }
-            // Both optional workers execute the verified platform binary.
-            // Launch after the required children, independent of DT order.
-            let workers = platform::radio_workers(radio_probe && live, wiring, shared_disk);
-            for worker in workers.into_iter().flatten() {
+            // SDIO keeps the isolated MMC source. AUX belongs only to platd.
+            if let Some(worker) = platform::sdio_worker(radio_probe && live, wiring.0, shared_disk)
+            {
                 match spawn_probe(&initfs, worker, radio.board) {
                     Ok(child) => children.push((child, true)),
                     Err(error) => {
@@ -403,16 +408,11 @@ mod program {
         driver: &DriverSpec,
         share: bool,
         shared_disk: &mut bool,
-        radio: (
-            [Option<platform::RadioWorker>; 2],
-            Option<raven_pi4::bluetooth::ShutdownGpio>,
-        ),
+        radio: (bool, Option<dtb::AuxWiring>),
     ) -> Result<PlatformChild, String> {
         let mut plan = platform::plan(device, &driver.args)
             .map_err(|error| alloc::format!("{}: {error}", driver.name))?;
-        if device.path == "/platd" && driver.exec == "/sbin/platd" {
-            plan.radio_pins(radio.0, radio.1);
-        }
+        let is_owner = device.path == "/platd" && driver.exec == "/sbin/platd";
         let root = Handle::ROOT_DEVICE;
         let mut handles = Vec::with_capacity(3);
         let mut dma_size = 0usize;
@@ -490,6 +490,38 @@ mod program {
                 irq_line = intid;
             }
             handles.push(handle);
+        }
+
+        if is_owner {
+            let mut aux_plan = plan.clone();
+            if let Some(aux) = radio.1.filter(|_| aux_plan.radio_pins(radio.0, radio.1)) {
+                let acquired =
+                    raven_rt::mmio_create(root, aux.mmio.base, platform::PLATFORM_PAGE_SIZE, 0)
+                        .and_then(|mmio| {
+                            match raven_rt::irq_create(
+                                root,
+                                raven_rt::IRQ_LEGACY,
+                                aux.irq.intid(),
+                                None,
+                            ) {
+                                Ok(irq) => Ok([mmio, irq]),
+                                Err(error) => {
+                                    close_all(&[mmio]);
+                                    Err(error)
+                                }
+                            }
+                        });
+                match acquired {
+                    Ok(pair) => {
+                        handles.extend(pair);
+                        plan = aux_plan;
+                    }
+                    Err(error) => {
+                        raven_rt::console_println!("devd: AUX deferred: {}", error.description())
+                    }
+                }
+            }
+            plan.radio_pins(radio.0, None);
         }
 
         let tokens = plan.tokens();

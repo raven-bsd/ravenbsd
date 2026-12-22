@@ -136,6 +136,31 @@ fn genet_arguments_follow_the_matched_mdio_child_and_mac_mode() {
 
 #[test]
 #[ignore = "set PI4_APPLIED_DTB to a Pi 4 B tree with miniuart-bt applied"]
+fn bluetooth_aux_grant_requires_disabled_sharing_spi() {
+    let mut blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
+    let wiring = pi4_radio_wiring(&blob).aux.unwrap();
+    assert_eq!(wiring.mmio.base, 0xfe21_5000);
+    assert_eq!(wiring.mmio.size, 128);
+    assert_eq!(wiring.irq.intid(), 125);
+    assert_eq!(wiring.shutdown.flags(), 0);
+    for path in ["/soc/spi@7e215080", "/soc/spi@7e2150c0"] {
+        let prop = raven_fdt_lite::Fdt::parse(&blob)
+            .unwrap()
+            .find_node(path)
+            .unwrap()
+            .property("status")
+            .unwrap();
+        let start = prop.as_ptr() as usize - blob.as_ptr() as usize;
+        blob[start..start + 9].copy_from_slice(b"reserved\0");
+        let rejected = pi4_radio_wiring(&blob);
+        assert!(rejected.aux.is_none());
+        assert!(rejected.sources.0);
+        blob[start..start + 9].copy_from_slice(b"disabled\0");
+    }
+}
+
+#[test]
+#[ignore = "set PI4_APPLIED_DTB to a Pi 4 B tree with miniuart-bt applied"]
 fn bluetooth_shutdown_reaches_only_the_verified_platform_plan() {
     let mut blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
     let fdt = raven_fdt_lite::Fdt::parse(&blob).unwrap();
@@ -162,9 +187,8 @@ fn bluetooth_shutdown_reaches_only_the_verified_platform_plan() {
     .unwrap();
     let inspect = |blob: &[u8], opt_in| {
         let radio = pi4_radio_wiring(blob);
-        let workers = crate::platform::radio_workers(opt_in, radio.sources, true);
         let mut plan = base.clone();
-        plan.radio_pins(workers, radio.shutdown);
+        plan.radio_pins(opt_in && radio.sources.0, radio.aux.filter(|_| opt_in));
         assert_eq!(plan.grants(), base.grants());
         plan.rest
             .into_iter()
@@ -394,9 +418,18 @@ fn appends_the_pi4_platform_device_from_live_windows() {
             (true, true, (true, false), Some("pi4-pins=sdio")),
             (true, true, (true, true), Some("pi4-pins=both")),
         ] {
-            let workers = crate::platform::radio_workers(opt_in, wiring, disk);
+            let sdio = opt_in && disk && wiring.0;
+            let aux = (opt_in && wiring.1).then_some(AuxWiring {
+                mmio: reg(0xfe21_5000, 128),
+                irq: GicInterrupt {
+                    kind: InterruptKind::Spi,
+                    number: 93,
+                    trigger: 4,
+                },
+                shutdown: raven_pi4::bluetooth::ShutdownGpio::from_cells(0, 0).unwrap(),
+            });
             let mut selected = plan.clone();
-            selected.radio_pins(workers, None);
+            assert_eq!(selected.radio_pins(sdio, aux), aux.is_some());
             assert_eq!(selected.grants(), plan.grants());
             assert_eq!(
                 selected
@@ -415,7 +448,7 @@ fn appends_the_pi4_platform_device_from_live_windows() {
             let mut wrong = plan.clone();
             wrong.regs[1].base += 4096;
             let original = wrong.clone();
-            wrong.radio_pins(workers, None);
+            assert!(!wrong.radio_pins(sdio, aux));
             assert_eq!(wrong, original);
         }
         assert!(!drivers.iter().any(|driver| driver.name == "rng200"));

@@ -34,6 +34,15 @@ pub struct Window {
     pub len: usize,
 }
 
+/// One exclusive AUX MMIO/interrupt pair, appended after the platform base grants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuxResources {
+    /// Window through the end of the mini-UART registers.
+    pub registers: Window,
+    /// Child interrupt handle.
+    pub irq: u32,
+}
+
 /// The capabilities the hardware backend consumes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlatResources {
@@ -51,6 +60,8 @@ pub struct PlatResources {
     pub aux_pins: bool,
     /// Firmware expander output authorized for this AUX group by live DT.
     pub shutdown: Option<ShutdownGpio>,
+    /// Resources provided together by the live-DT launcher.
+    pub aux: Option<AuxResources>,
 }
 
 /// Why a capability plan is unusable.
@@ -107,6 +118,8 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
     let mut mailbox_offset = 0usize;
     let mut pins = None;
     let mut shutdown = None;
+    let mut aux_window = None;
+    let mut aux_irq = None;
 
     for argument in args {
         if let Some(mode) = argument.strip_prefix("pi4-pins=") {
@@ -114,6 +127,17 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
                 return Err(ResourceError::BadArgument(String::from(*argument)));
             }
             pins = Some(mode);
+        } else if let Some(value) = argument.strip_prefix("aux=") {
+            if aux_window.replace(parse_window("aux", value)?).is_some() {
+                return Err(ResourceError::BadArgument(String::from(*argument)));
+            }
+        } else if let Some(value) = argument.strip_prefix("aux-irq=") {
+            let handle = value
+                .parse()
+                .map_err(|_| ResourceError::BadArgument(String::from(*argument)))?;
+            if aux_irq.replace(handle).is_some() {
+                return Err(ResourceError::BadArgument(String::from(*argument)));
+            }
         } else if let Some(value) = argument.strip_prefix("bt-shutdown=") {
             let gpio = value.split_once(':').and_then(|(offset, flags)| {
                 ShutdownGpio::from_cells(offset.parse().ok()?, flags.parse().ok()?)
@@ -177,6 +201,34 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
             "bt-shutdown without AUX pins",
         )));
     }
+    let aux = match (aux_window, aux_irq) {
+        (None, None) => None,
+        (Some(registers), Some(irq)) if aux_pins && shutdown.is_some() => {
+            check_minimum("aux", registers, 0x80)?;
+            if registers.len > MMIO_PAGE_SIZE {
+                return Err(ResourceError::BadArgument(String::from(
+                    "AUX window exceeds page",
+                )));
+            }
+            for handle in [registers.handle, irq] {
+                if handle < FIRST_GRANTED_HANDLE {
+                    return Err(ResourceError::ReservedHandle(handle));
+                }
+                if handles.contains(&handle) {
+                    return Err(ResourceError::DuplicateHandle(handle));
+                }
+            }
+            if registers.handle == irq {
+                return Err(ResourceError::DuplicateHandle(irq));
+            }
+            Some(AuxResources { registers, irq })
+        }
+        _ => {
+            return Err(ResourceError::BadArgument(String::from(
+                "incomplete AUX grants",
+            )));
+        }
+    };
     Ok(PlatResources {
         mailbox,
         gpio,
@@ -185,6 +237,7 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
         sdio_pins: matches!(pins, Some("sdio" | "both")),
         aux_pins,
         shutdown,
+        aux,
     })
 }
 

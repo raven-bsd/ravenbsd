@@ -332,6 +332,14 @@ const AUX_RX: u32 = 1;
 const AUX_TX: u32 = 2;
 const H4_COMMAND_CAPACITY: usize = 4 + u8::MAX as usize;
 
+/// One exclusive claim on the level interrupt of the AUX block.
+pub trait AuxInterrupt {
+    /// Wait for delivery within the remaining command budget.
+    fn wait(&mut self, timeout_ms: u32) -> Result<(), Error>;
+    /// Re-arm the line after draining or masking the UART source.
+    fn ack(&mut self) -> Result<(), Error>;
+}
+
 /// Platform-owned UART after bootstrap. The shared interrupt also covers SPI.
 pub struct AuxRx<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> {
     uart: Aux<F>,
@@ -533,6 +541,54 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
         event: &mut [u8],
         mut check: impl FnMut() -> Result<(), Error>,
     ) -> Result<usize, Error> {
+        self.send_command(command, &mut check)?;
+        self.read_event(event, &mut check, |aux, check| {
+            check()?;
+            aux.try_read()
+        })
+    }
+
+    /// Bootstrap exchange on an exclusive level IRQ. Drain the RX FIFO
+    /// before re-arming delivery; mask RX before the final ACK.
+    pub fn exchange_irq(
+        &mut self,
+        command: &[u8],
+        event: &mut [u8],
+        mut remaining: impl FnMut() -> Result<u32, Error>,
+        irq: &mut impl AuxInterrupt,
+    ) -> Result<usize, Error> {
+        let mut budget = || match remaining()? {
+            0 => Err(Error::Timeout),
+            time => Ok(time),
+        };
+        self.send_command(command, || budget().map(|_| ()))?;
+        self.0(AUX_IER, Some(AUX_RX))?;
+        let mut need_irq = true;
+        let result = self.read_event(event, &mut budget, |aux, budget| {
+            let left = budget()?;
+            if need_irq {
+                irq.wait(left)?;
+                budget()?;
+                need_irq = false;
+            }
+            let byte = aux.try_read()?;
+            if byte.is_none() {
+                irq.ack()?;
+                need_irq = true;
+            }
+            Ok(byte)
+        });
+        self.0(AUX_IER, Some(0))?;
+        irq.ack()?;
+        budget()?;
+        result
+    }
+
+    fn send_command(
+        &mut self,
+        command: &[u8],
+        mut check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if !matches!(command,[1,_,_,n,payload @ ..] if usize::from(*n)==payload.len()) {
             return Err(Error::Transport);
         }
@@ -544,10 +600,18 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn read_event<T, C: FnMut() -> Result<T, Error>>(
+        &mut self,
+        event: &mut [u8],
+        check: &mut C,
+        mut next: impl FnMut(&mut Self, &mut C) -> Result<Option<u8>, Error>,
+    ) -> Result<usize, Error> {
         let mut decoder = H4::<258>::default();
         loop {
-            check()?;
-            if let Some(byte) = self.try_read()?
+            if let Some(byte) = next(self, check)?
                 && let Some(packet) = decoder.push(byte).map_err(|_| Error::Completion)?
             {
                 // A preemption or the final register read can cross the

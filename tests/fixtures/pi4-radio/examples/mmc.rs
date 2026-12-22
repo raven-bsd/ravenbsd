@@ -30,48 +30,73 @@ fn main(args: raven_rt::Args) -> i32 {
     0
 }
 
-// Supply the two readiness replies that QEMU's firmware GPIO expander
-// cannot produce. This mock is available only in the diskless test initfs.
-struct Clocks(u8);
-impl Handler for Clocks {
+// Supply the SDIO readiness reply that QEMU's firmware GPIO expander
+// cannot produce, and service real EMMC2 interrupts on request.
+struct Disk {
+    emmc: MmioRegion,
+    irq: Handle,
+    sdio_seen: bool,
+    owner_done: bool,
+}
+impl Handler for Disk {
     fn open(&mut self, path: &str, _: u32, _: u32, _: &Ctx) -> HandlerResult<Opened> {
         match path {
             "radio/sdio" => Ok(Opened::File(1)),
-            "radio/aux" => Ok(Opened::File(2)),
+            "disk/check" | "disk/done" => {
+                let result = self.exercise_irq();
+                if let Err(error) = result {
+                    return Err(error.into());
+                }
+                if path == "disk/done" {
+                    Ok(Opened::File(3))
+                } else {
+                    Ok(Opened::File(2))
+                }
+            }
             _ => Err(Errno::ENOENT.into()),
         }
     }
     fn read(&mut self, file: u64, _: u64, buf: &mut [u8]) -> HandlerResult<usize> {
-        let hz: u32 = if file == 1 { 100_000_000 } else { 250_000_000 };
+        assert_eq!(file, 1);
+        let hz: u32 = 100_000_000;
         buf[..4].copy_from_slice(&hz.to_le_bytes());
         Ok(4)
     }
     fn close(&mut self, file: u64) -> HandlerResult<()> {
-        self.0 |= file as u8;
+        self.sdio_seen |= file == 1;
+        self.owner_done |= file == 3;
+        Ok(())
+    }
+}
+
+impl Disk {
+    fn exercise_irq(&mut self) -> Result<(), Errno> {
+        irq_ack(self.irq)?;
+        for offset in [0x34, 0x38, 0x50] {
+            self.emmc.write_u32(offset, ERROR).map_err(|_| Errno::EIO)?;
+        }
+        assert_eq!(irq_wait(self.irq, 500_000_000)?, 1);
+        self.emmc.write_u32(0x30, ERROR).map_err(|_| Errno::EIO)?;
+        irq_ack(self.irq)?;
+        raven_rt::console_println!("mmc-irq: EMMC2 completion serviced");
         Ok(())
     }
 }
 
 fn disk_worker() -> i32 {
     let mut server = Server::register("plat").unwrap();
-    let mut clocks = Clocks(0);
-    while clocks.0 != 3 {
-        let packet = server.poll(None).unwrap();
-        server.dispatch(packet, &mut clocks).unwrap();
-    }
-    // Test the transferred IRQ after the probe processes have exited.
-    nanosleep(2_000_000_000).unwrap();
     let window = map_mmio_mut(Handle(3), 4096).unwrap();
-    let mut emmc = MmioRegion::with_offset(window, 0, 256).unwrap();
-    let irq = Handle(5);
-    irq_ack(irq).unwrap();
-    emmc.write_u32(0x34, ERROR).unwrap();
-    emmc.write_u32(0x38, ERROR).unwrap();
-    emmc.write_u32(0x50, ERROR).unwrap();
-    assert_eq!(irq_wait(irq, 500_000_000), Ok(1));
-    emmc.write_u32(0x30, ERROR).unwrap();
-    irq_ack(irq).unwrap();
-    raven_rt::console_println!("mmc-irq: disk survived radio exit");
+    let mut disk = Disk {
+        emmc: MmioRegion::with_offset(window, 0, 256).unwrap(),
+        irq: Handle(5),
+        sdio_seen: false,
+        owner_done: false,
+    };
+    while !(disk.sdio_seen && disk.owner_done) {
+        let packet = server.poll(None).unwrap();
+        server.dispatch(packet, &mut disk).unwrap();
+    }
+    raven_rt::console_println!("mmc-irq: disk checks complete");
     0
 }
 

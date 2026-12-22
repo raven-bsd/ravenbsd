@@ -44,6 +44,8 @@ fn args(items: &[&str]) -> Vec<String> {
 #[test]
 fn static_driver_arguments_cannot_enable_radio_pins() {
     assert!(parse_args(&args(&["bt-shutdown=0:0"])).is_err());
+    assert!(parse_args(&args(&["aux=6:128"])).is_err());
+    assert!(parse_args(&args(&["aux-irq=7"])).is_err());
     for mode in ["sdio", "aux", "both"] {
         assert!(parse_args(&args(&[&alloc::format!("pi4-pins={mode}")])).is_err());
     }
@@ -51,20 +53,15 @@ fn static_driver_arguments_cannot_enable_radio_pins() {
 
 #[test]
 fn only_the_verified_platform_worker_gets_radio_resources() {
-    for (sdio, aux) in [(true, true), (false, true), (true, false), (false, false)] {
-        let plan = radio_workers(true, (sdio, aux), true);
-        assert_eq!(plan[0].is_some(), sdio);
-        assert_eq!(plan[1].is_some(), aux);
-        if let Some(w) = plan[0] {
+    for sdio in [true, false] {
+        let plan = sdio_worker(true, sdio, true);
+        assert_eq!(plan.is_some(), sdio);
+        if let Some(w) = plan {
             assert_eq!(w.base, 0xfe300000);
             assert!(w.mmc_irq);
         }
-        if let Some(w) = plan[1] {
-            assert_eq!(w.base, 0xfe215000);
-            assert!(!w.mmc_irq);
-        }
-        assert_eq!(radio_workers(false, (sdio, aux), true), [None, None]);
-        assert!(radio_workers(true, (sdio, aux), false)[0].is_none());
+        assert!(sdio_worker(false, sdio, true).is_none());
+        assert!(sdio_worker(true, sdio, false).is_none());
     }
 }
 

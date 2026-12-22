@@ -23,8 +23,6 @@ mod handler;
 #[cfg(target_os = "none")]
 mod hardware;
 #[cfg(target_os = "none")]
-mod probe;
-#[cfg(target_os = "none")]
 mod program;
 
 #[cfg(not(target_os = "none"))]

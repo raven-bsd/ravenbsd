@@ -13,6 +13,38 @@ fn valid() -> [&'static str; 3] {
 }
 
 #[test]
+fn aux_resource_requires_an_exclusive_window_and_irq_pair() {
+    let base = [
+        "mailbox=3:64",
+        "gpio=4:240",
+        "dma=5:256",
+        "pi4-pins=aux",
+        "bt-shutdown=0:0",
+    ];
+    let mut args = base.to_vec();
+    args.extend(["aux=6:128", "aux-irq=7"]);
+    assert_eq!(parse(&args).unwrap().aux.unwrap().irq, 7);
+    assert_eq!(
+        parse(&args).unwrap().aux.unwrap().registers,
+        Window {
+            handle: 6,
+            len: 128
+        }
+    );
+    for bad in ["aux-irq=5", "aux-irq=6", "aux-irq=2", "aux-irq=7:1"] {
+        args[6] = bad;
+        assert!(parse(&args).is_err());
+    }
+    assert!(parse(&args[..6]).is_err());
+    args[6] = "aux-irq=7";
+    args[5] = "aux=6:127";
+    assert!(parse(&args).is_err());
+    args[5] = "aux=6:128";
+    args[4] = "bar=0";
+    assert!(parse(&args).is_err());
+}
+
+#[test]
 fn bluetooth_shutdown_needs_authorized_aux_pins_and_preserves_line_and_polarity() {
     let mut args = [
         "mailbox=3:64",

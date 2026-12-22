@@ -82,16 +82,12 @@ impl PlatformPlan {
     /// Only the Pi 4 B platform owner can configure the verified worker groups.
     /// The firmware tree reports the legacy 0xb4 GPIO extent. BCM2711's pull
     /// registers at 0xe8/0xec are in the same exclusively held MMIO page.
-    pub fn radio_pins(
-        &mut self,
-        workers: [Option<RadioWorker>; 2],
-        shutdown: Option<raven_pi4::bluetooth::ShutdownGpio>,
-    ) {
-        let mode = match workers {
-            [Some(_), Some(_)] => "pi4-pins=both",
-            [Some(_), None] => "pi4-pins=sdio",
-            [None, Some(_)] => "pi4-pins=aux",
-            [None, None] => return,
+    pub fn radio_pins(&mut self, sdio: bool, aux: Option<crate::dtb::AuxWiring>) -> bool {
+        let mode = match (sdio, aux.is_some()) {
+            (true, true) => "pi4-pins=both",
+            (true, false) => "pi4-pins=sdio",
+            (false, true) => "pi4-pins=aux",
+            (false, false) => return false,
         };
         if self.regs
             != [
@@ -105,18 +101,24 @@ impl PlatformPlan {
                 },
             ]
             || self.rest != ["mailbox=3:64", "gpio=4:180", "dma=5:256"]
+            || self.irq.is_some()
+            || self.dma.is_none()
         {
-            return;
+            return false;
         }
         self.rest[1] = "gpio=4:240".into();
         self.rest.push(mode.into());
-        if let (Some(_), Some(gpio)) = (workers[1], shutdown) {
+        if let Some(aux) = aux {
+            let gpio = aux.shutdown;
             self.rest.push(alloc::format!(
                 "bt-shutdown={}:{}",
                 gpio.offset(),
                 gpio.flags()
             ));
+            self.rest.push(alloc::format!("aux=6:{}", aux.mmio.size));
+            self.rest.push("aux-irq=7".into());
         }
+        aux.is_some()
     }
 
     /// The child argv tokens after the executable name.
@@ -225,24 +227,13 @@ pub struct RadioWorker {
     pub mmc_irq: bool,
 }
 
-/// Only used for a live firmware tree, after all required drivers started.
-pub fn radio_workers(
-    opt_in: bool,
-    wiring: (bool, bool),
-    shared_disk: bool,
-) -> [Option<RadioWorker>; 2] {
-    [
-        (opt_in && wiring.0 && shared_disk).then_some(RadioWorker {
-            mode: "sdio-probe",
-            base: 0xfe30_0000,
-            mmc_irq: true,
-        }),
-        (opt_in && wiring.1).then_some(RadioWorker {
-            mode: "aux-probe",
-            base: 0xfe21_5000,
-            mmc_irq: false,
-        }),
-    ]
+/// Only used for a live firmware tree after the disk takes its shared source.
+pub fn sdio_worker(opt_in: bool, wired: bool, shared_disk: bool) -> Option<RadioWorker> {
+    (opt_in && wired && shared_disk).then_some(RadioWorker {
+        mode: "sdio-probe",
+        base: 0xfe30_0000,
+        mmc_irq: true,
+    })
 }
 
 /// Only onboard SDIO and the AUX mini-UART are optional. Never classify
@@ -268,7 +259,10 @@ pub fn parse_args(args: &[String]) -> Result<LaunchArgs, PlatformError> {
         rest: Vec::with_capacity(args.len()),
     };
     for argument in args {
-        if argument.starts_with("pi4-pins=") || argument.starts_with("bt-shutdown=") {
+        if ["pi4-pins=", "bt-shutdown=", "aux=", "aux-irq="]
+            .iter()
+            .any(|key| argument.starts_with(key))
+        {
             return Err(PlatformError::BadArgument);
         }
         if let Some(value) = argument.strip_prefix("device_id=") {

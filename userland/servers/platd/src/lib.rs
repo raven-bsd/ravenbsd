@@ -11,9 +11,13 @@
 
 extern crate alloc;
 
+#[cfg(target_os = "none")]
+pub mod aux;
 pub mod pins;
 pub mod recovery;
 pub mod resources;
+#[cfg(target_os = "none")]
+pub mod sdio_probe;
 
 #[cfg(test)]
 #[path = "recovery_ut.rs"]

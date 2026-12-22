@@ -12,6 +12,10 @@ license = "BSD-3-Clause"
 firmware = ["pi4-radio/firmware", "dep:raven-plat", "dep:raven-platd"]
 hosted = ["dep:raven-wpa", "pi4-radio/protected-bonds", "dep:zeroize", "dep:raven-ipc", "dep:raven-proto-fs"]
 
+[[example]]
+name = "aux-owner"
+required-features = ["firmware"]
+
 [dependencies]
 raven-wpa = { path = "../../../addons/wpa", features = ["simulated-ap"], optional = true }
 pi4-radio = { path = "../../../userland/drivers/pi4-radio", default-features = false }

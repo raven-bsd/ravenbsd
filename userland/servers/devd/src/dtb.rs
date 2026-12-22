@@ -181,8 +181,19 @@ pub struct RadioWiring<'a> {
     pub board: Option<&'a str>,
     /// Independently checked SDIO and AUX groups.
     pub sources: (bool, bool),
+    /// Exclusive AUX resources, present only when both sharing SPI devices are disabled.
+    pub aux: Option<AuxWiring>,
+}
+
+/// Bluetooth resources from one verified, firmware-applied tree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AuxWiring {
+    /// AUX registers from the shared page base through the UART window.
+    pub mmio: RegWindow,
+    /// Level interrupt shared by the AUX block.
+    pub irq: GicInterrupt,
     /// Verified GPIO specifier for the Bluetooth enable output.
-    pub shutdown: Option<ShutdownGpio>,
+    pub shutdown: ShutdownGpio,
 }
 
 /// Check the two independent wiring descriptions in a firmware-applied Pi 4 B
@@ -289,6 +300,14 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> RadioWiring<'_> {
         )
     };
     let bluetooth = || {
+        for path in ["/soc/spi@7e215080", "/soc/spi@7e2150c0"] {
+            let spi = fdt.find_node(path)?;
+            if !spi.compatible_with("brcm,bcm2835-aux-spi")
+                || spi.property("status") != Some(b"disabled\0")
+            {
+                return None;
+            }
+        }
         let aliases = fdt.find_node("/aliases")?;
         let console = host("/soc/serial@7e201000", "arm,pl011", 0xfe20_1000, 512, 121)?;
         let aux = host(
@@ -307,8 +326,7 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> RadioWiring<'_> {
             .ok()?;
         let shutdown =
             ShutdownGpio::from_cells(u32::from_be_bytes(offset), u32::from_be_bytes(flags))?;
-        (
-            aliases.property("serial0")==Some(b"/soc/serial@7e201000\0")
+        if !(aliases.property("serial0")==Some(b"/soc/serial@7e201000\0")
             && aliases.property("serial1")==Some(b"/soc/serial@7e215040\0")
             && aliases.property("bluetooth")==Some(b"/soc/serial@7e215040/bluetooth\0")
             && fdt.find_node("/soc/serial@7e201000/bluetooth")?.property("status")==Some(b"disabled\0")
@@ -322,14 +340,26 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> RadioWiring<'_> {
             && bt.u32_property("max-speed")==Some(230_400)
             && pins(aux,&[32,33,30,31],&[2], Some(&[0,2,2,0]))?
             // miniuart-bt leaves PL011 pin programming to firmware.
-            && (pins(console,&[],&[],None)? || pins(console,&[14,15],&[4],None)?)
-        ).then_some(shutdown)
+            && (pins(console,&[],&[],None)? || pins(console,&[14,15],&[4],None)?))
+        {
+            return None;
+        }
+        let uart = decode_regs(aux).ok()?[0];
+        let base = uart.base & !(crate::platform::PLATFORM_PAGE_SIZE as u64 - 1);
+        Some(AuxWiring {
+            mmio: RegWindow {
+                base,
+                size: uart.base - base + uart.size,
+            },
+            irq: decode_interrupts(&fdt, aux).ok()?[0],
+            shutdown,
+        })
     };
-    let shutdown = bluetooth();
+    let aux = bluetooth();
     RadioWiring {
         board,
-        sources: (wifi() == Some(true), shutdown.is_some()),
-        shutdown,
+        sources: (wifi() == Some(true), aux.is_some()),
+        aux,
     }
 }
 

@@ -1311,6 +1311,68 @@ fn read_acl_buffers_rejects_empty_or_malformed_capacity() {
 }
 
 #[test]
+fn aux_irq_exchange_acks_only_drained_or_masked_uart() {
+    use crate::bluetooth::{Aux, AuxInterrupt, Error};
+    use core::cell::RefCell;
+    use std::collections::VecDeque;
+    #[derive(Default)]
+    struct State {
+        rx: VecDeque<u8>,
+        tx: Vec<u8>,
+        ier: u32,
+        waits: usize,
+        acks: usize,
+    }
+    struct Irq<'a>(&'a RefCell<State>);
+    impl AuxInterrupt for Irq<'_> {
+        fn wait(&mut self, _: u32) -> Result<(), Error> {
+            let mut s = self.0.borrow_mut();
+            assert_eq!(s.ier, 1);
+            assert_eq!(s.tx, [1, 3, 12, 0]);
+            assert!(s.rx.is_empty());
+            match s.waits {
+                0 => s.rx.extend([4, 14]),
+                1 => s.rx.extend([4, 1, 3, 12, 0]),
+                _ => panic!(),
+            }
+            s.waits += 1;
+            Ok(())
+        }
+        fn ack(&mut self) -> Result<(), Error> {
+            let mut s = self.0.borrow_mut();
+            assert!(s.rx.is_empty());
+            assert_eq!(s.ier, u32::from(s.acks == 0));
+            s.acks += 1;
+            Ok(())
+        }
+    }
+    let s = RefCell::new(State::default());
+    let mut aux = Aux::new(|offset, value| {
+        let mut s = s.borrow_mut();
+        match (offset, value) {
+            (0x44, Some(value)) => {
+                s.ier = value;
+                Ok(0)
+            }
+            (0x40, Some(value)) => {
+                s.tx.push(value as u8);
+                Ok(0)
+            }
+            (0x54, None) => Ok(0x20 | u32::from(!s.rx.is_empty())),
+            (0x40, None) => Ok(u32::from(s.rx.pop_front().unwrap())),
+            _ => panic!(),
+        }
+    });
+    let mut event = [0; 7];
+    assert_eq!(
+        aux.exchange_irq(&[1, 3, 12, 0], &mut event, || Ok(100), &mut Irq(&s)),
+        Ok(7)
+    );
+    assert_eq!(event, [4, 14, 4, 1, 3, 12, 0]);
+    assert_eq!((s.borrow().waits, s.borrow().acks), (2, 2));
+}
+
+#[test]
 fn aux_tx_irq_retains_partial_frame_and_masks_only_tx_when_done() {
     use crate::bluetooth::{Aux, Error};
     use core::cell::{Cell, RefCell};
