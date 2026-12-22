@@ -113,6 +113,97 @@ fn new_netd_with_nic() -> Netd<Loopback> {
 }
 
 #[test]
+fn wildcard_mptcp_accept_adopts_wlan_join_and_survives_wired_loss() {
+    for attach in 0..3 {
+        accepted_join(attach);
+    }
+}
+
+fn accepted_join(attach: usize) {
+    let mut server = new_netd();
+    let (a, b) = raven_tcpip_sim::Link::new(Default::default(), 121);
+    let (c, d) = raven_tcpip_sim::Link::new(Default::default(), 122);
+    let wired = NicConfig::static_config(NIC_MAC, 1500, [10, 0, 2, 15], 24, None);
+    let wifi = NicConfig::static_config([2, 0, 0, 0, 0, 3], 1500, [10, 0, 3, 15], 24, None);
+    server.attach_nic(b, wired, 0);
+    let listener = server.open("net:mptcp").unwrap();
+    let bind = Endpoint {
+        ip: [0; 4],
+        port: 443,
+    };
+    assert_eq!(
+        call_socket(&mut server, listener, Call::Bind(bind)),
+        Response::Ok
+    );
+    assert_eq!(
+        call_socket(&mut server, listener, Call::Listen { backlog: 4 }),
+        Response::Ok
+    );
+    let mut device = Some(d);
+    let mut attach_at = |server: &mut Netd<Loopback>, phase, now| {
+        if attach == phase {
+            server.attach_wlan(device.take().unwrap(), wifi, now, None);
+        }
+    };
+    attach_at(&mut server, 0, 0);
+    let mut first = NetCore::new(a, MAC, 0);
+    first.set_ipv4(Ipv4Addr::from_octets([10, 0, 2, 2]), 24, None);
+    let mut second = NetCore::new(c, [2, 0, 0, 0, 0, 4], 0);
+    second.set_ipv4(Ipv4Addr::from_octets([10, 0, 3, 2]), 24, None);
+    let (_, mut client) = first
+        .backend()
+        .connect_multipath((wired.addr, 443), None, 0, 42)
+        .unwrap();
+    let mut now = 0;
+    for _ in 0..300 {
+        now += 1;
+        first.poll(now);
+        server.poll(now);
+    }
+    client.service().unwrap();
+    let id = accept(&mut server, listener, &mut now);
+    attach_at(&mut server, 1, now);
+    let fd = server.open(&alloc::format!("net:accept/{id}")).unwrap();
+    attach_at(&mut server, 2, now);
+    second
+        .backend()
+        .join_multipath(&mut client, (wifi.addr, 443), 1, 9, true)
+        .unwrap();
+    for _ in 0..300 {
+        now += 1;
+        first.poll(now);
+        second.poll(now);
+        server.poll(now);
+        client.service().unwrap();
+    }
+    let mut out = [0; 16];
+    assert_eq!(server.call(fd, &[1, 0, 4, 0, 15, 0], &mut out), Ok(16));
+    assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), 2);
+    assert_eq!(
+        call_socket(&mut server, listener, Call::Accept),
+        Response::Err(Errno::EAGAIN)
+    );
+    server.set_carrier(Interface::Nic, false);
+    server.poll(now);
+    client.set_path_available(0, false).unwrap();
+    assert_eq!(client.send(b"wifi"), Ok(4));
+    assert_eq!(server.write(fd, 0, b"reply"), Ok(5));
+    for _ in 0..300 {
+        now += 1;
+        second.poll(now);
+        server.poll(now);
+        client.service().unwrap();
+    }
+    assert_eq!(server.read(fd, 0, &mut out), Ok(4));
+    assert_eq!(&out[..4], b"wifi");
+    assert_eq!(client.recv(&mut out), Ok(5));
+    assert_eq!(&out[..5], b"reply");
+    server.close(fd).unwrap();
+    server.close(listener).unwrap();
+    assert_eq!(server.socket_files(), 0);
+}
+
+#[test]
 fn multipath_physical_connect_offers_capable_and_falls_back_on_the_bound_port() {
     let (a, b) = raven_tcpip_sim::Link::new(Default::default(), 71);
     let link = a.link();

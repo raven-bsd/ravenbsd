@@ -33,7 +33,8 @@ pub(super) struct Session {
     pub alternate: u8,
     pub retry_ms: i64,
     pub disabled: bool,
-    pub passive: bool,
+    /// Originating listener for passive connections, including late interfaces.
+    pub listener_file: Option<u64>,
 }
 
 impl Session {
@@ -50,7 +51,7 @@ impl Session {
         }
         let _ = self.stream.set_path_available(0, primary.is_some());
         // A passive peer's ephemeral source port is not a listener.
-        if self.passive {
+        if self.listener_file.is_some() {
             let _ = self
                 .stream
                 .set_path_available(u32::from(self.alternate), other.is_some());

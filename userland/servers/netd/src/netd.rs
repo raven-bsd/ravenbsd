@@ -365,7 +365,7 @@ impl<D: Device> SocketCore for NetCore<D> {
 #[derive(Clone, Copy)]
 struct Accepted {
     multipath: bool,
-    alternate_listener: Option<(Interface, SocketId)>,
+    listener_file: u64,
     socket: SocketId,
     local: Endpoint,
     remote: Option<Endpoint>,
@@ -635,6 +635,26 @@ impl<D: Device> Netd<D> {
                 && let Some(File::Socket(socket)) = self.files.get_mut(&file)
             {
                 socket.listeners.push((target, id));
+                if multipath {
+                    // A connection may already have been accepted on the
+                    // first interface. Match the exact listener file: the
+                    // port alone may have been reused after a close.
+                    let core = match target {
+                        Interface::Nic => self.nic.as_deref(),
+                        Interface::Wlan => self.wlan.as_ref().map(|w| w.core.as_ref()),
+                        Interface::Loopback => None,
+                    };
+                    let Some(core) = core else { continue };
+                    for entry in self.files.values_mut() {
+                        if let File::Socket(child) = entry
+                            && child.interface != target
+                            && let Some(session) = &mut child.session
+                            && session.listener_file == Some(file)
+                        {
+                            let _ = core.backend().allow_multipath_join(&mut session.stream, id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1204,7 +1224,13 @@ impl<D: Device> Netd<D> {
                     .accepted_multipath(accepted.socket);
                 match result {
                     Ok(Some(mut stream)) => {
-                        if let Some((interface, listener)) = accepted.alternate_listener
+                        // Resolve when opening the accepted file: another
+                        // interface may have appeared since accept().
+                        if let Some(File::Socket(parent)) = self.files.get(&accepted.listener_file)
+                            && let Some(&(interface, listener)) =
+                                parent.listeners.iter().find(|(other, _)| {
+                                    *other != accepted.interface && *other != Interface::Loopback
+                                })
                             && let Ok(core) = self.physical(interface)
                         {
                             // A closed listener or token collision leaves only
@@ -1216,7 +1242,7 @@ impl<D: Device> Netd<D> {
                             alternate: 1,
                             retry_ms: 0,
                             disabled: true,
-                            passive: true,
+                            listener_file: Some(accepted.listener_file),
                         }))
                     }
                     Ok(None) => {}
@@ -1915,9 +1941,7 @@ impl<D: Device> Netd<D> {
             accept_id,
             Accepted {
                 multipath,
-                alternate_listener: listeners
-                    .into_iter()
-                    .find(|(other, _)| *other != interface && *other != Interface::Loopback),
+                listener_file: file,
                 socket,
                 local: accepted_local,
                 remote,
@@ -1996,7 +2020,7 @@ impl<D: Device> Netd<D> {
                             alternate: 1,
                             retry_ms: 0,
                             disabled: bound && local.ip != [0; 4],
-                            passive: false,
+                            listener_file: None,
                         })),
                     )
                 } else {
