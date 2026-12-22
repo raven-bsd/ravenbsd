@@ -46,14 +46,6 @@ static SUPERVISOR_WAKE: AtomicU32 = AtomicU32::new(0);
 #[cfg(test)]
 #[path = "boot_runtime_ut.rs"]
 mod tests;
-/// Priority for work started after the boot closure.
-///
-/// The console session runs at the default priority; the optional daemons start at this lower
-/// one so their startup cannot starve the interactive path on a single vCPU. This is the
-/// scheduling side of the NetBSD rc.d `LOGIN` ordering: services that run after the console is
-/// up are background work.
-const BACKGROUND_NICE: i32 = 10;
-
 /// Console-session milestone written by getty (`raven_getty::CONSOLE_READY_PATH`).
 const CONSOLE_READY_PATH: &str = "/tmp/console-session-ready";
 /// A username or autologin has started authentication in getty.
@@ -565,13 +557,8 @@ fn run_full_plan(core: &Arc<Mutex<Core>>, only_unstarted: bool, serial: bool) ->
         CONSOLE_QUIET.store(true, Ordering::Release);
         // Protect an immediate login's profile reads from background I/O.
         wait_for_console_ready();
-        // Everything started after the boot closure is background work. NetBSD rc.d orders
-        // services that REQUIRE `LOGIN` after the console is up; the lower foreground/background
-        // priority makes that ordering effective on a single TCG vCPU as well. `getty`
-        // normalizes its own session priority when it (re)starts, so a console session never
-        // inherits this value.
-        let _ =
-            raven_rt::priority::setpriority(raven_rt::priority::PRIO_PROCESS, 0, BACKGROUND_NICE);
+        // Everything started after the boot closure is background work, admitted by each
+        // service's own dependencies without demoting init's supervisor threads.
         core.lock().optional_starts = optional;
     }
     None

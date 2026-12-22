@@ -31,7 +31,6 @@ mod program {
     use raven_proto_fs::{O_CREAT, O_EXCL, O_NOFOLLOW, O_TRUNC, O_WRONLY};
     use raven_rt::entry;
     use raven_rt::fs;
-    use raven_rt::priority::{PRIO_PROCESS, setpriority};
     use raven_rt::proc;
     use raven_rt::spawn::{
         RtSys, SpawnError, SpawnFd, SpawnOptions, spawn_file_image_with_fdmap_cwd,
@@ -57,15 +56,6 @@ mod program {
 
     /// Stop flag for the session's pty-to-console output relay.
     static OUTPUT_RELAY_STOP: AtomicBool = AtomicBool::new(false);
-
-    /// Interactive priority for the console session.
-    ///
-    /// `svcd` demotes itself to background priority after the boot closure, so a getty that
-    /// restarts after a logout inherits that value. The console session normalizes itself back
-    /// to the default priority before it prompts; the background services keep the lower one.
-    /// POSIX `setpriority` is the FreeBSD `login.conf` priority mechanism; failure is non-fatal
-    /// and never blocks the login.
-    const CONSOLE_NICE: i32 = 0;
 
     entry!(main);
 
@@ -299,9 +289,6 @@ mod program {
         let Ok(initfs) = raven_rt::sys::map_initfs_metadata() else {
             return 1;
         };
-        // Best effort: the console session outranks the optional boot services; a denied
-        // priority change must never fail the login.
-        let _ = setpriority(PRIO_PROCESS, 0, CONSOLE_NICE);
         let mut session = ConsoleSession {
             console,
             initfs,
