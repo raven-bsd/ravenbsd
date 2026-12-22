@@ -56,9 +56,12 @@ phy_change(struct ifnet *ifp)
 	    ifp->if_xname, status.previous, status.current, mii->mii_media_active,
 	    mii->mii_media_status, status.retries, status.failures);
 	if (status.copper_status) {
-		rump_host_printf("%s: BMCR=%04x GTCR-write=%04x resets=%u starts=%u last AUX=%04x GTSR=%04x idle-errors=%u\n",
+		rump_host_printf("%s: BMCR=%04x GTCR-write=%04x resets=%u starts=%u AUX=%04x(%s) GTSR=%04x(%s) idle-errors=%u\n",
 		    ifp->if_xname, status.bmcr, status.gtcr, status.resets,
-		    status.starts, status.last_aux, status.last_gtsr, status.idle_errors);
+		    status.starts, status.last_aux, status.aux_current ? "current" : "cached",
+		    status.last_gtsr, status.gtsr_current ? "current" : "cached", status.idle_errors);
+		rump_host_printf("%s: GTSR samples=%u local-rx-bad=%u remote-rx-bad=%u\n",
+		    ifp->if_xname, status.gtsr_samples, status.local_rx_bad, status.remote_rx_bad);
 		rump_host_printf("%s: pre-write misc=%04x clk=%04x shadow-errors=%u\n",
 		    ifp->if_xname, status.misc, status.clock_ctl, status.shadow_errors);
 	}

@@ -23,6 +23,8 @@ static uint32_t umac, mdio;
 static uint16_t status;
 static uint16_t misc, clock_ctl, resolved = BRGPHY_RES_1000FD;
 static unsigned bad_shadow, bad_select, commits;
+static unsigned gtsr_reads;
+static uint16_t gigabit_status = GTSR_LRS | GTSR_RRS | GTSR_LP_1000TFDX | 2;
 static bool negotiating;
 
 void rumpuser_exit(int status) { (void)status; abort(); }
@@ -102,7 +104,7 @@ static void write_reg(bus_size_t r, uint32_t value)
 		break;
 	case MII_BMCR: mdio = BMCR_AUTOEN; break;
 	case BRGPHY_MII_AUXSTS: mdio = resolved; break;
-	case MII_100T2SR: mdio = GTSR_LRS | GTSR_RRS | GTSR_LP_1000TFDX | 2; break;
+	case MII_100T2SR: mdio = gigabit_status; gtsr_reads++; break;
 	case BRGPHY_MII_AUXCTL:
 	case BRGPHY_MII_SHADOW_1C:
 		if (reg == bad_shadow)
@@ -171,6 +173,48 @@ static void check_failed_shadow(struct mii_softc *phy)
 	assert(samples.shadow_errors == before_errors + 4);
 }
 
+static void replay_late_losses(struct ifnet *ifp)
+{
+	/* 7b40a4146 at 1699..2112 s. A down or 100BASE-TX sample
+	 * must not report the last gigabit reading as current. */
+	const unsigned down[] = {3,3,3,3,3,2,3,3,2,3,3,2,3,2};
+	const uint16_t recovered[] = {
+	    0x3800, 0x3800, 0x3800, 0x3800, 0x3882, 0x3800, 0x3882,
+	    0x3800, 0x3800, 0x3882, 0x0800, 0x2882, 0x3800,
+	};
+	unsigned before = gtsr_reads, idle = samples.idle_errors;
+	unsigned total = samples.gtsr_samples;
+	unsigned local = samples.local_rx_bad, remote = samples.remote_rx_bad;
+	unsigned resets = samples.resets, starts = samples.starts;
+	for (unsigned i = 0; i < __arraycount(down); i++) {
+		status = 0x7949;
+		for (unsigned n = 0; n < down[i]; n++) {
+			genet_tick(&sc);
+			assert(ifp->if_link_state == LINK_STATE_DOWN);
+			assert(!samples.aux_current && !samples.gtsr_current);
+			assert(gtsr_reads == before + i);
+		}
+		status = 0x796d;
+		bool gigabit = i < __arraycount(recovered);
+		resolved = gigabit ? BRGPHY_RES_1000FD : BRGPHY_RES_100FD;
+		if (gigabit)
+			gigabit_status = recovered[i];
+		genet_tick(&sc);
+		assert(ifp->if_link_state == LINK_STATE_UP);
+		assert(samples.aux_current && samples.gtsr_current == gigabit);
+		assert(samples.last_gtsr == gigabit_status);
+	}
+	assert(ifp->if_baudrate == 100000000);
+	assert(gtsr_reads == before + __arraycount(recovered));
+	assert(samples.gtsr_samples == total + __arraycount(recovered));
+	assert(samples.local_rx_bad == local + 1 && samples.remote_rx_bad == remote + 2);
+	/* Only the four nonzero recovery samples are replayed. The physical
+	 * total also includes samples between transitions. */
+	assert(samples.idle_errors == idle + 4 * 0x82);
+	assert(samples.resets == resets && samples.starts == starts);
+	puts("GENET: 14 late losses, 13 gigabit samples, 100 Mb/s and no stale status passed");
+}
+
 static void replay_carrier(struct ifnet *ifp)
 {
 	/* 06fa686c9: down ticks per interval after first up. The last
@@ -211,6 +255,7 @@ static void replay_carrier(struct ifnet *ifp)
 	assert(samples.last_aux == BRGPHY_RES_100FD);
 	assert(samples.last_gtsr == 0x3802 && samples.idle_errors - idle_before == 44);
 	puts("GENET: 11 losses, 88 shadow writes, no BMCR or advertisement writes, 100 Mb/s recovery");
+	replay_late_losses(ifp);
 	status = 0x7949;
 	for (int i = 1; i < MII_ANEGTICKS_GIGE; i++)
 		genet_tick(&sc);

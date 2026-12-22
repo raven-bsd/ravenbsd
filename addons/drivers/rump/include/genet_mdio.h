@@ -10,6 +10,8 @@ struct rump_genet_status {
 	unsigned retries, failures;
 	uint16_t bmcr, gtcr, last_aux, last_gtsr;
 	unsigned resets, starts, idle_errors;
+	unsigned gtsr_samples, local_rx_bad, remote_rx_bad;
+	bool aux_current, gtsr_current;
 	int selected, sampled;
 	uint16_t misc, clock_ctl;
 	unsigned shadow_errors;
@@ -66,6 +68,9 @@ static inline void
 rump_genet_copper_status(struct rump_genet_status *status, struct mii_softc *phy)
 {
 	struct mii_data *mii = phy->mii_pdata;
+	/* brgphy_copper_status skips AUX during negotiation and GTSR
+	 * for non-gigabit media. Keep history separate from this sample. */
+	status->aux_current = status->gtsr_current = false;
 	status->copper_status(phy);
 	if (!status->bmsr_failed) {
 		status->missed = false;
@@ -158,9 +163,14 @@ rump_genet_status_read(struct rump_genet_status *status,
 			status->clock_ctl = *value;
 	} else if (reg == MII_BMCR)
 		status->bmcr = *value;
-	else if (reg == BRGPHY_MII_AUXSTS)
+	else if (reg == BRGPHY_MII_AUXSTS) {
+		status->aux_current = true;
 		status->last_aux = *value;
-	else if (reg == MII_GTSR) {
+	} else if (reg == MII_GTSR) {
+		status->gtsr_current = true;
+		status->gtsr_samples++;
+		status->local_rx_bad += (*value & GTSR_LRS) == 0;
+		status->remote_rx_bad += (*value & GTSR_RRS) == 0;
 		status->last_gtsr = *value;
 		status->idle_errors += *value & GTSR_IDLE_ERR;
 	}

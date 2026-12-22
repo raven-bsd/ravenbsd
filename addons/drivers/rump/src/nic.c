@@ -48,21 +48,37 @@ register_doorbells(long queue)
 }
 
 static void
+report_ring(void)
+{
+	const struct raven_nic_header *h = (const void *)ring.memory;
+	/* Only the consumer's RX index and producer's TX index belong to the
+	 * peer. Use the same publication ordering as the packet path. */
+	uint32_t rx_cons = __atomic_load_n(&h->rx_cons, __ATOMIC_ACQUIRE);
+	uint32_t tx_prod = __atomic_load_n(&h->tx_prod, __ATOMIC_ACQUIRE);
+	rump_host_printf("rump-host: ring rx=%u/%u tx=%u/%u "
+	    "drops=%llu bad=%llu fault=%d\n", ring.rx_prod, rx_cons,
+	    tx_prod, ring.tx_cons, (unsigned long long)ring.rx_drops,
+	    (unsigned long long)ring.tx_bad, ring_fault);
+}
+
+static void
 notify_client(void)
 {
 	/* Link changes can occur with both rings idle. Keep a separate event
 	 * so the client need not open :info on every packet completion. */
 	int link = rump_host_ifnet->if_link_state;
-	if (link_event >= 0 && reported_link != link &&
-	    raven_syscall2(RAVEN_SYSCALL_EVENT_SIGNAL, link_event, 1) >= 0)
+	bool changed = link_event >= 0 && reported_link != link &&
+	    raven_syscall2(RAVEN_SYSCALL_EVENT_SIGNAL, link_event, 1) >= 0;
+	if (changed)
 		reported_link = link;
 	/* One wake per batch, after both packet and completion publication. */
-	if (reported_rx_prod == ring.rx_prod && reported_tx_cons == ring.tx_cons)
-		return;
-	if (raven_syscall2(RAVEN_SYSCALL_EVENT_SIGNAL, rx_event, 1) >= 0) {
+	if ((reported_rx_prod != ring.rx_prod || reported_tx_cons != ring.tx_cons) &&
+	    raven_syscall2(RAVEN_SYSCALL_EVENT_SIGNAL, rx_event, 1) >= 0) {
 		reported_rx_prod = ring.rx_prod;
 		reported_tx_cons = ring.tx_cons;
 	}
+	if (changed && started)
+		report_ring();
 }
 
 static uint64_t
@@ -373,14 +389,7 @@ rump_nic_serve(bus_dma_tag_t tag, int dma_handle, size_t dma_len, int irq_handle
 			getmicrouptime(&now);
 			uint64_t us = (uint64_t)now.tv_sec * 1000000 + now.tv_usec;
 			if (us - started_us >= 5000000) {
-				struct raven_nic_header h;
-				memcpy(&h, ring.memory, sizeof(h));
-				rump_host_printf("rump-host: ring rx=%u/%u tx=%u/%u "
-				    "drops=%llu bad=%llu fault=%d\n", h.rx_prod, h.rx_cons,
-				    h.tx_prod, h.tx_cons,
-				    (unsigned long long)ring.rx_drops,
-				    (unsigned long long)ring.tx_bad,
-				    ring_fault);
+				report_ring();
 				reported_status = true;
 			}
 		}

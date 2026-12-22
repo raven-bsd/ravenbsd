@@ -24,6 +24,7 @@ struct ifnet *rump_host_ifnet = &interface;
 static unsigned waits, signals, fired;
 static bool signal_failed;
 static unsigned link_wakes;
+static unsigned link_reports;
 static long tx_handle = -1;
 static long next_handle = 16;
 static uint64_t now;
@@ -335,8 +336,13 @@ long raven_syscall2(long nr, long arg, long value)
 long raven_syscall6(long nr, long a, long b, long c, long d, long e, long f)
 {
 	(void)a; (void)f;
-	if (nr == RAVEN_SYSCALL_SYSTEM_LOG)
+	if (nr == RAVEN_SYSCALL_SYSTEM_LOG) {
+		static const char expected[] =
+		    "rump-host: ring rx=8/0 tx=1/1 drops=1 bad=1 fault=0\n";
+		if (c == sizeof(expected) - 1 && !memcmp((void *)b, expected, c))
+			link_reports++;
 		return c;
+	}
 	if (nr == RAVEN_SYSCALL_DMA_SYNC) {
 		assert(a == 4 && b == syncs * 64 && c == 64 && d == 3);
 		syncs++;
@@ -403,20 +409,28 @@ long raven_syscall6(long nr, long a, long b, long c, long d, long e, long f)
 	case 8:
 		assert(waits == 9 && d == 250000000 && signals == 2);
 		assert(ring.tx_bad == 1 && ring.tx_cons == 1);
+		/* Deliver seven more RX frames and one overflow. Full-ring
+		 * loss must be visible independently of protocol drops. */
+		for (int i = 0; i < RUMP_NIC_RING_COUNT; i++)
+			rump_nic_input((uint8_t[64]){0}, 64);
+		assert(ring.rx_prod == 8 && ring.rx_drops == 1);
 		interface.if_link_state = LINK_STATE_DOWN;
 		return 0;
 	case 9:
-		assert(link_wakes == 1 && d == 1000000);
+		assert(link_wakes == 1 && d == 1000000 && link_reports == 0);
+		assert(signals == 3);
 		return 0;
 	case 10:
 		assert(link_wakes == 2 && d == 250000000);
+		assert(link_reports == 1);
 		return 0;
 	case 11:
 		assert(link_wakes == 2 && d == 250000000);
 		interface.if_link_state = LINK_STATE_UP;
 		return 0;
 	default:
-		assert(link_wakes == 3 && signals == 2 && d == 250000000);
+		assert(link_wakes == 3 && signals == 3 && d == 250000000);
+		assert(link_reports == 2);
 		return -EIO;
 	}
 	memcpy((void *)b, &cookie, sizeof(cookie));
