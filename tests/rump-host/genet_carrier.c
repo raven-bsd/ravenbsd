@@ -21,6 +21,9 @@ static struct rump_genet_status samples;
 static unsigned reads, mac_changes, latch_low, failed_reads, writes;
 static uint32_t umac, mdio;
 static uint16_t status;
+static uint16_t misc, clock_ctl, resolved = BRGPHY_RES_1000FD;
+static unsigned bad_shadow, bad_select, commits;
+static bool negotiating;
 
 void rumpuser_exit(int status) { (void)status; abort(); }
 void rumpuser_mutex_enter(struct rumpuser_mtx *m) { (void)m; }
@@ -66,7 +69,24 @@ static void write_reg(bus_size_t r, uint32_t value)
 	mdio = 0;
 	int reg = __SHIFTOUT(value, GENET_MDIO_REG);
 	if ((value & GENET_MDIO_READ) == 0) {
+		if (negotiating && (reg == MII_BMCR || reg == MII_GTCR ||
+		    reg == MII_ANAR || reg == BRGPHY_MII_IMR))
+			return;
+		/* Any reset, loopback, STARTNEG or advertisement write during
+		 * the short outages in this test must fail the replay. */
 		assert(reg == BRGPHY_MII_AUXCTL || reg == BRGPHY_MII_SHADOW_1C);
+		uint16_t data = value;
+		if (data & 0x8000) {
+			commits++;
+			if (reg == BRGPHY_MII_AUXCTL) {
+				assert((data & 7) == 7);
+				misc = data & 0x7ff8;
+			} else {
+				assert((data & 0x7c00) == 0x0c00);
+				clock_ctl = data & 0x03ff;
+			}
+		} else
+			assert(data == (reg == BRGPHY_MII_AUXCTL ? 0x7007 : 0x0c00));
 		writes++;
 		return;
 	}
@@ -81,10 +101,15 @@ static void write_reg(bus_size_t r, uint32_t value)
 		}
 		break;
 	case MII_BMCR: mdio = BMCR_AUTOEN; break;
-	case BRGPHY_MII_AUXSTS: mdio = BRGPHY_RES_1000FD; break;
-	case MII_100T2SR: mdio = GTSR_MS_RES; break;
+	case BRGPHY_MII_AUXSTS: mdio = resolved; break;
+	case MII_100T2SR: mdio = GTSR_LRS | GTSR_RRS | GTSR_LP_1000TFDX | 2; break;
 	case BRGPHY_MII_AUXCTL:
-	case BRGPHY_MII_SHADOW_1C: break;
+	case BRGPHY_MII_SHADOW_1C:
+		if (reg == bad_shadow)
+			mdio = (1u << 28) | 0xffff;
+		else
+			mdio = reg == BRGPHY_MII_AUXCTL ? misc | 7 : clock_ctl | 0x0c00;
+		break;
 	default: abort();
 	}
 }
@@ -92,6 +117,17 @@ static int sample(device_t dev, int phy, int reg, uint16_t *value)
 {
 	assert(dev == &mac && phy == 1);
 	return rump_genet_status_read(&samples, dev, phy, reg, value, genet_mii_readreg);
+}
+static int write_mdio(device_t dev, int phy, int reg, uint16_t value)
+{
+	assert(dev == &mac && phy == 1);
+	if (bad_select && bad_select == reg && !(value & 0x8000))
+		return ETIMEDOUT;
+	return genet_mii_writereg(dev, phy, reg, value);
+}
+static int program(device_t dev, int phy, int reg, uint16_t value)
+{
+	return rump_genet_status_write(&samples, dev, phy, reg, value, write_mdio);
 }
 static void copper_status(struct mii_softc *phy)
 {
@@ -102,25 +138,110 @@ static void change(struct ifnet *ifp)
 	if (rump_genet_speed_valid(&sc.sc_mii))
 		genet_mii_statchg(ifp);
 }
+static void check_delays(struct mii_softc *phy)
+{
+	/* Independent register values: AUXCTL shadow 7 bit 8 is RX skew;
+	 * bit 9 is forced Auto-MDIX. Shadow 1c:3 bit 9 is TX delay. */
+	for (unsigned i = 0; i < 8; i++) {
+		phy->mii_flags = (i & 1 ? MIIF_RXID : 0) | (i & 2 ? MIIF_TXID : 0);
+		uint16_t initial = 0x0090 | (i & 4 ? 0x0200 : 0);
+		misc = initial | (i & 1 ? 0 : 0x0100);
+		clock_ctl = 0x0041 | (i & 2 ? 0 : 0x0200);
+		brgphy_bcm54xx_clock_delay(phy);
+		assert(misc == (initial | (i & 1 ? 0x0100 : 0)));
+		assert(clock_ctl == (0x0041 | (i & 2 ? 0x0200 : 0)));
+	}
+}
+
+static void check_failed_shadow(struct mii_softc *phy)
+{
+	unsigned before_errors = samples.shadow_errors;
+	for (unsigned i = 0; i < 4; i++) {
+		unsigned before = commits;
+		unsigned reg = i & 1 ? BRGPHY_MII_SHADOW_1C : BRGPHY_MII_AUXCTL;
+		bad_shadow = i < 2 ? reg : 0;
+		bad_select = i >= 2 ? reg : 0;
+		misc = 0x0090;
+		clock_ctl = 0x0241;
+		brgphy_bcm54xx_clock_delay(phy);
+		assert(commits == before + 1);
+		assert(i & 1 ? clock_ctl == 0x0241 : misc == 0x0090);
+	}
+	bad_shadow = bad_select = 0;
+	assert(samples.shadow_errors == before_errors + 4);
+}
+
+static void replay_carrier(struct ifnet *ifp)
+{
+	/* 06fa686c9: down ticks per interval after first up. The last
+	 * recovery resolved 100BASE-TX. BMSR/AUX are inputs, not predictions. */
+	const unsigned down[] = {3, 2, 2, 2, 2, 2, 3, 2, 3, 3, 1};
+	latch_low = 0; /* Both physical BMSR reads agreed. */
+	status = 0x7949;
+	negotiating = true;
+	assert(mii_mediachg(&sc.sc_mii) == 0);
+	negotiating = false;
+	assert(samples.resets == 2 && samples.starts == 1);
+	assert(samples.gtcr == (GTCR_ADV_1000TFDX | GTCR_ADV_1000THDX));
+	assert(samples.bmcr == BMCR_AUTOEN);
+	assert(misc == 0x0100 && clock_ctl == 0);
+	unsigned idle_before = samples.idle_errors;
+	status = 0x796d;
+	genet_tick(&sc);
+	unsigned before = writes;
+	for (unsigned i = 0; i < __arraycount(down); i++) {
+		assert(ifp->if_baudrate == 1000000000);
+		genet_tick(&sc);
+		status = 0x7949;
+		for (unsigned n = 0; n < down[i]; n++) {
+			genet_tick(&sc);
+			assert(ifp->if_link_state == LINK_STATE_DOWN);
+		}
+		if (i + 1 == __arraycount(down))
+			resolved = BRGPHY_RES_100FD;
+		status = 0x796d;
+		genet_tick(&sc);
+		assert(ifp->if_link_state == LINK_STATE_UP);
+		assert(misc == 0x0100 && clock_ctl == 0);
+	}
+	assert(ifp->if_baudrate == 100000000);
+	assert(__SHIFTOUT(umac, GENET_UMAC_CMD_SPEED) == GENET_UMAC_CMD_SPEED_100);
+	assert(writes - before == 8 * __arraycount(down));
+	assert(samples.resets == 2 && samples.starts == 1);
+	assert(samples.last_aux == BRGPHY_RES_100FD);
+	assert(samples.last_gtsr == 0x3802 && samples.idle_errors - idle_before == 44);
+	puts("GENET: 11 losses, 88 shadow writes, no BMCR or advertisement writes, 100 Mb/s recovery");
+	status = 0x7949;
+	for (int i = 1; i < MII_ANEGTICKS_GIGE; i++)
+		genet_tick(&sc);
+	negotiating = true;
+	genet_tick(&sc);
+	negotiating = false;
+	assert(samples.resets == 3 && samples.starts == 2);
+	puts("GENET: sustained down, one reset and negotiation restart at tick 10");
+}
 int main(void)
 {
 	struct ifnet *ifp = &sc.sc_ec.ec_if;
 	struct mii_data *mii = &sc.sc_mii;
 	struct ifmedia_entry media = {.ifm_media = IFM_ETHER | IFM_AUTO};
-	struct mii_softc phy = {.mii_pdata = mii, .mii_dev = &child, .mii_phy = 1,
-	    .mii_funcs = &brgphy_copper_funcs, .mii_anegticks = 10,
+	struct brgphy_softc bsc = {.sc_mii = {.mii_pdata = mii, .mii_dev = &child, .mii_phy = 1,
+	    .mii_funcs = &brgphy_copper_funcs, .mii_anegticks = MII_ANEGTICKS_GIGE,
+	    .mii_capabilities = 0x7949,
 	    .mii_mpd_oui = MII_OUI_BROADCOM4, .mii_mpd_model = MII_MODEL_BROADCOM4_BCM54213PE,
-	    .mii_mpd_rev = 2, .mii_flags = MIIF_RXID};
+	    .mii_mpd_rev = 2, .mii_flags = MIIF_RXID}};
+	child.dv_private = &bsc;
+	sc.sc_phy_mode = GENET_PHY_MODE_RGMII_RXID;
 	ifp->if_flags = IFF_UP;
 	ifp->if_softc = &sc;
 	mii->mii_media.ifm_lock = &sc.sc_lock;
 	mii->mii_media.ifm_cur = &media;
 	mii->mii_ifp = ifp;
 	mii->mii_readreg = sample;
-	mii->mii_writereg = genet_mii_writereg;
+	mii->mii_writereg = program;
 	mii->mii_statchg = change;
-	LIST_INSERT_HEAD(&mii->mii_phys, &phy, mii_list);
-	rump_genet_watch_phy(&samples, &phy, copper_status);
+	LIST_INSERT_HEAD(&mii->mii_phys, &bsc.sc_mii, mii_list);
+	rump_genet_watch_phy(&samples, &bsc.sc_mii, copper_status);
 	status = BMSR_LINK | BMSR_ACOMP;
 	genet_tick(&sc);
 	assert(reads == 4 && mac_changes == 1 && writes == 4);
@@ -155,6 +276,9 @@ int main(void)
 	status = 0;
 	genet_tick(&sc);
 	assert(ifp->if_link_state == LINK_STATE_DOWN && mac_changes == 3);
+	replay_carrier(ifp);
+	check_failed_shadow(&bsc.sc_mii);
+	check_delays(&bsc.sc_mii);
 	puts("GENET: donor tick, BCM54213PE, MDIO retry, latch-low, down/up and MAC speed passed");
 	return 0;
 }

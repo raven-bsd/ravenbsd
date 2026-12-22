@@ -21,12 +21,12 @@ genet=${RAVEN_GENET_PACKAGE:-build/rump-host-aarch64-genet}
 # Use the donor's full MII declarations but the current shared KPI headers.
 mkdir -p "$out/genet/net"
 cp "$genet/include/net/if_media.h" "$out/genet/net/"
-clang -D_KERNEL=1 -DRUMP_HOST_GENET -Itests/rump-host/include -I"$out/genet" $cflags -I"$genet/include" -I"$genet/src/genet" \
+clang -D_KERNEL=1 -DRUMP_HOST_GENET -include genet_phy.h -Itests/rump-host/include -I"$out/genet" $cflags -I"$genet/include" -I"$genet/src/genet" \
     tests/rump-host/nic_wait.c addons/drivers/rump/src/kpi.c \
     addons/drivers/rump/src/bus_dma.c addons/drivers/rump/src/callout.c \
     addons/drivers/rump/src/nic_ring.c -Wl,--gc-sections -o "$out/nic_wait"
 "$out/nic_wait"
-clang -D_KERNEL=1 -DRUMP_HOST_GENET -Itests/rump-host/include -I"$out/genet" $cflags \
+clang -D_KERNEL=1 -DRUMP_HOST_GENET -include genet_phy.h -Itests/rump-host/include -I"$out/genet" $cflags \
     -I"$genet/include" -I"$genet/src/genet" -include rump_kpi.h -Wno-macro-redefined \
     tests/rump-host/genet_carrier.c addons/drivers/rump/src/kpi.c \
     addons/drivers/rump/src/net.c addons/drivers/rump/src/device_services.c \

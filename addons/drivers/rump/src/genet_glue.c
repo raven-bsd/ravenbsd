@@ -23,6 +23,7 @@ extern struct cfdata rump_cfdata[];
 /* One GENET per host. Capture the PHY's own samples without issuing extra
  * latch-clearing reads or changing the donor's autonegotiation policy. */
 static mii_readreg_t driver_read;
+static mii_writereg_t driver_write;
 static mii_statchg_t driver_change;
 static struct rump_genet_status status;
 
@@ -38,6 +39,12 @@ read_phy(device_t dev, int phy, int reg, uint16_t *value)
 	return rump_genet_status_read(&status, dev, phy, reg, value, driver_read);
 }
 
+static int
+write_phy(device_t dev, int phy, int reg, uint16_t value)
+{
+	return rump_genet_status_write(&status, dev, phy, reg, value, driver_write);
+}
+
 static void
 phy_change(struct ifnet *ifp)
 {
@@ -48,6 +55,13 @@ phy_change(struct ifnet *ifp)
 	rump_host_printf("%s: BMSR %04x/%04x media=%x status=%x MDIO retries=%u failures=%u\n",
 	    ifp->if_xname, status.previous, status.current, mii->mii_media_active,
 	    mii->mii_media_status, status.retries, status.failures);
+	if (status.copper_status) {
+		rump_host_printf("%s: BMCR=%04x GTCR-write=%04x resets=%u starts=%u last AUX=%04x GTSR=%04x idle-errors=%u\n",
+		    ifp->if_xname, status.bmcr, status.gtcr, status.resets,
+		    status.starts, status.last_aux, status.last_gtsr, status.idle_errors);
+		rump_host_printf("%s: pre-write misc=%04x clk=%04x shadow-errors=%u\n",
+		    ifp->if_xname, status.misc, status.clock_ctl, status.shadow_errors);
+	}
 }
 
 static int
@@ -93,8 +107,11 @@ genet_platform_attach(device_t parent, device_t self, void *aux)
 		struct mii_softc *phy = LIST_FIRST(&sc->sc_mii.mii_phys);
 		if (phy && !LIST_NEXT(phy, mii_list) &&
 		    phy->mii_mpd_oui == MII_OUI_BROADCOM4 &&
-		    phy->mii_mpd_model == MII_MODEL_BROADCOM4_BCM54213PE)
+		    phy->mii_mpd_model == MII_MODEL_BROADCOM4_BCM54213PE) {
 			rump_genet_watch_phy(&status, phy, copper_status);
+			driver_write = sc->sc_mii.mii_writereg;
+			sc->sc_mii.mii_writereg = write_phy;
+		}
 		attach_error = rump_host_intr_establish(genet_intr, sc);
 	}
 }

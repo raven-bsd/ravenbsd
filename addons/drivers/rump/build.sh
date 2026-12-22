@@ -151,7 +151,7 @@ if [ "$driver" = vioif ]; then
     # The 64 KiB PCI grant also holds the virtqueues and private mbufs.
     kerncflags="$kerncflags -DRUMP_NIC_TX_BUFFERS=3"
 else
-    kerncflags="$kerncflags -DRUMP_HOST_GENET"
+    kerncflags="$kerncflags -DRUMP_HOST_GENET -include genet_phy.h"
 fi
 linkscript=$root/tests/libc/target/x86_64.ld
 [ "$arch" = x86_64 ] || linkscript=$root/xtask/brush-aarch64.ld
@@ -235,6 +235,7 @@ inputs = []
 genet_inputs = os.path.join(out, "genet-inputs.json")
 if os.path.exists(genet_inputs):
     for name in ("addons/drivers/rump/src/genet_glue.c",
+                 "addons/drivers/rump/include/genet_phy.h",
                  "addons/drivers/rump/include/genet_mdio.h"):
         inputs.append({"kind": "host", "source": "host", "path": name,
                        "sha256": sha256(os.path.join(root, name)),
