@@ -227,6 +227,8 @@ pub enum Error {
     Range,
     /// Firmware identity, board data or controller RAM verification failed.
     Firmware,
+    /// State could not be restored. Retire this card until platform recovery.
+    RecoveryRequired,
 }
 
 /// Reset just the SDIO host for one-bit identification. No card power
@@ -607,6 +609,14 @@ pub struct Card<'a, H> {
     product: u16,
     functions: u8,
     blocks: [u16; 8],
+    prior: [Option<FunctionState>; 8],
+    retired: bool,
+}
+
+#[derive(Clone, Copy)]
+struct FunctionState {
+    block: [u8; 2],
+    enabled: bool,
 }
 
 fn r5(value: u32) -> Result<u8, Error> {
@@ -651,6 +661,8 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             functions,
             product: 0,
             blocks: [0; 8],
+            prior: [None; 8],
+            retired: false,
         };
         let mut ptr = 0;
         for byte in 0..3 {
@@ -709,8 +721,8 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             return Err(Error::Range);
         }
         let prior = self.direct(1, CHIPCLKCSR, None)? & !AVAILABLE;
-        self.direct(1, CHIPCLKCSR, Some(REQUEST_ALP))?;
         let result = (|| {
+            self.direct(1, CHIPCLKCSR, Some(REQUEST_ALP))?;
             for _ in 0..1000 {
                 let csr = self.direct(1, CHIPCLKCSR, None)?;
                 if csr & !AVAILABLE != REQUEST_ALP {
@@ -728,10 +740,14 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             }
             Err(Error::Timeout)
         })();
-        let restore = self.direct(1, CHIPCLKCSR, Some(prior));
-        let identity = result?;
-        restore?;
-        Ok(identity)
+        // A missing completion does not prove that the request was ignored.
+        // Restore even on the first write error, under the same host deadline.
+        if self.direct(1, CHIPCLKCSR, Some(prior)).is_err()
+            || self.direct(1, CHIPCLKCSR, None).map(|v| v & !AVAILABLE) != Ok(prior)
+        {
+            return self.retire();
+        }
+        result
     }
 
     /// Access word-aligned backplane memory, changing windows at each 32 KiB
@@ -773,6 +789,9 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
 
     /// CMD52 register read or write.
     pub fn direct(&mut self, function: u8, reg: u32, write: Option<u8>) -> Result<u8, Error> {
+        if self.retired {
+            return Err(Error::RecoveryRequired);
+        }
         if function > self.functions || reg >= 0x20000 {
             return Err(Error::Range);
         }
@@ -785,27 +804,83 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         )?)
     }
 
-    /// Set FBR block size and wait for IO_READY. Undo our enable bit on timeout.
+    fn retire<T>(&mut self) -> Result<T, Error> {
+        self.retired = true;
+        self.blocks.fill(0);
+        Err(Error::RecoveryRequired)
+    }
+
+    /// Set FBR block size and wait for IO_READY. Save the original state
+    /// before the first write so even a lost CMD52 reply can be unwound.
     pub fn enable(&mut self, function: u8, size: u16, attempts: u16) -> Result<(), Error> {
-        if function == 0 || function > self.functions || !(1..=512).contains(&size) {
+        if function == 0
+            || function > self.functions
+            || !(1..=512).contains(&size)
+            || self.prior[usize::from(function)].is_some()
+        {
             return Err(Error::Range);
         }
         let base = u32::from(function) * 256 + 16;
-        let [lo, hi] = size.to_le_bytes();
-        self.blocks[usize::from(function)] = 0;
-        self.direct(0, base, Some(lo))?;
-        self.direct(0, base + 1, Some(hi))?;
-        let old = self.direct(0, 2, None)?;
         let mask = 1 << function;
-        self.direct(0, 2, Some(old | mask))?;
-        for _ in 0..attempts {
-            if self.direct(0, 3, None)? & mask != 0 {
-                self.blocks[usize::from(function)] = size;
-                return Ok(());
+        let block = [self.direct(0, base, None)?, self.direct(0, base + 1, None)?];
+        let enabled = self.direct(0, 2, None)? & mask != 0;
+        self.prior[usize::from(function)] = Some(FunctionState { block, enabled });
+        let result = (|| {
+            let [lo, hi] = size.to_le_bytes();
+            self.direct(0, base, Some(lo))?;
+            self.direct(0, base + 1, Some(hi))?;
+            if !enabled {
+                let current = self.direct(0, 2, None)?;
+                self.direct(0, 2, Some(current | mask))?;
             }
+            for _ in 0..attempts {
+                if self.direct(0, 3, None)? & mask != 0 {
+                    self.blocks[usize::from(function)] = size;
+                    return Ok(());
+                }
+            }
+            Err(Error::Timeout)
+        })();
+        if result.is_err() {
+            self.release(function)?;
         }
-        self.direct(0, 2, Some(old))?;
-        Err(Error::Timeout)
+        result
+    }
+
+    /// Finish a function session, including an identification-only probe.
+    /// Like NetBSD sdmmc_io_function_disable, change only our IOEx bit.
+    /// A failed restoration prevents any further commands on this card.
+    pub fn release(&mut self, function: u8) -> Result<(), Error> {
+        let state = self
+            .prior
+            .get_mut(usize::from(function))
+            .and_then(Option::take)
+            .ok_or(Error::Range)?;
+        self.blocks[usize::from(function)] = 0;
+        let mask = 1 << function;
+        let base = u32::from(function) * 256 + 16;
+        let restore = (|| {
+            let current = self.direct(0, 2, None)?;
+            if !state.enabled && current & mask != 0 {
+                self.direct(0, 2, Some(current & !mask))?;
+            }
+            if (self.direct(0, 2, None)? & mask != 0) != state.enabled {
+                return Err(Error::Protocol);
+            }
+            for (reg, byte) in (base..).zip(state.block) {
+                if self.direct(0, reg, None)? != byte {
+                    self.direct(0, reg, Some(byte))?;
+                    if self.direct(0, reg, None)? != byte {
+                        return Err(Error::Protocol);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if restore.is_err() {
+            return self.retire();
+        }
+        Ok(())
     }
 
     /// Issue CMD53 with exact byte or block length. Zero count means 512

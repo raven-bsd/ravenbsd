@@ -134,11 +134,13 @@ fn runtime_patch_requires_live_version_name_and_one_budget() {
     use bluetooth::Error;
     let [sums, _, _, _, patch] = inputs();
     let package = Package::verify(&sums).unwrap();
-    for (lmp, name, timeout, result) in [
-        (0x6606u16, "BCM4345C0", false, Err(Error::Identity)),
-        (0x6119, "BCM4345C5", false, Err(Error::Identity)),
-        (0x6119, "BCM4345C0", true, Err(Error::Timeout)),
-        (0x6119, "BCM4345C0", false, Ok(())),
+    for (manufacturer, revision, lmp, name, timeout, result) in [
+        (14, 0, 0x6119u16, "BCM4345C0", false, Err(Error::Identity)),
+        (15, 1, 0x6119, "BCM4345C0", false, Err(Error::Identity)),
+        (15, 0, 0x6606, "BCM4345C0", false, Err(Error::Identity)),
+        (15, 0, 0x6119, "BCM4345C5", false, Err(Error::Identity)),
+        (15, 0, 0x6119, "BCM4345C0", true, Err(Error::Timeout)),
+        (15, 0, 0x6119, "BCM4345C0", false, Ok(())),
     ] {
         let mut vendor = 0;
         let mut resets = 0;
@@ -157,10 +159,10 @@ fn runtime_patch_requires_live_version_name_and_one_budget() {
                     0x1001 => {
                         reply[7..15].copy_from_slice(&[
                             9,
-                            0,
+                            revision,
                             0,
                             9,
-                            15,
+                            manufacturer,
                             0,
                             lmp as u8,
                             (lmp >> 8) as u8,

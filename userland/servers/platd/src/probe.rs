@@ -89,12 +89,14 @@ pub(super) fn run(wifi: bool, board: &str) -> Result<(), Errno> {
             stage = "function 1";
             card.enable(1, 64, 100)?;
             stage = "ALP clock";
-            let (chip, rev) = card.bwfm_chip(|us| {
+            let identity = card.bwfm_chip(|us| {
                 raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout)?;
                 check()?;
                 stage = "ChipCommon";
                 Ok(())
-            })?;
+            });
+            card.release(1)?;
+            let (chip, rev) = identity?;
             Ok((card.product(), chip, rev))
         })();
         let (product, chip, rev) = result.map_err(|e| {

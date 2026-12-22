@@ -35,6 +35,19 @@ fn sdio_identification_clock_starts_only_after_reset_and_stability() {
 }
 
 #[test]
+fn bluetooth_reset_rejects_unexpected_return_data_before_version() {
+    use crate::bluetooth::*;
+    let mut count = 0;
+    let result = probe_version(&mut |frame, reply, _| {
+        count += 1;
+        reply[..8].copy_from_slice(&[4, 14, 5, 1, frame[1], frame[2], 0, 1]);
+        Ok(8)
+    });
+    assert_eq!(count, 1);
+    assert_eq!(result, Err(Error::Completion));
+}
+
+#[test]
 fn bluetooth_probe_returns_only_verified_local_version_fields() {
     use crate::bluetooth::*;
     let mut commands = Vec::new();
@@ -513,6 +526,112 @@ fn le_reports_are_validated_before_discovery_and_do_not_create_trust() {
 }
 
 #[test]
+fn sdio_function_and_clock_failures_unwind_only_the_owned_state() {
+    // Transport errors can follow a successful write on the wire.
+    for (fault, write) in [(3, false), (0x110, true), (0x111, true), (2, true)] {
+        sdio_fault(fault, write, false);
+    }
+}
+
+#[test]
+fn sdio_lost_alp_completion_restores_clock() {
+    sdio_fault(0x1000e, true, false);
+    sdio_fault(0x1000e, false, false);
+}
+
+#[test]
+fn sdio_cleanup_failure_blocks_new_commands() {
+    sdio_fault(3, false, true);
+}
+
+fn sdio_fault(fault: u32, write: bool, stuck: bool) {
+    use crate::sdio::*;
+    let mut ioex = 4;
+    let mut block = [0, 1];
+    let mut clock = 0x20;
+    let mut injected = false;
+    let mut host = |cmd: crate::EncodedCommand, _: &mut [u8]| {
+        let reg = (cmd.argument >> 9) & 0x1ffff;
+        let writing = cmd.argument >> 31 != 0;
+        let value = cmd.argument as u8;
+        let reply = match cmd.command >> 8 {
+            5 => 0xa0ff8000,
+            3 => 1 << 16,
+            7 => 0,
+            52 => match reg {
+                2 => {
+                    if writing {
+                        assert_eq!(value & !2, ioex & !2);
+                        if stuck && injected {
+                            return Err(Error::Timeout);
+                        }
+                        ioex = value;
+                    }
+                    u32::from(ioex)
+                }
+                3 => {
+                    if fault == 3 {
+                        ioex |= 0x08;
+                    }
+                    2
+                }
+                9 => 0x40,
+                0x40..=0x45 => [0x20, 4, 0xd0, 2, 0xa6, 0xa9][(reg - 0x40) as usize],
+                0x110 | 0x111 => {
+                    let slot = &mut block[(reg - 0x110) as usize];
+                    if writing {
+                        *slot = value;
+                    }
+                    u32::from(*slot)
+                }
+                0x1000e => {
+                    if writing {
+                        clock = value;
+                    }
+                    u32::from(clock)
+                }
+                _ => 0,
+            },
+            _ => panic!("unexpected command"),
+        };
+        if cmd.command >> 8 == 52
+            && !injected
+            && reg == fault
+            && writing == write
+            && (reg != 0x1000e || clock == 0x28)
+        {
+            injected = true;
+            return Err(Error::Protocol);
+        }
+        Ok(reply)
+    };
+    let mut card = Card::probe(&mut host, 1).unwrap();
+    let result = card
+        .enable(1, 64, 2)
+        .and_then(|_| card.bwfm_chip(|_| Ok(())));
+    if stuck {
+        assert_eq!(
+            card.direct(0, 2, None),
+            Err(Error::RecoveryRequired),
+            "reused card after rollback failed"
+        );
+        assert_eq!(result, Err(Error::RecoveryRequired));
+        return;
+    }
+    assert_eq!(result, Err(Error::Protocol));
+    assert!(injected);
+    assert_eq!(clock, 0x20, "ALP left requested");
+    if fault != 0x1000e {
+        assert_eq!(
+            ioex,
+            if fault == 3 { 12 } else { 4 },
+            "IOEx after {fault:#x}"
+        );
+        assert_eq!(block, [0, 1], "FBR after {fault:#x}");
+    }
+}
+
+#[test]
 fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
     use crate::sdio::*;
     let mut commands = Vec::new();
@@ -576,7 +695,11 @@ fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
     assert!(card.transfer(1, 0x1ffff, true, false, &mut data).is_err());
     assert!(card.transfer(2, 0, false, false, &mut data).is_err());
     assert_eq!(commands.last(), Some(&53));
-    assert_eq!(&commands[commands.len() - 6..], &[52, 52, 52, 53, 52, 53]);
+    // Three window writes, chip read, clock restore and readback, data read.
+    assert_eq!(
+        &commands[commands.len() - 7..],
+        &[52, 52, 52, 53, 52, 52, 53]
+    );
     assert_eq!(csr, 0x20);
 }
 

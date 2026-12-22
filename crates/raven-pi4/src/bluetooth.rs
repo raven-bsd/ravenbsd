@@ -407,13 +407,25 @@ fn command<'a>(
     }
 }
 
+// NetBSD sys/netbt/hci.h: hci_reset_rp is exactly one status byte,
+// already consumed by command().
+fn reset(
+    uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+    event: &mut [u8],
+) -> Result<(), Error> {
+    if !command(uart, &[3, 12, 0], event)?.is_empty() {
+        return Err(Error::Completion);
+    }
+    Ok(())
+}
+
 /// Identify the unpatched controller without sending a vendor command.
 /// Return manufacturer, HCI revision and LMP subversion, never the address.
 pub fn probe_version(
     uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
 ) -> Result<(u16, u16, u16), Error> {
     let mut event = [0; 258];
-    command(uart, &[3, 12, 0], &mut event)?;
+    reset(uart, &mut event)?;
     let [_, a, b, _, c, d, e, f] = command(uart, &[1, 16, 0], &mut event)? else {
         return Err(Error::Completion);
     };
@@ -520,7 +532,7 @@ pub fn initialize(
 ) -> Result<(), Error> {
     let commands = Hcd::new(patch).ok_or(Error::Firmware)?;
     let mut event = [0; 258];
-    command(uart, &[3, 12, 0], &mut event)?;
+    reset(uart, &mut event)?;
     if local_name(uart, &mut event)? != expected {
         return Err(Error::Identity);
     }
@@ -543,8 +555,7 @@ fn apply(
         command(uart, record, &mut event)?;
     }
     delay(4000)?;
-    command(uart, &[3, 12, 0], &mut event)?;
-    Ok(())
+    reset(uart, &mut event)
 }
 
 /// Configure passive LE discovery (10 ms window each 100 ms) or disable it.

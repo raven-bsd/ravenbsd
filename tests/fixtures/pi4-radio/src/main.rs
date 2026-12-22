@@ -108,13 +108,31 @@ fn exercise(mode: Option<&str>) -> Option<()> {
     controllers::keyboard().ok()?;
     raven_rt::console_println!("pi4-radio: simulated HID approval reconnect release passed");
     let mut clock = 0;
+    let mut ioex = 4;
+    let mut fbr = [0, 1];
+    let mut fail_ready = true;
     let mut host = |cmd: raven_pi4::EncodedCommand, data: &mut [u8]| {
         Ok(match cmd.command >> 8 {
             5 => 0xa0ff8000,
             3 => 0x12340000,
             7 => 0,
             52 => match (cmd.argument >> 9) & 0x1ffff {
-                3 => 2,
+                reg @ (2 | 0x110 | 0x111) => {
+                    let slot = if reg == 2 {
+                        &mut ioex
+                    } else {
+                        &mut fbr[(reg - 0x110) as usize]
+                    };
+                    if cmd.argument >> 31 != 0 {
+                        *slot = cmd.argument as u8;
+                    }
+                    u32::from(*slot)
+                }
+                3 if fail_ready => {
+                    fail_ready = false;
+                    return Err(sdio::Error::Protocol);
+                }
+                3 => u32::from(ioex),
                 9 => 0x40,
                 0x40 => 0x20,
                 0x41 => 4,
@@ -138,11 +156,20 @@ fn exercise(mode: Option<&str>) -> Option<()> {
         })
     };
     let mut card = sdio::Card::probe(&mut host, 4).ok()?;
+    if card.enable(1, 64, 4) != Err(sdio::Error::Protocol)
+        || card.direct(0, 2, None).ok()? != 4
+        || card.direct(0, 0x110, None).ok()? != 0
+        || card.direct(0, 0x111, None).ok()? != 1
+        || card.transfer(1, 0, false, false, &mut [0; 4]) != Err(sdio::Error::Range)
+    {
+        return None;
+    }
     card.enable(1, 64, 4).ok()?;
     let (chip, revision) = card
         .bwfm_chip(|us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout))
         .ok()?;
-    if clock != 0 {
+    card.release(1).ok()?;
+    if clock != 0 || ioex != 4 || fbr != [0, 1] {
         return None;
     }
     raven_pi4::radio::wifi_firmware(chip, revision, "raspberrypi,4-model-b")?;
