@@ -16,6 +16,10 @@ expect_exit = "success"
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +WLAN only DHCP and ICMP passed$'
 [[expect]]
+regex = 'devd +driver virtio-net cycle 1 exit=0$'
+[[expect]]
+regex = 'pi4-radio +WLAN restart DNS and ICMP passed$'
+[[expect]]
 regex = '^\d+\.\d+ +pi4-radio +ok$'
 [[expect]]
 regex = '^init exited \(0\)$'

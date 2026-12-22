@@ -26,6 +26,14 @@ clang -D_KERNEL=1 -DRUMP_HOST_GENET -Itests/rump-host/include -I"$out/genet" $cf
     addons/drivers/rump/src/bus_dma.c addons/drivers/rump/src/callout.c \
     addons/drivers/rump/src/nic_ring.c -Wl,--gc-sections -o "$out/nic_wait"
 "$out/nic_wait"
+clang -D_KERNEL=1 -DRUMP_HOST_GENET -Itests/rump-host/include -I"$out/genet" $cflags \
+    -I"$genet/include" -I"$genet/src/genet" -include rump_kpi.h -Wno-macro-redefined \
+    tests/rump-host/genet_carrier.c addons/drivers/rump/src/kpi.c \
+    addons/drivers/rump/src/net.c addons/drivers/rump/src/device_services.c \
+    addons/drivers/rump/src/host_services.c addons/drivers/rump/src/callout.c "$genet/src/genet/mii.c" \
+    "$genet/src/genet/mii_physubr.c" "$genet/src/genet/if_media.c" \
+    -Wl,--gc-sections -o "$out/genet_carrier"
+"$out/genet_carrier"
 clang -Itests/rump-host/include $cflags tests/rump-host/platform.c addons/drivers/rump/src/platform.c \
     -o "$out/platform"
 "$out/platform"

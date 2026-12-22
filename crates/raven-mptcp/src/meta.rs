@@ -540,6 +540,15 @@ impl MetaSocket {
         self.rcv_nxt
     }
 
+    /// End of the contiguous prefix handed to transports, including DATA_FIN.
+    #[must_use]
+    pub fn sent_prefix(&self) -> u64 {
+        self.send
+            .iter()
+            .find(|r| r.sent_on.is_none())
+            .map_or(self.snd_nxt, |r| r.dsn)
+    }
+
     /// Acknowledge sent data at the connection level and free the prefix.
     pub fn ack(&mut self, data_ack: u64) {
         let ack = data_ack.min(self.snd_nxt);
@@ -548,7 +557,9 @@ impl MetaSocket {
         }
         self.snd_una = ack;
         while let Some(range) = self.send.first_mut() {
-            let end = range.dsn.wrapping_add(range.data.len() as u64);
+            let end = range
+                .dsn
+                .wrapping_add(range.data.len() as u64 + u64::from(range.fin));
             if end <= ack {
                 self.send.remove(0);
                 continue;

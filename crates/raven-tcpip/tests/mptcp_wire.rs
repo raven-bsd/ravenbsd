@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Decode the actual segments emitted by the TCP stack. The scripted peer
+//! supplies only Ethernet frames; no mapping side channel is used.
+#![cfg(all(feature = "mptcp", feature = "testutil"))]
+mod common;
+use common::{A, B, address, inject_segment_with_options, pair};
+use raven_mptcp::{
+    DataSequenceSignal, Mapping, MpCapableHandshake, MpJoinResponder, MptcpOption, initial_data_seq,
+};
+use raven_tcpip::{IpAddr, MptcpSocket, Stack};
+use raven_tcpip_sim::{Endpoint, Link};
+use raven_tcpip_wire::checksum::ChecksumContext;
+use raven_tcpip_wire::ethernet::EthernetFrame;
+use raven_tcpip_wire::ipv4::Ipv4Packet;
+use raven_tcpip_wire::tcp::{TcpFlags, TcpPacket};
+use std::{cell::RefCell, rc::Rc};
+
+const LOCAL: u64 = 0x0102030405060708;
+const PEER: u64 = 0x1122334455667788;
+struct Peer {
+    link: Link,
+    stack: Rc<RefCell<Stack<Endpoint>>>,
+    port: u16,
+    seq: u32,
+    ack: u32,
+}
+
+impl Peer {
+    fn new() -> Self {
+        let (link, stack, _) = pair();
+        Self {
+            link,
+            stack: Rc::new(RefCell::new(stack)),
+            port: 0,
+            seq: 123,
+            ack: 0,
+        }
+    }
+    fn last(&mut self, expected: &[u8]) -> Option<MptcpOption> {
+        let trace = self.link.trace();
+        let frame = EthernetFrame::parse(&trace.entries().last().unwrap().bytes).unwrap();
+        let ip = Ipv4Packet::parse(frame.payload()).unwrap();
+        let tcp =
+            TcpPacket::parse(ip.payload(), ChecksumContext::ipv4(ip.src(), ip.dst())).unwrap();
+        self.port = tcp.src_port();
+        self.ack = tcp
+            .sequence()
+            .wrapping_add(u32::from(tcp.flags().syn()) + tcp.payload_len() as u32);
+        assert_eq!(tcp.payload(), expected);
+        raven_mptcp::option::parse_options(&tcp.as_bytes()[20..tcp.header_len()])
+            .unwrap()
+            .pop()
+    }
+    fn reply(&mut self, syn: bool, option: Option<MptcpOption>, data: &[u8]) {
+        let flags = if syn {
+            TcpFlags::from_bits(TcpFlags::SYN.bits() | TcpFlags::ACK.bits())
+        } else {
+            TcpFlags::ACK
+        };
+        let options = option.map_or_else(Vec::new, |o| o.to_vec());
+        inject_segment_with_options(
+            &mut self.stack.borrow_mut(),
+            B,
+            A,
+            80,
+            self.port,
+            self.seq,
+            self.ack,
+            flags,
+            data,
+            &options,
+        );
+        self.seq = self.seq.wrapping_add(u32::from(syn) + data.len() as u32);
+    }
+    fn connect(&mut self) -> MptcpSocket<Endpoint> {
+        self.negotiate(false)
+    }
+    fn negotiate(&mut self, checksum: bool) -> MptcpSocket<Endpoint> {
+        let mut socket =
+            MptcpSocket::connect(self.stack.clone(), (IpAddr::V4(address(B)), 80), LOCAL).unwrap();
+        assert!(socket.subflows().is_empty());
+        let mut remote = MpCapableHandshake::responder(PEER, checksum);
+        let synack = remote.accept_syn(&self.last(&[]).unwrap()).unwrap();
+        self.reply(true, Some(synack), &[]);
+        remote.accept_ack(&self.last(&[]).unwrap()).unwrap();
+        socket.service().unwrap();
+        assert_eq!(socket.subflows().len(), 1);
+        socket
+    }
+}
+
+fn dss(dsn: u64, len: u16, ack: u64) -> MptcpOption {
+    MptcpOption::Dss(DataSequenceSignal {
+        data_ack: Some(initial_data_seq(LOCAL).wrapping_add(1 + ack)),
+        ack_64: true,
+        mapping: Some(Mapping {
+            data_seq: initial_data_seq(PEER).wrapping_add(1 + dsn),
+            subflow_seq: 1,
+            data_len: len,
+            checksum: None,
+            dsn_64: true,
+        }),
+        data_fin: false,
+    })
+}
+
+#[test]
+fn passive_listener_negotiates_dss_and_accepts_plain_tcp_separately() {
+    let (_, a, b) = pair();
+    let (a, b) = (Rc::new(RefCell::new(a)), Rc::new(RefCell::new(b)));
+    let listener = b.borrow_mut().tcp_listen(80, 8).unwrap();
+    b.borrow_mut()
+        .enable_mptcp_listener(listener, || Ok(PEER))
+        .unwrap();
+    let remote = (IpAddr::V4(address(B)), 80);
+    let mut client = MptcpSocket::connect(a.clone(), remote, LOCAL).unwrap();
+    let pump = |start| common::pump(&mut a.borrow_mut(), &mut b.borrow_mut(), start, 40);
+    pump(0);
+    client.service().unwrap();
+    assert!(!client.is_fallback());
+    let accepted = b.borrow_mut().tcp_accept(listener).unwrap().unwrap();
+    let mut server = MptcpSocket::accepted(b.clone(), accepted).unwrap().unwrap();
+    assert_eq!(client.send(b"hello"), Ok(5));
+    pump(200);
+    let mut buf = [0; 5];
+    assert_eq!(server.recv(&mut buf), Ok(5));
+    assert_eq!(&buf, b"hello");
+    assert_eq!(server.send(b"world"), Ok(5));
+    pump(400);
+    assert_eq!(client.recv(&mut buf), Ok(5));
+    assert_eq!(&buf, b"world");
+    a.borrow_mut().tcp_connect(remote, None).unwrap();
+    pump(600);
+    let plain = b.borrow_mut().tcp_accept(listener).unwrap().unwrap();
+    assert!(MptcpSocket::accepted(b.clone(), plain).unwrap().is_none());
+}
+
+#[test]
+fn retired_primary_can_rejoin_without_replacing_the_meta_socket() {
+    let mut eth = Peer::new();
+    let mut wlan = Peer::new();
+    let mut socket = eth.connect();
+    let remote = (IpAddr::V4(address(B)), 80);
+    for (peer, id) in [(&mut wlan, 1), (&mut eth, 0)] {
+        if id == 0 {
+            let old = socket.transport_id(0).unwrap();
+            peer.stack.borrow_mut().abort(old).unwrap();
+            socket.service().unwrap();
+        }
+        socket
+            .join(peer.stack.clone(), remote, id, 7 + u32::from(id), id == 1)
+            .unwrap();
+        let mut responder = MpJoinResponder::new(LOCAL, PEER, 17 + u32::from(id), 2, id == 1);
+        let synack = responder.accept_syn(&peer.last(&[]).unwrap()).unwrap();
+        peer.reply(true, Some(synack), &[]);
+        responder.accept_ack(&peer.last(&[]).unwrap()).unwrap();
+        peer.reply(false, None, &[]);
+        socket.service().unwrap();
+    }
+    assert_eq!(socket.active(), Some(0));
+    assert_eq!(socket.send(b"back"), Ok(4));
+    eth.last(b"back").unwrap();
+}
+
+#[test]
+fn primary_reset_reinjects_and_releases_both_dead_transports() {
+    let mut eth = Peer::new();
+    let mut wlan = Peer::new();
+    let mut socket = eth.connect();
+    let remote = (IpAddr::V4(address(B)), 80);
+    socket.join(wlan.stack.clone(), remote, 1, 7, true).unwrap();
+    let mut responder = MpJoinResponder::new(LOCAL, PEER, 17, 2, true);
+    let synack = responder.accept_syn(&wlan.last(&[]).unwrap()).unwrap();
+    wlan.reply(true, Some(synack), &[]);
+    responder.accept_ack(&wlan.last(&[]).unwrap()).unwrap();
+    wlan.reply(false, None, &[]);
+    socket.service().unwrap();
+    assert_eq!(socket.send(b"once"), Ok(4));
+    let mapping = eth.last(b"once");
+    let primary = socket.transport_id(0).unwrap();
+    eth.stack.borrow_mut().abort(primary).unwrap();
+    socket.service().unwrap();
+    assert_eq!(socket.transport_id(0), None);
+    assert_eq!(socket.subflows().len(), 1);
+    assert_eq!(socket.active(), Some(1));
+    assert_eq!(wlan.last(b"once"), mapping);
+    let backup = socket.transport_id(1).unwrap();
+    wlan.stack.borrow_mut().abort(backup).unwrap();
+    assert_eq!(socket.service(), Err(raven_abi::errno::Errno::ECONNRESET));
+    assert!(socket.subflows().is_empty());
+    assert!(socket.readiness().error && socket.readiness().hup);
+    assert!(!socket.readiness().writable);
+    assert_eq!(
+        socket.recv(&mut [0; 8]),
+        Err(raven_abi::errno::Errno::ECONNRESET)
+    );
+    socket.close().unwrap();
+}
+
+#[test]
+fn join_ack_loss_retries_then_releases_the_alternate_for_rejoin() {
+    let mut eth = Peer::new();
+    let mut wlan = Peer::new();
+    let mut socket = eth.connect();
+    let remote = (IpAddr::V4(address(B)), 80);
+    socket.join(wlan.stack.clone(), remote, 1, 7, true).unwrap();
+    let mut responder = MpJoinResponder::new(LOCAL, PEER, 17, 2, true);
+    let synack = responder.accept_syn(&wlan.last(&[]).unwrap()).unwrap();
+    wlan.reply(true, Some(synack), &[]);
+    let third = wlan.last(&[]).unwrap();
+    let before = wlan.link.trace().entries().len();
+    for now in [1000, 3000, 7000, 15000, 31000] {
+        wlan.stack
+            .borrow_mut()
+            .poll(raven_tcpip::Instant::from_millis(now));
+        socket.service().unwrap();
+        if now == 1000 {
+            assert_eq!(wlan.link.trace().entries().len(), before + 1);
+            assert_eq!(wlan.last(&[]), Some(third.clone()));
+        }
+    }
+    assert_eq!(socket.subflows().len(), 1);
+    assert_eq!(socket.transport_id(1), None);
+    socket.join(wlan.stack.clone(), remote, 1, 8, true).unwrap();
+    assert_eq!(socket.send(b"primary"), Ok(7));
+}
+
+#[test]
+fn data_fin_retries_until_data_ack() {
+    let mut eth = Peer::new();
+    let mut socket = eth.connect();
+    socket.shutdown_write().unwrap();
+    let first = eth.last(&[]).unwrap();
+    let before = eth.link.trace().entries().len();
+    eth.stack
+        .borrow_mut()
+        .poll(raven_tcpip::Instant::from_millis(1000));
+    socket.service().unwrap();
+    assert_eq!(eth.link.trace().entries().len(), before + 1);
+    assert_eq!(eth.last(&[]), Some(first));
+    eth.reply(
+        false,
+        Some(MptcpOption::Dss(DataSequenceSignal {
+            mapping: None,
+            data_ack: Some(initial_data_seq(LOCAL).wrapping_add(2)),
+            ack_64: true,
+            data_fin: false,
+        })),
+        &[],
+    );
+    socket.service().unwrap();
+    let after = eth.link.trace().entries().len();
+    eth.stack
+        .borrow_mut()
+        .poll(raven_tcpip::Instant::from_millis(4000));
+    socket.service().unwrap();
+    assert_eq!(eth.link.trace().entries().len(), after);
+}
+
+#[test]
+fn negotiated_join_reinjects_and_reorders_on_two_stacks() {
+    let mut eth = Peer::new();
+    let mut wlan = Peer::new();
+    let mut socket = eth.connect();
+    let first = socket.subflows()[0].subflow_id;
+    socket
+        .join(
+            wlan.stack.clone(),
+            (IpAddr::V4(address(B)), 80),
+            1,
+            0x11223344,
+            true,
+        )
+        .unwrap();
+    let mut remote = MpJoinResponder::new(LOCAL, PEER, 0x55667788, 2, true);
+    let synack = remote.accept_syn(&wlan.last(&[]).unwrap()).unwrap();
+    wlan.reply(true, Some(synack), &[]);
+    remote.accept_ack(&wlan.last(&[]).unwrap()).unwrap();
+    assert_eq!(socket.subflows().len(), 1);
+    wlan.reply(false, None, &[]);
+    socket.service().unwrap();
+    assert_eq!(socket.subflows().len(), 2);
+    assert_eq!(socket.send(b"abc"), Ok(3));
+    let sent = eth.last(b"abc").unwrap();
+    socket.set_path_available(first, false).unwrap();
+    socket.service().unwrap();
+    assert_eq!(wlan.last(b"abc"), Some(sent.clone()));
+    assert!(
+        matches!(sent,MptcpOption::Dss(DataSequenceSignal{mapping:Some(Mapping{data_seq,subflow_seq:1,data_len:3,..}),..}) if data_seq==initial_data_seq(LOCAL).wrapping_add(1))
+    );
+    wlan.reply(false, Some(dss(3, 3, 3)), b"def");
+    let mut bytes = [0; 6];
+    assert_eq!(
+        socket.recv(&mut bytes),
+        Err(raven_abi::errno::Errno::EAGAIN)
+    );
+    socket.set_path_available(first, true).unwrap();
+    eth.reply(false, Some(dss(0, 3, 3)), b"abc");
+    assert_eq!(socket.recv(&mut bytes), Ok(6));
+    assert_eq!(&bytes, b"abcdef");
+    assert!(
+        socket
+            .subflows()
+            .iter()
+            .all(|flow| flow.bytes_in_flight == 0)
+    );
+    assert!(
+        matches!(eth.last(&[]),Some(MptcpOption::Dss(DataSequenceSignal{data_ack:Some(ack),..})) if ack==initial_data_seq(PEER).wrapping_add(7))
+    );
+}
+
+#[test]
+fn split_mapping_accepts_repeated_or_omitted_dss_and_checks_the_whole_payload() {
+    for checksum in [false, true] {
+        let mut peer = Peer::new();
+        let mut socket = peer.negotiate(checksum);
+        let mut option = dss(0, 9, 0);
+        if checksum && let MptcpOption::Dss(signal) = &mut option {
+            let m = signal.mapping.as_mut().unwrap();
+            m.checksum = Some(raven_mptcp::dss::checksum(m.data_seq, 1, 9, b"abcdefghi"));
+        }
+        let mut buf = [0; 9];
+        peer.reply(false, Some(option.clone()), b"abc");
+        peer.reply(false, Some(option), b"def");
+        assert_eq!(socket.recv(&mut buf), Err(raven_abi::errno::Errno::EAGAIN));
+        if checksum {
+            peer.reply(false, None, b"bad");
+            assert_eq!(socket.recv(&mut buf), Err(raven_abi::errno::Errno::EAGAIN));
+            peer.seq -= 3;
+        }
+        peer.reply(false, None, b"ghi");
+        assert_eq!(socket.recv(&mut buf), Ok(9));
+        assert_eq!(&buf, b"abcdefghi");
+    }
+}
+
+#[test]
+fn negotiated_half_close_sends_a_dss_fin_and_keeps_reading() {
+    let mut eth = Peer::new();
+    let mut socket = eth.connect();
+    socket.shutdown_write().unwrap();
+    assert!(
+        matches!(eth.last(&[]),Some(MptcpOption::Dss(DataSequenceSignal{data_fin:true,mapping:Some(Mapping{subflow_seq:0,data_len:1,data_seq,..}),..})) if data_seq==initial_data_seq(LOCAL).wrapping_add(1))
+    );
+    eth.reply(false, Some(dss(0, 3, 1)), b"abc");
+    let mut buf = [0; 3];
+    assert_eq!(socket.recv(&mut buf), Ok(3));
+    assert_eq!(&buf, b"abc");
+}
+
+#[test]
+fn ordinary_synack_falls_back_without_sending_dss() {
+    let mut peer = Peer::new();
+    let mut socket =
+        MptcpSocket::connect(peer.stack.clone(), (IpAddr::V4(address(B)), 80), LOCAL).unwrap();
+    assert!(matches!(
+        peer.last(&[]),
+        Some(MptcpOption::MpCapable { .. })
+    ));
+    peer.reply(true, None, &[]);
+    socket.service().unwrap();
+    assert!(socket.is_fallback() && socket.subflows().is_empty());
+    assert_eq!(socket.send(b"plain"), Ok(5));
+    assert_eq!(peer.last(b"plain"), None);
+}
+
+#[test]
+fn plain_response_to_join_never_creates_a_second_plain_stream() {
+    let mut eth = Peer::new();
+    let mut wlan = Peer::new();
+    let mut socket = eth.connect();
+    socket
+        .join(wlan.stack.clone(), (IpAddr::V4(address(B)), 80), 1, 7, true)
+        .unwrap();
+    wlan.last(&[]).unwrap();
+    wlan.reply(true, None, &[]);
+    socket.service().unwrap();
+    assert_eq!(socket.subflows().len(), 1);
+    assert_eq!(socket.send(b"still up"), Ok(8));
+    assert!(eth.last(b"still up").is_some());
+}

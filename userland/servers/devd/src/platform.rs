@@ -170,6 +170,38 @@ impl core::fmt::Display for PlatformError {
     }
 }
 
+/// Restricted resources for one trusted platform worker. No DMA, disk
+/// registers, PL011 or generic radio driver is part of this grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RadioWorker {
+    /// Platform worker mode, selected by devd.
+    pub mode: &'static str,
+    /// One platform-owned page.
+    pub base: u64,
+    /// Request the SDIO source of the already claimed MMC interrupt.
+    pub mmc_irq: bool,
+}
+
+/// Only used for a live firmware tree, after all required drivers started.
+pub fn radio_workers(
+    opt_in: bool,
+    wiring: (bool, bool),
+    shared_disk: bool,
+) -> [Option<RadioWorker>; 2] {
+    [
+        (opt_in && wiring.0 && shared_disk).then_some(RadioWorker {
+            mode: "sdio-probe",
+            base: 0xfe30_0000,
+            mmc_irq: true,
+        }),
+        (opt_in && wiring.1).then_some(RadioWorker {
+            mode: "aux-probe",
+            base: 0xfe21_5000,
+            mmc_irq: false,
+        }),
+    ]
+}
+
 /// Only onboard SDIO and the AUX mini-UART are optional. Never classify
 /// EMMC2 or the PL011 console as optional based on a driver name.
 pub fn optional_radio(device: &DeviceSpec) -> bool {

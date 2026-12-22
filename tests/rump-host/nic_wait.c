@@ -23,6 +23,7 @@ static struct ifnet interface;
 struct ifnet *rump_host_ifnet = &interface;
 static unsigned waits, signals, fired;
 static bool signal_failed;
+static unsigned link_wakes;
 static long tx_handle = -1;
 static long next_handle = 16;
 static uint64_t now;
@@ -192,6 +193,7 @@ static void copper_carrier(void)
 		assert(sample_index == 2 && status.previous == samples[0]);
 		assert(status.current == samples[1]);
 		assert(!!(mii->mii_media_status & IFM_ACTIVE) == !!samples[1]);
+		assert(rump_genet_speed_valid(mii) == !!samples[1]);
 	}
 	samples[0] = samples[1] = up;
 	int regs[] = {MII_BMSR, MII_BMCR, BRGPHY_MII_AUXSTS, MII_100T2SR};
@@ -209,6 +211,19 @@ static void copper_carrier(void)
 	brgphy_copper_status(&phy);
 	assert(!fail_count && status.failures == 2);
 	assert(!(mii->mii_media_status & IFM_ACTIVE));
+	assert(!rump_genet_speed_valid(mii));
+	for (int reg = 0; reg < 2; reg++) {
+		failed_reg = reg ? MII_BMCR : BRGPHY_MII_AUXSTS;
+		fail_count = 2;
+		sample_index = 0;
+		brgphy_copper_status(&phy);
+		assert(!rump_genet_speed_valid(mii));
+	}
+	mii->mii_media_status = IFM_AVALID | IFM_ACTIVE;
+	mii->mii_media_active = IFM_ETHER | IFM_NONE;
+	assert(!rump_genet_speed_valid(mii));
+	mii->mii_media_active = IFM_ETHER | IFM_10_T;
+	assert(rump_genet_speed_valid(mii));
 	memset(mii, 0, sizeof(*mii));
 }
 
@@ -308,6 +323,8 @@ long raven_syscall2(long nr, long arg, long value)
 		return 0;
 	}
 	assert(nr == RAVEN_SYSCALL_EVENT_SIGNAL && arg != tx_handle);
+	if (arg == link_event)
+		return ++link_wakes == 1 ? -EINTR : 0;
 	if (!signal_failed) {
 		signal_failed = true;
 		return -EINTR;
@@ -383,9 +400,23 @@ long raven_syscall6(long nr, long a, long b, long c, long d, long e, long f)
 		/* Discard a malformed descriptor and report new TX space. */
 		tx->addr++;
 		return 0;
-	default:
+	case 8:
 		assert(waits == 9 && d == 250000000 && signals == 2);
 		assert(ring.tx_bad == 1 && ring.tx_cons == 1);
+		interface.if_link_state = LINK_STATE_DOWN;
+		return 0;
+	case 9:
+		assert(link_wakes == 1 && d == 1000000);
+		return 0;
+	case 10:
+		assert(link_wakes == 2 && d == 250000000);
+		return 0;
+	case 11:
+		assert(link_wakes == 2 && d == 250000000);
+		interface.if_link_state = LINK_STATE_UP;
+		return 0;
+	default:
+		assert(link_wakes == 3 && signals == 2 && d == 250000000);
 		return -EIO;
 	}
 	memcpy((void *)b, &cookie, sizeof(cookie));
@@ -399,7 +430,7 @@ int main(void)
 	copper_carrier();
 	mdio_delay_preserves_earliest_callout();
 	assert(rump_nic_serve(NULL, 4, sizeof(dma), 6, false) == EIO);
-	assert(waits == 9 && ticks == 1 && sleeps == 2);
+	assert(waits == 13 && ticks == 1 && sleeps == 2);
 	assert(rump_host_callout_wait_ns(1000000000) == 998800000);
 	now += 998800;
 	rump_host_callout_run();

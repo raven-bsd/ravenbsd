@@ -21,7 +21,11 @@ regex = '^\d+\.\d+ +pi4-radio +simulated shared IRQ disk survived WLAN exit$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +simulated H4 reset patch LE scan passed$'
 [[expect]]
+regex = '^\d+\.\d+ +pi4-radio +simulated Classic HID approval reconnect and release passed$'
+[[expect]]
 regex = '^\d+\.\d+ +pi4-radio +simulated SDIO CIS CMD52 CMD53 passed$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +simulated BCDC controls EAPOL and reconnect passed$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +eth0 10\.0\.2\.15 wlan0 10\.0\.3\.15$'
 [[expect]]

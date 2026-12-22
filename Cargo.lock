@@ -923,6 +923,7 @@ dependencies = [
  "raven-proto-net",
  "raven-rt",
  "raven-scheme",
+ "raven-tcpip-sim",
  "virtio-net",
 ]
 
@@ -2283,6 +2284,7 @@ dependencies = [
  "raven-module",
  "raven-pager",
  "raven-pci",
+ "raven-pi4",
  "raven-proto-fs",
  "raven-proto-linux",
  "raven-rmm",
@@ -3138,6 +3140,7 @@ name = "raven-pi4"
 version = "0.1.0"
 dependencies = [
  "raven-fdt-lite",
+ "raven-usb-hid",
  "sha2 0.10.9",
 ]
 
@@ -3242,6 +3245,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-driver",
+ "raven-pi4",
  "raven-plat",
  "raven-proto-fs",
  "raven-rt",

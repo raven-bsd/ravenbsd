@@ -7,6 +7,15 @@ use super::*;
 
 #[test]
 fn board_paths_parse() {
+    assert_eq!(
+        parse_resource("radio/aux"),
+        Ok(Resource::RadioClock { sdio: false })
+    );
+    assert_eq!(
+        parse_resource("radio/sdio"),
+        Ok(Resource::RadioClock { sdio: true })
+    );
+    assert_eq!(parse_resource("radio/reset"), Err(Errno::ENOENT));
     assert_eq!(parse_resource(""), Ok(Resource::Model));
     assert_eq!(parse_resource("/model"), Ok(Resource::Model));
     assert_eq!(parse_resource("revision"), Ok(Resource::Revision));

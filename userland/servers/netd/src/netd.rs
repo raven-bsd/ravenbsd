@@ -11,6 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::filter::{FilterDevice, FilterLog, FilterPolicy, new_log};
+use crate::multipath::{Physical, Session};
 use crate::network::StaticConfig;
 use raven_abi::errno::Errno;
 use raven_netcore::{
@@ -187,8 +188,6 @@ trait SocketCore {
         payload: &[u8],
     ) -> Result<(), Errno>;
     fn icmp_recv(&mut self, s: SocketId, buf: &mut [u8]) -> Result<usize, Errno>;
-    fn poll(&mut self, now_ms: i64) -> Vec<Event>;
-    fn next_poll_delay_ms(&mut self, now_ms: i64) -> Option<u64>;
     fn tcp_listen_reuse(
         &mut self,
         port: u16,
@@ -207,7 +206,6 @@ trait SocketCore {
     fn shutdown_write(&mut self, s: SocketId) -> Result<(), Errno>;
     fn close(&mut self, s: SocketId) -> Result<(), Errno>;
     fn abort(&mut self, s: SocketId) -> Result<(), Errno>;
-    fn tx_idle(&mut self) -> bool;
     fn udp_bind(&mut self, port: u16) -> Result<SocketId, Errno>;
     fn udp_send_to(
         &mut self,
@@ -279,14 +277,6 @@ impl<D: Device> SocketCore for NetCore<D> {
         NetCore::icmp_recv(self, s, buf)
     }
 
-    fn poll(&mut self, now_ms: i64) -> Vec<Event> {
-        NetCore::poll(self, now_ms)
-    }
-
-    fn next_poll_delay_ms(&mut self, now_ms: i64) -> Option<u64> {
-        NetCore::next_poll_delay_ms(self, now_ms)
-    }
-
     fn tcp_listen_reuse(
         &mut self,
         port: u16,
@@ -327,10 +317,6 @@ impl<D: Device> SocketCore for NetCore<D> {
 
     fn abort(&mut self, s: SocketId) -> Result<(), Errno> {
         NetCore::abort(self, s)
-    }
-
-    fn tx_idle(&mut self) -> bool {
-        NetCore::tx_idle(self)
     }
 
     fn udp_bind(&mut self, port: u16) -> Result<SocketId, Errno> {
@@ -406,6 +392,7 @@ struct IcmpState {
 }
 
 struct SocketFile {
+    session: Option<Box<Session>>,
     paths: Option<raven_mptcp::PathManager>,
     transport: Transport,
     interface: Interface,
@@ -437,6 +424,7 @@ impl SocketFile {
         let icmp = transport == Transport::Icmp;
         Self {
             paths: None,
+            session: None,
             transport,
             interface,
             socket: None,
@@ -470,6 +458,7 @@ impl SocketFile {
     fn accepted(accepted: Accepted) -> Self {
         Self {
             paths: accepted.multipath.then(raven_mptcp::PathManager::new),
+            session: None,
             transport: accepted.transport,
             interface: accepted.interface,
             socket: Some(accepted.socket),
@@ -530,7 +519,7 @@ struct NicControl {
 }
 
 struct Wlan {
-    core: Box<dyn SocketCore>,
+    core: Box<Physical>,
     config: NicConfig,
     control: Option<NicControl>,
     notifications: bool,
@@ -541,7 +530,7 @@ struct Wlan {
 pub struct Netd<D: Device> {
     core: NetCore<FilterDevice<D>>,
     filter_log: FilterLog,
-    nic: Option<Box<dyn SocketCore>>,
+    nic: Option<Box<Physical>>,
     wired_carrier: bool,
     wlan: Option<Wlan>,
     nic_notifications: bool,
@@ -613,7 +602,7 @@ impl<D: Device> Netd<D> {
     /// error channel; the same port and `SO_REUSEADDR` flag make the NIC registration identical
     /// to the one `listen` would have made had the core been present.
     fn register_late_wildcard_listeners(&mut self, target: Interface) {
-        let pending: Vec<(u64, u16, u16, bool)> = self
+        let pending: Vec<(u64, u16, u16, bool, bool)> = self
             .files
             .iter()
             .filter_map(|(file, state)| match state {
@@ -630,18 +619,17 @@ impl<D: Device> Netd<D> {
                         socket.local.port,
                         socket.listen_backlog,
                         socket.reuse_addr,
+                        socket.paths.is_some(),
                     ))
                 }
                 _ => None,
             })
             .collect();
-        for (file, port, backlog, reuse_addr) in pending {
+        for (file, port, backlog, reuse_addr, multipath) in pending {
             if port == 0 {
                 continue;
             }
-            let created =
-                self.core_mut(target)
-                    .tcp_listen_reuse(port, usize::from(backlog), reuse_addr);
+            let created = self.listen_on(target, port, backlog, reuse_addr, multipath);
             if let Ok(id) = created
                 && let Some(File::Socket(socket)) = self.files.get_mut(&file)
             {
@@ -687,8 +675,12 @@ impl<D: Device> Netd<D> {
         now_ms: i64,
         policy: Option<FilterPolicy>,
         name: &'static str,
-    ) -> Box<dyn SocketCore> {
-        let mut core = NetCore::new(FilterDevice::new(device, policy, name), config.mac, now_ms);
+    ) -> Box<Physical> {
+        let mut core = Physical::new(
+            Box::new(FilterDevice::new(device, policy, name)),
+            config.mac,
+            now_ms,
+        );
         if config.is_configured() {
             core.set_ipv4(
                 Ipv4Addr::from_octets(config.addr),
@@ -1020,6 +1012,53 @@ impl<D: Device> Netd<D> {
                 wlan.control = control;
             }
         }
+        let wired = self
+            .nic
+            .as_deref()
+            .zip(self.nic_control.as_ref())
+            .filter(|(_, ctrl)| ctrl.up && self.wired_carrier)
+            .map(|(core, c)| (core, c.addr));
+        let wireless = self.wlan.as_ref().filter(|w| w.carrier).and_then(|w| {
+            w.control
+                .as_ref()
+                .filter(|ctrl| ctrl.up)
+                .map(|c| (w.core.as_ref(), c.addr))
+        });
+        for file in self.files.values_mut() {
+            let File::Socket(socket) = file else { continue };
+            let (Some(session), Some(paths), Some(peer)) =
+                (&mut socket.session, &socket.paths, socket.remote)
+            else {
+                continue;
+            };
+            let (primary, other) = if socket.interface == Interface::Nic {
+                (wired, wireless)
+            } else {
+                (wireless, wired)
+            };
+            let before = session.stream.readiness();
+            session.service(now_ms, primary, other, (peer.ip, peer.port), paths);
+            let after = session.stream.readiness();
+            if before != after
+                && let Some(id) = socket.socket
+            {
+                let event = if after.hup {
+                    Event::Closed(id)
+                } else if after.readable {
+                    Event::Readable(id)
+                } else {
+                    Event::Writable(id)
+                };
+                events.push(NetEvent {
+                    interface: socket.interface,
+                    event,
+                });
+            }
+            if session.stream.is_fallback() {
+                // The original core owns this ordinary socket for its lifetime.
+                socket.session = None;
+            }
+        }
         events
     }
 
@@ -1124,6 +1163,13 @@ impl<D: Device> Netd<D> {
             .filter_map(|(file, state)| match state {
                 File::Socket(state)
                     if (state.socket == Some(socket) && state.interface == interface)
+                        || (interface != Interface::Loopback
+                            && interface != state.interface
+                            && state.session.as_ref().is_some_and(|s| {
+                                s.stream
+                                    .transport_id(u32::from(s.alternate))
+                                    .is_some_and(|id| id.0 == socket.0)
+                            }))
                         || state.listeners.iter().any(|(core_interface, id)| {
                             *core_interface == interface && *id == socket
                         }) =>
@@ -1149,7 +1195,30 @@ impl<D: Device> Netd<D> {
             File::Socket(socket)
         } else if let Some(id) = path::parse_accepted(path) {
             let accepted = self.accepted.remove(&id).ok_or(Errno::ENOENT)?;
-            File::Socket(SocketFile::accepted(accepted))
+            let mut socket = SocketFile::accepted(accepted);
+            if accepted.multipath && accepted.interface != Interface::Loopback {
+                let result = self
+                    .physical(accepted.interface)?
+                    .backend()
+                    .accepted_multipath(accepted.socket);
+                match result {
+                    Ok(Some(stream)) => {
+                        socket.session = Some(Box::new(Session {
+                            stream,
+                            alternate: 1,
+                            retry_ms: 0,
+                            disabled: true,
+                            passive: true,
+                        }))
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let _ = self.core_mut(accepted.interface).close(accepted.socket);
+                        return Err(error);
+                    }
+                }
+            }
+            File::Socket(socket)
         } else if path.starts_with(path::ACCEPT_PREFIX) {
             return Err(Errno::EINVAL);
         } else {
@@ -1180,6 +1249,11 @@ impl<D: Device> Netd<D> {
         if read_shutdown {
             return Ok(0);
         }
+        if let Some(File::Socket(socket)) = self.files.get_mut(&file)
+            && let Some(session) = &mut socket.session
+        {
+            return session.stream.recv(buffer);
+        }
         let id = id.ok_or(Errno::ENOTCONN)?;
         match transport {
             Transport::Tcp => self.core_mut(interface).recv(id, buffer),
@@ -1206,6 +1280,11 @@ impl<D: Device> Netd<D> {
         };
         if write_shutdown {
             return Err(Errno::EPIPE);
+        }
+        if let Some(File::Socket(socket)) = self.files.get_mut(&file)
+            && let Some(session) = &mut socket.session
+        {
+            return session.stream.send(buffer);
         }
         let id = id.ok_or(Errno::ENOTCONN)?;
         match transport {
@@ -1244,7 +1323,13 @@ impl<D: Device> Netd<D> {
             let Some(File::Socket(socket)) = self.files.get_mut(&file) else {
                 return Err(Errno::EBADF);
             };
-            return crate::multipath::control(socket.paths.as_mut(), *op, payload, response);
+            return crate::multipath::control(
+                socket.paths.as_mut(),
+                socket.session.as_deref_mut(),
+                *op,
+                payload,
+                response,
+            );
         }
         let request = SocketRequest::decode(request).map_err(|_| Errno::EINVAL)?;
         match request {
@@ -1276,6 +1361,15 @@ impl<D: Device> Netd<D> {
         self.file_refs.remove(&file);
         let file = self.files.remove(&file).ok_or(Errno::EBADF)?;
         if let File::Socket(socket) = file {
+            if let Some(mut session) = socket.session {
+                let _ = session.stream.close();
+                if let Some(id) = socket.socket {
+                    self.physical(socket.interface)?
+                        .backend_mut()
+                        .forget_socket(id);
+                }
+                return Ok(true);
+            }
             if socket.listeners.is_empty() {
                 if let Some(id) = socket.socket {
                     let _ = self.core_mut(socket.interface).close(id);
@@ -1503,11 +1597,10 @@ impl<D: Device> Netd<D> {
         }
         let id = socket.ok_or(Errno::ENOTCONN)?;
         let payload = &mut response[header_len..payload_end];
-        let core = self.core_mut(interface);
         let (read, from) = match transport {
-            Transport::Tcp => (core.recv(id, payload), None),
+            Transport::Tcp => (self.read(file, 0, payload), None),
             Transport::Udp => {
-                let result = core.udp_recv_from(id, payload);
+                let result = self.core_mut(interface).udp_recv_from(id, payload);
                 match result {
                     Ok((read, (ip, port))) => (
                         Ok(read),
@@ -1558,12 +1651,11 @@ impl<D: Device> Netd<D> {
             return self.write_socket_error(response, Errno::EPIPE);
         }
         let id = socket.ok_or(Errno::ENOTCONN)?;
-        let core = self.core_mut(interface);
         let result = match transport {
-            Transport::Tcp => core.send(id, data),
+            Transport::Tcp => self.write(file, 0, data),
             Transport::Udp => {
                 let endpoint = to.or(peer).ok_or(Errno::EADDRNOTAVAIL)?;
-                core.udp_send_to(
+                self.core_mut(interface).udp_send_to(
                     id,
                     data,
                     (Ipv4Addr::from_octets(endpoint.ip), endpoint.port),
@@ -1652,8 +1744,32 @@ impl<D: Device> Netd<D> {
         }
     }
 
+    fn listen_on(
+        &mut self,
+        interface: Interface,
+        port: u16,
+        backlog: u16,
+        reuse_addr: bool,
+        multipath: bool,
+    ) -> Result<SocketId, Errno> {
+        let id =
+            self.core_mut(interface)
+                .tcp_listen_reuse(port, usize::from(backlog), reuse_addr)?;
+        if multipath
+            && interface != Interface::Loopback
+            && let Err(error) = self
+                .physical(interface)?
+                .backend()
+                .listen_multipath(id, || crate::multipath::random().map(u64::from_ne_bytes))
+        {
+            let _ = self.core_mut(interface).close(id);
+            return Err(error);
+        }
+        Ok(id)
+    }
+
     fn listen(&mut self, file: u64, backlog: u16) -> Result<Response, Errno> {
-        let (interface, transport, port, has_socket, wildcard, reuse_addr) =
+        let (interface, transport, port, has_socket, wildcard, reuse_addr, multipath) =
             match self.files.get(&file).ok_or(Errno::EBADF)? {
                 File::Control => return Err(Errno::EINVAL),
                 File::Socket(socket) => (
@@ -1663,6 +1779,7 @@ impl<D: Device> Netd<D> {
                     socket.socket.is_some(),
                     socket.local.ip == [0, 0, 0, 0],
                     socket.reuse_addr,
+                    socket.paths.is_some(),
                 ),
             };
         if has_socket {
@@ -1683,10 +1800,7 @@ impl<D: Device> Netd<D> {
         let port = self.listener_port(port)?;
         let mut created: Vec<(Interface, SocketId)> = Vec::with_capacity(interfaces.len());
         for core_interface in interfaces {
-            match self
-                .core_mut(core_interface)
-                .tcp_listen_reuse(port, backlog as usize, reuse_addr)
-            {
+            match self.listen_on(core_interface, port, backlog, reuse_addr, multipath) {
                 Ok(id) => created.push((core_interface, id)),
                 Err(error) => {
                     for (created_interface, id) in created {
@@ -1805,6 +1919,15 @@ impl<D: Device> Netd<D> {
         Ok(Response::Socket { id: accept_id })
     }
 
+    fn physical(&mut self, interface: Interface) -> Result<&mut Physical, Errno> {
+        match interface {
+            Interface::Nic => self.nic.as_deref_mut(),
+            Interface::Wlan => self.wlan.as_mut().map(|w| w.core.as_mut()),
+            Interface::Loopback => None,
+        }
+        .ok_or(Errno::ENETDOWN)
+    }
+
     fn connect(&mut self, file: u64, endpoint: Endpoint) -> Result<Response, Errno> {
         let (interface, transport, local, bound, has_socket, ip_tos) =
             match self.files.get(&file).ok_or(Errno::EBADF)? {
@@ -1845,11 +1968,36 @@ impl<D: Device> Netd<D> {
         match transport {
             Transport::Tcp => {
                 let local_port = bound.then_some(local.port);
-                let id = self.core_mut(interface).tcp_connect_with_tos(
-                    (Ipv4Addr::from_octets(endpoint.ip), endpoint.port),
-                    local_port,
-                    ip_tos,
-                )?;
+                let multipath = interface != Interface::Loopback
+                    && matches!(self.files.get(&file),Some(File::Socket(s)) if s.paths.is_some());
+                let (id, session) = if multipath {
+                    let key = u64::from_ne_bytes(crate::multipath::random()?);
+                    let (id, stream) = self.physical(interface)?.backend().connect_multipath(
+                        (endpoint.ip, endpoint.port),
+                        local_port,
+                        ip_tos,
+                        key,
+                    )?;
+                    (
+                        id,
+                        Some(Box::new(Session {
+                            stream,
+                            alternate: 1,
+                            retry_ms: 0,
+                            disabled: bound && local.ip != [0; 4],
+                            passive: false,
+                        })),
+                    )
+                } else {
+                    (
+                        self.core_mut(interface).tcp_connect_with_tos(
+                            (Ipv4Addr::from_octets(endpoint.ip), endpoint.port),
+                            local_port,
+                            ip_tos,
+                        )?,
+                        None,
+                    )
+                };
                 // A loopback destination is delivered inside the stack before the call returns
                 // (FreeBSD `if_loop`/`ip_input` run in the sender's context). A SYN to a port with
                 // no listener therefore completes as a refusal here, not on a later poll; report
@@ -1874,6 +2022,7 @@ impl<D: Device> Netd<D> {
                 socket.socket = Some(id);
                 socket.interface = interface;
                 socket.remote = Some(endpoint);
+                socket.session = session;
                 self.apply_options(file);
                 Ok(Response::Ok)
             }
@@ -1903,7 +2052,13 @@ impl<D: Device> Netd<D> {
             && let Some(id) = socket
             && transport == Transport::Tcp
         {
-            self.core_mut(interface).shutdown_write(id)?;
+            if let Some(File::Socket(socket)) = self.files.get_mut(&file)
+                && let Some(session) = &mut socket.session
+            {
+                session.stream.shutdown_write()?;
+            } else {
+                self.core_mut(interface).shutdown_write(id)?;
+            }
         }
         let socket = match self.files.get_mut(&file).ok_or(Errno::EBADF)? {
             File::Socket(socket) => socket,
@@ -1984,6 +2139,11 @@ impl<D: Device> Netd<D> {
     /// core predicate on its one interface and socket id. A control file and a file without a
     /// socket have a defined error instead of a made-up "ready" bit.
     pub fn socket_readiness(&self, file: u64) -> Result<Readiness, Errno> {
+        if let Some(File::Socket(socket)) = self.files.get(&file)
+            && let Some(session) = &socket.session
+        {
+            return Ok(session.stream.readiness());
+        }
         let (interface, socket, listeners) = match self.files.get(&file).ok_or(Errno::EBADF)? {
             File::Control => return Err(Errno::EINVAL),
             File::Socket(socket) => (socket.interface, socket.socket, socket.listeners.clone()),

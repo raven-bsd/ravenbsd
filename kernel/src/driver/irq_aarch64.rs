@@ -25,6 +25,10 @@ use crate::syscall::SyscallFrame;
 use crate::time;
 use crate::usercopy::copy_to_user;
 
+#[cfg(raven_pi4)]
+#[path = "irq_pi4_mmc.rs"]
+mod mmc;
+
 /// `IRQ_CREATE` kinds.
 pub const IRQ_LEGACY: u32 = 1;
 /// `IRQ_CREATE` kinds.
@@ -106,6 +110,8 @@ impl IrqInfo {
 /// The GIC handler reaches this through the registry's raw pointer; a waiter holds its own
 /// `Arc` so closing the last handle can still run [`Irq::drop`] and wake the waiter.
 struct SpiState {
+    #[cfg(raven_pi4)]
+    mmc: Option<raven_pi4::sdio::Controller>,
     spi: u32,
     level: bool,
     armed: AtomicBool,
@@ -116,6 +122,25 @@ struct SpiState {
 }
 
 impl SpiState {
+    fn new(spi: u32, level: bool) -> Self {
+        Self {
+            spi,
+            level,
+            #[cfg(raven_pi4)]
+            mmc: None,
+            armed: AtomicBool::new(false),
+            pending: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
+            waiters: WaitQueue::new(),
+        }
+    }
+
+    fn deliver(&self) {
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        let _ = self.waiters.wake_one(0, u64::from(self.spi));
+        event::notify_source(core::ptr::from_ref(self) as u64);
+    }
+
     fn take_pending(&self) -> Option<usize> {
         let count = self.pending.swap(0, Ordering::AcqRel);
         usize::try_from(count).ok().filter(|count| *count > 0)
@@ -166,6 +191,11 @@ impl Irq {
         self.state.closed.store(true, Ordering::Release);
         // A blocked waiter revalidates `closed` and its handle after the wake and returns EIO.
         let _ = self.state.waiters.wake_all();
+        #[cfg(raven_pi4)]
+        if let Some(source) = self.state.mmc {
+            mmc::remove(source, &self.state);
+            return;
+        }
         let _ = gic::disable(spi);
         let _ = gic::clear_pending(spi);
         let published = Arc::as_ptr(&self.state) as u64;
@@ -334,6 +364,10 @@ pub fn handle_spi(spi: u32) -> bool {
         return false;
     };
     let published = slot.load(Ordering::Acquire);
+    #[cfg(raven_pi4)]
+    if published == mmc::SHARED {
+        return mmc::handle();
+    }
     if published == 0 || published == CLAIMED {
         return false;
     }
@@ -344,9 +378,7 @@ pub fn handle_spi(spi: u32) -> bool {
         // Storm prevention: a level line is masked before EOI and stays masked until IRQ_ACK.
         let _ = gic::disable(spi);
     }
-    state.pending.fetch_add(1, Ordering::AcqRel);
-    let _ = state.waiters.wake_one(0, u64::from(spi));
-    event::notify_source(published);
+    state.deliver();
     true
 }
 
@@ -363,7 +395,11 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
     let kind = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
     let number = u32::try_from(frame.rdx).map_err(|_| Errno::EINVAL)?;
 
-    match kind {
+    let state = match kind {
+        #[cfg(raven_pi4)]
+        raven_abi::syscall::IRQ_PI4_EMMC2 | raven_abi::syscall::IRQ_PI4_SDIO => {
+            mmc::claim(kind, number, frame.r10)?
+        }
         IRQ_LEGACY => {
             // The ABI's fourth argument travels in r10; r8 and r9 are ignored.
             if frame.r10 != 0 {
@@ -395,22 +431,9 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
                 slot.store(0, Ordering::Release);
                 return Err(Errno::EINVAL);
             }
-            let state = Arc::new(SpiState {
-                spi: number,
-                level: route.level,
-                armed: AtomicBool::new(false),
-                pending: AtomicU64::new(0),
-                closed: AtomicBool::new(false),
-                waiters: WaitQueue::new(),
-            });
+            let state = Arc::new(SpiState::new(number, route.level));
             slot.store(Arc::as_ptr(&state) as u64, Ordering::Release);
-            let irq = Arc::new(Irq {
-                state,
-                retired: AtomicBool::new(false),
-            });
-            LIVE_IRQS.fetch_add(1, Ordering::AcqRel);
-            let rights = Rights::READ.union(Rights::DUP).union(Rights::TRANSFER);
-            Ok(caller.handles.lock().insert(Object::Irq(irq), rights)?.0 as usize)
+            state
         }
         IRQ_MSIX => {
             let v2m = v2m_frame().ok_or(Errno::EOPNOTSUPP)?;
@@ -444,30 +467,24 @@ pub fn create(frame: &SyscallFrame) -> Result<usize, Errno> {
                 let _ = gic::clear_pending(spi);
                 return Err(error);
             }
-            let state = Arc::new(SpiState {
-                spi,
-                level: false,
-                armed: AtomicBool::new(false),
-                pending: AtomicU64::new(0),
-                closed: AtomicBool::new(false),
-                waiters: WaitQueue::new(),
-            });
+            let state = Arc::new(SpiState::new(spi, false));
             if let Some(slot) = slot(spi) {
                 slot.store(Arc::as_ptr(&state) as u64, Ordering::Release);
             }
-            let irq = Arc::new(Irq {
-                state,
-                retired: AtomicBool::new(false),
-            });
-            LIVE_IRQS.fetch_add(1, Ordering::AcqRel);
-            let rights = Rights::READ.union(Rights::DUP).union(Rights::TRANSFER);
-            Ok(caller.handles.lock().insert(Object::Irq(irq), rights)?.0 as usize)
+            state
         }
         // GICv2m also carries plain MSI, but no Raven driver requests it and the s21d aarch64
         // fixture pins the existing `IRQ_MSI` negative contract; MSI-X is the device path.
-        IRQ_MSI => Err(Errno::EOPNOTSUPP),
-        _ => Err(Errno::EINVAL),
-    }
+        IRQ_MSI => return Err(Errno::EOPNOTSUPP),
+        _ => return Err(Errno::EINVAL),
+    };
+    let irq = Arc::new(Irq {
+        state,
+        retired: AtomicBool::new(false),
+    });
+    LIVE_IRQS.fetch_add(1, Ordering::AcqRel);
+    let rights = Rights::READ.union(Rights::DUP).union(Rights::TRANSFER);
+    Ok(caller.handles.lock().insert(Object::Irq(irq), rights)?.0 as usize)
 }
 
 /// `irq_wait(irq, timeout_ns) -> count`.
@@ -485,7 +502,7 @@ pub fn wait(frame: &SyscallFrame) -> Result<usize, Errno> {
     };
     // A line stays masked until its first wait (or ack), then each ack re-arms it.
     if !state.armed.swap(true, Ordering::AcqRel) {
-        gic::enable(state.spi).map_err(|_| Errno::EINVAL)?;
+        arm(&state, false)?;
     }
     let thread_id = sched::current_thread()
         .map(|thread| thread.id)
@@ -551,9 +568,18 @@ pub fn ack(frame: &SyscallFrame) -> Result<usize, Errno> {
         return Err(Errno::EIO);
     }
     state.armed.store(true, Ordering::Release);
-    // A level source may have set the GIC pending bit again while the line was masked; drop it
-    // before re-arming so the next wait starts from a clean edge/level.
-    let _ = gic::clear_pending(state.spi);
-    gic::enable(state.spi).map_err(|_| Errno::EINVAL)?;
+    arm(&state, true)?;
     Ok(0)
+}
+
+fn arm(state: &Arc<SpiState>, ack: bool) -> Result<(), Errno> {
+    #[cfg(raven_pi4)]
+    if let Some(source) = state.mmc {
+        return mmc::arm(source, state, ack);
+    }
+    if ack {
+        // Drop the stale pending bit from an exclusively masked level line.
+        let _ = gic::clear_pending(state.spi);
+    }
+    gic::enable(state.spi).map_err(|_| Errno::EINVAL)
 }

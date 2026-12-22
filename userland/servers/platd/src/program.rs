@@ -20,6 +20,15 @@ use crate::hardware::PiPlatform;
 entry!(main);
 
 fn main(args: raven_rt::Args) -> i32 {
+    if let Some(mode @ ("sdio-probe" | "aux-probe")) = args.get(1) {
+        return match crate::probe::run(mode == "sdio-probe") {
+            Ok(()) => 0,
+            Err(error) => {
+                console_println!("platd: {mode} deferred: {}", error.description());
+                1
+            }
+        };
+    }
     let fake = args
         .iter()
         .any(|argument| argument == "fake" || argument.starts_with("fake="));
@@ -86,7 +95,7 @@ fn page_len(length: usize) -> Result<usize, Errno> {
         .ok_or(Errno::EINVAL)
 }
 
-fn map_mmio(handle: u32, length: usize) -> Result<raven_driver::MmioRegion, Errno> {
+pub(super) fn map_mmio(handle: u32, length: usize) -> Result<raven_driver::MmioRegion, Errno> {
     let window = raven_rt::map_mmio_mut(Handle(handle), page_len(length)?)?;
     raven_driver::MmioRegion::with_offset(window, 0, length).map_err(|_| Errno::EINVAL)
 }

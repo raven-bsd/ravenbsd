@@ -113,6 +113,66 @@ fn new_netd_with_nic() -> Netd<Loopback> {
 }
 
 #[test]
+fn multipath_physical_connect_offers_capable_and_falls_back_on_the_bound_port() {
+    let (a, b) = raven_tcpip_sim::Link::new(Default::default(), 71);
+    let link = a.link();
+    let mut netd = new_netd();
+    let config = NicConfig {
+        dhcp: false,
+        ..NicConfig::qemu(NIC_MAC, 1500)
+    };
+    netd.attach_nic(a, config, 0);
+    let mut peer = NetCore::new(b, MAC, 0);
+    let remote = Endpoint {
+        ip: [10, 0, 2, 2],
+        port: 80,
+    };
+    peer.set_ipv4(Ipv4Addr::from_octets(remote.ip), 24, None);
+    let listener = peer.tcp_listen(80, 4).unwrap();
+    let fd = netd.open("net:mptcp").unwrap();
+    let local = Endpoint {
+        ip: config.addr,
+        port: 34567,
+    };
+    assert_eq!(call_socket(&mut netd, fd, Call::Bind(local)), Response::Ok);
+    assert_eq!(
+        call_socket(&mut netd, fd, Call::Connect(remote)),
+        Response::Ok
+    );
+    for now in 1..3000 {
+        netd.poll(now);
+        peer.poll(now);
+    }
+    let trace = link.trace();
+    let syn = trace
+        .entries()
+        .iter()
+        .map(|e| &e.bytes)
+        .find(|f| f.len() >= 54 && f[23] == 6 && f[47] & 0x12 == 2)
+        .unwrap_or_else(|| panic!("{}", link.trace_text()));
+    assert_eq!(&syn[34..36], &local.port.to_be_bytes());
+    let options = &syn[54..34 + usize::from(syn[46] >> 4) * 4];
+    assert!(matches!(
+        raven_mptcp::option::parse_options(options)
+            .unwrap()
+            .as_slice(),
+        [raven_mptcp::MptcpOption::MpCapable { .. }]
+    ));
+    assert_eq!(netd.write(fd, 0, b"hello"), Ok(5));
+    let accepted = peer.tcp_accept(listener).unwrap().unwrap();
+    for now in 3000..3050 {
+        netd.poll(now);
+        peer.poll(now);
+    }
+    let mut buf = [0; 16];
+    assert_eq!(peer.recv(accepted, &mut buf), Ok(5));
+    assert_eq!(&buf[..5], b"hello");
+    assert_eq!(netd.call(fd, &[1, 0, 4, 0, 15, 0], &mut buf), Ok(16));
+    assert_eq!(&buf[4..], &[0; 12]);
+    assert!(netd.close(fd).unwrap());
+}
+
+#[test]
 fn mptcp_bare_open_ephemeral_listener_and_plain_stream() {
     let mut netd = new_netd();
     let listener = netd.open("net:mptcp").unwrap();
@@ -235,6 +295,57 @@ fn same_subnet_bind_never_moves_to_the_other_source() {
         call_socket(&mut netd, bad, Call::Bind(remote)),
         Response::Err(Errno::EADDRNOTAVAIL)
     );
+}
+
+#[test]
+fn restarted_frame_service_keeps_stack_and_checks_identity() {
+    use crate::port::Port;
+    use raven_netcore::{Instant, TxError};
+    let mut netd = new_netd_with_nic();
+    let old = netd.open("net:tcp/10.0.2.2:22").unwrap();
+    let mut wlan = Port::new(Loopback::new(MAC));
+    let mut device = wlan.clone();
+    netd.attach_wlan(
+        device.clone(),
+        NicConfig::static_config(MAC, 1500, [192, 168, 4, 10], 24, Some([192, 168, 4, 1])),
+        0,
+        None,
+    );
+    let local = netd.open("net:tcp/192.168.4.20:22").unwrap();
+    wlan.disconnect();
+    netd.set_carrier(Interface::Wlan, false);
+    assert_eq!(
+        device.transmit(Instant::ZERO, 3, &mut |_| panic!()),
+        Err(TxError::Down)
+    );
+    assert!(!wlan.replace(Loopback::new(NIC_MAC)));
+    assert!(wlan.replace(Loopback::new(MAC)));
+    assert!(!wlan.replace(Loopback::new(MAC)));
+    netd.set_carrier(Interface::Wlan, true);
+    device
+        .transmit(Instant::ZERO, 3, &mut |buf| buf.copy_from_slice(b"abc"))
+        .unwrap();
+    assert!(device.receive(Instant::ZERO, &mut |buf| assert_eq!(buf, b"abc")));
+    assert_eq!(netd.socket_interface(old), Some(Interface::Nic));
+    assert_eq!(netd.socket_interface(local), Some(Interface::Wlan));
+}
+
+#[test]
+fn lost_tx_doorbell_retries_only_the_wake_then_returns_to_idle() {
+    let mut retry = crate::port::Doorbell::default();
+    assert_eq!(retry.delay(10), None);
+    retry.published(10, false);
+    assert_eq!(retry.delay(10), Some(1));
+    retry.published(11, false);
+    assert_eq!(retry.delay(11), Some(0));
+    retry.service(11, true, || false);
+    assert_eq!(retry.delay(11), Some(2));
+    retry.service(12, true, || panic!());
+    retry.service(13, true, || true);
+    assert_eq!(retry.delay(13), None);
+    retry.published(15, false);
+    retry.service(16, false, || panic!());
+    assert_eq!(retry.delay(16), None);
 }
 
 #[test]

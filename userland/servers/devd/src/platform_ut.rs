@@ -41,6 +41,25 @@ fn args(items: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn only_the_verified_platform_worker_gets_radio_resources() {
+    for (sdio, aux) in [(true, true), (false, true), (true, false), (false, false)] {
+        let plan = radio_workers(true, (sdio, aux), true);
+        assert_eq!(plan[0].is_some(), sdio);
+        assert_eq!(plan[1].is_some(), aux);
+        if let Some(w) = plan[0] {
+            assert_eq!(w.base, 0xfe300000);
+            assert!(w.mmc_irq);
+        }
+        if let Some(w) = plan[1] {
+            assert_eq!(w.base, 0xfe215000);
+            assert!(!w.mmc_irq);
+        }
+        assert_eq!(radio_workers(false, (sdio, aux), true), [None, None]);
+        assert!(radio_workers(true, (sdio, aux), false)[0].is_none());
+    }
+}
+
+#[test]
 fn optional_radio_failure_keeps_disk_and_genet_alive() {
     let mut device = device();
     for (base, optional) in [

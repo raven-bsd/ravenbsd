@@ -46,7 +46,6 @@ CONFIG_LINES = (
     b"kernel=kernel8.img",
     b"enable_uart=1",
     b"uart_2ndstage=1",
-    b"dtoverlay=disable-bt",
     b"init_uart_clock=48000000",
     b"core_freq=250",
 )
@@ -243,7 +242,27 @@ def load_boot_manifest(path: Path) -> list[BootEntry]:
     return entries
 
 
+def bluetooth_overlay(cmdline: bytes) -> str:
+    modes = [word for word in cmdline.split() if word.startswith(b"pi4-bt=")]
+    if modes == [b"pi4-bt=mini"]:
+        return "miniuart-bt"
+    if modes and modes != [b"pi4-bt=off"]:
+        raise VerifyError("invalid or duplicate pi4-bt mode")
+    return "disable-bt"
+
+
+def select_entries(entries: list[BootEntry], cmdline: bytes) -> list[BootEntry]:
+    name = bluetooth_overlay(cmdline)
+    return [
+        BootEntry(f"overlays/{name}.dtbo", entry.minimum, entry.check)
+        if entry.path == "overlays/disable-bt.dtbo" else entry
+        for entry in entries
+    ]
+
+
 def verify_boot_files(entries: list[BootEntry], files: dict[str, bytes]) -> list[dict]:
+    cmdline = files.get("cmdline.txt", b"")
+    entries = select_entries(entries, cmdline)
     rows = []
     for entry in entries:
         data = files.get(entry.path)
@@ -254,12 +273,15 @@ def verify_boot_files(entries: list[BootEntry], files: dict[str, bytes]) -> list
                 f"boot file {entry.path} is {len(data)} bytes, need >= {entry.minimum}"
             )
         if entry.check == "config":
-            lines = data.split(b"\n")
-            for required in CONFIG_LINES:
-                if required not in lines:
+            lines = [line.strip() for line in data.splitlines()]
+            overlay = b"dtoverlay=" + bluetooth_overlay(cmdline).encode()
+            for required in (*CONFIG_LINES, overlay):
+                key = required.split(b"=")[0]
+                found = [line for line in lines if line.partition(b"=")[0].strip() == key]
+                if found != [required]:
                     raise VerifyError(f"config.txt missing '{required.decode()}'")
         elif entry.check == "cmdline":
-            if CMDLINE_CONSOLE not in data:
+            if [word for word in data.split() if word.startswith(b"console=")] != [CMDLINE_CONSOLE]:
                 raise VerifyError("cmdline.txt lacks console=ttyAMA0")
         elif entry.check == "kernel":
             if data[:16] == b"\0" * 16:
@@ -426,6 +448,15 @@ def fat_read(image: Path, fat: Partition, path: str) -> bytes:
     return result.stdout
 
 
+def verify_fat(image: Path, fat: Partition, manifest: Path) -> list[dict]:
+    files = {"cmdline.txt": fat_read(image, fat, "cmdline.txt")}
+    entries = load_boot_manifest(manifest)
+    for entry in select_entries(entries, files["cmdline.txt"]):
+        if entry.path not in files:
+            files[entry.path] = fat_read(image, fat, entry.path)
+    return verify_boot_files(entries, files)
+
+
 def extract(image: Path, part: Partition, out: Path) -> None:
     with open(image, "rb") as source, open(out, "wb") as target:
         source.seek(part.offset)
@@ -538,12 +569,10 @@ def verify_image(image: Path, evidence_dir: Path) -> dict:
     try:
         parts = parse_gpt(source)
         check_ufs2_superblock(source.read(parts[1].offset + SBLOCK_PROBE, 8192))
-        entries = load_boot_manifest(BOOT_MANIFEST)
-        files = {entry.path: fat_read(image, parts[0], entry.path) for entry in entries}
+        boot_rows = verify_fat(image, parts[0], BOOT_MANIFEST)
     finally:
         source.close()
 
-    boot_rows = verify_boot_files(entries, files)
     fsck = ufs(["check"], image, parts[1])
     if fsck.returncode != 0:
         tail = fsck.stderr.decode("utf-8", "replace").strip().splitlines()

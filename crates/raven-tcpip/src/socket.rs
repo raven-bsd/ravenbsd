@@ -31,6 +31,8 @@ pub(crate) struct Datagram {
 #[allow(clippy::large_enum_variant)] // One connection record is intentionally inline for stable ids.
 pub(crate) enum Kind {
     Listener {
+        #[cfg(feature = "mptcp")]
+        mptcp_key: Option<fn() -> Result<u64, Errno>>,
         port: u16,
         _backlog: usize,
         pending: AcceptQueue,
@@ -344,6 +346,8 @@ impl<D: Device> Stack<D> {
             .min(ACCEPT_QUEUE_CEILING);
         self.sockets.alloc(
             Kind::Listener {
+                #[cfg(feature = "mptcp")]
+                mptcp_key: None,
                 port,
                 _backlog: backlog,
                 pending: AcceptQueue::new(completed_capacity),
@@ -418,14 +422,23 @@ impl<D: Device> Stack<D> {
         local_port: Option<u16>,
         ip_tos: u8,
     ) -> Result<SocketId, Errno> {
-        let remote = (remote.0.into(), remote.1);
+        self.connect_with_options((remote.0.into(), remote.1), local_port, ip_tos, |_| {})
+    }
+
+    pub(crate) fn connect_with_options(
+        &mut self,
+        remote: (IpAddr, u16),
+        local_port: Option<u16>,
+        ip_tos: u8,
+        configure: impl FnOnce(&mut crate::tcp_state::TcpConnection),
+    ) -> Result<SocketId, Errno> {
         match remote.0 {
             IpAddr::V4(address) if address.is_multicast() => return Err(Errno::EAFNOSUPPORT),
             IpAddr::V4(address) if address.is_broadcast() => return Err(Errno::EACCES),
             IpAddr::V6(address) if address.is_multicast() => return Err(Errno::EAFNOSUPPORT),
             _ => {}
         }
-        self.tcp_connect_internal(remote, local_port, ip_tos)
+        self.tcp_connect_internal(remote, local_port, ip_tos, configure)
     }
 
     /// Queue bytes on a TCP connection. Returns the accepted count, or `EAGAIN` when full.

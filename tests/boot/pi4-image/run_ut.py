@@ -157,6 +157,25 @@ class BootTests(unittest.TestCase):
         rows = self.run.verify_boot_files(self.entries, self.files())
         self.assertEqual(len(rows), len(self.entries))
 
+    def test_radio_overlay_matches_explicit_mode_and_preserves_console(self):
+        files = self.files()
+        mini = CONFIG.replace(b"disable-bt", b"miniuart-bt")
+        command = CMDLINE.strip() + b" pi4-bt=mini\n"
+        files["overlays/miniuart-bt.dtbo"] = files.pop("overlays/disable-bt.dtbo")
+        files["config.txt"], files["cmdline.txt"] = mini, command
+        rows = self.run.verify_boot_files(self.entries, files)
+        self.assertIn("overlays/miniuart-bt.dtbo", [row["path"] for row in rows])
+        for config, cmdline in [
+            (mini, CMDLINE), (CONFIG, command), (mini, command.strip() + b" pi4-bt=off"),
+            (mini + b"dtoverlay=disable-bt\n", command),
+            (mini + b"enable_uart=0\n", command),
+            (mini.replace(b"core_freq=250", b"core_freq=500"), command),
+            (mini, command.replace(b"ttyAMA0", b"ttyAMA01")),
+        ]:
+            files["config.txt"], files["cmdline.txt"] = config, cmdline
+            with self.assertRaises(self.run.VerifyError):
+                self.run.verify_boot_files(self.entries, files)
+
     def test_missing_boot_file_is_named(self):
         files = self.files()
         del files["start4.elf"]

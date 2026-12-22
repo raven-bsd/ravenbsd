@@ -27,7 +27,7 @@ mod program {
     use raven_proto_net::IfaceRequest;
     use raven_proto_net::socket::{Call, Response, SocketRequest};
     use raven_rt::entry;
-    use raven_rt::event::{EventQueue, EvqEvent, READABLE, event_create, event_signal};
+    use raven_rt::event::{EventQueue, EvqEvent, HUP, READABLE, event_create, event_signal};
     use raven_scheme::{
         CallReply, Client, Ctx, Handler, HandlerError, HandlerResult, Kernel, Opened, RtKernel,
         Server,
@@ -56,6 +56,8 @@ mod program {
         rearm: BTreeSet<u64>,
         nic_retry_ms: i64,
         nic_mode: NicMode,
+        wired: netd::nic::Link,
+        wireless: netd::nic::Link,
         printed_eth0: bool,
         release_dhcp: bool,
         release_ping: bool,
@@ -100,6 +102,8 @@ mod program {
             rearm: BTreeSet::new(),
             nic_retry_ms: now,
             nic_mode: NicMode::select(&args),
+            wired: Default::default(),
+            wireless: Default::default(),
             printed_eth0: false,
             release_dhcp: false,
             release_ping: false,
@@ -152,13 +156,25 @@ mod program {
         raven_rt::console_println!("netd: interface lo 127.0.0.1/8");
         raven_rt::console_println!("netd: ready");
         let mut events = [EvqEvent::default(); 4];
+        let mut carrier_changed = false;
         loop {
             let now = now_ms();
-            if (wlan || !handler.netd.has_nic()) && now >= handler.nic_retry_ms {
+            if carrier_changed
+                || ((wlan || !handler.wired.connected()) && now >= handler.nic_retry_ms)
+            {
                 let _ = handler.try_nic(now, queue);
+                if (wlan || carrier_changed) && handler.wired.connected() {
+                    handler
+                        .netd
+                        .set_carrier(netd::Interface::Nic, handler.wired.carrier("nic"));
+                }
                 if wlan
-                    && let Err(error) =
-                        netd::nic::refresh_links(&mut handler.netd, now, handler.pf.clone(), queue)
+                    && let Err(error) = handler.wireless.refresh_wlan(
+                        &mut handler.netd,
+                        now,
+                        handler.pf.clone(),
+                        queue,
+                    )
                     && !wlan_deferred
                 {
                     raven_rt::console_eprintln!("netd: WLAN deferred: {error}");
@@ -177,14 +193,37 @@ mod program {
             let timeout_ns = handler
                 .netd
                 .next_poll_delay_ms(now)
+                .into_iter()
+                .chain(handler.wired.retry(now))
+                .chain(handler.wireless.retry(now))
+                .min()
                 .map(|ms| ms.clamp(1, 1000).saturating_mul(1_000_000))
                 .unwrap_or(1_000_000_000);
             let count = queue.wait(&mut events, timeout_ns).unwrap_or(0);
+            carrier_changed = events[..count]
+                .iter()
+                .any(|e| e.cookie == netd::nic::CARRIER_EVENT);
+            for event in events[..count].iter().filter(|e| e.events & HUP != 0) {
+                let interface = match event.cookie {
+                    2 => {
+                        handler.wired.disconnect();
+                        netd::Interface::Nic
+                    }
+                    3 => {
+                        handler.wireless.disconnect();
+                        netd::Interface::Wlan
+                    }
+                    _ => continue,
+                };
+                handler.netd.set_carrier(interface, false);
+                handler.nic_retry_ms = 0;
+            }
             // A NIC-only wake needs a stack poll. RECV would block waiting
             // for a client that may itself be waiting on the arriving frame.
-            if !events[..count]
-                .iter()
-                .any(|event| event.cookie == 1 && event.events & READABLE != 0)
+            if carrier_changed
+                || !events[..count]
+                    .iter()
+                    .any(|event| event.cookie == 1 && event.events & READABLE != 0)
             {
                 continue;
             }
@@ -223,18 +262,17 @@ mod program {
 
     impl NetHandler {
         fn try_nic(&mut self, now: i64, queue: EventQueue) -> Result<(), String> {
-            if self.netd.has_nic() {
+            if self.wired.connected() {
                 return Ok(());
             }
             if !self.load_network(now) {
                 return Ok(());
             }
             let static_config = self.network.as_ref().and_then(NetworkConfig::static_config);
-            let _config = netd::nic::attach(
+            let _config = self.wired.attach(
                 &mut self.netd,
                 now,
-                self.nic_mode,
-                static_config,
+                (self.nic_mode, static_config),
                 self.pf.clone(),
                 self.tx_debug,
                 queue,

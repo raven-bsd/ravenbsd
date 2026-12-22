@@ -15,7 +15,8 @@ static bool started;
 static bool test_mode, quit;
 static int ring_fault;
 static int ring_handle;
-static long rx_event = -1, tx_event = -1;
+static long rx_event = -1, tx_event = -1, link_event = -1;
+static int reported_link;
 static bool notified_tx;
 static uint32_t reported_rx_prod, reported_tx_cons;
 static size_t window_len, ring_offset;
@@ -37,6 +38,9 @@ register_doorbells(long queue)
 {
 	rx_event = raven_syscall1(RAVEN_SYSCALL_EVENT_CREATE, 0);
 	tx_event = raven_syscall1(RAVEN_SYSCALL_EVENT_CREATE, 0);
+	/* Optional for compatibility with the polling client. */
+	link_event = raven_syscall1(RAVEN_SYSCALL_EVENT_CREATE, 0);
+	reported_link = rump_host_ifnet->if_link_state;
 	if (rx_event < 0 || tx_event < 0 ||
 	    raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, tx_event, 8, 3, 0) < 0)
 		return EIO;
@@ -46,6 +50,12 @@ register_doorbells(long queue)
 static void
 notify_client(void)
 {
+	/* Link changes can occur with both rings idle. Keep a separate event
+	 * so the client need not open :info on every packet completion. */
+	int link = rump_host_ifnet->if_link_state;
+	if (link_event >= 0 && reported_link != link &&
+	    raven_syscall2(RAVEN_SYSCALL_EVENT_SIGNAL, link_event, 1) >= 0)
+		reported_link = link;
 	/* One wake per batch, after both packet and completion publication. */
 	if (reported_rx_prod == ring.rx_prod && reported_tx_cons == ring.tx_cons)
 		return;
@@ -64,6 +74,7 @@ wait_ns(void)
 	/* A failed doorbell leaves the last published counters behind. Retry
 	 * that notification even when the TX ring has already drained. */
 	bool retry = started && (!notified_tx ||
+	    (link_event >= 0 && reported_link != rump_host_ifnet->if_link_state) ||
 	    reported_rx_prod != ring.rx_prod || reported_tx_cons != ring.tx_cons ||
 	    __atomic_load_n(&h->tx_prod, __ATOMIC_ACQUIRE) != ring.tx_cons);
 	return rump_host_callout_wait_ns(retry ? 1000000 : 250000000);
@@ -122,12 +133,13 @@ open_file(struct SchemePacket *request, struct SchemePacket *reply)
 		return EINVAL;
 	bool tx = strcmp(path, "tx-event") == 0;
 	bool rx = strcmp(path, "rx-event") == 0;
+	bool carrier = strcmp(path, "link-event") == 0;
 	bool writable = tx || strcmp(path, "start") == 0 ||
 	    strcmp(path, "stop") == 0 || strcmp(path, "quit") == 0;
 	if (!(request->flags & (writable ? 2 : 1)))
 		return EACCES;
-	if (tx || rx || strcmp(path, "ring") == 0) {
-		long source = tx ? tx_event : rx ? rx_event : ring_handle;
+	if (tx || rx || carrier || strcmp(path, "ring") == 0) {
+		long source = tx ? tx_event : rx ? rx_event : carrier ? link_event : ring_handle;
 		if (source < 0)
 			return ENOENT;
 		long dup = raven_syscall2(RAVEN_SYSCALL_HANDLE_DUP, source, UINT32_MAX);
@@ -137,7 +149,7 @@ open_file(struct SchemePacket *request, struct SchemePacket *reply)
 		reply->attach_count = 1;
 		reply->attach[0].handle = dup;
 		/* SIGNAL, READ, or the existing DMA rights respectively. */
-		reply->attach[0].rights_mask = tx ? (1u << 6) : rx ? 1u : 0;
+		reply->attach[0].rights_mask = tx ? (1u << 6) : (rx || carrier) ? 1u : 0;
 		return 0;
 	}
 	unsigned i;
@@ -165,7 +177,7 @@ open_file(struct SchemePacket *request, struct SchemePacket *reply)
 		n = snprintf(files[i].text, sizeof(files[i].text), "%s\n", link);
 	} else if (path[0] == 0 || strcmp(path, "/") == 0) {
 		n = snprintf(files[i].text, sizeof(files[i].text),
-		    "info\nmac\nmtu\nlink\nring\nrx-event\ntx-event\nstart\nstop\n");
+		    "info\nmac\nmtu\nlink\nring\nrx-event\ntx-event\nlink-event\nstart\nstop\n");
 	} else if (writable) {
 		if (strcmp(path, "quit") == 0 && !test_mode)
 			return EPERM;

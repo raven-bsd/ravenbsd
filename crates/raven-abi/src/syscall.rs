@@ -646,3 +646,7 @@ const _: () = {
 #[cfg(test)]
 #[path = "syscall_ut.rs"]
 mod tests;
+/// Pi 4 only: reserve the disk source of the shared MMC SPI (158).
+pub const IRQ_PI4_EMMC2: u32 = 4;
+/// Pi 4 only: claim the SDIO source after the disk has reserved SPI 158.
+pub const IRQ_PI4_SDIO: u32 = 5;

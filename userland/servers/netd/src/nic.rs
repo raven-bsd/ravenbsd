@@ -17,11 +17,12 @@ use raven_proto_net::ring::{
     BUFFER_SIZE, DESC_FIRST, DESC_LAST, Desc, Ring, RingConsumer, RingHeader, RingLayout,
     RingProducer,
 };
-use raven_rt::event::{EventQueue, SIGNALED, event_signal};
+use raven_rt::event::{EventQueue, HUP, SIGNALED, event_signal};
 use raven_scheme::Client;
 use virtio_net::{ControlInfo, MAX_FRAME_LEN, RING_RX_BUFFERS, frame_desc};
 
 use crate::network::StaticConfig;
+use crate::port::{Doorbell, Port};
 use crate::{FilterPolicy, Interface, Loopback, Netd, NicConfig};
 
 /// Address QEMU user-mode assigns to the guest.
@@ -33,6 +34,8 @@ pub const GUEST_PREFIX: u8 = 24;
 
 const OPEN_READ: u32 = 1;
 const OPEN_WRITE: u32 = 2;
+/// A separate carrier wake needs one fresh status read, even with no RX traffic.
+pub const CARRIER_EVENT: u64 = 4;
 
 /// How the target selects the NIC address source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,53 +63,116 @@ impl NicMode {
     }
 }
 
+/// A persistent interface whose driver can exit and register a fresh ring.
+#[derive(Default)]
+pub struct Link {
+    port: Option<Port<NicDevice>>,
+}
+
+impl Link {
+    /// Retire the dead owner's mapping before the next stack poll.
+    pub fn disconnect(&mut self) {
+        if let Some(port) = &mut self.port {
+            port.disconnect();
+        }
+    }
+
+    /// A disconnected interface still owns its socket core and address.
+    pub fn connected(&self) -> bool {
+        self.port
+            .as_ref()
+            .is_some_and(|p| p.ring.borrow().is_some())
+    }
+
+    /// Only a live ring with the original identity may restore a route.
+    pub fn carrier(&self, name: &str) -> bool {
+        let Some(port) = &self.port else { return false };
+        let slot = port.ring.borrow();
+        slot.as_ref().is_some_and(|device| {
+            read_info(&Client::new(), name)
+                .is_ok_and(|info| info.link && info.mac.0 == device.mac && info.mtu == device.mtu)
+        })
+    }
+
+    /// Retry a failed transmit wake, returning the next retry delay if any.
+    pub fn retry(&mut self, now: i64) -> Option<u64> {
+        let mut slot = self.port.as_ref()?.ring.borrow_mut();
+        let device = slot.as_mut()?;
+        let event = device.tx_event?;
+        if device.wake.delay(now) == Some(0) {
+            device.reclaim_tx();
+            device
+                .wake
+                .service(now, !device.tx_inflight.is_empty(), || {
+                    event_signal(event, 1).is_ok()
+                });
+        }
+        device.wake.delay(now)
+    }
+
+    fn install(&mut self, device: NicDevice) -> Result<Option<Port<NicDevice>>, String> {
+        if let Some(port) = &mut self.port {
+            if !port.replace(device) {
+                return Err("frame service identity changed".to_string());
+            }
+            return Ok(None);
+        }
+        let port = Port::new(device);
+        self.port = Some(port.clone());
+        Ok(Some(port))
+    }
+}
+
 /// Attach the `nic:` service as the second core.
 ///
 /// A static drop-in overrides the legacy QEMU/platform selection: the address is published
 /// immediately and no DHCP client is started. DNS is kept on the state machine for resolvd.
-pub fn attach(
-    netd: &mut Netd<Loopback>,
-    now_ms: i64,
-    mode: NicMode,
-    static_config: Option<StaticConfig>,
-    filter: Option<FilterPolicy>,
-    tx_debug: bool,
-    queue: EventQueue,
-) -> Result<NicConfig, String> {
-    let (device, config, notified) =
-        open_ring("nic", mode, static_config.as_ref(), tx_debug, queue, 2)?;
-    netd.attach_nic_with_filter(device, config, now_ms, filter);
-    netd.set_nic_notifications(notified);
-    if let Some(static_config) = static_config {
-        netd.set_nic_dns(static_config.dns);
-    }
-    Ok(config)
-}
-
-/// Check each link independently only for profiles requesting a second ring.
-pub fn refresh_links(
-    netd: &mut Netd<Loopback>,
-    now: i64,
-    filter: Option<FilterPolicy>,
-    queue: EventQueue,
-) -> Result<(), String> {
-    let client = Client::new();
-    for (name, interface, attached) in [
-        ("nic", Interface::Nic, netd.has_nic()),
-        ("wlan", Interface::Wlan, netd.has_wlan()),
-    ] {
-        if attached {
-            if let Ok(info) = read_info(&client, name) {
-                netd.set_carrier(interface, info.link);
-            }
-        } else if interface == Interface::Wlan {
-            let (device, config, notified) =
-                open_ring(name, NicMode::DhcpFirst, None, false, queue, 3)?;
-            netd.attach_wlan(device, config, now, filter.clone());
-            netd.set_wlan_notifications(notified);
+impl Link {
+    /// Attach or recover the wired interface.
+    pub fn attach(
+        &mut self,
+        netd: &mut Netd<Loopback>,
+        now_ms: i64,
+        address: (NicMode, Option<StaticConfig>),
+        filter: Option<FilterPolicy>,
+        tx_debug: bool,
+        queue: EventQueue,
+    ) -> Result<NicConfig, String> {
+        let (mode, static_config) = address;
+        let (device, config, notified) =
+            open_ring("nic", mode, static_config.as_ref(), tx_debug, queue, 2)?;
+        if let Some(port) = self.install(device)? {
+            netd.attach_nic_with_filter(port, config, now_ms, filter);
         }
+        netd.set_carrier(Interface::Nic, true);
+        netd.set_nic_notifications(notified);
+        if let Some(static_config) = static_config {
+            netd.set_nic_dns(static_config.dns);
+        }
+        Ok(config)
     }
-    Ok(())
+
+    /// Check each link independently only for profiles requesting a second ring.
+    pub fn refresh_wlan(
+        &mut self,
+        netd: &mut Netd<Loopback>,
+        now: i64,
+        filter: Option<FilterPolicy>,
+        queue: EventQueue,
+    ) -> Result<(), String> {
+        if self.connected() {
+            netd.set_carrier(Interface::Wlan, self.carrier("wlan"));
+            return Ok(());
+        }
+        let (device, config, notified) =
+            open_ring("wlan", NicMode::DhcpFirst, None, false, queue, 3)?;
+        if let Some(port) = self.install(device)? {
+            netd.attach_wlan(port, config, now, filter);
+        }
+        netd.set_carrier(Interface::Wlan, true);
+        netd.set_wlan_notifications(notified);
+        Ok(())
+    }
 }
 
 fn open_ring(
@@ -117,26 +183,48 @@ fn open_ring(
     queue: EventQueue,
     cookie: u64,
 ) -> Result<(NicDevice, NicConfig, bool), String> {
-    let (mut device, config) = NicDevice::open(name, mode, static_config, tx_debug)?;
+    // A DMA attachment outlives its publisher. Watch a scheme file owned by
+    // that process to catch exits even between consecutive carrier samples.
+    let client = Client::new();
+    let monitor = client
+        .open(&format!("{name}:info"), OPEN_READ)
+        .map_err(|e| format!("{name}: {}", e.description()))?;
+    let result = NicDevice::open(name, mode, static_config, tx_debug);
+    let (mut device, config) = match result {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = client.close(monitor);
+            return Err(e);
+        }
+    };
+    device.monitor = Some((queue, monitor));
+    queue
+        .add(monitor, HUP, cookie)
+        .map_err(|e| format!("{name}: monitor: {}", e.description()))?;
     // Older drivers only expose the shared ring. Enable each direction
     // independently and retain the polling fallback if registration fails.
-    let client = Client::new();
     device.tx_event = client.open(&format!("{name}:tx-event"), OPEN_WRITE).ok();
-    let notified = client
-        .open(&format!("{name}:rx-event"), OPEN_READ)
-        .is_ok_and(|handle| {
-            if queue.add(handle, SIGNALED, cookie).is_ok() {
-                true
-            } else {
-                let _ = client.close(handle);
-                false
-            }
-        });
+    let subscribe = |path: &str, cookie| {
+        let handle = client.open(&format!("{name}:{path}"), OPEN_READ).ok()?;
+        if queue.add(handle, SIGNALED, cookie).is_ok() {
+            Some(handle)
+        } else {
+            let _ = raven_rt::handle_close(handle);
+            None
+        }
+    };
+    device.rx_event = subscribe("rx-event", cookie);
+    device.link_event = subscribe("link-event", CARRIER_EVENT);
+    let notified = device.rx_event.is_some();
     Ok((device, config, notified))
 }
 
 struct NicDevice {
-    _ring_handle: Handle,
+    ring_handle: Handle,
+    monitor: Option<(EventQueue, Handle)>,
+    rx_event: Option<Handle>,
+    link_event: Option<Handle>,
+    wake: Doorbell,
     tx_event: Option<Handle>,
     window: &'static mut [u8],
     ring_offset: usize,
@@ -151,6 +239,27 @@ struct NicDevice {
     reported_tx_error: bool,
     mac: [u8; 6],
     mtu: u16,
+}
+
+impl Drop for NicDevice {
+    fn drop(&mut self) {
+        if let Some((queue, file)) = self.monitor {
+            let _ = queue.delete(file);
+            let _ = Client::new().close(file);
+            for event in [self.rx_event, self.link_event].into_iter().flatten() {
+                let _ = queue.delete(event);
+            }
+        }
+        for handle in [self.tx_event, self.rx_event, self.link_event]
+            .into_iter()
+            .flatten()
+        {
+            let _ = raven_rt::handle_close(handle);
+        }
+        let window = core::mem::take(&mut self.window);
+        let _ = raven_rt::sys::unmap(Handle::SELF_PROC, window.as_ptr() as usize, window.len());
+        let _ = raven_rt::handle_close(self.ring_handle);
+    }
 }
 
 impl NicDevice {
@@ -179,25 +288,15 @@ impl NicDevice {
         if !info.link {
             return Err("link is down".to_string());
         }
-        let ring_handle = client
-            .open(&format!("{name}:ring"), OPEN_READ)
-            .map_err(|error| format!("open {name}:ring: {}", error.description()))?;
-        let window = raven_rt::map_mmio_mut(ring_handle, info.dma_len)
-            .map_err(|error| format!("map nic ring: {}", error.description()))?;
         let end = info
             .ring_offset
             .checked_add(info.ring_len)
             .ok_or_else(|| "ring range overflow".to_string())?;
-        if end > window.len() {
+        if end > info.dma_len {
             return Err("ring range is outside the DMA window".to_string());
         }
         let layout = RingLayout::new(info.ring_len, info.rx_count, info.tx_count)
             .map_err(|error| format!("ring layout: {error}"))?;
-        let header = RingHeader::read_from(&window[info.ring_offset..end])
-            .map_err(|error| format!("ring header: {error}"))?;
-        if header.rx_count != info.rx_count || header.tx_count != info.tx_count {
-            return Err("ring header counts differ from nic:info".to_string());
-        }
         if layout.buffer_count() <= RING_RX_BUFFERS {
             return Err("ring pool has no TX buffers".to_string());
         }
@@ -205,12 +304,13 @@ impl NicDevice {
         for index in RING_RX_BUFFERS..layout.buffer_count() {
             tx_free.push_back(index);
         }
-        write_control(&client, &format!("{name}:start"))?;
-        raven_rt::console_println!(
-            "netd: {name} ring mapped and started rx={} tx={}",
-            info.rx_count,
-            info.tx_count
-        );
+        let ring_handle = client
+            .open(&format!("{name}:ring"), OPEN_READ)
+            .map_err(|error| format!("open {name}:ring: {}", error.description()))?;
+        let window = raven_rt::map_mmio_mut(ring_handle, info.dma_len).map_err(|error| {
+            let _ = raven_rt::handle_close(ring_handle);
+            format!("map nic ring: {}", error.description())
+        })?;
         let config = match static_config {
             Some(static_config) => NicConfig::static_config(
                 info.mac.0,
@@ -224,26 +324,40 @@ impl NicDevice {
                 NicMode::DhcpFirst => NicConfig::platform(info.mac.0, info.mtu),
             },
         };
-        Ok((
-            Self {
-                _ring_handle: ring_handle,
-                tx_event: None,
-                window,
-                ring_offset: info.ring_offset,
-                ring_len: info.ring_len,
-                layout,
-                tx_free,
-                tx_inflight: VecDeque::new(),
-                tx_cons_seen: header.tx_cons,
-                tx_debug,
-                reported_rx: false,
-                reported_tx: false,
-                reported_tx_error: false,
-                mac: info.mac.0,
-                mtu: info.mtu,
-            },
-            config,
-        ))
+        let mut device = Self {
+            ring_handle,
+            monitor: None,
+            rx_event: None,
+            link_event: None,
+            wake: Doorbell::default(),
+            tx_event: None,
+            window,
+            ring_offset: info.ring_offset,
+            ring_len: info.ring_len,
+            layout,
+            tx_free,
+            tx_inflight: VecDeque::new(),
+            tx_cons_seen: 0,
+            tx_debug,
+            reported_rx: false,
+            reported_tx: false,
+            reported_tx_error: false,
+            mac: info.mac.0,
+            mtu: info.mtu,
+        };
+        let header = RingHeader::read_from(device.ring())
+            .map_err(|error| format!("ring header: {error}"))?;
+        if header.rx_count != info.rx_count || header.tx_count != info.tx_count {
+            return Err("ring header counts differ from nic:info".to_string());
+        }
+        device.tx_cons_seen = header.tx_cons;
+        write_control(&client, &format!("{name}:start"))?;
+        raven_rt::console_println!(
+            "netd: {name} ring mapped and started rx={} tx={}",
+            info.rx_count,
+            info.tx_count
+        );
+        Ok((device, config))
     }
 
     fn reclaim_tx(&mut self) {
@@ -318,7 +432,7 @@ impl Device for NicDevice {
 
     fn transmit(
         &mut self,
-        _now: Instant,
+        now: Instant,
         len: usize,
         fill: &mut dyn FnMut(&mut [u8]),
     ) -> Result<(), TxError> {
@@ -374,7 +488,8 @@ impl Device for NicDevice {
                 // The descriptor is already published; a lost wake must not
                 // cause a second transmission. The host has a bounded retry.
                 if let Some(event) = self.tx_event {
-                    let _ = event_signal(event, 1);
+                    self.wake
+                        .published(now.as_millis(), event_signal(event, 1).is_ok());
                 }
                 if !self.reported_tx {
                     raven_rt::console_println!("netd: first TX published len={len}");
@@ -429,9 +544,11 @@ fn write_control(client: &Client, path: &str) -> Result<(), String> {
     let handle = client
         .open(path, OPEN_WRITE)
         .map_err(|error| format!("open {path}: {}", error.description()))?;
-    client
-        .write(handle, 0, b"1")
-        .map_err(|error| format!("write {path}: {}", error.description()))?;
+    let result = client.write(handle, 0, b"1");
     let _ = client.close(handle);
-    Ok(())
+    match result {
+        Ok(1) => Ok(()),
+        Ok(_) => Err(format!("short write {path}")),
+        Err(error) => Err(format!("write {path}: {}", error.description())),
+    }
 }

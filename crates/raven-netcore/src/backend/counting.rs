@@ -16,7 +16,7 @@ mod tests;
 pub(crate) type SharedCounters = Rc<Cell<InterfaceCounters>>;
 
 /// One device plus counters for every frame crossing the native stack boundary.
-pub(crate) struct CountingDevice<D: Device> {
+pub struct CountingDevice<D: Device> {
     inner: D,
     counters: SharedCounters,
 }

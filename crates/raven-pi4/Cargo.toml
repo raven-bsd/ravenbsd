@@ -12,10 +12,15 @@ rust-version.workspace = true
 
 [features]
 bwfm = ["dep:sha2"]
+bt-hid = ["dep:raven-usb-hid"]
 
 [dependencies]
 raven-fdt-lite = { path = "../raven-fdt-lite" }
+raven-usb-hid = { path = "../raven-usb-hid", optional = true }
 sha2 = { version = "0.10", default-features = false, features = ["force-soft"], optional = true }
+
+[dev-dependencies]
+raven-usb-hid = { path = "../raven-usb-hid" }
 
 [lints]
 workspace = true

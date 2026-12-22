@@ -8,7 +8,63 @@
 struct rump_genet_status {
 	uint16_t previous, current;
 	unsigned retries, failures;
+	bool bmsr_failed, missed;
+	struct mii_phy_funcs funcs;
+	void (*copper_status)(struct mii_softc *);
 };
+
+/* The donor reads BMSR twice (latch low) and ignores MDIO errors. Keep
+ * one missing observation from becoming a spurious link transition and
+ * PHY delay rewrite. A second miss reports unknown. A successful current
+ * sample, including link down, always takes effect immediately. */
+static inline void
+rump_genet_copper_status(struct rump_genet_status *status, struct mii_softc *phy)
+{
+	struct mii_data *mii = phy->mii_pdata;
+	status->copper_status(phy);
+	if (!status->bmsr_failed) {
+		status->missed = false;
+		return;
+	}
+	if (!status->missed && (phy->mii_media_status & IFM_AVALID)) {
+		mii->mii_media_status = phy->mii_media_status;
+		mii->mii_media_active = phy->mii_media_active;
+	} else {
+		mii->mii_media_status = 0;
+		mii->mii_media_active = IFM_ETHER | IFM_NONE;
+	}
+	status->missed = true;
+}
+
+static inline void
+rump_genet_watch_phy(struct rump_genet_status *status, struct mii_softc *phy,
+    void (*sample)(struct mii_softc *))
+{
+	status->funcs = *phy->mii_funcs;
+	status->copper_status = status->funcs.pf_status;
+	status->funcs.pf_status = sample;
+	phy->mii_funcs = &status->funcs;
+}
+
+/* genet_update_link maps an unrecognised medium (including IFM_NONE)
+ * to 10 Mb/s. Do not reprogram the MAC during autonegotiation or after
+ * a failed PHY sample. Link state reporting remains with mii_physubr. */
+static inline bool
+rump_genet_speed_valid(const struct mii_data *mii)
+{
+	const int up = IFM_AVALID | IFM_ACTIVE;
+	if ((mii->mii_media_status & up) != up)
+		return false;
+	switch (IFM_SUBTYPE(mii->mii_media_active)) {
+	case IFM_10_T:
+	case IFM_100_TX:
+	case IFM_1000_T:
+	case IFM_1000_SX:
+		return true;
+	default:
+		return false;
+	}
+}
 
 /* BCM GENET MDIO_CMD bit 28 (FreeBSD sys/arm64/broadcom/genet/
  * if_genetreg.h). NetBSD's read callback returns only the low 16 bits.
@@ -41,6 +97,7 @@ rump_genet_status_read(struct rump_genet_status *status,
 		*value = reg == MII_BMCR ? BMCR_ISO : 0;
 	}
 	if (reg == MII_BMSR) {
+		status->bmsr_failed = error != 0;
 		status->previous = status->current;
 		status->current = *value;
 	}

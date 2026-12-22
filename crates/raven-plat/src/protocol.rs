@@ -27,6 +27,11 @@ pub enum Resource {
     Mac,
     /// Firmware clock rate for this id (`GET_CLOCKRATE`).
     Clock(u32),
+    /// Clock after verifying the dedicated radio pins and enable line.
+    RadioClock {
+        /// Select the SDIO clock or the AUX core clock.
+        sdio: bool,
+    },
     /// Firmware power-domain state for this id (`GET_POWERSTATE`).
     Power(u32),
     /// Claim this GPIO pin and use the handle as the ownership lease.
@@ -46,6 +51,8 @@ pub fn parse_resource(path: &str) -> Result<Resource, Errno> {
         "serial" => Ok(Resource::Serial),
         "mac" => Ok(Resource::Mac),
         "rng" => Ok(Resource::Rng),
+        "radio/aux" => Ok(Resource::RadioClock { sdio: false }),
+        "radio/sdio" => Ok(Resource::RadioClock { sdio: true }),
         _ => {
             if let Some(rest) = path.strip_prefix("clock/") {
                 let id = parse_id(rest, 64)?;

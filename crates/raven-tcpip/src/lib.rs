@@ -57,6 +57,8 @@ pub mod mptcp_bridge;
 mod mptcp_hooks;
 #[cfg(feature = "mptcp")]
 pub mod mptcp_socket;
+#[cfg(feature = "mptcp")]
+mod mptcp_wire;
 mod neighbor;
 mod observability;
 mod plpmtud_live;

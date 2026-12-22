@@ -2,6 +2,176 @@
 //! Broadcom bootstrap over H4. Sequence and settling delays follow NetBSD
 //! usr.sbin/btattach/init_bcm43xx.c. Keep the bootstrap baud rate throughout.
 use crate::radio::{H4, Hcd};
+#[cfg(any(test, feature = "bt-hid"))]
+use raven_usb_hid::{BootReport, KeyEvents, Keyboard};
+
+/// One operator-approved Classic keyboard. Link keys stay with the trusted
+/// pairing service. Each new connection needs its own positive verification.
+#[cfg(any(test, feature = "bt-hid"))]
+#[derive(Default)]
+pub struct KeyboardBond {
+    approved: Option<[u8; 6]>,
+    channel: Option<ClassicKeyboard>,
+}
+
+#[cfg(any(test, feature = "bt-hid"))]
+impl KeyboardBond {
+    /// Record explicit approval, in HCI address byte order. Forget the old
+    /// device before accepting another keyboard.
+    pub fn approve(&mut self, address: [u8; 6]) -> Result<(), Error> {
+        if self.approved.is_some() || address == [0; 6] || address == [255; 6] {
+            return Err(Error::Identity);
+        }
+        self.approved = Some(address);
+        Ok(())
+    }
+
+    /// Match an ACL Connection Complete to the approved peer and the
+    /// negotiated HID interrupt channel. SCO/eSCO cannot carry HID.
+    pub fn connect(&mut self, event: &[u8], cid: u16) -> Result<(), Error> {
+        let [4, 3, 11, 0, lo, hi, rest @ ..] = event else {
+            return Err(Error::Completion);
+        };
+        if self.channel.is_some()
+            || !matches!(rest, [_, _, _, _, _, _, 1, 0 | 1])
+            || self.approved.as_ref().map(|a| a.as_slice()) != Some(&rest[..6])
+        {
+            return Err(Error::Identity);
+        }
+        self.channel = Some(ClassicKeyboard::new(u16::from_le_bytes([*lo, *hi]), cid)?);
+        Ok(())
+    }
+
+    /// Pairing-service confirmation that this encrypted connection used
+    /// the approved stored link key. An address match alone grants no input.
+    pub fn verified(&mut self, address: [u8; 6], handle: u16) -> Result<(), Error> {
+        let channel = self.channel.as_mut().ok_or(Error::Identity)?;
+        if self.approved != Some(address) || channel.handle != handle {
+            return Err(Error::Identity);
+        }
+        channel.verify_bond()
+    }
+
+    /// Pass through link security changes and release the disconnected CID.
+    pub fn event(&mut self, event: &[u8]) -> Result<KeyEvents, Error> {
+        let channel = self.channel.as_mut().ok_or(Error::Identity)?;
+        let keys = channel.event(event)?;
+        if channel.closed {
+            self.channel = None;
+        }
+        Ok(keys)
+    }
+
+    /// Decode an ACL report only on the current verified connection.
+    pub fn input(&mut self, packet: &[u8]) -> Result<KeyEvents, Error> {
+        self.channel.as_mut().ok_or(Error::Identity)?.input(packet)
+    }
+
+    /// Revoke approval before returning any held-key releases.
+    pub fn forget(&mut self) -> KeyEvents {
+        self.approved = None;
+        self.channel
+            .take()
+            .map_or_else(KeyEvents::default, |mut keys| keys.close())
+    }
+}
+
+/// One negotiated Classic HID interrupt channel in boot protocol. The
+/// connection owner supplies the local L2CAP CID, verifies the stored bond
+/// and routes all authentication, encryption and disconnect events here.
+#[cfg(any(test, feature = "bt-hid"))]
+pub struct ClassicKeyboard {
+    handle: u16,
+    cid: u16,
+    authenticated: bool,
+    encrypted: bool,
+    bonded: bool,
+    closed: bool,
+    keys: Keyboard,
+}
+
+#[cfg(any(test, feature = "bt-hid"))]
+impl ClassicKeyboard {
+    /// Begin with no input authority. Exclude reserved handles and fixed CIDs.
+    pub fn new(handle: u16, cid: u16) -> Result<Self, Error> {
+        if handle > 0xeff || cid < 0x40 {
+            return Err(Error::Identity);
+        }
+        Ok(Self {
+            handle,
+            cid,
+            authenticated: false,
+            encrypted: false,
+            bonded: false,
+            closed: false,
+            keys: Keyboard::new(),
+        })
+    }
+
+    /// Called only after the trusted pairing service matches the authenticated
+    /// connection to an approved keyboard bond.
+    pub fn verify_bond(&mut self) -> Result<(), Error> {
+        if self.closed || !self.authenticated || !self.encrypted {
+            return Err(Error::Identity);
+        }
+        self.bonded = true;
+        Ok(())
+    }
+
+    /// Close the input channel, releasing held keys on transport loss or unpair.
+    pub fn close(&mut self) -> KeyEvents {
+        self.closed = true;
+        self.bonded = false;
+        self.keys.update(&BootReport::default())
+    }
+
+    /// Process HCI Authentication Complete, Encryption Change or Disconnection
+    /// Complete. Losing protection requires fresh authentication and approval.
+    pub fn event(&mut self, event: &[u8]) -> Result<KeyEvents, Error> {
+        let [4, kind, len, status, lo, hi, rest @ ..] = event else {
+            return Err(Error::Completion);
+        };
+        if self.closed || self.handle != u16::from_le_bytes([*lo, *hi]) {
+            return Err(Error::Identity);
+        }
+        if usize::from(*len) != 3 + rest.len() {
+            return Err(Error::Completion);
+        }
+        match (kind, status, rest) {
+            (5, 0, [_]) => return Ok(self.close()),
+            (6, 0, []) => self.authenticated = true,
+            (8, 0, [1 | 2]) => self.encrypted = true,
+            (6, _, []) | (8, _, [_]) => {
+                self.authenticated = false;
+                self.encrypted = false;
+                self.bonded = false;
+                return Ok(self.keys.update(&BootReport::default()));
+            }
+            _ => return Err(Error::Completion),
+        }
+        Ok(KeyEvents::default())
+    }
+
+    /// Only complete, unicast ACL packets with a HIDP DATA input report
+    /// (keyboard boot report ID 1). Never parse a continuation as a new SDU.
+    pub fn input(&mut self, packet: &[u8]) -> Result<KeyEvents, Error> {
+        if self.closed || !self.bonded {
+            return Err(Error::Identity);
+        }
+        let [2, lo, hi, 14, 0, 10, 0, a, b, 0xa1, 1, report @ ..] = packet else {
+            return Err(Error::Completion);
+        };
+        if u16::from_le_bytes([*lo, *hi]) != self.handle | 0x2000
+            || u16::from_le_bytes([*a, *b]) != self.cid
+            || report.len() != 8
+            || report[1] != 0
+        {
+            return Err(Error::Completion);
+        }
+        let keys = BootReport::from_bytes(report).map_err(|_| Error::Completion)?;
+        Ok(self.keys.update(&keys))
+    }
+}
 
 /// A failed bootstrap requires a controller reset.
 #[derive(Debug, PartialEq, Eq)]
@@ -16,6 +186,73 @@ pub enum Error {
     Identity,
     /// Empty or truncated firmware.
     Firmware,
+}
+
+/// One legacy LE Advertising Report. Addresses remain in HCI byte order;
+/// a report describes an observation only and confers no pairing authority.
+pub struct Advertisement<'a> {
+    /// Advertising event type, including scan responses.
+    pub kind: u8,
+    /// Public or random advertiser address.
+    pub random: bool,
+    /// Controller-supplied address.
+    pub address: [u8; 6],
+    /// Raw AD structures, limited to 31 bytes.
+    pub data: &'a [u8],
+    /// Signed signal level (127 if unavailable).
+    pub rssi: i8,
+}
+
+/// Decode an H4 LE Meta event atomically. Validate all records before
+/// reporting any of them so a truncated batch cannot partially escape.
+pub fn le_reports<'a>(
+    event: &'a [u8],
+    mut report: impl FnMut(Advertisement<'a>),
+) -> Result<(), Error> {
+    let [4, 0x3e, len, 2, count, records @ ..] = event else {
+        return Err(Error::Completion);
+    };
+    if usize::from(*len) != records.len() + 2 || *count == 0 {
+        return Err(Error::Completion);
+    }
+    for deliver in [false, true] {
+        let mut rest = records;
+        for _ in 0..*count {
+            let [
+                kind @ 0..=4,
+                ty @ 0..=1,
+                a,
+                b,
+                c,
+                d,
+                e,
+                f,
+                n @ 0..=31,
+                body @ ..,
+            ] = rest
+            else {
+                return Err(Error::Completion);
+            };
+            let (data, tail) = body
+                .split_at_checked(usize::from(*n))
+                .ok_or(Error::Completion)?;
+            let (rssi, next) = tail.split_first().ok_or(Error::Completion)?;
+            if deliver {
+                report(Advertisement {
+                    kind: *kind,
+                    random: *ty != 0,
+                    address: [*a, *b, *c, *d, *e, *f],
+                    data,
+                    rssi: *rssi as i8,
+                });
+            }
+            rest = next;
+        }
+        if !rest.is_empty() {
+            return Err(Error::Completion);
+        }
+    }
+    Ok(())
 }
 
 /// Nonblocking mini-UART owned by the platform service. Register offsets
@@ -133,6 +370,23 @@ fn command<'a>(
         }
         _ => Err(Error::Completion),
     }
+}
+
+/// Identify the unpatched controller without sending a vendor command.
+/// Return manufacturer, HCI revision and LMP subversion, never the address.
+pub fn probe_version(
+    uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+) -> Result<(u16, u16, u16), Error> {
+    let mut event = [0; 258];
+    command(uart, &[3, 12, 0], &mut event)?;
+    let [_, a, b, _, c, d, e, f] = command(uart, &[1, 16, 0], &mut event)? else {
+        return Err(Error::Completion);
+    };
+    Ok((
+        u16::from_le_bytes([*c, *d]),
+        u16::from_le_bytes([*a, *b]),
+        u16::from_le_bytes([*e, *f]),
+    ))
 }
 
 /// Submit one command at a time through the AUX transport. The caller supplies

@@ -104,9 +104,28 @@ pub struct SynRequest {
     pub ip_tos: u8,
 }
 
+/// Optional state carried only for negotiated SYNs. Keep keys out of
+/// diagnostics and expire them with the enclosing cache entry.
+#[cfg(feature = "mptcp")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Passive {
+    pub listener: u32,
+    pub handshake: raven_mptcp::MpCapableHandshake,
+    pub reply: raven_mptcp::MptcpOption,
+}
+
+#[cfg(feature = "mptcp")]
+impl core::fmt::Debug for Passive {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Passive")
+    }
+}
+
 /// One embryonic connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncacheEntry {
+    #[cfg(feature = "mptcp")]
+    pub(crate) passive: Option<alloc::boxed::Box<Passive>>,
     /// Connection key.
     pub key: Key,
     /// Peer initial sequence.
@@ -418,6 +437,8 @@ impl Syncache {
         let receive_window = syn.receive_window.min(TCP_MAXWIN) as u16;
         let options = syn.options;
         let entry = SyncacheEntry {
+            #[cfg(feature = "mptcp")]
+            passive: None,
             key: syn.key,
             irs: syn.irs,
             iss: syn.iss,
@@ -444,6 +465,16 @@ impl Syncache {
         self.len = self.len.saturating_add(1);
         self.stats.added = self.stats.added.saturating_add(1);
         InsertOutcome::Inserted { bucket }
+    }
+
+    #[cfg(feature = "mptcp")]
+    pub(crate) fn set_passive(&mut self, bucket: usize, passive: Passive) {
+        // Only called immediately after Inserted. Duplicates retain their
+        // original responder key across the entire SYN/ACK retry budget.
+        let entry = &mut self.buckets[bucket][0];
+        entry.timestamp = None;
+        entry.sack = false;
+        entry.passive = Some(alloc::boxed::Box::new(passive));
     }
 
     /// Validate the final ACK and remove the promoted entry.

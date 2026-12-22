@@ -7,6 +7,7 @@ mode=${1:-dual}
 case "$mode" in
     dual) out=build/fixtures/pi4-radio ;;
     wlan) out=build/fixtures/pi4-wlan ;;
+    linux) out=build/fixtures/pi4-linux ;;
     *) exit 2 ;;
 esac
 src=tests/fixtures/pi4-radio
@@ -21,6 +22,11 @@ sed 's/^provides = .*/provides = ["scheme:wlan"]/' \
 sed '/^needs = /d' etc/services.d/initfsd.toml > "$out/initfsd.toml"
 sed 's/"test"/"serve", "wlan-mac=02:00:00:00:00:02"/' \
     tests/fixtures/msix-multi-nic/etc/drivers.toml > "$out/drivers.toml"
+if [ "$mode" = wlan ]; then
+    # Exercise an actual process exit and a fresh DMA ring on the same PCI function.
+    sed -i 's/^args = .*/args = ["devd", "test"]/' "$out/devd.toml"
+    sed -i 's/"serve"/"test"/;s/^cycles = 1/cycles = 2/' "$out/drivers.toml"
+fi
 sed 's/^needs = .*/needs = ["scheme:initfs"]/' \
     profiles/pi4-radio.d/netd.manifest > "$out/netd.toml"
 cat > "$out/probe.toml" <<EOF
@@ -28,6 +34,7 @@ name = "radio-probe"
 exec = "/sbin/radio-probe"
 args = ["radio-probe", "$mode"]
 needs = ["scheme:net"]
+namespace = ["net", "wlan"]
 readiness = "none"
 restart = "never"
 EOF

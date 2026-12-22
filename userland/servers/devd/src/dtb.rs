@@ -223,6 +223,16 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
                 && exact("brcm,function", function),
         )
     };
+    let Some(expander) = enabled("/soc/firmware/gpio")
+        .filter(|n| {
+            n.compatible_with("raspberrypi,firmware-gpio")
+                && n.property("gpio-line-names")
+                    .is_some_and(|s| s.starts_with(b"BT_ON\0WL_ON\0"))
+        })
+        .and_then(|n| n.u32_property("phandle"))
+    else {
+        return (false, false);
+    };
     let wifi = || {
         host(
             "/emmc2bus/mmc@7e340000",
@@ -239,8 +249,11 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
             126,
         )?;
         let child = enabled("/soc/mmcnr@7e300000/wifi@1")?;
+        let clock = enabled("/soc/cprman@7e101000")?.u32_property("phandle")?;
         Some(
             fdt.find_node("/soc/mmc@7e300000")?.property("status") == Some(b"disabled\0")
+                && sdio.property("clocks")?.len() == 8
+                && sdio.cells("clocks", 4).eq([u64::from(clock), 28])
                 && sdio.property("non-removable") == Some(&[])
                 && sdio.u32_property("bus-width") == Some(4)
                 && child.compatible_with("brcm,bcm4329-fmac")
@@ -265,6 +278,8 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
             && aliases.property("bluetooth")==Some(b"/soc/serial@7e215040/bluetooth\0")
             && fdt.find_node("/soc/serial@7e201000/bluetooth")?.property("status")==Some(b"disabled\0")
             && bt.compatible_with("brcm,bcm43438-bt")
+            && bt.property("shutdown-gpios")?.len()==12
+            && bt.cells("shutdown-gpios",4).eq([u64::from(expander),0,0])
             && bt.u32_property("max-speed")==Some(230_400)
             && pins(aux,&[32,33,30,31],&[2])?
             // miniuart-bt leaves PL011 pin programming to firmware.

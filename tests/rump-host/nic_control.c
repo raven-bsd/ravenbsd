@@ -94,6 +94,13 @@ int main(void)
 	request.flags = 2;
 	assert(dispatch(&request, &reply) == 0 && duplicated == 12);
 	assert(reply.attach[0].rights_mask == 64);
+	request.data_len = 10;
+	memcpy(request.path, "link-event", 10);
+	assert(dispatch(&request, &reply) == EACCES);
+	request.flags = 1;
+	link_event = 13;
+	assert(dispatch(&request, &reply) == 0 && duplicated == 13);
+	assert(reply.attach[0].rights_mask == 1);
 	request.data_len = MAX_PATH + 1;
 	assert(dispatch(&request, &reply) == EPROTO);
 	puts("nic control: info, read/EOF/pread, rights, start, ring attachment passed");

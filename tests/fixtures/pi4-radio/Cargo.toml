@@ -11,4 +11,8 @@ license = "BSD-3-Clause"
 raven-rt = { path = "../../../userland/rt", features = ["alloc"] }
 raven-scheme = { path = "../../../crates/raven-scheme" }
 raven-proto-net = { path = "../../../crates/raven-proto-net" }
-raven-pi4 = { path = "../../../crates/raven-pi4" }
+raven-pi4 = { path = "../../../crates/raven-pi4", features = ["bt-hid"] }
+
+[dev-dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+raven-driver = { path = "../../../crates/raven-driver" }

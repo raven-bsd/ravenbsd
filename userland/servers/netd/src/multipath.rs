@@ -2,17 +2,150 @@
 //! Control messages for the libc SOL_MPTCP extension. An address announcement
 //! is not a negotiated subflow. Report no data paths on a fallback stream.
 
+use alloc::boxed::Box;
 use raven_abi::errno::Errno;
 use raven_mptcp::{Address, Error, Path, PathManager};
+use raven_netcore::{Device, IpAddr, Multipath, NetCore};
+
+pub(super) type Physical = NetCore<Box<dyn Device>>;
+pub(super) type Stream = Multipath<Box<dyn Device>>;
+
+/// Never derive keys or nonces from MACs or stack timer seeds.
+pub(super) fn random<const N: usize>() -> Result<[u8; N], Errno> {
+    let mut bytes = [0; N];
+    #[cfg(target_os = "none")]
+    if raven_rt::sys::getrandom_nonblock(&mut bytes)? != N {
+        return Err(Errno::EAGAIN);
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        extern crate std;
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .map_err(|_| Errno::EIO)?;
+    }
+    Ok(bytes)
+}
+
+pub(super) struct Session {
+    pub stream: Stream,
+    pub alternate: u8,
+    pub retry_ms: i64,
+    pub disabled: bool,
+    pub passive: bool,
+}
+
+impl Session {
+    pub fn service(
+        &mut self,
+        now: i64,
+        primary: Option<(&Physical, [u8; 4])>,
+        other: Option<(&Physical, [u8; 4])>,
+        peer: ([u8; 4], u16),
+        paths: &PathManager,
+    ) {
+        if self.stream.service().is_err() || self.stream.is_fallback() {
+            return;
+        }
+        let _ = self.stream.set_path_available(0, primary.is_some());
+        // A passive peer's ephemeral source port is not a listener.
+        if self.passive {
+            return;
+        }
+        let id = u32::from(self.alternate);
+        if self.stream.transport_id(id).is_some() {
+            let _ = self.stream.set_path_available(id, other.is_some());
+            if !self.disabled
+                && self.stream.transport_id(0).is_none()
+                && let Some((core, _)) = primary
+                && now >= self.retry_ms
+            {
+                self.retry_ms = now.saturating_add(5_000);
+                if let Ok(nonce) = random() {
+                    let _ = core.backend().join_multipath(
+                        &mut self.stream,
+                        peer,
+                        0,
+                        u32::from_ne_bytes(nonce),
+                        false,
+                    );
+                }
+            }
+            return;
+        }
+        let Some((core, addr)) = other else {
+            return;
+        };
+        if self.disabled || now < self.retry_ms {
+            return;
+        }
+        self.retry_ms = now.saturating_add(5_000);
+        let explicit = paths
+            .paths()
+            .iter()
+            .find(|p| p.address == Address::V4(addr) && p.port.is_none());
+        self.alternate = explicit.map_or(1, |p| p.address_id);
+        let backup = explicit.is_none_or(|p| p.backup);
+        let Ok(random) = random() else { return };
+        if core
+            .backend()
+            .join_multipath(
+                &mut self.stream,
+                peer,
+                self.alternate,
+                u32::from_ne_bytes(random),
+                backup,
+            )
+            .is_ok()
+        {
+            self.stream.set_aggregation(!backup);
+        }
+    }
+}
+
+fn report(stream: &Stream, op: u8, out: &mut [u8]) -> Result<usize, Errno> {
+    let flows = stream.subflows();
+    let len = if op == 15 { 12 } else { 16 * flows.len() };
+    let bytes = out.get_mut(..4 + len).ok_or(Errno::E2BIG)?;
+    bytes.fill(0);
+    bytes[0] = if op == 15 { 8 } else { 9 };
+    bytes[2..4].copy_from_slice(&(len as u16).to_le_bytes());
+    if op == 15 {
+        bytes[4] = u8::from(!flows.is_empty());
+        bytes[8..12].copy_from_slice(&(flows.len() as u32).to_le_bytes());
+        bytes[12..16].copy_from_slice(&stream.active().unwrap_or_default().to_le_bytes());
+    } else {
+        for (flow, row) in flows.iter().zip(bytes[4..].chunks_exact_mut(16)) {
+            let (IpAddr::V4(local), IpAddr::V4(remote)) = (flow.local, flow.remote) else {
+                return Err(Errno::EAFNOSUPPORT);
+            };
+            row[0] = flow.subflow_id as u8;
+            row[1] = u8::from(flow.backup);
+            row[4..8].copy_from_slice(&local.octets());
+            row[8..12].copy_from_slice(&remote.octets());
+            row[12..14].copy_from_slice(&flow.local_port.to_be_bytes());
+            row[14..16].copy_from_slice(&flow.remote_port.to_be_bytes());
+        }
+    }
+    Ok(bytes.len())
+}
 
 pub(super) fn control(
     paths: Option<&mut PathManager>,
+    session: Option<&mut Session>,
     op: u8,
     data: &[u8],
     out: &mut [u8],
 ) -> Result<usize, Errno> {
     if out.len() < 2 {
         return Err(Errno::E2BIG);
+    }
+    if let Some(session) = session.as_ref()
+        && matches!(op, 15 | 16)
+        && data.is_empty()
+    {
+        return report(&session.stream, op, out);
     }
     let result = paths
         .ok_or(Errno::ENOPROTOOPT)
@@ -36,10 +169,29 @@ pub(super) fn control(
                         .set_backup(*id, path.backup)
                         .map_err(|_| Errno::ENOENT)?;
                 }
+                if let Some(session) = session
+                    && let Some(flow) = session.stream.subflows().into_iter().find(|flow| {
+                        flow.subflow_id != 0
+                            && matches!(flow.local,IpAddr::V4(ip) if ip.octets()==[*a,*b,*c,*d])
+                            && port == 0
+                    })
+                {
+                    session.stream.set_backup(flow.subflow_id, path.backup)?;
+                    session.stream.set_aggregation(!path.backup);
+                    paths
+                        .set_subflow(*id, Some(flow.subflow_id))
+                        .map_err(|_| Errno::ENOENT)?;
+                }
                 Ok(&[0u8, 0][..])
             }
             (13, [id]) => {
-                paths.remove(*id).map_err(|_| Errno::ENOENT)?;
+                let path = paths.remove(*id).map_err(|_| Errno::ENOENT)?;
+                if let Some(session) = session
+                    && let Some(flow) = path.subflow
+                {
+                    session.disabled = true;
+                    session.stream.remove_path(flow)?;
+                }
                 Ok(&[0, 0][..])
             }
             (15, []) => Ok(&[8, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..]),

@@ -51,6 +51,7 @@ spin = { version = "0.9", default-features = false, features = ["spin_mutex", "r
 # debug build recurse (core's `write_unaligned` calls `memcpy`, which is `raven_mem::memcpy`),
 # so aarch64 uses the compiler-builtins routines instead.
 [target.'cfg(target_arch = "aarch64")'.dependencies]
+raven-pi4 = { path = "../crates/raven-pi4" }
 raven-mem = { path = "../crates/raven-mem" }
 
 # Everything below is used by the x86-64 modules only (ACPI and the TSC scale).

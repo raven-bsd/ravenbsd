@@ -15,6 +15,7 @@ name = "raven_platd"
 path = "src/lib.rs"
 
 [dependencies]
+raven-pi4 = { path = "../../../crates/raven-pi4" }
 raven-plat = { path = "../../../crates/raven-plat" }
 
 [target.'cfg(target_os = "none")'.dependencies]

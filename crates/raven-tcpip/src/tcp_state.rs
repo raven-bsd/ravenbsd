@@ -55,6 +55,8 @@ pub enum TcpState {
 }
 
 pub(crate) struct TcpConnection {
+    #[cfg(feature = "mptcp")]
+    pub(crate) multipath: Option<Box<crate::mptcp_wire::Wire>>,
     pub state: TcpState,
     pub local: IpAddr,
     pub local_port: u16,
@@ -207,6 +209,8 @@ impl TcpConnection {
     ) -> Self {
         Self {
             state: TcpState::SynSent,
+            #[cfg(feature = "mptcp")]
+            multipath: None,
             local,
             local_port,
             remote: Some(remote),
@@ -317,6 +321,8 @@ impl TcpConnection {
     ) -> Self {
         Self {
             state: TcpState::SynReceived,
+            #[cfg(feature = "mptcp")]
+            multipath: None,
             local,
             local_port,
             remote: Some(remote),
@@ -457,6 +463,8 @@ impl TcpConnection {
 }
 
 struct Segment<'a> {
+    #[cfg(feature = "mptcp")]
+    options: &'a [u8],
     seq: u32,
     ack: u32,
     flags: TcpFlags,
@@ -970,6 +978,7 @@ impl<D: Device> Stack<D> {
         remote: (A, u16),
         local_port: Option<u16>,
         ip_tos: u8,
+        configure: impl FnOnce(&mut TcpConnection),
     ) -> Result<SocketId, Errno> {
         let remote = (remote.0.into(), remote.1);
         if remote.1 == 0 {
@@ -1000,6 +1009,7 @@ impl<D: Device> Stack<D> {
         let mut connection = TcpConnection::new_active(local, local_port, remote, iss, self.now);
         connection.ip_tos = ip_tos;
         self.configure_tcp_connection(&mut connection, remote.0);
+        configure(&mut connection);
         let socket = self.sockets.alloc(
             Kind::Tcp(connection),
             self.recv_buffer_cap(),
@@ -1201,6 +1211,8 @@ impl<D: Device> Stack<D> {
             }
         }
         let segment = Segment {
+            #[cfg(feature = "mptcp")]
+            options: &packet.as_bytes()[20..packet.header_len()],
             seq: packet.sequence(),
             ack: packet.acknowledgement(),
             flags: packet.flags(),
@@ -1488,6 +1500,21 @@ impl<D: Device> Stack<D> {
             );
             return;
         }
+        #[cfg(feature = "mptcp")]
+        let passive = match self.sockets.record(listener).map(|r| &r.kind) {
+            Ok(Kind::Listener {
+                mptcp_key: Some(generate),
+                ..
+            }) if self.syncache.lookup(&key).is_none() => {
+                let Ok(offer) =
+                    crate::syncache::Passive::syn(listener, *generate, segment.options)
+                else {
+                    return;
+                };
+                offer
+            }
+            _ => None,
+        };
         let iss = self.next_isn(destination, destination_port, source, source_port);
         let request = SynRequest {
             key,
@@ -1506,7 +1533,14 @@ impl<D: Device> Stack<D> {
             ip_tos: 0,
         };
         let now_ms = u64::try_from(now.as_millis()).unwrap_or(0);
-        match self.syncache.insert(request, now_ms) {
+        let inserted = self.syncache.insert(request, now_ms);
+        #[cfg(feature = "mptcp")]
+        if let InsertOutcome::Inserted { bucket } = inserted
+            && let Some(passive) = passive
+        {
+            self.syncache.set_passive(bucket, passive);
+        }
+        match inserted {
             InsertOutcome::Inserted { .. } | InsertOutcome::Duplicate { .. } => {
                 self.counters.passive_opens = self.counters.passive_opens.wrapping_add(1);
                 let _ = self.send_syncache_syn_ack(&key);
@@ -1562,6 +1596,10 @@ impl<D: Device> Stack<D> {
             options.extend_from_slice(&[8, 10]);
             options.extend_from_slice(&tsval.to_be_bytes());
             options.extend_from_slice(&reflect.to_be_bytes());
+        }
+        #[cfg(feature = "mptcp")]
+        if let Some(passive) = &entry.passive {
+            options.extend_from_slice(&passive.reply.to_vec());
         }
         self.option_override = Some(options);
         let mut flags = flags_or(TcpFlags::SYN, TcpFlags::ACK);
@@ -1668,6 +1706,31 @@ impl<D: Device> Stack<D> {
             .max(1);
         connection.ecn_negotiated = entry.ecn && connection.ecn_enabled;
         connection.last_activity = now;
+        #[cfg(feature = "mptcp")]
+        if let Some(passive) = entry.passive {
+            if !self.socket_is_open(SocketId(passive.listener)) {
+                return true;
+            }
+            match passive.finish(segment.options) {
+                Ok(Some(wire)) => {
+                    connection.mss = connection.mss.saturating_sub(32).max(1);
+                    connection.multipath = Some(Box::new(wire));
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    let _ = self.send_tcp_raw(
+                        local,
+                        remote,
+                        local_port,
+                        entry.key.remote.port,
+                        TcpFlags::RST,
+                        segment.ack,
+                        0,
+                    );
+                    return true;
+                }
+            }
+        }
 
         let Ok(socket) = self.sockets.alloc(
             Kind::Tcp(connection),
@@ -1842,6 +1905,10 @@ impl<D: Device> Stack<D> {
                             break 'transition;
                         }
                         if segment.syn() && !segment.ack_flag() {
+                            #[cfg(feature = "mptcp")]
+                            if connection.multipath.is_some() {
+                                break 'transition;
+                            }
                             apply_syn_options(connection, segment, now);
                             connection.irs = segment.seq;
                             connection.rcv_nxt = segment.seq.wrapping_add(1);
@@ -1859,6 +1926,20 @@ impl<D: Device> Stack<D> {
                         }
                         if segment.syn() {
                             apply_syn_options(connection, segment, now);
+                            #[cfg(feature = "mptcp")]
+                            if let Some(wire) = connection.multipath.as_mut() {
+                                match wire.synack(segment.options) {
+                                    Ok(true) => {
+                                        connection.mss = connection.mss.saturating_sub(32).max(1)
+                                    }
+                                    Ok(false) => connection.multipath = None,
+                                    Err(()) => {
+                                        close_error = Some(Errno::ECONNRESET);
+                                        closed = true;
+                                        break 'transition;
+                                    }
+                                }
+                            }
                             connection.irs = segment.seq;
                             connection.rcv_nxt = segment.seq.wrapping_add(1);
                             connection.snd_una = segment.ack;
@@ -1971,6 +2052,21 @@ impl<D: Device> Stack<D> {
                                 // old sequence is not a window update or duplicate ACK.
                                 self.counters.keepalive_probes_rcvd =
                                     self.counters.keepalive_probes_rcvd.wrapping_add(1);
+                                send_ack = true;
+                                break 'transition;
+                            }
+                            #[cfg(feature = "mptcp")]
+                            if let Some(wire) = connection.multipath.as_mut()
+                                && (segment.seq != connection.rcv_nxt
+                                    || segment.payload.len()
+                                        > record.rx_cap.saturating_sub(record.rx.len())
+                                    || !wire.input(
+                                        segment.options,
+                                        segment.seq.wrapping_sub(connection.irs),
+                                        segment.payload,
+                                        &record.rx,
+                                    ))
+                            {
                                 send_ack = true;
                                 break 'transition;
                             }
@@ -2797,7 +2893,14 @@ impl<D: Device> Stack<D> {
     }
 
     pub(crate) fn send_ack_for(&mut self, socket: SocketId) -> Result<(), Errno> {
-        self.send_ack_segment(socket, false)
+        self.send_ack_segment(socket, false)?;
+        #[cfg(feature = "mptcp")]
+        if let Kind::Tcp(connection) = &mut self.sockets.record_mut(socket)?.kind
+            && let Some(wire) = connection.multipath.as_mut()
+        {
+            wire.sent_ack(self.now.as_millis());
+        }
+        Ok(())
     }
 
     fn send_ack_segment(&mut self, socket: SocketId, keepalive: bool) -> Result<(), Errno> {
@@ -3021,6 +3124,21 @@ impl<D: Device> Stack<D> {
         } else {
             Vec::new()
         };
+        #[cfg(feature = "mptcp")]
+        if !flags.rst()
+            && let Some(id) = self
+                .sockets
+                .find_connection(local, local_port, remote, remote_port)
+            && let Ok(record) = self.sockets.record(id)
+            && let Kind::Tcp(connection) = &record.kind
+            && let Some(wire) = connection.multipath.as_ref()
+        {
+            if flags.syn() && option_bytes.last() == Some(&0) {
+                option_bytes.pop();
+            }
+            let extra = wire.output(flags.syn(), seq.wrapping_sub(connection.iss), payload)?;
+            option_bytes.extend_from_slice(&extra);
+        }
         #[cfg(feature = "tcp-md5")]
         let md5_key = self.md5_keys.get(&local_port).cloned();
         #[cfg(feature = "tcp-md5")]

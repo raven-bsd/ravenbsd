@@ -6,6 +6,8 @@ version = 4
 name = "pi4-radio-probe"
 version = "0.1.0"
 dependencies = [
+ "raven-abi",
+ "raven-driver",
  "raven-pi4",
  "raven-proto-net",
  "raven-rt",
@@ -15,6 +17,14 @@ dependencies = [
 [[package]]
 name = "raven-abi"
 version = "0.1.0"
+
+[[package]]
+name = "raven-driver"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-rt",
+]
 
 [[package]]
 name = "raven-elf"
@@ -51,6 +61,7 @@ name = "raven-pi4"
 version = "0.1.0"
 dependencies = [
  "raven-fdt-lite",
+ "raven-usb-hid",
 ]
 
 [[package]]
@@ -120,4 +131,8 @@ version = "0.1.0"
 
 [[package]]
 name = "raven-tty-core"
+version = "0.1.0"
+
+[[package]]
+name = "raven-usb-hid"
 version = "0.1.0"

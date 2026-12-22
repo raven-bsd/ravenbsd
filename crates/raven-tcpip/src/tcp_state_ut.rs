@@ -57,6 +57,8 @@ fn sending_past_the_old_high_water_mark_moves_it() {
 
 fn syn_segment(wscale: Option<u8>) -> Segment<'static> {
     Segment {
+        #[cfg(feature = "mptcp")]
+        options: &[],
         seq: 100,
         ack: 0,
         flags: TcpFlags::SYN,

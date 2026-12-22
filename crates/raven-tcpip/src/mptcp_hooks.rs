@@ -107,11 +107,12 @@ impl SubflowTable {
         self.entries.get_mut(&subflow.0).ok_or(Errno::EBADF)
     }
 
-    /// Mark a subflow closed. The handle is kept so readiness can report the terminal state.
-    pub(crate) fn mark_closed(&mut self, subflow: SubflowId) {
-        if let Some(entry) = self.entries.get_mut(&subflow.0) {
-            entry.closed = true;
-        }
+    /// Unknown handles already report terminal readiness. Reclaim the entry
+    /// on close or when an MP_CAPABLE offer becomes an ordinary TCP socket.
+    pub(crate) fn release(&mut self, subflow: SubflowId) {
+        self.entries.remove(&subflow.0);
+        #[cfg(any(test, feature = "testutil"))]
+        self.readiness_cache.borrow_mut().remove(&subflow.0);
     }
 
     #[cfg(any(test, feature = "testutil"))]
@@ -248,12 +249,12 @@ impl<D: Device> SubflowOps for Stack<D> {
         let socket = match self.sockets.subflows.entry(subflow) {
             Ok(entry) if !entry.closed => entry.socket,
             _ => {
-                self.sockets.subflows.mark_closed(subflow);
+                self.sockets.subflows.release(subflow);
                 return;
             }
         };
         let _ = self.close(socket);
-        self.sockets.subflows.mark_closed(subflow);
+        self.sockets.subflows.release(subflow);
     }
 
     fn set_backup(&mut self, subflow: SubflowId, backup: bool) {

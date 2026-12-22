@@ -199,6 +199,20 @@ fn a_process_exit_before_a_step_is_a_failure() {
 }
 
 #[test]
+fn qmp_link_state_requires_a_named_device_and_an_explicit_level() {
+    let request = |level: &str| qmp_command(&["set-link".into(), "wired".into(), level.into()]);
+    for (level, up) in [("down", false), ("up", true)] {
+        assert_eq!(
+            request(level).unwrap(),
+            json!({"execute":"set_link","arguments":{"name":"wired","up":up}})
+        );
+    }
+    assert!(request("toggle").is_err());
+    assert!(qmp_command(&["set-link".into()]).is_err());
+    assert_eq!(qmp_command(&["ret".into()]).unwrap()["execute"], "send-key");
+}
+
+#[test]
 fn qmp_payloads_are_parsed_as_a_chord() {
     let (path, keys) =
         qmp_action(b"@qmp:build/qtest/usb-keyboard.qmp:h,i,shift,b,ret").expect("QMP action");

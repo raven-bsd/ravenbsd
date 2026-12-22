@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod bcdc;
 pub mod bluetooth;
 pub mod command;
 pub mod dma;

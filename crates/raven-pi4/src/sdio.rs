@@ -89,9 +89,128 @@ impl SharedHosts {
     }
 }
 
+/// Kernel-side ownership for the two sources behind GIC 158. The owner
+/// identity must identify a particular open, not a reusable handle number.
+/// The caller holds one IRQ lock across each operation, including MMIO.
+pub struct MmcOwners<T> {
+    hosts: SharedHosts,
+    owners: [Option<T>; 2],
+    tokens: [Option<Delivery>; 2],
+}
+
+impl<T> Default for MmcOwners<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> MmcOwners<T> {
+    /// Initially neither controller can signal the shared interrupt.
+    pub const fn new() -> Self {
+        Self {
+            hosts: SharedHosts {
+                line: crate::radio::SharedLine::new(),
+                sequence: 0,
+                pending: [None; 2],
+            },
+            owners: [None, None],
+            tokens: [None; 2],
+        }
+    }
+
+    /// The physical interrupt may be released only after both clients leave.
+    pub fn empty(&self) -> bool {
+        self.owners.iter().all(Option::is_none)
+    }
+
+    /// Reserve storage first. A failed radio attach never replaces the disk.
+    pub fn claim(&mut self, source: Controller, owner: T) -> bool {
+        if source == Controller::Sdio && self.owners[0].is_none() {
+            return false;
+        }
+        let slot = &mut self.owners[source as usize];
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(owner);
+        true
+    }
+
+    /// Return stable references for wakeup outside the lock. Never read an
+    /// unowned controller: its clock domain might be powered down.
+    pub fn fire(
+        &mut self,
+        status: impl FnMut(Controller) -> u32,
+        mut signals: impl FnMut(Controller, Option<u32>) -> u32,
+    ) -> [Option<T>; 2]
+    where
+        T: Clone,
+    {
+        let fired = self.hosts.dispatch(status, |s, v| {
+            if self.owners[s as usize].is_none() {
+                0
+            } else {
+                signals(s, v)
+            }
+        });
+        core::array::from_fn(|i| {
+            let token = fired[i]?;
+            self.tokens[i] = Some(token);
+            self.owners[i].clone()
+        })
+    }
+
+    /// Restore a source after its owner has cleared the delivered status.
+    pub fn ack(
+        &mut self,
+        source: Controller,
+        owner: &T,
+        mut signals: impl FnMut(Controller, Option<u32>) -> u32,
+    ) -> bool
+    where
+        T: PartialEq,
+    {
+        let i = source as usize;
+        if self.owners[i].as_ref() != Some(owner) {
+            return false;
+        }
+        let Some(mask) = self.tokens[i]
+            .take()
+            .and_then(|d| self.hosts.complete(source, d))
+        else {
+            return false;
+        };
+        signals(source, Some(mask));
+        true
+    }
+
+    /// Retire even an unresponsive source; no ACK is expected on exit.
+    pub fn remove(
+        &mut self,
+        source: Controller,
+        owner: &T,
+        mut signals: impl FnMut(Controller, Option<u32>) -> u32,
+    ) -> bool
+    where
+        T: PartialEq,
+    {
+        let i = source as usize;
+        if self.owners[i].as_ref() != Some(owner) {
+            return false;
+        }
+        signals(source, Some(0));
+        self.hosts.retire(source);
+        self.tokens[i] = None;
+        self.owners[i] = None;
+        true
+    }
+}
+
 /// Transport and card failures. A failed operation never falls back to EMMC2.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
+    /// The next control transfer requires an updated SDPCM credit window.
+    NoCredit,
     /// Host or card did not become ready.
     Timeout,
     /// R5 error, invalid RCA or malformed CIS.
@@ -102,6 +221,265 @@ pub enum Error {
     Range,
     /// Firmware identity, board data or controller RAM verification failed.
     Firmware,
+}
+
+/// Reset just the SDIO host for one-bit identification. No card power
+/// switching here: the platform owner first verifies the firmware rail.
+/// Keep status latching enabled and all interrupt signals off during PIO.
+pub fn initialize_host(
+    io: &mut impl FnMut(usize, Option<u32>) -> Result<u32, Error>,
+    base_hz: u32,
+    mut wait: impl FnMut() -> Result<(), Error>,
+) -> Result<u32, Error> {
+    use crate::registers::{
+        CLOCK_INTERNAL_ENABLE, CLOCK_INTERNAL_STABLE, CLOCK_SD_ENABLE, Register::*,
+    };
+    use crate::{ClockPlan, SpecVersion, SpeedMode};
+    if base_hz == 0 {
+        return Err(Error::Unsupported);
+    }
+    let version = io(SlotInterruptStatus.offset(), None)?;
+    let spec = SpecVersion::from_register((version >> 16) as u8);
+    let clock = ClockPlan::for_frequency(base_hz, SpeedMode::Identification.frequency_hz(), spec)
+        .map_err(|_| Error::Unsupported)?;
+    io(NormalInterruptSignalEnable.offset(), Some(0))?;
+    io(ClockControl.offset(), Some(1 << 24))?;
+    while io(ClockControl.offset(), None)? & (1 << 24) != 0 {
+        wait()?;
+    }
+    let control = u32::from(clock.control | CLOCK_INTERNAL_ENABLE) | (14 << 16);
+    io(ClockControl.offset(), Some(control))?;
+    while io(ClockControl.offset(), None)? & u32::from(CLOCK_INTERNAL_STABLE) == 0 {
+        wait()?;
+    }
+    io(NormalInterruptStatus.offset(), Some(0x03ff0033))?;
+    io(NormalInterruptStatusEnable.offset(), Some(0x03ff0033))?;
+    io(
+        ClockControl.offset(),
+        Some(control | u32::from(CLOCK_SD_ENABLE)),
+    )?;
+    Ok(clock.actual_hz)
+}
+
+/// SDIO command polling on BCM2835 SDHCI. Use 32-bit accesses only, combining
+/// transfer mode and command into one launch. The callback enforces a single
+/// deadline across command, PIO and busy waits. Never clear card interrupts.
+pub fn pio(
+    io: &mut impl FnMut(usize, Option<u32>) -> Result<u32, Error>,
+    cmd: EncodedCommand,
+    data: &mut [u8],
+    mut wait: impl FnMut() -> Result<(), Error>,
+) -> Result<u32, Error> {
+    use crate::registers::Register::*;
+    let index = cmd.command >> 8;
+    let size = usize::from(cmd.block_size);
+    let count = usize::from(cmd.block_count);
+    let read = cmd.argument >> 31 == 0;
+    let transfer = if index == 53 {
+        let n = (cmd.argument & 511) as usize;
+        if size > 512
+            || count > 511
+            || data.len() != size * count
+            || if cmd.argument & (1 << 27) != 0 {
+                n != count
+            } else {
+                count != 1 || size != if n == 0 { 512 } else { n }
+            }
+        {
+            return Err(Error::Range);
+        }
+        Some(
+            DataTransfer::new(
+                cmd.block_size,
+                cmd.block_count,
+                if read {
+                    DataDirection::Read
+                } else {
+                    DataDirection::Write
+                },
+            )
+            .map_err(|_| Error::Range)?,
+        )
+    } else {
+        if !data.is_empty() {
+            return Err(Error::Range);
+        }
+        None
+    };
+    let response = match index {
+        3 => ResponseKind::R6,
+        5 => ResponseKind::R3,
+        7 => ResponseKind::R1b,
+        52 | 53 => ResponseKind::R1,
+        _ => return Err(Error::Unsupported),
+    };
+    if cmd != encode_registers(index as u8, cmd.argument, response, transfer) {
+        return Err(Error::Protocol);
+    }
+    while io(PresentState.offset(), None)? & 3 != 0 {
+        wait()?;
+    }
+    io(
+        BlockSize.offset(),
+        Some(u32::from(cmd.block_size) | (u32::from(cmd.block_count) << 16)),
+    )?;
+    io(Argument.offset(), Some(cmd.argument))?;
+    io(
+        TransferMode.offset(),
+        Some(u32::from(cmd.transfer_mode) | (u32::from(cmd.command) << 16)),
+    )?;
+    let mut ready = |io: &mut dyn FnMut(usize, Option<u32>) -> Result<u32, Error>, bit| loop {
+        let status = io(NormalInterruptStatus.offset(), None)?;
+        if status & 0xffff8000 != 0 {
+            io(NormalInterruptStatus.offset(), Some(status & 0xffff0033))?;
+            return Err(if status & 0x110000 != 0 {
+                Error::Timeout
+            } else {
+                Error::Protocol
+            });
+        }
+        if status & bit != 0 {
+            io(NormalInterruptStatus.offset(), Some(bit))?;
+            return Ok(());
+        }
+        wait()?;
+    };
+    ready(io, 1)?;
+    let result = io(Response0.offset(), None)?;
+    if cmd.data_present() {
+        for block in data.chunks_mut(size) {
+            ready(io, if read { 32 } else { 16 })?;
+            for bytes in block.chunks_mut(4) {
+                if read {
+                    let value = io(DataPort.offset(), None)?.to_le_bytes();
+                    bytes.copy_from_slice(&value[..bytes.len()]);
+                } else {
+                    let mut value = [0; 4];
+                    value[..bytes.len()].copy_from_slice(bytes);
+                    io(DataPort.offset(), Some(u32::from_le_bytes(value)))?;
+                }
+            }
+        }
+    }
+    if index == 7 || cmd.data_present() {
+        ready(io, 2)?;
+    }
+    Ok(result)
+}
+
+/// SDPCM v4 control transport. Register offsets and frame fields follow
+/// NetBSD sys/dev/sdmmc/if_bwfm_sdio.{c,h} at 36eddebcc36c. No aggregated
+/// receive or data channel is enabled by the bootstrap exchange.
+pub struct Sdpcm {
+    rx: u8,
+    tx: u8,
+    limit: u8,
+}
+
+impl Sdpcm {
+    /// Advertise the host protocol and wait for firmware after CPU release.
+    /// The callback operates relative to the discovered SDIOD core. Only
+    /// acknowledge the mailbox bit: simultaneous frame indications survive.
+    pub fn start(
+        attempts: u16,
+        mut access: impl FnMut(u32, Option<u32>) -> Result<u32, Error>,
+    ) -> Result<Self, Error> {
+        const VERSION: u32 = 4 << 16;
+        access(0x48, Some(VERSION))?;
+        for _ in 0..attempts {
+            if access(0x20, None)? & 0x80 == 0 {
+                continue;
+            }
+            access(0x20, Some(0x80))?;
+            let msg = access(0x4c, None)?;
+            access(0x40, Some(2))?;
+            if msg & 16 != 0 {
+                return Err(Error::Firmware);
+            }
+            if msg & 8 != 0 {
+                if msg & 0xff0000 != VERSION {
+                    return Err(Error::Firmware);
+                }
+                return Ok(Self {
+                    rx: 0,
+                    tx: 0,
+                    limit: 1,
+                });
+            }
+        }
+        Err(Error::Timeout)
+    }
+
+    /// Number of transmissions currently allowed by the card.
+    pub fn credits(&self) -> u8 {
+        self.limit.wrapping_sub(self.tx)
+    }
+
+    /// Encode one BCDC control request. Commit its sequence only after
+    /// the complete, zero-padded function 2 transfer has succeeded.
+    pub fn send_control(
+        &mut self,
+        data: &[u8],
+        scratch: &mut [u8],
+        write: impl FnOnce(&[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.send(0, &[], data, scratch, write)
+    }
+
+    pub(crate) fn send(
+        &mut self,
+        channel: u8,
+        header: &[u8],
+        data: &[u8],
+        scratch: &mut [u8],
+        write: impl FnOnce(&[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if self.credits() == 0 {
+            return Err(Error::NoCredit);
+        }
+        let len = data
+            .len()
+            .checked_add(12 + header.len())
+            .ok_or(Error::Range)?;
+        let count = u16::try_from(len).map_err(|_| Error::Range)?;
+        let padded = len.next_multiple_of(if len > 512 { 512 } else { 4 });
+        let frame = scratch.get_mut(..padded).ok_or(Error::Range)?;
+        frame.fill(0);
+        frame[..2].copy_from_slice(&count.to_le_bytes());
+        frame[2..4].copy_from_slice(&(!count).to_le_bytes());
+        frame[4] = self.tx;
+        frame[5] = channel;
+        frame[7] = 12;
+        frame[12..12 + header.len()].copy_from_slice(header);
+        frame[12 + header.len()..len].copy_from_slice(data);
+        write(frame)?;
+        self.tx = self.tx.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Validate one frame before changing receive sequence or transmit
+    /// credits. Control, event and data payloads retain their BCDC headers.
+    pub fn receive<'a>(&mut self, frame: &'a [u8]) -> Result<(u8, &'a [u8]), Error> {
+        let [lo, hi, a, b, seq, flags, _, offset, _, limit, _, _, ..] = frame else {
+            return Err(Error::Protocol);
+        };
+        let len = u16::from_le_bytes([*lo, *hi]);
+        let channel = flags & 15;
+        if len != !u16::from_le_bytes([*a, *b])
+            || *seq != self.rx
+            || *offset < 12
+            || channel > 2
+            || limit.wrapping_sub(self.tx) > 64
+        {
+            return Err(Error::Protocol);
+        }
+        let payload = frame
+            .get(usize::from(*offset)..usize::from(len))
+            .ok_or(Error::Protocol)?;
+        self.rx = self.rx.wrapping_add(1);
+        self.limit = *limit;
+        Ok((channel, payload))
+    }
 }
 
 /// Convert NetBSD's bwfm text format into NUL-separated settings, a

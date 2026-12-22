@@ -68,7 +68,7 @@ mod program {
         if executable == "dummy" || mode == "dummy" {
             return dummy_driver();
         }
-        match run(mode, action) {
+        match run(mode, action, args.get(3) == Some("radio-probe")) {
             Ok(()) => 0,
             Err(message) => {
                 raven_rt::console_eprintln!("devd: {message}");
@@ -77,9 +77,9 @@ mod program {
         }
     }
 
-    fn run(mode: &str, action: &str) -> Result<(), String> {
+    fn run(mode: &str, action: &str, radio_probe: bool) -> Result<(), String> {
         if mode == "dtb" {
-            return run_dtb(action == "launch");
+            return run_dtb(action == "launch", radio_probe);
         }
         let test = mode == "test";
         let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
@@ -227,10 +227,11 @@ mod program {
     /// declared grants before the first wait, so one long-lived driver (the GENET `nic:` server)
     /// cannot starve the drivers after it. The one-shot `dtb launch` then waits for each child
     /// and exits nonzero if any driver fails.
-    fn run_dtb(launch: bool) -> Result<(), String> {
+    fn run_dtb(launch: bool, radio_probe: bool) -> Result<(), String> {
         let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
         let drivers = load_drivers(&initfs)?;
-        let (devices, live) = match live_dtb_devices() {
+        let mut wiring = (false, false);
+        let (devices, live) = match live_dtb_devices(&mut wiring) {
             Ok(Some(devices)) => (devices, true),
             Ok(None) => (archive_dtb_devices(&initfs)?, false),
             Err(error) => {
@@ -265,13 +266,19 @@ mod program {
         }
         if launch {
             let mut children = Vec::with_capacity(matched.len());
+            let mut shared_disk = false;
             for (device, driver) in &matched {
                 let optional = platform::optional_radio(device);
                 if optional && !live {
                     raven_rt::console_println!("devd: skipping {} without live DTB", driver.name);
                     continue;
                 }
-                match spawn_platform(&initfs, device, driver) {
+                let share = radio_probe
+                    && live
+                    && wiring.0
+                    && device.path == "/emmc2bus/mmc@7e340000"
+                    && driver.exec == "/sbin/emmc2";
+                match spawn_platform(&initfs, device, driver, share, &mut shared_disk) {
                     Ok(child) => children.push((child, optional)),
                     Err(error) if optional => {
                         raven_rt::console_println!(
@@ -287,6 +294,19 @@ mod program {
                     }
                 }
             }
+            // Both optional workers execute the verified platform binary.
+            // Launch after the required children, independent of DT order.
+            let workers = platform::radio_workers(radio_probe && live, wiring, shared_disk);
+            for worker in workers.into_iter().flatten() {
+                match spawn_probe(&initfs, worker) {
+                    Ok(child) => children.push((child, true)),
+                    Err(error) => {
+                        raven_rt::console_println!("devd: {} deferred: {error}", worker.mode)
+                    }
+                }
+            }
+            // Reap finite probes before waiting on long-lived services.
+            children.sort_by_key(|(_, optional)| !*optional);
             let mut remaining = children.into_iter();
             while let Some((child, optional)) = remaining.next() {
                 if let Err(error) = finish_platform(child) {
@@ -319,7 +339,7 @@ mod program {
     ///
     /// Returns `Ok(None)` when the platform has no DTB blob (for example x86-64) or the process has
     /// no root capability; the caller falls back to the initfs fixture.
-    fn live_dtb_devices() -> Result<Option<Vec<dtb::DeviceSpec>>, String> {
+    fn live_dtb_devices(wiring: &mut (bool, bool)) -> Result<Option<Vec<dtb::DeviceSpec>>, String> {
         const DTB_BLOB: u32 = 2;
         let blob = match raven_rt::boot_blob(Handle::ROOT_DEVICE, DTB_BLOB) {
             Ok(handle) => handle,
@@ -348,6 +368,7 @@ mod program {
         let devices = dtb::parse(image).map_err(|error| alloc::format!("{error}"))?;
         if devices.iter().any(|d| d.path == "/soc/mmcnr@7e300000") {
             let (sdio, aux) = dtb::pi4_radio_wiring(image);
+            *wiring = (sdio, aux);
             raven_rt::console_println!("devd: live DTB shared SDIO={sdio} mini-UART BT={aux}");
         }
         Ok(Some(dtb::with_pi4_platform(devices)))
@@ -369,6 +390,8 @@ mod program {
         initfs: &Initfs<'_>,
         device: &dtb::DeviceSpec,
         driver: &DriverSpec,
+        share: bool,
+        shared_disk: &mut bool,
     ) -> Result<PlatformChild, String> {
         let plan = platform::plan(device, &driver.args)
             .map_err(|error| alloc::format!("{}: {error}", driver.name))?;
@@ -387,8 +410,30 @@ mod program {
                         .map_err(|error| error.description().to_string())
                 }
                 platform::Grant::Irq { intid } => {
-                    raven_rt::irq_create(root, raven_rt::IRQ_LEGACY, intid, None)
-                        .map_err(|error| error.description().to_string())
+                    let legacy = || raven_rt::irq_create(root, raven_rt::IRQ_LEGACY, intid, None);
+                    if share && intid == 158 {
+                        match raven_rt::irq_create(
+                            root,
+                            raven_abi::syscall::IRQ_PI4_EMMC2,
+                            intid,
+                            None,
+                        ) {
+                            Ok(handle) => {
+                                *shared_disk = true;
+                                Ok(handle)
+                            }
+                            Err(error) => {
+                                raven_rt::console_println!(
+                                    "devd: SDIO deferred: {}",
+                                    error.description()
+                                );
+                                legacy()
+                            }
+                        }
+                    } else {
+                        legacy()
+                    }
+                    .map_err(|error| error.description().to_string())
                 }
             };
             let handle = match created {
@@ -455,12 +500,49 @@ mod program {
                 );
             }
         }
+        spawn_granted(initfs, &driver.exec, &driver.name, &argv, handles)
+    }
+
+    fn spawn_probe(
+        initfs: &Initfs<'_>,
+        worker: platform::RadioWorker,
+    ) -> Result<PlatformChild, String> {
+        let root = Handle::ROOT_DEVICE;
+        let mut handles = Vec::new();
+        let mmio = raven_rt::mmio_create(root, worker.base, platform::PLATFORM_PAGE_SIZE, 0)
+            .map_err(|error| error.description().to_string())?;
+        handles.push(mmio);
+        if worker.mmc_irq {
+            match raven_rt::irq_create(root, raven_abi::syscall::IRQ_PI4_SDIO, 158, None) {
+                Ok(irq) => handles.push(irq),
+                Err(error) => {
+                    close_all(&handles);
+                    return Err(error.description().to_string());
+                }
+            }
+        }
+        spawn_granted(
+            initfs,
+            "/sbin/platd",
+            worker.mode,
+            &["platd", worker.mode],
+            handles,
+        )
+    }
+
+    fn spawn_granted(
+        initfs: &Initfs<'_>,
+        exec: &str,
+        name: &str,
+        argv: &[&str],
+        handles: Vec<Handle>,
+    ) -> Result<PlatformChild, String> {
         let mut sys = GrantSys { handles };
         let child = match spawn_verified_with(
             initfs,
-            &driver.exec,
+            exec,
             &SpawnOptions {
-                args: &argv,
+                args: argv,
                 env: &[],
             },
             b"/",
@@ -470,14 +552,14 @@ mod program {
             Ok(child) => child,
             Err(error) => {
                 close_all(&sys.handles);
-                return Err(alloc::format!("{} spawn: {error:?}", driver.name));
+                return Err(alloc::format!("{name} spawn: {error:?}"));
             }
         };
         // A successful spawn transferred the handles into the child. Closing the stale values
         // here could close a slot reused by the next launch, so the child owns them now.
         sys.handles.clear();
         Ok(PlatformChild {
-            name: driver.name.clone(),
+            name: name.to_string(),
             child,
         })
     }

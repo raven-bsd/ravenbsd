@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+# Follow tests/fixtures/device-dma/run.sh, with a diskless BCM2711 guest.
+set -eu
+root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
+cd "$root"
+out=build/fixtures/pi4-mmc
+target=aarch64-unknown-none-softfloat
+mkdir -p "$out"
+RUSTFLAGS="-C relocation-model=static -C force-frame-pointers=yes -C link-arg=-T$root/userland/linker/aarch64.ld" \
+    cargo build --manifest-path tests/fixtures/pi4-radio/Cargo.toml --release \
+    --example mmc --target "$target" --target-dir "$out/probe"
+cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+    "$out/initfs.img" "/init=$out/probe/$target/release/examples/mmc:0755"
+if [ "${1:-}" = workers ]; then
+    cargo xtask build user --arch aarch64 --release -p raven-init -p raven-devd -p raven-platd
+    sed '/^needs = /d; s/^restart = .*/restart = "never"/' \
+        profiles/pi4-radio.d/devd.manifest > "$out/devd.toml"
+    echo "exit_when_exits = devd" > "$out/svcd.conf"
+    cat > "$out/drivers.toml" <<'EOF'
+[[driver]]
+name = "emmc2"
+compatible = "brcm,bcm2711-emmc2"
+exec = "/sbin/emmc2"
+args = ["bar=0", "resources=dma+irq", "test-clocks"]
+EOF
+    user=build/aarch64/user
+    cargo run -q -p raven-initfs --features std --example mkinitfs -- \
+        "$out/workers.img" "/init=$user/raven-init:0755" \
+        "/sbin/devd=$user/raven-devd:0755" "/sbin/platd=$user/raven-platd:0755" \
+        "/sbin/emmc2=$out/probe/$target/release/examples/mmc:0755" \
+        "/etc/services.d/devd.toml=$out/devd.toml:0644" \
+        "/etc/svcd.conf=$out/svcd.conf:0644" "/etc/drivers.toml=$out/drivers.toml:0644"
+fi
+RAVEN_PI4=1 cargo xtask build kernel --arch aarch64 --release
+size=$(llvm-nm build/aarch64/kernel.elf | awk '/__image_mem_end/{print $1}')
+test -n "$size"
+llvm-objcopy -O binary build/aarch64/kernel.elf "$out/kernel8.img"
+truncate -s $(((0x$size + 4095) / 4096 * 4096 - 0x80000)) "$out/kernel8.img"
+if [ "${1:-}" = workers ]; then
+    cat "$out/workers.img" >> "$out/kernel8.img"
+    exec python3 tests/fixtures/pi4-radio/workers.py "$out"
+fi
+cat "$out/initfs.img" >> "$out/kernel8.img"
+status=0
+timeout 10 "$QEMU_PI4" -M raspi4b -smp 4 -display none -monitor none -serial stdio \
+    -no-reboot -kernel "$out/kernel8.img" -dtb "$RAVEN_RPI_FIRMWARE/bcm2711-rpi-4-b.dtb" \
+    -append 'console=ttyAMA0 loglevel=info' > "$out/serial.log" 2>&1 || status=$?
+test "$status" = 124
+grep -F 'mmc-irq: passed' "$out/serial.log"
+grep -F 'init exited (0)' "$out/serial.log"
+if grep -Ei 'panic|EXCEPTION|mmc-irq: failed' "$out/serial.log"; then exit 1; fi

@@ -19,6 +19,10 @@ pub trait Platform {
     fn board_info(&mut self) -> Result<BoardInfo, Errno>;
     /// Firmware clock rate for `id`.
     fn clock_rate(&mut self, id: u32) -> Result<u32, Errno>;
+    /// Return a radio's clock only when the platform observes safe wiring.
+    fn radio_clock(&mut self, _sdio: bool) -> Result<u32, Errno> {
+        Err(Errno::ENODEV)
+    }
     /// Firmware power-domain state for `id`.
     fn power_state(&mut self, id: u32) -> Result<u32, Errno>;
     /// Fill `out` with bounded entropy.
@@ -110,6 +114,9 @@ impl<T: Platform + ?Sized> Platform for Box<T> {
 
     fn clock_rate(&mut self, id: u32) -> Result<u32, Errno> {
         (**self).clock_rate(id)
+    }
+    fn radio_clock(&mut self, sdio: bool) -> Result<u32, Errno> {
+        (**self).radio_clock(sdio)
     }
 
     fn power_state(&mut self, id: u32) -> Result<u32, Errno> {

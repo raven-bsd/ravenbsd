@@ -423,6 +423,15 @@ impl<D: Device> Stack<D> {
                 if len > mss && !pmtu_probe {
                     len = mss;
                 }
+                // A TCP segment must never cross two unrelated DSN ranges.
+                #[cfg(feature = "mptcp")]
+                if let Some(wire) = &connection.multipath
+                    && len > 0
+                {
+                    len = len.min(i64::from(
+                        wire.remaining(connection.snd_nxt.wrapping_sub(connection.iss))?,
+                    ));
+                }
 
                 fin_due =
                     connection.close_requested && !connection.fin_sent && record.tx.is_empty();
@@ -764,6 +773,10 @@ impl<D: Device> Stack<D> {
                     .unwrap_or(usize::MAX)
                     .min(record.tx.len());
                 record.tx.drain(..remove);
+                #[cfg(feature = "mptcp")]
+                if let Some(wire) = connection.multipath.as_mut() {
+                    wire.retire(ack.wrapping_sub(connection.iss));
+                }
                 connection.snd_una = ack;
                 crate::plpmtud_live::plpmtud_on_ack(connection, ack, self.now.as_millis());
                 let now_ms = u32::try_from(self.now.as_millis()).unwrap_or(u32::MAX);

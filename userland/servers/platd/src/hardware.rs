@@ -260,10 +260,31 @@ impl Platform for PiPlatform {
 
     fn clock_rate(&mut self, id: u32) -> Result<u32, Errno> {
         let mut values = [0u32; 2];
-        if self.mailbox.query(TAG_GET_CLOCKRATE, &[id], &mut values)? != 2 {
+        if self.mailbox.query(TAG_GET_CLOCKRATE, &[id], &mut values)? != 2 || values[0] != id {
             return Err(Errno::EPROTO);
         }
         Ok(values[1])
+    }
+
+    fn radio_clock(&mut self, sdio: bool) -> Result<u32, Errno> {
+        let read = |offset| self.gpio.registers.read_u32(offset).map_err(|_| Errno::EIO);
+        let (console, aux, sd) = raven_platd::pi4_pin_state(read(4)?, read(12)?);
+        if !console || !(if sdio { sd } else { aux }) {
+            return Err(Errno::ENODEV);
+        }
+        // NetBSD evbarm/rpi/vcprop.h GET_GPIO_STATE. The reviewed firmware
+        // expander names lines 0 and 1 BT_ON and WL_ON. No arbitrary GPIO
+        // operation is exported and no reset is performed by this read.
+        let mut reply = [0; 2];
+        if self
+            .mailbox
+            .query(0x0003_0041, &[128 + u32::from(sdio), 0], &mut reply)?
+            != 2
+            || reply != [0, 1]
+        {
+            return Err(Errno::ENODEV);
+        }
+        self.clock_rate(if sdio { 1 } else { 4 })
     }
 
     fn power_state(&mut self, id: u32) -> Result<u32, Errno> {

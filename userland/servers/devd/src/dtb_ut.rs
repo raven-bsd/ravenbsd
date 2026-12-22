@@ -57,6 +57,13 @@ fn pi4_sdio_preserves_emmc2_irq_and_uart_aliases() {
     for (path, property, expected) in [
         ("/aliases", "bluetooth", (true, false)),
         (
+            "/soc/serial@7e215040/bluetooth",
+            "shutdown-gpios",
+            (true, false),
+        ),
+        ("/soc/firmware/gpio", "gpio-line-names", (false, false)),
+        ("/soc/mmcnr@7e300000", "clocks", (false, true)),
+        (
             "/soc/gpio@7e200000/uart1_bt_pins",
             "brcm,pins",
             (true, false),

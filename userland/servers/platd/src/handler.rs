@@ -87,6 +87,7 @@ impl<P: Platform> Handler for PlatHandler<P> {
             Resource::Revision => copy_u32(self.backend.board_info()?.revision, buffer),
             Resource::Serial => copy_u64(self.backend.board_info()?.serial, buffer),
             Resource::Mac => copy_bytes(&self.backend.board_info()?.mac, buffer),
+            Resource::RadioClock { sdio } => copy_u32(self.backend.radio_clock(sdio)?, buffer),
             Resource::Clock(id) => {
                 let rate = self.backend.clock_rate(id)?;
                 copy_u32(rate, buffer)

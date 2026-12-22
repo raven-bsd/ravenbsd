@@ -285,35 +285,8 @@ fat_check() {
     command -v mtype >/dev/null 2>&1 || fail "mtools (mtype) is required"
     manifest=tests/fixtures/pi4-sd/manifest.txt
     [ -f "$manifest" ] || fail "FAT manifest missing: $manifest"
-    while IFS=' ' read -r path min check; do
-        case "$path" in ''|'#'*) continue ;; esac
-        out=$work/fat-entry
-        mtype -i "$target@@$((fat_start * 512))" "::/$path" > "$out" 2>/dev/null ||
-            fail "FAT file missing: $path"
-        size=$(wc -c < "$out" | tr -d ' ')
-        [ "$size" -ge "$min" ] || fail "FAT file $path is $size bytes, need >= $min"
-        case "$check" in
-            config)
-                for line in arm_64bit=1 kernel=kernel8.img enable_uart=1 uart_2ndstage=1; do
-                    grep -Fqx "$line" "$out" || fail "config.txt missing '$line'"
-                done
-                ;;
-            cmdline)
-                grep -Fq 'console=ttyAMA0' "$out" || fail "cmdline.txt lacks console=ttyAMA0"
-                ;;
-            kernel)
-                nonzero=$(od -An -tx1 -N16 "$out" | tr -d ' \n')
-                [ "$nonzero" != "00000000000000000000000000000000" ] ||
-                    fail "kernel8.img starts with zeros"
-                ;;
-            fdt)
-                magic=$(od -An -tx1 -N4 "$out" | tr -d ' \n')
-                [ "$magic" = "d00dfeed" ] || fail "$path is not an FDT blob"
-                ;;
-            none) ;;
-            *) fail "unknown FAT check '$check' for $path" ;;
-        esac
-    done < "$manifest"
+    python3 -B tests/boot/pi4-image/check_fat.py "$target" "$fat_start" "$fat_sectors" "$manifest" ||
+        fail "FAT verification failed"
 }
 
 build_inject() {

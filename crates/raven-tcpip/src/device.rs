@@ -77,3 +77,26 @@ pub trait Device {
         true
     }
 }
+
+impl<T: Device + ?Sized> Device for alloc::boxed::Box<T> {
+    fn capabilities(&self) -> DeviceCaps {
+        (**self).capabilities()
+    }
+
+    fn receive(&mut self, now: Instant, consume: &mut dyn FnMut(&[u8])) -> bool {
+        (**self).receive(now, consume)
+    }
+
+    fn transmit(
+        &mut self,
+        now: Instant,
+        len: usize,
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> Result<(), TxError> {
+        (**self).transmit(now, len, fill)
+    }
+
+    fn tx_idle(&mut self) -> bool {
+        (**self).tx_idle()
+    }
+}

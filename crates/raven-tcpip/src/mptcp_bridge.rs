@@ -98,6 +98,20 @@ impl<D: Device + 'static> Subflow for StackSubflow<D> {
         if record.tx_cap.saturating_sub(record.tx.len()) < payload.len() {
             return Err(Error::WouldBlock);
         }
+        let socket = entry.socket;
+        if let crate::socket::Kind::Tcp(connection) = &mut stack
+            .sockets
+            .record_mut(socket)
+            .map_err(|_| Error::Closed)?
+            .kind
+            && let Some(wire) = &mut connection.multipath
+        {
+            if _data_fin {
+                wire.fin = Some(_mapping.data_seq);
+                return stack.send_ack_for(socket).map_err(|_| Error::WouldBlock);
+            }
+            wire.queue(_mapping)?;
+        }
         match stack.send_on(self.id, payload) {
             Ok(count) if count == payload.len() => {
                 #[cfg(any(test, feature = "testutil"))]

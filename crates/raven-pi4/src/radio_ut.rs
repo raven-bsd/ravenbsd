@@ -2,6 +2,449 @@
 use crate::radio::*;
 
 #[test]
+fn sdio_identification_clock_starts_only_after_reset_and_stability() {
+    use crate::sdio::*;
+    let mut regs = [0u32; 64];
+    regs[63] = 2 << 16;
+    let mut writes = Vec::new();
+    let mut io = |reg: usize, value: Option<u32>| {
+        let word = &mut regs[reg / 4];
+        if let Some(value) = value {
+            writes.push((reg, value));
+            *word = if reg == 0x2c {
+                (value & 0xffffff) | ((value & 1) << 1)
+            } else {
+                value
+            };
+        }
+        Ok(*word)
+    };
+    assert!(initialize_host(&mut io, 0, || Ok(())).is_err());
+    assert_eq!(
+        initialize_host(&mut io, 100_000_000, || Ok(())),
+        Ok(400_000)
+    );
+    assert_eq!(writes[0], (0x38, 0));
+    assert_eq!(regs[11] & 7, 7);
+    assert_eq!(regs[14], 0);
+    assert_ne!(regs[13] & 0x23, 0);
+    assert_eq!(
+        initialize_host(&mut |_, _| Ok(1 << 24), 100_000_000, || Err(Error::Timeout)),
+        Err(Error::Timeout)
+    );
+}
+
+#[test]
+fn bluetooth_probe_returns_only_verified_local_version_fields() {
+    use crate::bluetooth::*;
+    let mut commands = Vec::new();
+    let result = probe_version(&mut |request, reply, _| {
+        commands.push(request.to_vec());
+        let response: &[u8] = if request[1] == 3 {
+            &[4, 14, 4, 1, 3, 12, 0]
+        } else {
+            &[4, 14, 12, 1, 1, 16, 0, 9, 3, 0, 9, 15, 0, 0x11, 0x66]
+        };
+        reply[..response.len()].copy_from_slice(response);
+        Ok(response.len())
+    })
+    .unwrap();
+    assert_eq!(commands, [vec![1, 3, 12, 0], vec![1, 1, 16, 0]]);
+    assert_eq!(result, (15, 3, 0x6611));
+    assert!(probe_version(&mut |_, _, _| Ok(0)).is_err());
+}
+
+#[test]
+fn shared_mmc_owners_enforce_disk_first_and_isolated_ack() {
+    use crate::sdio::{
+        Controller::{Emmc2, Sdio},
+        MmcOwners,
+    };
+    use core::cell::Cell;
+    let mut owners = MmcOwners::new();
+    let signals = [Cell::new(1), Cell::new(2)];
+    let access = |source, write: Option<u32>| {
+        let word = &signals[source as usize];
+        if let Some(value) = write {
+            word.set(value);
+        }
+        word.get()
+    };
+    assert!(!owners.claim(Sdio, 10));
+    assert!(owners.claim(Emmc2, 20));
+    assert!(!owners.claim(Emmc2, 21));
+    assert_eq!(
+        owners.fire(
+            |s| {
+                assert_eq!(s, Emmc2);
+                1
+            },
+            access
+        ),
+        [Some(20), None]
+    );
+    assert!(owners.claim(Sdio, 10));
+    assert_eq!(owners.fire(|_| 3, access), [None, Some(10)]);
+    assert!(!owners.ack(Sdio, &20, access));
+    assert!(owners.ack(Emmc2, &20, access));
+    assert_eq!(owners.fire(|_| 3, access), [Some(20), None]);
+    assert!(owners.remove(Sdio, &10, access));
+    assert!(owners.claim(Sdio, 11));
+    assert!(!owners.ack(Sdio, &10, access));
+    assert_eq!(signals[1].get(), 0);
+    assert!(owners.ack(Emmc2, &20, access));
+    assert_eq!(signals[0].get(), 1);
+    assert!(!owners.ack(Emmc2, &20, access));
+    assert!(owners.remove(Emmc2, &20, access));
+    assert!(!owners.empty());
+    assert!(owners.remove(Sdio, &11, access));
+    assert!(owners.empty());
+}
+
+#[test]
+fn sdio_pio_uses_word_accesses_and_never_arms_dma_or_storage_signals() {
+    use crate::{
+        DataTransfer, ResponseKind,
+        command::{DataDirection, encode_registers},
+        sdio::*,
+    };
+    let mut writes = Vec::new();
+    let mut status = 0;
+    let mut io = |reg: usize, value: Option<u32>| {
+        if let Some(value) = value {
+            writes.push((reg, value));
+            match reg {
+                0x0c => status = 0x23,
+                0x30 => status &= !value,
+                _ => {}
+            }
+        }
+        Ok(match reg {
+            0x30 => status,
+            0x20 => 0x44332211,
+            0x10 => 0x1234,
+            _ => 0,
+        })
+    };
+    let mut data = [0; 5];
+    let cmd = encode_registers(
+        53,
+        0x11000005,
+        ResponseKind::R1,
+        Some(DataTransfer::new(5, 1, DataDirection::Read).unwrap()),
+    );
+    assert_eq!(pio(&mut io, cmd, &mut data, || Ok(())), Ok(0x1234));
+    assert_eq!(data, [0x11, 0x22, 0x33, 0x44, 0x11]);
+    assert!(
+        writes
+            .iter()
+            .all(|&(reg, v)| reg != 0 && reg != 0x38 && (reg != 0x0c || v & 1 == 0))
+    );
+    assert_eq!(status, 0);
+    for mut bad in [cmd, cmd, cmd].into_iter().enumerate() {
+        match bad.0 {
+            0 => bad.1.command = 17 << 8,
+            1 => bad.1.transfer_mode |= 1,
+            _ => bad.1.block_count = 2,
+        }
+        assert!(pio(&mut |_, _| panic!(), bad.1, &mut data, || Ok(())).is_err());
+    }
+    assert_eq!(
+        pio(&mut |_, _| Ok(3), cmd, &mut data, || Err(Error::Timeout)),
+        Err(Error::Timeout)
+    );
+    assert_eq!(
+        pio(
+            &mut |r, _| Ok(if r == 0x30 { 1 << 17 } else { 0 }),
+            cmd,
+            &mut data,
+            || Ok(())
+        ),
+        Err(Error::Protocol)
+    );
+}
+
+#[test]
+fn bcdc_matches_one_command_and_never_treats_an_event_as_data() {
+    use crate::{bcdc::Control, sdio::Error};
+    let mut ctl = Control::default();
+    let mut packet = [0xff; 64];
+    let get = ctl.get("cur_etheraddr", 6, &mut packet).unwrap();
+    assert_eq!(&get[..8], &[6, 1, 0, 0, 20, 0, 0, 0]);
+    assert_eq!(&get[16..], b"cur_etheraddr\0\0\0\0\0\0\0");
+    let mut reply = get.to_vec();
+    assert!(ctl.set("country", b"XX", &mut packet).is_err());
+    reply[4] = 6;
+    reply[16..22].copy_from_slice(&[2, 0, 0, 0, 0, 3]);
+    for (pos, value) in [(0, 7), (4, 21), (9, 16), (10, 15), (8, 2)] {
+        let mut bad = reply.clone();
+        bad[pos] = value;
+        assert_eq!(ctl.complete(&bad), Err(Error::Protocol));
+    }
+    assert_eq!(ctl.complete(&reply), Ok(&[2, 0, 0, 0, 0, 3][..]));
+    assert!(ctl.complete(&reply).is_err());
+    let set = ctl.set("mpc", &1u32.to_le_bytes(), &mut packet).unwrap();
+    assert_eq!(&set[16..], b"mpc\0\x01\0\0\0");
+    set[8] |= 1;
+    assert_eq!(ctl.complete(set), Err(Error::Firmware));
+    assert!(ctl.get("bad\0var", 4, &mut packet).is_err());
+    assert!(ctl.get("ver", usize::MAX, &mut packet).is_err());
+}
+
+#[test]
+fn bcdc_data_requires_current_association_and_supplicant_keys() {
+    use crate::{
+        bcdc::{Frame, Station},
+        sdio::Sdpcm,
+    };
+    let mut link = Station::default();
+    let mut bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut wire = [0; 64];
+    let mut packet = [0; 22];
+    packet[0] = 0x20;
+    packet[3] = 1;
+    packet[20..].copy_from_slice(&[8, 0]);
+    assert!(link.receive(2, &packet).is_err());
+    assert!(
+        link.transmit(&mut bus, &packet[8..], &mut wire, |_| panic!())
+            .is_err()
+    );
+    let mut event = [0; 76];
+    event[0] = 0x20;
+    event[16..18].copy_from_slice(&[0x88, 0x6c]);
+    event[23..28].copy_from_slice(&[0, 16, 24, 0, 1]);
+    event[31] = 1;
+    event[35] = 16;
+    event[52..58].copy_from_slice(&[2, 1, 2, 3, 4, 5]);
+    assert!(link.receive(2, &event).is_err());
+    let Frame::Associated(first) = link.receive(1, &event).unwrap() else {
+        panic!()
+    };
+    assert!(link.receive(2, &packet).is_err());
+    packet[20..].copy_from_slice(&[0x88, 0x8e]);
+    assert_eq!(link.receive(2, &packet), Ok(Frame::Eapol(&packet[8..])));
+    let mut keys = [0; 18];
+    keys[..6].copy_from_slice(&first.bssid);
+    keys[12..].copy_from_slice(&[0x88, 0x8e, 2, 1, 0, 0]);
+    link.send_eapol(first, &mut bus, &keys, &mut wire, |frame| {
+        assert_eq!(&frame[16..34], &keys);
+        Ok(())
+    })
+    .unwrap();
+    bus.receive(&[13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 0])
+        .unwrap();
+    for (pos, value) in [(0, 4), (12, 8), (17, 1)] {
+        let mut bad = keys;
+        bad[pos] = value;
+        assert!(
+            link.send_eapol(first, &mut bus, &bad, &mut wire, |_| panic!())
+                .is_err()
+        );
+    }
+    assert!(
+        link.transmit(&mut bus, &packet[8..], &mut wire, |_| panic!())
+            .is_err()
+    );
+    packet[20..].copy_from_slice(&[8, 0]);
+    link.keys_installed(first).unwrap();
+    assert_eq!(link.receive(2, &packet), Ok(Frame::Ethernet(&packet[8..])));
+    link.transmit(&mut bus, &packet[8..], &mut wire, |out| {
+        assert_eq!(&out[4..8], &[1, 2, 0, 12]);
+        assert_eq!(&out[12..16], &[0x20, 0, 0, 0]);
+        assert_eq!(&out[16..30], &packet[8..]);
+        Ok(())
+    })
+    .unwrap();
+    for (i, bad) in [(0, 0x10), (2, 1), (3, 2)] {
+        let mut corrupt = packet;
+        corrupt[i] = bad;
+        assert!(link.receive(2, &corrupt).is_err());
+    }
+    event[31] = 0;
+    assert_eq!(link.receive(1, &event), Ok(Frame::Disconnected));
+    assert!(link.receive(2, &packet).is_err());
+    event[31] = 1;
+    let Frame::Associated(next) = link.receive(1, &event).unwrap() else {
+        panic!()
+    };
+    assert_ne!(first, next);
+    assert!(
+        link.send_eapol(first, &mut bus, &keys, &mut wire, |_| panic!())
+            .is_err()
+    );
+    assert!(link.keys_installed(first).is_err());
+    assert!(link.receive(2, &packet).is_err());
+    link.keys_installed(next).unwrap();
+    link.disconnect();
+    assert!(link.receive(2, &packet).is_err());
+}
+
+#[test]
+fn keyboard_bond_matches_connection_address_and_forget_releases_keys() {
+    use crate::bluetooth::KeyboardBond;
+    let addr = [1, 2, 3, 4, 5, 6];
+    let connection = [4, 3, 11, 0, 0x33, 0, 1, 2, 3, 4, 5, 6, 1, 0];
+    let report = [
+        2, 0x33, 0x20, 14, 0, 10, 0, 0x41, 0, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0,
+    ];
+    let mut bond = KeyboardBond::default();
+    assert!(bond.connect(&connection, 0x41).is_err());
+    bond.approve(addr).unwrap();
+    for (pos, value) in [(6, 2), (12, 0), (3, 1)] {
+        let mut bad = connection;
+        bad[pos] = value;
+        assert!(bond.connect(&bad, 0x41).is_err());
+    }
+    for reconnect in [false, true] {
+        bond.connect(&connection, 0x41).unwrap();
+        assert!(bond.input(&report).is_err());
+        bond.event(&[4, 6, 3, 0, 0x33, 0]).unwrap();
+        assert!(bond.input(&report).is_err());
+        bond.event(&[4, 8, 4, 0, 0x33, 0, 1]).unwrap();
+        assert!(bond.input(&report).is_err());
+        assert!(bond.verified([2; 6], 0x33).is_err());
+        assert!(bond.verified(addr, 0x34).is_err());
+        bond.verified(addr, 0x33).unwrap();
+        assert!(
+            bond.input(&report)
+                .unwrap()
+                .iter()
+                .any(|k| k.ascii == Some(b'a'))
+        );
+        assert_eq!(bond.input(&report).unwrap().count, 0);
+        let released = if reconnect {
+            bond.forget()
+        } else {
+            bond.event(&[4, 5, 4, 0, 0x33, 0, 19]).unwrap()
+        };
+        assert!(released.iter().any(|k| !k.pressed && k.usage == 4));
+        assert!(bond.input(&report).is_err());
+    }
+    assert!(bond.connect(&connection, 0x41).is_err());
+}
+
+#[test]
+fn classic_keyboard_requires_bond_authentication_encryption_and_matching_cid() {
+    use crate::bluetooth::ClassicKeyboard;
+    let mut keyboard = ClassicKeyboard::new(0x33, 0x41).unwrap();
+    let mut report = [
+        2, 0x33, 0x20, 14, 0, 10, 0, 0x41, 0, 0xa1, 1, 2, 0, 4, 0, 0, 0, 0, 0,
+    ];
+    let auth = [4, 6, 3, 0, 0x33, 0];
+    let mut encryption = [4, 8, 4, 0, 0x33, 0, 1];
+    assert!(keyboard.input(&report).is_err());
+    keyboard.event(&auth).unwrap();
+    assert!(keyboard.input(&report).is_err());
+    keyboard.event(&encryption).unwrap();
+    assert!(keyboard.input(&report).is_err());
+    keyboard.verify_bond().unwrap();
+    for (i, v) in [
+        (1, 0x34),
+        (2, 0x10),
+        (3, 13),
+        (5, 9),
+        (7, 0x42),
+        (9, 0xa2),
+        (10, 2),
+        (12, 1),
+    ] {
+        let mut bad = report;
+        bad[i] = v;
+        assert!(keyboard.input(&bad).is_err());
+    }
+    let keys = keyboard.input(&report).unwrap();
+    assert!(keys.iter().any(|key| key.ascii == Some(b'A')));
+    assert_eq!(keyboard.input(&report).unwrap().count, 0);
+    encryption[6] = 0;
+    let released = keyboard.event(&encryption).unwrap();
+    assert!(released.iter().any(|key| key.usage == 4 && !key.pressed));
+    report[13] = 5;
+    assert!(keyboard.input(&report).is_err());
+    encryption[6] = 1;
+    keyboard.event(&encryption).unwrap();
+    assert!(keyboard.input(&report).is_err());
+    keyboard.event(&[4, 5, 4, 0, 0x33, 0, 19]).unwrap();
+    assert!(keyboard.event(&auth).is_err());
+}
+
+#[test]
+fn bwfm_ready_mailbox_and_sdpcm_credits_require_valid_frames() {
+    use crate::sdio::{Error, Sdpcm};
+    let mut trace = Vec::new();
+    let mut bus = Sdpcm::start(4, |offset, value| {
+        trace.push((offset, value));
+        Ok(match (offset, value) {
+            (0x20, None) => 0xc0,
+            (0x4c, None) => 0x40008,
+            _ => 0,
+        })
+    })
+    .unwrap();
+    assert_eq!(
+        trace,
+        [
+            (0x48, Some(0x40000)),
+            (0x20, None),
+            (0x20, Some(0x80)),
+            (0x4c, None),
+            (0x40, Some(2))
+        ]
+    );
+    let mut buf = [0xff; 64];
+    assert_eq!(
+        bus.send_control(&[1, 2], &mut buf, |_| Err(Error::Timeout)),
+        Err(Error::Timeout)
+    );
+    bus.send_control(&[1, 2], &mut buf, |packet| {
+        assert_eq!(
+            packet,
+            &[14, 0, 241, 255, 0, 0, 0, 12, 0, 0, 0, 0, 1, 2, 0, 0]
+        );
+        Ok(())
+    })
+    .unwrap();
+    let mut frame = [13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 9, 0, 0, 0];
+    for (index, bad) in [(0, 12), (2, 0), (7, 11), (7, 16), (4, 1), (9, 200)] {
+        let mut broken = frame;
+        broken[index] = bad;
+        assert!(bus.receive(&broken).is_err());
+        assert_eq!(bus.credits(), 0);
+    }
+    assert_eq!(bus.receive(&frame), Ok((0, &[9][..])));
+    assert_eq!(bus.credits(), 2);
+    assert!(bus.receive(&frame).is_err());
+    frame[4] = 1;
+    frame[9] = 1;
+    assert!(bus.receive(&frame).is_ok());
+    assert_eq!(bus.credits(), 0);
+    assert!(matches!(Sdpcm::start(2, |_, _| Ok(0)), Err(Error::Timeout)));
+    for msg in [0x40018, 0x30008] {
+        assert!(matches!(
+            Sdpcm::start(2, |offset, _| Ok(if offset == 0x20 { 128 } else { msg })),
+            Err(Error::Firmware)
+        ));
+    }
+}
+
+#[test]
+fn le_reports_are_validated_before_discovery_and_do_not_create_trust() {
+    use crate::bluetooth::*;
+    let event = [
+        4, 0x3e, 24, 2, 2, 0, 1, 1, 2, 3, 4, 5, 6, 2, 1, 6, 0xc0, 4, 0, 6, 5, 4, 3, 2, 1, 0, 0xd0,
+    ];
+    let mut reports = Vec::new();
+    let mut bad = event;
+    bad[25] = 1;
+    assert!(le_reports(&bad, |r| reports.push(r.rssi)).is_err());
+    assert!(reports.is_empty());
+    le_reports(&event, |r| reports.push(r.rssi)).unwrap();
+    assert_eq!(reports, [-64, -48]);
+    for end in 0..event.len() {
+        assert!(le_reports(&event[..end], |_| panic!()).is_err());
+    }
+}
+
+#[test]
 fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
     use crate::sdio::*;
     let mut commands = Vec::new();

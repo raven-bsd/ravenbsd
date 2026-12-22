@@ -24,8 +24,12 @@ mod core;
 
 pub use address::Ipv4Addr;
 pub use backend::StackBackend;
+#[cfg(feature = "mptcp")]
+pub use backend::raven::Multipath;
 pub use backend::raven::RavenTcpipBackend;
 pub use core::Core;
+#[cfg(feature = "mptcp")]
+pub use raven_tcpip::{IpAddr, SubflowInfo};
 
 pub use raven_abi::errno::Errno;
 pub use raven_tcpip::{ChecksumOffload, Device, DeviceCaps, Instant, Medium, Readiness, TxError};

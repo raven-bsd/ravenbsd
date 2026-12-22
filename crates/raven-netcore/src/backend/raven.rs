@@ -6,7 +6,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use crate::backend::StackBackend;
 use crate::backend::counting::{CountingDevice, SharedCounters};
@@ -19,7 +19,9 @@ use raven_tcpip::{self as native, Device, Instant, IpAddr, Ipv4Config, Stack, St
 
 /// The native stack behind [`StackBackend`].
 pub struct RavenTcpipBackend<D: Device> {
-    stack: Stack<CountingDevice<D>>,
+    // Subflows and ordinary sockets must use the same ARP cache, packet
+    // filter, queues and timers. No stack borrow spans a scheduler call.
+    stack: Rc<RefCell<Stack<CountingDevice<D>>>>,
     counters: SharedCounters,
     rx_drops: u64,
     notified_closed: BTreeSet<u32>,
@@ -33,12 +35,57 @@ pub struct RavenTcpipBackend<D: Device> {
     options: BTreeMap<(u32, u32), i32>,
 }
 
+#[cfg(feature = "mptcp")]
+pub type Multipath<D> = native::MptcpSocket<CountingDevice<D>>;
+
+#[cfg(feature = "mptcp")]
+impl<D: Device + 'static> RavenTcpipBackend<D> {
+    pub fn listen_multipath(
+        &self,
+        listener: SocketId,
+        generate: fn() -> Result<u64, Errno>,
+    ) -> Result<(), Errno> {
+        self.stack
+            .borrow_mut()
+            .enable_mptcp_listener(Self::native(listener), generate)
+    }
+
+    pub fn accepted_multipath(&self, socket: SocketId) -> Result<Option<Multipath<D>>, Errno> {
+        Multipath::accepted(Rc::clone(&self.stack), Self::native(socket))
+    }
+
+    pub fn connect_multipath(
+        &self,
+        remote: ([u8; 4], u16),
+        port: Option<u16>,
+        tos: u8,
+        key: u64,
+    ) -> Result<(SocketId, Multipath<D>), Errno> {
+        let endpoint = (IpAddr::V4(native::Ipv4Addr::new(remote.0)), remote.1);
+        let (id, stream) =
+            Multipath::connect_bound(Rc::clone(&self.stack), endpoint, key, port, tos)?;
+        Ok((Self::ours(id), stream))
+    }
+
+    pub fn join_multipath(
+        &self,
+        stream: &mut Multipath<D>,
+        remote: ([u8; 4], u16),
+        id: u8,
+        nonce: u32,
+        backup: bool,
+    ) -> Result<(), Errno> {
+        let endpoint = (IpAddr::V4(native::Ipv4Addr::new(remote.0)), remote.1);
+        stream.join(Rc::clone(&self.stack), endpoint, id, nonce, backup)
+    }
+}
+
 impl<D: Device> RavenTcpipBackend<D> {
     /// Inspect native transport storage without reclaiming any records.
     #[cfg(feature = "testutil")]
     #[must_use]
     pub fn transport_usage(&self) -> native::testutil::TransportUsage {
-        self.stack.transport_usage()
+        self.stack.borrow().transport_usage()
     }
 
     /// Create a native backend over `device` with Ethernet address `mac`.
@@ -58,7 +105,7 @@ impl<D: Device> RavenTcpipBackend<D> {
             Instant::from_millis(now_ms),
         );
         Self {
-            stack,
+            stack: Rc::new(RefCell::new(stack)),
             counters,
             rx_drops: 0,
             notified_closed: BTreeSet::new(),
@@ -76,7 +123,7 @@ impl<D: Device> RavenTcpipBackend<D> {
     /// A send on a connection the peer already tore down reports `ENOTCONN` (the socket layer's
     /// long-standing contract), while an id the stack never issued stays `EBADF`.
     fn dead_connection_error(&self, s: SocketId, error: Errno) -> Errno {
-        if error == Errno::EBADF && self.stack.socket_info(Self::native(s)).is_ok() {
+        if error == Errno::EBADF && self.stack.borrow().socket_info(Self::native(s)).is_ok() {
             Errno::ENOTCONN
         } else {
             error
@@ -99,11 +146,13 @@ impl<D: Device> RavenTcpipBackend<D> {
     ) -> Result<SocketId, Errno> {
         let socket = self
             .stack
+            .borrow_mut()
             .tcp_listen_reuse(port, backlog, reuse_addr)
             .map(Self::ours)?;
         self.listeners.insert(port, backlog.max(1));
         let _ = self
             .stack
+            .borrow_mut()
             .set_property("tcp.accept_queue_limit", backlog.max(1) as u64);
         Ok(socket)
     }
@@ -115,6 +164,7 @@ impl<D: Device> RavenTcpipBackend<D> {
             let destination = (IpAddr::V4(native::Ipv4Addr::new(to.0.octets())), to.1);
             match self
                 .stack
+                .borrow_mut()
                 .udp_send_to(Self::native(socket), &data, destination)
             {
                 Ok(_) => {
@@ -137,18 +187,20 @@ impl<D: Device> RavenTcpipBackend<D> {
             .collect();
         for (port, backlog) in listeners {
             loop {
-                let mut pending: Vec<u32> =
-                    self.stack
-                        .sockets()
-                        .filter(|id| {
-                            !self.accepted.contains(&id.0)
-                                && self.stack.socket_is_open(*id)
-                                && self.stack.socket_info(*id).ok().is_some_and(|info| {
-                                    info.local.1 == port && info.remote.is_some()
-                                })
-                        })
-                        .map(|id| id.0)
-                        .collect();
+                let stack = self.stack.borrow();
+                let mut pending: Vec<u32> = stack
+                    .sockets()
+                    .filter(|id| {
+                        !self.accepted.contains(&id.0)
+                            && stack.socket_is_open(*id)
+                            && stack
+                                .socket_info(*id)
+                                .ok()
+                                .is_some_and(|info| info.local.1 == port && info.remote.is_some())
+                    })
+                    .map(|id| id.0)
+                    .collect();
+                drop(stack);
                 if pending.len() <= backlog {
                     break;
                 }
@@ -161,6 +213,16 @@ impl<D: Device> RavenTcpipBackend<D> {
                 }
             }
         }
+    }
+
+    /// Release backend metadata after a meta-socket closed its TCP handle.
+    pub fn forget_socket(&mut self, s: SocketId) {
+        self.accepted.remove(&s.0);
+        self.notified_closed.remove(&s.0);
+        self.options.retain(|(socket, _), _| *socket != s.0);
+        self.udp_ports.remove(&s.0);
+        self.udp_remotes.remove(&s.0);
+        self.icmp_ids.remove(&s.0);
     }
 
     fn map_event(event: native::Event) -> Event {
@@ -188,7 +250,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     type Device = D;
 
     fn set_ipv4(&mut self, addr: Ipv4Addr, prefix: u8, gateway: Option<Ipv4Addr>) {
-        let _ = self.stack.set_ipv4(Ipv4Config {
+        let _ = self.stack.borrow_mut().set_ipv4(Ipv4Config {
             addr: native::Ipv4Addr::new(addr.octets()),
             prefix_len: prefix,
             gateway: gateway.map(|gateway| native::Ipv4Addr::new(gateway.octets())),
@@ -196,16 +258,17 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn enable_dhcp(&mut self) {
-        let _ = self.stack.dhcp_enable();
+        let _ = self.stack.borrow_mut().dhcp_enable();
     }
 
     fn try_enable_dhcp(&mut self) -> Result<(), Errno> {
-        self.stack.dhcp_enable()
+        self.stack.borrow_mut().dhcp_enable()
     }
 
     fn dhcp_lease(&self) -> Option<crate::DhcpLease> {
-        let lease = self.stack.dhcp_lease()?;
-        let timers = self.stack.dhcp_timers();
+        let stack = self.stack.borrow();
+        let lease = stack.dhcp_lease()?;
+        let timers = stack.dhcp_timers();
         Some(crate::DhcpLease {
             address: Ipv4Addr::from_octets(lease.address.octets()),
             prefix_len: lease.prefix_len,
@@ -225,6 +288,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
 
     fn routes(&self) -> Vec<RouteEntry> {
         self.stack
+            .borrow()
             .routes()
             .entries()
             .iter()
@@ -244,7 +308,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
             return Err(Errno::EINVAL);
         }
         let native_dest = native::Ipv4Addr::new(route.dest.octets());
-        self.stack.routes_mut().add(native::Route {
+        self.stack.borrow_mut().routes_mut().add(native::Route {
             prefix: native::Ipv4Addr::new(canonical_prefix(native_dest, route.prefix_len)),
             prefix_len: route.prefix_len,
             gateway: route
@@ -259,7 +323,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
             return Err(Errno::EINVAL);
         }
         let native_dest = native::Ipv4Addr::new(dest.octets());
-        if self.stack.routes_mut().remove(
+        if self.stack.borrow_mut().routes_mut().remove(
             native::Ipv4Addr::new(canonical_prefix(native_dest, prefix_len)),
             prefix_len,
         ) {
@@ -270,14 +334,14 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn socket_table(&self) -> Vec<CoreSocket> {
-        let local_addr = self
-            .stack
+        let stack = self.stack.borrow();
+        let local_addr = stack
             .ipv4_config()
             .map(|config| Ipv4Addr::from_octets(config.addr.octets()))
             .unwrap_or(Ipv4Addr::UNSPECIFIED);
         let mut entries = Vec::new();
-        for socket in self.stack.sockets() {
-            if let Ok(info) = self.stack.socket_info(socket) {
+        for socket in stack.sockets() {
+            if let Ok(info) = stack.socket_info(socket) {
                 let (transport, state) = if info.state == native::TcpState::Listen {
                     (SocketTransport::Tcp, SocketState::Listen)
                 } else {
@@ -318,7 +382,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn readiness(&self, s: SocketId) -> Result<crate::Readiness, Errno> {
-        self.stack.readiness(Self::native(s))
+        self.stack.borrow().readiness(Self::native(s))
     }
 
     fn interface_counters(&self) -> Option<InterfaceCounters> {
@@ -328,7 +392,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn icmp_bind(&mut self, id: u16) -> Result<SocketId, Errno> {
-        let socket = self.stack.icmp_bind_echo(id).map(Self::ours)?;
+        let socket = self.stack.borrow_mut().icmp_bind_echo(id).map(Self::ours)?;
         self.icmp_ids.insert(socket.0, (id, None));
         Ok(socket)
     }
@@ -347,8 +411,12 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
         if *bound != id {
             return Err(Errno::EINVAL);
         }
-        self.stack
-            .icmp_echo_request(native::Ipv4Addr::new(to.octets()), id, seq, payload)?;
+        self.stack.borrow_mut().icmp_echo_request(
+            native::Ipv4Addr::new(to.octets()),
+            id,
+            seq,
+            payload,
+        )?;
         if let Some(meta) = self.icmp_ids.get_mut(&s.0) {
             meta.1 = Some(to);
         }
@@ -356,10 +424,10 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn icmp_recv(&mut self, s: SocketId, buf: &mut [u8]) -> Result<usize, Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
-        self.stack.recv(Self::native(s), buf)
+        self.stack.borrow_mut().recv(Self::native(s), buf)
     }
 
     fn tcp_listen(&mut self, port: u16, backlog: usize) -> Result<SocketId, Errno> {
@@ -376,11 +444,12 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn tcp_accept(&mut self, listener: SocketId) -> Result<Option<SocketId>, Errno> {
-        if !self.stack.socket_is_open(Self::native(listener)) {
+        if !self.stack.borrow().socket_is_open(Self::native(listener)) {
             return Err(Errno::EBADF);
         }
         let accepted = self
             .stack
+            .borrow_mut()
             .tcp_accept(Self::native(listener))
             .map(|socket| socket.map(Self::ours))?;
         if let Some(socket) = accepted {
@@ -398,7 +467,10 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
             IpAddr::V4(native::Ipv4Addr::new(remote.0.octets())),
             remote.1,
         );
-        self.stack.tcp_connect(remote, local_port).map(Self::ours)
+        self.stack
+            .borrow_mut()
+            .tcp_connect(remote, local_port)
+            .map(Self::ours)
     }
 
     fn tcp_connect_with_tos(
@@ -412,33 +484,35 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
             remote.1,
         );
         self.stack
+            .borrow_mut()
             .tcp_connect_with_tos(remote, local_port, ip_tos)
             .map(Self::ours)
     }
 
     fn send(&mut self, s: SocketId, data: &[u8]) -> Result<usize, Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
-        self.stack
-            .send(Self::native(s), data)
-            .map_err(|error| self.dead_connection_error(s, map_wrong_type(error)))
+        let result = self.stack.borrow_mut().send(Self::native(s), data);
+        result.map_err(|error| self.dead_connection_error(s, map_wrong_type(error)))
     }
 
     fn recv(&mut self, s: SocketId, buf: &mut [u8]) -> Result<usize, Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         self.stack
+            .borrow_mut()
             .recv(Self::native(s), buf)
             .map_err(map_wrong_type)
     }
 
     fn shutdown_write(&mut self, s: SocketId) -> Result<(), Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         self.stack
+            .borrow_mut()
             .shutdown_write(Self::native(s))
             .map_err(map_wrong_type)
     }
@@ -446,39 +520,35 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     fn close(&mut self, s: SocketId) -> Result<(), Errno> {
         let listener_port = self
             .stack
+            .borrow()
             .socket_info(Self::native(s))
             .ok()
             .and_then(|info| (info.state == native::TcpState::Listen).then_some(info.local.1));
-        self.stack.close(Self::native(s))?;
+        self.stack.borrow_mut().close(Self::native(s))?;
         if let Some(port) = listener_port {
             self.listeners.remove(&port);
         }
-        self.accepted.remove(&s.0);
-        self.notified_closed.remove(&s.0);
-        self.options.retain(|(socket, _), _| *socket != s.0);
-        self.udp_ports.remove(&s.0);
-        self.udp_remotes.remove(&s.0);
-        self.icmp_ids.remove(&s.0);
+        self.forget_socket(s);
         Ok(())
     }
 
     fn abort(&mut self, s: SocketId) -> Result<(), Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
-        self.stack.abort(Self::native(s))?;
+        self.stack.borrow_mut().abort(Self::native(s))?;
         self.close(s)
     }
 
     fn tx_idle(&mut self) -> bool {
-        self.stack.tx_idle()
+        self.stack.borrow_mut().tx_idle()
     }
 
     fn udp_bind(&mut self, port: u16) -> Result<SocketId, Errno> {
         if port == 0 {
             return Err(Errno::EADDRNOTAVAIL);
         }
-        let socket = self.stack.udp_bind(port).map(Self::ours)?;
+        let socket = self.stack.borrow_mut().udp_bind(port).map(Self::ours)?;
         self.udp_ports.insert(socket.0, port);
         Ok(socket)
     }
@@ -489,11 +559,15 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
         data: &[u8],
         to: (Ipv4Addr, u16),
     ) -> Result<usize, Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         let destination = (IpAddr::V4(native::Ipv4Addr::new(to.0.octets())), to.1);
-        let result = match self.stack.udp_send_to(Self::native(s), data, destination) {
+        let result = match self
+            .stack
+            .borrow_mut()
+            .udp_send_to(Self::native(s), data, destination)
+        {
             Ok(length) => Ok(length),
             Err(Errno::EAGAIN) => {
                 if self.pending_udp_bytes.saturating_add(data.len()) > 65_535 {
@@ -516,10 +590,13 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
         s: SocketId,
         buf: &mut [u8],
     ) -> Result<(usize, (Ipv4Addr, u16)), Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
-        let (length, (source, port)) = self.stack.udp_recv_from(Self::native(s), buf)?;
+        let (length, (source, port)) = self
+            .stack
+            .borrow_mut()
+            .udp_recv_from(Self::native(s), buf)?;
         let IpAddr::V4(source) = source else {
             return Err(Errno::EAFNOSUPPORT);
         };
@@ -527,25 +604,25 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn poll(&mut self, now_ms: i64) -> Vec<Event> {
-        let result = self.stack.poll_and_reap(Instant::from_millis(now_ms));
+        let result = self
+            .stack
+            .borrow_mut()
+            .poll_and_reap(Instant::from_millis(now_ms));
         self.rx_drops = self
             .rx_drops
             .saturating_add(u64::try_from(result.dropped).unwrap_or(u64::MAX));
         self.enforce_backlog();
         self.flush_pending_udp();
-        let stack = &self.stack;
+        let mut stack = self.stack.borrow_mut();
         self.notified_closed
             .retain(|id| stack.socket_is_open(native::SocketId(*id)));
-        let mut events: Vec<Event> = self.stack.take_events().map(Self::map_event).collect();
-        events.retain(|event| {
-            self.stack
-                .socket_is_open(Self::native(event_socket(*event)))
-        });
-        for socket in self.stack.sockets() {
-            if !self.stack.socket_is_open(socket) || self.notified_closed.contains(&socket.0) {
+        let mut events: Vec<Event> = stack.take_events().map(Self::map_event).collect();
+        events.retain(|event| stack.socket_is_open(Self::native(event_socket(*event))));
+        for socket in stack.sockets() {
+            if !stack.socket_is_open(socket) || self.notified_closed.contains(&socket.0) {
                 continue;
             }
-            if let Ok(info) = self.stack.socket_info(socket)
+            if let Ok(info) = stack.socket_info(socket)
                 && matches!(
                     info.state,
                     native::TcpState::CloseWait
@@ -563,11 +640,12 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
 
     fn next_poll_delay_ms(&mut self, now_ms: i64) -> Option<u64> {
         self.stack
+            .borrow_mut()
             .next_poll_delay(Instant::from_millis(now_ms))
             .map(|duration| duration.as_millis())
     }
     fn local_endpoint(&self, s: SocketId) -> Option<(Ipv4Addr, u16)> {
-        let info = self.stack.socket_info(Self::native(s)).ok()?;
+        let info = self.stack.borrow().socket_info(Self::native(s)).ok()?;
         let (address, port) = info.local;
         match address {
             IpAddr::V4(address) => Some((Ipv4Addr::from_octets(address.octets()), port)),
@@ -576,7 +654,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn peer_endpoint(&self, s: SocketId) -> Option<(Ipv4Addr, u16)> {
-        let info = self.stack.socket_info(Self::native(s)).ok()?;
+        let info = self.stack.borrow().socket_info(Self::native(s)).ok()?;
         let (address, port) = info.remote?;
         match address {
             IpAddr::V4(address) => Some((Ipv4Addr::from_octets(address.octets()), port)),
@@ -585,7 +663,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn set_socket_option(&mut self, s: SocketId, option: u32, value: i32) -> Result<(), Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         match option {
@@ -596,19 +674,21 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
                 Ok(())
             }
             4 => {
-                self.stack.set_nodelay(Self::native(s), value != 0)?;
+                self.stack
+                    .borrow_mut()
+                    .set_nodelay(Self::native(s), value != 0)?;
                 self.options.insert((s.0, option), value);
                 Ok(())
             }
             6 => {
                 let tos = u8::try_from(value).map_err(|_| Errno::EINVAL)?;
-                self.stack.set_ip_tos(Self::native(s), tos)?;
+                self.stack.borrow_mut().set_ip_tos(Self::native(s), tos)?;
                 self.options.insert((s.0, option), value);
                 Ok(())
             }
             7 => {
                 let on = value != 0;
-                self.stack.set_keepalive(Self::native(s), on)?;
+                self.stack.borrow_mut().set_keepalive(Self::native(s), on)?;
                 self.options.insert((s.0, option), i32::from(on));
                 Ok(())
             }
@@ -617,7 +697,7 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn get_socket_option(&self, s: SocketId, option: u32) -> Result<i32, Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
         match option {
@@ -628,10 +708,10 @@ impl<D: Device> StackBackend for RavenTcpipBackend<D> {
     }
 
     fn take_socket_error(&mut self, s: SocketId) -> Result<i32, Errno> {
-        if !self.stack.socket_is_open(Self::native(s)) {
+        if !self.stack.borrow().socket_is_open(Self::native(s)) {
             return Err(Errno::EBADF);
         }
-        let error = self.stack.take_error(Self::native(s))?;
+        let error = self.stack.borrow_mut().take_error(Self::native(s))?;
         Ok(error.map_or(0, |error| i32::try_from(-error.to_ret()).unwrap_or(0)))
     }
 }

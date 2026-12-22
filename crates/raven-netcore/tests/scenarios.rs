@@ -105,23 +105,25 @@ fn a_reliable_megabyte_arrives_intact_with_a_stable_event_sequence() {
     assert_eq!(
         project(&result.server_events),
         BTreeMap::from([
-            (1, labels(&["accepted 2"])),
+            (1, labels(&["readable", "accepted 2"])),
             (2, labels(&["writable", "readable"])),
         ])
     );
 }
 
-/// The accept notification and the first writability of the accepted connection arrive in
-/// this order; the sequence is pinned so a change is a conscious one.
+/// K261: a nonempty completed queue makes the listener readable. The poll
+/// walks socket IDs in order, then reads drain and re-arm the child.
 #[test]
-fn the_server_reports_writable_before_accepted() {
+fn listener_readability_precedes_accept_and_child_writability() {
     let result = transfer(PairConfig::reliable(), &pattern(4096));
     let (listener, conn) = (SocketId(1), SocketId(2));
     assert_eq!(
         result.server_events,
         vec![
-            Event::Writable(conn),
+            Event::Readable(listener),
             Event::Accepted { listener, conn },
+            Event::Writable(conn),
+            Event::Readable(conn),
             Event::Readable(conn)
         ]
     );
@@ -270,6 +272,8 @@ fn a_refused_connection_reports_econnrefused_with_writable_closed_error() {
     assert_eq!(
         project(&events).get(&socket.0),
         Some(&labels(&[
+            // A pending socket error wakes readers as well as writers.
+            "readable",
             "writable",
             "closed",
             &format!("error {:?}", Errno::ECONNREFUSED)

@@ -6,8 +6,8 @@
 //! `MptcpSocket::open` accepts the Linux `IPPROTO_MPTCP` protocol over `AF_INET`/`AF_INET6` and
 //! returns a meta-socket that behaves like a normal stream for send/recv/readiness/close. The
 //! path manager adds/removes subflows, marks backup paths and reports per-subflow state; failover
-//! is the default, aggregation is opt-in. The real-wire MP_CAPABLE negotiation and libc/netd
-//! syscall plumbing are MPTCP2c; this slice is host-testable API and lifecycle.
+//! is the default, aggregation is opt-in. Use `connect` and `join` for active wire
+//! negotiation. `open` retains the prearranged transport used by lifecycle tests.
 //!
 //! A caller that already knows the peer lacks MP_CAPABLE passes `peer_capable = false`; the
 //! socket then uses one plain TCP connection and the MPTCP options/state are never created.
@@ -26,7 +26,9 @@ use crate::event::SocketId;
 use crate::ipv6_stack::IpAddr;
 use crate::mptcp_bridge::StackSubflow;
 use crate::mptcp_hooks::{SubflowId, SubflowOps};
+use crate::mptcp_wire::{Offer, Wire};
 use crate::readiness::Readiness;
+use crate::socket::Kind;
 use crate::stack::Stack;
 use crate::{Ipv4Addr, Ipv4Config};
 
@@ -53,6 +55,8 @@ pub struct SubflowInfo {
     pub subflow_id: u32,
     /// Local address selected for the path.
     pub local: IpAddr,
+    /// Port in the underlying TCP four-tuple.
+    pub local_port: u16,
     /// Remote address.
     pub remote: IpAddr,
     /// Remote port.
@@ -76,11 +80,333 @@ pub struct MptcpSocket<D: Device + 'static> {
     stack: Rc<RefCell<Stack<D>>>,
     meta: MetaSocket,
     paths: BTreeMap<u32, PathInfo<D>>,
+    pending: BTreeMap<u32, PathInfo<D>>,
+    keys: Option<(u64, u64, bool)>,
     fallback: Option<SocketId>,
     closed: bool,
+    reset: bool,
+}
+
+impl<D: Device> Stack<D> {
+    /// Opt in a TCP listener. Generate a fresh key for each new MP_CAPABLE SYN.
+    pub fn enable_mptcp_listener(
+        &mut self,
+        listener: SocketId,
+        generate: fn() -> Result<u64, Errno>,
+    ) -> Result<(), Errno> {
+        let Kind::Listener { mptcp_key, .. } = &mut self.sockets.record_mut(listener)?.kind else {
+            return Err(Errno::EINVAL);
+        };
+        *mptcp_key = Some(generate);
+        Ok(())
+    }
 }
 
 impl<D: Device + 'static> MptcpSocket<D> {
+    /// Send an MP_CAPABLE SYN. The caller supplies a fresh unpredictable key.
+    /// Call `service` after polling the participating TCP stacks.
+    pub fn connect(
+        stack: Rc<RefCell<Stack<D>>>,
+        remote: (IpAddr, u16),
+        key: u64,
+    ) -> Result<Self, Errno> {
+        Self::connect_bound(stack, remote, key, None, 0).map(|(_, stream)| stream)
+    }
+
+    /// Preserve an explicit bind and IP TOS on the initial subflow. Its
+    /// socket ID remains the handle for options and readiness notifications.
+    pub fn connect_bound(
+        stack: Rc<RefCell<Stack<D>>>,
+        remote: (IpAddr, u16),
+        key: u64,
+        port: Option<u16>,
+        tos: u8,
+    ) -> Result<(SocketId, Self), Errno> {
+        let mut socket = Self::empty(Rc::clone(&stack));
+        let offer = Offer::Primary(raven_mptcp::MpCapableHandshake::initiator(key, false));
+        let id = socket.start(stack, remote, 0, false, offer, (port, tos))?;
+        Ok((id, socket))
+    }
+
+    fn empty(stack: Rc<RefCell<Stack<D>>>) -> Self {
+        Self {
+            stack,
+            meta: MetaSocket::new(
+                DEFAULT_MSS,
+                DEFAULT_SEND_CAP,
+                DEFAULT_RCV_CAP,
+                DEFAULT_WINDOW,
+            ),
+            paths: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            keys: None,
+            fallback: None,
+            closed: false,
+            reset: false,
+        }
+    }
+
+    /// Adopt a freshly accepted passive connection. A plain peer stays on TCP.
+    pub fn accepted(stack: Rc<RefCell<Stack<D>>>, socket: SocketId) -> Result<Option<Self>, Errno> {
+        let mut owner = stack.borrow_mut();
+        let Kind::Tcp(c) = &owner.sockets.record(socket)?.kind else {
+            return Err(Errno::ENOTSOCK);
+        };
+        if !c.passive || c.multipath.is_none() {
+            return Ok(None);
+        }
+        let (local, remote) = (c.local, c.remote.ok_or(Errno::ENOTCONN)?);
+        let transport = owner.sockets.subflows.insert(socket, None)?;
+        drop(owner);
+        let mut stream = Self::empty(Rc::clone(&stack));
+        stream.pending.insert(
+            0,
+            PathInfo {
+                stack,
+                transport,
+                local,
+                remote,
+                backup: false,
+            },
+        );
+        if let Err(e) = stream.service() {
+            let _ = stream.close();
+            return Err(e);
+        }
+        Ok(Some(stream))
+    }
+
+    /// Attempt MP_JOIN on a second interface using a fresh random nonce.
+    /// The new path remains invisible to the scheduler until the final ACK.
+    pub fn join(
+        &mut self,
+        stack: Rc<RefCell<Stack<D>>>,
+        remote: (IpAddr, u16),
+        address_id: u8,
+        nonce: u32,
+        backup: bool,
+    ) -> Result<(), Errno> {
+        let (local, peer, _) = self.keys.ok_or(Errno::ENOTCONN)?;
+        if self.closed {
+            return Err(Errno::EBADF);
+        }
+        let id = u32::from(address_id);
+        // Address ID zero belongs to the initial interface. It can rejoin
+        // with a fresh TCP tuple only after that transport has retired.
+        if (id == 0 && !Rc::ptr_eq(&self.stack, &stack))
+            || self.paths.contains_key(&id)
+            || self.pending.contains_key(&id)
+        {
+            return Err(Errno::EINVAL);
+        }
+        if self.paths.len() + self.pending.len() >= raven_mptcp::MAX_PATHS {
+            return Err(Errno::ENOSPC);
+        }
+        let offer = Offer::Join(raven_mptcp::MpJoinInitiator::new(
+            local, peer, nonce, address_id, backup,
+        ));
+        self.start(stack, remote, id, backup, offer, (None, 0))
+            .map(|_| ())
+    }
+
+    fn start(
+        &mut self,
+        stack: Rc<RefCell<Stack<D>>>,
+        remote: (IpAddr, u16),
+        id: u32,
+        backup: bool,
+        offer: Offer,
+        bind: (Option<u16>, u8),
+    ) -> Result<SocketId, Errno> {
+        let wire = Wire::new(offer, self.keys);
+        let mut owner = stack.borrow_mut();
+        let socket = owner.connect_with_options(remote, bind.0, bind.1, |c| {
+            // Reserve room for DSS with a 64-bit mapping and Data ACK.
+            c.offer_timestamps = false;
+            c.offer_sack = false;
+            c.multipath = Some(Box::new(wire));
+        })?;
+        let transport = owner.sockets.subflows.insert(socket, None)?;
+        let Kind::Tcp(c) = &owner.sockets.record(socket)?.kind else {
+            return Err(Errno::EPROTO);
+        };
+        let local = c.local;
+        drop(owner);
+        self.pending.insert(
+            id,
+            PathInfo {
+                stack,
+                transport,
+                local,
+                remote,
+                backup,
+            },
+        );
+        Ok(socket)
+    }
+
+    /// TCP handle for a pending or confirmed path, local to its stack.
+    #[must_use]
+    pub fn transport_id(&self, id: u32) -> Option<SocketId> {
+        let path = self.paths.get(&id).or_else(|| self.pending.get(&id))?;
+        Some(
+            path.stack
+                .borrow()
+                .sockets
+                .subflows
+                .entry(path.transport)
+                .ok()?
+                .socket,
+        )
+    }
+
+    /// Path selected by the scheduler, if any.
+    #[must_use]
+    pub fn active(&self) -> Option<u32> {
+        self.meta.active()
+    }
+
+    /// Promote authenticated subflows, consume DSS records from all interfaces
+    /// and acknowledge only the contiguous prefix delivered by the meta-socket.
+    pub fn service(&mut self) -> Result<(), Errno> {
+        if self.reset {
+            return Err(Errno::ECONNRESET);
+        }
+        if self.closed {
+            return Err(Errno::EBADF);
+        }
+        if self.pending.is_empty() && self.keys.is_none() {
+            return Ok(());
+        }
+        for id in self.pending.keys().copied().collect::<Vec<_>>() {
+            let path = &self.pending[&id];
+            let mut stack = path.stack.borrow_mut();
+            let now = stack.now.as_millis();
+            let socket = stack.sockets.subflows.entry(path.transport)?.socket;
+            let record = stack.sockets.record_mut(socket)?;
+            let Kind::Tcp(c) = &mut record.kind else {
+                return Err(Errno::EPROTO);
+            };
+            let mut failed = record.closed;
+            if !failed
+                && let Some(wire) = &mut c.multipath
+                && !wire.confirmed
+            {
+                match wire.retry_control(now) {
+                    Ok(false) => continue,
+                    Ok(true) => {
+                        let _ = stack.send_ack_for(socket);
+                        continue;
+                    }
+                    Err(()) => failed = true,
+                }
+            }
+            let keys = c.multipath.as_ref().and_then(|wire| wire.keys);
+            drop(stack);
+            let path = self.pending.remove(&id).ok_or(Errno::ENOENT)?;
+            if failed {
+                path.stack.borrow_mut().close_subflow(path.transport);
+                if self.keys.is_none() {
+                    self.reset = true;
+                    self.closed = true;
+                    return Err(Errno::ECONNRESET);
+                }
+                continue;
+            }
+            if keys.is_none() && id == 0 {
+                path.stack
+                    .borrow_mut()
+                    .sockets
+                    .subflows
+                    .release(path.transport);
+                self.fallback = Some(socket);
+                return Ok(());
+            }
+            self.keys = keys;
+            self.meta
+                .add_subflow(
+                    id,
+                    path.backup,
+                    Box::new(StackSubflow::new(Rc::clone(&path.stack), path.transport)),
+                )
+                .map_err(map_meta)?;
+            self.paths.insert(id, path);
+        }
+        if self.keys.is_none() {
+            return Err(Errno::EAGAIN);
+        }
+        let mut highest_ack = self.meta.snd_una();
+        for path in self.paths.values() {
+            let mut stack = path.stack.borrow_mut();
+            let socket = stack.sockets.subflows.entry(path.transport)?.socket;
+            let record = stack.sockets.record_mut(socket)?;
+            let Kind::Tcp(c) = &mut record.kind else {
+                continue;
+            };
+            let Some(wire) = &mut c.multipath else {
+                continue;
+            };
+            if let Some(ack) = wire.peer_ack.take()
+                && ack <= self.meta.sent_prefix()
+            {
+                highest_ack = highest_ack.max(ack);
+            }
+            while let Some(&(mapping, fin)) = wire.rx.front() {
+                let len = usize::from(mapping.data_len);
+                if record.rx.len() < len {
+                    break;
+                }
+                let payload = crate::tcp_data::queue_range(&record.rx, 0, len);
+                match self.meta.receive(&mapping, &payload, fin) {
+                    Ok(()) => {}
+                    Err(MptcpError::MemoryLimit) => break,
+                    Err(_) => return Err(Errno::EPROTO),
+                }
+                record.rx.drain(..len);
+                wire.rx.pop_front();
+            }
+        }
+        let mut retired = Vec::new();
+        for (&id, path) in &self.paths {
+            let mut stack = path.stack.borrow_mut();
+            let now = stack.now.as_millis();
+            let socket = stack.sockets.subflows.entry(path.transport)?.socket;
+            let record = stack.sockets.record_mut(socket)?;
+            if record.closed {
+                retired.push(id);
+                continue;
+            }
+            if let Kind::Tcp(c) = &mut record.kind
+                && let Some(wire) = &mut c.multipath
+            {
+                let ack = self
+                    .meta
+                    .data_ack()
+                    .wrapping_add(u64::from(self.meta.peer_fin()));
+                wire.acknowledge(highest_ack);
+                if !record.closed
+                    && (wire.data_ack != ack || wire.retry_control(now).unwrap_or(false))
+                {
+                    wire.data_ack = ack;
+                    let _ = stack.send_ack_for(socket);
+                }
+            }
+        }
+        // ACK processing can itself pump queued data through any stack.
+        // Drop all interface borrows before entering the scheduler.
+        self.meta.ack(highest_ack);
+        for id in retired {
+            self.remove_path(id)?;
+        }
+        if self.paths.is_empty() && self.pending.is_empty() && !self.meta.peer_fin() {
+            self.closed = true;
+            self.reset = true;
+            return Err(Errno::ECONNRESET);
+        }
+        self.meta.refresh();
+        Ok(())
+    }
+
     /// Open an MPTCP socket to `remote`.
     ///
     /// `family` must agree with `remote` (`AF_INET`/`AF_INET6`), `protocol` must be
@@ -114,8 +440,11 @@ impl<D: Device + 'static> MptcpSocket<D> {
                     DEFAULT_WINDOW,
                 ),
                 paths: BTreeMap::new(),
+                pending: BTreeMap::new(),
+                keys: None,
                 fallback: Some(socket),
                 closed: false,
+                reset: false,
             });
         }
 
@@ -148,8 +477,11 @@ impl<D: Device + 'static> MptcpSocket<D> {
             stack,
             meta,
             paths,
+            pending: BTreeMap::new(),
+            keys: None,
             fallback: None,
             closed: false,
+            reset: false,
         })
     }
 
@@ -167,9 +499,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
 
     /// Send bytes on the connection.
     pub fn send(&mut self, data: &[u8]) -> Result<usize, Errno> {
-        if self.closed {
-            return Err(Errno::EBADF);
-        }
+        self.service()?;
         match self.fallback {
             Some(socket) => self.stack.borrow_mut().send(socket, data),
             None => self.meta.send(data).map_err(map_meta),
@@ -177,12 +507,17 @@ impl<D: Device + 'static> MptcpSocket<D> {
     }
 
     /// Read in-order connection bytes.
-    ///
-    /// This slice reads the active real subflow; reassembly of DSS mappings from the wire is
-    /// MPTCP2c. The MetaSocket still owns the send-side sequencing and failover.
     pub fn recv(&mut self, buffer: &mut [u8]) -> Result<usize, Errno> {
-        if self.closed {
-            return Err(Errno::EBADF);
+        if let Err(error) = self.service()
+            && !(self.reset && self.meta.readable())
+        {
+            return Err(error);
+        }
+        if self.keys.is_some() {
+            if !buffer.is_empty() && !self.meta.readable() {
+                return Err(Errno::EAGAIN);
+            }
+            return Ok(self.meta.read(buffer));
         }
         match self.fallback {
             Some(socket) => self.stack.borrow_mut().recv(socket, buffer),
@@ -198,6 +533,14 @@ impl<D: Device + 'static> MptcpSocket<D> {
     /// Live readiness: current connection bytes and path health.
     #[must_use]
     pub fn readiness(&self) -> Readiness {
+        if self.reset || self.keys.is_some() || !self.pending.is_empty() {
+            return Readiness {
+                readable: self.meta.readable(),
+                writable: !self.closed && self.meta.active().is_some() && self.meta.writable(),
+                hup: self.closed || self.meta.peer_fin(),
+                error: self.reset,
+            };
+        }
         match self.fallback {
             Some(socket) => Stack::readiness(&*self.stack.borrow(), socket).unwrap_or(Readiness {
                 readable: false,
@@ -238,7 +581,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
         local_if: Option<Ipv4Addr>,
         backup: bool,
     ) -> Result<u32, Errno> {
-        if self.fallback.is_some() {
+        if self.fallback.is_some() || self.keys.is_some() || !self.pending.is_empty() {
             return Err(Errno::EOPNOTSUPP);
         }
         if self.closed {
@@ -319,6 +662,10 @@ impl<D: Device + 'static> MptcpSocket<D> {
             .map(|(id, path)| SubflowInfo {
                 subflow_id: *id,
                 local: path.local,
+                local_port: self
+                    .transport_id(*id)
+                    .and_then(|socket| path.stack.borrow().socket_info(socket).ok())
+                    .map_or(0, |info| info.local.1),
                 remote: path.remote.0,
                 remote_port: path.remote.1,
                 backup: path.backup,
@@ -327,12 +674,25 @@ impl<D: Device + 'static> MptcpSocket<D> {
             .collect()
     }
 
-    /// Close the connection and every subflow.
+    /// Queue a connection-level DATA_FIN while preserving the read half.
+    pub fn shutdown_write(&mut self) -> Result<(), Errno> {
+        self.service()?;
+        if let Some(socket) = self.fallback {
+            return self.stack.borrow_mut().shutdown_write(socket);
+        }
+        self.meta.close();
+        Ok(())
+    }
+
+    /// Close all active and pending transports.
     pub fn close(&mut self) -> Result<(), Errno> {
         if self.closed {
             return Ok(());
         }
         self.closed = true;
+        for path in core::mem::take(&mut self.pending).into_values() {
+            path.stack.borrow_mut().close_subflow(path.transport);
+        }
         match self.fallback {
             Some(socket) => self.stack.borrow_mut().close(socket),
             None => {

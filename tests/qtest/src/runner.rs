@@ -98,7 +98,25 @@ fn qmp_action(payload: &[u8]) -> Option<(PathBuf, Vec<String>)> {
     Some((PathBuf::from(path), keys))
 }
 
-/// A small QMP client for the `send-key` action.
+/// Restrict scripted QMP to keyboard events and emulated carrier changes.
+fn qmp_command(keys: &[String]) -> Result<Value> {
+    if keys.first().is_some_and(|s| s == "set-link") {
+        let [_, name, level] = keys else {
+            bail!("set-link needs a device and level")
+        };
+        if name.is_empty() || !matches!(level.as_str(), "up" | "down") {
+            bail!("invalid device or carrier level")
+        }
+        return Ok(json!({"execute":"set_link","arguments":{"name":name,"up":level=="up"}}));
+    }
+    let keys: Vec<Value> = keys
+        .iter()
+        .map(|key| json!({"type":"qcode","data":key}))
+        .collect();
+    Ok(json!({"execute":"send-key","arguments":{"keys":keys,"hold-time":500}}))
+}
+
+/// A small QMP client for scripted guest actions.
 struct QmpClient {
     stream: std::os::unix::net::UnixStream,
     reader: BufReader<std::os::unix::net::UnixStream>,
@@ -140,15 +158,8 @@ impl QmpClient {
         self.command(json!({"execute": "qmp_capabilities"}))
     }
 
-    fn send_key(&mut self, keys: &[String]) -> Result<()> {
-        let keys: Vec<Value> = keys
-            .iter()
-            .map(|key| json!({"type": "qcode", "data": key}))
-            .collect();
-        self.command(json!({
-            "execute": "send-key",
-            "arguments": {"keys": keys, "hold-time": 500}
-        }))
+    fn action(&mut self, keys: &[String]) -> Result<()> {
+        self.command(qmp_command(keys)?)
     }
 
     fn command(&mut self, command: Value) -> Result<()> {
@@ -350,9 +361,9 @@ fn run_inner(
                     }
                     if action_error.is_none()
                         && let Some(client) = qmp.as_mut()
-                        && let Err(error) = client.send_key(&keys)
+                        && let Err(error) = client.action(&keys)
                     {
-                        action_error = Some(format!("QMP send-key: {error:#}"));
+                        action_error = Some(format!("QMP action: {error:#}"));
                     }
                 } else {
                     write_stdin(&mut stdin, &payload);

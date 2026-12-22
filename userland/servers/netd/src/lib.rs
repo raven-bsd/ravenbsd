@@ -21,6 +21,8 @@ mod netd;
 pub mod network;
 #[cfg(target_os = "none")]
 pub mod nic;
+#[cfg(any(test, target_os = "none"))]
+mod port;
 
 #[cfg(target_os = "none")]
 pub use filter::load as load_pf;

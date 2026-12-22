@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Opt-in bring-up profile. The shared UFS fragments and release settings
-# match pi4-rootfs. No radio MMIO or firmware is granted by this profile.
+# match pi4-rootfs. Only platform probe workers access the radio controllers.
+# No firmware, credentials or transmit service is installed.
 name = "pi4-radio"
 extends = "base"
 

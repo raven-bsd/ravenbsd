@@ -13,7 +13,7 @@ rust-version.workspace = true
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-mptcp = { path = "../../../crates/raven-mptcp" }
-raven-netcore = { path = "../../../crates/raven-netcore" }
+raven-netcore = { path = "../../../crates/raven-netcore", features = ["mptcp"] }
 raven-pf = { path = "../../../crates/raven-pf" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-proto-net = { path = "../../../crates/raven-proto-net" }
@@ -22,6 +22,9 @@ raven-proto-net = { path = "../../../crates/raven-proto-net" }
 raven-rt = { path = "../../rt", features = ["alloc"] }
 raven-scheme = { path = "../../../crates/raven-scheme" }
 virtio-net = { path = "../../drivers/virtio-net" }
+
+[dev-dependencies]
+raven-tcpip-sim = { path = "../../../tests/tcpip" }
 
 [lints]
 workspace = true

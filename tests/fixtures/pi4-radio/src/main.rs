@@ -10,10 +10,12 @@ use raven_proto_net::{IfaceRequest, IfaceResponse};
 use raven_rt::entry;
 use raven_scheme::Client;
 
+mod controllers;
+
 entry!(main);
 
 fn main(args: raven_rt::Args) -> i32 {
-    if exercise(args.get(1) == Some("wlan")).is_none() {
+    if exercise(args.get(1) == Some("wlan"), args.get(1) == Some("linux")).is_none() {
         raven_rt::console_println!("pi4-radio: failed");
         return 1;
     }
@@ -21,7 +23,7 @@ fn main(args: raven_rt::Args) -> i32 {
     0
 }
 
-fn exercise(wlan_only: bool) -> Option<()> {
+fn exercise(wlan_only: bool, linux: bool) -> Option<()> {
     use sdio::Controller::{Emmc2, Sdio};
     let mut hosts = sdio::SharedHosts::default();
     let mut masks = [3, 0x100];
@@ -67,11 +69,22 @@ fn exercise(wlan_only: bool) -> Option<()> {
     };
     bluetooth::initialize(&mut uart, b"Q", &[0x4c, 0xfc, 1, 0, 0x4e, 0xfc, 0], |_| {}).ok()?;
     bluetooth::scan_le(&mut uart, true).ok()?;
+    let mut reports = 0;
+    bluetooth::le_reports(&[4, 0x3e, 12, 2, 1, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0xc0], |r| {
+        if r.rssi == -64 {
+            reports += 1;
+        }
+    })
+    .ok()?;
     bluetooth::scan_le(&mut uart, false).ok()?;
-    if steps != 9 {
+    if steps != 9 || reports != 1 {
         return None;
     }
     raven_rt::console_println!("pi4-radio: simulated H4 reset patch LE scan passed");
+    controllers::keyboard().ok()?;
+    raven_rt::console_println!(
+        "pi4-radio: simulated Classic HID approval reconnect and release passed"
+    );
     let mut host = |cmd: raven_pi4::EncodedCommand, data: &mut [u8]| {
         Ok(match cmd.command >> 8 {
             5 => 0xa0ff8000,
@@ -99,7 +112,26 @@ fn exercise(wlan_only: bool) -> Option<()> {
     card.enable(1, 64, 4).ok()?;
     let (chip, revision) = card.bwfm_chip().ok()?;
     raven_pi4::radio::wifi_firmware(chip, revision, "raspberrypi,4-model-b")?;
+    let mut bus = sdio::Sdpcm::start(4, |offset, _| {
+        Ok(if offset == 0x20 { 128 } else { 0x40008 })
+    })
+    .ok()?;
+    bus.send_control(&[1, 2], &mut [0; 16], |packet| {
+        if packet[4] == 0 && packet[7] == 12 {
+            Ok(())
+        } else {
+            Err(sdio::Error::Protocol)
+        }
+    })
+    .ok()?;
+    bus.receive(&[13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 9])
+        .ok()?;
+    if bus.credits() != 2 {
+        return None;
+    }
     raven_rt::console_println!("pi4-radio: simulated SDIO CIS CMD52 CMD53 passed");
+    controllers::station(&mut bus).ok()?;
+    raven_rt::console_println!("pi4-radio: simulated BCDC controls EAPOL and reconnect passed");
     let client = Client::new();
     let file = client.open("net:", 3).ok()?;
     for _ in 0..300 {
@@ -129,13 +161,49 @@ fn exercise(wlan_only: bool) -> Option<()> {
             if wired {
                 return None;
             }
+            automatic_dns(3)?;
             echo_gateway(3)?;
             raven_rt::console_println!("pi4-radio: WLAN only DHCP and ICMP passed");
+            let quit = client.open("wlan:quit", 2).ok()?;
+            if client.write(quit, 0, b"1").ok()? != 1 {
+                return None;
+            }
+            let _ = client.close(quit);
+            // Keep the original net: handle open across the driver restart.
+            let mut input = [0; 128];
+            let mut output = [0; 512];
+            let len = IfaceRequest::Get {
+                name: raven_proto_net::IfName::new("wlan0")?,
+            }
+            .encode(&mut input)
+            .ok()?;
+            let mut restored = false;
+            for _ in 0..100 {
+                let _ = raven_rt::nanosleep(100_000_000);
+                let n = client.call(file, &input[..len], &mut output).ok()?;
+                if let Ok(IfaceResponse::Iface(info)) = IfaceResponse::decode(&output[..n])
+                    && info.flags & raven_proto_net::IF_LINK_UP != 0
+                    && info.addr == [10, 0, 3, 15]
+                    && echo_gateway(3).is_some()
+                {
+                    restored = true;
+                    break;
+                }
+            }
+            if !restored {
+                return None;
+            }
+            automatic_dns(3)?;
+            raven_rt::console_println!("pi4-radio: WLAN restart DNS and ICMP passed");
             let _ = client.close(file);
             return Some(());
         }
         if wired && wlan {
             raven_rt::console_println!("pi4-radio: eth0 10.0.2.15 wlan0 10.0.3.15");
+            if linux {
+                let _ = client.close(file);
+                return linux_peer();
+            }
             let mut input = [0; 128];
             let mut output = [0; 512];
             for (up, subnet) in [(true, 2), (false, 3), (true, 2)] {
@@ -149,19 +217,7 @@ fn exercise(wlan_only: bool) -> Option<()> {
                 if !matches!(IfaceResponse::decode(&output[..n]), Ok(IfaceResponse::Ok)) {
                     return None;
                 }
-                let len = IfaceRequest::DhcpLease {
-                    name: raven_proto_net::IfName::new("auto")?,
-                }
-                .encode(&mut input)
-                .ok()?;
-                let n = client.call(file, &input[..len], &mut output).ok()?;
-                let Ok(IfaceResponse::DhcpLease(lease)) = IfaceResponse::decode(&output[..n])
-                else {
-                    return None;
-                };
-                if lease.addr != [10, 0, subnet, 15] || !lease.dns.contains(&[10, 0, subnet, 3]) {
-                    return None;
-                }
+                automatic_dns(subnet)?;
                 echo_gateway(subnet)?;
             }
             raven_rt::console_println!("pi4-radio: wired WLAN wired DNS and ICMP passed");
@@ -171,6 +227,134 @@ fn exercise(wlan_only: bool) -> Option<()> {
         let _ = raven_rt::nanosleep(100_000_000);
     }
     None
+}
+
+fn automatic_dns(subnet: u8) -> Option<()> {
+    let client = Client::new();
+    let file = client.open("net:", 3).ok()?;
+    let mut input = [0; 128];
+    let mut output = [0; 512];
+    let len = IfaceRequest::DhcpLease {
+        name: raven_proto_net::IfName::new("auto")?,
+    }
+    .encode(&mut input)
+    .ok()?;
+    let n = client.call(file, &input[..len], &mut output).ok()?;
+    let _ = client.close(file);
+    let IfaceResponse::DhcpLease(lease) = IfaceResponse::decode(&output[..n]).ok()? else {
+        return None;
+    };
+    (lease.addr == [10, 0, subnet, 15] && lease.dns.contains(&[10, 0, subnet, 3])).then_some(())
+}
+
+fn linux_peer() -> Option<()> {
+    use raven_proto_net::socket::{Call, Endpoint};
+    let client = Client::new();
+    for port in [80, 443] {
+        let fd = client.open("net:mptcp", 3).ok()?;
+        let mut input = [0; 128];
+        let mut output = [0; 128];
+        let len = SocketRequest::Call(Call::Connect(Endpoint {
+            ip: [10, 0, 2, 2],
+            port,
+        }))
+        .encode(&mut input)
+        .ok()?;
+        let n = client.call(fd, &input[..len], &mut output).ok()?;
+        let reply = Response::decode(&output[..n]).ok()?;
+        if !matches!(reply, Response::Ok) {
+            raven_rt::console_println!("pi4-radio: connect {:?}", reply);
+            return None;
+        }
+        let exchange = |text: &[u8]| {
+            let mut sent = 0;
+            let mut got = 0;
+            let mut buf = [0; 4096];
+            for _ in 0..800 {
+                let _ = raven_rt::nanosleep(20_000_000);
+                if sent < text.len() {
+                    if let Ok(n) = client.write(fd, 0, &text[sent..]) {
+                        sent += n;
+                    }
+                } else if let Ok(n) = client.read(fd, 0, &mut buf[got..]) {
+                    got += n;
+                    if got >= text.len() {
+                        return (&buf[..got] == text).then_some(());
+                    }
+                }
+            }
+            raven_rt::console_println!("pi4-radio: echo timeout port={port} sent={sent} got={got}");
+            None
+        };
+        let wait = |count: u8, active: u8| {
+            let mut info = [0; 16];
+            for _ in 0..600 {
+                let _ = raven_rt::nanosleep(20_000_000);
+                if client.call(fd, &[1, 0, 4, 0, 15, 0], &mut info).ok()? == 16
+                    && info[8] == count
+                    && info[12] == active
+                {
+                    return Some(());
+                }
+            }
+            raven_rt::console_println!("pi4-radio: waiting for {count}/{active}, info {:?}", info);
+            None
+        };
+        if port == 80 {
+            exchange(b"plain")?;
+            wait(0, 0)?;
+            raven_rt::console_println!("pi4-radio: Linux TCP fallback passed");
+        } else {
+            exchange(b"primary")?;
+            wait(2, 0)?;
+            raven_rt::console_println!("pi4-radio: Linux joined");
+            wait(2, 1)?;
+            exchange(b"backup")?;
+            raven_rt::console_println!("pi4-radio: Linux backup echo");
+            wait(2, 0)?;
+            exchange(b"restored")?;
+            raven_rt::console_println!("pi4-radio: Linux recovery echo");
+            let control = client.open("net:", 3).ok()?;
+            for up in [false, true] {
+                let len = IfaceRequest::Get {
+                    name: raven_proto_net::IfName::new("wlan0")?,
+                }
+                .encode(&mut input)
+                .ok()?;
+                let mut changed = false;
+                for _ in 0..400 {
+                    let _ = raven_rt::nanosleep(20_000_000);
+                    let n = client.call(control, &input[..len], &mut output).ok()?;
+                    if let Ok(IfaceResponse::Iface(info)) = IfaceResponse::decode(&output[..n])
+                        && (info.flags & raven_proto_net::IF_LINK_UP != 0) == up
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+                if !changed {
+                    return None;
+                }
+                if !up {
+                    exchange(b"wired-only")?;
+                    raven_rt::console_println!("pi4-radio: Linux wired only");
+                }
+            }
+            let _ = client.close(control);
+            let add = [1, 0, 4, 0, 12, 0, 2, 1, 0, 0, 10, 0, 3, 15, 0, 0, 0, 0];
+            if client.call(fd, &add, &mut output).ok()? != 2 || output[..2] != [0, 0] {
+                return None;
+            }
+            let mut payload = [0; 4096];
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b = b'A' + ((i * 7 + i / 127) % 26) as u8;
+            }
+            exchange(&payload)?;
+            raven_rt::console_println!("pi4-radio: Linux aggregation 4096 bytes");
+        }
+        let _ = client.close(fd);
+    }
+    Some(())
 }
 
 fn echo_gateway(subnet: u8) -> Option<()> {
