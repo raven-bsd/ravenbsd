@@ -239,6 +239,13 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
     let mut fbr2 = [0, 0];
     let mut fifo = &[13, 0, 242, 255, 0, 0, 0, 12, 0, 3, 0, 0, 9, 0, 0, 0][..];
     let mut fail_ready = true;
+    // Independent wire expectations for a mixed-length SDMMC region read.
+    let mut region = [
+        (0x1c020040, 4096, 1),
+        (0x1c220002, 128, 2),
+        (0x1423000c, 12, 3),
+    ]
+    .into_iter();
     let mut host = |cmd: raven_pi4::EncodedCommand, data: &mut [u8]| {
         Ok(match cmd.command >> 8 {
             5 => 0xa0ff8000,
@@ -280,6 +287,12 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
                 }
                 _ => 0,
             },
+            53 if clock == 0 && cmd.argument >> 28 == 1 => {
+                let (argument, length, value) = region.next().ok_or(sdio::Error::Protocol)?;
+                assert_eq!((cmd.argument, data.len()), (argument, length));
+                data.fill(value);
+                0
+            }
             53 if matches!(clock, 0x21 | 0x12) && (cmd.argument >> 26) & 0x1d == 5 => {
                 assert_eq!(cmd.argument & 0x0300_0000, 0x0100_0000);
                 let count = (cmd.argument & 511) as usize;
@@ -349,6 +362,12 @@ fn exercise_card(#[cfg(feature = "firmware")] upload: Option<Upload<'_>>) -> Opt
         return None;
     }
     card.enable(1, 64, 4).ok()?;
+    let mut bulk = [0xff; 66 * 64 + 12];
+    card.transfer(1, 0x100, true, false, &mut bulk).ok()?;
+    assert!(bulk[..4096].iter().all(|&byte| byte == 1));
+    assert!(bulk[4096..4224].iter().all(|&byte| byte == 2));
+    assert!(bulk[4224..].iter().all(|&byte| byte == 3));
+    raven_rt::console_println!("pi4-radio: SDMMC region split and tail passed");
     let (chip, revision) = card
         .bwfm_chip(|us| raven_rt::nanosleep(u64::from(us) * 1000).map_err(|_| sdio::Error::Timeout))
         .ok()?;

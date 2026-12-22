@@ -988,11 +988,7 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             self.select_window(address)?;
             let size = data.len().min(0x8000 - offset as usize);
             let (page, rest) = data.split_at_mut(size);
-            let mut reg = offset | 0x8000;
-            for chunk in page.chunks_mut(512) {
-                self.transfer(1, reg, true, write, chunk)?;
-                reg += chunk.len() as u32;
-            }
+            self.transfer(1, offset | 0x8000, true, write, page)?;
             data = rest;
             if !data.is_empty() {
                 address += size as u32;
@@ -1023,23 +1019,12 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
             || !frame.len().is_multiple_of(4)
             || block == 0
             || frame.len() > u16::MAX as usize + 1
-            || (write
-                && frame.len() > 512
-                && (!frame.len().is_multiple_of(block) || frame.len() / block > 511))
+            || (write && frame.len() > 512 && !frame.len().is_multiple_of(block))
         {
             return Err(Error::Range);
         }
         self.select_window(CHIPCOMMON_BASE)?;
-        let result = if write {
-            self.transfer(FUNC, FIFO, true, true, frame)
-        } else {
-            let blocks = frame.len() / block * block;
-            let (full, tail) = frame.split_at_mut(blocks);
-            full.chunks_mut(block * 511)
-                .chain(tail.chunks_mut(512))
-                .try_for_each(|chunk| self.transfer(FUNC, FIFO, false, false, chunk))
-        };
-        if result.is_err() {
+        if self.transfer(FUNC, FIFO, write, write, frame).is_err() {
             return self.retire();
         }
         Ok(())
@@ -1141,42 +1126,56 @@ impl<'a, H: FnMut(EncodedCommand, &mut [u8]) -> Result<u32, Error>> Card<'a, H> 
         Ok(())
     }
 
-    /// Issue CMD53 with exact byte or block length. Zero count means 512
-    /// bytes only in byte mode; never request an indefinite block transfer.
+    /// Transfer an exact SDMMC region or a fixed-address stream. Follow
+    /// NetBSD sdmmc_io_{read,write}_{region,multi}_1: send full blocks first
+    /// and one byte-mode tail. Stop at the first failed command; a stream
+    /// caller must discard its transaction if any data could have moved.
     pub fn transfer(
         &mut self,
         function: u8,
-        reg: u32,
+        mut reg: u32,
         increment: bool,
         write: bool,
         data: &mut [u8],
     ) -> Result<(), Error> {
+        if self.retired {
+            return Err(Error::RecoveryRequired);
+        }
         let size = *self.blocks.get(usize::from(function)).ok_or(Error::Range)?;
         let len = u32::try_from(data.len()).map_err(|_| Error::Range)?;
         if size == 0 || len == 0 || reg >= 0x20000 || (increment && len > 0x20000 - reg) {
             return Err(Error::Range);
         }
-        let blocks = len / u32::from(size);
-        let (block_size, count, mode) = if len.is_multiple_of(u32::from(size)) && blocks <= 511 {
-            (size, blocks as u16, (1 << 27) | blocks)
-        } else if len <= 512 {
-            (len as u16, 1, len & 511)
-        } else {
-            return Err(Error::Range);
-        };
-        let arg = u32::from(write) << 31
-            | u32::from(function) << 28
-            | u32::from(increment) << 26
-            | reg << 9
-            | mode;
+        // NetBSD sdmmc_ioreg.h: SD_ARG_CMD53_LENGTH_MAX for region/multi
+        // operations. This is the donor's limit, not the 9-bit wire mask.
+        const MAX_BLOCKS: usize = 64;
+        let flags = u32::from(write) << 31 | u32::from(function) << 28 | u32::from(increment) << 26;
         let direction = if write {
             DataDirection::Write
         } else {
             DataDirection::Read
         };
-        let transfer = DataTransfer::new(block_size, count, direction).map_err(|_| Error::Range)?;
-        let command = encode_registers(53, arg, ResponseKind::R1, Some(transfer));
-        r5((self.host)(command, data)?)?;
+        let block = usize::from(size);
+        let (full, tail) = data.split_at_mut(data.len() / block * block);
+        for chunk in full
+            .chunks_mut(block * MAX_BLOCKS)
+            .chain(tail.chunks_mut(block))
+        {
+            let (block_size, count, mode) = if chunk.len() < block {
+                (chunk.len() as u16, 1, chunk.len() as u32)
+            } else {
+                let count = (chunk.len() / block) as u16;
+                (size, count, (1 << 27) | u32::from(count))
+            };
+            let arg = flags | reg << 9 | mode;
+            let transfer =
+                DataTransfer::new(block_size, count, direction).map_err(|_| Error::Range)?;
+            let command = encode_registers(53, arg, ResponseKind::R1, Some(transfer));
+            r5((self.host)(command, chunk)?)?;
+            if increment {
+                reg += chunk.len() as u32;
+            }
+        }
         Ok(())
     }
 }

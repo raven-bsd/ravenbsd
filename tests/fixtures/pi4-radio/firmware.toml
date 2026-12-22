@@ -22,6 +22,8 @@ regex = '^\d+\.\d+ +pi4-radio +UFS deadline and short buffers rejected$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +UFS Wi-Fi exact budget and hashes ok$'
 [[expect]]
+regex = '^\d+\.\d+ +pi4-radio +SDMMC region split and tail passed$'
+[[expect]]
 regex = '^\d+\.\d+ +pi4-radio +SDIO AI discovery CR4 halted TCM readback ok$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +SDIO wrong mailbox version retired$'

@@ -705,6 +705,80 @@ fn sdio_function_probe_and_transfer_do_not_issue_disk_commands() {
 }
 
 #[test]
+fn sdmmc_region_and_multi_split_blocks_and_byte_tail() {
+    use crate::sdio::{Card, Error};
+    use core::cell::{Cell, RefCell};
+
+    let seen = RefCell::new(Vec::new());
+    let fail = Cell::new(false);
+    let mut host = |cmd: crate::EncodedCommand, data: &mut [u8]| match cmd.command >> 8 {
+        5 => Ok(0xa0ff8000),
+        3 => Ok(0x12340000),
+        7 => Ok(0),
+        52 => Ok(match (cmd.argument >> 9) & 0x1ffff {
+            3 => 2,
+            9 => 0x40,
+            reg @ 0x40..=0x45 => [0x20, 4, 0xd0, 2, 0xa6, 0xa9][(reg - 0x40) as usize],
+            _ => 0,
+        }),
+        53 => {
+            let mut seen = seen.borrow_mut();
+            seen.push((cmd.argument, cmd.block_size, cmd.block_count, data.len()));
+            if fail.get() && seen.len() == 2 {
+                return Ok(0x0800); // R5 ERROR.
+            }
+            if cmd.argument >> 31 == 0 {
+                data.fill(seen.len() as u8);
+            } else {
+                assert!(data.iter().all(|&b| b == 0xaa));
+            }
+            Ok(0)
+        }
+        _ => panic!("unrelated disk command"),
+    };
+    let mut card = Card::probe(&mut host, 1).unwrap();
+    card.enable(1, 64, 1).unwrap();
+    let mut data = [0; 66 * 64 + 12];
+    assert_eq!(
+        card.transfer(1, 0x1f000, true, false, &mut data),
+        Err(Error::Range)
+    );
+    assert!(seen.borrow().is_empty(), "invalid region started I/O");
+
+    card.transfer(1, 0x100, true, false, &mut data).unwrap();
+    assert_eq!(
+        *seen.borrow(),
+        [
+            (0x1c020040, 64, 64, 4096),
+            (0x1c220002, 64, 2, 128),
+            (0x1423000c, 12, 1, 12),
+        ]
+    );
+    for (range, value) in [(0..4096, 1), (4096..4224, 2), (4224..data.len(), 3)] {
+        assert!(data[range].iter().all(|&b| b == value));
+    }
+
+    seen.borrow_mut().clear();
+    data.fill(0xaa);
+    card.transfer(1, 0x100, false, true, &mut data).unwrap();
+    assert_eq!(
+        *seen.borrow(),
+        [
+            (0x98020040, 64, 64, 4096),
+            (0x98020002, 64, 2, 128),
+            (0x9002000c, 12, 1, 12),
+        ]
+    );
+    seen.borrow_mut().clear();
+    fail.set(true);
+    assert_eq!(
+        card.transfer(1, 0x100, false, true, &mut data),
+        Err(Error::Protocol)
+    );
+    assert_eq!(seen.borrow().len(), 2, "issued a tail after failed CMD53");
+}
+
+#[test]
 fn sdio_physical_cis_allows_identification_without_firmware_approval() {
     use crate::sdio::*;
     for (vendor, product, accepted) in [
