@@ -116,6 +116,10 @@ does not invoke this operation.
 After bootstrap the platform owner can arm `Aux::receive_irq` and drain
 bounded FIFO fragments when the UART source asserts. Only the private
 controller channel may supply these fragments to `ControllerInput`.
+The UART owner queues one complete outgoing H4 command or ACL packet
+at a time. TX interrupts are enabled while bytes remain and masked when
+the FIFO accepts the last byte. A failed transfer discards the suffix
+and requires platform recovery before another packet can be queued.
 Query `ControllerInput::open` after reset for BR/EDR ACL buffer size and
 count. L2CAP signalling waits for the matching HCI completion; LE
 advertisements can be observed through a separate callback.

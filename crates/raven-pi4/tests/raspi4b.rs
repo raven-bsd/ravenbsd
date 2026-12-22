@@ -215,6 +215,13 @@ fn aux_h4_reset() {
     }
     assert_eq!(received, disconnected);
     assert_eq!(rx.drain(&mut buf), Ok(0));
+    let read_buffers = [1, 5, 16, 0];
+    assert_eq!(rx.queue_tx(&read_buffers), Ok(true));
+    assert_eq!(rx.drain_tx(2), Ok(2));
+    assert_eq!(rx.drain_tx(2), Ok(2));
+    let mut command = [0; 4];
+    serial.read_exact(&mut command).unwrap();
+    assert_eq!(command, read_buffers);
     rx.stop().unwrap();
     drop(rx);
     assert_eq!(pi.reg(0xfe21_5044, None) & 3, 0);

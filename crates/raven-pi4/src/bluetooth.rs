@@ -293,13 +293,82 @@ pub fn le_reports<'a>(
 /// A separate radio client should never receive the shared AUX MMIO page.
 pub struct Aux<F>(F);
 
+const AUX_IER: usize = 0x44;
+const AUX_RX: u32 = 1;
+const AUX_TX: u32 = 2;
+const H4_COMMAND_CAPACITY: usize = 4 + u8::MAX as usize;
+
 /// Platform-owned UART after bootstrap. The shared interrupt also covers SPI.
 pub struct AuxRx<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> {
     uart: Aux<F>,
     active: bool,
+    tx: [u8; H4_COMMAND_CAPACITY],
+    sent: usize,
+    end: usize,
 }
 
 impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
+    /// Accept a complete HCI command or ACL packet into the single pending
+    /// slot. `false` leaves the old packet and the FIFO untouched.
+    pub fn queue_tx(&mut self, packet: &[u8]) -> Result<bool, Error> {
+        if !self.active || packet.len() > self.tx.len() {
+            return Err(Error::Transport);
+        }
+        let valid = match packet {
+            [1, _, _, n, data @ ..] => usize::from(*n) == data.len(),
+            [2, _, _, lo, hi, data @ ..] => {
+                usize::from(u16::from_le_bytes([*lo, *hi])) == data.len()
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(Error::Transport);
+        }
+        if self.end != 0 {
+            return Ok(false);
+        }
+        if let Err(error) = (self.uart.0)(AUX_IER, Some(AUX_RX | AUX_TX)) {
+            self.stop()?;
+            return Err(error);
+        }
+        self.tx[..packet.len()].copy_from_slice(packet);
+        self.end = packet.len();
+        Ok(true)
+    }
+
+    /// Move at most `budget` bytes into the hardware FIFO. Partial writes
+    /// keep the exact suffix queued; a failed write retires the transport.
+    pub fn drain_tx(&mut self, budget: usize) -> Result<usize, Error> {
+        if !self.active {
+            return Err(Error::Transport);
+        }
+        let start = self.sent;
+        let end = self.end.min(start.saturating_add(budget));
+        while self.sent < end {
+            match self.uart.try_write(self.tx[self.sent]) {
+                Ok(false) => break,
+                Ok(true) => {
+                    self.tx[self.sent] = 0;
+                    self.sent += 1;
+                }
+                Err(error) => {
+                    self.stop()?;
+                    return Err(error);
+                }
+            }
+        }
+        let sent = self.sent - start;
+        if self.end != 0 && self.sent == self.end {
+            if let Err(error) = (self.uart.0)(AUX_IER, Some(AUX_RX)) {
+                self.stop()?;
+                return Err(error);
+            }
+            self.sent = 0;
+            self.end = 0;
+        }
+        Ok(sent)
+    }
+
     /// Drain at most one caller buffer before acknowledging the level IRQ.
     /// On error discard the whole buffer and notify the H4 consumer of loss.
     pub fn drain(&mut self, bytes: &mut [u8]) -> Result<usize, Error> {
@@ -329,7 +398,10 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
     /// Mask only the mini-UART. A failed mask requires platform recovery.
     pub fn stop(&mut self) -> Result<(), Error> {
         self.active = false;
-        (self.uart.0)(0x44, Some(0))?;
+        self.tx.fill(0);
+        self.sent = 0;
+        self.end = 0;
+        (self.uart.0)(AUX_IER, Some(0))?;
         Ok(())
     }
 }
@@ -343,12 +415,16 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Drop for AuxRx<F> {
 }
 
 impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
-    /// After registering the shared interrupt, enable only IER_ERXRDY.
+    /// After registering the shared interrupt, arm RX. TX remains masked
+    /// until a complete outgoing packet has been queued.
     pub fn receive_irq(mut self) -> Result<AuxRx<F>, Error> {
-        self.0(0x44, Some(1))?;
+        self.0(AUX_IER, Some(AUX_RX))?;
         Ok(AuxRx {
             uart: self,
             active: true,
+            tx: [0; H4_COMMAND_CAPACITY],
+            sent: 0,
+            end: 0,
         })
     }
 

@@ -1311,6 +1311,55 @@ fn read_acl_buffers_rejects_empty_or_malformed_capacity() {
 }
 
 #[test]
+fn aux_tx_irq_retains_partial_frame_and_masks_only_tx_when_done() {
+    use crate::bluetooth::{Aux, Error};
+    use core::cell::{Cell, RefCell};
+    let ier = Cell::new(0);
+    let room = Cell::new(false);
+    let fault = Cell::new(false);
+    let bytes = RefCell::new(Vec::new());
+    let mut uart = Aux::new(|offset, value| match (offset, value) {
+        (0x44, Some(value)) => {
+            ier.set(value);
+            Ok(0)
+        }
+        (0x54, None) => Ok(if room.get() { 0x20 } else { 0 }),
+        (0x40, Some(value)) => {
+            if fault.get() {
+                return Err(Error::Timeout);
+            }
+            bytes.borrow_mut().push(value as u8);
+            room.set(false);
+            Ok(0)
+        }
+        _ => panic!(),
+    })
+    .receive_irq()
+    .unwrap();
+    assert_eq!(uart.queue_tx(&[1, 3, 12, 0]), Ok(true));
+    assert_eq!(ier.get(), 3);
+    assert_eq!(uart.queue_tx(&[1, 5, 16, 0]), Ok(false));
+    assert_eq!(uart.drain_tx(3), Ok(0));
+    for (index, expected) in [1, 3, 12, 0].into_iter().enumerate() {
+        room.set(true);
+        assert_eq!(uart.drain_tx(2), Ok(1));
+        assert_eq!(bytes.borrow()[index], expected);
+        assert_eq!(ier.get(), if index == 3 { 1 } else { 3 });
+    }
+    assert_eq!(uart.drain_tx(2), Ok(0));
+    assert_eq!(uart.queue_tx(&[1, 5, 16, 0]), Ok(true));
+    room.set(true);
+    assert_eq!(uart.drain_tx(3), Ok(1));
+    room.set(true);
+    fault.set(true);
+    assert_eq!(uart.drain_tx(3), Err(Error::Timeout));
+    assert_eq!(uart.drain_tx(3), Err(Error::Transport));
+    assert_eq!(&*bytes.borrow(), &[1, 3, 12, 0, 1]);
+    assert_eq!(uart.queue_tx(&[1, 3, 12, 0]), Err(Error::Transport));
+    assert_eq!(ier.get(), 0);
+}
+
+#[test]
 fn aux_rx_irq_is_bounded_and_leaves_spi_alone() {
     use crate::bluetooth::{Aux, Error};
     use core::cell::Cell;
