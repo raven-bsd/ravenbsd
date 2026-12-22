@@ -10,6 +10,7 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 
 sh tests/fixtures/pi4-root/build.sh
+sh tests/fixtures/pi4-radio/build.sh profile-arm64
 
 out=build/fixtures/pi4-root
 RUSTFLAGS="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/aarch64.ld" \

@@ -8,6 +8,8 @@ pub mod bonds;
 pub mod keyboard;
 mod l2cap;
 pub mod scheme;
+#[cfg(feature = "protected-storage")]
+pub mod storage;
 pub mod wlan;
 
 #[cfg(test)]

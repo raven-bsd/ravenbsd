@@ -13,11 +13,15 @@ use raven_scheme::Client;
 mod controllers;
 #[cfg(feature = "hosted")]
 mod hosted;
+#[cfg(feature = "hosted")]
+mod profile;
 
 entry!(main);
 
 fn main(args: raven_rt::Args) -> i32 {
     let result = match args.get(1) {
+        #[cfg(feature = "hosted")]
+        Some(role) if role.starts_with("profile-") => profile::worker(role),
         #[cfg(feature = "hosted")]
         Some("wlan-sim") => hosted::wlan(),
         #[cfg(feature = "hosted")]

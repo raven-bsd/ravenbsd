@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::AP;
-use crate::bonds::{BondSlot, ProtectedBonds, Record};
+use crate::bonds::{ProtectedBonds, Record};
 use crate::keyboard::{Bonds, KeyboardService};
+use crate::storage::Slot;
 use core::cell::Cell;
 use raven_pi4::bluetooth::Error;
 use zeroize::Zeroizing;
@@ -11,7 +12,7 @@ struct Disk {
     record: Cell<Option<Record>>,
     fault: Cell<Option<&'static str>>,
 }
-impl BondSlot for &Disk {
+impl Slot<{ size_of::<Record>() }> for &Disk {
     fn read(&self) -> Result<Option<Record>, Error> {
         if self.fault.get() == Some("read") {
             return Err(Error::Transport);

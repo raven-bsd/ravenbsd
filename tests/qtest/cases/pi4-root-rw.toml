@@ -104,6 +104,16 @@ regex = '^bt-bonds: wrong key and storage faults rejected$'
 regex = '^bt-bonds: fresh service restored bond after remount$'
 [[expect]]
 regex = '^bt-bonds: forget survived restart and remount$'
+[[expect]]
+regex = '^wlan-profile: interrupted commit and malformed delivery rejected$'
+[[expect]]
+regex = '^wlan-profile: encrypted UFS credential committed$'
+[[expect]]
+regex = '^wlan-profile: access, key and record controls passed$'
+[[expect]]
+regex = '^wlan-profile: fresh service authenticated after remount$'
+[[expect]]
+regex = '^wlan-profile: forget survived restart and remount$'
 
 [[expect]]
 regex = '^pi4-root-rw: probe ok$'
@@ -120,4 +130,4 @@ regex = '^\d+\.\d+ +svcd +settled$'
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|pi4-root-rw: probe:'
+regex = '(?i)panic|EXCEPTION|pi4-root-rw: probe:|simulated-network|RavenBSD-fixture|pi4-radio +failed'

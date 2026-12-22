@@ -12,3 +12,15 @@ generated = true
 [[initfs.files]]
 src = "profiles/pi4-root-rw-test.d/rw-probe.manifest"
 path = "/etc/services.d/fsd-ufs-rw-probe.toml"
+
+[[initfs.files]]
+src = "build/fixtures/pi4-root/wlan/wlan-worker"
+path = "/sbin/wlan-worker"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/fixtures/pi4-root/wlan/hostap.NOTICE"
+path = "/usr/share/licenses/hostap"
+mode = 0o644
+generated = true

@@ -35,6 +35,8 @@ regex = 'pi4-radio +WPA2 RekeyFailure port closed$'
 [[expect]]
 regex = 'pi4-radio +WPA2 RekeyTimeout port closed$'
 [[expect]]
+regex = 'pi4-radio +WPA2 protected profile restored$'
+[[expect]]
 regex = 'pi4-radio +WPA2 hostapd CCMP rekey and reconnect passed$'
 [[expect]]
 regex = 'pi4-radio +private EAPOL and key confirmation passed$'
@@ -51,4 +53,4 @@ regex = 'pi4-radio +hosted WLAN DHCP DNS and ICMP passed$'
 [[expect]]
 regex = '^init exited \(0\)$'
 [[forbid]]
-regex = 'panic|EXCEPTION|pi4-radio +failed|interface eth0 |netd +nic ring mapped'
+regex = 'panic|EXCEPTION|pi4-radio +failed|interface eth0 |netd +nic ring mapped|simulated-network|RavenBSD-fixture'

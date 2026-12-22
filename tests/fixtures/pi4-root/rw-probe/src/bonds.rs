@@ -3,8 +3,9 @@
 //! service process. Each trusted child gets a fresh one-use pipe.
 use alloc::{format, string::String};
 use pi4_radio::{
-    bonds::{BondSlot, FileSlot, ProtectedBonds, Record},
+    bonds::{FileSlot, ProtectedBonds, Record},
     keyboard::{Bonds, KeyboardService},
+    storage::{Slot, receive},
 };
 use raven_abi::errno::Errno;
 use raven_initfs::Initfs;
@@ -24,13 +25,20 @@ const PEER: [u8; 6] = [2, 1, 2, 3, 4, 5];
 const REQUEST: &[u8] = &[4, 0x17, 6, 2, 1, 2, 3, 4, 5];
 const FD: i32 = 3;
 
-fn launch(initfs: &Initfs<'_>, role: &str, key: Option<&[u8; 32]>) -> Result<(), String> {
+fn launch(initfs: &Initfs<'_>, role: &str, key: Option<&[u8]>) -> Result<(), String> {
+    let program = if role.starts_with("profile-") {
+        "/sbin/wlan-worker"
+    } else {
+        PROGRAM
+    };
     let pipe = if let Some(key) = key {
         let (reader, writer) = pipe::pipe().map_err(|e| format!("pipe: {e:?}"))?;
-        if sys::write(writer, key) != Ok(key.len()) {
+        let sent = sys::write(writer, key);
+        let closed = sys::handle_close(writer);
+        if sent != Ok(key.len()) || closed.is_err() {
+            let _ = sys::handle_close(reader);
             return Err("key delivery".into());
         }
-        sys::handle_close(writer).map_err(|e| format!("close writer: {e:?}"))?;
         Some(SpawnFd {
             fd: FD,
             handle: reader.0,
@@ -43,20 +51,20 @@ fn launch(initfs: &Initfs<'_>, role: &str, key: Option<&[u8; 32]>) -> Result<(),
     };
     let child = spawn_with_fdmap(
         initfs,
-        PROGRAM,
+        program,
         &SpawnOptions {
-            args: &[PROGRAM, role],
+            args: &[program, role],
             env: &[],
         },
         b"/",
         pipe.as_slice(),
         &mut RtSys,
-    )
-    .map_err(|e| format!("spawn {role}: {e:?}"))?;
+    );
     if let Some(read) = pipe {
         sys::handle_close(raven_abi::types::Handle(read.handle))
             .map_err(|e| format!("close reader: {e:?}"))?;
     }
+    let child = child.map_err(|e| format!("spawn {role}: {e:?}"))?;
     let result = sys::proc_wait(child);
     sys::handle_close(child).map_err(|e| format!("close child: {e:?}"))?;
     if result != Ok(0) {
@@ -78,36 +86,81 @@ pub fn exercise(mut remount: impl FnMut() -> Result<(), String>) -> Result<(), S
     fs::open(staging, O_WRONLY | O_CREAT | O_EXCL)
         .and_then(fs::File::close)
         .map_err(|e| format!("stage: {e:?}"))?;
-    launch(&initfs, "failed-store", Some(&key))?;
+    launch(&initfs, "failed-store", Some(&key[..]))?;
     fs::unlink(staging).map_err(|e| format!("clear test stage: {e:?}"))?;
     println!("bt-bonds: failed commit blocked input and duplicate key");
-    launch(&initfs, "pair", Some(&key))?;
+    launch(&initfs, "pair", Some(&key[..]))?;
     println!("bt-bonds: sealed UFS record committed");
     remount()?;
     launch(&initfs, "denied", None)?;
     println!("bt-bonds: unprivileged access denied");
-    launch(&initfs, "faults", Some(&key))?;
+    launch(&initfs, "faults", Some(&key[..]))?;
     println!("bt-bonds: wrong key and storage faults rejected");
-    launch(&initfs, "restore", Some(&key))?;
+    launch(&initfs, "restore", Some(&key[..]))?;
     println!("bt-bonds: fresh service restored bond after remount");
-    launch(&initfs, "forget", Some(&key))?;
+    launch(&initfs, "forget", Some(&key[..]))?;
     remount()?;
-    launch(&initfs, "absent", Some(&key))?;
+    launch(&initfs, "absent", Some(&key[..]))?;
     println!("bt-bonds: forget survived restart and remount");
+    drop(key);
+    exercise_wlan(&initfs, remount)
+}
+
+fn exercise_wlan(
+    initfs: &Initfs<'_>,
+    mut remount: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    const PASS: &[u8] = b"simulated-network";
+    let mut key = Zeroizing::new([0; 32]);
+    if sys::getrandom_nonblock(&mut key[..]) != Ok(key.len()) {
+        return Err("entropy".into());
+    }
+    fs::mkdir("/root/wlan-keys", 0o700).map_err(|e| format!("WLAN mkdir: {e:?}"))?;
+    let stage = "/root/wlan-keys/wlan.new";
+    fs::open(stage, O_WRONLY | O_CREAT | O_EXCL)
+        .and_then(fs::File::close)
+        .map_err(|e| format!("WLAN stage: {e:?}"))?;
+    let mut msg = Zeroizing::new([0; 96]);
+    msg[..32].copy_from_slice(&key[..]);
+    msg[32] = PASS.len() as u8;
+    msg[33..33 + PASS.len()].copy_from_slice(PASS);
+    launch(initfs, "profile-interrupted", Some(&msg[..]))?;
+    fs::unlink(stage).map_err(|e| format!("WLAN stage unlink: {e:?}"))?;
+    launch(initfs, "profile-invalid", None)?;
+    launch(initfs, "profile-invalid", Some(&msg[..95]))?;
+    launch(initfs, "profile-invalid", Some(&[1; 97]))?;
+    println!("wlan-profile: interrupted commit and malformed delivery rejected");
+    launch(initfs, "profile-create", Some(&msg[..]))?;
+    drop(msg);
+    println!("wlan-profile: encrypted UFS credential committed");
+    remount()?;
+    launch(initfs, "wlan-denied", None)?;
+    let mut wrong = key.clone();
+    wrong[0] ^= 1;
+    launch(initfs, "profile-wrong", Some(&wrong[..]))?;
+    drop(wrong);
+    launch(initfs, "profile-faults", Some(&key[..]))?;
+    println!("wlan-profile: access, key and record controls passed");
+    launch(initfs, "profile-restore", Some(&key[..]))?;
+    println!("wlan-profile: fresh service authenticated after remount");
+    launch(initfs, "profile-forget", Some(&key[..]))?;
+    remount()?;
+    launch(initfs, "profile-absent", Some(&key[..]))?;
+    println!("wlan-profile: forget survived restart and remount");
     Ok(())
 }
 
-fn denied() -> Result<(), Error> {
+fn denied(path: &str) -> Result<(), Error> {
     if stdio::inherited_fd(FD) != Ok(None) {
         return Err(Error::Identity);
     }
     proc::setresgid(65534).map_err(|_| Error::Transport)?;
     proc::setresuid(65534).map_err(|_| Error::Transport)?;
     if proc::credentials().map_err(|_| Error::Transport)?.euid != 65534
-        || FileSlot::new(DIR).is_ok()
-        || !matches!(fs::open(FILE, O_RDONLY), Err(Errno::EACCES | Errno::EPERM))
-        || !matches!(fs::open(FILE, O_WRONLY), Err(Errno::EACCES | Errno::EPERM))
-        || !matches!(fs::unlink(FILE), Err(Errno::EACCES | Errno::EPERM))
+        || (path == FILE && FileSlot::new(DIR, "keyboard").is_ok())
+        || !matches!(fs::open(path, O_RDONLY), Err(Errno::EACCES | Errno::EPERM))
+        || !matches!(fs::open(path, O_WRONLY), Err(Errno::EACCES | Errno::EPERM))
+        || !matches!(fs::unlink(path), Err(Errno::EACCES | Errno::EPERM))
     {
         return Err(Error::Identity);
     }
@@ -123,22 +176,18 @@ fn controller(peer: [u8; 6], key: &[u8; 16]) -> Result<(), Error> {
 
 fn run(role: &str) -> Result<(), Error> {
     if role == "denied" {
-        return denied();
+        return denied(FILE);
     }
-    let mut key = Zeroizing::new([0; 32]);
-    let read = stdio::inherited_fd(FD)
-        .map_err(|_| Error::Transport)?
-        .ok_or(Error::Identity)?;
-    if read.kind != 4 || sys::read(read.handle, &mut key[..]) != Ok(32) {
-        return Err(Error::Identity);
+    if role == "wlan-denied" {
+        return denied("/root/wlan-keys/wlan");
     }
-    sys::handle_close(read.handle).map_err(|_| Error::Transport)?;
-    let slot = FileSlot::new(DIR)?;
+    let key = receive::<32>(FD)?;
+    let slot = FileSlot::new(DIR, "keyboard")?;
     if role == "faults" {
         let before = slot.read()?.ok_or(Error::Identity)?;
         let mut wrong = key.clone();
         wrong[0] ^= 1;
-        let mut other = ProtectedBonds::new(FileSlot::new(DIR)?, wrong, controller);
+        let mut other = ProtectedBonds::new(FileSlot::new(DIR, "keyboard")?, wrong, controller);
         if other.reply(PEER).is_ok()
             || other.remove(PEER).is_ok()
             || other.store(PEER, &[1; 16]).is_ok()
@@ -182,7 +231,7 @@ fn run(role: &str) -> Result<(), Error> {
                 if !matches!(keys.packet(&[4, 8, 4, 0, 9, 0, 1]), Err(Error::Transport))
                     || keys.packet(&notification).is_ok()
                     || keys.start_hid().is_ok()
-                    || FileSlot::new(DIR)?.read()?.is_some()
+                    || FileSlot::new(DIR, "keyboard")?.read()?.is_some()
                 {
                     return Err(Error::Identity);
                 }
@@ -193,7 +242,7 @@ fn run(role: &str) -> Result<(), Error> {
             keys.packet(REQUEST)?;
         }
         "absent" => {
-            if FileSlot::new(DIR)?.read()?.is_some() || keys.packet(REQUEST).is_ok() {
+            if FileSlot::new(DIR, "keyboard")?.read()?.is_some() || keys.packet(REQUEST).is_ok() {
                 return Err(Error::Identity);
             }
         }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Guest-only hostapd BSS and simulated controllers. All credentials are synthetic.
 use pi4_radio::{
-    bonds::{BondSlot, ProtectedBonds, Record},
+    bonds::{ProtectedBonds, Record},
     keyboard::KeyboardService,
     scheme::WlanScheme,
+    storage::Slot,
     wlan::Wlan,
 };
 use raven_abi::{
@@ -18,7 +19,8 @@ use raven_rt::event::{EventQueue, EvqEvent, HUP, READABLE};
 use raven_scheme::{Client, Server};
 use raven_wpa::{
     Wpa,
-    simulation::{FirmwareKeys, MAC, Scenario, Wire},
+    credentials::{Network, RECORD_LEN},
+    simulation::{AP, FirmwareKeys, MAC, PASS, SSID, Scenario, Wire},
 };
 use virtio_net::{ControlInfo, RING_REGION_LEN, RING_RX_BUFFERS, frame_desc, ring_layout};
 use zeroize::Zeroizing;
@@ -27,12 +29,12 @@ const PEER: [u8; 6] = [2, 1, 2, 3, 4, 5];
 
 // Private fixture vault. The simulated controller accepts exactly the key
 // issued at pairing; no keys or HCI commands travel over btkbd:console.
-struct TestSlot(Option<Record>);
-impl BondSlot for TestSlot {
-    fn read(&self) -> Result<Option<Record>, BtError> {
+struct TestSlot<const N: usize>(Option<[u8; N]>);
+impl<const N: usize> Slot<N> for TestSlot<N> {
+    fn read(&self) -> Result<Option<[u8; N]>, BtError> {
         Ok(self.0)
     }
-    fn insert(&mut self, record: &Record) -> Result<(), BtError> {
+    fn insert(&mut self, record: &[u8; N]) -> Result<(), BtError> {
         if self.0.is_some() || record.windows(16).any(|s| s == [37; 16]) {
             return Err(BtError::Identity);
         }
@@ -46,7 +48,7 @@ impl BondSlot for TestSlot {
 }
 
 type Reply = fn([u8; 6], &[u8; 16]) -> Result<(), BtError>;
-type Keys = KeyboardService<ProtectedBonds<TestSlot, Reply>>;
+type Keys = KeyboardService<ProtectedBonds<TestSlot<{ size_of::<Record>() }>, Reply>>;
 
 fn reply(addr: [u8; 6], key: &[u8; 16]) -> Result<(), BtError> {
     if addr != PEER || key != &[37; 16] {
@@ -326,10 +328,17 @@ pub fn authenticate() -> Option<(Handle, Wire, Session)> {
         }
         raven_rt::console_println!("pi4-radio: WPA2 {:?} port closed", case);
     }
-    let wlan = fw.exercise(Scenario::Reconnect, region).ok()?;
+    let mut secret = Zeroizing::new([0; 32]);
+    if raven_rt::sys::getrandom_nonblock(&mut secret[..]) != Ok(32) {
+        return None;
+    }
+    let mut profile = Network::new(TestSlot::<RECORD_LEN>(None), secret);
+    profile.provision(SSID, AP, PASS).ok()?;
+    let wlan = fw.exercise_protected(&profile, region).ok()?;
     if !wlan.info().link {
         return None;
     }
+    raven_rt::console_println!("pi4-radio: WPA2 protected profile restored");
     raven_rt::console_println!("pi4-radio: WPA2 hostapd CCMP rekey and reconnect passed");
     raven_rt::console_println!("pi4-radio: private EAPOL and key confirmation passed");
     Some((mem, fw, wlan))

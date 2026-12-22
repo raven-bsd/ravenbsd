@@ -3,6 +3,9 @@
 The WLAN service uses a private supplicant and an Ethernet ring for `netd`.
 See [the WPA add-on](../../../addons/wpa/README.md) for the station
 configuration and simulated AP.
+WLAN profiles and Classic keyboard bonds share `storage::Sealed`, the
+UFS publication code and the single-use pipe reader. Each uses its own
+wrapping key, authenticated context, filename and fixed record length.
 
 ## Consumer grants
 

@@ -140,6 +140,7 @@ dependencies = [
  "raven-driver",
  "raven-ipc",
  "raven-pi4",
+ "raven-proto-fs",
  "raven-proto-net",
  "raven-rt",
  "raven-scheme",

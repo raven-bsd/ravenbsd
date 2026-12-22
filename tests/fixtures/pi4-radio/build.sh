@@ -12,12 +12,13 @@ case "$mode" in
     hosted) out=build/fixtures/pi4-hosted ;;
     wpa-arm64) out=build/fixtures/pi4-wpa-arm64; arch=aarch64; mode=hosted ;;
     btkbd-arm64) out=build/fixtures/pi4-btkbd-arm64; arch=aarch64; mode=keyboard ;;
+    profile-arm64) out=build/fixtures/pi4-root/wlan; arch=aarch64; mode=profile ;;
     *) exit 2 ;;
 esac
 src=tests/fixtures/pi4-radio
 mkdir -p "$out"
 set --
-if [ "$mode" = hosted ] || [ "$mode" = keyboard ]; then
+if [ "$mode" = hosted ] || [ "$mode" = keyboard ] || [ "$mode" = profile ]; then
     if [ ! -f "build/$arch/sysroot/usr/include/time.h" ]; then
         cargo xtask libc-pack --arch "$arch"
     fi
@@ -35,6 +36,9 @@ fi
 RUSTFLAGS="$flags -C relocation-model=static -C link-arg=-T$root/userland/linker/$arch.ld" \
     cargo build --locked --manifest-path "$src/Cargo.toml" --release "$@" \
     --target "$target" --target-dir "$out/probe"
+if [ "$mode" = profile ]; then
+    exec cp "$out/probe/$target/release/pi4-radio-probe" "$out/wlan-worker"
+fi
 if [ "$mode" = keyboard ]; then
     exec sh userland/servers/consd-probe/events.sh "$out" "$out/probe/$target/release/pi4-radio-probe"
 fi

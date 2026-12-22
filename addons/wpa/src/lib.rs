@@ -12,6 +12,7 @@ use pi4_radio::wlan::{Decision, Supplicant};
 use raven_pi4::{bcdc::Association, sdio::Error};
 use zeroize::{Zeroize, Zeroizing};
 
+pub mod credentials;
 #[cfg(target_os = "none")]
 mod guest;
 #[cfg(feature = "simulated-ap")]
@@ -139,6 +140,20 @@ pub struct Wpa<K: KeyStore> {
 }
 
 impl<K: KeyStore> Wpa<K> {
+    /// Start a new station only for the provisioned network. No fallback
+    /// to test credentials on absence, mismatch or storage error.
+    pub fn from_profile(
+        mac: [u8; 6],
+        ap: [u8; 6],
+        ssid: &[u8],
+        profile: &credentials::Network<impl pi4_radio::storage::Slot<{ credentials::RECORD_LEN }>>,
+        rsne: &[u8],
+        keys: K,
+    ) -> Result<Self, Error> {
+        let pmk = profile.unlock(ssid, ap)?;
+        Self::configure(Runtime::acquire()?, mac, ap, pmk, rsne, keys)
+    }
+
     pub fn new(
         mac: [u8; 6],
         ap: [u8; 6],

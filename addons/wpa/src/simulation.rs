@@ -5,9 +5,9 @@ use pi4_radio::wlan::Wlan;
 use raven_pi4::sdio::Sdpcm;
 
 pub const MAC: [u8; 6] = [2, 0, 0, 0, 0, 2];
-const AP: [u8; 6] = [2, 1, 2, 3, 4, 5];
-const SSID: &[u8] = b"RavenBSD-fixture";
-const PASS: &[u8] = b"simulated-network";
+pub const AP: [u8; 6] = [2, 1, 2, 3, 4, 5];
+pub const SSID: &[u8] = b"RavenBSD-fixture";
+pub const PASS: &[u8] = b"simulated-network";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
@@ -216,9 +216,6 @@ impl Wire {
         case: Scenario,
         region: &'a mut [u8],
     ) -> Result<Station<'a>, Error> {
-        *self = Self::default();
-        let runtime = Runtime::acquire()?;
-        let pmk = derive(SSID, PASS)?;
         let client = derive(
             SSID,
             if case == Scenario::WrongPassphrase {
@@ -227,6 +224,27 @@ impl Wire {
                 PASS
             },
         )?;
+        self.exchange(case, region, client)
+    }
+
+    /// Use the stored station credential against the independent fixture AP.
+    pub fn exercise_protected<'a>(
+        &mut self,
+        profile: &credentials::Network<impl pi4_radio::storage::Slot<{ credentials::RECORD_LEN }>>,
+        region: &'a mut [u8],
+    ) -> Result<Station<'a>, Error> {
+        self.exchange(Scenario::Reconnect, region, profile.unlock(SSID, AP)?)
+    }
+
+    fn exchange<'a>(
+        &mut self,
+        case: Scenario,
+        region: &'a mut [u8],
+        client: Zeroizing<[u8; 32]>,
+    ) -> Result<Station<'a>, Error> {
+        *self = Self::default();
+        let runtime = Runtime::acquire()?;
+        let pmk = derive(SSID, PASS)?;
         let mut beacon = [0; 257];
         let mut n = beacon.len();
         // SAFETY: all input lengths are fixed, beacon capacity is supplied in n.

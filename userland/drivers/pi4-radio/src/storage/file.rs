@@ -2,7 +2,7 @@
 //! Private UFS slot for the trusted, single-writer controller owner.
 extern crate alloc;
 
-use super::{BondSlot, Error, Record};
+use super::{Error, Slot};
 use alloc::{format, string::String};
 use raven_abi::{errno::Errno, types::Handle};
 use raven_proto_fs::{
@@ -14,7 +14,7 @@ use raven_scheme::Client;
 
 /// A pre-provisioned 0700 directory under trusted, stable ancestors.
 /// The launcher must serialize owners, including during service replacement.
-pub struct FileSlot {
+pub struct FileSlot<const N: usize> {
     dir: String,
     path: String,
     stage: String,
@@ -34,17 +34,20 @@ fn check_file(stat: Stat, size: usize) -> Result<(), Error> {
     Ok(())
 }
 
-impl FileSlot {
+impl<const N: usize> FileSlot<N> {
     /// Use an absolute file path chosen by the trusted launcher. Do not
     /// create a missing directory on a possibly unmounted volume.
-    pub fn new(dir: &str) -> Result<Self, Error> {
+    pub fn new(dir: &str, name: &str) -> Result<Self, Error> {
+        if !matches!(name, "keyboard" | "wlan") {
+            return Err(Error::Identity);
+        }
         if !dir.starts_with('/') || dir.contains(':') || fs::normalize(dir).map_err(io)? != dir {
             return Err(Error::Identity);
         }
         let slot = Self {
             dir: dir.into(),
-            path: format!("{dir}/keyboard"),
-            stage: format!("{dir}/keyboard.new"),
+            path: format!("{dir}/{name}"),
+            stage: format!("{dir}/{name}.new"),
         };
         slot.check_dir()?;
         Ok(slot)
@@ -62,7 +65,7 @@ impl FileSlot {
         dir.close().map_err(io)
     }
 
-    fn stage(&self, record: &Record) -> Result<(), Error> {
+    fn stage(&self, record: &[u8; N]) -> Result<(), Error> {
         let client = Client::new();
         let flags = OpenFlags::from_linux(O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW)
             .map_err(|_| Error::Transport)?;
@@ -87,15 +90,15 @@ impl FileSlot {
     }
 }
 
-impl BondSlot for FileSlot {
-    fn read(&self) -> Result<Option<Record>, Error> {
+impl<const N: usize> Slot<N> for FileSlot<N> {
+    fn read(&self) -> Result<Option<[u8; N]>, Error> {
         self.check_dir()?;
         let mut file = match fs::open(&self.path, O_NOFOLLOW | O_NONBLOCK) {
             Ok(file) => file,
             Err(Errno::ENOENT) => return Ok(None),
             Err(_) => return Err(Error::Transport),
         };
-        let mut record = [0; size_of::<Record>()];
+        let mut record = [0; N];
         check_file(file.fstat().map_err(io)?, record.len())?;
         if file.read(&mut record).map_err(io)? != record.len() {
             return Err(Error::Transport);
@@ -104,7 +107,7 @@ impl BondSlot for FileSlot {
         Ok(Some(record))
     }
 
-    fn insert(&mut self, record: &Record) -> Result<(), Error> {
+    fn insert(&mut self, record: &[u8; N]) -> Result<(), Error> {
         self.check_dir()?;
         // An interrupted write leaves an exclusive staging file for the
         // operator. Never guess whether to promote or discard it on startup.
