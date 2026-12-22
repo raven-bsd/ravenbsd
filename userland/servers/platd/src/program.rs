@@ -85,7 +85,13 @@ fn hardware_backend(args: &raven_rt::Args) -> Result<PiPlatform, Errno> {
         }
     }
     let buffer = map_dma(resources.dma.handle, resources.dma.len)?;
-    let mut platform = PiPlatform::new(mailbox, buffer, Handle(resources.dma.handle), gpio);
+    let mut platform = PiPlatform::new(
+        mailbox,
+        buffer,
+        Handle(resources.dma.handle),
+        gpio,
+        resources.shutdown,
+    );
     if resources.sdio_pins {
         platform.prepare_radio(true);
     }

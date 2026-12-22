@@ -13,6 +13,35 @@ fn valid() -> [&'static str; 3] {
 }
 
 #[test]
+fn bluetooth_shutdown_needs_authorized_aux_pins_and_preserves_line_and_polarity() {
+    let mut args = [
+        "mailbox=3:64",
+        "gpio=4:240",
+        "dma=5:256",
+        "pi4-pins=aux",
+        "bt-shutdown=2:1",
+    ];
+    let shutdown = parse(&args).unwrap().shutdown.unwrap();
+    assert_eq!((shutdown.offset(), shutdown.flags()), (2, 1));
+    args[3] = "pi4-pins=sdio";
+    assert!(parse(&args).is_err());
+    args[3] = "pi4-pins=both";
+    assert!(parse(&args).is_ok());
+    for bad in [
+        "bt-shutdown=8:1",
+        "bt-shutdown=2:2",
+        "bt-shutdown=2:1:0",
+        "bt-shutdown=2",
+    ] {
+        args[4] = bad;
+        assert!(parse(&args).is_err());
+    }
+    args[4] = "bt-shutdown=2:0";
+    assert_eq!(parse(&args).unwrap().shutdown.unwrap().flags(), 0);
+    assert!(parse(&[args[0], args[1], args[2], args[3], args[4], args[4]]).is_err());
+}
+
+#[test]
 fn pi4_pins_require_the_extended_bcm2711_window() {
     for mode in ["pi4-pins=both", "pi4-pins=aux", "pi4-pins=sdio"] {
         assert!(parse(&["mailbox=3:64", "gpio=4:180", "dma=5:256", mode]).is_err());

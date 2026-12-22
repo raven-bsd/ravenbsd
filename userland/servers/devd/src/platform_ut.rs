@@ -43,6 +43,7 @@ fn args(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn static_driver_arguments_cannot_enable_radio_pins() {
+    assert!(parse_args(&args(&["bt-shutdown=0:0"])).is_err());
     for mode in ["sdio", "aux", "both"] {
         assert!(parse_args(&args(&[&alloc::format!("pi4-pins={mode}")])).is_err());
     }

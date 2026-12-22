@@ -17,6 +17,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use raven_fdt_lite::{DmaWindow, Fdt, FdtError, Node};
+use raven_pi4::bluetooth::ShutdownGpio;
 
 /// Deepest node nesting the walk accepts; real trees are far shallower.
 const MAX_DEPTH: usize = 32;
@@ -180,6 +181,8 @@ pub struct RadioWiring<'a> {
     pub board: Option<&'a str>,
     /// Independently checked SDIO and AUX groups.
     pub sources: (bool, bool),
+    /// Verified GPIO specifier for the Bluetooth enable output.
+    pub shutdown: Option<ShutdownGpio>,
 }
 
 /// Check the two independent wiring descriptions in a firmware-applied Pi 4 B
@@ -240,17 +243,19 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> RadioWiring<'_> {
                 && pulls.is_none_or(|values| exact("brcm,pull", values)),
         )
     };
-    let Some(expander) = enabled("/soc/firmware/gpio")
-        .filter(|n| {
-            n.compatible_with("raspberrypi,firmware-gpio")
-                && n.property("gpio-line-names")
-                    .is_some_and(|s| s.starts_with(b"BT_ON\0WL_ON\0"))
-        })
-        .and_then(|n| n.u32_property("phandle"))
+    let Some(expander) =
+        enabled("/soc/firmware/gpio").filter(|n| n.compatible_with("raspberrypi,firmware-gpio"))
     else {
         return RadioWiring::default();
     };
+    let names = expander.property("gpio-line-names").unwrap_or_default();
+    let line_names = || names.split(|&byte| byte == 0);
     let wifi = || {
+        // The SDIO probe still observes the existing WLAN enable output;
+        // a Bluetooth specifier can never select that output for writes.
+        if line_names().nth(1) != Some(b"WL_ON") || !line_names().any(|name| name == b"BT_ON") {
+            return None;
+        }
         host(
             "/emmc2bus/mmc@7e340000",
             "brcm,bcm2711-emmc2",
@@ -294,23 +299,37 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> RadioWiring<'_> {
             93,
         )?;
         let bt = enabled("/soc/serial@7e215040/bluetooth")?;
-        Some(
+        let [controller, offset, flags]: [[u8; 4]; 3] = bt
+            .property("shutdown-gpios")?
+            .as_chunks::<4>()
+            .0
+            .try_into()
+            .ok()?;
+        let shutdown =
+            ShutdownGpio::from_cells(u32::from_be_bytes(offset), u32::from_be_bytes(flags))?;
+        (
             aliases.property("serial0")==Some(b"/soc/serial@7e201000\0")
             && aliases.property("serial1")==Some(b"/soc/serial@7e215040\0")
             && aliases.property("bluetooth")==Some(b"/soc/serial@7e215040/bluetooth\0")
             && fdt.find_node("/soc/serial@7e201000/bluetooth")?.property("status")==Some(b"disabled\0")
             && bt.compatible_with("brcm,bcm43438-bt")
             && bt.property("shutdown-gpios")?.len()==12
-            && bt.cells("shutdown-gpios",4).eq([u64::from(expander),0,0])
+            && expander.property("gpio-controller") == Some(&[])
+            && expander.u32_property("#gpio-cells") == Some(2)
+            && expander.u32_property("phandle") == Some(u32::from_be_bytes(controller))
+            && u32::from_be_bytes(controller) != 0
+            && line_names().nth(shutdown.offset() as usize) == Some(b"BT_ON")
             && bt.u32_property("max-speed")==Some(230_400)
             && pins(aux,&[32,33,30,31],&[2], Some(&[0,2,2,0]))?
             // miniuart-bt leaves PL011 pin programming to firmware.
-            && (pins(console,&[],&[],None)? || pins(console,&[14,15],&[4],None)?),
-        )
+            && (pins(console,&[],&[],None)? || pins(console,&[14,15],&[4],None)?)
+        ).then_some(shutdown)
     };
+    let shutdown = bluetooth();
     RadioWiring {
         board,
-        sources: (wifi() == Some(true), bluetooth() == Some(true)),
+        sources: (wifi() == Some(true), shutdown.is_some()),
+        shutdown,
     }
 }
 

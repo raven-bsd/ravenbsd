@@ -15,11 +15,11 @@ name = "raven_platd"
 path = "src/lib.rs"
 
 [dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
 raven-pi4 = { path = "../../../crates/raven-pi4" }
 raven-plat = { path = "../../../crates/raven-plat" }
 
 [target.'cfg(target_os = "none")'.dependencies]
-raven-abi = { path = "../../../crates/raven-abi" }
 raven-driver = { path = "../../../crates/raven-driver" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-rt = { path = "../../rt", features = ["alloc"] }

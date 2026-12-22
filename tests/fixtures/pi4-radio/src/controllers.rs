@@ -176,85 +176,218 @@ pub fn patch(
     extern crate alloc;
     use alloc::{collections::VecDeque, vec::Vec};
     use bluetooth::{Aux, Error};
+    use core::cell::RefCell;
     use pi4_radio::firmware::{BluetoothStartError, start_bluetooth};
+    use raven_abi::errno::Errno;
     use raven_pi4::{firmware::Package, radio::PI4_B};
+    use raven_plat::Mailbox;
+    use raven_platd::recovery::{RecoveryError, recover_bluetooth};
 
-    for overrun in [true, false] {
-        let mut reply = VecDeque::<u8>::new();
-        let mut command = Vec::new();
-        let mut received = Vec::new();
-        let mut stage = 0;
-        let uart = Aux::new(|offset, value| match (offset, value) {
-            (0x54, None) if overrun && !received.is_empty() => Ok(2),
-            (0x54, None) => Ok(0x20 | u32::from(!reply.is_empty())),
-            (0x40, None) => reply.pop_front().map(u32::from).ok_or(Error::Transport),
-            (0x40, Some(byte)) if reply.is_empty() => {
-                command.push(byte as u8);
-                if command.len() < 4 || command.len() < 4 + usize::from(command[3]) {
-                    return Ok(0);
+    #[derive(Default)]
+    struct Controller {
+        reply: VecDeque<u8>,
+        command: Vec<u8>,
+        received: Vec<u8>,
+        stage: u8,
+        uart: bool,
+        powered: bool,
+        stuck: bool,
+        overrun: bool,
+        cycles: u8,
+    }
+
+    impl Controller {
+        fn register(&mut self, offset: usize, value: Option<u32>) -> Result<u32, Error> {
+            match (offset, value) {
+                (0x04, None) => Ok(6),
+                (0x04, Some(7)) | (0x44, Some(0)) | (0x4c | 0x50 | 0x68, Some(_)) => Ok(0),
+                (0x48, Some(6)) => {
+                    self.reply.clear();
+                    Ok(0)
                 }
-                let mut extra = [0; 248];
-                let n = match (stage, command.as_slice()) {
-                    (0, [1, 3, 12, 0]) => {
-                        stage = 1;
-                        0
+                (0x60, Some(v @ (0 | 0xcf))) => {
+                    self.uart = v != 0;
+                    Ok(0)
+                }
+                (0x54, None) if self.overrun && !self.received.is_empty() => Ok(2),
+                (0x54, None) if self.uart && self.powered => {
+                    Ok(0x20 | u32::from(!self.reply.is_empty()))
+                }
+                (0x40, None) => self
+                    .reply
+                    .pop_front()
+                    .map(u32::from)
+                    .ok_or(Error::Transport),
+                (0x40, Some(byte)) if self.uart && self.powered && self.reply.is_empty() => {
+                    self.command.push(byte as u8);
+                    if self.command.len() < 4
+                        || self.command.len() < 4 + usize::from(self.command[3])
+                    {
+                        return Ok(0);
                     }
-                    (1, [1, 1, 16, 0]) => {
-                        stage = 2;
-                        extra[..8].copy_from_slice(&[9, 0, 0, 9, 15, 0, 0x19, 0x61]);
-                        8
-                    }
-                    (2, [1, 20, 12, 0]) => {
-                        stage = 3;
-                        extra[..9].copy_from_slice(b"BCM4345C0");
-                        248
-                    }
-                    (3, [1, 0x2e, 0xfc, 0]) => {
-                        stage = 4;
-                        0
-                    }
-                    (4, [1, _, 0xfc, ..]) => {
-                        received.extend_from_slice(&command[1..]);
-                        0
-                    }
-                    (4, [1, 3, 12, 0]) => {
-                        stage = 5;
-                        0
-                    }
-                    _ => return Err(Error::Completion),
-                };
-                reply.extend([4, 14, 4 + n, 1, command[1], command[2], 0]);
-                reply.extend(&extra[..usize::from(n)]);
-                command.clear();
-                Ok(0)
+                    self.hci()?;
+                    Ok(0)
+                }
+                _ => Err(Error::Transport),
             }
-            _ => Err(Error::Transport),
-        });
-        let result = start_bluetooth(
-            client,
-            PI4_B,
-            space,
-            deadline,
-            &now,
-            |ms| raven_rt::nanosleep(u64::from(ms) * 1_000_000).map_err(|_| Error::Transport),
-            || Ok(uart),
-        )
-        .err();
-        if overrun {
-            if result != Some(BluetoothStartError::RecoveryRequired(Error::Overrun)) || stage != 4 {
-                return None;
-            }
-            raven_rt::console_println!("pi4-radio: simulated AUX overrun retired transport");
-        } else {
-            if result.is_some() || stage != 5 || !reply.is_empty() {
-                raven_rt::console_println!("pi4-radio: HCD stage={stage} error={result:?}");
-                return None;
-            }
-            let list = space.get(..space.len().checked_sub(received.len())?)?;
-            Package::verify(list)?.bluetooth(PI4_B, &received).ok()?;
-            raven_rt::console_println!("pi4-radio: simulated AUX exact HCD and final reset");
+        }
+
+        fn hci(&mut self) -> Result<(), Error> {
+            let mut extra = [0; 248];
+            let n = match (self.stage, self.command.as_slice()) {
+                (0 | 3, [1, 3, 12, 0]) => {
+                    self.stage = 1;
+                    0
+                }
+                (1, [1, 1, 16, 0]) => {
+                    self.stage = 2;
+                    extra[..8].copy_from_slice(&[9, 0, 0, 9, 15, 0, 0x19, 0x61]);
+                    8
+                }
+                (2, [1, 20, 12, 0]) => {
+                    self.stage = 3;
+                    extra[..9].copy_from_slice(b"BCM4345C0");
+                    248
+                }
+                (3, [1, 0x2e, 0xfc, 0]) => {
+                    self.stage = 4;
+                    0
+                }
+                (4, [1, _, 0xfc, ..]) => {
+                    self.received.extend_from_slice(&self.command[1..]);
+                    0
+                }
+                (4, [1, 3, 12, 0]) => {
+                    self.stage = 5;
+                    0
+                }
+                _ => return Err(Error::Completion),
+            };
+            self.reply
+                .extend([4, 14, 4 + n, 1, self.command[1], self.command[2], 0]);
+            self.reply.extend(&extra[..usize::from(n)]);
+            self.command.clear();
+            Ok(())
         }
     }
+
+    struct Expander<'a>(&'a RefCell<Controller>);
+    impl Mailbox for Expander<'_> {
+        fn query(&mut self, tag: u32, request: &[u32], reply: &mut [u32]) -> Result<usize, Errno> {
+            let mut chip = self.0.borrow_mut();
+            assert!(
+                !chip.uart,
+                "power transition while the transport is enabled"
+            );
+            match (tag, request) {
+                (0x0003_0041, [130, 0]) => reply.copy_from_slice(&[0, u32::from(!chip.powered)]),
+                (0x0003_8041, [130, 1]) => {
+                    if !chip.stuck {
+                        chip.powered = false;
+                        chip.stage = 0;
+                        chip.overrun = false;
+                        chip.command.clear();
+                        chip.received.clear();
+                    }
+                    reply[0] = 0;
+                }
+                (0x0003_8041, [130, 0]) => {
+                    assert!(!chip.powered);
+                    chip.powered = true;
+                    chip.cycles += 1;
+                    reply[0] = 0;
+                }
+                _ => return Err(Errno::EPROTO),
+            }
+            Ok(2)
+        }
+    }
+
+    let plan = raven_platd::resources::parse(&[
+        "mailbox=3:64",
+        "gpio=4:240",
+        "dma=5:256",
+        "pi4-pins=aux",
+        "bt-shutdown=2:1",
+    ])
+    .ok()?;
+    let gpio = plan.shutdown?;
+    let chip = RefCell::new(Controller {
+        uart: true,
+        powered: true,
+        overrun: true,
+        stuck: true,
+        ..Controller::default()
+    });
+    let access = |offset, value| chip.borrow_mut().register(offset, value);
+    let wait = |ms| raven_rt::nanosleep(ms * 1_000_000).map_err(|_| Error::Transport);
+    let mut expander = Expander(&chip);
+    let failed = start_bluetooth(
+        client,
+        PI4_B,
+        space,
+        deadline,
+        &now,
+        |ms| wait(u64::from(ms)),
+        || Ok(Aux::new(access)),
+    )
+    .err();
+    assert_eq!(
+        failed,
+        Some(BluetoothStartError::RecoveryRequired(Error::Overrun))
+    );
+    assert_eq!(chip.borrow().stage, 4);
+    raven_rt::console_println!("pi4-radio: simulated AUX overrun retired transport");
+
+    let clock = || now().map_err(|_| Error::Transport);
+    let recovery = recover_bluetooth(
+        gpio,
+        &mut expander,
+        Aux::new(access),
+        250_000_000,
+        deadline,
+        clock,
+        wait,
+    );
+    assert_eq!(recovery.err(), Some(RecoveryError::Mailbox(Errno::EIO)));
+    assert_eq!(chip.borrow().cycles, 0);
+    assert_eq!(chip.borrow().stage, 4);
+    raven_rt::console_println!("pi4-radio: AUX shutdown readback blocked re-enable");
+    chip.borrow_mut().stuck = false;
+    let aux = recover_bluetooth(
+        gpio,
+        &mut expander,
+        Aux::new(access),
+        250_000_000,
+        deadline,
+        clock,
+        wait,
+    )
+    .inspect_err(|err| raven_rt::console_println!("pi4-radio: AUX recovery {err:?}"))
+    .ok()?;
+    assert_eq!(chip.borrow().cycles, 1);
+    assert_eq!(chip.borrow().stage, 3);
+    raven_rt::console_println!("pi4-radio: AUX controller recovered after power cycle");
+
+    start_bluetooth(
+        client,
+        PI4_B,
+        space,
+        deadline,
+        now,
+        |ms| wait(u64::from(ms)),
+        || Ok(aux),
+    )
+    .inspect_err(|err| raven_rt::console_println!("pi4-radio: HCD recovery {err:?}"))
+    .ok()?;
+    let chip = chip.borrow();
+    assert_eq!(chip.stage, 5);
+    assert!(chip.reply.is_empty());
+    let list = space.get(..space.len().checked_sub(chip.received.len())?)?;
+    Package::verify(list)?
+        .bluetooth(PI4_B, &chip.received)
+        .ok()?;
+    raven_rt::console_println!("pi4-radio: simulated AUX exact HCD and final reset");
     Some(())
 }
 

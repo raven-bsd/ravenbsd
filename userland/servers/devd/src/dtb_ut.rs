@@ -136,6 +136,64 @@ fn genet_arguments_follow_the_matched_mdio_child_and_mac_mode() {
 
 #[test]
 #[ignore = "set PI4_APPLIED_DTB to a Pi 4 B tree with miniuart-bt applied"]
+fn bluetooth_shutdown_reaches_only_the_verified_platform_plan() {
+    let mut blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
+    let fdt = raven_fdt_lite::Fdt::parse(&blob).unwrap();
+    let bt = fdt.find_node("/soc/serial@7e215040/bluetooth").unwrap();
+    let gpio = fdt.find_node("/soc/firmware/gpio").unwrap();
+    let offset = |property: &[u8]| property.as_ptr() as usize - blob.as_ptr() as usize;
+    let spec = offset(bt.property("shutdown-gpios").unwrap());
+    let names = offset(gpio.property("gpio-line-names").unwrap());
+    let cells = offset(gpio.property("#gpio-cells").unwrap());
+    let devices = with_pi4_platform(parse(&blob).unwrap());
+    let base = crate::platform::plan(
+        device(&devices, "/platd"),
+        &[
+            "bar=0",
+            "bar=1",
+            "resources=dma",
+            "dma_size=256",
+            "mailbox=3:64",
+            "gpio=4:180",
+            "dma=5:256",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    let inspect = |blob: &[u8], opt_in| {
+        let radio = pi4_radio_wiring(blob);
+        let workers = crate::platform::radio_workers(opt_in, radio.sources, true);
+        let mut plan = base.clone();
+        plan.radio_pins(workers, radio.shutdown);
+        assert_eq!(plan.grants(), base.grants());
+        plan.rest
+            .into_iter()
+            .find(|arg| arg.starts_with("bt-shutdown="))
+    };
+    assert_eq!(inspect(&blob, true).as_deref(), Some("bt-shutdown=0:0"));
+    assert_eq!(inspect(&blob, false), None);
+    blob[spec + 11] = 1;
+    assert_eq!(inspect(&blob, true).as_deref(), Some("bt-shutdown=0:1"));
+    // The alternate wiring belongs to the test tree; keep WL_ON at its own line.
+    blob[names..names + 18].copy_from_slice(b"UNUSE\0WL_ON\0BT_ON\0");
+    blob[spec + 7] = 2;
+    assert_eq!(inspect(&blob, true).as_deref(), Some("bt-shutdown=2:1"));
+    for (index, bad) in [
+        (spec + 3, 0),
+        (spec + 7, 1),
+        (spec + 7, 8),
+        (spec + 11, 2),
+        (cells + 3, 1),
+    ] {
+        let old = blob[index];
+        blob[index] = bad;
+        assert_eq!(inspect(&blob, true), None);
+        blob[index] = old;
+    }
+}
+
+#[test]
+#[ignore = "set PI4_APPLIED_DTB to a Pi 4 B tree with miniuart-bt applied"]
 fn pi4_sdio_preserves_emmc2_irq_and_uart_aliases() {
     let blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
     let wiring = pi4_radio_wiring(&blob);
@@ -338,7 +396,7 @@ fn appends_the_pi4_platform_device_from_live_windows() {
         ] {
             let workers = crate::platform::radio_workers(opt_in, wiring, disk);
             let mut selected = plan.clone();
-            selected.radio_pins(workers);
+            selected.radio_pins(workers, None);
             assert_eq!(selected.grants(), plan.grants());
             assert_eq!(
                 selected
@@ -357,7 +415,7 @@ fn appends_the_pi4_platform_device_from_live_windows() {
             let mut wrong = plan.clone();
             wrong.regs[1].base += 4096;
             let original = wrong.clone();
-            wrong.radio_pins(workers);
+            wrong.radio_pins(workers, None);
             assert_eq!(wrong, original);
         }
         assert!(!drivers.iter().any(|driver| driver.name == "rng200"));

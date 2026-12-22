@@ -82,7 +82,11 @@ impl PlatformPlan {
     /// Only the Pi 4 B platform owner can configure the verified worker groups.
     /// The firmware tree reports the legacy 0xb4 GPIO extent. BCM2711's pull
     /// registers at 0xe8/0xec are in the same exclusively held MMIO page.
-    pub fn radio_pins(&mut self, workers: [Option<RadioWorker>; 2]) {
+    pub fn radio_pins(
+        &mut self,
+        workers: [Option<RadioWorker>; 2],
+        shutdown: Option<raven_pi4::bluetooth::ShutdownGpio>,
+    ) {
         let mode = match workers {
             [Some(_), Some(_)] => "pi4-pins=both",
             [Some(_), None] => "pi4-pins=sdio",
@@ -106,6 +110,13 @@ impl PlatformPlan {
         }
         self.rest[1] = "gpio=4:240".into();
         self.rest.push(mode.into());
+        if let (Some(_), Some(gpio)) = (workers[1], shutdown) {
+            self.rest.push(alloc::format!(
+                "bt-shutdown={}:{}",
+                gpio.offset(),
+                gpio.flags()
+            ));
+        }
     }
 
     /// The child argv tokens after the executable name.
@@ -257,7 +268,7 @@ pub fn parse_args(args: &[String]) -> Result<LaunchArgs, PlatformError> {
         rest: Vec::with_capacity(args.len()),
     };
     for argument in args {
-        if argument.starts_with("pi4-pins=") {
+        if argument.starts_with("pi4-pins=") || argument.starts_with("bt-shutdown=") {
             return Err(PlatformError::BadArgument);
         }
         if let Some(value) = argument.strip_prefix("device_id=") {

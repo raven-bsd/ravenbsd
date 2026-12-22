@@ -12,7 +12,12 @@
 extern crate alloc;
 
 pub mod pins;
+pub mod recovery;
 pub mod resources;
+
+#[cfg(test)]
+#[path = "recovery_ut.rs"]
+mod recovery_ut;
 
 /// Pi 4 B console, Bluetooth and SDIO are dedicated board functions. Opening
 /// a generic GPIO handle must never reset these pins to inputs.

@@ -12,6 +12,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use raven_pi4::bluetooth::ShutdownGpio;
 
 /// Minimum mailbox window: the property channel registers.
 pub const MAILBOX_LEN: usize = 0x40;
@@ -48,6 +49,8 @@ pub struct PlatResources {
     pub sdio_pins: bool,
     /// AUX mini-UART group, independent of SDIO.
     pub aux_pins: bool,
+    /// Firmware expander output authorized for this AUX group by live DT.
+    pub shutdown: Option<ShutdownGpio>,
 }
 
 /// Why a capability plan is unusable.
@@ -103,6 +106,7 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
     let mut dma = None;
     let mut mailbox_offset = 0usize;
     let mut pins = None;
+    let mut shutdown = None;
 
     for argument in args {
         if let Some(mode) = argument.strip_prefix("pi4-pins=") {
@@ -110,6 +114,14 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
                 return Err(ResourceError::BadArgument(String::from(*argument)));
             }
             pins = Some(mode);
+        } else if let Some(value) = argument.strip_prefix("bt-shutdown=") {
+            let gpio = value.split_once(':').and_then(|(offset, flags)| {
+                ShutdownGpio::from_cells(offset.parse().ok()?, flags.parse().ok()?)
+            });
+            if shutdown.is_some() || gpio.is_none() {
+                return Err(ResourceError::BadArgument(String::from(*argument)));
+            }
+            shutdown = gpio;
         } else if let Some(value) = argument.strip_prefix("mailbox=") {
             mailbox = Some(parse_window("mailbox", value)?);
         } else if let Some(value) = argument.strip_prefix("gpio=") {
@@ -159,13 +171,20 @@ pub fn parse(args: &[&str]) -> Result<PlatResources, ResourceError> {
         }
     }
 
+    let aux_pins = matches!(pins, Some("aux" | "both"));
+    if shutdown.is_some() && !aux_pins {
+        return Err(ResourceError::BadArgument(String::from(
+            "bt-shutdown without AUX pins",
+        )));
+    }
     Ok(PlatResources {
         mailbox,
         gpio,
         dma,
         mailbox_offset,
         sdio_pins: matches!(pins, Some("sdio" | "both")),
-        aux_pins: matches!(pins, Some("aux" | "both")),
+        aux_pins,
+        shutdown,
     })
 }
 

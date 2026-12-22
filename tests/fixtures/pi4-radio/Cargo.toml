@@ -9,7 +9,7 @@ license = "BSD-3-Clause"
 [workspace]
 
 [features]
-firmware = ["pi4-radio/firmware"]
+firmware = ["pi4-radio/firmware", "dep:raven-plat", "dep:raven-platd"]
 hosted = ["dep:raven-wpa", "pi4-radio/protected-bonds", "dep:zeroize", "dep:raven-ipc", "dep:raven-proto-fs"]
 
 [dependencies]
@@ -24,6 +24,8 @@ raven-rt = { path = "../../../userland/rt", features = ["alloc"] }
 raven-scheme = { path = "../../../crates/raven-scheme" }
 raven-proto-net = { path = "../../../crates/raven-proto-net" }
 raven-pi4 = { path = "../../../crates/raven-pi4", features = ["bt-hid", "simulated-radio"] }
+raven-plat = { path = "../../../crates/raven-plat", optional = true }
+raven-platd = { path = "../../../userland/servers/platd", optional = true }
 
 [dev-dependencies]
 raven-driver = { path = "../../../crates/raven-driver" }

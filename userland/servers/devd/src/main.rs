@@ -280,7 +280,14 @@ mod program {
                     && device.path == "/emmc2bus/mmc@7e340000"
                     && driver.exec == "/sbin/emmc2";
                 let workers = platform::radio_workers(radio_probe && live, wiring, shared_disk);
-                match spawn_platform(&initfs, device, driver, share, &mut shared_disk, workers) {
+                match spawn_platform(
+                    &initfs,
+                    device,
+                    driver,
+                    share,
+                    &mut shared_disk,
+                    (workers, radio.shutdown),
+                ) {
                     Ok(child) => children.push((child, optional)),
                     Err(error) if optional => {
                         raven_rt::console_println!(
@@ -396,12 +403,15 @@ mod program {
         driver: &DriverSpec,
         share: bool,
         shared_disk: &mut bool,
-        workers: [Option<platform::RadioWorker>; 2],
+        radio: (
+            [Option<platform::RadioWorker>; 2],
+            Option<raven_pi4::bluetooth::ShutdownGpio>,
+        ),
     ) -> Result<PlatformChild, String> {
         let mut plan = platform::plan(device, &driver.args)
             .map_err(|error| alloc::format!("{}: {error}", driver.name))?;
         if device.path == "/platd" && driver.exec == "/sbin/platd" {
-            plan.radio_pins(workers);
+            plan.radio_pins(radio.0, radio.1);
         }
         let root = Handle::ROOT_DEVICE;
         let mut handles = Vec::with_capacity(3);

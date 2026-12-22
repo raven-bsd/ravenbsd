@@ -293,6 +293,40 @@ pub fn le_reports<'a>(
 /// A separate radio client should never receive the shared AUX MMIO page.
 pub struct Aux<F>(F);
 
+/// Bluetooth enable output described by `shutdown-gpios` on the firmware
+/// GPIO expander. DT polarity applies to the logical powered state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShutdownGpio {
+    offset: u32,
+    active_low: bool,
+}
+
+impl ShutdownGpio {
+    /// The Raspberry Pi firmware expander has eight lines. For this output
+    /// accept push-pull GPIOs only, with either DT polarity.
+    pub fn from_cells(offset: u32, flags: u32) -> Option<Self> {
+        (offset < 8 && flags <= 1).then_some(Self {
+            offset,
+            active_low: flags == 1,
+        })
+    }
+
+    /// Offset in the firmware GPIO controller node.
+    pub fn offset(self) -> u32 {
+        self.offset
+    }
+
+    /// The validated GPIO flags cell.
+    pub fn flags(self) -> u32 {
+        u32::from(self.active_low)
+    }
+
+    /// Expander logic level for the desired powered state.
+    pub fn level(self, powered: bool) -> bool {
+        powered ^ self.active_low
+    }
+}
+
 const AUX_IER: usize = 0x44;
 const AUX_RX: u32 = 1;
 const AUX_TX: u32 = 2;
@@ -433,6 +467,14 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
         Self(access)
     }
 
+    /// Isolate the UART from an interrupted H4 exchange. Preserve SPI and
+    /// the shared AUX enable register. `configure` clears both FIFOs.
+    pub fn quiesce(&mut self) -> Result<(), Error> {
+        self.0(AUX_IER, Some(0))?;
+        self.0(0x60, Some(0))?;
+        Ok(())
+    }
+
     /// Configure 8N1 with hardware RTS/CTS after the owner has reserved
     /// GPIO 30..33 and confirmed the overlay and fixed core clock.
     pub fn configure(&mut self, core_hz: u32, baud: u32) -> Result<(), Error> {
@@ -442,8 +484,7 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
         let divisor = (core_hz + 4 * baud) / (8 * baud) - 1;
         let enabled = self.0(4, None)?;
         self.0(4, Some(enabled | 1))?;
-        self.0(0x60, Some(0))?;
-        self.0(0x44, Some(0))?;
+        self.quiesce()?;
         self.0(0x4c, Some(3))?;
         self.0(0x50, Some(0))?;
         self.0(0x48, Some(6))?;

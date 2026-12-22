@@ -160,6 +160,8 @@ dependencies = [
  "raven-driver",
  "raven-ipc",
  "raven-pi4",
+ "raven-plat",
+ "raven-platd",
  "raven-proto-fs",
  "raven-proto-net",
  "raven-rt",
@@ -235,6 +237,26 @@ dependencies = [
  "raven-fdt-lite",
  "raven-usb-hid",
  "sha2",
+]
+
+[[package]]
+name = "raven-plat"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+]
+
+[[package]]
+name = "raven-platd"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-driver",
+ "raven-pi4",
+ "raven-plat",
+ "raven-proto-fs",
+ "raven-rt",
+ "raven-scheme",
 ]
 
 [[package]]

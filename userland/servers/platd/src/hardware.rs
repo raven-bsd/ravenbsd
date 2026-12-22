@@ -12,13 +12,14 @@ use raven_abi::errno::Errno;
 use raven_abi::syscall::{DMA_SYNC_FROM_DEVICE, DMA_SYNC_TO_DEVICE};
 use raven_abi::types::Handle;
 use raven_driver::{DmaRegion, MmioRegion};
-use raven_plat::Platform;
+use raven_pi4::bluetooth::ShutdownGpio;
 use raven_plat::gpio::{PinConfig, Pull};
 use raven_plat::mailbox::{
     BoardInfo, MAX_PROPERTY_BYTES, TAG_GET_BOARD_MODEL, TAG_GET_BOARD_REVISION,
     TAG_GET_BOARDSERIAL, TAG_GET_CLOCKRATE, TAG_GET_MACADDRESS, TAG_GET_POWERSTATE,
     TAG_NOTIFY_XHCI_RESET, decode_response, encode_request_with_response,
 };
+use raven_plat::{Mailbox, Platform};
 
 const MBOX_READ: usize = 0x00;
 const MBOX_STATUS: usize = 0x18;
@@ -52,7 +53,9 @@ impl HardwareMailbox {
             handle,
         }
     }
+}
 
+impl Mailbox for HardwareMailbox {
     fn query(&mut self, tag: u32, request: &[u32], response: &mut [u32]) -> Result<usize, Errno> {
         let mut bytes = [0u8; MAX_PROPERTY_BYTES];
         let size = encode_request_with_response(&mut bytes, tag, request, response.len())?;
@@ -84,7 +87,9 @@ impl HardwareMailbox {
             .map_err(|_| Errno::EIO)?;
         decode_response(bytes.get(..size).ok_or(Errno::E2BIG)?, tag, response)
     }
+}
 
+impl HardwareMailbox {
     fn wait_status(&mut self, mask: u32, set: bool) -> Result<(), Errno> {
         let mut attempt = 0usize;
         while attempt < MBOX_RETRIES {
@@ -214,6 +219,7 @@ pub struct PiPlatform {
     mailbox: HardwareMailbox,
     gpio: HardwareGpio,
     radio_ready: [bool; 2],
+    shutdown: Option<ShutdownGpio>,
 }
 
 impl PiPlatform {
@@ -223,11 +229,13 @@ impl PiPlatform {
         mailbox_buffer: DmaRegion,
         mailbox_handle: Handle,
         gpio: MmioRegion,
+        shutdown: Option<ShutdownGpio>,
     ) -> Self {
         Self {
             mailbox: HardwareMailbox::new(mailbox, mailbox_buffer, mailbox_handle),
             gpio: HardwareGpio::new(gpio),
             radio_ready: [false; 2],
+            shutdown,
         }
     }
 
@@ -261,14 +269,13 @@ impl PiPlatform {
     }
 
     fn radio_enabled(&mut self, sdio: bool) -> Result<bool, Errno> {
-        // NetBSD evbarm/rpi/vcprop.h GET_GPIO_STATE: expander 0 BT_ON, 1 WL_ON.
-        let mut reply = [0; 2];
-        let len = self
-            .mailbox
-            .query(0x0003_0041, &[128 + u32::from(sdio), 0], &mut reply)?;
-        match (len, reply) {
-            (2, [0, level @ 0..=1]) => Ok(level == 1),
-            _ => Err(Errno::EPROTO),
+        use raven_platd::recovery::gpio_level;
+        if sdio {
+            // Existing firmware observation of WL_ON; no reset binding.
+            gpio_level(&mut self.mailbox, 1)
+        } else {
+            let gpio = self.shutdown.ok_or(Errno::ENODEV)?;
+            Ok(gpio_level(&mut self.mailbox, gpio.offset())? == gpio.level(true))
         }
     }
 }
