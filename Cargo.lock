@@ -1003,6 +1003,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pi4-radio"
+version = "0.1.0"
+dependencies = [
+ "raven-abi",
+ "raven-pi4",
+ "raven-proto-fs",
+ "raven-proto-net",
+ "raven-scheme",
+ "usb-hid",
+ "virtio-net",
+ "zeroize",
+]
+
+[[package]]
 name = "pi4-root-rw-probe"
 version = "0.1.0"
 dependencies = [

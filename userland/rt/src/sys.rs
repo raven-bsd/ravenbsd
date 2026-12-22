@@ -733,22 +733,24 @@ pub fn map_mmio(handle: Handle, len: usize) -> Result<&'static [u8], Errno> {
 /// go through `raven_driver::MmioRegion`, which performs one volatile access of the right width
 /// per read or write and bounds-checks the offset. The mapping itself is never unmapped.
 pub fn map_mmio_mut(handle: Handle, len: usize) -> Result<&'static mut [u8], Errno> {
-    // SAFETY: MAP takes scalar arguments; the kernel validates the handle, its MAP right, the
-    // fixed user range and the mapping length.
-    let address = checked(unsafe {
-        syscall6(
-            Syscall::MAP as usize,
-            Handle::SELF_PROC.0 as usize,
-            handle.0 as usize,
-            0,
-            0,
-            len,
-            map::pack(prot::READ | prot::WRITE, 0),
-        )
-    })?;
-    // SAFETY: MAP created a writable mapping of `len` bytes for the process lifetime and this
-    // process holds the only reference to it; the caller wraps it in `MmioRegion`, which never
-    // aliases the window.
+    map_writable_window(handle, len, false)
+}
+
+/// Map a shared producer/consumer ring. Ordinary memory objects need
+/// MAP_SHARED on both ends to avoid private copies on the first write.
+/// Access slots only while owned under the ring publication protocol.
+pub fn map_shared_ring(handle: Handle, len: usize) -> Result<&'static mut [u8], Errno> {
+    map_writable_window(handle, len, true)
+}
+
+fn map_writable_window(
+    handle: Handle,
+    len: usize,
+    shared: bool,
+) -> Result<&'static mut [u8], Errno> {
+    let address = map_object(handle, 0, len, prot::READ | prot::WRITE, shared)?;
+    // SAFETY: MAP created a fresh writable mapping covering `len` bytes.
+    // This is the only slice created for that virtual address range.
     Ok(unsafe { core::slice::from_raw_parts_mut(address as *mut u8, len) })
 }
 

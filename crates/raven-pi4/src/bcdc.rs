@@ -129,6 +129,16 @@ pub struct Station {
 }
 
 impl Station {
+    /// Current link identity, including a new generation on reassociation.
+    pub fn association(&self) -> Option<Association> {
+        self.current
+    }
+
+    /// The controlled port is open for ordinary Ethernet traffic.
+    pub fn authorized(&self) -> bool {
+        self.authorized
+    }
+
     /// Called only by the supplicant after verifying the peer and
     /// successfully installing both pairwise and group keys.
     pub fn keys_installed(&mut self, association: Association) -> Result<(), Error> {

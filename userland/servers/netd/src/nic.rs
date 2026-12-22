@@ -307,7 +307,13 @@ impl NicDevice {
         let ring_handle = client
             .open(&format!("{name}:ring"), OPEN_READ)
             .map_err(|error| format!("open {name}:ring: {}", error.description()))?;
-        let window = raven_rt::map_mmio_mut(ring_handle, info.dma_len).map_err(|error| {
+        // A hosted WLAN may attach an ordinary memory object instead of DMA.
+        let map_ring = if name == "wlan" {
+            raven_rt::sys::map_shared_ring
+        } else {
+            raven_rt::map_mmio_mut
+        };
+        let window = map_ring(ring_handle, info.dma_len).map_err(|error| {
             let _ = raven_rt::handle_close(ring_handle);
             format!("map nic ring: {}", error.description())
         })?;

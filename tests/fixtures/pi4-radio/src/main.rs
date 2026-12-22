@@ -11,11 +11,18 @@ use raven_rt::entry;
 use raven_scheme::Client;
 
 mod controllers;
+mod hosted;
 
 entry!(main);
 
 fn main(args: raven_rt::Args) -> i32 {
-    if exercise(args.get(1) == Some("wlan"), args.get(1) == Some("linux")).is_none() {
+    let result = match args.get(1) {
+        Some("wlan-sim") => hosted::wlan(),
+        Some("btkbd-sim") => hosted::keyboard(),
+        Some("hosted") => hosted::check(),
+        mode => exercise(mode == Some("wlan"), mode == Some("linux")),
+    };
+    if result.is_none() {
         raven_rt::console_println!("pi4-radio: failed");
         return 1;
     }

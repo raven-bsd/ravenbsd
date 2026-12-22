@@ -8,6 +8,7 @@ case "$mode" in
     dual) out=build/fixtures/pi4-radio ;;
     wlan) out=build/fixtures/pi4-wlan ;;
     linux) out=build/fixtures/pi4-linux ;;
+    hosted) out=build/fixtures/pi4-hosted ;;
     *) exit 2 ;;
 esac
 src=tests/fixtures/pi4-radio
@@ -39,6 +40,28 @@ readiness = "none"
 restart = "never"
 EOF
 echo "exit_when_exits = radio-probe" > "$out/svcd.conf"
+set --
+if [ "$mode" = hosted ]; then
+    # Keep the backing virtio device out of netd's NIC discovery.
+    sed -i 's/scheme:wlan/scheme:air/' "$out/devd.toml"
+    sed -i 's/"serve"/"serve", "simulated-air"/' "$out/drivers.toml"
+    sed -i 's/"nic", //;s/"scheme:initfs"/"scheme:initfs", "scheme:wlan"/' "$out/netd.toml"
+    sed -i 's/"scheme:net"/"scheme:net", "scheme:btkbd"/;s/"wlan"/"wlan", "btkbd"/' "$out/probe.toml"
+    for service in wlan btkbd; do
+        needs='"scheme:initfs"'
+        if [ "$service" = wlan ]; then needs='"scheme:air"'; fi
+        cat > "$out/$service.toml" <<EOF
+name = "$service"
+exec = "/sbin/radio-probe"
+args = ["radio-probe", "$service-sim"]
+needs = [$needs]
+provides = ["scheme:$service"]
+readiness = "scheme"
+restart = "never"
+EOF
+        set -- "$@" "/etc/services.d/$service.toml=$out/$service.toml:0644"
+    done
+fi
 user=build/x86_64/user
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
@@ -56,4 +79,4 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/etc/services.d/netd.toml=$out/netd.toml:0644" \
     "/etc/services.d/radio-probe.toml=$out/probe.toml:0644" \
     "/etc/drivers.toml=$out/drivers.toml:0644" \
-    "/etc/svcd.conf=$out/svcd.conf:0644"
+    "/etc/svcd.conf=$out/svcd.conf:0644" "$@"

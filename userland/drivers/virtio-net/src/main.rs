@@ -314,7 +314,11 @@ mod program {
             return run_legacy(&mut nic);
         }
         let info = nic.info();
-        let scheme = virtio_net::frame_scheme(info.mac, wlan);
+        let scheme = virtio_net::frame_scheme(
+            info.mac,
+            wlan,
+            args.iter().any(|arg| arg == "simulated-air"),
+        );
         *INFO.lock() = Some(info);
         LINK_UP.store(info.link, Ordering::Release);
         STARTED.store(false, Ordering::Release);

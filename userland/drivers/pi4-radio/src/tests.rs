@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: BSD-3-Clause
+use crate::scheme::WlanScheme;
+use crate::wlan::{Decision, Supplicant, Wlan};
+use raven_abi::types::Handle;
+use raven_pi4::{
+    bcdc::Association,
+    sdio::{Error, Sdpcm},
+};
+use raven_proto_fs::OpenFlags;
+use raven_proto_net::ring::*;
+use raven_scheme::{Handler, Opened};
+use virtio_net::{RING_REGION_LEN, RING_RX_BUFFERS, frame_desc, ring_layout};
+
+const MAC: [u8; 6] = [2, 0, 0, 0, 0, 2];
+const AP: [u8; 6] = [2, 1, 2, 3, 4, 5];
+struct Auth(u8);
+impl Supplicant for Auth {
+    fn eapol(&mut self, peer: Association, frame: &[u8]) -> Result<Decision, Error> {
+        assert_eq!(peer.bssid, AP);
+        assert_eq!(&frame[12..], &[0x88, 0x8e, 2, 3, 0, 1, 7]);
+        self.0 += 1;
+        Ok(if self.0 == 1 {
+            Decision::Pending
+        } else {
+            Decision::Installed(peer)
+        })
+    }
+    fn revoke(&mut self) {
+        self.0 = 0;
+    }
+}
+
+fn wire(seq: u8, ty: u16) -> [u8; 88] {
+    let mut p = [0; 88];
+    let event = ty == 0x886c;
+    let n: u16 = if event { 88 } else { 35 };
+    p[..2].copy_from_slice(&n.to_le_bytes());
+    p[2..4].copy_from_slice(&(!n).to_le_bytes());
+    p[4] = seq;
+    p[5] = if event { 1 } else { 2 };
+    p[7] = 12;
+    p[9] = 8;
+    p[12] = 0x20;
+    p[16..22].copy_from_slice(&MAC);
+    p[22..28].copy_from_slice(&AP);
+    p[28..30].copy_from_slice(&ty.to_be_bytes());
+    p[30..35].copy_from_slice(&[2, 3, 0, 1, 7]);
+    p[35..40].copy_from_slice(&[0, 16, 24, 0, 1]);
+    p[43] = 1;
+    p[47] = 16;
+    p[64..70].copy_from_slice(&AP);
+    p
+}
+
+fn post(region: &mut [u8], ty: u16) {
+    let l = ring_layout().unwrap();
+    let off = l.buffer_offset(RING_RX_BUFFERS).unwrap();
+    region[off..off + 19].copy_from_slice(&wire(0, ty)[16..35]);
+    region[off + 6..off + 12].copy_from_slice(&MAC);
+    RingProducer::new(region, l, Ring::Tx)
+        .unwrap()
+        .push(Desc::new(off as u64, 19, DESC_FIRST | DESC_LAST))
+        .unwrap();
+}
+
+#[test]
+fn controlled_ring_separates_eapol_discards_old_tx_and_revokes_link() {
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut wlan = Wlan::new(MAC, bus, Auth(0), &mut region).unwrap();
+    let l = ring_layout().unwrap();
+    wlan.receive(&wire(0, 0x886c)).unwrap();
+    assert!(wlan.receive(&wire(1, 0x800)).is_err());
+    wlan.receive(&wire(2, 0x888e)).unwrap();
+    assert!(!wlan.info().link);
+    post(wlan.region(), 0x800);
+    wlan.receive(&wire(3, 0x888e)).unwrap();
+    assert!(wlan.info().link);
+    let h = RingHeader::read_from(wlan.region()).unwrap();
+    assert_eq!((h.rx_prod, h.tx_cons), (0, 1));
+    for ty in [0x888e, 0x886c, 0x8100, 0x88a8, 32] {
+        post(wlan.region(), ty);
+        assert!(!wlan.transmit(|_| panic!("private TX escaped")).unwrap());
+    }
+    post(wlan.region(), 0x800);
+    assert_eq!(
+        wlan.transmit(|_| Err(Error::NoCredit)),
+        Err(Error::NoCredit)
+    );
+    assert!(
+        wlan.transmit(|p| {
+            assert_eq!(p[5], 2);
+            assert_eq!(&p[28..30], &[8, 0]);
+            Ok(())
+        })
+        .unwrap()
+    );
+    let data = wire(4, 0x800);
+    wlan.receive(&data).unwrap();
+    let desc = RingConsumer::new(wlan.region(), l, Ring::Rx)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(frame_desc(wlan.region(), &l, desc), Some(&data[16..35]));
+    let mut down = wire(5, 0x886c);
+    down[43] = 0;
+    wlan.receive(&down).unwrap();
+    assert!(!wlan.info().link);
+    post(wlan.region(), 0x800);
+    assert!(!wlan.transmit(|_| panic!()).unwrap());
+    wlan.receive(&wire(6, 0x886c)).unwrap();
+    wlan.receive(&wire(7, 0x888e)).unwrap();
+    assert!(!wlan.info().link);
+    let mut foreign = wire(8, 0x888e);
+    foreign[23] ^= 1;
+    assert!(wlan.receive(&foreign).is_err());
+    assert!(!wlan.info().link);
+}
+
+#[test]
+fn pairing_requires_authenticated_key_and_fresh_reply_even_on_reused_handle() {
+    use crate::keyboard::{Bonds, KeyboardService};
+    use raven_pi4::bluetooth::Error;
+    #[derive(Default)]
+    struct Vault(bool);
+    impl Bonds for Vault {
+        fn contains(&self, _: [u8; 6]) -> Result<bool, Error> {
+            Ok(self.0)
+        }
+        fn store(&mut self, addr: [u8; 6], key: &[u8; 16]) -> Result<(), Error> {
+            assert_eq!(addr, AP);
+            assert_eq!(key, &[37; 16]);
+            self.0 = true;
+            Ok(())
+        }
+        fn reply(&mut self, addr: [u8; 6]) -> Result<(), Error> {
+            if self.0 && addr == AP {
+                Ok(())
+            } else {
+                Err(Error::Identity)
+            }
+        }
+        fn remove(&mut self, _: [u8; 6]) {
+            self.0 = false;
+        }
+    }
+    let mut k = KeyboardService::new(Vault::default());
+    let open = [4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0];
+    let report = [
+        2, 9, 0x20, 14, 0, 10, 0, 0x41, 0, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0,
+    ];
+    let auth = [4, 6, 3, 0, 9, 0];
+    let encrypted = [4, 8, 4, 0, 9, 0, 1];
+    let mut key = [37; 26];
+    key[..9].copy_from_slice(&[4, 0x18, 23, 2, 1, 2, 3, 4, 5]);
+    key[25] = 4;
+    assert!(k.connect(&open, 0x41).is_err());
+    k.approve(AP).unwrap();
+    k.connect(&open, 0x41).unwrap();
+    assert!(k.packet(&key).is_err());
+    key[25] = 8;
+    assert!(k.packet(&key).is_err());
+    k.packet(&[4, 0x36, 7, 0, 2, 1, 2, 3, 4, 5]).unwrap();
+    key[25] = 4;
+    assert!(k.packet(&key).is_err());
+    key[25] = 8;
+    k.packet(&key).unwrap();
+    k.packet(&auth).unwrap();
+    assert!(k.packet(&report).is_err());
+    k.packet(&encrypted).unwrap();
+    k.packet(&report).unwrap();
+    k.packet(&report).unwrap();
+    let mut buf = [0; 8];
+    assert_eq!(k.read(&mut buf), 1);
+    assert_eq!(buf[0], b'a');
+    let close = [4, 5, 4, 0, 9, 0, 19];
+    assert!(k.packet(&close).unwrap().iter().any(|e| !e.pressed));
+    k.connect(&open, 0x41).unwrap();
+    // Reusing the address never authorizes replacement of the stored key.
+    assert!(k.packet(&[4, 0x36, 7, 0, 2, 1, 2, 3, 4, 5]).is_err());
+    assert!(k.packet(&key).is_err());
+    k.packet(&auth).unwrap();
+    k.packet(&encrypted).unwrap();
+    assert!(k.packet(&report).is_err());
+    k.packet(&close).unwrap();
+    k.connect(&open, 0x41).unwrap();
+    k.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).unwrap();
+    k.packet(&auth).unwrap();
+    k.packet(&encrypted).unwrap();
+    k.packet(&report).unwrap();
+    let lost = k.packet(&[4, 8, 4, 0, 9, 0, 0]).unwrap();
+    assert!(lost.iter().any(|e| !e.pressed));
+    assert_eq!(k.read(&mut buf), 0);
+    k.packet(&auth).unwrap();
+    k.packet(&encrypted).unwrap();
+    assert!(k.packet(&report).is_err());
+    k.packet(&close).unwrap();
+    k.connect(&open, 0x41).unwrap();
+    k.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).unwrap();
+    k.packet(&auth).unwrap();
+    k.packet(&encrypted).unwrap();
+    k.packet(&report).unwrap();
+    assert!(k.forget().iter().any(|e| !e.pressed));
+    assert_eq!(k.read(&mut buf), 0);
+    assert!(k.connect(&open, 0x41).is_err());
+}
+
+#[test]
+fn rejected_rekey_and_full_rx_never_publish_private_frames() {
+    struct RejectRekey(bool);
+    impl Supplicant for RejectRekey {
+        fn eapol(&mut self, peer: Association, _: &[u8]) -> Result<Decision, Error> {
+            if self.0 {
+                return Err(Error::Firmware);
+            }
+            self.0 = true;
+            Ok(Decision::Installed(peer))
+        }
+        fn revoke(&mut self) {
+            self.0 = false;
+        }
+    }
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut wlan = Wlan::new(MAC, bus, RejectRekey(false), &mut region).unwrap();
+    wlan.receive(&wire(0, 0x886c)).unwrap();
+    wlan.receive(&wire(1, 0x888e)).unwrap();
+    for seq in 2..10 {
+        wlan.receive(&wire(seq, 0x800)).unwrap();
+    }
+    assert_eq!(wlan.receive(&wire(10, 0x800)), Err(Error::NoCredit));
+    assert_eq!(wlan.receive(&wire(11, 0x888e)), Err(Error::Firmware));
+    assert!(!wlan.info().link);
+    assert!(wlan.receive(&wire(12, 0x800)).is_err());
+    assert_eq!(RingHeader::read_from(wlan.region()).unwrap().rx_prod, 8);
+}
+
+#[test]
+fn stale_key_confirmation_cannot_reopen_reassociated_port() {
+    struct Delayed(Option<Association>);
+    impl Supplicant for Delayed {
+        fn eapol(&mut self, peer: Association, _: &[u8]) -> Result<Decision, Error> {
+            Ok(Decision::Installed(*self.0.get_or_insert(peer)))
+        }
+        fn revoke(&mut self) {}
+    }
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut wlan = Wlan::new(MAC, bus, Delayed(None), &mut region).unwrap();
+    wlan.receive(&wire(0, 0x886c)).unwrap();
+    wlan.receive(&wire(1, 0x888e)).unwrap();
+    assert!(wlan.info().link);
+    wlan.receive(&wire(2, 0x886c)).unwrap();
+    assert!(wlan.receive(&wire(3, 0x888e)).is_err());
+    assert!(!wlan.info().link);
+    assert!(wlan.receive(&wire(4, 0x800)).is_err());
+}
+
+#[test]
+fn frame_client_cannot_install_keys_or_get_a_second_ring() {
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let wlan = Wlan::new(MAC, bus, Auth(0), &mut region).unwrap();
+    let mut scheme = WlanScheme::new(wlan, Handle(123));
+    for path in ["keys", "eapol", "approve", "info", "ring", "start"] {
+        assert!(scheme.open_path(path, OpenFlags::READ_WRITE).is_err());
+    }
+    assert!(scheme.open_path("ring", OpenFlags::READ).is_err());
+    let Opened::File(start) = scheme.open_path("start", OpenFlags::WRITE).unwrap() else {
+        panic!()
+    };
+    assert!(scheme.write(start, 0, b"1").is_err());
+    for (n, ty) in [(0, 0x886c), (1, 0x888e), (2, 0x888e)] {
+        scheme.wlan.receive(&wire(n, ty)).unwrap();
+    }
+    assert_eq!(
+        scheme.open_path("ring", OpenFlags::READ).unwrap(),
+        Opened::Attach(Handle(123))
+    );
+    assert!(scheme.open_path("ring", OpenFlags::READ).is_err());
+    assert!(scheme.write(start, 0, b"keys").is_err());
+    assert_eq!(scheme.write(start, 0, b"1").unwrap(), 1);
+    assert!(scheme.started());
+    scheme.wlan.disconnect();
+    assert!(!scheme.started());
+}

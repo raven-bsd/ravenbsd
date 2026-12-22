@@ -527,9 +527,14 @@ pub const NIC_SCHEME: &str = "nic";
 
 /// Give a designated second adapter the WLAN ring endpoint in virtual
 /// machines. Match the configured MAC so enumeration order cannot swap routes.
-pub fn frame_scheme(mac: MacAddress, wlan: Option<MacAddress>) -> &'static str {
+/// In the hosted simulator the backing adapter must not be discovered by netd.
+pub fn frame_scheme(
+    mac: MacAddress,
+    wlan: Option<MacAddress>,
+    simulated_air: bool,
+) -> &'static str {
     if Some(mac) == wlan {
-        "wlan"
+        if simulated_air { "air" } else { "wlan" }
     } else {
         NIC_SCHEME
     }

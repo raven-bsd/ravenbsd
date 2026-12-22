@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "pi4-hosted"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 120
+pre = ["sh tests/fixtures/pi4-radio/build.sh hosted"]
+initfs = "build/fixtures/pi4-hosted/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+qemu_extra = [
+    "-cpu", "max", "-nic", "none",
+    "-netdev", "user,id=n1,net=10.0.3.0/24",
+    "-device", "virtio-net-pci,netdev=n1,mac=02:00:00:00:00:02,disable-legacy=on",
+]
+expect_exit = "success"
+[[expect]]
+regex = 'pi4-radio +private EAPOL and key confirmation passed$'
+[[expect]]
+regex = 'netd +wlan ring mapped and started rx=8 tx=8$'
+[[expect]]
+regex = 'pi4-radio +bonded HID reconnect and console passed$'
+[[expect]]
+regex = 'pi4-radio +hosted WLAN DHCP DNS and ICMP passed$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = 'panic|EXCEPTION|pi4-radio +failed|interface eth0 |netd +nic ring mapped'

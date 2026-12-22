@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! One operator-approved Classic keyboard. Only the private controller
+//! channel supplies HCI events. Console readers receive decoded bytes only.
+use raven_pi4::bluetooth::{Error, KeyboardBond};
+use usb_hid::{ConsoleInput, KeyEvents};
+use zeroize::Zeroizing;
+
+/// Trusted storage/transport owner. `reply` must submit the stored link
+/// key to the controller for this peer or return an error.
+pub trait Bonds {
+    /// True for a previously approved authenticated key. Fail closed on IO errors.
+    fn contains(&self, address: [u8; 6]) -> Result<bool, Error>;
+    /// Insert a new bond atomically; never overwrite an existing one.
+    fn store(&mut self, address: [u8; 6], key: &[u8; 16]) -> Result<(), Error>;
+    /// Handle one HCI Link Key Request without exposing the key to readers.
+    fn reply(&mut self, address: [u8; 6]) -> Result<(), Error>;
+    /// Revoke the stored credential on operator request.
+    fn remove(&mut self, address: [u8; 6]);
+}
+
+#[derive(Default)]
+struct Security {
+    paired: bool,
+    pending: Option<Zeroizing<[u8; 16]>>,
+    replied: bool,
+    authenticated: bool,
+    encrypted: bool,
+}
+
+/// Connection state and a bounded queue of pressed keys.
+pub struct KeyboardService<B> {
+    bonds: B,
+    keyboard: KeyboardBond,
+    approved: Option<[u8; 6]>,
+    handle: Option<u16>,
+    security: Security,
+    console: ConsoleInput,
+}
+
+impl<B: Bonds> KeyboardService<B> {
+    /// Start with no approval or attached keyboard.
+    pub fn new(bonds: B) -> Self {
+        Self {
+            bonds,
+            keyboard: KeyboardBond::default(),
+            approved: None,
+            handle: None,
+            security: Security::default(),
+            console: ConsoleInput::new(),
+        }
+    }
+    /// Called by the trusted operator interface only.
+    pub fn approve(&mut self, address: [u8; 6]) -> Result<(), Error> {
+        self.keyboard.approve(address)?;
+        self.approved = Some(address);
+        Ok(())
+    }
+    /// Bind an ACL connection to the negotiated HID interrupt channel.
+    pub fn connect(&mut self, event: &[u8], cid: u16) -> Result<(), Error> {
+        self.keyboard.connect(event, cid)?;
+        self.handle = Some(u16::from_le_bytes([event[4], event[5]]));
+        self.security = Security::default();
+        Ok(())
+    }
+    /// Revoke the bond and release all held keys.
+    pub fn forget(&mut self) -> KeyEvents {
+        self.console.clear();
+        self.handle = None;
+        self.security = Security::default();
+        let releases = self.keyboard.forget();
+        if let Some(peer) = self.approved.take() {
+            self.bonds.remove(peer);
+        }
+        releases
+    }
+    /// Drain the read-only console queue.
+    pub fn read(&mut self, buf: &mut [u8]) -> usize {
+        self.console.read(buf)
+    }
+
+    /// Process one complete H4 packet. A reconnect always requires a
+    /// fresh key exchange even if the controller recycled the ACL handle.
+    pub fn packet(&mut self, p: &[u8]) -> Result<KeyEvents, Error> {
+        let peer = self.approved.ok_or(Error::Identity)?;
+        let handle = self.handle.ok_or(Error::Identity)?;
+        let s = &mut self.security;
+        match p {
+            [2, ..] => {
+                let events = self.keyboard.input(p)?;
+                for e in events.iter() {
+                    if e.pressed
+                        && let Some(byte) = e.ascii
+                    {
+                        self.console.push(byte);
+                    }
+                }
+                return Ok(events);
+            }
+            [4, 0x36, 7, status, addr @ ..] if addr == peer => {
+                if *status != 0 || s.replied || s.paired || self.bonds.contains(peer)? {
+                    s.pending = None;
+                    s.paired = false;
+                    return Err(Error::Identity);
+                }
+                s.paired = true;
+            }
+            // Authenticated P-192/P-256 combination keys only. Never
+            // promote a debug, legacy, changed or unauthenticated key.
+            [4, 0x18, 23, body @ ..]
+                if body.len() == 23
+                    && body[..6] == peer
+                    && s.paired
+                    && matches!(body[22], 5 | 8)
+                    && !s.replied
+                    && s.pending.is_none() =>
+            {
+                s.pending = Some(Zeroizing::new(
+                    body[6..22].try_into().map_err(|_| Error::Identity)?,
+                ));
+            }
+            [4, 0x17, 6, addr @ ..]
+                if addr == peer && !s.paired && !s.replied && !s.authenticated =>
+            {
+                self.bonds.reply(peer)?;
+                s.replied = true;
+            }
+            [4, kind @ (5 | 6 | 8), _, status, _, _, rest @ ..] => {
+                let keys = self.keyboard.event(p)?;
+                if *kind == 5 || *status != 0 || (*kind == 8 && !matches!(rest, [1 | 2])) {
+                    if *kind == 5 {
+                        self.handle = None;
+                    }
+                    *s = Security::default();
+                    self.console.clear();
+                    return Ok(keys);
+                }
+                if *kind == 6 {
+                    s.authenticated = true;
+                } else {
+                    s.encrypted = true;
+                }
+            }
+            _ => return Err(Error::Identity),
+        }
+        if s.authenticated && s.encrypted {
+            if let Some(key) = s.pending.take() {
+                self.bonds.store(peer, &key)?;
+                s.replied = true;
+            }
+            if s.replied {
+                self.keyboard.verified(peer, handle)?;
+            }
+        }
+        Ok(KeyEvents::default())
+    }
+}

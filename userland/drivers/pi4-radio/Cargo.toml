@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "pi4-radio"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+raven-abi = { path = "../../../crates/raven-abi" }
+raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
+raven-scheme = { path = "../../../crates/raven-scheme" }
+raven-pi4 = { path = "../../../crates/raven-pi4", features = ["bt-hid"] }
+raven-proto-net = { path = "../../../crates/raven-proto-net" }
+usb-hid = { path = "../usb-hid" }
+virtio-net = { path = "../virtio-net" }
+zeroize = { version = "1", default-features = false }
+
+[lints]
+workspace = true
