@@ -144,7 +144,7 @@ mod program {
         }
     }
 
-    /// A byte source backed by a scheme (`kbd:console`), owned by USB1.
+    /// A byte source backed by an independent keyboard scheme.
     struct SchemeInput {
         file: fs::File,
     }
@@ -202,13 +202,17 @@ mod program {
         }
     }
 
-    /// Keep the optional keyboard absent on systems without a provider.
-    /// Once attached, recover a replacement even if it starts after the
-    /// old subscription's liveness timeout.
-    fn keyboard_reader(_argument: usize) {
+    /// USB retains its optional startup behavior. Explicitly enabled
+    /// Bluetooth may appear after the console has already become ready.
+    fn keyboard_reader(bluetooth: usize) {
+        let path = if bluetooth == 0 {
+            "kbd:console"
+        } else {
+            "btkbd:console"
+        };
         let mut attached = false;
         loop {
-            match fs::open("kbd:console", O_RDONLY) {
+            match fs::open(path, O_RDONLY) {
                 Ok(file) => {
                     attached = true;
                     if read_keyboard(SchemeInput { file }) {
@@ -216,7 +220,7 @@ mod program {
                     }
                 }
                 Err(Errno::EACCES | Errno::EPERM) => return,
-                Err(_) if !attached => return,
+                Err(_) if !attached && bluetooth == 0 => return,
                 Err(_) => {}
             }
             // Drop both the stale file and its event before retrying.
@@ -494,7 +498,7 @@ mod program {
         }
     }
 
-    fn main(_args: raven_rt::Args) -> i32 {
+    fn main(args: raven_rt::Args) -> i32 {
         let mut server = match Server::register("tty") {
             Ok(server) => server,
             Err(error) => {
@@ -528,6 +532,11 @@ mod program {
         }
         // USB1 may publish kbd:console; the thread exits immediately when it is absent.
         let _ = raven_rt::thread::spawn(keyboard_reader, 0, READER_STACK);
+        if raven_consd::bluetooth_input(args.iter())
+            && let Err(error) = raven_rt::thread::spawn(keyboard_reader, 1, READER_STACK)
+        {
+            raven_rt::console_eprintln!("consd: Bluetooth reader thread: {}", error.description());
+        }
         let mut handler = ConsoleHandler::new();
         loop {
             let Some(packet) = server.poll(None) else {

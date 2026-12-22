@@ -162,7 +162,7 @@ fn hid_channels(keys: &mut Keys, reconnect: bool) -> Option<u16> {
     None
 }
 
-fn keyboard_session() -> Option<Keys> {
+fn keyboard_session() -> Option<(Keys, u16)> {
     let mut wrapping = Zeroizing::new([0; 32]);
     if raven_rt::sys::getrandom_nonblock(&mut wrapping[..]) != Ok(32) {
         return None;
@@ -214,15 +214,64 @@ fn keyboard_session() -> Option<Keys> {
                 return None;
             }
             raven_rt::console_println!("pi4-radio: HID L2CAP control and interrupt configured");
+        } else {
+            raven_rt::console_println!(
+                "pi4-radio: HID authenticated reconnect on fresh CIDs passed"
+            );
+            return Some((keys, cid));
         }
     }
-    raven_rt::console_println!("pi4-radio: HID authenticated reconnect on fresh CIDs passed");
-    Some(keys)
+    None
 }
 
 pub fn keyboard() -> Option<()> {
-    let mut keys = keyboard_session()?;
+    let (mut keys, _) = keyboard_session()?;
     Server::register("btkbd").ok()?.run(&mut keys)
+}
+
+// consd subscribes, drains the queued 'a', then reads an empty queue.
+// Inject Enter only after returning EAGAIN so delivery needs a fresh wake.
+pub fn keyboard_events() -> Option<()> {
+    use raven_ipc::protocol::Opcode;
+    let (mut keys, cid) = keyboard_session()?;
+    let mut server = Server::register("btkbd").ok()?;
+    let mut subscribed = None;
+    let mut reads = 0;
+    let mut sent = 0;
+    loop {
+        let packet = server.poll(None)?;
+        let read = packet.packet.opcode == Opcode::Read.as_u16();
+        // Client CALL arguments live in a capture. The service validates
+        // INPUT_EVENT; only count subsequent reads of that same open file.
+        if packet.packet.opcode == Opcode::Call.as_u16() {
+            subscribed = Some(packet.packet.file_id);
+        }
+        let console = subscribed == Some(packet.packet.file_id);
+        server.dispatch(packet, &mut keys).ok()?;
+        if !console || !read {
+            continue;
+        }
+        reads += 1;
+        if reads == 2 {
+            let mut enter = report(cid);
+            enter[13] = 0;
+            keys.packet(&enter).ok()?;
+            enter[13] = 0x28;
+            sent = raven_rt::observe::system().ok()?.uptime_ns;
+            keys.packet(&enter).ok()?;
+        } else if reads == 3 {
+            if raven_rt::observe::system()
+                .ok()?
+                .uptime_ns
+                .saturating_sub(sent)
+                >= 200_000_000
+            {
+                return None;
+            }
+            raven_rt::console_println!("pi4-radio: HID input event after empty read");
+            server.run(&mut keys);
+        }
+    }
 }
 
 // At most one outstanding virtio TX. The transport owns its own
@@ -369,7 +418,8 @@ pub fn transferred() -> Option<()> {
     let input = raven_rt::stdio::inherited_fd(3).ok()??.handle;
     let c = Client::new();
     let mut data = [0x55; 8];
-    if c.read(input, 0, &mut data) != Err(Errno::EACCES)
+    if c.call(input, raven_rt::input::INPUT_EVENT, &mut data) != Err(Errno::EACCES)
+        || c.read(input, 0, &mut data) != Err(Errno::EACCES)
         || data != [0x55; 8]
         || c.open("btkbd:console", 1) != Err(Errno::EACCES)
     {

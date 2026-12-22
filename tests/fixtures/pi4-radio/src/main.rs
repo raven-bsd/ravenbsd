@@ -23,6 +23,8 @@ fn main(args: raven_rt::Args) -> i32 {
         #[cfg(feature = "hosted")]
         Some("btkbd-sim") => hosted::keyboard(),
         #[cfg(feature = "hosted")]
+        Some("btkbd-events") => hosted::keyboard_events(),
+        #[cfg(feature = "hosted")]
         Some("ungranted") => hosted::ungranted(),
         #[cfg(feature = "hosted")]
         Some("transferred") => hosted::transferred(),

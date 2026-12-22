@@ -413,6 +413,31 @@ mod hid {
     }
 
     #[test]
+    fn ungranted_console_event_cannot_observe_keystrokes() {
+        use raven_abi::errno::Errno;
+        use raven_proto_fs::OpenFlags;
+        use raven_scheme::{Handler, Opened};
+        let mut keys = secure();
+        let ctx = super::ungranted();
+        let mut reply = [0x55; 8];
+        assert!(matches!(
+            keys.call_with(2, b"input-event-v1", &mut reply, &ctx),
+            Err(raven_scheme::HandlerError::Errno(Errno::EACCES))
+        ));
+        assert_eq!(reply, [0x55; 8]);
+        let Ok(Opened::File(a)) = keys.open_with("", OpenFlags::READ, 0, &ctx) else {
+            panic!()
+        };
+        let Ok(Opened::File(b)) = keys.open_with("/", OpenFlags::READ, 0, &ctx) else {
+            panic!()
+        };
+        assert_ne!(a, b);
+        keys.close(a).unwrap();
+        assert_eq!(keys.close(a), Err(Errno::EBADF.into()));
+        keys.close(b).unwrap();
+    }
+
+    #[test]
     fn ungranted_console_read_does_not_consume_a_key() {
         use raven_abi::errno::Errno;
         use raven_proto_fs::OpenFlags;

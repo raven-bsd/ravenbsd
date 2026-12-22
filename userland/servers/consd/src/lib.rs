@@ -28,6 +28,12 @@ pub const MAX_PENDING: usize = 64 * 1024;
 /// (`kernel/src/syscall/basic.rs`), so a larger queued burst stays for the flusher.
 pub const MAX_WRITE_BURST: usize = 4096;
 
+/// Start a second keyboard reader only for an explicit service argument.
+/// The Bluetooth provider independently checks the launcher's exact grant.
+pub fn bluetooth_input<'a>(args: impl Iterator<Item = &'a str>) -> bool {
+    args.skip(1).any(|arg| arg == "btkbd")
+}
+
 /// A byte input source.
 pub trait ConsoleInput: Send {
     /// Read available bytes. `WouldBlock` means no byte is ready; `EndOfFile`/`Closed` retire the

@@ -5,7 +5,8 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
-out=build/fixtures/console-events
+out=${1:-build/fixtures/console-events}
+radio=${2:-}
 mkdir -p "$out"
 target=aarch64-unknown-none-softfloat
 RUSTFLAGS="-C relocation-model=static -C force-frame-pointers=yes -C link-arg=-T$root/userland/linker/aarch64.ld" \
@@ -34,6 +35,23 @@ readiness = "exit"
 restart = "never"
 EOF
 echo 'exit_when_exits = "probe"' > "$out/svcd.conf"
+set --
+if [ -n "$radio" ]; then
+    cat > "$out/btkbd.toml" <<'EOF'
+name = "btkbd"
+exec = "/sbin/radio-probe"
+args = ["radio-probe", "btkbd-events"]
+provides = ["scheme:btkbd"]
+readiness = "scheme"
+restart = "never"
+EOF
+    sed -i 's/^needs = .*/needs = ["scheme:kbd", "scheme:btkbd"]/' "$out/consd.toml"
+    echo 'args = ["consd", "btkbd"]' >> "$out/consd.toml"
+    echo 'namespace_exact = ["btkbd"]' >> "$out/consd.toml"
+    sed -i 's/"events"/"events", "btkbd"/' "$out/probe.toml"
+    set -- "/sbin/radio-probe=$radio:0755" "/etc/services.d/btkbd.toml=$out/btkbd.toml" \
+        "/usr/share/licenses/hostap=$out/hostap.NOTICE:0644"
+fi
 bin=${CARGO_TARGET_DIR:-$root/target}/$target/release
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" "/init=$bin/raven-init" "/sbin/usb-hid=$bin/usb-hid" \
@@ -41,4 +59,4 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/etc/services.d/kbd.toml=$out/kbd.toml" \
     "/etc/services.d/consd.toml=$out/consd.toml" \
     "/etc/services.d/probe.toml=$out/probe.toml" \
-    "/etc/svcd.conf=$out/svcd.conf"
+    "/etc/svcd.conf=$out/svcd.conf" "$@"

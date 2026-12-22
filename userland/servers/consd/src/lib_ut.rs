@@ -120,6 +120,15 @@ fn uart_only_echoes_and_delivers_a_canonical_line() {
 }
 
 #[test]
+fn bluetooth_keyboard_requires_explicit_opt_in() {
+    for arg in ["consd", "kbd", "btkbd-off", "btkbd:console", "--btkbd"] {
+        assert!(!super::bluetooth_input(["consd", arg].into_iter()));
+    }
+    assert!(!super::bluetooth_input(["btkbd"].into_iter()));
+    assert!(super::bluetooth_input(["consd", "btkbd"].into_iter()));
+}
+
+#[test]
 fn keyboard_only_is_the_same_line_source() {
     let mut console = Multiplexer::new();
     let (input, _input_state) = MockInput::new(b"kbd\n");

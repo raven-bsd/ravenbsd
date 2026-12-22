@@ -42,7 +42,7 @@ mod program {
     fn main(_args: raven_rt::Args) -> i32 {
         #[cfg(target_arch = "aarch64")]
         if _args.get(1) == Some("events") {
-            return crate::events::run();
+            return crate::events::run(_args.get(2) == Some("btkbd"));
         }
         match run() {
             Ok(code) => code,

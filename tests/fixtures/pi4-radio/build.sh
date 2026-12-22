@@ -11,12 +11,13 @@ case "$mode" in
     linux) out=build/fixtures/pi4-linux ;;
     hosted) out=build/fixtures/pi4-hosted ;;
     wpa-arm64) out=build/fixtures/pi4-wpa-arm64; arch=aarch64; mode=hosted ;;
+    btkbd-arm64) out=build/fixtures/pi4-btkbd-arm64; arch=aarch64; mode=keyboard ;;
     *) exit 2 ;;
 esac
 src=tests/fixtures/pi4-radio
 mkdir -p "$out"
 set --
-if [ "$mode" = hosted ]; then
+if [ "$mode" = hosted ] || [ "$mode" = keyboard ]; then
     if [ ! -f "build/$arch/sysroot/usr/include/time.h" ]; then
         cargo xtask libc-pack --arch "$arch"
     fi
@@ -31,11 +32,14 @@ else
     # Match xtask's portable RustCrypto backends on x86_64-unknown-none.
     flags="--cfg poly1305_force_soft --cfg chacha20_force_soft -C code-model=small -C lto=no"
 fi
-cargo xtask build user --arch "$arch" --release \
-    -p raven-init -p raven-initfsd -p raven-devd -p raven-pcid -p virtio-net -p netd
 RUSTFLAGS="$flags -C relocation-model=static -C link-arg=-T$root/userland/linker/$arch.ld" \
     cargo build --locked --manifest-path "$src/Cargo.toml" --release "$@" \
     --target "$target" --target-dir "$out/probe"
+if [ "$mode" = keyboard ]; then
+    exec sh userland/servers/consd-probe/events.sh "$out" "$out/probe/$target/release/pi4-radio-probe"
+fi
+cargo xtask build user --arch "$arch" --release \
+    -p raven-init -p raven-initfsd -p raven-devd -p raven-pcid -p virtio-net -p netd
 sed 's/^provides = .*/provides = ["scheme:wlan"]/' \
     etc/services.d/devd.toml > "$out/devd.toml"
 sed '/^needs = /d' etc/services.d/initfsd.toml > "$out/initfsd.toml"

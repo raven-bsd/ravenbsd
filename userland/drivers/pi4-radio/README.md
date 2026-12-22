@@ -27,6 +27,14 @@ check does not revoke existing mappings. The two hosted guests use a
 test reader in the `consd` role to exercise file transfer and verify
 exactly one decoded byte. The physical profile still runs probes only.
 
+For the real console, enable the second reader with both
+`args = ["consd", "btkbd"]` and `namespace_exact = ["btkbd"]` in the
+trusted console manifest. The ordinary USB and UART readers run independently.
+The Bluetooth provider checks the grant on open, read and input event
+subscription. Each console open gets its own subscription, removed on
+close. `pi4-btkbd-arm64` runs the real console and login reader with a
+simulated authenticated keyboard and the USB keyboard service.
+
 ## Classic keyboard
 
 `KeyboardService` owns one approved peer. Its private controller loop
@@ -87,5 +95,6 @@ backends selected by `xtask` and the guest build script:
 cargo test --locked -p pi4-radio --lib
 cargo xtask qtest --arch aarch64 --case pi4-root-rw
 cargo xtask qtest --arch aarch64 --case pi4-wpa-arm64
+cargo xtask qtest --arch aarch64 --case pi4-btkbd-arm64
 cargo xtask qtest --arch x86_64 --case pi4-hosted
 ```

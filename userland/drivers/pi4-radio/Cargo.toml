@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [features]
 default = ["protected-bonds"]
-protected-bonds = ["dep:chacha20poly1305", "dep:getrandom", "dep:raven-rt"]
+protected-bonds = ["dep:chacha20poly1305", "dep:getrandom"]
 
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
@@ -23,7 +23,7 @@ zeroize = { version = "1", default-features = false }
 chacha20poly1305 = { version = "0.10.1", default-features = false, optional = true }
 
 [target.'cfg(any(target_os = "none", target_os = "ravenbsd"))'.dependencies]
-raven-rt = { path = "../../rt", features = ["alloc"], optional = true }
+raven-rt = { path = "../../rt", features = ["alloc"] }
 
 [target.'cfg(not(any(target_os = "none", target_os = "ravenbsd")))'.dependencies]
 getrandom = { version = "0.4", default-features = false, optional = true }

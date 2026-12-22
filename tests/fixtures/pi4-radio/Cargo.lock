@@ -138,6 +138,7 @@ dependencies = [
  "pi4-radio",
  "raven-abi",
  "raven-driver",
+ "raven-ipc",
  "raven-pi4",
  "raven-proto-net",
  "raven-rt",

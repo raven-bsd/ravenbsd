@@ -44,6 +44,10 @@ pub struct KeyboardService<B> {
     security: Security,
     channels: Channels,
     console: ConsoleInput,
+    /// True for a console file, false for a readiness probe.
+    pub(crate) files: raven_scheme::OpenTable<bool>,
+    #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+    pub(crate) readers: raven_rt::input::InputEvents,
 }
 
 impl<B: Bonds> KeyboardService<B> {
@@ -58,6 +62,9 @@ impl<B: Bonds> KeyboardService<B> {
             security: Security::default(),
             channels: Channels::new(0x40, 1),
             console: ConsoleInput::new(),
+            files: raven_scheme::OpenTable::new(),
+            #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+            readers: raven_rt::input::InputEvents::empty(),
         }
     }
     /// Called by the trusted operator interface only.
@@ -147,12 +154,18 @@ impl<B: Bonds> KeyboardService<B> {
                     return Err(Error::Identity);
                 }
                 let events = self.keyboard.input(p)?;
+                #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+                let empty = self.console.is_empty();
                 for e in events.iter() {
                     if e.pressed
                         && let Some(byte) = e.ascii
                     {
                         self.console.push(byte);
                     }
+                }
+                #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+                if empty && !self.console.is_empty() {
+                    self.readers.notify();
                 }
                 return Ok(events);
             }

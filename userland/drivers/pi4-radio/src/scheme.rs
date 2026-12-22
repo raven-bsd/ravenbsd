@@ -136,25 +136,44 @@ impl<B: Bonds> Handler for KeyboardService<B> {
         if !usb_hid::accepts_console_path(path) || flags != OpenFlags::READ {
             return Err(Errno::EACCES.into());
         }
-        if path.ends_with("console") {
+        let console = path.ends_with("console");
+        if console {
             require_exact(ctx.request, "btkbd")?;
-            Ok(Opened::File(2))
-        } else {
-            Ok(Opened::File(1))
         }
+        Ok(Opened::File(self.files.insert(console, flags)?))
     }
     fn read_with(&mut self, id: u64, _: u64, buf: &mut [u8], ctx: &Ctx) -> HandlerResult<usize> {
-        if id != 2 {
+        require_exact(ctx.request, "btkbd")?;
+        if !self.files.get(id).is_some_and(|open| open.file) {
             return Err(Errno::EBADF.into());
         }
-        require_exact(ctx.request, "btkbd")?;
         let n = KeyboardService::read(self, buf);
         if n == 0 && !buf.is_empty() {
             return Err(Errno::EAGAIN.into());
         }
         Ok(n)
     }
-    fn close(&mut self, _: u64) -> HandlerResult<()> {
+    fn call_with(
+        &mut self,
+        id: u64,
+        request: &[u8],
+        reply: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<raven_scheme::CallReply> {
+        require_exact(ctx.request, "btkbd")?;
+        let console = self.files.get(id).ok_or(Errno::EBADF)?.file;
+        #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+        if request == raven_rt::input::INPUT_EVENT {
+            return self.readers.subscribe(id, console, reply.len());
+        }
+        #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
+        let _ = (console, request, reply);
+        Err(Errno::ENOSYS.into())
+    }
+    fn close(&mut self, id: u64) -> HandlerResult<()> {
+        self.files.close(id)?;
+        #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+        self.readers.remove(id);
         Ok(())
     }
 }

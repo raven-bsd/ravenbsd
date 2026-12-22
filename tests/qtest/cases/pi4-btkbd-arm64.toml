@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-3-Clause
+name = "pi4-btkbd-arm64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 120
+pre = ["sh tests/fixtures/pi4-radio/build.sh btkbd-arm64"]
+initfs = "build/fixtures/pi4-btkbd-arm64/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
+expect_exit = "success"
+[[expect]]
+regex = 'pi4-radio +HID authenticated reconnect on fresh CIDs passed$'
+[[expect]]
+regex = 'pi4-radio +HID input event after empty read$'
+unordered = true
+[[expect]]
+regex = '^console-events: Bluetooth line through consd and raw access denied$'
+[[expect]]
+regex = '^output-ok$'
+[[expect]]
+regex = '^console-events: idle switches=\d+ delivery-us=\d+$'
+[[expect]]
+regex = '^console-events: queued and cancelled ok$'
+[[expect]]
+regex = '^replacement-output$'
+[[expect]]
+regex = '^console-events: legacy and replacement ok$'
+[[expect]]
+regex = '^console-events: ok$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|exception|idle console polling|input needed a fallback timeout|pi4-radio +failed'

@@ -104,8 +104,13 @@ fn input_ready_at_subscribe_and_provider_exit(
     println!("console-events: legacy and replacement ok");
 }
 
-pub(crate) fn run() -> i32 {
+pub(crate) fn run(bluetooth: bool) -> i32 {
     let client = Client::new();
+    if bluetooth {
+        assert_eq!(client.open("btkbd:console", 1), Err(Errno::EACCES));
+        assert_eq!(Console::open().unwrap().read_line().unwrap(), "a");
+        println!("console-events: Bluetooth line through consd and raw access denied");
+    }
     let keyboard = client.open("kbd:console", 2).expect("open kbd");
     // Independent subscriptions must survive the real readers draining both queues.
     let queue = EventQueue::create().unwrap();
@@ -130,7 +135,7 @@ pub(crate) fn run() -> i32 {
     let reader = thread::spawn(read_login, 0, 64 * 1024).expect("reader");
     nanosleep(100_000_000).unwrap();
     assert!(!reader.is_finished());
-    // This image contains only init, usb-hid, consd and this probe.
+    // Include the optional Bluetooth provider in the same idle budget.
     let pids = observe::pids().expect("PIDs");
     assert!(pids.len() >= 4);
     let before: alloc::vec::Vec<_> = pids
