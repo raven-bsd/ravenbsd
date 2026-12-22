@@ -201,3 +201,193 @@ fn mounted_firmware_checks_identity_before_open_and_expiry_during_read() {
     assert_eq!(files.opened.len(), 2);
     assert!(files.pos < input(&files.opened[1]).len());
 }
+
+#[test]
+fn mounted_patch_only_acquires_aux_after_verification_and_bounds_fifo_waits() {
+    use crate::firmware::{BluetoothStartError, start_bluetooth};
+    use raven_pi4::bluetooth::{Aux, Error};
+    use std::cell::Cell;
+    let source = Source::default();
+    let client = Client::with_kernel(source.clone());
+    let mut space = vec![0; input("SHA256SUMS").len() + input(&format!("bluetooth/{PATCH}")).len()];
+    for (corrupt, deadline, limit) in [
+        (true, 5000, 0),
+        (false, 0, 0),
+        (false, 13, 13),
+        (false, 5000, 2000),
+    ] {
+        let now = Cell::new(0);
+        source.0.borrow_mut().fault = corrupt.then_some(("bluetooth/BCM4345C0.hcd", "replace"));
+        let result = start_bluetooth(
+            &client,
+            PI4_B,
+            &mut space,
+            deadline,
+            || Ok(now.get()),
+            |_| panic!(),
+            || {
+                assert!(!corrupt && deadline != 0 && source.0.borrow().active.is_none());
+                Ok(Aux::new(|offset, value| {
+                    assert_eq!((offset, value), (0x54, None));
+                    assert!(now.get() < limit);
+                    now.set(now.get() + 1);
+                    Ok(0)
+                }))
+            },
+        );
+        assert_eq!(now.get(), limit);
+        assert_eq!(
+            result.err(),
+            Some(if corrupt {
+                BluetoothStartError::BeforeInstall(Errno::EBADMSG)
+            } else if deadline == 0 {
+                BluetoothStartError::BeforeInstall(Errno::ETIMEDOUT)
+            } else {
+                BluetoothStartError::RecoveryRequired(Error::Timeout)
+            })
+        );
+    }
+}
+
+#[test]
+fn mounted_patch_rejects_late_final_byte_even_with_global_time_left() {
+    use crate::firmware::{BluetoothStartError, start_bluetooth};
+    use raven_pi4::bluetooth::{Aux, Error};
+    use std::cell::Cell;
+    let mut space = vec![0; input("SHA256SUMS").len() + input(&format!("bluetooth/{PATCH}")).len()];
+    let mut reply = [4, 14, 4, 1, 3, 12, 0].into_iter();
+    let now = Cell::new(0);
+    let mut tx = 0;
+    let result = start_bluetooth(
+        &Client::with_kernel(Source::default()),
+        PI4_B,
+        &mut space,
+        12000,
+        || Ok(now.get()),
+        |_| panic!(),
+        || {
+            Ok(Aux::new(|offset, value| match (offset, value) {
+                (0x54, None) => Ok(0x21),
+                (0x40, Some(_)) => {
+                    tx += 1;
+                    if tx > 4 {
+                        return Err(Error::Transport);
+                    }
+                    Ok(0)
+                }
+                (0x40, None) => {
+                    let byte = reply.next().unwrap();
+                    if reply.len() == 0 {
+                        now.set(2000);
+                    }
+                    Ok(byte)
+                }
+                _ => panic!(),
+            }))
+        },
+    );
+    assert_eq!(
+        result.err(),
+        Some(BluetoothStartError::RecoveryRequired(Error::Timeout))
+    );
+    assert_eq!(tx, 4);
+}
+
+#[test]
+fn mounted_patch_drives_the_exact_hcd_on_one_uart_and_retires_partial_uploads() {
+    use crate::firmware::{BluetoothStartError, start_bluetooth};
+    use raven_pi4::{
+        bluetooth::{Aux, Error},
+        radio::Hcd,
+    };
+    use std::{cell::Cell, collections::VecDeque};
+    let patch = input(&format!("bluetooth/{PATCH}"));
+    let mut space = vec![0; input("SHA256SUMS").len() + patch.len()];
+    for fail in [true, false] {
+        let now = Cell::new(0);
+        let mut sent = Vec::new();
+        let mut replies = VecDeque::new();
+        let mut records = Hcd::new(&patch).unwrap();
+        let mut count = 0;
+        let mut complete = false;
+        let result = start_bluetooth(
+            &Client::with_kernel(Source::default()),
+            PI4_B,
+            &mut space,
+            12000,
+            || Ok(now.get()),
+            |ms| {
+                now.set(now.get() + u64::from(ms));
+                Ok(())
+            },
+            || {
+                Ok(Aux::new(|offset, value| match (offset, value) {
+                    (0x54, None) => Ok(0x20 | u32::from(!replies.is_empty())),
+                    (0x40, None) => Ok(u32::from(replies.pop_front().unwrap())),
+                    (0x40, Some(byte)) => {
+                        assert!(!complete && replies.is_empty());
+                        sent.push(byte as u8);
+                        if sent.len() < 4 || sent.len() < usize::from(sent[3]) + 4 {
+                            return Ok(0);
+                        }
+                        let mut data = [0; 248];
+                        let n = match count {
+                            0 => {
+                                assert_eq!(sent, [1, 3, 12, 0]);
+                                0
+                            }
+                            1 => {
+                                assert_eq!(sent, [1, 1, 16, 0]);
+                                data[..8].copy_from_slice(&[9, 0, 0, 9, 15, 0, 0x19, 0x61]);
+                                8
+                            }
+                            2 => {
+                                assert_eq!(sent, [1, 20, 12, 0]);
+                                data[..9].copy_from_slice(b"BCM4345C0");
+                                248
+                            }
+                            3 => {
+                                assert_eq!(sent, [1, 0x2e, 0xfc, 0]);
+                                0
+                            }
+                            _ => {
+                                if let Some(record) = records.next() {
+                                    assert_eq!(now.get(), 1000);
+                                    assert_eq!(&sent[1..], record);
+                                    if fail && count == 5 {
+                                        return Err(Error::Transport);
+                                    }
+                                } else {
+                                    assert_eq!(now.get(), 5000);
+                                    assert_eq!(sent, [1, 3, 12, 0]);
+                                    complete = true;
+                                }
+                                0
+                            }
+                        };
+                        replies.extend([4, 14, 4 + n, 1, sent[1], sent[2], 0]);
+                        replies.extend(&data[..usize::from(n)]);
+                        sent.clear();
+                        count += 1;
+                        Ok(0)
+                    }
+                    _ => panic!(),
+                }))
+            },
+        );
+        assert_eq!(
+            result.err(),
+            fail.then_some(BluetoothStartError::RecoveryRequired(Error::Transport))
+        );
+        assert_eq!(complete, !fail);
+        assert_eq!(
+            count,
+            if fail {
+                5
+            } else {
+                5 + Hcd::new(&patch).unwrap().count()
+            }
+        );
+        assert!(replies.is_empty());
+    }
+}

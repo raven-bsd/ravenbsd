@@ -7,6 +7,100 @@ use raven_pi4::{
     sdio::{Error, Sdpcm},
 };
 
+/// Model the controller side of the AUX FIFO, with no MMIO or RF grants.
+/// Check the bytes received on the wire against the signed-off package.
+#[cfg(feature = "firmware")]
+pub fn patch(
+    client: &raven_scheme::Client,
+    space: &mut [u8],
+    deadline: u64,
+    now: impl Fn() -> Result<u64, raven_abi::errno::Errno>,
+) -> Option<()> {
+    extern crate alloc;
+    use alloc::{collections::VecDeque, vec::Vec};
+    use bluetooth::{Aux, Error};
+    use pi4_radio::firmware::{BluetoothStartError, start_bluetooth};
+    use raven_pi4::{firmware::Package, radio::PI4_B};
+
+    for overrun in [true, false] {
+        let mut reply = VecDeque::<u8>::new();
+        let mut command = Vec::new();
+        let mut received = Vec::new();
+        let mut stage = 0;
+        let uart = Aux::new(|offset, value| match (offset, value) {
+            (0x54, None) if overrun && !received.is_empty() => Ok(2),
+            (0x54, None) => Ok(0x20 | u32::from(!reply.is_empty())),
+            (0x40, None) => reply.pop_front().map(u32::from).ok_or(Error::Transport),
+            (0x40, Some(byte)) if reply.is_empty() => {
+                command.push(byte as u8);
+                if command.len() < 4 || command.len() < 4 + usize::from(command[3]) {
+                    return Ok(0);
+                }
+                let mut extra = [0; 248];
+                let n = match (stage, command.as_slice()) {
+                    (0, [1, 3, 12, 0]) => {
+                        stage = 1;
+                        0
+                    }
+                    (1, [1, 1, 16, 0]) => {
+                        stage = 2;
+                        extra[..8].copy_from_slice(&[9, 0, 0, 9, 15, 0, 0x19, 0x61]);
+                        8
+                    }
+                    (2, [1, 20, 12, 0]) => {
+                        stage = 3;
+                        extra[..9].copy_from_slice(b"BCM4345C0");
+                        248
+                    }
+                    (3, [1, 0x2e, 0xfc, 0]) => {
+                        stage = 4;
+                        0
+                    }
+                    (4, [1, _, 0xfc, ..]) => {
+                        received.extend_from_slice(&command[1..]);
+                        0
+                    }
+                    (4, [1, 3, 12, 0]) => {
+                        stage = 5;
+                        0
+                    }
+                    _ => return Err(Error::Completion),
+                };
+                reply.extend([4, 14, 4 + n, 1, command[1], command[2], 0]);
+                reply.extend(&extra[..usize::from(n)]);
+                command.clear();
+                Ok(0)
+            }
+            _ => Err(Error::Transport),
+        });
+        let result = start_bluetooth(
+            client,
+            PI4_B,
+            space,
+            deadline,
+            &now,
+            |ms| raven_rt::nanosleep(u64::from(ms) * 1_000_000).map_err(|_| Error::Transport),
+            || Ok(uart),
+        )
+        .err();
+        if overrun {
+            if result != Some(BluetoothStartError::RecoveryRequired(Error::Overrun)) || stage != 4 {
+                return None;
+            }
+            raven_rt::console_println!("pi4-radio: simulated AUX overrun retired transport");
+        } else {
+            if result.is_some() || stage != 5 || !reply.is_empty() {
+                raven_rt::console_println!("pi4-radio: HCD stage={stage} error={result:?}");
+                return None;
+            }
+            let list = space.get(..space.len().checked_sub(received.len())?)?;
+            Package::verify(list)?.bluetooth(PI4_B, &received).ok()?;
+            raven_rt::console_println!("pi4-radio: simulated AUX exact HCD and final reset");
+        }
+    }
+    Some(())
+}
+
 pub fn keyboard() -> Result<(), bluetooth::Error> {
     let address = [1, 2, 3, 4, 5, 6];
     let connect = [4, 3, 11, 0, 9, 0, 1, 2, 3, 4, 5, 6, 1, 0];

@@ -369,6 +369,9 @@ impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> Aux<F> {
             if let Some(byte) = self.try_read()?
                 && let Some(packet) = decoder.push(byte).map_err(|_| Error::Completion)?
             {
+                // A preemption or the final register read can cross the
+                // command deadline. Do not publish a late completion.
+                check()?;
                 if packet[0] != 4 {
                     return Err(Error::Completion);
                 }

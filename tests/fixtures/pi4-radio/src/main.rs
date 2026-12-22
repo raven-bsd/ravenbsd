@@ -59,10 +59,18 @@ fn verify_ufs(args: raven_rt::Args) -> Option<()> {
     let mut space = alloc::vec::Vec::new();
     space.try_reserve_exact(wifi.max(bt)).ok()?;
     space.resize(wifi.max(bt), 0);
-    let start = raven_rt::clock_get(clock::MONOTONIC).ok()?.tv_sec;
+    let now = || {
+        let ts = raven_rt::clock_get(clock::MONOTONIC)?;
+        u64::try_from(
+            ts.tv_sec
+                .saturating_mul(1000)
+                .saturating_add(ts.tv_nsec / 1_000_000),
+        )
+        .map_err(|_| Errno::EIO)
+    };
+    let deadline = now().ok()?.checked_add(30_000)?;
     let check = || {
-        let now = raven_rt::clock_get(clock::MONOTONIC)?.tv_sec;
-        if now - start >= 30 {
+        if now()? >= deadline {
             Err(Errno::ETIMEDOUT)
         } else {
             Ok(())
@@ -103,10 +111,7 @@ fn verify_ufs(args: raven_rt::Args) -> Option<()> {
         return None;
     }
     raven_rt::console_println!("pi4-radio: UFS Wi-Fi exact budget and hashes ok");
-    if let Err(error) = firmware::bluetooth(&client, PI4_B, &mut space[..bt], check) {
-        raven_rt::console_println!("pi4-radio: UFS HCD error {error:?}");
-        return None;
-    }
+    controllers::patch(&client, &mut space[..bt], deadline, now)?;
     raven_rt::console_println!("pi4-radio: UFS Bluetooth HCD verified");
     Some(())
 }

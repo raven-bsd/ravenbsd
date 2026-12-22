@@ -21,6 +21,10 @@ regex = '^\d+\.\d+ +pi4-radio +UFS deadline and short buffers rejected$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +UFS Wi-Fi exact budget and hashes ok$'
 [[expect]]
+regex = '^\d+\.\d+ +pi4-radio +simulated AUX overrun retired transport$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +simulated AUX exact HCD and final reset$'
+[[expect]]
 regex = '^\d+\.\d+ +pi4-radio +UFS Bluetooth HCD verified$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +ok$'

@@ -79,12 +79,21 @@ It authenticates the inventory before opening payloads. The returned
 `Wifi` or `Patch` borrows the verified data. The host still owns controller
 reset, device deadlines, regulatory enforcement and transport access.
 
+`start_bluetooth` takes the exclusive AUX transport only after verifying
+the HCD. Its deadline includes the file operations, each H4 exchange
+and both controller settling delays. On `RecoveryRequired`, the host
+must keep the device offline until platform recovery. The early probe
+does not invoke this operation.
+
 For the local AArch64 test, point `PI4_RADIO_STAGING` at the
 `build/aarch64/rootfs-staging` directory from a `pi4-radio` SD image
 build. The fixture copies its package onto a separate UFS test disk and
 starts a file-only probe after pivot. It supplies simulated identities
 and checks an expired deadline and both one-byte-short budgets before
-reading each radio's files with exactly the space they need. Keep this
+reading each radio's files with exactly the space they need. A simulated
+AUX FIFO injects overrun during transfer. An independent simulated
+controller receives the complete patch, verifies its bytes against the
+authenticated inventory and completes the final reset. Keep this
 test disk private under the same distribution conditions as the package.
 
 ```sh

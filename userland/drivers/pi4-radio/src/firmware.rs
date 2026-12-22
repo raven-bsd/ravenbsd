@@ -8,7 +8,7 @@ use alloc::format;
 use raven_abi::errno::Errno;
 use raven_ipc::protocol::MAX_TRANSFER;
 use raven_pi4::{
-    bluetooth::{Patch, patch_for_board},
+    bluetooth::{Aux, Error as HciError, Patch, patch_for_board},
     firmware::{Package, UFS_DIRECTORY, Wifi},
     radio::wifi_firmware,
 };
@@ -115,4 +115,76 @@ pub fn bluetooth<'a>(
         .map_err(|_| Errno::EBADMSG)?;
     (reader.check)()?;
     Ok(verified)
+}
+
+/// Only a pre-install failure leaves the controller untouched by this host.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BluetoothStartError {
+    /// File, identity selection, deadline or exclusive transport acquisition failed.
+    BeforeInstall(Errno),
+    /// The UART may contain a partial frame or the controller may be in
+    /// download mode. The platform owner must recover it before reuse.
+    RecoveryRequired(HciError),
+}
+
+/// Authenticate the mounted HCD before taking an exclusive, configured
+/// mini-UART. The platform owner supplies a monotonic millisecond clock,
+/// an absolute deadline, and a delay that waits at least the requested time.
+/// Acquisition must leave the device unchanged on error. The transport is
+/// returned only after the final HCI reset completes.
+pub fn start_bluetooth<F>(
+    client: &Client<impl Kernel>,
+    board: &str,
+    space: &mut [u8],
+    deadline_ms: u64,
+    now_ms: impl Fn() -> Result<u64, Errno>,
+    mut delay_ms: impl FnMut(u32) -> Result<(), HciError>,
+    acquire: impl FnOnce() -> Result<Aux<F>, Errno>,
+) -> Result<Aux<F>, BluetoothStartError>
+where
+    F: FnMut(usize, Option<u32>) -> Result<u32, HciError>,
+{
+    use BluetoothStartError::{BeforeInstall, RecoveryRequired};
+    let remaining = || {
+        let left = deadline_ms.saturating_sub(now_ms()?);
+        if left == 0 {
+            return Err(Errno::ETIMEDOUT);
+        }
+        Ok(u32::try_from(left).unwrap_or(u32::MAX))
+    };
+    let patch =
+        bluetooth(client, board, space, || remaining().map(|_| ())).map_err(BeforeInstall)?;
+    let mut uart = acquire().map_err(BeforeInstall)?;
+    let clock = || now_ms().map_err(|_| HciError::Transport);
+    patch
+        .install(
+            &mut |frame, reply, limit| {
+                let end = deadline_ms.min(clock()?.saturating_add(u64::from(limit)));
+                uart.exchange(frame, reply, || {
+                    if clock()? >= end {
+                        return Err(HciError::Timeout);
+                    }
+                    Ok(())
+                })
+            },
+            || {
+                remaining().map_err(|e| {
+                    if e == Errno::ETIMEDOUT {
+                        HciError::Timeout
+                    } else {
+                        HciError::Transport
+                    }
+                })
+            },
+            |ms| {
+                let start = clock()?;
+                delay_ms(ms)?;
+                if clock()?.saturating_sub(start) < u64::from(ms) {
+                    return Err(HciError::Transport);
+                }
+                Ok(())
+            },
+        )
+        .map_err(RecoveryRequired)?;
+    Ok(uart)
 }
