@@ -3339,6 +3339,7 @@ dependencies = [
 name = "raven-platd"
 version = "0.1.0"
 dependencies = [
+ "pi4-radio",
  "raven-abi",
  "raven-driver",
  "raven-pi4",

@@ -59,6 +59,14 @@ impl<S: Slot<{ size_of::<Record>() }>, T: FnMut([u8; 6], &[u8; 16]) -> Result<()
         let clear = self.load(peer)?.ok_or(Error::Identity)?;
         (self.reply)(peer, clear[6..].try_into().map_err(|_| Error::Identity)?)
     }
+    fn with_link_key(
+        &mut self,
+        peer: [u8; 6],
+        send: impl FnOnce(&[u8; 16]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let clear = self.load(peer)?.ok_or(Error::Identity)?;
+        send(clear[6..].try_into().map_err(|_| Error::Identity)?)
+    }
     fn remove(&mut self, peer: [u8; 6]) -> Result<(), Error> {
         self.load(peer)?;
         self.records.erase()

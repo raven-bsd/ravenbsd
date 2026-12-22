@@ -125,8 +125,16 @@ count. L2CAP signalling waits for the matching HCI completion; LE
 advertisements can be observed through a separate callback.
 Report a lost fragment as an error: the service releases held keys,
 clears queued input and requires a fresh stream and link authentication.
-The receive tests use QEMU AUX registers and a simulated keyboard;
-the boot profile does not start a physical IRQ service.
+`session::attach` joins the authenticated post-mount firmware loader to
+that IRQ stream. It keeps both hardware handles with the platform owner
+and exposes only the existing `btkbd:` console handler. A retained bond
+answers the HCI Link Key Request through the private UART queue. An
+acknowledgement matching the approved peer is required, together with
+fresh authentication and encryption, before L2CAP can carry HID input.
+When the transport fails, keep the bond but discard the live ACL, H4
+parser, credit count and unread keys. After platform recovery, attach
+again to reload firmware and negotiate fresh channel IDs. The physical
+profile still identifies the controller only.
 
 For the local AArch64 test, point `PI4_RADIO_STAGING` at the
 `build/aarch64/rootfs-staging` directory from a `pi4-radio` SD image

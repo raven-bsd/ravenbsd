@@ -14,6 +14,8 @@ use raven_scheme::Client;
 mod controllers;
 #[cfg(feature = "hosted")]
 mod hosted;
+#[cfg(any(feature = "firmware", feature = "hosted"))]
+mod keyboard_peer;
 mod passive;
 #[cfg(feature = "hosted")]
 mod profile;

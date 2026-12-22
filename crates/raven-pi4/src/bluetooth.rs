@@ -350,6 +350,11 @@ pub struct AuxRx<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> {
 }
 
 impl<F: FnMut(usize, Option<u32>) -> Result<u32, Error>> AuxRx<F> {
+    /// True when another complete host packet can be queued.
+    pub fn tx_idle(&self) -> bool {
+        self.active && self.end == 0
+    }
+
     /// Accept a complete HCI command or ACL packet into the single pending
     /// slot. `false` leaves the old packet and the FIFO untouched.
     pub fn queue_tx(&mut self, packet: &[u8]) -> Result<bool, Error> {

@@ -18,9 +18,15 @@ pub struct ControllerInput {
     max_payload: u16,
     slots: u16,
     pending: u16,
+    wire_bonds: bool,
+    reply: Option<Zeroizing<[u8; 26]>>,
 }
 
 impl ControllerInput {
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired
+    }
+
     /// Query the reset controller before enabling asynchronous receive.
     /// A default stream supports reception only.
     pub fn open(
@@ -34,6 +40,17 @@ impl ControllerInput {
         })
     }
 
+    /// Bootstrap a platform-owned transport. Link key replies go through
+    /// its private UART queue and require matching HCI completion.
+    pub fn open_private(
+        uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            wire_bonds: true,
+            ..Self::open(uart)?
+        })
+    }
+
     /// Queue a complete signalling frame only when the controller has room.
     /// The writer must accept all bytes atomically or consume none.
     pub fn flush(
@@ -43,6 +60,11 @@ impl ControllerInput {
     ) -> Result<bool, Error> {
         if self.retired {
             return Err(Error::Transport);
+        }
+        if let Some(reply) = &self.reply {
+            write(reply.as_slice())?;
+            self.reply = None;
+            return Ok(true);
         }
         if self.pending == self.slots {
             return Ok(false);
@@ -88,6 +110,14 @@ impl ControllerInput {
                 };
                 match frame {
                     [4, 3, ..] => keys.connect(frame)?,
+                    [4, 0x17, 6, peer @ ..] if self.wire_bonds => {
+                        self.reply = Some(keys.key_reply(peer)?);
+                    }
+                    [4, 14, 10, 1..=255, 0x0b, 0x04, 0, peer @ ..]
+                        if self.wire_bonds && self.reply.is_none() =>
+                    {
+                        keys.key_reply_complete(peer)?;
+                    }
                     [4, 0x3e, ..] => le_reports(frame, &mut observe)?,
                     // Number Of Completed Packets, one live ACL. A count for
                     // another handle must never authorize this link's TX.
@@ -103,6 +133,7 @@ impl ControllerInput {
                     [4, 5, ..] => {
                         emit(keys.packet(frame)?);
                         self.pending = 0;
+                        self.reply = None;
                     }
                     _ => emit(keys.packet(frame)?),
                 }
@@ -110,10 +141,18 @@ impl ControllerInput {
             Ok(())
         });
         if result.is_err() {
-            self.retired = true;
-            emit(keys.disconnect());
+            emit(self.retire(keys));
         }
         result
+    }
+
+    pub(crate) fn retire(&mut self, keys: &mut KeyboardService<impl Bonds>) -> KeyEvents {
+        if self.retired {
+            return KeyEvents::default();
+        }
+        self.retired = true;
+        self.reply = None;
+        keys.disconnect()
     }
 }
 
@@ -126,6 +165,15 @@ pub trait Bonds {
     fn store(&mut self, address: [u8; 6], key: &[u8; 16]) -> Result<(), Error>;
     /// Handle one HCI Link Key Request without exposing the key to readers.
     fn reply(&mut self, address: [u8; 6]) -> Result<(), Error>;
+    /// Borrow the authenticated key solely to encode a reply on the private
+    /// controller transport. Stores without direct access fail closed.
+    fn with_link_key(
+        &mut self,
+        _address: [u8; 6],
+        _send: impl FnOnce(&[u8; 16]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        Err(Error::Identity)
+    }
     /// Revoke the stored credential on operator request.
     fn remove(&mut self, address: [u8; 6]) -> Result<(), Error>;
 }
@@ -214,6 +262,7 @@ struct Security {
     paired: bool,
     pending: Option<Zeroizing<[u8; 16]>>,
     replied: bool,
+    awaiting_reply: bool,
     authenticated: bool,
     encrypted: bool,
 }
@@ -319,6 +368,50 @@ impl<B: Bonds> KeyboardService<B> {
         self.console.read(buf)
     }
 
+    fn key_reply(&mut self, peer: &[u8]) -> Result<Zeroizing<[u8; 26]>, Error> {
+        let address = self
+            .approved
+            .filter(|addr| addr == peer)
+            .ok_or(Error::Identity)?;
+        let s = &mut self.security;
+        if self.handle.is_none()
+            || s.store_failed
+            || s.paired
+            || s.replied
+            || s.authenticated
+            || s.awaiting_reply
+        {
+            return Err(Error::Identity);
+        }
+        let mut frame = Zeroizing::new([0; 26]);
+        frame[..4].copy_from_slice(&[1, 0x0b, 0x04, 22]);
+        frame[4..10].copy_from_slice(&address);
+        self.bonds.with_link_key(address, |key| {
+            frame[10..].copy_from_slice(key);
+            Ok(())
+        })?;
+        s.awaiting_reply = true;
+        Ok(frame)
+    }
+
+    fn key_reply_complete(&mut self, peer: &[u8]) -> Result<(), Error> {
+        let address = self
+            .approved
+            .filter(|addr| addr == peer)
+            .ok_or(Error::Identity)?;
+        let handle = self.handle.ok_or(Error::Identity)?;
+        let s = &mut self.security;
+        if !s.awaiting_reply {
+            return Err(Error::Identity);
+        }
+        s.awaiting_reply = false;
+        s.replied = true;
+        if s.verified() {
+            self.keyboard.verified(address, handle)?;
+        }
+        Ok(())
+    }
+
     /// Process one complete H4 packet. A reconnect always requires a
     /// fresh key exchange even if the controller recycled the ACL handle.
     pub fn packet(&mut self, p: &[u8]) -> Result<KeyEvents, Error> {
@@ -366,7 +459,12 @@ impl<B: Bonds> KeyboardService<B> {
                 return Ok(events);
             }
             [4, 0x36, 7, status, addr @ ..] if addr == peer => {
-                if *status != 0 || s.replied || s.paired || self.bonds.contains(peer)? {
+                if *status != 0
+                    || s.replied
+                    || s.awaiting_reply
+                    || s.paired
+                    || self.bonds.contains(peer)?
+                {
                     s.pending = None;
                     s.paired = false;
                     return Err(Error::Identity);

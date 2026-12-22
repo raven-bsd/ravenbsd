@@ -276,6 +276,14 @@ mod hid {
     #[derive(Default)]
     struct Vault(bool);
     impl Bonds for Vault {
+        fn with_link_key(
+            &mut self,
+            peer: [u8; 6],
+            send: impl FnOnce(&[u8; 16]) -> Result<(), Error>,
+        ) -> Result<(), Error> {
+            self.reply(peer)?;
+            send(&[37; 16])
+        }
         fn contains(&self, _: [u8; 6]) -> Result<bool, Error> {
             Ok(self.0)
         }
@@ -424,6 +432,56 @@ mod hid {
             Err(Error::Completion)
         );
         assert!(keys.start_hid().is_err());
+    }
+
+    #[test]
+    fn private_hci_reply_requires_a_fresh_matching_controller_completion() {
+        use crate::keyboard::ControllerInput;
+        const ACK: [u8; 13] = [4, 14, 10, 1, 11, 4, 0, 2, 1, 2, 3, 4, 5];
+        for invalid in [false, true] {
+            let mut keys = KeyboardService::new(Vault(true));
+            keys.approve(AP).unwrap();
+            let mut input = ControllerInput::open_private(&mut |_, resp, _| {
+                resp[..14].copy_from_slice(&[4, 14, 11, 1, 5, 16, 0, 64, 0, 0, 1, 0, 0, 0]);
+                Ok(14)
+            })
+            .unwrap();
+            for frame in [&OPEN[..], &REPLY, &AUTH, &ENCRYPT] {
+                input.receive(&mut keys, Ok(frame), |_| {}).unwrap();
+            }
+            assert_eq!(keys.start_hid(), Err(Error::Identity));
+            assert_eq!(
+                input.flush(&mut keys, |_| Err(Error::Transport)),
+                Err(Error::Transport)
+            );
+            assert!(
+                input
+                    .flush(&mut keys, |cmd| {
+                        assert_eq!(&cmd[..10], &[1, 11, 4, 22, 2, 1, 2, 3, 4, 5]);
+                        assert_eq!(&cmd[10..], &[37; 16]);
+                        Ok(())
+                    })
+                    .unwrap()
+            );
+            assert_eq!(keys.start_hid(), Err(Error::Identity));
+            let mut reply = ACK;
+            if invalid {
+                reply[12] ^= 1;
+            }
+            let result = input.receive(&mut keys, Ok(&reply), |_| {});
+            if invalid {
+                assert_eq!(result, Err(Error::Identity));
+                assert_eq!(keys.start_hid(), Err(Error::Identity));
+            } else {
+                result.unwrap();
+                keys.start_hid().unwrap();
+                input
+                    .receive(&mut keys, Err(Error::Overrun), |_| {})
+                    .unwrap_err();
+                assert_eq!(keys.start_hid(), Err(Error::Identity));
+                assert_eq!(keys.read(&mut [0; 1]), 0);
+            }
+        }
     }
 
     #[test]

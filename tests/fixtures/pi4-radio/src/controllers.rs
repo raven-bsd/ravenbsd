@@ -175,13 +175,23 @@ pub fn patch(
 ) -> Option<()> {
     extern crate alloc;
     use alloc::{collections::VecDeque, vec::Vec};
-    use bluetooth::{Aux, Error};
+    use bluetooth::{Aux, AuxInterrupt, Error};
     use core::cell::RefCell;
-    use pi4_radio::firmware::{BluetoothStartError, start_bluetooth};
+    use pi4_radio::{
+        bonds::{ProtectedBonds, Record},
+        firmware::BluetoothStartError,
+        keyboard::{Bonds, KeyboardService},
+        session::{BluetoothLink, Bootstrap, attach},
+    };
     use raven_abi::errno::Errno;
     use raven_pi4::{firmware::Package, radio::PI4_B};
     use raven_plat::Mailbox;
     use raven_platd::recovery::{RecoveryError, recover_bluetooth};
+    use zeroize::Zeroizing;
+
+    use crate::keyboard_peer::{
+        AUTH, CONNECT, ENCRYPT, KEY_REQUEST, PEER, TestSlot, report, signal,
+    };
 
     #[derive(Default)]
     struct Controller {
@@ -194,13 +204,21 @@ pub fn patch(
         stuck: bool,
         overrun: bool,
         cycles: u8,
+        ier: u32,
+        acl: VecDeque<Vec<u8>>,
+        keys_confirmed: u8,
     }
 
     impl Controller {
         fn register(&mut self, offset: usize, value: Option<u32>) -> Result<u32, Error> {
             match (offset, value) {
+                (0, None) => Ok(u32::from(self.pending_irq())),
                 (0x04, None) => Ok(6),
-                (0x04, Some(7)) | (0x44, Some(0)) | (0x4c | 0x50 | 0x68, Some(_)) => Ok(0),
+                (0x04, Some(7)) | (0x4c | 0x50 | 0x68, Some(_)) => Ok(0),
+                (0x44, Some(v @ 0..=3)) => {
+                    self.ier = v;
+                    Ok(0)
+                }
                 (0x48, Some(6)) => {
                     self.reply.clear();
                     Ok(0)
@@ -220,6 +238,17 @@ pub fn patch(
                     .ok_or(Error::Transport),
                 (0x40, Some(byte)) if self.uart && self.powered && self.reply.is_empty() => {
                     self.command.push(byte as u8);
+                    if self.command[0] == 2 {
+                        if let [2, _, _, lo, hi, rest @ ..] = self.command.as_slice()
+                            && rest.len() == usize::from(u16::from_le_bytes([*lo, *hi]))
+                        {
+                            assert_eq!(self.stage, 5);
+                            assert_eq!(&self.command[1..3], &[9, 0]);
+                            self.acl.push_back(core::mem::take(&mut self.command));
+                            self.reply.extend([4, 0x13, 5, 1, 9, 0, 1, 0]);
+                        }
+                        return Ok(0);
+                    }
                     if self.command.len() < 4
                         || self.command.len() < 4 + usize::from(self.command[3])
                     {
@@ -230,6 +259,10 @@ pub fn patch(
                 }
                 _ => Err(Error::Transport),
             }
+        }
+
+        fn pending_irq(&self) -> bool {
+            self.ier & 2 != 0 || self.ier & 1 != 0 && !self.reply.is_empty()
         }
 
         fn hci(&mut self) -> Result<(), Error> {
@@ -261,12 +294,35 @@ pub fn patch(
                     self.stage = 5;
                     0
                 }
+                (5, [1, 5, 16, 0]) => {
+                    extra[..7].copy_from_slice(&[64, 0, 0, 1, 0, 0, 0]);
+                    7
+                }
+                (5, [1, 11, 4, 22, body @ ..]) if body[..6] == PEER && body[6..] == [37; 16] => {
+                    self.keys_confirmed += 1;
+                    extra[..6].copy_from_slice(&PEER);
+                    6
+                }
                 _ => return Err(Error::Completion),
             };
             self.reply
                 .extend([4, 14, 4 + n, 1, self.command[1], self.command[2], 0]);
             self.reply.extend(&extra[..usize::from(n)]);
             self.command.clear();
+            Ok(())
+        }
+    }
+
+    struct Interrupt<'a>(&'a RefCell<Controller>);
+    impl AuxInterrupt for Interrupt<'_> {
+        fn wait(&mut self, _: u32) -> Result<(), Error> {
+            if self.0.borrow().pending_irq() {
+                Ok(())
+            } else {
+                Err(Error::Timeout)
+            }
+        }
+        fn ack(&mut self) -> Result<(), Error> {
             Ok(())
         }
     }
@@ -288,6 +344,7 @@ pub fn patch(
                         chip.overrun = false;
                         chip.command.clear();
                         chip.received.clear();
+                        chip.acl.clear();
                     }
                     reply[0] = 0;
                 }
@@ -321,15 +378,30 @@ pub fn patch(
     });
     let access = |offset, value| chip.borrow_mut().register(offset, value);
     let wait = |ms| raven_rt::nanosleep(ms * 1_000_000).map_err(|_| Error::Transport);
+    let mut irq = Interrupt(&chip);
+    let mut wrapping = Zeroizing::new([0; 32]);
+    assert_eq!(raven_rt::sys::getrandom_nonblock(&mut wrapping[..]), Ok(32));
+    let mut bonds = ProtectedBonds::new(
+        TestSlot::<{ size_of::<Record>() }>(None),
+        wrapping,
+        |_, _: &[u8; 16]| panic!("legacy reply bypassed AUX"),
+    );
+    bonds.store(PEER, &[37; 16]).ok()?;
+    let mut keys = KeyboardService::new(bonds);
+    keys.approve(PEER).ok()?;
     let mut expander = Expander(&chip);
-    let failed = start_bluetooth(
+    let failed = attach(
         client,
-        PI4_B,
-        space,
-        deadline,
+        Bootstrap {
+            board: PI4_B,
+            space,
+            deadline_ms: deadline,
+        },
+        Aux::new(access),
+        &mut irq,
+        &mut keys,
         &now,
         |ms| wait(u64::from(ms)),
-        || Ok(Aux::new(access)),
     )
     .err();
     assert_eq!(
@@ -369,25 +441,139 @@ pub fn patch(
     assert_eq!(chip.borrow().stage, 3);
     raven_rt::console_println!("pi4-radio: AUX controller recovered after power cycle");
 
-    start_bluetooth(
+    let check_patch = |space: &[u8]| {
+        let chip = chip.borrow();
+        assert_eq!(chip.stage, 5);
+        assert!(chip.reply.is_empty());
+        let list = space.get(..space.len().checked_sub(chip.received.len())?)?;
+        Package::verify(list)?
+            .bluetooth(PI4_B, &chip.received)
+            .ok()?;
+        Some(())
+    };
+    let mut link = attach(
         client,
-        PI4_B,
-        space,
-        deadline,
-        now,
+        Bootstrap {
+            board: PI4_B,
+            space,
+            deadline_ms: deadline,
+        },
+        aux,
+        &mut irq,
+        &mut keys,
+        &now,
         |ms| wait(u64::from(ms)),
-        || Ok(aux),
     )
     .inspect_err(|err| raven_rt::console_println!("pi4-radio: HCD recovery {err:?}"))
     .ok()?;
-    let chip = chip.borrow();
-    assert_eq!(chip.stage, 5);
-    assert!(chip.reply.is_empty());
-    let list = space.get(..space.len().checked_sub(chip.received.len())?)?;
-    Package::verify(list)?
-        .bluetooth(PI4_B, &chip.received)
-        .ok()?;
+    check_patch(space)?;
     raven_rt::console_println!("pi4-radio: simulated AUX exact HCD and final reset");
+    let cid = reconnect(&chip, &mut link)?;
+    let mut pressed = 0;
+    chip.borrow_mut().reply.extend(report(cid));
+    link.service(100, |keys| {
+        pressed += keys.iter().filter(|k| k.pressed).count()
+    })
+    .ok()?;
+    assert_eq!(pressed, 1);
+    // Leave the key held and its byte queued. Simulate losing the next H4
+    // frame while the controller is patched and has a live ACL.
+    chip.borrow_mut().reply.push_back(4);
+    chip.borrow_mut().overrun = true;
+    let mut released = 0;
+    assert_eq!(
+        link.service(100, |keys| released +=
+            keys.iter().filter(|k| !k.pressed).count()),
+        Err(Error::Overrun)
+    );
+    assert_eq!(released, 1);
+    assert_eq!(link.read(&mut [0; 1]), 0);
+    drop(link);
+    raven_rt::console_println!("pi4-radio: AUX loss released held HID key");
+
+    let next_deadline = now().ok()?.checked_add(30_000)?;
+    let aux = recover_bluetooth(
+        gpio,
+        &mut expander,
+        Aux::new(access),
+        250_000_000,
+        next_deadline,
+        clock,
+        wait,
+    )
+    .ok()?;
+    let mut link = attach(
+        client,
+        Bootstrap {
+            board: PI4_B,
+            space,
+            deadline_ms: next_deadline,
+        },
+        aux,
+        &mut irq,
+        &mut keys,
+        &now,
+        |ms| wait(u64::from(ms)),
+    )
+    .inspect_err(|err| raven_rt::console_println!("pi4-radio: HCD reload {err:?}"))
+    .ok()?;
+    check_patch(space)?;
+    assert_eq!(chip.borrow().cycles, 2);
+    assert_eq!(link.read(&mut [0; 1]), 0);
+    let new_cid = reconnect(&chip, &mut link)?;
+    assert_ne!(cid, new_cid);
+    chip.borrow_mut().reply.extend(report(new_cid));
+    link.service(100, |_| {}).ok()?;
+    let mut input = [0; 2];
+    assert_eq!(link.read(&mut input), 1);
+    assert_eq!(input, [b'a', 0]);
+    assert_eq!(chip.borrow().keys_confirmed, 2);
+    raven_rt::console_println!("pi4-radio: AUX HCD reloaded; fresh HID reconnect");
+    fn reconnect<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt, B: Bonds>(
+        chip: &RefCell<Controller>,
+        link: &mut BluetoothLink<'_, F, I, B>,
+    ) -> Option<u16> {
+        let feed = |link: &mut BluetoothLink<'_, F, I, B>, bytes: &[u8]| {
+            assert!(chip.borrow().reply.is_empty());
+            chip.borrow_mut().reply.extend(bytes);
+            assert!(link.service(100, |keys| assert_eq!(keys.count, 0)).ok()?);
+            Some(())
+        };
+        feed(link, &CONNECT)?;
+        assert_eq!(link.start_hid(), Err(Error::Identity));
+        feed(link, &KEY_REQUEST)?;
+        assert_eq!(link.start_hid(), Err(Error::Identity));
+        assert!(link.service(100, |_| {}).ok()?); // Link Key Reply completion
+        feed(link, &AUTH)?;
+        feed(link, &ENCRYPT)?;
+        link.start_hid().ok()?;
+        let take = |link: &mut BluetoothLink<'_, F, I, B>, code: u8| {
+            if chip.borrow().acl.is_empty() {
+                assert!(link.service(100, |_| {}).ok()?);
+            }
+            let frame = chip.borrow_mut().acl.pop_front()?;
+            assert_eq!(frame[9], code);
+            assert!(link.service(100, |_| {}).ok()?); // Number of Completed Packets
+            Some(frame)
+        };
+        let mut interrupt = 0;
+        for (psm, remote) in [(0x11, 0x170), (0x13, 0x171)] {
+            let conn = take(link, 2)?;
+            assert_eq!(&conn[13..15], &u16::to_le_bytes(psm));
+            let local = u16::from_le_bytes([conn[15], conn[16]]);
+            let (response, n) = signal(3, conn[10], &[remote, local, 0, 0]);
+            feed(link, &response[..n])?;
+            let config = take(link, 4)?;
+            let (response, n) = signal(5, config[10], &[local, 0, 0]);
+            feed(link, &response[..n])?;
+            let (request, n) = signal(4, 8, &[local, 0]);
+            feed(link, &request[..n])?;
+            let reply = take(link, 5)?;
+            assert_eq!(&reply[13..15], &u16::to_le_bytes(remote));
+            interrupt = local;
+        }
+        Some(interrupt)
+    }
     Some(())
 }
 

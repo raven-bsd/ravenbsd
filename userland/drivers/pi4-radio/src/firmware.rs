@@ -139,7 +139,7 @@ pub fn start_bluetooth<F>(
     space: &mut [u8],
     deadline_ms: u64,
     now_ms: impl Fn() -> Result<u64, Errno>,
-    mut delay_ms: impl FnMut(u32) -> Result<(), HciError>,
+    delay_ms: impl FnMut(u32) -> Result<(), HciError>,
     acquire: impl FnOnce() -> Result<Aux<F>, Errno>,
 ) -> Result<Aux<F>, BluetoothStartError>
 where
@@ -157,35 +157,37 @@ where
         bluetooth(client, board, space, || remaining().map(|_| ())).map_err(BeforeInstall)?;
     let mut uart = acquire().map_err(BeforeInstall)?;
     let clock = || now_ms().map_err(|_| HciError::Transport);
-    patch
-        .install(
-            &mut |frame, reply, limit| {
-                let end = deadline_ms.min(clock()?.saturating_add(u64::from(limit)));
-                uart.exchange(frame, reply, || {
-                    if clock()? >= end {
-                        return Err(HciError::Timeout);
-                    }
-                    Ok(())
-                })
-            },
-            || {
-                remaining().map_err(|e| {
-                    if e == Errno::ETIMEDOUT {
-                        HciError::Timeout
-                    } else {
-                        HciError::Transport
-                    }
-                })
-            },
-            |ms| {
-                let start = clock()?;
-                delay_ms(ms)?;
-                if clock()?.saturating_sub(start) < u64::from(ms) {
-                    return Err(HciError::Transport);
-                }
+    install_bluetooth(patch, deadline_ms, clock, delay_ms, |frame, reply, left| {
+        let end = clock()?.saturating_add(u64::from(left)).min(deadline_ms);
+        uart.exchange(frame, reply, || {
+            if clock()? < end {
                 Ok(())
-            },
-        )
-        .map_err(RecoveryRequired)?;
+            } else {
+                Err(HciError::Timeout)
+            }
+        })
+    })
+    .map_err(RecoveryRequired)?;
     Ok(uart)
+}
+
+pub(crate) fn install_bluetooth(
+    patch: Patch<'_>,
+    deadline_ms: u64,
+    clock: impl Fn() -> Result<u64, HciError>,
+    mut delay_ms: impl FnMut(u32) -> Result<(), HciError>,
+    mut exchange: impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, HciError>,
+) -> Result<(), HciError> {
+    patch.install(
+        &mut exchange,
+        || Ok(u32::try_from(deadline_ms.saturating_sub(clock()?)).unwrap_or(u32::MAX)),
+        |ms| {
+            let start = clock()?;
+            delay_ms(ms)?;
+            if clock()?.saturating_sub(start) < u64::from(ms) {
+                return Err(HciError::Transport);
+            }
+            Ok(())
+        },
+    )
 }

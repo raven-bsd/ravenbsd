@@ -107,6 +107,31 @@ impl OwnedAux {
         )?;
         Ok(())
     }
+
+    /// Attach the private post-mount service without transferring either
+    /// platform handle. The identification-only profile does not call it.
+    #[cfg(feature = "bluetooth-service")]
+    pub fn attach<'a, B: pi4_radio::keyboard::Bonds>(
+        &'a mut self,
+        client: &raven_scheme::Client,
+        start: pi4_radio::session::Bootstrap<'_>,
+        keys: &'a mut pi4_radio::keyboard::KeyboardService<B>,
+    ) -> pi4_radio::session::Attachment<
+        'a,
+        impl FnMut(usize, Option<u32>) -> Result<u32, Error> + 'a,
+        impl AuxInterrupt + 'a,
+        B,
+    > {
+        pi4_radio::session::attach(
+            client,
+            start,
+            uart(&mut self.registers),
+            &mut self.irq,
+            keys,
+            || now().map_err(|_| Errno::EIO),
+            |ms| raven_rt::nanosleep(u64::from(ms) * 1_000_000).map_err(|_| Error::Transport),
+        )
+    }
 }
 
 impl Drop for OwnedAux {

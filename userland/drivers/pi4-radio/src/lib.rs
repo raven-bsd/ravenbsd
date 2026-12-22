@@ -11,6 +11,8 @@ pub mod firmware;
 pub mod keyboard;
 mod l2cap;
 pub mod scheme;
+#[cfg(feature = "firmware")]
+pub mod session;
 #[cfg(feature = "protected-storage")]
 pub mod storage;
 pub mod wlan;

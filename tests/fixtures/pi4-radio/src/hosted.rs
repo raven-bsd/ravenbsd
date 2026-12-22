@@ -5,7 +5,6 @@ use pi4_radio::{
     bonds::{ProtectedBonds, Record},
     keyboard::{ControllerInput, KeyboardService},
     scheme::WlanScheme,
-    storage::Slot,
     wlan::Wlan,
 };
 use raven_abi::{
@@ -26,27 +25,7 @@ use raven_wpa::{
 use virtio_net::{ControlInfo, RING_REGION_LEN, RING_RX_BUFFERS, frame_desc, ring_layout};
 use zeroize::Zeroizing;
 
-const PEER: [u8; 6] = [2, 1, 2, 3, 4, 5];
-
-// Private fixture vault. The simulated controller accepts exactly the key
-// issued at pairing; no keys or HCI commands travel over btkbd:console.
-struct TestSlot<const N: usize>(Option<[u8; N]>);
-impl<const N: usize> Slot<N> for TestSlot<N> {
-    fn read(&self) -> Result<Option<[u8; N]>, BtError> {
-        Ok(self.0)
-    }
-    fn insert(&mut self, record: &[u8; N]) -> Result<(), BtError> {
-        if self.0.is_some() || record.windows(16).any(|s| s == [37; 16]) {
-            return Err(BtError::Identity);
-        }
-        self.0 = Some(*record);
-        Ok(())
-    }
-    fn erase(&mut self) -> Result<(), BtError> {
-        self.0 = None;
-        Ok(())
-    }
-}
+use crate::keyboard_peer::{AUTH, CONNECT, ENCRYPT, KEY_REQUEST, PEER, TestSlot, report, signal};
 
 type Reply = fn([u8; 6], &[u8; 16]) -> Result<(), BtError>;
 type Keys = KeyboardService<ProtectedBonds<TestSlot<{ size_of::<Record>() }>, Reply>>;
@@ -97,50 +76,20 @@ fn outgoing(input: &mut ControllerInput, keys: &mut Keys, code: u8, n: usize) ->
 }
 
 fn incoming(keys: &mut Keys, code: u8, id: u8, words: &[u16]) -> Option<()> {
-    let n = 2 * words.len();
-    let mut p = [0; 25];
-    p[..13].copy_from_slice(&[
-        2,
-        9,
-        0x20,
-        8 + n as u8,
-        0,
-        4 + n as u8,
-        0,
-        1,
-        0,
-        code,
-        id,
-        n as u8,
-        0,
-    ]);
-    for (dst, word) in p[13..].chunks_exact_mut(2).zip(words) {
-        dst.copy_from_slice(&word.to_le_bytes());
-    }
+    let (mut p, end) = signal(code, id, words);
     // Split a signalling PDU across ACL packets, then deliver both H4
     // frames byte by byte. The continuation has no L2CAP header of its own.
     let mut h4 = H4::<32>::default();
     p[3] = 6;
-    let continuation = [2, 9, 0x10, 2 + n as u8, 0];
+    let continuation = [2, 9, 0x10, (end - 11) as u8, 0];
     let mut count = 0;
-    for &byte in p[..11]
-        .iter()
-        .chain(&continuation)
-        .chain(p.get(11..13 + n)?)
-    {
+    for &byte in p[..11].iter().chain(&continuation).chain(p.get(11..end)?) {
         if let Some(frame) = h4.push(byte).ok()? {
             keys.packet(frame).ok()?;
             count += 1;
         }
     }
     (count == 2).then_some(())
-}
-
-fn report(cid: u16) -> [u8; 19] {
-    let [a, b] = cid.to_le_bytes();
-    [
-        2, 9, 0x20, 14, 0, 10, 0, a, b, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0,
-    ]
 }
 
 fn hid_channels(input: &mut ControllerInput, keys: &mut Keys, reconnect: bool) -> Option<u16> {
@@ -207,15 +156,9 @@ fn keyboard_session() -> Option<(Keys, u16)> {
     })
     .ok()?;
     for round in 0..3 {
-        input
-            .receive(
-                &mut keys,
-                Ok(&[4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0]),
-                |_| {},
-            )
-            .ok()?;
+        input.receive(&mut keys, Ok(&CONNECT), |_| {}).ok()?;
         if round == 2 {
-            keys.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).ok()?;
+            keys.packet(&KEY_REQUEST).ok()?;
         } else if round == 0 {
             keys.packet(&[4, 0x36, 7, 0, 2, 1, 2, 3, 4, 5]).ok()?;
             let mut key = [37; 26];
@@ -223,9 +166,9 @@ fn keyboard_session() -> Option<(Keys, u16)> {
             key[25] = 8;
             keys.packet(&key).ok()?;
         }
-        keys.packet(&[4, 6, 3, 0, 9, 0]).ok()?;
+        keys.packet(&AUTH).ok()?;
         keys.start_hid().err()?;
-        keys.packet(&[4, 8, 4, 0, 9, 0, 1]).ok()?;
+        keys.packet(&ENCRYPT).ok()?;
         keys.packet(&report(old)).err()?;
         if round == 1 {
             keys.start_hid().err()?;

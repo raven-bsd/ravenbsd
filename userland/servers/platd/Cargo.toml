@@ -14,7 +14,11 @@ rust-version.workspace = true
 name = "raven_platd"
 path = "src/lib.rs"
 
+[features]
+bluetooth-service = ["dep:pi4-radio"]
+
 [dependencies]
+pi4-radio = { path = "../../drivers/pi4-radio", default-features = false, features = ["firmware"], optional = true }
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-pi4 = { path = "../../../crates/raven-pi4" }
 raven-plat = { path = "../../../crates/raven-plat" }
