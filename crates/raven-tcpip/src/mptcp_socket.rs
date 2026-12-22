@@ -407,6 +407,9 @@ impl<D: Device + 'static> MptcpSocket<D> {
                 }
             }
             let keys = c.multipath.as_ref().and_then(|wire| wire.keys);
+            // A mapping slightly above the payload ceiling takes two TX
+            // descriptors. Keep room for probes above the current path MSS.
+            let ceiling = c.payload_limit(c.plp_ceiling);
             drop(stack);
             let path = self.pending.remove(&id).ok_or(Errno::ENOENT)?;
             if failed {
@@ -429,6 +432,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
                 return Ok(());
             }
             self.keys = keys;
+            self.meta.limit_mapping_size(ceiling);
             self.meta
                 .add_subflow(
                     id,

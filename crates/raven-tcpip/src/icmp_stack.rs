@@ -128,7 +128,8 @@ impl<D: Device> Stack<D> {
                         .is_some_and(|(address, _)| address == crate::IpAddr::V4(destination))
                 {
                     let path = u16::try_from(mtu.saturating_sub(40)).unwrap_or(u16::MAX);
-                    connection.mss = connection.our_mss.min(path).max(connection.mss_floor);
+                    let mss = connection.our_mss.min(path).max(connection.mss_floor);
+                    connection.mss = connection.payload_limit(mss);
                 }
             }
             self.counters.pmtu_updates = self.counters.pmtu_updates.wrapping_add(1);

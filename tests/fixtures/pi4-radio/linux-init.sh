@@ -28,5 +28,8 @@ option dns 10.0.$subnet.3
 EOF
     udhcpd -f "/dhcp$i" &
 done
-/echo || echo "linux-peer: error $?"
+if [ "${1:-}" = passive ]; then
+    echo 1 > /proc/sys/net/mptcp/pm_type
+fi
+/echo "$@" || echo "linux-peer: error $?"
 poweroff -f

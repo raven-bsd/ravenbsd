@@ -13,6 +13,7 @@ use raven_scheme::Client;
 mod controllers;
 #[cfg(feature = "hosted")]
 mod hosted;
+mod passive;
 #[cfg(feature = "hosted")]
 mod profile;
 
@@ -34,7 +35,7 @@ fn main(args: raven_rt::Args) -> i32 {
         Some("transferred") => hosted::transferred(),
         #[cfg(feature = "hosted")]
         Some("hosted") => hosted::check(),
-        mode => exercise(mode == Some("wlan"), mode == Some("linux")),
+        mode => exercise(mode),
     };
     if result.is_none() {
         raven_rt::console_println!("pi4-radio: failed");
@@ -44,7 +45,7 @@ fn main(args: raven_rt::Args) -> i32 {
     0
 }
 
-fn exercise(wlan_only: bool, linux: bool) -> Option<()> {
+fn exercise(mode: Option<&str>) -> Option<()> {
     use sdio::Controller::{Emmc2, Sdio};
     let mut hosts = sdio::SharedHosts::default();
     let mut masks = [3, 0x100];
@@ -176,7 +177,7 @@ fn exercise(wlan_only: bool, linux: bool) -> Option<()> {
                 }
             }
         }
-        if wlan_only && wlan {
+        if mode == Some("wlan") && wlan {
             if wired {
                 return None;
             }
@@ -219,7 +220,10 @@ fn exercise(wlan_only: bool, linux: bool) -> Option<()> {
         }
         if wired && wlan {
             raven_rt::console_println!("pi4-radio: eth0 10.0.2.15 wlan0 10.0.3.15");
-            if linux {
+            if mode == Some("passive") {
+                return passive::run(&client, file);
+            }
+            if mode == Some("linux") {
                 let _ = client.close(file);
                 return linux_peer();
             }
@@ -305,20 +309,7 @@ fn linux_peer() -> Option<()> {
             raven_rt::console_println!("pi4-radio: echo timeout port={port} sent={sent} got={got}");
             None
         };
-        let wait = |count: u8, active: u8| {
-            let mut info = [0; 16];
-            for _ in 0..600 {
-                let _ = raven_rt::nanosleep(20_000_000);
-                if client.call(fd, &[1, 0, 4, 0, 15, 0], &mut info).ok()? == 16
-                    && info[8] == count
-                    && info[12] == active
-                {
-                    return Some(());
-                }
-            }
-            raven_rt::console_println!("pi4-radio: waiting for {count}/{active}, info {:?}", info);
-            None
-        };
+        let wait = |count, active| passive::wait_paths(&client, fd, count, active);
         if port == 80 {
             exchange(b"plain")?;
             wait(0, 0)?;
@@ -335,25 +326,7 @@ fn linux_peer() -> Option<()> {
             raven_rt::console_println!("pi4-radio: Linux recovery echo");
             let control = client.open("net:", 3).ok()?;
             for up in [false, true] {
-                let len = IfaceRequest::Get {
-                    name: raven_proto_net::IfName::new("wlan0")?,
-                }
-                .encode(&mut input)
-                .ok()?;
-                let mut changed = false;
-                for _ in 0..400 {
-                    let _ = raven_rt::nanosleep(20_000_000);
-                    let n = client.call(control, &input[..len], &mut output).ok()?;
-                    if let Ok(IfaceResponse::Iface(info)) = IfaceResponse::decode(&output[..n])
-                        && (info.flags & raven_proto_net::IF_LINK_UP != 0) == up
-                    {
-                        changed = true;
-                        break;
-                    }
-                }
-                if !changed {
-                    return None;
-                }
+                passive::wait_link(&client, control, "wlan0", up)?;
                 if !up {
                     exchange(b"wired-only")?;
                     raven_rt::console_println!("pi4-radio: Linux wired only");

@@ -9,6 +9,7 @@ case "$mode" in
     dual) out=build/fixtures/pi4-radio ;;
     wlan) out=build/fixtures/pi4-wlan ;;
     linux) out=build/fixtures/pi4-linux ;;
+    passive) out=build/fixtures/pi4-passive ;;
     hosted) out=build/fixtures/pi4-hosted ;;
     wpa-arm64) out=build/fixtures/pi4-wpa-arm64; arch=aarch64; mode=hosted ;;
     btkbd-arm64) out=build/fixtures/pi4-btkbd-arm64; arch=aarch64; mode=keyboard ;;
@@ -106,12 +107,22 @@ EOF
     done
 fi
 user=build/$arch/user
+pf=profiles/0.1.0-ufs.d/pf.conf
+if [ "$mode" = passive ]; then
+    # Only the two point-to-point Linux guest addresses may initiate this test.
+    {
+        echo 'pass in quick on eth0 inet proto tcp from 10.0.2.2 to 10.0.2.15 port 8443 keep state'
+        echo 'pass in quick on wlan0 inet proto tcp from 10.0.3.2 to 10.0.3.15 port 8443 keep state'
+        cat "$pf"
+    } > "$out/pf.conf"
+    pf=$out/pf.conf
+fi
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$user/raven-init:0755" \
     "/sbin/initfsd=$user/raven-initfsd:0755" \
     "/etc/services.d/initfsd.toml=$out/initfsd.toml:0644" \
-    "/etc/pf.conf=profiles/0.1.0-ufs.d/pf.conf:0644" \
+    "/etc/pf.conf=$pf:0644" \
     "/sbin/pcid=$user/raven-pcid:0755" \
     "/sbin/devd=$user/raven-devd:0755" \
     "/sbin/virtio-net=$user/virtio-net:0755" \

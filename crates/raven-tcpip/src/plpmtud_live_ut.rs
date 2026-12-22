@@ -28,6 +28,21 @@ fn ceiling_is_bounded_by_peer_and_timestamp_overhead() {
 }
 
 #[test]
+#[cfg(feature = "mptcp")]
+fn dss_space_is_reserved_even_with_a_full_send_window() {
+    use crate::mptcp_wire::{Offer, Wire};
+    let mut c = connection();
+    let offer = Offer::Primary(raven_mptcp::MpCapableHandshake::initiator(7, false));
+    c.multipath = Some(alloc::boxed::Box::new(Wire::new(offer, None)));
+    c.mss = 1428;
+    assert_eq!(ceiling(&c), 1428);
+    assert_eq!(probe_due(&mut c, 0, 600_000, 4096), None);
+    c.mss = 1000;
+    let (size, _) = probe_due(&mut c, 1, 600_000, 4096).unwrap();
+    assert!(size > 1000 && size <= 1428);
+}
+
+#[test]
 fn an_acknowledged_probe_raises_the_segment_payload() {
     let mut c = connection();
     let mut search = Plpmtud::new(536, 1460, 8);

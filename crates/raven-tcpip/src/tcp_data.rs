@@ -396,6 +396,20 @@ impl<D: Device> Stack<D> {
                 arm_persist = plan.arm_persist;
                 let off = plan.off;
                 let mut len = plan.len;
+                let room = u32::try_from(plan.room).unwrap_or(u32::MAX);
+                // Never record a probe larger than the current DSS mapping:
+                // a later cumulative ACK would confirm a size we never sent.
+                #[cfg(feature = "mptcp")]
+                let room = if let Some(wire) = &connection.multipath
+                    && len > 0
+                {
+                    let remaining =
+                        wire.remaining(connection.snd_nxt.wrapping_sub(connection.iss))?;
+                    len = len.min(i64::from(remaining));
+                    room.min(remaining)
+                } else {
+                    room
+                };
 
                 // PLPMTUD probes may exceed MSS; the search only asks for a size the window
                 // and queue can carry. This is the existing Raven extension.
@@ -408,7 +422,7 @@ impl<D: Device> Stack<D> {
                         connection,
                         self.now.as_millis(),
                         i64::try_from(self.tunables.plpmtud_interval).unwrap_or(i64::MAX),
-                        u32::try_from(plan.room).unwrap_or(u32::MAX),
+                        room,
                     )
                 {
                     len = i64::from(size);
@@ -422,15 +436,6 @@ impl<D: Device> Stack<D> {
                 let mss = i64::from(connection.mss);
                 if len > mss && !pmtu_probe {
                     len = mss;
-                }
-                // A TCP segment must never cross two unrelated DSN ranges.
-                #[cfg(feature = "mptcp")]
-                if let Some(wire) = &connection.multipath
-                    && len > 0
-                {
-                    len = len.min(i64::from(
-                        wire.remaining(connection.snd_nxt.wrapping_sub(connection.iss))?,
-                    ));
                 }
 
                 fin_due =

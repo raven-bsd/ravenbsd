@@ -105,30 +105,170 @@ fn dss(dsn: u64, len: u16, ack: u64) -> MptcpOption {
 }
 
 #[test]
-fn passive_join_is_authenticated_and_never_accepted_as_another_stream() {
+fn restored_subflow_accepts_in_window_ack_ahead_of_missing_reverse_data() {
+    let mut peer = Peer::new();
+    let mut stream = peer.connect();
+    let fd = stream.transport_id(0).unwrap();
+    let stack = peer.stack.clone();
+    let queued = || stack.borrow().socket_info(fd).unwrap().send_queue;
+    assert_eq!(stream.send(b"restored"), Ok(8));
+    peer.last(b"restored");
+    let next = peer.seq;
+    let ack = MptcpOption::Dss(DataSequenceSignal {
+        mapping: None,
+        data_ack: Some(initial_data_seq(LOCAL).wrapping_add(9)),
+        ack_64: true,
+        data_fin: false,
+    });
+    // The peer sent data while this link was disconnected. It now ACKs
+    // our new bytes before retransmitting the hole in the other direction.
+    for offset in [u32::MAX - 1, 65535] {
+        peer.seq = next.wrapping_add(offset);
+        peer.reply(false, Some(ack.clone()), &[]);
+        stream.service().unwrap();
+        assert_eq!(queued(), 8);
+        assert_eq!(stream.subflows()[0].bytes_in_flight, 8);
+    }
+    peer.seq = next.wrapping_add(16384);
+    let MptcpOption::Dss(mut fin) = dss(0, 1, 8) else {
+        unreachable!()
+    };
+    fin.data_fin = true;
+    fin.mapping.as_mut().unwrap().subflow_seq = 0;
+    peer.reply(false, Some(MptcpOption::Dss(fin)), &[]);
+    stream.service().unwrap();
+    assert!(!stream.readiness().hup);
+    assert_eq!(queued(), 8);
+    peer.reply(false, Some(dss(16384, 1, 8)), b"x");
+    stream.service().unwrap();
+    assert_eq!(queued(), 8);
+    assert!(!stream.readiness().readable);
+    peer.reply(false, Some(ack), &[]);
+    stream.service().unwrap();
+    assert_eq!(queued(), 0);
+    assert_eq!(stream.subflows()[0].bytes_in_flight, 0);
+    peer.seq = next;
+    peer.reply(false, Some(dss(0, 3, 8)), b"abc");
+    let mut data = [0; 3];
+    assert_eq!(stream.recv(&mut data), Ok(3));
+    assert_eq!(&data, b"abc");
+}
+
+#[test]
+fn live_path_mtu_update_preserves_negotiated_dss_space() {
+    let mut peer = Peer::new();
+    let client = peer.connect();
+    let fd = client.transport_id(0).unwrap();
+    let mut stack = peer.stack.borrow_mut();
+    let before = stack.socket_info(fd).unwrap().mss;
+    common::inject_icmp_frag_needed(&mut stack, A, B, 600);
+    assert_eq!(
+        stack.socket_info(fd).unwrap().mss,
+        before.min(600 - 40 - 32)
+    );
+}
+
+type Host = Rc<RefCell<Stack<Endpoint>>>;
+
+struct Joined {
+    link: Link,
+    c: Host,
+    d: Host,
+    other: raven_tcpip::SocketId,
+    client: MptcpSocket<Endpoint>,
+    server: MptcpSocket<Endpoint>,
+}
+
+fn joined(backup: bool) -> Joined {
     let (_, a, b) = pair();
-    let (_, c, d) = pair();
+    let (link, c, d) = pair();
     let (a, b) = (Rc::new(RefCell::new(a)), Rc::new(RefCell::new(b)));
     let (c, d) = (Rc::new(RefCell::new(c)), Rc::new(RefCell::new(d)));
-    let listen = |stack: &Rc<RefCell<Stack<Endpoint>>>| {
-        let listener = stack.borrow_mut().tcp_listen(80, 8).unwrap();
-        stack
-            .borrow_mut()
-            .enable_mptcp_listener(listener, || Ok(PEER))
-            .unwrap();
-        listener
+    let listen = |stack: &Host| {
+        let mut stack = stack.borrow_mut();
+        let fd = stack.tcp_listen(80, 8).unwrap();
+        stack.enable_mptcp_listener(fd, || Ok(PEER)).unwrap();
+        fd
     };
-    let (primary, other) = (listen(&b), listen(&d));
+    let (primary, alternate) = (listen(&b), listen(&d));
     let remote = (IpAddr::V4(address(B)), 80);
     let mut client = MptcpSocket::connect(a.clone(), remote, LOCAL).unwrap();
     common::pump(&mut a.borrow_mut(), &mut b.borrow_mut(), 0, 50);
     client.service().unwrap();
-    let id = b.borrow_mut().tcp_accept(primary).unwrap().unwrap();
-    let mut server = MptcpSocket::accepted(b.clone(), id).unwrap().unwrap();
-    server.allow_join(d.clone(), other, 1).unwrap();
-    client.join(c.clone(), remote, 1, 7, true).unwrap();
+    let accepted = b.borrow_mut().tcp_accept(primary).unwrap().unwrap();
+    let mut server = MptcpSocket::accepted(b.clone(), accepted).unwrap().unwrap();
+    server.allow_join(d.clone(), alternate, 1).unwrap();
+    client.join(c.clone(), remote, 1, 7, backup).unwrap();
+    common::pump(&mut c.borrow_mut(), &mut d.borrow_mut(), 0, 60);
+    Joined {
+        link,
+        c,
+        d,
+        other: alternate,
+        client,
+        server,
+    }
+}
+
+#[test]
+fn joined_paths_keep_dss_space_when_probing_the_interface_mtu() {
+    let Joined {
+        link,
+        c,
+        d,
+        mut client,
+        mut server,
+        ..
+    } = joined(false);
+    let start = link.trace().entries().len();
+    for socket in [&mut client, &mut server] {
+        socket.service().unwrap();
+        socket.set_path_available(0, false).unwrap();
+        assert_eq!(socket.active(), Some(1));
+        assert_eq!(socket.send(&[0x55; 4096]), Ok(4096));
+    }
+    // Both endpoints already negotiated the full interface MSS. There
+    // is no room to probe above the payload ceiling after reserving DSS.
+    assert_eq!(
+        (
+            c.borrow().counters().plpmtud_probes,
+            d.borrow().counters().plpmtud_probes
+        ),
+        (0, 0)
+    );
+    common::pump(&mut c.borrow_mut(), &mut d.borrow_mut(), 100, 100);
+    // One 4 KiB write fits in three frames on a standard Ethernet path.
+    // Avoid another descriptor for a short tail at each mapping boundary.
+    let sizes: Vec<_> = link.trace().entries()[start..]
+        .iter()
+        .filter_map(|entry| {
+            let frame = EthernetFrame::parse(&entry.bytes).unwrap();
+            let ip = Ipv4Packet::parse(frame.payload()).unwrap();
+            let tcp =
+                TcpPacket::parse(ip.payload(), ChecksumContext::ipv4(ip.src(), ip.dst())).unwrap();
+            (tcp.payload_len() != 0).then_some(tcp.payload_len())
+        })
+        .collect();
+    assert_eq!(sizes.len(), 6, "{sizes:?}");
+    for socket in [&mut client, &mut server] {
+        let mut buf = [0; 4096];
+        assert_eq!(socket.recv(&mut buf), Ok(4096));
+        assert_eq!(buf, [0x55; 4096]);
+    }
+}
+
+#[test]
+fn passive_join_is_authenticated_and_never_accepted_as_another_stream() {
+    let Joined {
+        c,
+        d,
+        other,
+        mut client,
+        mut server,
+        ..
+    } = joined(true);
+    let remote = (IpAddr::V4(address(B)), 80);
     let pump = |start| common::pump(&mut c.borrow_mut(), &mut d.borrow_mut(), start, 60);
-    pump(0);
     assert_eq!(d.borrow_mut().tcp_accept(other).unwrap(), None);
     server.service().unwrap();
     client.service().unwrap();

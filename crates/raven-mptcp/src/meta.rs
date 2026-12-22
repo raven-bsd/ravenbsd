@@ -251,6 +251,13 @@ impl MetaSocket {
         }
     }
 
+    /// Limit future mappings to the smallest negotiated payload ceiling.
+    /// Already queued ranges keep their DSNs and may still need splitting
+    /// when reinjected on a smaller path.
+    pub fn limit_mapping_size(&mut self, payload: u16) {
+        self.mss = self.mss.min(usize::from(payload.max(1)));
+    }
+
     /// Accept application bytes into the connection send buffer and pump them.
     ///
     /// Returns the accepted prefix (which may be short when the send cap is reached); an empty

@@ -178,6 +178,22 @@ pub(crate) struct TcpConnection {
 }
 
 impl TcpConnection {
+    /// Convert a TCP MSS (excluding options) to usable payload. Ordinary
+    /// output, ICMP updates and MTU probes must reserve the same space.
+    pub(crate) fn payload_limit(&self, mss: u16) -> u16 {
+        let limit = mss.min(self.peer_mss);
+        #[cfg(feature = "mptcp")]
+        let limit = if self.multipath.is_some() {
+            // Padded DSS with a 64-bit mapping and Data ACK.
+            limit.saturating_sub(32)
+        } else {
+            limit
+        };
+        limit
+            .saturating_sub(if self.timestamps { 12 } else { 0 })
+            .max(1)
+    }
+
     fn arm_keepalive(&mut self, now: Instant) {
         self.keepalive_left = self.keepalive_probes;
         self.keepalive_deadline =
@@ -1710,12 +1726,6 @@ impl<D: Device> Stack<D> {
             }
             connection.peer_mss = clamped;
         }
-        let option_reduction = if connection.timestamps { 12 } else { 0 };
-        connection.mss = connection
-            .peer_mss
-            .min(connection.our_mss)
-            .saturating_sub(option_reduction)
-            .max(1);
         connection.ecn_negotiated = entry.ecn && connection.ecn_enabled;
         connection.last_activity = now;
         #[cfg(feature = "mptcp")]
@@ -1742,7 +1752,6 @@ impl<D: Device> Stack<D> {
             }
             match passive.finish(segment.options) {
                 Ok(Some(wire)) => {
-                    connection.mss = connection.mss.saturating_sub(32).max(1);
                     connection.multipath = Some(Box::new(wire));
                 }
                 Ok(None) => {}
@@ -1761,6 +1770,7 @@ impl<D: Device> Stack<D> {
             }
         }
 
+        connection.mss = connection.payload_limit(connection.our_mss);
         let Ok(socket) = self.sockets.alloc(
             Kind::Tcp(connection),
             self.recv_buffer_cap(),
@@ -1963,13 +1973,10 @@ impl<D: Device> Stack<D> {
                             break 'transition;
                         }
                         if segment.syn() {
-                            apply_syn_options(connection, segment, now);
                             #[cfg(feature = "mptcp")]
                             if let Some(wire) = connection.multipath.as_mut() {
                                 match wire.synack(segment.options) {
-                                    Ok(true) => {
-                                        connection.mss = connection.mss.saturating_sub(32).max(1)
-                                    }
+                                    Ok(true) => {}
                                     Ok(false) => connection.multipath = None,
                                     Err(()) => {
                                         close_error = Some(Errno::ECONNRESET);
@@ -1978,6 +1985,7 @@ impl<D: Device> Stack<D> {
                                     }
                                 }
                             }
+                            apply_syn_options(connection, segment, now);
                             connection.irs = segment.seq;
                             connection.rcv_nxt = segment.seq.wrapping_add(1);
                             connection.snd_una = segment.ack;
@@ -2094,19 +2102,31 @@ impl<D: Device> Stack<D> {
                                 break 'transition;
                             }
                             #[cfg(feature = "mptcp")]
-                            if let Some(wire) = connection.multipath.as_mut()
-                                && (segment.seq != connection.rcv_nxt
-                                    || segment.payload.len()
-                                        > record.rx_cap.saturating_sub(record.rx.len())
+                            if let Some(wire) = connection.multipath.as_mut() {
+                                // After failover the peer can ACK fresh output before
+                                // filling a hole in the reverse direction. RFC 9293
+                                // §3.10.7.4 accepts a zero-length segment in-window.
+                                let gap = segment.seq.wrapping_sub(connection.rcv_nxt);
+                                let free = record.rx_cap.saturating_sub(record.rx.len());
+                                let ack_only = gap != 0;
+                                if (ack_only
+                                    && (segment.syn()
+                                        || segment.fin()
+                                        || !segment.payload.is_empty()
+                                        || gap >= u32::from(connection.rcv_wnd)
+                                        || gap as usize >= free))
+                                    || segment.payload.len() > free
                                     || !wire.input(
                                         segment.options,
                                         segment.seq.wrapping_sub(connection.irs),
                                         segment.payload,
                                         &record.rx,
-                                    ))
-                            {
-                                send_ack = true;
-                                break 'transition;
+                                        ack_only,
+                                    )
+                                {
+                                    send_ack = true;
+                                    break 'transition;
+                                }
                             }
                             update_snd_wnd(connection, segment.seq, segment.ack, segment.window);
                         }
@@ -3966,7 +3986,6 @@ fn apply_syn_options(connection: &mut TcpConnection, segment: &Segment<'_>, now:
             connection.mss_clamps = connection.mss_clamps.saturating_add(1);
         }
         connection.peer_mss = clamped;
-        connection.mss = connection.peer_mss.min(connection.our_mss);
     }
     if connection.offer_wscale
         && let Some(peer_scale) = segment.wscale
@@ -3990,12 +4009,7 @@ fn apply_syn_options(connection: &mut TcpConnection, segment: &Segment<'_>, now:
         connection.ts_recent = tsval;
         connection.ts_recent_age = now;
     }
-    let option_reduction = if connection.timestamps { 12 } else { 0 };
-    connection.mss = connection
-        .peer_mss
-        .min(connection.our_mss)
-        .saturating_sub(option_reduction)
-        .max(1);
+    connection.mss = connection.payload_limit(connection.our_mss);
 }
 
 fn syn_options(

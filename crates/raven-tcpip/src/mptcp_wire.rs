@@ -388,7 +388,14 @@ impl Wire {
         true
     }
 
-    pub fn input(&mut self, options: &[u8], ssn: u32, data: &[u8], queued: &VecDeque<u8>) -> bool {
+    pub fn input(
+        &mut self,
+        options: &[u8],
+        ssn: u32,
+        data: &[u8],
+        queued: &VecDeque<u8>,
+        ack_only: bool,
+    ) -> bool {
         let Ok(parsed) = parse_options(options) else {
             return false;
         };
@@ -424,6 +431,13 @@ impl Wire {
             _ => None,
         };
         let signal = signals.next().or(first.as_ref());
+        // An ACK ahead of rcv_nxt must never confirm a handshake, start a
+        // mapping or deliver a DATA_FIN across the missing subflow bytes.
+        if ack_only
+            && (!self.confirmed || signal.is_some_and(|s| s.mapping.is_some() || s.data_fin))
+        {
+            return false;
+        }
         if signals.next().is_some() || !self.receive_mapping(signal, ssn, data, queued) {
             return false;
         }

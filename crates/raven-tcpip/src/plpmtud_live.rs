@@ -29,13 +29,7 @@ pub(crate) const BLACKHOLE_TIMEOUTS: u8 = 3;
 
 /// The payload ceiling the search may probe up to.
 fn ceiling(connection: &TcpConnection) -> u32 {
-    let overhead = if connection.timestamps { 12 } else { 0 };
-    u32::from(
-        connection
-            .plp_ceiling
-            .min(connection.peer_mss)
-            .saturating_sub(overhead),
-    )
+    u32::from(connection.payload_limit(connection.plp_ceiling))
 }
 
 /// The probe payload to send instead of a normal segment now, if one is due.
