@@ -29,6 +29,8 @@ mod program {
         let mut size = 0usize;
         let mut dma = 0usize;
         let mut irq = 0u32;
+        let mut phy = None;
+        let mut mode = None;
         for argument in args.iter().skip(1) {
             if let Some(value) = argument.strip_prefix("bar=") {
                 bar = value.parse().unwrap_or(0);
@@ -38,9 +40,14 @@ mod program {
                 dma = value.parse().unwrap_or(0);
             } else if let Some(value) = argument.strip_prefix("irq=") {
                 irq = value.parse().unwrap_or(0);
+            } else if let Some(value) = argument.strip_prefix("phy=") {
+                assert!(phy.replace(value).is_none());
+            } else if let Some(value) = argument.strip_prefix("phy_mode=") {
+                assert!(mode.replace(value).is_none());
             }
         }
         raven_rt::println!("fake-platform: bar={bar} size={size} dma={dma} irq={irq}");
+        raven_rt::println!("fake-platform: phy={} mode={}", phy.unwrap(), mode.unwrap());
         if raven_rt::handle_close(BAR_HANDLE).is_err() {
             raven_rt::println!("fake-platform: bar handle missing");
             return 1;

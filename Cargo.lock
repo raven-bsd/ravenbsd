@@ -1758,6 +1758,7 @@ dependencies = [
  "raven-abi",
  "raven-driver",
  "raven-fdt-lite",
+ "raven-genet",
  "raven-initfs",
  "raven-pi4",
  "raven-proto-dev",

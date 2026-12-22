@@ -59,6 +59,9 @@ regex = '^\d+\.\d+ +devd +576 irq=189$'
 regex = '^fake-platform: bar=0 size=65536 dma=1048576 irq=189$'
 
 [[expect]]
+regex = '^fake-platform: phy=5 mode=rgmii-txid$'
+
+[[expect]]
 regex = '^fake-platform: dma bus=0x[0-9a-f]+ len=1048576$'
 
 [[expect]]

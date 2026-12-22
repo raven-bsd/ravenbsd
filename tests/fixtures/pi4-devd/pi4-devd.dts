@@ -35,6 +35,18 @@
             interrupt-parent = <0x1>;
             interrupts = <0x0 0x9d 0x4 0x0 0x9e 0x4>;
             status = "okay";
+            #address-cells = <1>;
+            #size-cells = <1>;
+            phy-mode = "rgmii-txid";
+            phy-handle = <3>;
+            mdio@e14 {
+                compatible = "brcm,genet-mdio-v5";
+                reg = <0xe14 8>;
+                #address-cells = <1>;
+                #size-cells = <0>;
+                ethernet-phy@1 { reg = <1>; phandle = <2>; };
+                ethernet-phy@5 { reg = <5>; phandle = <3>; };
+            };
         };
     };
     emmc2bus {

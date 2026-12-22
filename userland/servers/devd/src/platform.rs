@@ -167,6 +167,8 @@ impl PlatformPlan {
 pub enum PlatformError {
     /// The driver manifest has an unknown selector or bad number.
     BadArgument,
+    /// The matched MAC has no usable PHY connection.
+    GenetPhy(raven_genet::dtb::DtbError),
     /// The selected `reg` index is outside the device's windows.
     BarOutOfRange(usize),
     /// The same `reg` index was selected more than once.
@@ -185,6 +187,7 @@ impl core::fmt::Display for PlatformError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::BadArgument => formatter.write_str("invalid platform driver argument"),
+            Self::GenetPhy(error) => write!(formatter, "GENET: {error}"),
             Self::SharedAux => formatter.write_str("AUX UART needs a mediated platform handle"),
             Self::SharedStorageInterrupt => {
                 formatter.write_str("SDIO requires source isolation on the shared EMMC2 interrupt")
@@ -374,12 +377,27 @@ pub fn plan(device: &DeviceSpec, args: &[String]) -> Result<PlatformPlan, Platfo
     } else {
         None
     };
+    // The hosted driver uses the first occurrence of each argument.
+    // Bind PHY selection to the granted MAC regardless of executable name.
+    let mut rest = parsed.rest;
+    if let Some(connection) = device.genet_phy {
+        if bars != [0]
+            || rest
+                .iter()
+                .any(|arg| arg.starts_with("phy=") || arg.starts_with("phy_mode="))
+        {
+            return Err(PlatformError::BadArgument);
+        }
+        let phy = connection.map_err(PlatformError::GenetPhy)?;
+        rest.push(format!("phy={}", phy.address));
+        rest.push(format!("phy_mode={}", phy.mode.as_str()));
+    }
     Ok(PlatformPlan {
         bars,
         regs,
         dma,
         irq,
-        rest: parsed.rest,
+        rest,
     })
 }
 

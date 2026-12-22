@@ -83,6 +83,9 @@ pub struct DeviceSpec {
     pub dma: Vec<DmaWindow>,
     /// GIC interrupts in tree order.
     pub interrupts: Vec<GicInterrupt>,
+    /// The matched GENET node's PHY. Only a GENET driver requires this;
+    /// enumeration and other devices are independent of its validity.
+    pub genet_phy: Option<Result<raven_genet::dtb::PhyConnection, raven_genet::dtb::DtbError>>,
 }
 
 impl DeviceSpec {
@@ -333,6 +336,7 @@ pub fn with_pi4_platform(mut devices: Vec<DeviceSpec>) -> Vec<DeviceSpec> {
             regs: alloc::vec![mailbox, gpio],
             dma: Vec::new(),
             interrupts: Vec::new(),
+            genet_phy: None,
         });
     }
     devices
@@ -417,7 +421,15 @@ fn decode_device(fdt: &Fdt<'_>, node: Node<'_>, depth: usize) -> Result<DeviceSp
     let regs = decode_regs(node)?;
     let dma = decode_dma(fdt, &path);
     let interrupts = decode_interrupts(fdt, node)?;
+    let genet_phy = raven_genet::dtb::GENET_COMPATIBLES
+        .iter()
+        .any(|name| node.compatible_with(name))
+        .then(|| {
+            let mac = regs.first().ok_or(raven_genet::dtb::DtbError::BadReg)?;
+            raven_genet::dtb::phy_connection(node, mac.size)
+        });
     Ok(DeviceSpec {
+        genet_phy,
         path,
         compatibles,
         regs,

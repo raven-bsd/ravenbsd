@@ -25,6 +25,21 @@ pub const MAX_NODE_DEPTH: usize = 16;
 pub const MAX_PATH_BYTES: usize = 160;
 /// Number of hardware interrupts the GENET node carries.
 pub const GENET_INTERRUPTS: usize = 2;
+/// MAC compatible strings supported by this parser.
+pub const GENET_COMPATIBLES: &[&str] = &["brcm,bcm2711-genet-v5", "brcm,genet-v5"];
+
+/// PHY connection of one specific Ethernet device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhyConnection {
+    /// MDIO controller offset within the MAC register window.
+    pub mdio_offset: u32,
+    /// Size of the MDIO register window.
+    pub mdio_size: u32,
+    /// Clause 22 address on the MAC's own MDIO bus.
+    pub address: u8,
+    /// Clock delays requested by the MAC node.
+    pub mode: PhyMode,
+}
 
 /// The DMA windows of the nearest ancestor that declares `dma-ranges`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,8 +235,7 @@ impl From<FdtError> for DtbError {
 pub fn parse(data: &[u8]) -> Result<GenetInfo, DtbError> {
     let fdt = Fdt::parse(data)?;
     let root = fdt.root().ok_or(DtbError::MissingRoot)?;
-    let node = find_enabled(root, &["brcm,bcm2711-genet-v5", "brcm,genet-v5"])
-        .ok_or(DtbError::MissingGenet)?;
+    let node = find_enabled(root, GENET_COMPATIBLES).ok_or(DtbError::MissingGenet)?;
 
     let parent = node.parent().ok_or(DtbError::BadReg)?;
     let mut reg = node
@@ -234,71 +248,80 @@ pub fn parse(data: &[u8]) -> Result<GenetInfo, DtbError> {
     let base = raven_fdt_lite::translate_address(&node, address).ok_or(DtbError::UnmappedReg)?;
 
     let (interrupts, interrupt_flags) = parse_interrupts(&node)?;
-    let phy_mode = node
-        .property_str("phy-mode")
-        .ok_or(DtbError::MissingPhyMode)
-        .and_then(|value| PhyMode::from_dt(value).ok_or(DtbError::BadPhyMode))?;
+    let phy = phy_connection(node, size)?;
     let mac = parse_mac(&node)?;
-
-    let mdio = node
-        .children()
-        .find(|child| {
-            enabled(child)
-                && (child.compatible_with("brcm,genet-mdio-v5") || child.name().starts_with("mdio"))
-        })
-        .ok_or(DtbError::MissingMdio)?;
-    let mut mdio_reg = mdio
-        .reg_checked(
-            mdio_parent_address_cells(&mdio),
-            mdio_parent_size_cells(&mdio),
-        )
-        .map_err(|_| DtbError::BadMdio)?;
-    let (mdio_offset, mdio_size) = mdio_reg.next().ok_or(DtbError::BadMdio)?;
-    let mdio_offset = u32::try_from(mdio_offset).map_err(|_| DtbError::BadMdio)?;
-    let mdio_size = u32::try_from(mdio_size).map_err(|_| DtbError::BadMdio)?;
-    if mdio_size == 0 || u64::from(mdio_offset) + u64::from(mdio_size) > size {
-        return Err(DtbError::BadMdio);
-    }
-
-    let phy = mdio
-        .children()
-        .find(|child| {
-            enabled(child)
-                && (child.name().starts_with("ethernet-phy@")
-                    || child.compatible_with("ethernet-phy-ieee802.3-c22"))
-        })
-        .ok_or(DtbError::MissingPhy)?;
-    let mut phy_reg = phy
-        .reg_checked(mdio.address_cells(), mdio.size_cells())
-        .map_err(|_| DtbError::BadPhy)?;
-    let (phy_address, _) = phy_reg.next().ok_or(DtbError::BadPhy)?;
-    let phy_address = u8::try_from(phy_address).map_err(|_| DtbError::BadPhy)?;
-    if phy_address > crate::mdio::MAX_PHY_ADDRESS {
-        return Err(DtbError::BadPhy);
-    }
 
     let dma = parse_dma(&fdt, &node)?;
 
     Ok(GenetInfo {
         base,
         size,
-        mdio_offset,
-        mdio_size,
+        mdio_offset: phy.mdio_offset,
+        mdio_size: phy.mdio_size,
         interrupts,
         interrupt_flags,
-        phy_address,
-        phy_mode,
+        phy_address: phy.address,
+        phy_mode: phy.mode,
         mac,
         dma,
     })
 }
 
-fn mdio_parent_address_cells(mdio: &Node<'_>) -> u32 {
-    mdio.parent().map_or(1, |parent| parent.address_cells())
-}
-
-fn mdio_parent_size_cells(mdio: &Node<'_>) -> u32 {
-    mdio.parent().map_or(1, |parent| parent.size_cells())
+/// Resolve the PHY of the matched MAC. Do not select the first PHY on
+/// the bus or follow a reference to a different controller.
+pub fn phy_connection(node: Node<'_>, size: u64) -> Result<PhyConnection, DtbError> {
+    let raw = node.property("phy-mode").ok_or(DtbError::MissingPhyMode)?;
+    let mode = raw
+        .strip_suffix(&[0])
+        .and_then(|value| core::str::from_utf8(value).ok())
+        .and_then(PhyMode::from_dt)
+        .ok_or(DtbError::BadPhyMode)?;
+    let handle = node
+        .u32_property("phy-handle")
+        .filter(|&value| value != 0 && value != u32::MAX)
+        .ok_or(DtbError::MissingPhy)?;
+    let mut buses = node
+        .children()
+        .filter(|child| enabled(child) && child.compatible_with("brcm,genet-mdio-v5"));
+    let mdio = buses.next().ok_or(DtbError::MissingMdio)?;
+    if buses.next().is_some() || mdio.address_cells() != 1 || mdio.size_cells() != 0 {
+        return Err(DtbError::BadMdio);
+    }
+    // bcmgenet accesses GENET_MDIO_CMD relative to the granted MAC BAR.
+    let mut windows = mdio
+        .reg_checked(node.address_cells(), node.size_cells())
+        .map_err(|_| DtbError::BadMdio)?;
+    let (offset, length) = windows.next().ok_or(DtbError::BadMdio)?;
+    let mdio_offset = u32::try_from(offset).map_err(|_| DtbError::BadMdio)?;
+    let mdio_size = u32::try_from(length).map_err(|_| DtbError::BadMdio)?;
+    if windows.next().is_some()
+        || offset != crate::regs::MDIO_CMD as u64
+        || length < size_of::<u32>() as u64
+        || offset + length > size
+    {
+        return Err(DtbError::BadMdio);
+    }
+    let mut matches = mdio
+        .children()
+        .filter(|child| enabled(child) && child.u32_property("phandle") == Some(handle));
+    let phy = matches.next().ok_or(DtbError::MissingPhy)?;
+    if matches.next().is_some()
+        || !(phy.name().starts_with("ethernet-phy@")
+            || phy.compatible_with("ethernet-phy-ieee802.3-c22"))
+    {
+        return Err(DtbError::BadPhy);
+    }
+    let address = phy
+        .u32_property("reg")
+        .and_then(|addr| u8::try_from(addr).ok())
+        .filter(|&addr| addr <= crate::mdio::MAX_PHY_ADDRESS)
+        .ok_or(DtbError::BadPhy)?;
+    Ok(PhyConnection {
+        mdio_offset,
+        mdio_size,
+        address,
+        mode,
+    })
 }
 
 fn parse_interrupts(

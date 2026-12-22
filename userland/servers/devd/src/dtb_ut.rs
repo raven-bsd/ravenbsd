@@ -56,6 +56,85 @@ fn radio_board_cannot_be_a_fallback_compatible() {
 }
 
 #[test]
+fn platform_plan_follows_the_phy_handle_even_for_a_different_driver_binary() {
+    let mut blob = decode_hex(FIXTURE_HEX);
+    let mac_path = "/scb/ethernet@7d580000";
+    let launch = |blob: &[u8], args: &[String]| {
+        let devices = parse(blob).unwrap();
+        crate::platform::plan(device(&devices, mac_path), args).map(|p| p.tokens())
+    };
+    let tokens = launch(&blob, &[]).unwrap();
+    assert!(tokens.contains(&"phy=5".to_string()));
+    assert!(tokens.contains(&"phy_mode=rgmii-txid".to_string()));
+    for arg in ["phy=1", "phy_mode=rgmii-rxid"] {
+        assert!(launch(&blob, &[arg.to_string()]).is_err());
+    }
+    let mac = raven_fdt_lite::Fdt::parse(&blob)
+        .unwrap()
+        .find_node(mac_path)
+        .unwrap();
+    let mdio = mac.children().next().unwrap();
+    let mut invalid = Vec::new();
+    for (node, key, value) in [
+        (mac, "phy-handle", 1u32),
+        (mdio, "reg", 0x20000),
+        (mdio.children().next().unwrap(), "phandle", 3),
+        (mdio.children().nth(1).unwrap(), "reg", 32),
+    ] {
+        let offset = node.property(key).unwrap().as_ptr() as usize - blob.as_ptr() as usize;
+        invalid.push((offset, value));
+    }
+    for (offset, value) in invalid {
+        let original = blob[offset..offset + 4].to_vec();
+        blob[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+        assert!(launch(&blob, &[]).is_err(), "accepted {value} at {offset}");
+        let devices = parse(&blob).unwrap();
+        assert!(crate::platform::plan(device(&devices, "/emmc2bus/mmc@7e340000"), &[]).is_ok());
+        blob[offset..offset + 4].copy_from_slice(&original);
+    }
+}
+
+#[test]
+fn genet_only_fixture_has_no_interrupt_controller() {
+    let blob = decode_hex(include_str!(
+        "../../../../tests/fixtures/pi4-genet/pi4-genet-valid.dtb.hex"
+    ));
+    assert_eq!(parse(&blob), Err(DtbError::MissingInterruptParent));
+}
+
+#[test]
+#[ignore = "set PI4_APPLIED_DTB to a firmware-applied Pi 4 B tree"]
+fn genet_arguments_follow_the_matched_mdio_child_and_mac_mode() {
+    let mut blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
+    let path = "/scb/ethernet@7d580000";
+    let fdt = raven_fdt_lite::Fdt::parse(&blob).unwrap();
+    let mac = fdt.find_node(path).unwrap();
+    let phy = fdt
+        .find_node("/scb/ethernet@7d580000/mdio@e14/ethernet-phy@1")
+        .unwrap();
+    let offset = |v: &[u8]| v.as_ptr() as usize - blob.as_ptr() as usize;
+    let reg = offset(phy.property("reg").unwrap());
+    let mode = offset(mac.property("phy-mode").unwrap());
+    let handle = offset(mac.property("phy-handle").unwrap());
+    let launch = |blob: &[u8], args: &[String]| {
+        let devices = parse(blob).unwrap();
+        crate::platform::plan(device(&devices, path), args).map(|p| p.tokens())
+    };
+    for (id, name) in [(1u32, "rgmii-rxid"), (5, "rgmii-txid")] {
+        blob[reg..reg + 4].copy_from_slice(&id.to_be_bytes());
+        blob[mode..mode + name.len()].copy_from_slice(name.as_bytes());
+        let tokens = launch(&blob, &[]).unwrap();
+        assert!(tokens.contains(&alloc::format!("phy={id}")));
+        assert!(tokens.contains(&alloc::format!("phy_mode={name}")));
+    }
+    for arg in ["phy=1", "phy_mode=rgmii-rxid"] {
+        assert!(launch(&blob, &[arg.to_string()]).is_err());
+    }
+    blob[handle..handle + 4].fill(0);
+    assert!(launch(&blob, &[]).is_err());
+}
+
+#[test]
 #[ignore = "set PI4_APPLIED_DTB to a Pi 4 B tree with miniuart-bt applied"]
 fn pi4_sdio_preserves_emmc2_irq_and_uart_aliases() {
     let blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
@@ -63,6 +142,10 @@ fn pi4_sdio_preserves_emmc2_irq_and_uart_aliases() {
     assert_eq!(wiring.sources, (true, true));
     assert_eq!(wiring.board, Some("raspberrypi,4-model-b"));
     let devices = parse(&blob).unwrap();
+    let ethernet = device(&devices, "/scb/ethernet@7d580000");
+    let launch = crate::platform::plan(ethernet, &[]).unwrap().tokens();
+    assert!(launch.contains(&"phy=1".to_string()));
+    assert!(launch.contains(&"phy_mode=rgmii-rxid".to_string()));
     for path in ["/soc/mmcnr@7e300000", "/emmc2bus/mmc@7e340000"] {
         assert_eq!(device(&devices, path).interrupts[0].intid(), 158);
     }
@@ -198,6 +281,7 @@ fn fixture_lists_genet_emmc2_pwm1_and_rng200() {
 fn appends_the_pi4_platform_device_from_live_windows() {
     let reg = |base, size| RegWindow { base, size };
     let device = |path: &str, compatible: &str, reg: RegWindow| DeviceSpec {
+        genet_phy: None,
         path: path.to_string(),
         compatibles: alloc::vec![compatible.to_string()],
         regs: alloc::vec![reg],

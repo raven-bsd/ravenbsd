@@ -77,8 +77,9 @@ pub const AUXCTL_SHADOW_MISC: u16 = 0x0007;
 pub const AUXCTL_MISC_WRITE_EN: u16 = 0x8000;
 /// `AUXCTL`: shadow data mask.
 pub const AUXCTL_MISC_DATA_MASK: u16 = 0x7ff8;
-/// `AUXCTL`: RGMII RX clock skew enable.
-pub const AUXCTL_MISC_RGMII_SKEW_EN: u16 = 0x0200;
+/// BCM54213PE `AUXCTL` shadow 7 bit 8, as in Linux `brcmphy.h`
+/// and the hosted driver's `genet_phy.h`. Bit 9 is forced Auto-MDIX.
+pub const AUXCTL_MISC_RGMII_SKEW_EN: u16 = 0x0100;
 
 /// Shadow 0x1c: clock alignment control selector.
 pub const SHADOW_1C_CLK_CTRL: u16 = 0x0c00;

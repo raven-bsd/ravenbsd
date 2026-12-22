@@ -93,14 +93,19 @@ fn assert_hosted_genet_profile(name: &str) {
         "resources=dma+irq",
         "dma_size=1048576",
         "slots=platform",
-        "phy=1",
-        "phy_mode=rgmii-rxid",
     ] {
         assert!(
             args.iter().any(|arg| arg.as_str() == Some(token)),
             "{token}"
         );
     }
+    assert!(
+        args.iter().all(|arg| {
+            let value = arg.as_str().unwrap();
+            !value.starts_with("phy=") && !value.starts_with("phy_mode=")
+        }),
+        "PHY address and mode must come from the matched device tree"
+    );
     assert!(!profile.initfs.programs.iter().any(|p| p.package == "genet"));
     for (name, destination, mode) in [
         ("bin/rump-host", "/sbin/genet", 0o755),

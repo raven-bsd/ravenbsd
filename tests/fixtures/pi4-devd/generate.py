@@ -158,6 +158,21 @@ def scb_node() -> Node:
                     ("interrupt-parent", be32([GIC_PHANDLE])),
                     ("interrupts", be32([0, 157, 4, 0, 158, 4])),
                     ("status", text("okay")),
+                    ("#address-cells", be32([1])),
+                    ("#size-cells", be32([1])),
+                    ("phy-mode", text("rgmii-txid")),
+                    ("phy-handle", be32([3])),
+                ],
+                [
+                    Node("mdio@e14", [
+                        ("compatible", text("brcm,genet-mdio-v5")),
+                        ("reg", be32([0xe14, 8])),
+                        ("#address-cells", be32([1])),
+                        ("#size-cells", be32([0])),
+                    ], [
+                        Node("ethernet-phy@1", [("reg", be32([1])), ("phandle", be32([2]))]),
+                        Node("ethernet-phy@5", [("reg", be32([5])), ("phandle", be32([3]))]),
+                    ]),
                 ],
             ),
         ],
@@ -243,6 +258,18 @@ def dts(bad_ranges: bool) -> str:
             interrupt-parent = <0x1>;
             interrupts = <0x0 0x9d 0x4 0x0 0x9e 0x4>;
             status = "okay";
+            #address-cells = <1>;
+            #size-cells = <1>;
+            phy-mode = "rgmii-txid";
+            phy-handle = <3>;
+            mdio@e14 {{
+                compatible = "brcm,genet-mdio-v5";
+                reg = <0xe14 8>;
+                #address-cells = <1>;
+                #size-cells = <0>;
+                ethernet-phy@1 {{ reg = <1>; phandle = <2>; }};
+                ethernet-phy@5 {{ reg = <5>; phandle = <3>; }};
+            }};
         }};
     }};
     emmc2bus {{

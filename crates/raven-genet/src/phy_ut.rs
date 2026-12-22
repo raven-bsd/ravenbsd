@@ -99,6 +99,16 @@ fn the_phy_init_sequence_is_ordered_and_ends_ready() {
 }
 
 #[test]
+fn bcm54213pe_rx_skew_is_independent_of_forced_auto_mdix() {
+    for (mode, rx) in [(PhyMode::RgmiiRxid, 0x0100), (PhyMode::Rgmii, 0)] {
+        for mdix in [0, 0x0200] {
+            let current = 0x0090 | mdix | (rx ^ 0x0100);
+            assert_eq!(rgmii_auxctl_write(current, mode), 0x8097 | mdix | rx);
+        }
+    }
+}
+
+#[test]
 fn an_rgmii_rxid_phy_sets_the_rx_skew_and_leaves_the_tx_delay_off() {
     let mode = PhyMode::RgmiiRxid;
     assert!(mode.rx_delay());

@@ -11,6 +11,7 @@ use crate::dtb::{DeviceSpec, GicInterrupt, InterruptKind, RegWindow};
 
 fn device() -> DeviceSpec {
     DeviceSpec {
+        genet_phy: None,
         path: "/scb/fake@fd580000".to_string(),
         compatibles: vec!["raven,fake-platform".to_string()],
         regs: vec![

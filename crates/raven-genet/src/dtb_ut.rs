@@ -61,6 +61,21 @@ fn the_valid_fixture_has_both_gic_spis() {
 }
 
 #[test]
+fn a_dangling_phy_handle_cannot_select_an_unrelated_mdio_child() {
+    let mut blob = valid();
+    let node = Fdt::parse(&blob)
+        .unwrap()
+        .find_node("/scb/ethernet@7d580000")
+        .unwrap();
+    let handle = node.property("phy-handle").unwrap();
+    let start = handle.as_ptr() as usize - blob.as_ptr() as usize;
+    for bad in [0u32, 2, u32::MAX] {
+        blob[start..start + 4].copy_from_slice(&bad.to_be_bytes());
+        assert!(parse(&blob).is_err(), "accepted PHY handle {bad}");
+    }
+}
+
+#[test]
 fn the_valid_fixture_selects_phy_one_and_rgmii_rxid() {
     let info = parse(&valid()).expect("valid fixture");
     assert_eq!(info.phy_address, 1);

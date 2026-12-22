@@ -29,6 +29,7 @@ fn identity(words: &[u32]) -> Option<Identity> {
 
 fn device(path: &str, base: u64) -> DeviceSpec {
     DeviceSpec {
+        genet_phy: None,
         path: path.to_string(),
         compatibles: vec![COMPATIBLE.to_string()],
         regs: vec![RegWindow { base, size: 0x200 }],

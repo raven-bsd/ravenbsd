@@ -82,8 +82,20 @@ misc write, the shadow `0x1c` clock-alignment write, and `EXT_RGMII_OOB_CTRL` (s
 `RGMII_MODE_EN`, clear `OOB_DISABLE`; set `ID_MODE_DISABLE` only for plain RGMII). The MAC side
 also programs `SYS_PORT_CTRL = EXT_GPHY (3)`.
 
-OBSERVED: `brgphy.c` `brgphy_bcm54xx_clock_delay`, `brgphyreg.h` AUXCTL/shadow bits,
-`bcmgenet.c` `genet_update_link` and `genet_init_locked`.
+On BCM54213PE, `AUXCTL` shadow 7 uses bit 8 for RX skew. Preserve bit 9 (forced
+Auto-MDIX). The hosted build corrects the NetBSD mask in `addons/drivers/rump/include/genet_phy.h`;
+the Rust model uses the same bit. See Linux `brcmphy.h`, `brgphy.c`
+`brgphy_bcm54xx_clock_delay`, `bcmgenet.c` `genet_update_link` and `genet_init_locked`.
+
+## Hosted GENET launch
+
+The Pi release and UFS profiles launch the NetBSD driver through `devd`. The manifest
+selects BAR 0, DMA, IRQ and platform slots. `devd` derives `phy_mode=` from that MAC's
+`phy-mode` and `phy=` from the `reg` of the PHY selected by `phy-handle` on its own
+MDIO bus. The MDIO window must cover `GENET_MDIO_CMD` within the granted BAR. A
+missing or ambiguous reference, unsupported mode, invalid address or manifest override
+fails the Ethernet plan before grant creation. Other devices remain independently
+launchable. The `pi4-devd` guest checks the second of two PHYs and a different delay mode.
 
 ## MAC address path
 
@@ -130,7 +142,7 @@ does not pretend a copy happened.
 
 ## Userspace driver seam and frame path
 
-`userland/drivers/genet` is the target driver: `Seam` is the only place that owns MMIO and DMA.
+In the Rust driver `userland/drivers/genet`, `Seam` owns MMIO and DMA.
 The host-testable `Controller` performs the typed bring-up order (probe revision, program MAC,
 program RGMII, plan rings) and rejects an out-of-order transition. `PlatformSeam` wraps the
 `raven_driver::MmioRegion` and a `DmaRegion` split into the B39 RX/TX pools; it validates
