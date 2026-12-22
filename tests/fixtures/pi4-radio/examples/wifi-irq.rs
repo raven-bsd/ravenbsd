@@ -15,7 +15,12 @@ use raven_abi::{
 };
 use raven_driver::MmioRegion;
 use raven_pi4::sdio::{Card, CommandHost, Error, NetbsdCard};
-use raven_rt::{entry, println, sys::*};
+use raven_rt::{
+    entry,
+    event::{EventQueue, EvqEvent, SIGNALED},
+    println,
+    sys::*,
+};
 
 type Execute = unsafe extern "C" fn(*mut c_void, u16, u32, u16, *mut u8, usize, *mut u32) -> i32;
 type IrqEnable = unsafe extern "C" fn(*mut c_void, i32) -> i32;
@@ -46,6 +51,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn raven_sdmmc_intr_disestablish(host: *mut c_void, cookie: *mut c_void);
     fn raven_sdmmc_irq(host: *mut c_void) -> i32;
+    fn bwfm_test_irq(host: *mut c_void, handle: i32) -> i32;
     fn raven_sdmmc_work_run(host: *mut c_void) -> i32;
     fn raven_sdmmc_unbind(host: *mut c_void);
 }
@@ -341,6 +347,28 @@ fn run() -> Result<(), Errno> {
         irq_ack(disk)?;
         assert_eq!(irq_wait(wifi, 5_000_000)?, 0);
 
+        // The live NIC loop only sees EVQ readiness. The hook itself must
+        // consume the delivery and let deferred ACK restore the source.
+        let queue = EventQueue::create()?;
+        queue.add(wifi, SIGNALED, 2)?;
+        let mut events = [EvqEvent::default()];
+        for expected in 2..=3 {
+            sdio.write_u32(0x50, ERROR).map_err(|_| Errno::EIO)?;
+            assert_eq!(queue.wait(&mut events, 500_000_000)?, 1);
+            assert_eq!((events[0].cookie, events[0].events), (2, SIGNALED));
+            // SAFETY: the owner and IRQ grant stay live throughout dispatch.
+            assert_eq!(unsafe { bwfm_test_irq(host_ptr, wifi.0 as i32) }, 0);
+            assert_eq!((state.handler_calls, state.ack_calls), (expected, expected));
+            assert!(!state.bad_ack_order);
+            let status = sdio.read_u32(0x30).map_err(|_| Errno::EIO)? & ERROR;
+            let signals = sdio.read_u32(0x38).map_err(|_| Errno::EIO)? & TEST_SOURCE;
+            let repeated = queue.wait(&mut events, 5_000_000)?;
+            println!(
+                "wifi-irq: hook {expected} status={status:#x} signals={signals:#x} repeated={repeated}"
+            );
+            assert_eq!((status, signals, repeated), (0, TEST_SOURCE, 0));
+        }
+        handle_close(queue.handle())?;
         unsafe { raven_sdmmc_intr_disestablish(host_ptr, cookie) };
         assert_eq!(state.enabled, 0);
         assert_eq!(

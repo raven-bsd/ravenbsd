@@ -39,6 +39,7 @@ static uint16_t mdio_data = 0x1234;
 static uint16_t samples[2];
 static unsigned sample_index, failed_reg, fail_count;
 static bool rx_pending;
+static unsigned hook_waits;
 static struct mbuf packets[2];
 
 void rumpuser_exit(int status) { (void)status; abort(); }
@@ -358,6 +359,12 @@ long raven_syscall6(long nr, long a, long b, long c, long d, long e, long f)
 		return 0;
 	}
 	assert(nr == RAVEN_SYSCALL_EVQ_WAIT && c == 1);
+	if (irq_hook != NULL) {
+		uint64_t irq_cookie = 2;
+		assert(++hook_waits == 1);
+		memcpy((void *)b, &irq_cookie, sizeof(irq_cookie));
+		return 1;
+	}
 	struct raven_nic_header *h = (void *)ring.memory;
 	struct raven_nic_desc *tx = (void *)(ring.memory + sizeof(*h) +
 	    h->rx_count * sizeof(*tx));
@@ -437,6 +444,12 @@ long raven_syscall6(long nr, long a, long b, long c, long d, long e, long f)
 	return 1;
 }
 
+static int failed_irq(void *ctx)
+{
+	assert(ctx == &interface);
+	return ENXIO;
+}
+
 int main(void)
 {
 	interface.if_init = init;
@@ -453,6 +466,11 @@ int main(void)
 	now += 1000000;
 	rump_host_callout_run();
 	assert(ticks == 3 && !callout_pending(&sc.sc_stat_ch) && sleeps == 2);
+	/* A failed owner cannot clear its level; propagate the failure before
+	 * returning to the same ready EVQ registration. */
+	rump_nic_set_irq_hook(failed_irq, &interface);
+	assert(rump_nic_serve_mem(4, dma, sizeof(dma), 6, "wlan", false) == ENXIO);
+	assert(hook_waits == 1);
 	puts("GENET: MDIO, PHY cadence, earliest callout, IRQ and TX wrap passed");
 	puts("nic wait: timers, legacy TX, notified TX, RX and idle passed");
 	return 0;

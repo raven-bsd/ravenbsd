@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 
 #include <raven_bwfm.h>
+#include <raven_host_syscall.h>
 #include <raven_sdmmc.h>
 #include <sys/pool.h>
 #include <sys/mbuf.h>
@@ -80,8 +81,45 @@ int raven_sdmmc_bind(struct raven_sdmmc *h, const struct raven_sdio_function *f,
 struct raven_sdmmc *raven_sdmmc_new(void) { return NULL; }
 void raven_sdmmc_free(struct raven_sdmmc *h) { (void)h; }
 int raven_sdmmc_attach_args(struct raven_sdmmc *h, unsigned int n, struct sdmmc_attach_args *a) { (void)h; (void)n; (void)a; return EINVAL; }
-int raven_sdmmc_irq(struct raven_sdmmc *h) { (void)h; return 0; }
-int raven_sdmmc_work_run(struct raven_sdmmc *h) { (void)h; return 0; }
+extern int bwfm_test_irq(struct raven_sdmmc *, int);
+extern int bwfm_test_control(struct raven_sdmmc *, int, kcondvar_t *, kmutex_t *);
+extern void raven_bwfm_cv_wake(kcondvar_t *);
+static const int test_irq = 17;
+static long pending;
+static unsigned dispatched, completed;
+static kcondvar_t *reply;
+
+long
+raven_syscall6(long nr, long a, long b, long c, long d, long e, long f)
+{
+	(void)c; (void)d; (void)e; (void)f;
+	assert(nr == RAVEN_SYSCALL_IRQ_WAIT && a == test_irq && b > 0);
+	long count = pending;
+	pending = 0;
+	return count;
+}
+long raven_syscall1(long nr, long a) { return raven_syscall6(nr, a, 0, 0, 0, 0, 0); }
+long raven_syscall2(long nr, long a, long b) { return raven_syscall6(nr, a, b, 0, 0, 0, 0); }
+
+int
+raven_sdmmc_irq(struct raven_sdmmc *h)
+{
+	assert(h != NULL && pending == 0);
+	dispatched++;
+	return 0;
+}
+
+int
+raven_sdmmc_work_run(struct raven_sdmmc *h)
+{
+	assert(h != NULL);
+	if (completed != dispatched) {
+		completed++;
+		if (reply != NULL)
+			raven_bwfm_cv_wake(reply);
+	}
+	return 0;
+}
 struct cfdata rump_cfdata[1];
 struct cfdriver sdmmc_cd;
 
@@ -256,6 +294,22 @@ main(void)
 	mutex_init(&test_mtx, MUTEX_DEFAULT, IPL_NONE);
 	mutex_enter(&test_mtx);
 	assert(raven_bwfm_cv_timedwait(&test_cv, &test_mtx, 5) == EWOULDBLOCK);
+	/* A queue notification only reports readiness. Consume the delivery
+	 * before scheduling SDMMC work, including during control attach. */
+	struct raven_sdmmc slot = { 0 };
+	pending = 1;
+	assert(bwfm_test_irq(&slot, test_irq) == 0);
+	assert(pending == 0 && dispatched == 1 && completed == 1);
+	assert(bwfm_test_irq(&slot, test_irq) == 0);
+	assert(dispatched == 1 && completed == 1);
+	pending = -EIO;
+	assert(bwfm_test_irq(&slot, test_irq) == EIO);
+	assert(dispatched == 1 && completed == 1);
+	reply = &test_cv;
+	pending = 1;
+	assert(bwfm_test_control(&slot, test_irq, reply, &test_mtx) == 0);
+	assert(pending == 0 && dispatched == 2 && completed == 2);
+	reply = NULL;
 	mutex_exit(&test_mtx);
 	mutex_destroy(&test_mtx);
 

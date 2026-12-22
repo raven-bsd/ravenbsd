@@ -365,10 +365,13 @@ rump_nic_serve_mem(int mem_handle, void *memory, size_t mem_len,
 			if (events[i].cookie == 1)
 				serve_request();
 			else if (events[i].cookie == 2) {
-				if (irq_hook != NULL)
-					(void)irq_hook(irq_hook_ctx);
-				else
+				if (irq_hook != NULL) {
+					int err = irq_hook(irq_hook_ctx);
+					if (err != 0 && err != EINTR)
+						return err;
+				} else {
 					rump_host_intr_wait(1);
+				}
 			} else if (events[i].cookie == 3 && started)
 				notified_tx = true;
 		}

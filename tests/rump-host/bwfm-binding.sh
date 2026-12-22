@@ -47,6 +47,10 @@ donorflags="--target=$arch-unknown-netbsd -std=gnu11 -O2 -ffreestanding -nostdin
     -I$donor/common/include -I$out/src/bwfm -Iaddons/drivers/rump/include"
 clang $donorflags -Wno-pointer-sign -Wall -Wextra -Werror -c addons/drivers/rump/src/sdmmc_glue.c -o "$out/sdmmc_glue.o"
 clang $hostflags -c addons/drivers/rump/src/host_services.c -o "$out/host_services.o"
+python3 addons/drivers/rump/gen-numbers.py crates/raven-abi/src/syscall.rs > "$out/include/raven_host_numbers.h"
+clang -Iaddons/drivers/rump/bwfm-include -I"$out/include" $hostflags -DRUMP_HOST_BWFM -D__NetBSD__=1 \
+    -include rump_kpi.h -Wno-pointer-sign -Wno-macro-redefined \
+    -c tests/rump-host/bwfm_irq.c -o "$out/bwfm_irq.o"
 clang $donorflags -Wno-pointer-sign -c tests/rump-host/bwfm_sdio.c -o "$out/bwfm_sdio.o"
 for unit in sdmmc sdmmc_io; do
     clang $donorflags -Wno-pointer-sign -c "$out/src/bwfm/$unit.c" -o "$out/$unit.o"
@@ -55,7 +59,7 @@ archive=$out/libraven_bwfm_binding.a
 rm -f "$archive"
 llvm-ar rcs "$archive" \
     "$out/sdmmc_glue.o" "$out/bwfm_sdio.o" "$out/host_services.o" \
-    "$out/sdmmc.o" "$out/sdmmc_io.o"
+    "$out/sdmmc.o" "$out/sdmmc_io.o" "$out/bwfm_irq.o"
 
 libc_dir=${RAVEN_LIBC_DIR:-$root/build/$arch}
 if [ ! -s "$libc_dir/libc.a" ]; then

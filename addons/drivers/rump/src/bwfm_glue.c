@@ -404,15 +404,23 @@ raven_bwfm_install_reg_gate(void)
 /* Single-threaded CV wait pumping deferred SDIO work and real IRQ         */
 /* ---------------------------------------------------------------------- */
 
-static void *active_mmio;
 static struct raven_sdmmc *active_sdmmc;
 static int active_irq_handle = -1;
-static long active_irq_evq = -1;
 static bool cv_in_wait;
 static uint64_t cv_wake_gen;
 static kcondvar_t *cv_waiting_on;
 
-static int sdio_read_reg(void *ctx, size_t offset, uint32_t *out);
+/* EVQ_WAIT only observes a level. IRQ_WAIT consumes the pending delivery;
+ * otherwise the shared MMC line cannot restore SDIO on the donor's ACK. */
+static int
+sdio_wait_irq(struct raven_sdmmc *host, long timeout_ns)
+{
+	long delivered = raven_syscall2(RAVEN_SYSCALL_IRQ_WAIT,
+	    active_irq_handle, timeout_ns);
+	if (delivered <= 0)
+		return (int)-delivered;
+	return raven_sdmmc_irq(host);
+}
 
 static uint64_t
 host_now_ms(void *ctx)
@@ -454,7 +462,11 @@ raven_bwfm_cv_timedwait(kcondvar_t *cv, kmutex_t *mtx, int timeout_ticks)
 	deadline = host_now_ms(NULL) + (uint64_t)timeout_ticks;
 	mutex_exit(mtx);
 	for (;;) {
-		(void)raven_sdmmc_work_run(active_sdmmc);
+		int error = raven_sdmmc_work_run(active_sdmmc);
+		if (error != 0) {
+			rump_host_printf("bwfm: SDMMC work failed error=%d\n", error);
+			break;
+		}
 		if (cv_wake_gen != start_gen) {
 			rc = 0;
 			break;
@@ -462,26 +474,12 @@ raven_bwfm_cv_timedwait(kcondvar_t *cv, kmutex_t *mtx, int timeout_ticks)
 		uint64_t now = host_now_ms(NULL);
 		if (now >= deadline)
 			break;
-		uint64_t slice_ms = deadline - now;
-		if (slice_ms > 10)
-			slice_ms = 10;
-		if (active_irq_evq >= 0) {
-			struct { uint64_t cookie; uint32_t events, pad; } ev[1];
-			long n = raven_syscall6(RAVEN_SYSCALL_EVQ_WAIT, active_irq_evq,
-			    (long)ev, 1, (long)(slice_ms * 1000000ULL), 0, 0);
-			if (n > 0) {
-				(void)raven_sdmmc_irq(active_sdmmc);
-				continue;
-			}
-		} else {
-			struct timespec delay = { 0, (long)(slice_ms * 1000000ULL) };
-			(void)nanosleep(&delay, NULL);
-		}
-		if (active_mmio != NULL) {
-			uint32_t intstat = 0;
-			if (sdio_read_reg(active_mmio, 0x30, &intstat) == 0 &&
-			    (intstat & (1U << 8)) != 0)
-				(void)raven_sdmmc_irq(active_sdmmc);
+		/* During attach this is the only wait source. Run the queued
+		 * donor task at the top of the loop with the CV mutex dropped. */
+		error = sdio_wait_irq(active_sdmmc, (long)((deadline - now) * 1000000ULL));
+		if (error != 0 && error != EINTR) {
+			rump_host_printf("bwfm: SDIO IRQ wait failed error=%d\n", error);
+			break;
 		}
 	}
 	cv_waiting_on = NULL;
@@ -559,7 +557,9 @@ static int
 sdio_irq_pump(void *cookie)
 {
 	struct raven_sdmmc *host = cookie;
-	int err = raven_sdmmc_irq(host);
+	/* As in rump_host_intr_wait after EVQ readiness, zero would block
+	 * indefinitely if another control wait already consumed the IRQ. */
+	int err = sdio_wait_irq(host, 1);
 
 	if (err == 0)
 		err = raven_sdmmc_work_run(host);
@@ -791,13 +791,7 @@ rump_bwfm_main(int argc, char **argv)
 		rump_host_printf("bwfm: SDIO MMIO map failed\n");
 		return ENXIO;
 	}
-	active_mmio = mmio;
 	active_irq_handle = 4;
-	active_irq_evq = raven_syscall1(RAVEN_SYSCALL_EVQ_CREATE, 0);
-	if (active_irq_evq >= 0) {
-		(void)raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, active_irq_evq, 1,
-		    active_irq_handle, 8, 2, 0);
-	}
 
 	err = raven_sdio_owner_open(mmio, sdio_read_reg, sdio_write_reg,
 	    host_now_ms, sdio_delay_us, base_hz, &info);
@@ -879,14 +873,20 @@ rump_bwfm_main(int argc, char **argv)
 	}
 	/* Unmask the isolated SDIO IRQ handle before mountroot runs bwfm_attach's
 	 * first control command (which waits on sc_rxctl_cv). */
-	if (active_irq_handle >= 0)
-		(void)raven_syscall1(RAVEN_SYSCALL_IRQ_ACK, active_irq_handle);
-	raven_bwfm_run_mountroot();
+	err = sdio_ack_irq_cb(NULL);
+	if (err == 0)
+		raven_bwfm_run_mountroot();
 	raven_bwfm_clear_firmware();
 	kmem_free(code, code_len);
 	kmem_free(nvram, nvram_len);
 	kmem_free(clm, clm_len);
 
+	if (err != 0) {
+		rump_host_printf("bwfm: SDIO IRQ arm failed error=%d\n", err);
+		raven_sdmmc_free(sdmmc);
+		raven_sdio_owner_close();
+		return err;
+	}
 	if (rump_host_ifnet == NULL) {
 		rump_host_printf("bwfm: attach hook completed without registering wlan interface\n");
 		raven_sdmmc_free(sdmmc);
