@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+#[cfg(feature = "firmware")]
+mod firmware;
 use crate::scheme::WlanScheme;
 use crate::wlan::{Decision, Supplicant, Wlan};
 use raven_abi::types::{Handle, Rights};

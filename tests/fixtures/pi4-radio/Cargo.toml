@@ -8,6 +8,7 @@ license = "BSD-3-Clause"
 [workspace]
 
 [features]
+firmware = ["pi4-radio/firmware"]
 hosted = ["dep:raven-wpa", "pi4-radio/protected-bonds", "dep:zeroize", "dep:raven-ipc", "dep:raven-proto-fs"]
 
 [dependencies]

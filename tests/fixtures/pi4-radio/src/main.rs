@@ -21,6 +21,8 @@ entry!(main);
 
 fn main(args: raven_rt::Args) -> i32 {
     let result = match args.get(1) {
+        #[cfg(feature = "firmware")]
+        Some("firmware") => verify_ufs(args),
         #[cfg(feature = "hosted")]
         Some(role) if role.starts_with("profile-") => profile::worker(role),
         #[cfg(feature = "hosted")]
@@ -43,6 +45,70 @@ fn main(args: raven_rt::Args) -> i32 {
     }
     raven_rt::console_println!("pi4-radio: ok");
     0
+}
+
+#[cfg(feature = "firmware")]
+fn verify_ufs(args: raven_rt::Args) -> Option<()> {
+    extern crate alloc;
+    use pi4_radio::firmware;
+    use raven_abi::{errno::Errno, types::clock};
+    use raven_pi4::radio::PI4_B;
+    let client = Client::new();
+    let wifi: usize = args.get(2)?.parse().ok()?;
+    let bt: usize = args.get(3)?.parse().ok()?;
+    let mut space = alloc::vec::Vec::new();
+    space.try_reserve_exact(wifi.max(bt)).ok()?;
+    space.resize(wifi.max(bt), 0);
+    let start = raven_rt::clock_get(clock::MONOTONIC).ok()?.tv_sec;
+    let check = || {
+        let now = raven_rt::clock_get(clock::MONOTONIC)?.tv_sec;
+        if now - start >= 30 {
+            Err(Errno::ETIMEDOUT)
+        } else {
+            Ok(())
+        }
+    };
+    // Board and ChipCommon inputs are simulated; no physical grants.
+    let chip = (0x4345, 6);
+    let expired = || Err(Errno::ETIMEDOUT);
+    for (actual, expected) in [
+        (
+            firmware::bluetooth(&client, PI4_B, &mut space, expired).err(),
+            Errno::ETIMEDOUT,
+        ),
+        (
+            firmware::bluetooth(&client, PI4_B, &mut space[..bt.checked_sub(1)?], check).err(),
+            Errno::ENOBUFS,
+        ),
+        (
+            firmware::wifi(
+                &client,
+                chip,
+                PI4_B,
+                &mut space[..wifi.checked_sub(1)?],
+                check,
+            )
+            .err(),
+            Errno::ENOBUFS,
+        ),
+    ] {
+        if actual != Some(expected) {
+            raven_rt::console_println!("pi4-radio: firmware expected {expected:?} got {actual:?}");
+            return None;
+        }
+    }
+    raven_rt::console_println!("pi4-radio: UFS deadline and short buffers rejected");
+    if let Err(error) = firmware::wifi(&client, chip, PI4_B, &mut space[..wifi], check) {
+        raven_rt::console_println!("pi4-radio: UFS Wi-Fi error {error:?}");
+        return None;
+    }
+    raven_rt::console_println!("pi4-radio: UFS Wi-Fi exact budget and hashes ok");
+    if let Err(error) = firmware::bluetooth(&client, PI4_B, &mut space[..bt], check) {
+        raven_rt::console_println!("pi4-radio: UFS HCD error {error:?}");
+        return None;
+    }
+    raven_rt::console_println!("pi4-radio: UFS Bluetooth HCD verified");
+    Some(())
 }
 
 fn exercise(mode: Option<&str>) -> Option<()> {

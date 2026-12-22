@@ -8,11 +8,13 @@ authors.workspace = true
 rust-version.workspace = true
 
 [features]
+firmware = ["raven-pi4/bwfm", "dep:raven-ipc"]
 default = ["protected-bonds"]
 protected-bonds = ["protected-storage"]
 protected-storage = ["dep:chacha20poly1305", "dep:getrandom"]
 
 [dependencies]
+raven-ipc = { path = "../../../crates/raven-ipc", optional = true }
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-scheme = { path = "../../../crates/raven-scheme" }

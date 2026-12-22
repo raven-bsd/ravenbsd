@@ -439,6 +439,12 @@ pub fn probe_version(
 /// Filename for the BCM4345C0 ROM in the reviewed Cypress inventory.
 pub const PATCH: &str = "BCM4345C0.hcd";
 
+/// Select the board's candidate file. The controller still has to match
+/// the ROM version and complete Local Name on the installation transport.
+pub fn patch_for_board(board: &str) -> Option<&'static str> {
+    (board == crate::radio::PI4_B).then_some(PATCH)
+}
+
 fn local_name<'a>(
     uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
     event: &'a mut [u8],

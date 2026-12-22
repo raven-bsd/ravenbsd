@@ -5,6 +5,9 @@
 use crate::{bcdc, bluetooth, radio, sdio};
 use sha2::{Digest, Sha256};
 
+/// Installation directory on the pivoted, persistent radio root.
+pub const UFS_DIRECTORY: &str = "/lib/firmware/cypress";
+
 /// Trust anchor for proprietary/firmware/cypress/SHA256SUMS. The image
 /// builder and both runtime consumers verify exactly the same inventory.
 const INVENTORY: &str = "7493727dbd9479399105691a044645e7d2ddaf40ebe3c92ee72dd3610add541d";
@@ -73,7 +76,8 @@ impl<'a> Package<'a> {
         board: &str,
         patch: &'b [u8],
     ) -> Result<bluetooth::Patch<'b>, bluetooth::Error> {
-        if board != radio::PI4_B || !self.matches("bluetooth", bluetooth::PATCH, patch) {
+        let name = bluetooth::patch_for_board(board).ok_or(bluetooth::Error::Firmware)?;
+        if !self.matches("bluetooth", name, patch) {
             return Err(bluetooth::Error::Firmware);
         }
         bluetooth::Patch::parse(patch)

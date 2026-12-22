@@ -14,6 +14,7 @@ case "$mode" in
     wpa-arm64) out=build/fixtures/pi4-wpa-arm64; arch=aarch64; mode=hosted ;;
     btkbd-arm64) out=build/fixtures/pi4-btkbd-arm64; arch=aarch64; mode=keyboard ;;
     profile-arm64) out=build/fixtures/pi4-root/wlan; arch=aarch64; mode=profile ;;
+    firmware-arm64) out=build/fixtures/pi4-radio-firmware; arch=aarch64; mode=firmware ;;
     *) exit 2 ;;
 esac
 src=tests/fixtures/pi4-radio
@@ -25,6 +26,8 @@ if [ "$mode" = hosted ] || [ "$mode" = keyboard ] || [ "$mode" = profile ]; then
     fi
     sh addons/wpa/build.sh notice > "$out/hostap.NOTICE"
     set -- --features hosted
+elif [ "$mode" = firmware ]; then
+    set -- --features firmware
 fi
 if [ "$arch" = aarch64 ]; then
     target=aarch64-unknown-none-softfloat
@@ -37,6 +40,9 @@ fi
 RUSTFLAGS="$flags -C relocation-model=static -C link-arg=-T$root/userland/linker/$arch.ld" \
     cargo build --locked --manifest-path "$src/Cargo.toml" --release "$@" \
     --target "$target" --target-dir "$out/probe"
+if [ "$mode" = firmware ]; then
+    exec sh "$src/firmware.sh" "$out/probe/$target/release/pi4-radio-probe"
+fi
 if [ "$mode" = profile ]; then
     exec cp "$out/probe/$target/release/pi4-radio-probe" "$out/wlan-worker"
 fi

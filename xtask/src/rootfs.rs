@@ -414,7 +414,7 @@ pub fn build_for_profile(
 }
 
 const RADIO_SOURCE: &str = "proprietary/firmware/cypress";
-const RADIO_PATH: &str = "/lib/firmware/cypress";
+const RADIO_PATH: &str = raven_pi4::firmware::UFS_DIRECTORY;
 
 // pi4-radio shares its base spec with pi4-rootfs. Extend only the opt-in
 // persistent root, keeping these files out of the FAT, kernel and initfs.

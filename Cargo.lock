@@ -1069,6 +1069,7 @@ dependencies = [
  "chacha20poly1305",
  "getrandom",
  "raven-abi",
+ "raven-ipc",
  "raven-pi4",
  "raven-proto-fs",
  "raven-proto-net",

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Explicit opt-in; requires PI4_RADIO_STAGING from a local Pi radio build.
+name = "pi4-radio-firmware"
+arch = "aarch64"
+profile = "qemu-ufs-boot"
+timeout_secs = 120
+pre = ["sh tests/fixtures/pi4-radio/build.sh firmware-arm64"]
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none",
+    "-drive", "if=none,id=ufs,format=raw,file=build/fixtures/pi4-radio-firmware/disk.img",
+    "-device", "virtio-blk-pci,drive=ufs,disable-legacy=on",
+]
+expect_exit = "any"
+[[expect]]
+regex = '^\d+\.\d+ +svcd +root pivoted to UFS at /$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +UFS deadline and short buffers rejected$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +UFS Wi-Fi exact budget and hashes ok$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +UFS Bluetooth HCD verified$'
+[[expect]]
+regex = '^\d+\.\d+ +pi4-radio +ok$'
+[[expect]]
+regex = '^\d+\.\d+ +svcd +radio-probe up$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|pi4-radio +failed|bad ELF|radio-probe unavailable'

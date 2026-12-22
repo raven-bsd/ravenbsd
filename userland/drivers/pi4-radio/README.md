@@ -64,6 +64,34 @@ unicast ACL packet, and the existing keyboard report ID 1 decoder.
 Fragment reassembly, SDP, general HID report descriptors and physical
 controller pairing remain outside these fixtures.
 
+## Firmware after UFS pivot
+
+The optional `firmware` feature provides `firmware::wifi` and
+`firmware::bluetooth`. Pass the board's primary compatible and, for Wi-Fi,
+the ChipCommon identity. The caller supplies its private buffer and checks
+one monotonic deadline between synchronous file operations. A blocked
+filesystem request still needs supervision by the host. Read the files
+before beginning any hardware changes.
+
+The reader checks the opened files for root ownership, regular type,
+mode 0444, a single link, available space, complete reads and EOF.
+It authenticates the inventory before opening payloads. The returned
+`Wifi` or `Patch` borrows the verified data. The host still owns controller
+reset, device deadlines, regulatory enforcement and transport access.
+
+For the local AArch64 test, point `PI4_RADIO_STAGING` at the
+`build/aarch64/rootfs-staging` directory from a `pi4-radio` SD image
+build. The fixture copies its package onto a separate UFS test disk and
+starts a file-only probe after pivot. It supplies simulated identities
+and checks an expired deadline and both one-byte-short budgets before
+reading each radio's files with exactly the space they need. Keep this
+test disk private under the same distribution conditions as the package.
+
+```sh
+cargo test --locked -p pi4-radio --features firmware --lib
+cargo xtask qtest --arch aarch64 --case tests/fixtures/pi4-radio/firmware.toml
+```
+
 ## Protected keyboard bond
 
 The default `protected-bonds` feature provides `ProtectedBonds` and a

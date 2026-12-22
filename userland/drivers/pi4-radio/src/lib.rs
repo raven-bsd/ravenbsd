@@ -5,6 +5,8 @@
 
 #[cfg(feature = "protected-bonds")]
 pub mod bonds;
+#[cfg(feature = "firmware")]
+pub mod firmware;
 pub mod keyboard;
 mod l2cap;
 pub mod scheme;
