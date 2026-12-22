@@ -6,6 +6,16 @@
 use super::*;
 
 #[test]
+fn rejected_final_binding_closes_only_the_unpublished_attachment() {
+    let mut closes = 0;
+    let result: Result<(), Errno> = finish_attachment(|| Err(Errno::EPERM), || closes += 1);
+    assert_eq!(result, Err(Errno::EPERM));
+    assert_eq!(closes, 1);
+    assert_eq!(finish_attachment(|| Ok(7), || closes += 1), Ok(7));
+    assert_eq!(closes, 1);
+}
+
+#[test]
 fn legacy_root_binds_every_request_but_probes_only_once_per_mount() {
     let mut binds = 0;
     let mut probes = 0;

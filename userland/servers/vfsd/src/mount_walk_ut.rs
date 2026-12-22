@@ -3,6 +3,40 @@
 
 use super::*;
 
+#[test]
+fn read_open_only_retries_when_its_own_provider_was_retired() {
+    let table = table();
+    let walk = MountWalk::new(table.clone());
+    let other = MountWalk::new(table.clone());
+    let old = walk.resolve("/lib/firmware/inventory").unwrap().0;
+    let active = other.resolve("/other/file").unwrap().0;
+    walk.resolve("/other/file").unwrap();
+    let read = OpenFlags::from_linux(
+        raven_proto_fs::O_RDONLY | raven_proto_fs::O_NOFOLLOW | raven_proto_fs::flags::O_NONBLOCK,
+    )
+    .unwrap();
+    for error in [Errno::EPERM, Errno::ESTALE] {
+        assert_eq!(walk.open_error(old, read, error), error);
+    }
+    table.lock().replace_root("ufs:").unwrap();
+    assert!(table.lock().get(old).is_some(), "lease preserves old row");
+    for error in [Errno::EPERM, Errno::ESTALE] {
+        assert_eq!(walk.open_error(old, read, error), Errno::EAGAIN);
+        assert_eq!(walk.open_error(active, read, error), error);
+        assert_eq!(other.open_error(old, read, error), error);
+        for flags in [
+            OpenFlags::EXEC,
+            OpenFlags::READ_WRITE,
+            OpenFlags::from_linux(raven_proto_fs::O_CREAT).unwrap(),
+        ] {
+            assert_eq!(walk.open_error(old, flags, error), error);
+        }
+    }
+    for error in [Errno::EACCES, Errno::EIO, Errno::ENOENT] {
+        assert_eq!(walk.open_error(old, read, error), error);
+    }
+}
+
 fn table() -> Arc<SpinLock<MountTable>> {
     let mut table = MountTable::new();
     table.mount("/", "initfs:").unwrap();

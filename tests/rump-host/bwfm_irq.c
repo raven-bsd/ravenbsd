@@ -14,6 +14,23 @@ bwfm_test_irq(struct raven_sdmmc *host, int handle)
 
 #ifdef BWFM_HOST_TEST
 int
+bwfm_test_paths(uint32_t chip, uint8_t rev, const char *board,
+    char *inventory, char *clm, char *alias)
+{
+	struct raven_wifi_names names;
+	int err = raven_sdio_owner_wifi_names(chip, rev, board, &names);
+	if (err != 0)
+		return err;
+	char code[96], nvram[96], blob[96];
+	err = firmware_names(&names, code, nvram, blob, alias);
+	if (!err)
+		err = firmware_path(&names, NULL, inventory, 160);
+	if (!err)
+		err = firmware_path(&names, blob, clm, 160);
+	return err;
+}
+
+int
 bwfm_test_control(struct raven_sdmmc *host, int handle, kcondvar_t *cv,
     kmutex_t *mtx)
 {

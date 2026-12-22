@@ -269,7 +269,8 @@ fn open_inner(
     }
     let row = table.get(mount).ok_or(Errno::ENOENT)?;
     let client = Client::new();
-    let Some((provider, mut dir)) = roots.root(row, parent)? else {
+    let open_error = |error| table.open_error(mount, flags, error);
+    let Some((provider, mut dir)) = roots.root(row, parent).map_err(open_error)? else {
         return Ok(None);
     };
     let (root, control) = (provider.root, provider.control);
@@ -291,7 +292,7 @@ fn open_inner(
                     match reply(&client, parent, root, &FsNode::Parent { dir_ref: dir }) {
                         Ok(reply) => reply,
                         Err(Errno::ENOSYS) => return Ok(None),
-                        Err(error) => return Err(error),
+                        Err(error) => return Err(open_error(error)),
                     };
                 children += 1;
                 if parent_reply.kind != u16::from(DT_DIR) {
@@ -361,7 +362,7 @@ fn open_inner(
                 );
             }
             Err(error) => {
-                return Err(error);
+                return Err(open_error(error));
             }
         };
         children += 1;
@@ -428,7 +429,8 @@ fn open_inner(
                 mode,
                 requires_dir,
                 children,
-            );
+            )
+            .map_err(open_error);
         }
         if child.kind != u16::from(DT_DIR) {
             return Err(Errno::ENOTDIR);
@@ -472,29 +474,24 @@ fn open_final(
         Err(error) => return Err(error),
     };
     let attach = attach.ok_or(Errno::EPROTO)?;
-    if kind == 0 {
-        // The final probe was missing (a create); type the attachment from the provider reply.
-        let reply = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
-        client.bind_ofd(parent, control, attach, u32::from(reply.kind))?;
-        return Ok(Some(PinnedOpen {
-            target: attach,
-            mount,
-            kind: reply.kind,
-            children,
-            reference: reply.reference,
-        }));
-    }
-    client.bind_ofd(parent, control, attach, u32::from(kind))?;
-    // The final reply carries the live-node reference. A regular file's reference is the
-    // provider incarnation; a directory keeps its inode reference.
-    let reply = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
-    Ok(Some(PinnedOpen {
-        target: attach,
-        mount,
-        kind,
-        children,
-        reference: reply.reference,
-    }))
+    crate::route::finish_attachment(
+        || {
+            let reply = FsNodeReply::decode(&response[..36]).map_err(|_| Errno::EPROTO)?;
+            // Only a missing final probe (create) needs the reply's type.
+            let kind = if kind == 0 { reply.kind } else { kind };
+            client.bind_ofd(parent, control, attach, u32::from(kind))?;
+            Ok(Some(PinnedOpen {
+                target: attach,
+                mount,
+                kind,
+                children,
+                reference: reply.reference,
+            }))
+        },
+        || {
+            let _ = client.close(attach);
+        },
+    )
 }
 
 /// Open a restricted-root path from a pinned directory reference.

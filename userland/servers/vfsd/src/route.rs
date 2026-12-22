@@ -13,6 +13,19 @@ use raven_abi::errno::Errno;
 use raven_proto_fs::{Call, CallRequest, FileMapRequest, S_IFIFO, S_IFMT, Stat};
 use raven_vfs_core::{MountId, MountSnapshot};
 
+/// OPEN_FINAL has already transferred a provider handle. Release it if the
+/// reply cannot be decoded or the kernel rejects the final binding.
+pub(crate) fn finish_attachment<T>(
+    bind: impl FnOnce() -> Result<T, Errno>,
+    close: impl FnOnce(),
+) -> Result<T, Errno> {
+    let result = bind();
+    if result.is_err() {
+        close();
+    }
+    result
+}
+
 /// Bind each live request. Only an unsupported ROOT operation denotes
 /// a legacy provider; other errors must reach the caller.
 pub(crate) fn probe_root(

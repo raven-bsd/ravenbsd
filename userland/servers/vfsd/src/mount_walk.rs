@@ -10,6 +10,7 @@ use core::cell::RefCell;
 use core::ops::Deref;
 
 use raven_abi::errno::Errno;
+use raven_proto_fs::OpenFlags;
 use raven_scheme::SpinLock;
 use raven_vfs_core::{Mount, MountId, MountLease, MountSnapshot, MountTable};
 
@@ -61,6 +62,24 @@ impl MountWalk {
     pub(crate) fn get(&self, id: MountId) -> Option<&Mount> {
         self.pin(id).ok()?;
         self.view.get(id)
+    }
+
+    /// A pivot detaches the old control even while this walk holds a lease.
+    /// BIND_OFD/FORWARD then reject it with EPERM; a racing cache publication
+    /// reports ESTALE. Only a fresh read-only lookup can safely start over.
+    /// Never replay an operation here or use the legacy walker on denial.
+    pub(crate) fn open_error(&self, id: MountId, flags: OpenFlags, error: Errno) -> Errno {
+        if matches!(error, Errno::EPERM | Errno::ESTALE)
+            && flags.readable()
+            && !flags.writable()
+            && !flags.create()
+            && !flags.truncate()
+            && self.leases.borrow().contains_key(&id)
+            && self.shared.lock().snapshot().get(id).is_none()
+        {
+            return Errno::EAGAIN;
+        }
+        error
     }
 
     #[cfg(test)]

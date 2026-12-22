@@ -141,6 +141,7 @@ static void fake_start(struct ifnet *ifp) { (void)ifp; start_calls++; }
 static int fake_newstate(struct ieee80211com *ic, enum ieee80211_state s, int a) { (void)ic; (void)s; (void)a; newstate_calls++; return 0; }
 
 extern int raven_bwfm_cv_timedwait(kcondvar_t *, kmutex_t *, int);
+extern int bwfm_test_paths(uint32_t, uint8_t, const char *, char *, char *, char *);
 extern int raven_sdio_owner_verify_firmware(uint32_t chip, uint8_t rev,
     const char *board, const uint8_t *sums, size_t sums_len,
     const uint8_t *code, size_t code_len, const uint8_t *nvram, size_t nvram_len,
@@ -227,6 +228,14 @@ main(void)
 	assert(firmware_open("if_bwfm", fw.code_name, &fh) == ENOENT);
 
 	/* 4. Real proprietary/firmware/cypress authentication + tamper rejection. */
+	char inventory[160], blob_path[160], alias[96];
+	assert(bwfm_test_paths(0x4345, 6, "raspberrypi,4-model-b",
+	    inventory, blob_path, alias) == 0);
+	assert(strcmp(inventory, "/lib/firmware/cypress/SHA256SUMS") == 0);
+	assert(strcmp(blob_path, "/lib/firmware/cypress/wifi/cyfmac43455-sdio.clm_blob") == 0);
+	assert(strcmp(alias, "brcmfmac43455-sdio.clm_blob") == 0);
+	assert(bwfm_test_paths(0x4345, 9, "raspberrypi,4-model-b",
+	    inventory, blob_path, alias) != 0);
 	size_t sl = 0, cl = 0, nl = 0, ml = 0;
 	uint8_t *sums = slurp("proprietary/firmware/cypress/SHA256SUMS", &sl);
 	uint8_t *code = slurp("proprietary/firmware/cypress/wifi/brcmfmac43455-sdio.bin", &cl);

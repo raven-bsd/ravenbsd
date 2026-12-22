@@ -52,8 +52,8 @@ struct raven_wifi_names {
 	size_t nvram_len;
 	const uint8_t *clm;
 	size_t clm_len;
-	const uint8_t *clm_alias;
-	size_t clm_alias_len;
+	const uint8_t *directory;
+	size_t directory_len;
 };
 
 extern int raven_sdio_owner_open(void *ctx,
@@ -644,6 +644,47 @@ read_strict_file(const char *path, size_t max_bytes, bool allow_group_write_ro,
 }
 
 static int
+firmware_names(const struct raven_wifi_names *names, char *code,
+    char *nvram, char *clm, char *alias)
+{
+	if (names->code_len >= 96 || names->nvram_len >= 96 || names->clm_len >= 96)
+		return ENAMETOOLONG;
+	memcpy(code, names->code, names->code_len);
+	code[names->code_len] = '\0';
+	memcpy(nvram, names->nvram, names->nvram_len);
+	nvram[names->nvram_len] = '\0';
+	memcpy(clm, names->clm, names->clm_len);
+	clm[names->clm_len] = '\0';
+	if (!valid_fw_name(code) || !valid_fw_name(nvram) || !valid_fw_name(clm))
+		return EINVAL;
+	/* NetBSD requests the code basename with the CLM suffix. The package
+	 * may use a different vendor prefix on disk. */
+	const char *suffix = strrchr(code, '.');
+	if (suffix == NULL || suffix == code || strcmp(suffix, ".bin") != 0)
+		return EINVAL;
+	size_t stem = (size_t)(suffix - code);
+	if (stem + sizeof(".clm_blob") > 96)
+		return ENAMETOOLONG;
+	memcpy(alias, code, stem);
+	memcpy(alias + stem, ".clm_blob", sizeof(".clm_blob"));
+	return 0;
+}
+
+static int
+firmware_path(const struct raven_wifi_names *names, const char *file,
+    char *path, size_t capacity)
+{
+	if (names->directory_len >= capacity)
+		return ENAMETOOLONG;
+	memcpy(path, names->directory, names->directory_len);
+	size_t remaining = capacity - names->directory_len;
+	char *tail = path + names->directory_len;
+	int n = file == NULL ? snprintf(tail, remaining, "/SHA256SUMS") :
+	    snprintf(tail, remaining, "/wifi/%s", file);
+	return n < 0 || (size_t)n >= remaining ? ENAMETOOLONG : 0;
+}
+
+static int
 wait_and_load_firmware(uint32_t chip, uint8_t rev, const char *board,
     uint8_t **code_out, size_t *code_len,
     uint8_t **nvram_out, size_t *nvram_len,
@@ -651,52 +692,48 @@ wait_and_load_firmware(uint32_t chip, uint8_t rev, const char *board,
     char *code_name, char *nvram_name, char *clm_alias)
 {
 	struct raven_wifi_names names;
+	char clm_file[96], path[160];
 	int err = raven_sdio_owner_wifi_names(chip, rev, board, &names);
+	if (!err)
+		err = firmware_names(&names, code_name, nvram_name, clm_file, clm_alias);
+	if (!err)
+		err = firmware_path(&names, NULL, path, sizeof(path));
 	if (err != 0)
 		return err;
-	if (names.code_len >= 96 || names.nvram_len >= 96 ||
-	    names.clm_len >= 96 || names.clm_alias_len >= 96)
-		return ENAMETOOLONG;
-	memcpy(code_name, names.code, names.code_len);
-	code_name[names.code_len] = '\0';
-	memcpy(nvram_name, names.nvram, names.nvram_len);
-	nvram_name[names.nvram_len] = '\0';
-	memcpy(clm_alias, names.clm_alias, names.clm_alias_len);
-	clm_alias[names.clm_alias_len] = '\0';
-	char clm_file[96];
-	memcpy(clm_file, names.clm, names.clm_len);
-	clm_file[names.clm_len] = '\0';
 
 	uint8_t *sums = NULL;
 	size_t sums_len = 0;
 	for (unsigned attempt = 0; attempt < 300; attempt++) {
-		err = read_strict_file("/lib/firmware/cypress/SHA256SUMS", 16384, false,
-		    &sums, &sums_len);
+		err = read_strict_file(path, 16384, false, &sums, &sums_len);
 		if (err == 0)
 			break;
 		if (err != ENOENT && err != ENXIO && err != EAGAIN)
-			return err;
+			break;
 		(void)sdio_delay_us(NULL, 100000);
 	}
-	if (err != 0)
+	if (err != 0) {
+		rump_host_printf("bwfm: inventory read %s error=%d\n", path, err);
 		return err;
+	}
 
-	char path[160];
 	uint8_t *code = NULL, *nvram = NULL, *clm = NULL;
 	size_t cl = 0, nl = 0, ml = 0;
-	snprintf(path, sizeof(path), "/lib/firmware/cypress/wifi/%s", code_name);
-	err = read_strict_file(path, 1024 * 1024, false, &code, &cl);
-	if (err == 0) {
-		snprintf(path, sizeof(path), "/lib/firmware/cypress/wifi/%s", nvram_name);
+	err = firmware_path(&names, code_name, path, sizeof(path));
+	if (!err)
+		err = read_strict_file(path, 1024 * 1024, false, &code, &cl);
+	if (!err)
+		err = firmware_path(&names, nvram_name, path, sizeof(path));
+	if (!err)
 		err = read_strict_file(path, 65536, false, &nvram, &nl);
-	}
-	if (err == 0) {
-		snprintf(path, sizeof(path), "/lib/firmware/cypress/wifi/%s", clm_file);
+	if (!err)
+		err = firmware_path(&names, clm_file, path, sizeof(path));
+	if (!err)
 		err = read_strict_file(path, 262144, false, &clm, &ml);
-	}
 	if (err == 0) {
 		err = raven_sdio_owner_verify_firmware(chip, rev, board,
 		    sums, sums_len, code, cl, nvram, nl, clm, ml);
+	} else {
+		rump_host_printf("bwfm: payload read %s error=%d\n", path, err);
 	}
 	kmem_free(sums, sums_len);
 	if (err != 0) {
@@ -806,7 +843,7 @@ rump_bwfm_main(int argc, char **argv)
 	    &code, &code_len, &nvram, &nvram_len, &clm, &clm_len,
 	    code_name, nvram_name, clm_alias);
 	if (err != 0) {
-		rump_host_printf("bwfm: firmware verification failed error=%d\n", err);
+		rump_host_printf("bwfm: firmware load failed error=%d\n", err);
 		raven_sdio_owner_close();
 		return err;
 	}

@@ -10,6 +10,8 @@
 
 extern crate alloc;
 
+mod pivot;
+
 use alloc::string::{String, ToString};
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -67,6 +69,9 @@ fn run() -> Result<(), String> {
     )
     .map_err(|error| alloc::format!("spawn ramfsd: {error:?}"))?;
     wait_scheme("ramfs:")?;
+    raven_rt::thread::spawn(pivot::serve, 0, 64 * 1024)
+        .map_err(|error| alloc::format!("pivot provider: {error:?}"))?;
+    wait_scheme("pivot:")?;
     let barrier_env = [
         "VFSD_BARRIER_PATH=/tmp/hold/target",
         "VFSD_BARRIER_READY=ramfs:/walk-ready",
@@ -144,7 +149,7 @@ fn run() -> Result<(), String> {
         match fs::umount("/tmp/hold") {
             Ok(()) => {
                 println!("vfs-walk-hold: released ok");
-                return Ok(());
+                return pivot::check(&client).map_err(|error| alloc::format!("pivot: {error:?}"));
             }
             Err(raven_abi::errno::Errno::EBUSY) => {
                 let _ = raven_rt::nanosleep(1_000_000);

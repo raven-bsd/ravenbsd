@@ -13,6 +13,7 @@ license = "BSD-3-Clause"
 crate-type = ["staticlib"]
 
 [dependencies]
+raven-abi = { path = "../../../../crates/raven-abi" }
 raven-pi4 = { path = "../../../../crates/raven-pi4", features = ["bwfm"] }
 
 [profile.release]

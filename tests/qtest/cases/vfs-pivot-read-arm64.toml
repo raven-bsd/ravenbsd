@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "vfs-pivot-read-arm64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 60
+pre = ["sh tests/qtest/fixtures/vfs-barrier/build.sh"]
+initfs = "build/fixtures/vfs-barrier/initfs-walk.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-cpu", "max"]
+expect_exit = "success"
+[[expect]]
+regex = '^vfs-pivot: retired during CHILD$'
+[[expect]]
+regex = '^vfs-pivot: live denial preserved and fresh lookup passed$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|vfs-walk-hold: fail'

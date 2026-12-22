@@ -6,21 +6,21 @@
 
 use core::{
     ffi::{CStr, c_char},
-    panic::PanicInfo,
     ptr, slice,
 };
+use raven_abi::errno::Errno;
 use raven_pi4::{
-    firmware::Package,
+    firmware::{Package, UFS_DIRECTORY},
     radio::wifi_firmware,
     sdio::{self, Error, NetbsdSession, Sdhci},
 };
 
-const EINVAL: i32 = 22;
-const EIO: i32 = 5;
-const ETIMEDOUT: i32 = 60;
-const EOPNOTSUPP: i32 = 45;
-const ENODEV: i32 = 19;
-const EBADMSG: i32 = 74;
+const EINVAL: i32 = Errno::EINVAL.0 as i32;
+const EIO: i32 = Errno::EIO.0 as i32;
+const ETIMEDOUT: i32 = Errno::ETIMEDOUT.0 as i32;
+const EOPNOTSUPP: i32 = Errno::EOPNOTSUPP.0 as i32;
+const ENODEV: i32 = Errno::ENODEV.0 as i32;
+const EBADMSG: i32 = Errno::EBADMSG.0 as i32;
 
 type RegFn = unsafe extern "C" fn(*mut u8, usize, u32, u8) -> i32;
 type ReadFn = unsafe extern "C" fn(*mut u8, usize, *mut u32) -> i32;
@@ -55,8 +55,8 @@ pub struct RavenWifiNames {
     pub nvram_len: usize,
     pub clm: *const u8,
     pub clm_len: usize,
-    pub clm_alias: *const u8,
-    pub clm_alias_len: usize,
+    pub directory: *const u8,
+    pub directory_len: usize,
 }
 
 struct Owner {
@@ -339,8 +339,6 @@ pub unsafe extern "C" fn raven_sdio_owner_wifi_names(
     let Some(files) = wifi_firmware(chip, rev, board) else {
         return ENODEV;
     };
-    // NetBSD bwfm looks up `<basename>.clm_blob` matching the code filename stem.
-    let alias = b"brcmfmac43455-sdio.clm_blob";
     unsafe {
         ptr::write(
             out,
@@ -351,8 +349,8 @@ pub unsafe extern "C" fn raven_sdio_owner_wifi_names(
                 nvram_len: files.nvram.len(),
                 clm: files.clm.as_ptr(),
                 clm_len: files.clm.len(),
-                clm_alias: alias.as_ptr(),
-                clm_alias_len: alias.len(),
+                directory: UFS_DIRECTORY.as_ptr(),
+                directory_len: UFS_DIRECTORY.len(),
             },
         );
     }
@@ -396,8 +394,32 @@ pub unsafe extern "C" fn raven_sdio_owner_verify_firmware(
     }
 }
 
+#[cfg(test)]
+#[test]
+fn invalid_inventory_returns_native_bad_message() {
+    let data = b"invalid";
+    // SAFETY: all input slices and the C string outlive the call.
+    let result = unsafe {
+        raven_sdio_owner_verify_firmware(
+            0,
+            0,
+            c"unknown".as_ptr(),
+            data.as_ptr(),
+            data.len(),
+            data.as_ptr(),
+            data.len(),
+            data.as_ptr(),
+            data.len(),
+            data.as_ptr(),
+            data.len(),
+        )
+    };
+    assert_eq!(result, i32::from(raven_abi::errno::Errno::EBADMSG.0));
+}
+
+#[cfg(not(test))]
 #[panic_handler]
-fn panic(_info: &PanicInfo<'_>) -> ! {
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     unsafe extern "C" {
         fn abort() -> !;
     }
