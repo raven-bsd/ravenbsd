@@ -206,6 +206,36 @@ fn shared_irq_dispatches_only_asserted_enabled_sources() {
 }
 
 #[test]
+fn bwfm_nvram_is_terminated_padded_and_length_checked() {
+    let mut scratch = [0xff; 64];
+    let packed = crate::sdio::pack_nvram(b"# comment\r\n a = 1 \r\n\nb=2\n", &mut scratch).unwrap();
+    assert_eq!(packed, b"a=1\0b=2\0\0\0\0\0\x03\x00\xfc\xff");
+    for bad in [b"".as_slice(), b"a=b\0c=d", b"# comment\n", b"key"] {
+        assert!(crate::sdio::pack_nvram(bad, &mut scratch).is_err());
+    }
+    assert!(crate::sdio::pack_nvram(b"a=b\n", &mut scratch[..11]).is_err());
+}
+
+#[test]
+#[cfg(feature = "bwfm")]
+fn bwfm_stops_before_writes_on_wrong_board_or_mismatched_firmware() {
+    use crate::sdio::download;
+    for board in ["raspberrypi,3-model-b-plus", "raspberrypi,4-model-b"] {
+        assert!(
+            download(
+                (0x4345, 6),
+                board,
+                0xc0000,
+                b"bad!",
+                b"a=b\n",
+                |_, _, _| panic!("unverified upload")
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn bwfm_sdio_firmware_matches_board_and_revision() {
     assert_eq!(
         wifi_firmware(0x4345, 6, "raspberrypi,4-model-b")

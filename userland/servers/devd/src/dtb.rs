@@ -170,6 +170,110 @@ pub fn parse(blob: &[u8]) -> Result<Vec<DeviceSpec>, DtbError> {
     Ok(devices)
 }
 
+/// Check the two independent wiring descriptions in a firmware-applied Pi 4 B
+/// tree. These observations confer no grants. The platform owner must still
+/// check the real pin mux, clock and source masking before any radio traffic.
+pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
+    let Ok(fdt) = Fdt::parse(blob) else {
+        return (false, false);
+    };
+    if !fdt
+        .root()
+        .is_some_and(|root| root.compatible_with("raspberrypi,4-model-b"))
+    {
+        return (false, false);
+    }
+    let enabled = |path: &str| {
+        let node = fdt.find_node(path)?;
+        let mut ancestor = Some(node);
+        while let Some(n) = ancestor {
+            if !matches!(n.property("status"), None | Some(b"ok\0" | b"okay\0")) {
+                return None;
+            }
+            ancestor = n.parent();
+        }
+        Some(node)
+    };
+    let host = |path: &str, compatible: &str, base, size, number| {
+        let node = enabled(path)?;
+        let irq = GicInterrupt {
+            kind: InterruptKind::Spi,
+            number,
+            trigger: 4,
+        };
+        (node.compatible_with(compatible)
+            && decode_regs(node).ok()? == [RegWindow { base, size }]
+            && decode_interrupts(&fdt, node).ok()? == [irq])
+        .then_some(node)
+    };
+    let pins = |node: Node<'_>, expected: &[u32], function: &[u32]| {
+        let phandle = node.property("pinctrl-0")?.try_into().ok()?;
+        let group = find_phandle(&fdt, u32::from_be_bytes(phandle))?;
+        let exact = |name, values: &[u32]| {
+            group
+                .property(name)
+                .is_some_and(|bytes| bytes.len() == values.len() * 4)
+                && group
+                    .cells(name, 4)
+                    .eq(values.iter().copied().map(u64::from))
+        };
+        Some(
+            group.parent()?.compatible_with("brcm,bcm2711-gpio")
+                && exact("brcm,pins", expected)
+                && exact("brcm,function", function),
+        )
+    };
+    let wifi = || {
+        host(
+            "/emmc2bus/mmc@7e340000",
+            "brcm,bcm2711-emmc2",
+            0xfe34_0000,
+            256,
+            126,
+        )?;
+        let sdio = host(
+            "/soc/mmcnr@7e300000",
+            "brcm,bcm2835-sdhci",
+            0xfe30_0000,
+            256,
+            126,
+        )?;
+        let child = enabled("/soc/mmcnr@7e300000/wifi@1")?;
+        Some(
+            fdt.find_node("/soc/mmc@7e300000")?.property("status") == Some(b"disabled\0")
+                && sdio.property("non-removable") == Some(&[])
+                && sdio.u32_property("bus-width") == Some(4)
+                && child.compatible_with("brcm,bcm4329-fmac")
+                && child.property("reg") == Some(&1u32.to_be_bytes())
+                && pins(sdio, &[34, 35, 36, 37, 38, 39], &[7])?,
+        )
+    };
+    let bluetooth = || {
+        let aliases = fdt.find_node("/aliases")?;
+        let console = host("/soc/serial@7e201000", "arm,pl011", 0xfe20_1000, 512, 121)?;
+        let aux = host(
+            "/soc/serial@7e215040",
+            "brcm,bcm2835-aux-uart",
+            0xfe21_5040,
+            64,
+            93,
+        )?;
+        let bt = enabled("/soc/serial@7e215040/bluetooth")?;
+        Some(
+            aliases.property("serial0")==Some(b"/soc/serial@7e201000\0")
+            && aliases.property("serial1")==Some(b"/soc/serial@7e215040\0")
+            && aliases.property("bluetooth")==Some(b"/soc/serial@7e215040/bluetooth\0")
+            && fdt.find_node("/soc/serial@7e201000/bluetooth")?.property("status")==Some(b"disabled\0")
+            && bt.compatible_with("brcm,bcm43438-bt")
+            && bt.u32_property("max-speed")==Some(230_400)
+            && pins(aux,&[32,33,30,31],&[2])?
+            // miniuart-bt leaves PL011 pin programming to firmware.
+            && (pins(console,&[],&[])? || pins(console,&[14,15],&[4])?),
+        )
+    };
+    (wifi() == Some(true), bluetooth() == Some(true))
+}
+
 /// Add the synthetic `raven,pi4-platform` device that binds `platd`.
 ///
 /// The live Pi 4 firmware tree has separate mailbox and GPIO nodes. `platd` consumes both

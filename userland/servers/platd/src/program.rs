@@ -65,6 +65,10 @@ fn hardware_backend(args: &raven_rt::Args) -> Result<PiPlatform, Errno> {
         resources.mailbox_offset,
     )?;
     let gpio = map_mmio(resources.gpio.handle, resources.gpio.len)?;
+    if let (Ok(one), Ok(three)) = (gpio.read_u32(4), gpio.read_u32(12)) {
+        let (console, aux, sdio) = raven_platd::pi4_pin_state(one, three);
+        console_println!("platd: pinmux PL011={console} AUX={aux} SDIO={sdio}");
+    }
     let buffer = map_dma(resources.dma.handle, resources.dma.len)?;
     Ok(PiPlatform::new(
         mailbox,

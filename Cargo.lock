@@ -3138,6 +3138,7 @@ name = "raven-pi4"
 version = "0.1.0"
 dependencies = [
  "raven-fdt-lite",
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -10,8 +10,12 @@ license.workspace = true
 authors.workspace = true
 rust-version.workspace = true
 
+[features]
+bwfm = ["dep:sha2"]
+
 [dependencies]
 raven-fdt-lite = { path = "../raven-fdt-lite" }
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"], optional = true }
 
 [lints]
 workspace = true

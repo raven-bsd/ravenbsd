@@ -23,28 +23,21 @@ extern struct cfdata rump_cfdata[];
  * latch-clearing reads or changing the donor's autonegotiation policy. */
 static mii_readreg_t driver_read;
 static mii_statchg_t driver_change;
-static uint16_t previous_status, current_status;
-static unsigned status_failures;
+static struct rump_genet_status status;
 
 static int
 read_phy(device_t dev, int phy, int reg, uint16_t *value)
 {
-	if (reg != MII_BMSR)
-		return driver_read(dev, phy, reg, value);
-	int error = rump_genet_read(dev, phy, reg, value, driver_read);
-	previous_status = current_status;
-	current_status = *value;
-	if (error)
-		status_failures++;
-	return error;
+	return rump_genet_status_read(&status, dev, phy, reg, value, driver_read);
 }
 
 static void
 phy_change(struct ifnet *ifp)
 {
 	driver_change(ifp);
-	rump_host_printf("%s: BMSR %04x/%04x MDIO failures=%u\n",
-	    ifp->if_xname, previous_status, current_status, status_failures);
+	rump_host_printf("%s: BMSR %04x/%04x MDIO retries=%u failures=%u\n",
+	    ifp->if_xname, status.previous, status.current, status.retries,
+	    status.failures);
 }
 
 static int

@@ -279,6 +279,9 @@ impl Platform for PiPlatform {
     }
 
     fn gpio_apply(&mut self, pin: u8, config: PinConfig) -> Result<(), Errno> {
+        if raven_platd::pi4_reserved(pin) {
+            return Err(Errno::EBUSY);
+        }
         self.gpio.apply(pin, config)
     }
 

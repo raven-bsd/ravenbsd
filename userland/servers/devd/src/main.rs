@@ -346,6 +346,10 @@ mod program {
         let image = raven_rt::map_mmio(blob, length)
             .map_err(|error| alloc::format!("boot blob map: {}", error.description()))?;
         let devices = dtb::parse(image).map_err(|error| alloc::format!("{error}"))?;
+        if devices.iter().any(|d| d.path == "/soc/mmcnr@7e300000") {
+            let (sdio, aux) = dtb::pi4_radio_wiring(image);
+            raven_rt::console_println!("devd: live DTB shared SDIO={sdio} mini-UART BT={aux}");
+        }
         Ok(Some(dtb::with_pi4_platform(devices)))
     }
 

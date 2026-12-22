@@ -35,6 +35,58 @@ fn device<'a>(devices: &'a [DeviceSpec], path: &str) -> &'a DeviceSpec {
 }
 
 #[test]
+fn archived_tree_cannot_confirm_radio_wiring() {
+    let fixture = decode_hex(FIXTURE_HEX);
+    assert_eq!(pi4_radio_wiring(&fixture), (false, false));
+}
+
+#[test]
+#[ignore = "set PI4_APPLIED_DTB to a Pi 4 B tree with miniuart-bt applied"]
+fn pi4_sdio_preserves_emmc2_irq_and_uart_aliases() {
+    let blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
+    assert_eq!(pi4_radio_wiring(&blob), (true, true));
+    let devices = parse(&blob).unwrap();
+    for path in ["/soc/mmcnr@7e300000", "/emmc2bus/mmc@7e340000"] {
+        assert_eq!(device(&devices, path).interrupts[0].intid(), 158);
+    }
+    assert!(
+        !devices
+            .iter()
+            .any(|d| d.path.ends_with("/wifi@1") || d.path == "/soc/mmc@7e300000")
+    );
+    for (path, property, expected) in [
+        ("/aliases", "bluetooth", (true, false)),
+        (
+            "/soc/gpio@7e200000/uart1_bt_pins",
+            "brcm,pins",
+            (true, false),
+        ),
+        ("/soc/mmcnr@7e300000", "interrupts", (false, true)),
+        ("/emmc2bus/mmc@7e340000", "interrupts", (false, true)),
+        ("/soc/mmcnr@7e300000/wifi@1", "reg", (false, true)),
+        (
+            "/soc/gpio@7e200000/sdio_pins",
+            "brcm,function",
+            (false, true),
+        ),
+    ] {
+        let mut bad = blob.clone();
+        let node = raven_fdt_lite::Fdt::parse(&blob)
+            .unwrap()
+            .find_node(path)
+            .unwrap();
+        let bytes = node.property(property).unwrap();
+        let offset = bytes.as_ptr() as usize - blob.as_ptr() as usize;
+        if property == "bluetooth" {
+            bad[offset..offset + bytes.len()].copy_from_slice(b"/soc/serial@7e201000/bluetooth\0");
+        } else {
+            bad[offset + 3] ^= 1;
+        }
+        assert_eq!(pi4_radio_wiring(&bad), expected, "{path} {property}");
+    }
+}
+
+#[test]
 fn fixture_lists_genet_emmc2_pwm1_and_rng200() {
     let fixture = decode_hex(FIXTURE_HEX);
     let devices = parse(&fixture).unwrap();

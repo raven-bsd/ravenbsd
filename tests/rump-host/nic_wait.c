@@ -13,6 +13,7 @@
 static uint32_t reg_read(bus_size_t);
 static void reg_write(bus_size_t, uint32_t);
 #include <bcmgenet.c>
+#include <brgphy.c>
 #include <genet_mdio.h>
 #undef bus_space_read_4
 #undef bus_space_write_4
@@ -33,6 +34,8 @@ static unsigned busy, sleeps, ticks, acks, freed, restarts, syncs;
 static uint32_t pending_irq;
 static unsigned clock_step, mdio_reads, mdio_failed;
 static uint16_t mdio_data = 0x1234;
+static uint16_t samples[2];
+static unsigned sample_index, failed_reg, fail_count;
 static bool rx_pending;
 static struct mbuf packets[2];
 
@@ -45,6 +48,12 @@ int rumpuser_malloc(size_t n, int align, void **p)
 }
 void rumpuser_mutex_enter(struct rumpuser_mtx *m) { (void)m; }
 void rumpuser_mutex_exit(struct rumpuser_mtx *m) { (void)m; }
+void rumpuser_mutex_owner(struct rumpuser_mtx *m, struct lwp **owner)
+{
+	(void)m;
+	*owner = (struct lwp *)1;
+}
+u_int mii_phy_flowstatus(struct mii_softc *phy) { (void)phy; return 0; }
 void rump_host_workqueue_run(void) {}
 void rump_host_softint_run(void) {}
 void if_schedule_deferred_start(struct ifnet *ifp)
@@ -135,6 +144,74 @@ static int interrupt(void *arg)
 	return genet_intr(arg);
 }
 
+static int sample_read(device_t device, int phy, int reg, uint16_t *value)
+{
+	assert(device == &dev && phy == 1);
+	if (fail_count && reg == failed_reg) {
+		fail_count--;
+		mdio_failed = 1;
+		*value = 0xffff;
+		return 0;
+	}
+	mdio_failed = 0;
+	switch (reg) {
+	case MII_BMSR:
+		assert(sample_index < 2);
+		*value = samples[sample_index++];
+		break;
+	case MII_BMCR: *value = BMCR_AUTOEN; break;
+	case BRGPHY_MII_AUXSTS: *value = BRGPHY_RES_1000FD; break;
+	case MII_100T2SR: *value = GTSR_MS_RES; break;
+	default: abort();
+	}
+	return 0;
+}
+
+static struct rump_genet_status status;
+static int sample_status(device_t device, int phy, int reg, uint16_t *value)
+{
+	return rump_genet_status_read(&status, device, phy, reg, value, sample_read);
+}
+
+static void copper_carrier(void)
+{
+	kmutex_t lock = {0};
+	struct device child = {.dv_parent = &dev};
+	struct mii_data *mii = &sc.sc_mii;
+	struct mii_softc phy = {.mii_pdata = mii, .mii_dev = &child, .mii_phy = 1};
+	mii->mii_media.ifm_lock = &lock;
+	mii->mii_readreg = sample_status;
+	const uint16_t up = BMSR_LINK | BMSR_ACOMP;
+	/* Drive the unchanged BCM54213PE copper status routine, including a
+	 * latch-low first read and a real loss immediately after recovery. */
+	const uint16_t pairs[][2] = {{up,up},{0,up},{0,0},{0,up},{up,0}};
+	for (unsigned i = 0; i < __arraycount(pairs); i++) {
+		memcpy(samples, pairs[i], sizeof(samples));
+		sample_index = 0;
+		brgphy_copper_status(&phy);
+		assert(sample_index == 2 && status.previous == samples[0]);
+		assert(status.current == samples[1]);
+		assert(!!(mii->mii_media_status & IFM_ACTIVE) == !!samples[1]);
+	}
+	samples[0] = samples[1] = up;
+	int regs[] = {MII_BMSR, MII_BMCR, BRGPHY_MII_AUXSTS, MII_100T2SR};
+	for (unsigned i = 0; i < __arraycount(regs); i++) {
+		sample_index = 0;
+		failed_reg = regs[i];
+		fail_count = 1;
+		brgphy_copper_status(&phy);
+		assert(!fail_count && status.retries == i + 1 && !status.failures);
+		assert(mii->mii_media_status & IFM_ACTIVE);
+		assert(mii->mii_media_active & IFM_ETH_MASTER);
+	}
+	failed_reg = MII_BMSR;
+	fail_count = 4;
+	brgphy_copper_status(&phy);
+	assert(!fail_count && status.failures == 2);
+	assert(!(mii->mii_media_status & IFM_ACTIVE));
+	memset(mii, 0, sizeof(*mii));
+}
+
 static void mdio_delay_preserves_earliest_callout(void)
 {
 	static struct rump_bus_dmamap maps[2];
@@ -151,13 +228,13 @@ static void mdio_delay_preserves_earliest_callout(void)
 	mdio_reads = 0;
 	mdio_failed = 2;
 	/* Ignore stale payload on READ_FAILED; a valid down never gets retried. */
-	assert(rump_genet_read(&dev, 1, MII_BMSR, &value, genet_mii_readreg) == 0);
+	assert(rump_genet_status_read(&status, &dev, 1, MII_BMSR, &value, genet_mii_readreg) == 0);
 	assert(mdio_reads == 2 && value == 0x1234);
 	mdio_data = 0;
-	assert(rump_genet_read(&dev, 1, MII_BMSR, &value, genet_mii_readreg) == 0);
+	assert(rump_genet_status_read(&status, &dev, 1, MII_BMSR, &value, genet_mii_readreg) == 0);
 	assert(mdio_reads == 3 && value == 0);
 	mdio_failed = 3;
-	assert(rump_genet_read(&dev, 1, MII_BMSR, &value, genet_mii_readreg) == EIO);
+	assert(rump_genet_status_read(&status, &dev, 1, MII_BMSR, &value, genet_mii_readreg) == EIO);
 	assert(mdio_reads == 5 && value == 0);
 	mdio_failed = 0;
 	mdio_data = 0x1234;
@@ -319,6 +396,7 @@ int main(void)
 {
 	interface.if_init = init;
 	rump_host_dma_configure(4, dma, sizeof(dma), 0x100000);
+	copper_carrier();
 	mdio_delay_preserves_earliest_callout();
 	assert(rump_nic_serve(NULL, 4, sizeof(dma), 6, false) == EIO);
 	assert(waits == 9 && ticks == 1 && sleeps == 2);

@@ -100,6 +100,113 @@ pub enum Error {
     Unsupported,
     /// Invalid address, function or transfer length.
     Range,
+    /// Firmware identity, board data or controller RAM verification failed.
+    Firmware,
+}
+
+/// Convert NetBSD's bwfm text format into NUL-separated settings, a
+/// terminating zero word boundary and the little-endian word count token.
+#[cfg(any(test, feature = "bwfm"))]
+pub(crate) fn pack_nvram<'a>(input: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+    let mut end = 0;
+    for line in input.split(|b| *b == b'\n') {
+        let line = line.trim_ascii();
+        if line.is_empty() || line[0] == b'#' {
+            continue;
+        }
+        if !line.contains(&b'=') || line[0] == b'=' {
+            return Err(Error::Firmware);
+        }
+        for &byte in line {
+            if byte == b' ' {
+                continue;
+            }
+            if !byte.is_ascii_graphic() {
+                return Err(Error::Firmware);
+            }
+            *out.get_mut(end).ok_or(Error::Range)? = byte;
+            end += 1;
+        }
+        *out.get_mut(end).ok_or(Error::Range)? = 0;
+        end += 1;
+    }
+    if end == 0 {
+        return Err(Error::Firmware);
+    }
+    let padded = (end + 1).next_multiple_of(4);
+    let words = u16::try_from(padded / 4).map_err(|_| Error::Range)?;
+    let token = u32::from(words) | (u32::from(!words) << 16);
+    out.get_mut(end..padded).ok_or(Error::Range)?.fill(0);
+    out.get_mut(padded..padded + 4)
+        .ok_or(Error::Range)?
+        .copy_from_slice(&token.to_le_bytes());
+    Ok(&out[..padded + 4])
+}
+
+/// Stage and verify the BCM4345 rev 6 RAM image while the CPU is held in
+/// reset. The caller must own the clock/reset sequence and supply discovered
+/// TCM size and a function-1 `Card::backplane` callback. This never starts
+/// the CPU, enables RF, selects a region or grants redistribution rights.
+/// Returns the reset vector only after both readbacks match.
+#[cfg(feature = "bwfm")]
+pub fn download(
+    chip: (u32, u8),
+    board: &str,
+    ram_bytes: u32,
+    code: &[u8],
+    calibration: &[u8],
+    mut backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error>,
+) -> Result<u32, Error> {
+    use sha2::{Digest, Sha256};
+    // NetBSD 36eddebcc36c, external/broadcom/bwfm/dist. Pin both files
+    // before issuing any command. The device's own CIS ID is insufficient.
+    const CODE: [u8; 32] = [
+        213, 131, 165, 160, 225, 229, 35, 219, 162, 79, 7, 119, 29, 153, 221, 40, 29, 84, 13, 54,
+        117, 197, 211, 188, 217, 185, 145, 198, 233, 127, 167, 69,
+    ];
+    const NVRAM: [u8; 32] = [
+        217, 10, 197, 124, 240, 30, 147, 52, 239, 27, 206, 48, 242, 203, 0, 70, 12, 233, 16, 216,
+        65, 127, 247, 186, 108, 250, 70, 2, 18, 189, 117, 115,
+    ];
+    const BASE: u32 = 0x198000;
+    if crate::radio::wifi_firmware(chip.0, chip.1, board).is_none()
+        || Sha256::digest(code)[..] != CODE
+        || Sha256::digest(calibration)[..] != NVRAM
+    {
+        return Err(Error::Firmware);
+    }
+    let mut scratch = [0; 2048];
+    let nvram = pack_nvram(calibration, &mut scratch)?;
+    if !ram_bytes.is_multiple_of(4)
+        || ram_bytes > 0xc0000
+        || code.len().next_multiple_of(4) + nvram.len() > ram_bytes as usize
+    {
+        return Err(Error::Range);
+    }
+    // bwfm_chip_tcm_rambase and bwfm_sdio_load_microcode: code starts at
+    // RAM base; the last four bytes of TCM hold the NVRAM length token.
+    let nv_addr = BASE + ram_bytes - nvram.len() as u32;
+    let mut buffer = [0; 512];
+    for (base, bytes) in [(BASE, code), (nv_addr, nvram)] {
+        for write in [true, false] {
+            for (i, chunk) in bytes.chunks(512).enumerate() {
+                let part = &mut buffer[..chunk.len().next_multiple_of(4)];
+                part.fill(0);
+                if write {
+                    part[..chunk.len()].copy_from_slice(chunk);
+                }
+                backplane(base + (i as u32) * 512, write, part)?;
+                if !write
+                    && (!part.starts_with(chunk) || part[chunk.len()..].iter().any(|&v| v != 0))
+                {
+                    return Err(Error::Firmware);
+                }
+            }
+        }
+    }
+    Ok(u32::from_le_bytes(
+        code[..4].try_into().map_err(|_| Error::Firmware)?,
+    ))
 }
 
 /// Selected SDIO card and the block sizes of enabled functions.
