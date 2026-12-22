@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+name = "bwfm-binding"
+arch = "x86_64"
+profile = "base"
+timeout_secs = 30
+pre = ["sh tests/rump-host/bwfm-binding.sh x86_64"]
+initfs = "build/fixtures/bwfm-binding-x86_64/initfs.img"
+boot_cmdline = "console=ttyS0 test-exit=1"
+expect_exit = "success"
+[[expect]]
+regex = '^\d+\.\d+ +bwfm-binding +F1 CIS match with F2 present$'
+[[expect]]
+regex = '^\d+\.\d+ +bwfm-binding +CMD52 scalar timeout retained$'
+[[expect]]
+regex = '^\d+\.\d+ +bwfm-binding +CMD53 buffer read returned R5 error$'
+[[expect]]
+regex = '^init exited \(0\)$'
+[[forbid]]
+regex = '(?i)panic|EXCEPTION'

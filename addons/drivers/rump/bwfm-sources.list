@@ -1,7 +1,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# NetBSD bwfm SDIO and BCDC wire formats. The driver C units are not yet hosted.
+# NetBSD bwfm SDIO binding and BCDC wire formats.
 # ISC
 sys/dev/ic/bwfmreg.h
+sys/dev/sdmmc/if_bwfm_sdio.c
 sys/dev/sdmmc/if_bwfm_sdio.h
+sys/dev/sdmmc/sdmmc_io.c
+sys/dev/sdmmc/sdmmcchip.h
+sys/dev/sdmmc/sdmmcdevs.h
+sys/dev/sdmmc/sdmmc_ioreg.h
+sys/dev/sdmmc/sdmmcreg.h
+sys/dev/sdmmc/sdmmcvar.h
 # BSD-3-Clause option
 sys/net80211/ieee80211.h
+# ISC and BSD-2-Clause
+sys/dev/sdmmc/sdmmc.c

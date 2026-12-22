@@ -286,6 +286,67 @@ fn sdio_inventory_uses_each_functions_own_fbr_and_cis() {
 }
 
 #[test]
+fn sdio_hosted_card_preserves_response_and_validates_one_command_at_a_time() {
+    use crate::sdio::{Card, Error};
+    use core::cell::Cell;
+
+    let seen_data = Cell::new(0);
+    let mut host = |cmd: crate::EncodedCommand, data: &mut [u8]| {
+        Ok(match cmd.command >> 8 {
+            5 => 0xa0ff8000,
+            3 => 0x1234 << 16,
+            7 => 0,
+            52 => match cmd.argument >> 9 {
+                10 => 0x10,
+                0x10a => 0x11,
+                0x20a => 0x12,
+                0x1000..=0x1006 => {
+                    [0x20, 4, 0xd0, 2, 0xa6, 0xa9, 0xff][((cmd.argument >> 9) - 0x1000) as usize]
+                }
+                0x1100 | 0x1200 => 0xff,
+                0x80000 => 0x10a5, // Function 1, register 0: valid R5 state and data.
+                0x80001 => 0x08a5, // Function 1, register 1: error and nonzero data.
+                _ => 0,
+            },
+            53 => {
+                seen_data.set(seen_data.get() + 1);
+                assert_eq!((cmd.block_size, cmd.block_count), (512, 1));
+                assert_eq!(data.len(), 512);
+                data.fill(0x5a);
+                0x1000
+            }
+            _ => panic!("a hosted command escaped validation"),
+        })
+    };
+    let card = Card::probe(&mut host, 1).unwrap();
+    let mut card = card.into_netbsd().unwrap();
+    assert_eq!(card.relative_address(), 0x1234);
+    assert_eq!(card.execute(52, 0x1000_0000, 0, &mut []), Ok(0x10a5));
+    assert_eq!(
+        card.execute(52, 0x1000_0200, 0, &mut []),
+        Err(Error::Protocol)
+    );
+    assert_eq!(card.execute(52, 0x3000_0000, 0, &mut []), Err(Error::Range));
+    let mut bytes = [0; 512];
+    assert_eq!(
+        card.execute(53, 0x1400_0000, 511, &mut bytes),
+        Err(Error::Range)
+    );
+    assert_eq!(
+        card.execute(53, 0x1800_0000, 512, &mut bytes),
+        Err(Error::Range)
+    );
+    assert_eq!(
+        card.execute(17, 0, 512, &mut bytes),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(seen_data.get(), 0);
+    assert_eq!(card.execute(53, 0x1400_0000, 512, &mut bytes), Ok(0x1000));
+    assert_eq!(seen_data.get(), 1);
+    assert_eq!(bytes, [0x5a; 512]);
+}
+
+#[test]
 fn sdio_inventory_does_not_publish_partial_results_after_cmd52_or_cis_failure() {
     use crate::sdio::{Card, Error};
     #[derive(PartialEq, Eq)]

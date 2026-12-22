@@ -286,47 +286,23 @@ pub fn pio(
     use crate::registers::Register::*;
     let index = cmd.command >> 8;
     let size = usize::from(cmd.block_size);
-    let count = usize::from(cmd.block_count);
     let read = cmd.argument >> 31 == 0;
-    let transfer = if index == 53 {
-        let n = (cmd.argument & 511) as usize;
-        if size > 512
-            || count > 511
-            || data.len() != size * count
-            || if cmd.argument & (1 << 27) != 0 {
-                n != count
-            } else {
-                count != 1 || size != if n == 0 { 512 } else { n }
-            }
-        {
-            return Err(Error::Range);
-        }
-        Some(
-            DataTransfer::new(
-                cmd.block_size,
-                cmd.block_count,
-                if read {
-                    DataDirection::Read
-                } else {
-                    DataDirection::Write
-                },
-            )
-            .map_err(|_| Error::Range)?,
-        )
+    let expected = if index == 53 {
+        cmd53(cmd.argument, cmd.block_size, data.len())?
     } else {
         if !data.is_empty() {
             return Err(Error::Range);
         }
-        None
+        let response = match index {
+            3 => ResponseKind::R6,
+            5 => ResponseKind::R3,
+            7 => ResponseKind::R1b,
+            52 => ResponseKind::R1,
+            _ => return Err(Error::Unsupported),
+        };
+        encode_registers(index as u8, cmd.argument, response, None)
     };
-    let response = match index {
-        3 => ResponseKind::R6,
-        5 => ResponseKind::R3,
-        7 => ResponseKind::R1b,
-        52 | 53 => ResponseKind::R1,
-        _ => return Err(Error::Unsupported),
-    };
-    if cmd != encode_registers(index as u8, cmd.argument, response, transfer) {
+    if cmd != expected {
         return Err(Error::Protocol);
     }
     while io(PresentState.offset(), None)? & 3 != 0 {
@@ -381,6 +357,36 @@ pub fn pio(
         ready(io, 2)?;
     }
     Ok(result)
+}
+
+// NetBSD sdmmc_ioreg.h: CMD53 byte-count zero denotes 512 bytes;
+// block-count zero does not describe a finite transfer.
+fn cmd53(argument: u32, block_size: u16, len: usize) -> Result<EncodedCommand, Error> {
+    let count = (argument & 0x1ff) as u16;
+    let blocks = if argument & (1 << 27) != 0 {
+        count
+    } else {
+        let bytes = if count == 0 { IO_BLOCK_MAX } else { count };
+        if block_size != bytes {
+            return Err(Error::Range);
+        }
+        1
+    };
+    if block_size > IO_BLOCK_MAX || len != usize::from(block_size) * usize::from(blocks) {
+        return Err(Error::Range);
+    }
+    let direction = if argument >> 31 == 0 {
+        DataDirection::Read
+    } else {
+        DataDirection::Write
+    };
+    let transfer = DataTransfer::new(block_size, blocks, direction).map_err(|_| Error::Range)?;
+    Ok(encode_registers(
+        53,
+        argument,
+        ResponseKind::R1,
+        Some(transfer),
+    ))
 }
 
 /// SDPCM v4 control transport. Register offsets and frame fields follow
@@ -699,7 +705,11 @@ pub(crate) fn stage(
 }
 
 mod link;
+mod netbsd;
 pub use link::{BusTiming, Sdhci};
+pub use netbsd::NetbsdCard;
+
+const IO_BLOCK_MAX: u16 = 512;
 
 // NetBSD sdmmc_ioreg.h and sdmmc_cis.c.
 const FBR_SIZE: u32 = 0x100;
@@ -769,6 +779,7 @@ pub struct Card<'a, H> {
     host: &'a mut H,
     product: u16,
     functions: u8,
+    rca: u16,
     common_cis: u32,
     configured: [Option<FunctionState>; 8],
     retired: bool,
@@ -843,6 +854,7 @@ impl<'a, H: CommandHost> Card<'a, H> {
         let mut card = Self {
             host,
             functions,
+            rca: (rca >> 16) as u16,
             product: 0,
             common_cis: 0,
             configured: [None; 8],
@@ -1252,7 +1264,7 @@ impl<'a, H: CommandHost> Card<'a, H> {
         }
         if function == 0
             || function > self.functions
-            || !(1..=512).contains(&size)
+            || !(1..=IO_BLOCK_MAX).contains(&size)
             || self.configured[usize::from(function)].is_some()
         {
             return Err(Error::Range);

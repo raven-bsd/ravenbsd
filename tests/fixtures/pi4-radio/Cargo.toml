@@ -9,12 +9,17 @@ license = "BSD-3-Clause"
 [workspace]
 
 [features]
+bwfm-binding = []
 firmware = ["pi4-radio/firmware", "pi4-radio/protected-bonds", "dep:zeroize", "dep:raven-plat", "raven-platd/bluetooth-service"]
 hosted = ["dep:raven-wpa", "pi4-radio/protected-bonds", "dep:zeroize", "dep:raven-ipc", "dep:raven-proto-fs"]
 
 [[example]]
 name = "aux-owner"
 required-features = ["firmware"]
+
+[[example]]
+name = "bwfm-binding"
+required-features = ["bwfm-binding"]
 
 [dependencies]
 raven-wpa = { path = "../../../addons/wpa", features = ["simulated-ap"], optional = true }
