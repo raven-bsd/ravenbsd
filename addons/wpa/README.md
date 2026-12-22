@@ -37,7 +37,7 @@ Only `simulated-ap` links hostapd's authenticator, test credentials and
 in-memory key slots. The fixture checks both ends' installed keys, requires
 the authenticator's rejection callback for a wrong passphrase, and can
 shorten an existing donor deadline to test timeouts. The AArch64 guest
-ends after the exchange. The x86_64 guest continues with the same WLAN
+also runs the Classic HID reconnect test. The x86_64 guest uses the same WLAN
 ring and SDPCM sequence numbers for DHCP, DNS selection and gateway ICMP
 over a virtio transport. Ordinary Ethernet frames on this test transport
 are unencrypted. Neither guest exercises RF, BCM firmware key storage,

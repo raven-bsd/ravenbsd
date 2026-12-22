@@ -19,7 +19,7 @@ entry!(main);
 fn main(args: raven_rt::Args) -> i32 {
     let result = match args.get(1) {
         #[cfg(all(feature = "hosted", target_arch = "aarch64"))]
-        None => hosted::authenticate().map(drop),
+        None => hosted::standalone(),
         #[cfg(feature = "hosted")]
         Some("wlan-sim") => hosted::wlan(),
         #[cfg(feature = "hosted")]

@@ -6,7 +6,7 @@ use pi4_radio::{
     wlan::Wlan,
 };
 use raven_abi::types::{Handle, Rights};
-use raven_pi4::{bluetooth::Error as BtError, sdio::Error};
+use raven_pi4::{bluetooth::Error as BtError, radio::H4, sdio::Error};
 use raven_proto_net::ring::{
     DESC_FIRST, DESC_LAST, Desc, Ring, RingConsumer, RingHeader, RingProducer,
 };
@@ -20,42 +20,151 @@ use virtio_net::{ControlInfo, RING_REGION_LEN, RING_RX_BUFFERS, frame_desc, ring
 
 const PEER: [u8; 6] = [2, 1, 2, 3, 4, 5];
 
-struct TestBond(bool);
+// Private fixture vault. The simulated controller accepts exactly the key
+// issued at pairing; no keys or HCI commands travel over btkbd:console.
+struct TestBond(Option<[u8; 16]>);
 impl Bonds for TestBond {
     fn contains(&self, addr: [u8; 6]) -> Result<bool, BtError> {
-        Ok(self.0 && addr == PEER)
+        Ok(self.0.is_some() && addr == PEER)
     }
     fn store(&mut self, addr: [u8; 6], key: &[u8; 16]) -> Result<(), BtError> {
-        if self.0 || addr != PEER || key != &[37; 16] {
+        if self.0.is_some() || addr != PEER || key != &[37; 16] {
             return Err(BtError::Identity);
         }
-        self.0 = true;
+        self.0 = Some(*key);
         Ok(())
     }
     fn reply(&mut self, addr: [u8; 6]) -> Result<(), BtError> {
-        if self.contains(addr)? {
+        if addr == PEER && self.0 == Some([37; 16]) {
             Ok(())
         } else {
             Err(BtError::Identity)
         }
     }
     fn remove(&mut self, _: [u8; 6]) {
-        self.0 = false;
+        self.0 = None;
     }
 }
 
-pub fn keyboard() -> Option<()> {
-    let mut keys = KeyboardService::new(TestBond(false));
-    keys.approve(PEER).ok()?;
-    let report = [
-        2, 9, 0x20, 14, 0, 10, 0, 0x41, 0, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0,
-    ];
-    for reconnect in [false, true] {
-        keys.connect(&[4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0], 0x41)
-            .ok()?;
-        if reconnect {
-            keys.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).ok()?;
+type Keys = KeyboardService<TestBond>;
+
+// Independent keyboard-side H4 peer. Learn the local CIDs and transaction
+// identifiers from the service's actual transmitted signalling commands.
+fn outgoing(keys: &mut Keys, code: u8, n: usize) -> Option<[u8; 21]> {
+    let mut p = [0; 21];
+    let sent = keys
+        .flush_signal(|data| {
+            if data.len() != 13 + n
+                || data[..10] != [2, 9, 0, 8 + n as u8, 0, 4 + n as u8, 0, 1, 0, code]
+                || data[10] == 0
+                || data[11..13] != [n as u8, 0]
+            {
+                return Err(BtError::Completion);
+            }
+            p[..data.len()].copy_from_slice(data);
+            Ok(())
+        })
+        .ok()?;
+    sent.then_some(p)
+}
+
+fn incoming(keys: &mut Keys, code: u8, id: u8, words: &[u16]) -> Option<()> {
+    let n = 2 * words.len();
+    let mut p = [0; 25];
+    p[..13].copy_from_slice(&[
+        2,
+        9,
+        0x20,
+        8 + n as u8,
+        0,
+        4 + n as u8,
+        0,
+        1,
+        0,
+        code,
+        id,
+        n as u8,
+        0,
+    ]);
+    for (dst, word) in p[13..].chunks_exact_mut(2).zip(words) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
+    let mut h4 = H4::<32>::default();
+    for &byte in p.get(..13 + n)? {
+        if let Some(frame) = h4.push(byte).ok()? {
+            keys.packet(frame).ok()?;
+            return Some(());
+        }
+    }
+    None
+}
+
+fn report(cid: u16) -> [u8; 19] {
+    let [a, b] = cid.to_le_bytes();
+    [
+        2, 9, 0x20, 14, 0, 10, 0, a, b, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0,
+    ]
+}
+
+fn hid_channels(keys: &mut Keys, reconnect: bool) -> Option<u16> {
+    if !reconnect {
+        keys.start_hid().ok()?;
+    }
+    let mut control = None;
+    for (psm, remote) in [(0x11u16, 0x170u16), (0x13, 0x171)] {
+        let local = if reconnect {
+            // Device-initiated channel setup after fresh link authentication.
+            incoming(keys, 2, 7, &[psm, remote])?;
+            let reply = outgoing(keys, 3, 8)?;
+            if reply[10] != 7 || reply[15..17] != remote.to_le_bytes() || reply[17..] != [0; 4] {
+                return None;
+            }
+            u16::from_le_bytes([reply[13], reply[14]])
         } else {
+            let req = outgoing(keys, 2, 4)?;
+            if req[13..15] != psm.to_le_bytes() {
+                return None;
+            }
+            let local = u16::from_le_bytes([req[15], req[16]]);
+            incoming(keys, 3, req[10], &[remote, local, 0, 0])?;
+            local
+        };
+        if local < 0x40 || control == Some(local) {
+            return None;
+        }
+        let config = outgoing(keys, 4, 4)?;
+        if config[13..15] != remote.to_le_bytes() || config[15..17] != [0, 0] {
+            return None;
+        }
+        incoming(keys, 5, config[10], &[local, 0, 0])?;
+        // Peer requests a 672-byte receive MTU. No report may arrive
+        // before the service commits its response, even on reconnect.
+        incoming(keys, 4, 8, &[local, 0, 0x0201, 672])?;
+        keys.packet(&report(local)).err()?;
+        let reply = outgoing(keys, 5, 6)?;
+        if reply[10] != 8 || reply[13..15] != remote.to_le_bytes() || reply[15..19] != [0; 4] {
+            return None;
+        }
+        if let Some(cid) = control {
+            keys.packet(&report(cid)).err()?;
+            return Some(local);
+        }
+        control = Some(local);
+    }
+    None
+}
+
+fn keyboard_session() -> Option<Keys> {
+    let mut keys = KeyboardService::new(TestBond(None));
+    keys.approve(PEER).ok()?;
+    let close = [4, 5, 4, 0, 9, 0, 19];
+    let mut old = 0;
+    for round in 0..3 {
+        keys.connect(&[4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0])
+            .ok()?;
+        if round == 2 {
+            keys.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).ok()?;
+        } else if round == 0 {
             keys.packet(&[4, 0x36, 7, 0, 2, 1, 2, 3, 4, 5]).ok()?;
             let mut key = [37; 26];
             key[..9].copy_from_slice(&[4, 0x18, 23, 2, 1, 2, 3, 4, 5]);
@@ -63,15 +172,56 @@ pub fn keyboard() -> Option<()> {
             keys.packet(&key).ok()?;
         }
         keys.packet(&[4, 6, 3, 0, 9, 0]).ok()?;
-        keys.packet(&report).err()?;
+        keys.start_hid().err()?;
         keys.packet(&[4, 8, 4, 0, 9, 0, 1]).ok()?;
-        keys.packet(&report).ok()?;
-        keys.packet(&report).ok()?;
-        if !reconnect {
-            let releases = keys.packet(&[4, 5, 4, 0, 9, 0, 19]).ok()?;
+        keys.packet(&report(old)).err()?;
+        if round == 1 {
+            keys.start_hid().err()?;
+            if incoming(&mut keys, 2, 7, &[0x11, 0x170]).is_some() || keys.read(&mut [0; 8]) != 0 {
+                return None;
+            }
+            keys.packet(&close).ok()?;
+            raven_rt::console_println!("pi4-radio: HID unverified reconnect blocked");
+            continue;
+        }
+        let cid = hid_channels(&mut keys, round == 2)?;
+        if old == cid {
+            return None;
+        }
+        keys.packet(&report(old)).err()?;
+        let pressed = keys.packet(&report(cid)).ok()?;
+        pressed.iter().find(|k| k.usage == 4 && k.pressed)?;
+        if keys.packet(&report(cid)).ok()?.count != 0 {
+            return None;
+        }
+        if round == 0 {
+            old = cid;
+            let releases = keys.packet(&close).ok()?;
             releases.iter().find(|k| k.usage == 4 && !k.pressed)?;
+            if keys.read(&mut [0; 8]) != 0 {
+                return None;
+            }
+            raven_rt::console_println!("pi4-radio: HID L2CAP control and interrupt configured");
         }
     }
+    raven_rt::console_println!("pi4-radio: HID authenticated reconnect on fresh CIDs passed");
+    Some(keys)
+}
+
+#[cfg(target_arch = "aarch64")]
+pub fn standalone() -> Option<()> {
+    drop(authenticate()?);
+    let mut keys = keyboard_session()?;
+    let mut data = [0; 8];
+    if keys.read(&mut data) != 1 || data[0] != b'a' || keys.read(&mut data) != 0 {
+        return None;
+    }
+    raven_rt::console_println!("pi4-radio: HID exactly one console byte passed");
+    Some(())
+}
+
+pub fn keyboard() -> Option<()> {
+    let mut keys = keyboard_session()?;
     Server::register("btkbd").ok()?.run(&mut keys)
 }
 

@@ -192,8 +192,8 @@ fn controlled_ring_separates_eapol_discards_old_tx_and_revokes_link() {
     assert!(!wlan.info().link);
 }
 
-#[test]
-fn pairing_requires_authenticated_key_and_fresh_reply_even_on_reused_handle() {
+mod hid {
+    use super::AP;
     use crate::keyboard::{Bonds, KeyboardService};
     use raven_pi4::bluetooth::Error;
     #[derive(Default)]
@@ -219,65 +219,251 @@ fn pairing_requires_authenticated_key_and_fresh_reply_even_on_reused_handle() {
             self.0 = false;
         }
     }
-    let mut k = KeyboardService::new(Vault::default());
-    let open = [4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0];
-    let report = [
-        2, 9, 0x20, 14, 0, 10, 0, 0x41, 0, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0,
-    ];
-    let auth = [4, 6, 3, 0, 9, 0];
-    let encrypted = [4, 8, 4, 0, 9, 0, 1];
-    let mut key = [37; 26];
-    key[..9].copy_from_slice(&[4, 0x18, 23, 2, 1, 2, 3, 4, 5]);
-    key[25] = 4;
-    assert!(k.connect(&open, 0x41).is_err());
-    k.approve(AP).unwrap();
-    k.connect(&open, 0x41).unwrap();
-    assert!(k.packet(&key).is_err());
-    key[25] = 8;
-    assert!(k.packet(&key).is_err());
-    k.packet(&[4, 0x36, 7, 0, 2, 1, 2, 3, 4, 5]).unwrap();
-    key[25] = 4;
-    assert!(k.packet(&key).is_err());
-    key[25] = 8;
-    k.packet(&key).unwrap();
-    k.packet(&auth).unwrap();
-    assert!(k.packet(&report).is_err());
-    k.packet(&encrypted).unwrap();
-    k.packet(&report).unwrap();
-    k.packet(&report).unwrap();
-    let mut buf = [0; 8];
-    assert_eq!(k.read(&mut buf), 1);
-    assert_eq!(buf[0], b'a');
-    let close = [4, 5, 4, 0, 9, 0, 19];
-    assert!(k.packet(&close).unwrap().iter().any(|e| !e.pressed));
-    k.connect(&open, 0x41).unwrap();
-    // Reusing the address never authorizes replacement of the stored key.
-    assert!(k.packet(&[4, 0x36, 7, 0, 2, 1, 2, 3, 4, 5]).is_err());
-    assert!(k.packet(&key).is_err());
-    k.packet(&auth).unwrap();
-    k.packet(&encrypted).unwrap();
-    assert!(k.packet(&report).is_err());
-    k.packet(&close).unwrap();
-    k.connect(&open, 0x41).unwrap();
-    k.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).unwrap();
-    k.packet(&auth).unwrap();
-    k.packet(&encrypted).unwrap();
-    k.packet(&report).unwrap();
-    let lost = k.packet(&[4, 8, 4, 0, 9, 0, 0]).unwrap();
-    assert!(lost.iter().any(|e| !e.pressed));
-    assert_eq!(k.read(&mut buf), 0);
-    k.packet(&auth).unwrap();
-    k.packet(&encrypted).unwrap();
-    assert!(k.packet(&report).is_err());
-    k.packet(&close).unwrap();
-    k.connect(&open, 0x41).unwrap();
-    k.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).unwrap();
-    k.packet(&auth).unwrap();
-    k.packet(&encrypted).unwrap();
-    k.packet(&report).unwrap();
-    assert!(k.forget().iter().any(|e| !e.pressed));
-    assert_eq!(k.read(&mut buf), 0);
-    assert!(k.connect(&open, 0x41).is_err());
+    const OPEN: [u8; 14] = [4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0];
+    const CLOSE: [u8; 7] = [4, 5, 4, 0, 9, 0, 19];
+    const AUTH: [u8; 6] = [4, 6, 3, 0, 9, 0];
+    const ENCRYPT: [u8; 7] = [4, 8, 4, 0, 9, 0, 1];
+    const REPLY: [u8; 9] = [4, 0x17, 6, 2, 1, 2, 3, 4, 5];
+    fn report(cid: u8) -> [u8; 19] {
+        [
+            2, 9, 0x20, 14, 0, 10, 0, cid, 0, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0,
+        ]
+    }
+    // Independent wire vectors: one BR/EDR signalling command per H4 packet.
+    fn signal<const N: usize>(code: u8, id: u8, body: [u8; N]) -> [u8; 25] {
+        let mut p = [0; 25];
+        p[..13].copy_from_slice(&[
+            2,
+            9,
+            0x20,
+            N as u8 + 8,
+            0,
+            N as u8 + 4,
+            0,
+            1,
+            0,
+            code,
+            id,
+            N as u8,
+            0,
+        ]);
+        p[13..13 + N].copy_from_slice(&body);
+        p
+    }
+    fn rx<const N: usize>(
+        k: &mut KeyboardService<Vault>,
+        code: u8,
+        id: u8,
+        body: [u8; N],
+    ) -> Result<usb_hid::KeyEvents, Error> {
+        k.packet(&signal(code, id, body)[..13 + N])
+    }
+    fn tx<const N: usize>(k: &mut KeyboardService<Vault>, code: u8, id: u8, body: [u8; N]) {
+        let mut want = signal(code, id, body);
+        want[2] = 0; // host to controller: non-flushable
+        assert!(
+            k.flush_signal(|p| {
+                assert_eq!(p, &want[..13 + N]);
+                Ok(())
+            })
+            .unwrap()
+        );
+    }
+    fn secure() -> KeyboardService<Vault> {
+        let mut k = KeyboardService::new(Vault(true));
+        k.approve(AP).unwrap();
+        k.connect(&OPEN).unwrap();
+        k.packet(&REPLY).unwrap();
+        k.packet(&AUTH).unwrap();
+        k.packet(&ENCRYPT).unwrap();
+        k
+    }
+    fn negotiate(k: &mut KeyboardService<Vault>, base: u8, first: u8) {
+        k.start_hid().unwrap();
+        for (i, psm) in [(0, 0x11), (1, 0x13)] {
+            let local = base + i;
+            let peer = 0x70 + i;
+            let id = first + 2 * i;
+            tx(k, 2, id, [psm, 0, local, 0]);
+            rx(k, 3, id, [peer, 0, local, 0, 0, 0, 0, 0]).unwrap();
+            tx(k, 4, id + 1, [peer, 0, 0, 0]);
+            rx(k, 5, id + 1, [local, 0, 0, 0, 0, 0]).unwrap();
+            assert!(k.packet(&report(base + 1)).is_err());
+            rx(k, 4, 23, [local, 0, 0, 0, 1, 2, 0xa0, 2]).unwrap();
+            assert!(k.packet(&report(base + 1)).is_err());
+            assert!(matches!(
+                k.flush_signal(|_| Err(Error::Transport)),
+                Err(Error::Transport)
+            ));
+            assert!(k.packet(&report(base + 1)).is_err());
+            tx(k, 5, 23, [peer, 0, 0, 0, 0, 0]);
+        }
+        assert!(!k.flush_signal(|_| panic!("extra signalling")).unwrap());
+        assert!(k.packet(&report(base)).is_err());
+    }
+
+    #[test]
+    fn authenticated_acl_alone_cannot_deliver_a_report() {
+        let mut k = secure();
+        assert!(k.packet(&report(0x41)).is_err());
+        negotiate(&mut k, 0x40, 1);
+        assert_eq!(k.packet(&report(0x41)).unwrap().count, 1);
+        assert!(rx(&mut k, 6, 12, [0x41, 0, 0x70, 0]).is_err());
+        let releases = rx(&mut k, 6, 12, [0x41, 0, 0x71, 0]).unwrap();
+        assert!(releases.iter().any(|e| !e.pressed && e.usage == 4));
+        assert_eq!(k.read(&mut [0; 8]), 0);
+        assert!(k.packet(&report(0x41)).is_err());
+        tx(&mut k, 7, 12, [0x41, 0, 0x71, 0]);
+        assert!(k.start_hid().is_err());
+        k.packet(&CLOSE).unwrap();
+    }
+
+    #[test]
+    fn reject_malformed_signalling_stale_ids_and_invalid_channel_pairs() {
+        let mut k = secure();
+        k.start_hid().unwrap();
+        tx(&mut k, 2, 1, [0x11, 0, 0x40, 0]);
+        for (pos, value) in [
+            (1, 10),
+            (2, 0x10),
+            (2, 0x60),
+            (3, 15),
+            (5, 11),
+            (7, 2),
+            (10, 0),
+            (10, 2),
+            (11, 6),
+            (13, 1),
+            (15, 0x41),
+        ] {
+            let mut bad = signal(3, 1, [0x70, 0, 0x40, 0, 0, 0, 0, 0]);
+            bad[pos] = value;
+            assert!(k.packet(&bad[..21]).is_err());
+            assert!(!k.flush_signal(|_| panic!()).unwrap());
+        }
+        rx(&mut k, 3, 1, [0, 0, 0x40, 0, 1, 0, 1, 0]).unwrap(); // pending
+        assert!(!k.flush_signal(|_| panic!()).unwrap());
+        rx(&mut k, 3, 1, [0x70, 0, 0x40, 0, 0, 0, 0, 0]).unwrap();
+        tx(&mut k, 4, 2, [0x70, 0, 0, 0]);
+        assert!(rx(&mut k, 5, 2, [0x70, 0, 0, 0, 0, 0]).is_err());
+        for opt in [[1, 2, 47, 0], [1, 3, 64, 0], [0x37, 2, 64, 0]] {
+            assert!(
+                rx(
+                    &mut k,
+                    4,
+                    8,
+                    [0x40, 0, 0, 0, opt[0], opt[1], opt[2], opt[3]]
+                )
+                .is_err()
+            );
+        }
+        rx(&mut k, 4, 8, [0x40, 0, 0, 0]).unwrap();
+        tx(&mut k, 5, 8, [0x70, 0, 0, 0, 0, 0]);
+        assert!(!k.flush_signal(|_| panic!()).unwrap());
+        rx(&mut k, 5, 2, [0x40, 0, 0, 0, 0, 0]).unwrap();
+        tx(&mut k, 2, 3, [0x13, 0, 0x41, 0]);
+        assert!(rx(&mut k, 3, 3, [0x70, 0, 0x41, 0, 0, 0, 0, 0]).is_err());
+        assert!(rx(&mut k, 3, 3, [0, 0, 0x41, 0, 2, 0, 0, 0]).is_err());
+        assert!(rx(&mut k, 3, 3, [0x71, 0, 0x41, 0, 0, 0, 0, 0]).is_err());
+        assert!(k.packet(&report(0x41)).is_err());
+    }
+
+    #[test]
+    fn peer_can_open_control_then_interrupt_and_loss_cancels_pending_tx() {
+        let mut k = secure();
+        assert!(rx(&mut k, 2, 1, [0x13, 0, 0x70, 0]).is_err());
+        for i in 0..2 {
+            let local = 0x40 + i;
+            let remote = 0x80 + i;
+            rx(&mut k, 2, 7, [0x11 + 2 * i, 0, remote, 1]).unwrap();
+            tx(&mut k, 3, 7, [local, 0, remote, 1, 0, 0, 0, 0]);
+            tx(&mut k, 4, 1 + i, [remote, 1, 0, 0]);
+            rx(&mut k, 4, 8, [local, 0, 0, 0]).unwrap();
+            rx(&mut k, 5, 1 + i, [local, 0, 0, 0, 0, 0]).unwrap();
+            tx(&mut k, 5, 8, [remote, 1, 0, 0, 0, 0]);
+        }
+        assert_eq!(k.packet(&report(0x41)).unwrap().count, 1);
+        k.packet(&CLOSE).unwrap();
+        k.connect(&OPEN).unwrap();
+        k.packet(&REPLY).unwrap();
+        k.packet(&AUTH).unwrap();
+        k.packet(&ENCRYPT).unwrap();
+        k.start_hid().unwrap();
+        k.packet(&[4, 8, 4, 0, 9, 0, 0]).unwrap();
+        assert!(!k.flush_signal(|_| panic!()).unwrap());
+        assert!(k.start_hid().is_err());
+    }
+
+    #[test]
+    fn pairing_requires_authenticated_key_and_fresh_reply_even_on_reused_handle() {
+        let mut k = KeyboardService::new(Vault::default());
+        let open = [4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0];
+        let report = [
+            2, 9, 0x20, 14, 0, 10, 0, 0x41, 0, 0xa1, 1, 0, 0, 4, 0, 0, 0, 0, 0,
+        ];
+        let auth = [4, 6, 3, 0, 9, 0];
+        let encrypted = [4, 8, 4, 0, 9, 0, 1];
+        let mut key = [37; 26];
+        key[..9].copy_from_slice(&[4, 0x18, 23, 2, 1, 2, 3, 4, 5]);
+        key[25] = 4;
+        assert!(k.connect(&open).is_err());
+        k.approve(AP).unwrap();
+        k.connect(&open).unwrap();
+        assert!(k.start_hid().is_err());
+        assert!(k.packet(&key).is_err());
+        key[25] = 8;
+        assert!(k.packet(&key).is_err());
+        k.packet(&[4, 0x36, 7, 0, 2, 1, 2, 3, 4, 5]).unwrap();
+        key[25] = 4;
+        assert!(k.packet(&key).is_err());
+        key[25] = 8;
+        k.packet(&key).unwrap();
+        k.packet(&auth).unwrap();
+        assert!(k.start_hid().is_err());
+        assert!(k.packet(&report).is_err());
+        k.packet(&encrypted).unwrap();
+        negotiate(&mut k, 0x40, 1);
+        k.packet(&report).unwrap();
+        k.packet(&report).unwrap();
+        let mut buf = [0; 8];
+        assert_eq!(k.read(&mut buf), 1);
+        assert_eq!(buf[0], b'a');
+        let close = [4, 5, 4, 0, 9, 0, 19];
+        assert!(k.packet(&close).unwrap().iter().any(|e| !e.pressed));
+        k.connect(&open).unwrap();
+        // Reusing the address never authorizes replacement of the stored key.
+        assert!(k.packet(&[4, 0x36, 7, 0, 2, 1, 2, 3, 4, 5]).is_err());
+        assert!(k.packet(&key).is_err());
+        k.packet(&auth).unwrap();
+        k.packet(&encrypted).unwrap();
+        assert!(k.start_hid().is_err());
+        assert!(rx(&mut k, 2, 1, [0x11, 0, 0x70, 0]).is_err());
+        assert!(k.packet(&report).is_err());
+        k.packet(&close).unwrap();
+        k.connect(&open).unwrap();
+        k.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).unwrap();
+        k.packet(&auth).unwrap();
+        k.packet(&encrypted).unwrap();
+        negotiate(&mut k, 0x44, 5);
+        assert!(k.packet(&report).is_err());
+        k.packet(&self::report(0x45)).unwrap();
+        let lost = k.packet(&[4, 8, 4, 0, 9, 0, 0]).unwrap();
+        assert!(lost.iter().any(|e| !e.pressed));
+        assert_eq!(k.read(&mut buf), 0);
+        k.packet(&auth).unwrap();
+        k.packet(&encrypted).unwrap();
+        assert!(k.packet(&report).is_err());
+        k.packet(&close).unwrap();
+        k.connect(&open).unwrap();
+        k.packet(&[4, 0x17, 6, 2, 1, 2, 3, 4, 5]).unwrap();
+        k.packet(&auth).unwrap();
+        k.packet(&encrypted).unwrap();
+        negotiate(&mut k, 0x46, 9);
+        k.packet(&self::report(0x47)).unwrap();
+        assert!(k.forget().iter().any(|e| !e.pressed));
+        assert_eq!(k.read(&mut buf), 0);
+        assert!(k.connect(&open).is_err());
+    }
 }
 
 #[test]

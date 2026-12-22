@@ -67,6 +67,15 @@ impl KeyboardBond {
         self.channel.as_mut().ok_or(Error::Identity)?.input(packet)
     }
 
+    /// Either L2CAP channel closed. Retain the ACL for its final HCI events.
+    pub fn release_input(&mut self) -> KeyEvents {
+        let Some(channel) = self.channel.as_mut() else {
+            return KeyEvents::default();
+        };
+        channel.bonded = false;
+        channel.keys.update(&BootReport::default())
+    }
+
     /// Revoke approval before returning any held-key releases.
     pub fn forget(&mut self) -> KeyEvents {
         self.approved = None;
@@ -74,6 +83,23 @@ impl KeyboardBond {
             .take()
             .map_or_else(KeyEvents::default, |mut keys| keys.close())
     }
+}
+
+/// Decode one complete controller-to-host unicast BR/EDR ACL frame.
+/// Check both length fields before dispatching signalling or HID data.
+#[cfg(any(test, feature = "bt-hid"))]
+pub fn acl_payload(handle: u16, packet: &[u8]) -> Result<(u16, &[u8]), Error> {
+    let [2, lo, hi, a, b, c, d, e, f, body @ ..] = packet else {
+        return Err(Error::Completion);
+    };
+    if handle > 0xeff
+        || u16::from_le_bytes([*lo, *hi]) != handle | 0x2000
+        || usize::from(u16::from_le_bytes([*a, *b])) != body.len() + 4
+        || usize::from(u16::from_le_bytes([*c, *d])) != body.len()
+    {
+        return Err(Error::Completion);
+    }
+    Ok((u16::from_le_bytes([*e, *f]), body))
 }
 
 /// One negotiated Classic HID interrupt channel in boot protocol. The
@@ -158,14 +184,11 @@ impl ClassicKeyboard {
         if self.closed || !self.bonded {
             return Err(Error::Identity);
         }
-        let [2, lo, hi, 14, 0, 10, 0, a, b, 0xa1, 1, report @ ..] = packet else {
+        let (cid, body) = acl_payload(self.handle, packet)?;
+        let [0xa1, 1, report @ ..] = body else {
             return Err(Error::Completion);
         };
-        if u16::from_le_bytes([*lo, *hi]) != self.handle | 0x2000
-            || u16::from_le_bytes([*a, *b]) != self.cid
-            || report.len() != 8
-            || report[1] != 0
-        {
+        if cid != self.cid || report.len() != 8 || report[1] != 0 {
             return Err(Error::Completion);
         }
         let keys = BootReport::from_bytes(report).map_err(|_| Error::Completion)?;

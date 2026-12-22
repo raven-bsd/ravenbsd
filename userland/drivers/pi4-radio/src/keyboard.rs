@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! One operator-approved Classic keyboard. Only the private controller
 //! channel supplies HCI events. Console readers receive decoded bytes only.
-use raven_pi4::bluetooth::{Error, KeyboardBond};
+use crate::l2cap::Channels;
+use raven_pi4::bluetooth::{Error, KeyboardBond, acl_payload};
 use usb_hid::{ConsoleInput, KeyEvents};
 use zeroize::Zeroizing;
 
@@ -26,6 +27,11 @@ struct Security {
     authenticated: bool,
     encrypted: bool,
 }
+impl Security {
+    fn verified(&self) -> bool {
+        self.replied && self.authenticated && self.encrypted
+    }
+}
 
 /// Connection state and a bounded queue of pressed keys.
 pub struct KeyboardService<B> {
@@ -34,6 +40,7 @@ pub struct KeyboardService<B> {
     approved: Option<[u8; 6]>,
     handle: Option<u16>,
     security: Security,
+    channels: Channels,
     console: ConsoleInput,
 }
 
@@ -46,6 +53,7 @@ impl<B: Bonds> KeyboardService<B> {
             approved: None,
             handle: None,
             security: Security::default(),
+            channels: Channels::new(0x40, 1),
             console: ConsoleInput::new(),
         }
     }
@@ -55,18 +63,39 @@ impl<B: Bonds> KeyboardService<B> {
         self.approved = Some(address);
         Ok(())
     }
-    /// Bind an ACL connection to the negotiated HID interrupt channel.
-    pub fn connect(&mut self, event: &[u8], cid: u16) -> Result<(), Error> {
-        self.keyboard.connect(event, cid)?;
+    /// Reserve a fresh pair of local channel IDs for this ACL connection.
+    pub fn connect(&mut self, event: &[u8]) -> Result<(), Error> {
+        self.keyboard.connect(event, self.channels.interrupt())?;
         self.handle = Some(u16::from_le_bytes([event[4], event[5]]));
         self.security = Security::default();
         Ok(())
+    }
+    /// Initiate control then interrupt setup. Alternatively, wait for the
+    /// bonded keyboard to initiate both channels on reconnect.
+    pub fn start_hid(&mut self) -> Result<(), Error> {
+        if !self.security.verified() {
+            return Err(Error::Identity);
+        }
+        self.channels.start()
+    }
+    /// Transmit at most one private signalling SDU. Retry only when the
+    /// transport accepted no bytes. Reset the link after partial writes.
+    pub fn flush_signal(
+        &mut self,
+        write: impl FnOnce(&[u8]) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        if !self.security.verified() {
+            return Ok(false);
+        }
+        self.channels
+            .flush(self.handle.ok_or(Error::Identity)?, write)
     }
     /// Revoke the bond and release all held keys.
     pub fn forget(&mut self) -> KeyEvents {
         self.console.clear();
         self.handle = None;
         self.security = Security::default();
+        self.channels = self.channels.next();
         let releases = self.keyboard.forget();
         if let Some(peer) = self.approved.take() {
             self.bonds.remove(peer);
@@ -86,6 +115,20 @@ impl<B: Bonds> KeyboardService<B> {
         let s = &mut self.security;
         match p {
             [2, ..] => {
+                if !s.verified() {
+                    return Err(Error::Identity);
+                }
+                let (cid, body) = acl_payload(handle, p)?;
+                if cid == 1 {
+                    if self.channels.receive(body)? {
+                        self.console.clear();
+                        return Ok(self.keyboard.release_input());
+                    }
+                    return Ok(KeyEvents::default());
+                }
+                if !self.channels.ready() {
+                    return Err(Error::Identity);
+                }
                 let events = self.keyboard.input(p)?;
                 for e in events.iter() {
                     if e.pressed
@@ -129,6 +172,9 @@ impl<B: Bonds> KeyboardService<B> {
                 if *kind == 5 || *status != 0 || (*kind == 8 && !matches!(rest, [1 | 2])) {
                     if *kind == 5 {
                         self.handle = None;
+                        self.channels = self.channels.next();
+                    } else {
+                        self.channels.cancel();
                     }
                     *s = Security::default();
                     self.console.clear();

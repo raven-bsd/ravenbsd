@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod keyboard;
+mod l2cap;
 pub mod scheme;
 pub mod wlan;
 
