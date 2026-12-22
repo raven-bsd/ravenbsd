@@ -437,7 +437,6 @@ fn sd_root_spec(path: &Path, arch: Arch, profile: &str) -> Result<RootSpec> {
 fn verify_radio_firmware(dir: &Path) -> Result<()> {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
-    const MANIFEST: &str = "7493727dbd9479399105691a044645e7d2ddaf40ebe3c92ee72dd3610add541d";
     let mut actual = String::new();
     for entry in scan_tree(dir)? {
         let name = entry
@@ -456,7 +455,7 @@ fn verify_radio_firmware(dir: &Path) -> Result<()> {
     }
     let list = fs::read(dir.join("SHA256SUMS")).context("missing Cypress firmware checksums")?;
     ensure!(
-        format!("{:x}", Sha256::digest(&list)) == MANIFEST,
+        raven_pi4::firmware::Package::verify(&list).is_some(),
         "unapproved Cypress firmware manifest"
     );
     ensure!(

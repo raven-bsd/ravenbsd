@@ -48,15 +48,21 @@ pub struct WifiFirmware {
     pub code: &'static str,
     /// Board-specific calibration data.
     pub nvram: &'static str,
+    /// Regulatory data distributed with this executable.
+    pub clm: &'static str,
 }
+
+/// Most-specific DT compatible for the supported onboard radio package.
+pub const PI4_B: &str = "raspberrypi,4-model-b";
 
 /// Match a probed chip, not the generic DT compatible. Rev 9 uses 43456.
 /// Limit this profile to the Pi 4 B and its known 43455 revision.
 pub fn wifi_firmware(chip: u32, revision: u8, board: &str) -> Option<WifiFirmware> {
     match (chip, revision, board) {
-        (0x4345, 6, "raspberrypi,4-model-b") => Some(WifiFirmware {
+        (0x4345, 6, PI4_B) => Some(WifiFirmware {
             code: "brcmfmac43455-sdio.bin",
             nvram: "brcmfmac43455-sdio.raspberrypi,4-model-b.txt",
+            clm: "cyfmac43455-sdio.clm_blob",
         }),
         _ => None,
     }

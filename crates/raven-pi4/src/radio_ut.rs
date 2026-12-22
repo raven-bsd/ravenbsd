@@ -872,12 +872,37 @@ fn aux_uart_keeps_shared_enable_bits_and_aborts_on_overrun() {
 }
 
 #[test]
+fn bluetooth_rejects_truncated_local_name_even_when_prefix_matches() {
+    use crate::bluetooth::*;
+    let mut vendor = false;
+    let result = initialize(
+        &mut |frame, out, _| {
+            vendor |= frame[2] == 0xfc;
+            let response = if frame[1] == 20 {
+                b"BCM4345C0".as_slice()
+            } else {
+                &[]
+            };
+            out[..7].copy_from_slice(&[4, 14, 4 + response.len() as u8, 1, frame[1], frame[2], 0]);
+            out[7..7 + response.len()].copy_from_slice(response);
+            Ok(7 + response.len())
+        },
+        b"BCM4345C0",
+        &[0x4e, 0xfc, 0],
+        |_| {},
+    );
+    assert!(!vendor, "truncated local name authorized a vendor command");
+    assert_eq!(result, Err(Error::Completion));
+}
+
+#[test]
 fn bluetooth_checks_identity_before_first_patch_record() {
     use crate::bluetooth::*;
-    let mut events = vec![
-        vec![4, 14, 4, 1, 3, 12, 0],
-        vec![4, 14, 8, 1, 20, 12, 0, b'B', b'A', b'D', 0],
-    ]
+    let mut events = vec![vec![4, 14, 4, 1, 3, 12, 0], {
+        let mut reply = vec![4, 14, 252, 1, 20, 12, 0, b'B', b'A', b'D', 0];
+        reply.resize(255, 0);
+        reply
+    }]
     .into_iter();
     let mut sent = Vec::new();
     let mut uart = |frame: &[u8], out: &mut [u8], _: u32| {
@@ -959,9 +984,14 @@ fn bwfm_nvram_is_terminated_padded_and_length_checked() {
 #[cfg(feature = "bwfm")]
 fn bwfm_stops_before_writes_on_wrong_board_or_mismatched_firmware() {
     use crate::sdio::download;
+    let package = crate::firmware::Package::verify(include_bytes!(
+        "../../../proprietary/firmware/cypress/SHA256SUMS"
+    ))
+    .unwrap();
     for board in ["raspberrypi,3-model-b-plus", "raspberrypi,4-model-b"] {
         assert!(
             download(
+                &package,
                 (0x4345, 6),
                 board,
                 0xc0000,

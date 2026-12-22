@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Broadcom bootstrap over H4. Sequence and settling delays follow NetBSD
 //! usr.sbin/btattach/init_bcm43xx.c. Keep the bootstrap baud rate throughout.
-use crate::radio::{H4, Hcd};
+use crate::radio::H4;
+#[cfg(any(test, feature = "bwfm", feature = "simulated-radio"))]
+use crate::radio::Hcd;
 #[cfg(any(test, feature = "bt-hid"))]
 use raven_usb_hid::{BootReport, KeyEvents, Keyboard};
 
@@ -422,8 +424,94 @@ pub fn probe_version(
     ))
 }
 
-/// Submit one command at a time through the AUX transport. The caller supplies
-/// an authenticated patch and exact controller name. Delays are milliseconds.
+/// Filename for the BCM4345C0 ROM in the reviewed Cypress inventory.
+pub const PATCH: &str = "BCM4345C0.hcd";
+
+fn local_name<'a>(
+    uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+    event: &'a mut [u8],
+) -> Result<&'a [u8], Error> {
+    // NetBSD sys/netbt/hci.h: HCI_CMD_READ_LOCAL_NAME returns exactly
+    // HCI_UNIT_NAME_SIZE bytes. Never interpret a short completion as a name.
+    let field: &[u8; 248] = command(uart, &[20, 12, 0], event)?
+        .try_into()
+        .map_err(|_| Error::Completion)?;
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    if end == 0 || field[end..].iter().any(|&b| b != 0) {
+        return Err(Error::Identity);
+    }
+    Ok(&field[..end])
+}
+
+/// Read-only identification result after a standard HCI reset. Never log
+/// arbitrary Local Name bytes or use them to construct a filesystem path.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Identity {
+    /// Manufacturer, HCI revision and LMP subversion from the ROM.
+    pub version: (u16, u16, u16),
+    /// Approved filename only when version and Local Name agree.
+    pub patch: Option<&'static str>,
+}
+
+/// Cross-check Read Local Version with the name used by NetBSD btattach.
+/// Raspberry Pi Linux btbcm.c maps LMP 0x6119 to BCM4345C0 (not C5).
+pub fn probe_identity(
+    uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+) -> Result<Identity, Error> {
+    let version = probe_version(uart)?;
+    let mut event = [0; 258];
+    let name = local_name(uart, &mut event)?;
+    let patch = (version == (0x000f, 0, 0x6119)
+        && PATCH.as_bytes().strip_suffix(b".hcd") == Some(name))
+    .then_some(PATCH);
+    Ok(Identity { version, patch })
+}
+
+/// An authenticated, completely framed HCD stream.
+#[cfg(feature = "bwfm")]
+pub struct Patch<'a>(Hcd<'a>);
+
+#[cfg(feature = "bwfm")]
+impl<'a> Patch<'a> {
+    pub(crate) fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        Hcd::new(bytes).map(Self).ok_or(Error::Firmware)
+    }
+
+    /// Apply to the same controller just identified. `remaining` reads the
+    /// time left in milliseconds from one absolute monotonic deadline. UART
+    /// must honor the supplied limit and `delay` must complete or fail.
+    /// A failed download requires independent platform reset before reuse.
+    pub fn install(
+        self,
+        uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+        remaining: impl Fn() -> Result<u32, Error>,
+        mut delay: impl FnMut(u32) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let budget = || match remaining()? {
+            0 => Err(Error::Timeout),
+            ms => Ok(ms),
+        };
+        let mut bounded = |frame: &[u8], event: &mut [u8], limit: u32| {
+            let n = uart(frame, event, limit.min(budget()?))?;
+            budget()?;
+            Ok(n)
+        };
+        if probe_identity(&mut bounded)?.patch != Some(PATCH) {
+            return Err(Error::Identity);
+        }
+        apply(&mut bounded, self.0, |ms| {
+            if budget()? <= ms {
+                return Err(Error::Timeout);
+            }
+            delay(ms)?;
+            budget()?;
+            Ok(())
+        })
+    }
+}
+
+/// Synthetic H4 exerciser. No physical target enables this fixture feature.
+#[cfg(any(test, feature = "simulated-radio"))]
 pub fn initialize(
     uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
     expected: &[u8],
@@ -432,19 +520,30 @@ pub fn initialize(
 ) -> Result<(), Error> {
     let commands = Hcd::new(patch).ok_or(Error::Firmware)?;
     let mut event = [0; 258];
-    let reset = [3, 12, 0];
-    command(uart, &reset, &mut event)?;
-    let name = command(uart, &[20, 12, 0], &mut event)?;
-    if expected.is_empty() || name.split(|byte| *byte == 0).next() != Some(expected) {
+    command(uart, &[3, 12, 0], &mut event)?;
+    if local_name(uart, &mut event)? != expected {
         return Err(Error::Identity);
     }
+    apply(uart, commands, |ms| {
+        delay(ms);
+        Ok(())
+    })
+}
+
+#[cfg(any(test, feature = "bwfm", feature = "simulated-radio"))]
+fn apply(
+    uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
+    commands: Hcd<'_>,
+    mut delay: impl FnMut(u32) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut event = [0; 258];
     command(uart, &[0x2e, 0xfc, 0], &mut event)?;
-    delay(1000);
+    delay(1000)?;
     for record in commands {
         command(uart, record, &mut event)?;
     }
-    delay(4000);
-    command(uart, &reset, &mut event)?;
+    delay(4000)?;
+    command(uart, &[3, 12, 0], &mut event)?;
     Ok(())
 }
 

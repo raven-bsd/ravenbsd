@@ -21,7 +21,7 @@ raven-ipc = { path = "../../../crates/raven-ipc", optional = true }
 raven-rt = { path = "../../../userland/rt", features = ["alloc"] }
 raven-scheme = { path = "../../../crates/raven-scheme" }
 raven-proto-net = { path = "../../../crates/raven-proto-net" }
-raven-pi4 = { path = "../../../crates/raven-pi4", features = ["bt-hid"] }
+raven-pi4 = { path = "../../../crates/raven-pi4", features = ["bt-hid", "simulated-radio"] }
 
 [dev-dependencies]
 raven-driver = { path = "../../../crates/raven-driver" }

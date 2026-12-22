@@ -24,6 +24,8 @@ pub mod bluetooth;
 pub mod command;
 pub mod dma;
 pub mod fdt;
+#[cfg(feature = "bwfm")]
+pub mod firmware;
 pub mod init;
 pub mod radio;
 pub mod registers;

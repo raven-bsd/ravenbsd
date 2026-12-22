@@ -170,18 +170,26 @@ pub fn parse(blob: &[u8]) -> Result<Vec<DeviceSpec>, DtbError> {
     Ok(devices)
 }
 
+/// Keep the board identifier with the wiring from the same DTB.
+#[derive(Default)]
+pub struct RadioWiring<'a> {
+    /// Primary compatible, never a generic fallback or a guessed model.
+    pub board: Option<&'a str>,
+    /// Independently checked SDIO and AUX groups.
+    pub sources: (bool, bool),
+}
+
 /// Check the two independent wiring descriptions in a firmware-applied Pi 4 B
 /// tree. These observations confer no grants. The platform owner must still
 /// check the real pin mux, clock and source masking before any radio traffic.
-pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
+pub fn pi4_radio_wiring(blob: &[u8]) -> RadioWiring<'_> {
     let Ok(fdt) = Fdt::parse(blob) else {
-        return (false, false);
+        return RadioWiring::default();
     };
-    if !fdt
-        .root()
-        .is_some_and(|root| root.compatible_with("raspberrypi,4-model-b"))
-    {
-        return (false, false);
+    // NetBSD if_bwfm_sdio.c selects board data by compatible index 0.
+    let board = fdt.root().and_then(|root| root.property_str("compatible"));
+    if board != Some(raven_pi4::radio::PI4_B) {
+        return RadioWiring::default();
     }
     let enabled = |path: &str| {
         let node = fdt.find_node(path)?;
@@ -237,7 +245,7 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
         })
         .and_then(|n| n.u32_property("phandle"))
     else {
-        return (false, false);
+        return RadioWiring::default();
     };
     let wifi = || {
         host(
@@ -297,7 +305,10 @@ pub fn pi4_radio_wiring(blob: &[u8]) -> (bool, bool) {
             && (pins(console,&[],&[],None)? || pins(console,&[14,15],&[4],None)?),
         )
     };
-    (wifi() == Some(true), bluetooth() == Some(true))
+    RadioWiring {
+        board,
+        sources: (wifi() == Some(true), bluetooth() == Some(true)),
+    }
 }
 
 /// Add the synthetic `raven,pi4-platform` device that binds `platd`.

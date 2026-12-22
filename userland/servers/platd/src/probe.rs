@@ -48,7 +48,10 @@ fn access(mmio: &mut MmioRegion, offset: usize, value: Option<u32>) -> Result<u3
     }
 }
 
-pub(super) fn run(wifi: bool) -> Result<(), Errno> {
+pub(super) fn run(wifi: bool, board: &str) -> Result<(), Errno> {
+    if board != raven_pi4::radio::PI4_B {
+        return Err(Errno::ENODEV);
+    }
     let hz = clock(wifi)?;
     let mut regs = super::program::map_mmio(3, if wifi { 256 } else { 128 })?;
     if wifi {
@@ -116,11 +119,11 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
             }
         })?;
         console_println!("platd: SDIO {rate} Hz product={product:#x} chip={chip:#x} rev={rev}");
-        if raven_pi4::radio::wifi_firmware(chip, rev, "raspberrypi,4-model-b").is_none() {
+        if raven_pi4::radio::wifi_firmware(chip, rev, board).is_none() {
             console_println!("platd: WLAN deferred: no approved firmware for chip and board");
             return Err(Errno::ENODEV);
         }
-        console_println!("platd: WLAN deferred: firmware and regulatory inputs required");
+        console_println!("platd: WLAN identified; firmware startup deferred");
     } else {
         let mut opcode = 0;
         let mut tx = 0;
@@ -138,7 +141,7 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
             Ok(word)
         });
         aux.configure(hz, 115_200).map_err(|_| Errno::EIO)?;
-        let version = bluetooth::probe_version(&mut |command, event, timeout| {
+        let identity = bluetooth::probe_identity(&mut |command, event, timeout| {
             opcode = u16::from_le_bytes([command[1], command[2]]);
             let deadline = now()
                 .map_err(|_| bluetooth::Error::Transport)?
@@ -151,7 +154,7 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
                 }
             })
         });
-        let (manufacturer, hci, lmp) = version.map_err(|error| {
+        let identity = identity.map_err(|error| {
             console_println!("platd: AUX HCI={opcode:#06x} {error:?} total tx={tx} rx={rx}");
             // STAT is non-destructive. Reading IO or LSR would drain data
             // or clear the overrun indication.
@@ -168,9 +171,12 @@ pub(super) fn run(wifi: bool) -> Result<(), Errno> {
                 _ => Errno::EPROTO,
             }
         })?;
-        console_println!(
-            "platd: BT manufacturer={manufacturer:#x} HCI={hci:#x} LMP={lmp:#x}; approved patch required"
-        );
+        let (manufacturer, hci, lmp) = identity.version;
+        console_println!("platd: BT manufacturer={manufacturer:#x} HCI={hci:#x} LMP={lmp:#x}");
+        match identity.patch {
+            Some(file) => console_println!("platd: BT Local Name verified: {file}; patch deferred"),
+            None => console_println!("platd: BT no patch matches version and Local Name"),
+        }
     }
     Ok(())
 }

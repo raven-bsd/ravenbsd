@@ -35,8 +35,9 @@ cargo test --locked --offline -p raven-pi4 --features bwfm --test bwfm
 
 For updates, check each file's redistribution terms, source revision,
 hardware match and blob ID. Keep the licence, inventory and `SHA256SUMS`
-with the files. Review changes to the checksum list pin in `xtask` and
-the matched firmware/calibration hashes in `raven-pi4` together. Never
+with the files. `xtask` and the runtime loaders share the checksum list
+pin in `crates/raven-pi4/src/firmware.rs`. Review its changes against all
+the upstream inputs. Never
 substitute a different board's regulatory data. Review redistribution
 before publishing a repository, source archive or release containing
 these assets. Profile selection does not filter source archives.

@@ -37,14 +37,31 @@ fn device<'a>(devices: &'a [DeviceSpec], path: &str) -> &'a DeviceSpec {
 #[test]
 fn archived_tree_cannot_confirm_radio_wiring() {
     let fixture = decode_hex(FIXTURE_HEX);
-    assert_eq!(pi4_radio_wiring(&fixture), (false, false));
+    assert_eq!(pi4_radio_wiring(&fixture).sources, (false, false));
+}
+
+#[test]
+#[ignore = "set PI4_APPLIED_DTB to a Pi 4 B tree with miniuart-bt applied"]
+fn radio_board_cannot_be_a_fallback_compatible() {
+    let mut blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
+    let root = raven_fdt_lite::Fdt::parse(&blob).unwrap().root().unwrap();
+    let compat = root.property("compatible").unwrap();
+    let offset = compat.as_ptr() as usize - blob.as_ptr() as usize;
+    let end = offset + compat.len();
+    let primary = root.property_str("compatible").unwrap().len() + 1;
+    blob[offset..end].rotate_left(primary);
+    let wiring = pi4_radio_wiring(&blob);
+    assert_eq!(wiring.sources, (false, false));
+    assert_eq!(wiring.board, None);
 }
 
 #[test]
 #[ignore = "set PI4_APPLIED_DTB to a Pi 4 B tree with miniuart-bt applied"]
 fn pi4_sdio_preserves_emmc2_irq_and_uart_aliases() {
     let blob = std::fs::read(std::env::var_os("PI4_APPLIED_DTB").unwrap()).unwrap();
-    assert_eq!(pi4_radio_wiring(&blob), (true, true));
+    let wiring = pi4_radio_wiring(&blob);
+    assert_eq!(wiring.sources, (true, true));
+    assert_eq!(wiring.board, Some("raspberrypi,4-model-b"));
     let devices = parse(&blob).unwrap();
     for path in ["/soc/mmcnr@7e300000", "/emmc2bus/mmc@7e340000"] {
         assert_eq!(device(&devices, path).interrupts[0].intid(), 158);
@@ -95,7 +112,11 @@ fn pi4_sdio_preserves_emmc2_irq_and_uart_aliases() {
         } else {
             bad[offset + 3] ^= 1;
         }
-        assert_eq!(pi4_radio_wiring(&bad), expected, "{path} {property}");
+        assert_eq!(
+            pi4_radio_wiring(&bad).sources,
+            expected,
+            "{path} {property}"
+        );
     }
 }
 

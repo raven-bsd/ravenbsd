@@ -527,19 +527,17 @@ pub(crate) fn pack_nvram<'a>(input: &[u8], out: &'a mut [u8]) -> Result<&'a [u8]
     Ok(&out[..padded + 4])
 }
 
-/// Stage and verify the BCM4345 rev 6 RAM image while the CPU is held in
-/// reset. The caller must own the clock/reset sequence and supply discovered
-/// TCM size and a function-1 `Card::backplane` callback. This never starts
-/// the CPU, enables RF, selects a region or grants redistribution rights.
-/// Returns the reset vector only after both readbacks match.
-#[cfg(feature = "bwfm")]
+/// Host RAM readback control for the two reference pairs. Bare-metal
+/// consumers must use the complete `firmware::Package` validation path.
+#[cfg(all(feature = "bwfm", not(target_os = "none")))]
 pub fn download(
+    package: &crate::firmware::Package<'_>,
     chip: (u32, u8),
     board: &str,
     ram_bytes: u32,
     code: &[u8],
     calibration: &[u8],
-    mut backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error>,
+    backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error>,
 ) -> Result<u32, Error> {
     use sha2::{Digest, Sha256};
     // NetBSD 36eddebcc36c, external/broadcom/bwfm/dist (RAM test fixture).
@@ -551,27 +549,24 @@ pub fn download(
         217, 10, 197, 124, 240, 30, 147, 52, 239, 27, 206, 48, 242, 203, 0, 70, 12, 233, 16, 216,
         65, 127, 247, 186, 108, 250, 70, 2, 18, 189, 117, 115,
     ];
-    // RPi-Distro 323b1ec66b69, proprietary/firmware/cypress/SHA256SUMS.
-    const PI_CODE: [u8; 32] = [
-        214, 8, 248, 102, 88, 37, 25, 192, 162, 141, 134, 219, 67, 4, 15, 79, 27, 152, 221, 29, 21,
-        62, 114, 233, 117, 37, 134, 84, 107, 74, 54, 195,
-    ];
-    const PI_NVRAM: [u8; 32] = [
-        202, 112, 155, 232, 26, 120, 189, 182, 147, 41, 54, 55, 79, 57, 148, 58, 203, 215, 175, 7,
-        250, 230, 21, 16, 17, 18, 117, 153, 163, 206, 158, 61,
-    ];
+    let files = crate::radio::wifi_firmware(chip.0, chip.1, board).ok_or(Error::Firmware)?;
+    if !package.pair_matches(&files, code, calibration)
+        && (Sha256::digest(code)[..] != NETBSD_CODE
+            || Sha256::digest(calibration)[..] != NETBSD_NVRAM)
+    {
+        return Err(Error::Firmware);
+    }
+    stage(ram_bytes, code, calibration, backplane)
+}
+
+#[cfg(feature = "bwfm")]
+pub(crate) fn stage(
+    ram_bytes: u32,
+    code: &[u8],
+    calibration: &[u8],
+    mut backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), Error>,
+) -> Result<u32, Error> {
     const BASE: u32 = 0x198000;
-    if crate::radio::wifi_firmware(chip.0, chip.1, board).is_none() {
-        return Err(Error::Firmware);
-    }
-    // Always check a complete pair. Never mix firmware and calibration.
-    let pair: ([u8; 32], [u8; 32]) = (
-        Sha256::digest(code).into(),
-        Sha256::digest(calibration).into(),
-    );
-    if !matches!(pair, (PI_CODE, PI_NVRAM) | (NETBSD_CODE, NETBSD_NVRAM)) {
-        return Err(Error::Firmware);
-    }
     let mut scratch = [0; 2048];
     let nvram = pack_nvram(calibration, &mut scratch)?;
     if !ram_bytes.is_multiple_of(4)

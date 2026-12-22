@@ -21,7 +21,10 @@ entry!(main);
 
 fn main(args: raven_rt::Args) -> i32 {
     if let Some(mode @ ("sdio-probe" | "aux-probe")) = args.get(1) {
-        return match crate::probe::run(mode == "sdio-probe") {
+        let Some(board) = args.get(2) else {
+            return 1;
+        };
+        return match crate::probe::run(mode == "sdio-probe", board) {
             Ok(()) => 0,
             Err(error) => {
                 console_println!("platd: {mode} deferred: {}", error.description());

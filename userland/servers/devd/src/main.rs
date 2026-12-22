@@ -230,8 +230,8 @@ mod program {
     fn run_dtb(launch: bool, radio_probe: bool) -> Result<(), String> {
         let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
         let drivers = load_drivers(&initfs)?;
-        let mut wiring = (false, false);
-        let (devices, live) = match live_dtb_devices(&mut wiring) {
+        let mut radio = dtb::RadioWiring::default();
+        let (devices, live) = match live_dtb_devices(&mut radio) {
             Ok(Some(devices)) => (devices, true),
             Ok(None) => (archive_dtb_devices(&initfs)?, false),
             Err(error) => {
@@ -239,6 +239,7 @@ mod program {
                 (archive_dtb_devices(&initfs)?, false)
             }
         };
+        let wiring = radio.sources;
         raven_rt::console_println!("devd: dtb devices={}", devices.len());
         for device in &devices {
             let reg = device.first_reg().map_or_else(
@@ -299,7 +300,7 @@ mod program {
             // Launch after the required children, independent of DT order.
             let workers = platform::radio_workers(radio_probe && live, wiring, shared_disk);
             for worker in workers.into_iter().flatten() {
-                match spawn_probe(&initfs, worker) {
+                match spawn_probe(&initfs, worker, radio.board) {
                     Ok(child) => children.push((child, true)),
                     Err(error) => {
                         raven_rt::console_println!("devd: {} deferred: {error}", worker.mode)
@@ -340,7 +341,9 @@ mod program {
     ///
     /// Returns `Ok(None)` when the platform has no DTB blob (for example x86-64) or the process has
     /// no root capability; the caller falls back to the initfs fixture.
-    fn live_dtb_devices(wiring: &mut (bool, bool)) -> Result<Option<Vec<dtb::DeviceSpec>>, String> {
+    fn live_dtb_devices(
+        wiring: &mut dtb::RadioWiring<'static>,
+    ) -> Result<Option<Vec<dtb::DeviceSpec>>, String> {
         const DTB_BLOB: u32 = 2;
         let blob = match raven_rt::boot_blob(Handle::ROOT_DEVICE, DTB_BLOB) {
             Ok(handle) => handle,
@@ -368,8 +371,8 @@ mod program {
             .map_err(|error| alloc::format!("boot blob map: {}", error.description()))?;
         let devices = dtb::parse(image).map_err(|error| alloc::format!("{error}"))?;
         if devices.iter().any(|d| d.path == "/soc/mmcnr@7e300000") {
-            let (sdio, aux) = dtb::pi4_radio_wiring(image);
-            *wiring = (sdio, aux);
+            *wiring = dtb::pi4_radio_wiring(image);
+            let (sdio, aux) = wiring.sources;
             raven_rt::console_println!("devd: live DTB shared SDIO={sdio} mini-UART BT={aux}");
         }
         Ok(Some(dtb::with_pi4_platform(devices)))
@@ -511,7 +514,9 @@ mod program {
     fn spawn_probe(
         initfs: &Initfs<'_>,
         worker: platform::RadioWorker,
+        board: Option<&str>,
     ) -> Result<PlatformChild, String> {
+        let board = board.ok_or_else(|| "missing live board identity".to_string())?;
         let root = Handle::ROOT_DEVICE;
         let mut handles = Vec::new();
         let mmio = raven_rt::mmio_create(root, worker.base, platform::PLATFORM_PAGE_SIZE, 0)
@@ -530,7 +535,7 @@ mod program {
             initfs,
             "/sbin/platd",
             worker.mode,
-            &["platd", worker.mode],
+            &["platd", worker.mode, board],
             handles,
         )
     }

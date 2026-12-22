@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Verify the UFS package at point of use. Keep immutable private input
+//! buffers for the lifetime of the operation; never reopen a verified path.
+//! Each radio needs only its own files and the common checksum list.
+use crate::{bcdc, bluetooth, radio, sdio};
+use sha2::{Digest, Sha256};
+
+/// Trust anchor for proprietary/firmware/cypress/SHA256SUMS. The image
+/// builder and both runtime consumers verify exactly the same inventory.
+const INVENTORY: &str = "7493727dbd9479399105691a044645e7d2ddaf40ebe3c92ee72dd3610add541d";
+
+fn matches_digest(expected: &str, data: &[u8]) -> bool {
+    let digest = Sha256::digest(data);
+    expected.len() == digest.len() * 2
+        && expected.is_ascii()
+        && digest
+            .iter()
+            .enumerate()
+            .all(|(i, byte)| u8::from_str_radix(&expected[2 * i..2 * i + 2], 16) == Ok(*byte))
+}
+
+/// An authenticated, immutable checksum list. Paths in it are never opened.
+pub struct Package<'a>(&'a str);
+
+impl<'a> Package<'a> {
+    /// Reject a replaced list even if it matches all the files on disk.
+    pub fn verify(list: &'a [u8]) -> Option<Self> {
+        if !matches_digest(INVENTORY, list) {
+            return None;
+        }
+        Some(Self(core::str::from_utf8(list).ok()?))
+    }
+
+    fn matches(&self, dir: &str, name: &str, data: &[u8]) -> bool {
+        self.0
+            .lines()
+            .filter_map(|line| line.split_once("  "))
+            .any(|(hash, path)| {
+                path.split_once('/') == Some((dir, name)) && matches_digest(hash, data)
+            })
+    }
+
+    pub(crate) fn pair_matches(
+        &self,
+        files: &radio::WifiFirmware,
+        code: &[u8],
+        nvram: &[u8],
+    ) -> bool {
+        self.matches("wifi", files.code, code) && self.matches("wifi", files.nvram, nvram)
+    }
+
+    /// Check the live ChipCommon identity, primary DT compatible and all
+    /// three Wi-Fi files before the first backplane transfer.
+    pub fn wifi<'b>(
+        &self,
+        chip: (u32, u8),
+        board: &str,
+        code: &'b [u8],
+        nvram: &'b [u8],
+        clm: &'b [u8],
+    ) -> Result<Wifi<'b>, sdio::Error> {
+        let files = radio::wifi_firmware(chip.0, chip.1, board).ok_or(sdio::Error::Firmware)?;
+        if !self.matches("wifi", files.clm, clm) || !self.pair_matches(&files, code, nvram) {
+            return Err(sdio::Error::Firmware);
+        }
+        Ok(Wifi { code, nvram, clm })
+    }
+
+    /// Authenticate and parse the patch before UART traffic. Live version
+    /// and Local Name are checked on the same transport used for the upload.
+    pub fn bluetooth<'b>(
+        &self,
+        board: &str,
+        patch: &'b [u8],
+    ) -> Result<bluetooth::Patch<'b>, bluetooth::Error> {
+        if board != radio::PI4_B || !self.matches("bluetooth", bluetooth::PATCH, patch) {
+            return Err(bluetooth::Error::Firmware);
+        }
+        bluetooth::Patch::parse(patch)
+    }
+}
+
+/// The executable, board data and CLM from a single approved release.
+pub struct Wifi<'a> {
+    code: &'a [u8],
+    nvram: &'a [u8],
+    clm: &'a [u8],
+}
+
+impl<'a> Wifi<'a> {
+    /// Stage while the device CPU is held in reset. `check` enforces the
+    /// caller's absolute deadline; bound each transport operation by it too.
+    pub fn download(
+        self,
+        ram_bytes: u32,
+        mut check: impl FnMut() -> Result<(), sdio::Error>,
+        mut backplane: impl FnMut(u32, bool, &mut [u8]) -> Result<(), sdio::Error>,
+    ) -> Result<Staged<'a>, sdio::Error> {
+        let vector = sdio::stage(ram_bytes, self.code, self.nvram, |addr, write, data| {
+            check()?;
+            backplane(addr, write, data)?;
+            check()
+        })?;
+        Ok(Staged {
+            vector,
+            clm: self.clm,
+        })
+    }
+}
+
+/// Readback succeeded. The owner still controls CPU release and mailbox
+/// readiness; no caller can replace the CLM between staging and use.
+pub struct Staged<'a> {
+    vector: u32,
+    clm: &'a [u8],
+}
+impl Staged<'_> {
+    /// Verified reset vector.
+    pub fn vector(&self) -> u32 {
+        self.vector
+    }
+
+    /// Send only this release's CLM after mailbox readiness. Failure consumes
+    /// the attempt; the host must recover the device before starting over.
+    pub fn load_clm(
+        self,
+        control: &mut bcdc::Control,
+        scratch: &mut [u8],
+        mut check: impl FnMut() -> Result<(), sdio::Error>,
+        mut exchange: impl FnMut(&mut [u8], usize) -> Result<usize, sdio::Error>,
+    ) -> Result<(), sdio::Error> {
+        control.load_clm(self.clm, scratch, |data, n| {
+            check()?;
+            let size = exchange(data, n)?;
+            check()?;
+            Ok(size)
+        })
+    }
+}

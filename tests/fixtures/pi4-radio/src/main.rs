@@ -75,12 +75,14 @@ fn exercise(mode: Option<&str>) -> Option<()> {
         if frame[0] != 1 || u16::from_le_bytes([frame[1], frame[2]]) != expected[steps] {
             return Err(bluetooth::Error::Transport);
         }
-        let mut event = [4, 14, 4, 1, frame[1], frame[2], 0, b'Q', 0];
+        let mut event = [0; 255];
+        event[..7].copy_from_slice(&[4, 14, 4, 1, frame[1], frame[2], 0]);
         if steps == 1 {
-            event[2] = 6;
+            event[2] = 252;
+            event[7] = b'Q';
         }
         steps += 1;
-        let mut decoder = H4::<32>::default();
+        let mut decoder = H4::<258>::default();
         for &byte in &event[..3 + usize::from(event[2])] {
             if let Ok(Some(packet)) = decoder.push(byte) {
                 out[..packet.len()].copy_from_slice(packet);

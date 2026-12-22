@@ -13,6 +13,7 @@ rust-version.workspace = true
 [features]
 bwfm = ["dep:sha2"]
 bt-hid = ["dep:raven-usb-hid"]
+simulated-radio = []
 
 [dependencies]
 raven-fdt-lite = { path = "../raven-fdt-lite" }
