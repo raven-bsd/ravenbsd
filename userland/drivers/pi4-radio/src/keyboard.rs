@@ -9,6 +9,29 @@ use raven_pi4::bluetooth::{
 use usb_hid::{ConsoleInput, KeyEvents};
 use zeroize::Zeroizing;
 
+// BR/EDR security sequence from NetBSD sys/netbt/{hci.h,hci_link.c,hci_event.c}.
+const AUTH_REQUEST: u8 = 0x11;
+const SET_ENCRYPTION: u8 = 0x13;
+const LINK_KEY_REPLY: u8 = 0x0b;
+const READ_KEY_SIZE: u8 = 0x08;
+const MIN_KEY_SIZE: u8 = 7; // Minimum BR/EDR encryption key size checked by NetBSD.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BondAuth {
+    Idle,
+    RequestAuth,
+    AuthStatus,
+    KeyRequest,
+    KeyReply,
+    AuthComplete,
+    RequestEncryption,
+    EncryptionStatus,
+    EncryptionChange,
+    ReadKeySize,
+    KeySizeComplete,
+    Secured,
+}
+
 /// One private controller stream. The largest event is a three-byte H4
 /// header plus 255 bytes; the supported HID and signalling frames fit too.
 #[derive(Default)]
@@ -18,7 +41,7 @@ pub struct ControllerInput {
     max_payload: u16,
     slots: u16,
     pending: u16,
-    wire_bonds: bool,
+    bond_auth: Option<BondAuth>,
     reply: Option<Zeroizing<[u8; 26]>>,
 }
 
@@ -40,18 +63,18 @@ impl ControllerInput {
         })
     }
 
-    /// Bootstrap a platform-owned transport. Link key replies go through
-    /// its private UART queue and require matching HCI completion.
+    /// Bootstrap a platform-owned transport for an already-approved bond.
+    /// The host drives authentication and encryption on every ACL.
     pub fn open_private(
         uart: &mut impl FnMut(&[u8], &mut [u8], u32) -> Result<usize, Error>,
     ) -> Result<Self, Error> {
         Ok(Self {
-            wire_bonds: true,
+            bond_auth: Some(BondAuth::Idle),
             ..Self::open(uart)?
         })
     }
 
-    /// Queue a complete signalling frame only when the controller has room.
+    /// Queue a complete HCI command or signalling frame.
     /// The writer must accept all bytes atomically or consume none.
     pub fn flush(
         &mut self,
@@ -64,6 +87,20 @@ impl ControllerInput {
         if let Some(reply) = &self.reply {
             write(reply.as_slice())?;
             self.reply = None;
+            return Ok(true);
+        }
+        use BondAuth::*;
+        let command = match self.bond_auth {
+            Some(RequestAuth) => Some((AUTH_REQUEST, 4, 2, AuthStatus)),
+            Some(RequestEncryption) => Some((SET_ENCRYPTION, 4, 3, EncryptionStatus)),
+            Some(ReadKeySize) => Some((READ_KEY_SIZE, 0x14, 2, KeySizeComplete)),
+            _ => None,
+        };
+        if let Some((opcode, group, parameters, next)) = command {
+            let [lo, hi] = keys.handle.ok_or(Error::Identity)?.to_le_bytes();
+            let frame = [1, opcode, group, parameters, lo, hi, 1];
+            write(&frame[..4 + usize::from(parameters)])?;
+            self.bond_auth = Some(next);
             return Ok(true);
         }
         if self.pending == self.slots {
@@ -109,15 +146,6 @@ impl ControllerInput {
                     continue;
                 };
                 match frame {
-                    [4, 3, ..] => keys.connect(frame)?,
-                    [4, 0x17, 6, peer @ ..] if self.wire_bonds => {
-                        self.reply = Some(keys.key_reply(peer)?);
-                    }
-                    [4, 14, 10, 1..=255, 0x0b, 0x04, 0, peer @ ..]
-                        if self.wire_bonds && self.reply.is_none() =>
-                    {
-                        keys.key_reply_complete(peer)?;
-                    }
                     [4, 0x3e, ..] => le_reports(frame, &mut observe)?,
                     // Number Of Completed Packets, one live ACL. A count for
                     // another handle must never authorize this link's TX.
@@ -134,7 +162,16 @@ impl ControllerInput {
                         emit(keys.packet(frame)?);
                         self.pending = 0;
                         self.reply = None;
+                        if self.bond_auth.is_some() {
+                            self.bond_auth = Some(BondAuth::Idle);
+                        }
                     }
+                    [2, ..] => emit(keys.packet(frame)?),
+                    _ if let Some(phase) = self.bond_auth => {
+                        self.bond_auth =
+                            Some(Self::bond_event(&mut self.reply, keys, phase, frame)?);
+                    }
+                    [4, 3, ..] => keys.connect(frame)?,
                     _ => emit(keys.packet(frame)?),
                 }
             }
@@ -144,6 +181,67 @@ impl ControllerInput {
             emit(self.retire(keys));
         }
         result
+    }
+
+    fn bond_event(
+        reply: &mut Option<Zeroizing<[u8; 26]>>,
+        keys: &mut KeyboardService<impl Bonds>,
+        phase: BondAuth,
+        frame: &[u8],
+    ) -> Result<BondAuth, Error> {
+        use BondAuth::*;
+        let next = match (phase, frame) {
+            (Idle, [4, 3, ..]) => {
+                keys.connect(frame)?;
+                RequestAuth
+            }
+            (AuthStatus, [4, 0x0f, 4, 0, 1..=255, AUTH_REQUEST, 4]) => KeyRequest,
+            (KeyRequest, [4, 0x17, 6, peer @ ..]) => {
+                *reply = Some(keys.key_reply(peer)?);
+                KeyReply
+            }
+            (KeyReply, [4, 14, 10, 1..=255, LINK_KEY_REPLY, 4, 0, peer @ ..])
+                if reply.is_none() =>
+            {
+                keys.key_reply_complete(peer)?;
+                AuthComplete
+            }
+            (AuthComplete, [4, 6, 3, 0, ..]) => {
+                keys.packet(frame)?;
+                RequestEncryption
+            }
+            (EncryptionStatus, [4, 0x0f, 4, 0, 1..=255, SET_ENCRYPTION, 4]) => EncryptionChange,
+            (EncryptionChange, [4, 8, 4, 0, _, _, 1 | 2]) => {
+                // Record the controller event, but keep the console gated
+                // until the key size completion confirms the same handle.
+                keys.keyboard.event(frame)?;
+                ReadKeySize
+            }
+            (
+                KeySizeComplete,
+                [
+                    4,
+                    14,
+                    7,
+                    1..=255,
+                    READ_KEY_SIZE,
+                    0x14,
+                    0,
+                    lo,
+                    hi,
+                    MIN_KEY_SIZE..=16,
+                ],
+            ) if keys.handle == Some(u16::from_le_bytes([*lo, *hi])) => {
+                keys.keyboard.verified(
+                    keys.approved.ok_or(Error::Identity)?,
+                    u16::from_le_bytes([*lo, *hi]),
+                )?;
+                keys.security.encrypted = true;
+                Secured
+            }
+            _ => return Err(Error::Identity),
+        };
+        Ok(next)
     }
 
     pub(crate) fn retire(&mut self, keys: &mut KeyboardService<impl Bonds>) -> KeyEvents {
@@ -384,7 +482,7 @@ impl<B: Bonds> KeyboardService<B> {
             return Err(Error::Identity);
         }
         let mut frame = Zeroizing::new([0; 26]);
-        frame[..4].copy_from_slice(&[1, 0x0b, 0x04, 22]);
+        frame[..4].copy_from_slice(&[1, LINK_KEY_REPLY, 4, 22]);
         frame[4..10].copy_from_slice(&address);
         self.bonds.with_link_key(address, |key| {
             frame[10..].copy_from_slice(key);
@@ -395,20 +493,15 @@ impl<B: Bonds> KeyboardService<B> {
     }
 
     fn key_reply_complete(&mut self, peer: &[u8]) -> Result<(), Error> {
-        let address = self
-            .approved
-            .filter(|addr| addr == peer)
-            .ok_or(Error::Identity)?;
-        let handle = self.handle.ok_or(Error::Identity)?;
         let s = &mut self.security;
-        if !s.awaiting_reply {
+        if self.approved.as_ref().map(|addr| addr.as_slice()) != Some(peer)
+            || self.handle.is_none()
+            || !s.awaiting_reply
+        {
             return Err(Error::Identity);
         }
         s.awaiting_reply = false;
         s.replied = true;
-        if s.verified() {
-            self.keyboard.verified(address, handle)?;
-        }
         Ok(())
     }
 

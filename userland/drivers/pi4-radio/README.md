@@ -127,10 +127,12 @@ Report a lost fragment as an error: the service releases held keys,
 clears queued input and requires a fresh stream and link authentication.
 `session::attach` joins the authenticated post-mount firmware loader to
 that IRQ stream. It keeps both hardware handles with the platform owner
-and exposes only the existing `btkbd:` console handler. A retained bond
-answers the HCI Link Key Request through the private UART queue. An
-acknowledgement matching the approved peer is required, together with
-fresh authentication and encryption, before L2CAP can carry HID input.
+and exposes only the existing `btkbd:` console handler. On each ACL the
+host requests authentication, answers the Link Key Request via the private
+UART queue, and checks that the controller acknowledged the approved
+peer. The host then requests encryption and reads the negotiated key
+size. L2CAP remains blocked until both operations complete for that ACL
+and the key meets the BR/EDR minimum checked by the NetBSD donor.
 When the transport fails, keep the bond but discard the live ACL, H4
 parser, credit count and unread keys. After platform recovery, attach
 again to reload firmware and negotiate fresh channel IDs. The physical

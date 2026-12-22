@@ -207,6 +207,8 @@ pub fn patch(
         ier: u32,
         acl: VecDeque<Vec<u8>>,
         keys_confirmed: u8,
+        security_step: u8,
+        verified_links: u8,
     }
 
     impl Controller {
@@ -267,6 +269,7 @@ pub fn patch(
 
         fn hci(&mut self) -> Result<(), Error> {
             let mut extra = [0; 248];
+            let mut auth_complete = false;
             let n = match (self.stage, self.command.as_slice()) {
                 (0 | 3, [1, 3, 12, 0]) => {
                     self.stage = 1;
@@ -298,16 +301,43 @@ pub fn patch(
                     extra[..7].copy_from_slice(&[64, 0, 0, 1, 0, 0, 0]);
                     7
                 }
-                (5, [1, 11, 4, 22, body @ ..]) if body[..6] == PEER && body[6..] == [37; 16] => {
+                (5, [1, 0x11, 4, 2, 9, 0]) if self.security_step == 0 => {
+                    self.security_step = 1;
+                    self.reply.extend([4, 0x0f, 4, 0, 1, 0x11, 4]);
+                    self.reply.extend(KEY_REQUEST);
+                    self.command.clear();
+                    return Ok(());
+                }
+                (5, [1, 11, 4, 22, body @ ..])
+                    if self.security_step == 1 && body[..6] == PEER && body[6..] == [37; 16] =>
+                {
+                    self.security_step = 2;
                     self.keys_confirmed += 1;
+                    auth_complete = true;
                     extra[..6].copy_from_slice(&PEER);
                     6
+                }
+                (5, [1, 0x13, 4, 3, 9, 0, 1]) if self.security_step == 2 => {
+                    self.security_step = 3;
+                    self.reply.extend([4, 0x0f, 4, 0, 1, 0x13, 4]);
+                    self.reply.extend(ENCRYPT);
+                    self.command.clear();
+                    return Ok(());
+                }
+                (5, [1, 8, 0x14, 2, 9, 0]) if self.security_step == 3 => {
+                    self.security_step = 4;
+                    self.verified_links += 1;
+                    extra[..3].copy_from_slice(&[9, 0, 16]);
+                    3
                 }
                 _ => return Err(Error::Completion),
             };
             self.reply
                 .extend([4, 14, 4 + n, 1, self.command[1], self.command[2], 0]);
             self.reply.extend(&extra[..usize::from(n)]);
+            if auth_complete {
+                self.reply.extend(AUTH);
+            }
             self.command.clear();
             Ok(())
         }
@@ -345,6 +375,7 @@ pub fn patch(
                         chip.command.clear();
                         chip.received.clear();
                         chip.acl.clear();
+                        chip.security_step = 0;
                     }
                     reply[0] = 0;
                 }
@@ -528,6 +559,8 @@ pub fn patch(
     assert_eq!(link.read(&mut input), 1);
     assert_eq!(input, [b'a', 0]);
     assert_eq!(chip.borrow().keys_confirmed, 2);
+    assert_eq!(chip.borrow().verified_links, 2);
+    raven_rt::console_println!("pi4-radio: AUX host verified encryption on both ACLs");
     raven_rt::console_println!("pi4-radio: AUX HCD reloaded; fresh HID reconnect");
     fn reconnect<F: FnMut(usize, Option<u32>) -> Result<u32, Error>, I: AuxInterrupt, B: Bonds>(
         chip: &RefCell<Controller>,
@@ -540,12 +573,13 @@ pub fn patch(
             Some(())
         };
         feed(link, &CONNECT)?;
-        assert_eq!(link.start_hid(), Err(Error::Identity));
-        feed(link, &KEY_REQUEST)?;
-        assert_eq!(link.start_hid(), Err(Error::Identity));
-        assert!(link.service(100, |_| {}).ok()?); // Link Key Reply completion
-        feed(link, &AUTH)?;
-        feed(link, &ENCRYPT)?;
+        // The modeled controller sends security events only in response to
+        // the matching host command, and HID stays closed until key size.
+        for expected in [2, 3, 4, 4] {
+            assert_eq!(link.start_hid(), Err(Error::Identity));
+            assert!(link.service(100, |_| {}).ok()?);
+            assert_eq!(chip.borrow().security_step, expected);
+        }
         link.start_hid().ok()?;
         let take = |link: &mut BluetoothLink<'_, F, I, B>, code: u8| {
             if chip.borrow().acl.is_empty() {

@@ -38,6 +38,8 @@ regex = '^\d+\.\d+ +pi4-radio +simulated AUX exact HCD and final reset$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +AUX loss released held HID key$'
 [[expect]]
+regex = '^\d+\.\d+ +pi4-radio +AUX host verified encryption on both ACLs$'
+[[expect]]
 regex = '^\d+\.\d+ +pi4-radio +AUX HCD reloaded; fresh HID reconnect$'
 [[expect]]
 regex = '^\d+\.\d+ +pi4-radio +UFS Bluetooth HCD verified$'
