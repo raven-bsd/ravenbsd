@@ -86,6 +86,29 @@ mod program {
     /// Host-backed mode: a deterministic pattern disk or an image loaded from `initfs:`.
     fn run_test(options: &Options) -> Result<(), String> {
         let mut data = match &options.disk {
+            Some(path) if path.starts_with("initfs:") => {
+                let client = Client::new();
+                let handle = client.open(path, 1).map_err(describe)?;
+                let result = (|| {
+                    let size = client.fstat(handle).map_err(describe)?.size;
+                    if size > MAX_IMAGE_BYTES as u64 {
+                        return Err(format!("image {path} exceeds {MAX_IMAGE_BYTES} bytes"));
+                    }
+                    let mut data = vec![0; size as usize];
+                    let disk = emmc2::block::ImageDisk::new(&mut data, |offset, buf| {
+                        client.pread(handle, offset, buf)
+                    })
+                    .map_err(describe)?;
+                    raven_rt::console_println!(
+                        "emmc2: backend=memory image={path} sectors={}",
+                        disk.info().sectors
+                    );
+                    let service = BlockService::new(disk).map_err(describe_block)?;
+                    serve(&mut DiskHandler::new(service, !options.persist))
+                })();
+                let _ = client.close(handle);
+                return result;
+            }
             Some(path) => {
                 let image = load_image(path)?;
                 raven_rt::console_println!(
@@ -126,9 +149,10 @@ mod program {
         serve(&mut handler)
     }
 
-    /// Load a whole test image through the `file:`/`initfs:` client.
+    const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+    /// Snapshot a mutable test image through the `file:` client.
     fn load_image(path: &str) -> Result<Vec<u8>, String> {
-        const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
         let client = Client::new();
         let handle = client
             .open(path, 1)

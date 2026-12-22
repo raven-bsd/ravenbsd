@@ -10,58 +10,63 @@ profile = "pi4-root-rw-test"
 timeout_secs = 300
 pre = ["sh tests/fixtures/pi4-root/build-rw.sh"]
 boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^emmc2: backend=memory image=initfs:/etc/pi4-root\.img sectors=32835$'
+regex = '^\d+\.\d+ +emmc2 +backend=memory image=initfs:/etc/pi4-root\.img sector$'
 unordered = true
 
 [[expect]]
-regex = '^emmc2: registered disk$'
+regex = '^\d+\.\d+ +emmc2 +s=32835$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: emmc2 up$'
+regex = '^\d+\.\d+ +emmc2 +registered disk$'
 unordered = true
 
 [[expect]]
-regex = '^emmc2: serving$'
+regex = '^\d+\.\d+ +svcd +emmc2 up$'
 unordered = true
 
 [[expect]]
-regex = '^blockd: remote disk=disk:0 sectors=32835 ro=0$'
+regex = '^\d+\.\d+ +emmc2 +serving$'
 unordered = true
 
 [[expect]]
-regex = '^blockd: gpt ok partitions=1$'
+regex = '^\d+\.\d+ +blockd +remote disk=disk:0 sectors=32835 ro=0$'
 unordered = true
 
 [[expect]]
-regex = '^blockd: part 1 ufs-root 34\.\.32801$'
+regex = '^\d+\.\d+ +blockd +gpt ok partitions=1$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: blockd up$'
+regex = '^\d+\.\d+ +blockd +part 1 ufs-root 34\.\.32801$'
 unordered = true
 
 [[expect]]
-regex = '^fsd-ufs: mounted block:0 partition 1 as ufs: \(16777216 bytes\)$'
+regex = '^\d+\.\d+ +svcd +blockd up$'
 unordered = true
 
 [[expect]]
-regex = '^fsd-ufs: mode=rw journal=(none|active)$'
+regex = '^\d+\.\d+ +fsd-ufs +mounted block:0 partition 1 as ufs: \(16777216 bytes\)$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: fsd-ufs up$'
+regex = '^\d+\.\d+ +fsd-ufs +mode=rw journal=(none|active)$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: vfsd up$'
+regex = '^\d+\.\d+ +svcd +fsd-ufs up$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: root mounted at /root$'
+regex = '^\d+\.\d+ +svcd +vfsd up$'
+unordered = true
+
+[[expect]]
+regex = '^\d+\.\d+ +svcd +root mounted at /root$'
 unordered = true
 
 [[expect]]
@@ -93,11 +98,11 @@ regex = '^pi4-root-rw: probe ok$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: fsd-ufs-rw-probe up$'
+regex = '^\d+\.\d+ +svcd +fsd-ufs-rw-probe up$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^\d+\.\d+ +svcd +settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

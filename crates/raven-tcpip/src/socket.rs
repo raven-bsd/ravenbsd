@@ -112,6 +112,8 @@ pub(crate) struct SocketTable {
     detached: Vec<(ConnectionKey, TimeWaitInfo, i64)>,
     /// MPTCP subflow handles over plain-TCP sockets (MPTCP1b).
     pub(crate) subflows: crate::mptcp_hooks::SubflowTable,
+    #[cfg(feature = "mptcp")]
+    pub(crate) joins: BTreeMap<(u32, u32), crate::mptcp_wire::JoinTarget>,
     next_id: u32,
     max: usize,
 }
@@ -137,6 +139,8 @@ impl SocketTable {
             released_ports: Vec::new(),
             detached: Vec::new(),
             subflows: crate::mptcp_hooks::SubflowTable::new(),
+            #[cfg(feature = "mptcp")]
+            joins: BTreeMap::new(),
             next_id: 1,
             max,
         }

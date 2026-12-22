@@ -75,12 +75,30 @@ struct PathInfo<D: Device> {
     backup: bool,
 }
 
+struct JoinRegistration<D: Device> {
+    stack: Rc<RefCell<Stack<D>>>,
+    index: (u32, u32),
+    id: u32,
+}
+
+impl<D: Device> Drop for JoinRegistration<D> {
+    fn drop(&mut self) {
+        let mut stack = self.stack.borrow_mut();
+        if let Some(target) = stack.sockets.joins.remove(&self.index)
+            && let Some((socket, _)) = target.waiting
+        {
+            let _ = stack.close(socket);
+        }
+    }
+}
+
 /// An MPTCP connection (meta-socket) over one or more host TCP subflows.
 pub struct MptcpSocket<D: Device + 'static> {
     stack: Rc<RefCell<Stack<D>>>,
     meta: MetaSocket,
     paths: BTreeMap<u32, PathInfo<D>>,
     pending: BTreeMap<u32, PathInfo<D>>,
+    joins: Vec<JoinRegistration<D>>,
     keys: Option<(u64, u64, bool)>,
     fallback: Option<SocketId>,
     closed: bool,
@@ -139,6 +157,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
             ),
             paths: BTreeMap::new(),
             pending: BTreeMap::new(),
+            joins: Vec::new(),
             keys: None,
             fallback: None,
             closed: false,
@@ -176,6 +195,90 @@ impl<D: Device + 'static> MptcpSocket<D> {
         Ok(Some(stream))
     }
 
+    /// Permit one authenticated incoming MP_JOIN on another interface of
+    /// this listener. A token collision cannot replace an existing owner.
+    pub fn allow_join(
+        &mut self,
+        stack: Rc<RefCell<Stack<D>>>,
+        listener: SocketId,
+        local_id: u8,
+    ) -> Result<(), Errno> {
+        let keys = self.keys.ok_or(Errno::ENOTCONN)?;
+        let id = u32::from(local_id);
+        if self.closed
+            || id == 0
+            || self.joins.len() >= raven_mptcp::MAX_PATHS - 1
+            || self.joins.iter().any(|r| r.id == id)
+            || self.transport_id(id).is_some()
+        {
+            return Err(Errno::EINVAL);
+        }
+        let index = (listener.0, raven_mptcp::token(keys.0));
+        let mut owner = stack.borrow_mut();
+        if !matches!(
+            &owner.sockets.record(listener)?.kind,
+            Kind::Listener {
+                mptcp_key: Some(_),
+                ..
+            }
+        ) {
+            return Err(Errno::EINVAL);
+        }
+        let alloc::collections::btree_map::Entry::Vacant(slot) = owner.sockets.joins.entry(index)
+        else {
+            return Err(Errno::EEXIST);
+        };
+        slot.insert(crate::mptcp_wire::JoinTarget {
+            keys,
+            local_id,
+            waiting: None,
+            occupied: false,
+        });
+        drop(owner);
+        self.joins.push(JoinRegistration { stack, index, id });
+        Ok(())
+    }
+
+    fn take_joins(&mut self) -> Result<(), Errno> {
+        for registration in &self.joins {
+            let mut owner = registration.stack.borrow_mut();
+            let Some((socket, backup)) = owner
+                .sockets
+                .joins
+                .get_mut(&registration.index)
+                .and_then(|t| t.waiting.take())
+            else {
+                continue;
+            };
+            let Kind::Tcp(c) = &owner.sockets.record(socket)?.kind else {
+                return Err(Errno::EPROTO);
+            };
+            let (local, remote) = (c.local, c.remote.ok_or(Errno::ENOTCONN)?);
+            let transport = owner.sockets.subflows.insert(socket, None)?;
+            self.pending.insert(
+                registration.id,
+                PathInfo {
+                    stack: Rc::clone(&registration.stack),
+                    transport,
+                    local,
+                    remote,
+                    backup,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn release_join(&self, id: u32) {
+        for reg in &self.joins {
+            if reg.id == id
+                && let Some(target) = reg.stack.borrow_mut().sockets.joins.get_mut(&reg.index)
+            {
+                target.occupied = false;
+            }
+        }
+    }
+
     /// Attempt MP_JOIN on a second interface using a fresh random nonce.
     /// The new path remains invisible to the scheduler until the final ACK.
     pub fn join(
@@ -194,6 +297,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
         // Address ID zero belongs to the initial interface. It can rejoin
         // with a fresh TCP tuple only after that transport has retired.
         if (id == 0 && !Rc::ptr_eq(&self.stack, &stack))
+            || self.joins.iter().any(|reg| reg.id == id)
             || self.paths.contains_key(&id)
             || self.pending.contains_key(&id)
         {
@@ -278,6 +382,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
         if self.pending.is_empty() && self.keys.is_none() {
             return Ok(());
         }
+        self.take_joins()?;
         for id in self.pending.keys().copied().collect::<Vec<_>>() {
             let path = &self.pending[&id];
             let mut stack = path.stack.borrow_mut();
@@ -306,6 +411,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
             let path = self.pending.remove(&id).ok_or(Errno::ENOENT)?;
             if failed {
                 path.stack.borrow_mut().close_subflow(path.transport);
+                self.release_join(id);
                 if self.keys.is_none() {
                     self.reset = true;
                     self.closed = true;
@@ -399,6 +505,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
             self.remove_path(id)?;
         }
         if self.paths.is_empty() && self.pending.is_empty() && !self.meta.peer_fin() {
+            self.joins.clear();
             self.closed = true;
             self.reset = true;
             return Err(Errno::ECONNRESET);
@@ -441,6 +548,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
                 ),
                 paths: BTreeMap::new(),
                 pending: BTreeMap::new(),
+                joins: Vec::new(),
                 keys: None,
                 fallback: Some(socket),
                 closed: false,
@@ -478,6 +586,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
             meta,
             paths,
             pending: BTreeMap::new(),
+            joins: Vec::new(),
             keys: None,
             fallback: None,
             closed: false,
@@ -633,6 +742,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
         if self.paths.remove(&subflow_id).is_none() {
             return Err(Errno::ENOENT);
         }
+        self.release_join(subflow_id);
         self.meta.remove_subflow(subflow_id).map_err(map_meta)
     }
 
@@ -690,6 +800,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
             return Ok(());
         }
         self.closed = true;
+        self.joins.clear();
         for path in core::mem::take(&mut self.pending).into_values() {
             path.stack.borrow_mut().close_subflow(path.transport);
         }

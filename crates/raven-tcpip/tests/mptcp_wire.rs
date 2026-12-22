@@ -105,6 +105,56 @@ fn dss(dsn: u64, len: u16, ack: u64) -> MptcpOption {
 }
 
 #[test]
+fn passive_join_is_authenticated_and_never_accepted_as_another_stream() {
+    let (_, a, b) = pair();
+    let (_, c, d) = pair();
+    let (a, b) = (Rc::new(RefCell::new(a)), Rc::new(RefCell::new(b)));
+    let (c, d) = (Rc::new(RefCell::new(c)), Rc::new(RefCell::new(d)));
+    let listen = |stack: &Rc<RefCell<Stack<Endpoint>>>| {
+        let listener = stack.borrow_mut().tcp_listen(80, 8).unwrap();
+        stack
+            .borrow_mut()
+            .enable_mptcp_listener(listener, || Ok(PEER))
+            .unwrap();
+        listener
+    };
+    let (primary, other) = (listen(&b), listen(&d));
+    let remote = (IpAddr::V4(address(B)), 80);
+    let mut client = MptcpSocket::connect(a.clone(), remote, LOCAL).unwrap();
+    common::pump(&mut a.borrow_mut(), &mut b.borrow_mut(), 0, 50);
+    client.service().unwrap();
+    let id = b.borrow_mut().tcp_accept(primary).unwrap().unwrap();
+    let mut server = MptcpSocket::accepted(b.clone(), id).unwrap().unwrap();
+    server.allow_join(d.clone(), other, 1).unwrap();
+    client.join(c.clone(), remote, 1, 7, true).unwrap();
+    let pump = |start| common::pump(&mut c.borrow_mut(), &mut d.borrow_mut(), start, 60);
+    pump(0);
+    assert_eq!(d.borrow_mut().tcp_accept(other).unwrap(), None);
+    server.service().unwrap();
+    client.service().unwrap();
+    assert_eq!(server.subflows().len(), 2);
+    assert_eq!(client.subflows().len(), 2);
+    client.set_path_available(0, false).unwrap();
+    server.set_path_available(0, false).unwrap();
+    assert_eq!(client.send(b"wifi"), Ok(4));
+    pump(300);
+    let mut buf = [0; 4];
+    assert_eq!(server.recv(&mut buf), Ok(4));
+    assert_eq!(&buf, b"wifi");
+    assert_eq!(server.send(b"pong"), Ok(4));
+    pump(600);
+    assert_eq!(client.recv(&mut buf), Ok(4));
+    assert_eq!(&buf, b"pong");
+    server.close().unwrap();
+    client.remove_path(1).unwrap();
+    client.join(c.clone(), remote, 1, 8, true).unwrap();
+    pump(900);
+    client.service().unwrap();
+    assert_eq!(client.subflows().len(), 1);
+    assert_eq!(d.borrow_mut().tcp_accept(other).unwrap(), None);
+}
+
+#[test]
 fn passive_listener_negotiates_dss_and_accepts_plain_tcp_separately() {
     let (_, a, b) = pair();
     let (a, b) = (Rc::new(RefCell::new(a)), Rc::new(RefCell::new(b)));

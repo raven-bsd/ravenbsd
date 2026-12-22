@@ -54,6 +54,14 @@ impl<D: Device + 'static> RavenTcpipBackend<D> {
         Multipath::accepted(Rc::clone(&self.stack), Self::native(socket))
     }
 
+    pub fn allow_multipath_join(
+        &self,
+        stream: &mut Multipath<D>,
+        listener: SocketId,
+    ) -> Result<(), Errno> {
+        stream.allow_join(Rc::clone(&self.stack), Self::native(listener), 1)
+    }
+
     pub fn connect_multipath(
         &self,
         remote: ([u8; 4], u16),

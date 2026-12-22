@@ -12,7 +12,7 @@ timeout_secs = 120
 pre = ["sh tests/smp/ssh-contract/build-sigchld.sh"]
 initfs = "build/fixtures/ssh-contract-sigchld/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]

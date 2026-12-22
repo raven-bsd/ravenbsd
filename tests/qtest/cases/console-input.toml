@@ -43,7 +43,7 @@ regex = '^console-input: timeout=0 elapsed-ms=[0-9]+$'
 regex = '^console-input: signal-eintr=1$'
 
 [[expect]]
-regex = '^console-input: signal-recv=10$'
+regex = '^console-input: signal-recv=30$'
 
 [[expect]]
 regex = '^console-input: signal-tail=1$'
@@ -125,7 +125,7 @@ wait = '^console-input: signal-eintr=1$'
 timeout_secs = 15
 
 [[step]]
-wait = '^console-input: signal-recv=10$'
+wait = '^console-input: signal-recv=30$'
 timeout_secs = 15
 
 [[step]]

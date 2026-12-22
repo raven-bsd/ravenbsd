@@ -51,6 +51,9 @@ impl Session {
         let _ = self.stream.set_path_available(0, primary.is_some());
         // A passive peer's ephemeral source port is not a listener.
         if self.passive {
+            let _ = self
+                .stream
+                .set_path_available(u32::from(self.alternate), other.is_some());
             return;
         }
         let id = u32::from(self.alternate);

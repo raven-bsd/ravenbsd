@@ -21,6 +21,7 @@ test = false
 [dependencies]
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-rt = { path = "../../../userland/rt", features = ["alloc", "panic-handler"] }
+raven-tty-fixture = { path = "../tty" }
 
 [lints]
 workspace = true

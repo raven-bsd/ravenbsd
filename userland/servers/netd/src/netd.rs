@@ -365,6 +365,7 @@ impl<D: Device> SocketCore for NetCore<D> {
 #[derive(Clone, Copy)]
 struct Accepted {
     multipath: bool,
+    alternate_listener: Option<(Interface, SocketId)>,
     socket: SocketId,
     local: Endpoint,
     remote: Option<Endpoint>,
@@ -1202,7 +1203,14 @@ impl<D: Device> Netd<D> {
                     .backend()
                     .accepted_multipath(accepted.socket);
                 match result {
-                    Ok(Some(stream)) => {
+                    Ok(Some(mut stream)) => {
+                        if let Some((interface, listener)) = accepted.alternate_listener
+                            && let Ok(core) = self.physical(interface)
+                        {
+                            // A closed listener or token collision leaves only
+                            // the already authenticated primary connection.
+                            let _ = core.backend().allow_multipath_join(&mut stream, listener);
+                        }
                         socket.session = Some(Box::new(Session {
                             stream,
                             alternate: 1,
@@ -1853,7 +1861,7 @@ impl<D: Device> Netd<D> {
             return Err(Errno::EBADF);
         }
         let mut accepted = None;
-        for (interface, listener) in listeners {
+        for &(interface, listener) in &listeners {
             if let Some(socket) = self.core_mut(interface).tcp_accept(listener)? {
                 accepted = Some((interface, socket));
                 break;
@@ -1907,6 +1915,9 @@ impl<D: Device> Netd<D> {
             accept_id,
             Accepted {
                 multipath,
+                alternate_listener: listeners
+                    .into_iter()
+                    .find(|(other, _)| *other != interface && *other != Interface::Loopback),
                 socket,
                 local: accepted_local,
                 remote,

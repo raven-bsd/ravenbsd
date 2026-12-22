@@ -82,9 +82,7 @@ fn exercise(wlan_only: bool, linux: bool) -> Option<()> {
     }
     raven_rt::console_println!("pi4-radio: simulated H4 reset patch LE scan passed");
     controllers::keyboard().ok()?;
-    raven_rt::console_println!(
-        "pi4-radio: simulated Classic HID approval reconnect and release passed"
-    );
+    raven_rt::console_println!("pi4-radio: simulated HID approval reconnect release passed");
     let mut host = |cmd: raven_pi4::EncodedCommand, data: &mut [u8]| {
         Ok(match cmd.command >> 8 {
             5 => 0xa0ff8000,

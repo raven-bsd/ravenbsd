@@ -12,26 +12,32 @@ timeout_secs = 300
 pre = ["sh tests/fixtures/pi4-platd/build.sh"]
 initfs = "build/fixtures/pi4-platd/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^devd: dtb devices=1$'
+regex = '^\d+\.\d+ +devd +dtb devices=1$'
 
 [[expect]]
-regex = '^devd: dtb device /platd@fd580000 compatible=raven,pi4-platform reg=0xfd580000\+0x1000 dma=0 irq=none$'
+regex = '^\d+\.\d+ +devd +dtb device /platd@fd580000 compatible=raven,pi4-plat$'
+[[expect]]
+regex = '^\d+\.\d+ +devd +form reg=0xfd580000\+0x1000 dma=0 irq=none$'
 
 [[expect]]
-regex = '^devd: dtb driver platd compatible=raven,pi4-platform device=/platd@fd580000$'
+regex = '^\d+\.\d+ +devd +dtb driver platd compatible=raven,pi4-platform devic$'
+[[expect]]
+regex = '^\d+\.\d+ +devd +e=/platd@fd580000$'
 
 [[expect]]
-regex = '^devd: dtb launch platd bars=2 bar=0 size=0x1000 dma=4096 irq=0$'
+regex = '^\d+\.\d+ +devd +dtb launch platd bars=2 bar=0 size=0x1000 dma=4096 i$'
+[[expect]]
+regex = '^\d+\.\d+ +devd +rq=0$'
 
 [[expect]]
-regex = '^platd: ready backend=fake$'
+regex = '^\d+\.\d+ +platd +ready backend=fake$'
 
 [[expect]]
-regex = '^svcd: pcid up$'
+regex = '^\d+\.\d+ +svcd +pcid up$'
 
 [[expect]]
 regex = '^pi4-platd: model=0x00002711$'
@@ -52,13 +58,13 @@ regex = '^pi4-platd: clock12=50000000$'
 regex = '^pi4-platd: power0=1$'
 
 [[expect]]
-regex = '^platd: claim pin=17$'
+regex = '^\d+\.\d+ +platd +claim pin=17$'
 
 [[expect]]
 regex = '^pi4-platd: gpio claim ok$'
 
 [[expect]]
-regex = '^platd: conflict pin=17$'
+regex = '^\d+\.\d+ +platd +conflict pin=17$'
 
 [[expect]]
 regex = '^pi4-platd: gpio conflict ok$'
@@ -67,7 +73,7 @@ regex = '^pi4-platd: gpio conflict ok$'
 regex = '^pi4-platd: gpio config ok$'
 
 [[expect]]
-regex = '^platd: release pin=17$'
+regex = '^\d+\.\d+ +platd +release pin=17$'
 
 [[expect]]
 regex = '^pi4-platd: rng=[0-9a-f]{16}$'
@@ -76,10 +82,10 @@ regex = '^pi4-platd: rng=[0-9a-f]{16}$'
 regex = '^pi4-platd: done$'
 
 [[expect]]
-regex = '^svcd: plat-client up$'
+regex = '^\d+\.\d+ +svcd +plat-client up$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^\d+\.\d+ +svcd +settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

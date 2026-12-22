@@ -7,6 +7,40 @@ use super::*;
 use raven_pi4::command::SdCommand;
 use raven_proto_block::{BlockInfo, INFO_LEN, MAX_SECTORS, Op, Request, SECTOR_SIZE, decode_reply};
 
+#[test]
+fn image_disk_fetches_only_missing_sectors_and_keeps_writes() {
+    let mut bytes = [0; 2048];
+    let reads = core::cell::Cell::new(0);
+    let mut disk = ImageDisk::new(&mut bytes, |offset, buf: &mut [u8]| {
+        reads.set(reads.get() + 1);
+        assert_eq!(offset, 1024);
+        buf.fill(42);
+        Ok(buf.len())
+    })
+    .unwrap();
+    let write = BlockPlan::new(DataDirection::Write, 1, 1, 4).unwrap();
+    disk.write(&write, &[17; 512]).unwrap();
+    disk.flush().unwrap();
+    let read = BlockPlan::new(DataDirection::Read, 1, 2, 4).unwrap();
+    let mut out = [0; 1024];
+    for _ in 0..2 {
+        disk.read(&read, &mut out).unwrap();
+        assert_eq!(out[..512], [17; 512]);
+        assert_eq!(out[512..], [42; 512]);
+    }
+    assert_eq!(reads.get(), 1);
+    let outside = BlockPlan::new(DataDirection::Read, 4, 1, 5).unwrap();
+    assert_eq!(disk.read(&outside, &mut out[..512]), Err(Errno::EINVAL));
+}
+
+#[test]
+fn image_disk_rejects_truncated_sector() {
+    let mut bytes = [0; 512];
+    let mut disk = ImageDisk::new(&mut bytes, |_, _: &mut [u8]| Ok(0)).unwrap();
+    let read = BlockPlan::new(DataDirection::Read, 0, 1, 1).unwrap();
+    assert_eq!(disk.read(&read, &mut [0; 512]), Err(Errno::EIO));
+}
+
 fn encode_request(op: Op, sector: u64, count: u32, data: &[u8], buffer: &mut [u8]) -> usize {
     Request {
         op,

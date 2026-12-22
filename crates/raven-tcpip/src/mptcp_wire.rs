@@ -2,6 +2,7 @@
 //! RFC 8684 subflow. Translate the meta-socket's zero-based offsets to
 //! wire sequence numbers only here. TCP owns retransmission and segmentation.
 
+use crate::syncache::PassiveHandshake;
 use alloc::{collections::VecDeque, vec::Vec};
 use raven_abi::errno::Errno;
 use raven_mptcp::{
@@ -12,6 +13,16 @@ use raven_mptcp::{
 pub(crate) enum Offer {
     Primary(MpCapableHandshake),
     Join(MpJoinInitiator),
+    Joined,
+}
+
+/// One alternate per registered interface and connection. A completed JOIN
+/// waits here for its owner; it never enters the listener's accept queue.
+pub(crate) struct JoinTarget {
+    pub keys: (u64, u64, bool),
+    pub local_id: u8,
+    pub waiting: Option<(crate::SocketId, bool)>,
+    pub occupied: bool,
 }
 
 impl crate::syncache::Passive {
@@ -19,17 +30,40 @@ impl crate::syncache::Passive {
         listener: crate::SocketId,
         key: fn() -> Result<u64, Errno>,
         options: &[u8],
+        table: &crate::socket::SocketTable,
     ) -> Result<Option<Self>, ()> {
         let options = parse_options(options).map_err(|_| ())?;
         if options.is_empty() {
             return Ok(None);
         }
-        let [syn @ MptcpOption::MpCapable { .. }] = options.as_slice() else {
-            // A JOIN must never be accepted as an independent TCP socket.
-            return Err(());
+        let (handshake, reply) = match options.as_slice() {
+            [syn @ MptcpOption::MpCapable { .. }] => {
+                let mut h = MpCapableHandshake::responder(key().map_err(|_| ())?, false);
+                let reply = h.accept_syn(syn).map_err(|_| ())?;
+                (PassiveHandshake::Primary(h), reply)
+            }
+            [syn @ MptcpOption::MpJoinSyn { token, backup, .. }] => {
+                let target = table
+                    .joins
+                    .get(&(listener.0, *token))
+                    .filter(|t| !t.occupied)
+                    .ok_or(())?;
+                let (local, peer, _) = target.keys;
+                let nonce = key().map_err(|_| ())? as u32;
+                let mut responder =
+                    raven_mptcp::MpJoinResponder::new(peer, local, nonce, target.local_id, *backup);
+                let reply = responder.accept_syn(syn).map_err(|_| ())?;
+                (
+                    PassiveHandshake::Join {
+                        responder,
+                        keys: target.keys,
+                        backup: *backup,
+                    },
+                    reply,
+                )
+            }
+            _ => return Err(()),
         };
-        let mut handshake = MpCapableHandshake::responder(key().map_err(|_| ())?, false);
-        let reply = handshake.accept_syn(syn).map_err(|_| ())?;
         Ok(Some(Self {
             listener: listener.0,
             handshake,
@@ -37,8 +71,23 @@ impl crate::syncache::Passive {
         }))
     }
 
-    pub fn finish(mut self, options: &[u8]) -> Result<Option<Wire>, ()> {
+    pub fn finish(self, options: &[u8]) -> Result<Option<Wire>, ()> {
         let options = parse_options(options).map_err(|_| ())?;
+        let mut handshake = match self.handshake {
+            PassiveHandshake::Primary(h) => h,
+            PassiveHandshake::Join {
+                responder, keys, ..
+            } => {
+                let [ack] = options.as_slice() else {
+                    return Err(());
+                };
+                responder.accept_ack(ack).map_err(|_| ())?;
+                let mut wire = Wire::new(Offer::Joined, Some(keys));
+                wire.initialize_sequences()?;
+                wire.confirmed = true;
+                return Ok(Some(wire));
+            }
+        };
         if options.is_empty() {
             return Ok(None);
         }
@@ -51,13 +100,13 @@ impl crate::syncache::Passive {
         else {
             return Err(());
         };
-        self.handshake.accept_ack(ack).map_err(|_| ())?;
+        handshake.accept_ack(ack).map_err(|_| ())?;
         let keys = (
-            self.handshake.local_key(),
-            self.handshake.remote_key().ok_or(())?,
-            self.handshake.checksum_required(),
+            handshake.local_key(),
+            handshake.remote_key().ok_or(())?,
+            handshake.checksum_required(),
         );
-        let mut wire = Wire::new(Offer::Primary(self.handshake), Some(keys));
+        let mut wire = Wire::new(Offer::Primary(handshake), Some(keys));
         wire.initialize_sequences()?;
         wire.confirmed = true;
         Ok(Some(wire))
@@ -108,6 +157,7 @@ impl Wire {
     pub fn synack(&mut self, options: &[u8]) -> Result<bool, ()> {
         let parsed = parse_options(options).map_err(|_| ())?;
         self.third = Some(match &mut self.offer {
+            Offer::Joined => return Err(()),
             Offer::Primary(handshake) => {
                 if parsed.is_empty() {
                     return Ok(false);
@@ -210,6 +260,7 @@ impl Wire {
     pub fn output(&self, syn: bool, ssn: u32, data: &[u8]) -> Result<Vec<u8>, Errno> {
         if syn {
             return Ok(match &self.offer {
+                Offer::Joined => return Err(Errno::EPROTO),
                 Offer::Primary(h) => h.syn(),
                 Offer::Join(h) => h.syn(),
             }

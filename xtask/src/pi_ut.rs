@@ -82,7 +82,7 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
     let mut radio = Profile::load_relaxed(root, "pi4-radio").unwrap();
     assert!(radio.boot.cmdline.contains("pi4-bt=mini"));
     assert!(!baseline.boot.cmdline.contains("pi4-bt="));
-    for service in ["netd", "resolvd"] {
+    for service in ["devd", "netd", "resolvd"] {
         let name = format!("/etc/services.d/{service}.toml");
         let file = radio
             .initfs
@@ -92,7 +92,22 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
             .unwrap();
         let config: toml::Value =
             toml::from_str(&fs::read_to_string(root.join(&file.src)).unwrap()).unwrap();
-        if service == "netd" {
+        if service == "devd" {
+            assert_eq!(
+                config["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .collect::<Vec<_>>(),
+                ["devd", "dtb", "launch", "radio-probe"]
+            );
+            let normal: toml::Value =
+                toml::from_str(include_str!("../../profiles/pi4-rootfs.d/devd.manifest")).unwrap();
+            let mut probe = config.clone();
+            probe["args"].as_array_mut().unwrap().pop();
+            assert_eq!(probe, normal);
+        } else if service == "netd" {
             let needs = config["needs"].as_array().unwrap();
             assert!(
                 !needs

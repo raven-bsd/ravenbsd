@@ -13,3 +13,6 @@ ready_timeout_ms = 60_000
 restart = "never"
 max_restarts = 0
 grants = ["root"]
+
+[env]
+RAVEN_BOOT_TRACE = "1"

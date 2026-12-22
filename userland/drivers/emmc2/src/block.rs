@@ -345,6 +345,62 @@ impl BlockDevice for MemoryDisk<'_> {
     }
 }
 
+/// Memory disk with an immutable backing image. Fetch sectors on demand so
+/// the test driver can register before reading the entire initfs image.
+pub struct ImageDisk<'a, F> {
+    disk: MemoryDisk<'a>,
+    present: alloc::vec::Vec<bool>,
+    pread: F,
+}
+
+impl<'a, F: FnMut(u64, &mut [u8]) -> Result<usize, Errno>> ImageDisk<'a, F> {
+    /// Create an empty cache. Writes remain in the cache until the driver exits.
+    pub fn new(data: &'a mut [u8], pread: F) -> Result<Self, Errno> {
+        let disk = MemoryDisk::new(data, false)?;
+        let present = alloc::vec![false; disk.sectors() as usize];
+        Ok(Self {
+            disk,
+            present,
+            pread,
+        })
+    }
+}
+
+impl<F: FnMut(u64, &mut [u8]) -> Result<usize, Errno>> BlockDevice for ImageDisk<'_, F> {
+    fn info(&self) -> BlockInfo {
+        self.disk.info()
+    }
+
+    fn read(&mut self, plan: &BlockPlan, buffer: &mut [u8]) -> Result<(), Errno> {
+        if plan.direction() != DataDirection::Read || buffer.len() != plan.bytes() {
+            return Err(Errno::EINVAL);
+        }
+        let range = self.disk.range(plan.sector(), buffer.len())?;
+        for offset in range.step_by(SECTOR_SIZE as usize) {
+            let present = &mut self.present[offset / SECTOR_SIZE as usize];
+            if !*present {
+                let sector = &mut self.disk.data[offset..offset + SECTOR_SIZE as usize];
+                if (self.pread)(offset as u64, sector)? != sector.len() {
+                    return Err(Errno::EIO);
+                }
+                *present = true;
+            }
+        }
+        self.disk.read(plan, buffer)
+    }
+
+    fn write(&mut self, plan: &BlockPlan, data: &[u8]) -> Result<(), Errno> {
+        self.disk.write(plan, data)?;
+        let first = plan.sector() as usize;
+        self.present[first..first + usize::from(plan.blocks())].fill(true);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Errno> {
+        self.disk.flush()
+    }
+}
+
 #[cfg(test)]
 #[path = "block_ut.rs"]
 mod tests;

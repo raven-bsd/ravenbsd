@@ -29,8 +29,9 @@ const PROC_HANDLE_INFO: usize = 0x3E;
 const PROC_WAIT_EX: usize = 0x48;
 const PROC_SIGNAL: usize = 0x4A;
 const PROC_SIGRECV: usize = 0x4B;
-const P_PID: usize = 1;
-const SIGUSR1: usize = 10;
+// Native waitid and signal numbers (kernel/src/process/status.rs).
+const P_PID: usize = 0;
+const SIGUSR1: usize = 30;
 
 /// Let the qtest dialogue deliver the bytes before the guest reads them.
 const SETTLE_NS: u64 = 500_000_000;
@@ -326,6 +327,12 @@ fn timeout_row() -> Result<(), &'static str> {
 }
 
 extern "C" fn signal_child(_arg: usize) -> ! {
+    // Consume the queued signal synchronously instead of taking SIGUSR1's
+    // default termination action on return to userspace.
+    if raven_tty_fixture::block_signal(SIGUSR1 as u32).is_err() {
+        println!("console-input: fail signal-mask");
+        sys::exit(1);
+    }
     println!("console-input: ready-signal");
     let mut buffer = [0u8; 4];
     match read_into(&mut buffer, 0) {
@@ -367,7 +374,7 @@ fn signal_row() -> Result<(), &'static str> {
     signal(pid as i32, SIGUSR1).map_err(|_| "signal-send")?;
     let mut status = 0i32;
     wait_ex(P_PID, pid as i32, 0, &mut status).map_err(|_| "signal-wait")?;
-    if (status >> 8) & 0xff != 0 {
+    if status != 0 {
         return Err("signal-child");
     }
     println!("console-input: signal-child=0");

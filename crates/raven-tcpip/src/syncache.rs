@@ -110,8 +110,19 @@ pub struct SynRequest {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Passive {
     pub listener: u32,
-    pub handshake: raven_mptcp::MpCapableHandshake,
+    pub handshake: PassiveHandshake,
     pub reply: raven_mptcp::MptcpOption,
+}
+
+#[cfg(feature = "mptcp")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum PassiveHandshake {
+    Primary(raven_mptcp::MpCapableHandshake),
+    Join {
+        responder: raven_mptcp::MpJoinResponder,
+        keys: (u64, u64, bool),
+        backup: bool,
+    },
 }
 
 #[cfg(feature = "mptcp")]

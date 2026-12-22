@@ -11,30 +11,31 @@ profile = "pi4-emmc2-test"
 timeout_secs = 180
 pre = ["sh tests/fixtures/pi4-emmc2/build.sh"]
 boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^emmc2: backend=memory sectors=8192$'
+regex = '^\d+\.\d+ +emmc2 +backend=memory sectors=8192$'
 unordered = true
 
 [[expect]]
-regex = '^emmc2: pattern sectors=2048 checksum=0x[0-9a-f]{16}$'
+regex = '^\d+\.\d+ +emmc2 +pattern sectors=2048 checksum=0x[0-9a-f]{16}$'
 unordered = true
 
 [[expect]]
-regex = '^emmc2: marker ok$'
+regex = '^\d+\.\d+ +emmc2 +marker ok$'
 unordered = true
 
 [[expect]]
-regex = '^emmc2: registered disk$'
+regex = '^\d+\.\d+ +emmc2 +registered disk$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: emmc2 up$'
+regex = '^\d+\.\d+ +svcd +emmc2 up$'
 unordered = true
 
 [[expect]]
-regex = '^emmc2: serving$'
+regex = '^\d+\.\d+ +emmc2 +serving$'
 unordered = true
 
 [[expect]]
@@ -62,18 +63,18 @@ regex = '^pi4-emmc2: probe ok$'
 unordered = true
 
 [[expect]]
-regex = '^emmc2: serve done$'
+regex = '^\d+\.\d+ +emmc2 +serve done$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: pi4-emmc2-probe up$'
+regex = '^\d+\.\d+ +svcd +pi4-emmc2-probe up$'
 unordered = true
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = '^\d+\.\d+ +svcd +settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'
 
 [[forbid]]
-regex = '(?i)panic|EXCEPTION|emmc2: .*timed out'
+regex = '(?i)panic|EXCEPTION|emmc2:? +.*timed out'

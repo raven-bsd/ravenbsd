@@ -1453,6 +1453,15 @@ impl<D: Device> Stack<D> {
             .filter(|entry| entry.key.local.port == destination_port)
             .count();
         if queued >= limit {
+            #[cfg(feature = "mptcp")]
+            if raven_mptcp::option::parse_options(segment.options).is_ok_and(|options| {
+                options
+                    .iter()
+                    .any(|o| matches!(o, raven_mptcp::MptcpOption::MpJoinSyn { .. }))
+            }) {
+                // A cookie cannot retain or authenticate MP_JOIN state.
+                return;
+            }
             if self.tunables.syn_cookies_enable != 0 {
                 let iss = self.syn_cookie(
                     destination,
@@ -1506,9 +1515,12 @@ impl<D: Device> Stack<D> {
                 mptcp_key: Some(generate),
                 ..
             }) if self.syncache.lookup(&key).is_none() => {
-                let Ok(offer) =
-                    crate::syncache::Passive::syn(listener, *generate, segment.options)
-                else {
+                let Ok(offer) = crate::syncache::Passive::syn(
+                    listener,
+                    *generate,
+                    segment.options,
+                    &self.sockets,
+                ) else {
                     return;
                 };
                 offer
@@ -1707,9 +1719,26 @@ impl<D: Device> Stack<D> {
         connection.ecn_negotiated = entry.ecn && connection.ecn_enabled;
         connection.last_activity = now;
         #[cfg(feature = "mptcp")]
+        let mut joined = None;
+        #[cfg(feature = "mptcp")]
         if let Some(passive) = entry.passive {
             if !self.socket_is_open(SocketId(passive.listener)) {
                 return true;
+            }
+            if let crate::syncache::PassiveHandshake::Join { keys, backup, .. } = &passive.handshake
+            {
+                let index = (passive.listener, raven_mptcp::token(keys.0));
+                if !segment.payload.is_empty()
+                    || segment.seq != connection.rcv_nxt
+                    || !self
+                        .sockets
+                        .joins
+                        .get(&index)
+                        .is_some_and(|t| !t.occupied && t.keys == *keys)
+                {
+                    return true;
+                }
+                joined = Some((index, *backup));
             }
             match passive.finish(segment.options) {
                 Ok(Some(wire)) => {
@@ -1739,6 +1768,15 @@ impl<D: Device> Stack<D> {
         ) else {
             return true;
         };
+        #[cfg(feature = "mptcp")]
+        if let Some((index, backup)) = joined {
+            if let Some(target) = self.sockets.joins.get_mut(&index) {
+                target.occupied = true;
+                target.waiting = Some((socket, backup));
+                let _ = self.send_ack_for(socket);
+            }
+            return true;
+        }
         let listener = self.sockets.records.iter().find_map(|(raw_id, record)| {
             if record.closed {
                 return None;

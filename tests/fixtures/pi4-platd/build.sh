@@ -12,10 +12,11 @@
 set -eu
 
 arch=${RAVEN_QT_ARCH:-x86_64}
-if [ "$arch" != x86_64 ]; then
-    echo "pi4-platd fixture is x86_64-only (requested $arch)" >&2
-    exit 2
-fi
+case "$arch" in
+    x86_64) target=x86_64-unknown-none ;;
+    aarch64) target=aarch64-unknown-none-softfloat ;;
+    *) exit 2 ;;
+esac
 
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
@@ -31,9 +32,8 @@ text = "".join(line for line in source.read_text().splitlines() if not line.star
 Path(sys.argv[1], "pi4-platd.dtb").write_bytes(bytes.fromhex(text))
 PY
 
-target=x86_64-unknown-none
 target_dir=${CARGO_TARGET_DIR:-target}
-rustflags="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld"
+rustflags="-C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/$arch.ld"
 
 RUSTFLAGS="$rustflags" \
     cargo build -p raven-init -p raven-devd -p raven-platd -p raven-pi4-platd \
