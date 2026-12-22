@@ -10,6 +10,9 @@ pub(crate) const CHIPCOMMON_BASE: u32 = 0x1800_0000;
 const CHIPCLKCSR: u32 = 0x1000e;
 const CLOCK_AVAILABLE: u8 = 0xc0;
 
+/// SDHCI Card Interrupt bit in the normal status and enable registers.
+pub const CARD_INTERRUPT: u32 = 1 << 8;
+
 /// Controllers feeding the BCM2711 MMC interrupt OR gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -26,6 +29,7 @@ pub enum Controller {
 pub struct Delivery {
     source: Controller,
     sequence: u64,
+    card_interrupt: bool,
 }
 
 /// Serialized SDHCI demultiplexer. Only the trusted host may touch signal
@@ -54,7 +58,11 @@ impl SharedHosts {
                 continue;
             }
             let mask = signals(source, None);
-            if mask == 0 || status(source) & mask == 0 {
+            if mask == 0 {
+                continue;
+            }
+            let active = status(source) & mask;
+            if active == 0 {
                 continue;
             }
             let bit = 1 << index;
@@ -66,6 +74,7 @@ impl SharedHosts {
             let delivery = Delivery {
                 source,
                 sequence: self.sequence,
+                card_interrupt: source == Controller::Sdio && active & CARD_INTERRUPT != 0,
             };
             self.pending[index] = Some((delivery, mask));
             deliveries[index] = Some(delivery);
@@ -147,6 +156,7 @@ impl<T> MmcOwners<T> {
         &mut self,
         status: impl FnMut(Controller) -> u32,
         mut signals: impl FnMut(Controller, Option<u32>) -> u32,
+        mut card_status_enable: impl FnMut(bool),
     ) -> [Option<T>; 2]
     where
         T: Clone,
@@ -160,6 +170,11 @@ impl<T> MmcOwners<T> {
         });
         core::array::from_fn(|i| {
             let token = fired[i]?;
+            // SDHCI card interrupts are level events. Gate status detection
+            // while service is deferred, as NetBSD's SDHCI handler does.
+            if token.card_interrupt {
+                card_status_enable(false);
+            }
             self.tokens[i] = Some(token);
             self.owners[i].clone()
         })
@@ -171,6 +186,7 @@ impl<T> MmcOwners<T> {
         source: Controller,
         owner: &T,
         mut signals: impl FnMut(Controller, Option<u32>) -> u32,
+        mut card_status_enable: impl FnMut(bool),
     ) -> bool
     where
         T: PartialEq,
@@ -179,12 +195,15 @@ impl<T> MmcOwners<T> {
         if self.owners[i].as_ref() != Some(owner) {
             return false;
         }
-        let Some(mask) = self.tokens[i]
-            .take()
-            .and_then(|d| self.hosts.complete(source, d))
-        else {
+        let Some(token) = self.tokens[i].take() else {
             return false;
         };
+        let Some(mask) = self.hosts.complete(source, token) else {
+            return false;
+        };
+        if token.card_interrupt {
+            card_status_enable(true);
+        }
         signals(source, Some(mask));
         true
     }

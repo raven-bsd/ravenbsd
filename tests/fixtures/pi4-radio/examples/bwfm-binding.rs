@@ -33,6 +33,8 @@ unsafe extern "C" {
         expect_match: bool,
         expected_error: i32,
     ) -> i32;
+    fn raven_bwfm_binding_queue_irq_work(host: *mut c_void);
+    fn raven_bwfm_binding_irq_serviced() -> bool;
     fn raven_sdmmc_new() -> *mut c_void;
     fn raven_sdmmc_free(host: *mut c_void);
     fn raven_sdmmc_bind(
@@ -82,6 +84,7 @@ impl<F: FnMut(raven_pi4::EncodedCommand, &mut [u8]) -> Result<u32, Error>> Comma
 
 struct IrqState {
     card: *mut c_void,
+    host: *mut c_void,
     enabled: i32,
     handler_calls: u32,
     ack_calls: u32,
@@ -102,7 +105,9 @@ unsafe extern "C" fn irq_enable<H: CommandHost>(cookie: *mut c_void, enable: i32
 unsafe extern "C" fn irq_ack(cookie: *mut c_void) -> i32 {
     // SAFETY: the synchronous test owns the state for the callback.
     let state = unsafe { &mut *cookie.cast::<IrqState>() };
-    if state.handler_calls != state.ack_calls.saturating_add(1) {
+    if state.handler_calls != state.ack_calls.saturating_add(1)
+        || !unsafe { raven_bwfm_binding_irq_serviced() }
+    {
         state.bad_ack_order = true;
     }
     state.ack_calls = state.ack_calls.saturating_add(1);
@@ -113,6 +118,8 @@ unsafe extern "C" fn irq_handler(cookie: *mut c_void) -> i32 {
     // SAFETY: the synchronous test owns the state for the callback.
     let state = unsafe { &mut *cookie.cast::<IrqState>() };
     state.handler_calls = state.handler_calls.saturating_add(1);
+    // SAFETY: the live slot is owned by this synchronous fixture.
+    unsafe { raven_bwfm_binding_queue_irq_work(state.host) };
     1
 }
 
@@ -297,6 +304,7 @@ fn run_irq<H: CommandHost>(card: &mut NetbsdCard<'_, H>) {
     }
     let mut state = IrqState {
         card: (card as *mut NetbsdCard<'_, H>).cast(),
+        host: core::ptr::null_mut(),
         enabled: 0,
         handler_calls: 0,
         ack_calls: 0,
@@ -307,6 +315,7 @@ fn run_irq<H: CommandHost>(card: &mut NetbsdCard<'_, H>) {
     unsafe {
         let host = raven_sdmmc_new();
         assert!(!host.is_null());
+        state.host = host;
         assert_eq!(
             raven_sdmmc_bind(
                 host,

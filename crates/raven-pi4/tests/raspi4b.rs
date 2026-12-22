@@ -112,8 +112,10 @@ fn shared_mmc_irq() {
         }
         reg(source, 0x38, None)
     };
-    let dispatch =
-        |hosts: &mut MmcOwners<u32>| hosts.fire(|source| reg(source, 0x30, None), signals);
+    let card_status = |_| panic!("forced errors must not change card detection");
+    let dispatch = |hosts: &mut MmcOwners<u32>| {
+        hosts.fire(|source| reg(source, 0x30, None), signals, card_status)
+    };
     for source in [Emmc2, Sdio] {
         reg(source, 0x34, Some(TIMEOUT));
         reg(source, 0x38, Some(TIMEOUT));
@@ -126,14 +128,14 @@ fn shared_mmc_irq() {
     reg(Emmc2, 0x30, Some(TIMEOUT));
     // A second disk event arrives before the first ACK. SDIO is stuck.
     reg(Emmc2, 0x50, Some(TIMEOUT));
-    assert!(hosts.ack(Emmc2, &disk.unwrap(), signals));
+    assert!(hosts.ack(Emmc2, &disk.unwrap(), signals, card_status));
     let [late, none] = dispatch(&mut hosts);
     assert!(late.is_some() && none.is_none());
     assert!(hosts.remove(Sdio, &wifi.unwrap(), signals));
     assert!(hosts.claim(Sdio, 3));
-    assert!(!hosts.ack(Sdio, &wifi.unwrap(), signals));
+    assert!(!hosts.ack(Sdio, &wifi.unwrap(), signals, card_status));
     reg(Emmc2, 0x30, Some(TIMEOUT));
-    assert!(hosts.ack(Emmc2, &late.unwrap(), signals));
+    assert!(hosts.ack(Emmc2, &late.unwrap(), signals, card_status));
     assert_eq!(pi.borrow().edges, [true, false, true, false]);
     assert_eq!(reg(Sdio, 0x38, None), 0);
     assert_eq!(reg(Emmc2, 0x38, None), TIMEOUT);

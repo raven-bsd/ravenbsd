@@ -45,6 +45,7 @@ struct raven_sdmmc {
 	int error;
 	bool bound;
 	bool irq_enabled;
+	bool irq_ack_pending;
 };
 
 struct raven_sdmmc *raven_sdmmc_new(void);

@@ -79,6 +79,48 @@ fn bluetooth_probe_returns_only_verified_local_version_fields() {
 }
 
 #[test]
+fn shared_mmc_gates_card_detection_until_the_sdio_owner_acks() {
+    use crate::sdio::{CARD_INTERRUPT, Controller::*, MmcOwners};
+    use core::cell::Cell;
+
+    let mut owners = MmcOwners::new();
+    assert!(owners.claim(Emmc2, 1));
+    assert!(owners.claim(Sdio, 2));
+    let card = CARD_INTERRUPT;
+    let masks = [Cell::new(1), Cell::new(card)];
+    let detecting = Cell::new(true);
+    let signals = |source: crate::sdio::Controller, write| {
+        let value = &masks[source as usize];
+        if let Some(word) = write {
+            if source == Sdio && word & card != 0 {
+                assert!(detecting.get(), "restore status detection before signaling");
+            }
+            value.set(word);
+        }
+        value.get()
+    };
+    let status = |source| match source {
+        Emmc2 => 1,
+        Sdio if detecting.get() => card,
+        Sdio => 0,
+    };
+    assert_eq!(
+        owners.fire(status, signals, |enable| detecting.set(enable)),
+        [Some(1), Some(2)]
+    );
+    assert!(!detecting.get());
+    assert!(owners.ack(Emmc2, &1, signals, |enable| detecting.set(enable)));
+    assert!(!detecting.get());
+    assert_eq!(
+        owners.fire(status, signals, |enable| detecting.set(enable)),
+        [Some(1), None]
+    );
+    assert!(owners.ack(Sdio, &2, signals, |enable| detecting.set(enable)));
+    assert!(detecting.get());
+    assert_eq!(masks[Sdio as usize].get(), card);
+}
+
+#[test]
 fn shared_mmc_owners_enforce_disk_first_and_isolated_ack() {
     use crate::sdio::{
         Controller::{Emmc2, Sdio},
@@ -94,6 +136,7 @@ fn shared_mmc_owners_enforce_disk_first_and_isolated_ack() {
         }
         word.get()
     };
+    let card_status = |_| panic!("command completions must not change card detection");
     assert!(!owners.claim(Sdio, 10));
     assert!(owners.claim(Emmc2, 20));
     assert!(!owners.claim(Emmc2, 21));
@@ -103,22 +146,23 @@ fn shared_mmc_owners_enforce_disk_first_and_isolated_ack() {
                 assert_eq!(s, Emmc2);
                 1
             },
-            access
+            access,
+            card_status
         ),
         [Some(20), None]
     );
     assert!(owners.claim(Sdio, 10));
-    assert_eq!(owners.fire(|_| 3, access), [None, Some(10)]);
-    assert!(!owners.ack(Sdio, &20, access));
-    assert!(owners.ack(Emmc2, &20, access));
-    assert_eq!(owners.fire(|_| 3, access), [Some(20), None]);
+    assert_eq!(owners.fire(|_| 3, access, card_status), [None, Some(10)]);
+    assert!(!owners.ack(Sdio, &20, access, card_status));
+    assert!(owners.ack(Emmc2, &20, access, card_status));
+    assert_eq!(owners.fire(|_| 3, access, card_status), [Some(20), None]);
     assert!(owners.remove(Sdio, &10, access));
     assert!(owners.claim(Sdio, 11));
-    assert!(!owners.ack(Sdio, &10, access));
+    assert!(!owners.ack(Sdio, &10, access, card_status));
     assert_eq!(signals[1].get(), 0);
-    assert!(owners.ack(Emmc2, &20, access));
+    assert!(owners.ack(Emmc2, &20, access, card_status));
     assert_eq!(signals[0].get(), 1);
-    assert!(!owners.ack(Emmc2, &20, access));
+    assert!(!owners.ack(Emmc2, &20, access, card_status));
     assert!(owners.remove(Emmc2, &20, access));
     assert!(!owners.empty());
     assert!(owners.remove(Sdio, &11, access));

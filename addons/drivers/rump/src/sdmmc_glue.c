@@ -84,6 +84,8 @@ raven_sdmmc_card_enable_intr(sdmmc_chipset_handle_t handle, int enable)
 	struct raven_sdmmc *host = handle;
 
 	host->irq_enabled = enable != 0;
+	if (!host->irq_enabled)
+		host->irq_ack_pending = false;
 	if (host->enable_irq != NULL) {
 		int error = host->enable_irq(host->irq_cookie, enable);
 		if (error != 0)
@@ -96,13 +98,9 @@ raven_sdmmc_card_intr_ack(sdmmc_chipset_handle_t handle)
 {
 	struct raven_sdmmc *host = handle;
 
-	if (!host->irq_enabled)
-		return;
-	if (host->ack_irq != NULL) {
-		int error = host->ack_irq(host->irq_cookie);
-		if (error != 0)
-			host->error = error;
-	}
+	/* NetBSD calls this after its interrupt callback. bwfm's callback
+	 * only queues the card service task, so defer the hardware ACK. */
+	host->irq_ack_pending = host->irq_enabled;
 }
 
 static struct sdmmc_chip_functions raven_sdmmc_chip = {
@@ -142,6 +140,11 @@ raven_sdmmc_irq_work(struct raven_host_work *work, void *context)
 		sc->sc_curtask = NULL;
 		cv_broadcast(&sc->sc_tskq_cv);
 		mutex_exit(&sc->sc_tskq_mtx);
+	}
+	if (host->irq_ack_pending) {
+		host->irq_ack_pending = false;
+		if (host->error == 0 && host->ack_irq != NULL)
+			host->error = host->ack_irq(host->irq_cookie);
 	}
 }
 

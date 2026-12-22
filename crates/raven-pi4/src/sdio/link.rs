@@ -100,7 +100,7 @@ impl<'a> Sdhci<'a> {
     /// Enable or disable SDHCI card interrupt status and signal bits without
     /// disturbing PIO completion or error status enables or other sources.
     pub fn set_card_interrupt(&mut self, enable: bool) -> Result<(), Error> {
-        const CARD_INTERRUPT: u32 = 1 << 8;
+        use super::CARD_INTERRUPT;
         let status = self.read(Register::NormalInterruptStatusEnable)?;
         let signal = self.read(Register::NormalInterruptSignalEnable)?;
         let status = if enable {

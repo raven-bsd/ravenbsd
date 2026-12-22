@@ -5,7 +5,8 @@
 
 use super::{Arc, CLAIMED, Errno, Ordering, PRIORITY, SpiState, gic, slot};
 use crate::sync::IrqSpinLock;
-use raven_pi4::sdio::{Controller, MmcOwners};
+use raven_pi4::Register;
+use raven_pi4::sdio::{CARD_INTERRUPT, Controller, MmcOwners};
 
 const SPI: u32 = 158;
 /// Reserved registry sentinel, distinct from an aligned state pointer.
@@ -64,6 +65,27 @@ impl Registers {
                 core::ptr::write_volatile(word, mask);
             }
             core::ptr::read_volatile(word)
+        }
+    }
+
+    fn card_status_enable(self, enable: bool) {
+        let word = self.word(
+            Controller::Sdio,
+            Register::NormalInterruptStatusEnable.offset(),
+        );
+        // SAFETY: this is the mapped SDIO status-enable register. LINE
+        // serializes the handoff; preserve every bit other than Card Interrupt.
+        unsafe {
+            let value = core::ptr::read_volatile(word);
+            core::ptr::write_volatile(
+                word,
+                if enable {
+                    value | CARD_INTERRUPT
+                } else {
+                    value & !CARD_INTERRUPT
+                },
+            );
+            let _ = core::ptr::read_volatile(word);
         }
     }
 }
@@ -129,8 +151,11 @@ pub(super) fn handle() -> bool {
             return true;
         };
         let regs = line.regs;
-        line.owners
-            .fire(|s| regs.status(s), |s, v| regs.signals(s, v))
+        line.owners.fire(
+            |s| regs.status(s),
+            |s, v| regs.signals(s, v),
+            |enable| regs.card_status_enable(enable),
+        )
     };
     for state in deliveries.into_iter().flatten() {
         state.deliver();
@@ -146,7 +171,12 @@ pub(super) fn arm(source: Controller, state: &Arc<SpiState>, ack: bool) -> Resul
     }
     if ack && state.pending.load(Ordering::Acquire) == 0 {
         let regs = line.regs;
-        line.owners.ack(source, state, |s, v| regs.signals(s, v));
+        line.owners.ack(
+            source,
+            state,
+            |s, v| regs.signals(s, v),
+            |enable| regs.card_status_enable(enable),
+        );
     }
     // The shared level remains enabled. Clearing GIC pending here could
     // discard a late completion belonging to the other controller.

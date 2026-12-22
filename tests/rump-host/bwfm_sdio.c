@@ -140,6 +140,29 @@ device_private(device_t dev)
 	return dev;
 }
 
+static struct sdmmc_task irq_followup;
+static bool irq_serviced;
+
+static void
+service_card(void *cookie __unused)
+{
+	irq_serviced = true;
+}
+
+void
+raven_bwfm_binding_queue_irq_work(struct raven_sdmmc *host)
+{
+	irq_serviced = false;
+	sdmmc_init_task(&irq_followup, service_card, NULL);
+	sdmmc_add_task(&host->slot, &irq_followup);
+}
+
+bool
+raven_bwfm_binding_irq_serviced(void)
+{
+	return irq_serviced;
+}
+
 #define CHECK(condition) do { if (!(condition)) return __LINE__; } while (0)
 
 int
