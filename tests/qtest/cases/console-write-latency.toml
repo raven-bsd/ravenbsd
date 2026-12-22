@@ -18,7 +18,9 @@ arch = "x86_64"
 profile = "shell-test"
 timeout_secs = 120
 boot_cmdline = "console=ttyS0 test-exit=1 log_destination=console"
-qemu_extra = ["-cpu", "qemu64,+rdrand"]
+# Use hardware acceleration when available for the one-second deadline.
+# Keep software emulation available on hosts without KVM.
+qemu_extra = ["-machine", "accel=kvm:tcg", "-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]

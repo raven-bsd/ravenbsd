@@ -20,7 +20,8 @@ expect_exit = "any"
 regex = '^console: PL011 rx irq 33 \(level\)$'
 
 [[expect]]
-regex = '^RavenBSD 0\.1 \(aarch64\) \(tty:console\)$'
+# init owns the banner since the getty handoff; getty writes the prompt.
+regex = '^Welcome to RavenBSD 0\.1 aarch64$'
 
 [[expect]]
 regex = '^Login incorrect$'
