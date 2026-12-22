@@ -144,7 +144,7 @@ fn open(handler: &mut RamfsHandler, id: u64, path: &str, flags: OpenFlags) -> Re
     handler.expect_open(id, path);
     match handler.open_with(path, flags, 0, &ctx()) {
         Ok(Opened::File(file)) => Ok(file),
-        Ok(Opened::Attach(_)) => Err(Errno::EIO),
+        Ok(Opened::Attach(_) | Opened::AttachMasked(..)) => Err(Errno::EIO),
         Err(HandlerError::Errno(error)) => Err(error),
         Err(HandlerError::Defer(_)) => Err(Errno::EAGAIN),
     }

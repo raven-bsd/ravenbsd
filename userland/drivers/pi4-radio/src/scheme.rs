@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Public frame and keyboard endpoints. The service manager must restrict
-//! the frame scheme to netd and the keyboard scheme to the input consumer.
+//! Readiness roots are public. Data operations require a direct grant from
+//! the service manager, even if the caller inherited an already-open file.
 use crate::keyboard::{Bonds, KeyboardService};
 use crate::wlan::{Supplicant, Wlan};
-use raven_abi::{errno::Errno, types::Handle};
+use raven_abi::{
+    errno::Errno,
+    types::{Handle, Rights},
+};
 use raven_proto_fs::OpenFlags;
+use raven_scheme::namespace::require_exact;
 use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened};
 
 enum Node {
@@ -45,7 +49,10 @@ impl<'a, S: Supplicant> WlanScheme<'a, S> {
             ("info", OpenFlags::READ) => Node::Info,
             ("start", OpenFlags::WRITE) => Node::Start,
             ("ring", OpenFlags::READ) if self.wlan.info().link => {
-                return Ok(Opened::Attach(self.ring.take().ok_or(Errno::EBUSY)?));
+                return Ok(Opened::attach_with_rights(
+                    self.ring.take().ok_or(Errno::EBUSY)?,
+                    Rights::READ.union(Rights::WRITE).union(Rights::MAP),
+                )?);
             }
             ("ring" | "info" | "start", _) => return Err(Errno::EACCES.into()),
             _ => return Err(Errno::ENOENT.into()),
@@ -60,9 +67,28 @@ impl<S: Supplicant> Handler for WlanScheme<'_, S> {
         path: &str,
         flags: OpenFlags,
         _: u32,
-        _: &Ctx,
+        ctx: &Ctx,
     ) -> HandlerResult<Opened> {
+        if !matches!(path, "" | "/") {
+            require_exact(ctx.request, "wlan")?;
+        }
         self.open_path(path, flags)
+    }
+    fn read_with(
+        &mut self,
+        id: u64,
+        offset: u64,
+        buf: &mut [u8],
+        ctx: &Ctx,
+    ) -> HandlerResult<usize> {
+        if !matches!(self.files.get(id).map(|f| &f.file), Some(Node::Root)) {
+            require_exact(ctx.request, "wlan")?;
+        }
+        self.read(id, offset, buf)
+    }
+    fn write_with(&mut self, id: u64, offset: u64, buf: &[u8], ctx: &Ctx) -> HandlerResult<usize> {
+        require_exact(ctx.request, "wlan")?;
+        self.write(id, offset, buf)
     }
     fn read(&mut self, id: u64, _: u64, buf: &mut [u8]) -> HandlerResult<usize> {
         let file = self.files.get_mut(id).ok_or(Errno::EBADF)?;
@@ -105,17 +131,23 @@ impl<B: Bonds> Handler for KeyboardService<B> {
         path: &str,
         flags: OpenFlags,
         _: u32,
-        _: &Ctx,
+        ctx: &Ctx,
     ) -> HandlerResult<Opened> {
         if !usb_hid::accepts_console_path(path) || flags != OpenFlags::READ {
             return Err(Errno::EACCES.into());
         }
-        Ok(Opened::File(if path.ends_with("console") { 2 } else { 1 }))
+        if path.ends_with("console") {
+            require_exact(ctx.request, "btkbd")?;
+            Ok(Opened::File(2))
+        } else {
+            Ok(Opened::File(1))
+        }
     }
-    fn read(&mut self, id: u64, _: u64, buf: &mut [u8]) -> HandlerResult<usize> {
+    fn read_with(&mut self, id: u64, _: u64, buf: &mut [u8], ctx: &Ctx) -> HandlerResult<usize> {
         if id != 2 {
             return Err(Errno::EBADF.into());
         }
+        require_exact(ctx.request, "btkbd")?;
         let n = KeyboardService::read(self, buf);
         if n == 0 && !buf.is_empty() {
             return Err(Errno::EAGAIN.into());

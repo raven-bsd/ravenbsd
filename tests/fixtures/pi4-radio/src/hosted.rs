@@ -6,7 +6,10 @@ use pi4_radio::{
     scheme::WlanScheme,
     wlan::Wlan,
 };
-use raven_abi::types::{Handle, Rights};
+use raven_abi::{
+    errno::Errno,
+    types::{Handle, Rights},
+};
 use raven_pi4::{bluetooth::Error as BtError, radio::H4, sdio::Error};
 use raven_proto_net::ring::{
     DESC_FIRST, DESC_LAST, Desc, Ring, RingConsumer, RingHeader, RingProducer,
@@ -217,18 +220,6 @@ fn keyboard_session() -> Option<Keys> {
     Some(keys)
 }
 
-#[cfg(target_arch = "aarch64")]
-pub fn standalone() -> Option<()> {
-    drop(authenticate()?);
-    let mut keys = keyboard_session()?;
-    let mut data = [0; 8];
-    if keys.read(&mut data) != 1 || data[0] != b'a' || keys.read(&mut data) != 0 {
-        return None;
-    }
-    raven_rt::console_println!("pi4-radio: HID exactly one console byte passed");
-    Some(())
-}
-
 pub fn keyboard() -> Option<()> {
     let mut keys = keyboard_session()?;
     Server::register("btkbd").ok()?.run(&mut keys)
@@ -346,14 +337,90 @@ pub fn wlan() -> Option<()> {
     }
 }
 
+pub fn ungranted() -> Option<()> {
+    let c = Client::new();
+    for (scheme, name) in [("wlan", "wlan:"), ("btkbd", "btkbd:"), ("air", "air:")] {
+        // A visible scheme and a readable readiness root never suffice.
+        c.close(c.open(name, 1).ok()?).ok()?;
+        if raven_scheme::namespace::allow_exact(Handle::SELF_PROC, scheme) != Err(Errno::EPERM) {
+            return None;
+        }
+    }
+    for (path, flags) in [
+        ("wlan:ring", 1),
+        ("wlan:start", 2),
+        ("wlan:info", 1),
+        ("btkbd:console", 1),
+        ("btkbd:/console", 1),
+        ("air:ring", 1),
+        ("air:start", 2),
+    ] {
+        if c.open(path, flags) != Err(Errno::EACCES) {
+            raven_rt::console_println!("pi4-radio: missing denial {path}");
+            return None;
+        }
+    }
+    raven_rt::console_println!("pi4-radio: ungranted WLAN ring and HID console denied");
+    Some(())
+}
+
+// Verify the read itself, using a real file opened by the approved consumer.
+pub fn transferred() -> Option<()> {
+    let input = raven_rt::stdio::inherited_fd(3).ok()??.handle;
+    let c = Client::new();
+    let mut data = [0x55; 8];
+    if c.read(input, 0, &mut data) != Err(Errno::EACCES)
+        || data != [0x55; 8]
+        || c.open("btkbd:console", 1) != Err(Errno::EACCES)
+    {
+        return None;
+    }
+    c.close(input).ok()?;
+    raven_rt::console_println!("pi4-radio: transferred console read denied");
+    Some(())
+}
+
+fn transfer_console(input: Handle) -> Option<()> {
+    use raven_rt::spawn::{RtSys, SpawnFd, SpawnOptions, spawn_verified_with};
+    let initfs = raven_rt::sys::map_initfs_metadata().ok()?;
+    let child = spawn_verified_with(
+        &initfs,
+        "/sbin/radio-probe",
+        &SpawnOptions {
+            args: &["radio-probe", "transferred"],
+            env: &[],
+        },
+        b"/",
+        &[SpawnFd {
+            fd: 3,
+            handle: input.0,
+            kind: 0,
+            status: 0,
+            event: 0,
+        }],
+        &mut RtSys,
+    )
+    .ok()?;
+    let status = raven_rt::sys::proc_wait(child);
+    raven_rt::handle_close(child).ok()?;
+    (status == Ok(0)).then_some(())
+}
+
 pub fn check() -> Option<()> {
     let c = Client::new();
     for path in ["wlan:keys", "wlan:eapol", "btkbd:pair", "btkbd:console"] {
         c.open(path, 2).err()?;
     }
     let input = c.open("btkbd:console", 1).ok()?;
+    if c.open("wlan:ring", 1) != Err(Errno::EACCES) {
+        return None;
+    }
+    transfer_console(input)?;
     let mut data = [0; 8];
-    if c.read(input, 0, &mut data).ok()? != 1 || data[0] != b'a' {
+    if c.read(input, 0, &mut data).ok()? != 1
+        || data[0] != b'a'
+        || c.read(input, 0, &mut data) != Err(Errno::EAGAIN)
+    {
         return None;
     }
     c.close(input).ok()?;

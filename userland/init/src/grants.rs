@@ -23,6 +23,23 @@ use alloc::vec::Vec;
 
 use raven_abi::types::{Handle, Rights};
 
+/// Only trusted service manifests may receive direct radio consumer grants.
+/// Ordinary namespace prefixes and inherited names convey visibility only.
+pub fn validate_consumers(service: &str, exact: &[String]) -> Result<(), String> {
+    for scheme in exact {
+        let consumer = match scheme.as_str() {
+            "wlan" => "netd",
+            "btkbd" => "consd",
+            "air" => "wlan",
+            _ => continue,
+        };
+        if service != consumer {
+            return Err(format!("exact {scheme} grant reserved for {consumer}"));
+        }
+    }
+    Ok(())
+}
+
 /// One capability a service may receive before its first thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrantSpec {

@@ -1113,6 +1113,7 @@ pub(crate) fn spawn_service(manifest: &Manifest, from_root: bool) -> Result<Hand
         return Err("initfs is not mapped".to_string());
     };
     let mut grants = Vec::new();
+    crate::grants::validate_consumers(&manifest.name, &manifest.namespace_exact)?;
     let specs = crate::grants::parse_grants(&manifest.name, &manifest.grants)?;
     for spec in specs {
         grants.push(Grant {

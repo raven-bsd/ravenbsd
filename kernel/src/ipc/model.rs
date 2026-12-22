@@ -73,10 +73,13 @@ pub fn split_path(path: &str) -> Result<(&str, &str), PathError> {
 pub struct Namespace {
     /// The root namespace sees every registered scheme.
     pub wildcard: bool,
-    /// Explicitly allowed scheme names.
-    pub names: Vec<String>,
+    /// Direct grants first, followed by snapshot and registered names.
+    names: Vec<String>,
     /// Allowed scheme-name prefixes.
     pub prefixes: Vec<String>,
+    /// The launcher grants a subset of `names` directly. Keep the boundary
+    /// in existing padding instead of growing the syscall-stack Process.
+    direct_count: u32,
 }
 
 #[cfg_attr(
@@ -90,6 +93,7 @@ impl Namespace {
             wildcard: true,
             names: Vec::new(),
             prefixes: Vec::new(),
+            direct_count: 0,
         }
     }
 
@@ -101,14 +105,29 @@ impl Namespace {
                 wildcard: false,
                 names: registered.to_vec(),
                 prefixes: Vec::new(),
+                direct_count: 0,
             }
         } else {
-            Self {
-                wildcard: false,
-                names: self.names.clone(),
-                prefixes: self.prefixes.clone(),
-            }
+            self.fork_snapshot()
         }
+    }
+
+    /// Preserve fork's visibility rules without passing a service identity to a child.
+    pub fn fork_snapshot(&self) -> Self {
+        Self {
+            wildcard: self.wildcard,
+            names: self.names.clone(),
+            prefixes: self.prefixes.clone(),
+            direct_count: 0,
+        }
+    }
+
+    /// True only for a grant installed directly on this process.
+    pub fn has_direct_grant(&self, scheme: &str) -> bool {
+        self.names
+            .iter()
+            .take(self.direct_count as usize)
+            .any(|name| name == scheme)
     }
 
     /// True when `scheme` is visible.
@@ -164,8 +183,21 @@ impl Namespace {
 
     /// Install an explicit snapshot grant independently of removable prefixes.
     pub fn allow_exact(&mut self, scheme: &str) {
-        if !self.wildcard && !self.names.iter().any(|name| name == scheme) {
-            self.names.push(scheme.to_string());
+        if self.wildcard {
+            return;
+        }
+        let index = self
+            .names
+            .iter()
+            .position(|name| name == scheme)
+            .unwrap_or_else(|| {
+                let index = self.names.len();
+                self.names.push(scheme.to_string());
+                index
+            });
+        if index >= self.direct_count as usize {
+            self.names.swap(self.direct_count as usize, index);
+            self.direct_count = self.direct_count.saturating_add(1);
         }
     }
 }

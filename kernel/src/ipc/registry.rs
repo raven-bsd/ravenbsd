@@ -31,7 +31,7 @@ static REGISTRY: Mutex<BTreeMap<String, Arc<SchemeServer>>> = Mutex::new(BTreeMa
 /// dependencies. A name not in this list keeps the ordinary first-come admission.
 const PROTECTED_NAMES: &[&str] = &[
     "audio", "block", "cons", "dev", "file", "initfs", "log", "net", "null", "proc", "ramfs",
-    "rand", "tty", "vfs", "zero",
+    "rand", "tty", "vfs", "zero", "wlan", "btkbd", "air",
 ];
 
 /// Live services whose `fstat` may authorize setuid/setgid.

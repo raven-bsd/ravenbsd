@@ -45,7 +45,7 @@ mod program {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use raven_abi::errno::Errno;
-    use raven_abi::types::Handle;
+    use raven_abi::types::{Handle, Rights};
     use raven_driver::{AccessError, Capability, DmaRegion, Irq, MmioRegion};
     use raven_proto_fs::{OpenFlags, S_IFREG, Stat};
     use raven_proto_net::ring::{
@@ -338,7 +338,7 @@ mod program {
         thread::spawn(pump_thread, argument, 128 * 1024)
             .map_err(|error| format!("pump thread: {}", error.description()))?;
 
-        let mut handler = NicHandler::new(test, dma_handle, resume);
+        let mut handler = NicHandler::new(scheme, test, dma_handle, resume);
         let mut server = match Server::register(scheme) {
             Ok(server) => server,
             Err(error) => {
@@ -1056,6 +1056,7 @@ mod program {
 
     /// The control scheme handler.
     struct NicHandler {
+        scheme: &'static str,
         test: bool,
         dma_handle: Handle,
         resume: Option<Handle>,
@@ -1073,8 +1074,14 @@ mod program {
     }
 
     impl NicHandler {
-        fn new(test: bool, dma_handle: Handle, resume: Option<Handle>) -> Self {
+        fn new(
+            scheme: &'static str,
+            test: bool,
+            dma_handle: Handle,
+            resume: Option<Handle>,
+        ) -> Self {
             Self {
+                scheme,
                 test,
                 dma_handle,
                 resume,
@@ -1131,13 +1138,16 @@ mod program {
             path: &str,
             flags: OpenFlags,
             _mode: u32,
-            _ctx: &Ctx,
+            ctx: &Ctx,
         ) -> HandlerResult<Opened> {
             let Some((file_id, expected)) = self.pending.take() else {
                 return Err(Errno::EINVAL.into());
             };
             if expected != path {
                 return Err(Errno::EINVAL.into());
+            }
+            if virtio_net::requires_consumer(self.scheme, path, self.test) {
+                raven_scheme::namespace::require_exact(ctx.request, self.scheme)?;
             }
             if path.is_empty() || path == "/" {
                 // svcd's scheme readiness probe opens the scheme root.
@@ -1151,6 +1161,12 @@ mod program {
             if path == NIC_RING {
                 if !flags.readable() {
                     return Err(Errno::EACCES.into());
+                }
+                if matches!(self.scheme, "air" | "wlan") {
+                    return Ok(Opened::attach_with_rights(
+                        self.dma_handle,
+                        Rights::READ.union(Rights::WRITE).union(Rights::MAP),
+                    )?);
                 }
                 return Ok(Opened::Attach(self.dma_handle));
             }
@@ -1190,10 +1206,21 @@ mod program {
             Ok(length)
         }
 
-        fn write(&mut self, file: u64, _offset: u64, buffer: &[u8]) -> HandlerResult<usize> {
+        fn write_with(
+            &mut self,
+            file: u64,
+            _offset: u64,
+            buffer: &[u8],
+            ctx: &Ctx,
+        ) -> HandlerResult<usize> {
             let Some(kind) = self.opens.get(&file) else {
                 return Err(Errno::EBADF.into());
             };
+            if matches!(kind, OpenKind::Start | OpenKind::Stop)
+                && matches!(self.scheme, "air" | "wlan")
+            {
+                raven_scheme::namespace::require_exact(ctx.request, self.scheme)?;
+            }
             match kind {
                 OpenKind::Start => {
                     STARTED.store(true, Ordering::Release);

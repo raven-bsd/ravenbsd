@@ -4,41 +4,38 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../../.." && pwd)
 cd "$root"
 mode=${1:-dual}
+arch=x86_64
 case "$mode" in
     dual) out=build/fixtures/pi4-radio ;;
     wlan) out=build/fixtures/pi4-wlan ;;
     linux) out=build/fixtures/pi4-linux ;;
     hosted) out=build/fixtures/pi4-hosted ;;
-    wpa-arm64) out=build/fixtures/pi4-wpa-arm64 ;;
+    wpa-arm64) out=build/fixtures/pi4-wpa-arm64; arch=aarch64; mode=hosted ;;
     *) exit 2 ;;
 esac
 src=tests/fixtures/pi4-radio
 mkdir -p "$out"
 set --
-if [ "$mode" = hosted ] || [ "$mode" = wpa-arm64 ]; then
-    arch=x86_64
-    if [ "$mode" = wpa-arm64 ]; then arch=aarch64; fi
+if [ "$mode" = hosted ]; then
     if [ ! -f "build/$arch/sysroot/usr/include/time.h" ]; then
         cargo xtask libc-pack --arch "$arch"
     fi
     sh addons/wpa/build.sh notice > "$out/hostap.NOTICE"
     set -- --features hosted
 fi
-if [ "$mode" = wpa-arm64 ]; then
+if [ "$arch" = aarch64 ]; then
     target=aarch64-unknown-none-softfloat
-    RUSTFLAGS="-C relocation-model=static -C force-frame-pointers=yes -C link-arg=-T$root/userland/linker/aarch64.ld" \
-        cargo build --locked --manifest-path "$src/Cargo.toml" --release "$@" \
-        --target "$target" --target-dir "$out/probe"
-    exec cargo run -q -p raven-initfs --features std --example mkinitfs -- \
-        "$out/initfs.img" "/init=$out/probe/$target/release/pi4-radio-probe:0755" \
-        "/usr/share/licenses/hostap=$out/hostap.NOTICE:0644"
+    flags="-C force-frame-pointers=yes"
+else
+    target=x86_64-unknown-none
+    # Match xtask's portable RustCrypto backends on x86_64-unknown-none.
+    flags="--cfg poly1305_force_soft --cfg chacha20_force_soft -C code-model=small -C lto=no"
 fi
-cargo xtask build user --arch x86_64 --release \
+cargo xtask build user --arch "$arch" --release \
     -p raven-init -p raven-initfsd -p raven-devd -p raven-pcid -p virtio-net -p netd
-# Match xtask's portable RustCrypto backends on x86_64-unknown-none.
-RUSTFLAGS="--cfg poly1305_force_soft --cfg chacha20_force_soft -C code-model=small -C relocation-model=static -C lto=no -C link-arg=-T$root/userland/linker/x86_64.ld" \
+RUSTFLAGS="$flags -C relocation-model=static -C link-arg=-T$root/userland/linker/$arch.ld" \
     cargo build --locked --manifest-path "$src/Cargo.toml" --release "$@" \
-    --target x86_64-unknown-none --target-dir "$out/probe"
+    --target "$target" --target-dir "$out/probe"
 sed 's/^provides = .*/provides = ["scheme:wlan"]/' \
     etc/services.d/devd.toml > "$out/devd.toml"
 sed '/^needs = /d' etc/services.d/initfsd.toml > "$out/initfsd.toml"
@@ -67,8 +64,23 @@ if [ "$mode" = hosted ]; then
     # Keep the backing virtio device out of netd's NIC discovery.
     sed -i 's/scheme:wlan/scheme:air/' "$out/devd.toml"
     sed -i 's/"serve"/"serve", "simulated-air"/' "$out/drivers.toml"
-    sed -i 's/"nic", //;s/"scheme:initfs"/"scheme:initfs", "scheme:wlan"/' "$out/netd.toml"
-    sed -i 's/"scheme:net"/"scheme:net", "scheme:btkbd"/;s/"wlan"/"wlan", "btkbd"/' "$out/probe.toml"
+    # Run an unrelated service first, while both endpoints are live and
+    # the WLAN ring and first console byte are still unclaimed.
+    cat > "$out/ungranted.toml" <<EOF
+name = "ungranted"
+exec = "/sbin/radio-probe"
+args = ["radio-probe", "ungranted"]
+needs = ["scheme:wlan", "scheme:btkbd", "scheme:air"]
+namespace = ["wlan", "btkbd", "air"]
+readiness = "exit"
+restart = "never"
+EOF
+    set -- "$@" "/etc/services.d/ungranted.toml=$out/ungranted.toml:0644"
+    sed -i 's/"nic", //;s/"scheme:initfs"/"scheme:initfs", "scheme:wlan", "ungranted"/' "$out/netd.toml"
+    # This fixture supplies the console consumer in place of the real consd.
+    sed -i 's/^name = .*/name = "consd"/;s/"scheme:net"/"scheme:net", "scheme:btkbd"/;s/^namespace = .*/namespace = ["net", "wlan"]/' "$out/probe.toml"
+    echo 'namespace_exact = ["btkbd"]' >> "$out/probe.toml"
+    echo "exit_when_exits = consd" > "$out/svcd.conf"
     for service in wlan btkbd; do
         needs='"scheme:initfs"'
         if [ "$service" = wlan ]; then needs='"scheme:air"'; fi
@@ -81,10 +93,11 @@ provides = ["scheme:$service"]
 readiness = "scheme"
 restart = "never"
 EOF
+        if [ "$service" = wlan ]; then echo 'namespace_exact = ["air"]' >> "$out/$service.toml"; fi
         set -- "$@" "/etc/services.d/$service.toml=$out/$service.toml:0644"
     done
 fi
-user=build/x86_64/user
+user=build/$arch/user
 cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "$out/initfs.img" \
     "/init=$user/raven-init:0755" \
@@ -95,7 +108,7 @@ cargo run -q -p raven-initfs --features std --example mkinitfs -- \
     "/sbin/devd=$user/raven-devd:0755" \
     "/sbin/virtio-net=$user/virtio-net:0755" \
     "/sbin/netd=$user/netd:0755" \
-    "/sbin/radio-probe=$out/probe/x86_64-unknown-none/release/pi4-radio-probe:0755" \
+    "/sbin/radio-probe=$out/probe/$target/release/pi4-radio-probe:0755" \
     "/etc/services.d/pcid.toml=etc/services.d/pcid.toml:0644" \
     "/etc/services.d/devd.toml=$out/devd.toml:0644" \
     "/etc/services.d/netd.toml=$out/netd.toml:0644" \

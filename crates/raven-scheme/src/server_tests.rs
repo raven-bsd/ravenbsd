@@ -372,6 +372,43 @@ fn open_file_returns_a_server_cookie() {
 }
 
 #[test]
+fn restricted_open_sends_only_the_requested_rights() {
+    use raven_abi::types::Rights;
+    struct Frame;
+    impl Handler for Frame {
+        fn open(&mut self, _: &str, _: u32, _: u32, _: &Ctx) -> HandlerResult<Opened> {
+            Ok(Opened::attach_with_rights(
+                Handle(44),
+                Rights::READ.union(Rights::MAP),
+            )?)
+        }
+    }
+    assert_eq!(
+        Opened::attach_with_rights(Handle(44), Rights::NONE),
+        Err(Errno::EINVAL)
+    );
+    let kernel = FakeKernel::new();
+    let mut server = Server::register_with(kernel.clone(), "wlan").unwrap();
+    server
+        .dispatch(
+            Packet {
+                handle: Handle(9),
+                packet: open_packet("ring"),
+            },
+            &mut Frame,
+        )
+        .unwrap();
+    assert_eq!(
+        kernel.sent_attachments()[0].2,
+        vec![Attachment {
+            handle: 44,
+            rights_mask: Rights::READ.union(Rights::MAP).0
+        }]
+    );
+    assert_eq!(kernel.closed(), vec![Handle(44)]);
+}
+
+#[test]
 fn open_attach_uses_send_attach() {
     let kernel = FakeKernel::new();
     let mut server = Server::register_with(kernel.clone(), "file").unwrap();

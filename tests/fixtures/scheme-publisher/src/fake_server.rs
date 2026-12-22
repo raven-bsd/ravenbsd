@@ -7,15 +7,17 @@
 #![no_main]
 
 use raven_abi::errno::Errno;
-use raven_proto_fs::{OpenFlags, S_IFREG, Stat};
+use raven_abi::types::{Handle, Rights};
+use raven_proto_fs::{FileMapRequest, OpenFlags, S_IFREG, Stat};
 use raven_rt::entry;
 use raven_rt::println;
-use raven_scheme::{Ctx, Handler, HandlerResult, OpenTable, Opened, Server};
+use raven_scheme::{CallReply, Ctx, Handler, HandlerResult, OpenTable, Opened, Server, provider};
 use raven_scheme_publisher::{FAKE_SCHEME, initfs};
 
 entry!(main);
 
 struct Fake {
+    ctl: Handle,
     child: &'static [u8],
     opens: OpenTable<()>,
 }
@@ -48,6 +50,29 @@ impl Handler for Fake {
 
     fn pread(&mut self, file: u64, offset: u64, buffer: &mut [u8]) -> HandlerResult<usize> {
         self.read(file, offset, buffer)
+    }
+
+    // The held-file loader obtains an executable mapping before checking
+    // the publisher. Exercise that check instead of failing at a missing CALL.
+    fn call_attach(&mut self, file: u64, request: &[u8], _: &mut [u8]) -> HandlerResult<CallReply> {
+        let map = FileMapRequest::decode(request).map_err(|_| Errno::ENOSYS)?;
+        let stat = self.fstat(file)?;
+        let (grant, _) = provider::grant(
+            self.ctl,
+            map.shared(),
+            stat.ino,
+            1,
+            stat.size,
+            map.offset,
+            map.len,
+            map.prot,
+        )?;
+        let mut reply = CallReply::new(0);
+        reply.attach(
+            grant,
+            Rights::READ.union(Rights::MAP).union(Rights::EXEC).bits(),
+        )?;
+        Ok(reply)
     }
 
     fn fstat(&mut self, file: u64) -> HandlerResult<Stat> {
@@ -95,8 +120,12 @@ fn main(_args: raven_rt::Args) -> i32 {
             return 1;
         }
     };
+    let Ok(ctl) = provider::register(server.provider_handle(), true) else {
+        return 1;
+    };
     println!("fake-server: ready");
     let mut handler = Fake {
+        ctl,
         child: entry.data,
         opens: OpenTable::new(),
     };

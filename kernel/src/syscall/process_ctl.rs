@@ -1411,15 +1411,45 @@ pub fn terminate(frame: &SyscallFrame) -> Result<usize, Errno> {
     Ok(0)
 }
 
-/// `PROC_NAMESPACE`: update prefixes or add a single exact scheme name.
+/// Check the immediate client on each operation, including on transferred
+/// files. Bind the check to the served provider so this cannot query other
+/// entries in the client's namespace. No caller-supplied PID or credential.
+fn require_exact(caller: &Arc<Process>, handle: Handle, name: &str) -> Result<usize, Errno> {
+    let object = caller.handles.lock().get(handle, Rights::WRITE)?.clone();
+    let Object::SchemeRequest(request) = object else {
+        return Err(Errno::EBADF);
+    };
+    if !Arc::ptr_eq(&request.server, caller)
+        || request.done.load(Ordering::Acquire)
+        || request.cancelled.load(Ordering::Acquire)
+    {
+        return Err(Errno::EACCES);
+    }
+    let file = request.file.as_ref().ok_or(Errno::EACCES)?;
+    if !caller
+        .schemes
+        .lock()
+        .iter()
+        .any(|s| s.provider_id() == file.provider && s.name == name)
+        || !request.client.namespace.lock().has_direct_grant(name)
+    {
+        return Err(Errno::EACCES);
+    }
+    Ok(0)
+}
+
+/// `PROC_NAMESPACE`: update visibility or verify a direct consumer grant.
 ///
-/// Contract C17: `proc` is `SELF_PROC` or a process handle with `ADMIN`; a prefix may only be
-/// added inside the caller's own namespace. Registration enforcement is staged for the follow-up
-/// ticket (svcd must first grant service prefixes), so only `OPEN` consumes the namespace.
+/// For updates `proc` is `SELF_PROC` or a process handle with `ADMIN`; a prefix may only be
+/// added inside the caller's own namespace. REQUIRE_EXACT takes a live request instead.
 pub fn namespace(frame: &SyscallFrame) -> Result<usize, Errno> {
     let caller = process::current().ok_or(Errno::ESRCH)?;
     let handle = Handle(u32::try_from(frame.rdi).map_err(|_| Errno::EBADF)?);
     let op = u32::try_from(frame.rsi).map_err(|_| Errno::EINVAL)?;
+    if op == namespace::REQUIRE_EXACT {
+        let name = router::user_string(frame.rdx, frame.r10, NAME_MAX)?;
+        return require_exact(&caller, handle, &name);
+    }
     let target = if handle == Handle::SELF_PROC {
         Arc::clone(&caller)
     } else {

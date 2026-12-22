@@ -84,7 +84,8 @@ mod program {
         };
         let cmd_ok = wait_command("proc-attrs-child");
         let fork_ok = fork_command_check();
-        raven_rt::println!(
+        // This child receives only fd 7. Missing stdout must remain closed.
+        raven_rt::console_println!(
             "proc-attrs-child: attrs fd={} cloexec={} pgid={} sig={} cmd={} fork={}",
             u8::from(fd_ok),
             u8::from(cloexec_ok),
@@ -94,7 +95,7 @@ mod program {
             u8::from(fork_ok)
         );
         if fd_ok && cloexec_ok && pgid_ok && sig_ok && cmd_ok && fork_ok {
-            raven_rt::println!("proc-attrs-child: ok");
+            raven_rt::console_println!("proc-attrs-child: ok");
             let _ = raven_rt::nanosleep(100_000_000);
             0
         } else {

@@ -66,6 +66,12 @@ fn run() -> Result<(), &'static str> {
     if tty != "EPERM" || net != "EPERM" {
         failed = true;
     }
+    for scheme in ["wlan", "btkbd", "air"] {
+        if scheme_register(scheme) != Err(Errno::EPERM) {
+            return Err("reserved radio publisher");
+        }
+    }
+    println!("reserved-radio: wlan=EPERM btkbd=EPERM air=EPERM");
 
     // The exact file/vfs names before boot registration, in a process that exits so a master
     // registration cannot hide the trusted-publisher reclaim row that follows.
@@ -158,7 +164,10 @@ fn run() -> Result<(), &'static str> {
             println!("fake-spawn: euid0 wait={code}");
             failed = true;
         }
-        Err(_) => return Err("fake spawn error"),
+        Err(error) => {
+            println!("fake-spawn: unexpected {error:?}");
+            return Err("fake spawn error");
+        }
     }
     let _ = Client::new().close(file);
 

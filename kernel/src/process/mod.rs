@@ -2605,7 +2605,7 @@ pub fn new_forked_process(source: &Arc<Process>) -> Result<Arc<Process>, Errno> 
             }
         });
     }
-    *child.namespace.lock() = source.namespace.lock().clone();
+    *child.namespace.lock() = source.namespace.lock().fork_snapshot();
     child.inherit_exec_authority(source);
     #[cfg(feature = "boot-modules")]
     crate::module::process_hooks::fork(source, &child);

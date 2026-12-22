@@ -169,6 +169,26 @@ pub enum Opened {
     File(u64),
     /// A handle to attach to the response (`REPLY_HANDLE`, S25).
     Attach(Handle),
+    /// Attach with a nonzero rights ceiling (zero means unrestricted on the wire).
+    AttachMasked(Handle, core::num::NonZeroU32),
+}
+
+impl Opened {
+    /// Restrict the client's rights independently of the server's transfer right.
+    pub fn attach_with_rights(
+        handle: Handle,
+        rights: raven_abi::types::Rights,
+    ) -> Result<Self, Errno> {
+        let mask = core::num::NonZeroU32::new(rights.0).ok_or(Errno::EINVAL)?;
+        Ok(Self::AttachMasked(handle, mask))
+    }
+
+    fn mask(self) -> u32 {
+        match self {
+            Self::AttachMasked(_, mask) => mask.get(),
+            _ => 0,
+        }
+    }
 }
 
 /// Per-request context passed to the handler.
@@ -756,10 +776,10 @@ impl<K: Kernel> ServerShared<K> {
                             }
                         }
                     }
-                    Opened::Attach(handle) => {
+                    opened @ (Opened::Attach(handle) | Opened::AttachMasked(handle, _)) => {
                         let attachments = [Attachment {
                             handle: handle.0,
-                            rights_mask: 0,
+                            rights_mask: opened.mask(),
                         }];
                         let result = self.send_response(
                             ctx.request,
@@ -1125,10 +1145,10 @@ impl<K: Kernel> Completer<K> {
                 self.shared
                     .send_response(deferred.request, deferred.packet, Reply::ok().cookie(id))
             }
-            Opened::Attach(handle) => {
+            Opened::Attach(handle) | Opened::AttachMasked(handle, _) => {
                 let attachments = [Attachment {
                     handle: handle.0,
-                    rights_mask: 0,
+                    rights_mask: opened.mask(),
                 }];
                 self.shared.send_response(
                     deferred.request,

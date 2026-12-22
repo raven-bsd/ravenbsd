@@ -18,12 +18,14 @@ entry!(main);
 
 fn main(args: raven_rt::Args) -> i32 {
     let result = match args.get(1) {
-        #[cfg(all(feature = "hosted", target_arch = "aarch64"))]
-        None => hosted::standalone(),
         #[cfg(feature = "hosted")]
         Some("wlan-sim") => hosted::wlan(),
         #[cfg(feature = "hosted")]
         Some("btkbd-sim") => hosted::keyboard(),
+        #[cfg(feature = "hosted")]
+        Some("ungranted") => hosted::ungranted(),
+        #[cfg(feature = "hosted")]
+        Some("transferred") => hosted::transferred(),
         #[cfg(feature = "hosted")]
         Some("hosted") => hosted::check(),
         mode => exercise(mode == Some("wlan"), mode == Some("linux")),

@@ -53,8 +53,8 @@ fn revoke_case(initfs: &Initfs<'_>) -> Result<(), &'static str> {
     }
     // The fork shares the lineage nodes and the two handles; both processes must see the revoke.
     let forked = proc_fork(staged.process).map_err(|_| "revoke fork")?;
-    let thread =
-        thread_create(forked, staged.entry, staged.stack, 0).map_err(|_| "revoke clone")?;
+    let thread = thread_create(forked, staged.entry, staged.stack, staged.stack)
+        .map_err(|_| "revoke clone")?;
     handle_close(thread);
     start(&staged).map_err(|_| "revoke start")?;
     nanosleep(HOLD_NS);

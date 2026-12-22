@@ -13,7 +13,7 @@ timeout_secs = 240
 pre = ["sh tests/fixtures/scheme-publisher/build.sh"]
 initfs = "build/fixtures/scheme-publisher/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
@@ -24,6 +24,9 @@ regex = '^scheme-publisher: caller euid=1000 egid=1000$'
 
 [[expect]]
 regex = '^reserved-boot: tty=EPERM net=EPERM$'
+
+[[expect]]
+regex = '^reserved-radio: wlan=EPERM btkbd=EPERM air=EPERM$'
 
 [[expect]]
 regex = '^unprivileged-boot: file=EPERM vfs=EPERM$'

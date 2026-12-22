@@ -8,11 +8,11 @@ timeout_secs = 120
 pre = ["sh tests/fixtures/service-restart/build.sh"]
 initfs = "build/fixtures/service-restart/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
-qemu_extra = []
+qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
 
 [[expect]]
-regex = '^svcd: rst up$'
+regex = 'svcd +rst up$'
 
 [[expect]]
 regex = '^service-restart: gen0=[0-9]+$'
@@ -30,7 +30,7 @@ regex = '^service-restart: gen1=[0-9]+$'
 regex = '^service-restart: ok$'
 
 [[expect]]
-regex = '^svcd: settled$'
+regex = 'svcd +settled$'
 
 [[expect]]
 regex = '^init exited \(0\)$'

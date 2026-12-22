@@ -539,6 +539,15 @@ pub fn frame_scheme(
         NIC_SCHEME
     }
 }
+
+/// Keep wired service behavior and readiness probes unchanged. The WLAN-only
+/// restart fixture can still request exit, with no access to the data plane.
+pub fn requires_consumer(scheme: &str, path: &str, test: bool) -> bool {
+    matches!(scheme, "air" | "wlan")
+        && !matches!(path, "" | "/")
+        && !(scheme == "wlan" && test && path == NIC_QUIT)
+}
+
 /// Machine-readable control summary.
 pub const NIC_INFO: &str = "info";
 /// MAC address line.

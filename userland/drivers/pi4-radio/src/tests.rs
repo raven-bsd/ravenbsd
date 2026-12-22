@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use crate::scheme::WlanScheme;
 use crate::wlan::{Decision, Supplicant, Wlan};
-use raven_abi::types::Handle;
+use raven_abi::types::{Handle, Rights};
 use raven_pi4::{
     bcdc::Association,
     sdio::{Error, Sdpcm},
@@ -13,6 +13,21 @@ use virtio_net::{RING_REGION_LEN, RING_RX_BUFFERS, frame_desc, ring_layout};
 
 const MAC: [u8; 6] = [2, 0, 0, 0, 0, 2];
 const AP: [u8; 6] = [2, 1, 2, 3, 4, 5];
+
+// Even effective root and a visible scheme do not prove a direct launcher grant.
+fn ungranted() -> raven_scheme::Ctx {
+    raven_scheme::Ctx {
+        request: Handle::NONE,
+        token: 1,
+        buffer_len: 1,
+        response_len: 0,
+        credentials: raven_proto_fs::Credentials::ROOT,
+        root_len: 0,
+        base_proxy: 0,
+        root_proxy: 0,
+        trace_id: 0,
+    }
+}
 #[cfg(feature = "protected-bonds")]
 mod persistence;
 struct Auth(u8);
@@ -398,6 +413,35 @@ mod hid {
     }
 
     #[test]
+    fn ungranted_console_read_does_not_consume_a_key() {
+        use raven_abi::errno::Errno;
+        use raven_proto_fs::OpenFlags;
+        use raven_scheme::{Handler, Opened};
+        let mut keys = secure();
+        negotiate(&mut keys, 0x40, 1);
+        keys.packet(&report(0x41)).unwrap();
+        let ctx = super::ungranted();
+        let mut data = [0x55; 1];
+        assert_eq!(
+            keys.open_with("", OpenFlags::READ, 0, &ctx),
+            Ok(Opened::File(1))
+        );
+        assert_eq!(
+            keys.read_with(2, 0, &mut data, &ctx),
+            Err(Errno::EACCES.into())
+        );
+        assert_eq!(data, [0x55]);
+        for path in ["console", "/console"] {
+            assert_eq!(
+                keys.open_with(path, OpenFlags::READ, 0, &ctx),
+                Err(Errno::EACCES.into())
+            );
+        }
+        assert_eq!(keys.read(&mut data), 1);
+        assert_eq!(&data, b"a");
+    }
+
+    #[test]
     fn pairing_requires_authenticated_key_and_fresh_reply_even_on_reused_handle() {
         let mut k = KeyboardService::new(Vault::default());
         let open = [4, 3, 11, 0, 9, 0, 2, 1, 2, 3, 4, 5, 1, 0];
@@ -523,6 +567,46 @@ fn stale_key_confirmation_cannot_reopen_reassociated_port() {
 }
 
 #[test]
+fn ungranted_wlan_attachment_preserves_the_single_use_ring() {
+    use raven_abi::errno::Errno;
+    let mut region = [0; RING_REGION_LEN];
+    let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
+    let mut wlan = Wlan::new(MAC, bus, Auth(0), &mut region).unwrap();
+    for (n, ty) in [(0, 0x886c), (1, 0x888e), (2, 0x888e)] {
+        wlan.receive(&wire(n, ty)).unwrap();
+    }
+    let mut scheme = WlanScheme::new(wlan, Handle(123));
+    let ctx = ungranted();
+    assert!(scheme.open_with("/", OpenFlags::READ, 0, &ctx).is_ok());
+    for (path, flags) in [
+        ("ring", OpenFlags::READ),
+        ("start", OpenFlags::WRITE),
+        ("info", OpenFlags::READ),
+    ] {
+        assert_eq!(
+            scheme.open_with(path, flags, 0, &ctx),
+            Err(Errno::EACCES.into())
+        );
+    }
+    assert_eq!(
+        scheme.open_path("ring", OpenFlags::READ).unwrap(),
+        Opened::attach_with_rights(
+            Handle(123),
+            Rights::READ.union(Rights::WRITE).union(Rights::MAP)
+        )
+        .unwrap()
+    );
+    let Opened::File(start) = scheme.open_path("start", OpenFlags::WRITE).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        scheme.write_with(start, 0, b"1", &ctx),
+        Err(Errno::EACCES.into())
+    );
+    assert!(!scheme.started());
+}
+
+#[test]
 fn frame_client_cannot_install_keys_or_get_a_second_ring() {
     let mut region = [0; RING_REGION_LEN];
     let bus = Sdpcm::start(1, |r, _| Ok(if r == 0x20 { 128 } else { 0x40008 })).unwrap();
@@ -541,7 +625,11 @@ fn frame_client_cannot_install_keys_or_get_a_second_ring() {
     }
     assert_eq!(
         scheme.open_path("ring", OpenFlags::READ).unwrap(),
-        Opened::Attach(Handle(123))
+        Opened::attach_with_rights(
+            Handle(123),
+            Rights::READ.union(Rights::WRITE).union(Rights::MAP)
+        )
+        .unwrap()
     );
     assert!(scheme.open_path("ring", OpenFlags::READ).is_err());
     assert!(scheme.write(start, 0, b"keys").is_err());

@@ -13,7 +13,9 @@ mod tests {
 
     #[test]
     fn protected_names_cover_the_boot_services() {
-        for name in ["file", "vfs", "tty", "net", "initfs"] {
+        for name in [
+            "file", "vfs", "tty", "net", "initfs", "wlan", "btkbd", "air",
+        ] {
             assert!(protected_name(name), "{name}");
         }
         assert!(!protected_name("echo"));

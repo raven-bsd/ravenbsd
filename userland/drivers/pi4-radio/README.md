@@ -1,8 +1,31 @@
 # Hosted Pi radio services
 
-The WLAN service uses a private supplicant and a public Ethernet ring.
+The WLAN service uses a private supplicant and an Ethernet ring for `netd`.
 See [the WPA add-on](../../../addons/wpa/README.md) for the station
 configuration and simulated AP.
+
+## Consumer grants
+
+`raven-init` reserves three `namespace_exact` entries in trusted manifests:
+
+| Scheme | Consumer | Purpose |
+|---|---|---|
+| `wlan` | `netd` | Link information, one ring attachment and start |
+| `btkbd` | `consd` | Read decoded console input |
+| `air` | `wlan` | Simulated controller transport in QEMU only |
+
+Scheme roots stay available for readiness. The provider asks the kernel
+to check the immediate client of each protected request against its own
+live registration. UID 0, prefixes, inherited names and registration do
+not confer a direct grant. A child can inherit visibility but cannot use
+its parent's grant to read a transferred console file. A missing grant
+check returns `EACCES` before taking the ring or draining input.
+
+The frame attachment carries `READ | WRITE | MAP`. Consumers are trusted
+with the mapped bytes; changing consumers requires a fresh ring. This
+check does not revoke existing mappings. The two hosted guests use a
+test reader in the `consd` role to exercise file transfer and verify
+exactly one decoded byte. The physical profile still runs probes only.
 
 ## Classic keyboard
 

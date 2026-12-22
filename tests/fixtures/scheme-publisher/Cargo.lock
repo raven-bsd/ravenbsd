@@ -11,6 +11,13 @@ name = "raven-elf"
 version = "0.1.0"
 
 [[package]]
+name = "raven-help"
+version = "0.1.0"
+dependencies = [
+ "raven-theme",
+]
+
+[[package]]
 name = "raven-initfs"
 version = "0.1.0"
 
@@ -22,10 +29,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-pager"
+version = "0.1.0"
+
+[[package]]
 name = "raven-proto-fs"
 version = "0.1.0"
 dependencies = [
  "raven-abi",
+]
+
+[[package]]
+name = "raven-proto-tty"
+version = "0.1.0"
+dependencies = [
+ "raven-tty-core",
 ]
 
 [[package]]
@@ -34,8 +52,10 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-elf",
+ "raven-help",
  "raven-initfs",
  "raven-proto-fs",
+ "raven-proto-tty",
  "raven-scheme",
  "raven-spawn",
  "raven-trace-core",
@@ -47,6 +67,7 @@ version = "0.1.0"
 dependencies = [
  "raven-abi",
  "raven-ipc",
+ "raven-pager",
  "raven-proto-fs",
 ]
 
@@ -73,5 +94,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-theme"
+version = "0.1.0"
+
+[[package]]
 name = "raven-trace-core"
+version = "0.1.0"
+
+[[package]]
+name = "raven-tty-core"
 version = "0.1.0"

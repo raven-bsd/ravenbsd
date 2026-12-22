@@ -280,7 +280,8 @@ pub fn stage(initfs: &Initfs<'_>, path: &str) -> Result<Staged, Errno> {
 
 /// Start a staged child's first thread and close the thread handle.
 pub fn start(staged: &Staged) -> Result<Handle, Errno> {
-    let thread = thread_create(staged.process, staged.entry, staged.stack, 0)?;
+    // Match raven-spawn: the runtime entry also takes the initial SP in arg0.
+    let thread = thread_create(staged.process, staged.entry, staged.stack, staged.stack)?;
     handle_close(thread);
     Ok(staged.process)
 }

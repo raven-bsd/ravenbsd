@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Same WPA2 and Classic HID peers as pi4-hosted, without PCI.
+# Same services, launcher grants and simulated radio peers as pi4-hosted.
 name = "pi4-wpa-arm64"
 arch = "aarch64"
 profile = "base"
@@ -7,7 +7,11 @@ timeout_secs = 120
 pre = ["sh tests/fixtures/pi4-radio/build.sh wpa-arm64"]
 initfs = "build/fixtures/pi4-wpa-arm64/initfs.img"
 boot_cmdline = "console=ttyAMA0 test-exit=1"
-qemu_extra = ["-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device"]
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-rng-device",
+    "-nic", "none", "-netdev", "user,id=n1,net=10.0.3.0/24",
+    "-device", "virtio-net-pci,netdev=n1,mac=02:00:00:00:00:02,disable-legacy=on",
+]
 expect_exit = "success"
 [[expect]]
 regex = 'WPA2 WrongPassphrase port closed$'
@@ -25,15 +29,27 @@ regex = 'WPA2 hostapd CCMP rekey and reconnect passed$'
 regex = 'private EAPOL and key confirmation passed$'
 [[expect]]
 regex = 'HID L2CAP control and interrupt configured$'
+unordered = true
 [[expect]]
 regex = 'HID unverified reconnect blocked$'
+unordered = true
 [[expect]]
 regex = 'HID sealed bond reply verified$'
+unordered = true
 [[expect]]
 regex = 'HID authenticated reconnect on fresh CIDs passed$'
+unordered = true
 [[expect]]
-regex = 'HID exactly one console byte passed$'
+regex = 'pi4-radio +ungranted WLAN ring and HID console denied$'
+[[expect]]
+regex = 'netd +wlan ring mapped and started rx=8 tx=8$'
+[[expect]]
+regex = 'pi4-radio +transferred console read denied$'
+[[expect]]
+regex = 'pi4-radio +bonded HID reconnect and console passed$'
+[[expect]]
+regex = 'pi4-radio +hosted WLAN DHCP DNS and ICMP passed$'
 [[expect]]
 regex = '^init exited \(0\)$'
 [[forbid]]
-regex = 'panic|EXCEPTION|pi4-radio: failed'
+regex = 'panic|EXCEPTION|pi4-radio +failed|interface eth0 |netd +nic ring mapped'

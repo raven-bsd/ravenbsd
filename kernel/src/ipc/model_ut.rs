@@ -59,6 +59,33 @@ fn root_and_child_namespaces() {
 }
 
 #[test]
+fn radio_consumer_grant_is_direct_and_never_comes_from_visibility() {
+    let root = Namespace::root();
+    assert!(!root.has_direct_grant("wlan"));
+    let mut child = root.child_snapshot(&["wlan".to_string()]);
+    child.allow_prefix("bt");
+    child.add("air");
+    for name in ["wlan", "btkbd", "air"] {
+        assert!(child.allows(name));
+        assert!(!child.has_direct_grant(name));
+    }
+    child.allow_exact("wlan");
+    child.allow_exact("wlan");
+    assert!(child.has_direct_grant("wlan"));
+    assert!(!child.has_direct_grant("wlan-extra"));
+    assert!(!child.has_direct_grant("btkbd"));
+    assert!(!child.has_direct_grant("air"));
+    child.allow_exact("sys");
+    assert!(child.has_direct_grant("sys"));
+    assert!(child.has_direct_grant("wlan"));
+    assert!(!child.has_direct_grant("air"));
+    for next in [child.child_snapshot(&[]), child.fork_snapshot()] {
+        assert!(next.allows("wlan"));
+        assert!(!next.has_direct_grant("wlan"));
+    }
+}
+
+#[test]
 fn hostname_grant_excludes_longer_names() {
     let root = Namespace::root();
     let unrelated = root.child_snapshot(&["nic".to_string()]);

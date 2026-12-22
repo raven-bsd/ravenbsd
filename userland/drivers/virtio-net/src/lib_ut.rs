@@ -372,3 +372,18 @@ fn mmio_queue_registers_are_the_spec_offsets() {
     assert_eq!(mmio::STATUS, 0x070);
     assert_eq!(mmio::CONFIG, 0x100);
 }
+#[test]
+fn radio_frame_nodes_require_consumer_grants_but_wired_and_readiness_stay_available() {
+    for scheme in ["air", "wlan"] {
+        for path in ["info", "start", "ring", "stop", "mac", "link", "mtu"] {
+            assert!(super::requires_consumer(scheme, path, false));
+            assert!(!super::requires_consumer("nic", path, false));
+        }
+        for root in ["", "/"] {
+            assert!(!super::requires_consumer(scheme, root, false));
+        }
+        assert!(super::requires_consumer(scheme, "quit", false));
+    }
+    assert!(!super::requires_consumer("wlan", "quit", true));
+    assert!(super::requires_consumer("wlan", "ring", true));
+}

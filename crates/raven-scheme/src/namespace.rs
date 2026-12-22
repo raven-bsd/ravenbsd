@@ -47,6 +47,19 @@ pub fn allow_exact(proc: Handle, name: &str) -> Result<(), Errno> {
     update(proc, namespace::ADD_EXACT, name)
 }
 
+/// Require a direct launcher grant on the immediate client of a live
+/// request served by this provider. Visibility alone is insufficient.
+/// A missing kernel facility or an invalid request always denies access.
+pub fn require_exact(request: Handle, name: &str) -> Result<(), Errno> {
+    #[cfg(any(target_os = "none", target_os = "ravenbsd"))]
+    if update(request, namespace::REQUIRE_EXACT, name).is_ok() {
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "none", target_os = "ravenbsd")))]
+    let _ = (request, name);
+    Err(Errno::EACCES)
+}
+
 /// Remove a prefix grant from `proc`; handles opened earlier keep working.
 pub fn remove_prefix(proc: Handle, prefix: &str) -> Result<(), Errno> {
     update(proc, namespace::REMOVE, prefix)

@@ -29,6 +29,21 @@ fn declares_platform_root(manifest: &Manifest) -> bool {
 }
 
 #[test]
+fn radio_consumer_grants_are_reserved_for_exact_service_names() {
+    for (name, consumer) in [("wlan", "netd"), ("btkbd", "consd"), ("air", "wlan")] {
+        let grant = names(&[name]);
+        for other in ["netd", "consd", "wlan", "netd-copy", "consd-test", "other"] {
+            assert_eq!(
+                super::validate_consumers(other, &grant).is_ok(),
+                other == consumer
+            );
+        }
+    }
+    assert!(super::validate_consumers("netd", &names(&["sys", "nic", "wlan"])).is_ok());
+    assert!(super::validate_consumers("netd", &names(&["wlan", "btkbd"])).is_err());
+}
+
+#[test]
 fn initfs_is_accepted_for_any_service() {
     assert_eq!(
         parse_grants("logd", &names(&["initfs"])),

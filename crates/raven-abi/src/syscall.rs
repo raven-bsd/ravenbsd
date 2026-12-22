@@ -91,7 +91,8 @@ syscalls! {
     PROC_TERMINATE = 0x32;
     /// `proc_namespace(proc: Handle, op: u32, name: &str) -> 0` updates scheme visibility; `proc` is
     /// `SELF_PROC` or a process handle with `ADMIN`. Child prefixes must be inside the caller's namespace (`ADMIN` root may
-    /// grant any valid prefix). `ADD_EXACT` requires a wildcard caller. See `types::namespace` and C17.
+    /// grant any valid prefix). `ADD_EXACT` requires a wildcard caller. `REQUIRE_EXACT` takes a
+    /// served request handle and checks a direct consumer grant. See `types::namespace` and C17.
     PROC_NAMESPACE = 0x33;
 
     /// `map(proc: Handle, memobj: Handle, offset: usize, addr: usize, len: usize, flags: usize) -> addr`

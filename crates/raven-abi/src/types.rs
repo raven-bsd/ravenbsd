@@ -287,6 +287,9 @@ pub mod namespace {
     pub const CLEAR: u32 = 3;
     /// Add one exact name to the snapshot. Only a wildcard caller can do this.
     pub const ADD_EXACT: u32 = 4;
+    /// Verify that the immediate client of a live request received this
+    /// exact provider name directly from the wildcard launcher.
+    pub const REQUIRE_EXACT: u32 = 5;
 }
 
 /// Seconds and nanoseconds, 64-bit each on every architecture.
