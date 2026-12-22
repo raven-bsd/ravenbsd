@@ -100,12 +100,26 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
                     .iter()
                     .filter_map(toml::Value::as_str)
                     .collect::<Vec<_>>(),
-                ["devd", "dtb", "launch", "radio-probe"]
+                ["devd", "dtb", "launch", "radio-probe", "radio-wifi"]
+            );
+            assert_eq!(
+                config["namespace"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .collect::<Vec<_>>(),
+                ["plat", "file"]
             );
             let normal: toml::Value =
                 toml::from_str(include_str!("../../profiles/pi4-rootfs.d/devd.manifest")).unwrap();
             let mut probe = config.clone();
             probe["args"].as_array_mut().unwrap().pop();
+            probe["args"].as_array_mut().unwrap().pop();
+            probe["namespace"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|v| v.as_str() != Some("file"));
             assert_eq!(probe, normal);
         } else if service == "netd" {
             let needs = config["needs"].as_array().unwrap();
@@ -142,6 +156,24 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
             .src
             .clone();
     }
+    for expected in [
+        "/sbin/bwfm",
+        "/usr/share/licenses/rump-bwfm/NOTICE",
+        "/usr/share/licenses/rump-bwfm/manifest.json",
+        "/usr/share/licenses/rump-bwfm/licenses/BSD-2-Clause.txt",
+        "/usr/share/licenses/rump-bwfm/licenses/BSD-3-Clause.txt",
+    ] {
+        assert!(
+            radio.initfs.files.iter().any(|f| {
+                f.path == expected && f.src.starts_with("build/rump-host-aarch64-bwfm-dynamic/")
+            }),
+            "missing {expected}"
+        );
+    }
+    radio
+        .initfs
+        .files
+        .retain(|f| !f.src.starts_with("build/rump-host-aarch64-bwfm-dynamic/"));
     assert_eq!(radio.initfs, baseline.initfs);
     assert_eq!(radio.image, baseline.image);
     assert_eq!(

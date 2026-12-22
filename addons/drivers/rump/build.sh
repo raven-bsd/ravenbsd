@@ -23,7 +23,7 @@ case "$dynamic" in
     *) echo "rump-host: RAVEN_RUMP_DYNAMIC must be 0 or 1" >&2; exit 2 ;;
 esac
 case "$driver" in
-    vioif|genet) ;;
+    vioif|genet|bwfm) ;;
     *) echo "rump-host: unsupported driver component: $driver" >&2; exit 2 ;;
 esac
 case "$arch" in
@@ -137,6 +137,14 @@ if [ "$driver" = genet ]; then
     python3 addons/drivers/rump/stage-driver.py "$donor" "$out" genet
     cat addons/drivers/rump/licenses/GENET-ACKNOWLEDGEMENTS.txt >> "$out/NOTICE"
 fi
+if [ "$driver" = bwfm ]; then
+    python3 addons/drivers/rump/stage-driver.py "$donor" "$out" bwfm
+    : > "$inc/opt_fdt.h"
+    : > "$inc/opt_sdmmc.h"
+    : > "$inc/opt_inet.h"
+    : > "$inc/opt_compat_netbsd.h"
+    : > "$inc/opt_aes.h"
+fi
 
 target=$arch-unknown-ravenbsd
 common="--target=$target --sysroot=$sysroot -std=gnu11 -O2 -g \
@@ -150,8 +158,10 @@ kerncflags="$kerncflags -Werror=implicit-function-declaration -Werror=incompatib
 if [ "$driver" = vioif ]; then
     # The 64 KiB PCI grant also holds the virtqueues and private mbufs.
     kerncflags="$kerncflags -DRUMP_NIC_TX_BUFFERS=3"
-else
+elif [ "$driver" = genet ]; then
     kerncflags="$kerncflags -DRUMP_HOST_GENET -include genet_phy.h"
+else
+    kerncflags="$kerncflags -DRUMP_HOST_BWFM"
 fi
 linkscript=$root/tests/libc/target/x86_64.ld
 [ "$arch" = x86_64 ] || linkscript=$root/xtask/brush-aarch64.ld
@@ -163,8 +173,14 @@ if [ "$dynamic" = 1 ]; then
     ldflags="-pie --dynamic-linker=/libexec/ld-elf.so.1 --image-base=0x400000 \
         -z max-page-size=4096 -z common-page-size=4096 --gc-sections \
         $sysroot/usr/lib/Scrt1.o $sysroot/usr/lib/crti.o"
+    if [ "$driver" = bwfm ] && [ "$arch" = aarch64 ]; then
+        # Precompiled aarch64 libcore is non-PIC; xtask::build::patch_aarch64_textrel
+        # clears DF_TEXTREL after linking when relocations are confined to rodata.
+        ldflags="-z notext $ldflags"
+    fi
     libc_link=-l:libc.so.1
 fi
+[ "$driver" != bwfm ] || ldflags="-z nostart-stop-gc $ldflags"
 
 echo "rump-host: compile NetBSD lib/librumpuser"
 for file in rumpuser rumpuser_mem rumpuser_file rumpuser_random \
@@ -189,9 +205,34 @@ if [ "$driver" = genet ]; then
         clang $kerncflags -c "$file" -o "$obj/$(basename "$file" .c).o"
     done
 fi
+if [ "$driver" = bwfm ]; then
+    bwfmcflags="-Iaddons/drivers/rump/bwfm-include $kerncflags -D__NetBSD__=1 -DAES_BEAR64 -Wno-pointer-sign"
+    clang $bwfmcflags -c addons/drivers/rump/src/sdmmc_glue.c -o "$obj/sdmmc_glue.o"
+    clang $bwfmcflags -c addons/drivers/rump/src/bwfm_services.c -o "$obj/bwfm_services.o"
+    clang $bwfmcflags -c addons/drivers/rump/src/bwfm_glue.c -o "$obj/bwfm_glue.o"
+    for file in "$src"/bwfm/*.c; do
+        clang $bwfmcflags -c "$file" -o "$obj/$(basename "$file" .c).o"
+    done
+    rust_target=x86_64-unknown-none
+    rust_flags="--cfg poly1305_force_soft --cfg chacha20_force_soft"
+    if [ "$arch" = aarch64 ]; then
+        rust_target=aarch64-unknown-none-softfloat
+        rust_flags=""
+    fi
+    if [ "$dynamic" = 1 ]; then
+        rust_flags="$rust_flags -C relocation-model=pic"
+    fi
+    RUSTFLAGS="$rust_flags" cargo build --offline --release \
+        --manifest-path addons/drivers/rump/sdio-owner/Cargo.toml \
+        --target "$rust_target" \
+        --target-dir "$out/sdio-owner-target"
+    sdio_owner_lib="$out/sdio-owner-target/$rust_target/release/libraven_sdio_owner.a"
+fi
 
 echo "rump-host: link"
-ld.lld $ldflags "$obj"/*.o -L"$sysroot/usr/lib" $libc_link \
+extra_libs=""
+[ "$driver" != bwfm ] || extra_libs="$sdio_owner_lib"
+ld.lld $ldflags "$obj"/*.o $extra_libs -L"$sysroot/usr/lib" $libc_link \
     -lclang_rt.builtins "$sysroot/usr/lib/crtn.o" -o "$bin"
 
 echo "rump-host: donor revision $(git -C "$(readlink -f "$donor")" rev-parse HEAD 2>/dev/null || true)"
@@ -241,6 +282,19 @@ if os.path.exists(genet_inputs):
                        "sha256": sha256(os.path.join(root, name)),
                        "revision": host_revision})
     with open(genet_inputs, encoding="utf-8") as handle:
+        for item in json.load(handle):
+            inputs.append(dict(item, kind="donor", source="donor", revision=revision))
+bwfm_inputs = os.path.join(out, "bwfm-inputs.json")
+if os.path.exists(bwfm_inputs):
+    for name in ("addons/drivers/rump/src/bwfm_glue.c",
+                 "addons/drivers/rump/src/bwfm_services.c",
+                 "addons/drivers/rump/src/sdmmc_glue.c",
+                 "addons/drivers/rump/include/raven_bwfm.h",
+                 "addons/drivers/rump/include/raven_sdmmc.h"):
+        inputs.append({"kind": "host", "source": "host", "path": name,
+                       "sha256": sha256(os.path.join(root, name)),
+                       "revision": host_revision})
+    with open(bwfm_inputs, encoding="utf-8") as handle:
         for item in json.load(handle):
             inputs.append(dict(item, kind="donor", source="donor", revision=revision))
 for name in (

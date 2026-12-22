@@ -23,6 +23,9 @@
 #ifdef RUMP_HOST_GENET
 #include <raven_platform.h>
 #endif
+#ifdef RUMP_HOST_BWFM
+#include <raven_bwfm.h>
+#endif
 
 #define RUMP_HOST_BAR_HANDLE 3
 #define RUMP_HOST_CONFIG_HANDLE 4
@@ -125,6 +128,10 @@ main(int argc, char **argv)
 #ifdef RUMP_HOST_GENET
 	int error = rump_genet_main(argc, argv);
 	rump_host_printf("rump-host: GENET exit error=%d\n", error);
+	return error;
+#elif defined(RUMP_HOST_BWFM)
+	int error = rump_bwfm_main(argc, argv);
+	rump_host_printf("rump-host: bwfm exit error=%d\n", error);
 	return error;
 #else
 	const char *device_text = host_argument(argc, argv, "device=");

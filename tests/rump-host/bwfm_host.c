@@ -1,0 +1,250 @@
+/* SPDX-License-Identifier: BSD-3-Clause
+ * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+ *
+ * Host unit test for bwfm_services.c and bwfm_glue.c: pool_cache, firmload,
+ * live FDT board compatible, explicit regulatory country gate, and real
+ * proprietary/firmware/cypress verification through raven-sdio-owner.
+ */
+#include <assert.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include <raven_bwfm.h>
+#include <raven_sdmmc.h>
+#include <sys/pool.h>
+#include <sys/mbuf.h>
+#include <net/if.h>
+#include <net/if_ether.h>
+#include <net/if_media.h>
+#include <net80211/ieee80211_var.h>
+#include <dev/firmload.h>
+#include <dev/fdt/fdtvar.h>
+#include <dev/ofw/openfirm.h>
+#include <dev/ic/bwfmreg.h>
+#include <dev/ic/bwfmvar.h>
+
+#undef malloc
+#undef free
+#undef realloc
+
+/* Minimal host runtime backing for the unit test (production uses librumpuser). */
+struct ifnet *rump_host_ifnet;
+bool rump_host_trace;
+static int init_calls, start_calls, newstate_calls, fwvar_calls, fwvar_result;
+static char last_fwvar[32];
+static uint8_t last_country_payload[16];
+static size_t last_country_len;
+static int ctor_calls, dtor_calls;
+
+void *kmem_alloc(size_t n, int f) { (void)f; return malloc(n); }
+void *kmem_zalloc(size_t n, int f) { (void)f; return calloc(1, n); }
+void kmem_free(void *p, size_t n) { (void)n; free(p); }
+void mutex_init(kmutex_t *m, int t, int i) { (void)t; (void)i; m->mtx_obj = malloc(1); }
+void mutex_destroy(kmutex_t *m) { free(m->mtx_obj); m->mtx_obj = NULL; }
+void mutex_enter(kmutex_t *m) { (void)m; }
+void mutex_exit(kmutex_t *m) { (void)m; }
+bool mutex_owned(kmutex_t *m) { return m->mtx_obj != NULL; }
+void rump_host_printf(const char *fmt, ...) { (void)fmt; }
+void rump_host_vprintf(const char *fmt, va_list ap) { (void)fmt; (void)ap; }
+int rump_host_runtime_init(void) { return 0; }
+void *rump_host_map(int h, bus_size_t n, int w) { (void)h; (void)n; (void)w; return NULL; }
+void rump_host_dma_configure(int h, void *va, bus_size_t s, uint64_t b) { (void)h; (void)va; (void)s; (void)b; }
+int rump_dma_reserve_tx(unsigned int n) { (void)n; return 0; }
+int rump_nic_serve_mem(int h, void *m, size_t n, int i, const char *s, bool t) { (void)h; (void)m; (void)n; (void)i; (void)s; (void)t; return 0; }
+void rump_nic_set_irq_hook(int (*f)(void *), void *c) { (void)f; (void)c; }
+void rump_nic_input(const void *f, size_t n) { (void)f; (void)n; }
+int rumpuser_getrandom(void *b, size_t n, int f, size_t *d) { (void)f; memset(b, 0x5a, n); *d = n; return 0; }
+void getmicrouptime(struct timeval *tv) { tv->tv_sec = 1; tv->tv_usec = 0; }
+struct mbuf *rump_m_get(int pkthdr, int how) {
+	(void)how;
+	struct mbuf *m = calloc(1, sizeof(*m));
+	m->m_data = m->m_dat;
+	if (pkthdr) m->m_flags = M_PKTHDR;
+	return m;
+}
+struct mbuf *m_getcl(int h, int t, int f) { (void)h; (void)t; (void)f; return NULL; }
+void m_copydata(const struct mbuf *m, int o, int l, void *d) { memcpy(d, (const uint8_t *)m->m_data + o, (size_t)l); }
+int m_length(struct mbuf *m) { return m ? m->m_len : 0; }
+void m_freem(struct mbuf *m) { free(m); }
+void if_attach(struct ifnet *ifp) { (void)ifp; }
+int ether_ioctl(struct ifnet *ifp, u_long cmd, void *d) { (void)ifp; (void)cmd; (void)d; return 0; }
+void rust_eh_personality(void) { abort(); }
+static void test_80211_setup(void) {}
+static void const *const __dummy_link_set __attribute__((section("link_set_ieee80211_funcs"), used)) = (const void *)&test_80211_setup;
+void panic(const char *fmt, ...) { (void)fmt; abort(); }
+void config_init(struct cfdata *t) { (void)t; }
+device_t config_found(device_t p, void *a, cfprint_t pr, const struct cfargs *cf) { (void)p; (void)a; (void)pr; (void)cf; return NULL; }
+int raven_sdmmc_bind(struct raven_sdmmc *h, const struct raven_sdio_function *f, size_t c, uint16_t r, uint16_t m, raven_sdio_exec e, void *ck, raven_sdio_intr_enable ie, raven_sdio_intr_ack ia, void *ic, device_t d) {
+	(void)h; (void)f; (void)c; (void)r; (void)m; (void)e; (void)ck; (void)ie; (void)ia; (void)ic; (void)d;
+	return EINVAL;
+}
+struct raven_sdmmc *raven_sdmmc_new(void) { return NULL; }
+void raven_sdmmc_free(struct raven_sdmmc *h) { (void)h; }
+int raven_sdmmc_attach_args(struct raven_sdmmc *h, unsigned int n, struct sdmmc_attach_args *a) { (void)h; (void)n; (void)a; return EINVAL; }
+int raven_sdmmc_irq(struct raven_sdmmc *h) { (void)h; return 0; }
+int raven_sdmmc_work_run(struct raven_sdmmc *h) { (void)h; return 0; }
+struct cfdata rump_cfdata[1];
+struct cfdriver sdmmc_cd;
+
+int
+bwfm_fwvar_var_set_data(struct bwfm_softc *sc, const char *name, void *data, size_t len)
+{
+	(void)sc;
+	fwvar_calls++;
+	snprintf(last_fwvar, sizeof(last_fwvar), "%s", name);
+	last_country_len = len <= sizeof(last_country_payload) ? len : sizeof(last_country_payload);
+	memcpy(last_country_payload, data, last_country_len);
+	return fwvar_result;
+}
+
+static int test_ctor(void *arg, void *obj, int flags) { (void)arg; (void)obj; (void)flags; ctor_calls++; return 0; }
+static void test_dtor(void *arg, void *obj) { (void)arg; (void)obj; dtor_calls++; }
+static int fake_init(struct ifnet *ifp) { (void)ifp; init_calls++; return 0; }
+static void fake_start(struct ifnet *ifp) { (void)ifp; start_calls++; }
+static int fake_newstate(struct ieee80211com *ic, enum ieee80211_state s, int a) { (void)ic; (void)s; (void)a; newstate_calls++; return 0; }
+
+extern int raven_sdio_owner_verify_firmware(uint32_t chip, uint8_t rev,
+    const char *board, const uint8_t *sums, size_t sums_len,
+    const uint8_t *code, size_t code_len, const uint8_t *nvram, size_t nvram_len,
+    const uint8_t *clm, size_t clm_len);
+
+static uint8_t *
+slurp(const char *path, size_t *len_out)
+{
+	FILE *f = fopen(path, "rb");
+	assert(f != NULL);
+	fseek(f, 0, SEEK_END);
+	long n = ftell(f);
+	assert(n > 0);
+	fseek(f, 0, SEEK_SET);
+	uint8_t *buf = malloc((size_t)n);
+	assert(buf != NULL);
+	assert(fread(buf, 1, (size_t)n, f) == (size_t)n);
+	fclose(f);
+	*len_out = (size_t)n;
+	return buf;
+}
+
+int
+main(void)
+{
+	/* 1. pool_cache primes, zeroes on PR_ZERO, reuses and destroys cleanly. */
+	pool_cache_t pc = pool_cache_init(32, 0, 0, 0, "test", NULL, 0, test_ctor, test_dtor, NULL);
+	assert(pc != NULL);
+	assert(pool_cache_prime(pc, 4) == 4);
+	assert(ctor_calls == 4);
+	uint8_t *obj = pool_cache_get(pc, PR_NOWAIT);
+	assert(obj != NULL);
+	memset(obj, 0xaa, 32);
+	pool_cache_put(pc, obj);
+	uint8_t *obj2 = pool_cache_get(pc, PR_NOWAIT | PR_ZERO);
+	assert(obj2 == obj);
+	for (size_t i = 0; i < 32; i++)
+		assert(obj2[i] == 0);
+	pool_cache_put(pc, obj2);
+	pool_cache_destroy(pc);
+	assert(dtor_calls == 4);
+
+	/* 2. Live board compatible (no default). */
+	assert(OF_finddevice("/") == -1);
+	assert(raven_bwfm_set_board("") == EINVAL);
+	assert(raven_bwfm_set_board("raspberrypi,4-model-b") == 0);
+	assert(OF_finddevice("/") == 1);
+	assert(strcmp(fdtbus_get_string_index(1, "compatible", 0), "raspberrypi,4-model-b") == 0);
+
+	/* 3. firmload rejects bad driver, traversal and unknown images. */
+	const uint8_t code_stub[] = { 1, 2, 3, 4 };
+	const uint8_t nv_stub[] = { 'a', '=', '1', '\n' };
+	const uint8_t clm_stub[] = { 9, 8, 7 };
+	struct raven_bwfm_firmware fw = {
+		.code_name = "brcmfmac43455-sdio.bin", .code = code_stub, .code_len = sizeof(code_stub),
+		.nvram_name = "brcmfmac43455-sdio.raspberrypi,4-model-b.txt", .nvram = nv_stub, .nvram_len = sizeof(nv_stub),
+		.clm_alias = "brcmfmac43455-sdio.clm_blob", .clm = clm_stub, .clm_len = sizeof(clm_stub),
+	};
+	assert(raven_bwfm_set_firmware(&fw) == 0);
+	firmware_handle_t fh = NULL;
+	assert(firmware_open("other", fw.code_name, &fh) == ENOENT);
+	assert(firmware_open("if_bwfm", "../secret", &fh) == ENOENT);
+	assert(firmware_open("if_bwfm", "sub/file.bin", &fh) == ENOENT);
+	assert(firmware_open("if_bwfm", "unknown.bin", &fh) == ENOENT);
+	assert(firmware_open("if_bwfm", fw.clm_alias, &fh) == 0);
+	assert(firmware_get_size(fh) == (off_t)sizeof(clm_stub));
+	uint8_t out[4] = { 0 };
+	assert(firmware_read(fh, 1, out, 3) == EIO);
+	assert(firmware_read(fh, 0, out, 3) == 0);
+	assert(memcmp(out, clm_stub, 3) == 0);
+	assert(firmware_close(fh) == 0);
+	raven_bwfm_clear_firmware();
+	assert(firmware_open("if_bwfm", fw.code_name, &fh) == ENOENT);
+
+	/* 4. Real proprietary/firmware/cypress authentication + tamper rejection. */
+	size_t sl = 0, cl = 0, nl = 0, ml = 0;
+	uint8_t *sums = slurp("proprietary/firmware/cypress/SHA256SUMS", &sl);
+	uint8_t *code = slurp("proprietary/firmware/cypress/wifi/brcmfmac43455-sdio.bin", &cl);
+	uint8_t *nv = slurp("proprietary/firmware/cypress/wifi/brcmfmac43455-sdio.raspberrypi,4-model-b.txt", &nl);
+	uint8_t *clm = slurp("proprietary/firmware/cypress/wifi/cyfmac43455-sdio.clm_blob", &ml);
+	assert(raven_sdio_owner_verify_firmware(0x4345, 6, "raspberrypi,4-model-b",
+	    sums, sl, code, cl, nv, nl, clm, ml) == 0);
+	assert(raven_sdio_owner_verify_firmware(0x4345, 9, "raspberrypi,4-model-b",
+	    sums, sl, code, cl, nv, nl, clm, ml) != 0);
+	clm[0] ^= 1;
+	assert(raven_sdio_owner_verify_firmware(0x4345, 6, "raspberrypi,4-model-b",
+	    sums, sl, code, cl, nv, nl, clm, ml) != 0);
+	free(sums); free(code); free(nv); free(clm);
+
+	/* 5. Regulatory gate: disabled when unset, stays disabled if rejected. */
+	static struct bwfm_softc sc;
+	memset(&sc, 0, sizeof(sc));
+	sc.sc_if.if_softc = &sc;
+	sc.sc_if.if_init = fake_init;
+	sc.sc_if.if_start = fake_start;
+	sc.sc_ic.ic_newstate = fake_newstate;
+	rump_host_ifnet = &sc.sc_if;
+
+	assert(raven_bwfm_set_country("us", 0) == EINVAL);
+	assert(raven_bwfm_set_country("00", 0) == EINVAL);
+	assert(raven_bwfm_set_country("USA", 0) == EINVAL);
+	assert(raven_bwfm_set_country("DE", -1) == EINVAL);
+	assert(raven_bwfm_set_country("DE", 1000) == EINVAL);
+	assert(raven_bwfm_install_reg_gate() == 0);
+	assert(!raven_bwfm_rf_enabled());
+	assert(sc.sc_if.if_init(&sc.sc_if) == EPERM);
+	assert(init_calls == 0);
+	struct mbuf *m = rump_m_get(1, 0);
+	IF_ENQUEUE(&sc.sc_if.if_snd, m);
+	sc.sc_if.if_start(&sc.sc_if);
+	assert(start_calls == 0 && sc.sc_if.if_oerrors == 1 && sc.sc_if.if_snd.ifq_len == 0);
+	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_SCAN, 0) == EPERM);
+	assert(newstate_calls == 0);
+	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_INIT, 0) == 0);
+	assert(newstate_calls == 1);
+
+	/* Firmware rejects country -> RF remains disabled. */
+	fwvar_result = EIO;
+	assert(raven_bwfm_set_country("DE", 0) == 0);
+	assert(raven_bwfm_install_reg_gate() == EIO);
+	assert(!raven_bwfm_rf_enabled());
+	assert(strcmp(last_fwvar, "country") == 0);
+	assert(last_country_len == 12);
+	assert(last_country_payload[0] == 'D' && last_country_payload[1] == 'E');
+	assert(last_country_payload[8] == 'D' && last_country_payload[9] == 'E');
+	assert(sc.sc_if.if_init(&sc.sc_if) == EPERM);
+
+	/* Firmware accepts country -> RF unlocks. */
+	fwvar_result = 0;
+	assert(raven_bwfm_install_reg_gate() == 0);
+	assert(raven_bwfm_rf_enabled());
+	assert(sc.sc_if.if_init(&sc.sc_if) == 0 && init_calls == 1);
+	sc.sc_if.if_start(&sc.sc_if);
+	assert(start_calls == 1);
+	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_SCAN, 0) == 0 && newstate_calls == 2);
+
+	printf("bwfm-host: pool_cache, firmload, cypress verify and regulatory gate passed\n");
+	return 0;
+}

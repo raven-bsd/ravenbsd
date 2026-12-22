@@ -68,7 +68,9 @@ mod program {
         if executable == "dummy" || mode == "dummy" {
             return dummy_driver();
         }
-        match run(mode, action, args.get(3) == Some("radio-probe")) {
+        let radio_probe = args.get(3) == Some("radio-probe");
+        let radio_wifi = radio_probe && args.get(4) == Some("radio-wifi");
+        match run(mode, action, radio_probe, radio_wifi) {
             Ok(()) => 0,
             Err(message) => {
                 raven_rt::console_eprintln!("devd: {message}");
@@ -77,9 +79,9 @@ mod program {
         }
     }
 
-    fn run(mode: &str, action: &str, radio_probe: bool) -> Result<(), String> {
+    fn run(mode: &str, action: &str, radio_probe: bool, radio_wifi: bool) -> Result<(), String> {
         if mode == "dtb" {
-            return run_dtb(action == "launch", radio_probe);
+            return run_dtb(action == "launch", radio_probe, radio_wifi);
         }
         let test = mode == "test";
         let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
@@ -227,7 +229,7 @@ mod program {
     /// declared grants before the first wait, so one long-lived driver (the GENET `nic:` server)
     /// cannot starve the drivers after it. The one-shot `dtb launch` then waits for each child
     /// and exits nonzero if any driver fails.
-    fn run_dtb(launch: bool, radio_probe: bool) -> Result<(), String> {
+    fn run_dtb(launch: bool, radio_probe: bool, radio_wifi: bool) -> Result<(), String> {
         let initfs = map_initfs_metadata().map_err(|error| error.description().to_string())?;
         let drivers = load_drivers(&initfs)?;
         let mut radio = dtb::RadioWiring::default();
@@ -294,7 +296,7 @@ mod program {
                     &mut shared_disk,
                     (sdio.is_some(), aux),
                 ) {
-                    Ok(child) => children.push((child, optional)),
+                    Ok(child) => children.push((child, optional, false)),
                     Err(error) if optional => {
                         raven_rt::console_println!(
                             "devd: optional {} deferred: {error}",
@@ -302,7 +304,7 @@ mod program {
                         );
                     }
                     Err(error) => {
-                        for (child, _) in children.drain(..) {
+                        for (child, _, _) in children.drain(..) {
                             abort_platform(child);
                         }
                         return Err(error);
@@ -310,25 +312,37 @@ mod program {
                 }
             }
             // SDIO keeps the isolated MMC source. AUX belongs only to platd.
-            if let Some(worker) = platform::sdio_worker(radio_probe && live, wiring.0, shared_disk)
+            if radio_wifi {
+                if let Some(worker) =
+                    platform::sdio_wifi_worker(radio_probe && live, wiring.0, shared_disk)
+                {
+                    match spawn_wifi(&initfs, worker, radio.board) {
+                        Ok(child) => children.push((child, true, false)),
+                        Err(error) => {
+                            raven_rt::console_println!("devd: {} deferred: {error}", worker.mode)
+                        }
+                    }
+                }
+            } else if let Some(worker) =
+                platform::sdio_worker(radio_probe && live, wiring.0, shared_disk)
             {
                 match spawn_probe(&initfs, worker, radio.board) {
-                    Ok(child) => children.push((child, true)),
+                    Ok(child) => children.push((child, true, true)),
                     Err(error) => {
                         raven_rt::console_println!("devd: {} deferred: {error}", worker.mode)
                     }
                 }
             }
             // Reap finite probes before waiting on long-lived services.
-            children.sort_by_key(|(_, optional)| !*optional);
+            children.sort_by_key(|(_, _, finite)| !*finite);
             let mut remaining = children.into_iter();
-            while let Some((child, optional)) = remaining.next() {
+            while let Some((child, optional, _)) = remaining.next() {
                 if let Err(error) = finish_platform(child) {
                     if optional {
                         raven_rt::console_println!("devd: optional radio exit: {error}");
                         continue;
                     }
-                    for (child, _) in remaining {
+                    for (child, _, _) in remaining {
                         abort_platform(child);
                     }
                     return Err(error);
@@ -578,6 +592,36 @@ mod program {
             "/sbin/platd",
             worker.mode,
             &["platd", worker.mode, board],
+            handles,
+        )
+    }
+
+    fn spawn_wifi(
+        initfs: &Initfs<'_>,
+        worker: platform::RadioWorker,
+        board: Option<&str>,
+    ) -> Result<PlatformChild, String> {
+        let board = board.ok_or_else(|| "missing live board identity".to_string())?;
+        let root = Handle::ROOT_DEVICE;
+        let mut handles = Vec::new();
+        let mmio = raven_rt::mmio_create(root, worker.base, platform::PLATFORM_PAGE_SIZE, 0)
+            .map_err(|error| error.description().to_string())?;
+        handles.push(mmio);
+        if worker.mmc_irq {
+            match raven_rt::irq_create(root, raven_abi::syscall::IRQ_PI4_SDIO, 158, None) {
+                Ok(irq) => handles.push(irq),
+                Err(error) => {
+                    close_all(&handles);
+                    return Err(error.description().to_string());
+                }
+            }
+        }
+        let compat_arg = format!("compat={board}");
+        spawn_granted(
+            initfs,
+            "/sbin/bwfm",
+            worker.mode,
+            &["bwfm", &compat_arg],
             handles,
         )
     }

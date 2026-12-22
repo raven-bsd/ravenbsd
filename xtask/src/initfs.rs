@@ -431,27 +431,41 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
 }
 
 fn ensure_rump_host(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
-    if !profile.initfs.files.iter().any(|file| {
+    let want_genet = profile.initfs.files.iter().any(|file| {
         file.src
             .starts_with("build/rump-host-aarch64-genet-dynamic/")
-    }) {
+    });
+    let want_bwfm = profile.initfs.files.iter().any(|file| {
+        file.src
+            .starts_with("build/rump-host-aarch64-bwfm-dynamic/")
+    });
+    if !want_genet && !want_bwfm {
         return Ok(());
     }
     if arch != Arch::Aarch64 {
-        bail!("the hosted GENET profile requires aarch64");
+        bail!("the hosted Pi 4 rump profile requires aarch64");
     }
     ensure_libc(root, arch, true)?;
-    // Rebuild every time: donor and first-party sources are package inputs.
-    let status = std::process::Command::new("sh")
-        .arg("addons/drivers/rump/build.sh")
-        .env("RAVEN_QT_ARCH", arch.as_str())
-        .env("RAVEN_RUMP_DRIVER", "genet")
-        .env("RAVEN_RUMP_DYNAMIC", "1")
-        .current_dir(root)
-        .status()
-        .context("cannot build hosted GENET")?;
-    if !status.success() {
-        bail!("hosted GENET build failed ({status})");
+    for (enabled, driver) in [(want_genet, "genet"), (want_bwfm, "bwfm")] {
+        if !enabled {
+            continue;
+        }
+        // Rebuild every time: donor and first-party sources are package inputs.
+        let status = std::process::Command::new("sh")
+            .arg("addons/drivers/rump/build.sh")
+            .env("RAVEN_QT_ARCH", arch.as_str())
+            .env("RAVEN_RUMP_DRIVER", driver)
+            .env("RAVEN_RUMP_DYNAMIC", "1")
+            .current_dir(root)
+            .status()
+            .with_context(|| format!("cannot build hosted {driver}"))?;
+        if !status.success() {
+            bail!("hosted {driver} build failed ({status})");
+        }
+        if driver == "bwfm" {
+            let bin = root.join("build/rump-host-aarch64-bwfm-dynamic/bin/rump-host");
+            build::patch_aarch64_textrel(&bin)?;
+        }
     }
     Ok(())
 }

@@ -11,3 +11,33 @@ path = "/etc/services.d/netd.toml"
 [[initfs.file_overrides]]
 src = "profiles/pi4-radio.d/resolvd.manifest"
 path = "/etc/services.d/resolvd.toml"
+
+[[initfs.files]]
+src = "build/rump-host-aarch64-bwfm-dynamic/bin/rump-host"
+path = "/sbin/bwfm"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/rump-host-aarch64-bwfm-dynamic/NOTICE"
+path = "/usr/share/licenses/rump-bwfm/NOTICE"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/rump-host-aarch64-bwfm-dynamic/manifest.json"
+path = "/usr/share/licenses/rump-bwfm/manifest.json"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/rump-host-aarch64-bwfm-dynamic/licenses/BSD-2-Clause.txt"
+path = "/usr/share/licenses/rump-bwfm/licenses/BSD-2-Clause.txt"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/rump-host-aarch64-bwfm-dynamic/licenses/BSD-3-Clause.txt"
+path = "/usr/share/licenses/rump-bwfm/licenses/BSD-3-Clause.txt"
+mode = 0o644
+generated = true

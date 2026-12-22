@@ -30,6 +30,7 @@
 #define IFF_NOARP	0x0080
 #define IFF_PROMISC	0x0100
 #define IFF_ALLMULTI	0x0200
+#define IFF_OACTIVE	0x0400
 #define IFF_SIMPLEX	0x0800
 #define IFF_MULTICAST	0x8000
 #define IFF_CANTCHANGE (IFF_BROADCAST | IFF_POINTOPOINT | IFF_RUNNING | \
@@ -49,11 +50,19 @@ struct ifreq {
 	union {
 		int media;
 		int mtu;
+		void *data;
+		struct {
+			size_t buflen;
+			void *buf;
+		} buf;
 		uint8_t storage[16];
 	} ifr_value;
 };
-#define ifr_media ifr_value.media
-#define ifr_mtu ifr_value.mtu
+#define ifr_media	ifr_value.media
+#define ifr_mtu		ifr_value.mtu
+#define ifr_data	ifr_value.data
+#define ifr_buf		ifr_value.buf.buf
+#define ifr_buflen	ifr_value.buf.buflen
 struct ifmediareq {
 	char ifm_name[IFNAMSIZ];
 	int ifm_current, ifm_mask, ifm_status, ifm_active, ifm_count;
@@ -69,10 +78,12 @@ struct ifqueue {
 	struct mbuf *ifq_tail;
 	int ifq_len;
 	int ifq_maxlen;
+	uint64_t ifq_drops;
 };
 
 struct ifnet {
 	char if_xname[IFNAMSIZ];
+	u_short if_index;
 	void *if_softc;
 	int if_flags;
 	int if_extflags;

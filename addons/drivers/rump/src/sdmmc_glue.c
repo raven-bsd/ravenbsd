@@ -286,8 +286,16 @@ raven_sdmmc_irq(struct raven_sdmmc *host)
 int
 raven_sdmmc_work_run(struct raven_sdmmc *host)
 {
+	bool pending;
+
 	if (host == NULL || !host->bound)
 		return EINVAL;
+	mutex_enter(&host->slot.sc_tskq_mtx);
+	pending = !TAILQ_EMPTY(&host->slot.sc_tskq);
+	mutex_exit(&host->slot.sc_tskq_mtx);
+	if (pending && host->irq_enabled)
+		(void)workqueue_enqueue(host->irq_wq,
+		    (struct raven_host_work *)host->irq_work, NULL);
 	workqueue_wait(host->irq_wq, (struct raven_host_work *)host->irq_work);
 	return host->error;
 }

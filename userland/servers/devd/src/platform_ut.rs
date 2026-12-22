@@ -62,6 +62,15 @@ fn only_the_verified_platform_worker_gets_radio_resources() {
         }
         assert!(sdio_worker(false, sdio, true).is_none());
         assert!(sdio_worker(true, sdio, false).is_none());
+        let wifi = sdio_wifi_worker(true, sdio, true);
+        assert_eq!(wifi.is_some(), sdio);
+        if let Some(w) = wifi {
+            assert_eq!(w.mode, "bwfm");
+            assert_eq!(w.base, 0xfe300000);
+            assert!(w.mmc_irq);
+        }
+        assert!(sdio_wifi_worker(false, sdio, true).is_none());
+        assert!(sdio_wifi_worker(true, sdio, false).is_none());
     }
 }
 

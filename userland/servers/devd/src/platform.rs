@@ -236,6 +236,16 @@ pub fn sdio_worker(opt_in: bool, wired: bool, shared_disk: bool) -> Option<Radio
     })
 }
 
+/// Exclusive SDIO owner for the hosted NetBSD `bwfm` driver on a live tree
+/// after EMMC2 claims the shared disk interrupt.
+pub fn sdio_wifi_worker(opt_in: bool, wired: bool, shared_disk: bool) -> Option<RadioWorker> {
+    (opt_in && wired && shared_disk).then_some(RadioWorker {
+        mode: "bwfm",
+        base: 0xfe30_0000,
+        mmc_irq: true,
+    })
+}
+
 /// Only onboard SDIO and the AUX mini-UART are optional. Never classify
 /// EMMC2 or the PL011 console as optional based on a driver name.
 pub fn optional_radio(device: &DeviceSpec) -> bool {

@@ -707,7 +707,7 @@ pub(crate) fn stage(
 mod link;
 mod netbsd;
 pub use link::{BusTiming, Sdhci};
-pub use netbsd::NetbsdCard;
+pub use netbsd::{NetbsdCard, NetbsdSession};
 
 const IO_BLOCK_MAX: u16 = 512;
 

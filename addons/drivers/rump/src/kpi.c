@@ -394,8 +394,9 @@ delay(unsigned int microseconds)
 		}
 	}
 #endif
-	if (rumpuser_clock_sleep(RUMPUSER_CLOCK_RELWALL, 0,
-	    (long)microseconds * 1000L) != 0)
+	if (rumpuser_clock_sleep(RUMPUSER_CLOCK_RELWALL,
+	    (int64_t)(microseconds / 1000000U),
+	    (long)(microseconds % 1000000U) * 1000L) != 0)
 		panic("delay: clock_sleep failed");
 }
 
@@ -490,9 +491,17 @@ cv_wait(kcondvar_t *cv, kmutex_t *mtx)
 	rumpuser_cv_wait(cv->cv_obj, mtx->mtx_obj);
 }
 
+#ifdef RUMP_HOST_BWFM
+extern int raven_bwfm_cv_timedwait(kcondvar_t *, kmutex_t *, int);
+extern void raven_bwfm_cv_wake(kcondvar_t *);
+#endif
+
 int
 cv_timedwait(kcondvar_t *cv, kmutex_t *mtx, int ticks)
 {
+#ifdef RUMP_HOST_BWFM
+	return raven_bwfm_cv_timedwait(cv, mtx, ticks);
+#endif
 	/* One tick is one millisecond in this host. */
 	return rumpuser_cv_timedwait(cv->cv_obj, mtx->mtx_obj,
 	    ticks / 1000, (long)(ticks % 1000) * 1000000L);
@@ -501,12 +510,18 @@ cv_timedwait(kcondvar_t *cv, kmutex_t *mtx, int ticks)
 void
 cv_signal(kcondvar_t *cv)
 {
+#ifdef RUMP_HOST_BWFM
+	raven_bwfm_cv_wake(cv);
+#endif
 	rumpuser_cv_signal(cv->cv_obj);
 }
 
 void
 cv_broadcast(kcondvar_t *cv)
 {
+#ifdef RUMP_HOST_BWFM
+	raven_bwfm_cv_wake(cv);
+#endif
 	rumpuser_cv_broadcast(cv->cv_obj);
 }
 
@@ -523,10 +538,16 @@ config_cfdriver_lookup(const char *name)
 #ifdef RUMP_HOST_GENET
 	extern struct cfdriver genet_cd, brgphy_cd;
 #endif
+#ifdef RUMP_HOST_BWFM
+	extern struct cfdriver bwfm_cd, sdmmc_cd;
+#endif
 	struct cfdriver *const drivers[] = {
 		&mainbus_cd, &pci_cd, &rumpstub_cd, &virtio_cd, &vioif_cd,
 #ifdef RUMP_HOST_GENET
 		&genet_cd, &brgphy_cd,
+#endif
+#ifdef RUMP_HOST_BWFM
+		&bwfm_cd, &sdmmc_cd,
 #endif
 		NULL
 	};

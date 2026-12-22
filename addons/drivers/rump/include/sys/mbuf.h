@@ -58,6 +58,8 @@ struct mbuf {
 	struct {
 		int len;
 		struct ifnet *rcvif;
+		uint32_t csum_data;
+		void *ctx;
 	} m_pkthdr;
 	struct m_ext m_ext;
 	const void *m_mowner;

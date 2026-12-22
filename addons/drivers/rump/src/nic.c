@@ -15,6 +15,8 @@ static bool started;
 static bool test_mode, quit;
 static int ring_fault;
 static int ring_handle;
+static int (*irq_hook)(void *);
+static void *irq_hook_ctx;
 static long rx_event = -1, tx_event = -1, link_event = -1;
 static int reported_link;
 static bool notified_tx;
@@ -306,6 +308,85 @@ serve_request(void)
 	}
 	/* A cancelled/dead client is isolated from the hardware service. */
 	return 0;
+}
+
+void
+rump_nic_set_irq_hook(int (*hook)(void *), void *ctx)
+{
+	irq_hook = hook;
+	irq_hook_ctx = ctx;
+}
+
+int
+rump_nic_serve_mem(int mem_handle, void *memory, size_t mem_len,
+    int irq_handle, const char *scheme_name, bool test)
+{
+	if (!rump_host_ifnet || !rump_host_ifnet->if_init ||
+	    memory == NULL || mem_len < RUMP_NIC_RING_LEN || scheme_name == NULL)
+		return ENXIO;
+	ring_handle = mem_handle;
+	test_mode = test;
+	window_len = mem_len;
+	ring_offset = 0;
+	raven_nic_ring_init(&ring, memory);
+	struct ifnet *ifp = rump_host_ifnet;
+	if (rump_host_trace)
+		rump_host_printf("rump-host: %s interface init\n", ifp->if_xname);
+	IFNET_LOCK(ifp);
+	ifp->if_flags |= IFF_UP;
+	int error = ifp->if_init(ifp);
+	IFNET_UNLOCK(ifp);
+	if (error && !(error == EPERM && strcmp(scheme_name, "wlan") == 0))
+		return error;
+	if (error == EPERM)
+		rump_host_printf("rump-host: %s: registered with link down (RF disabled)\n",
+		    scheme_name);
+	long server = raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
+	    (long)scheme_name, (long)strlen(scheme_name), 0, 0, 0, 0);
+	if (server < 0)
+		return -server;
+	long queue = raven_syscall1(RAVEN_SYSCALL_EVQ_CREATE, 0);
+	if (queue < 0)
+		return -queue;
+	if (raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, server, 1, 1, 0) < 0 ||
+	    raven_syscall6(RAVEN_SYSCALL_EVQ_CTL, queue, 1, irq_handle, 8, 2, 0) < 0 ||
+	    register_doorbells(queue))
+		return EIO;
+	if (raven_syscall1(RAVEN_SYSCALL_IRQ_ACK, irq_handle) < 0)
+		return EIO;
+	rump_host_printf("rump-host: serving %s: through %s\n", scheme_name, ifp->if_xname);
+	for (;;) {
+		struct { uint64_t cookie; uint32_t events, pad; } events[1];
+		long count = raven_syscall6(RAVEN_SYSCALL_EVQ_WAIT, queue,
+		    (long)events, 1, wait_ns(), 0, 0);
+		if (count < 0 && count != -EINTR)
+			return -count;
+		for (long i = 0; i < count && i < 1; i++) {
+			if (events[i].cookie == 1)
+				serve_request();
+			else if (events[i].cookie == 2) {
+				if (irq_hook != NULL)
+					(void)irq_hook(irq_hook_ctx);
+				else
+					rump_host_intr_wait(1);
+			} else if (events[i].cookie == 3 && started)
+				notified_tx = true;
+		}
+		rump_host_callout_run();
+		if (started && !ring_fault)
+			ring_fault = raven_nic_ring_transmit(&ring, transmit, ifp);
+		rump_host_softint_run();
+		rump_host_workqueue_run();
+		notify_client();
+		if (ring_fault || quit) {
+			IFNET_LOCK(ifp);
+			ifp->if_stop(ifp, 1);
+			IFNET_UNLOCK(ifp);
+			rump_host_printf("rump-host: %s: service stopped error=%d\n",
+			    scheme_name, ring_fault);
+			return ring_fault;
+		}
+	}
 }
 
 int

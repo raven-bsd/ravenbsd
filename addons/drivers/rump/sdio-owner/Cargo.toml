@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-sdio-owner"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+raven-pi4 = { path = "../../../../crates/raven-pi4", features = ["bwfm"] }
+
+[profile.release]
+opt-level = 2
+panic = "abort"
+lto = false

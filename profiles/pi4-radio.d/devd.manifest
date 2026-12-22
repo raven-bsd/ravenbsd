@@ -2,9 +2,9 @@
 # Same grants as pi4-rootfs. Probe workers are optional and have no root grant.
 name = "devd"
 exec = "/sbin/devd"
-args = ["devd", "dtb", "launch", "radio-probe"]
+args = ["devd", "dtb", "launch", "radio-probe", "radio-wifi"]
 needs = ["logd", "initfsd"]
-namespace = ["plat"]
+namespace = ["plat", "file"]
 provides = ["scheme:plat"]
 readiness = "scheme"
 ready_timeout_ms = 5_000
