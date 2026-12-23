@@ -327,9 +327,18 @@ fn tcp_opt_out_precedes_ordinary_connect_and_listen() {
         } else {
             net.connect(fd, &addr([10, 0, 0, 2], 8080)).unwrap();
         }
-        assert!(matches!(logs(&net).as_slice(), [WireLog::Open(_),
-            WireLog::Call(Call::SetSockOpt { opt: SockOpt::TcpNoMptcp, value: 1 }),
-            WireLog::Call(Call::Listen { .. } | Call::Connect(_)), ..]));
+        assert!(matches!(
+            logs(&net).as_slice(),
+            [
+                WireLog::Open(_),
+                WireLog::Call(Call::SetSockOpt {
+                    opt: SockOpt::TcpNoMptcp,
+                    value: 1
+                }),
+                WireLog::Call(Call::Listen { .. } | Call::Connect(_)),
+                ..
+            ]
+        ));
     }
 }
 

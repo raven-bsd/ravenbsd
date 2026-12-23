@@ -185,14 +185,10 @@ impl Wire {
 
     /// RFC 8684 §3.4.1: same listener port, so omit it on the wire and
     /// authenticate two zero octets in its place. Only retry unconfirmed IDs.
-    pub fn address_option(
-        &self,
-        id: u8,
-        address: [u8; 4],
-        now: i64,
-    ) -> Option<MptcpOption> {
+    pub fn address_option(&self, id: u8, address: [u8; 4], now: i64) -> Option<MptcpOption> {
         let (local, peer, _) = self.keys?;
-        if !self.confirmed || self.fin.is_some() || self.address_busy_until.is_some_and(|t| now < t) {
+        if !self.confirmed || self.fin.is_some() || self.address_busy_until.is_some_and(|t| now < t)
+        {
             return None;
         }
         if let Some(old) = self.announcements.get(&id) {
@@ -254,13 +250,19 @@ impl Wire {
                 }
             }
             Some(MptcpOption::AddAddr {
-                address_id, address: Address::V4(address), echo: false, ..
+                address_id,
+                address: Address::V4(address),
+                echo: false,
+                ..
             }) => {
-                let entry = self.announcements.entry(address_id).or_insert(Announcement {
-                    address,
-                    retry_at: now,
-                    attempts: 0,
-                });
+                let entry = self
+                    .announcements
+                    .entry(address_id)
+                    .or_insert(Announcement {
+                        address,
+                        retry_at: now,
+                        attempts: 0,
+                    });
                 entry.retry_at = now.saturating_add(rto_ms.saturating_mul(1 << entry.attempts));
                 entry.attempts += 1;
             }
@@ -591,19 +593,32 @@ impl Wire {
                 }
             }
             if let MptcpOption::AddAddr {
-                echo: false, address_id, address: Address::V4(ip), port, hmac: Some(tag),
+                echo: false,
+                address_id,
+                address: Address::V4(ip),
+                port,
+                hmac: Some(tag),
             } = option
                 && let Some((local, peer, _)) = self.keys
-                && self.confirmed && *address_id != 0 && *port != Some(0)
+                && self.confirmed
+                && *address_id != 0
+                && *port != Some(0)
                 && !matches!(ip[0], 0 | 127 | 224..=255)
-                && raven_mptcp::crypto::tag_eq(tag, &Self::address_tag(peer, local, *address_id, *ip, *port))
+                && raven_mptcp::crypto::tag_eq(
+                    tag,
+                    &Self::address_tag(peer, local, *address_id, *ip, *port),
+                )
             {
                 let path = raven_mptcp::Path::new(*address_id, Address::V4(*ip), *port);
                 if self.peer_addresses.get(*address_id) == Some(&path)
                     || self.peer_addresses.announce(path).is_ok()
                 {
                     self.echo = Some(MptcpOption::AddAddr {
-                        echo: true, address_id: *address_id, address: path.address, port: *port, hmac: None,
+                        echo: true,
+                        address_id: *address_id,
+                        address: path.address,
+                        port: *port,
+                        hmac: None,
                     });
                 }
             }

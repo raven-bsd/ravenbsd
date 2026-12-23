@@ -7,7 +7,14 @@ use super::*;
 
 #[test]
 fn wifi_commands_never_take_secrets_on_argv() {
-    for action in ["scan", "connect", "status", "disconnect", "forget", "reconnect"] {
+    for action in [
+        "scan",
+        "connect",
+        "status",
+        "disconnect",
+        "forget",
+        "reconnect",
+    ] {
         assert_eq!(parse(&["wlan0", action]), Ok(Command::Wifi(action)));
         assert!(parse(&["wlan0", action, "network", "passphrase"]).is_err());
         assert!(parse(&["eth0", action]).is_err());

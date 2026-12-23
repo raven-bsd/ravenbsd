@@ -200,7 +200,11 @@ pub fn from_node(node: &Node) -> Result<NetworkConfig, String> {
     let mut static_network = None;
     for (key, value) in table {
         match key.as_str() {
-            "mptcp" => mptcp = value.as_bool().ok_or_else(|| String::from("`network.mptcp` must be boolean"))?,
+            "mptcp" => {
+                mptcp = value
+                    .as_bool()
+                    .ok_or_else(|| String::from("`network.mptcp` must be boolean"))?
+            }
             "hostname" => {
                 let name = value
                     .as_str()

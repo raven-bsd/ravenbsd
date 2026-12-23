@@ -3019,7 +3019,10 @@ impl<D: Device> Stack<D> {
         let Kind::Tcp(c) = &mut self.sockets.record_mut(socket)?.kind else {
             return Err(Errno::ENOTSOCK);
         };
-        c.multipath.as_mut().ok_or(Errno::ENOTCONN)?.begin_address_ack(signal);
+        c.multipath
+            .as_mut()
+            .ok_or(Errno::ENOTCONN)?
+            .begin_address_ack(signal);
         let result = self.send_ack_segment(socket, false);
         if let Kind::Tcp(c) = &mut self.sockets.record_mut(socket)?.kind
             && let Some(wire) = &mut c.multipath

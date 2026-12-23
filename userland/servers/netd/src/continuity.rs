@@ -161,9 +161,7 @@ impl Continuity {
                 links.repeat_at = None;
             }
         }
-        if up
-            && let Some(old) = links.restore
-        {
+        if up && let Some(old) = links.restore {
             if primary != Some(old) {
                 links.restore = None;
                 links.active = false;

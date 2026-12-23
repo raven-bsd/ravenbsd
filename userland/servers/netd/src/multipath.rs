@@ -3,15 +3,16 @@
 //! Control messages for the libc SOL_MPTCP extension. An address announcement
 //! is not a negotiated subflow. Report no data paths on a fallback stream.
 
+use crate::Interface;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use crate::Interface;
 use raven_abi::errno::Errno;
 use raven_mptcp::{Address, Error, Path, PathManager};
 use raven_netcore::{Device, IpAddr, Multipath, NetCore};
 
 pub(super) type Physical = NetCore<Box<dyn Device>>;
 pub(super) type Stream = Multipath<Box<dyn Device>>;
+pub(super) type PathAvailability<'a> = (Interface, Option<(&'a Physical, [u8; 4])>);
 
 /// Never derive keys or nonces from MACs or stack timer seeds.
 pub(super) fn random<const N: usize>() -> Result<[u8; N], Errno> {
@@ -47,55 +48,96 @@ struct Link {
 
 impl Session {
     pub fn owns(&self, interface: Interface, socket: raven_netcore::SocketId) -> bool {
-        self.links.iter().any(|link| link.interface == interface && self.stream
-            .transport_id(u32::from(link.id)).is_some_and(|id| id.0 == socket.0))
+        self.links.iter().any(|link| {
+            link.interface == interface
+                && self
+                    .stream
+                    .transport_id(u32::from(link.id))
+                    .is_some_and(|id| id.0 == socket.0)
+        })
     }
 
-    pub fn new(stream: Stream, primary: Interface, listener_file: Option<u64>, disabled: bool) -> Self {
+    pub fn new(
+        stream: Stream,
+        primary: Interface,
+        listener_file: Option<u64>,
+        disabled: bool,
+    ) -> Self {
         Self {
             stream,
-            links: alloc::vec![Link { interface: primary, id: 0, retry_ms: 0 }],
+            links: alloc::vec![Link {
+                interface: primary,
+                id: 0,
+                retry_ms: 0
+            }],
             listener_file,
             disabled,
         }
     }
 
     // IDs are scoped to this connection and survive carrier loss and reordering.
-    fn register(&mut self, interface: Interface, preferred: Option<u8>, paths: &PathManager) -> Option<u8> {
+    fn register(
+        &mut self,
+        interface: Interface,
+        preferred: Option<u8>,
+        paths: &PathManager,
+    ) -> Option<u8> {
         if let Some(link) = self.links.iter().find(|l| l.interface == interface) {
             return Some(link.id);
         }
         if self.links.len() >= raven_mptcp::MAX_PATHS {
             return None;
         }
-        let id = preferred.or_else(|| (1..=u8::MAX).find(|id| {
-            paths.get(*id).is_none() && !self.links.iter().any(|l| l.id == *id)
-        }))?;
+        let id = preferred.or_else(|| {
+            (1..=u8::MAX)
+                .find(|id| paths.get(*id).is_none() && !self.links.iter().any(|l| l.id == *id))
+        })?;
         if self.links.iter().any(|l| l.id == id) {
             return None;
         }
-        self.links.push(Link { interface, id, retry_ms: 0 });
+        self.links.push(Link {
+            interface,
+            id,
+            retry_ms: 0,
+        });
         Some(id)
     }
 
-    pub fn allow_join(&mut self, interface: Interface, core: &Physical, listener: raven_netcore::SocketId) {
+    pub fn allow_join(
+        &mut self,
+        interface: Interface,
+        core: &Physical,
+        listener: raven_netcore::SocketId,
+    ) {
         if let Some(id) = self.register(interface, None, &PathManager::new()) {
-            let _ = core.backend().allow_multipath_join(&mut self.stream, listener, id);
+            let _ = core
+                .backend()
+                .allow_multipath_join(&mut self.stream, listener, id);
         }
     }
 
     pub fn service(
         &mut self,
         now: i64,
-        available: &[(Interface, Option<(&Physical, [u8; 4])>)],
+        available: &[PathAvailability<'_>],
         peer: ([u8; 4], u16),
         paths: &PathManager,
     ) {
         if self.stream.service().is_err() || self.stream.is_fallback() {
             return;
         }
-        let live = |interface| available.iter().find(|(i, _)| *i == interface).and_then(|(_, link)| *link);
-        let explicit = |addr| paths.paths().iter().find(|p| p.address == Address::V4(addr) && p.port.is_none());
+        let live = |interface| {
+            available
+                .iter()
+                .find(|(i, _)| *i == interface)
+                .and_then(|(_, link)| *link)
+        };
+        let explicit = |addr| {
+            paths
+                .paths()
+                .iter()
+                .find(|p| p.address == Address::V4(addr) && p.port.is_none())
+        };
         if !self.disabled && self.listener_file.is_none() {
             for &(interface, link) in available {
                 if let Some((_, addr)) = link {
@@ -108,9 +150,13 @@ impl Session {
             let current = live(link.interface);
             let id = u32::from(link.id);
             let _ = self.stream.set_path_available(id, current.is_some());
-            let Some((core, addr)) = current else { continue };
+            let Some((core, addr)) = current else {
+                continue;
+            };
             let destination = if self.listener_file.is_none() && id != 0 {
-                let (target, changed) = core.backend().multipath_destination(&mut self.stream, id, peer);
+                let (target, changed) =
+                    core.backend()
+                        .multipath_destination(&mut self.stream, id, peer);
                 if changed {
                     link.retry_ms = now;
                 }
@@ -134,8 +180,18 @@ impl Session {
             link.retry_ms = now.saturating_add(5_000);
             let backup = id != 0 && explicit(addr).is_none_or(|p| p.backup);
             if let Ok(nonce) = random()
-                && core.backend().join_multipath(&mut self.stream, destination, link.id, u32::from_ne_bytes(nonce), backup).is_ok()
-                && id != 0 && !backup
+                && core
+                    .backend()
+                    .join_multipath(
+                        &mut self.stream,
+                        destination,
+                        link.id,
+                        u32::from_ne_bytes(nonce),
+                        backup,
+                    )
+                    .is_ok()
+                && id != 0
+                && !backup
             {
                 self.stream.set_aggregation(true);
             }

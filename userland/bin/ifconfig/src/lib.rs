@@ -43,7 +43,9 @@ impl ParseError {
     /// Stable diagnostic text.
     pub const fn message(self) -> &'static str {
         match self {
-            Self::Usage => "usage: ifconfig [interface [address[/prefix] | up | down]]\n       ifconfig wlan0 scan|status|connect [freq MHz]|disconnect|reconnect|forget",
+            Self::Usage => {
+                "usage: ifconfig [interface [address[/prefix] | up | down]]\n       ifconfig wlan0 scan|status|connect [freq MHz]|disconnect|reconnect|forget"
+            }
             Self::BadName => "invalid interface name",
             Self::BadAddress => "invalid IPv4 address",
             Self::BadPrefix => "invalid prefix length",
@@ -112,9 +114,10 @@ pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, ParseError> {
             .filter(|&value| value != 0)
             .map(Command::WifiAt)
             .ok_or(ParseError::Usage),
-        ["wlan0", action @ ("scan" | "connect" | "status" | "disconnect" | "reconnect" | "forget")] => {
-            Ok(Command::Wifi(action))
-        }
+        [
+            "wlan0",
+            action @ ("scan" | "connect" | "status" | "disconnect" | "reconnect" | "forget"),
+        ] => Ok(Command::Wifi(action)),
         [name, state] if valid_name(name) && (*state == "up" || *state == "down") => {
             Ok(Command::SetState(name, *state == "up"))
         }

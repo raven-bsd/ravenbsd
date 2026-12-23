@@ -139,9 +139,10 @@ pub fn parse(text: &str) -> Result<NetworkConfig, String> {
                     if mptcp.is_some() {
                         return Err(format!("line {line_no}: duplicate key `network.mptcp`"));
                     }
-                    mptcp = Some(value.parse::<bool>().map_err(|_| {
-                        format!("line {line_no}: `network.mptcp` must be boolean")
-                    })?);
+                    mptcp =
+                        Some(value.parse::<bool>().map_err(|_| {
+                            format!("line {line_no}: `network.mptcp` must be boolean")
+                        })?);
                 }
                 "hostname" => {
                     if hostname.is_some() {

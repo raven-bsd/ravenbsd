@@ -79,8 +79,12 @@ mod program {
         if action != "status" {
             let mut packet = Zeroizing::new([0u8; 100]);
             let n = if action == "connect" {
-                let ssid = Zeroizing::new(raven_rt::session::read_line("Network name: ").map_err(describe)?);
-                let pass = Zeroizing::new(raven_rt::session::read_password("WPA2 password: ").map_err(describe)?);
+                let ssid = Zeroizing::new(
+                    raven_rt::session::read_line("Network name: ").map_err(describe)?,
+                );
+                let pass = Zeroizing::new(
+                    raven_rt::session::read_password("WPA2 password: ").map_err(describe)?,
+                );
                 raven_ifconfig::wifi_credentials_at(&mut packet, &ssid, &pass, frequency)?
             } else {
                 packet[0] = match action {

@@ -93,6 +93,7 @@ pub struct ControllerInput {
 }
 
 impl ControllerInput {
+    #[cfg(feature = "firmware")]
     pub(crate) fn is_retired(&self) -> bool {
         self.retired
     }

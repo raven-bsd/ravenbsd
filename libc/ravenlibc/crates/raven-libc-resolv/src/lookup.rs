@@ -648,7 +648,11 @@ fn name_from_dns_search(
     env: &Env,
 ) -> Result<Vec<Address>, Eai> {
     let raw = Config::Resolv
-        .read(env.files, crate::consts::FILE_READ_MAX, env.clock.monotonic_ms())
+        .read(
+            env.files,
+            crate::consts::FILE_READ_MAX,
+            env.clock.monotonic_ms(),
+        )
         .ok();
     let conf = parse_resolv_conf(raw.as_deref());
     let ext = crate::conf::parse_options_ext(raw.as_deref().unwrap_or(&[]));

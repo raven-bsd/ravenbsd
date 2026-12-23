@@ -1223,7 +1223,10 @@ impl<D: Device> Netd<D> {
             .filter_map(|(file, state)| match state {
                 File::Socket(state)
                     if (state.socket == Some(socket) && state.interface == interface)
-                        || state.session.as_ref().is_some_and(|s| s.owns(interface, socket))
+                        || state
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.owns(interface, socket))
                         || state.listeners.iter().any(|(core_interface, id)| {
                             *core_interface == interface && *id == socket
                         }) =>
@@ -1262,12 +1265,20 @@ impl<D: Device> Netd<D> {
                     .accepted_multipath(accepted.socket);
                 match result {
                     Ok(Some(stream)) => {
-                        let mut session = Session::new(stream, accepted.interface, Some(accepted.listener_file), false);
+                        let mut session = Session::new(
+                            stream,
+                            accepted.interface,
+                            Some(accepted.listener_file),
+                            false,
+                        );
                         // Resolve when opening the accepted file: another
                         // interface may have appeared since accept().
-                        if let Some(File::Socket(parent)) = self.files.get(&accepted.listener_file) {
+                        if let Some(File::Socket(parent)) = self.files.get(&accepted.listener_file)
+                        {
                             for (interface, listener) in parent.listener_entries() {
-                                if interface != accepted.interface && let Ok(core) = self.physical(interface) {
+                                if interface != accepted.interface
+                                    && let Ok(core) = self.physical(interface)
+                                {
                                     session.allow_join(interface, core, listener);
                                 }
                             }
@@ -2048,7 +2059,12 @@ impl<D: Device> Netd<D> {
                     )?;
                     (
                         id,
-                        Some(Box::new(Session::new(stream, interface, None, bound && local.ip != [0; 4]))),
+                        Some(Box::new(Session::new(
+                            stream,
+                            interface,
+                            None,
+                            bound && local.ip != [0; 4],
+                        ))),
                     )
                 } else {
                     (
@@ -2196,7 +2212,9 @@ impl<D: Device> Netd<D> {
                 if value == 1 {
                     socket.paths = None;
                 } else if self.mptcp_default {
-                    socket.paths.get_or_insert_with(raven_mptcp::PathManager::new);
+                    socket
+                        .paths
+                        .get_or_insert_with(raven_mptcp::PathManager::new);
                 }
             }
             SockOpt::IpTos => {
@@ -2277,7 +2295,9 @@ impl<D: Device> Netd<D> {
                 None => Ok(Response::Value(0)),
             };
         }
-        if let Some(id) = id && opt != SockOpt::TcpNoMptcp {
+        if let Some(id) = id
+            && opt != SockOpt::TcpNoMptcp
+        {
             return self
                 .core_ref(interface)
                 .get_socket_option(id, u32::from(opt.code()))
@@ -2292,7 +2312,9 @@ impl<D: Device> Netd<D> {
             SockOpt::RcvBuf => socket.rcvbuf,
             SockOpt::SndBuf => socket.sndbuf,
             SockOpt::TcpNoDelay => i32::from(socket.nodelay),
-            SockOpt::TcpNoMptcp if socket.transport == Transport::Tcp => i32::from(socket.paths.is_none()),
+            SockOpt::TcpNoMptcp if socket.transport == Transport::Tcp => {
+                i32::from(socket.paths.is_none())
+            }
             SockOpt::TcpNoMptcp => return Err(Errno::ENOPROTOOPT),
             SockOpt::IpTos => i32::from(socket.ip_tos),
             SockOpt::KeepAlive => i32::from(socket.keepalive),

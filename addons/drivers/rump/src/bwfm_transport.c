@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 /* Keep NetBSD's private SDPCM layout, credits, clock and completion in
  * the same translation unit as the donor. Only the SDIO RX call sites
  * are redirected. Ordinary authorized frames continue through bwfm_rx. */

@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 set -eu
 out=build/rump-host-tests
 inc=${1:-build/rump-host-bwfm/include}

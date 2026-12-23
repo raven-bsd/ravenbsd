@@ -77,14 +77,22 @@ impl<D: Device + 'static> RavenTcpipBackend<D> {
     }
 
     /// Resolve a peer announcement through this interface's live routing table.
-    pub fn multipath_destination(&self, stream: &mut Multipath<D>, id: u32, remote: ([u8; 4], u16)) -> (([u8; 4], u16), bool) {
-        let target = stream.peer_endpoint(|ip| {
-            let stack = self.stack.borrow();
-            let address = native::Ipv4Addr::new(ip);
-            stack.ipv4_config().is_some_and(|c| c.addr != address)
-                && stack.routes().lookup(address).is_some()
-        }).map_or(remote, |(ip, port)| (ip, port.unwrap_or(remote.1)));
-        let changed = stream.retire_pending_join(id, (IpAddr::V4(native::Ipv4Addr::new(target.0)), target.1));
+    pub fn multipath_destination(
+        &self,
+        stream: &mut Multipath<D>,
+        id: u32,
+        remote: ([u8; 4], u16),
+    ) -> (([u8; 4], u16), bool) {
+        let target = stream
+            .peer_endpoint(|ip| {
+                let stack = self.stack.borrow();
+                let address = native::Ipv4Addr::new(ip);
+                stack.ipv4_config().is_some_and(|c| c.addr != address)
+                    && stack.routes().lookup(address).is_some()
+            })
+            .map_or(remote, |(ip, port)| (ip, port.unwrap_or(remote.1)));
+        let changed =
+            stream.retire_pending_join(id, (IpAddr::V4(native::Ipv4Addr::new(target.0)), target.1));
         (target, changed)
     }
 

@@ -211,7 +211,9 @@ fn accepted_join(attach: usize, discover: bool, explicit: bool) {
     let listener = if explicit {
         server.open("net:mptcp").unwrap()
     } else {
-        server.open(&alloc::format!("net:tcp/0.0.0.0:{port}")).unwrap()
+        server
+            .open(&alloc::format!("net:tcp/0.0.0.0:{port}"))
+            .unwrap()
     };
     let bind = Endpoint { ip: [0; 4], port };
     assert_eq!(
@@ -381,7 +383,10 @@ fn outgoing_join(advertise: bool, early: bool) {
     let initial = a.link();
     let local = NicConfig::static_config(NIC_MAC, 1500, [10, 0, 2, 15], 24, None);
     let second = NicConfig::static_config([2, 0, 0, 0, 0, 3], 1500, [10, 0, 2, 17], 24, None);
-    let remote = Endpoint { ip: [10, 0, 2, 2], port: 80 };
+    let remote = Endpoint {
+        ip: [10, 0, 2, 2],
+        port: 80,
+    };
     client.attach_nic(a, local, 0);
     let mut first = NetCore::new(b, MAC, 0);
     let mut other = NetCore::new(d, MAC, 0);
@@ -393,15 +398,29 @@ fn outgoing_join(advertise: bool, early: bool) {
     first.backend().listen_multipath(listen, || Ok(42)).unwrap();
     other.backend().listen_multipath(alt, || Ok(42)).unwrap();
     let fd = client.open("net:tcp/10.0.2.2:80").unwrap();
-    assert_eq!(call_socket(&mut client, fd, Call::Connect(remote)), Response::Ok);
+    assert_eq!(
+        call_socket(&mut client, fd, Call::Connect(remote)),
+        Response::Ok
+    );
     for now in 1..300 {
         client.poll(now);
         first.poll(now);
     }
     let accepted = first.tcp_accept(listen).unwrap().unwrap();
-    let mut stream = first.backend().accepted_multipath(accepted).unwrap().unwrap();
-    other.backend().allow_multipath_join(&mut stream, alt, 1).unwrap();
-    let attach = if early { 320 } else { 300 + initial.config().rtt_ms as i64 };
+    let mut stream = first
+        .backend()
+        .accepted_multipath(accepted)
+        .unwrap()
+        .unwrap();
+    other
+        .backend()
+        .allow_multipath_join(&mut stream, alt, 1)
+        .unwrap();
+    let attach = if early {
+        320
+    } else {
+        300 + initial.config().rtt_ms as i64
+    };
     if advertise {
         stream.announce_join(1).unwrap();
         for now in 300..attach {
@@ -411,8 +430,20 @@ fn outgoing_join(advertise: bool, early: bool) {
         }
     }
     if advertise && !early {
-        let File::Socket(socket) = &client.files[&fd] else { unreachable!() };
-        assert_eq!(socket.session.as_ref().unwrap().stream.peer_endpoint(|_| true), Some((alternate, None)), "{}", initial.trace_text());
+        let File::Socket(socket) = &client.files[&fd] else {
+            unreachable!()
+        };
+        assert_eq!(
+            socket
+                .session
+                .as_ref()
+                .unwrap()
+                .stream
+                .peer_endpoint(|_| true),
+            Some((alternate, None)),
+            "{}",
+            initial.trace_text()
+        );
     }
     client.attach_wlan(c, second, attach, None);
     for now in attach..800 {
@@ -421,7 +452,12 @@ fn outgoing_join(advertise: bool, early: bool) {
         other.poll(now);
         stream.service().unwrap();
     }
-    assert_eq!(stream.subflows().len(), 2, "advertise={advertise} {}", trace.trace_text());
+    assert_eq!(
+        stream.subflows().len(),
+        2,
+        "advertise={advertise} {}",
+        trace.trace_text()
+    );
     client.set_carrier(Interface::Nic, false);
     client.poll(800);
     assert_eq!(client.write(fd, 0, b"request"), Ok(7));
@@ -463,7 +499,10 @@ fn offer_and_fallback(path: &str, enabled: bool, opt_out: bool) {
     let fd = netd.open(path).unwrap();
     let opt = SockOpt::TcpNoMptcp;
     if opt_out {
-        assert_eq!(call_socket(&mut netd, fd, Call::SetSockOpt { opt, value: 1 }), Response::Ok);
+        assert_eq!(
+            call_socket(&mut netd, fd, Call::SetSockOpt { opt, value: 1 }),
+            Response::Ok
+        );
     }
     let local = Endpoint {
         ip: config.addr,
@@ -489,11 +528,17 @@ fn offer_and_fallback(path: &str, enabled: bool, opt_out: bool) {
     let options = &syn[54..34 + usize::from(syn[46] >> 4) * 4];
     let options = raven_mptcp::option::parse_options(options).unwrap();
     if enabled && !opt_out {
-        assert!(matches!(options.as_slice(), [raven_mptcp::MptcpOption::MpCapable { .. }]));
+        assert!(matches!(
+            options.as_slice(),
+            [raven_mptcp::MptcpOption::MpCapable { .. }]
+        ));
     } else {
         assert!(options.is_empty());
     }
-    assert_eq!(call_socket(&mut netd, fd, Call::SetSockOpt { opt, value: 1 }), Response::Err(Errno::EINVAL));
+    assert_eq!(
+        call_socket(&mut netd, fd, Call::SetSockOpt { opt, value: 1 }),
+        Response::Err(Errno::EINVAL)
+    );
     assert_eq!(netd.write(fd, 0, b"hello"), Ok(5));
     let accepted = peer.tcp_accept(listener).unwrap().unwrap();
     for now in 3000..3050 {

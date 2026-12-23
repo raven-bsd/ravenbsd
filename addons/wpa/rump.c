@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors */
 /* Use the driver's libc and kernel entropy, including before /dev exists. */
 #include <time.h>
 #include <sys/random.h>

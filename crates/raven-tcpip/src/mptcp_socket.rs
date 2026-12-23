@@ -401,12 +401,15 @@ impl<D: Device + 'static> MptcpSocket<D> {
 
     /// Retire only an unconfirmed outgoing JOIN superseded by a peer announcement.
     pub fn retire_pending_join(&mut self, id: u32, target: (IpAddr, u16)) -> bool {
-        if id == 0 || self.joins.iter().any(|r| r.id == id)
+        if id == 0
+            || self.joins.iter().any(|r| r.id == id)
             || !self.pending.get(&id).is_some_and(|p| p.remote != target)
         {
             return false;
         }
-        let Some(path) = self.pending.remove(&id) else { return false };
+        let Some(path) = self.pending.remove(&id) else {
+            return false;
+        };
         path.stack.borrow_mut().close_subflow(path.transport);
         true
     }
@@ -418,14 +421,21 @@ impl<D: Device + 'static> MptcpSocket<D> {
     }
 
     /// Select an authenticated peer endpoint reachable through the candidate stack.
-    pub fn peer_endpoint(&self, mut eligible: impl FnMut([u8; 4]) -> bool) -> Option<([u8; 4], Option<u16>)> {
+    pub fn peer_endpoint(
+        &self,
+        mut eligible: impl FnMut([u8; 4]) -> bool,
+    ) -> Option<([u8; 4], Option<u16>)> {
         for path in self.paths.values() {
             let stack = path.stack.borrow();
             let socket = stack.sockets.subflows.entry(path.transport).ok()?.socket;
-            let Kind::Tcp(c) = &stack.sockets.record(socket).ok()?.kind else { continue };
+            let Kind::Tcp(c) = &stack.sockets.record(socket).ok()?.kind else {
+                continue;
+            };
             let Some(wire) = &c.multipath else { continue };
             for address in wire.peer_addresses.paths() {
-                if let raven_mptcp::Address::V4(ip) = address.address && eligible(ip) {
+                if let raven_mptcp::Address::V4(ip) = address.address
+                    && eligible(ip)
+                {
                     return Some((ip, address.port));
                 }
             }
