@@ -127,23 +127,33 @@ impl<D: Device> Stack<D> {
         let sender = from_wire(packet.sender_protocol());
         let sender_mac = packet.sender_hardware().octets();
         let target = from_wire(packet.target_protocol());
+        if sender.is_unspecified() {
+            return;
+        }
 
         match packet.operation() {
+            // RFC 5227 announcements target the sender's own address. They
+            // can move a live mapping, but cannot complete a pending lookup.
+            1 if sender == target => {
+                if self
+                    .neighbors
+                    .get(sender)
+                    .is_some_and(|entry| entry.is_resolved(now))
+                {
+                    self.learn_neighbor(sender, sender_mac, now);
+                }
+            }
             1 if target == config.addr => {
-                let gratuitous = sender == target;
-                if gratuitous {
-                    if self.neighbors.get(sender).is_some() {
-                        self.learn_neighbor(sender, sender_mac, now);
-                    }
-                    return;
-                }
-                if sender.is_unspecified() {
-                    return;
-                }
                 self.learn_neighbor(sender, sender_mac, now);
                 let _ = self.send_arp_reply(sender, sender_mac);
             }
-            2 if target == config.addr && !sender.is_unspecified() => {
+            // The first reply releases the queued packet. Later replies can
+            // refresh that mapping only if they confirm the same address.
+            2 if target == config.addr
+                && self.neighbors.get(sender).is_some_and(|entry| {
+                    entry.has_queued() || (entry.is_resolved(now) && entry.mac == Some(sender_mac))
+                }) =>
+            {
                 self.learn_neighbor(sender, sender_mac, now);
             }
             _ => {}
@@ -709,3 +719,7 @@ impl<D: Device> Stack<D> {
             .insert_resolved(address, mac, now, lifetime_ms);
     }
 }
+
+#[cfg(test)]
+#[path = "ipv4_stack_ut.rs"]
+mod tests;

@@ -264,6 +264,54 @@ fn arp_reply_resolves_the_neighbour_and_flushes_the_queue() {
 }
 
 #[test]
+fn competing_replies_preserve_the_queued_and_following_frames_destination() {
+    let other = [2, 0, 0, 0, 0, 3];
+    for (first, later) in [(BMAC, other), (other, BMAC)] {
+        let mut stack = default_stack();
+        stack.test_send_ipv4(b"queued", address(B), 17).unwrap();
+        stack.test_inject_frame(&arp_frame(2, first, B, AMAC, A), Instant::from_millis(2));
+        let now = Instant::from_millis(126);
+        stack.test_inject_frame(&arp_frame(2, later, B, AMAC, A), now);
+        stack.test_send_ipv4(b"next", address(B), 17).unwrap();
+        stack.poll(now);
+        let destinations: Vec<_> = stack
+            .test_trace()
+            .iter()
+            .map(|bytes| EthernetFrame::parse(bytes).unwrap())
+            .filter(|frame| frame.ether_type() == EtherType::Ipv4)
+            .map(|frame| frame.destination().octets())
+            .collect();
+        assert_eq!(destinations, [first, first]);
+        assert_eq!(stack.test_arp_requests(), 1);
+        let expiry = stack.neighbors().get(address(B)).unwrap().expires.unwrap();
+        stack.poll(expiry);
+        stack.test_send_ipv4(b"new", address(B), 17).unwrap();
+        assert_eq!(stack.test_arp_requests(), 2);
+        stack.test_inject_frame(&arp_frame(2, later, B, AMAC, A), expiry);
+        stack.poll(expiry);
+        let frame = EthernetFrame::parse(stack.test_trace().last().unwrap()).unwrap();
+        assert_eq!(frame.ether_type(), EtherType::Ipv4);
+        assert_eq!(frame.destination().octets(), later);
+    }
+}
+
+#[test]
+fn peer_movement_by_direct_request_or_announcement_updates_a_live_mapping() {
+    let moved = [2, 0, 0, 0, 0, 3];
+    for target in [A, B] {
+        let mut stack = default_stack();
+        stack.test_insert_neighbor(address(B), BMAC, Instant::ZERO, 60_000);
+        stack.test_inject_frame(
+            &arp_frame(1, moved, B, [0; 6], target),
+            Instant::from_millis(1),
+        );
+        assert_eq!(stack.neighbors().get(address(B)).unwrap().mac, Some(moved));
+        stack.test_inject_frame(&arp_frame(2, BMAC, B, AMAC, A), Instant::from_millis(2));
+        assert_eq!(stack.neighbors().get(address(B)).unwrap().mac, Some(moved));
+    }
+}
+
+#[test]
 fn arp_request_for_our_address_gets_a_reply() {
     let mut stack = default_stack();
     stack.test_inject_frame(&arp_frame(1, BMAC, B, [0; 6], A), Instant::ZERO);
