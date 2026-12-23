@@ -10,6 +10,7 @@ use core::cell::{Cell, RefCell};
 
 use raven_libc_abi::socket::{AF_INET, AF_INET6, AF_UNSPEC};
 use raven_libc_nss::FileSource;
+use raven_libc_nss::retained::Snapshots;
 use raven_libc_platform::backend::FakeSys;
 use raven_libc_resolv::{AddrInfoRec, Eai, Hints};
 
@@ -21,6 +22,7 @@ use crate::block::Deadline;
 const DONOR_RELOAD_DELAY_MS: u64 = 15_000;
 
 struct Files {
+    snapshots: alloc::boxed::Box<Snapshots>,
     data: RefCell<BTreeMap<String, Vec<u8>>>,
     nsswitch: Cell<usize>,
     hosts: Cell<usize>,
@@ -40,6 +42,7 @@ impl Files {
             b"nameserver 192.0.2.7\noptions timeout:2 attempts:2\n".to_vec(),
         );
         Self {
+            snapshots: alloc::boxed::Box::default(),
             data: RefCell::new(data),
             nsswitch: Cell::new(0),
             hosts: Cell::new(0),
@@ -59,6 +62,10 @@ impl Files {
 }
 
 impl FileSource for Files {
+    fn snapshots(&self) -> Option<&Snapshots> {
+        Some(&self.snapshots)
+    }
+
     fn read_file(&self, path: &str, _max: usize) -> Result<Vec<u8>, i32> {
         match path {
             "/etc/nsswitch.conf" => self.nsswitch.set(self.nsswitch.get().saturating_add(1)),
@@ -84,6 +91,23 @@ fn hints() -> Hints {
         family: AF_INET,
         socktype: raven_libc_resolv::SOCK_STREAM,
         ..Hints::default()
+    }
+}
+
+#[test]
+fn independent_sources_at_the_same_time_keep_distinct_resolver_snapshots() {
+    let (net, fake) = net();
+    let first = Files::new();
+    let second = Files::new();
+    first.put("/etc/hosts", b"192.0.2.61 source.example\n");
+    second.put("/etc/hosts", b"192.0.2.62 source.example\n");
+    fake.add_dns_answer(b"dns.example", 1, &[192, 0, 2, 63]);
+    for (files, expected) in [(&first, 61), (&second, 62), (&first, 61), (&second, 62)] {
+        let host = getaddrinfo(&net, files, Some("source.example"), Some("80"), &hints()).unwrap();
+        assert_eq!(host[0].addr.ip.as_bytes(), &[192, 0, 2, expected]);
+        let dns = getaddrinfo(&net, files, Some("dns.example"), Some("80"), &hints()).unwrap();
+        assert_eq!(dns[0].addr.ip.as_bytes(), &[192, 0, 2, 63]);
+        assert_eq!(files.reads(), (1, 1, 1));
     }
 }
 

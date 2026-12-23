@@ -23,12 +23,7 @@ use crate::name::{dn_expand, is_valid_hostname};
 use crate::traits::{Env, Probe};
 use crate::types::{Family, IpAddr, SockAddr};
 
-/// The retained `/etc/hosts` snapshot (OpenBSD `asr_check_reload` shape).
-static HOSTS_SNAPSHOT: raven_libc_nss::retained::Snapshot =
-    raven_libc_nss::retained::Snapshot::new();
-/// The retained `/etc/resolv.conf` snapshot.
-static RESOLV_CONF_SNAPSHOT: raven_libc_nss::retained::Snapshot =
-    raven_libc_nss::retained::Snapshot::new();
+use raven_libc_nss::retained::Config;
 
 /// One resolved address with the donor's sort key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -416,10 +411,8 @@ fn name_from_hosts(
 ) -> Result<Vec<Address>, Eai> {
     // OpenBSD asr_check_reload keeps the last configuration until the reload delay
     // expires; the hosts file is configuration, not an implicit answer cache.
-    let file = match raven_libc_nss::retained::load(
-        &HOSTS_SNAPSHOT,
+    let file = match Config::Hosts.read(
         env.files,
-        "/etc/hosts",
         crate::consts::FILE_READ_MAX,
         env.clock.monotonic_ms(),
     ) {
@@ -654,14 +647,9 @@ fn name_from_dns_search(
     canon: &mut String,
     env: &Env,
 ) -> Result<Vec<Address>, Eai> {
-    let raw = raven_libc_nss::retained::load(
-        &RESOLV_CONF_SNAPSHOT,
-        env.files,
-        "/etc/resolv.conf",
-        crate::consts::FILE_READ_MAX,
-        env.clock.monotonic_ms(),
-    )
-    .ok();
+    let raw = Config::Resolv
+        .read(env.files, crate::consts::FILE_READ_MAX, env.clock.monotonic_ms())
+        .ok();
     let conf = parse_resolv_conf(raw.as_deref());
     let ext = crate::conf::parse_options_ext(raw.as_deref().unwrap_or(&[]));
 

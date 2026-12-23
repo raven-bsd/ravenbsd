@@ -19,6 +19,7 @@ use raven_libc_resolv::netdb::{Proto, Protoent as CrateProtoent, Servent as Crat
 use raven_libc_resolv::{HostOrder, IpAddr};
 
 use crate::ffi::lock::SpinLock;
+use crate::pwd::source::ShellFiles;
 
 static FILES: ShellFiles = ShellFiles;
 
@@ -92,40 +93,6 @@ impl Netent {
         n_addrtype: 0,
         n_net: 0,
     };
-}
-
-struct ShellFiles;
-
-impl FileSource for ShellFiles {
-    fn read_file(&self, path: &str, max: usize) -> Result<Vec<u8>, i32> {
-        let platform = crate::ffi::platform::global();
-        let fd = platform
-            .open(path.as_bytes(), raven_libc_abi::fcntl::O_RDONLY as u32, 0)
-            .map_err(|error| i32::from(error.0))?;
-        let mut out = Vec::new();
-        let mut chunk = [0u8; 4096];
-        while out.len() < max {
-            let want = core::cmp::min(chunk.len(), max.saturating_sub(out.len()));
-            let slice = match chunk.get_mut(..want) {
-                Some(slice) => slice,
-                None => break,
-            };
-            match platform.read(fd, slice) {
-                Ok(0) => break,
-                Ok(count) => {
-                    if let Some(bytes) = slice.get(..count) {
-                        out.extend_from_slice(bytes);
-                    }
-                }
-                Err(error) => {
-                    let _ = platform.close(fd);
-                    return Err(i32::from(error.0));
-                }
-            }
-        }
-        platform.close(fd).map_err(|error| i32::from(error.0))?;
-        Ok(out)
-    }
 }
 
 struct Area {

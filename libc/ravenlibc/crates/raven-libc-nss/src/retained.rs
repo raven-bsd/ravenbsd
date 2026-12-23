@@ -28,6 +28,53 @@ pub const RELOAD_DELAY_MS: u64 = 15_000;
 /// directly and not retained, so behaviour is unchanged for an oversized file.
 pub const SNAPSHOT_MAX: usize = 64 * 1024;
 
+/// One resolver's retained files. Separate sources may have unrelated clocks,
+/// search policies and file contents even when the path strings are identical.
+#[derive(Default)]
+pub struct Snapshots {
+    nsswitch: Snapshot,
+    hosts: Snapshot,
+    resolv: Snapshot,
+}
+
+impl Snapshots {
+    /// Empty storage for the platform's static file source.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            nsswitch: Snapshot::new(),
+            hosts: Snapshot::new(),
+            resolv: Snapshot::new(),
+        }
+    }
+}
+
+/// Pair each resolver file with its own snapshot.
+pub enum Config {
+    /// Name service policy.
+    Nsswitch,
+    /// Local address database.
+    Hosts,
+    /// DNS servers and search options.
+    Resolv,
+}
+
+impl Config {
+    /// Apply the reload interval when the source owns retained storage.
+    pub fn read(self, fs: &dyn FileSource, max: usize, now_ms: u64) -> Result<Vec<u8>, Errno> {
+        let snapshots = fs.snapshots();
+        let (path, slot) = match self {
+            Self::Nsswitch => ("/etc/nsswitch.conf", snapshots.map(|s| &s.nsswitch)),
+            Self::Hosts => ("/etc/hosts", snapshots.map(|s| &s.hosts)),
+            Self::Resolv => ("/etc/resolv.conf", snapshots.map(|s| &s.resolv)),
+        };
+        match slot {
+            Some(snapshot) => load(snapshot, fs, path, max, now_ms),
+            None => fs.read_file(path, max),
+        }
+    }
+}
+
 /// One retained configuration-file snapshot.
 pub struct Snapshot {
     writer: AtomicBool,

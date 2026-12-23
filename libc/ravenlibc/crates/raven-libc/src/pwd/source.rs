@@ -2,7 +2,7 @@
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 //!
 //! The `FileSource` of C51's user-database parsers over C55's platform: open, read to the cap,
-//! close. The source is intentionally stateless; every lookup reads the file again (C51).
+//! close. Only NSS and resolver configuration is retained; user records are read afresh.
 
 use alloc::vec::Vec;
 
@@ -17,6 +17,12 @@ fn error(value: raven_libc_platform::Errno) -> i32 {
 }
 
 impl FileSource for ShellFiles {
+    fn snapshots(&self) -> Option<&raven_libc_nss::retained::Snapshots> {
+        use raven_libc_nss::retained::Snapshots;
+        static CONFIG: Snapshots = Snapshots::new();
+        Some(&CONFIG)
+    }
+
     fn read_file(&self, path: &str, max: usize) -> Result<Vec<u8>, i32> {
         let platform = crate::ffi::platform::global();
         let fd = platform

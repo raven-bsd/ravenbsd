@@ -46,6 +46,12 @@ pub const MAX_SOURCES: usize = 8;
 
 /// A file reader supplied by the platform layer.
 pub trait FileSource {
+    /// Retain configuration only within this source's resolver context.
+    /// A stateless reader cannot safely share another source's snapshots.
+    fn snapshots(&self) -> Option<&retained::Snapshots> {
+        None
+    }
+
     /// Read at most `max` bytes from `path`.
     fn read_file(&self, path: &str, max: usize) -> Result<Vec<u8>, Errno>;
 }
@@ -338,19 +344,11 @@ pub fn load(fs: &dyn FileSource) -> Nsswitch {
 /// the defaults, as [`load`] does.
 #[must_use]
 pub fn load_cached(fs: &dyn FileSource, now_ms: u64) -> Nsswitch {
-    match retained::load(
-        &NSSWITCH_SNAPSHOT,
-        fs,
-        "/etc/nsswitch.conf",
-        1024 * 1024,
-        now_ms,
-    ) {
+    match retained::Config::Nsswitch.read(fs, 1024 * 1024, now_ms) {
         Ok(bytes) => Nsswitch::parse(&bytes),
         Err(_) => Nsswitch::defaults(),
     }
 }
-
-static NSSWITCH_SNAPSHOT: retained::Snapshot = retained::Snapshot::new();
 
 /// Run the sources until one returns `Success` or a `[NOTFOUND=return]` stops the search.
 pub fn dispatch<F: FnMut(Source) -> Status>(list: &SourceList, mut f: F) -> Status {
