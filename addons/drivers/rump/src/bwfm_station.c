@@ -48,7 +48,7 @@ static struct {
 	enum phase state;
 	struct access_point aps[64], selected;
 	size_t count;
-	uint16_t sync;
+	uint16_t sync, frequency;
 	uint64_t deadline;
 	bool lost, associated, reconnect, ready, have_profile;
 	unsigned keys;
@@ -283,13 +283,26 @@ join_selected(void)
 	    ap->rsne, ap->rsne_len, ie, &len);
 	if (!wifi.sm)
 		return EINVAL;
-	struct bwfm_ext_join_params join = {0};
-	join.ssid.len = htole32(ap->length);
-	memcpy(join.ssid.ssid, ap->ssid, ap->length);
-	memcpy(join.assoc.bssid, ap->bssid, sizeof(ap->bssid));
-	join.scan.scan_type = BWFM_SCANTYPE_DEFAULT;
-	join.scan.nprobes = UINT32_MAX;
-	join.scan.active_time = join.scan.passive_time = join.scan.home_time = UINT32_MAX;
+	union {
+		struct bwfm_ext_join_params req;
+		uint8_t bytes[sizeof(struct bwfm_ext_join_params) + sizeof(uint16_t)];
+	} join = {0};
+	size_t bytes = sizeof(join.req);
+	join.req.ssid.len = htole32(ap->length);
+	memcpy(join.req.ssid.ssid, ap->ssid, ap->length);
+	memcpy(join.req.assoc.bssid, ap->bssid, sizeof(ap->bssid));
+	join.req.scan.scan_type = BWFM_SCANTYPE_DEFAULT;
+	join.req.scan.nprobes = UINT32_MAX;
+	join.req.scan.active_time = join.req.scan.passive_time = join.req.scan.home_time = UINT32_MAX;
+	if (wifi.frequency) {
+		/* brcmfmac channel_to_chanspec: direct the join scan to the
+		 * primary 20 MHz channel even when the AP advertises VHT. */
+		uint16_t spec = (ap->spec & BWFM_CHANSPEC_D11AC_BND_MASK) |
+		    BWFM_CHANSPEC_D11AC_BW_20 | primary_channel(ap->spec);
+		join.req.assoc.chanspec_num = htole32(1);
+		join.req.assoc.chanspec_list[0] = htole16(spec);
+		bytes += sizeof(uint16_t);
+	}
 	wifi.state = JOINING;
 	wifi.deadline = now_ms() + IEEE80211_TRANS_WAIT * 1000;
 	if (bwfm_fwvar_var_set_int(sc, "roam_off", 1) ||
@@ -298,7 +311,7 @@ join_selected(void)
 	    bwfm_fwvar_var_set_int(sc, "wsec", BWFM_WSEC_AES) ||
 	    bwfm_fwvar_var_set_int(sc, "auth", BWFM_AUTH_OPEN) ||
 	    bwfm_fwvar_var_set_int(sc, "mfp", BWFM_MFP_NONE) ||
-	    bwfm_fwvar_var_set_data(sc, "join", &join, sizeof(join))) {
+	    bwfm_fwvar_var_set_data(sc, "join", &join, bytes)) {
 		stop_session(FAILED);
 		return EIO;
 	}
@@ -461,6 +474,7 @@ forget(void)
 {
 	erase(wifi.pmk, sizeof(wifi.pmk));
 	erase(&wifi.selected, sizeof(wifi.selected));
+	wifi.frequency = 0;
 	wifi.have_profile = false;
 }
 
@@ -492,8 +506,17 @@ raven_bwfm_command(const uint8_t *cmd, size_t n)
 	if (n == 1 && *cmd == 'R')
 		return wifi.have_profile ? join_selected() : ENOENT;
 	if (*cmd != 'C' || n < 3 || !cmd[1] || cmd[1] > 32 ||
-	    cmd[2] < 8 || cmd[2] > 63 || n != 3u + cmd[1] + cmd[2])
+	    cmd[2] < 8 || cmd[2] > 63)
 		return EINVAL;
+	size_t end = 3u + cmd[1] + cmd[2];
+	uint16_t frequency = 0;
+	if (n != end) {
+		if (n != end + 2)
+			return EINVAL;
+		frequency = cmd[end] | ((uint16_t)cmd[end + 1] << 8);
+		if (!frequency)
+			return EINVAL;
+	}
 	if (wifi.have_profile)
 		return EEXIST;
 	const uint8_t *ssid = cmd + 3;
@@ -504,6 +527,8 @@ raven_bwfm_command(const uint8_t *cmd, size_t n)
 	const struct access_point *chosen = NULL;
 	for (size_t i = 0; i < wifi.count; i++) {
 		struct access_point *ap = &wifi.aps[i];
+		if (frequency && radio()->sc_ic.ic_channels[primary_channel(ap->spec)].ic_freq != frequency)
+			continue;
 		if (ap->length == cmd[1] && !memcmp(ap->ssid, ssid, cmd[1]) &&
 		    ap->rsne_len && (!chosen || ap->rssi > chosen->rssi))
 			chosen = ap;
@@ -515,6 +540,7 @@ raven_bwfm_command(const uint8_t *cmd, size_t n)
 	int error = raven_wpa_psk(pass, ssid, cmd[1], wifi.pmk);
 	erase(pass, sizeof(pass));
 	wifi.selected = *chosen;
+	wifi.frequency = frequency;
 	wifi.reconnect = false;
 	error = error ? EIO : join_selected();
 	if (error)
@@ -538,6 +564,14 @@ raven_bwfm_status(char *out, size_t cap, size_t *written)
 	if (n < 0 || (size_t)n >= cap)
 		return EOVERFLOW;
 	size_t used = n;
+	if (wifi.state == ONLINE) {
+		unsigned ch = primary_channel(wifi.selected.spec);
+		n = snprintf(out + used, cap - used, "ch %u\t%u MHz\n",
+		    ch, (unsigned)radio()->sc_ic.ic_channels[ch].ic_freq);
+		if (n < 0 || (size_t)n >= cap - used)
+			return EOVERFLOW;
+		used += n;
+	}
 	if (wifi.state == IDLE) {
 		for (size_t i = 0; i < wifi.count; i++) {
 			const struct access_point *ap = &wifi.aps[i];

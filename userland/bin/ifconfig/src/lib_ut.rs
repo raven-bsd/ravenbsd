@@ -15,6 +15,23 @@ fn wifi_commands_never_take_secrets_on_argv() {
 }
 
 #[test]
+fn frequency_selection_is_explicit_and_never_takes_a_secret() {
+    assert_eq!(
+        parse(&["wlan0", "connect", "freq", "5180"]),
+        Ok(Command::WifiAt(5180))
+    );
+    for bad in ["0", "-1", "65536", "5GHz", ""] {
+        assert!(parse(&["wlan0", "connect", "freq", bad]).is_err());
+    }
+    assert!(parse(&["wlan0", "connect", "freq", "5180", "password"]).is_err());
+    let mut packet = [0; 100];
+    let n = wifi_credentials_at(&mut packet, " a ", " 123456 ", Some(5180)).unwrap();
+    assert_eq!(&packet[..n], b"C\x03\x08 a  123456 \x3c\x14");
+    let n = wifi_credentials_at(&mut packet, &"s".repeat(32), &"p".repeat(63), Some(2412)).unwrap();
+    assert_eq!(n, packet.len());
+}
+
+#[test]
 fn wifi_credentials_bind_the_exact_selection_and_preserve_spaces() {
     let mut packet = [0; 98];
     assert!(wifi_credentials(&mut packet, "", "12345678").is_err());

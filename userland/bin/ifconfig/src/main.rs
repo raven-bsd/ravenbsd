@@ -40,11 +40,16 @@ mod program {
         let values: alloc::vec::Vec<&str> = args.iter().skip(1).collect();
         let command = parse(&values).map_err(|error| String::from(error.message()))?;
         let client = Client::new();
-        if let Command::Wifi(action) = command {
+        let wifi = match command {
+            Command::Wifi(action) => Some((action, None)),
+            Command::WifiAt(mhz) => Some(("connect", Some(mhz))),
+            _ => None,
+        };
+        if let Some((action, frequency)) = wifi {
             let handle = client
                 .open("wlan:manage", READ_WRITE)
                 .map_err(|e| e.description().to_string())?;
-            let result = station(&client, handle, action);
+            let result = station(&client, handle, action, frequency);
             let _ = client.close(handle);
             return result;
         }
@@ -52,7 +57,7 @@ mod program {
             .open("net:", READ_WRITE)
             .map_err(|error| error.description().to_string())?;
         let result = match command {
-            Command::Wifi(_) => unreachable!(),
+            Command::Wifi(_) | Command::WifiAt(_) => unreachable!(),
             Command::List => list(&client, control),
             Command::Get(name) => get(&client, control, name),
             Command::SetAddress(name, address, prefix) => {
@@ -68,14 +73,15 @@ mod program {
         client: &Client,
         handle: raven_abi::types::Handle,
         action: &str,
+        frequency: Option<u16>,
     ) -> Result<(), String> {
         let describe = |e: raven_abi::errno::Errno| e.description().to_string();
         if action != "status" {
-            let mut packet = Zeroizing::new([0u8; 98]);
+            let mut packet = Zeroizing::new([0u8; 100]);
             let n = if action == "connect" {
                 let ssid = Zeroizing::new(raven_rt::session::read_line("Network name: ").map_err(describe)?);
                 let pass = Zeroizing::new(raven_rt::session::read_password("WPA2 password: ").map_err(describe)?);
-                raven_ifconfig::wifi_credentials(&mut packet, &ssid, &pass)?
+                raven_ifconfig::wifi_credentials_at(&mut packet, &ssid, &pass, frequency)?
             } else {
                 packet[0] = match action {
                     "scan" => b'S',

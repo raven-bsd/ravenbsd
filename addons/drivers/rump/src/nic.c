@@ -268,7 +268,7 @@ dispatch(struct SchemePacket *request, struct SchemePacket *reply)
 			reply->buffer_len = written;
 			return error;
 		}
-		if (request->opcode != 3 || request->buffer_len > 98)
+		if (request->opcode != 3 || request->buffer_len > 100)
 			return EINVAL;
 		int error = raven_bwfm_command(buf, request->buffer_len);
 		if (!error)

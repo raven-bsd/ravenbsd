@@ -19,6 +19,7 @@ static unsigned activation_calls;
 static unsigned disassociations;
 static bool accept_rsn;
 static unsigned join_step;
+static unsigned target;
 
 int raven_bwfm_activate(void)
 {
@@ -71,13 +72,13 @@ int bwfm_fwvar_cmd_set_data(struct bwfm_softc *s, int k, void *p, size_t n)
 int bwfm_fwvar_cmd_get_data(struct bwfm_softc *s, int k, void *p, size_t n)
 {
 	assert(k == BWFM_C_GET_BSSID && n == 6);
-	memcpy(p, wifi.aps[0].bssid, n);
+	memcpy(p, wifi.aps[target].bssid, n);
 	return 0;
 }
 int bwfm_fwvar_var_get_int(struct bwfm_softc *s, const char *k, uint32_t *p)
 {
 	assert(!strcmp(k, "chanspec"));
-	*p = wifi.aps[0].spec;
+	*p = wifi.aps[target].spec;
 	return 0;
 }
 int raven_bwfm_eapol_tx(struct bwfm_softc *s, const uint8_t *data, size_t n) { return send_result; }
@@ -99,9 +100,13 @@ bwfm_fwvar_var_set_data(struct bwfm_softc *sc, const char *name, void *p, size_t
 	}
 	if (!strcmp(name, "join")) {
 		struct bwfm_ext_join_params *req = p;
-		assert(join_step == 5 && n == sizeof(*req));
+		assert(join_step == 5 && n == sizeof(*req) + (target ? 2 : 0));
 		assert(req->scan.scan_type == BWFM_SCANTYPE_DEFAULT && req->scan.nprobes == UINT32_MAX);
-		assert(!req->assoc.chanspec_num && !memcmp(req->assoc.bssid, wifi.aps[0].bssid, 6));
+		assert(!memcmp(req->assoc.bssid, wifi.aps[target].bssid, 6));
+		assert(le32toh(req->assoc.chanspec_num) == (target ? 1 : 0));
+		if (target)
+			assert(le16toh(req->assoc.chanspec_list[0]) ==
+			    (BWFM_CHANSPEC_D11AC_BND_5G | BWFM_CHANSPEC_D11AC_BW_20 | 36));
 		assert(le32toh(req->ssid.len) == 3 && !memcmp(req->ssid.ssid, "a\0b", 3));
 		return 0;
 	}
@@ -118,7 +123,9 @@ main(void)
 	device.sc_if.if_softc = &device;
 	device.sc_io_type = BWFM_IO_TYPE_D11AC;
 	device.sc_ic.ic_channels[1].ic_flags = IEEE80211_CHAN_2GHZ;
+	device.sc_ic.ic_channels[1].ic_freq = 2412;
 	device.sc_ic.ic_channels[36].ic_flags = IEEE80211_CHAN_5GHZ;
+	device.sc_ic.ic_channels[36].ic_freq = 5180;
 	policy_ok = false;
 	activation_error = EPERM;
 	const uint8_t scan = 'S';
@@ -178,6 +185,28 @@ main(void)
 	wifi.associated = true;
 	raven_bwfm_poll();
 	assert(wifi.state == AUTHENTICATING && !raven_bwfm_online());
+	assert(raven_bwfm_command((const uint8_t *)"F", 1) == 0);
+	bss.chanspec = BWFM_CHANSPEC_D11AC_BND_5G | BWFM_CHANSPEC_D11AC_BW_80 | 42;
+	bss.bssid[5]++;
+	bss.rssi = htole16((uint16_t)-70);
+	memcpy(row, &bss, sizeof(bss));
+	assert(record_ap(row, sizeof(row)) && wifi.count == 2);
+	uint8_t pinned[] = "C\x03\x08" "a\0b12345678\x00\x00";
+	assert(raven_bwfm_command(pinned, sizeof(pinned) - 1) == EINVAL);
+	pinned[sizeof(pinned) - 3] = 1;
+	assert(raven_bwfm_command(pinned, sizeof(pinned) - 1) == ENOENT && !wifi.sm);
+	pinned[sizeof(pinned) - 3] = 0x3c;
+	pinned[sizeof(pinned) - 2] = 0x14;
+	target = 1;
+	join_step = 0;
+	assert(raven_bwfm_command(pinned, sizeof(pinned) - 1) == 0);
+	assert(wifi.state == JOINING && wifi.selected.spec == wifi.aps[1].spec);
+	assert(raven_bwfm_command((const uint8_t *)"D", 1) == 0);
+	join_step = 0;
+	assert(raven_bwfm_command((const uint8_t *)"R", 1) == 0);
+	wifi.associated = true;
+	raven_bwfm_poll();
+	assert(wifi.state == AUTHENTICATING);
 	uint8_t key[16] = {1}, seq[] = {1,2,3,4,5,6};
 	assert(install_key(&wifi, 0, key, seq) == 0);
 	assert(captured.rxiv.hi == 0x06050403 && captured.rxiv.lo == 0x0201);
@@ -211,7 +240,7 @@ main(void)
 	key_error = EIO;
 	assert(install_key(&wifi, 1, key, seq) != 0 && !raven_bwfm_online());
 	assert(stop_session(IDLE) != 0 && wifi.state == FAULT);
-	assert(disassociations == 2 && wifi.keys != 0);
+	assert(disassociations == 4 && wifi.keys != 0);
 	assert(remove_keys() != 0 && wifi.state == FAULT);
 	assert(install_key(&wifi, 1, key, seq) != 0);
 	assert(!raven_bwfm_online());

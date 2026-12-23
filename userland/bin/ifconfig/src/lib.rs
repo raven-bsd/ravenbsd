@@ -22,6 +22,8 @@ pub enum Command<'a> {
     SetState(&'a str, bool),
     /// One station operation. Credentials are accepted only from a terminal.
     Wifi(&'a str),
+    /// Connect only on the specified primary channel frequency in MHz.
+    WifiAt(u16),
 }
 
 /// Why the arguments were rejected.
@@ -41,7 +43,7 @@ impl ParseError {
     /// Stable diagnostic text.
     pub const fn message(self) -> &'static str {
         match self {
-            Self::Usage => "usage: ifconfig [interface [address[/prefix] | up | down]]\n       ifconfig wlan0 scan|status|connect|disconnect|reconnect|forget",
+            Self::Usage => "usage: ifconfig [interface [address[/prefix] | up | down]]\n       ifconfig wlan0 scan|status|connect [freq MHz]|disconnect|reconnect|forget",
             Self::BadName => "invalid interface name",
             Self::BadAddress => "invalid IPv4 address",
             Self::BadPrefix => "invalid prefix length",
@@ -104,6 +106,12 @@ pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, ParseError> {
     match args {
         [] | [""] => Ok(Command::List),
         [name] if valid_name(name) => Ok(Command::Get(name)),
+        ["wlan0", "connect", "freq", mhz] => mhz
+            .parse::<u16>()
+            .ok()
+            .filter(|&value| value != 0)
+            .map(Command::WifiAt)
+            .ok_or(ParseError::Usage),
         ["wlan0", action @ ("scan" | "connect" | "status" | "disconnect" | "reconnect" | "forget")] => {
             Ok(Command::Wifi(action))
         }
@@ -122,6 +130,29 @@ pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, ParseError> {
 /// the complete buffer, including on an interrupted or short write.
 pub fn wifi_credentials(
     packet: &mut [u8; 98],
+    ssid: &str,
+    password: &str,
+) -> Result<usize, &'static str> {
+    encode_credentials(packet, ssid, password)
+}
+
+/// Append the optional little-endian primary frequency to the station request.
+pub fn wifi_credentials_at(
+    packet: &mut [u8; 100],
+    ssid: &str,
+    password: &str,
+    frequency: Option<u16>,
+) -> Result<usize, &'static str> {
+    let end = encode_credentials(packet, ssid, password)?;
+    if let Some(mhz) = frequency {
+        packet[end..end + 2].copy_from_slice(&mhz.to_le_bytes());
+        return Ok(end + 2);
+    }
+    Ok(end)
+}
+
+fn encode_credentials(
+    packet: &mut [u8],
     ssid: &str,
     password: &str,
 ) -> Result<usize, &'static str> {
