@@ -241,6 +241,7 @@ consts = [
   { name = "TCP_ZEROCOPY_RECEIVE", value = 35 },
   { name = "TCP_INQ", value = 36 },
   { name = "TCP_TX_DELAY", value = 37 },
+  { name = "TCP_NO_MPTCP", value = 0x10000, doc = "RavenBSD: opt out of automatic MPTCP before connect or listen" },
   { name = "TCP_CM_INQ", alias = "TCP_INQ" },
   { name = "TCP_ESTABLISHED", value = 1 },
   { name = "TCP_SYN_SENT", value = 2 },

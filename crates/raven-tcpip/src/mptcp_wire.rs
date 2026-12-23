@@ -142,6 +142,8 @@ pub(crate) struct Wire {
     address_busy_until: Option<i64>,
     // At most one entry per registered alternate listener, never allocated by input.
     announcements: BTreeMap<u8, Announcement>,
+    pub peer_addresses: raven_mptcp::PathManager,
+    echo: Option<MptcpOption>,
 }
 
 struct Announcement {
@@ -176,6 +178,8 @@ impl Wire {
             address_signal: None,
             address_busy_until: None,
             announcements: BTreeMap::new(),
+            peer_addresses: raven_mptcp::PathManager::new(),
+            echo: None,
         }
     }
 
@@ -202,22 +206,31 @@ impl Wire {
                 return None;
             }
         }
+        Some(MptcpOption::AddAddr {
+            echo: false,
+            address_id: id,
+            address: Address::V4(address),
+            port: None,
+            hmac: Some(Self::address_tag(local, peer, id, address, None)),
+        })
+    }
+
+    fn address_tag(local: u64, peer: u64, id: u8, address: [u8; 4], port: Option<u16>) -> [u8; 8] {
         let mut key = [0; 16];
         key[..8].copy_from_slice(&local.to_be_bytes());
         key[8..].copy_from_slice(&peer.to_be_bytes());
         let mut message = [0; 7];
         message[0] = id;
         message[1..5].copy_from_slice(&address);
+        message[5..].copy_from_slice(&port.unwrap_or(0).to_be_bytes());
         let digest = raven_mptcp::hmac_sha256(&key, &message);
         let mut tag = [0; 8];
         tag.copy_from_slice(&digest[24..]);
-        Some(MptcpOption::AddAddr {
-            echo: false,
-            address_id: id,
-            address: Address::V4(address),
-            port: None,
-            hmac: Some(tag),
-        })
+        tag
+    }
+
+    pub fn take_echo(&mut self) -> Option<MptcpOption> {
+        self.echo.take()
     }
 
     pub fn begin_address_ack(&mut self, signal: MptcpOption) {
@@ -572,6 +585,28 @@ impl Wire {
             return false;
         }
         for option in &parsed {
+            if let MptcpOption::RemoveAddr(ids) = option {
+                for id in &ids.ids {
+                    let _ = self.peer_addresses.remove(*id);
+                }
+            }
+            if let MptcpOption::AddAddr {
+                echo: false, address_id, address: Address::V4(ip), port, hmac: Some(tag),
+            } = option
+                && let Some((local, peer, _)) = self.keys
+                && self.confirmed && *address_id != 0 && *port != Some(0)
+                && !matches!(ip[0], 0 | 127 | 224..=255)
+                && raven_mptcp::crypto::tag_eq(tag, &Self::address_tag(peer, local, *address_id, *ip, *port))
+            {
+                let path = raven_mptcp::Path::new(*address_id, Address::V4(*ip), *port);
+                if self.peer_addresses.get(*address_id) == Some(&path)
+                    || self.peer_addresses.announce(path).is_ok()
+                {
+                    self.echo = Some(MptcpOption::AddAddr {
+                        echo: true, address_id: *address_id, address: path.address, port: *port, hmac: None,
+                    });
+                }
+            }
             if let MptcpOption::AddAddr {
                 echo: true,
                 address_id,

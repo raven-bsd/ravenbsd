@@ -152,6 +152,8 @@ pub enum SockOpt {
     IpTos = 6,
     /// `SO_KEEPALIVE`.
     KeepAlive = 7,
+    /// `TCP_NO_MPTCP` before connect/listen.
+    TcpNoMptcp = 8,
 }
 
 impl SockOpt {
@@ -170,6 +172,7 @@ impl SockOpt {
             5 => Some(Self::Error),
             6 => Some(Self::IpTos),
             7 => Some(Self::KeepAlive),
+            8 => Some(Self::TcpNoMptcp),
             _ => None,
         }
     }
@@ -751,6 +754,7 @@ impl fmt::Display for SockOpt {
             Self::TcpNoDelay => "TCP_NODELAY",
             Self::IpTos => "IP_TOS",
             Self::KeepAlive => "SO_KEEPALIVE",
+            Self::TcpNoMptcp => "TCP_NO_MPTCP",
             Self::Error => "SO_ERROR",
         })
     }

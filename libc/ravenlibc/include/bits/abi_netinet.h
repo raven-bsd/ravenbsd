@@ -257,6 +257,8 @@
 #define TCP_NOPUSH TCP_CORK
 #endif
 #define TCP_NOTSENT_LOWAT 25
+/* RavenBSD: opt out of automatic MPTCP before connect or listen */
+#define TCP_NO_MPTCP 65536
 #define TCP_QUEUE_SEQ 21
 #define TCP_QUICKACK 12
 #define TCP_RECEIVE_ZEROCOPY_FLAG_TLB_CLEAN_HINT 1

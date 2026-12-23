@@ -246,6 +246,8 @@ pub const TCP_NODELAY: i32 = 1;
 /// visible: bsd
 pub const TCP_NOPUSH: i32 = TCP_CORK;
 pub const TCP_NOTSENT_LOWAT: i32 = 25;
+/// RavenBSD: opt out of automatic MPTCP before connect or listen
+pub const TCP_NO_MPTCP: i32 = 65536;
 pub const TCP_QUEUE_SEQ: i32 = 21;
 pub const TCP_QUICKACK: i32 = 12;
 pub const TCP_RECEIVE_ZEROCOPY_FLAG_TLB_CLEAN_HINT: i32 = 1;
@@ -484,6 +486,7 @@ pub const ALL: &[(&str, i128)] = &[
     ("TCP_NODELAY", 1i128),
     ("TCP_NOPUSH", 3i128),
     ("TCP_NOTSENT_LOWAT", 25i128),
+    ("TCP_NO_MPTCP", 65536i128),
     ("TCP_QUEUE_SEQ", 21i128),
     ("TCP_QUICKACK", 12i128),
     ("TCP_RECEIVE_ZEROCOPY_FLAG_TLB_CLEAN_HINT", 1i128),

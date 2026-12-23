@@ -46,6 +46,8 @@ pub struct StaticNetwork {
 /// A validated `[network]` section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkConfig {
+    /// Negotiate MPTCP on ordinary TCP sockets.
+    pub mptcp: bool,
     /// Configured hostname, applied through `sysd` at boot.
     pub hostname: Option<String>,
     /// DHCP or static addressing.
@@ -61,6 +63,7 @@ impl NetworkConfig {
         Self {
             hostname,
             mode: NetworkMode::Dhcp,
+            mptcp: true,
             static_network: None,
         }
     }
@@ -77,6 +80,7 @@ impl NetworkConfig {
         Self {
             hostname,
             mode: NetworkMode::Static,
+            mptcp: true,
             static_network: Some(StaticNetwork {
                 address,
                 prefix,
@@ -105,6 +109,9 @@ impl NetworkConfig {
     #[must_use]
     pub fn to_node(&self) -> Node {
         let mut network = std::collections::BTreeMap::new();
+        if !self.mptcp {
+            network.insert("mptcp".to_string(), Node::Bool(false));
+        }
         if let Some(hostname) = &self.hostname {
             network.insert("hostname".to_string(), Node::String(hostname.clone()));
         }
@@ -152,6 +159,9 @@ impl NetworkConfig {
     #[must_use]
     pub fn render(&self) -> String {
         let mut text = String::from("[network]\n");
+        if !self.mptcp {
+            text.push_str("mptcp = false\n");
+        }
         if let Some(hostname) = &self.hostname {
             text.push_str(&format!("hostname = \"{hostname}\"\n"));
         }
@@ -186,9 +196,11 @@ pub fn from_node(node: &Node) -> Result<NetworkConfig, String> {
         .ok_or_else(|| String::from("`network` must be a table"))?;
     let mut hostname = None;
     let mut mode = None;
+    let mut mptcp = true;
     let mut static_network = None;
     for (key, value) in table {
         match key.as_str() {
+            "mptcp" => mptcp = value.as_bool().ok_or_else(|| String::from("`network.mptcp` must be boolean"))?,
             "hostname" => {
                 let name = value
                     .as_str()
@@ -216,6 +228,7 @@ pub fn from_node(node: &Node) -> Result<NetworkConfig, String> {
     }
     let mode = mode.ok_or_else(|| String::from("`network.mode` is required"))?;
     let config = NetworkConfig {
+        mptcp,
         hostname,
         mode,
         static_network,

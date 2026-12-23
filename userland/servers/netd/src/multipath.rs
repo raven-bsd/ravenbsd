@@ -4,6 +4,8 @@
 //! is not a negotiated subflow. Report no data paths on a fallback stream.
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
+use crate::Interface;
 use raven_abi::errno::Errno;
 use raven_mptcp::{Address, Error, Path, PathManager};
 use raven_netcore::{Device, IpAddr, Multipath, NetCore};
@@ -31,87 +33,112 @@ pub(super) fn random<const N: usize>() -> Result<[u8; N], Errno> {
 
 pub(super) struct Session {
     pub stream: Stream,
-    pub alternate: u8,
-    pub retry_ms: i64,
+    links: Vec<Link>,
     pub disabled: bool,
     /// Originating listener for passive connections, including late interfaces.
     pub listener_file: Option<u64>,
 }
 
+struct Link {
+    interface: Interface,
+    id: u8,
+    retry_ms: i64,
+}
+
 impl Session {
+    pub fn owns(&self, interface: Interface, socket: raven_netcore::SocketId) -> bool {
+        self.links.iter().any(|link| link.interface == interface && self.stream
+            .transport_id(u32::from(link.id)).is_some_and(|id| id.0 == socket.0))
+    }
+
+    pub fn new(stream: Stream, primary: Interface, listener_file: Option<u64>, disabled: bool) -> Self {
+        Self {
+            stream,
+            links: alloc::vec![Link { interface: primary, id: 0, retry_ms: 0 }],
+            listener_file,
+            disabled,
+        }
+    }
+
+    // IDs are scoped to this connection and survive carrier loss and reordering.
+    fn register(&mut self, interface: Interface, preferred: Option<u8>, paths: &PathManager) -> Option<u8> {
+        if let Some(link) = self.links.iter().find(|l| l.interface == interface) {
+            return Some(link.id);
+        }
+        if self.links.len() >= raven_mptcp::MAX_PATHS {
+            return None;
+        }
+        let id = preferred.or_else(|| (1..=u8::MAX).find(|id| {
+            paths.get(*id).is_none() && !self.links.iter().any(|l| l.id == *id)
+        }))?;
+        if self.links.iter().any(|l| l.id == id) {
+            return None;
+        }
+        self.links.push(Link { interface, id, retry_ms: 0 });
+        Some(id)
+    }
+
+    pub fn allow_join(&mut self, interface: Interface, core: &Physical, listener: raven_netcore::SocketId) {
+        if let Some(id) = self.register(interface, None, &PathManager::new()) {
+            let _ = core.backend().allow_multipath_join(&mut self.stream, listener, id);
+        }
+    }
+
     pub fn service(
         &mut self,
         now: i64,
-        primary: Option<(&Physical, [u8; 4])>,
-        other: Option<(&Physical, [u8; 4])>,
+        available: &[(Interface, Option<(&Physical, [u8; 4])>)],
         peer: ([u8; 4], u16),
         paths: &PathManager,
     ) {
         if self.stream.service().is_err() || self.stream.is_fallback() {
             return;
         }
-        let _ = self.stream.set_path_available(0, primary.is_some());
-        // A passive peer's ephemeral source port is not a listener.
-        if self.listener_file.is_some() {
-            let _ = self
-                .stream
-                .set_path_available(u32::from(self.alternate), other.is_some());
-            if primary.is_some() && other.is_some()
-                && self.stream.transport_id(u32::from(self.alternate)).is_none()
-            {
-                // Only registered wildcard listeners can advertise. The
-                // peer initiates MP_JOIN against that listener's port.
-                let _ = self.stream.announce_join(self.alternate);
-            }
-            return;
-        }
-        let id = u32::from(self.alternate);
-        if self.stream.transport_id(id).is_some() {
-            let _ = self.stream.set_path_available(id, other.is_some());
-            if !self.disabled
-                && self.stream.transport_id(0).is_none()
-                && let Some((core, _)) = primary
-                && now >= self.retry_ms
-            {
-                self.retry_ms = now.saturating_add(5_000);
-                if let Ok(nonce) = random() {
-                    let _ = core.backend().join_multipath(
-                        &mut self.stream,
-                        peer,
-                        0,
-                        u32::from_ne_bytes(nonce),
-                        false,
-                    );
+        let live = |interface| available.iter().find(|(i, _)| *i == interface).and_then(|(_, link)| *link);
+        let explicit = |addr| paths.paths().iter().find(|p| p.address == Address::V4(addr) && p.port.is_none());
+        if !self.disabled && self.listener_file.is_none() {
+            for &(interface, link) in available {
+                if let Some((_, addr)) = link {
+                    self.register(interface, explicit(addr).map(|p| p.address_id), paths);
                 }
             }
-            return;
         }
-        let Some((core, addr)) = other else {
-            return;
-        };
-        if self.disabled || now < self.retry_ms {
-            return;
-        }
-        self.retry_ms = now.saturating_add(5_000);
-        let explicit = paths
-            .paths()
-            .iter()
-            .find(|p| p.address == Address::V4(addr) && p.port.is_none());
-        self.alternate = explicit.map_or(1, |p| p.address_id);
-        let backup = explicit.is_none_or(|p| p.backup);
-        let Ok(random) = random() else { return };
-        if core
-            .backend()
-            .join_multipath(
-                &mut self.stream,
-                peer,
-                self.alternate,
-                u32::from_ne_bytes(random),
-                backup,
-            )
-            .is_ok()
-        {
-            self.stream.set_aggregation(!backup);
+        let primary_up = live(self.links[0].interface).is_some();
+        for link in &mut self.links {
+            let current = live(link.interface);
+            let id = u32::from(link.id);
+            let _ = self.stream.set_path_available(id, current.is_some());
+            let Some((core, addr)) = current else { continue };
+            let destination = if self.listener_file.is_none() && id != 0 {
+                let (target, changed) = core.backend().multipath_destination(&mut self.stream, id, peer);
+                if changed {
+                    link.retry_ms = now;
+                }
+                target
+            } else {
+                peer
+            };
+            if self.stream.transport_id(id).is_some() {
+                continue;
+            }
+            // A passive peer's ephemeral source port is not a listener.
+            if self.listener_file.is_some() {
+                if primary_up && id != 0 {
+                    let _ = self.stream.announce_join(link.id);
+                }
+                continue;
+            }
+            if self.disabled || now < link.retry_ms {
+                continue;
+            }
+            link.retry_ms = now.saturating_add(5_000);
+            let backup = id != 0 && explicit(addr).is_none_or(|p| p.backup);
+            if let Ok(nonce) = random()
+                && core.backend().join_multipath(&mut self.stream, destination, link.id, u32::from_ne_bytes(nonce), backup).is_ok()
+                && id != 0 && !backup
+            {
+                self.stream.set_aggregation(true);
+            }
         }
     }
 }

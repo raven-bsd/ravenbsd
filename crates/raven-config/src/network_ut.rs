@@ -66,6 +66,18 @@ fn with_static_key(mut node: Node, key: &str, value: Node) -> Node {
 }
 
 #[test]
+fn tcp_policy_round_trips_without_changing_existing_defaults() {
+    let default = NetworkConfig::dhcp(None);
+    assert!(default.mptcp);
+    let node = with_network_key(default.to_node(), "mptcp", Node::Bool(false));
+    let parsed = from_node(&node).unwrap();
+    assert!(!parsed.mptcp);
+    assert_eq!(parsed.to_node(), node);
+    assert!(parsed.render().contains("mptcp = false\n"));
+    assert!(from_node(&with_network_key(node, "mptcp", Node::Integer(1))).is_err());
+}
+
+#[test]
 fn static_section_round_trips_through_node_and_text() {
     let config = static_config();
     assert_eq!(from_node(&config.to_node()).unwrap(), config);
@@ -89,6 +101,7 @@ fn dhcp_section_is_valid_without_static_parameters() {
 #[test]
 fn dhcp_mode_may_carry_but_ignores_static_values() {
     let config = NetworkConfig {
+        mptcp: true,
         hostname: None,
         mode: NetworkMode::Dhcp,
         static_network: static_config().static_network,
@@ -104,6 +117,7 @@ fn dhcp_mode_may_carry_but_ignores_static_values() {
 #[test]
 fn static_mode_requires_an_address() {
     let node = NetworkConfig {
+        mptcp: true,
         hostname: None,
         mode: NetworkMode::Static,
         static_network: None,

@@ -1,11 +1,25 @@
 <!-- SPDX-License-Identifier: BSD-3-Clause -->
 <!-- Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors -->
 
-# Multipath TCP core (phase 1)
+# Multipath TCP
 
-Status: **phase 1 protocol core**. `crates/raven-mptcp` is a standalone, `no_std`, host-testable
-implementation of RFC 8684 v1 signalling. It does not touch `crates/raven-tcpip`, the kernel, the
-release profiles or any feature flag; phase 2 (subflow integration) is a separate ticket.
+`netd` enables RFC 8684 v1 negotiation for ordinary IPv4 TCP connections and
+listeners on physical interfaces. Local loopback uses TCP. A peer that omits
+MP_CAPABLE gets an ordinary TCP stream. Only connections with an established
+additional MP_JOIN subflow can survive loss of the initial link.
+
+To disable automatic negotiation, set `mptcp = false` in the existing
+`[network]` table in `/etc/raven/conf.d/network.toml` before boot. Explicit
+`IPPROTO_MPTCP` remains available. To opt out for one socket, set integer
+`TCP_NO_MPTCP` to 1 at `IPPROTO_TCP` before `connect` or `listen`.
+`SOL_MPTCP` info and subflow queries report negotiated paths on ordinary sockets.
+
+Wildcard listeners advertise alternate addresses only where a matching listener
+can receive MP_JOIN. The connecting side uses authenticated IPv4 ADD_ADDR and
+the local routing table to select destinations for additional interfaces.
+Binding a specific source restricts the connection to that interface. Carrier
+changes update path availability; the default scheduler keeps alternate paths
+as backups. Firewall policy still applies to every subflow.
 
 ## Scope
 

@@ -43,6 +43,8 @@ pub struct StaticConfig {
 /// A validated network drop-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkConfig {
+    /// Negotiate MPTCP on ordinary TCP sockets.
+    pub mptcp: bool,
     /// Configured hostname.
     pub hostname: Option<String>,
     /// Addressing mode.
@@ -91,6 +93,7 @@ pub fn parse(text: &str) -> Result<NetworkConfig, String> {
     let mut section = Section::None;
     let mut hostname = None;
     let mut mode = None;
+    let mut mptcp = None;
     let mut address = None;
     let mut prefix = None;
     let mut gateway = None;
@@ -132,6 +135,14 @@ pub fn parse(text: &str) -> Result<NetworkConfig, String> {
         }
         match section {
             Section::Network => match key {
+                "mptcp" => {
+                    if mptcp.is_some() {
+                        return Err(format!("line {line_no}: duplicate key `network.mptcp`"));
+                    }
+                    mptcp = Some(value.parse::<bool>().map_err(|_| {
+                        format!("line {line_no}: `network.mptcp` must be boolean")
+                    })?);
+                }
                 "hostname" => {
                     if hostname.is_some() {
                         return Err(format!("line {line_no}: duplicate key `network.hostname`"));
@@ -231,6 +242,7 @@ pub fn parse(text: &str) -> Result<NetworkConfig, String> {
         NetworkMode::Dhcp => None,
     };
     Ok(NetworkConfig {
+        mptcp: mptcp.unwrap_or(true),
         hostname,
         mode,
         static_config,

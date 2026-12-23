@@ -399,10 +399,38 @@ impl<D: Device + 'static> MptcpSocket<D> {
         )
     }
 
+    /// Retire only an unconfirmed outgoing JOIN superseded by a peer announcement.
+    pub fn retire_pending_join(&mut self, id: u32, target: (IpAddr, u16)) -> bool {
+        if id == 0 || self.joins.iter().any(|r| r.id == id)
+            || !self.pending.get(&id).is_some_and(|p| p.remote != target)
+        {
+            return false;
+        }
+        let Some(path) = self.pending.remove(&id) else { return false };
+        path.stack.borrow_mut().close_subflow(path.transport);
+        true
+    }
+
     /// Path selected by the scheduler, if any.
     #[must_use]
     pub fn active(&self) -> Option<u32> {
         self.meta.active()
+    }
+
+    /// Select an authenticated peer endpoint reachable through the candidate stack.
+    pub fn peer_endpoint(&self, mut eligible: impl FnMut([u8; 4]) -> bool) -> Option<([u8; 4], Option<u16>)> {
+        for path in self.paths.values() {
+            let stack = path.stack.borrow();
+            let socket = stack.sockets.subflows.entry(path.transport).ok()?.socket;
+            let Kind::Tcp(c) = &stack.sockets.record(socket).ok()?.kind else { continue };
+            let Some(wire) = &c.multipath else { continue };
+            for address in wire.peer_addresses.paths() {
+                if let raven_mptcp::Address::V4(ip) = address.address && eligible(ip) {
+                    return Some((ip, address.port));
+                }
+            }
+        }
+        None
     }
 
     /// Promote authenticated subflows, consume DSS records from all interfaces
@@ -529,6 +557,7 @@ impl<D: Device + 'static> MptcpSocket<D> {
                     .data_ack()
                     .wrapping_add(u64::from(self.meta.peer_fin()));
                 wire.acknowledge(highest_ack);
+                let echo = wire.take_echo();
                 // Leave the cumulative Data ACK pending during carrier loss.
                 // The next service after recovery sends one current ACK.
                 if self.meta.is_alive(id)
@@ -536,6 +565,9 @@ impl<D: Device + 'static> MptcpSocket<D> {
                 {
                     wire.data_ack = ack;
                     let _ = stack.send_ack_for(socket);
+                }
+                if let Some(echo) = echo {
+                    let _ = stack.send_address_ack(socket, echo);
                 }
             }
         }

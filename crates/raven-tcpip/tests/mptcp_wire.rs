@@ -390,6 +390,36 @@ fn joined_paths_keep_dss_space_when_probing_the_interface_mtu() {
 }
 
 #[test]
+fn only_authenticated_peer_addresses_are_echoed_and_used() {
+    let mut peer = Peer::new();
+    let mut stream = peer.connect();
+    let ip = [192, 0, 2, 17];
+    let address = raven_mptcp::Address::V4(ip);
+    let signal = |hmac| MptcpOption::AddAddr {
+        echo: false, address_id: 7, address, port: None, hmac: Some(hmac),
+    };
+    let start = peer.link.trace().entries().len();
+    peer.reply(false, Some(signal([0; 8])), &[]);
+    stream.service().unwrap();
+    assert_eq!(stream.peer_endpoint(|_| true), None);
+    assert_eq!(peer.link.trace().entries().len(), start);
+    for _ in 0..2 {
+        let tag = [0xd1, 0x84, 0x83, 0xf6, 0x65, 0x6a, 0x24, 0xfb];
+        peer.reply(false, Some(signal(tag)), &[]);
+        stream.service().unwrap();
+        assert_eq!(stream.peer_endpoint(|_| true), Some((ip, None)));
+        assert_eq!(peer.last(&[]), Some(MptcpOption::AddAddr {
+            echo: true, address_id: 7, address, port: None, hmac: None,
+        }));
+    }
+    assert_eq!(peer.link.trace().entries().len(), start + 2);
+    let remove = MptcpOption::RemoveAddr(raven_mptcp::RemoveIds { ids: vec![7] });
+    peer.reply(false, Some(remove), &[]);
+    stream.service().unwrap();
+    assert_eq!(stream.peer_endpoint(|_| true), None);
+}
+
+#[test]
 fn passive_address_signal_requires_live_registration_and_matching_echo() {
     use raven_mptcp::Address;
     use raven_tcpip::{Instant, Ipv4Config};

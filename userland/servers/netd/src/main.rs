@@ -319,6 +319,7 @@ mod program {
                             config.hostname.as_deref().unwrap_or("(image default)")
                         ),
                     }
+                    self.netd.set_mptcp_default(config.mptcp);
                     self.network = Some(config);
                     self.network_ready = true;
                     true

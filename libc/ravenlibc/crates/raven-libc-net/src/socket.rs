@@ -1136,7 +1136,7 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
         let action = self.table_write(|table| {
             let rec = table.get_mut(info.ofd).ok_or(Errno::ENOTSOCK)?;
             if level == crate::mptcp::SOL_MPTCP {
-                if rec.proto != crate::mptcp::IPPROTO_MPTCP {
+                if rec.ty != SOCK_STREAM || rec.domain != AF_INET {
                     return Err(Errno::ENOPROTOOPT);
                 }
                 let control = match name {
@@ -1219,6 +1219,9 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                 return Ok(Action::Done(opts::write_i32(out, value)));
             }
             let wire = opts::wire_option(level, name).ok_or(Errno::ENOPROTOOPT)?;
+            if wire == SockOpt::TcpNoMptcp && rec.ty != SOCK_STREAM {
+                return Err(Errno::ENOPROTOOPT);
+            }
             if rec.sock.is_none() {
                 if let Some((_, value)) =
                     rec.wire.pending.iter().rev().find(|(opt, _)| *opt == wire)
@@ -1371,6 +1374,14 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                 return Err(Errno::EINVAL);
             }
             let parsed = opts::read_i32(value)?;
+            if wire == SockOpt::TcpNoMptcp {
+                if rec.ty != SOCK_STREAM {
+                    return Err(Errno::ENOPROTOOPT);
+                }
+                if parsed > 1 {
+                    return Err(Errno::EINVAL);
+                }
+            }
             if parsed < 0 || (wire == SockOpt::IpTos && parsed > 255) {
                 return Err(Errno::EINVAL);
             }

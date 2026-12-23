@@ -313,6 +313,27 @@ fn bind_port_zero_in_lazy_mode_stores_zero() {
 }
 
 #[test]
+fn tcp_opt_out_precedes_ordinary_connect_and_listen() {
+    use raven_libc_abi::netinet::{IPPROTO_TCP, TCP_NO_MPTCP};
+    for listen in [false, true] {
+        let net = net_without_unix(Caps::default());
+        let fd = net.socket(AF_INET, SOCK_STREAM, 0).unwrap();
+        let set = |value: i32| net.setsockopt(fd, IPPROTO_TCP, TCP_NO_MPTCP, &value.to_ne_bytes());
+        assert_eq!(set(2), Err(Errno::EINVAL));
+        set(1).unwrap();
+        if listen {
+            net.bind(fd, &addr([0; 4], 8080)).unwrap();
+            net.listen(fd, 8).unwrap();
+        } else {
+            net.connect(fd, &addr([10, 0, 0, 2], 8080)).unwrap();
+        }
+        assert!(matches!(logs(&net).as_slice(), [WireLog::Open(_),
+            WireLog::Call(Call::SetSockOpt { opt: SockOpt::TcpNoMptcp, value: 1 }),
+            WireLog::Call(Call::Listen { .. } | Call::Connect(_)), ..]));
+    }
+}
+
+#[test]
 fn tcp_client_wire_sequence() {
     let net = net_without_unix(Caps::default());
     let fd = net.socket(AF_INET, SOCK_STREAM, 0).expect("socket");

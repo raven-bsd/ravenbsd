@@ -19,6 +19,16 @@ dns = [\"10.0.2.3\", \"10.0.2.4\"]\n\
 ";
 
 #[test]
+fn multipath_policy_defaults_on_and_requires_a_boolean() {
+    assert!(parse(STATIC).unwrap().mptcp);
+    let config = "[network]\nmode = \"dhcp\"\nmptcp = false\n";
+    assert!(!parse(config).unwrap().mptcp);
+    assert!(parse(&config.replace("false", "true")).unwrap().mptcp);
+    assert!(parse(&config.replace("false", "1")).is_err());
+    assert!(parse(&format!("{config}mptcp = true\n")).is_err());
+}
+
+#[test]
 fn static_configuration_parses() {
     let config = parse(STATIC).unwrap();
     assert_eq!(config.hostname.as_deref(), Some("raven-static"));

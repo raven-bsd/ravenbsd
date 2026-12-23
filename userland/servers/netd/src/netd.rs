@@ -529,6 +529,7 @@ struct Wlan {
 
 /// The host-testable `net:` server.
 pub struct Netd<D: Device> {
+    mptcp_default: bool,
     core: NetCore<FilterDevice<D>>,
     filter_log: FilterLog,
     nic: Option<Box<Physical>>,
@@ -566,6 +567,7 @@ impl<D: Device> Netd<D> {
         core.set_ipv4(Ipv4Addr::new(127, 0, 0, 1), 8, None);
         Self {
             core,
+            mptcp_default: true,
             filter_log,
             nic: None,
             wired_carrier: true,
@@ -651,7 +653,7 @@ impl<D: Device> Netd<D> {
                             && let Some(session) = &mut child.session
                             && session.listener_file == Some(file)
                         {
-                            let _ = core.backend().allow_multipath_join(&mut session.stream, id);
+                            session.allow_join(target, core, id);
                         }
                     }
                 }
@@ -1052,13 +1054,9 @@ impl<D: Device> Netd<D> {
             else {
                 continue;
             };
-            let (primary, other) = if socket.interface == Interface::Nic {
-                (wired, wireless)
-            } else {
-                (wireless, wired)
-            };
+            let available = [(Interface::Nic, wired), (Interface::Wlan, wireless)];
             let before = session.stream.readiness();
-            session.service(now_ms, primary, other, (peer.ip, peer.port), paths);
+            session.service(now_ms, &available, (peer.ip, peer.port), paths);
             let after = session.stream.readiness();
             if before != after
                 && let Some(id) = socket.socket
@@ -1184,13 +1182,7 @@ impl<D: Device> Netd<D> {
             .filter_map(|(file, state)| match state {
                 File::Socket(state)
                     if (state.socket == Some(socket) && state.interface == interface)
-                        || (interface != Interface::Loopback
-                            && interface != state.interface
-                            && state.session.as_ref().is_some_and(|s| {
-                                s.stream
-                                    .transport_id(u32::from(s.alternate))
-                                    .is_some_and(|id| id.0 == socket.0)
-                            }))
+                        || state.session.as_ref().is_some_and(|s| s.owns(interface, socket))
                         || state.listeners.iter().any(|(core_interface, id)| {
                             *core_interface == interface && *id == socket
                         }) =>
@@ -1200,6 +1192,11 @@ impl<D: Device> Netd<D> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Select automatic negotiation for newly opened TCP sockets.
+    pub fn set_mptcp_default(&mut self, enabled: bool) {
+        self.mptcp_default = enabled;
     }
 
     /// Open `path` and return its server file id.
@@ -1223,27 +1220,18 @@ impl<D: Device> Netd<D> {
                     .backend()
                     .accepted_multipath(accepted.socket);
                 match result {
-                    Ok(Some(mut stream)) => {
+                    Ok(Some(stream)) => {
+                        let mut session = Session::new(stream, accepted.interface, Some(accepted.listener_file), false);
                         // Resolve when opening the accepted file: another
                         // interface may have appeared since accept().
-                        if let Some(File::Socket(parent)) = self.files.get(&accepted.listener_file)
-                            && let Some(&(interface, listener)) =
-                                parent.listeners.iter().find(|(other, _)| {
-                                    *other != accepted.interface && *other != Interface::Loopback
-                                })
-                            && let Ok(core) = self.physical(interface)
-                        {
-                            // A closed listener or token collision leaves only
-                            // the already authenticated primary connection.
-                            let _ = core.backend().allow_multipath_join(&mut stream, listener);
+                        if let Some(File::Socket(parent)) = self.files.get(&accepted.listener_file) {
+                            for (interface, listener) in parent.listener_entries() {
+                                if interface != accepted.interface && let Ok(core) = self.physical(interface) {
+                                    session.allow_join(interface, core, listener);
+                                }
+                            }
                         }
-                        socket.session = Some(Box::new(Session {
-                            stream,
-                            alternate: 1,
-                            retry_ms: 0,
-                            disabled: true,
-                            listener_file: Some(accepted.listener_file),
-                        }))
+                        socket.session = Some(Box::new(session));
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -1259,7 +1247,11 @@ impl<D: Device> Netd<D> {
             let parsed = path::parse(path).map_err(|_| Errno::EINVAL)?;
             let endpoint = parsed.endpoint.ok_or(Errno::EINVAL)?;
             let interface = self.route_interface(endpoint.ip);
-            File::Socket(SocketFile::new(parsed.transport, interface, endpoint))
+            let mut socket = SocketFile::new(parsed.transport, interface, endpoint);
+            if parsed.transport == Transport::Tcp && self.mptcp_default {
+                socket.paths = Some(raven_mptcp::PathManager::new());
+            }
+            File::Socket(socket)
         };
         let id = self.next_file;
         self.next_file = self.next_file.checked_add(1).ok_or(Errno::ENFILE)?;
@@ -2015,13 +2007,7 @@ impl<D: Device> Netd<D> {
                     )?;
                     (
                         id,
-                        Some(Box::new(Session {
-                            stream,
-                            alternate: 1,
-                            retry_ms: 0,
-                            disabled: bound && local.ip != [0; 4],
-                            listener_file: None,
-                        })),
+                        Some(Box::new(Session::new(stream, interface, None, bound && local.ip != [0; 4]))),
                     )
                 } else {
                     (
@@ -2146,6 +2132,9 @@ impl<D: Device> Netd<D> {
         if !opt.is_writable() || value < 0 || (opt == SockOpt::IpTos && value > 255) {
             return Err(Errno::EINVAL);
         }
+        if opt == SockOpt::TcpNoMptcp && (socket_id.is_some() || value > 1) {
+            return Err(Errno::EINVAL);
+        }
         if let Some(id) = socket_id {
             self.core_mut(interface)
                 .set_socket_option(id, u32::from(opt.code()), value)?;
@@ -2159,6 +2148,16 @@ impl<D: Device> Netd<D> {
             SockOpt::RcvBuf => socket.rcvbuf = value,
             SockOpt::SndBuf => socket.sndbuf = value,
             SockOpt::TcpNoDelay => socket.nodelay = value != 0,
+            SockOpt::TcpNoMptcp => {
+                if socket.transport != Transport::Tcp {
+                    return Err(Errno::ENOPROTOOPT);
+                }
+                if value == 1 {
+                    socket.paths = None;
+                } else if self.mptcp_default {
+                    socket.paths.get_or_insert_with(raven_mptcp::PathManager::new);
+                }
+            }
             SockOpt::IpTos => {
                 socket.ip_tos = u8::try_from(value).map_err(|_| Errno::EINVAL)?;
             }
@@ -2237,7 +2236,7 @@ impl<D: Device> Netd<D> {
                 None => Ok(Response::Value(0)),
             };
         }
-        if let Some(id) = id {
+        if let Some(id) = id && opt != SockOpt::TcpNoMptcp {
             return self
                 .core_ref(interface)
                 .get_socket_option(id, u32::from(opt.code()))
@@ -2252,6 +2251,8 @@ impl<D: Device> Netd<D> {
             SockOpt::RcvBuf => socket.rcvbuf,
             SockOpt::SndBuf => socket.sndbuf,
             SockOpt::TcpNoDelay => i32::from(socket.nodelay),
+            SockOpt::TcpNoMptcp if socket.transport == Transport::Tcp => i32::from(socket.paths.is_none()),
+            SockOpt::TcpNoMptcp => return Err(Errno::ENOPROTOOPT),
             SockOpt::IpTos => i32::from(socket.ip_tos),
             SockOpt::KeepAlive => i32::from(socket.keepalive),
             SockOpt::Error => 0,

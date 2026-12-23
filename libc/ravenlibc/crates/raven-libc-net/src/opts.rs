@@ -52,6 +52,8 @@ pub const fn wire_option(level: i32, name: i32) -> Option<SockOpt> {
         Some(SockOpt::SndBuf)
     } else if level == SOL_SOCKET && name == SO_KEEPALIVE {
         Some(SockOpt::KeepAlive)
+    } else if level == IPPROTO_TCP && name == raven_libc_abi::netinet::TCP_NO_MPTCP {
+        Some(SockOpt::TcpNoMptcp)
     } else if level == IPPROTO_TCP && name == TCP_NODELAY {
         Some(SockOpt::TcpNoDelay)
     } else if level == IPPROTO_IP && name == IP_TOS {

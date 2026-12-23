@@ -170,18 +170,26 @@ fn multipath_listener_accepts_plain_tcp_on_ssh_port_over_late_wifi() {
 #[test]
 fn wildcard_mptcp_accept_adopts_wlan_join_and_survives_wired_loss() {
     for attach in 0..3 {
-        accepted_join(attach, false);
+        accepted_join(attach, false, true);
     }
 }
 
 #[test]
 fn ssh_peer_discovers_same_subnet_wlan_before_wired_loss() {
     for attach in 0..3 {
-        accepted_join(attach, true);
+        accepted_join(attach, true, true);
     }
 }
 
-fn accepted_join(attach: usize, discover: bool) {
+#[test]
+fn ordinary_tcp_listener_negotiates_and_recovers_without_application_opt_in() {
+    for attach in 0..3 {
+        accepted_join(attach, true, false);
+        accepted_join(attach, false, false);
+    }
+}
+
+fn accepted_join(attach: usize, discover: bool, explicit: bool) {
     let mut server = new_netd();
     let (a, b) = raven_tcpip_sim::Link::new(Default::default(), 121);
     let primary = a.link();
@@ -198,7 +206,11 @@ fn accepted_join(attach: usize, discover: bool) {
             .unwrap()
     });
     server.attach_nic_with_filter(b, wired, 0, policy.clone());
-    let listener = server.open("net:mptcp").unwrap();
+    let listener = if explicit {
+        server.open("net:mptcp").unwrap()
+    } else {
+        server.open(&alloc::format!("net:tcp/0.0.0.0:{port}")).unwrap()
+    };
     let bind = Endpoint { ip: [0; 4], port };
     assert_eq!(
         call_socket(&mut server, listener, Call::Bind(bind)),
@@ -344,6 +356,90 @@ fn accepted_join(attach: usize, discover: bool) {
 
 #[test]
 fn multipath_physical_connect_offers_capable_and_falls_back_on_the_bound_port() {
+    offer_and_fallback("net:mptcp", true, false);
+}
+
+#[test]
+fn ordinary_tcp_connect_offers_capable_and_preserves_fallback() {
+    offer_and_fallback("net:tcp/10.0.2.2:80", true, false);
+}
+
+#[test]
+fn ordinary_outgoing_tcp_joins_after_late_attachment() {
+    outgoing_join(false, false);
+    outgoing_join(true, false);
+    outgoing_join(true, true);
+}
+
+fn outgoing_join(advertise: bool, early: bool) {
+    let mut client = new_netd();
+    let (a, b) = raven_tcpip_sim::Link::new(Default::default(), 72);
+    let (c, d) = raven_tcpip_sim::Link::new(Default::default(), 73);
+    let trace = c.link();
+    let initial = a.link();
+    let local = NicConfig::static_config(NIC_MAC, 1500, [10, 0, 2, 15], 24, None);
+    let second = NicConfig::static_config([2, 0, 0, 0, 0, 3], 1500, [10, 0, 2, 17], 24, None);
+    let remote = Endpoint { ip: [10, 0, 2, 2], port: 80 };
+    client.attach_nic(a, local, 0);
+    let mut first = NetCore::new(b, MAC, 0);
+    let mut other = NetCore::new(d, MAC, 0);
+    let alternate = if advertise { [10, 0, 2, 3] } else { remote.ip };
+    first.set_ipv4(Ipv4Addr::from_octets(remote.ip), 24, None);
+    other.set_ipv4(Ipv4Addr::from_octets(alternate), 24, None);
+    let listen = first.tcp_listen(remote.port, 4).unwrap();
+    let alt = other.tcp_listen(remote.port, 4).unwrap();
+    first.backend().listen_multipath(listen, || Ok(42)).unwrap();
+    other.backend().listen_multipath(alt, || Ok(42)).unwrap();
+    let fd = client.open("net:tcp/10.0.2.2:80").unwrap();
+    assert_eq!(call_socket(&mut client, fd, Call::Connect(remote)), Response::Ok);
+    for now in 1..300 {
+        client.poll(now);
+        first.poll(now);
+    }
+    let accepted = first.tcp_accept(listen).unwrap().unwrap();
+    let mut stream = first.backend().accepted_multipath(accepted).unwrap().unwrap();
+    other.backend().allow_multipath_join(&mut stream, alt, 1).unwrap();
+    let attach = if early { 320 } else { 300 + initial.config().rtt_ms as i64 };
+    if advertise {
+        stream.announce_join(1).unwrap();
+        for now in 300..attach {
+            client.poll(now);
+            first.poll(now);
+            stream.service().unwrap();
+        }
+    }
+    if advertise && !early {
+        let File::Socket(socket) = &client.files[&fd] else { unreachable!() };
+        assert_eq!(socket.session.as_ref().unwrap().stream.peer_endpoint(|_| true), Some((alternate, None)), "{}", initial.trace_text());
+    }
+    client.attach_wlan(c, second, attach, None);
+    for now in attach..800 {
+        client.poll(now);
+        first.poll(now);
+        other.poll(now);
+        stream.service().unwrap();
+    }
+    assert_eq!(stream.subflows().len(), 2, "advertise={advertise} {}", trace.trace_text());
+    client.set_carrier(Interface::Nic, false);
+    client.poll(800);
+    assert_eq!(client.write(fd, 0, b"request"), Ok(7));
+    for now in 801..1100 {
+        client.poll(now);
+        other.poll(now);
+        stream.service().unwrap();
+    }
+    let mut buf = [0; 8];
+    assert_eq!(stream.recv(&mut buf), Ok(7));
+    assert_eq!(&buf[..7], b"request");
+}
+
+#[test]
+fn ordinary_tcp_honors_policy_and_socket_opt_out() {
+    offer_and_fallback("net:tcp/10.0.2.2:80", false, false);
+    offer_and_fallback("net:tcp/10.0.2.2:80", true, true);
+}
+
+fn offer_and_fallback(path: &str, enabled: bool, opt_out: bool) {
     let (a, b) = raven_tcpip_sim::Link::new(Default::default(), 71);
     let link = a.link();
     let mut netd = new_netd();
@@ -359,7 +455,14 @@ fn multipath_physical_connect_offers_capable_and_falls_back_on_the_bound_port() 
     };
     peer.set_ipv4(Ipv4Addr::from_octets(remote.ip), 24, None);
     let listener = peer.tcp_listen(80, 4).unwrap();
-    let fd = netd.open("net:mptcp").unwrap();
+    if !enabled {
+        netd.set_mptcp_default(false);
+    }
+    let fd = netd.open(path).unwrap();
+    let opt = SockOpt::TcpNoMptcp;
+    if opt_out {
+        assert_eq!(call_socket(&mut netd, fd, Call::SetSockOpt { opt, value: 1 }), Response::Ok);
+    }
     let local = Endpoint {
         ip: config.addr,
         port: 34567,
@@ -382,12 +485,13 @@ fn multipath_physical_connect_offers_capable_and_falls_back_on_the_bound_port() 
         .unwrap_or_else(|| panic!("{}", link.trace_text()));
     assert_eq!(&syn[34..36], &local.port.to_be_bytes());
     let options = &syn[54..34 + usize::from(syn[46] >> 4) * 4];
-    assert!(matches!(
-        raven_mptcp::option::parse_options(options)
-            .unwrap()
-            .as_slice(),
-        [raven_mptcp::MptcpOption::MpCapable { .. }]
-    ));
+    let options = raven_mptcp::option::parse_options(options).unwrap();
+    if enabled && !opt_out {
+        assert!(matches!(options.as_slice(), [raven_mptcp::MptcpOption::MpCapable { .. }]));
+    } else {
+        assert!(options.is_empty());
+    }
+    assert_eq!(call_socket(&mut netd, fd, Call::SetSockOpt { opt, value: 1 }), Response::Err(Errno::EINVAL));
     assert_eq!(netd.write(fd, 0, b"hello"), Ok(5));
     let accepted = peer.tcp_accept(listener).unwrap().unwrap();
     for now in 3000..3050 {
@@ -397,8 +501,10 @@ fn multipath_physical_connect_offers_capable_and_falls_back_on_the_bound_port() 
     let mut buf = [0; 16];
     assert_eq!(peer.recv(accepted, &mut buf), Ok(5));
     assert_eq!(&buf[..5], b"hello");
-    assert_eq!(netd.call(fd, &[1, 0, 4, 0, 15, 0], &mut buf), Ok(16));
-    assert_eq!(&buf[4..], &[0; 12]);
+    if enabled && !opt_out {
+        assert_eq!(netd.call(fd, &[1, 0, 4, 0, 15, 0], &mut buf), Ok(16));
+        assert_eq!(&buf[4..], &[0; 12]);
+    }
     assert!(netd.close(fd).unwrap());
 }
 

@@ -58,8 +58,9 @@ impl<D: Device + 'static> RavenTcpipBackend<D> {
         &self,
         stream: &mut Multipath<D>,
         listener: SocketId,
+        address_id: u8,
     ) -> Result<(), Errno> {
-        stream.allow_join(Rc::clone(&self.stack), Self::native(listener), 1)
+        stream.allow_join(Rc::clone(&self.stack), Self::native(listener), address_id)
     }
 
     pub fn connect_multipath(
@@ -73,6 +74,18 @@ impl<D: Device + 'static> RavenTcpipBackend<D> {
         let (id, stream) =
             Multipath::connect_bound(Rc::clone(&self.stack), endpoint, key, port, tos)?;
         Ok((Self::ours(id), stream))
+    }
+
+    /// Resolve a peer announcement through this interface's live routing table.
+    pub fn multipath_destination(&self, stream: &mut Multipath<D>, id: u32, remote: ([u8; 4], u16)) -> (([u8; 4], u16), bool) {
+        let target = stream.peer_endpoint(|ip| {
+            let stack = self.stack.borrow();
+            let address = native::Ipv4Addr::new(ip);
+            stack.ipv4_config().is_some_and(|c| c.addr != address)
+                && stack.routes().lookup(address).is_some()
+        }).map_or(remote, |(ip, port)| (ip, port.unwrap_or(remote.1)));
+        let changed = stream.retire_pending_join(id, (IpAddr::V4(native::Ipv4Addr::new(target.0)), target.1));
+        (target, changed)
     }
 
     pub fn join_multipath(
