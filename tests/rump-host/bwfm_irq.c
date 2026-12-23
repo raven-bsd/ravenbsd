@@ -14,6 +14,25 @@ bwfm_test_irq(struct raven_sdmmc *host, int handle)
 
 #ifdef BWFM_HOST_TEST
 int
+bwfm_test_activate(const uint8_t *input, size_t len, struct raven_sdmmc *host)
+{
+	struct raven_sdmmc *previous = active_sdmmc;
+	active_sdmmc = host;
+	int error = activate_country(input, len);
+	active_sdmmc = previous;
+	return error;
+}
+
+void
+bwfm_test_start(struct raven_sdmmc *host)
+{
+	struct raven_sdmmc *previous = active_sdmmc;
+	active_sdmmc = host;
+	rump_host_ifnet->if_start(rump_host_ifnet);
+	active_sdmmc = previous;
+}
+
+int
 bwfm_test_paths(uint32_t chip, uint8_t rev, const char *board,
     char *inventory, char *clm, char *alias)
 {

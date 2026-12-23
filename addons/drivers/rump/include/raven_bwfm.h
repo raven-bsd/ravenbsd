@@ -48,6 +48,7 @@ void raven_bwfm_run_mountroot(void);
 /* Install regulatory TX/scan gate on the attached bwfm ifnet and attempt to
  * apply any explicitly configured country code to firmware. */
 int raven_bwfm_install_reg_gate(void);
+int raven_bwfm_activate(void);
 
 /* Entry point when rump-host is built with RAVEN_RUMP_DRIVER=bwfm. */
 int rump_bwfm_main(int argc, char **argv);

@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-3-Clause
 .\" Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
-.Dd November 12, 2026
+.Dd December 23, 2026
 .Dt IFCONFIG 8
 .Os RavenBSD
 .Sh NAME
@@ -16,6 +16,8 @@
 .Nm
 .Ar interface
 .Cm up | down
+.Nm
+.Cm wlan0 scan | status | connect | disconnect | reconnect | forget
 .Sh DESCRIPTION
 .Nm
 lists the interfaces registered by the
@@ -32,13 +34,48 @@ and
 forms change the administrative state through
 .Dv SET_STATE .
 .Pp
-Only the native
-.Dq net:
-control API is used; there is no ioctl or privileged path.
 Unknown interfaces, malformed
 addresses and prefixes outside
 .Dv 0..=32
 are errors and the tool exits non-zero.
+.Sh WIRELESS STATIONS
+On a system with the hosted wireless driver, root can manage a WPA2-Personal
+station through
+.Dq wlan:manage .
+Run
+.Cm ifconfig wlan0 scan
+to start a passive scan.
+With no country configured the driver keeps the firmware's own domain and
+limits operation to channels allowed by the world policy, the supported
+FreeBSD domains and the controller.
+The current intersection permits at most 20 MHz channels 1 through 11.
+An optional root-owned
+.Pa /etc/raven/wifi-country
+contains a two-letter uppercase ISO country code and optionally a space and
+firmware revision. Invalid settings prevent activation.
+.Pp
+Use
+.Cm ifconfig wlan0 status
+to see progress and scan results.
+Run
+.Cm ifconfig wlan0 connect
+and enter the network name and password at the terminal prompts.
+Password echo is disabled.
+The station selects the strongest matching RSN advertisement and checks
+for WPA2-Personal with CCMP before joining.
+Use
+.Cm status
+to confirm association and authentication, then
+.Cm ifconfig wlan0
+to inspect the IP address after DHCP.
+.Pp
+.Cm disconnect
+retains the derived key in memory for
+.Cm reconnect .
+Use
+.Cm forget
+before choosing another network or replacing a password.
+The profile does not survive driver exit or reboot.
 .Sh EXIT STATUS
 .Ex -std
 .Sh SEE ALSO

@@ -21,6 +21,7 @@
 extern int bwfm_fwvar_var_set_data(struct bwfm_softc *, const char *, void *, size_t);
 extern int bwfm_fwvar_var_set_int(struct bwfm_softc *, const char *, uint32_t);
 extern int bwfm_fwvar_cmd_set_int(struct bwfm_softc *, int, uint32_t);
+extern int bwfm_fwvar_cmd_set_data(struct bwfm_softc *, int, void *, size_t);
 extern int bwfm_fwvar_cmd_get_data(struct bwfm_softc *, int, void *, size_t);
 extern int bwfm_fwvar_var_get_int(struct bwfm_softc *, const char *, uint32_t *);
 extern int raven_bwfm_eapol_tx(struct bwfm_softc *, const uint8_t *, size_t);
@@ -148,6 +149,8 @@ install_key(void *ctx, unsigned slot, const uint8_t *key, const uint8_t *seq)
 	memcpy(&request.rxiv.lo, seq, 2);
 	memcpy(&request.rxiv.hi, seq + 2, 4);
 	memcpy(request.data, key, 16);
+	/* A rekey also needs the final EAPOL reply to reach SDIO. */
+	wifi.state = AUTHENTICATING;
 	wifi.keys &= ~(1u << slot);
 	int error = bwfm_fwvar_var_set_data(radio(), "wsec_key", &request, sizeof(request));
 	erase(&request, sizeof(request));
@@ -199,7 +202,13 @@ stop_session(enum phase state)
 	wifi.inlen = wifi.outlen = wifi.complete = 0;
 	erase(wifi.incoming, sizeof(wifi.incoming));
 	erase(wifi.outgoing, sizeof(wifi.outgoing));
-	if (remove_keys() || (joined && bwfm_fwvar_cmd_set_int(radio(), BWFM_C_DISASSOC, 0)))
+	int removal = remove_keys();
+	/* WLC_DISASSOC accepts an empty command. Try it even if firmware
+	 * rejected key deletion; keep the fault latched in either case. */
+	uint8_t empty = 0;
+	if (joined && bwfm_fwvar_cmd_set_data(radio(), BWFM_C_DISASSOC, &empty, 0))
+		wifi.state = FAULT;
+	if (removal)
 		wifi.state = FAULT;
 	wifi.lost = wifi.associated = false;
 	return wifi.state == FAULT ? EIO : 0;
@@ -291,7 +300,15 @@ static void
 scan_event(const uint8_t *data, size_t size, uint32_t status)
 {
 	struct bwfm_escan_results res;
-	if (wifi.state != SCANNING || size < sizeof(res))
+	if (wifi.state != SCANNING)
+		return;
+	/* ESCAN completion can be an event with no result payload. Only
+	 * partial events contain mandatory scan records. */
+	if (!size && status != BWFM_E_STATUS_PARTIAL) {
+		wifi.state = status == BWFM_E_STATUS_SUCCESS ? IDLE : FAILED;
+		return;
+	}
+	if (size < sizeof(res))
 		return;
 	memcpy(&res, data, sizeof(res));
 	if (le16toh(res.sync_id) != wifi.sync)
@@ -405,7 +422,8 @@ raven_bwfm_poll(void)
 			raven_wpa_sent(wifi.sm);
 			wifi.state = ONLINE;
 			wifi.reconnect = false;
-			if_link_state_change(rump_host_ifnet, LINK_STATE_UP);
+			if (rump_host_ifnet->if_link_state != LINK_STATE_UP)
+				if_link_state_change(rump_host_ifnet, LINK_STATE_UP);
 		}
 	}
 	return;
@@ -448,14 +466,20 @@ raven_bwfm_command(const uint8_t *cmd, size_t n)
 			forget();
 		return result;
 	}
-	if (!raven_bwfm_rf_enabled())
-		return EPERM;
 	if (wifi.state == FAULT)
 		return EIO;
 	if (wifi.sm || wifi.state == SCANNING)
 		return EBUSY;
-	if (n == 1 && *cmd == 'S')
+	if (n == 1 && *cmd == 'S') {
+		if (!raven_bwfm_rf_enabled()) {
+			int error = raven_bwfm_activate();
+			if (error)
+				return error;
+		}
 		return start_scan();
+	}
+	if (!raven_bwfm_rf_enabled())
+		return EPERM;
 	if (n == 1 && *cmd == 'R')
 		return wifi.have_profile ? join_selected() : ENOENT;
 	if (*cmd != 'C' || n < 3 || !cmd[1] || cmd[1] > 32 ||

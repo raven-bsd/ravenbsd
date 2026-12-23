@@ -9,6 +9,22 @@ import regdomain
 
 
 class StationPolicy(unittest.TestCase):
+    def test_world_uses_donor_limits_and_every_supported_domain(self):
+        _, domains = regdomain.station_rules(regdomain.read_donor(sys.argv_donor))
+        data = regdomain.read_world(sys.argv_donor.parent / "linux-rpi")
+        world = regdomain.world_rules(data, domains)
+        self.assertEqual(set(world), set(range(2412, 2463, 5)))
+        self.assertTrue(all(0 < dbm <= 20 - 6 for dbm in world.values()))
+        domains["fcc"][2412] = 8
+        del domains["etsi"][2437]
+        changed = regdomain.world_rules(data, domains)
+        self.assertEqual(changed[2412], 8)
+        self.assertNotIn(2437, changed)
+        with self.assertRaises(ValueError):
+            regdomain.world_rules(data.replace(b"40, 6, 20, 0)", b"40, 6, 20, NL80211_RRF_NO_IR)"), domains)
+        with self.assertRaises(ValueError):
+            regdomain.world_rules(data.replace(b'"00"', b'"99"'), domains)
+
     def test_explicit_mappings_and_restrictions(self):
         data = regdomain.read_donor(sys.argv_donor)
         countries, domains = regdomain.station_rules(data)
@@ -31,5 +47,5 @@ class StationPolicy(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    sys.argv_donor = sys.argv.pop()
+    sys.argv_donor = pathlib.Path(sys.argv.pop())
     unittest.main()

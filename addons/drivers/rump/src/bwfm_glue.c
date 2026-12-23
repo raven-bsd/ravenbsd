@@ -6,7 +6,7 @@
  * identity, explicit regulatory policy and the unmodified NetBSD bwfm +
  * bwfm_sdio + net80211 stack.
  */
-#include <raven_bwfm.h>
+#include "../include/raven_bwfm.h"
 #include <raven_host_syscall.h>
 #include <raven_nic.h>
 #include <raven_nic_ring.h>
@@ -264,7 +264,7 @@ firmware_free(void *ptr, size_t size)
 }
 
 /* ---------------------------------------------------------------------- */
-/* Explicit regulatory domain gate (RF off until country accepted)         */
+/* Regulatory gate: explicit policy, or world policy on a scan request.   */
 /* ---------------------------------------------------------------------- */
 
 struct bwfm_country_spec {
@@ -277,6 +277,7 @@ static char requested_country[3];
 static int32_t requested_regrev;
 static bool country_requested;
 static bool rf_enabled;
+static struct raven_sdmmc *active_sdmmc;
 static bool logged_rf_blocked;
 struct reg_country { char code[3]; uint16_t domain; };
 struct reg_channel { uint16_t domain, mhz; uint8_t dbm; };
@@ -398,7 +399,7 @@ log_rf_blocked_once(void)
 {
 	if (!logged_rf_blocked) {
 		logged_rf_blocked = true;
-		rump_host_printf("bwfm: RF disabled; no explicit regulatory country accepted\n");
+		rump_host_printf("bwfm: RF disabled pending regulatory verification\n");
 	}
 }
 
@@ -409,16 +410,20 @@ gated_if_init(struct ifnet *ifp)
 		log_rf_blocked_once();
 		return EPERM;
 	}
-	return saved_if_init != NULL ? saved_if_init(ifp) : EIO;
+	int error = saved_if_init != NULL ? saved_if_init(ifp) : EIO;
+	if (error)
+		rf_enabled = false;
+	return error;
 }
 
 static void
 gated_if_start(struct ifnet *ifp)
 {
-	if (!rf_enabled) {
+	if (!rf_enabled || !raven_bwfm_online()) {
 		struct mbuf *m;
 
-		log_rf_blocked_once();
+		if (!rf_enabled)
+			log_rf_blocked_once();
 		for (;;) {
 			IF_DEQUEUE(&ifp->if_snd, m);
 			if (m == NULL)
@@ -428,8 +433,15 @@ gated_if_start(struct ifnet *ifp)
 		}
 		return;
 	}
-	if (saved_if_start != NULL)
+	if (saved_if_start != NULL) {
 		saved_if_start(ifp);
+		/* bs_txdata queues a NetBSD SDMMC task without raising a card
+		 * IRQ. Service it here, before going back to the event wait. */
+		if (raven_sdmmc_work_run(active_sdmmc)) {
+			rf_enabled = false;
+			ifp->if_oerrors++;
+		}
+	}
 }
 
 static int
@@ -439,11 +451,16 @@ gated_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 		log_rf_blocked_once();
 		return EPERM;
 	}
+	/* NetBSD's automatic scan and join both omit the channel list. */
+	if (nstate == IEEE80211_S_SCAN)
+		return raven_bwfm_command((const uint8_t *)"S", 1);
+	if (nstate != IEEE80211_S_INIT)
+		return EPERM;
 	return saved_newstate != NULL ? saved_newstate(ic, nstate, arg) : EIO;
 }
 
-int
-raven_bwfm_install_reg_gate(void)
+static int
+install_reg_gate(bool world)
 {
 	struct ifnet *ifp = rump_host_ifnet;
 	struct bwfm_softc *sc;
@@ -462,7 +479,7 @@ raven_bwfm_install_reg_gate(void)
 		ic->ic_newstate = gated_newstate;
 	}
 	rf_enabled = false;
-	if (!country_requested) {
+	if (!world && !country_requested) {
 		log_rf_blocked_once();
 		return 0;
 	}
@@ -471,26 +488,45 @@ raven_bwfm_install_reg_gate(void)
 		.rev = (int32_t)htole32((uint32_t)requested_regrev),
 		.ccode = { requested_country[0], requested_country[1], 0, 0 },
 	};
-	int error = bwfm_fwvar_var_set_data(sc, "country", &spec, sizeof(spec));
+	/* bwfm_process_blob returns void, even on a failed CLM download. */
+	uint32_t status = UINT32_MAX;
+	if (bwfm_fwvar_var_get_data(sc, "clmload_status", &status, sizeof(status)) || status)
+		return EIO;
+	int error;
+	if (world) {
+		/* Preserve the controller's factory policy, including non-ISO
+		 * firmware domain identifiers. Never send a synthetic country. */
+		requested_domain = 0;
+		memset(&spec, 0, sizeof(spec));
+		error = bwfm_fwvar_var_get_data(sc, "country", &spec, sizeof(spec));
+		if (!error && (!spec.ccode[0] || !spec.ccode[1] ||
+		    !memchr(spec.ccode, 0, sizeof(spec.ccode))))
+			error = EIO;
+	} else {
+		error = bwfm_fwvar_var_set_data(sc, "country", &spec, sizeof(spec));
+	}
 	if (error == 0)
 		error = firmware_channels(sc, &spec);
 	if (error != 0) {
-		rump_host_printf("bwfm: firmware rejected country %s rev %d error=%d; RF disabled\n",
-		    requested_country, requested_regrev, error);
+		rump_host_printf("bwfm: regulatory verification failed error=%d; RF disabled\n", error);
 		return error;
 	}
 	ic->ic_roaming = IEEE80211_ROAMING_MANUAL;
 	rf_enabled = true;
-	rump_host_printf("bwfm: regulatory country %s rev %d accepted\n",
-	    requested_country, requested_regrev);
+	rump_host_printf("bwfm: %s station policy verified\n", world ? "world" : "configured");
 	return 0;
+}
+
+int
+raven_bwfm_install_reg_gate(void)
+{
+	return install_reg_gate(false);
 }
 
 /* ---------------------------------------------------------------------- */
 /* Single-threaded CV wait pumping deferred SDIO work and real IRQ         */
 /* ---------------------------------------------------------------------- */
 
-static struct raven_sdmmc *active_sdmmc;
 static int active_irq_handle = -1;
 static bool cv_in_wait;
 static uint64_t cv_wake_gen;
@@ -834,32 +870,68 @@ wait_and_load_firmware(uint32_t chip, uint8_t rev, const char *board,
 	return 0;
 }
 
-static void
-load_optional_country_file(void)
+static int
+parse_country(const uint8_t *buf, size_t len)
+{
+	if (len && buf[len - 1] == '\n') {
+		len--;
+		if (len && buf[len - 1] == '\r')
+			len--;
+	}
+	if (len != 2 && (len < 4 || len > 6 || buf[2] != ' '))
+		return EINVAL;
+	char iso[3] = {buf[0], buf[1], 0};
+	int32_t rev = 0;
+	for (size_t i = 3; i < len; i++) {
+		if (buf[i] < '0' || buf[i] > '9')
+			return EINVAL;
+		rev = rev * 10 + buf[i] - '0';
+	}
+	return raven_bwfm_set_country(iso, rev);
+}
+
+static int
+activate_country(const uint8_t *buf, size_t len)
+{
+	struct ifnet *ifp = rump_host_ifnet;
+	if (ifp == NULL || !ifp->if_init)
+		return ENXIO;
+	if (rf_enabled || (ifp->if_flags & IFF_RUNNING))
+		return EBUSY;
+	bool world = buf == NULL;
+	if (world && (len || country_requested))
+		return EPERM;
+	int error = world ? 0 : parse_country(buf, len);
+	if (!error)
+		error = install_reg_gate(world);
+	if (error)
+		return error;
+	IFNET_LOCK(ifp);
+	ifp->if_flags |= IFF_UP;
+	error = ifp->if_init(ifp);
+	IFNET_UNLOCK(ifp);
+	return error;
+}
+
+static int
+load_country_file(bool activate)
 {
 	uint8_t *buf = NULL;
 	size_t len = 0;
-	int err = read_strict_file("/etc/raven/wifi-country", 32, true, &buf, &len);
-	if (err != 0)
-		return;
-	char text[33];
-	memcpy(text, buf, len);
-	text[len] = '\0';
+	int error = read_strict_file("/etc/raven/wifi-country", 32, true, &buf, &len);
+	if (error == ENOENT && activate)
+		return activate_country(NULL, 0);
+	if (error)
+		return error;
+	error = activate ? activate_country(buf, len) : parse_country(buf, len);
 	kmem_free(buf, len);
-	while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == '\r'))
-		text[--len] = '\0';
-	if (len == 2) {
-		(void)raven_bwfm_set_country(text, 0);
-	} else if (len > 3 && len <= 6 && text[2] == ' ') {
-		for (size_t i = 3; i < len; i++)
-			if (text[i] < '0' || text[i] > '9')
-				return;
-		char *end = NULL;
-		long rev = strtol(text + 3, &end, 10);
-		text[2] = '\0';
-		if (end != text + 3 && *end == '\0' && rev >= 0 && rev <= 999)
-			(void)raven_bwfm_set_country(text, (int32_t)rev);
-	}
+	return error;
+}
+
+int
+raven_bwfm_activate(void)
+{
+	return load_country_file(true);
 }
 
 static const char *
@@ -937,7 +1009,7 @@ rump_bwfm_main(int argc, char **argv)
 		return err;
 	}
 	if (!country_requested)
-		load_optional_country_file();
+		(void)load_country_file(false);
 
 	struct raven_bwfm_firmware fw = {
 		.code_name = code_name, .code = code, .code_len = code_len,

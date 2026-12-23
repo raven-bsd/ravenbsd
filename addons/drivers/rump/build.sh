@@ -139,7 +139,8 @@ if [ "$driver" = genet ]; then
 fi
 if [ "$driver" = bwfm ]; then
     python3 addons/drivers/rump/stage-driver.py "$donor" "$out" bwfm
-    python3 addons/drivers/rump/regdomain.py "${RAVEN_FREEBSD:-$donor/../freebsd}" "$out"
+    python3 addons/drivers/rump/regdomain.py "${RAVEN_FREEBSD:-$donor/../freebsd}" "$out" \
+        "${RAVEN_LINUX_RPI:-$donor/../linux-rpi}"
     printf '#define FDT 1\n' > "$inc/opt_fdt.h"
     : > "$inc/opt_sdmmc.h"
     : > "$inc/opt_inet.h"
@@ -299,6 +300,8 @@ bwfm_inputs = os.path.join(out, "bwfm-inputs.json")
 if os.path.exists(bwfm_inputs):
     with open(os.path.join(out, "regdomain-input.json"), encoding="utf-8") as handle:
         inputs.append(dict(json.load(handle), kind="donor", source="freebsd"))
+    with open(os.path.join(out, "world-input.json"), encoding="utf-8") as handle:
+        inputs.append(dict(json.load(handle), kind="donor", source="linux-rpi"))
     for name in ("addons/drivers/rump/regdomain.py",
                  "addons/drivers/rump/src/bwfm_station.c",
                  "addons/drivers/rump/src/bwfm_transport.c",

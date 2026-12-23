@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 
 REVISION = "133344405f532bd54ff3629a77d4c4e062f01fdb"
 SOURCE = "lib/lib80211/regdomain.xml"
+WORLD_REVISION = "ab4372076bb840600e522ae776887ae2bc488fa6"
+WORLD_SOURCE = "net/wireless/reg.c"
 
 
 def read_donor(repo):
@@ -69,15 +71,56 @@ def station_rules(data):
     return countries, domains
 
 
-def stage(repo, out):
+def read_world(repo):
+    return subprocess.check_output(["git", "-C", repo, "cat-file", "blob",
+                                    f"{WORLD_REVISION}:{WORLD_SOURCE}"])
+
+
+def world_rules(data, domains):
+    """FreeBSD ROW covers a group of countries. Use cfg80211's world policy
+    intersected with all supported FreeBSD domains for unconfigured stations.
+    Extract numeric limits only. Reserve the full permitted antenna gain
+    against EIRP when deriving the conducted power ceiling.
+    """
+    table = re.search(rb"static const struct ieee80211_regdomain world_regdom = \{(.*?)\n\};",
+                      data, re.S)
+    if not table or not re.search(rb'\.alpha2\s*=\s*"00"', table[1]):
+        raise ValueError("missing world regulatory policy")
+    rules = re.findall(rb"REG_RULE\(([^()]*)\)", table[1])
+    count = re.search(rb"\.n_reg_rules\s*=\s*(\d+)", table[1])
+    if not count or len(rules) != int(count[1]):
+        raise ValueError("incomplete world regulatory policy")
+    supported = [limits for limits in domains.values() if limits]
+    common = set.intersection(*(set(limits) for limits in supported))
+    world = {}
+    for rule in rules:
+        start, end, width, gain, eirp, flags = (v.strip() for v in rule.split(b","))
+        if flags != b"0" or int(width) < 20 or int(eirp) <= int(gain):
+            continue
+        # The pinned 802.11 rules express band edges as centre +/- radius.
+        lo, left = map(int, start.split(b"-"))
+        hi, right = map(int, end.split(b"+"))
+        for freq in common:
+            if lo - left <= freq - 10 and freq + 10 <= hi + right:
+                world[freq] = min(int(eirp) - int(gain), *(d[freq] for d in supported))
+    if not world:
+        raise ValueError("no unrestricted worldwide station channels")
+    return world
+
+
+def stage(repo, out, world_repo):
     data = read_donor(repo)
+    world_data = read_world(world_repo)
     countries, domains = station_rules(data)
+    world = world_rules(world_data, domains)
     names = sorted(set(countries.values()))
     with (out / "include/raven_regdomain.h").open("w") as header:
         print("static const struct reg_country reg_countries[] = {", file=header)
         for code, name in sorted(countries.items()):
             print(f'    {{"{code}", {names.index(name) + 1}}},', file=header)
         print("};\nstatic const struct reg_channel reg_channels[] = {", file=header)
+        for freq, dbm in sorted(world.items()):
+            print(f"    {{0, {freq}, {dbm}}},", file=header)
         for i, name in enumerate(names, 1):
             for freq, dbm in sorted(domains[name].items()):
                 print(f"    {{{i}, {freq}, {dbm}}},", file=header)
@@ -90,7 +133,11 @@ def stage(repo, out):
     (out / "regdomain-input.json").write_text(json.dumps({
         "revision": REVISION, "path": SOURCE, "sha256": hashlib.sha256(data).hexdigest()
     }) + "\n")
+    (out / "world-input.json").write_text(json.dumps({
+        "revision": WORLD_REVISION, "path": WORLD_SOURCE,
+        "sha256": hashlib.sha256(world_data).hexdigest()
+    }) + "\n")
 
 
 if __name__ == "__main__":
-    stage(sys.argv[1], pathlib.Path(sys.argv[2]))
+    stage(sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3])

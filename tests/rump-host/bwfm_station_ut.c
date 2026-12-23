@@ -14,6 +14,16 @@ static int send_result;
 static bool policy_ok = true;
 static unsigned link;
 static bool completed;
+static int activation_error;
+static unsigned activation_calls;
+static unsigned disassociations;
+
+int raven_bwfm_activate(void)
+{
+	activation_calls++;
+	policy_ok = activation_error == 0;
+	return activation_error;
+}
 
 int raven_wpa_psk(const char *p, const uint8_t *s, size_t n, uint8_t *key)
 {
@@ -34,6 +44,12 @@ int raven_wpa_rx(struct station *s, const uint8_t *f, size_t n, uint8_t *r,
 { return -1; }
 int bwfm_fwvar_var_set_int(struct bwfm_softc *s, const char *k, uint32_t v) { return 0; }
 int bwfm_fwvar_cmd_set_int(struct bwfm_softc *s, int k, uint32_t v) { return 0; }
+int bwfm_fwvar_cmd_set_data(struct bwfm_softc *s, int k, void *p, size_t n)
+{
+	assert(k == BWFM_C_DISASSOC && n == 0);
+	disassociations++;
+	return 0;
+}
 int bwfm_fwvar_cmd_get_data(struct bwfm_softc *s, int k, void *p, size_t n) { return EIO; }
 int bwfm_fwvar_var_get_int(struct bwfm_softc *s, const char *k, uint32_t *p) { return EIO; }
 int raven_bwfm_eapol_tx(struct bwfm_softc *s, const uint8_t *data, size_t n) { return send_result; }
@@ -42,6 +58,13 @@ void if_link_state_change(struct ifnet *ifp, int state) { link = state; }
 int
 bwfm_fwvar_var_set_data(struct bwfm_softc *sc, const char *name, void *p, size_t n)
 {
+	if (!strcmp(name, "escan")) {
+		struct bwfm_escan_params *scan = p;
+		assert(scan->scan_params.scan_type == BWFM_SCANTYPE_PASSIVE);
+		assert(le32toh(scan->scan_params.channel_num) == 1);
+		assert(le16toh(scan->scan_params.channel_list[0]) == raven_bwfm_channel(1));
+		return 0;
+	}
 	assert(sc == &device && !strcmp(name, "wsec_key") && n == sizeof(captured));
 	memcpy(&captured, p, n);
 	return key_error;
@@ -54,6 +77,26 @@ int
 main(void)
 {
 	device.sc_if.if_softc = &device;
+	policy_ok = false;
+	activation_error = EPERM;
+	const uint8_t scan = 'S';
+	assert(raven_bwfm_command(&scan, 1) == EPERM && activation_calls == 1);
+	assert(wifi.state == IDLE && !policy_ok);
+	activation_error = 0;
+	assert(raven_bwfm_command(&scan, 1) == 0 && activation_calls == 2);
+	assert(wifi.state == SCANNING && policy_ok);
+	struct bwfm_escan_results stale = { .sync_id = htole16(wifi.sync - 1) };
+	scan_event((const uint8_t *)&stale, sizeof(stale), BWFM_E_STATUS_SUCCESS);
+	assert(wifi.state == SCANNING);
+	scan_event(NULL, 0, BWFM_E_STATUS_PARTIAL);
+	assert(wifi.state == SCANNING);
+	scan_event(NULL, 0, BWFM_E_STATUS_SUCCESS);
+	assert(wifi.state == IDLE);
+	assert(raven_bwfm_command(&scan, 1) == 0 && activation_calls == 2);
+	scan_event(NULL, 0, BWFM_E_STATUS_ABORT);
+	assert(wifi.state == FAILED);
+	assert(raven_bwfm_command(&scan, 1) == 0);
+	scan_event(NULL, 0, BWFM_E_STATUS_SUCCESS);
 	struct bwfm_bss_info bss = {
 		.bssid = {2,3,4,5,6,7}, .ssid_len = 3, .ssid = {'a',0,'b'},
 		.chanspec = 0x1001, .ie_offset = sizeof(bss), .ie_length = 4,
@@ -95,14 +138,25 @@ main(void)
 	send_result = 0;
 	raven_bwfm_poll();
 	assert(completed && raven_bwfm_online() && link == LINK_STATE_UP);
+	assert(install_key(&wifi, 2, key, seq) == 0);
+	wifi.outlen = 32;
+	send_result = EAGAIN;
+	raven_bwfm_poll();
+	assert(!raven_bwfm_online());
+	send_result = 0;
+	raven_bwfm_poll();
+	assert(raven_bwfm_online());
 	policy_ok = false;
 	raven_bwfm_poll();
 	assert(wifi.sm == NULL && !wifi.keys && !raven_bwfm_online() && link == LINK_STATE_DOWN);
 	assert(install_key(&wifi, 0, key, seq) != 0);
 	policy_ok = true;
 	wifi.state = AUTHENTICATING;
+	wifi.sm = (struct station *)&device;
 	key_error = EIO;
 	assert(install_key(&wifi, 1, key, seq) != 0 && !raven_bwfm_online());
+	assert(stop_session(IDLE) != 0 && wifi.state == FAULT);
+	assert(disassociations == 2 && wifi.keys != 0);
 	assert(remove_keys() != 0 && wifi.state == FAULT);
 	assert(install_key(&wifi, 1, key, seq) != 0);
 	assert(!raven_bwfm_online());

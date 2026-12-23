@@ -44,16 +44,34 @@ static uint8_t last_country_payload[16];
 static size_t last_country_len;
 static uint32_t chan_info, power;
 static bool wrong_country;
+static bool clm_failed;
+static bool online;
+static int init_error;
+static unsigned tx_work, scans, country_writes, country_reads;
+static bool changed_default;
+extern int bwfm_test_activate(const uint8_t *, size_t, struct raven_sdmmc *);
+extern void bwfm_test_start(struct raven_sdmmc *);
+bool raven_bwfm_online(void) { return online; }
+int raven_bwfm_command(const uint8_t *cmd, size_t n)
+{
+	assert(n == 1 && *cmd == 'S');
+	scans++;
+	return 0;
+}
 static uint8_t applied[12];
 
 int
 bwfm_fwvar_var_get_data(struct bwfm_softc *sc, const char *name, void *data, size_t len)
 {
 	(void)sc;
-	if (!strcmp(name, "country")) {
+	if (!strcmp(name, "clmload_status")) {
+		assert(len == sizeof(uint32_t));
+		*(uint32_t *)data = clm_failed;
+	} else if (!strcmp(name, "country")) {
 		assert(len == sizeof(applied));
 		memcpy(data, applied, len);
-		if (wrong_country)
+		country_reads++;
+		if (wrong_country || (changed_default && country_reads > 1))
 			((char *)data)[0] ^= 1;
 	} else if (!strcmp(name, "chanspecs")) {
 		assert(sizeof(((struct bwfm_proto_bcdc_dcmd *)0)->hdr) +
@@ -142,6 +160,7 @@ int
 raven_sdmmc_work_run(struct raven_sdmmc *h)
 {
 	assert(h != NULL);
+	tx_work++;
 	if (completed != dispatched) {
 		completed++;
 		if (reply != NULL)
@@ -160,8 +179,10 @@ bwfm_fwvar_var_set_data(struct bwfm_softc *sc, const char *name, void *data, siz
 	snprintf(last_fwvar, sizeof(last_fwvar), "%s", name);
 	last_country_len = len <= sizeof(last_country_payload) ? len : sizeof(last_country_payload);
 	memcpy(last_country_payload, data, last_country_len);
-	if (!strcmp(name, "country"))
+	if (!strcmp(name, "country")) {
+		country_writes++;
 		memcpy(applied, data, sizeof(applied));
+	}
 	if (!strcmp(name, "qtxpower"))
 		memcpy(&power, data, sizeof(power));
 	return fwvar_result;
@@ -169,7 +190,7 @@ bwfm_fwvar_var_set_data(struct bwfm_softc *sc, const char *name, void *data, siz
 
 static int test_ctor(void *arg, void *obj, int flags) { (void)arg; (void)obj; (void)flags; ctor_calls++; return 0; }
 static void test_dtor(void *arg, void *obj) { (void)arg; (void)obj; dtor_calls++; }
-static int fake_init(struct ifnet *ifp) { (void)ifp; init_calls++; return 0; }
+static int fake_init(struct ifnet *ifp) { (void)ifp; init_calls++; return init_error; }
 static void fake_start(struct ifnet *ifp) { (void)ifp; start_calls++; }
 static int fake_newstate(struct ieee80211com *ic, enum ieee80211_state s, int a) { (void)ic; (void)s; (void)a; newstate_calls++; return 0; }
 
@@ -335,6 +356,9 @@ main(void)
 		assert(raven_bwfm_install_reg_gate() != 0 && !raven_bwfm_rf_enabled());
 	}
 	chan_info = 3;
+	clm_failed = true;
+	assert(raven_bwfm_install_reg_gate() != 0 && !raven_bwfm_rf_enabled());
+	clm_failed = false;
 	/* Never raise the existing firmware ceiling, even for an unrestricted
 	 * channel with a higher maximum in the host database. */
 	power = 4 * 15;
@@ -344,8 +368,48 @@ main(void)
 	assert(raven_bwfm_rf_enabled());
 	assert(sc.sc_if.if_init(&sc.sc_if) == 0 && init_calls == 1);
 	sc.sc_if.if_start(&sc.sc_if);
-	assert(start_calls == 1);
-	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_SCAN, 0) == 0 && newstate_calls == 2);
+	assert(!start_calls);
+	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_SCAN, 0) == 0);
+	assert(scans == 1 && newstate_calls == 1);
+	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_AUTH, 0) == EPERM);
+	struct raven_sdmmc slot = { 0 };
+	assert(bwfm_test_activate((const uint8_t *)"DE", 2, &slot) == EBUSY);
+	assert(raven_bwfm_set_country("00", 0) == EINVAL);
+	assert(bwfm_test_activate((const uint8_t *)"DE\0x", 4, &slot) == EINVAL);
+	assert(bwfm_test_activate((const uint8_t *)"DE 1x", 5, &slot) == EINVAL);
+	assert(!raven_bwfm_rf_enabled() && init_calls == 1);
+	init_error = EIO;
+	assert(bwfm_test_activate((const uint8_t *)"DE\n", 3, &slot) == EIO);
+	assert(!raven_bwfm_rf_enabled() && init_calls == 2);
+	init_error = 0;
+	assert(bwfm_test_activate((const uint8_t *)"DE 1\r\n", 6, &slot) == 0);
+	assert(raven_bwfm_rf_enabled() && init_calls == 3 && applied[4] == 1);
+	online = true;
+	bwfm_test_start(&slot);
+	assert(start_calls == 1 && tx_work == 1 && dispatched == 0);
+
+	/* No user country: keep the controller's existing domain untouched.
+	 * Only an absent file permits world policy. Bad input still denies. */
+	online = false;
+	assert(raven_bwfm_set_country("00", 0) == EINVAL);
+	unsigned writes = country_writes;
+	assert(bwfm_test_activate((const uint8_t *)"", 0, &slot) == EINVAL);
+	assert(!raven_bwfm_rf_enabled());
+	memset(applied, 0, sizeof(applied));
+	assert(bwfm_test_activate(NULL, 0, &slot) != 0 && !raven_bwfm_rf_enabled());
+	memcpy(applied, "XY", 2);
+	memcpy(applied + 8, "XY", 2);
+	country_reads = 0;
+	changed_default = true;
+	assert(bwfm_test_activate(NULL, 0, &slot) != 0 && !raven_bwfm_rf_enabled());
+	changed_default = false;
+	chan_info = 3 | (1u << 5);
+	assert(bwfm_test_activate(NULL, 0, &slot) != 0 && !raven_bwfm_rf_enabled());
+	chan_info = 3;
+	power = 4 * 30;
+	assert(bwfm_test_activate(NULL, 0, &slot) == 0 && raven_bwfm_rf_enabled());
+	assert(country_writes == writes && power > 0 && power <= 4 * (20 - 6));
+	assert(raven_bwfm_channel(1) && !raven_bwfm_channel(12) && !raven_bwfm_channel(36));
 
 	/* 6. cv_timedwait parameter must not collide with ieee80211_netbsd.h ticks macro. */
 	kcondvar_t test_cv = { 0 };
@@ -355,7 +419,6 @@ main(void)
 	assert(raven_bwfm_cv_timedwait(&test_cv, &test_mtx, 5) == EWOULDBLOCK);
 	/* A queue notification only reports readiness. Consume the delivery
 	 * before scheduling SDMMC work, including during control attach. */
-	struct raven_sdmmc slot = { 0 };
 	pending = 1;
 	assert(bwfm_test_irq(&slot, test_irq) == 0);
 	assert(pending == 0 && dispatched == 1 && completed == 1);
