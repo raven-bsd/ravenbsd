@@ -264,7 +264,7 @@ firmware_free(void *ptr, size_t size)
 }
 
 /* ---------------------------------------------------------------------- */
-/* Regulatory gate: explicit policy, or world policy on a scan request.   */
+/* FullMAC station startup. CLM and the country iovar belong to firmware. */
 /* ---------------------------------------------------------------------- */
 
 struct bwfm_country_spec {
@@ -273,87 +273,9 @@ struct bwfm_country_spec {
 	char ccode[4];
 } __packed;
 
-static char requested_country[3];
-static int32_t requested_regrev;
-static bool country_requested;
-static bool rf_enabled;
+static struct bwfm_country_spec boot_country;
 static struct raven_sdmmc *active_sdmmc;
-static bool logged_rf_blocked;
-struct reg_country { char code[3]; uint16_t domain; };
-struct reg_channel { uint16_t domain, mhz; uint8_t dbm; };
-#include <raven_regdomain.h>
-static uint16_t requested_domain;
-static uint16_t allowed[IEEE80211_CHAN_MAX + 1];
-
-uint16_t
-raven_bwfm_channel(unsigned index)
-{
-	return rf_enabled && index < __arraycount(allowed) ? allowed[index] : 0;
-}
-
-/* FreeBSD brcm80211/include/brcmu_wifi.h: require both VALID bits and
- * the correct band. Radar, inactive, passive, restricted or unknown flags
- * cannot grant station operation. The initial station supports 20 MHz. */
-static int
-firmware_channels(struct bwfm_softc *sc, const struct bwfm_country_spec *want)
-{
-	struct bwfm_country_spec actual = {0};
-	/* NetBSD bwfm_sdio_txctl requires the entire BCDC command, including
-	 * the header and NUL-terminated iovar name, to fit one cluster. */
-	uint32_t list[(MCLBYTES - sizeof(((struct bwfm_proto_bcdc_dcmd *)0)->hdr)
-	    - sizeof("chanspecs")) / sizeof(uint32_t)] = {0};
-	uint32_t limit = UINT32_MAX;
-	memset(allowed, 0, sizeof(allowed));
-	if (sc->sc_io_type != BWFM_IO_TYPE_D11AC ||
-	    bwfm_fwvar_var_get_data(sc, "country", &actual, sizeof(actual)) ||
-	    memcmp(&actual, want, sizeof(actual)) ||
-	    bwfm_fwvar_var_get_data(sc, "chanspecs", list, sizeof(list)))
-		return EIO;
-	uint32_t count = le32toh(list[0]);
-	if (!count || count >= __arraycount(list))
-		return EINVAL;
-	for (uint32_t i = 1; i <= count; i++) {
-		uint32_t spec = le32toh(list[i]);
-		unsigned index = spec & BWFM_CHANSPEC_CHAN_MASK;
-		if (!index || index >= __arraycount(allowed))
-			continue;
-		struct ieee80211_channel *channel = &sc->sc_ic.ic_channels[index];
-		bool five = (channel->ic_flags & IEEE80211_CHAN_5GHZ) != 0;
-		if ((!five && !(channel->ic_flags & IEEE80211_CHAN_2GHZ)) ||
-		    spec != (index | BWFM_CHANSPEC_D11AC_BW_20 |
-		    (five ? BWFM_CHANSPEC_D11AC_BND_5G : BWFM_CHANSPEC_D11AC_BND_2G)))
-			continue;
-		for (size_t j = 0; j < __arraycount(reg_channels); j++) {
-			const struct reg_channel *rule = &reg_channels[j];
-			if (rule->domain != requested_domain || rule->mhz != channel->ic_freq)
-				continue;
-			uint32_t info = htole32(spec);
-			if (bwfm_fwvar_var_get_data(sc, "per_chan_info", &info, sizeof(info)))
-				return EIO;
-			if (le32toh(info) != (3u | (five ? 4u : 0u)))
-				break;
-			allowed[index] = spec;
-			limit = MIN(limit, 4u * rule->dbm);
-			break;
-		}
-	}
-	if (limit == UINT32_MAX)
-		return EPERM;
-	/* qtxpower uses quarter dBm. Never set the firmware override bit. */
-	uint32_t power = UINT32_MAX;
-	if (bwfm_fwvar_var_get_data(sc, "qtxpower", &power, sizeof(power)) ||
-	    le32toh(power) > 0xff)
-		return EIO;
-	limit = MIN(limit, le32toh(power));
-	power = htole32(limit);
-	if (bwfm_fwvar_var_set_data(sc, "qtxpower", &power, sizeof(power)))
-		return EIO;
-	power = UINT32_MAX;
-	if (bwfm_fwvar_var_get_data(sc, "qtxpower", &power, sizeof(power)) ||
-	    le32toh(power) > limit)
-		return EIO;
-	return 0;
-}
+static int station_init(struct ifnet *);
 
 static int (*saved_if_init)(struct ifnet *);
 static void (*saved_if_start)(struct ifnet *);
@@ -365,65 +287,38 @@ is_upper_ascii(char ch)
 	return ch >= 'A' && ch <= 'Z';
 }
 
-int
-raven_bwfm_set_country(const char *iso2, int32_t regrev)
+static int
+country_spec(struct bwfm_country_spec *spec, const char *iso2, int32_t regrev)
 {
-	rf_enabled = country_requested = false;
-	requested_domain = 0;
 	if (iso2 == NULL || strlen(iso2) != 2 ||
 	    !is_upper_ascii(iso2[0]) || !is_upper_ascii(iso2[1]) ||
 	    regrev < 0 || regrev > 999)
 		return EINVAL;
-	for (size_t i = 0; i < __arraycount(reg_countries); i++)
-		if (!strcmp(reg_countries[i].code, iso2))
-			requested_domain = reg_countries[i].domain;
-	if (!requested_domain)
-		return EINVAL;
-	requested_country[0] = iso2[0];
-	requested_country[1] = iso2[1];
-	requested_country[2] = '\0';
-	requested_regrev = regrev;
-	country_requested = true;
-	rf_enabled = false;
+	memset(spec, 0, sizeof(*spec));
+	memcpy(spec->country_abbrev, iso2, 2);
+	memcpy(spec->ccode, iso2, 2);
+	spec->rev = htole32(regrev);
 	return 0;
+}
+
+int
+raven_bwfm_set_country(const char *iso2, int32_t regrev)
+{
+	return country_spec(&boot_country, iso2, regrev);
 }
 
 bool
 raven_bwfm_rf_enabled(void)
 {
-	return rf_enabled;
-}
-
-static void
-log_rf_blocked_once(void)
-{
-	if (!logged_rf_blocked) {
-		logged_rf_blocked = true;
-		rump_host_printf("bwfm: RF disabled pending regulatory verification\n");
-	}
-}
-
-static int
-gated_if_init(struct ifnet *ifp)
-{
-	if (!rf_enabled) {
-		log_rf_blocked_once();
-		return EPERM;
-	}
-	int error = saved_if_init != NULL ? saved_if_init(ifp) : EIO;
-	if (error)
-		rf_enabled = false;
-	return error;
+	return rump_host_ifnet && (rump_host_ifnet->if_flags & IFF_RUNNING);
 }
 
 static void
 gated_if_start(struct ifnet *ifp)
 {
-	if (!rf_enabled || !raven_bwfm_online()) {
+	if (!raven_bwfm_online()) {
 		struct mbuf *m;
 
-		if (!rf_enabled)
-			log_rf_blocked_once();
 		for (;;) {
 			IF_DEQUEUE(&ifp->if_snd, m);
 			if (m == NULL)
@@ -438,7 +333,7 @@ gated_if_start(struct ifnet *ifp)
 		/* bs_txdata queues a NetBSD SDMMC task without raising a card
 		 * IRQ. Service it here, before going back to the event wait. */
 		if (raven_sdmmc_work_run(active_sdmmc)) {
-			rf_enabled = false;
+			ifp->if_flags &= ~IFF_RUNNING;
 			ifp->if_oerrors++;
 		}
 	}
@@ -447,11 +342,9 @@ gated_if_start(struct ifnet *ifp)
 static int
 gated_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 {
-	if (!rf_enabled && nstate != IEEE80211_S_INIT) {
-		log_rf_blocked_once();
+	if (!raven_bwfm_rf_enabled() && nstate != IEEE80211_S_INIT)
 		return EPERM;
-	}
-	/* NetBSD's automatic scan and join both omit the channel list. */
+	/* Only the station owner may start an association or handle EAPOL. */
 	if (nstate == IEEE80211_S_SCAN)
 		return raven_bwfm_command((const uint8_t *)"S", 1);
 	if (nstate != IEEE80211_S_INIT)
@@ -459,14 +352,14 @@ gated_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 	return saved_newstate != NULL ? saved_newstate(ic, nstate, arg) : EIO;
 }
 
-static int
-install_reg_gate(bool world)
+int
+raven_bwfm_bind_station(void)
 {
 	struct ifnet *ifp = rump_host_ifnet;
 	struct bwfm_softc *sc;
 	struct ieee80211com *ic;
 
-	if (ifp == NULL || ifp->if_softc == NULL)
+	if (ifp == NULL || ifp->if_softc == NULL || !ifp->if_init)
 		return ENXIO;
 	sc = ifp->if_softc;
 	ic = &sc->sc_ic;
@@ -474,53 +367,32 @@ install_reg_gate(bool world)
 		saved_if_init = ifp->if_init;
 		saved_if_start = ifp->if_start;
 		saved_newstate = ic->ic_newstate;
-		ifp->if_init = gated_if_init;
+		ifp->if_init = station_init;
 		ifp->if_start = gated_if_start;
 		ic->ic_newstate = gated_newstate;
 	}
-	rf_enabled = false;
-	if (!world && !country_requested) {
-		log_rf_blocked_once();
-		return 0;
-	}
-	struct bwfm_country_spec spec = {
-		.country_abbrev = { requested_country[0], requested_country[1], 0, 0 },
-		.rev = (int32_t)htole32((uint32_t)requested_regrev),
-		.ccode = { requested_country[0], requested_country[1], 0, 0 },
-	};
-	/* bwfm_process_blob returns void, even on a failed CLM download. */
-	uint32_t status = UINT32_MAX;
-	if (bwfm_fwvar_var_get_data(sc, "clmload_status", &status, sizeof(status)) || status)
-		return EIO;
-	int error;
-	if (world) {
-		/* Preserve the controller's factory policy, including non-ISO
-		 * firmware domain identifiers. Never send a synthetic country. */
-		requested_domain = 0;
-		memset(&spec, 0, sizeof(spec));
-		error = bwfm_fwvar_var_get_data(sc, "country", &spec, sizeof(spec));
-		if (!error && (!spec.ccode[0] || !spec.ccode[1] ||
-		    !memchr(spec.ccode, 0, sizeof(spec.ccode))))
-			error = EIO;
-	} else {
-		error = bwfm_fwvar_var_set_data(sc, "country", &spec, sizeof(spec));
-	}
-	if (error == 0)
-		error = firmware_channels(sc, &spec);
-	if (error != 0) {
-		rump_host_printf("bwfm: regulatory verification failed error=%d; RF disabled\n", error);
-		return error;
-	}
 	ic->ic_roaming = IEEE80211_ROAMING_MANUAL;
-	rf_enabled = true;
-	rump_host_printf("bwfm: %s station policy verified\n", world ? "world" : "configured");
 	return 0;
 }
 
-int
-raven_bwfm_install_reg_gate(void)
+static int
+start_radio(struct ifnet *ifp, struct bwfm_country_spec *country)
 {
-	return install_reg_gate(false);
+	struct bwfm_softc *sc = ifp->if_softc;
+	/* bwfm_process_blob returns void, even on a failed CLM download. */
+	uint32_t status = UINT32_MAX;
+	if (bwfm_fwvar_var_get_data(sc, "clmload_status", &status, sizeof(status)) || status) {
+		rump_host_printf("bwfm: CLM load failed\n");
+		return EIO;
+	}
+	/* As in brcmfmac, preserve firmware defaults without an override. */
+	if (country && bwfm_fwvar_var_set_data(sc, "country", country, sizeof(*country))) {
+		rump_host_printf("bwfm: firmware rejected configured country\n");
+		return EIO;
+	}
+	/* NetBSD bwfm_init programs event_msgs and scan dwell, then issues
+	 * C_UP and selects infrastructure station mode. */
+	return saved_if_init(ifp);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -871,7 +743,7 @@ wait_and_load_firmware(uint32_t chip, uint8_t rev, const char *board,
 }
 
 static int
-parse_country(const uint8_t *buf, size_t len)
+parse_country(const uint8_t *buf, size_t len, struct bwfm_country_spec *spec)
 {
 	if (len && buf[len - 1] == '\n') {
 		len--;
@@ -887,7 +759,7 @@ parse_country(const uint8_t *buf, size_t len)
 			return EINVAL;
 		rev = rev * 10 + buf[i] - '0';
 	}
-	return raven_bwfm_set_country(iso, rev);
+	return country_spec(spec, iso, rev);
 }
 
 static int
@@ -896,34 +768,30 @@ activate_country(const uint8_t *buf, size_t len)
 	struct ifnet *ifp = rump_host_ifnet;
 	if (ifp == NULL || !ifp->if_init)
 		return ENXIO;
-	if (rf_enabled || (ifp->if_flags & IFF_RUNNING))
+	if (raven_bwfm_rf_enabled())
 		return EBUSY;
-	bool world = buf == NULL;
-	if (world && (len || country_requested))
-		return EPERM;
-	int error = world ? 0 : parse_country(buf, len);
-	if (!error)
-		error = install_reg_gate(world);
+	if (!buf)
+		return len ? EINVAL : start_radio(ifp, NULL);
+	struct bwfm_country_spec spec;
+	int error = parse_country(buf, len, &spec);
 	if (error)
 		return error;
-	IFNET_LOCK(ifp);
-	ifp->if_flags |= IFF_UP;
-	error = ifp->if_init(ifp);
-	IFNET_UNLOCK(ifp);
-	return error;
+	return start_radio(ifp, &spec);
 }
 
 static int
-load_country_file(bool activate)
+station_init(struct ifnet *ifp)
 {
+	if (boot_country.ccode[0])
+		return start_radio(ifp, &boot_country);
 	uint8_t *buf = NULL;
 	size_t len = 0;
 	int error = read_strict_file("/etc/raven/wifi-country", 32, true, &buf, &len);
-	if (error == ENOENT && activate)
+	if (error == ENOENT)
 		return activate_country(NULL, 0);
 	if (error)
 		return error;
-	error = activate ? activate_country(buf, len) : parse_country(buf, len);
+	error = activate_country(buf, len);
 	kmem_free(buf, len);
 	return error;
 }
@@ -931,7 +799,14 @@ load_country_file(bool activate)
 int
 raven_bwfm_activate(void)
 {
-	return load_country_file(true);
+	struct ifnet *ifp = rump_host_ifnet;
+	if (!ifp || !ifp->if_init)
+		return ENXIO;
+	IFNET_LOCK(ifp);
+	ifp->if_flags |= IFF_UP;
+	int error = ifp->if_init(ifp);
+	IFNET_UNLOCK(ifp);
+	return error;
 }
 
 static const char *
@@ -1008,9 +883,6 @@ rump_bwfm_main(int argc, char **argv)
 		raven_sdio_owner_close();
 		return err;
 	}
-	if (!country_requested)
-		(void)load_country_file(false);
-
 	struct raven_bwfm_firmware fw = {
 		.code_name = code_name, .code = code, .code_len = code_len,
 		.nvram_name = nvram_name, .nvram = nvram, .nvram_len = nvram_len,
@@ -1091,7 +963,9 @@ rump_bwfm_main(int argc, char **argv)
 		raven_sdio_owner_close();
 		return ENXIO;
 	}
-	(void)raven_bwfm_install_reg_gate();
+	err = raven_bwfm_bind_station();
+	if (err)
+		return err;
 
 	size_t ring_bytes = roundup(RUMP_NIC_RING_LEN, 4096);
 	long mem_handle = raven_syscall2(RAVEN_SYSCALL_MEMOBJ_CREATE, (long)ring_bytes, 0);

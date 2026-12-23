@@ -45,10 +45,9 @@ station through
 Run
 .Cm ifconfig wlan0 scan
 to start a passive scan.
-With no country configured the driver keeps the firmware's own domain and
-limits operation to channels allowed by the world policy, the supported
-FreeBSD domains and the controller.
-The current intersection permits at most 20 MHz channels 1 through 11.
+The driver loads the board configuration and CLM data at startup.
+The firmware selects scan channels and transmit power using its own
+defaults unless a country is configured.
 An optional root-owned
 .Pa /etc/raven/wifi-country
 contains a two-letter uppercase ISO country code and optionally a space and

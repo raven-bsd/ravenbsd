@@ -389,11 +389,15 @@ rump_nic_serve_mem(int mem_handle, void *memory, size_t mem_len,
 	ifp->if_flags |= IFF_UP;
 	int error = ifp->if_init(ifp);
 	IFNET_UNLOCK(ifp);
-	if (error && !(error == EPERM && strcmp(scheme_name, "wlan") == 0))
+#ifdef RUMP_HOST_BWFM
+	/* Keep the management endpoint available for retry after correcting
+	 * a rejected runtime configuration. No link until WPA completes. */
+	if (error)
+		rump_host_printf("bwfm: station init failed error=%d\n", error);
+#else
+	if (error)
 		return error;
-	if (error == EPERM)
-		rump_host_printf("rump-host: %s: registered with link down (RF disabled)\n",
-		    scheme_name);
+#endif
 	long server = raven_syscall6(RAVEN_SYSCALL_SCHEME_REGISTER,
 	    (long)scheme_name, (long)strlen(scheme_name), 0, 0, 0, 0);
 	if (server < 0)

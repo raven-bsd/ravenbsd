@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  *
- * Single-owner fullmac station. NetBSD bwfm's automatic scan and join pass
- * empty channel lists and its key callback reports workqueue admission.
- * Use the same firmware operations with explicit channels and synchronous
- * BCDC replies. Never issue firmware requests from the SDIO RX callback.
+ * Single-owner fullmac station. Use the donor's firmware scan and join
+ * requests with synchronous BCDC replies for key operations. Never issue
+ * firmware requests from the SDIO RX callback.
  */
 #include "../include/raven_bwfm.h"
 #include <sys/param.h>
@@ -74,17 +73,36 @@ radio(void)
 	return rump_host_ifnet->if_softc;
 }
 
-static bool
-permitted(uint16_t spec)
+/* D11AC chanspec encodes the centre channel and the index of the primary
+ * 20 MHz subchannel. net80211's channel table is indexed by the latter's
+ * IEEE number, not the centre of the wider channel. */
+static unsigned
+primary_channel(uint16_t spec)
 {
-	return spec && spec == raven_bwfm_channel(spec & BWFM_CHANSPEC_CHAN_MASK);
+	unsigned width = spec & BWFM_CHANSPEC_D11AC_BW_MASK;
+	unsigned side = (spec & BWFM_CHANSPEC_D11AC_SB_MASK) >> BWFM_CHANSPEC_D11AC_SB_SHIFT;
+	unsigned band = spec & BWFM_CHANSPEC_D11AC_BND_MASK;
+	if (width < BWFM_CHANSPEC_D11AC_BW_20 || width > BWFM_CHANSPEC_D11AC_BW_160)
+		return 0;
+	unsigned parts = 1u << ((width - BWFM_CHANSPEC_D11AC_BW_20) >>
+	    BWFM_CHANSPEC_D11AC_BW_SHIFT);
+	if (side >= parts)
+		return 0;
+	unsigned ch = (spec & BWFM_CHANSPEC_CHAN_MASK) + 4 * side - 2 * (parts - 1);
+	if (!ch || ch > IEEE80211_CHAN_MAX)
+		return 0;
+	unsigned flags = radio()->sc_ic.ic_channels[ch].ic_flags;
+	if ((band == BWFM_CHANSPEC_D11AC_BND_2G && (flags & IEEE80211_CHAN_2GHZ)) ||
+	    (band == BWFM_CHANSPEC_D11AC_BND_5G && (flags & IEEE80211_CHAN_5GHZ)))
+		return ch;
+	return 0;
 }
 
 bool
 raven_bwfm_online(void)
 {
 	return wifi.state == ONLINE && !wifi.lost && raven_bwfm_rf_enabled() &&
-	    permitted(wifi.selected.spec) && (wifi.keys & 1) && (wifi.keys & ~1u);
+	    (wifi.keys & 1) && (wifi.keys & ~1u);
 }
 
 static bool
@@ -100,7 +118,7 @@ record_ap(const uint8_t *data, size_t size)
 	if (n > size || off < sizeof(bss) || off > n || len > n - off ||
 	    !bss.ssid_len || bss.ssid_len > sizeof(bss.ssid) ||
 	    (bss.bssid[0] & 1) || !memcmp(bss.bssid, "\0\0\0\0\0\0", 6) ||
-	    !permitted(spec))
+	    !primary_channel(spec))
 		return false;
 	struct access_point ap = { .spec = spec, .length = bss.ssid_len,
 	    .rssi = (int16_t)le16toh(bss.rssi) };
@@ -135,7 +153,7 @@ install_key(void *ctx, unsigned slot, const uint8_t *key, const uint8_t *seq)
 {
 	if (ctx != &wifi || slot > 3 || wifi.lost ||
 	    (wifi.state != AUTHENTICATING && wifi.state != ONLINE) ||
-	    !permitted(wifi.selected.spec))
+	    !raven_bwfm_rf_enabled())
 		return EPERM;
 	struct bwfm_wsec_key request = {
 		.index = htole32(slot), .len = htole32(16),
@@ -217,35 +235,30 @@ stop_session(enum phase state)
 static int
 start_scan(void)
 {
-	union {
-		struct bwfm_escan_params req;
-		uint8_t bytes[sizeof(struct bwfm_escan_params) + 2 * (IEEE80211_CHAN_MAX + 1)];
-	} scan = {0};
-	struct bwfm_scan_params *p = &scan.req.scan_params;
-	unsigned n = 0;
-	for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; i++) {
-		uint16_t spec = raven_bwfm_channel(i);
-		if (spec)
-			p->channel_list[n++] = htole16(spec);
-	}
-	if (!n || !raven_bwfm_rf_enabled())
+	if (!raven_bwfm_rf_enabled())
 		return EPERM;
+	/* NetBSD bwfm_scan: zero channel_num asks firmware to scan its
+	 * permitted channels. Count attached channels only for the timeout. */
+	struct bwfm_escan_params scan = {0};
+	struct bwfm_scan_params *p = &scan.scan_params;
+	unsigned n = 0;
+	for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; i++)
+		if (radio()->sc_ic.ic_channels[i].ic_flags)
+			n++;
 	memset(p->bssid, 0xff, sizeof(p->bssid));
 	p->bss_type = DOT11_BSSTYPE_ANY;
 	p->scan_type = BWFM_SCANTYPE_PASSIVE;
-	p->nprobes = 0;
+	p->nprobes = UINT32_MAX;
 	p->active_time = p->passive_time = p->home_time = UINT32_MAX;
-	p->channel_num = htole32(n);
-	scan.req.version = htole32(BWFM_ESCAN_REQ_VERSION);
-	scan.req.action = htole16(WL_ESCAN_ACTION_START);
+	scan.version = htole32(BWFM_ESCAN_REQ_VERSION);
+	scan.action = htole16(WL_ESCAN_ACTION_START);
 	wifi.sync++;
-	scan.req.sync_id = htole16(wifi.sync);
+	scan.sync_id = htole16(wifi.sync);
 	wifi.count = 0;
 	wifi.state = SCANNING;
 	wifi.deadline = now_ms() + n * BWFM_DEFAULT_SCAN_PASSIVE_TIME + IEEE80211_TRANS_WAIT * 1000;
 	if (bwfm_fwvar_cmd_set_int(radio(), BWFM_C_SET_PASSIVE_SCAN, 1) ||
-	    bwfm_fwvar_var_set_data(radio(), "escan", &scan,
-	    sizeof(scan.req) + roundup(2 * n, 4))) {
+	    bwfm_fwvar_var_set_data(radio(), "escan", &scan, sizeof(scan))) {
 		wifi.state = FAILED;
 		return EIO;
 	}
@@ -259,7 +272,7 @@ join_selected(void)
 	struct bwfm_softc *sc = radio();
 	uint8_t ie[257];
 	size_t len = sizeof(ie);
-	if (!permitted(ap->spec) || !ap->rsne_len || !raven_bwfm_rf_enabled())
+	if (!primary_channel(ap->spec) || !ap->rsne_len || !raven_bwfm_rf_enabled())
 		return EPERM;
 	if (!wifi.ready) {
 		if (eloop_init())
@@ -270,26 +283,22 @@ join_selected(void)
 	    ap->rsne, ap->rsne_len, ie, &len);
 	if (!wifi.sm)
 		return EINVAL;
-	union {
-		struct bwfm_ext_join_params req;
-		uint8_t bytes[sizeof(struct bwfm_ext_join_params) + sizeof(uint16_t)];
-	} join = {0};
-	join.req.ssid.len = htole32(ap->length);
-	memcpy(join.req.ssid.ssid, ap->ssid, ap->length);
-	memcpy(join.req.assoc.bssid, ap->bssid, sizeof(ap->bssid));
-	join.req.assoc.chanspec_num = htole32(1);
-	join.req.assoc.chanspec_list[0] = htole16(ap->spec);
-	join.req.scan.scan_type = BWFM_SCANTYPE_PASSIVE;
-	join.req.scan.active_time = join.req.scan.passive_time = join.req.scan.home_time = UINT32_MAX;
+	struct bwfm_ext_join_params join = {0};
+	join.ssid.len = htole32(ap->length);
+	memcpy(join.ssid.ssid, ap->ssid, ap->length);
+	memcpy(join.assoc.bssid, ap->bssid, sizeof(ap->bssid));
+	join.scan.scan_type = BWFM_SCANTYPE_DEFAULT;
+	join.scan.nprobes = UINT32_MAX;
+	join.scan.active_time = join.scan.passive_time = join.scan.home_time = UINT32_MAX;
 	wifi.state = JOINING;
 	wifi.deadline = now_ms() + IEEE80211_TRANS_WAIT * 1000;
 	if (bwfm_fwvar_var_set_int(sc, "roam_off", 1) ||
-	    bwfm_fwvar_var_set_int(sc, "sup_wpa", 0) ||
 	    bwfm_fwvar_var_set_data(sc, "wpaie", ie, len) ||
-	    bwfm_fwvar_var_set_int(sc, "auth", BWFM_AUTH_OPEN) ||
-	    bwfm_fwvar_var_set_int(sc, "wsec", BWFM_WSEC_AES) ||
 	    bwfm_fwvar_var_set_int(sc, "wpa_auth", BWFM_WPA_AUTH_WPA2_PSK) ||
-	    bwfm_fwvar_var_set_data(sc, "join", &join, sizeof(join.bytes))) {
+	    bwfm_fwvar_var_set_int(sc, "wsec", BWFM_WSEC_AES) ||
+	    bwfm_fwvar_var_set_int(sc, "auth", BWFM_AUTH_OPEN) ||
+	    bwfm_fwvar_var_set_int(sc, "mfp", BWFM_MFP_NONE) ||
+	    bwfm_fwvar_var_set_data(sc, "join", &join, sizeof(join))) {
 		stop_session(FAILED);
 		return EIO;
 	}
@@ -397,7 +406,7 @@ raven_bwfm_poll(void)
 		if (bwfm_fwvar_cmd_get_data(radio(), BWFM_C_GET_BSSID, peer, sizeof(peer)) ||
 		    memcmp(peer, wifi.selected.bssid, 6) ||
 		    bwfm_fwvar_var_get_int(radio(), "chanspec", &spec) ||
-		    spec != wifi.selected.spec || !permitted(spec) || wifi.lost)
+		    primary_channel(spec) != primary_channel(wifi.selected.spec) || wifi.lost)
 			goto fail;
 		wifi.state = AUTHENTICATING;
 	}
@@ -496,7 +505,7 @@ raven_bwfm_command(const uint8_t *cmd, size_t n)
 	for (size_t i = 0; i < wifi.count; i++) {
 		struct access_point *ap = &wifi.aps[i];
 		if (ap->length == cmd[1] && !memcmp(ap->ssid, ssid, cmd[1]) &&
-		    ap->rsne_len && permitted(ap->spec) && (!chosen || ap->rssi > chosen->rssi))
+		    ap->rsne_len && (!chosen || ap->rssi > chosen->rssi))
 			chosen = ap;
 	}
 	if (!chosen)
@@ -544,7 +553,7 @@ raven_bwfm_status(char *out, size_t cap, size_t *written)
 				}
 			}
 			name[pos] = 0;
-			unsigned ch = ap->spec & BWFM_CHANSPEC_CHAN_MASK;
+			unsigned ch = primary_channel(ap->spec);
 			n = snprintf(out + used, cap - used, "%s\t%d dBm\tch %u\t%u MHz\t%s\n",
 			    name, (int)ap->rssi, ch, (unsigned)radio()->sc_ic.ic_channels[ch].ic_freq,
 			    ap->rsne_len ? "RSN" : "unsupported");

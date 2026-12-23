@@ -34,7 +34,6 @@ void raven_bwfm_clear_firmware(void);
  * Never inferred from timezone, locale, build host or test site. */
 int raven_bwfm_set_country(const char *iso2, int32_t regrev);
 bool raven_bwfm_rf_enabled(void);
-uint16_t raven_bwfm_channel(unsigned);
 bool raven_bwfm_online(void);
 void raven_bwfm_poll(void);
 bool raven_bwfm_access(const char *, uint32_t, bool);
@@ -45,9 +44,8 @@ int raven_bwfm_status(char *, size_t, size_t *);
 void raven_bwfm_init_80211_funcs(void);
 void raven_bwfm_run_mountroot(void);
 
-/* Install regulatory TX/scan gate on the attached bwfm ifnet and attempt to
- * apply any explicitly configured country code to firmware. */
-int raven_bwfm_install_reg_gate(void);
+/* Bind the station owner to the attached donor ifnet. */
+int raven_bwfm_bind_station(void);
 int raven_bwfm_activate(void);
 
 /* Entry point when rump-host is built with RAVEN_RUMP_DRIVER=bwfm. */

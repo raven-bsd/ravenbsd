@@ -15,7 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include <raven_bwfm.h>
+#include "../../addons/drivers/rump/include/raven_bwfm.h"
 #include <raven_host_syscall.h>
 #include <raven_sdmmc.h>
 #include <sys/pool.h>
@@ -42,13 +42,10 @@ static int init_calls, start_calls, newstate_calls, fwvar_calls, fwvar_result;
 static char last_fwvar[32];
 static uint8_t last_country_payload[16];
 static size_t last_country_len;
-static uint32_t chan_info, power;
-static bool wrong_country;
 static bool clm_failed;
 static bool online;
 static int init_error;
-static unsigned tx_work, scans, country_writes, country_reads;
-static bool changed_default;
+static unsigned tx_work, scans, country_writes, clm_checks;
 extern int bwfm_test_activate(const uint8_t *, size_t, struct raven_sdmmc *);
 extern void bwfm_test_start(struct raven_sdmmc *);
 bool raven_bwfm_online(void) { return online; }
@@ -66,25 +63,8 @@ bwfm_fwvar_var_get_data(struct bwfm_softc *sc, const char *name, void *data, siz
 	(void)sc;
 	if (!strcmp(name, "clmload_status")) {
 		assert(len == sizeof(uint32_t));
+		clm_checks++;
 		*(uint32_t *)data = clm_failed;
-	} else if (!strcmp(name, "country")) {
-		assert(len == sizeof(applied));
-		memcpy(data, applied, len);
-		country_reads++;
-		if (wrong_country || (changed_default && country_reads > 1))
-			((char *)data)[0] ^= 1;
-	} else if (!strcmp(name, "chanspecs")) {
-		assert(sizeof(((struct bwfm_proto_bcdc_dcmd *)0)->hdr) +
-		    strlen(name) + 1 + len <= MCLBYTES);
-		uint32_t *list = data;
-		list[0] = 2;
-		list[1] = BWFM_CHANSPEC_D11AC_BW_20 | 1;
-		list[2] = BWFM_CHANSPEC_D11AC_BW_40 | 3;
-	} else if (!strcmp(name, "per_chan_info")) {
-		assert(*(uint32_t *)data == (BWFM_CHANSPEC_D11AC_BW_20 | 1));
-		*(uint32_t *)data = chan_info;
-	} else if (!strcmp(name, "qtxpower")) {
-		*(uint32_t *)data = power;
 	} else
 		return EINVAL;
 	return 0;
@@ -183,14 +163,21 @@ bwfm_fwvar_var_set_data(struct bwfm_softc *sc, const char *name, void *data, siz
 		country_writes++;
 		memcpy(applied, data, sizeof(applied));
 	}
-	if (!strcmp(name, "qtxpower"))
-		memcpy(&power, data, sizeof(power));
+	assert(!strcmp(name, "country") && clm_checks && !clm_failed);
 	return fwvar_result;
 }
 
 static int test_ctor(void *arg, void *obj, int flags) { (void)arg; (void)obj; (void)flags; ctor_calls++; return 0; }
 static void test_dtor(void *arg, void *obj) { (void)arg; (void)obj; dtor_calls++; }
-static int fake_init(struct ifnet *ifp) { (void)ifp; init_calls++; return init_error; }
+static int fake_init(struct ifnet *ifp)
+{
+	assert(clm_checks && !clm_failed && !raven_bwfm_rf_enabled());
+	assert(((struct bwfm_softc *)ifp->if_softc)->sc_ic.ic_roaming == IEEE80211_ROAMING_MANUAL);
+	init_calls++;
+	if (!init_error)
+		ifp->if_flags |= IFF_RUNNING;
+	return init_error;
+}
 static void fake_start(struct ifnet *ifp) { (void)ifp; start_calls++; }
 static int fake_newstate(struct ieee80211com *ic, enum ieee80211_state s, int a) { (void)ic; (void)s; (void)a; newstate_calls++; return 0; }
 
@@ -304,7 +291,7 @@ main(void)
 	    sums, sl, code, cl, nv, nl, clm, ml) != 0);
 	free(sums); free(code); free(nv); free(clm);
 
-	/* 5. Regulatory gate: disabled when unset, stays disabled if rejected. */
+	/* 5. Start with the controller's CLM defaults when no override exists. */
 	static struct bwfm_softc sc;
 	memset(&sc, 0, sizeof(sc));
 	sc.sc_if.if_softc = &sc;
@@ -318,10 +305,12 @@ main(void)
 	assert(raven_bwfm_set_country("USA", 0) == EINVAL);
 	assert(raven_bwfm_set_country("DE", -1) == EINVAL);
 	assert(raven_bwfm_set_country("DE", 1000) == EINVAL);
-	assert(raven_bwfm_install_reg_gate() == 0);
+	assert(raven_bwfm_bind_station() == 0);
 	assert(!raven_bwfm_rf_enabled());
-	assert(sc.sc_if.if_init(&sc.sc_if) == EPERM);
-	assert(init_calls == 0);
+	struct raven_sdmmc slot = { 0 };
+	clm_failed = true;
+	assert(bwfm_test_activate(NULL, 0, &slot) == EIO);
+	assert(!raven_bwfm_rf_enabled() && !init_calls && !country_writes);
 	struct mbuf *m = rump_m_get(1, 0);
 	IF_ENQUEUE(&sc.sc_if.if_snd, m);
 	sc.sc_if.if_start(&sc.sc_if);
@@ -332,49 +321,25 @@ main(void)
 	assert(newstate_calls == 1);
 
 	/* Firmware rejects country -> RF remains disabled. */
+	clm_failed = false;
 	fwvar_result = EIO;
-	assert(raven_bwfm_set_country("DE", 0) == 0);
-	assert(raven_bwfm_install_reg_gate() == EIO);
+	assert(bwfm_test_activate((const uint8_t *)"DE", 2, &slot) == EIO);
 	assert(!raven_bwfm_rf_enabled());
 	assert(strcmp(last_fwvar, "country") == 0);
 	assert(last_country_len == 12);
 	assert(last_country_payload[0] == 'D' && last_country_payload[1] == 'E');
 	assert(last_country_payload[8] == 'D' && last_country_payload[9] == 'E');
-	assert(sc.sc_if.if_init(&sc.sc_if) == EPERM);
-
-	/* A successful write is insufficient. Verify country and each channel. */
+	assert(!init_calls);
 	fwvar_result = 0;
-	sc.sc_io_type = BWFM_IO_TYPE_D11AC;
-	sc.sc_ic.ic_channels[1].ic_freq = 2412;
-	sc.sc_ic.ic_channels[1].ic_flags = IEEE80211_CHAN_2GHZ;
-	wrong_country = true;
-	chan_info = 3;
-	assert(raven_bwfm_install_reg_gate() != 0 && !raven_bwfm_rf_enabled());
-	wrong_country = false;
-	for (unsigned bit = 3; bit <= 6; bit++) {
-		chan_info = 3 | (1u << bit);
-		assert(raven_bwfm_install_reg_gate() != 0 && !raven_bwfm_rf_enabled());
-	}
-	chan_info = 3;
-	clm_failed = true;
-	assert(raven_bwfm_install_reg_gate() != 0 && !raven_bwfm_rf_enabled());
-	clm_failed = false;
-	/* Never raise the existing firmware ceiling, even for an unrestricted
-	 * channel with a higher maximum in the host database. */
-	power = 4 * 15;
-	assert(raven_bwfm_install_reg_gate() == 0);
-	assert(power == 4 * 15);
-	assert(power > 0 && power <= 4 * 20);
-	assert(raven_bwfm_rf_enabled());
-	assert(sc.sc_if.if_init(&sc.sc_if) == 0 && init_calls == 1);
+	assert(bwfm_test_activate((const uint8_t *)"DE", 2, &slot) == 0);
+	assert(raven_bwfm_rf_enabled() && init_calls == 1);
 	sc.sc_if.if_start(&sc.sc_if);
 	assert(!start_calls);
 	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_SCAN, 0) == 0);
 	assert(scans == 1 && newstate_calls == 1);
 	assert(sc.sc_ic.ic_newstate(&sc.sc_ic, IEEE80211_S_AUTH, 0) == EPERM);
-	struct raven_sdmmc slot = { 0 };
 	assert(bwfm_test_activate((const uint8_t *)"DE", 2, &slot) == EBUSY);
-	assert(raven_bwfm_set_country("00", 0) == EINVAL);
+	sc.sc_if.if_flags &= ~IFF_RUNNING;
 	assert(bwfm_test_activate((const uint8_t *)"DE\0x", 4, &slot) == EINVAL);
 	assert(bwfm_test_activate((const uint8_t *)"DE 1x", 5, &slot) == EINVAL);
 	assert(!raven_bwfm_rf_enabled() && init_calls == 1);
@@ -388,28 +353,18 @@ main(void)
 	bwfm_test_start(&slot);
 	assert(start_calls == 1 && tx_work == 1 && dispatched == 0);
 
-	/* No user country: keep the controller's existing domain untouched.
-	 * Only an absent file permits world policy. Bad input still denies. */
+	/* Missing configuration leaves the controller's country and power alone. */
 	online = false;
-	assert(raven_bwfm_set_country("00", 0) == EINVAL);
+	sc.sc_if.if_flags &= ~IFF_RUNNING;
 	unsigned writes = country_writes;
 	assert(bwfm_test_activate((const uint8_t *)"", 0, &slot) == EINVAL);
 	assert(!raven_bwfm_rf_enabled());
-	memset(applied, 0, sizeof(applied));
-	assert(bwfm_test_activate(NULL, 0, &slot) != 0 && !raven_bwfm_rf_enabled());
-	memcpy(applied, "XY", 2);
-	memcpy(applied + 8, "XY", 2);
-	country_reads = 0;
-	changed_default = true;
-	assert(bwfm_test_activate(NULL, 0, &slot) != 0 && !raven_bwfm_rf_enabled());
-	changed_default = false;
-	chan_info = 3 | (1u << 5);
-	assert(bwfm_test_activate(NULL, 0, &slot) != 0 && !raven_bwfm_rf_enabled());
-	chan_info = 3;
-	power = 4 * 30;
 	assert(bwfm_test_activate(NULL, 0, &slot) == 0 && raven_bwfm_rf_enabled());
-	assert(country_writes == writes && power > 0 && power <= 4 * (20 - 6));
-	assert(raven_bwfm_channel(1) && !raven_bwfm_channel(12) && !raven_bwfm_channel(36));
+	assert(country_writes == writes && init_calls == 4);
+	sc.sc_if.if_flags &= ~IFF_RUNNING;
+	assert(raven_bwfm_set_country("DE", 2) == 0);
+	assert(sc.sc_if.if_init(&sc.sc_if) == 0 && raven_bwfm_rf_enabled());
+	assert(init_calls == 5 && country_writes == writes + 1 && applied[4] == 2);
 
 	/* 6. cv_timedwait parameter must not collide with ieee80211_netbsd.h ticks macro. */
 	kcondvar_t test_cv = { 0 };
