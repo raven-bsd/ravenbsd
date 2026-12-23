@@ -56,6 +56,13 @@ impl Session {
             let _ = self
                 .stream
                 .set_path_available(u32::from(self.alternate), other.is_some());
+            if primary.is_some() && other.is_some()
+                && self.stream.transport_id(u32::from(self.alternate)).is_none()
+            {
+                // Only registered wildcard listeners can advertise. The
+                // peer initiates MP_JOIN against that listener's port.
+                let _ = self.stream.announce_join(self.alternate);
+            }
             return;
         }
         let id = u32::from(self.alternate);

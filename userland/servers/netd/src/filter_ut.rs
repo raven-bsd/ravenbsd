@@ -219,6 +219,23 @@ fn valid_udp_checksum(frame: &[u8], v6: bool) -> bool {
 }
 
 #[test]
+fn shipped_policy_allows_ssh_but_no_other_inbound_tcp_on_either_link() {
+    let text = include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf");
+    for name in ["eth0", "wlan0"] {
+        let policy = FilterPolicy::from_text(text).unwrap();
+        let mut device = FilterDevice::new(Wire::ethernet(), Some(policy), name);
+        for port in [23, 80, 443, 22] {
+            let mut syn = tcp_frame(CLIENT, 40000, SERVER, port);
+            syn[47] = 2;
+            device.inner.queue(syn);
+            let mut delivered = false;
+            device.receive(Instant::from_millis(0), &mut |_| delivered = true);
+            assert_eq!(delivered, port == 22, "{name} port {port}");
+        }
+    }
+}
+
+#[test]
 fn product_policy_allows_outbound_ssh_and_fetch_but_keeps_other_tcp_blocked() {
     let policy =
         FilterPolicy::from_text(include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf")).unwrap();

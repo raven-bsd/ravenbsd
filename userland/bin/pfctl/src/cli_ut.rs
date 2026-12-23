@@ -180,6 +180,17 @@ fn active_loader(text: &str) -> MemoryLoader {
 }
 
 #[test]
+fn show_shipped_rules_including_both_ssh_listeners() {
+    let policy = include_str!("../../../../profiles/0.1.0-ufs.d/pf.conf");
+    let outcome = run(&args(&["-sr"]), &active_loader(policy));
+    assert_eq!(outcome.exit_code, 0, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        include_str!("../../../../tests/fixtures/pfctl/0.1.0-ufs.rules.stdout")
+    );
+}
+
+#[test]
 fn show_rules_prints_the_active_ruleset() {
     let outcome = run(
         &args(&["-sr"]),

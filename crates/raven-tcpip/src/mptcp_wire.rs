@@ -10,7 +10,7 @@ use alloc::{
 };
 use raven_abi::errno::Errno;
 use raven_mptcp::{
-    DataSequenceSignal, Mapping, MpCapableHandshake, MpJoinInitiator, MptcpOption, dss,
+    Address, DataSequenceSignal, Mapping, MpCapableHandshake, MpJoinInitiator, MptcpOption, dss,
     initial_data_seq, option::parse_options,
 };
 
@@ -137,7 +137,21 @@ pub(crate) struct Wire {
     backoff: u8,
     tx: VecDeque<Mapping>,
     pub rx: VecDeque<(Mapping, bool)>,
+    // Only populated for the duration of a standalone address ACK.
+    address_signal: Option<MptcpOption>,
+    address_busy_until: Option<i64>,
+    // At most one entry per registered alternate listener, never allocated by input.
+    announcements: BTreeMap<u8, Announcement>,
 }
+
+struct Announcement {
+    address: [u8; 4],
+    retry_at: i64,
+    attempts: u8,
+}
+
+// Linux net/mptcp/pm_kernel.c: initial announcement plus ADD_ADDR_RETRANS_MAX.
+const ADD_ADDR_ATTEMPTS: u8 = 1 + 3;
 
 impl Wire {
     pub fn new(offer: Offer, keys: Option<(u64, u64, bool)>) -> Self {
@@ -159,6 +173,85 @@ impl Wire {
             backoff: 0,
             tx: VecDeque::new(),
             rx: VecDeque::new(),
+            address_signal: None,
+            address_busy_until: None,
+            announcements: BTreeMap::new(),
+        }
+    }
+
+    /// RFC 8684 §3.4.1: same listener port, so omit it on the wire and
+    /// authenticate two zero octets in its place. Only retry unconfirmed IDs.
+    pub fn address_option(
+        &self,
+        id: u8,
+        address: [u8; 4],
+        now: i64,
+    ) -> Option<MptcpOption> {
+        let (local, peer, _) = self.keys?;
+        if !self.confirmed || self.fin.is_some() || self.address_busy_until.is_some_and(|t| now < t) {
+            return None;
+        }
+        if let Some(old) = self.announcements.get(&id) {
+            if old.address != address {
+                // Withdraw the previous lease before reusing its address ID.
+                return Some(MptcpOption::RemoveAddr(raven_mptcp::RemoveIds {
+                    ids: alloc::vec![id],
+                }));
+            }
+            if old.attempts >= ADD_ADDR_ATTEMPTS || now < old.retry_at {
+                return None;
+            }
+        }
+        let mut key = [0; 16];
+        key[..8].copy_from_slice(&local.to_be_bytes());
+        key[8..].copy_from_slice(&peer.to_be_bytes());
+        let mut message = [0; 7];
+        message[0] = id;
+        message[1..5].copy_from_slice(&address);
+        let digest = raven_mptcp::hmac_sha256(&key, &message);
+        let mut tag = [0; 8];
+        tag.copy_from_slice(&digest[24..]);
+        Some(MptcpOption::AddAddr {
+            echo: false,
+            address_id: id,
+            address: Address::V4(address),
+            port: None,
+            hmac: Some(tag),
+        })
+    }
+
+    pub fn begin_address_ack(&mut self, signal: MptcpOption) {
+        self.address_signal = Some(signal);
+    }
+
+    pub fn sending_address(&self) -> bool {
+        self.address_signal.is_some()
+    }
+
+    pub fn finish_address_ack(&mut self, sent: bool, now: i64, rto_ms: i64) {
+        let signal = self.address_signal.take();
+        self.address_busy_until = (!sent).then(|| now.saturating_add(rto_ms));
+        if !sent {
+            return;
+        }
+        match signal {
+            Some(MptcpOption::RemoveAddr(old)) => {
+                for id in old.ids {
+                    self.announcements.remove(&id);
+                }
+            }
+            Some(MptcpOption::AddAddr {
+                address_id, address: Address::V4(address), echo: false, ..
+            }) => {
+                let entry = self.announcements.entry(address_id).or_insert(Announcement {
+                    address,
+                    retry_at: now,
+                    attempts: 0,
+                });
+                entry.retry_at = now.saturating_add(rto_ms.saturating_mul(1 << entry.attempts));
+                entry.attempts += 1;
+            }
+            _ => {}
         }
     }
 
@@ -282,6 +375,11 @@ impl Wire {
         }
         if !self.confirmed {
             return Err(Errno::EAGAIN);
+        }
+        if data.is_empty()
+            && let Some(signal) = &self.address_signal
+        {
+            return Ok(signal.to_vec());
         }
         let mapping = if data.is_empty() {
             self.fin.map(|offset| {
@@ -472,6 +570,20 @@ impl Wire {
         }
         if signals.next().is_some() || !self.receive_mapping(signal, ssn, data, queued) {
             return false;
+        }
+        for option in &parsed {
+            if let MptcpOption::AddAddr {
+                echo: true,
+                address_id,
+                address: Address::V4(ip),
+                port: None,
+                hmac: None,
+            } = option
+                && let Some(sent) = self.announcements.get_mut(address_id)
+                && sent.address == *ip
+            {
+                sent.attempts = ADD_ADDR_ATTEMPTS;
+            }
         }
         if let Some(signal) = signal
             && let Some(ack) = signal.data_ack

@@ -10,7 +10,7 @@ boot_cmdline = "console=ttyAMA0 test-exit=1"
 qemu_extra = ["-cpu", "max"]
 expect_exit = "success"
 [[expect]]
-regex = 'pf loaded rules=20 nat=0'
+regex = 'pf loaded rules=21 nat=0'
 [[expect]]
 regex = 'netd-guest: hostname open 1'
 [[expect]]

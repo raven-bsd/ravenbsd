@@ -283,7 +283,8 @@ build() {
     log "build: compiling (jobs=$jobs)"
     (
         cd "$build"
-        make -j"$jobs" ssh sshd sshd-session sshd-auth ssh-keygen scp sftp sftp-server \
+        make -f Makefile -f "$compat/sshd.mk" -j"$jobs" \
+            ssh sshd sshd-session sshd-auth ssh-keygen scp sftp sftp-server \
             SSH_PROGRAM=/bin/ssh \
             EX_LIBS="-L$sysroot/usr/lib -L$t1/lib -lssl -lcrypto -lc -lclang_rt.builtins $sysroot/usr/lib/crtn.o -Wl,--error-limit=0"
     )

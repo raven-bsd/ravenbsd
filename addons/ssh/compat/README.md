@@ -3,8 +3,16 @@
 
 # OpenSSH portability patches
 
-No upstream OpenSSH file is patched yet. The build is blocked before `configure` by the T1
-OpenSSL dependency, so no portability change has been justified or tested.
+`sshd.c` uses the ordinary stream protocol returned by `getaddrinfo` and
+OpenSSH has no listener option to select `IPPROTO_MPTCP`. `sshd.mk` adds
+`sshd_listener.h` only to `sshd.o`, where the only `socket` call is in
+`listen_on_addrs`. The server can accept MPTCP and plain IPv4 TCP on the
+same port. The client, forwarding sockets and SSH authentication are unchanged.
+
+Failover requires a client that requests MPTCP at connect time, accepts
+the alternate address and completes MP_JOIN before the first path fails.
+Plain TCP remains on its original path. `sshd_listener_ut.c` checks protocol
+selection with a local socket stub.
 
 Rules for any patch added here:
 

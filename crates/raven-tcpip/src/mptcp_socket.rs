@@ -239,6 +239,42 @@ impl<D: Device + 'static> MptcpSocket<D> {
         Ok(())
     }
 
+    /// Signal a registered alternate listener's current IPv4 address over
+    /// the primary. The caller supplies only the ID and controls carrier policy.
+    pub fn announce_join(&mut self, id: u8) -> Result<(), Errno> {
+        let registration = self
+            .joins
+            .iter()
+            .find(|r| r.id == u32::from(id))
+            .ok_or(Errno::ENOENT)?;
+        let (address, port) = {
+            let other = registration.stack.borrow();
+            let listener = SocketId(registration.index.0);
+            let Kind::Listener { port, .. } = other.sockets.record(listener)?.kind else {
+                return Err(Errno::ENOTSOCK);
+            };
+            if !other.socket_is_open(listener) {
+                return Err(Errno::EBADF);
+            }
+            let config = other.ipv4_config().ok_or(Errno::EADDRNOTAVAIL)?;
+            (config.addr, port)
+        };
+        let primary = self.transport_id(0).ok_or(Errno::ENOTCONN)?;
+        let mut stack = self.stack.borrow_mut();
+        let now = stack.now.as_millis();
+        let Kind::Tcp(c) = &stack.sockets.record(primary)?.kind else {
+            return Err(Errno::ENOTSOCK);
+        };
+        if !c.passive || c.local_port != port || c.local == IpAddr::V4(address) {
+            return Err(Errno::EINVAL);
+        }
+        let wire = c.multipath.as_ref().ok_or(Errno::ENOTCONN)?;
+        if let Some(signal) = wire.address_option(id, address.octets(), now) {
+            stack.send_address_ack(primary, signal)?;
+        }
+        Ok(())
+    }
+
     fn take_joins(&mut self) -> Result<(), Errno> {
         for registration in &self.joins {
             let mut owner = registration.stack.borrow_mut();

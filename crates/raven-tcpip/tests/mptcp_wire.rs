@@ -390,6 +390,130 @@ fn joined_paths_keep_dss_space_when_probing_the_interface_mtu() {
 }
 
 #[test]
+fn passive_address_signal_requires_live_registration_and_matching_echo() {
+    use raven_mptcp::Address;
+    use raven_tcpip::{Instant, Ipv4Config};
+
+    let (link, a, b) = pair();
+    let (_, _, mut d) = pair();
+    let alternate = [192, 0, 2, 17];
+    let lease = |ip| Ipv4Config {
+        addr: address(ip),
+        prefix_len: 24,
+        gateway: None,
+    };
+    d.set_ipv4(lease(alternate)).unwrap();
+    let (a, b, d) = (
+        Rc::new(RefCell::new(a)),
+        Rc::new(RefCell::new(b)),
+        Rc::new(RefCell::new(d)),
+    );
+    let listen = |stack: &Host| {
+        let mut stack = stack.borrow_mut();
+        let fd = stack.tcp_listen(80, 8).unwrap();
+        stack.enable_mptcp_listener(fd, || Ok(PEER)).unwrap();
+        fd
+    };
+    let (primary, other) = (listen(&b), listen(&d));
+    let mut client = MptcpSocket::connect(a.clone(), (IpAddr::V4(address(B)), 80), LOCAL).unwrap();
+    common::pump(&mut a.borrow_mut(), &mut b.borrow_mut(), 0, 50);
+    client.service().unwrap();
+    let accepted = b.borrow_mut().tcp_accept(primary).unwrap().unwrap();
+    let mut server = MptcpSocket::accepted(b.clone(), accepted).unwrap().unwrap();
+    let start = link.trace().entries().len();
+    assert!(server.announce_join(7).is_err());
+    assert_eq!(link.trace().entries().len(), start);
+    server.allow_join(d.clone(), other, 7).unwrap();
+    server.announce_join(7).unwrap();
+    server.announce_join(7).unwrap();
+    assert_eq!(link.trace().entries().len(), start + 1);
+    let trace = link.trace();
+    let frame = EthernetFrame::parse(&trace.entries()[start].bytes).unwrap();
+    let ip = Ipv4Packet::parse(frame.payload()).unwrap();
+    let tcp = TcpPacket::parse(ip.payload(), ChecksumContext::ipv4(ip.src(), ip.dst())).unwrap();
+    assert_eq!(tcp.flags(), TcpFlags::ACK);
+    assert!(tcp.payload().is_empty());
+    let options = raven_mptcp::option::parse_options(&tcp.as_bytes()[20..tcp.header_len()]).unwrap();
+    assert_eq!(
+        options,
+        [MptcpOption::AddAddr {
+            echo: false,
+            address_id: 7,
+            address: Address::V4(alternate),
+            port: None,
+            // Independent HMAC-SHA256(PEER || LOCAL, ID || IPv4 || zero port), low 64 bits.
+            hmac: Some([0xd1, 0x84, 0x83, 0xf6, 0x65, 0x6a, 0x24, 0xfb]),
+        }]
+    );
+    let echo = |ip| {
+        let option = MptcpOption::AddAddr {
+            echo: true,
+            address_id: 7,
+            address: Address::V4(ip),
+            port: None,
+            hmac: None,
+        };
+        common::inject_segment_with_options(
+            &mut b.borrow_mut(),
+            A,
+            B,
+            tcp.dst_port(),
+            tcp.src_port(),
+            tcp.acknowledgement(),
+            tcp.sequence(),
+            TcpFlags::ACK,
+            &[],
+            &option.to_vec(),
+        );
+    };
+    echo(B);
+    b.borrow_mut().poll(Instant::from_millis(5000));
+    server.announce_join(7).unwrap();
+    assert_eq!(link.trace().entries().len(), start + 2);
+    echo(alternate);
+    b.borrow_mut().poll(Instant::from_millis(15000));
+    server.announce_join(7).unwrap();
+    assert_eq!(link.trace().entries().len(), start + 2);
+    // A replacement lease must not reuse the ID until withdrawal made
+    // it onto the wire. Refuse the first transmission at the device.
+    let replacement = [192, 0, 2, 19];
+    d.borrow_mut().set_ipv4(lease(replacement)).unwrap();
+    let config = link.config();
+    link.set_config(raven_tcpip_sim::LinkConfig { mtu: 40, ..config });
+    assert!(server.announce_join(7).is_err());
+    link.set_config(config);
+    b.borrow_mut().poll(Instant::from_millis(20000));
+    server.announce_join(7).unwrap();
+    server.announce_join(7).unwrap();
+    let trace = link.trace();
+    let signals: Vec<_> = trace.entries()[start + 2..]
+        .iter()
+        .flat_map(|entry| {
+            let frame = EthernetFrame::parse(&entry.bytes).unwrap();
+            let ip = Ipv4Packet::parse(frame.payload()).unwrap();
+            let tcp =
+                TcpPacket::parse(ip.payload(), ChecksumContext::ipv4(ip.src(), ip.dst())).unwrap();
+            raven_mptcp::option::parse_options(&tcp.as_bytes()[20..tcp.header_len()]).unwrap()
+        })
+        .collect();
+    assert!(matches!(
+        signals.as_slice(),
+        [
+            MptcpOption::RemoveAddr(old),
+            MptcpOption::AddAddr { address_id: 7, address: Address::V4(ip), .. },
+        ] if old.ids == [7] && *ip == replacement
+    ));
+    for now in [25000, 30000, 35000, 40000, 45000] {
+        b.borrow_mut().poll(Instant::from_millis(now));
+        server.announce_join(7).unwrap();
+    }
+    // Exactly three additional transmissions without an echo.
+    assert_eq!(link.trace().entries().len(), start + 7);
+    d.borrow_mut().close(other).unwrap();
+    assert!(server.announce_join(7).is_err());
+}
+
+#[test]
 fn passive_join_is_authenticated_and_never_accepted_as_another_stream() {
     let Joined {
         c,

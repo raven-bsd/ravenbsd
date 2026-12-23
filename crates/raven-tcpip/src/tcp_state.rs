@@ -3008,6 +3008,27 @@ impl<D: Device> Stack<D> {
         sent
     }
 
+    /// A standalone path announcement must not consume a pending DSS ACK
+    /// or change the retransmission state of MP_JOIN or DATA_FIN.
+    #[cfg(feature = "mptcp")]
+    pub(crate) fn send_address_ack(
+        &mut self,
+        socket: SocketId,
+        signal: raven_mptcp::MptcpOption,
+    ) -> Result<(), Errno> {
+        let Kind::Tcp(c) = &mut self.sockets.record_mut(socket)?.kind else {
+            return Err(Errno::ENOTSOCK);
+        };
+        c.multipath.as_mut().ok_or(Errno::ENOTCONN)?.begin_address_ack(signal);
+        let result = self.send_ack_segment(socket, false);
+        if let Kind::Tcp(c) = &mut self.sockets.record_mut(socket)?.kind
+            && let Some(wire) = &mut c.multipath
+        {
+            wire.finish_address_ack(result.is_ok(), self.now.as_millis(), c.rto.rto_ms() as i64);
+        }
+        result
+    }
+
     fn send_ack_segment(&mut self, socket: SocketId, keepalive: bool) -> Result<(), Errno> {
         let (options, window, previous_window, mss, ece) = {
             let record = self.sockets.record(socket)?;
@@ -3022,6 +3043,7 @@ impl<D: Device> Stack<D> {
                 // also carries a mapping and optional checksum (28 total).
                 #[cfg(feature = "mptcp")]
                 let max_ranges = match &connection.multipath {
+                    Some(wire) if wire.sending_address() => max_ranges.min(2),
                     Some(wire) => max_ranges.min(if wire.fin.is_some() { 1 } else { 3 }),
                     None => max_ranges,
                 };
