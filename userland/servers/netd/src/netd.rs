@@ -529,6 +529,7 @@ struct Wlan {
 
 /// The host-testable `net:` server.
 pub struct Netd<D: Device> {
+    continuity: crate::continuity::Continuity,
     mptcp_default: bool,
     core: NetCore<FilterDevice<D>>,
     filter_log: FilterLog,
@@ -566,6 +567,7 @@ impl<D: Device> Netd<D> {
         let mut core = NetCore::new(FilterDevice::new(device, policy, "lo"), mac, now_ms);
         core.set_ipv4(Ipv4Addr::new(127, 0, 0, 1), 8, None);
         Self {
+            continuity: Default::default(),
             core,
             mptcp_default: true,
             filter_log,
@@ -669,9 +671,7 @@ impl<D: Device> Netd<D> {
         now_ms: i64,
         policy: Option<FilterPolicy>,
     ) {
-        self.nic = Some(Self::physical_core(
-            device, config, now_ms, policy, NIC_NAME,
-        ));
+        self.nic = Some(self.physical_core(device, config, now_ms, policy, Interface::Nic));
         self.nic_notifications = false;
         self.register_late_wildcard_listeners(Interface::Nic);
         self.nic_config = Some(config);
@@ -693,17 +693,19 @@ impl<D: Device> Netd<D> {
     }
 
     fn physical_core<N: Device + 'static>(
+        &self,
         device: N,
         config: NicConfig,
         now_ms: i64,
         policy: Option<FilterPolicy>,
-        name: &'static str,
+        interface: Interface,
     ) -> Box<Physical> {
-        let mut core = Physical::new(
-            Box::new(FilterDevice::new(device, policy, name)),
-            config.mac,
-            now_ms,
-        );
+        let primary = interface == Interface::Nic;
+        let name = if primary { NIC_NAME } else { WLAN_NAME };
+        let port = self
+            .continuity
+            .attach(FilterDevice::new(Box::new(device), policy, name), primary);
+        let mut core = Physical::new(Box::new(port), config.mac, now_ms);
         if config.is_configured() {
             core.set_ipv4(
                 Ipv4Addr::from_octets(config.addr),
@@ -738,7 +740,7 @@ impl<D: Device> Netd<D> {
             return;
         }
         self.wlan = Some(Wlan {
-            core: Self::physical_core(device, config, now_ms, policy, WLAN_NAME),
+            core: self.physical_core(device, config, now_ms, policy, Interface::Wlan),
             config,
             control: Self::initial_control(config),
             notifications: false,
@@ -759,6 +761,40 @@ impl<D: Device> Netd<D> {
         }
     }
 
+    fn update_continuity(&self) {
+        let primary = self.published_nic().filter(|config| {
+            self.nic_control.as_ref().is_some_and(|c| c.up)
+                && (!config.dhcp
+                    || self
+                        .nic
+                        .as_ref()
+                        .and_then(|core| core.dhcp_lease())
+                        .is_some_and(|lease| {
+                            lease.address.octets() == config.addr
+                                && lease.expires_at_ms.is_none_or(|end| end > self.now_ms)
+                        }))
+        });
+        let backup = self.wlan.as_ref().filter(|w| w.carrier).and_then(|w| {
+            let c = w.control.as_ref().filter(|c| c.up)?;
+            if w.config.dhcp
+                && !w.core.dhcp_lease().is_some_and(|lease| {
+                    lease.address.octets() == c.addr
+                        && lease.expires_at_ms.is_none_or(|end| end > self.now_ms)
+                })
+            {
+                return None;
+            }
+            Some(NicConfig {
+                addr: c.addr,
+                prefix: c.prefix,
+                gateway: c.gateway,
+                ..w.config
+            })
+        });
+        self.continuity
+            .update(self.now_ms, primary, backup, self.wired_carrier);
+    }
+
     /// Carrier controls new route selection. Existing sockets keep their core.
     pub fn set_carrier(&mut self, interface: Interface, up: bool) {
         match interface {
@@ -770,6 +806,7 @@ impl<D: Device> Netd<D> {
                 }
             }
         }
+        self.update_continuity();
     }
 
     fn local_interface(&self, ip: [u8; 4]) -> Result<Interface, Errno> {
@@ -1004,6 +1041,7 @@ impl<D: Device> Netd<D> {
     /// Drive both stacks and return readiness transitions.
     pub fn poll(&mut self, now_ms: i64) -> Vec<NetEvent> {
         self.now_ms = now_ms;
+        self.update_continuity();
         let mut events: Vec<NetEvent> = self
             .core
             .poll(now_ms)
@@ -1088,6 +1126,9 @@ impl<D: Device> Netd<D> {
 
     /// Time until the next stack poll, in milliseconds.
     pub fn next_poll_delay_ms(&mut self, now_ms: i64) -> Option<u64> {
+        if self.continuity.pending() {
+            return Some(0);
+        }
         let mut delay = self.core.next_poll_delay_ms(now_ms);
         for (nic, notifications) in [
             self.nic.as_mut().map(|core| (core, self.nic_notifications)),

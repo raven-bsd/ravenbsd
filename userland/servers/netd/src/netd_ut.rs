@@ -4,6 +4,8 @@
 //! Host tests for the netd file table, loopback TCP/UDP and interface control.
 
 use super::*;
+#[path = "continuity_ut.rs"]
+mod continuity;
 use crate::Loopback;
 use raven_proto_net::socket::{READY_ERROR, READY_HUP, READY_READABLE, READY_WRITABLE};
 use raven_proto_net::{IfName, IfaceRequest, IfaceResponse, Route, Shutdown, SockOpt};

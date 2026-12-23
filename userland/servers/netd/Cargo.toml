@@ -17,6 +17,7 @@ raven-netcore = { path = "../../../crates/raven-netcore", features = ["mptcp"] }
 raven-pf = { path = "../../../crates/raven-pf" }
 raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
 raven-proto-net = { path = "../../../crates/raven-proto-net" }
+raven-tcpip-wire = { path = "../../../crates/raven-tcpip-wire" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 raven-rt = { path = "../../rt", features = ["alloc"] }

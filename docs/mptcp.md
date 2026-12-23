@@ -5,8 +5,8 @@
 
 `netd` enables RFC 8684 v1 negotiation for ordinary IPv4 TCP connections and
 listeners on physical interfaces. Local loopback uses TCP. A peer that omits
-MP_CAPABLE gets an ordinary TCP stream. Only connections with an established
-additional MP_JOIN subflow can survive loss of the initial link.
+MP_CAPABLE gets an ordinary TCP stream. MPTCP needs an established additional
+MP_JOIN subflow to continue over another IP address.
 
 To disable automatic negotiation, set `mptcp = false` in the existing
 `[network]` table in `/etc/raven/conf.d/network.toml` before boot. Explicit
@@ -20,6 +20,26 @@ the local routing table to select destinations for additional interfaces.
 Binding a specific source restricts the connection to that interface. Carrier
 changes update path availability; the default scheduler keeps alternate paths
 as backups. Firewall policy still applies to every subflow.
+
+## Same-LAN IPv4 TCP continuity
+
+For peers using conventional TCP, `netd` can keep the wired IPv4 endpoint
+reachable through an authenticated wireless port on the same Ethernet LAN.
+The ports must have compatible MTUs and distinct live addresses on the same
+prefix. The wired port must also receive the wireless port's ARP request for
+its address. A change of wireless carrier or addressing invalidates this check.
+
+On wired carrier loss, the wireless port announces the wired address with its
+own MAC. The original stack continues to own the TCP socket, sequence numbers
+and retransmissions. Each physical port retains its own DHCP client and PF
+policy. Live, untranslated TCP states move only when the destination rules
+permit that flow with `keep state`. Wired recovery announces the original
+mapping again. The two ARP announcements follow RFC 5227 section 2.3.
+
+This requires a LAN that forwards ARP and permits the address to move between
+MACs. It cannot extend a DHCP lease beyond expiry, traverse isolated networks,
+or preserve a session that has already timed out. `TCP_NO_MPTCP` controls
+transport negotiation independently of link failover.
 
 ## Scope
 

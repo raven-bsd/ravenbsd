@@ -14,6 +14,7 @@
 extern crate alloc;
 
 pub mod account;
+mod continuity;
 mod filter;
 mod loopback;
 mod multipath;

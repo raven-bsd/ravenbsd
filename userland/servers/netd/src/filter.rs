@@ -383,6 +383,17 @@ struct FrameContext<'a> {
 }
 
 impl<D: Device> FilterDevice<D> {
+    pub(crate) fn move_tcp_address(&mut self, source: &mut Self, address: [u8; 4], now: Instant) {
+        if let (Some(to), Some(from)) = (&mut self.engine, &mut source.engine) {
+            to.move_tcp_address(
+                from,
+                self.interface,
+                address,
+                now.as_millis().max(0) as u64 / 1000,
+            );
+        }
+    }
+
     /// Wrap `inner`; `None` keeps the historical pass-through behaviour.
     #[must_use]
     pub fn new(inner: D, policy: Option<FilterPolicy>, interface: &'static str) -> Self {

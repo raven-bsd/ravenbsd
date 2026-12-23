@@ -39,6 +39,35 @@ fn reply() -> Packet<'static> {
 }
 
 #[test]
+fn address_move_rechecks_destination_policy_and_preserves_state_expiry() {
+    let mut source = Engine::new(
+        parse("pass in on eth0 proto tcp from any to any port 80 keep state\n").unwrap(),
+    );
+    source.evaluate(&inbound(), 10);
+    let expires = source.states().entries()[0].expires;
+    let mut blocked = Engine::new(
+        parse("block quick on wlan0 all\npass in proto tcp from any to any keep state\n").unwrap(),
+    );
+    let mut target = Engine::new(
+        parse("pass in on wlan0 proto tcp from any to any port 80 keep state\n").unwrap(),
+    );
+    let mut reverse = reply();
+    reverse.interface = "wlan0";
+    blocked.move_tcp_address(&mut source, "wlan0", SERVER.octets(), 11);
+    assert_eq!(blocked.evaluate(&reverse, 11).verdict, Verdict::Block);
+    assert_eq!(source.states().len(), 1);
+    target.move_tcp_address(&mut source, "wlan0", CLIENT.octets(), 11);
+    assert!(target.states().is_empty());
+    target.move_tcp_address(&mut source, "wlan0", SERVER.octets(), 11);
+    assert!(source.states().is_empty());
+    assert_eq!(target.states().entries()[0].expires, expires);
+    assert_eq!(
+        target.evaluate(&reverse, 12).state,
+        Some(StateDisposition::Existing)
+    );
+}
+
+#[test]
 fn an_empty_ruleset_blocks_by_default_and_counts_it() {
     let mut engine = Engine::new(Ruleset::new());
     let decision = engine.evaluate(&inbound(), 0);

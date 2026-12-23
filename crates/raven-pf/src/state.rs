@@ -254,6 +254,31 @@ pub struct StateTable {
 }
 
 impl StateTable {
+    /// Rebind eligible states without recreating their TCP history or timers.
+    pub(crate) fn transfer_from(
+        &mut self,
+        source: &mut Self,
+        mut rebind: impl FnMut(&StateEntry) -> Option<(usize, StateKey)>,
+    ) {
+        source.entries.retain(|entry| {
+            if self.entries.len() >= self.limit {
+                return true;
+            }
+            let Some((rule, key)) = rebind(entry) else {
+                return true;
+            };
+            if self.entries.iter().any(|other| other.key == key) {
+                return true;
+            }
+            self.entries.push(StateEntry {
+                rule,
+                key,
+                ..entry.clone()
+            });
+            false
+        });
+    }
+
     /// Build a table with the pf default limit and timeouts.
     #[must_use]
     pub fn new(timeouts: Timeouts) -> Self {

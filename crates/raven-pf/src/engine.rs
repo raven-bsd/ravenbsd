@@ -160,7 +160,83 @@ pub struct Engine {
     log: PacketLog,
 }
 
+fn matching_rule(
+    ruleset: &Ruleset,
+    packet: &Packet<'_>,
+    counters: Option<&[RuleStats]>,
+) -> Option<usize> {
+    let mut matched = None;
+    for (index, rule) in ruleset.rules.iter().enumerate() {
+        let stats = counters.and_then(|all| all.get(index));
+        if let Some(stats) = stats {
+            stats.evaluations.fetch_add(1, Ordering::Relaxed);
+        }
+        if rule.matches(packet, &ruleset.tables) {
+            if let Some(stats) = stats {
+                stats.matches.fetch_add(1, Ordering::Relaxed);
+            }
+            matched = Some(index);
+            if rule.quick {
+                break;
+            }
+        }
+    }
+    matched
+}
+
 impl Engine {
+    /// Move unexpired TCP states for a local IPv4 address to this port only
+    /// when its own policy authorizes the original flow with keep state.
+    /// NAT mappings remain with the engine that allocated them.
+    pub fn move_tcp_address(
+        &mut self,
+        source: &mut Self,
+        interface: &str,
+        address: [u8; 4],
+        now: u64,
+    ) {
+        use crate::address::IpAddr;
+        use crate::ast::{Direction, Protocol};
+        use crate::state::StateKey;
+        let ruleset = &self.ruleset;
+        self.states.expire(now);
+        source.states.expire(now);
+        self.states.transfer_from(&mut source.states, |entry| {
+            let k = &entry.key;
+            let local = match k.direction {
+                Direction::In => k.destination,
+                Direction::Out => k.source,
+            };
+            if k.protocol != Protocol::Tcp
+                || entry.expires <= now
+                || entry.translation.is_some()
+                || !matches!(local, IpAddr::V4(ip) if ip.octets() == address)
+            {
+                return None;
+            }
+            let packet = Packet::tcp(
+                k.direction,
+                interface,
+                k.source,
+                k.source_port,
+                k.destination,
+                k.destination_port,
+                0,
+                0,
+            );
+            if ruleset.nat.find(&packet, &ruleset.tables).is_some() {
+                return None;
+            }
+            let index = matching_rule(ruleset, &packet, None)?;
+            let rule = ruleset.rules.get(index)?;
+            if rule.action != Action::Pass || rule.state != StatePolicy::Keep {
+                return None;
+            }
+            let bound = matches!(rule.interface, IfaceSpec::Name(_)).then_some(interface);
+            Some((index, StateKey::from_packet(&packet, bound)))
+        });
+    }
+
     /// Build an engine with pf default timeouts and state limit.
     #[must_use]
     pub fn new(ruleset: Ruleset) -> Self {
@@ -309,21 +385,7 @@ impl Engine {
             filter_packet.destination_port = translation.destination_port;
         }
 
-        let mut matched: Option<usize> = None;
-        for (index, rule) in self.ruleset.rules.iter().enumerate() {
-            if let Some(stats) = self.rules.get(index) {
-                stats.evaluations.fetch_add(1, Ordering::Relaxed);
-            }
-            if rule.matches(&filter_packet, &self.ruleset.tables) {
-                if let Some(stats) = self.rules.get(index) {
-                    stats.matches.fetch_add(1, Ordering::Relaxed);
-                }
-                matched = Some(index);
-                if rule.quick {
-                    break;
-                }
-            }
-        }
+        let matched = matching_rule(&self.ruleset, &filter_packet, Some(&self.rules));
 
         let (action, rule) = match matched {
             Some(index) => (
