@@ -6,6 +6,26 @@
 use super::*;
 
 #[test]
+fn wifi_commands_never_take_secrets_on_argv() {
+    for action in ["scan", "connect", "status", "disconnect", "forget", "reconnect"] {
+        assert_eq!(parse(&["wlan0", action]), Ok(Command::Wifi(action)));
+        assert!(parse(&["wlan0", action, "network", "passphrase"]).is_err());
+        assert!(parse(&["eth0", action]).is_err());
+    }
+}
+
+#[test]
+fn wifi_credentials_bind_the_exact_selection_and_preserve_spaces() {
+    let mut packet = [0; 98];
+    assert!(wifi_credentials(&mut packet, "", "12345678").is_err());
+    assert!(wifi_credentials(&mut packet, "a", "1234567").is_err());
+    assert!(wifi_credentials(&mut packet, "a", "12345678\n").is_err());
+    assert!(wifi_credentials(&mut packet, &"x".repeat(33), "12345678").is_err());
+    let n = wifi_credentials(&mut packet, " a ", " 123456 ").unwrap();
+    assert_eq!(&packet[..n], b"C\x03\x08 a  123456 ");
+}
+
+#[test]
 fn no_arguments_lists_interfaces() {
     assert_eq!(parse(&[]), Ok(Command::List));
 }

@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 extern int bwfm_fwvar_var_set_data(struct bwfm_softc *, const char *, void *, size_t);
+extern int bwfm_fwvar_var_get_data(struct bwfm_softc *, const char *, void *, size_t);
 extern struct cfdata rump_cfdata[];
 extern struct cfdriver sdmmc_cd;
 
@@ -277,6 +278,81 @@ static int32_t requested_regrev;
 static bool country_requested;
 static bool rf_enabled;
 static bool logged_rf_blocked;
+struct reg_country { char code[3]; uint16_t domain; };
+struct reg_channel { uint16_t domain, mhz; uint8_t dbm; };
+#include <raven_regdomain.h>
+static uint16_t requested_domain;
+static uint16_t allowed[IEEE80211_CHAN_MAX + 1];
+
+uint16_t
+raven_bwfm_channel(unsigned index)
+{
+	return rf_enabled && index < __arraycount(allowed) ? allowed[index] : 0;
+}
+
+/* FreeBSD brcm80211/include/brcmu_wifi.h: require both VALID bits and
+ * the correct band. Radar, inactive, passive, restricted or unknown flags
+ * cannot grant station operation. The initial station supports 20 MHz. */
+static int
+firmware_channels(struct bwfm_softc *sc, const struct bwfm_country_spec *want)
+{
+	struct bwfm_country_spec actual = {0};
+	/* NetBSD bwfm_sdio_txctl requires the entire BCDC command, including
+	 * the header and NUL-terminated iovar name, to fit one cluster. */
+	uint32_t list[(MCLBYTES - sizeof(((struct bwfm_proto_bcdc_dcmd *)0)->hdr)
+	    - sizeof("chanspecs")) / sizeof(uint32_t)] = {0};
+	uint32_t limit = UINT32_MAX;
+	memset(allowed, 0, sizeof(allowed));
+	if (sc->sc_io_type != BWFM_IO_TYPE_D11AC ||
+	    bwfm_fwvar_var_get_data(sc, "country", &actual, sizeof(actual)) ||
+	    memcmp(&actual, want, sizeof(actual)) ||
+	    bwfm_fwvar_var_get_data(sc, "chanspecs", list, sizeof(list)))
+		return EIO;
+	uint32_t count = le32toh(list[0]);
+	if (!count || count >= __arraycount(list))
+		return EINVAL;
+	for (uint32_t i = 1; i <= count; i++) {
+		uint32_t spec = le32toh(list[i]);
+		unsigned index = spec & BWFM_CHANSPEC_CHAN_MASK;
+		if (!index || index >= __arraycount(allowed))
+			continue;
+		struct ieee80211_channel *channel = &sc->sc_ic.ic_channels[index];
+		bool five = (channel->ic_flags & IEEE80211_CHAN_5GHZ) != 0;
+		if ((!five && !(channel->ic_flags & IEEE80211_CHAN_2GHZ)) ||
+		    spec != (index | BWFM_CHANSPEC_D11AC_BW_20 |
+		    (five ? BWFM_CHANSPEC_D11AC_BND_5G : BWFM_CHANSPEC_D11AC_BND_2G)))
+			continue;
+		for (size_t j = 0; j < __arraycount(reg_channels); j++) {
+			const struct reg_channel *rule = &reg_channels[j];
+			if (rule->domain != requested_domain || rule->mhz != channel->ic_freq)
+				continue;
+			uint32_t info = htole32(spec);
+			if (bwfm_fwvar_var_get_data(sc, "per_chan_info", &info, sizeof(info)))
+				return EIO;
+			if (le32toh(info) != (3u | (five ? 4u : 0u)))
+				break;
+			allowed[index] = spec;
+			limit = MIN(limit, 4u * rule->dbm);
+			break;
+		}
+	}
+	if (limit == UINT32_MAX)
+		return EPERM;
+	/* qtxpower uses quarter dBm. Never set the firmware override bit. */
+	uint32_t power = UINT32_MAX;
+	if (bwfm_fwvar_var_get_data(sc, "qtxpower", &power, sizeof(power)) ||
+	    le32toh(power) > 0xff)
+		return EIO;
+	limit = MIN(limit, le32toh(power));
+	power = htole32(limit);
+	if (bwfm_fwvar_var_set_data(sc, "qtxpower", &power, sizeof(power)))
+		return EIO;
+	power = UINT32_MAX;
+	if (bwfm_fwvar_var_get_data(sc, "qtxpower", &power, sizeof(power)) ||
+	    le32toh(power) > limit)
+		return EIO;
+	return 0;
+}
 
 static int (*saved_if_init)(struct ifnet *);
 static void (*saved_if_start)(struct ifnet *);
@@ -291,9 +367,16 @@ is_upper_ascii(char ch)
 int
 raven_bwfm_set_country(const char *iso2, int32_t regrev)
 {
+	rf_enabled = country_requested = false;
+	requested_domain = 0;
 	if (iso2 == NULL || strlen(iso2) != 2 ||
 	    !is_upper_ascii(iso2[0]) || !is_upper_ascii(iso2[1]) ||
 	    regrev < 0 || regrev > 999)
+		return EINVAL;
+	for (size_t i = 0; i < __arraycount(reg_countries); i++)
+		if (!strcmp(reg_countries[i].code, iso2))
+			requested_domain = reg_countries[i].domain;
+	if (!requested_domain)
 		return EINVAL;
 	requested_country[0] = iso2[0];
 	requested_country[1] = iso2[1];
@@ -389,11 +472,14 @@ raven_bwfm_install_reg_gate(void)
 		.ccode = { requested_country[0], requested_country[1], 0, 0 },
 	};
 	int error = bwfm_fwvar_var_set_data(sc, "country", &spec, sizeof(spec));
+	if (error == 0)
+		error = firmware_channels(sc, &spec);
 	if (error != 0) {
 		rump_host_printf("bwfm: firmware rejected country %s rev %d error=%d; RF disabled\n",
 		    requested_country, requested_regrev, error);
 		return error;
 	}
+	ic->ic_roaming = IEEE80211_ROAMING_MANUAL;
 	rf_enabled = true;
 	rump_host_printf("bwfm: regulatory country %s rev %d accepted\n",
 	    requested_country, requested_regrev);
@@ -764,7 +850,10 @@ load_optional_country_file(void)
 		text[--len] = '\0';
 	if (len == 2) {
 		(void)raven_bwfm_set_country(text, 0);
-	} else if (len > 3 && text[2] == ' ') {
+	} else if (len > 3 && len <= 6 && text[2] == ' ') {
+		for (size_t i = 3; i < len; i++)
+			if (text[i] < '0' || text[i] > '9')
+				return;
 		char *end = NULL;
 		long rev = strtol(text + 3, &end, 10);
 		text[2] = '\0';

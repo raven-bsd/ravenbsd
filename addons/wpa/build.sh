@@ -39,7 +39,13 @@ set -- -O2 -ffunction-sections -fdata-sections -fno-strict-aliasing \
     -DCONFIG_NO_HOSTAPD_LOGGER -DCONFIG_NO_RANDOM_POOL -DCONFIG_NO_RC4 \
     -DCONFIG_SHA256 -DCONFIG_CRYPTO_INTERNAL -DCONFIG_NO_RADIUS
 if [ -n "${CARGO_FEATURE_SIMULATED_AP:-}" ]; then set -- "$@" -DRAVEN_SIMULATED_AP; fi
-if [ "$CARGO_CFG_TARGET_OS" = none ]; then
+if [ "$CARGO_CFG_TARGET_OS" = ravenbsd ]; then
+    test -z "${CARGO_FEATURE_SIMULATED_AP:-}"
+    units="$units rump"
+    set -- "$@" --target="$CARGO_CFG_TARGET_ARCH-unknown-ravenbsd" \
+        --sysroot="$RAVEN_WPA_SYSROOT" -fPIC -fno-stack-protector \
+        -Dbswap_16=__builtin_bswap16 -Dbswap_32=__builtin_bswap32 -Dbswap_64=__builtin_bswap64
+elif [ "$CARGO_CFG_TARGET_OS" = none ]; then
     arch=$CARGO_CFG_TARGET_ARCH
     units="$units guest"
     set -- "$@" --target="$arch-unknown-ravenbsd" --sysroot="$root/build/$arch/sysroot" \

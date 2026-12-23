@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Preserve the UFS SSH policy and expose the late station management endpoint.
+name = "sshd"
+exec = "/sbin/sshd"
+args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
+needs = ["netd", "vfsd", "consd", "ptyd", "ssh-chmod", "ssh-hostkeys"]
+namespace = ["net", "resolv", "wlan"]
+readiness = "file"
+ready_file = "/tmp/sshd.log"
+ready_match = "Server listening on 0.0.0.0 port 22."
+ready_timeout_ms = 120_000
+restart = "never"
+max_restarts = 0
+required = false

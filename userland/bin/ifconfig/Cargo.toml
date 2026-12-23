@@ -28,6 +28,7 @@ raven-proto-net = { path = "../../../crates/raven-proto-net" }
 raven-abi = { path = "../../../crates/raven-abi" }
 raven-rt = { path = "../../rt", features = ["alloc"] }
 raven-scheme = { path = "../../../crates/raven-scheme" }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [lints]
 workspace = true

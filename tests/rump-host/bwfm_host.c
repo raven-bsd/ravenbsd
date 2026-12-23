@@ -42,6 +42,35 @@ static int init_calls, start_calls, newstate_calls, fwvar_calls, fwvar_result;
 static char last_fwvar[32];
 static uint8_t last_country_payload[16];
 static size_t last_country_len;
+static uint32_t chan_info, power;
+static bool wrong_country;
+static uint8_t applied[12];
+
+int
+bwfm_fwvar_var_get_data(struct bwfm_softc *sc, const char *name, void *data, size_t len)
+{
+	(void)sc;
+	if (!strcmp(name, "country")) {
+		assert(len == sizeof(applied));
+		memcpy(data, applied, len);
+		if (wrong_country)
+			((char *)data)[0] ^= 1;
+	} else if (!strcmp(name, "chanspecs")) {
+		assert(sizeof(((struct bwfm_proto_bcdc_dcmd *)0)->hdr) +
+		    strlen(name) + 1 + len <= MCLBYTES);
+		uint32_t *list = data;
+		list[0] = 2;
+		list[1] = BWFM_CHANSPEC_D11AC_BW_20 | 1;
+		list[2] = BWFM_CHANSPEC_D11AC_BW_40 | 3;
+	} else if (!strcmp(name, "per_chan_info")) {
+		assert(*(uint32_t *)data == (BWFM_CHANSPEC_D11AC_BW_20 | 1));
+		*(uint32_t *)data = chan_info;
+	} else if (!strcmp(name, "qtxpower")) {
+		*(uint32_t *)data = power;
+	} else
+		return EINVAL;
+	return 0;
+}
 static int ctor_calls, dtor_calls;
 
 void *kmem_alloc(size_t n, int f) { (void)f; return malloc(n); }
@@ -131,6 +160,10 @@ bwfm_fwvar_var_set_data(struct bwfm_softc *sc, const char *name, void *data, siz
 	snprintf(last_fwvar, sizeof(last_fwvar), "%s", name);
 	last_country_len = len <= sizeof(last_country_payload) ? len : sizeof(last_country_payload);
 	memcpy(last_country_payload, data, last_country_len);
+	if (!strcmp(name, "country"))
+		memcpy(applied, data, sizeof(applied));
+	if (!strcmp(name, "qtxpower"))
+		memcpy(&power, data, sizeof(power));
 	return fwvar_result;
 }
 
@@ -288,9 +321,26 @@ main(void)
 	assert(last_country_payload[8] == 'D' && last_country_payload[9] == 'E');
 	assert(sc.sc_if.if_init(&sc.sc_if) == EPERM);
 
-	/* Firmware accepts country -> RF unlocks. */
+	/* A successful write is insufficient. Verify country and each channel. */
 	fwvar_result = 0;
+	sc.sc_io_type = BWFM_IO_TYPE_D11AC;
+	sc.sc_ic.ic_channels[1].ic_freq = 2412;
+	sc.sc_ic.ic_channels[1].ic_flags = IEEE80211_CHAN_2GHZ;
+	wrong_country = true;
+	chan_info = 3;
+	assert(raven_bwfm_install_reg_gate() != 0 && !raven_bwfm_rf_enabled());
+	wrong_country = false;
+	for (unsigned bit = 3; bit <= 6; bit++) {
+		chan_info = 3 | (1u << bit);
+		assert(raven_bwfm_install_reg_gate() != 0 && !raven_bwfm_rf_enabled());
+	}
+	chan_info = 3;
+	/* Never raise the existing firmware ceiling, even for an unrestricted
+	 * channel with a higher maximum in the host database. */
+	power = 4 * 15;
 	assert(raven_bwfm_install_reg_gate() == 0);
+	assert(power == 4 * 15);
+	assert(power > 0 && power <= 4 * 20);
 	assert(raven_bwfm_rf_enabled());
 	assert(sc.sc_if.if_init(&sc.sc_if) == 0 && init_calls == 1);
 	sc.sc_if.if_start(&sc.sc_if);

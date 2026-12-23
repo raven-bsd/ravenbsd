@@ -3,8 +3,7 @@
 
 //! Argument parsing and display helpers for `ifconfig`.
 //!
-//! The target program talks only to the `net:` control channel; this crate keeps the parsing
-//! and formatting testable on the host.
+//! IP configuration uses `net:`. Private station commands use `wlan:manage`.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -21,6 +20,8 @@ pub enum Command<'a> {
     SetAddress(&'a str, [u8; 4], u8),
     /// Bring an interface up or down.
     SetState(&'a str, bool),
+    /// One station operation. Credentials are accepted only from a terminal.
+    Wifi(&'a str),
 }
 
 /// Why the arguments were rejected.
@@ -40,7 +41,7 @@ impl ParseError {
     /// Stable diagnostic text.
     pub const fn message(self) -> &'static str {
         match self {
-            Self::Usage => "usage: ifconfig [interface [address[/prefix] | up | down]]",
+            Self::Usage => "usage: ifconfig [interface [address[/prefix] | up | down]]\n       ifconfig wlan0 scan|status|connect|disconnect|reconnect|forget",
             Self::BadName => "invalid interface name",
             Self::BadAddress => "invalid IPv4 address",
             Self::BadPrefix => "invalid prefix length",
@@ -103,6 +104,9 @@ pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, ParseError> {
     match args {
         [] | [""] => Ok(Command::List),
         [name] if valid_name(name) => Ok(Command::Get(name)),
+        ["wlan0", action @ ("scan" | "connect" | "status" | "disconnect" | "reconnect" | "forget")] => {
+            Ok(Command::Wifi(action))
+        }
         [name, state] if valid_name(name) && (*state == "up" || *state == "down") => {
             Ok(Command::SetState(name, *state == "up"))
         }
@@ -112,6 +116,27 @@ pub fn parse<'a>(args: &[&'a str]) -> Result<Command<'a>, ParseError> {
         }
         _ => Err(ParseError::Usage),
     }
+}
+
+/// Encode a one-use connection request. The caller wipes both inputs and
+/// the complete buffer, including on an interrupted or short write.
+pub fn wifi_credentials(
+    packet: &mut [u8; 98],
+    ssid: &str,
+    password: &str,
+) -> Result<usize, &'static str> {
+    if !(1..=32).contains(&ssid.len()) {
+        return Err("network name must be 1–32 bytes");
+    }
+    if !(8..=63).contains(&password.len()) || !password.bytes().all(|c| (32..=126).contains(&c)) {
+        return Err("WPA2 passphrase must be 8–63 printable ASCII characters");
+    }
+    let first = 3 + ssid.len();
+    let end = first + password.len();
+    packet[..3].copy_from_slice(&[b'C', ssid.len() as u8, password.len() as u8]);
+    packet[3..first].copy_from_slice(ssid.as_bytes());
+    packet[first..end].copy_from_slice(password.as_bytes());
+    Ok(end)
 }
 
 /// Dotted netmask for a prefix length.

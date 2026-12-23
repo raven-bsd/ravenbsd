@@ -139,6 +139,7 @@ if [ "$driver" = genet ]; then
 fi
 if [ "$driver" = bwfm ]; then
     python3 addons/drivers/rump/stage-driver.py "$donor" "$out" bwfm
+    python3 addons/drivers/rump/regdomain.py "${RAVEN_FREEBSD:-$donor/../freebsd}" "$out"
     printf '#define FDT 1\n' > "$inc/opt_fdt.h"
     : > "$inc/opt_sdmmc.h"
     : > "$inc/opt_inet.h"
@@ -210,9 +211,19 @@ if [ "$driver" = bwfm ]; then
     clang $bwfmcflags -c addons/drivers/rump/src/sdmmc_glue.c -o "$obj/sdmmc_glue.o"
     clang $bwfmcflags -c addons/drivers/rump/src/bwfm_services.c -o "$obj/bwfm_services.o"
     clang $bwfmcflags -c addons/drivers/rump/src/bwfm_glue.c -o "$obj/bwfm_glue.o"
+    clang $bwfmcflags -c addons/drivers/rump/src/bwfm_station.c -o "$obj/bwfm_station.o"
     for file in "$src"/bwfm/*.c; do
+        if [ "${file##*/}" = if_bwfm_sdio.c ]; then
+            clang $bwfmcflags -I"$src/bwfm" -c addons/drivers/rump/src/bwfm_transport.c \
+                -o "$obj/if_bwfm_sdio.o"
+            continue
+        fi
         clang $bwfmcflags -c "$file" -o "$obj/$(basename "$file" .c).o"
     done
+    (cd addons/wpa && OUT_DIR="$out/wpa" RAVEN_WPA_SYSROOT="$sysroot" \
+        CARGO_CFG_TARGET_OS=ravenbsd CARGO_CFG_TARGET_ARCH="$arch" \
+        CARGO_FEATURE_SIMULATED_AP= sh build.sh)
+    cat "$out/wpa/SOURCE" "$out/wpa/NOTICE" >> "$out/NOTICE"
     rust_target=x86_64-unknown-none
     rust_flags="--cfg poly1305_force_soft --cfg chacha20_force_soft"
     if [ "$arch" = aarch64 ]; then
@@ -231,7 +242,7 @@ fi
 
 echo "rump-host: link"
 extra_libs=""
-[ "$driver" != bwfm ] || extra_libs="$sdio_owner_lib"
+[ "$driver" != bwfm ] || extra_libs="$sdio_owner_lib $out/wpa/libraven_wpa.a"
 ld.lld $ldflags "$obj"/*.o $extra_libs -L"$sysroot/usr/lib" $libc_link \
     -lclang_rt.builtins "$sysroot/usr/lib/crtn.o" -o "$bin"
 
@@ -286,7 +297,14 @@ if os.path.exists(genet_inputs):
             inputs.append(dict(item, kind="donor", source="donor", revision=revision))
 bwfm_inputs = os.path.join(out, "bwfm-inputs.json")
 if os.path.exists(bwfm_inputs):
-    for name in ("addons/drivers/rump/src/bwfm_glue.c",
+    with open(os.path.join(out, "regdomain-input.json"), encoding="utf-8") as handle:
+        inputs.append(dict(json.load(handle), kind="donor", source="freebsd"))
+    for name in ("addons/drivers/rump/regdomain.py",
+                 "addons/drivers/rump/src/bwfm_station.c",
+                 "addons/drivers/rump/src/bwfm_transport.c",
+                 "addons/wpa/build.sh", "addons/wpa/station.c",
+                 "addons/wpa/runtime.c", "addons/wpa/rump.c",
+                 "addons/drivers/rump/src/bwfm_glue.c",
                  "addons/drivers/rump/src/bwfm_services.c",
                  "addons/drivers/rump/src/sdmmc_glue.c",
                  "addons/drivers/rump/include/raven_bwfm.h",

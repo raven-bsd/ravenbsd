@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Radio profile: login sees late wlan: registration; only netd has a direct grant.
+name = "getty"
+exec = "/bin/getty"
+needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty", "syslogd", "usb-boot"]
+namespace = ["net", "resolv", "wlan"]
+restart = "always"
+restart_delay_ms = 200
+max_restarts = 1000
+grants = ["initfs"]

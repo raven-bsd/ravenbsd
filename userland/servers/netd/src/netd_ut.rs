@@ -354,6 +354,20 @@ fn automatic_dns_lease_respects_carrier_and_admin_state() {
 }
 
 #[test]
+fn wlan_does_not_claim_unroutable_destinations_during_wired_loss() {
+    let mut netd = new_netd_with_nic();
+    let mac = [2, 0, 0, 0, 0, 3];
+    let config = NicConfig::static_config(mac, 1500, [10, 0, 2, 16], 24, None);
+    netd.attach_wlan(Loopback::new(mac), config, 0, None);
+    assert_eq!(netd.route_interface([10, 0, 2, 33]), Interface::Nic);
+    netd.set_carrier(Interface::Nic, false);
+    assert_eq!(netd.route_interface([10, 0, 2, 33]), Interface::Wlan);
+    assert_eq!(netd.route_interface([192, 0, 2, 1]), Interface::Loopback);
+    netd.set_carrier(Interface::Nic, true);
+    assert_eq!(netd.route_interface([10, 0, 2, 33]), Interface::Nic);
+}
+
+#[test]
 fn same_subnet_bind_never_moves_to_the_other_source() {
     let mut netd = new_netd_with_nic();
     let mac = [2, 0, 0, 0, 0, 3];

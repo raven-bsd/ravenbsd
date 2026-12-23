@@ -16,3 +16,8 @@ if not rows or len({name for name, _ in rows}) != len(rows):
 print("/* Generated from crates/raven-abi/src/syscall.rs; do not edit. */")
 for name, value in rows:
     print(f"#define RAVEN_SYSCALL_{name} {value}")
+types = pathlib.Path(sys.argv[1]).with_name("types.rs").read_text()
+exact = re.search(r"pub const REQUIRE_EXACT: u32 = ([0-9]+);", types)
+if not exact:
+    raise SystemExit("missing namespace::REQUIRE_EXACT")
+print(f"#define RAVEN_REQUIRE_EXACT {exact[1]}")

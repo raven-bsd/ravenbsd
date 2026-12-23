@@ -2,6 +2,9 @@
  * Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
  */
 #include <raven_nic.h>
+#ifdef RUMP_HOST_BWFM
+#include <raven_bwfm.h>
+#endif
 #include <raven_nic_ring.h>
 #include <raven_host_syscall.h>
 #include <raven_host_wire.h>
@@ -25,6 +28,9 @@ static size_t window_len, ring_offset;
 static bool reported_rx, reported_tx;
 static bool reported_start, reported_status;
 static uint64_t started_us;
+#ifdef RUMP_HOST_BWFM
+static bool direct_consumer;
+#endif
 static struct {
 	bool used;
 	uint64_t id;
@@ -101,6 +107,10 @@ wait_ns(void)
 void
 rump_nic_input(const void *frame, size_t n)
 {
+#ifdef RUMP_HOST_BWFM
+	if (!raven_bwfm_online())
+		return;
+#endif
 	if (!started || ring.memory == NULL || ring_fault)
 		return;
 	int error = raven_nic_ring_receive(&ring, frame, n);
@@ -115,6 +125,12 @@ rump_nic_input(const void *frame, size_t n)
 static int
 transmit(void *context, const void *frame, size_t n)
 {
+#ifdef RUMP_HOST_BWFM
+	const uint8_t *p = frame;
+	if (!raven_bwfm_online() || n < ETHER_HDR_LEN ||
+	    (p[12] == 0x88 && (p[13] == 0x8e || p[13] == 0x6c)))
+		return 0; /* discard revoked traffic and private protocol frames */
+#endif
 	struct ifnet *ifp = context;
 	if (ifp->if_snd.ifq_len >= ifp->if_snd.ifq_maxlen)
 		return ENOBUFS;
@@ -149,6 +165,10 @@ open_file(struct SchemePacket *request, struct SchemePacket *reply)
 	path[length] = 0;
 	if (memchr(path, 0, length) != NULL)
 		return EINVAL;
+#ifdef RUMP_HOST_BWFM
+	if (!raven_bwfm_access(path, request->euid, direct_consumer))
+		return EACCES;
+#endif
 	bool tx = strcmp(path, "tx-event") == 0;
 	bool rx = strcmp(path, "rx-event") == 0;
 	bool carrier = strcmp(path, "link-event") == 0;
@@ -181,6 +201,12 @@ open_file(struct SchemePacket *request, struct SchemePacket *reply)
 	const char *mac = ether_sprintf(CLLADDR(rump_host_ifnet->if_sadl));
 	int n;
 	files[i].kind = 0;
+#ifdef RUMP_HOST_BWFM
+	if (!strcmp(path, "manage")) {
+		files[i].kind = 4;
+		n = 0;
+	} else
+#endif
 	if (strcmp(path, "info") == 0) {
 		n = snprintf(files[i].text, sizeof(files[i].text),
 		    "mac=%s\nmtu=1500\nlink=%s\nring_offset=%zu\n"
@@ -229,6 +255,29 @@ dispatch(struct SchemePacket *request, struct SchemePacket *reply)
 			break;
 	if (i == __arraycount(files))
 		return EBADF;
+#ifdef RUMP_HOST_BWFM
+	if (files[i].kind == 4 && request->opcode != 4) {
+		if (request->euid != 0)
+			return EACCES;
+		void *buf = (void *)(uintptr_t)request->buffer_addr;
+		if (!buf || !request->buffer_len)
+			return EINVAL;
+		if (request->opcode == 2) {
+			size_t written = 0;
+			int error = raven_bwfm_status(buf, request->buffer_len, &written);
+			reply->buffer_len = written;
+			return error;
+		}
+		if (request->opcode != 3 || request->buffer_len > 98)
+			return EINVAL;
+		int error = raven_bwfm_command(buf, request->buffer_len);
+		if (!error)
+			reply->buffer_len = request->buffer_len;
+		return error;
+	}
+	if (request->opcode == 3 && !direct_consumer)
+		return EACCES;
+#endif
 	switch (request->opcode) {
 	case 2: {
 		if (files[i].kind != 0)
@@ -296,6 +345,10 @@ serve_request(void)
 	reply = request;
 	reply.buffer_len = reply.data_len = reply.attach_count = 0;
 	reply.flags &= ~0x8000;
+#ifdef RUMP_HOST_BWFM
+	direct_consumer = raven_syscall6(RAVEN_SYSCALL_PROC_NAMESPACE,
+	    handle, RAVEN_REQUIRE_EXACT, (long)"wlan", sizeof("wlan") - 1, 0, 0) == 0;
+#endif
 	reply.status = dispatch(&request, &reply);
 	long result = raven_syscall6(RAVEN_SYSCALL_SEND, handle, (long)&reply,
 	    sizeof(reply), 0, 0, 0);
@@ -376,6 +429,9 @@ rump_nic_serve_mem(int mem_handle, void *memory, size_t mem_len,
 				notified_tx = true;
 		}
 		rump_host_callout_run();
+#ifdef RUMP_HOST_BWFM
+		raven_bwfm_poll();
+#endif
 		if (started && !ring_fault)
 			ring_fault = raven_nic_ring_transmit(&ring, transmit, ifp);
 		rump_host_softint_run();

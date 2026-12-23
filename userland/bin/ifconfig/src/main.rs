@@ -20,6 +20,7 @@ mod program {
     use raven_proto_net::{IfaceRequest, IfaceResponse};
     use raven_rt::entry;
     use raven_scheme::Client;
+    use zeroize::Zeroizing;
 
     entry!(main);
 
@@ -39,10 +40,19 @@ mod program {
         let values: alloc::vec::Vec<&str> = args.iter().skip(1).collect();
         let command = parse(&values).map_err(|error| String::from(error.message()))?;
         let client = Client::new();
+        if let Command::Wifi(action) = command {
+            let handle = client
+                .open("wlan:manage", READ_WRITE)
+                .map_err(|e| e.description().to_string())?;
+            let result = station(&client, handle, action);
+            let _ = client.close(handle);
+            return result;
+        }
         let control = client
             .open("net:", READ_WRITE)
             .map_err(|error| error.description().to_string())?;
         let result = match command {
+            Command::Wifi(_) => unreachable!(),
             Command::List => list(&client, control),
             Command::Get(name) => get(&client, control, name),
             Command::SetAddress(name, address, prefix) => {
@@ -52,6 +62,43 @@ mod program {
         };
         let _ = client.close(control);
         result
+    }
+
+    fn station(
+        client: &Client,
+        handle: raven_abi::types::Handle,
+        action: &str,
+    ) -> Result<(), String> {
+        let describe = |e: raven_abi::errno::Errno| e.description().to_string();
+        if action != "status" {
+            let mut packet = Zeroizing::new([0u8; 98]);
+            let n = if action == "connect" {
+                let ssid = Zeroizing::new(raven_rt::session::read_line("Network name: ").map_err(describe)?);
+                let pass = Zeroizing::new(raven_rt::session::read_password("WPA2 password: ").map_err(describe)?);
+                raven_ifconfig::wifi_credentials(&mut packet, &ssid, &pass)?
+            } else {
+                packet[0] = match action {
+                    "scan" => b'S',
+                    "disconnect" => b'D',
+                    "reconnect" => b'R',
+                    "forget" => b'F',
+                    _ => return Err(String::from("unknown Wi-Fi operation")),
+                };
+                1
+            };
+            if client.write(handle, 0, &packet[..n]).map_err(describe)? != n {
+                return Err(String::from("incomplete Wi-Fi request"));
+            }
+        }
+        let mut reply = alloc::vec![0u8; 16 * 1024];
+        let n = client.read(handle, 0, &mut reply).map_err(describe)?;
+        let status = core::str::from_utf8(reply.get(..n).ok_or("short Wi-Fi status")?)
+            .map_err(|_| String::from("invalid Wi-Fi status"))?;
+        raven_rt::print!("{status}");
+        if matches!(status.trim(), "scanning" | "associating" | "authenticating") {
+            raven_rt::println!("Use ifconfig wlan0 status to see the result.");
+        }
+        Ok(())
     }
 
     fn list(client: &Client, control: raven_abi::types::Handle) -> Result<(), String> {

@@ -2134,6 +2134,7 @@ dependencies = [
  "raven-proto-net",
  "raven-rt",
  "raven-scheme",
+ "zeroize",
 ]
 
 [[package]]

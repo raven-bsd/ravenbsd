@@ -82,7 +82,7 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
     let mut radio = Profile::load_relaxed(root, "pi4-radio").unwrap();
     assert!(radio.boot.cmdline.contains("pi4-bt=mini"));
     assert!(!baseline.boot.cmdline.contains("pi4-bt="));
-    for service in ["devd", "netd", "resolvd"] {
+    for service in ["devd", "netd", "resolvd", "getty", "sshd"] {
         let name = format!("/etc/services.d/{service}.toml");
         let file = radio
             .initfs
@@ -144,8 +144,19 @@ fn pi4_radio_inherits_ufs_with_independent_nic_startup() {
                     .iter()
                     .any(|arg| arg.as_str() == Some("wlan"))
             );
-        } else {
+        } else if service == "resolvd" {
             assert_eq!(config["env"]["RESOLVD_IFACE"].as_str(), Some("auto"));
+        } else {
+            let original = baseline.initfs.files.iter().find(|f| f.path == name).unwrap();
+            let normal: toml::Value =
+                toml::from_str(&fs::read_to_string(root.join(&original.src)).unwrap()).unwrap();
+            let mut login = config.clone();
+            assert_eq!(
+                login["namespace"].as_array_mut().unwrap().pop().unwrap().as_str(),
+                Some("wlan"),
+                "{service} needs visibility of the late management endpoint"
+            );
+            assert_eq!(login, normal, "login grants and dependencies must remain intact");
         }
         file.src = baseline
             .initfs

@@ -12,6 +12,14 @@ path = "/etc/services.d/netd.toml"
 src = "profiles/pi4-radio.d/resolvd.manifest"
 path = "/etc/services.d/resolvd.toml"
 
+[[initfs.file_overrides]]
+src = "profiles/pi4-radio.d/getty.manifest"
+path = "/etc/services.d/getty.toml"
+
+[[initfs.file_overrides]]
+src = "profiles/pi4-radio.d/sshd.manifest"
+path = "/etc/services.d/sshd.toml"
+
 [[initfs.files]]
 src = "build/rump-host-aarch64-bwfm-dynamic/bin/rump-host"
 path = "/sbin/bwfm"

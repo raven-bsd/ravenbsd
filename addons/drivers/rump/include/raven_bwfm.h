@@ -34,6 +34,12 @@ void raven_bwfm_clear_firmware(void);
  * Never inferred from timezone, locale, build host or test site. */
 int raven_bwfm_set_country(const char *iso2, int32_t regrev);
 bool raven_bwfm_rf_enabled(void);
+uint16_t raven_bwfm_channel(unsigned);
+bool raven_bwfm_online(void);
+void raven_bwfm_poll(void);
+bool raven_bwfm_access(const char *, uint32_t, bool);
+int raven_bwfm_command(const uint8_t *, size_t);
+int raven_bwfm_status(char *, size_t, size_t *);
 
 /* Run deferred NetBSD mountroot hook and link-set 802.11 registration. */
 void raven_bwfm_init_80211_funcs(void);

@@ -811,7 +811,7 @@ impl<D: Device> Netd<D> {
             } else if control.gateway.is_some() {
                 1
             } else {
-                0
+                continue;
             };
             if best.is_none_or(|(current, _)| score > current) {
                 best = Some((score, interface));
