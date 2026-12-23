@@ -7,7 +7,7 @@ name = "socketpair"
 arch = "x86_64"
 profile = "base"
 timeout_secs = 180
-initfs = "build/fixtures/socketpair/initfs.img"
+initfs = "build/fixtures/socketpair/x86_64/initfs.img"
 boot_cmdline = "console=ttyS0 test-exit=1"
 qemu_extra = ["-cpu", "qemu64,+rdrand"]
 expect_exit = "success"
@@ -42,6 +42,15 @@ regex = '^socketpair: eof ok$'
 
 [[expect]]
 regex = '^socketpair: peer-close ok$'
+
+[[expect]]
+regex = '^socketpair: nonblock empty read EAGAIN ok$'
+
+[[expect]]
+regex = '^socketpair: nonblock full write EAGAIN ok$'
+
+[[expect]]
+regex = '^socketpair: blocking transfer ok$'
 
 [[expect]]
 regex = '^socketpair: ok$'

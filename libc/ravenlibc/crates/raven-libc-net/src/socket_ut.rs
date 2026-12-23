@@ -1471,6 +1471,90 @@ fn unix_receive_propagates_control_truncation() {
     assert_eq!(reply.flags & MSG_TRUNC, 0);
 }
 
+/// An `AF_UNIX` backend whose control send reports `EAGAIN` for its first attempts.
+struct RetryControlSendUnix {
+    inner: FakeNetd,
+    attempts: Cell<usize>,
+    eagain: Cell<usize>,
+}
+
+impl UnixBackend for RetryControlSendUnix {
+    fn pair(&self, ty: i32) -> Result<(Sock, Sock), Errno> {
+        self.inner.pair(ty)
+    }
+
+    fn bind(&self, _path: &[u8]) -> Result<Sock, Errno> {
+        Err(Errno::EAFNOSUPPORT)
+    }
+
+    fn connect(&self, _path: &[u8]) -> Result<Sock, Errno> {
+        Err(Errno::EAFNOSUPPORT)
+    }
+
+    fn unix_sendmsg<B: crate::NetBackend + ?Sized>(
+        &self,
+        _backend: &B,
+        _sock: Sock,
+        data: &[u8],
+        _control: &[u8],
+        _flags: i32,
+    ) -> Result<usize, Errno> {
+        self.attempts.set(self.attempts.get().saturating_add(1));
+        let remaining = self.eagain.get();
+        if remaining != 0 {
+            self.eagain.set(remaining.saturating_sub(1));
+            Err(Errno::EAGAIN)
+        } else {
+            Ok(data.len())
+        }
+    }
+}
+
+fn retry_control_net(eagain: usize) -> Net<FakeNetd, FakeNetd, FakeNetd, RetryControlSendUnix> {
+    let fake = FakeNetd::with_caps(Caps::default());
+    let unix = RetryControlSendUnix {
+        inner: fake.clone(),
+        attempts: Cell::new(0),
+        eagain: Cell::new(eagain),
+    };
+    Net::with_unix(fake.clone(), fake.clone(), fake.clone(), Some(unix))
+}
+
+#[test]
+fn blocking_unix_control_send_waits_and_retries_after_eagain() {
+    let net = retry_control_net(1);
+    let pair = net.socketpair(AF_UNIX, SOCK_STREAM, 0).expect("pair");
+    let control = [0u8; 24];
+    let sent = net
+        .sendmsg(pair[0], None, &[b"x"], &control, 0)
+        .expect("control send");
+    assert_eq!(sent, 1);
+    assert_eq!(
+        net.unix.as_ref().expect("unix backend").attempts.get(),
+        2,
+        "a blocking control send retries after the provider reports EAGAIN"
+    );
+}
+
+#[test]
+fn nonblocking_unix_control_send_returns_eagain_without_waiting() {
+    let net = retry_control_net(1);
+    let pair = net
+        .socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0)
+        .expect("pair");
+    let control = [0u8; 24];
+    let error = net
+        .sendmsg(pair[0], None, &[b"x"], &control, 0)
+        .expect_err("control send");
+    assert_eq!(error.errno, Errno::EAGAIN);
+    assert!(!error.raise_sigpipe);
+    assert_eq!(
+        net.unix.as_ref().expect("unix backend").attempts.get(),
+        1,
+        "a nonblocking control send must not wait or retry"
+    );
+}
+
 /// A second `Net` call made from inside the backend, on another socket.
 trait Reenter {
     fn reenter(&self, fd: i32) -> Result<(), Errno>;

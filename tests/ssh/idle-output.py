@@ -254,6 +254,12 @@ def interactive_monitor(transport, vm, listener):
             block = channel.recv(16384)
             check(block and len(data) < 262144, f"no initial frame: {data[-200:]!r}")
             data.extend(block)
+        # crossterm's event source installs its SIGWINCH self-pipe on the first event::poll()
+        # after drawing. Wait for one refresh frame before signalling.
+        while data.count(end) < 2:
+            block = channel.recv(16384)
+            check(block and len(data) < 262144, f"no refresh frame: {data[-200:]!r}")
+            data.extend(block)
         rows = processes(vm)
         monitor, = [p for p, row in rows.items() if row == (listener, "/usr/libexec/sshd-session")]
         session, = [p for p, row in rows.items() if row == (monitor, "/usr/libexec/sshd-session")]
@@ -261,6 +267,25 @@ def interactive_monitor(transport, vm, listener):
         for name in ("ptyd", "netd", "rtop"):
             targets[name], = [p for p, (_, cmd) in rows.items() if Path(cmd).name == name]
         note(f"interactive PIDs {targets}")
+        # A terminal resize delivers SIGWINCH to rtop. Drain buffered frames, deliver the
+        # signal, and require a redraw. A blocking kernel socket behind a nonblocking libc
+        # descriptor used to wedge rtop in the signal self-pipe drain.
+        while channel.recv_ready():
+            data.extend(channel.recv(16384))
+        run(transport, f"kill -s WINCH {targets['rtop']}")
+        redrawn = bytearray()
+        deadline = time.monotonic() + 5
+        while end not in redrawn:
+            check(time.monotonic() < deadline,
+                  f"no redraw after SIGWINCH: {bytes(redrawn[-200:])!r}")
+            if channel.recv_ready():
+                block = channel.recv(16384)
+                check(block and len(redrawn) < 1048576, "rtop failed after SIGWINCH")
+                redrawn.extend(block)
+            else:
+                time.sleep(0.01)
+        data.extend(redrawn)
+        note(f"sigwinch redraw ok bytes={len(redrawn)}")
         servers = {name: next(p for p, (_, cmd) in rows.items() if Path(cmd).name == name)
                    for name in ("procfsd", "vfsd", "fsd-ufs", "init")}
         report = console(vm, "sample " + " ".join(map(str, servers.values())))

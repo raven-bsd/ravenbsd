@@ -512,6 +512,25 @@ fn a_nonblocking_socket_read_returns_eagain() {
 }
 
 #[test]
+fn a_blocking_socket_write_waits_and_retries_after_eagain() {
+    let platform = platform();
+    let fd = platform.open(b"/a", fcntl::O_RDWR as u32, 0).expect("open");
+    let index = platform.get(fd).expect("fd").index();
+    platform.set_ofd_kind(index, OfdKind::Socket);
+    platform
+        .set_ofd_event(index, crate::Handle(9))
+        .expect("event");
+    platform
+        .backend()
+        .ready(crate::Handle(9), crate::poll::EV_SIGNALED);
+    platform
+        .backend()
+        .fail_next(crate::backend::Fault::Write, Errno::EAGAIN);
+    assert_eq!(platform.write(fd, b"y"), Ok(1));
+    let _ = platform.close(fd);
+}
+
+#[test]
 fn closing_an_fd_releases_its_doorbell_with_handle_close() {
     let platform = platform();
     let base = platform.backend().open_handles();

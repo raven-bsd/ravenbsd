@@ -648,6 +648,8 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                 raise_sigpipe: false,
             });
         }
+        let nonblock = rec_nonblock || info.nonblock || flags_in & MSG_DONTWAIT != 0;
+        let deadline = Deadline::new(&self.env, sndtimeo);
         if domain == AF_UNIX && !control.is_empty() {
             let Some(unix) = self.unix.as_ref() else {
                 return Err(SendErr {
@@ -655,24 +657,40 @@ impl<B: NetBackend, F: SocketFds, E: NetEnv, U: UnixBackend> Net<B, F, E, U> {
                     raise_sigpipe: false,
                 });
             };
-            return match unix.unix_sendmsg(&self.backend, sock, data, control, flags_in) {
-                Ok(count) => Ok(count),
-                Err(Errno::EPIPE) => Err(SendErr {
-                    errno: Errno::EPIPE,
-                    raise_sigpipe: flags_in & MSG_NOSIGNAL == 0,
-                }),
-                Err(Errno::EAGAIN) => Err(SendErr {
-                    errno: Errno::EAGAIN,
-                    raise_sigpipe: false,
-                }),
-                Err(error) => Err(SendErr {
-                    errno: error,
-                    raise_sigpipe: false,
-                }),
-            };
+            loop {
+                match unix.unix_sendmsg(&self.backend, sock, data, control, flags_in) {
+                    Ok(count) => return Ok(count),
+                    Err(Errno::EAGAIN) => {
+                        if nonblock || deadline.expired(&self.env) {
+                            return Err(SendErr {
+                                errno: Errno::EAGAIN,
+                                raise_sigpipe: false,
+                            });
+                        }
+                        if let Err(error) =
+                            self.wait_one(sock, false, deadline.remaining(&self.env))
+                        {
+                            return Err(SendErr {
+                                errno: error,
+                                raise_sigpipe: false,
+                            });
+                        }
+                    }
+                    Err(Errno::EPIPE) => {
+                        return Err(SendErr {
+                            errno: Errno::EPIPE,
+                            raise_sigpipe: flags_in & MSG_NOSIGNAL == 0,
+                        });
+                    }
+                    Err(error) => {
+                        return Err(SendErr {
+                            errno: error,
+                            raise_sigpipe: false,
+                        });
+                    }
+                }
+            }
         }
-        let nonblock = rec_nonblock || info.nonblock || flags_in & MSG_DONTWAIT != 0;
-        let deadline = Deadline::new(&self.env, sndtimeo);
         loop {
             let write_to = if opened_now { None } else { destination };
             let result = if domain == AF_UNIX {

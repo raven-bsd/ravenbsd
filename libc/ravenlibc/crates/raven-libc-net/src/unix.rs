@@ -157,10 +157,12 @@ pub trait UnixBackend {
     /// Create an unnamed stream or datagram pair.
     fn pair(&self, ty: i32) -> Result<(Sock, Sock), Errno>;
 
-    /// Create an unnamed pair with the socket-type flags.
+    /// Create an unnamed pair for the socket type and requested descriptor flags.
     ///
     /// Backends whose pair primitive has no flag word (the fake and `NoUnix`) inherit this
-    /// default; the target backend adds `SOCK_DGRAM`/`SOCK_NONBLOCK`/`SOCK_CLOEXEC` bits.
+    /// default. The target backend adds the `SOCK_DGRAM` message-mode bit and always creates
+    /// kernel endpoints non-blocking because the endpoint has no runtime flag setter; the libc
+    /// OFD status owns `O_NONBLOCK` and `O_CLOEXEC`.
     fn pair_flags(&self, ty: i32, _nonblock: bool, _cloexec: bool) -> Result<(Sock, Sock), Errno> {
         self.pair(ty)
     }

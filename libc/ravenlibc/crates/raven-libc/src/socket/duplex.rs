@@ -78,17 +78,20 @@ struct DuplexCred {
 
 const _: () = assert!(core::mem::size_of::<DuplexCred>() == CRED_BYTES);
 
-/// Build the kernel pair flag word from the libc socket type and descriptor flags.
-pub(crate) fn duplex_flags(ty: i32, nonblock: bool) -> u32 {
-    let mut flags = 0;
+/// Build the kernel pair flag word from the libc socket type.
+///
+/// The kernel duplex endpoint captures `O_NONBLOCK` at creation and has no runtime setter, while
+/// POSIX `fcntl(F_SETFL)` changes the libc open-file description. Create every kernel endpoint
+/// non-blocking and let libc emulate blocking from the OFD status, exactly as `Platform::pipe2`
+/// does for kernel pipes; otherwise a blocking-created endpoint set non-blocking with `F_SETFL`
+/// still sleeps in the kernel (the crossterm/rtop `SIGWINCH` self-pipe hang).
+pub(crate) fn duplex_flags(ty: i32) -> u32 {
+    let mut flags = DUPLEX_O_NONBLOCK;
     // A connected duplex pair with queued messages is the kernel shape of both SOCK_DGRAM
     // and SOCK_SEQPACKET: reliable, ordered and boundary-preserving. The socket layer keeps
     // the public type and only this mode bit decides whether recv returns one record.
     if ty == SOCK_DGRAM || ty == SOCK_SEQPACKET {
         flags |= DUPLEX_DATAGRAM;
-    }
-    if nonblock {
-        flags |= DUPLEX_O_NONBLOCK;
     }
     flags
 }
@@ -102,10 +105,10 @@ impl UnixBackend for ShellUnix {
         self.pair_flags(ty, false, false)
     }
 
-    fn pair_flags(&self, ty: i32, nonblock: bool, _cloexec: bool) -> Result<(Sock, Sock), Errno> {
-        // The socket layer sets CLOEXEC on each public fd. An endpoint
-        // flag would also close a surviving dup of a marked descriptor.
-        let flags = duplex_flags(ty, nonblock);
+    fn pair_flags(&self, ty: i32, _nonblock: bool, _cloexec: bool) -> Result<(Sock, Sock), Errno> {
+        // Descriptor flags live in the libc OFD status. The kernel endpoint is always created
+        // non-blocking; the socket layer sets CLOEXEC on each public fd.
+        let flags = duplex_flags(ty);
         let mut handles = [0u32; 2];
         // SAFETY: `handles` is a live two-word array and the kernel writes exactly eight bytes
         // into it. The flags word is scalar and validated by the kernel.

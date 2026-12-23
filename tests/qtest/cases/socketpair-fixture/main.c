@@ -6,6 +6,8 @@
 // console, so the qtest can match it without a tty.
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -17,6 +19,13 @@
 
 // raven-abi Syscall::DEBUG_WRITE (0x03): debug_write(ptr, len) -> bytes written.
 static long raven_debug_write(const char *bytes, size_t len) {
+#if defined(__aarch64__)
+    register long x0 asm("x0") = (long)bytes;
+    register long x1 asm("x1") = (long)len;
+    register long x8 asm("x8") = 3;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x8) : "memory");
+    return x0;
+#else
     register long number asm("rax") = 3;
     register const char *pointer asm("rdi") = bytes;
     register size_t length asm("rsi") = len;
@@ -25,6 +34,7 @@ static long raven_debug_write(const char *bytes, size_t len) {
                      : "r"(pointer), "r"(length)
                      : "rcx", "r11", "memory");
     return number;
+#endif
 }
 
 static void say(const char *text) {
@@ -309,6 +319,13 @@ struct duplex_stats {
 };
 
 static int duplex_diagnostic(struct duplex_stats *stats) {
+#if defined(__aarch64__)
+    register long x0 asm("x0") = (long)stats;
+    register unsigned long x1 asm("x1") = 0x80000000UL;
+    register long x8 asm("x8") = 0x110;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x8) : "memory");
+    return (int)x0;
+#else
     register long number asm("rax") = 0x110;
     register struct duplex_stats *pointer asm("rdi") = stats;
     register unsigned long flags asm("rsi") = 0x80000000UL;
@@ -317,6 +334,7 @@ static int duplex_diagnostic(struct duplex_stats *stats) {
                      : "r"(pointer), "r"(flags)
                      : "rcx", "r11", "memory");
     return (int)number;
+#endif
 }
 
 static int control_truncation(void) {
@@ -733,10 +751,140 @@ static int datagram_pair(void) {
     return 0;
 }
 
+// Watchdog: if a descriptor made non-blocking with fcntl() sleeps, report the hang before the
+// qtest deadline. The parent signals `done` when every non-blocking check has returned.
+static void watchdog(int done_fd) {
+    struct pollfd waiting = {done_fd, POLLIN, 0};
+    if (poll(&waiting, 1, 10000) == 0) {
+        say("socketpair: fail nonblock blocked\n");
+        _exit(9);
+    }
+    _exit(0);
+}
+
+static int nonblock_pair(void) {
+    int sv[2];
+    int flags;
+    char buffer[16];
+    char block[4096];
+    ssize_t count;
+    int saw_eagain = 0;
+
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        return fail("nonblock socketpair");
+    }
+    if (write(sv[1], "x", 1) != 1) {
+        return fail("nonblock seed write");
+    }
+    flags = fcntl(sv[0], F_GETFL, 0);
+    if (flags < 0 || fcntl(sv[0], F_SETFL, flags | O_NONBLOCK) != 0) {
+        return fail("nonblock read fcntl");
+    }
+    count = read(sv[0], buffer, sizeof(buffer));
+    if (count != 1 || buffer[0] != 'x') {
+        return fail("nonblock first read");
+    }
+    count = read(sv[0], buffer, sizeof(buffer));
+    if (count != -1 || errno != EAGAIN) {
+        return fail("nonblock empty read");
+    }
+    say("socketpair: nonblock empty read EAGAIN ok\n");
+
+    // The write side was also created blocking; fcntl(F_SETFL) alone must make a full ring
+    // return EAGAIN instead of sleeping in the kernel endpoint.
+    flags = fcntl(sv[1], F_GETFL, 0);
+    if (flags < 0 || fcntl(sv[1], F_SETFL, flags | O_NONBLOCK) != 0) {
+        return fail("nonblock write fcntl");
+    }
+    memset(block, 'n', sizeof(block));
+    for (int index = 0; index < 64; index++) {
+        count = write(sv[1], block, sizeof(block));
+        if (count == -1) {
+            if (errno == EAGAIN) {
+                saw_eagain = 1;
+                break;
+            }
+            return fail("nonblock full write");
+        }
+        if (count != (ssize_t)sizeof(block)) {
+            return fail("nonblock short write");
+        }
+    }
+    if (!saw_eagain) {
+        return fail("nonblock full write never returned EAGAIN");
+    }
+    say("socketpair: nonblock full write EAGAIN ok\n");
+    (void)close(sv[0]);
+    (void)close(sv[1]);
+    return 0;
+}
+
+static int blocking_transfer_pair(void) {
+    static char outgoing[131072];
+    static char incoming[131072];
+    int sv[2];
+    int status = 0;
+    pid_t reader;
+    ssize_t written;
+
+    memset(outgoing, 'b', sizeof(outgoing));
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        return fail("transfer socketpair");
+    }
+    reader = fork();
+    if (reader < 0) {
+        return fail("transfer fork");
+    }
+    if (reader == 0) {
+        (void)close(sv[1]);
+        size_t total = 0;
+        while (total < sizeof(incoming)) {
+            ssize_t got = read(sv[0], incoming + total, sizeof(incoming) - total);
+            if (got <= 0) {
+                _exit(1);
+            }
+            total += (size_t)got;
+        }
+        for (size_t index = 0; index < sizeof(incoming); index++) {
+            if (incoming[index] != 'b') {
+                _exit(2);
+            }
+        }
+        _exit(0);
+    }
+    (void)close(sv[0]);
+    written = write(sv[1], outgoing, sizeof(outgoing));
+    if (written != (ssize_t)sizeof(outgoing)) {
+        return fail("blocking large write");
+    }
+    if (waitpid(reader, &status, 0) != reader || status != 0) {
+        return fail("blocking transfer reader");
+    }
+    say("socketpair: blocking transfer ok\n");
+    (void)close(sv[1]);
+    return 0;
+}
+
 int main(void) {
+    int done[2];
+    pid_t dog;
+    char byte = 0;
+
     /* The kernel raises SIGPIPE on a write after peer shutdown; the fixture asserts the EPIPE
      * return, so ignore the signal exactly like the socket conformance probe. */
     (void)signal(SIGPIPE, SIG_IGN);
+    if (pipe(done) != 0) {
+        return fail("watchdog pipe");
+    }
+    dog = fork();
+    if (dog < 0) {
+        return fail("watchdog fork");
+    }
+    if (dog == 0) {
+        (void)close(done[1]);
+        watchdog(done[0]);
+    }
+    (void)close(done[0]);
     if (datagram_pair() != 0) {
         return 1;
     }
@@ -773,6 +921,19 @@ int main(void) {
     if (peercred_pair() != 0) {
         return 1;
     }
+    if (nonblock_pair() != 0) {
+        return 1;
+    }
+    if (blocking_transfer_pair() != 0) {
+        return 1;
+    }
+    if (write(done[1], &byte, 1) != 1) {
+        return fail("watchdog signal");
+    }
+    if (waitpid(dog, NULL, 0) != dog) {
+        return fail("watchdog wait");
+    }
+    (void)close(done[1]);
     say("socketpair-control: ok\n");
     say("socketpair: ok\n");
     return 0;

@@ -1343,7 +1343,7 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
             return Err(Errno::EBADF);
         }
         let handle = reference.handle();
-        let pipe = reference.kind() == OfdKind::Pipe;
+        let endpoint = matches!(reference.kind(), OfdKind::Pipe | OfdKind::Socket);
         let blocking = reference.status() & fcntl::O_NONBLOCK as u32 == 0;
         let synchronize = reference.kind() == OfdKind::File
             && reference.status() & (fcntl::O_SYNC | fcntl::O_DSYNC) as u32 != 0;
@@ -1354,10 +1354,11 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         // flag in the provider and ignores the cursor there; the seek is harmless for it.
         let append =
             reference.status() & fcntl::O_APPEND as u32 != 0 && reference.kind() == OfdKind::File;
-        let written = if pipe && blocking && !buf.is_empty() {
-            // The kernel pipe end is always non-blocking (see `pipe2`); a blocking descriptor
-            // waits here for ring space and loops until every byte is accepted.
-            self.write_pipe_blocking(fd, handle, buf)?
+        let written = if endpoint && blocking && !buf.is_empty() {
+            // Kernel pipes and duplex endpoints are always non-blocking (see `pipe2` and
+            // `ShellUnix::pair_flags`); a blocking descriptor waits here for endpoint space and
+            // loops until every byte is accepted.
+            self.write_blocking_endpoint(fd, handle, buf)?
         } else {
             if append && !self.set_provider_append(handle, true)? {
                 // A provider without the fd-status extension keeps the legacy local description;
@@ -1378,8 +1379,8 @@ impl<B: SysBackend, L: Lock> Platform<B, L> {
         Ok(written)
     }
 
-    /// Emulate a blocking pipe write over the non-blocking kernel endpoint.
-    fn write_pipe_blocking(&self, fd: i32, handle: Handle, buf: &[u8]) -> Result<usize, Errno> {
+    /// Emulate a blocking endpoint write over the non-blocking kernel endpoint.
+    fn write_blocking_endpoint(&self, fd: i32, handle: Handle, buf: &[u8]) -> Result<usize, Errno> {
         let mut done = 0usize;
         while done < buf.len() {
             let remaining = &buf[done..];

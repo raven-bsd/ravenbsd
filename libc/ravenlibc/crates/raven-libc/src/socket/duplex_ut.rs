@@ -7,25 +7,22 @@ use super::*;
 use raven_libc_abi::socket::SOCK_STREAM;
 
 #[test]
-fn stream_pair_has_no_extra_flags() {
-    assert_eq!(duplex_flags(SOCK_STREAM, false), 0);
+fn stream_pair_is_always_kernel_nonblocking() {
+    assert_eq!(duplex_flags(SOCK_STREAM), DUPLEX_O_NONBLOCK);
 }
 
 #[test]
 fn datagram_pair_sets_the_message_mode_bit() {
-    assert_eq!(duplex_flags(SOCK_DGRAM, false), DUPLEX_DATAGRAM);
+    assert_eq!(
+        duplex_flags(SOCK_DGRAM),
+        DUPLEX_DATAGRAM | DUPLEX_O_NONBLOCK
+    );
 }
 
 #[test]
 fn seqpacket_pair_sets_the_message_mode_bit() {
-    assert_eq!(duplex_flags(SOCK_SEQPACKET, false), DUPLEX_DATAGRAM);
-}
-
-#[test]
-fn descriptor_flags_are_forwarded_to_the_kernel_pair() {
-    assert_eq!(duplex_flags(SOCK_STREAM, true), DUPLEX_O_NONBLOCK);
     assert_eq!(
-        duplex_flags(SOCK_DGRAM, true),
+        duplex_flags(SOCK_SEQPACKET),
         DUPLEX_DATAGRAM | DUPLEX_O_NONBLOCK
     );
 }

@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+# K206 on AArch64: the real libc socketpair(AF_UNIX) path over kernel duplex endpoints,
+# including fcntl(F_SETFL, O_NONBLOCK) reads/writes and blocking large transfers.
+name = "socketpair-aarch64"
+arch = "aarch64"
+profile = "base"
+timeout_secs = 180
+initfs = "build/fixtures/socketpair/aarch64/initfs.img"
+boot_cmdline = "console=ttyAMA0 test-exit=1"
+qemu_extra = [
+    "-global", "virtio-mmio.force-legacy=false",
+    "-device", "virtio-rng-device",
+    "-nic", "none",
+]
+expect_exit = "success"
+pre = ["sh tests/qtest/cases/socketpair-fixture/build.sh"]
+
+[[expect]]
+regex = '^socketpair: dgram ok$'
+
+[[expect]]
+regex = '^socketpair: shutdown-read ok$'
+
+[[expect]]
+regex = '^socketpair: shutdown-both ok$'
+
+[[expect]]
+regex = '^socketpair: dup ok$'
+
+[[expect]]
+regex = '^socketpair: fork ok$'
+
+[[expect]]
+regex = '^socketpair: close ok$'
+
+[[expect]]
+regex = '^socketpair: a-to-b ok$'
+
+[[expect]]
+regex = '^socketpair: b-to-a ok$'
+
+[[expect]]
+regex = '^socketpair: eof ok$'
+
+[[expect]]
+regex = '^socketpair: peer-close ok$'
+
+[[expect]]
+regex = '^socketpair: nonblock empty read EAGAIN ok$'
+
+[[expect]]
+regex = '^socketpair: nonblock full write EAGAIN ok$'
+
+[[expect]]
+regex = '^socketpair: blocking transfer ok$'
+
+[[expect]]
+regex = '^socketpair: ok$'
+
+[[expect]]
+regex = '^\d+\.\d+ +svcd +settled$'
+
+[[expect]]
+regex = '^init exited \(0\)$'
+
+[[forbid]]
+regex = '(?i)panic|EXCEPTION|socketpair: fail'

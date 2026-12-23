@@ -635,8 +635,8 @@ pub fn wait_readable<B: SysBackend, L: Lock>(
     poll(platform, &mut fds, timeout_ms)
 }
 
-/// Wait until `fd` is writable. Used to emulate a blocking pipe write over the non-blocking
-/// kernel pipe endpoint created by `Platform::pipe2`.
+/// Wait until `fd` is writable. Used to emulate a blocking write over the non-blocking kernel
+/// pipe (`Platform::pipe2`) and duplex (`socketpair`) endpoints.
 pub fn wait_writable<B: SysBackend, L: Lock>(
     platform: &Platform<B, L>,
     fd: i32,
