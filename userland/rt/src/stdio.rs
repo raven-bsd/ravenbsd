@@ -282,7 +282,13 @@ fn write_all_with(
                 offset = offset.checked_add(written).ok_or(Errno::EIO)?;
             }
             Ok(_) => return Err(Errno::EIO),
-            Err(Errno::EAGAIN) if entry.status & O_NONBLOCK == 0 => wait(entry)?,
+            // Only a successful write advances offset. Recheck the remaining
+            // bytes after a signal interrupts either the write or its wait.
+            Err(Errno::EINTR) => continue,
+            Err(Errno::EAGAIN) if entry.status & O_NONBLOCK == 0 => match wait(entry) {
+                Ok(()) | Err(Errno::EINTR) => continue,
+                Err(error) => return Err(error),
+            },
             Err(error) => return Err(error),
         }
     }

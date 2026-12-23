@@ -204,6 +204,49 @@ fn unknown_version_is_rejected() {
 }
 
 #[test]
+fn interrupted_stdout_write_resumes_at_the_unwritten_suffix() {
+    let entry = InheritedFd::new(1, Handle(7), KIND_TTY, 0, None);
+    let mut results = [Ok(2), Err(Errno::EINTR), Ok(3)].into_iter();
+    let mut seen = Vec::new();
+    let result = write_all_with(
+        entry,
+        b"date\n",
+        &mut |_, bytes| {
+            seen.push(bytes.to_vec());
+            results.next().unwrap()
+        },
+        &mut |_| panic!("unexpected wait"),
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(seen, [b"date\n".as_slice(), b"te\n", b"te\n"]);
+}
+
+#[test]
+fn interrupted_stdout_wait_rechecks_writability_without_replaying_bytes() {
+    let entry = InheritedFd::new(1, Handle(7), KIND_PIPE, 0, None);
+    let mut results = [Ok(2), Err(Errno::EAGAIN), Ok(3)].into_iter();
+    let mut waits = 0;
+    let mut output = Vec::new();
+    let result = write_all_with(
+        entry,
+        b"date\n",
+        &mut |_, bytes| {
+            let n = results.next().unwrap()?;
+            output.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        },
+        &mut |_| {
+            waits += 1;
+            assert_eq!(waits, 1);
+            Err(Errno::EINTR)
+        },
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(waits, 1);
+    assert_eq!(output, b"date\n");
+}
+
+#[test]
 fn partial_writes_are_retried_until_all_bytes_arrive() {
     let entry = InheritedFd::new(1, Handle(7), KIND_PIPE, 0, None);
     let mut seen = Vec::new();
