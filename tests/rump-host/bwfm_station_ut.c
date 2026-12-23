@@ -20,6 +20,15 @@ static unsigned disassociations;
 static bool accept_rsn;
 static unsigned join_step;
 static unsigned target;
+static int (*send_frame)(void *, const uint8_t *, size_t);
+static unsigned tx_count, rx_count, key_writes;
+
+void raven_wpa_set_tx(struct station *s, int (*tx)(void *, const uint8_t *, size_t))
+{
+	send_frame = tx;
+}
+
+bool raven_bwfm_eapol_ready(struct bwfm_softc *s) { return send_result != EAGAIN; }
 
 int raven_bwfm_activate(void)
 {
@@ -52,7 +61,17 @@ struct station *raven_wpa_new(const uint8_t *a, const uint8_t *b, const uint8_t 
 }
 int raven_wpa_rx(struct station *s, const uint8_t *f, size_t n, uint8_t *r,
     void *d, int (*k)(void *, unsigned, const uint8_t *, const uint8_t *), int *c)
-{ return -1; }
+{
+	uint8_t key[16] = {1}, seq[] = {1,2,3,4,5,6};
+	rx_count++;
+	/* NetBSD wpa_supplicant requests M4 before installing the PTK. */
+	if (send_frame && send_frame(d, r, 32))
+		return -1;
+	if (k(d, 0, key, seq) || k(d, 1, key, seq))
+		return -1;
+	*c = 1;
+	return 32;
+}
 int bwfm_fwvar_var_set_int(struct bwfm_softc *s, const char *k, uint32_t v)
 {
 	static const char *names[] = {"roam_off", "wpa_auth", "wsec", "auth", "mfp"};
@@ -81,7 +100,11 @@ int bwfm_fwvar_var_get_int(struct bwfm_softc *s, const char *k, uint32_t *p)
 	*p = wifi.aps[target].spec;
 	return 0;
 }
-int raven_bwfm_eapol_tx(struct bwfm_softc *s, const uint8_t *data, size_t n) { return send_result; }
+int raven_bwfm_eapol_tx(struct bwfm_softc *s, const uint8_t *data, size_t n)
+{
+	tx_count++;
+	return send_result;
+}
 void if_link_state_change(struct ifnet *ifp, int state) { link = state; }
 
 int
@@ -112,6 +135,8 @@ bwfm_fwvar_var_set_data(struct bwfm_softc *sc, const char *name, void *p, size_t
 	}
 	assert(sc == &device && !strcmp(name, "wsec_key") && n == sizeof(captured));
 	memcpy(&captured, p, n);
+	if (captured.len)
+		key_writes++;
 	return key_error;
 }
 
@@ -208,22 +233,21 @@ main(void)
 	raven_bwfm_poll();
 	assert(wifi.state == AUTHENTICATING);
 	uint8_t key[16] = {1}, seq[] = {1,2,3,4,5,6};
+	wifi.inlen = 32;
+	send_result = EAGAIN;
+	raven_bwfm_poll();
+	assert(!rx_count && !key_writes && !tx_count && wifi.inlen == 32);
+	assert(!completed && !raven_bwfm_online() && link != LINK_STATE_UP);
+	send_result = 0;
+	raven_bwfm_poll();
+	assert(rx_count == 1 && key_writes == 2 && tx_count == 1 && !wifi.inlen);
+	assert(completed && raven_bwfm_online() && link == LINK_STATE_UP);
 	assert(install_key(&wifi, 0, key, seq) == 0);
 	assert(captured.rxiv.hi == 0x06050403 && captured.rxiv.lo == 0x0201);
 	assert(!memcmp(captured.ea, bss.bssid, 6) && captured.iv_initialized);
 	assert(!raven_bwfm_online());
-	assert(install_key(&wifi, 1, key, seq) == 0);
-	wifi.sm = (struct station *)&device;
-	wifi.outlen = 32;
-	wifi.complete = 1;
-	send_result = EAGAIN;
-	raven_bwfm_poll();
-	assert(!completed && !raven_bwfm_online() && link != LINK_STATE_UP);
-	send_result = 0;
-	raven_bwfm_poll();
-	assert(completed && raven_bwfm_online() && link == LINK_STATE_UP);
 	assert(install_key(&wifi, 2, key, seq) == 0);
-	wifi.outlen = 32;
+	wifi.inlen = 32;
 	send_result = EAGAIN;
 	raven_bwfm_poll();
 	assert(!raven_bwfm_online());
@@ -235,12 +259,21 @@ main(void)
 	assert(wifi.sm == NULL && !wifi.keys && !raven_bwfm_online() && link == LINK_STATE_DOWN);
 	assert(install_key(&wifi, 0, key, seq) != 0);
 	policy_ok = true;
+	join_step = 0;
+	assert(raven_bwfm_command((const uint8_t *)"R", 1) == 0);
+	wifi.associated = true;
+	wifi.inlen = 32;
+	send_result = EIO;
+	unsigned previous = key_writes;
+	raven_bwfm_poll();
+	assert(wifi.state == FAILED && !wifi.keys && key_writes == previous);
+	assert(!raven_bwfm_online() && link == LINK_STATE_DOWN);
 	wifi.state = AUTHENTICATING;
 	wifi.sm = (struct station *)&device;
 	key_error = EIO;
 	assert(install_key(&wifi, 1, key, seq) != 0 && !raven_bwfm_online());
 	assert(stop_session(IDLE) != 0 && wifi.state == FAULT);
-	assert(disassociations == 4 && wifi.keys != 0);
+	assert(disassociations == 5 && wifi.keys != 0);
 	assert(remove_keys() != 0 && wifi.state == FAULT);
 	assert(install_key(&wifi, 1, key, seq) != 0);
 	assert(!raven_bwfm_online());

@@ -23,8 +23,10 @@ extern int bwfm_fwvar_cmd_set_int(struct bwfm_softc *, int, uint32_t);
 extern int bwfm_fwvar_cmd_set_data(struct bwfm_softc *, int, void *, size_t);
 extern int bwfm_fwvar_cmd_get_data(struct bwfm_softc *, int, void *, size_t);
 extern int bwfm_fwvar_var_get_int(struct bwfm_softc *, const char *, uint32_t *);
+extern bool raven_bwfm_eapol_ready(struct bwfm_softc *);
 extern int raven_bwfm_eapol_tx(struct bwfm_softc *, const uint8_t *, size_t);
 struct station;
+extern void raven_wpa_set_tx(struct station *, int (*)(void *, const uint8_t *, size_t));
 extern int eloop_init(void);
 extern int raven_wpa_timers(void);
 extern int raven_wpa_failed(struct station *);
@@ -55,8 +57,7 @@ static struct {
 	struct station *sm;
 	uint8_t pmk[BWFM_WSEC_MAX_PSK_LEN];
 	uint8_t incoming[ETHER_MAX_LEN], outgoing[ETHER_MAX_LEN];
-	size_t inlen, outlen;
-	int complete;
+	size_t inlen;
 } wifi;
 
 static void
@@ -149,6 +150,14 @@ record_ap(const uint8_t *data, size_t size)
 }
 
 static int
+send_eapol(void *ctx, const uint8_t *frame, size_t n)
+{
+	if (ctx != &wifi || wifi.lost || !raven_bwfm_rf_enabled())
+		return EIO;
+	return raven_bwfm_eapol_tx(radio(), frame, n);
+}
+
+static int
 install_key(void *ctx, unsigned slot, const uint8_t *key, const uint8_t *seq)
 {
 	if (ctx != &wifi || slot > 3 || wifi.lost ||
@@ -217,7 +226,7 @@ stop_session(enum phase state)
 	if_link_state_change(rump_host_ifnet, LINK_STATE_DOWN);
 	raven_wpa_free(wifi.sm);
 	wifi.sm = NULL;
-	wifi.inlen = wifi.outlen = wifi.complete = 0;
+	wifi.inlen = 0;
 	erase(wifi.incoming, sizeof(wifi.incoming));
 	erase(wifi.outgoing, sizeof(wifi.outgoing));
 	int removal = remove_keys();
@@ -283,6 +292,7 @@ join_selected(void)
 	    ap->rsne, ap->rsne_len, ie, &len);
 	if (!wifi.sm)
 		return EINVAL;
+	raven_wpa_set_tx(wifi.sm, send_eapol);
 	union {
 		struct bwfm_ext_join_params req;
 		uint8_t bytes[sizeof(struct bwfm_ext_join_params) + sizeof(uint16_t)];
@@ -423,24 +433,22 @@ raven_bwfm_poll(void)
 			goto fail;
 		wifi.state = AUTHENTICATING;
 	}
-	if (wifi.inlen && !wifi.outlen) {
+	if (wifi.inlen) {
+		/* Do not advance the RSN machine while SDPCM lacks credits.
+		 * M4 must leave SDIO before the PTK is installed, whereas the
+		 * group handshake installs its GTK before sending the reply. */
+		if (!raven_bwfm_eapol_ready(radio()))
+			return;
+		int complete = 0;
 		int reply = raven_wpa_rx(wifi.sm, wifi.incoming, wifi.inlen,
-		    wifi.outgoing, &wifi, install_key, &wifi.complete);
+		    wifi.outgoing, &wifi, install_key, &complete);
 		erase(wifi.incoming, wifi.inlen);
 		wifi.inlen = 0;
-		if (reply < 0 || (size_t)reply > sizeof(wifi.outgoing) || wifi.lost)
+		erase(wifi.outgoing, sizeof(wifi.outgoing));
+		if (reply < 0 || (size_t)reply > sizeof(wifi.outgoing) ||
+		    wifi.lost || raven_wpa_failed(wifi.sm))
 			goto fail;
-		wifi.outlen = reply;
-	}
-	if (wifi.outlen) {
-		int error = raven_bwfm_eapol_tx(radio(), wifi.outgoing, wifi.outlen);
-		if (error == EAGAIN)
-			return;
-		if (error || wifi.lost || raven_wpa_failed(wifi.sm))
-			goto fail;
-		erase(wifi.outgoing, wifi.outlen);
-		wifi.outlen = 0;
-		if (wifi.complete && (wifi.keys & 1) && (wifi.keys & ~1u)) {
+		if (reply && complete && (wifi.keys & 1) && (wifi.keys & ~1u)) {
 			raven_wpa_sent(wifi.sm);
 			wifi.state = ONLINE;
 			wifi.reconnect = false;

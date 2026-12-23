@@ -6,13 +6,20 @@
 #include "if_bwfm_sdio.c"
 #undef bwfm_rx
 
+bool
+raven_bwfm_eapol_ready(struct bwfm_softc *bwfm)
+{
+	struct bwfm_sdio_softc *sc = (void *)bwfm;
+	return bwfm_sdio_tx_ok(sc) && !MBUFQ_FIRST(&sc->sc_tx_queue);
+}
+
 int
 raven_bwfm_eapol_tx(struct bwfm_softc *bwfm, const uint8_t *frame, size_t n)
 {
 	struct bwfm_sdio_softc *sc = (void *)bwfm;
 	if (n < ETHER_HDR_LEN || n > ETHER_MAX_LEN || frame[12] != 0x88 || frame[13] != 0x8e)
 		return EINVAL;
-	if (!bwfm_sdio_tx_ok(sc) || MBUFQ_FIRST(&sc->sc_tx_queue))
+	if (!raven_bwfm_eapol_ready(bwfm))
 		return EAGAIN;
 	struct mbuf *m = rump_m_getcl_tx();
 	if (!m)

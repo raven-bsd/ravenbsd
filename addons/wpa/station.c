@@ -9,17 +9,24 @@
 #include "crypto/sha1.h"
 
 typedef int (*install_fn)(void *, unsigned, const u8 *, const u8 *);
+typedef int (*tx_fn)(void *, const u8 *, size_t);
 struct station {
     struct wpa_sm *sm;
     enum wpa_states state;
     u8 mac[6], bssid[6];
     bool failed, pairwise, group;
+    tx_fn tx;
     /* These pointers are borrowed only during synchronous rx_eapol. */
     install_fn install;
     void *driver;
     u8 *reply;
     size_t len;
 };
+
+/* FullMAC needs ether_send to complete before the supplicant's following
+ * set_key callback. Queue-based consumers continue to take the reply from
+ * raven_wpa_rx and confirm it separately. */
+void raven_wpa_set_tx(struct station *s, tx_fn tx) { s->tx = tx; }
 
 /* Bound the complete exchange, including a final reply stalled by firmware.
  * The supplicant's completion callback precedes SDPCM TX confirmation. */
@@ -76,6 +83,10 @@ static int send_frame(void *ctx, const u8 *dest, u16 proto, const u8 *data, size
     WPA_PUT_BE16(s->reply + 12, proto);
     os_memcpy(s->reply + 14, data, len);
     s->len = len + 14;
+    if (s->tx && s->tx(s->driver, s->reply, s->len)) {
+        s->failed = true;
+        return -1;
+    }
     return 0;
 }
 
@@ -84,7 +95,7 @@ static int set_key(void *ctx, int link, enum wpa_alg alg, const u8 *addr,
                    const u8 *key, size_t len, enum key_flag flags)
 {
     struct station *s = ctx;
-    if (!s->install || alg != WPA_ALG_CCMP || len != 16 || !key || !seq ||
+    if (s->failed || !s->install || alg != WPA_ALG_CCMP || len != 16 || !key || !seq ||
         nseq != 6 || !addr || link != -1) return -1;
     if (index == 0) {
         if (!(flags & KEY_FLAG_PAIRWISE) || !tx || os_memcmp(addr, s->bssid, 6)) return -1;
