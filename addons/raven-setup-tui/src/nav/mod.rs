@@ -5,7 +5,7 @@
 
 mod tree;
 
-pub(crate) use tree::collapsed_single_class;
 pub use tree::{
     CategoryNode, ClassNode, ExtensionNode, NavRow, NavRowKind, Navigation, PageNode, SearchHit,
 };
+pub(crate) use tree::{category_leaf_label, category_leaves};

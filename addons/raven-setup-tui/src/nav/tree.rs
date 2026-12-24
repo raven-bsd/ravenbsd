@@ -153,12 +153,64 @@ impl SearchHit {
     }
 }
 
-/// Whether a category's single class title duplicates the category (collapsed in the tree).
-pub(crate) fn collapsed_single_class(category: &CategoryNode) -> Option<&ClassNode> {
-    if category.classes.len() == 1 && category.classes[0].title == category.title {
-        Some(&category.classes[0])
-    } else {
-        None
+/// One flattened leaf under a navigation category.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CategoryLeaf {
+    /// A page of a class; the navigation leaf opens this class/page pair.
+    Page { class: usize, page: usize },
+    /// A page-less class entry point.
+    Class { class: usize },
+    /// A namespaced extension attached to a class or the category.
+    Extension { id: String },
+}
+
+/// Flatten a category's classes into navigation leaves in display order.
+///
+/// Each class contributes all of its pages under the category (classes are an ownership/state
+/// concern, not an extra tree level). A class without pages contributes one class entry point.
+/// Class extensions follow that class's leaves, and category extensions come last.
+pub(crate) fn category_leaves(category: &CategoryNode) -> Vec<CategoryLeaf> {
+    let mut leaves = Vec::new();
+    for (class_index, class) in category.classes.iter().enumerate() {
+        if class.pages.is_empty() {
+            leaves.push(CategoryLeaf::Class { class: class_index });
+        } else {
+            for page_index in 0..class.pages.len() {
+                leaves.push(CategoryLeaf::Page {
+                    class: class_index,
+                    page: page_index,
+                });
+            }
+        }
+        for extension in &class.extensions {
+            leaves.push(CategoryLeaf::Extension {
+                id: extension.id.clone(),
+            });
+        }
+    }
+    for extension in &category.extensions {
+        leaves.push(CategoryLeaf::Extension {
+            id: extension.id.clone(),
+        });
+    }
+    leaves
+}
+
+/// Display label for one flattened category leaf.
+pub(crate) fn category_leaf_label(category: &CategoryNode, leaf: &CategoryLeaf) -> String {
+    match leaf {
+        CategoryLeaf::Page { class, page } => category
+            .classes
+            .get(*class)
+            .and_then(|class| class.pages.get(*page))
+            .map(|page| page.title.clone())
+            .unwrap_or_default(),
+        CategoryLeaf::Class { class } => category
+            .classes
+            .get(*class)
+            .map(|class| class.title.clone())
+            .unwrap_or_default(),
+        CategoryLeaf::Extension { id } => id.clone(),
     }
 }
 
@@ -304,67 +356,24 @@ impl Navigation {
                     category: category_index,
                 },
             });
-            if collapsed_single_class(category).is_some() {
-                let class = &category.classes[0];
-                for (page_index, page) in class.pages.iter().enumerate() {
-                    rows.push(NavRow {
-                        depth: 1,
-                        label: page.title.clone(),
-                        kind: NavRowKind::Page {
-                            category: category_index,
-                            class: 0,
-                            page: page_index,
-                        },
-                    });
-                }
-                for extension in &class.extensions {
-                    rows.push(NavRow {
-                        depth: 1,
-                        label: extension.id.clone(),
-                        kind: NavRowKind::Extension {
-                            id: extension.id.clone(),
-                        },
-                    });
-                }
-            } else {
-                for (class_index, class) in category.classes.iter().enumerate() {
-                    rows.push(NavRow {
-                        depth: 1,
-                        label: class.title.clone(),
-                        kind: NavRowKind::Class {
-                            category: category_index,
-                            class: class_index,
-                        },
-                    });
-                    for (page_index, page) in class.pages.iter().enumerate() {
-                        rows.push(NavRow {
-                            depth: 2,
-                            label: page.title.clone(),
-                            kind: NavRowKind::Page {
-                                category: category_index,
-                                class: class_index,
-                                page: page_index,
-                            },
-                        });
-                    }
-                    for extension in &class.extensions {
-                        rows.push(NavRow {
-                            depth: 2,
-                            label: extension.id.clone(),
-                            kind: NavRowKind::Extension {
-                                id: extension.id.clone(),
-                            },
-                        });
-                    }
-                }
-            }
-            for extension in &category.extensions {
+            for leaf in category_leaves(category) {
+                let label = category_leaf_label(category, &leaf);
+                let kind = match leaf {
+                    CategoryLeaf::Page { class, page } => NavRowKind::Page {
+                        category: category_index,
+                        class,
+                        page,
+                    },
+                    CategoryLeaf::Class { class } => NavRowKind::Class {
+                        category: category_index,
+                        class,
+                    },
+                    CategoryLeaf::Extension { id } => NavRowKind::Extension { id },
+                };
                 rows.push(NavRow {
                     depth: 1,
-                    label: extension.id.clone(),
-                    kind: NavRowKind::Extension {
-                        id: extension.id.clone(),
-                    },
+                    label,
+                    kind,
                 });
             }
         }

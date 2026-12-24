@@ -36,7 +36,7 @@ use crate::app::{
     FocusItem, OperationListState, Overlay, PageState, QuitChoice, SchemaOverlayState, Screen,
     TransactionListState,
 };
-use crate::nav::{NavRowKind, Navigation, collapsed_single_class};
+use crate::nav::{NavRowKind, Navigation, category_leaf_label, category_leaves};
 use crate::theme::{DashboardTheme, glyph};
 use crate::view::{FieldControl, SchemaField};
 
@@ -241,27 +241,8 @@ fn draw_nav(
         .item_style(Style::new().fg(theme.fg));
     for category in &navigation.categories {
         let mut category_node = TreeNode::new(category.title.clone());
-        if let Some(class) = collapsed_single_class(category) {
-            for page in &class.pages {
-                category_node.push(TreeNode::new(page.title.clone()));
-            }
-            for extension in &class.extensions {
-                category_node.push(TreeNode::new(extension.id.clone()));
-            }
-        } else {
-            for class in &category.classes {
-                let mut class_node = TreeNode::new(class.title.clone());
-                for page in &class.pages {
-                    class_node.push(TreeNode::new(page.title.clone()));
-                }
-                for extension in &class.extensions {
-                    class_node.push(TreeNode::new(extension.id.clone()));
-                }
-                category_node.push(class_node);
-            }
-        }
-        for extension in &category.extensions {
-            category_node.push(TreeNode::new(extension.id.clone()));
+        for leaf in category_leaves(category) {
+            category_node.push(TreeNode::new(category_leaf_label(category, &leaf)));
         }
         tree.push(category_node);
     }
@@ -473,29 +454,22 @@ fn draw_browser_content(
             let Some(category_node) = navigation.categories.get(category) else {
                 return;
             };
-            if let Some(class_node) = collapsed_single_class(category_node) {
-                let pages: Vec<String> = class_node
-                    .pages
-                    .iter()
-                    .map(|page| page.title.clone())
-                    .collect();
-                list_block(&pages, &mut y);
+            let leaves: Vec<String> = category_leaves(category_node)
+                .iter()
+                .map(|leaf| category_leaf_label(category_node, leaf))
+                .collect();
+            list_block(&leaves, &mut y);
+            let caps: Vec<String> = category_node
+                .classes
+                .iter()
+                .flat_map(|class| class.capabilities.iter())
+                .map(|capability| format!("{} - {}", capability.id, capability.summary))
+                .collect();
+            if !caps.is_empty() {
                 if y < bottom {
                     y += 1;
                 }
-                let caps: Vec<String> = class_node
-                    .capabilities
-                    .iter()
-                    .map(|capability| format!("{} - {}", capability.id, capability.summary))
-                    .collect();
                 list_block(&caps, &mut y);
-            } else {
-                let classes: Vec<String> = category_node
-                    .classes
-                    .iter()
-                    .map(|class| class.title.clone())
-                    .collect();
-                list_block(&classes, &mut y);
             }
         }
         NavRowKind::Extension { id } => {

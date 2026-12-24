@@ -124,3 +124,262 @@ fn search_finds_modules_pages_and_capabilities() {
             .any(|hit| matches!(hit, SearchHit::Class { class, .. } if class == "appearance"))
     );
 }
+
+fn multi_class_module(
+    id: &str,
+    class: &str,
+    title: &str,
+    category: &str,
+    category_title: &str,
+    order: i32,
+) -> ModuleSummary {
+    ModuleSummary {
+        id: id.to_owned(),
+        kind: ModuleKind::Class,
+        class: class.to_owned(),
+        title: title.to_owned(),
+        category: category.to_owned(),
+        navigation: CatalogNavigation {
+            category_title: category_title.to_owned(),
+            order,
+        },
+        version: "1.0.0".to_owned(),
+        protocol: ProtocolRange::CURRENT,
+        state: ModuleState::Discovered,
+        compatible: true,
+        extensions: Vec::new(),
+    }
+}
+
+fn multi_class_descriptor(
+    class: &str,
+    title: &str,
+    category: &str,
+    category_title: &str,
+    order: i32,
+    pages: &[(&str, &str, i32)],
+) -> ClassDescriptor {
+    ClassDescriptor {
+        id: class.to_owned(),
+        category: category.to_owned(),
+        navigation: CatalogNavigation {
+            category_title: category_title.to_owned(),
+            order,
+        },
+        title: title.to_owned(),
+        module: format!("raven-module-{class}"),
+        version: "1.0.0".to_owned(),
+        configuration: ConfigurationDescriptor {
+            state_model: vec![StateCategory::Observed],
+            supports_confirmed_commit: false,
+        },
+        pages: pages
+            .iter()
+            .map(|(id, title, order)| PageDescriptor {
+                id: (*id).to_owned(),
+                title: (*title).to_owned(),
+                order: *order,
+            })
+            .collect(),
+        capabilities: Vec::new(),
+    }
+}
+
+#[test]
+fn multi_class_categories_flatten_to_architecture_page_leaves() {
+    let catalog = Catalog {
+        modules: vec![
+            multi_class_module(
+                "raven-module-system",
+                "system",
+                "System",
+                "system",
+                "System",
+                10,
+            ),
+            multi_class_module(
+                "raven-module-time",
+                "time",
+                "Date & Time",
+                "system",
+                "System",
+                20,
+            ),
+            multi_class_module(
+                "raven-module-services",
+                "services",
+                "Services",
+                "system",
+                "System",
+                30,
+            ),
+            multi_class_module(
+                "raven-module-telemetry",
+                "telemetry",
+                "Telemetry",
+                "system",
+                "System",
+                40,
+            ),
+            multi_class_module(
+                "raven-module-users",
+                "users",
+                "Users & Groups",
+                "security",
+                "Security",
+                10,
+            ),
+            multi_class_module(
+                "raven-module-security",
+                "security",
+                "Security",
+                "security",
+                "Security",
+                20,
+            ),
+            multi_class_module(
+                "raven-module-packages",
+                "packages",
+                "Packages",
+                "software",
+                "Software",
+                10,
+            ),
+        ],
+        extensions: Vec::new(),
+    };
+    let descriptors = BTreeMap::from([
+        (
+            "system".to_owned(),
+            multi_class_descriptor(
+                "system",
+                "System",
+                "system",
+                "System",
+                10,
+                &[("general", "General", 10)],
+            ),
+        ),
+        (
+            "time".to_owned(),
+            multi_class_descriptor(
+                "time",
+                "Date & Time",
+                "system",
+                "System",
+                20,
+                &[("date_time", "Date & Time", 10)],
+            ),
+        ),
+        (
+            "services".to_owned(),
+            multi_class_descriptor(
+                "services",
+                "Services",
+                "system",
+                "System",
+                30,
+                &[("services", "Services", 10)],
+            ),
+        ),
+        (
+            "telemetry".to_owned(),
+            multi_class_descriptor(
+                "telemetry",
+                "Telemetry",
+                "system",
+                "System",
+                40,
+                &[("telemetry", "Telemetry", 10)],
+            ),
+        ),
+        (
+            "users".to_owned(),
+            multi_class_descriptor(
+                "users",
+                "Users & Groups",
+                "security",
+                "Security",
+                10,
+                &[("users", "Users & Groups", 10)],
+            ),
+        ),
+        (
+            "security".to_owned(),
+            multi_class_descriptor(
+                "security",
+                "Security",
+                "security",
+                "Security",
+                20,
+                &[
+                    ("firewall", "Firewall", 10),
+                    ("access_control", "Access Control", 20),
+                ],
+            ),
+        ),
+        (
+            "packages".to_owned(),
+            multi_class_descriptor(
+                "packages",
+                "Packages",
+                "software",
+                "Software",
+                10,
+                &[
+                    ("packages", "Packages", 10),
+                    ("repositories", "Repositories", 20),
+                ],
+            ),
+        ),
+    ]);
+    let nav = Navigation::build(&catalog, &descriptors);
+    let rows = nav.rows();
+    let labels: Vec<(u8, &str)> = rows
+        .iter()
+        .map(|row| (row.depth, row.label.as_str()))
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            (0, "Security"),
+            (1, "Users & Groups"),
+            (1, "Firewall"),
+            (1, "Access Control"),
+            (0, "Software"),
+            (1, "Packages"),
+            (1, "Repositories"),
+            (0, "System"),
+            (1, "General"),
+            (1, "Date & Time"),
+            (1, "Services"),
+            (1, "Telemetry"),
+        ]
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !matches!(row.kind, NavRowKind::Class { .. })),
+        "classes are ownership containers, not navigation rows"
+    );
+    let firewall = rows
+        .iter()
+        .find(|row| row.label == "Firewall")
+        .expect("firewall leaf");
+    match &firewall.kind {
+        NavRowKind::Page {
+            category,
+            class,
+            page,
+        } => {
+            assert_eq!(nav.categories[*category].classes[*class].id, "security");
+            assert_eq!(
+                nav.categories[*category].classes[*class].pages[*page].id,
+                "firewall"
+            );
+        }
+        other => panic!("expected page row, got {other:?}"),
+    }
+    assert!(nav.page("users", "users").is_some());
+    assert!(nav.page("packages", "repositories").is_some());
+    assert!(nav.page("time", "date_time").is_some());
+}
