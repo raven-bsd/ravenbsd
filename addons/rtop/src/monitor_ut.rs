@@ -8,6 +8,23 @@ use ratatui::{Terminal, backend::TestBackend};
 use std::time::Duration;
 
 #[test]
+fn terminal_hangup_recognizes_eof_and_broken_pipe() {
+    for kind in [
+        std::io::ErrorKind::UnexpectedEof,
+        std::io::ErrorKind::BrokenPipe,
+    ] {
+        assert!(super::terminal_hangup(&std::io::Error::new(
+            kind,
+            "PTY closed"
+        )));
+    }
+    assert!(!super::terminal_hangup(&std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "still open"
+    )));
+}
+
+#[test]
 fn ignored_keys_do_not_dirty_the_dashboard() {
     let mut view = View::new(false, DashboardTheme::default());
     assert_eq!(

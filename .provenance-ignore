@@ -45,6 +45,10 @@ tests/net-conformance/results/linux/*.pcap
 tests/fixtures/tcpdump/*.pcap
 userland/uutils/
 
+# RS-11: crossterm 0.29.0 registry source is vendored for the standalone TUI and rtop
+# workspaces; the PROVENANCE.toml import pins the release and the terminal-hangup patch.
+addons/vendor/crossterm/
+
 # C64h: the vendored brush crates keep their upstream headers, and the first-party delta doc sits
 # under the MIT import. The K26c import records the upstream sources and licences.
 userland/brush/vendor/

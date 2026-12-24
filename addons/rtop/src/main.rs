@@ -90,17 +90,22 @@ fn main() -> io::Result<()> {
             }
             // Raven libc now waits on the PTY input event and the resize
             // pipe together. Let the next refresh or trace update set the deadline.
-            if event::poll(timeout)? {
-                match event::read()? {
-                    Event::Resize(_, _) => dirty = true,
-                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+            match event::poll(timeout) {
+                Ok(true) => match event::read() {
+                    Ok(Event::Resize(_, _)) => dirty = true,
+                    Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
                         let Some(changed) = apply_key(&mut view, key) else {
                             return Ok(());
                         };
                         dirty = changed;
                     }
-                    _ => {}
-                }
+                    Ok(_) => {}
+                    Err(error) if terminal_hangup(&error) => return Ok(()),
+                    Err(error) => return Err(error),
+                },
+                Ok(false) => {}
+                Err(error) if terminal_hangup(&error) => return Ok(()),
+                Err(error) => return Err(error),
             }
             dirty |= view.trace.update();
             // Do not suspend the measured workload while a capture is active.
@@ -116,6 +121,13 @@ fn main() -> io::Result<()> {
     })();
     ratatui::restore();
     result
+}
+
+fn terminal_hangup(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+    )
 }
 
 fn apply_key(view: &mut View, key: KeyEvent) -> Option<bool> {

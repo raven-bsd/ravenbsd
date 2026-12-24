@@ -32,17 +32,22 @@ pub fn run(mut app: App) -> io::Result<()> {
                 flush?;
                 dirty = false;
             }
-            if event::poll(Duration::from_millis(400))? {
-                match event::read()? {
-                    Event::Resize(_, _) => dirty = true,
-                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+            match event::poll(Duration::from_millis(400)) {
+                Ok(true) => match event::read() {
+                    Ok(Event::Resize(_, _)) => dirty = true,
+                    Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
                         if !app.handle_key(key) {
                             return Ok(());
                         }
                         dirty = true;
                     }
-                    _ => {}
-                }
+                    Ok(_) => {}
+                    Err(error) if terminal_hangup(&error) => return Ok(()),
+                    Err(error) => return Err(error),
+                },
+                Ok(false) => {}
+                Err(error) if terminal_hangup(&error) => return Ok(()),
+                Err(error) => return Err(error),
             }
             if app.tick() {
                 dirty = true;
@@ -58,3 +63,14 @@ pub fn run(mut app: App) -> io::Result<()> {
     ratatui::restore();
     result
 }
+
+fn terminal_hangup(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+    )
+}
+
+#[cfg(test)]
+#[path = "runtime_ut.rs"]
+mod tests;

@@ -9633,6 +9633,17 @@ modified = true
 notes = "uzers 0.12.2 registry source vendored for the K26c ravenbsd port; ravenbsd follows the Linux user/group extras."
 
 [[import]]
+path = "addons/vendor/crossterm"
+upstream = "brush"
+upstream_path = "Cargo.lock (crossterm 0.29.0)"
+upstream_rev = "8adb6bc06815c34ccf6503902f6f292e04b1cbba"
+license = "MIT"
+tier = "A"
+copied = "2026-12-24"
+modified = true
+notes = "crossterm 0.29.0 registry source (checksum d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b, upstream VCS 36d95b26a26e64b0f8c12edfe11f410a6d56a812) vendored for the standalone Raven Setup TUI and rtop workspaces. The only source change is in src/event/source/unix/tty.rs: POLLHUP/POLLERR and a zero-byte terminal read terminate with UnexpectedEof instead of spinning on a hung-up PTY. Cargo.toml adds an empty [workspace] table; file line endings are normalized to LF. Upstream README/LICENSE retained."
+
+[[import]]
 path = "toolchain/vendor/libc"
 upstream = "rust"
 upstream_path = "library/libc-ravenbsd"
