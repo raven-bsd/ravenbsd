@@ -170,12 +170,21 @@ pub enum ApplyAllRow {
     Entry { page: usize, entry: usize },
 }
 
+/// Focused target in the apply-all popup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyAllFocus {
+    Tree,
+    Apply,
+    Cancel,
+}
+
 /// Global apply-all popup state.
 #[derive(Clone, Debug)]
 pub struct ApplyAllState {
     pub(crate) pages: Vec<ApplyAllPage>,
     pub(crate) expanded: Vec<bool>,
     pub(crate) selected: usize,
+    pub(crate) focus: ApplyAllFocus,
     pub(crate) quit_after_apply: bool,
 }
 
@@ -253,6 +262,25 @@ impl ApplyAllState {
             }
             self.clamp_selection();
         }
+    }
+
+    pub(crate) fn cycle_focus(&mut self, backwards: bool) {
+        self.focus = match (self.focus, backwards) {
+            (ApplyAllFocus::Tree, false) => ApplyAllFocus::Apply,
+            (ApplyAllFocus::Tree, true) => ApplyAllFocus::Cancel,
+            (ApplyAllFocus::Apply, false) => ApplyAllFocus::Cancel,
+            (ApplyAllFocus::Apply, true) => ApplyAllFocus::Tree,
+            (ApplyAllFocus::Cancel, false) => ApplyAllFocus::Tree,
+            (ApplyAllFocus::Cancel, true) => ApplyAllFocus::Apply,
+        };
+    }
+
+    pub(crate) fn switch_button(&mut self) {
+        self.focus = match self.focus {
+            ApplyAllFocus::Apply => ApplyAllFocus::Cancel,
+            ApplyAllFocus::Cancel => ApplyAllFocus::Apply,
+            ApplyAllFocus::Tree => ApplyAllFocus::Tree,
+        };
     }
 }
 
@@ -568,6 +596,7 @@ impl App {
             pages,
             expanded: vec![true; count],
             selected: 0,
+            focus: ApplyAllFocus::Tree,
             quit_after_apply,
         }));
     }
@@ -1113,25 +1142,62 @@ impl App {
                     keep = false;
                 }
             }
-            Overlay::ApplyAll(state) => match key.code {
-                KeyCode::Esc => keep = false,
-                KeyCode::Up | KeyCode::Char('k') => state.move_selection(-1),
-                KeyCode::Down | KeyCode::Char('j') => state.move_selection(1),
-                KeyCode::PageUp => state.move_selection(-10),
-                KeyCode::PageDown => state.move_selection(10),
-                KeyCode::Left | KeyCode::Char('h') => state.collapse_selected(),
-                KeyCode::Right | KeyCode::Char('l') => state.expand_selected(),
-                KeyCode::Char(' ') => state.toggle_selected(),
-                KeyCode::Enter | KeyCode::Char('a') => {
+            Overlay::ApplyAll(state) => {
+                let confirm = |app: &mut App, state: &ApplyAllState| -> bool {
                     let pages = state.pages.clone();
                     let quit_after = state.quit_after_apply;
-                    keep = false;
-                    if !self.confirm_apply_all(&pages, quit_after) {
-                        return false;
-                    }
+                    app.confirm_apply_all(&pages, quit_after)
+                };
+                match state.focus {
+                    ApplyAllFocus::Tree => match key.code {
+                        KeyCode::Esc => keep = false,
+                        KeyCode::Tab => state.focus = ApplyAllFocus::Apply,
+                        KeyCode::BackTab => state.focus = ApplyAllFocus::Cancel,
+                        KeyCode::Up | KeyCode::Char('k') => state.move_selection(-1),
+                        KeyCode::Down | KeyCode::Char('j') => state.move_selection(1),
+                        KeyCode::PageUp => state.move_selection(-10),
+                        KeyCode::PageDown => state.move_selection(10),
+                        KeyCode::Left | KeyCode::Char('h') => state.collapse_selected(),
+                        KeyCode::Right | KeyCode::Char('l') => state.expand_selected(),
+                        KeyCode::Char(' ') => state.toggle_selected(),
+                        KeyCode::Enter | KeyCode::Char('a') => {
+                            keep = false;
+                            if !confirm(self, state) {
+                                return false;
+                            }
+                        }
+                        _ => {}
+                    },
+                    ApplyAllFocus::Apply | ApplyAllFocus::Cancel => match key.code {
+                        KeyCode::Esc => keep = false,
+                        KeyCode::Tab => state.cycle_focus(false),
+                        KeyCode::BackTab => state.cycle_focus(true),
+                        KeyCode::Left
+                        | KeyCode::Right
+                        | KeyCode::Char('h')
+                        | KeyCode::Char('l') => {
+                            state.switch_button();
+                        }
+                        KeyCode::Char('a') => {
+                            keep = false;
+                            if !confirm(self, state) {
+                                return false;
+                            }
+                        }
+                        KeyCode::Enter | KeyCode::Char(' ') => match state.focus {
+                            ApplyAllFocus::Apply => {
+                                keep = false;
+                                if !confirm(self, state) {
+                                    return false;
+                                }
+                            }
+                            ApplyAllFocus::Cancel => keep = false,
+                            ApplyAllFocus::Tree => {}
+                        },
+                        _ => {}
+                    },
                 }
-                _ => {}
-            },
+            }
             Overlay::Quit {
                 selected,
                 dirty_pages,

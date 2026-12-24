@@ -8,7 +8,7 @@ mod state;
 
 pub use search::SearchState;
 pub use state::{
-    App, ApplyAllEntry, ApplyAllPage, ApplyAllRow, ApplyAllState, CapabilityPickerState, FocusItem,
-    OperationListState, Overlay, PageState, PlanOverlay, QuitChoice, SchemaOverlayState, Screen,
-    TransactionListState,
+    App, ApplyAllEntry, ApplyAllFocus, ApplyAllPage, ApplyAllRow, ApplyAllState,
+    CapabilityPickerState, FocusItem, OperationListState, Overlay, PageState, PlanOverlay,
+    QuitChoice, SchemaOverlayState, Screen, TransactionListState,
 };

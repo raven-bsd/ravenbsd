@@ -709,6 +709,243 @@ fn needle_in_row(row: &str, needle: &str) -> bool {
 }
 
 #[test]
+fn page_actions_are_pinned_bottom_right_while_body_scrolls() {
+    let schema = json!({"type":"object","properties":{}});
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        vec![query_capability("fixture.status", schema)],
+        json!({}),
+        |_draft, _page| {
+            let mut nodes: Vec<ViewNode> = (0..30)
+                .map(|index| ViewNode {
+                    id: format!("row{index}"),
+                    kind: ViewNodeKind::ReadOnly,
+                    label: Some(format!("Field {index}")),
+                    title: None,
+                    help: None,
+                    value: Some(json!(index)),
+                    children: Vec::new(),
+                    action: None,
+                    fallback: None,
+                    required: None,
+                    accessibility: None,
+                    extensions: BTreeMap::new(),
+                })
+                .collect();
+            let mut action = ViewNode {
+                id: "apply_all".to_owned(),
+                kind: ViewNodeKind::Action,
+                label: Some("Apply changes".to_owned()),
+                title: None,
+                help: None,
+                value: Some(json!(null)),
+                children: Vec::new(),
+                action: Some(raven_setup::session::ActionBinding {
+                    capability: "fixture.status".to_owned(),
+                    arguments: None,
+                }),
+                fallback: None,
+                required: None,
+                accessibility: None,
+                extensions: BTreeMap::new(),
+            };
+            action.title = None;
+            nodes.push(action);
+            View {
+                title: Some("Main".to_owned()),
+                nodes,
+            }
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("render-pinned-actions");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    let width = 100;
+    let height = 20;
+    let action_y = height - 2;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    assert!(rows[action_y as usize].contains("Apply changes"));
+    assert!(
+        rows.iter()
+            .skip(1)
+            .take(action_y as usize - 1)
+            .all(|row| !row.contains("Apply changes")),
+        "action is not inline in body"
+    );
+    let theme = *app.theme();
+    assert_eq!(
+        buf.cell((width - 1, action_y))
+            .expect("pinned button edge")
+            .bg,
+        theme.primary,
+        "focused action button sits at the right edge"
+    );
+    app.handle_key(key(KeyCode::PageDown));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    assert!(
+        rows[action_y as usize].contains("Apply changes"),
+        "action bar stays pinned after scrolling: {rows:#?}"
+    );
+    assert!(
+        !rows[1..action_y as usize]
+            .iter()
+            .any(|row| row.contains("Field 0")),
+        "body scrolled while action bar stayed pinned"
+    );
+}
+
+#[test]
+fn schema_submit_button_is_bottom_right_in_panel() {
+    let (mut app, _root, _theme) = appearance_app();
+    app.open_page("appearance", "themes").expect("themes");
+    app.open_schema_form("themes.set").expect("schema form");
+    let width = 100;
+    let height = 30;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let top = rows
+        .iter()
+        .position(|row| row.contains('╭') && row.contains('╮'))
+        .expect("schema top border");
+    let bottom = rows
+        .iter()
+        .rposition(|row| row.contains('╰') && row.contains('╯'))
+        .expect("schema bottom border");
+    let submit_row = bottom - 1;
+    assert!(rows[submit_row].contains("Submit"), "{rows:#?}");
+    let top_chars: Vec<char> = rows[top].chars().collect();
+    let right = top_chars
+        .iter()
+        .rposition(|character| *character == '╮')
+        .expect("right border");
+    let submit_x = char_col(&rows[submit_row], "Submit") as u16;
+    assert!(
+        submit_x > right as u16 / 2,
+        "submit is on the right side of the panel"
+    );
+    let theme = *app.theme();
+    assert_eq!(
+        buf.cell(((right - 2) as u16, submit_row as u16))
+            .expect("submit right edge")
+            .bg,
+        theme.divider
+    );
+}
+
+#[test]
+fn apply_all_popup_has_bottom_right_apply_cancel_buttons_and_focus() {
+    let (mut app, _root, _theme) = appearance_app();
+    let width = 100;
+    let height = 30;
+    let theme = *app.theme();
+    app.open_page("appearance", "themes").expect("themes");
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('a')));
+    assert!(matches!(
+        app.overlay(),
+        Some(crate::app::Overlay::ApplyAll(_))
+    ));
+
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let bottom = rows
+        .iter()
+        .rposition(|row| row.contains('╰') && row.contains('╯'))
+        .expect("popup bottom border");
+    let button_row = bottom - 1;
+    assert!(
+        rows[button_row].contains("Apply") && rows[button_row].contains("Cancel"),
+        "buttons pinned inside popup bottom: {rows:#?}"
+    );
+    let top = rows
+        .iter()
+        .position(|row| row.contains('╭') && row.contains('╮'))
+        .expect("popup top border");
+    let top_chars: Vec<char> = rows[top].chars().collect();
+    let right = top_chars
+        .iter()
+        .rposition(|character| *character == '╮')
+        .expect("right border");
+    let apply_x = char_col(&rows[button_row], "Apply") as u16;
+    let cancel_x = char_col(&rows[button_row], "Cancel") as u16;
+    assert_eq!(
+        buf.cell((apply_x, button_row as u16)).expect("apply").bg,
+        theme.divider,
+        "tree focus leaves buttons unselected"
+    );
+    assert_eq!(
+        buf.cell((cancel_x, button_row as u16)).expect("cancel").bg,
+        theme.divider
+    );
+    assert_eq!(
+        buf.cell(((right - 2) as u16, button_row as u16))
+            .expect("cancel right edge")
+            .bg,
+        theme.divider,
+        "Cancel button is right-aligned inside popup"
+    );
+
+    // Tab focuses Apply; Tab again focuses Cancel.
+    app.handle_key(key(KeyCode::Tab));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let apply_x = char_col(&rows[button_row], "Apply") as u16;
+    let cancel_x = char_col(&rows[button_row], "Cancel") as u16;
+    assert_eq!(
+        buf.cell((apply_x, button_row as u16))
+            .expect("focused apply")
+            .bg,
+        theme.primary
+    );
+    assert_eq!(
+        buf.cell((cancel_x, button_row as u16))
+            .expect("unfocused cancel")
+            .bg,
+        theme.divider
+    );
+    app.handle_key(key(KeyCode::Tab));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let cancel_x = char_col(&rows[button_row], "Cancel") as u16;
+    assert_eq!(
+        buf.cell((cancel_x, button_row as u16))
+            .expect("focused cancel")
+            .bg,
+        theme.primary
+    );
+    // Activating Cancel closes popup and preserves dirty state.
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.overlay().is_none());
+    assert!(app.active_page_dirty());
+
+    // Re-open, Tab to Apply, Enter confirms apply.
+    app.handle_key(key(KeyCode::Char('a')));
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(
+        app.overlay(),
+        Some(crate::app::Overlay::TransactionDetail(summary))
+            if summary.state == raven_setup::transaction::TransactionState::Committed
+    ));
+    assert!(!app.active_page_dirty());
+}
+
+#[test]
 fn network_page_is_spaced_aligned_and_has_unique_headings() {
     let (mut app, _root, _theme) = demo_app();
     app.open_page("network", "interfaces")
@@ -785,40 +1022,56 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
         .iter()
         .position(|row| row.contains("MTU"))
         .expect("mtu y");
-    let apply_y = content_rows
-        .iter()
-        .position(|row| row.contains("Apply network"))
-        .expect("apply y");
     let details_y = content_rows
         .iter()
         .position(|row| row.contains("Details") && row.contains('/'))
         .expect("details y");
+    let apply_y = content_rows
+        .iter()
+        .position(|row| row.contains("Apply network"))
+        .expect("apply y");
     assert!(
         content_rows[details_y - 1].trim().is_empty(),
         "blank line before Details form title"
     );
-    for (upper, lower) in [
-        (addressing_y, mtu_y),
-        (mtu_y, apply_y),
-        (apply_y, details_y),
-    ] {
+    for (upper, lower) in [(addressing_y, mtu_y), (mtu_y, details_y)] {
         assert_eq!(lower, upper + 2, "exactly one blank row between blocks");
         assert!(content_rows[upper + 1].trim().is_empty());
     }
+    assert_eq!(
+        apply_y,
+        content_rows.len() - 1,
+        "apply action sits on the bottom content row"
+    );
+    assert!(
+        content_rows[..apply_y]
+            .iter()
+            .all(|row| !row.contains("Apply network")),
+        "apply action is not inline in the form body"
+    );
     let first_used = content_rows
         .iter()
         .position(|row| !row.trim().is_empty())
         .expect("used content");
-    let last_used = content_rows
+    let last_form = content_rows[..apply_y]
         .iter()
         .rposition(|row| !row.trim().is_empty())
-        .expect("used content");
-    for pair in content_rows[first_used..=last_used].windows(2) {
+        .expect("form content");
+    for pair in content_rows[first_used..=last_form].windows(2) {
         assert!(
             !(pair[0].trim().is_empty() && pair[1].trim().is_empty()),
-            "more than one blank row inside content:\n{content_text}"
+            "more than one blank row inside form content:\n{content_text}"
         );
     }
+    // Action button is right-aligned on the bottom row of the content panel.
+    let action_row = 1 + apply_y as u16;
+    let theme = *app.theme();
+    assert_eq!(
+        buf.cell((width - 1, action_row))
+            .expect("action right edge")
+            .bg,
+        theme.divider
+    );
 }
 
 #[test]

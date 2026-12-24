@@ -605,19 +605,24 @@ fn footer_map(app: &App) -> FooterKeyMap {
         Some(Overlay::ApplyAll(_)) => (
             vec![
                 bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
-                bind(&["left", "right", " "], "←/→", "fold"),
+                bind(&["left", "right", "tab", " "], "←/→/Tab", "fold / buttons"),
                 bind(&["enter", "a", "ctrl+a"], "Enter/a", "apply all"),
                 bind(&["esc"], "Esc", "cancel"),
             ],
             vec![
                 vec![
-                    bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
+                    bind(&["up", "down", "k", "j"], "↑↓", "navigate changes"),
                     bind(&["left", "right", " "], "←/→/Space", "expand / collapse"),
-                    bind(&["pageup", "pagedown"], "PgUp/PgDn", "page"),
+                    bind(
+                        &["tab", "shift+tab"],
+                        "Tab/Shift-Tab",
+                        "focus / switch buttons",
+                    ),
+                    bind(&["pageup", "pagedown"], "PgUp/PgDn", "page through changes"),
                     bind(
                         &["enter", "a", "ctrl+a"],
                         "Enter/a/Ctrl+A",
-                        "apply all changes",
+                        "activate / apply all changes",
                     ),
                 ],
                 dialog.clone(),
@@ -791,11 +796,16 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                         "←/→/Space",
                         "collapse / expand page",
                     ),
+                    bind(
+                        &["tab", "shift+tab"],
+                        "Tab/Shift-Tab",
+                        "focus / switch buttons",
+                    ),
                     bind(&["pageup", "pagedown"], "PgUp/PgDn", "page through changes"),
                     bind(
                         &["enter", "a", "ctrl+a"],
                         "Enter/a/Ctrl+A",
-                        "apply all changes",
+                        "activate selected / apply all changes",
                     ),
                 ],
             ),

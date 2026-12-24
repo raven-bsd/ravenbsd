@@ -32,8 +32,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::title::{help_groups, preview_title, render_help_keymap, render_title};
 use crate::app::{
-    App, ApplyAllEntry, ApplyAllRow, ApplyAllState, CapabilityPickerState, FocusItem,
-    OperationListState, Overlay, PageState, QuitChoice, SchemaOverlayState, Screen,
+    App, ApplyAllEntry, ApplyAllFocus, ApplyAllRow, ApplyAllState, CapabilityPickerState,
+    FocusItem, OperationListState, Overlay, PageState, QuitChoice, SchemaOverlayState, Screen,
     TransactionListState,
 };
 use crate::nav::{NavRowKind, Navigation, collapsed_single_class};
@@ -553,6 +553,26 @@ fn count_nodes(nodes: &[ViewNode]) -> usize {
         .sum()
 }
 
+fn collect_actions(nodes: &[ViewNode], actions: &mut Vec<(String, String)>) {
+    for node in nodes {
+        if node.kind == ViewNodeKind::Action {
+            let heading = node
+                .title
+                .clone()
+                .or_else(|| node.label.clone())
+                .unwrap_or_default();
+            let heading = heading.trim();
+            let label = if heading.is_empty() {
+                node.id.clone()
+            } else {
+                heading.to_owned()
+            };
+            actions.push((node.id.clone(), label));
+        }
+        collect_actions(&node.children, actions);
+    }
+}
+
 fn same_heading(left: &str, right: &str) -> bool {
     left.trim().eq_ignore_ascii_case(right.trim())
 }
@@ -819,25 +839,7 @@ impl<'a> PageRenderer<'a> {
                 }
                 self.y = y + height + extra;
             }
-            ViewNodeKind::Action => {
-                let focused = matches!(&self.focus, Some(FocusItem::Action(id)) if id == &node.id);
-                let label = if heading.is_empty() {
-                    node.id.clone()
-                } else {
-                    heading
-                };
-                self.begin_block();
-                let y = self.y;
-                let button_width = button_width(&label).min(width.saturating_sub(2));
-                draw_button(
-                    self.buf,
-                    Rect::new(2, y, button_width, 1),
-                    &label,
-                    focused,
-                    theme,
-                );
-                self.y = y + 1;
-            }
+            ViewNodeKind::Action => {}
             ViewNodeKind::ReadOnly => {
                 let label = if heading.is_empty() {
                     node.id.clone()
@@ -1164,9 +1166,16 @@ fn draw_page(
         return;
     }
     let view = page.view.clone();
+    let mut actions = Vec::new();
+    collect_actions(&view.nodes, &mut actions);
+    let action_rows = if actions.is_empty() { 0 } else { 2 };
+    let body_height = area.height.saturating_sub(action_rows);
+    if body_height == 0 {
+        return;
+    }
     let node_count = count_nodes(&view.nodes);
     let bound = (node_count * 20 + 128).clamp(64, 2048) as u16;
-    let offscreen_height = bound.max(area.height + 48);
+    let offscreen_height = bound.max(body_height + 48);
     let mut offscreen = Buffer::empty(Rect::new(0, 0, area.width, offscreen_height));
     offscreen.set_style(
         Rect::new(0, 0, area.width, offscreen_height),
@@ -1219,7 +1228,7 @@ fn draw_page(
     }
     let total = renderer.y.min(offscreen_height);
     drop(renderer);
-    let visible = area.height as usize;
+    let visible = body_height as usize;
     let max_scroll = usize::from(total).saturating_sub(visible);
     if page.scroll > max_scroll {
         page.scroll = max_scroll;
@@ -1235,6 +1244,27 @@ fn draw_page(
                 *dst = src;
             }
         }
+    }
+    if !actions.is_empty() {
+        let bar_y = area.y.saturating_add(body_height);
+        buf.set_style(
+            Rect::new(area.x, bar_y, area.width, action_rows),
+            Style::new().fg(theme.fg).bg(theme.surface),
+        );
+        let focused_action = match page.focusables.get(page.focus) {
+            Some(FocusItem::Action(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        let buttons: Vec<(&str, bool)> = actions
+            .iter()
+            .map(|(id, label)| (label.as_str(), focused_action == Some(id.as_str())))
+            .collect();
+        draw_right_button_row(
+            buf,
+            Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
+            &buttons,
+            theme,
+        );
     }
 }
 
@@ -1844,9 +1874,12 @@ fn draw_schema_form(
     theme: DashboardTheme,
     ascii: bool,
 ) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
     let mut y = area.y;
-    let bottom = area.bottom();
-    if !state.form.title.is_empty() && y < bottom {
+    let fields_bottom = area.bottom().saturating_sub(1);
+    if !state.form.title.is_empty() && y < fields_bottom {
         put(
             buf,
             area.x,
@@ -1860,7 +1893,7 @@ fn draw_schema_form(
         y += 1;
     }
     for index in 0..state.form.fields.len() {
-        if y >= bottom.saturating_sub(1) {
+        if y >= fields_bottom {
             break;
         }
         let focused = state.focus == index;
@@ -1868,21 +1901,17 @@ fn draw_schema_form(
         draw_schema_field(
             buf, area.x, &mut y, area.width, field, focused, theme, ascii,
         );
-        if y >= bottom.saturating_sub(1) {
+        if y >= fields_bottom {
             break;
         }
     }
-    if y < bottom {
-        let submit_focused = state.focus >= state.form.fields.len();
-        let width = button_width("Submit").min(area.width);
-        draw_button(
-            buf,
-            Rect::new(area.x, y, width, 1),
-            "Submit",
-            submit_focused,
-            theme,
-        );
-    }
+    let submit_focused = state.focus >= state.form.fields.len();
+    draw_right_button_row(
+        buf,
+        Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
+        &[("Submit", submit_focused)],
+        theme,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2018,6 +2047,7 @@ fn draw_apply_all_overlay(
         return;
     }
     let rows = state.visible_rows();
+    let visible = inner.height.saturating_sub(2) as usize;
     if rows.is_empty() {
         put(
             buf,
@@ -2027,10 +2057,8 @@ fn draw_apply_all_overlay(
             "No pending changes",
             Style::new().fg(theme.muted),
         );
-        return;
     }
-    let visible = inner.height as usize;
-    let start = if state.selected >= visible {
+    let start = if visible > 0 && state.selected >= visible {
         state.selected + 1 - visible
     } else {
         0
@@ -2112,6 +2140,15 @@ fn draw_apply_all_overlay(
             }
         }
     }
+    draw_right_button_row(
+        buf,
+        Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1),
+        &[
+            ("Apply", state.focus == ApplyAllFocus::Apply),
+            ("Cancel", state.focus == ApplyAllFocus::Cancel),
+        ],
+        theme,
+    );
 }
 
 fn draw_quit_dialog(
@@ -2207,6 +2244,39 @@ fn draw_quit_dialog(
 
 fn button_width(label: &str) -> u16 {
     (UnicodeWidthStr::width(label) as u16 + 4).max(9)
+}
+
+fn draw_right_button_row(
+    buf: &mut Buffer,
+    area: Rect,
+    buttons: &[(&str, bool)],
+    theme: DashboardTheme,
+) {
+    if area.width == 0 || area.height == 0 || buttons.is_empty() {
+        return;
+    }
+    let gap = 3u16;
+    let widths: Vec<u16> = buttons
+        .iter()
+        .map(|(label, _)| button_width(label))
+        .collect();
+    let total_width =
+        widths.iter().sum::<u16>() + gap.saturating_mul(buttons.len().saturating_sub(1) as u16);
+    let mut x = area.right().saturating_sub(total_width).max(area.x);
+    for ((label, selected), width) in buttons.iter().zip(widths) {
+        if x >= area.right() {
+            break;
+        }
+        let visible = width.min(area.right().saturating_sub(x));
+        draw_button(
+            buf,
+            Rect::new(x, area.y, visible, 1),
+            label,
+            *selected,
+            theme,
+        );
+        x = x.saturating_add(width).saturating_add(gap);
+    }
 }
 
 fn draw_button(buf: &mut Buffer, area: Rect, label: &str, selected: bool, theme: DashboardTheme) {
