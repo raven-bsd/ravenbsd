@@ -255,6 +255,20 @@ fn a_winsize_change_after_hangup_signals_nothing() {
 }
 
 #[test]
+fn a_hangup_signals_the_recorded_session_leader_once() {
+    // FreeBSD sys/kern/tty.c::tty_rel_gone -> ttydisc_modem(0) addresses the session leader;
+    // the leader's exit propagates the hangup to the foreground group.
+    let mut pty = pty();
+    pty.set_fg(42);
+    pty.set_session_leader(77);
+    assert_eq!(pty.session_leader(), 77);
+    pty.hangup();
+    assert_eq!(pty.sys().signals, vec![(77, SIGHUP)]);
+    pty.hangup();
+    assert_eq!(pty.sys().signals, vec![(77, SIGHUP)]);
+}
+
+#[test]
 fn a_custom_verase_byte_edits_the_line() {
     let mut pty = pty();
     let mut want = raven_tty_core::Termios::sane();

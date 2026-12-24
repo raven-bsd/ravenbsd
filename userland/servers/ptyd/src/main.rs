@@ -5,8 +5,8 @@
 //!
 //! `OPEN pty:master` and `OPEN pty:slave` select the two ends of one pair. Standard tty CALLs
 //! (`SET_MODE`, `GET_MODE`, `FLUSH`) use `raven-proto-tty`; the server-local calls `SET_FG`,
-//! `GET_FG` and `HANGUP` use the same 12-byte version/op/arg shape. Ctrl-C is delivered as SIGINT
-//! to the foreground process group through `PROC_SIGNAL`.
+//! `GET_FG`, `SET_SESSION`, `GET_SESSION` and `HANGUP` use the same 12-byte version/op/arg shape.
+//! Ctrl-C is delivered as SIGINT to the foreground process group through `PROC_SIGNAL`.
 
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
@@ -45,23 +45,27 @@ mod program {
     const OP_SET_FG: u16 = 0x10;
     const OP_GET_FG: u16 = 0x11;
     const OP_HANGUP: u16 = 0x12;
+    const OP_SET_SESSION: u16 = 0x13;
+    const OP_GET_SESSION: u16 = 0x14;
 
     #[derive(Default)]
     struct TargetSignal;
 
     impl SignalSink for TargetSignal {
-        fn signal(&mut self, pgrp: i32, signo: u32) -> Result<(), Errno> {
-            // SAFETY: SIGNAL takes two scalar values; the kernel validates the negative group,
-            // the signal number and the caller's uid permission.
+        fn signal(&mut self, target: i32, signo: u32) -> Result<(), Errno> {
+            // SAFETY: PROC_SIGNAL takes two scalar values; the kernel validates the positive pid
+            // or negative process group, the signal number and the caller's uid permission.
             let raw = unsafe {
-                raven_rt::sys::syscall2(PROC_SIGNAL, pgrp as isize as usize, signo as usize)
+                raven_rt::sys::syscall2(PROC_SIGNAL, target as isize as usize, signo as usize)
             };
             let result = Errno::from_ret(raw).map(|_| ());
             match result {
-                Ok(()) => raven_rt::console_println!("ptyd: signal pgrp={pgrp} signo={signo} ok"),
+                Ok(()) => {
+                    raven_rt::console_println!("ptyd: signal target={target} signo={signo} ok")
+                }
                 Err(error) => {
                     raven_rt::console_println!(
-                        "ptyd: signal pgrp={pgrp} signo={signo} errno={error:?}"
+                        "ptyd: signal target={target} signo={signo} errno={error:?}"
                     );
                 }
             }
@@ -680,6 +684,13 @@ mod program {
                     write_custom(response, OP_SET_FG, pty.fg() as u32, 0)
                 }
                 OP_GET_FG => write_custom(response, OP_GET_FG, pty.fg() as u32, 0),
+                OP_SET_SESSION => {
+                    pty.set_session_leader(arg0 as i32);
+                    write_custom(response, OP_SET_SESSION, pty.session_leader() as u32, 0)
+                }
+                OP_GET_SESSION => {
+                    write_custom(response, OP_GET_SESSION, pty.session_leader() as u32, 0)
+                }
                 OP_HANGUP => {
                     pty.hangup();
                     hangup = true;

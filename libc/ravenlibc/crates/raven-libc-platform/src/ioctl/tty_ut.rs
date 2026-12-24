@@ -9,10 +9,10 @@ use raven_libc_abi::fcntl;
 use super::{CC_MAP, SPEED_MAP, cc_from_wire, cc_to_wire, termios_from_wire, wire_from_termios};
 use crate::backend::{FakeSys, Fault};
 use crate::ioctl::tty::{
-    B38400, ECHO, ICANON, OP_GET_FG, OP_SET_FG, VEOF, VINTR, VMIN, VTIME, Winsize, cfgetispeed,
-    cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, custom_arg0, custom_body, default_termios,
-    tcdrain, tcflow, tcflush, tcgetattr, tcgetwinsize, tcsendbreak, tcsetattr, tcsetattr_action,
-    tcsetwinsize,
+    B38400, ECHO, ICANON, OP_GET_FG, OP_SET_FG, OP_SET_SESSION, VEOF, VINTR, VMIN, VTIME, Winsize,
+    cfgetispeed, cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, custom_arg0, custom_body,
+    default_termios, tcdrain, tcflow, tcflush, tcgetattr, tcgetwinsize, tcsendbreak, tcsetattr,
+    tcsetattr_action, tcset_session, tcsetwinsize,
 };
 use crate::platform::Platform;
 
@@ -120,6 +120,29 @@ fn custom_fg_rejects_the_wrong_op() {
 #[test]
 fn custom_fg_rejects_a_short_response() {
     assert_eq!(custom_arg0(&[], OP_GET_FG), Err(Errno::EPROTO));
+}
+
+#[test]
+fn custom_session_body_round_trips_the_leader_pid() {
+    let body = custom_body(OP_SET_SESSION, 4242);
+    assert_eq!(
+        u16::from_le_bytes(body[0..2].try_into().unwrap()),
+        raven_proto_tty::VERSION
+    );
+    assert_eq!(u16::from_le_bytes(body[2..4].try_into().unwrap()), OP_SET_SESSION);
+    assert_eq!(u32::from_le_bytes(body[4..8].try_into().unwrap()), 4242);
+    let mut response = [0u8; raven_proto_tty::CALL_LEN];
+    response[0..2].copy_from_slice(&raven_proto_tty::VERSION.to_le_bytes());
+    response[2..4].copy_from_slice(&OP_SET_SESSION.to_le_bytes());
+    response[4..8].copy_from_slice(&4242u32.to_le_bytes());
+    assert_eq!(custom_arg0(&response, OP_SET_SESSION), Ok(4242));
+}
+
+#[test]
+fn tcset_session_rejects_a_non_positive_leader() {
+    let (platform, fd) = tty_platform();
+    assert_eq!(tcset_session(&platform, fd, 0), Err(Errno::EINVAL));
+    assert_eq!(tcset_session(&platform, fd, -1), Err(Errno::EINVAL));
 }
 
 #[test]

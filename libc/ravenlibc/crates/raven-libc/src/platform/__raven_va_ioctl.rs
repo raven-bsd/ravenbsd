@@ -137,6 +137,14 @@ fn dispatch(fd: c_int, request: u32, argument: usize) -> Result<i32, Errno> {
             // SAFETY: `PROC_CTTY_SET` takes one live scheme-file handle owned by the caller.
             let raw = unsafe { raven_libc_sys::arch::syscall1(PROC_CTTY_SET, handle.0 as usize) };
             raven_libc_sys::errno::ret(raw)?;
+            // The kernel accepted the session; propagate the leader pid to ptyd so PTY master
+            // hangup addresses the session leader (FreeBSD tty_signal_sessleader). Non-pty
+            // terminals answer ENOTTY; the kernel value remains authoritative.
+            let _ = raven_libc_platform::ioctl::tcset_session(
+                crate::ffi::platform::global(),
+                fd,
+                crate::process::getpid::getpid(),
+            );
             Ok(0)
         }
         // FreeBSD FIONBIO takes a pointer to an `int`, not the scalar value.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! The pty queues and the foreground process group.
+//! The pty queues, foreground process group and session leader.
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -20,8 +20,8 @@ pub const SIGWINCH: u32 = 28;
 
 /// Where an interrupt/hangup signal is sent.
 pub trait SignalSink {
-    /// Signal a negative process group id.
-    fn signal(&mut self, pgrp: i32, signo: u32) -> Result<(), Errno>;
+    /// Signal a process id (positive) or process group id (negative).
+    fn signal(&mut self, target: i32, signo: u32) -> Result<(), Errno>;
 }
 
 /// One pty pair.
@@ -32,6 +32,7 @@ pub struct Pty<S: SignalSink> {
     to_slave: VecDeque<u8>,
     eof: bool,
     fg_pgrp: i32,
+    session_leader: i32,
     sink: S,
 }
 
@@ -46,6 +47,7 @@ impl<S: SignalSink> Pty<S> {
             to_slave: VecDeque::new(),
             eof: false,
             fg_pgrp: 0,
+            session_leader: 0,
             sink,
         }
     }
@@ -182,13 +184,34 @@ impl<S: SignalSink> Pty<S> {
         self.fg_pgrp
     }
 
+    /// Record the controlling session's leader pid (the process that acquired the ctty).
+    ///
+    /// FreeBSD `sys/kern/tty.c::tty_signal_sessleader` addresses the session leader, not the
+    /// current foreground job; the kernel propagates the hangup to the foreground group when the
+    /// leader exits.
+    pub fn set_session_leader(&mut self, leader: i32) {
+        self.session_leader = leader;
+    }
+
+    /// The recorded session leader pid, or zero before `TIOCSCTTY`.
+    #[must_use]
+    pub const fn session_leader(&self) -> i32 {
+        self.session_leader
+    }
+
     /// Hang up the pty; empty reads return zero from now on.
     ///
-    /// FreeBSD `tty_pty.c` sends `SIGHUP` to the foreground group when the master side
-    /// closes. Signal once, before the EOF state makes a repeated hangup a no-op.
+    /// FreeBSD `sys/kern/tty.c::tty_rel_gone` -> `ttydisc_modem(0)` sends `SIGHUP` to the
+    /// session leader; the leader's exit then hangs up the foreground group. Without a recorded
+    /// leader (legacy named pairs), keep addressing the foreground group so existing callers
+    /// still get a hangup. Signal once, before the EOF state makes a repeated hangup a no-op.
     pub fn hangup(&mut self) {
-        if !self.eof && self.fg_pgrp > 0 {
-            let _ = self.sink.signal(-self.fg_pgrp, SIGHUP);
+        if !self.eof {
+            if self.session_leader > 0 {
+                let _ = self.sink.signal(self.session_leader, SIGHUP);
+            } else if self.fg_pgrp > 0 {
+                let _ = self.sink.signal(-self.fg_pgrp, SIGHUP);
+            }
         }
         self.eof = true;
     }

@@ -74,6 +74,10 @@ pub const OP_SET_FG: u16 = 0x10;
 /// `pty` server custom `GET_FG` op: read the foreground process group
 /// (`userland/servers/ptyd/src/main.rs:36`).
 pub const OP_GET_FG: u16 = 0x11;
+/// `pty` server custom `SET_SESSION` op: store the controlling session leader pid.
+pub const OP_SET_SESSION: u16 = 0x13;
+/// `pty` server custom `GET_SESSION` op: read the controlling session leader pid.
+pub const OP_GET_SESSION: u16 = 0x14;
 
 /// A termios record for a canonical, echoing terminal.
 pub fn default_termios() -> Termios {
@@ -536,6 +540,22 @@ pub fn tcsetpgrp<B: SysBackend, L: Lock>(
         return Err(Errno::EINVAL);
     }
     tty_custom(platform, fd, OP_SET_FG, pgrp as u32).map(|_| ())
+}
+
+/// Propagate the accepted controlling session leader to the pty server.
+///
+/// The kernel owns the `TIOCSCTTY` session decision; ptyd needs the leader pid so a master close
+/// can deliver the donor `SIGHUP` target (FreeBSD `tty_signal_sessleader`). Non-pty terminals
+/// answer `ENOTTY` and the kernel value remains authoritative.
+pub fn tcset_session<B: SysBackend, L: Lock>(
+    platform: &Platform<B, L>,
+    fd: i32,
+    leader: i32,
+) -> Result<(), Errno> {
+    if leader <= 0 {
+        return Err(Errno::EINVAL);
+    }
+    tty_custom(platform, fd, OP_SET_SESSION, leader as u32).map(|_| ())
 }
 
 fn termios_from_settings(settings: Settings) -> Termios {
