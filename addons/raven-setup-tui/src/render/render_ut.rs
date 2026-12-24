@@ -449,6 +449,60 @@ fn help_popup_uses_crush_dialog_frame_and_grouped_help() {
 }
 
 #[test]
+fn action_and_quit_buttons_share_the_same_button_style() {
+    let (mut app, _root, _theme) = appearance_app();
+    app.open_page("appearance", "themes").expect("open themes");
+    let width = 100;
+    let height = 28;
+    let theme = *app.theme();
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let row = rows
+        .iter()
+        .position(|row| row.contains("Apply theme"))
+        .expect("apply action");
+    let x = char_col(&rows[row], "Apply theme") as u16;
+    let cell = buf.cell((x, row as u16)).expect("action cell");
+    assert_eq!(
+        cell.bg, theme.divider,
+        "unselected action uses button background"
+    );
+    assert!(!rows[row].contains("▸ Apply theme"), "no text caret button");
+
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Tab));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let row = rows
+        .iter()
+        .position(|row| row.contains("Apply theme"))
+        .expect("apply action");
+    let x = char_col(&rows[row], "Apply theme") as u16;
+    let cell = buf.cell((x, row as u16)).expect("focused action cell");
+    assert_eq!(
+        cell.bg, theme.primary,
+        "focused action uses selected button style"
+    );
+    assert!(cell.modifier.contains(Modifier::BOLD));
+
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Char('q')));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let button_row = rows
+        .iter()
+        .position(|row| row.contains("Yes") && row.contains("No"))
+        .expect("quit buttons");
+    let no_x = char_col(&rows[button_row], "No") as u16;
+    let no = buf.cell((no_x, button_row as u16)).expect("quit no");
+    assert_eq!(
+        no.bg, cell.bg,
+        "selected quit button matches focused action"
+    );
+    assert!(no.modifier.contains(Modifier::BOLD));
+}
+
+#[test]
 fn quit_dialog_uses_colorful_marmalade_border_buttons_and_blank_rows() {
     let (mut app, _root, _theme) = appearance_app();
     app.handle_key(key(KeyCode::Char('q')));

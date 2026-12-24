@@ -795,28 +795,14 @@ impl<'a> PageRenderer<'a> {
                 };
                 self.begin_block();
                 let y = self.y;
-                if focused {
-                    put(
-                        self.buf,
-                        0,
-                        y,
-                        1,
-                        glyph("▸", ">", ascii),
-                        Style::new().fg(theme.primary),
-                    );
-                }
-                let style = if focused {
-                    Style::new()
-                        .fg(theme.surface)
-                        .bg(theme.primary)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::new()
-                        .fg(theme.highlight)
-                        .add_modifier(Modifier::BOLD)
-                };
-                let text = format!(" {label} ");
-                put(self.buf, 2, y, width.saturating_sub(2), &text, style);
+                let button_width = button_width(&label).min(width.saturating_sub(2));
+                draw_button(
+                    self.buf,
+                    Rect::new(2, y, button_width, 1),
+                    &label,
+                    focused,
+                    theme,
+                );
                 self.y = y + 1;
             }
             ViewNodeKind::ReadOnly => {
@@ -1846,27 +1832,13 @@ fn draw_schema_form(
     }
     if y < bottom {
         let submit_focused = state.focus >= state.form.fields.len();
-        let style = if submit_focused {
-            Style::new()
-                .fg(theme.surface)
-                .bg(theme.primary)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::new()
-                .fg(theme.highlight)
-                .add_modifier(Modifier::BOLD)
-        };
-        put(
+        let width = button_width("Submit").min(area.width);
+        draw_button(
             buf,
-            area.x,
-            y,
-            area.width,
-            if submit_focused {
-                " ▸ Submit "
-            } else {
-                "   Submit "
-            },
-            style,
+            Rect::new(area.x, y, width, 1),
+            "Submit",
+            submit_focused,
+            theme,
         );
     }
 }
@@ -1985,21 +1957,34 @@ fn draw_quit_dialog(
         }
     }
     if inner.height >= 4 {
-        let buttons_width = 9 + 3 + 9;
+        let yes_width = button_width("Yes");
+        let no_width = button_width("No");
+        let gap = 3u16;
+        let buttons_width = yes_width + gap + no_width;
         let x = inner.x + inner.width.saturating_sub(buttons_width) / 2;
         let y = inner.y + 3;
-        draw_quit_button(buf, Rect::new(x, y, 9, 1), "Yes", selected_yes, theme);
-        draw_quit_button(buf, Rect::new(x + 12, y, 9, 1), "No", !selected_yes, theme);
+        draw_button(
+            buf,
+            Rect::new(x, y, yes_width, 1),
+            "Yes",
+            selected_yes,
+            theme,
+        );
+        draw_button(
+            buf,
+            Rect::new(x + yes_width + gap, y, no_width, 1),
+            "No",
+            !selected_yes,
+            theme,
+        );
     }
 }
 
-fn draw_quit_button(
-    buf: &mut Buffer,
-    area: Rect,
-    label: &str,
-    selected: bool,
-    theme: DashboardTheme,
-) {
+fn button_width(label: &str) -> u16 {
+    (UnicodeWidthStr::width(label) as u16 + 4).max(9)
+}
+
+fn draw_button(buf: &mut Buffer, area: Rect, label: &str, selected: bool, theme: DashboardTheme) {
     let style = if selected {
         if theme.surface == Color::Reset {
             Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
