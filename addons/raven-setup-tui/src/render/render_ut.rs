@@ -67,9 +67,57 @@ fn appearance_page_renders_rtop_title_triangles_and_cached_widgets() {
     );
 }
 
+fn demo_app() -> (App, std::path::PathBuf, std::path::PathBuf) {
+    let (mut plane, caller, root, theme_path) = control_plane("render-demo");
+    crate::demo::install_demo_modules(&mut plane);
+    let app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    (app, root, theme_path)
+}
+
+fn char_col(row: &str, needle: &str) -> usize {
+    let byte = row.find(needle).expect("needle");
+    row[..byte].chars().count()
+}
+
 #[test]
-fn compact_plain_layout_uses_ascii_triangles_and_fits() {
-    let (plane, caller, _root, _theme) = control_plane("render-compact");
+fn too_small_terminal_shows_popup_and_hides_layout_until_resized() {
+    let (mut app, _root, _theme) = appearance_app();
+    app.open_page("appearance", "themes").expect("open page");
+    let buf = render_buffer(&mut app, 72, 20);
+    let text = buffer_text(&buf, Rect::new(0, 0, 72, 20));
+    for needle in ["Terminal is too small", "80x20", "72x20", "╭", "╮"] {
+        assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+    }
+    for hidden in ["Raven Setup", "Navigation", "Apply theme"] {
+        assert!(
+            !text.contains(hidden),
+            "too-small still shows `{hidden}`:\n{text}"
+        );
+    }
+    // Resizing back restores the same page state, still horizontal.
+    let buf = render_buffer(&mut app, 80, 20);
+    let text = buffer_text(&buf, Rect::new(0, 0, 80, 20));
+    for needle in [
+        "Raven Setup",
+        "Navigation",
+        "Appearance > Themes",
+        "Apply theme",
+    ] {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` after resize:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn plain_ascii_layout_keeps_horizontal_sidebar_and_content() {
+    let (plane, caller, _root, _theme) = control_plane("render-ascii");
     let mut app = App::new(
         plane,
         caller,
@@ -78,7 +126,7 @@ fn compact_plain_layout_uses_ascii_triangles_and_fits() {
     )
     .with_ascii(true);
     app.open_page("appearance", "themes").expect("open page");
-    let width = 72;
+    let width = 80;
     let height = 20;
     let buf = render_buffer(&mut app, width, height);
     let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
@@ -86,10 +134,190 @@ fn compact_plain_layout_uses_ascii_triangles_and_fits() {
     assert!(rows[0].contains('>'), "ascii segment cap: {}", rows[0]);
     assert!(!rows[0].contains('\u{e0b2}'), "no unicode cap in ascii");
     let text = buffer_text(&buf, Rect::new(0, 0, width, height));
+    assert!(text.contains("Navigation"), "{text}");
     assert!(text.contains("Themes"), "{text}");
+    assert!(text.contains("Apply theme"), "{text}");
+    assert!(!text.contains("Terminal is too small"), "{text}");
+}
+
+#[test]
+fn sidebar_uses_inset_surface_always_visible_scrollbar_and_label_only_selection() {
+    let (mut app, _root, _theme) = demo_app();
+    let theme = *app.theme();
+    let width = 100;
+    let height = 28;
+    let buf = render_buffer(&mut app, width, height);
+    let nav_width = (width / 4).clamp(26, 34);
+    let sidebar_bg = ratatui_glamour::color::lerp_color(theme.surface, theme.fg, 0.06);
+    assert_eq!(
+        buf.cell((0, 1)).expect("sidebar cell").bg,
+        sidebar_bg,
+        "sidebar has a lighter surface"
+    );
+    assert_eq!(
+        buf.cell((nav_width + 2, 1)).expect("content cell").bg,
+        theme.surface,
+        "content keeps the base surface"
+    );
+    assert_eq!(
+        buf.cell((nav_width, 1)).expect("gap cell").symbol(),
+        " ",
+        "no divider border between sidebar and content"
+    );
+    let body_bottom = height - 2;
+    let scrollbar: Vec<String> = (1..body_bottom)
+        .filter_map(|y| {
+            buf.cell((nav_width - 1, y))
+                .map(|cell| cell.symbol().to_owned())
+        })
+        .collect();
     assert!(
-        text.contains("Apply theme") || text.contains("Navigation"),
-        "{text}"
+        scrollbar
+            .iter()
+            .any(|symbol| symbol == "┃" || symbol == "│"),
+        "scrollbar must always be visible: {scrollbar:?}"
+    );
+    // First tree row is the selected `System` category: `├─ System`.
+    let branch = buf.cell((1, 3)).expect("branch cell");
+    let label = buf.cell((4, 3)).expect("label cell");
+    assert_eq!(branch.symbol(), "├");
+    assert_eq!(branch.bg, sidebar_bg, "branch keeps sidebar background");
+    assert_eq!(label.symbol(), "S");
+    assert_eq!(label.bg, theme.selected, "only the label is selected");
+}
+
+#[test]
+fn network_page_is_spaced_aligned_and_has_unique_headings() {
+    let (mut app, _root, _theme) = demo_app();
+    app.open_page("network", "interfaces")
+        .expect("open interfaces");
+    let width = 100;
+    let height = 32;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let nav_width = (width / 4).clamp(26, 34);
+    let content_x = (nav_width + 2) as usize;
+    let content_rows: Vec<String> = rows
+        .iter()
+        .skip(1)
+        .take(height as usize - 3)
+        .map(|row| {
+            let chars: String = row.chars().skip(content_x).collect();
+            chars.trim_end().to_owned()
+        })
+        .collect();
+    let content_text = content_rows.join("\n");
+    assert!(
+        !content_text.contains("Interfaces"),
+        "page title repeated in content:\n{content_text}"
+    );
+    assert!(content_text.contains("Addressing"), "{content_text}");
+    assert!(content_text.contains("DHCP"), "{content_text}");
+    assert!(content_text.contains("STATIC"), "{content_text}");
+    assert!(!content_text.contains("dhcp"), "{content_text}");
+    assert!(!content_text.contains("static"), "{content_text}");
+
+    let addressing = content_rows
+        .iter()
+        .find(|row| row.contains("Addressing"))
+        .expect("addressing row");
+    let mtu = content_rows
+        .iter()
+        .find(|row| row.contains("MTU") && row.contains("1500"))
+        .expect("mtu row");
+    assert_eq!(
+        char_col(addressing, "⦿"),
+        char_col(mtu, "1500"),
+        "radio and input controls align: addressing={addressing:?} mtu={mtu:?}"
+    );
+
+    let addressing_y = content_rows
+        .iter()
+        .position(|row| row.contains("Addressing"))
+        .expect("addressing y");
+    let mtu_y = content_rows
+        .iter()
+        .position(|row| row.contains("MTU"))
+        .expect("mtu y");
+    let apply_y = content_rows
+        .iter()
+        .position(|row| row.contains("Apply network"))
+        .expect("apply y");
+    let details_y = content_rows
+        .iter()
+        .position(|row| row == "Details")
+        .expect("details y");
+    for (upper, lower) in [
+        (addressing_y, mtu_y),
+        (mtu_y, apply_y),
+        (apply_y, details_y),
+    ] {
+        assert_eq!(lower, upper + 2, "exactly one blank row between blocks");
+        assert!(content_rows[upper + 1].trim().is_empty());
+    }
+    let first_used = content_rows
+        .iter()
+        .position(|row| !row.trim().is_empty())
+        .expect("used content");
+    let last_used = content_rows
+        .iter()
+        .rposition(|row| !row.trim().is_empty())
+        .expect("used content");
+    for pair in content_rows[first_used..=last_used].windows(2) {
+        assert!(
+            !(pair[0].trim().is_empty() && pair[1].trim().is_empty()),
+            "more than one blank row inside content:\n{content_text}"
+        );
+    }
+}
+
+#[test]
+fn help_popup_uses_crush_dialog_frame_and_grouped_help() {
+    let (mut app, _root, _theme) = appearance_app();
+    app.handle_key(key(KeyCode::Char('?')));
+    assert!(matches!(app.overlay(), Some(crate::app::Overlay::Help)));
+    let width = 100;
+    let height = 32;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let text = rows.join("\n");
+    for needle in [
+        "╭",
+        "╮",
+        "Help",
+        "╱",
+        "Navigation",
+        "Application",
+        "search modules and capabilities",
+        "Esc/?",
+        "close",
+    ] {
+        assert!(text.contains(needle), "missing `{needle}` in help:\n{text}");
+    }
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Help") && row.contains('╱')),
+        "dialog title has the Crush slash gradient rule:\n{text}"
+    );
+    let top = rows
+        .iter()
+        .position(|row| row.contains('╭') && row.contains('╮'))
+        .expect("dialog top border");
+    let chars: Vec<char> = rows[top].chars().collect();
+    let left = chars.iter().position(|c| *c == '╭').expect("left corner");
+    let right = chars.iter().rposition(|c| *c == '╮').expect("right corner");
+    assert_eq!(
+        buf.cell((left as u16, top as u16)).expect("border").fg,
+        app.theme().primary
+    );
+    let gap_row: String = rows[top + 2]
+        .chars()
+        .skip(left + 1)
+        .take(right - left - 1)
+        .collect();
+    assert!(
+        gap_row.trim().is_empty(),
+        "dialog interior must be opaque, no background bleed: {gap_row:?}"
     );
 }
 

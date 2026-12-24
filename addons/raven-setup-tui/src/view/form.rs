@@ -148,7 +148,8 @@ impl FieldControl {
                     Some(Value::Number(number)) => number.as_i64().unwrap_or(0) != 0,
                     _ => false,
                 };
-                let mut checkbox = CheckboxModel::new(node.label.clone().unwrap_or_default());
+                let mut checkbox = CheckboxModel::new("");
+                checkbox.label_gap = 0;
                 checkbox.checked = checked;
                 Some(Self::Boolean { checkbox })
             }

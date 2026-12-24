@@ -236,12 +236,12 @@ impl SetupModule for AppearanceModule {
         let draft = Self::draft_from_value(draft)?;
         let name = draft.name.unwrap_or_else(|| "raven-violet".to_owned());
         let binding = json!({"capability": "themes.set", "argument": "name"});
-        let mut name_node = text_node("theme_name", "Theme", json!(name))?;
+        let mut name_node = text_node("theme_name", "Theme name", json!(name))?;
         name_node
             .extensions
             .insert(crate::sdk::BINDING_EXTENSION.to_owned(), binding.clone());
         let mut choice = crate::sdk::view::view_node("theme_choice", ViewNodeKind::Choice)?;
-        choice.label = Some("Theme".to_owned());
+        choice.label = Some("Preset".to_owned());
         choice.value = Some(json!(name));
         choice
             .extensions

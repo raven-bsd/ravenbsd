@@ -338,15 +338,179 @@ pub fn render_help_keymap(buf: &mut Buffer, area: Rect, app: &App) -> help::Mode
     model
 }
 
-/// Render the full grouped key help into an overlay.
-pub(crate) fn render_full_help(buf: &mut Buffer, area: Rect, app: &App) {
-    if area.width == 0 || area.height == 0 {
-        return;
+/// Grouped key reference for the current context, used by the help dialog.
+pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
+    let overlay = match app.overlay.as_ref() {
+        Some(Overlay::Help) => None,
+        other => other,
+    };
+    let mut groups = match overlay {
+        Some(Overlay::Search(_)) => vec![(
+            "Search",
+            vec![
+                bind(&["tab"], "type", "filter results"),
+                bind(&["enter"], "Enter", "accept filter / open result"),
+                bind(&["esc"], "Esc", "close"),
+            ],
+        )],
+        Some(Overlay::Plan(_)) => vec![(
+            "Plan preview",
+            vec![
+                bind(&["enter", "a"], "Enter/a", "apply plan"),
+                bind(&["esc"], "Esc", "cancel plan"),
+            ],
+        )],
+        Some(Overlay::TransactionDetail(summary)) => {
+            let mut bindings = Vec::new();
+            if summary.state == raven_setup::transaction::TransactionState::AwaitingConfirmation {
+                bindings.push(bind(&["c"], "c", "confirm transaction"));
+            }
+            if summary
+                .rollback
+                .as_ref()
+                .is_some_and(|rollback| rollback.available)
+            {
+                bindings.push(bind(&["r"], "r", "rollback transaction"));
+            }
+            bindings.push(bind(&["esc"], "Esc", "close"));
+            vec![("Transaction", bindings)]
+        }
+        Some(Overlay::Transactions(_)) => vec![(
+            "Transactions",
+            vec![
+                bind(&["up", "k"], "↑/k", "previous transaction"),
+                bind(&["down", "j"], "↓/j", "next transaction"),
+                bind(&["enter"], "Enter", "transaction details"),
+                bind(&["c"], "c", "confirm selected"),
+                bind(&["r"], "r", "rollback selected"),
+                bind(&["esc"], "Esc", "close"),
+            ],
+        )],
+        Some(Overlay::OperationDetail(status)) => {
+            let mut bindings = Vec::new();
+            if status.cancellable {
+                bindings.push(bind(&["x"], "x", "cancel operation"));
+            }
+            bindings.push(bind(&["r"], "r", "refresh progress"));
+            bindings.push(bind(&["esc"], "Esc", "close"));
+            vec![("Operation", bindings)]
+        }
+        Some(Overlay::Operations(_)) => vec![(
+            "Operations",
+            vec![
+                bind(&["up", "k"], "↑/k", "previous operation"),
+                bind(&["down", "j"], "↓/j", "next operation"),
+                bind(&["enter"], "Enter", "operation details"),
+                bind(&["x"], "x", "cancel selected"),
+                bind(&["esc"], "Esc", "close"),
+            ],
+        )],
+        Some(Overlay::Capabilities(_)) => vec![(
+            "Capabilities",
+            vec![
+                bind(&["up", "k"], "↑/k", "previous capability"),
+                bind(&["down", "j"], "↓/j", "next capability"),
+                bind(&["enter"], "Enter", "open schema form"),
+                bind(&["esc"], "Esc", "close"),
+            ],
+        )],
+        Some(Overlay::Schema(_)) => vec![
+            (
+                "Form",
+                vec![
+                    bind(&["tab"], "Tab", "next field"),
+                    bind(&["shift+tab"], "Shift-Tab", "previous field"),
+                    bind(&["enter"], "Enter", "next field / submit"),
+                    bind(&["ctrl+s"], "Ctrl+S", "submit form"),
+                ],
+            ),
+            ("Form actions", vec![bind(&["esc"], "Esc", "cancel form")]),
+        ],
+        Some(Overlay::Result { .. }) => {
+            vec![("Result", vec![bind(&["esc"], "Esc", "close")])]
+        }
+        Some(Overlay::Help) => Vec::new(),
+        None => match &app.screen {
+            Screen::Page(page_state) => {
+                let focused_text = matches!(
+                    page_state.focusables.get(page_state.focus),
+                    Some(FocusItem::Field(id)) if page_state.fields.get(id).is_some_and(|field| {
+                        matches!(
+                            field.control,
+                            crate::view::FieldControl::Text { .. }
+                                | crate::view::FieldControl::Secret { .. }
+                                | crate::view::FieldControl::Numeric { .. }
+                                | crate::view::FieldControl::Multiline { .. }
+                                | crate::view::FieldControl::Json { .. }
+                        )
+                    })
+                );
+                let mut form = vec![
+                    bind(&["tab"], "Tab", "next field"),
+                    bind(&["shift+tab"], "Shift-Tab", "previous field"),
+                    bind(&["enter"], "Enter", "commit / activate"),
+                ];
+                if focused_text {
+                    form.push(bind(&["type"], "type", "edit focused field"));
+                    form.push(bind(&["backspace"], "Backspace", "delete character"));
+                    form.push(bind(&["esc"], "Esc", "cancel page"));
+                    vec![
+                        ("Form", form),
+                        (
+                            "Commands",
+                            vec![
+                                bind(&["ctrl+p"], "Ctrl+P", "preview plan"),
+                                bind(&["ctrl+a"], "Ctrl+A", "apply plan"),
+                                bind(&["ctrl+f"], "Ctrl+F", "capabilities"),
+                                bind(&["ctrl+t"], "Ctrl+T", "transactions"),
+                                bind(&["ctrl+o"], "Ctrl+O", "operations"),
+                            ],
+                        ),
+                    ]
+                } else {
+                    form.push(bind(&["esc"], "Esc", "cancel page"));
+                    vec![
+                        ("Form", form),
+                        (
+                            "Commands",
+                            vec![
+                                bind(&["p"], "p", "preview plan"),
+                                bind(&["a"], "a", "apply plan"),
+                                bind(&["f"], "f", "capabilities"),
+                                bind(&["t"], "t", "transactions"),
+                                bind(&["o"], "o", "operations"),
+                                bind(&["?"], "?", "help"),
+                            ],
+                        ),
+                    ]
+                }
+            }
+            Screen::Browser => vec![
+                (
+                    "Navigation",
+                    vec![
+                        bind(&["up", "k"], "↑/k", "move selection up"),
+                        bind(&["down", "j"], "↓/j", "move selection down"),
+                        bind(&["enter"], "Enter", "open page"),
+                        bind(&["/"], "/", "search modules and capabilities"),
+                        bind(&["r"], "r", "refresh catalog"),
+                        bind(&["?"], "?", "help"),
+                        bind(&["q"], "q", "quit"),
+                    ],
+                ),
+                (
+                    "Application",
+                    vec![
+                        bind(&["t"], "t", "transactions"),
+                        bind(&["o"], "o", "operations"),
+                        bind(&["ctrl+c"], "Ctrl+C", "quit immediately"),
+                    ],
+                ),
+            ],
+        },
+    };
+    if matches!(app.overlay, Some(Overlay::Help)) {
+        groups.push(("Help", vec![bind(&["esc", "?"], "Esc/?", "close help")]));
     }
-    let map = footer_map(app);
-    let mut model = help::Model::new();
-    model.show_all = true;
-    model.set_width(area.width as usize);
-    model.styles = help_styles(app.theme);
-    model.render(area, buf, &map);
+    groups
 }

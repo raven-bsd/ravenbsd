@@ -3,28 +3,32 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Widget};
+use ratatui::widgets::{
+    Block, Borders, Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget, Widget,
+};
 use ratatui_glamour::{
     border::Border,
+    color::lerp_color,
     list::List as GlamourList,
-    rule, surface,
+    surface,
     table::Table as GlamourTable,
     tree::{Tree as GlamourTree, TreeNode, rounded_enumerator},
     widgets::{
         diff::Model as DiffModel,
         progress::{self, Model as ProgressModel},
+        radiogroup::Orientation,
         textarea, textinput,
     },
 };
 use raven_setup::operation::OperationState;
-use raven_setup::session::{ViewNode, ViewNodeKind};
+use raven_setup::session::{View, ViewNode, ViewNodeKind};
 use raven_setup::transaction::TransactionState;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
-use super::title::{render_full_help, render_help_keymap, render_title};
+use super::title::{help_groups, render_help_keymap, render_title};
 use crate::app::{
     App, CapabilityPickerState, FocusItem, OperationListState, Overlay, PageState,
     SchemaOverlayState, Screen, StatusLevel, TransactionListState,
@@ -32,6 +36,9 @@ use crate::app::{
 use crate::nav::{NavRowKind, Navigation, collapsed_single_class};
 use crate::theme::{DashboardTheme, glyph};
 use crate::view::{FieldControl, SchemaField};
+
+const MIN_WIDTH: u16 = 80;
+const MIN_HEIGHT: u16 = 20;
 
 /// Draw the whole TUI into a buffer.
 pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
@@ -41,10 +48,11 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
     let theme = app.theme;
     let ascii = app.ascii;
     buf.set_style(area, Style::new().fg(theme.fg).bg(theme.surface));
-    render_title(buf, Rect::new(area.x, area.y, area.width, 1), app);
-    if area.height < 4 {
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        draw_too_small(buf, area, theme, ascii);
         return;
     }
+    render_title(buf, Rect::new(area.x, area.y, area.width, 1), app);
     let body_height = area.height - 3;
     let body = Rect::new(area.x, area.y + 1, area.width, body_height);
     let status_area = Rect::new(area.x, body.bottom(), area.width, 1);
@@ -58,7 +66,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
             ..
         } = app;
         let nav_cursor = *nav_cursor;
-        let (nav_area, content_area) = body_layout(body, ascii, buf, theme);
+        let (nav_area, content_area) = body_layout(body);
         draw_nav(buf, nav_area, navigation, nav_cursor, theme, ascii);
         match screen {
             Screen::Browser => {
@@ -104,40 +112,67 @@ pub fn render_buffer(app: &mut App, width: u16, height: u16) -> Buffer {
     buf
 }
 
-fn body_layout(body: Rect, ascii: bool, buf: &mut Buffer, theme: DashboardTheme) -> (Rect, Rect) {
-    if body.width < 88 || body.height < 10 {
-        let nav_height = (body.height / 3)
-            .clamp(4, 7)
-            .min(body.height.saturating_sub(3));
-        let nav = Rect::new(body.x, body.y, body.width, nav_height);
-        let content = Rect::new(
-            body.x,
-            body.y + nav_height,
-            body.width,
-            body.height - nav_height,
-        );
-        (nav, content)
-    } else {
-        let nav_width = (body.width / 4).clamp(24, 32);
-        let nav = Rect::new(body.x, body.y, nav_width, body.height);
-        let divider_x = body.x + nav_width;
-        for y in body.y..body.bottom() {
-            put(
-                buf,
-                divider_x,
-                y,
-                1,
-                glyph("│", "|", ascii),
-                Style::new().fg(theme.divider),
-            );
+fn draw_too_small(buf: &mut Buffer, area: Rect, theme: DashboardTheme, ascii: bool) {
+    buf.set_style(area, Style::new().fg(theme.fg).bg(theme.surface));
+    let lines = [
+        "Terminal is too small".to_owned(),
+        String::new(),
+        format!("Need at least {MIN_WIDTH}x{MIN_HEIGHT}"),
+        format!("Current size {}x{}", area.width, area.height),
+    ];
+    if area.height < 8 || area.width < 32 {
+        for (offset, line) in lines.iter().enumerate() {
+            let y = area.y + area.height / 2 + offset as u16;
+            if y < area.bottom() {
+                put(
+                    buf,
+                    area.x + 1,
+                    y,
+                    area.width.saturating_sub(2),
+                    line,
+                    Style::new().fg(theme.fg),
+                );
+            }
         }
-        let content = Rect::new(
-            divider_x + 1,
-            body.y,
-            body.width.saturating_sub(nav_width + 1),
-            body.height,
-        );
-        (nav, content)
+        return;
+    }
+    let width = area.width.saturating_sub(2).clamp(20, 48);
+    let height = 8;
+    let body = overlay_panel(buf, area, width, height, "Terminal", theme, ascii);
+    for (offset, line) in lines.iter().enumerate() {
+        if offset as u16 >= body.height {
+            break;
+        }
+        let line_width = UnicodeWidthStr::width(line.as_str()) as u16;
+        let x = body.x + body.width.saturating_sub(line_width) / 2;
+        let style = if offset == 0 {
+            Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD)
+        } else if offset >= 2 {
+            Style::new().fg(theme.muted)
+        } else {
+            Style::new().fg(theme.fg)
+        };
+        put(buf, x, body.y + offset as u16, body.width, line, style);
+    }
+}
+
+fn body_layout(body: Rect) -> (Rect, Rect) {
+    let nav_width = (body.width / 4).clamp(26, 34);
+    let nav = Rect::new(body.x, body.y, nav_width, body.height);
+    let content = Rect::new(
+        body.x + nav_width + 2,
+        body.y,
+        body.width.saturating_sub(nav_width + 2),
+        body.height,
+    );
+    (nav, content)
+}
+
+fn sidebar_surface(theme: DashboardTheme) -> Color {
+    if theme.surface == Color::Reset || theme.fg == Color::Reset {
+        Color::Reset
+    } else {
+        lerp_color(theme.surface, theme.fg, 0.06)
     }
 }
 
@@ -152,23 +187,33 @@ fn draw_nav(
     if area.width < 4 || area.height == 0 {
         return;
     }
-    rule::dashed_title(
-        Rect::new(area.x, area.y, area.width, 1),
-        buf,
-        "Navigation",
-        theme.highlight,
-        theme.primary,
-        theme.processing[0],
+    let sidebar_bg = sidebar_surface(theme);
+    buf.set_style(area, Style::new().fg(theme.fg).bg(sidebar_bg));
+    let inner = Rect::new(
+        area.x + 1,
+        area.y,
+        area.width.saturating_sub(2),
+        area.height,
     );
-    let body = Rect::new(
-        area.x,
-        area.y + 1,
-        area.width,
-        area.height.saturating_sub(1),
-    );
-    if body.height == 0 {
+    if inner.width == 0 {
         return;
     }
+    put(
+        buf,
+        inner.x,
+        inner.y,
+        inner.width,
+        "Navigation",
+        Style::new()
+            .fg(theme.highlight)
+            .add_modifier(Modifier::BOLD),
+    );
+    let body = Rect::new(
+        inner.x,
+        inner.y.saturating_add(2),
+        inner.width,
+        inner.height.saturating_sub(2),
+    );
     let enumerator = move |siblings: &[TreeNode], index: usize| -> String {
         let last = index + 1 == siblings.len();
         if ascii {
@@ -190,7 +235,7 @@ fn draw_nav(
         }
     };
     let mut tree = GlamourTree::new()
-        .width(area.width)
+        .width(inner.width)
         .enumerator(enumerator)
         .indenter(indenter)
         .enumerator_style(Style::new().fg(theme.divider))
@@ -223,46 +268,81 @@ fn draw_nav(
         tree.push(category_node);
     }
     let lines = tree.lines();
-    if lines.is_empty() {
-        let _ = ascii;
-        put(
-            buf,
-            body.x,
-            body.y,
-            body.width,
-            "No modules discovered",
-            Style::new().fg(theme.muted),
-        );
-        return;
-    }
     let visible = body.height as usize;
     let start = if cursor >= visible {
         cursor + 1 - visible
     } else {
         0
     };
-    for (row, line) in lines.iter().enumerate().skip(start).take(visible) {
-        let y = body.y + (row - start) as u16;
-        if row == cursor {
-            let selected: Vec<Span<'static>> = line
-                .spans
-                .iter()
-                .map(|span| {
-                    Span::styled(
-                        span.content.to_string(),
-                        Style::new()
-                            .fg(theme.fg)
-                            .bg(theme.selected)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                })
-                .collect();
-            let selected = Line::from(selected);
-            buf.set_line(body.x, y, &selected, body.width);
-        } else {
-            buf.set_line(body.x, y, line, body.width);
+    if lines.is_empty() {
+        if body.height > 0 {
+            put(
+                buf,
+                body.x,
+                body.y,
+                body.width,
+                "No modules discovered",
+                Style::new().fg(theme.muted),
+            );
+        }
+    } else {
+        for (row, line) in lines.iter().enumerate().skip(start).take(visible) {
+            let y = body.y + (row - start) as u16;
+            if row == cursor {
+                let label_index = line
+                    .spans
+                    .iter()
+                    .rposition(|span| !span.content.trim().is_empty())
+                    .unwrap_or(0);
+                let selected: Vec<Span<'static>> = line
+                    .spans
+                    .iter()
+                    .enumerate()
+                    .map(|(index, span)| {
+                        if index >= label_index {
+                            Span::styled(
+                                span.content.to_string(),
+                                Style::new()
+                                    .fg(theme.fg)
+                                    .bg(theme.selected)
+                                    .add_modifier(Modifier::BOLD),
+                            )
+                        } else {
+                            Span::styled(span.content.to_string(), span.style)
+                        }
+                    })
+                    .collect();
+                buf.set_line(body.x, y, &Line::from(selected), body.width);
+            } else {
+                buf.set_line(body.x, y, line, body.width);
+            }
         }
     }
+    let track_area = Rect::new(area.right().saturating_sub(1), area.y, 1, area.height);
+    let content_len = lines.len().max(visible).max(1);
+    let mut state = ScrollbarState::new(content_len)
+        .position(start)
+        .viewport_content_length(visible.max(1));
+    let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+        .thumb_symbol(glyph("┃", "#", ascii))
+        .track_symbol(Some(glyph("│", "|", ascii)))
+        .begin_symbol(None)
+        .end_symbol(None)
+        .thumb_style(Style::new().fg(theme.primary).bg(sidebar_bg))
+        .track_style(Style::new().fg(theme.divider).bg(sidebar_bg));
+    StatefulWidget::render(scrollbar, track_area, buf, &mut state);
+}
+
+fn list_lines(items: &[String], width: u16, theme: DashboardTheme) -> Vec<Line<'static>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let list = GlamourList::new()
+        .width(width)
+        .items(items.to_vec())
+        .item_style(Style::new().fg(theme.fg))
+        .enumerator_style(Style::new().fg(theme.primary));
+    list.tree().lines()
 }
 
 fn draw_browser_content(
@@ -275,46 +355,52 @@ fn draw_browser_content(
     if area.width < 8 || area.height == 0 {
         return;
     }
-    let heading = navigation
-        .rows()
-        .get(cursor)
-        .map(|row| row.label.clone())
-        .unwrap_or_else(|| "Overview".to_owned());
-    rule::dashed_title(
-        Rect::new(area.x, area.y, area.width, 1),
-        buf,
-        &heading,
-        theme.highlight,
-        theme.primary,
-        theme.processing[0],
-    );
-    let body = Rect::new(
-        area.x,
-        area.y + 1,
-        area.width,
-        area.height.saturating_sub(1),
-    );
-    if body.height == 0 {
-        return;
-    }
-    let Some(row) = navigation.rows().get(cursor).cloned() else {
+    let rows = navigation.rows();
+    let Some(row) = rows.get(cursor).cloned() else {
         put(
             buf,
-            body.x,
-            body.y,
-            body.width,
+            area.x,
+            area.y,
+            area.width,
             "No modules discovered. Press r to refresh.",
             Style::new().fg(theme.muted),
         );
         return;
     };
+    put(
+        buf,
+        area.x,
+        area.y,
+        area.width,
+        &row.label,
+        Style::new()
+            .fg(theme.highlight)
+            .add_modifier(Modifier::BOLD),
+    );
+    let body = Rect::new(
+        area.x,
+        area.y + 2,
+        area.width,
+        area.height.saturating_sub(2),
+    );
+    if body.height == 0 {
+        return;
+    }
     let mut y = body.y;
     let bottom = body.bottom();
-    let line = |target: &mut Buffer, text: String, style: Style, y: &mut u16| {
-        if *y < bottom {
-            put(target, body.x, *y, body.width, &text, style);
-            *y += 1;
+    let mut list_block = |items: &[String], y: &mut u16| {
+        let lines = list_lines(items, body.width.saturating_sub(2), theme);
+        if lines.is_empty() || *y >= bottom {
+            return;
         }
+        for (offset, line) in lines.iter().enumerate() {
+            let row = *y + offset as u16;
+            if row >= bottom {
+                break;
+            }
+            buf.set_line(body.x + 2, row, line, body.width.saturating_sub(2));
+        }
+        *y = y.saturating_add(lines.len() as u16).min(bottom);
     };
     match row.kind {
         NavRowKind::Class { category, class }
@@ -328,113 +414,30 @@ fn draw_browser_content(
             else {
                 return;
             };
-            line(
-                buf,
-                class_node.title.clone(),
-                Style::new()
-                    .fg(theme.highlight)
-                    .add_modifier(Modifier::BOLD),
-                &mut y,
-            );
-            line(
-                buf,
-                format!(
-                    "module {} v{}   category {}   state {:?}",
-                    class_node.module,
-                    class_node.version,
-                    navigation.categories[category].title,
-                    class_node.state
-                ),
-                Style::new().fg(theme.muted),
-                &mut y,
-            );
-            if let NavRowKind::Page { page, .. } = &row.kind
-                && let Some(page_node) = class_node.pages.get(*page)
-            {
-                line(
-                    buf,
-                    format!("page {} ({})", page_node.title, page_node.id),
-                    Style::new().fg(theme.primary),
-                    &mut y,
-                );
-            }
-            if y < bottom {
-                y += 1;
-            }
-            if y < bottom {
-                line(
-                    buf,
-                    "Pages".to_owned(),
-                    Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
-                    &mut y,
-                );
-            }
             let pages: Vec<String> = class_node
                 .pages
                 .iter()
-                .map(|page| format!("{}  [{}]", page.title, page.id))
+                .map(|page| page.title.clone())
                 .collect();
-            if y < bottom && !pages.is_empty() {
-                let list = GlamourList::new()
-                    .width(body.width.saturating_sub(2))
-                    .items(pages)
-                    .item_style(Style::new().fg(theme.fg))
-                    .enumerator_style(Style::new().fg(theme.primary));
-                let height = class_node.pages.len() as u16;
-                let list_area = Rect::new(
-                    body.x + 2,
-                    y,
-                    body.width.saturating_sub(2),
-                    height.min(bottom - y),
-                );
-                (&list).render(list_area, buf);
-                y = y.saturating_add(height).min(bottom);
-            }
+            list_block(&pages, &mut y);
             if y < bottom {
                 y += 1;
-            }
-            if y < bottom {
-                line(
-                    buf,
-                    "Capabilities".to_owned(),
-                    Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
-                    &mut y,
-                );
             }
             let caps: Vec<String> = class_node
                 .capabilities
                 .iter()
-                .map(|capability| {
-                    format!(
-                        "{}  [{}]  {}",
-                        capability.id,
-                        kind_name(capability.kind),
-                        capability.summary
-                    )
-                })
+                .map(|capability| format!("{} - {}", capability.id, capability.summary))
                 .collect();
-            if y < bottom && !caps.is_empty() {
-                let list = GlamourList::new()
-                    .width(body.width.saturating_sub(2))
-                    .items(caps)
-                    .item_style(Style::new().fg(theme.fg))
-                    .enumerator_style(Style::new().fg(theme.primary));
-                let height = class_node.capabilities.len() as u16;
-                let list_area = Rect::new(
-                    body.x + 2,
-                    y,
-                    body.width.saturating_sub(2),
-                    height.min(bottom - y),
-                );
-                (&list).render(list_area, buf);
-                y = y.saturating_add(height).min(bottom);
-            }
+            list_block(&caps, &mut y);
             if y < bottom {
-                line(
+                let hint = "Enter open   / search   ? help";
+                put(
                     buf,
-                    "Press Enter to open  ·  / to search  ·  ? for help".to_owned(),
+                    body.x + 2,
+                    y.min(bottom.saturating_sub(1)),
+                    body.width.saturating_sub(2),
+                    hint,
                     Style::new().fg(theme.muted),
-                    &mut y,
                 );
             }
         }
@@ -442,125 +445,686 @@ fn draw_browser_content(
             let Some(category_node) = navigation.categories.get(category) else {
                 return;
             };
-            line(
-                buf,
-                category_node.title.clone(),
-                Style::new()
-                    .fg(theme.highlight)
-                    .add_modifier(Modifier::BOLD),
-                &mut y,
-            );
             if let Some(class_node) = collapsed_single_class(category_node) {
-                line(
-                    buf,
-                    format!(
-                        "module {} v{}   state {:?}",
-                        class_node.module, class_node.version, class_node.state
-                    ),
-                    Style::new().fg(theme.muted),
-                    &mut y,
-                );
-                if y < bottom {
-                    y += 1;
-                }
                 let pages: Vec<String> = class_node
                     .pages
                     .iter()
-                    .map(|page| format!("{}  [{}]", page.title, page.id))
+                    .map(|page| page.title.clone())
                     .collect();
-                if !pages.is_empty() && y < bottom {
-                    let list = GlamourList::new()
-                        .width(body.width.saturating_sub(2))
-                        .items(pages)
-                        .item_style(Style::new().fg(theme.fg))
-                        .enumerator_style(Style::new().fg(theme.primary));
-                    let height = class_node.pages.len() as u16;
-                    let list_area = Rect::new(
-                        body.x + 2,
-                        y,
-                        body.width.saturating_sub(2),
-                        height.min(bottom - y),
-                    );
-                    (&list).render(list_area, buf);
-                    y = y.saturating_add(height).min(bottom);
-                }
+                list_block(&pages, &mut y);
                 if y < bottom {
                     y += 1;
                 }
                 let caps: Vec<String> = class_node
                     .capabilities
                     .iter()
-                    .map(|capability| {
-                        format!(
-                            "{}  [{}]  {}",
-                            capability.id,
-                            kind_name(capability.kind),
-                            capability.summary
-                        )
-                    })
+                    .map(|capability| format!("{} - {}", capability.id, capability.summary))
                     .collect();
-                if !caps.is_empty() && y < bottom {
-                    let list = GlamourList::new()
-                        .width(body.width.saturating_sub(2))
-                        .items(caps)
-                        .item_style(Style::new().fg(theme.fg))
-                        .enumerator_style(Style::new().fg(theme.primary));
-                    let height = class_node.capabilities.len() as u16;
-                    let list_area = Rect::new(
-                        body.x + 2,
-                        y,
-                        body.width.saturating_sub(2),
-                        height.min(bottom - y),
-                    );
-                    (&list).render(list_area, buf);
-                }
+                list_block(&caps, &mut y);
             } else {
-                line(
-                    buf,
-                    format!("{} class module(s)", category_node.classes.len()),
-                    Style::new().fg(theme.muted),
-                    &mut y,
-                );
-                if y < bottom {
-                    y += 1;
-                }
                 let classes: Vec<String> = category_node
                     .classes
                     .iter()
-                    .map(|class| format!("{}  [{}]", class.title, class.id))
+                    .map(|class| class.title.clone())
                     .collect();
-                if !classes.is_empty() && y < bottom {
-                    let list = GlamourList::new()
-                        .width(body.width.saturating_sub(2))
-                        .items(classes)
-                        .item_style(Style::new().fg(theme.fg))
-                        .enumerator_style(Style::new().fg(theme.primary));
-                    let height = category_node.classes.len() as u16;
-                    let list_area = Rect::new(
-                        body.x + 2,
-                        y,
-                        body.width.saturating_sub(2),
-                        height.min(bottom - y),
-                    );
-                    (&list).render(list_area, buf);
-                }
+                list_block(&classes, &mut y);
             }
         }
         NavRowKind::Extension { id } => {
-            line(
+            put(
                 buf,
-                format!("extension {id}"),
-                Style::new()
-                    .fg(theme.highlight)
-                    .add_modifier(Modifier::BOLD),
-                &mut y,
+                body.x,
+                body.y,
+                body.width,
+                &format!("extension {id}"),
+                Style::new().fg(theme.fg),
             );
-            line(
-                buf,
-                "Installed extension contributed by live discovery.".to_owned(),
-                Style::new().fg(theme.muted),
-                &mut y,
-            );
+        }
+    }
+}
+
+fn page_label_width(view: &View, width: u16) -> u16 {
+    fn walk(nodes: &[ViewNode], max: &mut usize) {
+        for node in nodes {
+            if matches!(
+                node.kind,
+                ViewNodeKind::Text
+                    | ViewNodeKind::Secret
+                    | ViewNodeKind::Numeric
+                    | ViewNodeKind::Boolean
+                    | ViewNodeKind::Choice
+                    | ViewNodeKind::Multiline
+                    | ViewNodeKind::ReadOnly
+            ) {
+                let label = node
+                    .label
+                    .as_deref()
+                    .or(node.title.as_deref())
+                    .unwrap_or("");
+                *max = (*max).max(UnicodeWidthStr::width(label));
+            }
+            walk(&node.children, max);
+        }
+    }
+    let mut max = 0usize;
+    walk(&view.nodes, &mut max);
+    let max = (max as u16).clamp(8, 22);
+    max.min(width.saturating_sub(24).max(8))
+}
+
+fn count_nodes(nodes: &[ViewNode]) -> usize {
+    nodes
+        .iter()
+        .map(|node| 1 + count_nodes(&node.children))
+        .sum()
+}
+
+fn same_heading(left: &str, right: &str) -> bool {
+    left.trim().eq_ignore_ascii_case(right.trim())
+}
+
+struct PageRenderer<'a> {
+    page: &'a mut PageState,
+    buf: &'a mut Buffer,
+    theme: DashboardTheme,
+    ascii: bool,
+    focus: Option<FocusItem>,
+    width: u16,
+    label_col: u16,
+    control_x: u16,
+    page_title: String,
+    y: u16,
+    started: bool,
+}
+
+impl<'a> PageRenderer<'a> {
+    fn new(
+        page: &'a mut PageState,
+        buf: &'a mut Buffer,
+        theme: DashboardTheme,
+        ascii: bool,
+        width: u16,
+    ) -> Self {
+        let label_col = page_label_width(&page.view, width);
+        let control_x = 2 + label_col + 2;
+        let page_title = page.title.clone();
+        let focus = page.focusables.get(page.focus).cloned();
+        Self {
+            page,
+            buf,
+            theme,
+            ascii,
+            focus,
+            width,
+            label_col,
+            control_x,
+            page_title,
+            y: 0,
+            started: false,
+        }
+    }
+
+    fn begin_block(&mut self) {
+        if self.started {
+            self.y = self.y.saturating_add(1);
+        }
+        self.started = true;
+    }
+
+    fn heading_visible(&self, heading: &str, scope: &str) -> bool {
+        !heading.trim().is_empty()
+            && !same_heading(heading, &self.page_title)
+            && !same_heading(heading, scope)
+    }
+
+    fn draw_heading(&mut self, heading: &str) {
+        self.begin_block();
+        let y = self.y;
+        put(
+            self.buf,
+            0,
+            y,
+            self.width,
+            heading,
+            Style::new()
+                .fg(self.theme.highlight)
+                .add_modifier(Modifier::BOLD),
+        );
+        self.y = y.saturating_add(1);
+    }
+
+    fn draw_nodes(&mut self, nodes: &[ViewNode], scope: &str) {
+        for node in nodes {
+            self.draw_node(node, scope);
+        }
+    }
+
+    fn node_heading(node: &ViewNode) -> String {
+        node.title
+            .clone()
+            .or_else(|| node.label.clone())
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+
+    fn draw_node(&mut self, node: &ViewNode, scope: &str) {
+        let theme = self.theme;
+        let ascii = self.ascii;
+        let width = self.width;
+        let control_x = self.control_x;
+        let control_w = width.saturating_sub(control_x);
+        let heading = Self::node_heading(node);
+        match node.kind {
+            ViewNodeKind::Section => {
+                let child_scope = if !heading.is_empty() && self.heading_visible(&heading, scope) {
+                    self.draw_heading(&heading);
+                    heading.clone()
+                } else {
+                    scope.to_owned()
+                };
+                self.draw_nodes(&node.children, &child_scope);
+            }
+            ViewNodeKind::Form
+            | ViewNodeKind::ActionBar
+            | ViewNodeKind::Conditional
+            | ViewNodeKind::Dialogs => {
+                self.draw_nodes(&node.children, scope);
+            }
+            ViewNodeKind::Wizard => {
+                let count = node.children.len();
+                for (index, child) in node.children.iter().enumerate() {
+                    if count > 1 {
+                        let title = if Self::node_heading(child).is_empty() {
+                            format!("Step {}", index + 1)
+                        } else {
+                            Self::node_heading(child)
+                        };
+                        self.draw_heading(&format!("Step {}/{}: {title}", index + 1, count));
+                    }
+                    self.draw_node(child, scope);
+                }
+            }
+            ViewNodeKind::Text
+            | ViewNodeKind::Secret
+            | ViewNodeKind::Numeric
+            | ViewNodeKind::Boolean
+            | ViewNodeKind::Choice
+            | ViewNodeKind::Multiline => {
+                let focused = matches!(&self.focus, Some(FocusItem::Field(id)) if id == &node.id);
+                let Some(label) = self
+                    .page
+                    .fields
+                    .get(&node.id)
+                    .map(|field| field.label.clone())
+                else {
+                    let label = if heading.is_empty() {
+                        node.id.clone()
+                    } else {
+                        heading
+                    };
+                    self.begin_block();
+                    let y = self.y;
+                    put(
+                        self.buf,
+                        2,
+                        y,
+                        width.saturating_sub(2),
+                        &format!("{label}: {}", value_text(&node.value)),
+                        Style::new().fg(theme.fg),
+                    );
+                    self.y = y + 1;
+                    return;
+                };
+                self.begin_block();
+                let y = self.y;
+                if focused {
+                    put(
+                        self.buf,
+                        0,
+                        y,
+                        1,
+                        glyph("▸", ">", ascii),
+                        Style::new().fg(theme.primary),
+                    );
+                }
+                let label_style = if focused {
+                    Style::new().fg(theme.primary).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().fg(theme.muted)
+                };
+                put(self.buf, 2, y, self.label_col, &label, label_style);
+                let multiline_height = if matches!(
+                    self.page.fields.get(&node.id).map(|field| &field.control),
+                    Some(FieldControl::Multiline { .. } | FieldControl::Json { .. })
+                ) {
+                    self.page
+                        .fields
+                        .get(&node.id)
+                        .map(|field| field.control.height(control_w).clamp(2, 6))
+                        .unwrap_or(2)
+                } else {
+                    1
+                };
+                let mut height = 1u16;
+                {
+                    let Some(field) = self.page.fields.get_mut(&node.id) else {
+                        return;
+                    };
+                    if let FieldControl::Choice { radio } = &mut field.control {
+                        let gap = 4usize;
+                        let needed = radio
+                            .options
+                            .iter()
+                            .enumerate()
+                            .map(|(index, option)| {
+                                let gap_width = if index == 0 { 0 } else { gap };
+                                gap_width
+                                    + radio.symbol_width
+                                    + radio.label_gap
+                                    + UnicodeWidthStr::width(option.as_str())
+                            })
+                            .sum::<usize>() as u16;
+                        if needed <= control_w {
+                            radio.orientation = Orientation::Horizontal;
+                            radio.option_gap = gap;
+                            height = 1;
+                        } else {
+                            radio.orientation = Orientation::Vertical;
+                            height = radio.options.len().max(1) as u16;
+                        }
+                    } else if matches!(
+                        field.control,
+                        FieldControl::Multiline { .. } | FieldControl::Json { .. }
+                    ) {
+                        height = multiline_height;
+                    }
+                    style_control(&mut field.control, theme, focused);
+                    let area = Rect::new(control_x, y, control_w, height);
+                    field.control.render(area, self.buf);
+                }
+                let (error, help) = self
+                    .page
+                    .fields
+                    .get(&node.id)
+                    .map(|field| {
+                        (
+                            field.error.clone(),
+                            if focused { field.help.clone() } else { None },
+                        )
+                    })
+                    .unwrap_or((None, None));
+                let mut extra = 0u16;
+                if let Some(error) = error {
+                    put(
+                        self.buf,
+                        control_x,
+                        y + height + extra,
+                        control_w,
+                        &format!("! {error}"),
+                        Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
+                    );
+                    extra += 1;
+                }
+                if let Some(help) = help {
+                    for line in wrap_text(&help, control_w as usize) {
+                        put(
+                            self.buf,
+                            control_x,
+                            y + height + extra,
+                            control_w,
+                            &line,
+                            Style::new().fg(theme.muted),
+                        );
+                        extra += 1;
+                    }
+                }
+                self.y = y + height + extra;
+            }
+            ViewNodeKind::Action => {
+                let focused = matches!(&self.focus, Some(FocusItem::Action(id)) if id == &node.id);
+                let label = if heading.is_empty() {
+                    node.id.clone()
+                } else {
+                    heading
+                };
+                self.begin_block();
+                let y = self.y;
+                if focused {
+                    put(
+                        self.buf,
+                        0,
+                        y,
+                        1,
+                        glyph("▸", ">", ascii),
+                        Style::new().fg(theme.primary),
+                    );
+                }
+                let style = if focused {
+                    Style::new()
+                        .fg(theme.surface)
+                        .bg(theme.primary)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new()
+                        .fg(theme.highlight)
+                        .add_modifier(Modifier::BOLD)
+                };
+                let text = format!(" {label} ");
+                put(self.buf, 2, y, width.saturating_sub(2), &text, style);
+                self.y = y + 1;
+            }
+            ViewNodeKind::ReadOnly => {
+                let label = if heading.is_empty() {
+                    node.id.clone()
+                } else {
+                    heading
+                };
+                self.begin_block();
+                let y = self.y;
+                put(
+                    self.buf,
+                    2,
+                    y,
+                    self.label_col,
+                    &label,
+                    Style::new().fg(theme.muted),
+                );
+                put(
+                    self.buf,
+                    control_x,
+                    y,
+                    control_w,
+                    &value_text(&node.value),
+                    Style::new().fg(theme.fg),
+                );
+                self.y = y + 1;
+            }
+            ViewNodeKind::Help => {
+                let text = node
+                    .help
+                    .clone()
+                    .or_else(|| {
+                        node.value
+                            .as_ref()
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| node.title.clone())
+                    .or_else(|| node.label.clone())
+                    .unwrap_or_default();
+                if text.trim().is_empty() {
+                    return;
+                }
+                self.begin_block();
+                let y = self.y;
+                let lines = wrap_text(&text, width.saturating_sub(4) as usize);
+                for (offset, line) in lines.iter().enumerate() {
+                    put(
+                        self.buf,
+                        2,
+                        y + offset as u16,
+                        width.saturating_sub(4),
+                        line,
+                        Style::new().fg(theme.muted),
+                    );
+                }
+                self.y = y + lines.len() as u16;
+            }
+            ViewNodeKind::Validation => {
+                let text = node
+                    .value
+                    .as_ref()
+                    .map(value_text_ref)
+                    .filter(|text| !text.is_empty())
+                    .or_else(|| node.label.clone())
+                    .or_else(|| node.title.clone())
+                    .unwrap_or_default();
+                if text.trim().is_empty() {
+                    return;
+                }
+                self.begin_block();
+                let y = self.y;
+                let lines = wrap_text(&text, width.saturating_sub(4) as usize);
+                for (offset, line) in lines.iter().enumerate() {
+                    put(
+                        self.buf,
+                        2,
+                        y + offset as u16,
+                        width.saturating_sub(4),
+                        &format!("! {line}"),
+                        Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
+                    );
+                }
+                self.y = y + lines.len() as u16;
+            }
+            ViewNodeKind::Confirmation => {
+                let text = if heading.is_empty() {
+                    "Confirmation required".to_owned()
+                } else {
+                    heading
+                };
+                self.begin_block();
+                let y = self.y;
+                let lines = wrap_text(&text, width.saturating_sub(4) as usize);
+                for (offset, line) in lines.iter().enumerate() {
+                    put(
+                        self.buf,
+                        2,
+                        y + offset as u16,
+                        width.saturating_sub(4),
+                        &format!("{} {line}", glyph("?", "?", ascii)),
+                        Style::new()
+                            .fg(theme.warning[2])
+                            .add_modifier(Modifier::BOLD),
+                    );
+                }
+                self.y = y + lines.len() as u16;
+                self.draw_nodes(&node.children, scope);
+            }
+            ViewNodeKind::Summary => {
+                let mut lines: Vec<(String, Style)> = Vec::new();
+                if !heading.is_empty() && self.heading_visible(&heading, scope) {
+                    lines.push((
+                        heading,
+                        Style::new()
+                            .fg(theme.highlight)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+                if let Some(value) = &node.value
+                    && !value.is_null()
+                {
+                    for line in wrap_text(&value_text_ref(value), width.saturating_sub(4) as usize)
+                    {
+                        lines.push((line, Style::new().fg(theme.fg)));
+                    }
+                }
+                if !lines.is_empty() {
+                    self.begin_block();
+                    let y = self.y;
+                    for (offset, (line, style)) in lines.iter().enumerate() {
+                        put(
+                            self.buf,
+                            2,
+                            y + offset as u16,
+                            width.saturating_sub(4),
+                            line,
+                            *style,
+                        );
+                    }
+                    self.y = y + lines.len() as u16;
+                }
+                self.draw_nodes(&node.children, scope);
+            }
+            ViewNodeKind::List => {
+                let items = list_items(node);
+                let show_label = !heading.is_empty() && self.heading_visible(&heading, scope);
+                self.begin_block();
+                let y = self.y;
+                let mut offset = 0u16;
+                if show_label {
+                    put(
+                        self.buf,
+                        2,
+                        y,
+                        width.saturating_sub(4),
+                        &heading,
+                        Style::new()
+                            .fg(theme.highlight)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                    offset += 1;
+                }
+                let lines = list_lines(&items, width.saturating_sub(4), theme);
+                if lines.is_empty() {
+                    put(
+                        self.buf,
+                        2,
+                        y + offset,
+                        width.saturating_sub(4),
+                        "(empty)",
+                        Style::new().fg(theme.muted),
+                    );
+                    offset += 1;
+                } else {
+                    for (index, line) in lines.iter().enumerate() {
+                        self.buf.set_line(
+                            2,
+                            y + offset + index as u16,
+                            line,
+                            width.saturating_sub(4),
+                        );
+                    }
+                    offset += lines.len() as u16;
+                }
+                self.y = y + offset;
+            }
+            ViewNodeKind::Table => {
+                let (headers, rows) = table_data(node);
+                if headers.is_empty() && rows.is_empty() {
+                    self.draw_nodes(&node.children, scope);
+                    return;
+                }
+                let show_label = !heading.is_empty() && self.heading_visible(&heading, scope);
+                self.begin_block();
+                let y = self.y;
+                let mut table_y = y;
+                if show_label {
+                    put(
+                        self.buf,
+                        2,
+                        table_y,
+                        width.saturating_sub(4),
+                        &heading,
+                        Style::new()
+                            .fg(theme.highlight)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                    table_y += 1;
+                }
+                let table_width = width.saturating_sub(4).max(10);
+                let table = GlamourTable::new()
+                    .headers(headers)
+                    .rows(rows)
+                    .width(table_width)
+                    .border_top(false)
+                    .border_bottom(false)
+                    .border_left(false)
+                    .border_right(false)
+                    .border_header(false)
+                    .border_column(false)
+                    .border_row(false)
+                    .base_style(Style::new().fg(theme.fg).bg(theme.surface))
+                    .style_fn(move |row, _| {
+                        if row == -1 {
+                            Style::new()
+                                .fg(theme.primary)
+                                .bg(theme.surface)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::new().fg(theme.fg).bg(theme.surface)
+                        }
+                    });
+                let plan = table.plan(Rect::new(0, 0, table_width, 1000));
+                let table_height = (plan.header_height
+                    + plan
+                        .visible_rows
+                        .iter()
+                        .map(|row| plan.row_heights.get(*row).copied().unwrap_or(1))
+                        .sum::<usize>())
+                .max(1) as u16;
+                let table_area = Rect::new(2, table_y, table_width, table_height);
+                (&table).render(table_area, self.buf);
+                self.y = table_y + table_height;
+            }
+            ViewNodeKind::HierarchicalNavigation => {
+                let show_label = !heading.is_empty() && self.heading_visible(&heading, scope);
+                let nodes = node
+                    .children
+                    .iter()
+                    .map(tree_node_from_view)
+                    .collect::<Vec<_>>();
+                let tree = GlamourTree::new()
+                    .width(width.saturating_sub(4))
+                    .children(nodes)
+                    .enumerator(rounded_enumerator)
+                    .item_style(Style::new().fg(theme.fg))
+                    .enumerator_style(Style::new().fg(theme.divider))
+                    .indenter_style(Style::new().fg(theme.divider));
+                let lines = tree.lines();
+                self.begin_block();
+                let y = self.y;
+                let mut offset = 0u16;
+                if show_label {
+                    put(
+                        self.buf,
+                        2,
+                        y,
+                        width.saturating_sub(4),
+                        &heading,
+                        Style::new()
+                            .fg(theme.highlight)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                    offset += 1;
+                }
+                for (index, line) in lines.iter().enumerate() {
+                    self.buf
+                        .set_line(2, y + offset + index as u16, line, width.saturating_sub(4));
+                }
+                self.y = y + offset + lines.len() as u16;
+            }
+            ViewNodeKind::Progress => {
+                let (percent, message) = progress_values(node.value.as_ref());
+                let label = if heading.is_empty() {
+                    "Progress".to_owned()
+                } else {
+                    heading
+                };
+                self.begin_block();
+                let y = self.y;
+                let line_text = if message.is_empty() {
+                    label
+                } else {
+                    format!("{label}  {message}")
+                };
+                put(
+                    self.buf,
+                    2,
+                    y,
+                    width.saturating_sub(4),
+                    &line_text,
+                    Style::new().fg(theme.fg),
+                );
+                draw_progress_bar(
+                    self.buf,
+                    Rect::new(2, y + 1, width.saturating_sub(4).max(8), 1),
+                    theme,
+                    percent,
+                );
+                self.y = y + 2;
+            }
         }
     }
 }
@@ -575,84 +1139,60 @@ fn draw_page(
     if area.width < 8 || area.height == 0 {
         return;
     }
-    let heading = format!("{} > {}", page.class_title, page.title);
-    rule::dashed_title(
-        Rect::new(area.x, area.y, area.width, 1),
-        buf,
-        &heading,
-        theme.highlight,
-        theme.primary,
-        theme.processing[0],
-    );
-    let body = Rect::new(
-        area.x,
-        area.y + 1,
-        area.width,
-        area.height.saturating_sub(1),
-    );
-    if body.height == 0 {
-        return;
-    }
     let view = page.view.clone();
-    let focus = page.focusables.get(page.focus).cloned();
     let node_count = count_nodes(&view.nodes);
-    let bound = (node_count * 18 + 96).clamp(64, 2048) as u16;
-    let offscreen_height = bound.max(body.height + 32);
-    let mut offscreen = Buffer::empty(Rect::new(0, 0, body.width, offscreen_height));
+    let bound = (node_count * 20 + 128).clamp(64, 2048) as u16;
+    let offscreen_height = bound.max(area.height + 48);
+    let mut offscreen = Buffer::empty(Rect::new(0, 0, area.width, offscreen_height));
     offscreen.set_style(
-        Rect::new(0, 0, body.width, offscreen_height),
+        Rect::new(0, 0, area.width, offscreen_height),
         Style::new().fg(theme.fg).bg(theme.surface),
     );
-    let mut y = 0u16;
-    draw_nodes(
-        &view.nodes,
-        page,
-        theme,
-        ascii,
-        focus.as_ref(),
-        body.width,
-        &mut offscreen,
-        &mut y,
-    );
-    if !page.validation.valid || !page.validation.warnings.is_empty() {
-        if y > 0 {
-            y = y.saturating_add(1);
-        }
-        for issue in &page.validation.errors {
+    let validation = page.validation.clone();
+    let mut renderer = PageRenderer::new(page, &mut offscreen, theme, ascii, area.width);
+    let page_title = renderer.page_title.clone();
+    renderer.draw_nodes(&view.nodes, &page_title);
+    if !validation.valid || !validation.warnings.is_empty() {
+        renderer.begin_block();
+        let y = renderer.y;
+        let mut offset = 0u16;
+        for issue in &validation.errors {
             let path = issue
                 .path
                 .as_deref()
                 .map(|path| format!("{path}: "))
                 .unwrap_or_default();
             put(
-                &mut offscreen,
+                renderer.buf,
                 2,
-                y,
-                body.width.saturating_sub(4),
+                y + offset,
+                area.width.saturating_sub(4),
                 &format!("! {path}{}", issue.message),
                 Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
             );
-            y = y.saturating_add(1);
+            offset += 1;
         }
-        for issue in &page.validation.warnings {
+        for issue in &validation.warnings {
             let path = issue
                 .path
                 .as_deref()
                 .map(|path| format!("{path}: "))
                 .unwrap_or_default();
             put(
-                &mut offscreen,
+                renderer.buf,
                 2,
-                y,
-                body.width.saturating_sub(4),
+                y + offset,
+                area.width.saturating_sub(4),
                 &format!("! warning: {path}{}", issue.message),
                 Style::new().fg(theme.warning[2]),
             );
-            y = y.saturating_add(1);
+            offset += 1;
         }
+        renderer.y = y + offset;
     }
-    let total = y.min(offscreen_height);
-    let visible = body.height as usize;
+    let total = renderer.y.min(offscreen_height);
+    drop(renderer);
+    let visible = area.height as usize;
     let max_scroll = usize::from(total).saturating_sub(visible);
     if page.scroll > max_scroll {
         page.scroll = max_scroll;
@@ -662,506 +1202,10 @@ fn draw_page(
         if src_y >= usize::from(total) {
             break;
         }
-        for x in 0..body.width {
+        for x in 0..area.width {
             let src = offscreen[(x, src_y as u16)].clone();
-            if let Some(dst) = buf.cell_mut(Position::new(body.x + x, body.y + row as u16)) {
+            if let Some(dst) = buf.cell_mut(Position::new(area.x + x, area.y + row as u16)) {
                 *dst = src;
-            }
-        }
-    }
-}
-
-fn count_nodes(nodes: &[ViewNode]) -> usize {
-    nodes
-        .iter()
-        .map(|node| 1 + count_nodes(&node.children))
-        .sum::<usize>()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_nodes(
-    nodes: &[ViewNode],
-    page: &mut PageState,
-    theme: DashboardTheme,
-    ascii: bool,
-    focus: Option<&FocusItem>,
-    width: u16,
-    buf: &mut Buffer,
-    y: &mut u16,
-) {
-    for node in nodes {
-        draw_node(node, page, theme, ascii, focus, width, buf, y);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_node(
-    node: &ViewNode,
-    page: &mut PageState,
-    theme: DashboardTheme,
-    ascii: bool,
-    focus: Option<&FocusItem>,
-    width: u16,
-    buf: &mut Buffer,
-    y: &mut u16,
-) {
-    let max_y = buf.area.height;
-    if *y >= max_y {
-        return;
-    }
-    let title = node
-        .title
-        .clone()
-        .or_else(|| node.label.clone())
-        .unwrap_or_default();
-    match node.kind {
-        ViewNodeKind::Section => {
-            if !title.trim().is_empty() {
-                put(
-                    buf,
-                    1,
-                    *y,
-                    width.saturating_sub(2),
-                    &format!("{} {}", glyph("▸", "*", ascii), title),
-                    Style::new()
-                        .fg(theme.highlight)
-                        .add_modifier(Modifier::BOLD),
-                );
-                *y += 1;
-            }
-            draw_nodes(&node.children, page, theme, ascii, focus, width, buf, y);
-        }
-        ViewNodeKind::Form
-        | ViewNodeKind::ActionBar
-        | ViewNodeKind::Conditional
-        | ViewNodeKind::Dialogs => {
-            draw_nodes(&node.children, page, theme, ascii, focus, width, buf, y);
-        }
-        ViewNodeKind::Wizard => {
-            let count = node.children.len();
-            for (index, child) in node.children.iter().enumerate() {
-                if count > 1 {
-                    let title = child
-                        .title
-                        .clone()
-                        .or_else(|| child.label.clone())
-                        .unwrap_or_else(|| format!("Step {}", index + 1));
-                    put(
-                        buf,
-                        1,
-                        *y,
-                        width.saturating_sub(2),
-                        &format!("Step {}/{}: {title}", index + 1, count),
-                        Style::new().fg(theme.average).add_modifier(Modifier::BOLD),
-                    );
-                    *y += 1;
-                }
-                draw_nodes(
-                    std::slice::from_ref(child),
-                    page,
-                    theme,
-                    ascii,
-                    focus,
-                    width,
-                    buf,
-                    y,
-                );
-            }
-        }
-        ViewNodeKind::Text
-        | ViewNodeKind::Secret
-        | ViewNodeKind::Numeric
-        | ViewNodeKind::Boolean
-        | ViewNodeKind::Choice
-        | ViewNodeKind::Multiline => {
-            let focused = matches!(focus, Some(FocusItem::Field(id)) if id == &node.id);
-            let label_width = (width / 3).clamp(10, 22).min(width.saturating_sub(4));
-            let Some(field) = page.fields.get_mut(&node.id) else {
-                let label = if title.is_empty() {
-                    node.id.clone()
-                } else {
-                    title
-                };
-                put(
-                    buf,
-                    1,
-                    *y,
-                    width.saturating_sub(2),
-                    &format!("{label}: {}", value_text(&node.value)),
-                    Style::new().fg(theme.fg),
-                );
-                *y += 1;
-                return;
-            };
-            let label_style = if focused {
-                Style::new().fg(theme.primary).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().fg(theme.muted)
-            };
-            match &mut field.control {
-                FieldControl::Boolean { .. } => {
-                    if focused {
-                        put(
-                            buf,
-                            0,
-                            *y,
-                            1,
-                            glyph("▸", ">", ascii),
-                            Style::new().fg(theme.primary),
-                        );
-                    }
-                    style_control(&mut field.control, theme, focused);
-                    let area = Rect::new(2, *y, width.saturating_sub(2), 1);
-                    field.control.render(area, buf);
-                    *y += 1;
-                }
-                FieldControl::Choice { radio } => {
-                    put(buf, 1, *y, label_width, &field.label, label_style);
-                    *y += 1;
-                    let options = radio.options.len().max(1) as u16;
-                    style_control(&mut field.control, theme, focused);
-                    let area = Rect::new(3, *y, width.saturating_sub(3), options);
-                    field.control.render(area, buf);
-                    *y = y.saturating_add(options);
-                }
-                FieldControl::Multiline { .. } | FieldControl::Json { .. } => {
-                    let label_text = if focused {
-                        format!("{} {}", glyph("▸", ">", ascii), field.label)
-                    } else {
-                        format!("  {}", field.label)
-                    };
-                    put(
-                        buf,
-                        1,
-                        *y,
-                        width.saturating_sub(2),
-                        &label_text,
-                        label_style,
-                    );
-                    *y += 1;
-                    let height = field.control.height(width.saturating_sub(4)).clamp(2, 6);
-                    style_control(&mut field.control, theme, focused);
-                    let area = Rect::new(2, *y, width.saturating_sub(2), height);
-                    field.control.render(area, buf);
-                    *y = y.saturating_add(height);
-                }
-                _ => {
-                    let label_text = if focused {
-                        format!("{} {}", glyph("▸", ">", ascii), field.label)
-                    } else {
-                        field.label.clone()
-                    };
-                    put(buf, 1, *y, label_width, &label_text, label_style);
-                    style_control(&mut field.control, theme, focused);
-                    let x = label_width.saturating_add(2);
-                    let area = Rect::new(x, *y, width.saturating_sub(x), 1);
-                    field.control.render(area, buf);
-                    *y += 1;
-                }
-            }
-            if let Some(error) = &field.error {
-                put(
-                    buf,
-                    3,
-                    *y,
-                    width.saturating_sub(4),
-                    &format!("! {error}"),
-                    Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
-                );
-                *y += 1;
-            }
-            if let Some(help) = &field.help
-                && focused
-            {
-                put(
-                    buf,
-                    3,
-                    *y,
-                    width.saturating_sub(4),
-                    help,
-                    Style::new().fg(theme.muted),
-                );
-                *y += 1;
-            }
-        }
-        ViewNodeKind::Action => {
-            let focused = matches!(focus, Some(FocusItem::Action(id)) if id == &node.id);
-            let label = if title.is_empty() {
-                node.id.clone()
-            } else {
-                title
-            };
-            let style = if focused {
-                Style::new()
-                    .fg(theme.surface)
-                    .bg(theme.primary)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::new()
-                    .fg(theme.highlight)
-                    .add_modifier(Modifier::BOLD)
-            };
-            let text = if focused {
-                format!(" {} {} ", glyph("▸", ">", ascii), label)
-            } else {
-                format!("   {label} ")
-            };
-            put(buf, 1, *y, width.saturating_sub(2), &text, style);
-            *y += 1;
-        }
-        ViewNodeKind::ReadOnly => {
-            let label = if title.is_empty() {
-                node.id.clone()
-            } else {
-                title
-            };
-            let text = format!("{label}: {}", value_text(&node.value));
-            put(
-                buf,
-                2,
-                *y,
-                width.saturating_sub(4),
-                &text,
-                Style::new().fg(theme.fg),
-            );
-            *y += 1;
-        }
-        ViewNodeKind::Help => {
-            let text = node
-                .help
-                .clone()
-                .or_else(|| {
-                    node.value
-                        .as_ref()
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .or_else(|| node.title.clone())
-                .or_else(|| node.label.clone())
-                .unwrap_or_default();
-            if !text.is_empty() {
-                for line in wrap_text(&text, width.saturating_sub(4) as usize) {
-                    put(
-                        buf,
-                        2,
-                        *y,
-                        width.saturating_sub(4),
-                        &format!("i {line}"),
-                        Style::new().fg(theme.muted),
-                    );
-                    *y += 1;
-                }
-            }
-        }
-        ViewNodeKind::Validation => {
-            let text = node
-                .value
-                .as_ref()
-                .map(value_text_ref)
-                .filter(|text| !text.is_empty())
-                .or_else(|| node.label.clone())
-                .or_else(|| node.title.clone())
-                .unwrap_or_default();
-            for line in wrap_text(&text, width.saturating_sub(4) as usize) {
-                put(
-                    buf,
-                    2,
-                    *y,
-                    width.saturating_sub(4),
-                    &format!("! {line}"),
-                    Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
-                );
-                *y += 1;
-            }
-        }
-        ViewNodeKind::Confirmation => {
-            let text = if title.is_empty() {
-                "Confirmation required".to_owned()
-            } else {
-                title
-            };
-            put(
-                buf,
-                2,
-                *y,
-                width.saturating_sub(4),
-                &format!("{} {}", glyph("?", "?", ascii), text),
-                Style::new()
-                    .fg(theme.warning[2])
-                    .add_modifier(Modifier::BOLD),
-            );
-            *y += 1;
-            draw_nodes(&node.children, page, theme, ascii, focus, width, buf, y);
-        }
-        ViewNodeKind::Summary => {
-            if !title.is_empty() {
-                put(
-                    buf,
-                    1,
-                    *y,
-                    width.saturating_sub(2),
-                    &title,
-                    Style::new()
-                        .fg(theme.highlight)
-                        .add_modifier(Modifier::BOLD),
-                );
-                *y += 1;
-            }
-            if let Some(value) = &node.value
-                && !value.is_null()
-            {
-                for line in wrap_text(&value_text_ref(value), width.saturating_sub(4) as usize) {
-                    put(
-                        buf,
-                        2,
-                        *y,
-                        width.saturating_sub(4),
-                        &line,
-                        Style::new().fg(theme.fg),
-                    );
-                    *y += 1;
-                }
-            }
-            draw_nodes(&node.children, page, theme, ascii, focus, width, buf, y);
-        }
-        ViewNodeKind::List => {
-            let items = list_items(node);
-            if !title.is_empty() {
-                put(
-                    buf,
-                    1,
-                    *y,
-                    width.saturating_sub(2),
-                    &title,
-                    Style::new()
-                        .fg(theme.highlight)
-                        .add_modifier(Modifier::BOLD),
-                );
-                *y += 1;
-            }
-            let list = GlamourList::new()
-                .width(width.saturating_sub(4))
-                .items(items.clone())
-                .item_style(Style::new().fg(theme.fg))
-                .enumerator_style(Style::new().fg(theme.primary));
-            let height = items.len().max(1) as u16;
-            let area = Rect::new(2, *y, width.saturating_sub(2), height);
-            (&list).render(area, buf);
-            *y += height;
-        }
-        ViewNodeKind::Table => {
-            if !title.is_empty() {
-                put(
-                    buf,
-                    1,
-                    *y,
-                    width.saturating_sub(2),
-                    &title,
-                    Style::new()
-                        .fg(theme.highlight)
-                        .add_modifier(Modifier::BOLD),
-                );
-                *y += 1;
-            }
-            let (headers, rows) = table_data(node);
-            if headers.is_empty() && rows.is_empty() {
-                draw_nodes(&node.children, page, theme, ascii, focus, width, buf, y);
-                return;
-            }
-            let height = (headers.len() + rows.len() + 2).max(2) as u16;
-            let table_width = width.saturating_sub(4).max(10);
-            let table = GlamourTable::new()
-                .headers(headers)
-                .rows(rows)
-                .width(table_width)
-                .height(height)
-                .border_top(false)
-                .border_bottom(false)
-                .border_left(false)
-                .border_right(false)
-                .border_header(false)
-                .border_column(false)
-                .border_row(false)
-                .base_style(Style::new().fg(theme.fg).bg(theme.surface))
-                .style_fn(move |row, _| {
-                    if row == -1 {
-                        Style::new()
-                            .fg(theme.primary)
-                            .bg(theme.surface)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::new().fg(theme.fg).bg(theme.surface)
-                    }
-                });
-            let area = Rect::new(2, *y, table_width, height);
-            (&table).render(area, buf);
-            *y += height;
-        }
-        ViewNodeKind::HierarchicalNavigation => {
-            if !title.is_empty() {
-                put(
-                    buf,
-                    1,
-                    *y,
-                    width.saturating_sub(2),
-                    &title,
-                    Style::new()
-                        .fg(theme.highlight)
-                        .add_modifier(Modifier::BOLD),
-                );
-                *y += 1;
-            }
-            let nodes = node
-                .children
-                .iter()
-                .map(tree_node_from_view)
-                .collect::<Vec<_>>();
-            let tree = GlamourTree::new()
-                .width(width.saturating_sub(4))
-                .children(nodes)
-                .enumerator(rounded_enumerator)
-                .item_style(Style::new().fg(theme.fg))
-                .enumerator_style(Style::new().fg(theme.divider))
-                .indenter_style(Style::new().fg(theme.divider));
-            let lines = tree.lines();
-            for (offset, line) in lines.iter().enumerate() {
-                let row = *y + offset as u16;
-                if row >= max_y {
-                    break;
-                }
-                buf.set_line(2, row, line, width.saturating_sub(2));
-            }
-            *y += lines.len() as u16;
-        }
-        ViewNodeKind::Progress => {
-            let (percent, message) = progress_values(node.value.as_ref());
-            let label = if title.is_empty() {
-                "Progress".to_owned()
-            } else {
-                title
-            };
-            let line_text = if message.is_empty() {
-                label.clone()
-            } else {
-                format!("{label}  {message}")
-            };
-            put(
-                buf,
-                2,
-                *y,
-                width.saturating_sub(4),
-                &line_text,
-                Style::new().fg(theme.fg),
-            );
-            *y += 1;
-            if *y < max_y {
-                draw_progress_bar(
-                    buf,
-                    Rect::new(2, *y, width.saturating_sub(4).max(8), 1),
-                    theme,
-                    percent,
-                );
-                *y += 1;
             }
         }
     }
@@ -1171,16 +1215,7 @@ fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
     let theme = app.theme;
     let ascii = app.ascii;
     if matches!(app.overlay, Some(Overlay::Help)) {
-        let inner = overlay_panel(
-            buf,
-            area,
-            area.width.min(86),
-            area.height.min(18),
-            "Help",
-            theme,
-            ascii,
-        );
-        render_full_help(buf, inner, app);
+        draw_help_overlay(buf, area, app);
         return;
     }
     let Some(overlay) = app.overlay.as_mut() else {
@@ -1896,6 +1931,17 @@ fn draw_schema_field(
     }
 }
 
+fn clear_rect(buf: &mut Buffer, area: Rect, style: Style) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
+                cell.set_symbol(" ");
+                cell.set_style(style);
+            }
+        }
+    }
+}
+
 fn overlay_panel(
     buf: &mut Buffer,
     area: Rect,
@@ -1905,7 +1951,9 @@ fn overlay_panel(
     theme: DashboardTheme,
     ascii: bool,
 ) -> Rect {
-    let rect = surface::centered_rect(area, width.max(4), height.max(3));
+    let width = width.max(12).min(area.width);
+    let height = height.max(5).min(area.height);
+    let rect = surface::centered_rect(area, width, height);
     let border = if ascii {
         Border::ascii()
     } else {
@@ -1914,17 +1962,211 @@ fn overlay_panel(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_set(border.into_border_set())
-        .border_style(Style::new().fg(theme.processing[2]))
-        .style(Style::new().fg(theme.fg).bg(theme.surface))
-        .title(Line::from(Span::styled(
-            format!(" {title} "),
-            Style::new()
-                .fg(theme.highlight)
-                .add_modifier(Modifier::BOLD),
-        )));
+        .border_style(Style::new().fg(theme.primary))
+        .style(Style::new().fg(theme.fg).bg(theme.surface));
     let inner = block.inner(rect);
     block.render(rect, buf);
-    inner
+    clear_rect(buf, inner, Style::new().fg(theme.fg).bg(theme.surface));
+    if inner.height >= 2 && inner.width >= 4 {
+        draw_dialog_title(
+            buf,
+            Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1),
+            title,
+            theme,
+            ascii,
+        );
+    }
+    Rect::new(
+        inner.x + 1,
+        inner.y.saturating_add(2),
+        inner.width.saturating_sub(2),
+        inner.height.saturating_sub(2),
+    )
+}
+
+fn draw_dialog_title(
+    buf: &mut Buffer,
+    area: Rect,
+    title: &str,
+    theme: DashboardTheme,
+    ascii: bool,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let title = format!("{title} ");
+    let title_width = put(
+        buf,
+        area.x,
+        area.y,
+        area.width,
+        &title,
+        Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
+    );
+    let fill_start = area.x.saturating_add(title_width);
+    let fill_end = area.right();
+    let fill = fill_end.saturating_sub(fill_start);
+    if fill == 0 {
+        return;
+    }
+    let from = theme.primary;
+    let to = theme.processing[0];
+    let glyph_str = glyph("╱", "/", ascii);
+    for index in 0..fill {
+        let t = if fill > 1 {
+            index as f32 / (fill - 1) as f32
+        } else {
+            1.0
+        };
+        put(
+            buf,
+            fill_start + index,
+            area.y,
+            1,
+            glyph_str,
+            Style::new().fg(crate::theme::title_gradient(from, to, t)),
+        );
+    }
+}
+
+fn draw_help_overlay(buf: &mut Buffer, area: Rect, app: &App) {
+    let theme = app.theme;
+    let ascii = app.ascii;
+    let groups = help_groups(app);
+    let max_width = area.width.saturating_sub(2).max(20);
+    let width = max_width.min(88);
+    let body_width = width.saturating_sub(4);
+    let columns = body_width >= 80 && groups.len() > 1;
+    let column_width = if columns {
+        body_width.saturating_sub(2) / 2
+    } else {
+        body_width
+    };
+    let rendered: Vec<Vec<Line<'static>>> = groups
+        .iter()
+        .map(|(title, bindings)| help_group_lines(title, bindings, theme))
+        .collect();
+    let (left, right) = if columns {
+        split_help_columns(rendered)
+    } else {
+        let mut lines = Vec::new();
+        for group in rendered {
+            if !lines.is_empty() {
+                lines.push(blank_line());
+            }
+            lines.extend(group);
+        }
+        (lines, Vec::new())
+    };
+    let content_height = if columns {
+        left.len().max(right.len())
+    } else {
+        left.len()
+    };
+    let max_height = area.height.max(8);
+    let height = ((content_height + 2 + 4) as u16).min(max_height).max(8);
+    let body = overlay_panel(buf, area, width, height, "Help", theme, ascii);
+    if body.height < 2 || body.width == 0 {
+        return;
+    }
+    let visible_height = body.height.saturating_sub(2) as usize;
+    for (offset, line) in left.iter().take(visible_height).enumerate() {
+        buf.set_line(body.x, body.y + offset as u16, line, column_width);
+    }
+    if columns {
+        for (offset, line) in right.iter().take(visible_height).enumerate() {
+            buf.set_line(
+                body.x + column_width + 2,
+                body.y + offset as u16,
+                line,
+                column_width,
+            );
+        }
+    }
+    let footer_binding = ratatui_glamour::widgets::key::Binding::new([
+        ratatui_glamour::widgets::key::with_keys(&["esc", "?"]),
+        ratatui_glamour::widgets::key::with_help("Esc/?", "close"),
+    ]);
+    let footer = dialog_help_line(theme, &[footer_binding]);
+    buf.set_line(body.x, body.bottom() - 1, &footer, body.width);
+}
+
+fn split_help_columns(groups: Vec<Vec<Line<'static>>>) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut left_height = 0usize;
+    let mut right_height = 0usize;
+    for group in groups {
+        let height = group.len();
+        if left_height <= right_height {
+            if !left.is_empty() {
+                left.push(blank_line());
+                left_height += 1;
+            }
+            left.extend(group);
+            left_height += height;
+        } else {
+            if !right.is_empty() {
+                right.push(blank_line());
+                right_height += 1;
+            }
+            right.extend(group);
+            right_height += height;
+        }
+    }
+    (left, right)
+}
+
+fn blank_line() -> Line<'static> {
+    Line::from("")
+}
+
+fn help_group_lines(
+    title: &str,
+    bindings: &[ratatui_glamour::widgets::key::Binding],
+    theme: DashboardTheme,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(Span::styled(
+        title.to_owned(),
+        Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
+    ))];
+    let key_width = bindings
+        .iter()
+        .map(|binding| UnicodeWidthStr::width(binding.help().key.as_str()))
+        .max()
+        .unwrap_or(0);
+    for binding in bindings {
+        let help = binding.help();
+        let key = help.key.as_str();
+        let padding = key_width.saturating_sub(UnicodeWidthStr::width(key));
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("{key}{}", " ".repeat(padding)),
+                Style::new().fg(theme.average),
+            ),
+            Span::raw(" "),
+            Span::styled(help.desc.clone(), Style::new().fg(theme.muted)),
+        ]));
+    }
+    lines
+}
+
+fn dialog_help_line(
+    theme: DashboardTheme,
+    bindings: &[ratatui_glamour::widgets::key::Binding],
+) -> Line<'static> {
+    let mut model = ratatui_glamour::widgets::help::Model::new();
+    model.styles = ratatui_glamour::widgets::help::Styles {
+        ellipsis: Style::new().fg(theme.divider),
+        short_key: Style::new().fg(theme.average),
+        short_desc: Style::new().fg(theme.muted),
+        short_separator: Style::new().fg(theme.divider),
+        full_key: Style::new().fg(theme.primary),
+        full_desc: Style::new().fg(theme.fg),
+        full_separator: Style::new().fg(theme.divider),
+    };
+    model.short_help_view(bindings)
 }
 
 fn draw_progress_bar(buf: &mut Buffer, area: Rect, theme: DashboardTheme, percent: f64) {

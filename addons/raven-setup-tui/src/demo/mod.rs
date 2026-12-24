@@ -326,7 +326,7 @@ fn demo_view(class: &str, draft: &Value, page: &str) -> Result<View, ProtocolErr
             )],
         ),
         ("network", "interfaces") => {
-            let mode = str_state(draft, "mode", "dhcp");
+            let mode = str_state(draft, "mode", "DHCP");
             let mtu = int_state(draft, "mtu", 1500);
             (
                 "Interfaces",
@@ -353,7 +353,7 @@ fn demo_view(class: &str, draft: &Value, page: &str) -> Result<View, ProtocolErr
                                         "Addressing",
                                         json!(mode),
                                     ),
-                                    &["dhcp", "static"],
+                                    &["DHCP", "STATIC"],
                                 ),
                                 "network.set",
                                 "mode",
@@ -873,13 +873,13 @@ pub fn install_demo_modules(plane: &mut ControlPlane) {
                     "network.set",
                     "Update interface configuration",
                     json!({
-                        "mode": {"type":"string", "enum":["dhcp","static"]},
+                        "mode": {"type":"string", "enum":["DHCP","STATIC"]},
                         "mtu": {"type":"integer"}
                     }),
                     &[],
                 ),
             ],
-            json!({"mode": "dhcp", "mtu": 1500}),
+            json!({"mode": "DHCP", "mtu": 1500}),
         ),
         DemoModule::new(
             "users",
