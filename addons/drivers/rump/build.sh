@@ -93,7 +93,13 @@ cp "$libc_dir/libc.a" "$libc_dir/crt1.o" \
 if [ "$dynamic" = 1 ]; then
     cp "$libc_dir/Scrt1.o" "$libc_dir/libc.so.1" "$sysroot/usr/lib/"
 fi
-builtins=${RAVEN_BUILTINS:-$(clang --print-resource-dir)/lib/linux/libclang_rt.builtins-$arch.a}
+if [ -n "${RAVEN_BUILTINS:-}" ]; then
+    builtins=$RAVEN_BUILTINS
+elif [ "$arch" = aarch64 ]; then
+    builtins=$(clang --target=aarch64-linux-gnu --print-libgcc-file-name 2>/dev/null || true)
+else
+    builtins=$(clang --print-resource-dir)/lib/linux/libclang_rt.builtins-$arch.a
+fi
 if [ ! -f "$builtins" ]; then
     echo "rump-host: missing compiler builtins: $builtins (set RAVEN_BUILTINS)" >&2
     exit 2

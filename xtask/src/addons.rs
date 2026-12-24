@@ -232,9 +232,67 @@ pub(crate) fn ensure_tls_ca_bundle(root: &Path, profile: &Profile) -> Result<()>
     Ok(())
 }
 
-/// Refuse an image whose staged addon binaries are older than their inputs.
+/// Run the documented build for one add-on when its staged output is missing or stale.
+fn rebuild_addon(root: &Path, addon: &str, arch: &str) -> Result<()> {
+    let script = root.join("addons").join(addon).join("build.sh");
+    if !script.is_file() {
+        bail!(
+            "staged addon `{addon}` needs rebuilding but {} is missing",
+            script.display()
+        );
+    }
+    let status = std::process::Command::new("sh")
+        .arg(&script)
+        .arg("--arch")
+        .arg(arch)
+        .current_dir(root)
+        .status()
+        .with_context(|| format!("cannot run {}", script.display()))?;
+    if !status.success() {
+        bail!("addon `{addon}` build failed ({status})");
+    }
+    Ok(())
+}
+
+fn stale_addon(root: &Path, addon: &str, arch_name: &str, source: &str) -> Result<Option<String>> {
+    let binary = root.join(source);
+    if !binary.is_file() {
+        return Ok(Some(format!("missing addon binary {}", binary.display())));
+    }
+    let inputs = addon_inputs(root, addon, arch_name);
+    let stage = root.join("build").join(arch_name);
+    let sysroot_lib = root
+        .join("build")
+        .join(addon)
+        .join(arch_name)
+        .join("sysroot/usr/lib");
+    if let Some(newer) = newer_material_input(&binary, &inputs, &stage, &sysroot_lib) {
+        return Ok(Some(format!(
+            "stale addon binary {}: {} is newer",
+            binary.display(),
+            newer.display()
+        )));
+    }
+    let sysroot = sysroot_lib.join("libc.a");
+    let libc = stage.join("libc.a");
+    if let (Ok(sysroot_meta), Ok(libc_meta)) = (fs::metadata(&sysroot), fs::metadata(&libc))
+        && let (Ok(sysroot_time), Ok(libc_time)) = (sysroot_meta.modified(), libc_meta.modified())
+        && libc_time > sysroot_time
+        && !same_content(&libc, &sysroot)
+    {
+        return Ok(Some(format!(
+            "stale addon sysroot {}: {} is newer",
+            sysroot.display(),
+            libc.display()
+        )));
+    }
+    Ok(None)
+}
+
+/// Build stale or missing add-on binaries, then refuse an image if any are still stale.
 pub(crate) fn ensure_current(root: &Path, arch: Arch, profile: &Profile) -> Result<()> {
     let arch_name = arch.as_str();
+    let mut pending = std::collections::BTreeSet::new();
     for file in &profile.initfs.files {
         if !file.generated {
             continue;
@@ -246,37 +304,30 @@ pub(crate) fn ensure_current(root: &Path, arch: Arch, profile: &Profile) -> Resu
         if !root.join("addons").join(addon).is_dir() {
             continue;
         }
-        let binary = root.join(&source);
-        if !binary.is_file() {
+        if stale_addon(root, addon, arch_name, &source)?.is_some() {
+            pending.insert(addon.to_string());
+        }
+    }
+    for addon in &pending {
+        rebuild_addon(root, addon, arch_name)?;
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    for file in &profile.initfs.files {
+        if !file.generated {
             continue;
         }
-        let inputs = addon_inputs(root, addon, arch_name);
-        let stage = root.join("build").join(arch_name);
-        let sysroot_lib = root
-            .join("build")
-            .join(addon)
-            .join(arch_name)
-            .join("sysroot/usr/lib");
-        if let Some(newer) = newer_material_input(&binary, &inputs, &stage, &sysroot_lib) {
-            bail!(
-                "stale addon binary {}: {} is newer; rebuild with `sh addons/{}/build.sh`",
-                binary.display(),
-                newer.display(),
-                addon
-            );
+        let source = file.src.replace("{arch}", arch_name);
+        let Some(addon) = addon_of(&source) else {
+            continue;
+        };
+        if !pending.contains(addon) {
+            continue;
         }
-        let sysroot = sysroot_lib.join("libc.a");
-        let libc = stage.join("libc.a");
-        if let (Ok(sysroot_meta), Ok(libc_meta)) = (fs::metadata(&sysroot), fs::metadata(&libc))
-            && let (Ok(sysroot_time), Ok(libc_time)) =
-                (sysroot_meta.modified(), libc_meta.modified())
-            && libc_time > sysroot_time
-            && !same_content(&libc, &sysroot)
-        {
+        if let Some(reason) = stale_addon(root, addon, arch_name, &source)? {
             bail!(
-                "stale addon sysroot {}: {} is newer; rebuild with `sh addons/{}/build.sh`",
-                sysroot.display(),
-                libc.display(),
+                "{reason}; rebuild with `sh addons/{}/build.sh --arch {arch_name}` did not produce a current binary",
                 addon
             );
         }
