@@ -3066,6 +3066,134 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-module-appearance"
+version = "0.1.0"
+dependencies = [
+ "raven-setup",
+ "raven-theme",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-hardware"
+version = "0.1.0"
+dependencies = [
+ "raven-proto-dev",
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-network"
+version = "0.1.0"
+dependencies = [
+ "raven-config",
+ "raven-setup",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "raven-module-packages"
+version = "0.1.0"
+dependencies = [
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-security"
+version = "0.1.0"
+dependencies = [
+ "raven-pfctl",
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-services"
+version = "0.1.0"
+dependencies = [
+ "raven-config",
+ "raven-proto-fs",
+ "raven-proto-svc",
+ "raven-scheme",
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-storage"
+version = "0.1.0"
+dependencies = [
+ "raven-config",
+ "raven-proto-block",
+ "raven-proto-fs",
+ "raven-scheme",
+ "raven-setup",
+ "raven-vfs-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-system"
+version = "0.1.0"
+dependencies = [
+ "raven-proto-fs",
+ "raven-scheme",
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-telemetry"
+version = "0.1.0"
+dependencies = [
+ "raven-config",
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-time"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "raven-config",
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-users"
+version = "0.1.0"
+dependencies = [
+ "raven-config",
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "raven-module-vpn"
+version = "0.1.0"
+dependencies = [
+ "raven-setup",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "raven-mount"
 version = "0.1.0"
 dependencies = [

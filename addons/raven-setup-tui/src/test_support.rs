@@ -324,6 +324,17 @@ pub(crate) fn control_plane(name: &str) -> (ControlPlane, Caller, PathBuf, PathB
     let mut config = ControlConfig::new(&journal);
     config.theme_path = theme.clone();
     let mut plane = ControlPlane::new(config).expect("control plane");
+    let module_theme = theme.clone();
+    plane
+        .register_builtin_module(
+            raven_module_appearance::manifest(),
+            Box::new(move |_manifest: &ModuleManifest| {
+                Ok(Box::new(raven_module_appearance::AppearanceModule::new(
+                    module_theme.clone(),
+                )) as Box<dyn SetupModule>)
+            }),
+        )
+        .expect("register appearance fixture");
     let caller = Caller::new("tester");
     plane
         .policy_mut()

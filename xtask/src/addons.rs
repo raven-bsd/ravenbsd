@@ -131,6 +131,106 @@ pub(crate) fn run_setup_tui_cli(root: &Path, args: &[String]) -> Result<()> {
     build_setup_tui(root, arch, release)
 }
 
+/// Built-in Raven Setup modules: `(module directory name, module package, executable name)`.
+pub(crate) const SETUP_MODULES: &[(&str, &str, &str)] = &[
+    ("system", "raven-module-system", "system-module"),
+    ("time", "raven-module-time", "time-module"),
+    ("services", "raven-module-services", "services-module"),
+    ("telemetry", "raven-module-telemetry", "telemetry-module"),
+    ("network", "raven-module-network", "network-module"),
+    ("users", "raven-module-users", "users-module"),
+    ("security", "raven-module-security", "security-module"),
+    ("storage", "raven-module-storage", "storage-module"),
+    ("hardware", "raven-module-hardware", "hardware-module"),
+    ("packages", "raven-module-packages", "packages-module"),
+    ("appearance", "raven-module-appearance", "appearance-module"),
+];
+
+/// Compile and stage every built-in Raven Setup module under `build/<arch>/modules/<name>/`.
+///
+/// Each staged directory contains the immutable `module.toml` and the executable renamed to the
+/// manifest's relative `executable` field, ready for `/usr/lib/raven/modules/<name>/`.
+pub(crate) fn build_setup_modules(root: &Path, arch: Arch, release: bool) -> Result<()> {
+    let target = crate::brush::target_for(arch);
+    let target_dir = root
+        .join("build/cargo")
+        .join(format!("raven-modules-{}", arch.as_str()));
+    let mut args = vec![
+        "+ravenbsd".into(),
+        "build".into(),
+        "--locked".into(),
+        "--target".into(),
+        target.into(),
+        "--target-dir".into(),
+        target_dir.display().to_string(),
+    ];
+    if release {
+        args.insert(3, "--release".into());
+    }
+    for (_, package, _) in SETUP_MODULES {
+        args.push("-p".into());
+        args.push((*package).into());
+    }
+    let code = run_command(
+        &CommandSpec::new("cargo", args, root)
+            .env("RUSTFLAGS", crate::brush::link_plan(root, arch))
+            .env_remove("CARGO_ENCODED_RUSTFLAGS"),
+    )?;
+    if code != 0 {
+        bail!("Raven Setup module build failed with exit code {code}");
+    }
+    let profile = if release { "release" } else { "debug" };
+    for (name, package, executable) in SETUP_MODULES {
+        let directory = root
+            .join("build")
+            .join(arch.as_str())
+            .join("modules")
+            .join(name);
+        fs::create_dir_all(&directory)
+            .with_context(|| format!("cannot create {}", directory.display()))?;
+        let staged = directory.join(executable);
+        fs::copy(target_dir.join(target).join(profile).join(package), &staged)
+            .with_context(|| format!("stage {package} at {}", staged.display()))?;
+        if arch == Arch::Aarch64 {
+            crate::build::patch_aarch64_textrel(&staged)?;
+        }
+        crate::brush::verify_load_plan(&staged, arch)?;
+        let manifest = root
+            .join("userland/servers")
+            .join(package)
+            .join("module.toml");
+        fs::copy(&manifest, directory.join("module.toml"))
+            .with_context(|| format!("stage {} at {}", manifest.display(), directory.display()))?;
+    }
+    Ok(())
+}
+
+/// Parse and run `cargo xtask setup-modules --arch <a> [--release]`.
+pub(crate) fn run_setup_modules_cli(root: &Path, args: &[String]) -> Result<()> {
+    let mut arch = None;
+    let mut release = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--arch" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| anyhow::anyhow!("setup-modules: --arch needs a value"))?;
+                arch = Some(Arch::parse(value).ok_or_else(|| {
+                    anyhow::anyhow!("setup-modules: unknown architecture `{value}`")
+                })?);
+            }
+            "--release" => release = true,
+            "--debug" => release = false,
+            other => bail!("setup-modules: unknown argument `{other}`"),
+        }
+        index += 1;
+    }
+    let arch = arch.ok_or_else(|| anyhow::anyhow!("setup-modules: --arch is required"))?;
+    build_setup_modules(root, arch, release)
+}
+
 /// The addon name in a staged source such as `build/ssh/x86_64/bin/sshd`, if any.
 #[must_use]
 pub(crate) fn addon_of(source: &str) -> Option<&str> {

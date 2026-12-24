@@ -119,17 +119,26 @@ fn descriptor_builder_serializes_the_golden_shape() {
 }
 
 #[test]
-fn descriptor_builder_rejects_extensions_and_duplicate_ids() {
+fn descriptor_builder_rejects_stateless_extensions_and_supports_state_extensions() {
     let mut manifest = class_manifest();
     manifest.kind = ModuleKind::Extension;
     manifest.class = None;
     manifest.target_class = Some("network".to_owned());
     assert_eq!(
         DescriptorBuilder::new(&manifest)
-            .expect_err("extension")
+            .expect_err("extension without own_class")
             .code,
         ErrorCode::Usage
     );
+    let mut stateful = manifest.clone();
+    stateful.id = "vendor.vpn".to_owned();
+    stateful.own_class = Some("vpn".to_owned());
+    stateful.provides = vec!["vendor.vpn.peers".to_owned()];
+    let descriptor = DescriptorBuilder::new(&stateful)
+        .expect("stateful extension descriptor")
+        .build();
+    assert_eq!(descriptor.id, "vpn");
+    assert_eq!(descriptor.module, "vendor.vpn");
 
     let builder = DescriptorBuilder::new(&class_manifest())
         .expect("builder")

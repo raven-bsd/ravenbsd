@@ -30,7 +30,6 @@ pub mod cli;
 pub mod control;
 pub mod events;
 pub mod journal;
-pub mod modules;
 pub mod operation;
 pub mod registry;
 pub mod sdk;

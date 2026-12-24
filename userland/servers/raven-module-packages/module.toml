@@ -1,0 +1,15 @@
+id = "raven-module-packages"
+kind = "class"
+title = "Packages"
+version = "1.0.0"
+class = "packages"
+category = "software"
+category_title = "Software"
+navigation_order = 10
+mode = "packages"
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+executable = "packages-module"
+service_identity = "raven-setup-packages"
+privileges = ["rpx.inspect", "rpx.plan", "rpx.apply"]
+capabilities = ["packages.inspect", "packages.action"]
+packaging = { package = "raven-module-packages", license = "BSD-3-Clause", provenance = "userland/servers/raven-module-packages" }

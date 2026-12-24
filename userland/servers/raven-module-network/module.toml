@@ -1,0 +1,19 @@
+id = "raven-module-network"
+kind = "class"
+title = "Network"
+version = "1.0.0"
+class = "network"
+category = "network"
+category_title = "Network"
+navigation_order = 20
+mode = "network"
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+executable = "network-module"
+service_identity = "raven-setup-network"
+privileges = ["network.config.read", "network.config.write"]
+capabilities = ["network.config", "network.configure"]
+
+[packaging]
+package = "raven-module-network"
+license = "BSD-3-Clause"
+provenance = "userland/servers/raven-module-network"

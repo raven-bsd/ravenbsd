@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! Static manifest for the built-in Network module.
+
+use raven_setup::catalog::ModuleKind;
+use raven_setup::sdk::{ModuleManifest, PackagingMetadata};
+use raven_setup::wire::ProtocolRange;
+
+/// Return the installed Network module manifest.
+pub fn manifest() -> ModuleManifest {
+    ModuleManifest {
+        id: "raven-module-network".to_owned(),
+        kind: ModuleKind::Class,
+        title: "Network".to_owned(),
+        version: "1.0.0".to_owned(),
+        class: Some("network".to_owned()),
+        own_class: None,
+        target_class: None,
+        target_category: None,
+        category: "network".to_owned(),
+        category_title: Some("Network".to_owned()),
+        navigation_order: 20,
+        mode: Some("network".to_owned()),
+        protocol: ProtocolRange::CURRENT,
+        executable: "network-module".to_owned(),
+        service_identity: "raven-setup-network".to_owned(),
+        service_args: Vec::new(),
+        privileges: vec![
+            "network.config.read".to_owned(),
+            "network.config.write".to_owned(),
+        ],
+        capabilities: vec!["network.config".to_owned(), "network.configure".to_owned()],
+        dependencies: Vec::new(),
+        provides: Vec::new(),
+        resources: Vec::new(),
+        packaging: Some(PackagingMetadata {
+            package: Some("raven-module-network".to_owned()),
+            license: Some("BSD-3-Clause".to_owned()),
+            provenance: Some("userland/servers/raven-module-network".to_owned()),
+        }),
+    }
+}

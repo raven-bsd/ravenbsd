@@ -1,0 +1,19 @@
+id = "raven-module-users"
+kind = "class"
+title = "Users & Groups"
+version = "1.0.0"
+class = "users"
+category = "security"
+category_title = "Security"
+navigation_order = 10
+mode = "users"
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+executable = "users-module"
+service_identity = "raven-setup-users"
+privileges = ["passwd.write", "group.write", "shadow.write", "autologin.write"]
+capabilities = ["users.list", "users.action"]
+
+[packaging]
+package = "raven-module-users"
+license = "BSD-3-Clause"
+provenance = "userland/servers/raven-module-users"

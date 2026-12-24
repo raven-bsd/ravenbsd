@@ -1,0 +1,19 @@
+id = "raven-module-hardware"
+kind = "class"
+title = "Hardware"
+version = "1.0.0"
+class = "hardware"
+category = "hardware"
+category_title = "Hardware"
+navigation_order = 50
+mode = "hardware"
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 1 } }
+executable = "hardware-module"
+service_identity = "raven-setup-hardware"
+privileges = ["hardware.inventory"]
+capabilities = ["hardware.inventory"]
+
+[packaging]
+package = "raven-module-hardware"
+license = "BSD-3-Clause"
+provenance = "userland/servers/raven-module-hardware"

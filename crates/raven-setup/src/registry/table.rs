@@ -19,6 +19,7 @@ use crate::session::{InvokeResult, PlanStep, ProbeResult, ValidationResult, View
 use crate::wire::{ErrorCode, ProtocolError, ProtocolRange, ProtocolVersion, negotiate};
 
 use super::module::{ModuleApplied, ModuleFactory, ModulePlan, SetupModule};
+use super::process::ProcessModuleFactory;
 
 /// A discovery or lifecycle issue kept for diagnostics without failing other modules.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +53,7 @@ pub struct Registry {
     events: Vec<EventNotification>,
     sequence: u64,
     modules_dir: Option<PathBuf>,
+    module_env: BTreeMap<String, String>,
 }
 
 impl Registry {
@@ -66,6 +68,7 @@ impl Registry {
             events: Vec::new(),
             sequence: 0,
             modules_dir: None,
+            module_env: BTreeMap::new(),
         })
     }
 
@@ -81,6 +84,31 @@ impl Registry {
         factory: Box<dyn ModuleFactory>,
     ) {
         self.factories.insert(module_id.into(), factory);
+    }
+
+    /// Set environment variables passed to discovered module processes.
+    pub fn set_module_env(&mut self, env: BTreeMap<String, String>) {
+        self.module_env = env;
+        // Rebuild disk factories so later activations observe the updated environment.
+        let updates: Vec<(String, PathBuf)> = self
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| {
+                let origin = entry.origin.as_ref()?;
+                let directory = origin.parent().map(Path::to_path_buf)?;
+                Some((id.clone(), directory))
+            })
+            .collect();
+        for (id, directory) in updates {
+            self.factories.insert(
+                id,
+                Box::new(ProcessModuleFactory::with_env(
+                    directory,
+                    self.control_range,
+                    self.module_env.clone(),
+                )),
+            );
+        }
     }
 
     /// Install a built-in manifest without touching disk; state stays `Discovered` until used.
@@ -233,6 +261,10 @@ impl Registry {
                 } else {
                     (ModuleState::Discovered, None, None)
                 };
+                let directory = path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."));
                 self.entries.insert(
                     id.clone(),
                     Entry {
@@ -247,6 +279,16 @@ impl Registry {
                         negotiated: None,
                     },
                 );
+                if !self.factories.contains_key(&id) {
+                    self.factories.insert(
+                        id.clone(),
+                        Box::new(ProcessModuleFactory::with_env(
+                            directory,
+                            self.control_range,
+                            self.module_env.clone(),
+                        )),
+                    );
+                }
                 self.emit(&id, state_name(state));
                 continue;
             };
@@ -396,7 +438,31 @@ impl Registry {
                         && entry.manifest.class.as_deref() == Some(class)
                 })
             })
+            .or_else(|| {
+                self.entries.values().find(|entry| {
+                    entry.compatible
+                        && entry.manifest.kind == ModuleKind::Extension
+                        && entry.manifest.own_class.as_deref() == Some(class)
+                })
+            })
+            .or_else(|| {
+                self.entries.values().find(|entry| {
+                    entry.manifest.kind == ModuleKind::Extension
+                        && entry.manifest.own_class.as_deref() == Some(class)
+                })
+            })
             .map(|entry| entry.manifest.id.as_str())
+    }
+
+    /// Class identity a module owns, or its module id for a stateless extension.
+    fn owned_class(manifest: &ModuleManifest) -> String {
+        match manifest.kind {
+            ModuleKind::Class => manifest.class.clone().unwrap_or_default(),
+            ModuleKind::Extension => manifest
+                .own_class
+                .clone()
+                .unwrap_or_else(|| manifest.id.clone()),
+        }
     }
 
     /// Activate one module, activating declared dependencies first.
@@ -715,14 +781,7 @@ impl Registry {
             }
             self.activate_inner(&dependency, visiting)?;
         }
-        if kind == ModuleKind::Extension {
-            if let Some(entry) = self.entries.get_mut(module_id) {
-                entry.state = ModuleState::Active;
-                entry.reason = None;
-            }
-            self.emit(module_id, "active");
-            return Ok(ModuleState::Active);
-        }
+        let _ = kind;
         let manifest = self
             .entries
             .get(module_id)
@@ -755,7 +814,7 @@ impl Registry {
                 entry.failure_code = Some(error.code);
             }
         })?;
-        let expected_class = manifest.class.as_deref().unwrap_or_default();
+        let expected_class = Self::owned_class(&manifest);
         if descriptor.id != expected_class {
             let error = ProtocolError::new(
                 ErrorCode::Proto,
@@ -801,7 +860,7 @@ impl Registry {
         })?;
         let backend = factory.create(manifest)?;
         let descriptor = backend.descriptor()?;
-        if Some(descriptor.id.as_str()) != manifest.class.as_deref() {
+        if descriptor.id != Self::owned_class(manifest) {
             return Err(ProtocolError::new(
                 ErrorCode::Proto,
                 "upgrade descriptor class does not match manifest class",
@@ -814,6 +873,10 @@ impl Registry {
     fn replace_manifest(&mut self, id: &str, manifest: ModuleManifest, path: PathBuf) {
         let compatible = manifest.negotiate_protocol(&self.control_range).is_ok();
         let conflict = self.conflicts_with_existing(&manifest);
+        let directory = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
         let Some(entry) = self.entries.get_mut(id) else {
             return;
         };
@@ -838,6 +901,16 @@ impl Registry {
         entry.backend = None;
         entry.descriptor = None;
         entry.negotiated = None;
+        if !self.factories.contains_key(id) {
+            self.factories.insert(
+                id.to_owned(),
+                Box::new(ProcessModuleFactory::with_env(
+                    directory,
+                    self.control_range,
+                    self.module_env.clone(),
+                )),
+            );
+        }
     }
 
     fn conflicts_with_existing(&self, manifest: &ModuleManifest) -> bool {
@@ -925,25 +998,18 @@ impl Registry {
     }
 
     fn class_entry(&self, class: &str) -> Result<&Entry, ProtocolError> {
-        self.entries
-            .values()
-            .find(|entry| {
-                entry.compatible
-                    && entry.manifest.kind == ModuleKind::Class
-                    && entry.manifest.class.as_deref() == Some(class)
-            })
-            .or_else(|| {
-                self.entries.values().find(|entry| {
-                    entry.manifest.kind == ModuleKind::Class
-                        && entry.manifest.class.as_deref() == Some(class)
-                })
-            })
-            .ok_or_else(|| {
-                ProtocolError::new(
-                    ErrorCode::Unavailable,
-                    format!("class `{class}` is not installed"),
-                )
-            })
+        let owner_id = self.module_id_for_class(class).ok_or_else(|| {
+            ProtocolError::new(
+                ErrorCode::Unavailable,
+                format!("class `{class}` is not installed"),
+            )
+        })?;
+        self.entries.get(owner_id).ok_or_else(|| {
+            ProtocolError::new(
+                ErrorCode::Unavailable,
+                format!("class `{class}` is not installed"),
+            )
+        })
     }
 
     fn class_entry_mut(&mut self, class: &str) -> Result<&mut Entry, ProtocolError> {

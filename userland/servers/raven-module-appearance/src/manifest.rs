@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Static manifest for the preset Appearance module.
+//! Static manifest for the built-in Appearance module.
 
-use crate::catalog::ModuleKind;
-use crate::sdk::{ModuleManifest, PackagingMetadata};
-use crate::wire::ProtocolRange;
+use raven_setup::catalog::ModuleKind;
+use raven_setup::sdk::{ModuleManifest, PackagingMetadata};
+use raven_setup::wire::ProtocolRange;
 
-/// Return the built-in appearance module manifest.
+/// Return the installed Appearance module manifest.
 pub fn manifest() -> ModuleManifest {
     ModuleManifest {
         id: "raven-module-appearance".to_owned(),
@@ -36,9 +36,9 @@ pub fn manifest() -> ModuleManifest {
         provides: Vec::new(),
         resources: Vec::new(),
         packaging: Some(PackagingMetadata {
-            package: Some("raven-setup".to_owned()),
+            package: Some("raven-module-appearance".to_owned()),
             license: Some("BSD-3-Clause".to_owned()),
-            provenance: Some("crates/raven-setup/src/modules/appearance".to_owned()),
+            provenance: Some("userland/servers/raven-module-appearance".to_owned()),
         }),
     }
 }

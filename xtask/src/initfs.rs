@@ -411,6 +411,22 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
     {
         crate::addons::build_rtop(root, arch)?;
     }
+    if profile
+        .initfs
+        .files
+        .iter()
+        .any(|file| file.src == "build/{arch}/raven-setup-tui")
+    {
+        crate::addons::build_setup_tui(root, arch, release)?;
+    }
+    if profile
+        .initfs
+        .files
+        .iter()
+        .any(|file| file.src.starts_with("build/{arch}/modules/"))
+    {
+        crate::addons::build_setup_modules(root, arch, release)?;
+    }
     if !plan.uutils.is_empty() {
         ensure_uutils(root, arch, profile)?;
     }

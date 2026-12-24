@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+#
+# Raven Setup canonical binary and built-in userland module payload staging.
+
+[[initfs.files]]
+src = "build/{arch}/raven-setup-tui"
+path = "/usr/bin/raven-setup-tui"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/raven-setup-tui"
+path = "/usr/bin/raven-setup"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/system/system-module"
+path = "/usr/lib/raven/modules/system/system-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/system/module.toml"
+path = "/usr/lib/raven/modules/system/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/time/time-module"
+path = "/usr/lib/raven/modules/time/time-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/time/module.toml"
+path = "/usr/lib/raven/modules/time/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/services/services-module"
+path = "/usr/lib/raven/modules/services/services-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/services/module.toml"
+path = "/usr/lib/raven/modules/services/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/telemetry/telemetry-module"
+path = "/usr/lib/raven/modules/telemetry/telemetry-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/telemetry/module.toml"
+path = "/usr/lib/raven/modules/telemetry/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/network/network-module"
+path = "/usr/lib/raven/modules/network/network-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/network/module.toml"
+path = "/usr/lib/raven/modules/network/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/users/users-module"
+path = "/usr/lib/raven/modules/users/users-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/users/module.toml"
+path = "/usr/lib/raven/modules/users/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/security/security-module"
+path = "/usr/lib/raven/modules/security/security-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/security/module.toml"
+path = "/usr/lib/raven/modules/security/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/storage/storage-module"
+path = "/usr/lib/raven/modules/storage/storage-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/storage/module.toml"
+path = "/usr/lib/raven/modules/storage/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/hardware/hardware-module"
+path = "/usr/lib/raven/modules/hardware/hardware-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/hardware/module.toml"
+path = "/usr/lib/raven/modules/hardware/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/packages/packages-module"
+path = "/usr/lib/raven/modules/packages/packages-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/packages/module.toml"
+path = "/usr/lib/raven/modules/packages/module.toml"
+mode = 0o644
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/appearance/appearance-module"
+path = "/usr/lib/raven/modules/appearance/appearance-module"
+mode = 0o755
+generated = true
+
+[[initfs.files]]
+src = "build/{arch}/modules/appearance/module.toml"
+path = "/usr/lib/raven/modules/appearance/module.toml"
+mode = 0o644
+generated = true

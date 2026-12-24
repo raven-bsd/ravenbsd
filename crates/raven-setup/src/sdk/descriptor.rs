@@ -119,18 +119,23 @@ pub struct DescriptorBuilder {
 }
 
 impl DescriptorBuilder {
-    /// Start a descriptor from a class module manifest.
+    /// Start a descriptor from a class module or state-owning extension manifest.
     pub fn new(manifest: &ModuleManifest) -> Result<Self, ProtocolError> {
         manifest.validate()?;
-        if manifest.kind != ModuleKind::Class {
-            return Err(usage(
-                "only class module manifests can build a class descriptor",
-            ));
-        }
-        let class = manifest
-            .class
-            .clone()
-            .ok_or_else(|| usage("class module manifest requires `class`"))?;
+        let class = match manifest.kind {
+            ModuleKind::Class => manifest
+                .class
+                .clone()
+                .ok_or_else(|| usage("class module manifest requires `class`"))?,
+            ModuleKind::Extension => match manifest.own_class.clone() {
+                Some(class) => class,
+                None => {
+                    return Err(usage(
+                        "extension class descriptor requires `own_class` on the manifest",
+                    ));
+                }
+            },
+        };
         let navigation = Navigation {
             category_title: manifest
                 .category_title

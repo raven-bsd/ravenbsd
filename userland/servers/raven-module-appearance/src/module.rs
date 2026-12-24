@@ -11,17 +11,15 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
-use crate::registry::{ModuleApplied, ModuleFactory, ModulePlan, SetupModule};
-use crate::sdk::{
-    DescriptorBuilder, ModuleManifest, view::action_node, view::section_node, view::text_node,
-};
-use crate::session::{
+use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
+use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
+use raven_setup::sdk::{DescriptorBuilder, view::action_node, view::section_node, view::text_node};
+use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
     ValidationResult, View, ViewNodeKind,
 };
-use crate::transaction::TransactionSemantics;
-use crate::wire::{ErrorCode, ProtocolError};
+use raven_setup::transaction::TransactionSemantics;
+use raven_setup::wire::{ErrorCode, ProtocolError};
 
 use super::manifest::manifest;
 
@@ -217,7 +215,7 @@ impl SetupModule for AppearanceModule {
             running: state.clone(),
             persistent: state,
             differences: Vec::new(),
-            updated_at: crate::control::format_timestamp(
+            updated_at: raven_setup::control::format_timestamp(
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|duration| duration.as_secs())
@@ -237,17 +235,18 @@ impl SetupModule for AppearanceModule {
         let name = draft.name.unwrap_or_else(|| "raven-violet".to_owned());
         let binding = json!({"capability": "themes.set", "argument": "name"});
         let mut name_node = text_node("theme_name", "Theme name", json!(name))?;
-        name_node
-            .extensions
-            .insert(crate::sdk::BINDING_EXTENSION.to_owned(), binding.clone());
-        let mut choice = crate::sdk::view::view_node("theme_choice", ViewNodeKind::Choice)?;
+        name_node.extensions.insert(
+            raven_setup::sdk::BINDING_EXTENSION.to_owned(),
+            binding.clone(),
+        );
+        let mut choice = raven_setup::sdk::view::view_node("theme_choice", ViewNodeKind::Choice)?;
         choice.label = Some("Preset".to_owned());
         choice.value = Some(json!(name));
         choice
             .extensions
-            .insert(crate::sdk::BINDING_EXTENSION.to_owned(), binding);
+            .insert(raven_setup::sdk::BINDING_EXTENSION.to_owned(), binding);
         choice.extensions.insert(
-            crate::sdk::OPTIONS_EXTENSION.to_owned(),
+            raven_setup::sdk::OPTIONS_EXTENSION.to_owned(),
             json!({"capability": "themes.list", "result_path": "themes"}),
         );
         let action = action_node(
@@ -261,7 +260,7 @@ impl SetupModule for AppearanceModule {
             title: Some("Themes".to_owned()),
             nodes: vec![section],
         };
-        crate::sdk::view::validate_view(&view)?;
+        raven_setup::sdk::view::validate_view(&view)?;
         Ok(view)
     }
 
@@ -461,13 +460,6 @@ impl SetupModule for AppearanceModule {
             Ok(())
         }
     }
-}
-
-/// Factory for the built-in appearance module.
-pub fn factory(theme_path: PathBuf) -> Box<dyn ModuleFactory> {
-    Box::new(move |_manifest: &ModuleManifest| {
-        Ok(Box::new(AppearanceModule::new(theme_path.clone())) as Box<dyn SetupModule>)
-    })
 }
 
 fn draft_from_file(file: &raven_theme::ThemeFile) -> ThemeDraft {

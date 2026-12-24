@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-module-storage"
+version = "0.1.0"
+description = "Raven Setup Storage class module over blockd/vfsd mount tables and native storage tools."
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+raven-config = { path = "../../../crates/raven-config" }
+raven-proto-block = { path = "../../../crates/raven-proto-block" }
+raven-setup = { path = "../../../crates/raven-setup" }
+raven-vfs-core = { path = "../../../crates/raven-vfs-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[target.'cfg(target_os = "ravenbsd")'.dependencies]
+raven-proto-fs = { path = "../../../crates/raven-proto-fs" }
+raven-scheme = { path = "../../../crates/raven-scheme" }
+
+[lints]
+workspace = true

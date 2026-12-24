@@ -1,0 +1,15 @@
+id = "raven-module-storage"
+kind = "class"
+title = "Storage"
+version = "1.0.0"
+class = "storage"
+category = "storage"
+category_title = "Storage"
+navigation_order = 40
+mode = "storage"
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+executable = "storage-module"
+service_identity = "raven-setup-storage"
+privileges = ["storage.inventory", "storage.mount", "storage.format"]
+capabilities = ["storage.inventory", "storage.mount", "storage.unmount", "storage.format"]
+packaging = { package = "raven-module-storage", license = "BSD-3-Clause", provenance = "userland/servers/raven-module-storage" }

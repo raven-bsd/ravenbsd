@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use super::AppearanceModule;
-use crate::registry::SetupModule;
-use crate::session::InvokeResult;
-use crate::transaction::TransactionSemantics;
-use crate::wire::ErrorCode;
+use raven_setup::registry::SetupModule;
+use raven_setup::session::InvokeResult;
+use raven_setup::transaction::TransactionSemantics;
+use raven_setup::wire::ErrorCode;
 
 fn scratch_path(name: &str) -> (PathBuf, PathBuf) {
     let root = std::env::temp_dir().join(format!(
@@ -135,7 +135,7 @@ fn view_exposes_generic_field_binding_metadata() {
     for node in [text, choice] {
         assert_eq!(
             node.extensions
-                .get(crate::sdk::BINDING_EXTENSION)
+                .get(raven_setup::sdk::BINDING_EXTENSION)
                 .expect("binding"),
             &json!({"capability": "themes.set", "argument": "name"})
         );
@@ -143,7 +143,7 @@ fn view_exposes_generic_field_binding_metadata() {
     assert_eq!(
         choice
             .extensions
-            .get(crate::sdk::OPTIONS_EXTENSION)
+            .get(raven_setup::sdk::OPTIONS_EXTENSION)
             .expect("options"),
         &json!({"capability": "themes.list", "result_path": "themes"})
     );

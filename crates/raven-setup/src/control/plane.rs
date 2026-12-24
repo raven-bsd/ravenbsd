@@ -17,7 +17,6 @@ use crate::catalog::{
 };
 use crate::events::{EventNotification, EventTopic};
 use crate::journal::{JournalRecord, JournalStore};
-use crate::modules::appearance;
 use crate::registry::{ModuleFactory, Registry};
 use crate::session::{
     InvokeResult, OpenSessionResult, PlanConfirmation, PlanDiffEntry, PlanResult, PlanStep,
@@ -123,10 +122,10 @@ impl ControlPlane {
 
     fn open_raw(config: ControlConfig, clock: Box<dyn Clock>) -> Result<Self, ProtocolError> {
         let mut registry = Registry::new(ProtocolRange::CURRENT)?;
-        registry.register_builtin(
-            appearance::manifest(),
-            appearance::factory(config.theme_path.clone()),
-        )?;
+        registry.set_module_env(BTreeMap::from([(
+            "RAVEN_SETUP_THEME_PATH".to_owned(),
+            config.theme_path.to_string_lossy().into_owned(),
+        )]));
         if let Some(dir) = &config.modules_dir {
             registry.discover_dir(dir)?;
         }

@@ -312,6 +312,7 @@ fn appearance_external_theme_edit_invalidates_plan() {
     let theme_path = config.theme_path.clone();
     let mut plane =
         ControlPlane::with_clock(config, Box::new(ManualClock::new(1000))).expect("plane");
+    crate::control::test_appearance::install(&mut plane, theme_path.clone());
     plane.policy_mut().grant("alice", Grant::all("appearance"));
     let alice = Caller::new("alice");
     let session = plane.open_session(&alice, "appearance").expect("session");

@@ -1,0 +1,19 @@
+id = "raven-module-telemetry"
+kind = "class"
+title = "Telemetry"
+version = "1.0.0"
+class = "telemetry"
+category = "system"
+category_title = "System"
+navigation_order = 40
+mode = "telemetry"
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+executable = "telemetry-module"
+service_identity = "raven-setup-telemetry"
+privileges = ["services.config"]
+capabilities = ["telemetry.status", "telemetry.services"]
+
+[packaging]
+package = "raven-module-telemetry"
+license = "BSD-3-Clause"
+provenance = "userland/servers/raven-module-telemetry"

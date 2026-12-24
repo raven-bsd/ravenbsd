@@ -187,6 +187,8 @@ fn stale_and_partial_outcomes_map_to_exit_statuses() {
 #[test]
 fn appearance_cli_invocation_dry_run_apply_and_rollback() {
     let (mut plane, root) = plane("appearance");
+    let theme_path = plane.config().theme_path.clone();
+    crate::control::test_appearance::install(&mut plane, theme_path);
     plane.policy_mut().grant("alice", Grant::all("appearance"));
     let alice = Caller::new("alice");
     let current = run(
@@ -318,5 +320,76 @@ fn operation_cli_commands_map_status_and_cancel() {
     );
     assert_eq!(done.exit, 0);
     assert_eq!(envelope(&done)["result"]["state"], json!("cancelled"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn staged_process_module_appears_in_live_cli_discovery_and_description() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = scratch("process-discovery");
+    let module_dir = root.join("mods/live");
+    std::fs::create_dir_all(&module_dir).expect("module dir");
+    std::fs::write(
+        module_dir.join("module.toml"),
+        r#"id = "independent-live"
+kind = "class"
+title = "Live"
+version = "1.0.0"
+class = "live"
+category = "system"
+category_title = "System"
+navigation_order = 10
+mode = "live"
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+executable = "live-module"
+service_identity = "svc-live"
+capabilities = ["live.status"]
+"#,
+    )
+    .expect("manifest");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+    case "$line" in
+        *'"method":"hello"'*)
+            printf '%s\n' '{"ok":true,"result":{"protocol":{"major":1,"minor":0},"server":"independent-live"}}'
+            ;;
+        *'"method":"descriptor"'*)
+            printf '%s\n' '{"ok":true,"result":{"id":"live","category":"system","navigation":{"category_title":"System","order":10},"title":"Live","module":"independent-live","version":"1.0.0","configuration":{"state_model":["observed"],"supports_confirmed_commit":false},"pages":[{"id":"main","title":"Main","order":10}],"capabilities":[]}}'
+            ;;
+        *)
+            printf '%s\n' '{"ok":false,"error":{"code":"EUNSUPPORTED","message":"unsupported"}}'
+            ;;
+    esac
+done
+"#;
+    let executable = module_dir.join("live-module");
+    std::fs::write(&executable, script).expect("script");
+    let mut permissions = std::fs::metadata(&executable).expect("meta").permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&executable, permissions).expect("chmod");
+
+    let mut config = ControlConfig::new(root.join("journal"));
+    config.modules_dir = Some(root.join("mods"));
+    let mut plane =
+        ControlPlane::with_clock(config, Box::new(ManualClock::new(1000))).expect("plane");
+    plane.policy_mut().grant("alice", Grant::all("live"));
+    let alice = Caller::new("alice");
+    let help = run(&mut plane, &alice, &args(&["help", "--json"]));
+    assert_eq!(help.exit, 0, "stderr: {}", help.stderr);
+    let value = envelope(&help);
+    assert!(
+        value["result"]["commands"]
+            .as_array()
+            .expect("commands")
+            .iter()
+            .any(|item| item["command"] == "live")
+    );
+    let described = run(&mut plane, &alice, &args(&["describe", "live", "--json"]));
+    assert_eq!(described.exit, 0, "stderr: {}", described.stderr);
+    assert_eq!(
+        envelope(&described)["result"]["module"],
+        json!("independent-live")
+    );
     let _ = std::fs::remove_dir_all(root);
 }

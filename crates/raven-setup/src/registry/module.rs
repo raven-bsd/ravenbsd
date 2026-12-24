@@ -14,7 +14,7 @@ use crate::transaction::TransactionSemantics;
 use crate::wire::ProtocolError;
 
 /// Plan proposal returned by a module backend.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModulePlan {
     /// Human-facing semantic diff entries.
     pub diff: Vec<PlanDiffEntry>,
@@ -31,7 +31,7 @@ pub struct ModulePlan {
 }
 
 /// Result of applying one module segment.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleApplied {
     /// Whether the backend applied and verified its segment.
     pub applied: bool,

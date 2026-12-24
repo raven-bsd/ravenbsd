@@ -37,15 +37,24 @@ impl ServiceSet {
 
 /// Load and validate every manifest, then apply `/etc/raven/services.enable`.
 pub fn load_services(root: &Path) -> Result<ServiceSet, ConfigError> {
+    let set = load_service_state(root)?;
+    let _ = set.start_order()?;
+    Ok(set)
+}
+
+/// Load every manifest and apply the enable file without requiring a valid start-order graph.
+///
+/// Observation and enable-state administration must keep working when an image carries a
+/// manifest whose dependency provider is unavailable; the boot supervisor still uses
+/// [`load_services`] to enforce the full graph.
+pub fn load_service_state(root: &Path) -> Result<ServiceSet, ConfigError> {
     let manifests = load_manifests(root)?;
     let enable_file = root.join("etc/raven/services.enable");
     let manifests = apply_enable(manifests, &enable_file)?;
-    let set = ServiceSet {
+    Ok(ServiceSet {
         manifests,
         enable_file,
-    };
-    let _ = set.start_order()?;
-    Ok(set)
+    })
 }
 
 /// Enable or disable one service by atomically rewriting the sorted enable file.
@@ -193,3 +202,7 @@ fn write_enable_file(path: &Path, names: &BTreeSet<String>) -> Result<(), Config
     fs::rename(&temporary, path)
         .map_err(|error| ConfigError::file(path, format!("cannot replace enable file: {error}")))
 }
+
+#[cfg(test)]
+#[path = "services_ut.rs"]
+mod tests;

@@ -78,6 +78,8 @@ fn reconnect_returns_same_operation_and_events_are_monotonic() {
 #[test]
 fn frontend_disconnect_does_not_cancel_operation() {
     let (mut plane, _clock, alice) = operation_plane("disconnect");
+    let theme_path = plane.config().theme_path.clone();
+    crate::control::test_appearance::install(&mut plane, theme_path);
     let session = plane.open_session(&alice, "appearance").expect("session");
     let started = plane
         .start_operation(

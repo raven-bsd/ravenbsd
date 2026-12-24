@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-module-vpn"
+version = "0.1.0"
+description = "Independent Raven Setup example extension package (VPN) using the process module contract."
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "raven_module_vpn"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vpn-module"
+path = "src/main.rs"
+
+[dependencies]
+raven-setup = { path = "../../crates/raven-setup" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[lints]
+workspace = true

@@ -11,6 +11,8 @@ pub mod recovery;
 pub mod transaction;
 
 #[cfg(test)]
+pub(crate) mod test_appearance;
+#[cfg(test)]
 pub(crate) mod test_support;
 
 pub use clock::{Clock, ManualClock, SystemClock, format_timestamp};

@@ -46,7 +46,12 @@ fn run() -> Result<(), String> {
 
     let mut config = ControlConfig::new(&options.journal_dir);
     config.theme_path = options.theme_path.clone();
-    config.modules_dir = options.modules_dir.clone();
+    config.modules_dir = Some(
+        options
+            .modules_dir
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("/usr/lib/raven/modules")),
+    );
     let mut plane = if options.demo {
         let mut plane = ControlPlane::open_unrecovered(config, Box::new(SystemClock))
             .map_err(|error| format!("open control plane: {error}"))?;

@@ -1,0 +1,15 @@
+id = "raven-module-appearance"
+kind = "class"
+title = "Appearance"
+version = "1.0.0"
+class = "appearance"
+category = "appearance"
+category_title = "Appearance"
+navigation_order = 70
+mode = "appearance"
+protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
+executable = "appearance-module"
+service_identity = "raven-setup-appearance"
+privileges = ["theme.read", "theme.write"]
+capabilities = ["themes.list", "themes.current", "themes.set"]
+packaging = { package = "raven-module-appearance", license = "BSD-3-Clause", provenance = "userland/servers/raven-module-appearance" }

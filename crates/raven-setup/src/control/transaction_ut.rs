@@ -374,7 +374,9 @@ fn restart_recovers_journal_boundaries_and_unknown_outcomes_require_recovery() {
     let mut config = ControlConfig::new(&journal_dir);
     config.theme_path = theme.clone();
     let mut plane =
-        ControlPlane::with_clock(config, Box::new(ManualClock::new(1000))).expect("plane");
+        ControlPlane::open_unrecovered(config, Box::new(ManualClock::new(1000))).expect("plane");
+    crate::control::test_appearance::install(&mut plane, theme.clone());
+    plane.recover().expect("recover");
     plane.policy_mut().grant("alice", Grant::all("appearance"));
     let alice = Caller::new("alice");
     assert_eq!(
@@ -403,9 +405,11 @@ fn restart_recovers_journal_boundaries_and_unknown_outcomes_require_recovery() {
         .expect("put");
     drop(store);
     let mut config = ControlConfig::new(&journal_dir);
-    config.theme_path = theme;
+    config.theme_path = theme.clone();
     let mut plane =
-        ControlPlane::with_clock(config, Box::new(ManualClock::new(1000))).expect("plane");
+        ControlPlane::open_unrecovered(config, Box::new(ManualClock::new(1000))).expect("plane");
+    crate::control::test_appearance::install(&mut plane, theme);
+    plane.recover().expect("recover");
     plane.policy_mut().grant("alice", Grant::all("appearance"));
     let summary = plane
         .transaction_get(&alice, "tx-unknown")
@@ -423,6 +427,7 @@ fn committed_transactions_survive_restart() {
     config.theme_path = theme.clone();
     let mut plane =
         ControlPlane::with_clock(config.clone(), Box::new(ManualClock::new(1000))).expect("plane");
+    crate::control::test_appearance::install(&mut plane, theme.clone());
     plane.policy_mut().grant("alice", Grant::all("appearance"));
     let alice = Caller::new("alice");
     let session = plane.open_session(&alice, "appearance").expect("session");
@@ -449,6 +454,7 @@ fn committed_transactions_survive_restart() {
     drop(plane);
     let mut reopened =
         ControlPlane::with_clock(config, Box::new(ManualClock::new(2000))).expect("reopen");
+    crate::control::test_appearance::install(&mut reopened, theme.clone());
     reopened
         .policy_mut()
         .grant("alice", Grant::all("appearance"));
