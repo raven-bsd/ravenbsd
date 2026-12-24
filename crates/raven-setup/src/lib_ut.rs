@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use crate::protocol::{Message, Method, PROTOCOL_NAME};
+use crate::{Message, Method, PROTOCOL_NAME};
 
 #[test]
-fn protocol_contract_is_reexported_for_setup_core() {
+fn protocol_contract_is_exposed_by_setup_core() {
     assert_eq!(PROTOCOL_NAME, "raven-setup");
     let message = Message::from_json(
         r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-1","method":"catalog","params":{}}"#,
