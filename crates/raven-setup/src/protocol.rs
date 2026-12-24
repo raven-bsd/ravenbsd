@@ -4,7 +4,8 @@
 //! Wire protocol identifiers for `raven-setup`.
 //!
 //! Messages are versioned JSON carried over Raven IPC/schema transports. The wire definitions
-//! and compatibility rules live in `spec/raven-setup/protocol.md`.
+//! and compatibility rules live in `architecture/raven-setup/protocol.md` in
+//! `ravenbsd-prjmgmt`.
 
 /// Protocol family name carried in every request and response envelope.
 pub const PROTOCOL_NAME: &str = "raven-setup";

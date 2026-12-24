@@ -7,7 +7,7 @@
 //! sessions, transactions and module contracts. It deliberately contains no terminal or desktop
 //! UI, no module implementations and no direct configuration-file writer.
 //!
-//! The normative design is in `spec/raven-setup/`. Frontends (`raven <mode>`, `raven agent`,
+//! The normative design is `architecture/raven-setup/` in `ravenbsd-prjmgmt`. Frontends (`raven <mode>`, `raven agent`,
 //! the TUI and the future `raven-center` desktop application) and executable module packages are
 //! clients/providers of this model. Nothing in this crate may depend on the old `raven-cli`,
 //! `raven-tui`, `raven-config` or `userland/bin/raven` command dispatch.

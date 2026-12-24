@@ -6,4 +6,5 @@
 //! A class owns the authoritative state, pages, fields, actions and transaction boundary. A
 //! category only groups classes for presentation. The model carries semantic descriptions; each
 //! frontend renders them with its own widgets (TUI, CLI/JSON, agent or future `raven-center`).
-//! See `spec/raven-setup/architecture.md` and `spec/raven-setup/protocol.md`.
+//! See `architecture/raven-setup/architecture.md` and
+//! `architecture/raven-setup/protocol.md` in `ravenbsd-prjmgmt`.
