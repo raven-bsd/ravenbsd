@@ -17,7 +17,10 @@ pub use descriptor::{DescriptorBuilder, validate_capability, validate_class_desc
 pub use dispatch::{CapabilityHandler, Dispatcher};
 pub use manifest::{ManifestDependency, ModuleManifest, PackagingMetadata};
 pub use validation::{validate_arguments, validate_schema};
-pub use view::{ViewBuilder, action_node, section_node, text_node, validate_view};
+pub use view::{
+    BINDING_EXTENSION, OPTIONS_EXTENSION, ViewBuilder, action_node, section_node, text_node,
+    validate_view,
+};
 
 pub(crate) fn is_valid_name(value: &str) -> bool {
     let mut characters = value.chars();

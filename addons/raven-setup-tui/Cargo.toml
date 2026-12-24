@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+[package]
+name = "raven-setup-tui"
+version = "0.1.0"
+description = "Generic terminal frontend for Raven Setup."
+edition = "2024"
+license = "BSD-3-Clause"
+
+[lib]
+name = "raven_setup_tui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raven-setup-tui"
+path = "src/main.rs"
+
+[workspace]
+
+[dependencies]
+crossterm = "0.29"
+ratatui = "0.30.2"
+ratatui-glamour = "=0.9.0"
+raven-setup = { path = "../../crates/raven-setup" }
+raven-theme = { path = "../../crates/raven-theme" }
+serde_json = "1.0"
+unicode-width = "0.2"
+
+[target.'cfg(target_os = "ravenbsd")'.dependencies]
+# Use level-triggered terminal readiness through Raven libc's poll.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
+
+[patch.crates-io]
+libc = { path = "../../toolchain/vendor/libc" }
+mio = { path = "../../userland/brush/vendor/mio" }
+rustix = { path = "../../userland/brush/vendor/rustix" }
+
+[profile.release]
+panic = "abort"
+strip = "symbols"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("ravenbsd"))'] }

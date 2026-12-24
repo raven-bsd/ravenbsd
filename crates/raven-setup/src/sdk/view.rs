@@ -14,6 +14,15 @@ use super::is_valid_name;
 
 const MAX_DEPTH: usize = 64;
 
+/// Additive view-node extension declaring a field-to-capability argument binding.
+///
+/// Shape: `{"capability": "<id>", "argument": "<name>", "base": { ... }}`.
+pub const BINDING_EXTENSION: &str = "x-setup-binding";
+/// Additive view-node extension declaring a choice option query source.
+///
+/// Shape: `{"capability": "<id>", "result_path": "<dotted path>"}`.
+pub const OPTIONS_EXTENSION: &str = "x-setup-options";
+
 /// Build a view incrementally while rejecting duplicate node ids.
 #[derive(Clone, Debug)]
 pub struct ViewBuilder {

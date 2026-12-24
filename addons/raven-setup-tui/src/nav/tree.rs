@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+use std::collections::BTreeMap;
+
+use raven_setup::catalog::{
+    CapabilityDescriptor, CapabilityKind, Catalog, ClassDescriptor, ModuleKind, ModuleState,
+};
+
+/// One page in a class descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageNode {
+    pub id: String,
+    pub title: String,
+    pub order: i32,
+}
+
+/// An extension attached to a category or class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionNode {
+    pub id: String,
+}
+
+/// One class module and its declared pages/capabilities.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassNode {
+    pub id: String,
+    pub title: String,
+    pub module: String,
+    pub version: String,
+    pub category: String,
+    pub category_title: String,
+    pub order: i32,
+    pub state: ModuleState,
+    pub pages: Vec<PageNode>,
+    pub capabilities: Vec<CapabilityDescriptor>,
+    pub extensions: Vec<ExtensionNode>,
+}
+
+/// One navigation category.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CategoryNode {
+    pub id: String,
+    pub title: String,
+    pub order: i32,
+    pub classes: Vec<ClassNode>,
+    pub extensions: Vec<ExtensionNode>,
+}
+
+/// What a flattened navigation row represents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NavRowKind {
+    Category {
+        category: usize,
+    },
+    Class {
+        category: usize,
+        class: usize,
+    },
+    Page {
+        category: usize,
+        class: usize,
+        page: usize,
+    },
+    Extension {
+        id: String,
+    },
+}
+
+/// One visible row in the navigation tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NavRow {
+    pub depth: u8,
+    pub label: String,
+    pub kind: NavRowKind,
+}
+
+/// Search result that can open a page or capability directly.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SearchHit {
+    Page {
+        category: String,
+        class: String,
+        page: String,
+        title: String,
+        subtitle: String,
+    },
+    Class {
+        category: String,
+        class: String,
+        title: String,
+        subtitle: String,
+    },
+    Capability {
+        class: String,
+        capability: String,
+        summary: String,
+        kind: CapabilityKind,
+    },
+    Extension {
+        id: String,
+    },
+}
+
+impl SearchHit {
+    /// Searchable text for the item.
+    pub fn filter_value(&self) -> String {
+        match self {
+            Self::Page {
+                title,
+                subtitle,
+                class,
+                page,
+                ..
+            } => format!("{title} {subtitle} {class} {page}"),
+            Self::Class {
+                title,
+                subtitle,
+                class,
+                ..
+            } => format!("{title} {subtitle} {class}"),
+            Self::Capability {
+                class,
+                capability,
+                summary,
+                ..
+            } => format!("{capability} {summary} {class}"),
+            Self::Extension { id } => id.clone(),
+        }
+    }
+
+    /// Short display title.
+    pub fn title(&self) -> String {
+        match self {
+            Self::Page { title, .. } | Self::Class { title, .. } => title.clone(),
+            Self::Capability { capability, .. } => capability.clone(),
+            Self::Extension { id } => id.clone(),
+        }
+    }
+
+    /// Secondary display line.
+    pub fn description(&self) -> String {
+        match self {
+            Self::Page { subtitle, .. } | Self::Class { subtitle, .. } => subtitle.clone(),
+            Self::Capability {
+                class,
+                summary,
+                kind,
+                ..
+            } => format!("{class} - {kind:?} - {summary}"),
+            Self::Extension { id } => format!("extension {id}"),
+        }
+    }
+}
+
+/// Whether a category's single class title duplicates the category (collapsed in the tree).
+pub(crate) fn collapsed_single_class(category: &CategoryNode) -> Option<&ClassNode> {
+    if category.classes.len() == 1 && category.classes[0].title == category.title {
+        Some(&category.classes[0])
+    } else {
+        None
+    }
+}
+
+/// Navigation model built from live discovery.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Navigation {
+    pub categories: Vec<CategoryNode>,
+}
+
+struct CategoryBuild {
+    id: String,
+    title: String,
+    order: i32,
+    classes: Vec<ClassNode>,
+    extensions: Vec<ExtensionNode>,
+}
+
+impl Navigation {
+    /// Build categories, classes, pages and extensions from catalog plus descriptors.
+    pub fn build(catalog: &Catalog, descriptors: &BTreeMap<String, ClassDescriptor>) -> Self {
+        let mut categories: BTreeMap<String, CategoryBuild> = BTreeMap::new();
+        for module in &catalog.modules {
+            if module.kind != ModuleKind::Class {
+                continue;
+            }
+            let class_id = module.class.clone();
+            let mut pages = descriptors
+                .get(&class_id)
+                .map(|descriptor| {
+                    descriptor
+                        .pages
+                        .iter()
+                        .map(|page| PageNode {
+                            id: page.id.clone(),
+                            title: page.title.clone(),
+                            order: page.order,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            pages.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+            let capabilities = descriptors
+                .get(&class_id)
+                .map(|descriptor| descriptor.capabilities.clone())
+                .unwrap_or_default();
+            let category = categories
+                .entry(module.category.clone())
+                .or_insert_with(|| CategoryBuild {
+                    id: module.category.clone(),
+                    title: module.navigation.category_title.clone(),
+                    order: module.navigation.order,
+                    classes: Vec::new(),
+                    extensions: Vec::new(),
+                });
+            category.order = category.order.min(module.navigation.order);
+            category.classes.push(ClassNode {
+                id: class_id,
+                title: module.title.clone(),
+                module: module.id.clone(),
+                version: module.version.clone(),
+                category: module.category.clone(),
+                category_title: module.navigation.category_title.clone(),
+                order: module.navigation.order,
+                state: module.state,
+                pages,
+                capabilities,
+                extensions: Vec::new(),
+            });
+        }
+        for extension in &catalog.extensions {
+            let mut attached = false;
+            if let Some(target_class) = &extension.target_class {
+                for category in categories.values_mut() {
+                    if let Some(class) = category
+                        .classes
+                        .iter_mut()
+                        .find(|class| &class.id == target_class)
+                    {
+                        class.extensions.push(ExtensionNode {
+                            id: extension.id.clone(),
+                        });
+                        attached = true;
+                        break;
+                    }
+                }
+            }
+            if attached {
+                continue;
+            }
+            let category_id = extension
+                .target_category
+                .clone()
+                .unwrap_or_else(|| extension.category.clone());
+            let category = categories
+                .entry(category_id.clone())
+                .or_insert_with(|| CategoryBuild {
+                    id: category_id.clone(),
+                    title: category_id,
+                    order: i32::MAX / 2,
+                    classes: Vec::new(),
+                    extensions: Vec::new(),
+                });
+            category.extensions.push(ExtensionNode {
+                id: extension.id.clone(),
+            });
+        }
+        let mut out: Vec<CategoryNode> = categories
+            .into_values()
+            .map(|mut category| {
+                category
+                    .classes
+                    .sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
+                category.extensions.sort_by(|a, b| a.id.cmp(&b.id));
+                for class in &mut category.classes {
+                    class.extensions.sort_by(|a, b| a.id.cmp(&b.id));
+                }
+                CategoryNode {
+                    id: category.id,
+                    title: category.title,
+                    order: category.order,
+                    classes: category.classes,
+                    extensions: category.extensions,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.order
+                .cmp(&b.order)
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Self { categories: out }
+    }
+
+    /// Flatten the tree in render/selection order (root excluded).
+    pub fn rows(&self) -> Vec<NavRow> {
+        let mut rows = Vec::new();
+        for (category_index, category) in self.categories.iter().enumerate() {
+            rows.push(NavRow {
+                depth: 0,
+                label: category.title.clone(),
+                kind: NavRowKind::Category {
+                    category: category_index,
+                },
+            });
+            if collapsed_single_class(category).is_some() {
+                let class = &category.classes[0];
+                for (page_index, page) in class.pages.iter().enumerate() {
+                    rows.push(NavRow {
+                        depth: 1,
+                        label: page.title.clone(),
+                        kind: NavRowKind::Page {
+                            category: category_index,
+                            class: 0,
+                            page: page_index,
+                        },
+                    });
+                }
+                for extension in &class.extensions {
+                    rows.push(NavRow {
+                        depth: 1,
+                        label: extension.id.clone(),
+                        kind: NavRowKind::Extension {
+                            id: extension.id.clone(),
+                        },
+                    });
+                }
+            } else {
+                for (class_index, class) in category.classes.iter().enumerate() {
+                    rows.push(NavRow {
+                        depth: 1,
+                        label: class.title.clone(),
+                        kind: NavRowKind::Class {
+                            category: category_index,
+                            class: class_index,
+                        },
+                    });
+                    for (page_index, page) in class.pages.iter().enumerate() {
+                        rows.push(NavRow {
+                            depth: 2,
+                            label: page.title.clone(),
+                            kind: NavRowKind::Page {
+                                category: category_index,
+                                class: class_index,
+                                page: page_index,
+                            },
+                        });
+                    }
+                    for extension in &class.extensions {
+                        rows.push(NavRow {
+                            depth: 2,
+                            label: extension.id.clone(),
+                            kind: NavRowKind::Extension {
+                                id: extension.id.clone(),
+                            },
+                        });
+                    }
+                }
+            }
+            for extension in &category.extensions {
+                rows.push(NavRow {
+                    depth: 1,
+                    label: extension.id.clone(),
+                    kind: NavRowKind::Extension {
+                        id: extension.id.clone(),
+                    },
+                });
+            }
+        }
+        rows
+    }
+
+    /// Look up a class node by id.
+    pub fn class(&self, class: &str) -> Option<&ClassNode> {
+        self.categories
+            .iter()
+            .flat_map(|category| category.classes.iter())
+            .find(|node| node.id == class)
+    }
+
+    /// First page of a class.
+    pub fn first_page(&self, class: &str) -> Option<&PageNode> {
+        self.class(class).and_then(|node| node.pages.first())
+    }
+
+    /// Find a class and page pair.
+    pub fn page(&self, class: &str, page: &str) -> Option<(&ClassNode, &PageNode)> {
+        let class_node = self.class(class)?;
+        let page_node = class_node.pages.iter().find(|node| node.id == page)?;
+        Some((class_node, page_node))
+    }
+
+    /// Case-insensitive search across classes, pages and capabilities.
+    pub fn search(&self, query: &str) -> Vec<SearchHit> {
+        let query = query.trim().to_lowercase();
+        let matches = |haystack: &str| query.is_empty() || haystack.to_lowercase().contains(&query);
+        let mut hits = Vec::new();
+        for category in &self.categories {
+            for class in &category.classes {
+                for page in &class.pages {
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        page.title, page.id, class.title, category.title
+                    );
+                    if matches(&haystack) {
+                        hits.push(SearchHit::Page {
+                            category: category.id.clone(),
+                            class: class.id.clone(),
+                            page: page.id.clone(),
+                            title: page.title.clone(),
+                            subtitle: format!("{} > {}", category.title, class.title),
+                        });
+                    }
+                }
+            }
+            for class in &category.classes {
+                let haystack = format!("{} {} {}", class.title, class.id, category.title);
+                if matches(&haystack) {
+                    hits.push(SearchHit::Class {
+                        category: category.id.clone(),
+                        class: class.id.clone(),
+                        title: class.title.clone(),
+                        subtitle: format!(
+                            "{} - module {} v{}",
+                            category.title, class.module, class.version
+                        ),
+                    });
+                }
+            }
+            for class in &category.classes {
+                for capability in &class.capabilities {
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        capability.id, capability.summary, class.title, category.title
+                    );
+                    if matches(&haystack) {
+                        hits.push(SearchHit::Capability {
+                            class: class.id.clone(),
+                            capability: capability.id.clone(),
+                            summary: capability.summary.clone(),
+                            kind: capability.kind,
+                        });
+                    }
+                }
+                for extension in &class.extensions {
+                    if matches(&extension.id) {
+                        hits.push(SearchHit::Extension {
+                            id: extension.id.clone(),
+                        });
+                    }
+                }
+            }
+            for extension in &category.extensions {
+                if matches(&extension.id) {
+                    hits.push(SearchHit::Extension {
+                        id: extension.id.clone(),
+                    });
+                }
+            }
+        }
+        hits
+    }
+}
+
+#[cfg(test)]
+#[path = "nav_ut.rs"]
+mod tests;

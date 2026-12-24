@@ -78,6 +78,22 @@ pub fn run_cli(args: Vec<String>) -> std::process::ExitCode {
     if args.first().map(String::as_str) == Some("update") {
         return update::run_cli(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("setup-tui") {
+        let root = match repo::find_root(&std::env::current_dir().unwrap_or_default()) {
+            Ok(root) => root,
+            Err(error) => {
+                eprintln!("error: {error:#}");
+                return std::process::ExitCode::from(2);
+            }
+        };
+        return match addons::run_setup_tui_cli(&root, &args[1..]) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error:#}");
+                std::process::ExitCode::from(2)
+            }
+        };
+    }
     if let Some(result) = brush::try_run(&args) {
         return match result {
             Ok(code) => std::process::ExitCode::from(code),

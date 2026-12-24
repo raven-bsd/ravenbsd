@@ -35,6 +35,7 @@ targets:
   test          check plus QEMU integration tests
   world         build kernel, loader and userland (milestone M4)
   uutils        build the selected uutils coreutils for the Raven std target
+  setup-tui     build the generic Raven Setup TUI for RavenBSD (cargo xtask setup-tui --arch A)
   provenance    validate SPDX headers and PROVENANCE.toml
   toolchain     build the RavenBSD Rust toolchain (ticket K19)
   clean         remove target/ and build/

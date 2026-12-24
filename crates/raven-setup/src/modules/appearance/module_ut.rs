@@ -116,3 +116,36 @@ fn mutation_shapes_are_typed_query_and_mutation_results() {
     assert!(current.result.is_some());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn view_exposes_generic_field_binding_metadata() {
+    let (root, path) = scratch_path("binding");
+    let module = AppearanceModule::new(&path);
+    let draft = json!({"name": "mono"});
+    let view = module.view(&draft, "themes").expect("view");
+    let children = &view.nodes[0].children;
+    let text = children
+        .iter()
+        .find(|node| node.id == "theme_name")
+        .expect("theme_name");
+    let choice = children
+        .iter()
+        .find(|node| node.id == "theme_choice")
+        .expect("theme_choice");
+    for node in [text, choice] {
+        assert_eq!(
+            node.extensions
+                .get(crate::sdk::BINDING_EXTENSION)
+                .expect("binding"),
+            &json!({"capability": "themes.set", "argument": "name"})
+        );
+    }
+    assert_eq!(
+        choice
+            .extensions
+            .get(crate::sdk::OPTIONS_EXTENSION)
+            .expect("options"),
+        &json!({"capability": "themes.list", "result_path": "themes"})
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

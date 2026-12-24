@@ -1,0 +1,872 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+use std::collections::BTreeMap;
+
+use crossterm::event::KeyCode;
+use raven_setup::control::{ControlConfig, ControlPlane, ManualClock};
+use raven_setup::session::{View, ViewNode, ViewNodeKind};
+use raven_setup::transaction::TransactionState;
+use raven_setup::wire::ErrorCode;
+use serde_json::json;
+
+use super::{App, FocusItem, Overlay, Screen, StatusLevel};
+use crate::nav::NavRowKind;
+use crate::test_support::{
+    FixtureModule, buffer_text, control_plane, ctrl, key, mutation_capability, query_capability,
+};
+use crate::theme::DashboardTheme;
+use crate::view::{BINDING_EXTENSION, ClientCapabilities};
+
+fn press(app: &mut App, code: KeyCode) -> bool {
+    app.handle_key(key(code))
+}
+
+fn press_event(app: &mut App, event: crossterm::event::KeyEvent) -> bool {
+    app.handle_key(event)
+}
+
+fn node(id: &str, kind: ViewNodeKind, label: &str, value: serde_json::Value) -> ViewNode {
+    ViewNode {
+        id: id.to_owned(),
+        kind,
+        label: Some(label.to_owned()),
+        title: None,
+        help: None,
+        value: Some(value),
+        children: Vec::new(),
+        action: None,
+        fallback: None,
+        required: None,
+        accessibility: None,
+        extensions: BTreeMap::new(),
+    }
+}
+
+fn bound_text_node(
+    id: &str,
+    label: &str,
+    value: &str,
+    capability: &str,
+    argument: &str,
+) -> ViewNode {
+    let mut node = node(id, ViewNodeKind::Text, label, json!(value));
+    node.extensions.insert(
+        BINDING_EXTENSION.to_owned(),
+        json!({"capability": capability, "argument": argument}),
+    );
+    node
+}
+
+fn simple_view(title: &str, nodes: Vec<ViewNode>) -> View {
+    View {
+        title: Some(title.to_owned()),
+        nodes,
+    }
+}
+
+fn page(app: &App) -> &super::PageState {
+    match &app.screen {
+        Screen::Page(page) => page,
+        _ => panic!("expected page screen"),
+    }
+}
+
+fn page_mut(app: &mut App) -> &mut super::PageState {
+    match &mut app.screen {
+        Screen::Page(page) => page,
+        _ => panic!("expected page screen"),
+    }
+}
+
+fn set_draft_revision(page: &super::PageState) -> String {
+    page.view_result.draft_revision.clone()
+}
+
+fn fixture_capabilities(
+    class: &str,
+    confirmed: bool,
+    schema: serde_json::Value,
+) -> Vec<raven_setup::catalog::CapabilityDescriptor> {
+    vec![
+        query_capability(
+            &format!("{class}.status"),
+            json!({"type":"object","properties":{}}),
+        ),
+        mutation_capability(
+            &format!("{class}.set"),
+            schema,
+            confirmed,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        ),
+    ]
+}
+
+#[test]
+fn descriptor_added_page_is_reachable_without_renderer_changes() {
+    let schema = json!({"type":"object","properties":{"value":{"type":"string"}}});
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("general", "General", 10), ("advanced", "Advanced", 20)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"value": "one"}),
+        |draft, page| {
+            let value = draft["value"].as_str().unwrap_or("one");
+            simple_view(
+                if page == "advanced" {
+                    "Advanced"
+                } else {
+                    "General"
+                },
+                vec![bound_text_node(
+                    "value",
+                    "Value",
+                    value,
+                    "fixture.set",
+                    "value",
+                )],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-pages");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    let rows = app.navigation().rows();
+    assert!(
+        rows.iter()
+            .any(|row| row.label == "Advanced" && matches!(row.kind, NavRowKind::Page { .. }))
+    );
+    app.open_page("fixture", "advanced").expect("advanced page");
+    assert_eq!(page(&app).title, "Advanced");
+    assert!(page(&app).fields.contains_key("value"));
+    app.open_page("fixture", "general").expect("general page");
+    assert_eq!(page(&app).title, "General");
+}
+
+#[test]
+fn live_registry_module_appears_without_restart() {
+    let schema = json!({"type":"object","properties":{}});
+    let fixture = FixtureModule::new(
+        "live",
+        "system",
+        "System",
+        "Live",
+        99,
+        &[("main", "Live Main", 10)],
+        fixture_capabilities("live", false, schema),
+        json!({}),
+        |_draft, _page| {
+            simple_view(
+                "Live Main",
+                vec![node(
+                    "status",
+                    ViewNodeKind::ReadOnly,
+                    "Status",
+                    json!("live"),
+                )],
+            )
+        },
+    );
+    let (plane, caller, _root, _theme) = control_plane("app-live");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    assert!(app.navigation().page("live", "main").is_none());
+    fixture.install(app.plane_mut());
+    assert!(app.poll_registry());
+    assert!(app.navigation().page("live", "main").is_some());
+    app.open_page("live", "main")
+        .expect("open live module page");
+}
+
+#[test]
+fn appearance_edit_plan_cancel_and_apply_flow() {
+    let (plane, caller, _root, theme_path) = control_plane("app-appearance");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("appearance", "themes").expect("open themes");
+    {
+        let page = page(&app);
+        assert_eq!(
+            page.focusables,
+            vec![
+                FocusItem::Field("theme_name".to_owned()),
+                FocusItem::Field("theme_choice".to_owned()),
+                FocusItem::Action("apply_theme".to_owned()),
+            ]
+        );
+        let choice = &page.fields["theme_choice"].control;
+        assert_eq!(choice.options(), vec!["raven-violet", "mono", "classic"]);
+        assert_eq!(choice.choice_value(), "raven-violet");
+    }
+
+    // Focus choice, select `mono`, commit through its binding.
+    press(&mut app, KeyCode::Down);
+    assert_eq!(page(&app).focus, 1);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(
+        page(&app).fields["theme_choice"].control.choice_value(),
+        "mono"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(page(&app).view_result.state["name"], json!("mono"));
+    assert_eq!(
+        page(&app).fields["theme_choice"].control.choice_value(),
+        "mono"
+    );
+
+    // Plan preview then explicit cancel: nothing is persisted.
+    press(&mut app, KeyCode::Char('p'));
+    match app.overlay() {
+        Some(Overlay::Plan(overlay)) => {
+            assert!(!overlay.plan.diff.is_empty());
+            assert_eq!(overlay.plan.base_revision, page(&app).revision);
+        }
+        other => panic!("expected plan overlay, got {}", overlay_name(other)),
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay().is_none());
+    assert!(!theme_path.exists());
+    assert!(app.status_text().unwrap_or("").contains("cancel"));
+
+    // Leaving a page cancels the session draft.
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen(), Screen::Browser));
+    assert!(!theme_path.exists());
+    assert!(
+        app.status_text().unwrap_or("").contains("discard")
+            || app.status_text().unwrap_or("").contains("cancel")
+    );
+
+    // Reopen, edit and explicitly apply.
+    app.open_page("appearance", "themes")
+        .expect("reopen themes");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('a'));
+    match app.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => {
+            assert_eq!(summary.state, TransactionState::Committed);
+        }
+        other => panic!(
+            "expected committed transaction, got {}",
+            overlay_name(other)
+        ),
+    }
+    let text = std::fs::read_to_string(&theme_path).expect("theme written");
+    assert!(text.contains("name = \"mono\""), "{text}");
+}
+
+fn overlay_name(overlay: Option<&Overlay>) -> &'static str {
+    match overlay {
+        None => "none",
+        Some(Overlay::Search(_)) => "search",
+        Some(Overlay::Help) => "help",
+        Some(Overlay::Plan(_)) => "plan",
+        Some(Overlay::TransactionDetail(_)) => "transaction",
+        Some(Overlay::Transactions(_)) => "transactions",
+        Some(Overlay::OperationDetail(_)) => "operation",
+        Some(Overlay::Operations(_)) => "operations",
+        Some(Overlay::Capabilities(_)) => "capabilities",
+        Some(Overlay::Schema(_)) => "schema",
+        Some(Overlay::Result { .. }) => "result",
+    }
+}
+
+#[test]
+fn required_unsupported_feature_refuses_page_and_preserves_state() {
+    let schema = json!({"type":"object","properties":{"value":{"type":"string"}}});
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10), ("future", "Future", 20)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"value": "keep"}),
+        |draft, page_id| {
+            if page_id == "future" {
+                let mut future = node(
+                    "future_widget",
+                    ViewNodeKind::Section,
+                    "Future",
+                    json!(null),
+                );
+                future.required = Some(vec!["view.hologram".to_owned()]);
+                return simple_view("Future", vec![future]);
+            }
+            let value = draft["value"].as_str().unwrap_or("keep");
+            simple_view(
+                "Main",
+                vec![bound_text_node(
+                    "value",
+                    "Value",
+                    value,
+                    "fixture.set",
+                    "value",
+                )],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-unsupported");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main page");
+    let before_revision = set_draft_revision(page(&app));
+    let before_state = page(&app).view_result.state.clone();
+    let error = app
+        .open_page("fixture", "future")
+        .expect_err("unsupported future page");
+    assert_eq!(error.code, ErrorCode::UnsupportedView);
+    assert_eq!(page(&app).title, "Main");
+    assert_eq!(page(&app).view_result.state, before_state);
+    assert_eq!(set_draft_revision(page(&app)), before_revision);
+    assert_eq!(app.status_level(), Some(StatusLevel::Error));
+    assert!(app.status_text().unwrap_or("").contains("EUNSUPPORTEDVIEW"));
+    assert!(fixture.log_entries().is_empty());
+    assert_eq!(fixture.persistent(), json!({"value": "keep"}));
+}
+
+#[test]
+fn optional_fallback_view_uses_declared_fallback() {
+    let schema = json!({"type":"object","properties":{}});
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("pages", "Pages", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({}),
+        |_draft, _page| {
+            let mut fallback = node(
+                "ports_list",
+                ViewNodeKind::List,
+                "Ports",
+                json!(["eth0", "eth1"]),
+            );
+            fallback.label = Some("Ports".to_owned());
+            let mut table = node("ports_table", ViewNodeKind::Table, "Ports table", json!([]));
+            table.required = Some(vec!["view.table".to_owned()]);
+            table.fallback = Some(Box::new(fallback));
+            simple_view("Pages", vec![table])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-fallback");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui().without("view.table"),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "pages").expect("fallback page");
+    assert_eq!(page(&app).view.nodes.len(), 1);
+    assert_eq!(page(&app).view.nodes[0].id, "ports_list");
+    assert_eq!(page(&app).view.nodes[0].kind, ViewNodeKind::List);
+    let buf = crate::render::render_buffer(&mut app, 100, 24);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 24));
+    assert!(text.contains("eth0"), "{text}");
+}
+
+#[test]
+fn form_validation_blocks_invoke_until_valid() {
+    let schema = json!({
+        "type": "object",
+        "properties": {"mtu": {"type": "integer"}},
+        "required": ["mtu"]
+    });
+    let fixture = FixtureModule::new(
+        "fixture",
+        "network",
+        "Network",
+        "Fixture",
+        20,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"mtu": 1500}),
+        |draft, _page| {
+            let mtu = draft["mtu"].as_i64().unwrap_or(1500);
+            let mut node = node("mtu", ViewNodeKind::Numeric, "MTU", json!(mtu));
+            node.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability": "fixture.set", "argument": "mtu"}),
+            );
+            simple_view("Main", vec![node])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-validation");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    assert_eq!(
+        page(&app).focusables,
+        vec![FocusItem::Field("mtu".to_owned())]
+    );
+    let revision = set_draft_revision(page(&app));
+    page_mut(&mut app)
+        .fields
+        .get_mut("mtu")
+        .expect("mtu")
+        .control
+        .set_text("abc");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.status_level(), Some(StatusLevel::Error));
+    assert!(page(&app).fields["mtu"].error.is_some());
+    assert!(fixture.log_entries().is_empty());
+    assert_eq!(set_draft_revision(page(&app)), revision);
+    assert_eq!(page(&app).view_result.state["mtu"], json!(1500));
+
+    page_mut(&mut app)
+        .fields
+        .get_mut("mtu")
+        .expect("mtu")
+        .control
+        .set_text("1400");
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.set")
+    );
+    assert_eq!(page(&app).view_result.state["mtu"], json!(1400));
+    assert_eq!(app.status_level(), Some(StatusLevel::Success));
+}
+
+fn confirmed_fixture(
+    name: &str,
+    clock: Option<ManualClock>,
+) -> (App, FixtureModule, std::path::PathBuf) {
+    let schema = json!({
+        "type":"object",
+        "properties":{"value":{"type":"string"}},
+        "required":["value"]
+    });
+    let fixture = FixtureModule::new(
+        "fixture",
+        "security",
+        "Security",
+        "Fixture",
+        30,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", true, schema),
+        json!({"value": "a"}),
+        |draft, _page| {
+            let value = draft["value"].as_str().unwrap_or("a");
+            simple_view(
+                "Main",
+                vec![bound_text_node(
+                    "value",
+                    "Value",
+                    value,
+                    "fixture.set",
+                    "value",
+                )],
+            )
+        },
+    )
+    .confirm_required(true);
+    let root = crate::test_support::scratch_dir(name);
+    let journal = root.join("journal");
+    let mut config = ControlConfig::new(&journal);
+    config.theme_path = root.join("theme.toml");
+    let mut plane = match clock {
+        Some(clock) => ControlPlane::with_clock(config, Box::new(clock)).expect("plane"),
+        None => ControlPlane::new(config).expect("plane"),
+    };
+    plane.policy_mut().grant(
+        "tester",
+        raven_setup::auth::Grant::class("*", raven_setup::auth::Permission::ALL),
+    );
+    fixture.install(&mut plane);
+    let caller = raven_setup::auth::Caller::new("tester");
+    let app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    (app, fixture, root)
+}
+
+fn edit_and_apply(app: &mut App) {
+    app.open_page("fixture", "main").expect("main");
+    page_mut(app)
+        .fields
+        .get_mut("value")
+        .expect("value")
+        .control
+        .set_text("b");
+    press(app, KeyCode::Enter);
+    press_event(app, ctrl('a'));
+    match app.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => {
+            assert_eq!(summary.state, TransactionState::AwaitingConfirmation);
+        }
+        other => panic!(
+            "expected awaiting confirmation, got {}",
+            overlay_name(other)
+        ),
+    }
+    assert_eq!(app.status_level(), Some(StatusLevel::Info));
+    assert!(!app.status_text().unwrap_or("").contains("committed"));
+}
+
+#[test]
+fn confirmed_commit_requires_explicit_confirm() {
+    let (mut app, fixture, _root) = confirmed_fixture("app-confirm", None);
+    edit_and_apply(&mut app);
+    assert_eq!(fixture.persistent(), json!({"value": "b"}));
+    press(&mut app, KeyCode::Char('c'));
+    match app.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => {
+            assert_eq!(summary.state, TransactionState::Committed);
+        }
+        other => panic!("expected committed, got {}", overlay_name(other)),
+    }
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "apply:fixture")
+    );
+}
+
+#[test]
+fn confirmed_commit_rolls_back_with_issued_token() {
+    let (mut app, fixture, _root) = confirmed_fixture("app-rollback", None);
+    edit_and_apply(&mut app);
+    press(&mut app, KeyCode::Char('r'));
+    match app.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => {
+            assert_eq!(summary.state, TransactionState::RolledBack);
+        }
+        other => panic!("expected rolled back, got {}", overlay_name(other)),
+    }
+    assert_eq!(fixture.persistent(), json!({"value": "a"}));
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "compensate:fixture")
+    );
+}
+
+#[test]
+fn confirmed_commit_deadline_tick_rolls_back() {
+    let clock = ManualClock::new(1_000);
+    let (mut app, fixture, _root) = confirmed_fixture("app-timeout", Some(clock.clone()));
+    edit_and_apply(&mut app);
+    clock.advance(61);
+    app.tick();
+    match app.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => {
+            assert_eq!(summary.state, TransactionState::RolledBack);
+        }
+        other => panic!(
+            "expected rolled back after tick, got {}",
+            overlay_name(other)
+        ),
+    }
+    assert_eq!(fixture.persistent(), json!({"value": "a"}));
+    assert!(app.status_text().unwrap_or("").contains("expired"));
+}
+
+#[test]
+fn confirmed_commit_reconnects_from_journal_after_restart() {
+    let schema = json!({
+        "type":"object",
+        "properties":{"value":{"type":"string"}}
+    });
+    let fixture = FixtureModule::new(
+        "fixture",
+        "security",
+        "Security",
+        "Fixture",
+        30,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", true, schema),
+        json!({"value": "a"}),
+        |draft, _page| {
+            let value = draft["value"].as_str().unwrap_or("a");
+            simple_view(
+                "Main",
+                vec![bound_text_node(
+                    "value",
+                    "Value",
+                    value,
+                    "fixture.set",
+                    "value",
+                )],
+            )
+        },
+    )
+    .confirm_required(true);
+    let root = crate::test_support::scratch_dir("app-reconnect");
+    let mut config = ControlConfig::new(root.join("journal"));
+    config.theme_path = root.join("theme.toml");
+    let mut plane = ControlPlane::new(config.clone()).expect("plane");
+    plane.policy_mut().grant(
+        "tester",
+        raven_setup::auth::Grant::class("*", raven_setup::auth::Permission::ALL),
+    );
+    fixture.install(&mut plane);
+    let caller = raven_setup::auth::Caller::new("tester");
+    let mut app = App::new(
+        plane,
+        caller.clone(),
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    edit_and_apply(&mut app);
+    let transaction_id = match app.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => summary.transaction_id.clone(),
+        other => panic!("expected transaction, got {}", overlay_name(other)),
+    };
+    drop(app);
+
+    let mut plane2 =
+        ControlPlane::open_unrecovered(config, Box::new(raven_setup::control::SystemClock))
+            .expect("restart plane");
+    plane2.policy_mut().grant(
+        "tester",
+        raven_setup::auth::Grant::class("*", raven_setup::auth::Permission::ALL),
+    );
+    // A fresh backend instance stands in for the module reconnected to the journal.
+    fixture.install(&mut plane2);
+    plane2.recover().expect("recover journal");
+    let mut app2 = App::new(
+        plane2,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app2.open_transactions().expect("list transactions");
+    match app2.overlay() {
+        Some(Overlay::Transactions(list)) => {
+            assert!(
+                list.transactions
+                    .iter()
+                    .any(|tx| tx.transaction_id == transaction_id
+                        && tx.state == TransactionState::AwaitingConfirmation)
+            );
+            assert_eq!(list.selected, 0);
+        }
+        other => panic!("expected transactions list, got {}", overlay_name(other)),
+    }
+    press(&mut app2, KeyCode::Enter);
+    match app2.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => {
+            assert_eq!(summary.transaction_id, transaction_id);
+            assert_eq!(summary.state, TransactionState::AwaitingConfirmation);
+        }
+        other => panic!("expected detail, got {}", overlay_name(other)),
+    }
+    press(&mut app2, KeyCode::Char('c'));
+    match app2.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => {
+            assert_eq!(summary.state, TransactionState::Committed);
+        }
+        other => panic!("expected committed, got {}", overlay_name(other)),
+    }
+}
+
+#[test]
+fn operation_progress_renders_and_cancellation_refuses_non_cancellable_phase() {
+    let (mut plane, caller, _root, _theme) = control_plane("app-operations");
+    let op = plane
+        .start_operation(&caller, "install", "fixture", vec!["running".to_owned()])
+        .expect("start op");
+    plane
+        .update_operation(&op.id, "running", 3, 10, "items", Some("copying"))
+        .expect("update op");
+    let mut app = App::new(
+        plane,
+        caller.clone(),
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_operations().expect("open operations");
+    match app.overlay() {
+        Some(Overlay::Operations(list)) => assert_eq!(list.operations.len(), 1),
+        other => panic!("expected operations list, got {}", overlay_name(other)),
+    }
+    press(&mut app, KeyCode::Enter);
+    match app.overlay() {
+        Some(Overlay::OperationDetail(status)) => {
+            assert_eq!(status.id, op.id);
+            assert_eq!(status.progress.done, 3);
+        }
+        other => panic!("expected operation detail, got {}", overlay_name(other)),
+    }
+    let buf = crate::render::render_buffer(&mut app, 100, 26);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 26));
+    assert!(text.contains("30%"), "{text}");
+    assert!(text.contains("copying"), "{text}");
+    press(&mut app, KeyCode::Char('x'));
+    let caller = app.caller().clone();
+    let status = app
+        .plane_mut()
+        .get_operation(&caller, &op.id)
+        .expect("get op");
+    assert_eq!(
+        status.state,
+        raven_setup::operation::OperationState::Cancelled
+    );
+    assert_eq!(app.status_level(), Some(StatusLevel::Success));
+
+    // Non-cancellable phase refuses honestly and leaves state running.
+    let (mut plane2, caller2, _root2, _theme2) = control_plane("app-operations-refuse");
+    let op2 = plane2
+        .start_operation(&caller2, "install", "fixture", vec!["prepare".to_owned()])
+        .expect("start op");
+    plane2
+        .update_operation(&op2.id, "apply", 5, 10, "items", Some("writing"))
+        .expect("update op");
+    let mut app2 = App::new(
+        plane2,
+        caller2.clone(),
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app2.open_operations().expect("open operations");
+    press(&mut app2, KeyCode::Enter);
+    press(&mut app2, KeyCode::Char('x'));
+    assert_eq!(app2.status_level(), Some(StatusLevel::Error));
+    assert!(
+        app2.status_text().unwrap_or("").contains("EUNSUPPORTED")
+            || app2.status_text().unwrap_or("").contains("not accepted")
+    );
+    let status = app2
+        .plane_mut()
+        .get_operation(&caller2, &op2.id)
+        .expect("get op");
+    assert_eq!(
+        status.state,
+        raven_setup::operation::OperationState::Running
+    );
+}
+
+#[test]
+fn capability_schema_form_validates_and_invokes() {
+    let schema = json!({
+        "type":"object",
+        "properties":{"count":{"type":"integer","title":"Count"}},
+        "required":["count"]
+    });
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"count": 1}),
+        |_draft, _page| {
+            simple_view(
+                "Main",
+                vec![node(
+                    "status",
+                    ViewNodeKind::ReadOnly,
+                    "Status",
+                    json!("ready"),
+                )],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-schema-form");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    press(&mut app, KeyCode::Char('f'));
+    match app.overlay() {
+        Some(Overlay::Capabilities(picker)) => {
+            assert_eq!(picker.capabilities.len(), 2);
+            // Select fixture.set (second capability after fixture.status).
+            let selected = picker.selected;
+            assert_eq!(picker.capabilities[selected].id, "fixture.status");
+        }
+        other => panic!("expected capability picker, got {}", overlay_name(other)),
+    }
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    match &mut app.overlay {
+        Some(Overlay::Schema(state)) => {
+            assert!(state.form.set_text("count", "bad"));
+        }
+        other => panic!("expected schema form, got {}", overlay_name(other.as_ref())),
+    }
+    press_event(&mut app, ctrl('s'));
+    assert_eq!(app.status_level(), Some(StatusLevel::Error));
+    assert!(fixture.log_entries().is_empty());
+    match &mut app.overlay {
+        Some(Overlay::Schema(state)) => {
+            assert!(state.form.set_text("count", "42"));
+        }
+        _ => panic!("schema form should stay open after validation error"),
+    }
+    press_event(&mut app, ctrl('s'));
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.set")
+    );
+    assert_eq!(page(&app).view_result.state["count"], json!(42));
+}
+
+#[test]
+fn search_overlay_finds_capability_and_opens_schema_form() {
+    let (plane, caller, _root, _theme) = control_plane("app-search");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    press(&mut app, KeyCode::Char('/'));
+    assert!(matches!(app.overlay(), Some(Overlay::Search(_))));
+    for character in "themes.set".chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter); // accept filter
+    press(&mut app, KeyCode::Enter); // open hit
+    assert!(matches!(app.overlay(), Some(Overlay::Schema(_))));
+    assert!(matches!(app.screen(), Screen::Page(_)));
+}

@@ -57,6 +57,80 @@ pub(crate) fn build_rtop(root: &Path, arch: Arch) -> Result<()> {
     crate::brush::verify_load_plan(&stage, arch)
 }
 
+/// Compile and stage the generic Raven Setup TUI frontend.
+pub(crate) fn build_setup_tui(root: &Path, arch: Arch, release: bool) -> Result<()> {
+    let target = crate::brush::target_for(arch);
+    let target_dir = root
+        .join("build/cargo")
+        .join(format!("raven-setup-tui-{}", arch.as_str()));
+    let mut args = vec![
+        "+ravenbsd".into(),
+        "build".into(),
+        "--locked".into(),
+        "--manifest-path".into(),
+        "addons/raven-setup-tui/Cargo.toml".into(),
+        "--target".into(),
+        target.into(),
+        "--target-dir".into(),
+        target_dir.display().to_string(),
+    ];
+    if release {
+        args.insert(3, "--release".into());
+    }
+    let code = run_command(
+        &CommandSpec::new("cargo", args, root)
+            .env("RUSTFLAGS", crate::brush::link_plan(root, arch))
+            .env_remove("CARGO_ENCODED_RUSTFLAGS"),
+    )?;
+    if code != 0 {
+        bail!("raven-setup-tui build failed with exit code {code}");
+    }
+    let profile = if release { "release" } else { "debug" };
+    let staged = root
+        .join("build")
+        .join(arch.as_str())
+        .join("raven-setup-tui");
+    fs::copy(
+        target_dir
+            .join(target)
+            .join(profile)
+            .join("raven-setup-tui"),
+        &staged,
+    )
+    .with_context(|| format!("stage raven-setup-tui at {}", staged.display()))?;
+    if arch == Arch::Aarch64 {
+        crate::build::patch_aarch64_textrel(&staged)?;
+    }
+    crate::brush::verify_load_plan(&staged, arch)
+}
+
+/// Parse and run `cargo xtask setup-tui --arch <a> [--release]`.
+pub(crate) fn run_setup_tui_cli(root: &Path, args: &[String]) -> Result<()> {
+    let mut arch = None;
+    let mut release = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--arch" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| anyhow::anyhow!("setup-tui: --arch needs a value"))?;
+                arch =
+                    Some(Arch::parse(value).ok_or_else(|| {
+                        anyhow::anyhow!("setup-tui: unknown architecture `{value}`")
+                    })?);
+            }
+            "--release" => release = true,
+            "--debug" => release = false,
+            other => bail!("setup-tui: unknown argument `{other}`"),
+        }
+        index += 1;
+    }
+    let arch = arch.ok_or_else(|| anyhow::anyhow!("setup-tui: --arch is required"))?;
+    build_setup_tui(root, arch, release)
+}
+
 /// The addon name in a staged source such as `build/ssh/x86_64/bin/sshd`, if any.
 #[must_use]
 pub(crate) fn addon_of(source: &str) -> Option<&str> {

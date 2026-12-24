@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! Interactive frontend state machine over the generic control plane.
+
+mod search;
+mod state;
+
+pub use search::SearchState;
+pub use state::{
+    App, CapabilityPickerState, FocusItem, OperationListState, Overlay, PageState, PlanOverlay,
+    SchemaOverlayState, Screen, StatusLevel, StatusMessage, TransactionListState,
+};
