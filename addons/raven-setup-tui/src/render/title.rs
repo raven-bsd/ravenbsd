@@ -9,7 +9,11 @@ use ratatui_glamour::widgets::{
     key::{self, Binding},
 };
 
-use crate::app::{App, FocusItem, Overlay, Screen};
+use raven_setup::session::{View, ViewNode, ViewNodeKind};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{App, FocusItem, Overlay, PageState, Screen};
+use crate::nav::{NavRowKind, Navigation};
 use crate::theme::glyph;
 
 fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, value: &str, style: Style) -> u16 {
@@ -28,16 +32,18 @@ pub fn render_title(buf: &mut Buffer, area: Rect, app: &App) {
     let theme = app.theme;
     let first = theme.processing[2];
     let mut segments = vec![(" Raven Setup ".to_owned(), first, theme.fg)];
-    let context = match &app.screen {
-        Screen::Page(page) => format!(" {} > {} ", page.class_title, page.title),
-        Screen::Browser => app
-            .navigation
-            .rows()
-            .get(app.nav_cursor)
-            .map(|row| format!(" {} ", row.label))
-            .unwrap_or_else(|| " Control centre ".to_owned()),
-    };
-    segments.push((context, theme.processing[3], theme.success[2]));
+    let crumbs = breadcrumbs(app);
+    let overlay_width = overlay_label(app.overlay.as_ref())
+        .map(|label| UnicodeWidthStr::width(label) + 3)
+        .unwrap_or(0);
+    let root_width = UnicodeWidthStr::width(" Raven Setup ") + 1 + 1 + overlay_width;
+    let max_context = usize::from(area.width.saturating_sub(1)).saturating_sub(root_width + 1);
+    let context = fit_crumbs(&crumbs, max_context);
+    segments.push((
+        format!(" {context} "),
+        theme.processing[3],
+        theme.success[2],
+    ));
     if let Some(label) = overlay_label(app.overlay.as_ref()) {
         segments.push((format!(" {label} "), theme.processing[4], theme.fg));
     }
@@ -113,6 +119,215 @@ fn overlay_label(overlay: Option<&Overlay>) -> Option<&'static str> {
         Some(Overlay::Capabilities(_)) => Some("Capabilities"),
         Some(Overlay::Schema(_)) => Some("Form"),
         Some(Overlay::Result { .. }) => Some("Result"),
+    }
+}
+
+fn same_crumb(left: &str, right: &str) -> bool {
+    left.trim().eq_ignore_ascii_case(right.trim())
+}
+
+fn push_crumb(crumbs: &mut Vec<String>, title: &str) {
+    let title = title.trim();
+    if title.is_empty() {
+        return;
+    }
+    if crumbs.iter().any(|crumb| same_crumb(crumb, title)) {
+        return;
+    }
+    crumbs.push(title.to_owned());
+}
+
+fn node_section_title(node: &ViewNode) -> Option<&str> {
+    node.title
+        .as_deref()
+        .or(node.label.as_deref())
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+}
+
+fn find_focus_section(nodes: &[ViewNode], id: &str) -> Option<String> {
+    fn walk(nodes: &[ViewNode], id: &str, sections: &mut Vec<String>) -> bool {
+        for node in nodes {
+            let pushed = if node.kind == ViewNodeKind::Section {
+                if let Some(title) = node_section_title(node) {
+                    sections.push(title.to_owned());
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if node.id == id {
+                return true;
+            }
+            if walk(&node.children, id, sections) {
+                return true;
+            }
+            if pushed {
+                sections.pop();
+            }
+        }
+        false
+    }
+    let mut sections = Vec::new();
+    if walk(nodes, id, &mut sections) {
+        sections.pop()
+    } else {
+        None
+    }
+}
+
+fn first_section(nodes: &[ViewNode]) -> Option<String> {
+    for node in nodes {
+        if node.kind == ViewNodeKind::Section
+            && let Some(title) = node_section_title(node)
+        {
+            return Some(title.to_owned());
+        }
+        if let Some(title) = first_section(&node.children) {
+            return Some(title);
+        }
+    }
+    None
+}
+
+fn active_section(view: &View, focus: Option<&FocusItem>) -> Option<String> {
+    let focus_id = match focus {
+        Some(FocusItem::Field(id) | FocusItem::Action(id)) => Some(id.as_str()),
+        None => None,
+    };
+    if let Some(id) = focus_id
+        && let Some(section) = find_focus_section(&view.nodes, id)
+    {
+        return Some(section);
+    }
+    first_section(&view.nodes)
+}
+
+fn page_crumbs(navigation: &Navigation, page: &PageState) -> Vec<String> {
+    let mut crumbs = Vec::new();
+    for category in &navigation.categories {
+        for class in &category.classes {
+            if class.id != page.class {
+                continue;
+            }
+            push_crumb(&mut crumbs, &category.title);
+            push_crumb(&mut crumbs, &class.title);
+            let page_title = class
+                .pages
+                .iter()
+                .find(|node| node.id == page.page)
+                .map(|node| node.title.as_str())
+                .unwrap_or(page.title.as_str());
+            push_crumb(&mut crumbs, page_title);
+            let focus = page.focusables.get(page.focus);
+            if let Some(section) = active_section(&page.view, focus) {
+                push_crumb(&mut crumbs, &section);
+            }
+            return crumbs;
+        }
+    }
+    push_crumb(&mut crumbs, &page.class_title);
+    push_crumb(&mut crumbs, &page.title);
+    let focus = page.focusables.get(page.focus);
+    if let Some(section) = active_section(&page.view, focus) {
+        push_crumb(&mut crumbs, &section);
+    }
+    crumbs
+}
+
+fn browser_crumbs(navigation: &Navigation, cursor: usize) -> Vec<String> {
+    let rows = navigation.rows();
+    let Some(row) = rows.get(cursor) else {
+        return Vec::new();
+    };
+    let mut crumbs = Vec::new();
+    match &row.kind {
+        NavRowKind::Page {
+            category,
+            class,
+            page,
+        } => {
+            if let Some(category_node) = navigation.categories.get(*category) {
+                push_crumb(&mut crumbs, &category_node.title);
+                if let Some(class_node) = category_node.classes.get(*class) {
+                    push_crumb(&mut crumbs, &class_node.title);
+                    if let Some(page_node) = class_node.pages.get(*page) {
+                        push_crumb(&mut crumbs, &page_node.title);
+                    }
+                }
+            }
+        }
+        NavRowKind::Class { category, class } => {
+            if let Some(category_node) = navigation.categories.get(*category) {
+                push_crumb(&mut crumbs, &category_node.title);
+                if let Some(class_node) = category_node.classes.get(*class) {
+                    push_crumb(&mut crumbs, &class_node.title);
+                }
+            }
+        }
+        NavRowKind::Category { category } => {
+            if let Some(category_node) = navigation.categories.get(*category) {
+                push_crumb(&mut crumbs, &category_node.title);
+            }
+        }
+        NavRowKind::Extension { id } => push_crumb(&mut crumbs, id),
+    }
+    crumbs
+}
+
+fn breadcrumbs(app: &App) -> Vec<String> {
+    match &app.screen {
+        Screen::Page(page) => page_crumbs(&app.navigation, page),
+        Screen::Browser => browser_crumbs(&app.navigation, app.nav_cursor),
+    }
+}
+
+fn fit_crumbs(crumbs: &[String], max_width: usize) -> String {
+    if crumbs.is_empty() {
+        return String::new();
+    }
+    let full = crumbs.join(" > ");
+    if max_width == 0 || UnicodeWidthStr::width(full.as_str()) <= max_width {
+        return full;
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut used = 0usize;
+    let ellipsis = "… > ";
+    let ellipsis_width = UnicodeWidthStr::width(ellipsis);
+    for crumb in crumbs.iter().rev() {
+        let width = UnicodeWidthStr::width(crumb.as_str());
+        let separator = if kept.is_empty() { 0 } else { 3 };
+        let extra = width + separator;
+        let prefix = if kept.is_empty() { 0 } else { ellipsis_width };
+        if used + extra + prefix > max_width {
+            break;
+        }
+        used += extra;
+        kept.push(crumb.as_str());
+    }
+    if kept.is_empty() {
+        let last = crumbs.last().map(String::as_str).unwrap_or("");
+        if max_width <= 1 {
+            return String::new();
+        }
+        let mut out = String::new();
+        for character in last.chars() {
+            let mut candidate = out.clone();
+            candidate.push(character);
+            if UnicodeWidthStr::width(candidate.as_str()) + 1 > max_width {
+                break;
+            }
+            out = candidate;
+        }
+        return format!("{out}…");
+    }
+    kept.reverse();
+    if kept.len() == crumbs.len() {
+        kept.join(" > ")
+    } else {
+        format!("{ellipsis}{}", kept.join(" > "))
     }
 }
 

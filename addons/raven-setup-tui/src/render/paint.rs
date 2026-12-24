@@ -198,16 +198,18 @@ fn draw_nav(
     if inner.width == 0 {
         return;
     }
-    put(
-        buf,
-        inner.x,
-        inner.y,
-        inner.width,
-        "Navigation",
-        Style::new()
-            .fg(theme.highlight)
-            .add_modifier(Modifier::BOLD),
-    );
+    if inner.height > 1 {
+        put(
+            buf,
+            inner.x,
+            inner.y + 1,
+            inner.width,
+            "RavenBSD",
+            Style::new()
+                .fg(theme.highlight)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
     let body = Rect::new(
         inner.x,
         inner.y.saturating_add(2),

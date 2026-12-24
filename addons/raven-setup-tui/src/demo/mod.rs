@@ -304,7 +304,7 @@ fn demo_view(class: &str, draft: &Value, page: &str) -> Result<View, ProtocolErr
             "Advanced",
             vec![section(
                 "advanced_section",
-                "Advanced",
+                "Release profile",
                 vec![
                     node(
                         "release_summary",

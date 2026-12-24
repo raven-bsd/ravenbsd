@@ -93,7 +93,7 @@ fn too_small_terminal_shows_popup_and_hides_layout_until_resized() {
     for needle in ["Terminal is too small", "80x20", "72x20", "╭", "╮"] {
         assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
     }
-    for hidden in ["Raven Setup", "Navigation", "Apply theme"] {
+    for hidden in ["Raven Setup", "RavenBSD", "Apply theme"] {
         assert!(
             !text.contains(hidden),
             "too-small still shows `{hidden}`:\n{text}"
@@ -104,7 +104,7 @@ fn too_small_terminal_shows_popup_and_hides_layout_until_resized() {
     let text = buffer_text(&buf, Rect::new(0, 0, 80, 20));
     for needle in [
         "Raven Setup",
-        "Navigation",
+        "RavenBSD",
         "Appearance > Themes",
         "Apply theme",
     ] {
@@ -134,7 +134,8 @@ fn plain_ascii_layout_keeps_horizontal_sidebar_and_content() {
     assert!(rows[0].contains('>'), "ascii segment cap: {}", rows[0]);
     assert!(!rows[0].contains('\u{e0b2}'), "no unicode cap in ascii");
     let text = buffer_text(&buf, Rect::new(0, 0, width, height));
-    assert!(text.contains("Navigation"), "{text}");
+    assert!(text.contains("RavenBSD"), "{text}");
+    assert!(!text.contains("Navigation"), "{text}");
     assert!(text.contains("Themes"), "{text}");
     assert!(text.contains("Apply theme"), "{text}");
     assert!(!text.contains("Terminal is too small"), "{text}");
@@ -177,6 +178,21 @@ fn sidebar_uses_inset_surface_always_visible_scrollbar_and_label_only_selection(
             .any(|symbol| symbol == "┃" || symbol == "│"),
         "scrollbar must always be visible: {scrollbar:?}"
     );
+    let sidebar_rows: Vec<String> = (1..3)
+        .map(|y| {
+            (0..nav_width)
+                .filter_map(|x| buf.cell((x, y)).map(|cell| cell.symbol().to_owned()))
+                .collect::<String>()
+        })
+        .collect();
+    assert!(
+        !sidebar_rows[0].contains("Navigation"),
+        "no Navigation heading: {sidebar_rows:?}"
+    );
+    assert!(
+        sidebar_rows[1].contains("RavenBSD"),
+        "sidebar root is RavenBSD: {sidebar_rows:?}"
+    );
     // First tree row is the selected `System` category: `├─ System`.
     let branch = buf.cell((1, 3)).expect("branch cell");
     let label = buf.cell((4, 3)).expect("label cell");
@@ -184,6 +200,43 @@ fn sidebar_uses_inset_surface_always_visible_scrollbar_and_label_only_selection(
     assert_eq!(branch.bg, sidebar_bg, "branch keeps sidebar background");
     assert_eq!(label.symbol(), "S");
     assert_eq!(label.bg, theme.selected, "only the label is selected");
+}
+
+#[test]
+fn title_breadcrumb_shows_category_page_and_active_section() {
+    let (mut app, _root, _theme) = demo_app();
+    app.open_page("system", "advanced").expect("open advanced");
+    let buf = render_buffer(&mut app, 100, 26);
+    let title = buffer_rows(&buf, Rect::new(0, 0, 100, 1))
+        .into_iter()
+        .next()
+        .expect("title row");
+    for needle in ["Raven Setup", "System > Advanced > Release profile"] {
+        assert!(
+            needle_in_row(&title, needle),
+            "missing `{needle}` in title: {title}"
+        );
+    }
+    assert!(!title.contains("System > System"), "{title}");
+
+    app.open_page("system", "general").expect("open general");
+    let buf = render_buffer(&mut app, 100, 26);
+    let title = buffer_rows(&buf, Rect::new(0, 0, 100, 1))
+        .into_iter()
+        .next()
+        .expect("title row");
+    assert!(
+        needle_in_row(&title, "System > General"),
+        "missing category > page: {title}"
+    );
+    assert!(
+        !needle_in_row(&title, "System > General > System"),
+        "duplicate section crumb: {title}"
+    );
+}
+
+fn needle_in_row(row: &str, needle: &str) -> bool {
+    row.contains(needle)
 }
 
 #[test]

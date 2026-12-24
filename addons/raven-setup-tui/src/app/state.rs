@@ -52,6 +52,7 @@ pub enum Screen {
 
 /// Declarative page with its session, negotiated view and form state.
 pub struct PageState {
+    pub(crate) class: String,
     pub(crate) class_title: String,
     pub(crate) page: String,
     pub(crate) title: String,
@@ -308,6 +309,7 @@ impl App {
             field.control.focus();
         }
         let state = PageState {
+            class: class.to_owned(),
             class_title: class_title.clone(),
             page: page.to_owned(),
             title: title.clone(),
