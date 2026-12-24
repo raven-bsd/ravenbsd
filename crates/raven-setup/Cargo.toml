@@ -12,6 +12,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+raven-setup-protocol = { path = "../raven-setup-protocol" }
 
 [lints]
 workspace = true

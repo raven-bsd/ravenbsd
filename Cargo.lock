@@ -4227,6 +4227,17 @@ dependencies = [
 [[package]]
 name = "raven-setup"
 version = "0.1.0"
+dependencies = [
+ "raven-setup-protocol",
+]
+
+[[package]]
+name = "raven-setup-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "raven-shell-core"

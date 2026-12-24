@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-//! Wire protocol identifiers for `raven-setup`.
+//! Wire protocol types for `raven-setup`.
 //!
-//! Messages are versioned JSON carried over Raven IPC/schema transports. The wire definitions
-//! and compatibility rules live in `architecture/raven-setup/protocol.md` in
-//! `ravenbsd-prjmgmt`.
+//! The protocol lives in the independent `raven-setup-protocol` crate so executable module
+//! packages and frontends can share it without linking control-plane internals. This module
+//! re-exports that contract for `raven-setup` clients.
 
-/// Protocol family name carried in every request and response envelope.
-pub const PROTOCOL_NAME: &str = "raven-setup";
+pub use raven_setup_protocol::*;
 
-/// Major protocol version. Incompatible message-shape changes increment this value.
-pub const PROTOCOL_MAJOR: u16 = 1;
-
-/// Minor protocol version. Backwards-compatible additions increment this value.
-pub const PROTOCOL_MINOR: u16 = 0;
+#[cfg(test)]
+#[path = "protocol_ut.rs"]
+mod tests;
