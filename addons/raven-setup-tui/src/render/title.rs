@@ -368,6 +368,10 @@ fn browser_crumbs(navigation: &Navigation, cursor: usize) -> Vec<String> {
     crumbs
 }
 
+pub(crate) fn preview_title(navigation: &Navigation, cursor: usize) -> String {
+    browser_crumbs(navigation, cursor).join(" > ")
+}
+
 fn breadcrumbs(app: &App) -> Vec<String> {
     match &app.screen {
         Screen::Page(page) => page_crumbs(&app.navigation, page),

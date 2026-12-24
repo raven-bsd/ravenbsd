@@ -28,7 +28,7 @@ use raven_setup::transaction::TransactionState;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
-use super::title::{help_groups, render_help_keymap, render_title};
+use super::title::{help_groups, preview_title, render_help_keymap, render_title};
 use crate::app::{
     App, CapabilityPickerState, FocusItem, OperationListState, Overlay, PageState,
     SchemaOverlayState, Screen, StatusLevel, TransactionListState,
@@ -367,27 +367,45 @@ fn draw_browser_content(
         );
         return;
     };
-    put(
+    let preview_color = theme.muted;
+    let mut title = preview_title(navigation, cursor);
+    if title.is_empty() {
+        title = row.label.clone();
+    }
+    rule::dashed_title(
+        Rect::new(area.x, area.y + 1, area.width, 1),
         buf,
-        area.x,
-        area.y,
-        area.width,
-        &row.label,
-        Style::new()
-            .fg(theme.highlight)
-            .add_modifier(Modifier::BOLD),
+        &title,
+        preview_color,
+        preview_color,
+        preview_color,
     );
+    // `dashed_title` lerps its fill to RGB even when both ends are equal; keep
+    // the preview rule on the exact same palette role as the hint shortcuts.
+    for x in area.x..area.right() {
+        if let Some(cell) = buf.cell_mut((x, area.y + 1))
+            && cell.symbol() == "/"
+        {
+            cell.set_fg(preview_color);
+        }
+    }
     let body = Rect::new(
         area.x,
-        area.y + 2,
+        area.y + 3,
         area.width,
-        area.height.saturating_sub(2),
+        area.height.saturating_sub(3),
     );
     if body.height == 0 {
         return;
     }
     let mut y = body.y;
-    let bottom = body.bottom();
+    let hint = "Enter open   / search   ? help";
+    let hint_y = body.bottom().saturating_sub(1);
+    let bottom = if body.height > 1 {
+        hint_y
+    } else {
+        body.bottom()
+    };
     let mut list_block = |items: &[String], y: &mut u16| {
         let lines = list_lines(items, body.width.saturating_sub(2), theme);
         if lines.is_empty() || *y >= bottom {
@@ -429,17 +447,6 @@ fn draw_browser_content(
                 .map(|capability| format!("{} - {}", capability.id, capability.summary))
                 .collect();
             list_block(&caps, &mut y);
-            if y < bottom {
-                let hint = "Enter open   / search   ? help";
-                put(
-                    buf,
-                    body.x + 2,
-                    y.min(bottom.saturating_sub(1)),
-                    body.width.saturating_sub(2),
-                    hint,
-                    Style::new().fg(theme.muted),
-                );
-            }
         }
         NavRowKind::Category { category } => {
             let Some(category_node) = navigation.categories.get(category) else {
@@ -481,6 +488,14 @@ fn draw_browser_content(
             );
         }
     }
+    put(
+        buf,
+        body.x + 2,
+        hint_y,
+        body.width.saturating_sub(2),
+        hint,
+        Style::new().fg(preview_color),
+    );
 }
 
 fn page_label_width(view: &View, width: u16) -> u16 {

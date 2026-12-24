@@ -572,6 +572,63 @@ fn quit_dialog_uses_colorful_marmalade_border_buttons_and_blank_rows() {
 }
 
 #[test]
+fn preview_panel_title_is_muted_dashed_and_matches_hint_colour() {
+    let (mut app, _root, _theme) = demo_app();
+    // System, General, Advanced, Network, Interfaces.
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    let width = 100;
+    let height = 28;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let content_x = ((width / 4).clamp(26, 34) + 2) as usize;
+    let content_row = |row: &str| -> String { row.chars().skip(content_x).collect() };
+    let title_row = rows
+        .iter()
+        .position(|row| {
+            content_row(row).contains("Network > Interfaces") && content_row(row).contains('/')
+        })
+        .expect("preview title");
+    assert!(
+        content_row(&rows[title_row - 1]).trim().is_empty(),
+        "blank line before preview title"
+    );
+    assert!(
+        content_row(&rows[title_row + 1]).trim().is_empty(),
+        "blank line after preview title"
+    );
+    let theme = *app.theme();
+    let title_x = char_col(&rows[title_row], "Network") as u16;
+    let title_cell = buf
+        .cell((title_x, title_row as u16))
+        .expect("preview title cell");
+    assert_eq!(title_cell.fg, theme.muted, "preview title is muted grey");
+    assert!(!title_cell.modifier.contains(Modifier::BOLD));
+    let slash_colors: Vec<Color> = (0..width)
+        .filter_map(|x| buf.cell((x, title_row as u16)))
+        .filter(|cell| cell.symbol() == "/")
+        .map(|cell| cell.fg)
+        .collect();
+    assert!(slash_colors.len() > 8, "preview title dashes missing");
+    assert!(
+        slash_colors.iter().all(|color| *color == theme.muted),
+        "preview dashes use hint colour: {slash_colors:?}"
+    );
+    let hint_row = rows
+        .iter()
+        .position(|row| content_row(row).contains("Enter open"))
+        .expect("preview hint line");
+    let hint_x = char_col(&rows[hint_row], "Enter open") as u16;
+    let hint_cell = buf.cell((hint_x, hint_row as u16)).expect("hint cell");
+    assert_eq!(hint_cell.fg, theme.muted);
+    assert_eq!(
+        slash_colors[0], hint_cell.fg,
+        "dashes match hint line colour"
+    );
+}
+
+#[test]
 fn browser_screen_renders_navigation_tree_and_detail() {
     let (mut app, _root, _theme) = appearance_app();
     assert!(matches!(app.screen(), crate::app::Screen::Browser));
