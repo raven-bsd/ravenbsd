@@ -268,6 +268,37 @@ fn luminance(color: Color) -> f32 {
 }
 
 #[test]
+fn lists_use_spaced_diamond_bullets() {
+    let (mut app, _root, _theme) = demo_app();
+    let width = 100;
+    let height = 26;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let content_x = ((width / 4).clamp(26, 34) + 2) as usize;
+    let content: Vec<String> = rows
+        .iter()
+        .map(|row| row.chars().skip(content_x).collect())
+        .collect();
+    let text = content.join("\n");
+    assert!(text.contains("◆ General"), "{text}");
+    assert!(text.contains("◆ Advanced"), "{text}");
+    assert!(!text.contains("•General"), "no glued round bullet: {text}");
+
+    app.open_page("storage", "filesystems")
+        .expect("open filesystems");
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let content = rows
+        .iter()
+        .map(|row| row.chars().skip(content_x).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(content.contains("◆ /  ufs  rw"), "{content}");
+    assert!(content.contains("◆ /tmp  tmpfs  rw"), "{content}");
+    assert!(!content.contains("• /"), "old round bullet gone: {content}");
+}
+
+#[test]
 fn title_breadcrumb_uses_colored_powerline_segments() {
     let (mut app, _root, _theme) = demo_app();
     app.open_page("system", "advanced").expect("open advanced");

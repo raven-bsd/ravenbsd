@@ -333,6 +333,10 @@ fn draw_nav(
     StatefulWidget::render(scrollbar, track_area, buf, &mut state);
 }
 
+fn diamond_bullet(_siblings: &[TreeNode], _index: usize) -> String {
+    "◆ ".to_owned()
+}
+
 fn list_lines(items: &[String], width: u16, theme: DashboardTheme) -> Vec<Line<'static>> {
     if items.is_empty() {
         return Vec::new();
@@ -340,6 +344,7 @@ fn list_lines(items: &[String], width: u16, theme: DashboardTheme) -> Vec<Line<'
     let list = GlamourList::new()
         .width(width)
         .items(items.to_vec())
+        .enumerator(diamond_bullet)
         .item_style(Style::new().fg(theme.fg))
         .enumerator_style(Style::new().fg(theme.primary));
     list.tree().lines()
