@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! Module SDK helpers: manifest parsing, descriptors, validation, views and dispatch.
+//!
+//! These helpers live inside `raven-setup` and depend on the protocol domains; protocol modules
+//! never depend on the SDK or engine internals. Preset out-of-the-box modules belong under
+//! `src/modules/`; additional modules live outside this crate.
+
+pub mod descriptor;
+pub mod dispatch;
+pub mod manifest;
+pub mod validation;
+pub mod view;
+
+pub use descriptor::{DescriptorBuilder, validate_capability, validate_class_descriptor};
+pub use dispatch::{CapabilityHandler, Dispatcher};
+pub use manifest::{ManifestDependency, ModuleManifest, PackagingMetadata};
+pub use validation::{validate_arguments, validate_schema};
+pub use view::{ViewBuilder, action_node, section_node, text_node, validate_view};
+
+pub(crate) fn is_valid_name(value: &str) -> bool {
+    let mut characters = value.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    (first.is_ascii_alphanumeric())
+        && characters.all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-' | '/')
+        })
+}

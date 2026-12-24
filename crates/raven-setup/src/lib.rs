@@ -27,6 +27,7 @@
 pub mod catalog;
 pub mod events;
 pub mod operation;
+pub mod sdk;
 pub mod session;
 pub mod transaction;
 pub mod wire;
