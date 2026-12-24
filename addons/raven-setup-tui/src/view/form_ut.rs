@@ -187,3 +187,42 @@ fn choice_field_requires_a_known_option() {
     let (_, arguments) = field.commit_arguments().expect("valid").expect("bound");
     assert_eq!(arguments, json!({"mode": "static"}));
 }
+
+#[test]
+fn schematic_and_view_controls_use_square_selection_symbols() {
+    let mut choice = text_node("mode", "Mode");
+    choice.kind = ViewNodeKind::Choice;
+    let field = FormField::from_node(&choice, &["a".to_owned(), "b".to_owned()]).expect("choice");
+    match &field.control {
+        crate::view::FieldControl::Choice { radio } => {
+            assert_eq!(radio.checked_symbol, "▣");
+            assert_eq!(radio.unchecked_symbol, "☐");
+            assert_eq!(radio.symbol_width, 1);
+        }
+        _ => panic!("expected choice"),
+    }
+    let mut boolean = text_node("flag", "Flag");
+    boolean.kind = ViewNodeKind::Boolean;
+    boolean.value = Some(json!(true));
+    let field = FormField::from_node(&boolean, &[]).expect("boolean");
+    match &field.control {
+        crate::view::FieldControl::Boolean { checkbox } => {
+            assert_eq!(checkbox.checked_symbol, "☑");
+            assert_eq!(checkbox.unchecked_symbol, "☐");
+            assert_eq!(checkbox.symbol_width, 1);
+        }
+        _ => panic!("expected boolean"),
+    }
+    let schema = SchemaForm::from_schema(
+        "fixture.set",
+        &json!({"type":"object","properties":{"mode":{"type":"string","enum":["a","b"]}}}),
+    )
+    .expect("schema form");
+    match &schema.fields[0].control {
+        crate::view::FieldControl::Choice { radio } => {
+            assert_eq!(radio.checked_symbol, "▣");
+            assert_eq!(radio.unchecked_symbol, "☐");
+        }
+        _ => panic!("expected enum choice"),
+    }
+}

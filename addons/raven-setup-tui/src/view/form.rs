@@ -150,6 +150,9 @@ impl FieldControl {
                 };
                 let mut checkbox = CheckboxModel::new("");
                 checkbox.label_gap = 0;
+                checkbox.symbol_width = 1;
+                checkbox.checked_symbol = "☑".to_string();
+                checkbox.unchecked_symbol = "☐".to_string();
                 checkbox.checked = checked;
                 Some(Self::Boolean { checkbox })
             }
@@ -163,6 +166,10 @@ impl FieldControl {
                     let mut radio = RadioModel::new(options.to_vec());
                     radio.orientation = Orientation::Vertical;
                     radio.option_gap = 2;
+                    radio.symbol_width = 1;
+                    radio.label_gap = 2;
+                    radio.checked_symbol = "▣".to_string();
+                    radio.unchecked_symbol = "☐".to_string();
                     if let Some(index) = options.iter().position(|option| option == &text) {
                         radio.select(index);
                     }
@@ -578,6 +585,10 @@ impl SchemaForm {
                     let mut radio = RadioModel::new(options.clone());
                     radio.orientation = Orientation::Vertical;
                     radio.option_gap = 2;
+                    radio.symbol_width = 1;
+                    radio.label_gap = 2;
+                    radio.checked_symbol = "▣".to_string();
+                    radio.unchecked_symbol = "☐".to_string();
                     if let Some(default) = default {
                         let wanted = match default {
                             Value::String(text) => text.clone(),

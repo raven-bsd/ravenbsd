@@ -68,6 +68,59 @@ fn appearance_page_renders_rtop_title_triangles_and_cached_widgets() {
     );
 }
 
+#[test]
+fn radios_and_checkboxes_use_square_glyphs() {
+    let (mut app, _root, _theme) = demo_app();
+    app.open_page("system", "general").expect("open general");
+    let width = 100;
+    let height = 30;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let text = rows.join("\n");
+    assert!(
+        text.contains("▣"),
+        "selected radio uses solid-square glyph: {text}"
+    );
+    assert!(
+        text.contains("☐"),
+        "unselected radio uses empty square: {text}"
+    );
+    assert!(
+        text.contains("☑"),
+        "checked checkbox uses ticked square: {text}"
+    );
+    assert!(
+        !text.contains("⦿") && !text.contains("◯"),
+        "old radio glyphs gone"
+    );
+    let timezone_index = rows
+        .iter()
+        .position(|row| row.contains("Timezone"))
+        .expect("timezone row");
+    assert!(rows[timezone_index].contains('▣'), "{timezone_index}");
+    assert!(
+        rows[timezone_index + 1].contains('☐') || rows[timezone_index + 2].contains('☐'),
+        "unselected timezone radio uses empty square"
+    );
+    let ssh = rows
+        .iter()
+        .find(|row| row.contains("Enable SSH"))
+        .expect("ssh row");
+    assert!(ssh.contains('☑'), "{ssh}");
+
+    // Toggle Enable SSH: Hostname -> Timezone -> Enable SSH, then Space.
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Char(' ')));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let ssh = rows
+        .iter()
+        .find(|row| row.contains("Enable SSH"))
+        .expect("ssh row");
+    assert!(ssh.contains('☐') && !ssh.contains('☑'), "{ssh}");
+}
+
 fn demo_app() -> (App, std::path::PathBuf, std::path::PathBuf) {
     let (mut plane, caller, root, theme_path) = control_plane("render-demo");
     crate::demo::install_demo_modules(&mut plane);
@@ -349,7 +402,7 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
         .find(|row| row.contains("MTU") && row.contains("1500"))
         .expect("mtu row");
     assert_eq!(
-        char_col(addressing, "⦿"),
+        char_col(addressing, "▣"),
         char_col(mtu, "1500"),
         "radio and input controls align: addressing={addressing:?} mtu={mtu:?}"
     );
