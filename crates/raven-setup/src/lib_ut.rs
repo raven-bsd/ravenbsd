@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use super::{Message, Method, PROTOCOL_NAME};
+use crate::protocol::{Message, Method, PROTOCOL_NAME};
 
 #[test]
 fn protocol_contract_is_reexported_for_setup_core() {
