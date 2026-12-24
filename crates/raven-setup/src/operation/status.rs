@@ -64,7 +64,7 @@ pub struct OperationStatus {
     pub progress: OperationProgress,
     /// Whether cancellation can currently be requested.
     pub cancellable: bool,
-    /// Phases in which cancellation is not accepted.
+    /// Phases in which cancellation is accepted.
     #[serde(default)]
     pub cancellable_phases: Vec<String>,
     /// Result payload, once succeeded.

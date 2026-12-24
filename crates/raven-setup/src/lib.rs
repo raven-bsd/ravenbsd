@@ -24,15 +24,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auth;
 pub mod catalog;
+pub mod cli;
+pub mod control;
 pub mod events;
+pub mod journal;
+pub mod modules;
 pub mod operation;
+pub mod registry;
 pub mod sdk;
 pub mod session;
 pub mod transaction;
 pub mod wire;
 
 pub use catalog::*;
+pub use control::{ControlConfig, ControlPlane};
 pub use events::*;
 pub use operation::*;
 pub use session::*;

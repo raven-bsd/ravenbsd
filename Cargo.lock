@@ -4228,6 +4228,8 @@ dependencies = [
 name = "raven-setup"
 version = "0.1.0"
 dependencies = [
+ "raven-auth",
+ "raven-theme",
  "serde",
  "serde_json",
  "toml",
