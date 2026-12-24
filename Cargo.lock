@@ -4225,6 +4225,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "raven-setup"
+version = "0.1.0"
+
+[[package]]
 name = "raven-shell-core"
 version = "0.1.0"
 
