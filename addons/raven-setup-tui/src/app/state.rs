@@ -115,6 +115,7 @@ pub enum Overlay {
     Operations(OperationListState),
     Capabilities(CapabilityPickerState),
     Schema(SchemaOverlayState),
+    Quit { selected_yes: bool },
     Result { title: String, body: String },
 }
 
@@ -500,7 +501,13 @@ impl App {
     /// Handle one key press; returns false when the app should quit.
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            return false;
+            if matches!(self.overlay, Some(Overlay::Quit { .. })) {
+                return false;
+            }
+            self.overlay = Some(Overlay::Quit {
+                selected_yes: false,
+            });
+            return true;
         }
         if self.overlay.is_some() {
             return self.handle_overlay_key(key);
@@ -553,7 +560,11 @@ impl App {
 
     fn handle_browser_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => return false,
+            KeyCode::Char('q') | KeyCode::Esc => {
+                self.overlay = Some(Overlay::Quit {
+                    selected_yes: false,
+                });
+            }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.nav_cursor = self.nav_cursor.saturating_sub(1);
             }
@@ -720,6 +731,29 @@ impl App {
                     keep = false;
                 }
             }
+            Overlay::Quit { selected_yes } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => return false,
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {
+                    keep = false;
+                }
+                KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Tab
+                | KeyCode::BackTab
+                | KeyCode::Char('h')
+                | KeyCode::Char('l') => {
+                    *selected_yes = !*selected_yes;
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    if *selected_yes {
+                        return false;
+                    }
+                    keep = false;
+                }
+                _ => {}
+            },
             Overlay::Result { .. } => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
                     keep = false;

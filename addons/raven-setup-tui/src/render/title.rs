@@ -3,10 +3,13 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui_glamour::widgets::{
-    help,
-    key::{self, Binding},
+use ratatui::style::{Color, Modifier, Style};
+use ratatui_glamour::{
+    color::{lerp_color, sample_gradient},
+    widgets::{
+        help,
+        key::{self, Binding},
+    },
 };
 
 use raven_setup::session::{View, ViewNode, ViewNodeKind};
@@ -14,7 +17,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, FocusItem, Overlay, PageState, Screen};
 use crate::nav::{NavRowKind, Navigation};
-use crate::theme::glyph;
+use crate::theme::{DashboardTheme, glyph};
 
 fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, value: &str, style: Style) -> u16 {
     if width == 0 || !buf.area.contains(Position::new(x, y)) {
@@ -30,23 +33,29 @@ pub fn render_title(buf: &mut Buffer, area: Rect, app: &App) {
         return;
     }
     let theme = app.theme;
-    let first = theme.processing[2];
-    let mut segments = vec![(" Raven Setup ".to_owned(), first, theme.fg)];
-    let crumbs = breadcrumbs(app);
-    let overlay_width = overlay_label(app.overlay.as_ref())
-        .map(|label| UnicodeWidthStr::width(label) + 3)
-        .unwrap_or(0);
-    let root_width = UnicodeWidthStr::width(" Raven Setup ") + 1 + 1 + overlay_width;
-    let max_context = usize::from(area.width.saturating_sub(1)).saturating_sub(root_width + 1);
-    let context = fit_crumbs(&crumbs, max_context);
-    segments.push((
-        format!(" {context} "),
-        theme.processing[3],
-        theme.success[2],
-    ));
-    if let Some(label) = overlay_label(app.overlay.as_ref()) {
-        segments.push((format!(" {label} "), theme.processing[4], theme.fg));
+    let overlay = overlay_label(app.overlay.as_ref()).map(str::to_owned);
+    let available = usize::from(area.width.saturating_sub(2));
+    let crumbs = select_crumbs(
+        &breadcrumbs(app),
+        available,
+        "Raven Setup",
+        overlay.as_deref(),
+    );
+    let mut path_labels = vec!["Raven Setup".to_owned()];
+    path_labels.extend(crumbs);
+    let colors = ramp_colors(theme, path_labels.len());
+    let mut segments: Vec<(String, Color, Color)> = path_labels
+        .into_iter()
+        .zip(colors)
+        .map(|(label, background)| (format!(" {label} "), background, theme.fg))
+        .collect();
+    if let Some(label) = overlay {
+        segments.push((format!(" {label} "), theme.highlight, theme.fg));
     }
+    let first = segments
+        .first()
+        .map(|segment| segment.1)
+        .unwrap_or(theme.processing[0]);
     let y = area.y;
     let end = area.right().saturating_sub(1);
     let mut x = area.x.saturating_add(1);
@@ -106,6 +115,87 @@ pub fn render_title(buf: &mut Buffer, area: Rect, app: &App) {
     }
 }
 
+const CRUMB_RAMP: [f32; 3] = [0.32, 0.66, 1.0];
+
+fn crumb_ramp(theme: DashboardTheme) -> [Color; 3] {
+    let light = theme.processing[2];
+    if light == Color::Reset || theme.surface == Color::Reset {
+        return [Color::Reset; 3];
+    }
+    [
+        lerp_color(theme.surface, light, CRUMB_RAMP[0]),
+        lerp_color(theme.surface, light, CRUMB_RAMP[1]),
+        light,
+    ]
+}
+
+fn ramp_colors(theme: DashboardTheme, count: usize) -> Vec<Color> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let stops = crumb_ramp(theme);
+    if count == 1 {
+        return vec![stops[0]];
+    }
+    if count == 2 {
+        return vec![stops[0], stops[2]];
+    }
+    if count == 3 {
+        return stops.to_vec();
+    }
+    (0..count)
+        .map(|index| {
+            if index == 0 {
+                stops[0]
+            } else if index + 1 == count {
+                stops[2]
+            } else {
+                let t = index as f32 / (count - 1) as f32;
+                sample_gradient(&stops, t)
+            }
+        })
+        .collect()
+}
+
+fn title_segment_width(label: &str) -> usize {
+    UnicodeWidthStr::width(label) + 2
+}
+
+fn title_layout_width(root: &str, crumbs: &[String], overlay: Option<&str>) -> usize {
+    let mut width = 1 + title_segment_width(root);
+    for crumb in crumbs {
+        width += 1 + title_segment_width(crumb);
+    }
+    if let Some(overlay) = overlay {
+        width += 1 + title_segment_width(overlay);
+    }
+    width + 1
+}
+
+fn select_crumbs(
+    crumbs: &[String],
+    available: usize,
+    root: &str,
+    overlay: Option<&str>,
+) -> Vec<String> {
+    if title_layout_width(root, crumbs, overlay) <= available {
+        return crumbs.to_vec();
+    }
+    for keep_from in 1..crumbs.len() {
+        let mut candidate = vec!["…".to_owned()];
+        candidate.extend_from_slice(&crumbs[keep_from..]);
+        if title_layout_width(root, &candidate, overlay) <= available {
+            return candidate;
+        }
+    }
+    if let Some(last) = crumbs.last()
+        && title_layout_width(root, std::slice::from_ref(last), overlay) <= available
+    {
+        return vec![last.clone()];
+    }
+    Vec::new()
+}
+
 fn overlay_label(overlay: Option<&Overlay>) -> Option<&'static str> {
     match overlay {
         None => None,
@@ -118,6 +208,7 @@ fn overlay_label(overlay: Option<&Overlay>) -> Option<&'static str> {
         Some(Overlay::Operations(_)) => Some("Operations"),
         Some(Overlay::Capabilities(_)) => Some("Capabilities"),
         Some(Overlay::Schema(_)) => Some("Form"),
+        Some(Overlay::Quit { .. }) => Some("Quit"),
         Some(Overlay::Result { .. }) => Some("Result"),
     }
 }
@@ -281,53 +372,6 @@ fn breadcrumbs(app: &App) -> Vec<String> {
     match &app.screen {
         Screen::Page(page) => page_crumbs(&app.navigation, page),
         Screen::Browser => browser_crumbs(&app.navigation, app.nav_cursor),
-    }
-}
-
-fn fit_crumbs(crumbs: &[String], max_width: usize) -> String {
-    if crumbs.is_empty() {
-        return String::new();
-    }
-    let full = crumbs.join(" > ");
-    if max_width == 0 || UnicodeWidthStr::width(full.as_str()) <= max_width {
-        return full;
-    }
-    let mut kept: Vec<&str> = Vec::new();
-    let mut used = 0usize;
-    let ellipsis = "… > ";
-    let ellipsis_width = UnicodeWidthStr::width(ellipsis);
-    for crumb in crumbs.iter().rev() {
-        let width = UnicodeWidthStr::width(crumb.as_str());
-        let separator = if kept.is_empty() { 0 } else { 3 };
-        let extra = width + separator;
-        let prefix = if kept.is_empty() { 0 } else { ellipsis_width };
-        if used + extra + prefix > max_width {
-            break;
-        }
-        used += extra;
-        kept.push(crumb.as_str());
-    }
-    if kept.is_empty() {
-        let last = crumbs.last().map(String::as_str).unwrap_or("");
-        if max_width <= 1 {
-            return String::new();
-        }
-        let mut out = String::new();
-        for character in last.chars() {
-            let mut candidate = out.clone();
-            candidate.push(character);
-            if UnicodeWidthStr::width(candidate.as_str()) + 1 > max_width {
-                break;
-            }
-            out = candidate;
-        }
-        return format!("{out}…");
-    }
-    kept.reverse();
-    if kept.len() == crumbs.len() {
-        kept.join(" > ")
-    } else {
-        format!("{ellipsis}{}", kept.join(" > "))
     }
 }
 
@@ -501,6 +545,22 @@ fn footer_map(app: &App) -> FooterKeyMap {
                 vec![bind(&["esc"], "Esc", "cancel form")],
             ],
         ),
+        Some(Overlay::Quit { .. }) => (
+            vec![
+                bind(&["left", "right", "tab"], "←/→", "switch"),
+                bind(&["enter", " "], "Enter", "confirm"),
+                bind(&["esc"], "Esc", "cancel"),
+            ],
+            vec![
+                vec![
+                    bind(&["left", "right", "tab"], "←/→/Tab", "switch button"),
+                    bind(&["y"], "y", "yes — quit"),
+                    bind(&["n"], "n", "no — stay"),
+                    bind(&["enter", " "], "Enter/space", "confirm selected"),
+                ],
+                vec![bind(&["esc"], "Esc", "cancel")],
+            ],
+        ),
         Some(Overlay::Result { .. }) => (dialog.clone(), vec![dialog.clone()]),
         None => match &app.screen {
             Screen::Page(page_state) => {
@@ -641,6 +701,18 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
             ),
             ("Form actions", vec![bind(&["esc"], "Esc", "cancel form")]),
         ],
+        Some(Overlay::Quit { .. }) => vec![
+            (
+                "Quit",
+                vec![
+                    bind(&["left", "right", "tab"], "←/→/Tab", "switch Yes/No"),
+                    bind(&["enter", " "], "Enter/space", "activate selected button"),
+                    bind(&["y"], "y", "yes — quit"),
+                    bind(&["n"], "n", "no — stay"),
+                ],
+            ),
+            ("Quit actions", vec![bind(&["esc"], "Esc", "cancel")]),
+        ],
         Some(Overlay::Result { .. }) => {
             vec![("Result", vec![bind(&["esc"], "Esc", "close")])]
         }
@@ -729,3 +801,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
     }
     groups
 }
+
+#[cfg(test)]
+#[path = "title_ut.rs"]
+mod tests;

@@ -153,6 +153,60 @@ fn descriptor_added_page_is_reachable_without_renderer_changes() {
 }
 
 #[test]
+fn quit_requires_explicit_yes_confirmation() {
+    let (plane, caller, _root, _theme) = control_plane("app-quit");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    assert!(app.handle_key(key(KeyCode::Char('q'))));
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Quit {
+            selected_yes: false
+        })
+    ));
+    assert!(app.handle_key(key(KeyCode::Char('n'))));
+    assert!(app.overlay().is_none());
+
+    assert!(app.handle_key(key(KeyCode::Char('q'))));
+    assert!(app.handle_key(key(KeyCode::Left)));
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Quit { selected_yes: true })
+    ));
+    assert!(!app.handle_key(key(KeyCode::Enter)));
+
+    let (plane, caller, _root, _theme) = control_plane("app-quit-yes");
+    let mut direct = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    assert!(direct.handle_key(key(KeyCode::Char('q'))));
+    assert!(!direct.handle_key(key(KeyCode::Char('y'))));
+
+    let (plane, caller, _root, _theme) = control_plane("app-quit-ctrl");
+    let mut ctrl_c = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    assert!(ctrl_c.handle_key(ctrl('c')));
+    assert!(matches!(
+        ctrl_c.overlay(),
+        Some(Overlay::Quit {
+            selected_yes: false
+        })
+    ));
+    assert!(!ctrl_c.handle_key(ctrl('c')));
+}
+
+#[test]
 fn live_registry_module_appears_without_restart() {
     let schema = json!({"type":"object","properties":{}});
     let fixture = FixtureModule::new(
@@ -286,6 +340,7 @@ fn overlay_name(overlay: Option<&Overlay>) -> &'static str {
         Some(Overlay::Operations(_)) => "operations",
         Some(Overlay::Capabilities(_)) => "capabilities",
         Some(Overlay::Schema(_)) => "schema",
+        Some(Overlay::Quit { .. }) => "quit",
         Some(Overlay::Result { .. }) => "result",
     }
 }

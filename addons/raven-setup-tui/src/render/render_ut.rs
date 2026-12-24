@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier};
 use raven_setup::session::{View, ViewNode, ViewNodeKind};
 use serde_json::json;
 
@@ -105,7 +106,8 @@ fn too_small_terminal_shows_popup_and_hides_layout_until_resized() {
     for needle in [
         "Raven Setup",
         "RavenBSD",
-        "Appearance > Themes",
+        "Appearance",
+        "Themes",
         "Apply theme",
     ] {
         assert!(
@@ -193,8 +195,13 @@ fn sidebar_uses_inset_surface_always_visible_scrollbar_and_label_only_selection(
         sidebar_rows[1].contains("RavenBSD"),
         "sidebar root is RavenBSD: {sidebar_rows:?}"
     );
-    // First tree row is the selected `System` category: `├─ System`.
+    // Root matches branch colour and is not bold.
+    let root = buf.cell((1, 2)).expect("root cell");
     let branch = buf.cell((1, 3)).expect("branch cell");
+    assert_eq!(root.symbol(), "R");
+    assert_eq!(root.fg, branch.fg, "root uses the branch colour");
+    assert!(!root.modifier.contains(Modifier::BOLD), "root is not bold");
+    // First tree row is the selected `System` category: `├─ System`.
     let label = buf.cell((4, 3)).expect("label cell");
     assert_eq!(branch.symbol(), "├");
     assert_eq!(branch.bg, sidebar_bg, "branch keeps sidebar background");
@@ -202,37 +209,76 @@ fn sidebar_uses_inset_surface_always_visible_scrollbar_and_label_only_selection(
     assert_eq!(label.bg, theme.selected, "only the label is selected");
 }
 
+fn luminance(color: Color) -> f32 {
+    let (r, g, b) = ratatui_glamour::color::color_to_rgb(color);
+    0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)
+}
+
 #[test]
-fn title_breadcrumb_shows_category_page_and_active_section() {
+fn title_breadcrumb_uses_colored_powerline_segments() {
     let (mut app, _root, _theme) = demo_app();
     app.open_page("system", "advanced").expect("open advanced");
-    let buf = render_buffer(&mut app, 100, 26);
-    let title = buffer_rows(&buf, Rect::new(0, 0, 100, 1))
+    let width = 100;
+    let buf = render_buffer(&mut app, width, 26);
+    let title = buffer_rows(&buf, Rect::new(0, 0, width, 1))
         .into_iter()
         .next()
         .expect("title row");
-    for needle in ["Raven Setup", "System > Advanced > Release profile"] {
+    for needle in ["Raven Setup", "System", "Advanced", "Release profile"] {
         assert!(
             needle_in_row(&title, needle),
             "missing `{needle}` in title: {title}"
         );
     }
-    assert!(!title.contains("System > System"), "{title}");
+    assert!(
+        !title.contains(" > "),
+        "no literal > crumb separator: {title}"
+    );
+    assert!(
+        title.matches('\u{e0b0}').count() >= 4,
+        "powerline separators between crumbs: {title}"
+    );
+    let root_x = char_col(&title, "Raven Setup") as u16;
+    let system_x = char_col(&title, "System") as u16;
+    let advanced_x = char_col(&title, "Advanced") as u16;
+    let section_x = char_col(&title, "Release profile") as u16;
+    let root_bg = buf.cell((root_x, 0)).expect("root").bg;
+    let system_bg = buf.cell((system_x, 0)).expect("system").bg;
+    let advanced_bg = buf.cell((advanced_x, 0)).expect("advanced").bg;
+    let section_bg = buf.cell((section_x, 0)).expect("section").bg;
+    assert_eq!(
+        section_bg,
+        app.theme().processing[2],
+        "rightmost crumb keeps the Raven Setup colour"
+    );
+    assert!(
+        luminance(root_bg) < luminance(system_bg),
+        "{root_bg:?} {system_bg:?}"
+    );
+    assert!(
+        luminance(system_bg) < luminance(advanced_bg),
+        "{system_bg:?} {advanced_bg:?}"
+    );
+    assert!(
+        luminance(advanced_bg) < luminance(section_bg),
+        "{advanced_bg:?} {section_bg:?}"
+    );
 
     app.open_page("system", "general").expect("open general");
-    let buf = render_buffer(&mut app, 100, 26);
-    let title = buffer_rows(&buf, Rect::new(0, 0, 100, 1))
+    let buf = render_buffer(&mut app, width, 26);
+    let title = buffer_rows(&buf, Rect::new(0, 0, width, 1))
         .into_iter()
         .next()
         .expect("title row");
-    assert!(
-        needle_in_row(&title, "System > General"),
-        "missing category > page: {title}"
+    for needle in ["Raven Setup", "System", "General"] {
+        assert!(needle_in_row(&title, needle), "missing `{needle}`: {title}");
+    }
+    assert_eq!(
+        title.matches("System").count(),
+        1,
+        "no duplicate crumb: {title}"
     );
-    assert!(
-        !needle_in_row(&title, "System > General > System"),
-        "duplicate section crumb: {title}"
-    );
+    assert!(!title.contains(" > "), "{title}");
 }
 
 fn needle_in_row(row: &str, needle: &str) -> bool {
@@ -260,9 +306,33 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
         })
         .collect();
     let content_text = content_rows.join("\n");
+    let title_y = content_rows
+        .iter()
+        .position(|row| row.contains("Interfaces") && row.contains('/'))
+        .expect("form title");
     assert!(
-        !content_text.contains("Interfaces"),
-        "page title repeated in content:\n{content_text}"
+        content_rows[title_y - 1].trim().is_empty(),
+        "blank line before title"
+    );
+    assert_eq!(title_y, 1, "one empty line at top before the form title");
+    assert_eq!(
+        content_text.matches("Interfaces").count(),
+        1,
+        "form title appears once:\n{content_text}"
+    );
+    let title_slashes: Vec<Color> = (0..width)
+        .filter_map(|x| buf.cell((x, 1 + title_y as u16)))
+        .filter(|cell| cell.symbol() == "/")
+        .map(|cell| cell.fg)
+        .collect();
+    assert!(
+        title_slashes.len() > 10,
+        "dashed glamour title fill missing"
+    );
+    assert!(
+        luminance(*title_slashes.first().expect("first slash"))
+            > luminance(*title_slashes.last().expect("last slash")),
+        "form title gradient runs lighter to darker: {title_slashes:?}"
     );
     assert!(content_text.contains("Addressing"), "{content_text}");
     assert!(content_text.contains("DHCP"), "{content_text}");
@@ -298,8 +368,12 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
         .expect("apply y");
     let details_y = content_rows
         .iter()
-        .position(|row| row == "Details")
+        .position(|row| row.contains("Details") && row.contains('/'))
         .expect("details y");
+    assert!(
+        content_rows[details_y - 1].trim().is_empty(),
+        "blank line before Details form title"
+    );
     for (upper, lower) in [
         (addressing_y, mtu_y),
         (mtu_y, apply_y),
@@ -372,6 +446,75 @@ fn help_popup_uses_crush_dialog_frame_and_grouped_help() {
         gap_row.trim().is_empty(),
         "dialog interior must be opaque, no background bleed: {gap_row:?}"
     );
+}
+
+#[test]
+fn quit_dialog_uses_colorful_marmalade_border_buttons_and_blank_rows() {
+    let (mut app, _root, _theme) = appearance_app();
+    app.handle_key(key(KeyCode::Char('q')));
+    assert!(matches!(
+        app.overlay(),
+        Some(crate::app::Overlay::Quit {
+            selected_yes: false
+        })
+    ));
+    let width = 100;
+    let height = 30;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let text = rows.join("\n");
+    for needle in [
+        "Are you sure you want to quit?",
+        "Yes",
+        "No",
+        "╭",
+        "╮",
+        "╰",
+        "╯",
+    ] {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` in quit dialog:\n{text}"
+        );
+    }
+    let top = rows
+        .iter()
+        .position(|row| row.contains('╭') && row.contains('╮'))
+        .expect("quit top border");
+    let chars: Vec<char> = rows[top].chars().collect();
+    let left = chars.iter().position(|c| *c == '╭').expect("left corner");
+    let right = chars.iter().rposition(|c| *c == '╮').expect("right corner");
+    let interior =
+        |row: &str| -> String { row.chars().skip(left + 1).take(right - left - 1).collect() };
+    assert!(interior(&rows[top + 1]).trim().is_empty(), "empty top line");
+    assert!(rows[top + 2].contains("Are you sure you want to quit?"));
+    assert!(
+        interior(&rows[top + 3]).trim().is_empty(),
+        "empty line before buttons"
+    );
+    assert!(rows[top + 4].contains("Yes") && rows[top + 4].contains("No"));
+    assert!(
+        interior(&rows[top + 5]).trim().is_empty(),
+        "empty bottom line"
+    );
+    assert!(rows[top + 6].contains('╰') && rows[top + 6].contains('╯'));
+
+    let border_colors: Vec<Color> = (0..width)
+        .filter_map(|x| buf.cell((x, top as u16)))
+        .filter(|cell| cell.symbol() == "─")
+        .map(|cell| cell.fg)
+        .collect();
+    assert!(
+        border_colors.windows(2).any(|pair| pair[0] != pair[1]),
+        "border must have a colorful gradient: {border_colors:?}"
+    );
+    let theme = *app.theme();
+    let yes_x = char_col(&rows[top + 4], "Yes") as u16;
+    let no_x = char_col(&rows[top + 4], "No") as u16;
+    let yes = buf.cell((yes_x, (top + 4) as u16)).expect("yes");
+    let no = buf.cell((no_x, (top + 4) as u16)).expect("no");
+    assert_ne!(yes.bg, no.bg, "selected and unselected buttons differ");
+    assert_eq!(no.bg, theme.primary, "default No button is highlighted");
 }
 
 #[test]

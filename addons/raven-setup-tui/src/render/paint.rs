@@ -12,7 +12,7 @@ use ratatui_glamour::{
     border::Border,
     color::lerp_color,
     list::List as GlamourList,
-    surface,
+    rule, surface,
     table::Table as GlamourTable,
     tree::{Tree as GlamourTree, TreeNode, rounded_enumerator},
     widgets::{
@@ -205,9 +205,7 @@ fn draw_nav(
             inner.y + 1,
             inner.width,
             "RavenBSD",
-            Style::new()
-                .fg(theme.highlight)
-                .add_modifier(Modifier::BOLD),
+            Style::new().fg(theme.divider),
         );
     }
     let body = Rect::new(
@@ -514,6 +512,12 @@ fn page_label_width(view: &View, width: u16) -> u16 {
     max.min(width.saturating_sub(24).max(8))
 }
 
+fn has_section(nodes: &[ViewNode]) -> bool {
+    nodes
+        .iter()
+        .any(|node| node.kind == ViewNodeKind::Section || has_section(&node.children))
+}
+
 fn count_nodes(nodes: &[ViewNode]) -> usize {
     nodes
         .iter()
@@ -580,17 +584,16 @@ impl<'a> PageRenderer<'a> {
     }
 
     fn draw_heading(&mut self, heading: &str) {
-        self.begin_block();
+        self.y = self.y.saturating_add(1);
+        self.started = true;
         let y = self.y;
-        put(
+        rule::dashed_title(
+            Rect::new(0, y, self.width, 1),
             self.buf,
-            0,
-            y,
-            self.width,
             heading,
-            Style::new()
-                .fg(self.theme.highlight)
-                .add_modifier(Modifier::BOLD),
+            self.theme.highlight,
+            self.theme.processing[4],
+            self.theme.processing[0],
         );
         self.y = y.saturating_add(1);
     }
@@ -619,13 +622,13 @@ impl<'a> PageRenderer<'a> {
         let heading = Self::node_heading(node);
         match node.kind {
             ViewNodeKind::Section => {
-                let child_scope = if !heading.is_empty() && self.heading_visible(&heading, scope) {
-                    self.draw_heading(&heading);
-                    heading.clone()
+                let title = if heading.is_empty() {
+                    node.id.clone()
                 } else {
-                    scope.to_owned()
+                    heading.clone()
                 };
-                self.draw_nodes(&node.children, &child_scope);
+                self.draw_heading(&title);
+                self.draw_nodes(&node.children, &title);
             }
             ViewNodeKind::Form
             | ViewNodeKind::ActionBar
@@ -1153,6 +1156,9 @@ fn draw_page(
     let validation = page.validation.clone();
     let mut renderer = PageRenderer::new(page, &mut offscreen, theme, ascii, area.width);
     let page_title = renderer.page_title.clone();
+    if !has_section(&view.nodes) {
+        renderer.draw_heading(&page_title);
+    }
     renderer.draw_nodes(&view.nodes, &page_title);
     if !validation.valid || !validation.warnings.is_empty() {
         renderer.begin_block();
@@ -1240,6 +1246,9 @@ fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
             }
         }
         Overlay::Help => {}
+        Overlay::Quit { selected_yes } => {
+            draw_quit_dialog(buf, area, *selected_yes, theme, ascii);
+        }
         Overlay::Plan(plan_overlay) => {
             let inner = overlay_panel(
                 buf,
@@ -1931,6 +1940,82 @@ fn draw_schema_field(
         );
         *y += 1;
     }
+}
+
+fn draw_quit_dialog(
+    buf: &mut Buffer,
+    area: Rect,
+    selected_yes: bool,
+    theme: DashboardTheme,
+    ascii: bool,
+) {
+    let _ = ascii;
+    let width = area.width.saturating_sub(4).clamp(36, 56);
+    let height = 7u16.min(area.height).max(5);
+    let rect = surface::centered_rect(area, width, height);
+    let fill = Style::new().fg(theme.fg).bg(sidebar_surface(theme));
+    let stops = if theme.surface == Color::Reset {
+        [Color::Reset; 5]
+    } else {
+        [
+            theme.error[2],
+            theme.primary,
+            theme.average,
+            theme.primary,
+            theme.error[2],
+        ]
+    };
+    let inner = surface::render_gradient_rounded_panel(buf, rect, fill, &stops);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let message = "Are you sure you want to quit?";
+    if inner.height >= 2 {
+        let message_width = UnicodeWidthStr::width(message) as u16;
+        if message_width <= inner.width {
+            let x = inner.x + inner.width.saturating_sub(message_width) / 2;
+            put(
+                buf,
+                x,
+                inner.y + 1,
+                message_width,
+                message,
+                Style::new().fg(theme.fg).add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+    if inner.height >= 4 {
+        let buttons_width = 9 + 3 + 9;
+        let x = inner.x + inner.width.saturating_sub(buttons_width) / 2;
+        let y = inner.y + 3;
+        draw_quit_button(buf, Rect::new(x, y, 9, 1), "Yes", selected_yes, theme);
+        draw_quit_button(buf, Rect::new(x + 12, y, 9, 1), "No", !selected_yes, theme);
+    }
+}
+
+fn draw_quit_button(
+    buf: &mut Buffer,
+    area: Rect,
+    label: &str,
+    selected: bool,
+    theme: DashboardTheme,
+) {
+    let style = if selected {
+        if theme.surface == Color::Reset {
+            Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            Style::new()
+                .fg(theme.fg)
+                .bg(theme.primary)
+                .add_modifier(Modifier::BOLD)
+        }
+    } else if theme.surface == Color::Reset {
+        Style::new()
+    } else {
+        Style::new().fg(theme.fg).bg(theme.divider)
+    };
+    let text = format!("{:^width$}", label, width = area.width as usize);
+    put(buf, area.x, area.y, area.width, &text, style);
 }
 
 fn clear_rect(buf: &mut Buffer, area: Rect, style: Style) {
