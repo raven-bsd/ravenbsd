@@ -32,8 +32,9 @@ use unicode_width::UnicodeWidthStr;
 
 use super::title::{help_groups, preview_title, render_help_keymap, render_title};
 use crate::app::{
-    App, CapabilityPickerState, FocusItem, OperationListState, Overlay, PageState,
-    SchemaOverlayState, Screen, TransactionListState,
+    App, ApplyAllEntry, ApplyAllRow, ApplyAllState, CapabilityPickerState, FocusItem,
+    OperationListState, Overlay, PageState, QuitChoice, SchemaOverlayState, Screen,
+    TransactionListState,
 };
 use crate::nav::{NavRowKind, Navigation, collapsed_single_class};
 use crate::theme::{DashboardTheme, glyph};
@@ -161,6 +162,14 @@ fn sidebar_surface(theme: DashboardTheme) -> Color {
         Color::Reset
     } else {
         lerp_color(theme.surface, theme.fg, 0.06)
+    }
+}
+
+fn changed_field_surface(theme: DashboardTheme) -> Color {
+    if theme.surface == Color::Reset || theme.error[2] == Color::Reset {
+        Color::Reset
+    } else {
+        lerp_color(theme.surface, theme.error[2], 0.18)
     }
 }
 
@@ -702,22 +711,6 @@ impl<'a> PageRenderer<'a> {
                 };
                 self.begin_block();
                 let y = self.y;
-                if focused {
-                    put(
-                        self.buf,
-                        0,
-                        y,
-                        1,
-                        glyph("▸", ">", ascii),
-                        Style::new().fg(theme.primary),
-                    );
-                }
-                let label_style = if focused {
-                    Style::new().fg(theme.primary).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::new().fg(theme.muted)
-                };
-                put(self.buf, 2, y, self.label_col, &label, label_style);
                 let multiline_height = if matches!(
                     self.page.fields.get(&node.id).map(|field| &field.control),
                     Some(FieldControl::Multiline { .. } | FieldControl::Json { .. })
@@ -731,10 +724,7 @@ impl<'a> PageRenderer<'a> {
                     1
                 };
                 let mut height = 1u16;
-                {
-                    let Some(field) = self.page.fields.get_mut(&node.id) else {
-                        return;
-                    };
+                if let Some(field) = self.page.fields.get_mut(&node.id) {
                     if let FieldControl::Choice { radio } = &mut field.control {
                         let gap = 4usize;
                         let needed = radio
@@ -763,7 +753,31 @@ impl<'a> PageRenderer<'a> {
                     ) {
                         height = multiline_height;
                     }
-                    style_control(&mut field.control, theme, focused);
+                }
+                let changed = self.page.field_changed(&node.id);
+                let changed_bg = changed.then(|| changed_field_surface(theme));
+                if let Some(bg) = changed_bg {
+                    self.buf
+                        .set_style(Rect::new(0, y, width, height.max(1)), Style::new().bg(bg));
+                }
+                if focused {
+                    put(
+                        self.buf,
+                        0,
+                        y,
+                        1,
+                        glyph("▸", ">", ascii),
+                        Style::new().fg(theme.primary),
+                    );
+                }
+                let label_style = if focused {
+                    Style::new().fg(theme.primary).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().fg(theme.muted)
+                };
+                put(self.buf, 2, y, self.label_col, &label, label_style);
+                if let Some(field) = self.page.fields.get_mut(&node.id) {
+                    style_control(&mut field.control, theme, focused, changed_bg);
                     let area = Rect::new(control_x, y, control_w, height);
                     field.control.render(area, self.buf);
                 }
@@ -1251,8 +1265,14 @@ fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
             }
         }
         Overlay::Help => {}
-        Overlay::Quit { selected_yes } => {
-            draw_quit_dialog(buf, area, *selected_yes, theme, ascii);
+        Overlay::ApplyAll(state) => {
+            draw_apply_all_overlay(buf, area, state, theme, ascii);
+        }
+        Overlay::Quit {
+            selected,
+            dirty_pages,
+        } => {
+            draw_quit_dialog(buf, area, *selected, *dirty_pages, theme, ascii);
         }
         Overlay::Plan(plan_overlay) => {
             let inner = overlay_panel(
@@ -1914,7 +1934,7 @@ fn draw_schema_field(
         FieldControl::Choice { .. } => field.control.options().len().max(1) as u16,
         _ => 1,
     };
-    style_control(&mut field.control, theme, focused);
+    style_control(&mut field.control, theme, focused, None);
     let control_area = Rect::new(
         x + 2,
         *y,
@@ -1984,16 +2004,129 @@ fn draw_error_dialog(
     }
 }
 
+fn draw_apply_all_overlay(
+    buf: &mut Buffer,
+    area: Rect,
+    state: &ApplyAllState,
+    theme: DashboardTheme,
+    ascii: bool,
+) {
+    let width = area.width.saturating_sub(4).clamp(48, 94);
+    let height = area.height.min(26);
+    let inner = overlay_panel(buf, area, width, height, "Apply all changes", theme, ascii);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let rows = state.visible_rows();
+    if rows.is_empty() {
+        put(
+            buf,
+            inner.x,
+            inner.y,
+            inner.width,
+            "No pending changes",
+            Style::new().fg(theme.muted),
+        );
+        return;
+    }
+    let visible = inner.height as usize;
+    let start = if state.selected >= visible {
+        state.selected + 1 - visible
+    } else {
+        0
+    };
+    for (offset, row) in rows.iter().skip(start).take(visible).enumerate() {
+        let y = inner.y + offset as u16;
+        let selected = start + offset == state.selected;
+        if selected {
+            buf.set_style(
+                Rect::new(inner.x, y, inner.width, 1),
+                Style::new().bg(theme.selected),
+            );
+        }
+        match *row {
+            ApplyAllRow::Page { page } => {
+                let info = &state.pages[page];
+                let expanded = state.expanded.get(page).copied().unwrap_or(true);
+                let marker = if expanded {
+                    glyph("▾", "v", ascii)
+                } else {
+                    glyph("▸", ">", ascii)
+                };
+                let title = format!("{marker} {}", info.title);
+                put(
+                    buf,
+                    inner.x,
+                    y,
+                    inner.width,
+                    &title,
+                    Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
+                );
+            }
+            ApplyAllRow::Entry { page, entry } => {
+                let info = &state.pages[page];
+                match &info.entries[entry] {
+                    ApplyAllEntry::Field {
+                        label,
+                        before,
+                        after,
+                    }
+                    | ApplyAllEntry::Diff {
+                        label,
+                        before,
+                        after,
+                    } => {
+                        let prefix = format!("  {label}: ");
+                        let used = put(
+                            buf,
+                            inner.x,
+                            y,
+                            inner.width,
+                            &prefix,
+                            Style::new().fg(theme.muted),
+                        );
+                        let x = inner.x + used;
+                        let width = inner.width.saturating_sub(used);
+                        let arrow = glyph("→", "->", ascii);
+                        put(
+                            buf,
+                            x,
+                            y,
+                            width,
+                            &format!("{before} {arrow} {after}"),
+                            Style::new().fg(theme.fg),
+                        );
+                    }
+                    ApplyAllEntry::Warning(text) => {
+                        let line = format!("  {} {text}", glyph("!", "!", ascii));
+                        put(
+                            buf,
+                            inner.x,
+                            y,
+                            inner.width,
+                            &line,
+                            Style::new().fg(theme.warning[2]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn draw_quit_dialog(
     buf: &mut Buffer,
     area: Rect,
-    selected_yes: bool,
+    selected: QuitChoice,
+    dirty_pages: usize,
     theme: DashboardTheme,
     ascii: bool,
 ) {
     let _ = ascii;
+    let dirty = dirty_pages > 0;
     let width = area.width.saturating_sub(4).clamp(36, 56);
-    let height = 7u16.min(area.height).max(5);
+    let base_height = if dirty { 8 } else { 7 };
+    let height = base_height.min(area.height).max(5);
     let rect = surface::centered_rect(area, width, height);
     let fill = Style::new().fg(theme.fg).bg(sidebar_surface(theme));
     let stops = if theme.surface == Color::Reset {
@@ -2026,27 +2159,49 @@ fn draw_quit_dialog(
             );
         }
     }
-    if inner.height >= 4 {
-        let yes_width = button_width("Yes");
-        let no_width = button_width("No");
-        let gap = 3u16;
-        let buttons_width = yes_width + gap + no_width;
-        let x = inner.x + inner.width.saturating_sub(buttons_width) / 2;
-        let y = inner.y + 3;
-        draw_button(
-            buf,
-            Rect::new(x, y, yes_width, 1),
-            "Yes",
-            selected_yes,
-            theme,
-        );
-        draw_button(
-            buf,
-            Rect::new(x + yes_width + gap, y, no_width, 1),
-            "No",
-            !selected_yes,
-            theme,
-        );
+    if dirty && inner.height >= 3 {
+        let warning = "! Quitting will discard all unapplied changes.";
+        let warning_width = UnicodeWidthStr::width(warning) as u16;
+        if warning_width <= inner.width {
+            let x = inner.x + inner.width.saturating_sub(warning_width) / 2;
+            put(
+                buf,
+                x,
+                inner.y + 2,
+                warning_width,
+                warning,
+                Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+    let buttons: &[(&str, QuitChoice)] = if dirty {
+        &[
+            ("Yes", QuitChoice::Yes),
+            ("No", QuitChoice::No),
+            ("Apply", QuitChoice::Apply),
+        ]
+    } else {
+        &[("Yes", QuitChoice::Yes), ("No", QuitChoice::No)]
+    };
+    let gap = 3u16;
+    let widths: Vec<u16> = buttons
+        .iter()
+        .map(|(label, _)| button_width(label))
+        .collect();
+    let total_width = widths.iter().sum::<u16>() + gap * buttons.len().saturating_sub(1) as u16;
+    let button_y = inner.y + if dirty { 4 } else { 3 };
+    if button_y < inner.bottom() && total_width <= inner.width {
+        let mut x = inner.x + inner.width.saturating_sub(total_width) / 2;
+        for ((label, choice), width) in buttons.iter().zip(widths) {
+            draw_button(
+                buf,
+                Rect::new(x, button_y, width, 1),
+                label,
+                selected == *choice,
+                theme,
+            );
+            x = x.saturating_add(width).saturating_add(gap);
+        }
     }
 }
 
@@ -2332,7 +2487,13 @@ fn draw_progress_bar(buf: &mut Buffer, area: Rect, theme: DashboardTheme, percen
     model.render(area, buf);
 }
 
-fn style_control(control: &mut FieldControl, theme: DashboardTheme, focused: bool) {
+fn style_control(
+    control: &mut FieldControl,
+    theme: DashboardTheme,
+    focused: bool,
+    changed_bg: Option<Color>,
+) {
+    let field_bg = changed_bg.unwrap_or(theme.surface);
     let text_state = |focused: bool| textinput::StyleState {
         text: Style::new().fg(theme.fg),
         placeholder: Style::new().fg(theme.muted),
@@ -2340,11 +2501,13 @@ fn style_control(control: &mut FieldControl, theme: DashboardTheme, focused: boo
         prompt: Style::new().fg(if focused { theme.primary } else { theme.muted }),
     };
     let area_state = |focused: bool| textarea::StyleState {
-        base: Style::new().fg(theme.fg).bg(theme.surface),
-        text: Style::new().fg(theme.fg).bg(theme.surface),
+        base: Style::new().fg(theme.fg).bg(field_bg),
+        text: Style::new().fg(theme.fg).bg(field_bg),
         line_number: Style::new().fg(theme.muted),
         cursor_line_number: Style::new().fg(theme.primary),
-        cursor_line: Style::new().fg(theme.fg).bg(theme.selected),
+        cursor_line: Style::new()
+            .fg(theme.fg)
+            .bg(changed_bg.unwrap_or(theme.selected)),
         end_of_buffer: Style::new().fg(theme.muted),
         placeholder: Style::new().fg(theme.muted),
         prompt: Style::new().fg(if focused { theme.primary } else { theme.muted }),

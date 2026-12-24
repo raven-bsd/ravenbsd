@@ -261,6 +261,7 @@ fn overlay_label(overlay: Option<&Overlay>) -> Option<&'static str> {
         Some(Overlay::Operations(_)) => Some("Operations"),
         Some(Overlay::Capabilities(_)) => Some("Capabilities"),
         Some(Overlay::Schema(_)) => Some("Form"),
+        Some(Overlay::ApplyAll(_)) => Some("Apply all"),
         Some(Overlay::Quit { .. }) => Some("Quit"),
         Some(Overlay::Result { .. }) => Some("Result"),
         Some(Overlay::Error { .. }) => Some("Error"),
@@ -458,6 +459,7 @@ fn footer_map(app: &App) -> FooterKeyMap {
         bind(&["enter"], "Enter", "open"),
         bind(&["/"], "/", "search"),
         bind(&["?"], "?", "help"),
+        bind(&["ctrl+a", "a"], "Ctrl+A", "apply all"),
         bind(&["q"], "q", "quit"),
     ];
     let page = vec![
@@ -465,7 +467,7 @@ fn footer_map(app: &App) -> FooterKeyMap {
         bind(&["shift+tab"], "Shift-Tab", "previous field"),
         bind(&["enter"], "Enter", "commit / activate"),
         bind(&["ctrl+p", "p"], "p", "preview plan"),
-        bind(&["ctrl+a", "a"], "a", "apply plan"),
+        bind(&["ctrl+a", "a"], "Ctrl+A", "apply all"),
         bind(&["ctrl+f", "f"], "f", "capabilities"),
         bind(&["ctrl+t", "t"], "t", "transactions"),
         bind(&["ctrl+o", "o"], "o", "operations"),
@@ -476,7 +478,7 @@ fn footer_map(app: &App) -> FooterKeyMap {
         bind(&["tab"], "Tab", "next field"),
         bind(&["enter"], "Enter", "commit"),
         bind(&["ctrl+p"], "Ctrl+P", "preview plan"),
-        bind(&["ctrl+a"], "Ctrl+A", "apply plan"),
+        bind(&["ctrl+a"], "Ctrl+A", "apply all"),
         bind(&["ctrl+f"], "Ctrl+F", "capabilities"),
         bind(&["ctrl+t"], "Ctrl+T", "transactions"),
         bind(&["ctrl+o"], "Ctrl+O", "operations"),
@@ -600,22 +602,47 @@ fn footer_map(app: &App) -> FooterKeyMap {
                 vec![bind(&["esc"], "Esc", "cancel form")],
             ],
         ),
-        Some(Overlay::Quit { .. }) => (
+        Some(Overlay::ApplyAll(_)) => (
             vec![
-                bind(&["left", "right", "tab"], "←/→", "switch"),
-                bind(&["enter", " "], "Enter", "confirm"),
+                bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
+                bind(&["left", "right", " "], "←/→", "fold"),
+                bind(&["enter", "a", "ctrl+a"], "Enter/a", "apply all"),
                 bind(&["esc"], "Esc", "cancel"),
             ],
             vec![
                 vec![
-                    bind(&["left", "right", "tab"], "←/→/Tab", "switch button"),
-                    bind(&["y"], "y", "yes — quit"),
-                    bind(&["n"], "n", "no — stay"),
-                    bind(&["enter", " "], "Enter/space", "confirm selected"),
+                    bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
+                    bind(&["left", "right", " "], "←/→/Space", "expand / collapse"),
+                    bind(&["pageup", "pagedown"], "PgUp/PgDn", "page"),
+                    bind(
+                        &["enter", "a", "ctrl+a"],
+                        "Enter/a/Ctrl+A",
+                        "apply all changes",
+                    ),
                 ],
-                vec![bind(&["esc"], "Esc", "cancel")],
+                dialog.clone(),
             ],
         ),
+        Some(Overlay::Quit { dirty_pages, .. }) => {
+            let mut short = vec![
+                bind(&["left", "right", "tab"], "←/→", "switch"),
+                bind(&["enter", " "], "Enter", "confirm"),
+            ];
+            if *dirty_pages > 0 {
+                short.push(bind(&["a"], "a", "apply all"));
+            }
+            short.push(bind(&["esc"], "Esc", "cancel"));
+            let mut group = vec![
+                bind(&["left", "right", "tab"], "←/→/Tab", "switch button"),
+                bind(&["y"], "y", "yes — quit"),
+                bind(&["n"], "n", "no — stay"),
+            ];
+            if *dirty_pages > 0 {
+                group.push(bind(&["a"], "a", "apply all & quit"));
+            }
+            group.push(bind(&["enter", " "], "Enter/space", "confirm selected"));
+            (short, vec![group, vec![bind(&["esc"], "Esc", "cancel")]])
+        }
         Some(Overlay::Result { .. }) => (dialog.clone(), vec![dialog.clone()]),
         Some(Overlay::Error { .. }) => (error_dialog.clone(), vec![error_dialog.clone()]),
         None => match &app.screen {
@@ -754,18 +781,41 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
             ),
             ("Form actions", vec![bind(&["esc"], "Esc", "cancel form")]),
         ],
-        Some(Overlay::Quit { .. }) => vec![
+        Some(Overlay::ApplyAll(_)) => vec![
             (
-                "Quit",
+                "Apply all",
                 vec![
-                    bind(&["left", "right", "tab"], "←/→/Tab", "switch Yes/No"),
-                    bind(&["enter", " "], "Enter/space", "activate selected button"),
-                    bind(&["y"], "y", "yes — quit"),
-                    bind(&["n"], "n", "no — stay"),
+                    bind(&["up", "down", "k", "j"], "↑↓", "navigate changes"),
+                    bind(
+                        &["left", "right", " "],
+                        "←/→/Space",
+                        "collapse / expand page",
+                    ),
+                    bind(&["pageup", "pagedown"], "PgUp/PgDn", "page through changes"),
+                    bind(
+                        &["enter", "a", "ctrl+a"],
+                        "Enter/a/Ctrl+A",
+                        "apply all changes",
+                    ),
                 ],
             ),
-            ("Quit actions", vec![bind(&["esc"], "Esc", "cancel")]),
+            ("Apply all actions", vec![bind(&["esc"], "Esc", "cancel")]),
         ],
+        Some(Overlay::Quit { dirty_pages, .. }) => {
+            let mut bindings = vec![
+                bind(&["left", "right", "tab"], "←/→/Tab", "switch button"),
+                bind(&["enter", " "], "Enter/space", "activate selected button"),
+                bind(&["y"], "y", "yes — quit and discard changes"),
+                bind(&["n"], "n", "no — stay"),
+            ];
+            if *dirty_pages > 0 {
+                bindings.push(bind(&["a"], "a", "apply all changes and quit"));
+            }
+            vec![
+                ("Quit", bindings),
+                ("Quit actions", vec![bind(&["esc"], "Esc", "cancel")]),
+            ]
+        }
         Some(Overlay::Result { .. }) => {
             vec![("Result", vec![bind(&["esc"], "Esc", "close")])]
         }
@@ -803,7 +853,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                             "Commands",
                             vec![
                                 bind(&["ctrl+p"], "Ctrl+P", "preview plan"),
-                                bind(&["ctrl+a"], "Ctrl+A", "apply plan"),
+                                bind(&["ctrl+a"], "Ctrl+A", "review & apply all"),
                                 bind(&["ctrl+f"], "Ctrl+F", "capabilities"),
                                 bind(&["ctrl+t"], "Ctrl+T", "transactions"),
                                 bind(&["ctrl+o"], "Ctrl+O", "operations"),
@@ -818,7 +868,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                             "Commands",
                             vec![
                                 bind(&["p"], "p", "preview plan"),
-                                bind(&["a"], "a", "apply plan"),
+                                bind(&["a"], "a", "review & apply all"),
                                 bind(&["f"], "f", "capabilities"),
                                 bind(&["t"], "t", "transactions"),
                                 bind(&["o"], "o", "operations"),
@@ -843,6 +893,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                 (
                     "Application",
                     vec![
+                        bind(&["a", "ctrl+a"], "a / Ctrl+A", "review & apply all"),
                         bind(&["t"], "t", "transactions"),
                         bind(&["o"], "o", "operations"),
                         bind(&["ctrl+c"], "Ctrl+C", "quit immediately"),

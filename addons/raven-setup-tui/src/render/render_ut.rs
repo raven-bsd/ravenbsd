@@ -10,7 +10,7 @@ use ratatui::style::{Color, Modifier};
 use raven_setup::session::{View, ViewNode, ViewNodeKind};
 use serde_json::json;
 
-use super::{draw, render_buffer};
+use super::{changed_field_surface, draw, render_buffer};
 use crate::app::App;
 use crate::test_support::{
     FixtureModule, buffer_rows, buffer_text, control_plane, key, mutation_capability,
@@ -241,6 +241,165 @@ fn dirty_page_is_bold_pink_in_tree_and_restores_after_escape() {
         "applied page tree row clears pink"
     );
     assert!(!label.modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn changed_fields_get_tinted_background_and_restore_clears_it() {
+    let (mut app, _root, _theme) = appearance_app();
+    let width = 100;
+    let height = 28;
+    let theme = *app.theme();
+    let tint = changed_field_surface(theme);
+    assert_ne!(tint, theme.surface);
+    app.open_page("appearance", "themes").expect("themes");
+    let content_x = (width / 4).clamp(26, 34) + 2;
+
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let preset_y = rows
+        .iter()
+        .position(|row| row.contains("Preset"))
+        .expect("preset row") as u16;
+    let preset_x = char_col(&rows[preset_y as usize], "Preset") as u16;
+    assert_eq!(
+        buf.cell((preset_x, preset_y)).expect("clean preset").bg,
+        theme.surface,
+        "clean field uses the page surface"
+    );
+
+    // Change the choice field: its whole row gets the tinted background.
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Right));
+    assert!(app.active_page_dirty());
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let preset_y = rows
+        .iter()
+        .position(|row| row.contains("Preset"))
+        .expect("preset row") as u16;
+    let preset_x = char_col(&rows[preset_y as usize], "Preset") as u16;
+    for x in [preset_x, content_x, width - 1] {
+        assert_eq!(
+            buf.cell((x, preset_y)).expect("tinted cell").bg,
+            tint,
+            "changed field row should be tinted at x={x}"
+        );
+    }
+    let label = buf
+        .cell((preset_x, preset_y))
+        .expect("focused changed label");
+    assert_eq!(label.fg, theme.primary);
+    assert!(label.modifier.contains(Modifier::BOLD));
+    let hostname_y = rows
+        .iter()
+        .position(|row| row.contains("Theme name"))
+        .expect("theme name row") as u16;
+    let hostname_x = char_col(&rows[hostname_y as usize], "Theme name") as u16;
+    assert_eq!(
+        buf.cell((hostname_x, hostname_y))
+            .expect("unchanged field")
+            .bg,
+        theme.surface,
+        "unchanged field keeps page surface"
+    );
+
+    // Restoring the original choice clears both dirty state and highlight.
+    app.handle_key(key(KeyCode::Left));
+    assert!(!app.active_page_dirty());
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let preset_y = rows
+        .iter()
+        .position(|row| row.contains("Preset"))
+        .expect("preset row") as u16;
+    let preset_x = char_col(&rows[preset_y as usize], "Preset") as u16;
+    assert_eq!(
+        buf.cell((preset_x, preset_y)).expect("restored preset").bg,
+        theme.surface
+    );
+
+    // Parked dirty page restores the tint when reopened.
+    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(matches!(app.screen(), crate::app::Screen::Browser));
+    app.open_page("appearance", "themes").expect("reopen");
+    assert!(app.active_page_dirty());
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let preset_y = rows
+        .iter()
+        .position(|row| row.contains("Preset"))
+        .expect("preset row") as u16;
+    let preset_x = char_col(&rows[preset_y as usize], "Preset") as u16;
+    assert_eq!(
+        buf.cell((preset_x, preset_y))
+            .expect("restored dirty preset")
+            .bg,
+        tint
+    );
+}
+
+#[test]
+fn changed_text_and_checkbox_fields_highlight_and_revert_cleanly() {
+    let (mut app, _root, _theme) = demo_app();
+    let width = 100;
+    let height = 30;
+    let theme = *app.theme();
+    let tint = changed_field_surface(theme);
+    app.open_page("system", "general").expect("general");
+    let content_x = (width / 4).clamp(26, 34) + 2;
+
+    app.handle_key(key(KeyCode::Char('x')));
+    assert!(app.active_page_dirty());
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let host_y = rows
+        .iter()
+        .position(|row| row.contains("Hostname"))
+        .expect("hostname row") as u16;
+    let host_x = char_col(&rows[host_y as usize], "Hostname") as u16;
+    for x in [host_x, content_x, width - 1] {
+        assert_eq!(
+            buf.cell((x, host_y)).expect("changed text cell").bg,
+            tint,
+            "changed text field row should be tinted at x={x}"
+        );
+    }
+    app.handle_key(key(KeyCode::Backspace));
+    assert!(!app.active_page_dirty(), "erasing restores text field");
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let host_y = rows
+        .iter()
+        .position(|row| row.contains("Hostname"))
+        .expect("hostname row") as u16;
+    let host_x = char_col(&rows[host_y as usize], "Hostname") as u16;
+    assert_eq!(
+        buf.cell((host_x, host_y)).expect("restored text cell").bg,
+        theme.surface
+    );
+
+    // Move from Hostname -> Timezone -> Enable SSH and toggle the checkbox.
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert!(app.active_page_dirty());
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let ssh_y = rows
+        .iter()
+        .position(|row| row.contains("Enable SSH"))
+        .expect("ssh row") as u16;
+    let ssh_x = char_col(&rows[ssh_y as usize], "Enable SSH") as u16;
+    assert_eq!(buf.cell((ssh_x, ssh_y)).expect("changed checkbox").bg, tint);
+    assert_eq!(
+        buf.cell((width - 1, ssh_y))
+            .expect("checkbox trailing cell")
+            .bg,
+        tint
+    );
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert!(!app.active_page_dirty(), "toggling back restores checkbox");
 }
 
 #[test]
@@ -773,7 +932,8 @@ fn quit_dialog_uses_colorful_marmalade_border_buttons_and_blank_rows() {
     assert!(matches!(
         app.overlay(),
         Some(crate::app::Overlay::Quit {
-            selected_yes: false
+            selected: crate::app::QuitChoice::No,
+            dirty_pages: 0
         })
     ));
     let width = 100;
@@ -795,6 +955,14 @@ fn quit_dialog_uses_colorful_marmalade_border_buttons_and_blank_rows() {
             "missing `{needle}` in quit dialog:\n{text}"
         );
     }
+    assert!(
+        !text.contains("Quitting will discard all unapplied changes."),
+        "clean quit has no discard warning:\n{text}"
+    );
+    assert!(
+        !text.contains("Apply"),
+        "clean quit keeps Yes/No only:\n{text}"
+    );
     let top = rows
         .iter()
         .position(|row| row.contains('╭') && row.contains('╮'))
@@ -833,6 +1001,74 @@ fn quit_dialog_uses_colorful_marmalade_border_buttons_and_blank_rows() {
     let no = buf.cell((no_x, (top + 4) as u16)).expect("no");
     assert_ne!(yes.bg, no.bg, "selected and unselected buttons differ");
     assert_eq!(no.bg, theme.primary, "default No button is highlighted");
+}
+
+#[test]
+fn dirty_quit_dialog_shows_warning_three_buttons_and_default_no() {
+    let (mut app, _root, _theme) = appearance_app();
+    app.open_page("appearance", "themes").expect("themes");
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Char('q')));
+    assert!(matches!(
+        app.overlay(),
+        Some(crate::app::Overlay::Quit {
+            selected: crate::app::QuitChoice::No,
+            dirty_pages: 1
+        })
+    ));
+    let width = 100;
+    let height = 30;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let text = rows.join("\n");
+    for needle in [
+        "Are you sure you want to quit?",
+        "! Quitting will discard all unapplied changes.",
+        "Yes",
+        "No",
+        "Apply",
+    ] {
+        assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+    }
+    let top = rows
+        .iter()
+        .position(|row| row.contains('╭') && row.contains('╮'))
+        .expect("quit top border");
+    assert!(rows[top + 2].contains("Are you sure you want to quit?"));
+    assert!(rows[top + 3].contains("! Quitting will discard all unapplied changes."));
+    assert!(
+        rows[top + 5].contains("Yes")
+            && rows[top + 5].contains("No")
+            && rows[top + 5].contains("Apply")
+    );
+    let yes_x = char_col(&rows[top + 5], "Yes") as u16;
+    let no_x = char_col(&rows[top + 5], "No") as u16;
+    let apply_x = char_col(&rows[top + 5], "Apply") as u16;
+    let yes = buf.cell((yes_x, (top + 5) as u16)).expect("yes");
+    let no = buf.cell((no_x, (top + 5) as u16)).expect("no");
+    let apply = buf.cell((apply_x, (top + 5) as u16)).expect("apply");
+    let theme = *app.theme();
+    assert_eq!(no.bg, theme.primary, "No is selected by default");
+    assert_ne!(yes.bg, theme.primary);
+    assert_ne!(apply.bg, theme.primary);
+
+    // Right from No selects Apply.
+    app.handle_key(key(KeyCode::Right));
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let top = rows
+        .iter()
+        .position(|row| row.contains('╭') && row.contains('╮'))
+        .expect("quit top border");
+    let apply_x = char_col(&rows[top + 5], "Apply") as u16;
+    let apply = buf
+        .cell((apply_x, (top + 5) as u16))
+        .expect("selected apply");
+    assert_eq!(apply.bg, theme.primary);
+    assert!(apply.modifier.contains(Modifier::BOLD));
 }
 
 #[test]

@@ -229,6 +229,12 @@ fn cross_module_coordination_orders_prepare_apply_and_reverse_compensation() {
     );
     assert_eq!(alpha.persistent()["value"], json!("a-new"));
     assert_eq!(beta.persistent()["value"], json!("b-new"));
+    plane
+        .plan(&alice, &session_a.session)
+        .expect("session a refreshed after coordinated apply");
+    plane
+        .plan(&alice, &session_b.session)
+        .expect("session b refreshed after coordinated apply");
 
     let log = Arc::new(Mutex::new(Vec::new()));
     let alpha = FakeModule::new(

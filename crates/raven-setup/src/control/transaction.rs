@@ -26,6 +26,7 @@ struct Participant {
     draft: Value,
     steps: Vec<crate::session::PlanStep>,
     base_revision: String,
+    confirmation_seconds: Option<u64>,
 }
 
 impl ControlPlane {
@@ -657,12 +658,15 @@ impl ControlPlane {
             let proposal = self
                 .registry
                 .plan_class(&session.class, &probe, &session.draft)?;
+            let confirmation_seconds =
+                self.confirmation_window(&session.class, proposal.confirmation.as_ref())?;
             participants.push(Participant {
                 class: session.class,
                 module_id: session.module_id,
                 draft: session.draft,
                 steps: proposal.steps,
                 base_revision: session.base_revision,
+                confirmation_seconds,
             });
         }
         self.execute_coordinated(caller, participants, session_ids)
@@ -676,6 +680,10 @@ impl ControlPlane {
     ) -> Result<ApplyResult, ProtocolError> {
         let now = self.clock.now();
         let ordered = self.order_participants(&participants)?;
+        let confirmation_seconds = participants
+            .iter()
+            .filter_map(|participant| participant.confirmation_seconds)
+            .max();
         let mut steps = Vec::new();
         let mut classes = Vec::new();
         let mut module_ids = Vec::new();
@@ -724,7 +732,7 @@ impl ControlPlane {
             step_statuses: vec![StepStatus::Pending; steps.len()],
             semantics,
             confirmation_deadline: None,
-            confirmation_seconds: None,
+            confirmation_seconds,
             prepared: BTreeMap::new(),
             rollback: None,
             new_revision: None,
@@ -881,18 +889,56 @@ impl ControlPlane {
         let revision = revisions.first().cloned();
         tx.new_revision = revision.clone();
         tx.rollback = rollback_info(&tx);
+        let rollback = tx.rollback.clone();
+        if let Some(seconds) = confirmation_seconds {
+            let deadline = now.saturating_add(seconds);
+            tx.confirmation_deadline = Some(deadline);
+            tx.state = TransactionState::AwaitingConfirmation;
+            tx.report = Some(TransactionReport {
+                applied: true,
+                state: TransactionState::AwaitingConfirmation,
+                revision: revision.clone(),
+                steps: step_reports(&tx),
+                rollback: rollback.clone(),
+                recovery: None,
+            });
+            let tx_id = tx.id.clone();
+            let tx = self.save_transaction(tx, now)?;
+            for (session_id, participant) in session_ids.iter().zip(participants.iter()) {
+                if let Ok(probe) = self.registry.probe_class(&participant.class) {
+                    self.update_session_after_apply(session_id, probe);
+                }
+            }
+            self.emit_event(
+                EventTopic::TransactionUpdated,
+                &tx_id,
+                "awaiting_confirmation",
+            );
+            self.audit_transaction(caller, "apply", &tx, "awaiting_confirmation", None);
+            return Ok(ApplyResult {
+                transaction_id: tx_id,
+                state: TransactionState::AwaitingConfirmation,
+                deadline: Some(format_timestamp(deadline)),
+                rollback,
+                summary: Some("coordinated commit awaiting confirmation".to_owned()),
+            });
+        }
         tx.state = TransactionState::Committed;
         tx.report = Some(TransactionReport {
             applied: true,
             state: TransactionState::Committed,
             revision: revision.clone(),
             steps: step_reports(&tx),
-            rollback: tx.rollback.clone(),
+            rollback: rollback.clone(),
             recovery: None,
         });
         let tx_id = tx.id.clone();
-        let rollback = tx.rollback.clone();
         let _ = self.save_transaction(tx, now);
+        for (session_id, participant) in session_ids.iter().zip(participants.iter()) {
+            if let Ok(probe) = self.registry.probe_class(&participant.class) {
+                self.update_session_after_apply(session_id, probe);
+            }
+        }
         self.emit_event(EventTopic::TransactionUpdated, &tx_id, "committed");
         Ok(ApplyResult {
             transaction_id: tx_id,

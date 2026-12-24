@@ -53,7 +53,48 @@ pub struct PageState {
     pub(crate) scroll: usize,
     pub(crate) capabilities: Vec<CapabilityDescriptor>,
     pub(crate) schemas: BTreeMap<String, Value>,
-    pub(crate) dirty: bool,
+    pub(crate) baseline_state: Value,
+    pub(crate) baseline_fields: BTreeMap<String, String>,
+    pub(crate) synced_fields: BTreeMap<String, String>,
+}
+
+impl PageState {
+    pub(crate) fn is_dirty(&self) -> bool {
+        if self.view_result.state != self.baseline_state {
+            return true;
+        }
+        self.fields.iter().any(|(id, field)| {
+            self.baseline_fields
+                .get(id)
+                .is_some_and(|baseline| field.control.text() != *baseline)
+        })
+    }
+
+    pub(crate) fn field_changed(&self, id: &str) -> bool {
+        let Some(field) = self.fields.get(id) else {
+            return false;
+        };
+        self.baseline_fields
+            .get(id)
+            .is_some_and(|baseline| field.control.text() != *baseline)
+    }
+
+    pub(crate) fn reset_baseline(&mut self) {
+        self.baseline_state = self.view_result.state.clone();
+        self.baseline_fields = field_values(&self.fields);
+        self.synced_fields = self.baseline_fields.clone();
+    }
+
+    pub(crate) fn sync_fields(&mut self) {
+        self.synced_fields = field_values(&self.fields);
+    }
+}
+
+fn field_values(fields: &BTreeMap<String, FormField>) -> BTreeMap<String, String> {
+    fields
+        .iter()
+        .map(|(id, field)| (id.clone(), field.control.text()))
+        .collect()
 }
 
 /// A pending plan preview.
@@ -89,6 +130,132 @@ pub struct SchemaOverlayState {
     pub focus: usize,
 }
 
+/// Selected button in the quit confirmation dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuitChoice {
+    Yes,
+    No,
+    Apply,
+}
+
+/// One entry in the global apply-all drilldown popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApplyAllEntry {
+    Field {
+        label: String,
+        before: String,
+        after: String,
+    },
+    Diff {
+        label: String,
+        before: String,
+        after: String,
+    },
+    Warning(String),
+}
+
+/// One page's pending changes in the apply-all popup.
+#[derive(Clone, Debug)]
+pub struct ApplyAllPage {
+    pub(crate) key: (String, String),
+    pub(crate) title: String,
+    pub(crate) session: String,
+    pub(crate) entries: Vec<ApplyAllEntry>,
+}
+
+/// One selectable row in the apply-all drilldown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyAllRow {
+    Page { page: usize },
+    Entry { page: usize, entry: usize },
+}
+
+/// Global apply-all popup state.
+#[derive(Clone, Debug)]
+pub struct ApplyAllState {
+    pub(crate) pages: Vec<ApplyAllPage>,
+    pub(crate) expanded: Vec<bool>,
+    pub(crate) selected: usize,
+    pub(crate) quit_after_apply: bool,
+}
+
+impl ApplyAllState {
+    pub(crate) fn visible_rows(&self) -> Vec<ApplyAllRow> {
+        let mut rows = Vec::new();
+        for (page, info) in self.pages.iter().enumerate() {
+            rows.push(ApplyAllRow::Page { page });
+            if self.expanded.get(page).copied().unwrap_or(true) {
+                for entry in 0..info.entries.len() {
+                    rows.push(ApplyAllRow::Entry { page, entry });
+                }
+            }
+        }
+        rows
+    }
+
+    pub(crate) fn clamp_selection(&mut self) {
+        let len = self.visible_rows().len();
+        if len == 0 {
+            self.selected = 0;
+        } else if self.selected >= len {
+            self.selected = len - 1;
+        }
+    }
+
+    pub(crate) fn selected_row(&self) -> Option<ApplyAllRow> {
+        self.visible_rows().get(self.selected).copied()
+    }
+
+    pub(crate) fn move_selection(&mut self, delta: isize) {
+        let len = self.visible_rows().len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected as isize + delta).clamp(0, len as isize - 1) as usize;
+    }
+
+    pub(crate) fn collapse_selected(&mut self) {
+        match self.selected_row() {
+            Some(ApplyAllRow::Page { page }) => {
+                if let Some(expanded) = self.expanded.get_mut(page) {
+                    *expanded = false;
+                }
+            }
+            Some(ApplyAllRow::Entry { page, .. }) => {
+                let page_row = self
+                    .visible_rows()
+                    .iter()
+                    .position(|row| matches!(row, ApplyAllRow::Page { page: p } if *p == page))
+                    .unwrap_or(0);
+                if let Some(expanded) = self.expanded.get_mut(page) {
+                    *expanded = false;
+                }
+                self.selected = page_row;
+            }
+            None => {}
+        }
+        self.clamp_selection();
+    }
+
+    pub(crate) fn expand_selected(&mut self) {
+        if let Some(ApplyAllRow::Page { page }) = self.selected_row()
+            && let Some(expanded) = self.expanded.get_mut(page)
+        {
+            *expanded = true;
+        }
+    }
+
+    pub(crate) fn toggle_selected(&mut self) {
+        if let Some(ApplyAllRow::Page { page }) = self.selected_row() {
+            if let Some(expanded) = self.expanded.get_mut(page) {
+                *expanded = !*expanded;
+            }
+            self.clamp_selection();
+        }
+    }
+}
+
 /// Active overlay on top of the main screen.
 pub enum Overlay {
     Search(Box<SearchState>),
@@ -100,9 +267,19 @@ pub enum Overlay {
     Operations(OperationListState),
     Capabilities(CapabilityPickerState),
     Schema(SchemaOverlayState),
-    Quit { selected_yes: bool },
-    Result { title: String, body: String },
-    Error { code: String, message: String },
+    ApplyAll(ApplyAllState),
+    Quit {
+        selected: QuitChoice,
+        dirty_pages: usize,
+    },
+    Result {
+        title: String,
+        body: String,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 /// Top-level TUI state.
@@ -197,13 +374,18 @@ impl App {
     }
 
     pub(crate) fn active_page_dirty(&self) -> bool {
-        matches!(&self.screen, Screen::Page(page) if page.dirty)
+        matches!(&self.screen, Screen::Page(page) if page.is_dirty())
     }
 
     pub(crate) fn dirty_page_keys(&self) -> BTreeSet<(String, String)> {
-        let mut keys: BTreeSet<(String, String)> = self.dirty_pages.keys().cloned().collect();
+        let mut keys: BTreeSet<(String, String)> = self
+            .dirty_pages
+            .iter()
+            .filter(|(_, page)| page.is_dirty())
+            .map(|(key, _)| key.clone())
+            .collect();
         if let Screen::Page(page) = &self.screen
-            && page.dirty
+            && page.is_dirty()
         {
             keys.insert((page.class.clone(), page.page.clone()));
         }
@@ -211,7 +393,7 @@ impl App {
     }
 
     fn park_or_close_page(&mut self, page: Box<PageState>) {
-        if page.dirty {
+        if page.is_dirty() {
             self.dirty_pages
                 .insert((page.class.clone(), page.page.clone()), page);
         } else {
@@ -220,10 +402,10 @@ impl App {
         }
     }
 
-    fn clear_active_dirty(&mut self) {
+    fn reset_active_baseline(&mut self) {
         let key = match &mut self.screen {
             Screen::Page(page) => {
-                page.dirty = false;
+                page.reset_baseline();
                 Some((page.class.clone(), page.page.clone()))
             }
             Screen::Browser => None,
@@ -247,6 +429,187 @@ impl App {
         }
         self.overlay = Some(Overlay::Error { code, message });
         true
+    }
+
+    fn pending_change_count(&self) -> usize {
+        let active = usize::from(self.active_page_dirty());
+        active
+            + self
+                .dirty_pages
+                .values()
+                .filter(|page| page.is_dirty())
+                .count()
+    }
+
+    fn open_quit_dialog(&mut self) {
+        self.overlay = Some(Overlay::Quit {
+            selected: QuitChoice::No,
+            dirty_pages: self.pending_change_count(),
+        });
+    }
+
+    fn apply_all_snapshot(&self, page: &PageState) -> PendingApplyPage {
+        let mut entries = Vec::new();
+        let mut seen = BTreeSet::new();
+        for item in &page.focusables {
+            if let FocusItem::Field(id) = item
+                && seen.insert(id.clone())
+                && let Some(entry) = field_change_entry(page, id)
+            {
+                entries.push(entry);
+            }
+        }
+        for id in page.fields.keys() {
+            if seen.insert(id.clone())
+                && let Some(entry) = field_change_entry(page, id)
+            {
+                entries.push(entry);
+            }
+        }
+        PendingApplyPage {
+            key: (page.class.clone(), page.page.clone()),
+            title: page_location_title(&self.navigation, &page.class, &page.page, &page.title),
+            session: page.session.clone(),
+            entries,
+            state_changed: page.view_result.state != page.baseline_state,
+        }
+    }
+
+    fn open_apply_all(&mut self, quit_after_apply: bool) {
+        let caller = self.caller.clone();
+        let flush_error = match &mut self.screen {
+            Screen::Page(page) if page.is_dirty() => {
+                flush_page_edits(&mut self.plane, &caller, &self.capabilities, page).err()
+            }
+            _ => None,
+        };
+        if let Some(error) = flush_error {
+            self.show_error(&error);
+            return;
+        }
+        let keys: Vec<(String, String)> = self.dirty_pages.keys().cloned().collect();
+        for key in keys {
+            let Some(mut page) = self.dirty_pages.remove(&key) else {
+                continue;
+            };
+            if !page.is_dirty() {
+                let _ = self.plane.close_session(&caller, &page.session);
+                continue;
+            }
+            let result = flush_page_edits(&mut self.plane, &caller, &self.capabilities, &mut page);
+            if let Err(error) = result {
+                self.dirty_pages.insert(key, page);
+                self.show_error(&error);
+                return;
+            }
+            self.dirty_pages.insert(key, page);
+        }
+
+        let mut pending = Vec::new();
+        if let Screen::Page(page) = &self.screen
+            && page.is_dirty()
+        {
+            pending.push(self.apply_all_snapshot(page));
+        }
+        for page in self.dirty_pages.values() {
+            if page.is_dirty() {
+                pending.push(self.apply_all_snapshot(page));
+            }
+        }
+        pending.sort_by(|left, right| {
+            left.title
+                .cmp(&right.title)
+                .then_with(|| left.key.cmp(&right.key))
+        });
+        if pending.is_empty() {
+            return;
+        }
+
+        let mut pages = Vec::new();
+        for snapshot in pending {
+            let plan = match self.plane.plan(&caller, &snapshot.session) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.show_error(&error);
+                    return;
+                }
+            };
+            let mut entries = snapshot.entries;
+            if entries.is_empty() && snapshot.state_changed {
+                for diff in &plan.diff {
+                    entries.push(diff_entry(diff));
+                }
+                if entries.is_empty() {
+                    entries.push(ApplyAllEntry::Diff {
+                        label: "draft state".to_owned(),
+                        before: "previous".to_owned(),
+                        after: "changed".to_owned(),
+                    });
+                }
+            }
+            for warning in plan.warnings {
+                entries.push(ApplyAllEntry::Warning(warning));
+            }
+            if entries.is_empty() {
+                continue;
+            }
+            pages.push(ApplyAllPage {
+                key: snapshot.key,
+                title: snapshot.title,
+                session: snapshot.session,
+                entries,
+            });
+        }
+        if pages.is_empty() {
+            return;
+        }
+        let count = pages.len();
+        self.overlay = Some(Overlay::ApplyAll(ApplyAllState {
+            pages,
+            expanded: vec![true; count],
+            selected: 0,
+            quit_after_apply,
+        }));
+    }
+
+    fn confirm_apply_all(&mut self, pages: &[ApplyAllPage], quit_after_apply: bool) -> bool {
+        let caller = self.caller.clone();
+        let session_ids: Vec<String> = pages.iter().map(|page| page.session.clone()).collect();
+        let keys: Vec<(String, String)> = pages.iter().map(|page| page.key.clone()).collect();
+        match self.plane.apply_coordinated(&caller, &session_ids) {
+            Ok(applied) => {
+                let state = applied.state;
+                let transaction_id = applied.transaction_id;
+                let summary = self.plane.transaction_get(&caller, &transaction_id).ok();
+                for key in &keys {
+                    if let Some(page) = self.dirty_pages.remove(key) {
+                        let _ = self.plane.close_session(&caller, &page.session);
+                    }
+                }
+                let active_applied = match &self.screen {
+                    Screen::Page(page) => keys
+                        .iter()
+                        .any(|(class, page_id)| class == &page.class && page_id == &page.page),
+                    Screen::Browser => false,
+                };
+                if active_applied {
+                    if let Err(error) = self.reload_page(true) {
+                        self.show_error(&error);
+                        return true;
+                    }
+                    self.reset_active_baseline();
+                }
+                if quit_after_apply && state == TransactionState::Committed {
+                    return false;
+                }
+                self.overlay = summary.map(Overlay::TransactionDetail);
+                true
+            }
+            Err(error) => {
+                self.show_error(&error);
+                true
+            }
+        }
     }
 
     /// Open a class page through a revision-bound session.
@@ -332,6 +695,9 @@ impl App {
         {
             field.control.focus();
         }
+        let baseline_state = result.state.clone();
+        let baseline_fields = field_values(&fields);
+        let synced_fields = baseline_fields.clone();
         let state = PageState {
             class: class.to_owned(),
             class_title: class_title.clone(),
@@ -349,7 +715,9 @@ impl App {
             scroll: 0,
             capabilities,
             schemas,
-            dirty: false,
+            baseline_state,
+            baseline_fields,
+            synced_fields,
         };
         let old = std::mem::replace(&mut self.screen, Screen::Browser);
         if let Screen::Page(old) = old {
@@ -523,9 +891,7 @@ impl App {
             if matches!(self.overlay, Some(Overlay::Quit { .. })) {
                 return false;
             }
-            self.overlay = Some(Overlay::Quit {
-                selected_yes: false,
-            });
+            self.open_quit_dialog();
             return true;
         }
         if self.overlay.is_some() {
@@ -576,10 +942,9 @@ impl App {
     fn handle_browser_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => {
-                self.overlay = Some(Overlay::Quit {
-                    selected_yes: false,
-                });
+                self.open_quit_dialog();
             }
+            KeyCode::Char('a') => self.open_apply_all(false),
             KeyCode::Up | KeyCode::Char('k') => {
                 self.nav_cursor = self.nav_cursor.saturating_sub(1);
             }
@@ -673,7 +1038,7 @@ impl App {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('p') if control => self.preview_plan(),
-            KeyCode::Char('a') if control => self.apply_current(),
+            KeyCode::Char('a') if control => self.open_apply_all(false),
             KeyCode::Char('f') if control => self.open_capability_picker(),
             KeyCode::Char('r') if control => {
                 if let Err(error) = self.reload_page(true) {
@@ -687,7 +1052,7 @@ impl App {
                 let _ = self.open_operations();
             }
             KeyCode::Char('p') => self.preview_plan(),
-            KeyCode::Char('a') => self.apply_current(),
+            KeyCode::Char('a') => self.open_apply_all(false),
             KeyCode::Char('f') => self.open_capability_picker(),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             KeyCode::Char('/') => self.open_search(),
@@ -748,29 +1113,75 @@ impl App {
                     keep = false;
                 }
             }
-            Overlay::Quit { selected_yes } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => return false,
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {
+            Overlay::ApplyAll(state) => match key.code {
+                KeyCode::Esc => keep = false,
+                KeyCode::Up | KeyCode::Char('k') => state.move_selection(-1),
+                KeyCode::Down | KeyCode::Char('j') => state.move_selection(1),
+                KeyCode::PageUp => state.move_selection(-10),
+                KeyCode::PageDown => state.move_selection(10),
+                KeyCode::Left | KeyCode::Char('h') => state.collapse_selected(),
+                KeyCode::Right | KeyCode::Char('l') => state.expand_selected(),
+                KeyCode::Char(' ') => state.toggle_selected(),
+                KeyCode::Enter | KeyCode::Char('a') => {
+                    let pages = state.pages.clone();
+                    let quit_after = state.quit_after_apply;
                     keep = false;
-                }
-                KeyCode::Left
-                | KeyCode::Right
-                | KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Tab
-                | KeyCode::BackTab
-                | KeyCode::Char('h')
-                | KeyCode::Char('l') => {
-                    *selected_yes = !*selected_yes;
-                }
-                KeyCode::Enter | KeyCode::Char(' ') => {
-                    if *selected_yes {
+                    if !self.confirm_apply_all(&pages, quit_after) {
                         return false;
                     }
-                    keep = false;
                 }
                 _ => {}
             },
+            Overlay::Quit {
+                selected,
+                dirty_pages,
+            } => {
+                let has_dirty = *dirty_pages > 0;
+                let choices: &[QuitChoice] = if has_dirty {
+                    &[QuitChoice::Yes, QuitChoice::No, QuitChoice::Apply]
+                } else {
+                    &[QuitChoice::Yes, QuitChoice::No]
+                };
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => return false,
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {
+                        keep = false;
+                    }
+                    KeyCode::Char('a') if has_dirty => {
+                        keep = false;
+                        self.open_apply_all(true);
+                    }
+                    KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Tab
+                    | KeyCode::BackTab
+                    | KeyCode::Char('h')
+                    | KeyCode::Char('l') => {
+                        let index = choices
+                            .iter()
+                            .position(|choice| choice == selected)
+                            .unwrap_or(1);
+                        let next = match key.code {
+                            KeyCode::Left | KeyCode::Up | KeyCode::BackTab | KeyCode::Char('h') => {
+                                (index + choices.len() - 1) % choices.len()
+                            }
+                            _ => (index + 1) % choices.len(),
+                        };
+                        *selected = choices[next];
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => match *selected {
+                        QuitChoice::Yes => return false,
+                        QuitChoice::No => keep = false,
+                        QuitChoice::Apply => {
+                            keep = false;
+                            self.open_apply_all(true);
+                        }
+                    },
+                    _ => {}
+                }
+            }
             Overlay::Result { .. } | Overlay::Error { .. } => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
                     keep = false;
@@ -1159,15 +1570,9 @@ impl App {
         let Screen::Page(page) = &mut self.screen else {
             return;
         };
-        let mut changed = false;
         if let Some(field) = page.fields.get_mut(&id) {
-            let before = field.control.text();
             field.error = None;
             field.control.handle_key(key);
-            changed = field.control.text() != before;
-        }
-        if changed {
-            page.dirty = true;
         }
     }
 
@@ -1269,18 +1674,10 @@ impl App {
             });
             return;
         }
-        let before_state = match &self.screen {
-            Screen::Page(page) => Some(page.view_result.state.clone()),
-            Screen::Browser => None,
-        };
         match self.reload_page(true) {
             Ok(()) => {
                 if clear_dirty {
-                    self.clear_active_dirty();
-                } else if let Screen::Page(page) = &mut self.screen
-                    && before_state.as_ref() != Some(&page.view_result.state)
-                {
-                    page.dirty = true;
+                    self.reset_active_baseline();
                 }
             }
             Err(error) => {
@@ -1312,27 +1709,6 @@ impl App {
         }
     }
 
-    fn apply_current(&mut self) {
-        let session = match &self.screen {
-            Screen::Page(page) if page.validation.valid => page.session.clone(),
-            Screen::Page(_) => return,
-            Screen::Browser => {
-                self.show_error(&ProtocolError::new(
-                    ErrorCode::Unavailable,
-                    "no active page",
-                ));
-                return;
-            }
-        };
-        let caller = self.caller.clone();
-        match self.plane.plan(&caller, &session) {
-            Ok(plan) => self.apply_plan(plan),
-            Err(error) => {
-                self.show_error(&error);
-            }
-        }
-    }
-
     fn apply_plan(&mut self, plan: PlanResult) {
         let Some(session) = (match &self.screen {
             Screen::Page(page) => Some(page.session.clone()),
@@ -1356,8 +1732,8 @@ impl App {
             Ok(applied) => {
                 let transaction_id = applied.transaction_id;
                 let summary = self.plane.transaction_get(&caller, &transaction_id).ok();
-                self.clear_active_dirty();
                 let _ = self.reload_page(true);
+                self.reset_active_baseline();
                 if let Some(summary) = summary {
                     self.overlay = Some(Overlay::TransactionDetail(summary));
                 }
@@ -1370,67 +1746,17 @@ impl App {
 
     fn reload_page(&mut self, preserve_focus: bool) -> Result<(), ProtocolError> {
         let caller = self.caller.clone();
-        let (session, page_id, old_focus, old_scroll, old_schemas, old_dirty) = match &self.screen {
-            Screen::Page(page) => (
-                page.session.clone(),
-                page.page.clone(),
-                if preserve_focus {
-                    page.focusables.get(page.focus).cloned()
-                } else {
-                    None
-                },
-                page.scroll,
-                page.schemas.clone(),
-                page.dirty,
-            ),
-            Screen::Browser => {
-                return Err(ProtocolError::new(ErrorCode::Unavailable, "no active page"));
-            }
-        };
-        let result = self.plane.view(&caller, &session, &page_id)?;
-        let view = self.capabilities.negotiate(&result.view)?;
-        let mut schemas = old_schemas;
-        let mut fields = BTreeMap::new();
-        let mut focusables = Vec::new();
-        populate_fields(
-            &mut self.plane,
-            &caller,
-            &session,
-            &view,
-            &mut schemas,
-            &mut fields,
-            &mut focusables,
-        );
-        let focus = old_focus
-            .and_then(|item| focusables.iter().position(|candidate| *candidate == item))
-            .unwrap_or(0);
-        if let Some(FocusItem::Field(id)) = focusables.get(focus).cloned()
-            && let Some(field) = fields.get_mut(&id)
-        {
-            field.control.focus();
-        }
-        let validation = result.validation.clone();
-        let draft_revision = result.draft_revision.clone();
-        let revision = result.revision.clone();
-        let view_title = view.title.clone();
+        let capabilities = self.capabilities.clone();
         let Screen::Page(page) = &mut self.screen else {
             return Err(ProtocolError::new(ErrorCode::Unavailable, "no active page"));
         };
-        page.view_result = result;
-        page.view = view;
-        page.validation = validation;
-        page.draft_revision = draft_revision;
-        page.revision = revision;
-        if let Some(title) = view_title {
-            page.title = title;
-        }
-        page.schemas = schemas;
-        page.fields = fields;
-        page.focusables = focusables;
-        page.focus = focus;
-        page.scroll = old_scroll;
-        page.dirty = old_dirty;
-        Ok(())
+        refresh_page_state(
+            &mut self.plane,
+            &caller,
+            &capabilities,
+            page,
+            preserve_focus,
+        )
     }
 
     fn open_capability_picker(&mut self) {
@@ -1539,6 +1865,255 @@ impl App {
                 self.show_error(&error);
             }
         }
+    }
+}
+
+struct PendingApplyPage {
+    key: (String, String),
+    title: String,
+    session: String,
+    entries: Vec<ApplyAllEntry>,
+    state_changed: bool,
+}
+
+fn refresh_page_state(
+    plane: &mut ControlPlane,
+    caller: &Caller,
+    capabilities: &ClientCapabilities,
+    page: &mut PageState,
+    preserve_focus: bool,
+) -> Result<(), ProtocolError> {
+    let old_focus = if preserve_focus {
+        page.focusables.get(page.focus).cloned()
+    } else {
+        None
+    };
+    let old_scroll = page.scroll;
+    let mut schemas = page.schemas.clone();
+    let result = plane.view(caller, &page.session, &page.page)?;
+    let view = capabilities.negotiate(&result.view)?;
+    let mut fields = BTreeMap::new();
+    let mut focusables = Vec::new();
+    populate_fields(
+        plane,
+        caller,
+        &page.session,
+        &view,
+        &mut schemas,
+        &mut fields,
+        &mut focusables,
+    );
+    let focus = old_focus
+        .and_then(|item| focusables.iter().position(|candidate| *candidate == item))
+        .unwrap_or(0);
+    if let Some(FocusItem::Field(id)) = focusables.get(focus).cloned()
+        && let Some(field) = fields.get_mut(&id)
+    {
+        field.control.focus();
+    }
+    let validation = result.validation.clone();
+    let draft_revision = result.draft_revision.clone();
+    let revision = result.revision.clone();
+    let view_title = view.title.clone();
+    page.view_result = result;
+    page.view = view;
+    page.validation = validation;
+    page.draft_revision = draft_revision;
+    page.revision = revision;
+    if let Some(title) = view_title {
+        page.title = title;
+    }
+    page.schemas = schemas;
+    page.fields = fields;
+    page.focusables = focusables;
+    page.focus = focus;
+    page.scroll = old_scroll;
+    page.sync_fields();
+    Ok(())
+}
+
+fn flush_page_edits(
+    plane: &mut ControlPlane,
+    caller: &Caller,
+    capabilities: &ClientCapabilities,
+    page: &mut PageState,
+) -> Result<(), ProtocolError> {
+    let pending: Vec<String> = page
+        .fields
+        .iter()
+        .filter_map(|(id, field)| {
+            page.synced_fields
+                .get(id)
+                .filter(|synced| field.control.text() != **synced)
+                .map(|_| id.clone())
+        })
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let session = page.session.clone();
+    let mut updates = Vec::new();
+    for id in pending {
+        let Some(field) = page.fields.get_mut(&id) else {
+            continue;
+        };
+        match field.commit_arguments() {
+            Ok(Some((capability, arguments))) => updates.push((capability, arguments)),
+            Ok(None) => {}
+            Err(message) => {
+                let label = field.label.clone();
+                return Err(ProtocolError::new(
+                    ErrorCode::Validation,
+                    format!("{} > {}: {label}: {message}", page.class_title, page.title),
+                )
+                .with_class(&page.class)
+                .with_session(&session));
+            }
+        }
+    }
+    let mut committed = false;
+    for (capability, arguments) in updates {
+        let result = plane
+            .invoke(caller, &session, &capability, &arguments)
+            .map_err(|error| {
+                ProtocolError::new(
+                    error.code,
+                    format!("{} > {}: {}", page.class_title, page.title, error.message),
+                )
+                .with_class(&page.class)
+                .with_session(&session)
+            })?;
+        if let Some(validation) = result.validation.as_ref()
+            && !validation.valid
+        {
+            let message = validation
+                .errors
+                .first()
+                .map(|issue| issue.message.clone())
+                .unwrap_or_else(|| "validation failed".to_owned());
+            return Err(ProtocolError::new(
+                ErrorCode::Validation,
+                format!("{} > {}: {message}", page.class_title, page.title),
+            )
+            .with_class(&page.class)
+            .with_session(&session));
+        }
+        committed = true;
+    }
+    if committed {
+        refresh_page_state(plane, caller, capabilities, page, true)?;
+    }
+    Ok(())
+}
+
+fn page_location_title(
+    navigation: &Navigation,
+    class: &str,
+    page_id: &str,
+    fallback_title: &str,
+) -> String {
+    if let Some(category) = navigation.categories.iter().find(|category| {
+        category
+            .classes
+            .iter()
+            .any(|class_node| class_node.id == class)
+    }) && let Some(class_node) = category
+        .classes
+        .iter()
+        .find(|class_node| class_node.id == class)
+    {
+        let page_title = class_node
+            .pages
+            .iter()
+            .find(|page| page.id == page_id)
+            .map(|page| page.title.as_str())
+            .unwrap_or(fallback_title);
+        let mut parts: Vec<String> = Vec::new();
+        for title in [
+            category.title.as_str(),
+            class_node.title.as_str(),
+            page_title,
+        ] {
+            let title = title.trim();
+            if title.is_empty()
+                || parts
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(title))
+            {
+                continue;
+            }
+            parts.push(title.to_owned());
+        }
+        if !parts.is_empty() {
+            return parts.join(" > ");
+        }
+    }
+    format!("{class} > {fallback_title}")
+}
+
+fn field_change_entry(page: &PageState, id: &str) -> Option<ApplyAllEntry> {
+    let field = page.fields.get(id)?;
+    let before = page.baseline_fields.get(id)?;
+    let after = field.control.text();
+    if &after == before {
+        return None;
+    }
+    Some(ApplyAllEntry::Field {
+        label: field.label.clone(),
+        before: format_field_value(field.kind, before),
+        after: format_field_value(field.kind, &after),
+    })
+}
+
+fn format_field_value(kind: ViewNodeKind, value: &str) -> String {
+    if kind == ViewNodeKind::Secret {
+        return "••••••".to_owned();
+    }
+    if kind == ViewNodeKind::Boolean {
+        return match value {
+            "true" => "on".to_owned(),
+            "false" => "off".to_owned(),
+            other => other.to_owned(),
+        };
+    }
+    if value.is_empty() {
+        "(empty)".to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn diff_entry(diff: &raven_setup::session::PlanDiffEntry) -> ApplyAllEntry {
+    let field = diff.field.as_deref().unwrap_or(diff.target.as_str());
+    let label = if field.is_empty() || field == diff.target {
+        format!("{} {}", diff.action, diff.target)
+    } else {
+        format!("{} {}", diff.action, field)
+    };
+    ApplyAllEntry::Diff {
+        label,
+        before: format_plan_value(diff.before.as_ref(), diff.sensitive),
+        after: format_plan_value(diff.after.as_ref(), diff.sensitive),
+    }
+}
+
+fn format_plan_value(value: Option<&Value>, sensitive: bool) -> String {
+    if sensitive {
+        return "••••••".to_owned();
+    }
+    match value {
+        None | Some(Value::Null) => "(none)".to_owned(),
+        Some(Value::String(text)) if text.is_empty() => "(empty)".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => {
+            if *flag {
+                "on".to_owned()
+            } else {
+                "off".to_owned()
+            }
+        }
+        Some(Value::Number(number)) => number.to_string(),
+        Some(other) => serde_json::to_string(other).unwrap_or_else(|_| other.to_string()),
     }
 }
 

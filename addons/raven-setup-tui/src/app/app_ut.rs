@@ -10,7 +10,7 @@ use raven_setup::transaction::TransactionState;
 use raven_setup::wire::ErrorCode;
 use serde_json::json;
 
-use super::{App, FocusItem, Overlay, Screen};
+use super::{App, FocusItem, Overlay, QuitChoice, Screen};
 use crate::nav::NavRowKind;
 use crate::test_support::{
     FixtureModule, buffer_text, control_plane, ctrl, key, mutation_capability, query_capability,
@@ -165,7 +165,8 @@ fn quit_requires_explicit_yes_confirmation() {
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Quit {
-            selected_yes: false
+            selected: QuitChoice::No,
+            dirty_pages: 0
         })
     ));
     assert!(app.handle_key(key(KeyCode::Char('n'))));
@@ -175,7 +176,10 @@ fn quit_requires_explicit_yes_confirmation() {
     assert!(app.handle_key(key(KeyCode::Left)));
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Quit { selected_yes: true })
+        Some(Overlay::Quit {
+            selected: QuitChoice::Yes,
+            dirty_pages: 0
+        })
     ));
     assert!(!app.handle_key(key(KeyCode::Enter)));
 
@@ -200,7 +204,8 @@ fn quit_requires_explicit_yes_confirmation() {
     assert!(matches!(
         ctrl_c.overlay(),
         Some(Overlay::Quit {
-            selected_yes: false
+            selected: QuitChoice::No,
+            dirty_pages: 0
         })
     ));
     assert!(!ctrl_c.handle_key(ctrl('c')));
@@ -297,7 +302,7 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
     press(&mut app, KeyCode::Esc);
     assert!(app.overlay().is_none());
     assert!(!theme_path.exists());
-    assert!(page(&app).dirty, "plan cancel leaves changes pending");
+    assert!(page(&app).is_dirty(), "plan cancel leaves changes pending");
 
     // Leaving a dirty page parks its session and draft in the dirty map.
     press(&mut app, KeyCode::Esc);
@@ -316,8 +321,14 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
         page(&app).fields["theme_choice"].control.choice_value(),
         "mono"
     );
-    assert!(page(&app).dirty);
+    assert!(page(&app).is_dirty());
     press(&mut app, KeyCode::Char('a'));
+    assert!(
+        matches!(app.overlay(), Some(Overlay::ApplyAll(_))),
+        "apply opens the global review popup"
+    );
+    assert!(!theme_path.exists(), "apply waits for popup confirmation");
+    press(&mut app, KeyCode::Enter);
     match app.overlay() {
         Some(Overlay::TransactionDetail(summary)) => {
             assert_eq!(summary.state, TransactionState::Committed);
@@ -327,7 +338,10 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
             overlay_name(other)
         ),
     }
-    assert!(!page(&app).dirty, "successful apply clears pending changes");
+    assert!(
+        !page(&app).is_dirty(),
+        "successful apply clears pending changes"
+    );
     assert!(app.dirty_pages.is_empty());
     let text = std::fs::read_to_string(&theme_path).expect("theme written");
     assert!(text.contains("name = \"mono\""), "{text}");
@@ -343,7 +357,7 @@ fn dirty_state_tracks_real_edits_and_clears_after_apply() {
         DashboardTheme::default(),
     );
     app.open_page("appearance", "themes").expect("open themes");
-    assert!(!page(&app).dirty);
+    assert!(!page(&app).is_dirty());
     // Cursor movement and focus changes do not dirty the page.
     for code in [
         KeyCode::Left,
@@ -354,26 +368,419 @@ fn dirty_state_tracks_real_edits_and_clears_after_apply() {
     ] {
         press(&mut app, code);
     }
-    assert!(!page(&app).dirty, "non-editing keys keep the page clean");
+    assert!(
+        !page(&app).is_dirty(),
+        "non-editing keys keep the page clean"
+    );
     // Changing the choice dirties the page; committing the field keeps it dirty.
     press(&mut app, KeyCode::Right);
-    assert!(page(&app).dirty);
+    assert!(page(&app).is_dirty());
     press(&mut app, KeyCode::Enter);
-    assert!(page(&app).dirty, "draft mutation stays pending until apply");
+    assert!(
+        page(&app).is_dirty(),
+        "draft mutation stays pending until apply"
+    );
     assert_eq!(page(&app).view_result.state["name"], json!("mono"));
 
     // Plan preview cancel preserves dirty state; apply clears it.
     press(&mut app, KeyCode::Char('p'));
     press(&mut app, KeyCode::Esc);
-    assert!(page(&app).dirty);
+    assert!(page(&app).is_dirty());
     press(&mut app, KeyCode::Char('a'));
-    assert!(!page(&app).dirty);
+    assert!(matches!(app.overlay(), Some(Overlay::ApplyAll(_))));
+    assert!(page(&app).is_dirty());
+    press(&mut app, KeyCode::Enter);
+    assert!(!page(&app).is_dirty());
     assert!(app.dirty_pages.is_empty());
     assert!(matches!(
         app.overlay(),
         Some(Overlay::TransactionDetail(summary))
             if summary.state == TransactionState::Committed
     ));
+}
+
+#[test]
+fn restoring_values_clears_dirty_indicator() {
+    let schema = json!({"type":"object","properties":{}});
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({}),
+        |_draft, _page| {
+            simple_view(
+                "Main",
+                vec![node("note", ViewNodeKind::Text, "Note", json!(""))],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-dirty-restore-field");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    assert!(!page(&app).is_dirty());
+    press(&mut app, KeyCode::Char('x'));
+    assert!(page(&app).is_dirty(), "typed value marks page dirty");
+    press(&mut app, KeyCode::Backspace);
+    assert!(
+        !page(&app).is_dirty(),
+        "erasing back to empty restores clean state"
+    );
+
+    let (plane, caller, _root, _theme) = control_plane("app-dirty-restore-choice");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("appearance", "themes").expect("themes");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    assert!(page(&app).is_dirty());
+    press(&mut app, KeyCode::Left);
+    assert!(
+        !page(&app).is_dirty(),
+        "uncommitted choice revert restores clean state"
+    );
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert!(page(&app).is_dirty());
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        !page(&app).is_dirty(),
+        "committed draft revert restores clean state"
+    );
+}
+
+#[test]
+fn apply_all_popup_collects_and_applies_all_dirty_pages() {
+    let schema = json!({"type":"object","properties":{"name":{"type":"string"}}});
+    let alpha = FixtureModule::new(
+        "alpha",
+        "system",
+        "System",
+        "Alpha",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("alpha", false, schema.clone()),
+        json!({"name": "old-a"}),
+        |draft, _page| {
+            let name = draft["name"].as_str().unwrap_or("old-a");
+            simple_view(
+                "Main",
+                vec![bound_text_node("name", "Name", name, "alpha.set", "name")],
+            )
+        },
+    );
+    let beta = FixtureModule::new(
+        "beta",
+        "network",
+        "Network",
+        "Beta",
+        20,
+        &[("main", "Main", 10)],
+        fixture_capabilities("beta", false, schema),
+        json!({"name": "old-b"}),
+        |draft, _page| {
+            let name = draft["name"].as_str().unwrap_or("old-b");
+            simple_view(
+                "Main",
+                vec![bound_text_node("name", "Name", name, "beta.set", "name")],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-apply-all");
+    alpha.install(&mut plane);
+    beta.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("alpha", "main").expect("alpha");
+    page_mut(&mut app)
+        .fields
+        .get_mut("name")
+        .expect("alpha name")
+        .control
+        .set_text("new-a");
+    assert!(page(&app).is_dirty());
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen(), Screen::Browser));
+
+    app.open_page("beta", "main").expect("beta");
+    page_mut(&mut app)
+        .fields
+        .get_mut("name")
+        .expect("beta name")
+        .control
+        .set_text("new-b");
+    press(&mut app, KeyCode::Enter);
+    assert!(page(&app).is_dirty());
+    assert_eq!(alpha.persistent(), json!({"name": "old-a"}));
+    assert_eq!(beta.persistent(), json!({"name": "old-b"}));
+
+    press_event(&mut app, ctrl('a'));
+    assert!(matches!(app.overlay(), Some(Overlay::ApplyAll(_))));
+    let buf = crate::render::render_buffer(&mut app, 100, 30);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 30));
+    for needle in [
+        "Apply all changes",
+        "Network > Main",
+        "System > Main",
+        "Name:",
+        "old-b",
+        "new-b",
+        "old-a",
+        "new-a",
+        "→",
+    ] {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` in apply-all popup:\n{text}"
+        );
+    }
+    assert_eq!(alpha.persistent(), json!({"name": "old-a"}));
+    assert_eq!(beta.persistent(), json!({"name": "old-b"}));
+
+    // Drilldown collapse hides the selected page entries; expand shows them again.
+    press(&mut app, KeyCode::Left);
+    let buf = crate::render::render_buffer(&mut app, 100, 30);
+    let collapsed = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 30));
+    assert!(!collapsed.contains("old-b"), "{collapsed}");
+    assert!(collapsed.contains("old-a"), "{collapsed}");
+    press(&mut app, KeyCode::Right);
+    let buf = crate::render::render_buffer(&mut app, 100, 30);
+    let expanded = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 30));
+    assert!(
+        expanded.contains("old-b") && expanded.contains("new-b"),
+        "{expanded}"
+    );
+
+    // Cancel keeps all dirty state and pending changes.
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay().is_none());
+    assert!(page(&app).is_dirty());
+    assert!(
+        app.dirty_pages
+            .contains_key(&("alpha".to_owned(), "main".to_owned()))
+    );
+    assert_eq!(alpha.persistent(), json!({"name": "old-a"}));
+    assert_eq!(beta.persistent(), json!({"name": "old-b"}));
+
+    // Confirming applies everything through one coordinated transaction.
+    press_event(&mut app, ctrl('a'));
+    assert!(matches!(app.overlay(), Some(Overlay::ApplyAll(_))));
+    press(&mut app, KeyCode::Enter);
+    match app.overlay() {
+        Some(Overlay::TransactionDetail(summary)) => {
+            assert_eq!(summary.state, TransactionState::Committed);
+            assert!(summary.classes.contains(&"alpha".to_owned()));
+            assert!(summary.classes.contains(&"beta".to_owned()));
+        }
+        other => panic!(
+            "expected coordinated transaction, got {}",
+            overlay_name(other)
+        ),
+    }
+    assert_eq!(alpha.persistent(), json!({"name": "new-a"}));
+    assert_eq!(beta.persistent(), json!({"name": "new-b"}));
+    assert!(!page(&app).is_dirty());
+    assert!(app.dirty_pages.is_empty());
+}
+
+#[test]
+fn apply_all_popup_formats_values_and_redacts_secrets() {
+    let schema = json!({
+        "type":"object",
+        "properties":{
+            "name":{"type":"string"},
+            "flag":{"type":"boolean"},
+            "token":{"type":"string"}
+        }
+    });
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"name": "", "flag": false, "token": "secret"}),
+        |draft, _page| {
+            let name = draft["name"].as_str().unwrap_or("").to_owned();
+            let flag = draft["flag"].as_bool().unwrap_or(false);
+            let token = draft["token"].as_str().unwrap_or("secret").to_owned();
+            let mut flag_node = node("flag", ViewNodeKind::Boolean, "Enable", json!(flag));
+            flag_node.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability": "fixture.set", "argument": "flag"}),
+            );
+            let mut token_node = node("token", ViewNodeKind::Secret, "Token", json!(token));
+            token_node.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability": "fixture.set", "argument": "token"}),
+            );
+            simple_view(
+                "Main",
+                vec![
+                    bound_text_node("name", "Name", &name, "fixture.set", "name"),
+                    flag_node,
+                    token_node,
+                ],
+            )
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-apply-all-format");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("main");
+    {
+        let page = page_mut(&mut app);
+        page.fields
+            .get_mut("name")
+            .expect("name")
+            .control
+            .set_text("hello");
+        page.fields
+            .get_mut("flag")
+            .expect("flag")
+            .control
+            .set_bool(true);
+        page.fields
+            .get_mut("token")
+            .expect("token")
+            .control
+            .set_text("changed-secret");
+    }
+    press_event(&mut app, ctrl('a'));
+    assert!(matches!(app.overlay(), Some(Overlay::ApplyAll(_))));
+    let buf = crate::render::render_buffer(&mut app, 100, 30);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 30));
+    for needle in [
+        "Name: (empty) → hello",
+        "Enable: off → on",
+        "Token: •••••• → ••••••",
+    ] {
+        assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+    }
+    assert!(!text.contains("changed-secret"), "{text}");
+    assert!(!text.contains("secret"), "{text}");
+    press(&mut app, KeyCode::Esc);
+}
+
+#[test]
+fn dirty_quit_dialog_offers_apply_and_warns_about_discarding() {
+    let (plane, caller, _root, theme_path) = control_plane("app-quit-dirty-apply");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("appearance", "themes").expect("themes");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.active_page_dirty());
+    assert!(press_event(&mut app, ctrl('c')));
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Quit {
+            selected: QuitChoice::No,
+            dirty_pages: 1
+        })
+    ));
+    let buf = crate::render::render_buffer(&mut app, 100, 30);
+    let text = buffer_text(&buf, ratatui::layout::Rect::new(0, 0, 100, 30));
+    assert!(
+        text.contains("! Quitting will discard all unapplied changes."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Yes") && text.contains("No") && text.contains("Apply"),
+        "{text}"
+    );
+
+    // From default No, Right selects Apply; Apply runs the same global ^A flow.
+    press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Quit {
+            selected: QuitChoice::Apply,
+            dirty_pages: 1
+        })
+    ));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.overlay(), Some(Overlay::ApplyAll(_))));
+    assert!(!theme_path.exists(), "apply waits for popup confirmation");
+    let keep_running = press(&mut app, KeyCode::Enter);
+    assert!(!keep_running, "successful apply from quit flow quits");
+    let text = std::fs::read_to_string(&theme_path).expect("theme written");
+    assert!(text.contains("name = \"mono\""), "{text}");
+
+    // No/Esc stays; Yes discards without applying.
+    let (plane, caller, _root, theme_path) = control_plane("app-quit-dirty-discard");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("appearance", "themes").expect("themes");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    press_event(&mut app, ctrl('c'));
+    assert!(press(&mut app, KeyCode::Char('n')));
+    assert!(app.overlay().is_none());
+    assert!(app.active_page_dirty());
+    press_event(&mut app, ctrl('c'));
+    assert!(!press(&mut app, KeyCode::Char('y')));
+    assert!(!theme_path.exists());
+
+    // Parking a dirty page still triggers the warning from the browser.
+    let (plane, caller, _root, _theme) = control_plane("app-quit-dirty-parked");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("appearance", "themes").expect("themes");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen(), Screen::Browser));
+    assert!(press(&mut app, KeyCode::Char('q')));
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Quit {
+            selected: QuitChoice::No,
+            dirty_pages: 1
+        })
+    ));
+    assert!(press(&mut app, KeyCode::Esc));
+    assert!(app.overlay().is_none());
 }
 
 fn overlay_name(overlay: Option<&Overlay>) -> &'static str {
@@ -388,6 +795,7 @@ fn overlay_name(overlay: Option<&Overlay>) -> &'static str {
         Some(Overlay::Operations(_)) => "operations",
         Some(Overlay::Capabilities(_)) => "capabilities",
         Some(Overlay::Schema(_)) => "schema",
+        Some(Overlay::ApplyAll(_)) => "apply-all",
         Some(Overlay::Quit { .. }) => "quit",
         Some(Overlay::Result { .. }) => "result",
         Some(Overlay::Error { .. }) => "error",
@@ -641,6 +1049,11 @@ fn edit_and_apply(app: &mut App) {
         .set_text("b");
     press(app, KeyCode::Enter);
     press_event(app, ctrl('a'));
+    assert!(
+        matches!(app.overlay(), Some(Overlay::ApplyAll(_))),
+        "Ctrl+A opens global apply review"
+    );
+    press(app, KeyCode::Enter);
     match app.overlay() {
         Some(Overlay::TransactionDetail(summary)) => {
             assert_eq!(summary.state, TransactionState::AwaitingConfirmation);
