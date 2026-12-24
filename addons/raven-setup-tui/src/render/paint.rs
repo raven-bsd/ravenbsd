@@ -1168,7 +1168,7 @@ fn draw_page(
     let view = page.view.clone();
     let mut actions = Vec::new();
     collect_actions(&view.nodes, &mut actions);
-    let action_rows = if actions.is_empty() { 0 } else { 2 };
+    let action_rows = 3;
     let body_height = area.height.saturating_sub(action_rows);
     if body_height == 0 {
         return;
@@ -1245,27 +1245,27 @@ fn draw_page(
             }
         }
     }
-    if !actions.is_empty() {
-        let bar_y = area.y.saturating_add(body_height);
-        buf.set_style(
-            Rect::new(area.x, bar_y, area.width, action_rows),
-            Style::new().fg(theme.fg).bg(theme.surface),
-        );
-        let focused_action = match page.focusables.get(page.focus) {
-            Some(FocusItem::Action(id)) => Some(id.as_str()),
-            _ => None,
-        };
-        let buttons: Vec<(&str, bool)> = actions
-            .iter()
-            .map(|(id, label)| (label.as_str(), focused_action == Some(id.as_str())))
-            .collect();
-        draw_right_button_row(
-            buf,
-            Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
-            &buttons,
-            theme,
-        );
-    }
+    let bar_y = area.y.saturating_add(body_height);
+    buf.set_style(
+        Rect::new(area.x, bar_y, area.width, action_rows),
+        Style::new().fg(theme.fg).bg(theme.surface),
+    );
+    let focused_action = match page.focusables.get(page.focus) {
+        Some(FocusItem::Action(id)) => Some(id.as_str()),
+        _ => None,
+    };
+    let discard_focused = matches!(page.focusables.get(page.focus), Some(FocusItem::Discard));
+    let mut buttons: Vec<(&str, bool)> = actions
+        .iter()
+        .map(|(id, label)| (label.as_str(), focused_action == Some(id.as_str())))
+        .collect();
+    buttons.push(("Discard", discard_focused));
+    draw_left_button_row(
+        buf,
+        Rect::new(area.x, area.bottom().saturating_sub(2), area.width, 1),
+        &buttons,
+        theme,
+    );
 }
 
 fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
@@ -1878,7 +1878,7 @@ fn draw_schema_form(
         return;
     }
     let mut y = area.y;
-    let fields_bottom = area.bottom().saturating_sub(1);
+    let fields_bottom = area.bottom().saturating_sub(3);
     if !state.form.title.is_empty() && y < fields_bottom {
         put(
             buf,
@@ -1906,9 +1906,9 @@ fn draw_schema_form(
         }
     }
     let submit_focused = state.focus >= state.form.fields.len();
-    draw_right_button_row(
+    draw_left_button_row(
         buf,
-        Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
+        Rect::new(area.x, area.bottom().saturating_sub(2), area.width, 1),
         &[("Submit", submit_focused)],
         theme,
     );
@@ -2047,7 +2047,7 @@ fn draw_apply_all_overlay(
         return;
     }
     let rows = state.visible_rows();
-    let visible = inner.height.saturating_sub(2) as usize;
+    let visible = inner.height.saturating_sub(3) as usize;
     if rows.is_empty() {
         put(
             buf,
@@ -2140,9 +2140,9 @@ fn draw_apply_all_overlay(
             }
         }
     }
-    draw_right_button_row(
+    draw_left_button_row(
         buf,
-        Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1),
+        Rect::new(inner.x, inner.bottom().saturating_sub(2), inner.width, 1),
         &[
             ("Apply", state.focus == ApplyAllFocus::Apply),
             ("Cancel", state.focus == ApplyAllFocus::Cancel),
@@ -2246,7 +2246,7 @@ fn button_width(label: &str) -> u16 {
     (UnicodeWidthStr::width(label) as u16 + 4).max(9)
 }
 
-fn draw_right_button_row(
+fn draw_left_button_row(
     buf: &mut Buffer,
     area: Rect,
     buttons: &[(&str, bool)],
@@ -2256,17 +2256,12 @@ fn draw_right_button_row(
         return;
     }
     let gap = 3u16;
-    let widths: Vec<u16> = buttons
-        .iter()
-        .map(|(label, _)| button_width(label))
-        .collect();
-    let total_width =
-        widths.iter().sum::<u16>() + gap.saturating_mul(buttons.len().saturating_sub(1) as u16);
-    let mut x = area.right().saturating_sub(total_width).max(area.x);
-    for ((label, selected), width) in buttons.iter().zip(widths) {
+    let mut x = area.x;
+    for (label, selected) in buttons {
         if x >= area.right() {
             break;
         }
+        let width = button_width(label);
         let visible = width.min(area.right().saturating_sub(x));
         draw_button(
             buf,

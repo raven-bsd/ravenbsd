@@ -796,6 +796,38 @@ impl ControlPlane {
         result
     }
 
+    /// Replace a session's candidate draft with a clean baseline snapshot.
+    pub fn reset_session_draft(
+        &mut self,
+        caller: &Caller,
+        session_id: &str,
+        draft: Value,
+    ) -> Result<(), ProtocolError> {
+        let session = self.session(session_id)?.clone();
+        self.authorize(
+            caller,
+            "reset_session_draft",
+            Permission::Invoke,
+            Some(&session.class),
+            None,
+            Some(session_id),
+        )?;
+        let draft_revision = self.next_token("draft-opaque");
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.draft = draft;
+            session.draft_revision = draft_revision;
+        }
+        self.plans.retain(|_, plan| plan.session_id != session_id);
+        self.audit_ok(
+            caller,
+            "reset_session_draft",
+            Some(&session.class),
+            Some(session_id),
+            None,
+        );
+        Ok(())
+    }
+
     pub(super) fn authorize(
         &mut self,
         caller: &Caller,

@@ -341,7 +341,7 @@ fn first_section(nodes: &[ViewNode]) -> Option<String> {
 fn active_section(view: &View, focus: Option<&FocusItem>) -> Option<String> {
     let focus_id = match focus {
         Some(FocusItem::Field(id) | FocusItem::Action(id)) => Some(id.as_str()),
-        None => None,
+        Some(FocusItem::Discard) | None => None,
     };
     if let Some(id) = focus_id
         && let Some(section) = find_focus_section(&view.nodes, id)

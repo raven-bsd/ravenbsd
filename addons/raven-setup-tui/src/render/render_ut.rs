@@ -709,7 +709,53 @@ fn needle_in_row(row: &str, needle: &str) -> bool {
 }
 
 #[test]
-fn page_actions_are_pinned_bottom_right_while_body_scrolls() {
+fn panel_actions_and_discard_are_bottom_left_aligned_with_title() {
+    let (mut app, _root, _theme) = appearance_app();
+    let width = 100;
+    let height = 22;
+    let theme = *app.theme();
+    app.open_page("appearance", "themes").expect("themes");
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let content_x = (width / 4).clamp(26, 34) + 2;
+    let action_row = height - 3;
+    let label = &rows[action_row as usize];
+    assert!(label.contains("Apply theme"), "{label}");
+    assert!(label.contains("Discard"), "{label}");
+    assert!(
+        rows.iter()
+            .take(action_row as usize)
+            .all(|row| !row.contains("Apply theme") && !row.contains("Discard")),
+        "panel buttons are not inline in the form"
+    );
+    let below: String = rows[(height - 2) as usize]
+        .chars()
+        .skip(content_x as usize)
+        .collect();
+    assert!(
+        below.trim().is_empty(),
+        "one empty line below the button row"
+    );
+    assert_eq!(
+        buf.cell((content_x, action_row))
+            .expect("action left edge")
+            .bg,
+        theme.divider,
+        "action row starts at the panel title column"
+    );
+    let title_y = rows
+        .iter()
+        .position(|row| row.contains("Themes //"))
+        .expect("form title");
+    let title: String = rows[title_y].chars().skip(content_x as usize).collect();
+    assert!(
+        title.starts_with(" Themes"),
+        "title block starts at the same column: {title:?}"
+    );
+}
+
+#[test]
+fn page_actions_are_pinned_bottom_left_while_body_scrolls() {
     let schema = json!({"type":"object","properties":{}});
     let fixture = FixtureModule::new(
         "fixture",
@@ -773,10 +819,15 @@ fn page_actions_are_pinned_bottom_right_while_body_scrolls() {
     app.open_page("fixture", "main").expect("main");
     let width = 100;
     let height = 20;
-    let action_y = height - 2;
+    let action_y = height - 3;
+    let content_x = (width / 4).clamp(26, 34) + 2;
     let buf = render_buffer(&mut app, width, height);
     let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
     assert!(rows[action_y as usize].contains("Apply changes"));
+    assert!(
+        rows[action_y as usize].contains("Discard"),
+        "generic Discard button accompanies view actions"
+    );
     assert!(
         rows.iter()
             .skip(1)
@@ -784,13 +835,21 @@ fn page_actions_are_pinned_bottom_right_while_body_scrolls() {
             .all(|row| !row.contains("Apply changes")),
         "action is not inline in body"
     );
+    let blank_below: String = rows[(action_y + 1) as usize]
+        .chars()
+        .skip(content_x as usize)
+        .collect();
+    assert!(
+        blank_below.trim().is_empty(),
+        "one empty line below the button row: {blank_below:?}"
+    );
     let theme = *app.theme();
     assert_eq!(
-        buf.cell((width - 1, action_y))
-            .expect("pinned button edge")
+        buf.cell((content_x, action_y))
+            .expect("pinned button left edge")
             .bg,
         theme.primary,
-        "focused action button sits at the right edge"
+        "focused action button starts at the title column"
     );
     app.handle_key(key(KeyCode::PageDown));
     let buf = render_buffer(&mut app, width, height);
@@ -798,6 +857,10 @@ fn page_actions_are_pinned_bottom_right_while_body_scrolls() {
     assert!(
         rows[action_y as usize].contains("Apply changes"),
         "action bar stays pinned after scrolling: {rows:#?}"
+    );
+    assert!(
+        rows[action_y as usize].contains("Discard"),
+        "Discard stays pinned after scrolling"
     );
     assert!(
         !rows[1..action_y as usize]
@@ -808,7 +871,7 @@ fn page_actions_are_pinned_bottom_right_while_body_scrolls() {
 }
 
 #[test]
-fn schema_submit_button_is_bottom_right_in_panel() {
+fn schema_submit_button_is_bottom_left_in_panel() {
     let (mut app, _root, _theme) = appearance_app();
     app.open_page("appearance", "themes").expect("themes");
     app.open_schema_form("themes.set").expect("schema form");
@@ -824,29 +887,37 @@ fn schema_submit_button_is_bottom_right_in_panel() {
         .iter()
         .rposition(|row| row.contains('╰') && row.contains('╯'))
         .expect("schema bottom border");
-    let submit_row = bottom - 1;
+    let submit_row = bottom - 2;
     assert!(rows[submit_row].contains("Submit"), "{rows:#?}");
     let top_chars: Vec<char> = rows[top].chars().collect();
+    let left = top_chars
+        .iter()
+        .position(|character| *character == '╭')
+        .expect("left border");
     let right = top_chars
         .iter()
         .rposition(|character| *character == '╮')
         .expect("right border");
-    let submit_x = char_col(&rows[submit_row], "Submit") as u16;
+    let interior =
+        |row: &str| -> String { row.chars().skip(left + 1).take(right - left - 1).collect() };
     assert!(
-        submit_x > right as u16 / 2,
-        "submit is on the right side of the panel"
+        interior(&rows[bottom - 1]).trim().is_empty(),
+        "one empty line below Submit: {rows:#?}"
     );
     let theme = *app.theme();
     assert_eq!(
-        buf.cell(((right - 2) as u16, submit_row as u16))
-            .expect("submit right edge")
+        buf.cell(((left + 2) as u16, submit_row as u16))
+            .expect("submit left edge")
             .bg,
-        theme.divider
+        theme.divider,
+        "Submit starts at the title column"
     );
+    let submit_x = char_col(&rows[submit_row], "Submit") as u16;
+    assert!(submit_x < right as u16 / 2, "submit is left-aligned");
 }
 
 #[test]
-fn apply_all_popup_has_bottom_right_apply_cancel_buttons_and_focus() {
+fn apply_all_popup_has_bottom_left_apply_cancel_buttons_and_focus() {
     let (mut app, _root, _theme) = appearance_app();
     let width = 100;
     let height = 30;
@@ -867,7 +938,7 @@ fn apply_all_popup_has_bottom_right_apply_cancel_buttons_and_focus() {
         .iter()
         .rposition(|row| row.contains('╰') && row.contains('╯'))
         .expect("popup bottom border");
-    let button_row = bottom - 1;
+    let button_row = bottom - 2;
     assert!(
         rows[button_row].contains("Apply") && rows[button_row].contains("Cancel"),
         "buttons pinned inside popup bottom: {rows:#?}"
@@ -877,27 +948,43 @@ fn apply_all_popup_has_bottom_right_apply_cancel_buttons_and_focus() {
         .position(|row| row.contains('╭') && row.contains('╮'))
         .expect("popup top border");
     let top_chars: Vec<char> = rows[top].chars().collect();
+    let left = top_chars
+        .iter()
+        .position(|character| *character == '╭')
+        .expect("left border");
     let right = top_chars
         .iter()
         .rposition(|character| *character == '╮')
         .expect("right border");
+    let interior =
+        |row: &str| -> String { row.chars().skip(left + 1).take(right - left - 1).collect() };
+    assert!(
+        interior(&rows[bottom - 1]).trim().is_empty(),
+        "one empty line below popup buttons: {rows:#?}"
+    );
     let apply_x = char_col(&rows[button_row], "Apply") as u16;
     let cancel_x = char_col(&rows[button_row], "Cancel") as u16;
     assert_eq!(
-        buf.cell((apply_x, button_row as u16)).expect("apply").bg,
+        buf.cell(((left + 2) as u16, button_row as u16))
+            .expect("apply left edge")
+            .bg,
         theme.divider,
         "tree focus leaves buttons unselected"
+    );
+    assert_eq!(
+        buf.cell((apply_x, button_row as u16)).expect("apply").bg,
+        theme.divider
     );
     assert_eq!(
         buf.cell((cancel_x, button_row as u16)).expect("cancel").bg,
         theme.divider
     );
-    assert_eq!(
+    assert_ne!(
         buf.cell(((right - 2) as u16, button_row as u16))
-            .expect("cancel right edge")
+            .expect("right side")
             .bg,
         theme.divider,
-        "Cancel button is right-aligned inside popup"
+        "buttons are left-aligned, not right-aligned"
     );
 
     // Tab focuses Apply; Tab again focuses Cancel.
@@ -1040,8 +1127,12 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
     }
     assert_eq!(
         apply_y,
-        content_rows.len() - 1,
-        "apply action sits on the bottom content row"
+        content_rows.len() - 2,
+        "apply action sits above the blank bottom line"
+    );
+    assert!(
+        content_rows[apply_y + 1].trim().is_empty(),
+        "one empty line below the button row"
     );
     assert!(
         content_rows[..apply_y]
@@ -1063,14 +1154,20 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
             "more than one blank row inside form content:\n{content_text}"
         );
     }
-    // Action button is right-aligned on the bottom row of the content panel.
+    // Action button is left-aligned with the title column and has Discard beside it.
     let action_row = 1 + apply_y as u16;
     let theme = *app.theme();
+    assert!(content_rows[apply_y].contains("Discard"));
     assert_eq!(
-        buf.cell((width - 1, action_row))
-            .expect("action right edge")
+        buf.cell((content_x as u16, action_row))
+            .expect("action left edge")
             .bg,
         theme.divider
+    );
+    assert_eq!(
+        buf.cell((width - 1, action_row)).expect("right side").bg,
+        theme.surface,
+        "buttons are no longer pinned to the right edge"
     );
 }
 

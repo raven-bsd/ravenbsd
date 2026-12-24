@@ -27,6 +27,7 @@ use crate::view::{
 pub enum FocusItem {
     Field(String),
     Action(String),
+    Discard,
 }
 
 /// Current main screen.
@@ -719,6 +720,7 @@ impl App {
             &mut fields,
             &mut focusables,
         );
+        focusables.push(FocusItem::Discard);
         if let Some(FocusItem::Field(id)) = focusables.first()
             && let Some(field) = fields.get_mut(id)
         {
@@ -1103,6 +1105,7 @@ impl App {
             KeyCode::Enter => match self.current_focus() {
                 Some(FocusItem::Field(id)) => self.commit_field(&id),
                 Some(FocusItem::Action(id)) => self.invoke_action(&id),
+                Some(FocusItem::Discard) => self.discard_active_page(),
                 None => {}
             },
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
@@ -1642,6 +1645,27 @@ impl App {
         }
     }
 
+    fn discard_active_page(&mut self) {
+        if !self.active_page_dirty() {
+            return;
+        }
+        let caller = self.caller.clone();
+        let result = match &self.screen {
+            Screen::Page(page) => {
+                let session = page.session.clone();
+                let baseline = page.baseline_state.clone();
+                match self.plane.reset_session_draft(&caller, &session, baseline) {
+                    Ok(()) => self.reload_page(true),
+                    Err(error) => Err(error),
+                }
+            }
+            Screen::Browser => return,
+        };
+        if let Err(error) = result {
+            self.show_error(&error);
+        }
+    }
+
     fn scroll_page(&mut self, delta: isize) {
         let Screen::Page(page) = &mut self.screen else {
             return;
@@ -1969,6 +1993,7 @@ fn refresh_page_state(
         &mut fields,
         &mut focusables,
     );
+    focusables.push(FocusItem::Discard);
     let focus = old_focus
         .and_then(|item| focusables.iter().position(|candidate| *candidate == item))
         .unwrap_or(0);

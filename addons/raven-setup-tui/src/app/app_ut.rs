@@ -268,6 +268,7 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
                 FocusItem::Field("theme_name".to_owned()),
                 FocusItem::Field("theme_choice".to_owned()),
                 FocusItem::Action("apply_theme".to_owned()),
+                FocusItem::Discard,
             ]
         );
         let choice = &page.fields["theme_choice"].control;
@@ -783,6 +784,130 @@ fn dirty_quit_dialog_offers_apply_and_warns_about_discarding() {
     assert!(app.overlay().is_none());
 }
 
+#[test]
+fn discard_button_resets_active_panel_and_other_dirty_pages_survive() {
+    let schema = json!({"type":"object","properties":{"name":{"type":"string"}}});
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Fixture",
+        10,
+        &[("main", "Main", 10)],
+        fixture_capabilities("fixture", false, schema),
+        json!({"name": "old"}),
+        |draft, _page| {
+            let name = draft["name"].as_str().unwrap_or("old");
+            simple_view(
+                "Main",
+                vec![bound_text_node("name", "Name", name, "fixture.set", "name")],
+            )
+        },
+    );
+    let (mut plane, caller, _root, theme_path) = control_plane("app-discard");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "main").expect("fixture");
+    page_mut(&mut app)
+        .fields
+        .get_mut("name")
+        .expect("fixture name")
+        .control
+        .set_text("changed");
+    press(&mut app, KeyCode::Enter);
+    assert!(page(&app).is_dirty());
+    press(&mut app, KeyCode::Esc);
+    assert!(
+        app.dirty_pages
+            .contains_key(&("fixture".to_owned(), "main".to_owned()))
+    );
+
+    app.open_page("appearance", "themes").expect("themes");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert!(page(&app).is_dirty());
+    assert_eq!(page(&app).view_result.state["name"], json!("mono"));
+    // Focus order: fields -> view action -> Discard.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Discard)
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(!page(&app).is_dirty(), "Discard resets active page");
+    assert_eq!(
+        page(&app).view_result.state["name"],
+        json!("raven-violet"),
+        "session draft is restored to baseline"
+    );
+    assert_eq!(
+        page(&app).fields["theme_choice"].control.choice_value(),
+        "raven-violet"
+    );
+    assert!(
+        app.dirty_pages
+            .contains_key(&("fixture".to_owned(), "main".to_owned())),
+        "other parked dirty pages remain dirty"
+    );
+    assert!(!theme_path.exists());
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.screen(), Screen::Browser));
+    assert!(
+        app.dirty_pages
+            .contains_key(&("fixture".to_owned(), "main".to_owned()))
+    );
+    assert!(
+        !app.dirty_pages
+            .contains_key(&("appearance".to_owned(), "themes".to_owned()))
+    );
+
+    // Reopening the parked fixture page and discarding clears its marker too.
+    app.open_page("fixture", "main").expect("reopen fixture");
+    assert!(page(&app).is_dirty());
+    assert_eq!(page(&app).fields["name"].control.text(), "changed");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Discard)
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(!page(&app).is_dirty());
+    assert_eq!(page(&app).fields["name"].control.text(), "old");
+    assert_eq!(page(&app).view_result.state["name"], json!("old"));
+    assert!(app.dirty_pages.is_empty());
+}
+
+#[test]
+fn discard_on_clean_panel_is_a_noop() {
+    let (plane, caller, _root, _theme) = control_plane("app-discard-clean");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("appearance", "themes").expect("themes");
+    // theme_name -> theme_choice -> apply_theme -> Discard
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Discard)
+    );
+    press(&mut app, KeyCode::Enter);
+    assert!(!page(&app).is_dirty());
+    assert!(app.overlay().is_none());
+    assert_eq!(page(&app).view_result.state["name"], json!("raven-violet"));
+}
+
 fn overlay_name(overlay: Option<&Overlay>) -> &'static str {
     match overlay {
         None => "none",
@@ -949,7 +1074,7 @@ fn form_validation_blocks_invoke_until_valid() {
     app.open_page("fixture", "main").expect("main");
     assert_eq!(
         page(&app).focusables,
-        vec![FocusItem::Field("mtu".to_owned())]
+        vec![FocusItem::Field("mtu".to_owned()), FocusItem::Discard]
     );
     let revision = set_draft_revision(page(&app));
     page_mut(&mut app)
