@@ -215,7 +215,7 @@ struct Case {
 }
 
 fn parse_cases() -> Vec<Case> {
-    let text = include_str!("../../../spec/tcpip/vectors/sack.toml");
+    let text = include_str!("data/vectors/sack.toml");
     let mut cases = Vec::new();
     let mut current: Option<Case> = None;
     for raw in text.lines() {

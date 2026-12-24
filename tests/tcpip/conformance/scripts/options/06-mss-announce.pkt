@@ -1,5 +1,5 @@
 # area: options
-# ref: RFC 9293; spec/tcpip/features.md 3
+# ref: RFC 9293; ravenbsd-prjmgmt/architecture/tcpip/features.md 3
 0.000 socket() = 3
 0.000 bind(3, ..., 8080) = 0
 0.000 listen(3, 1) = 0

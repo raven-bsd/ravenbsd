@@ -1,5 +1,5 @@
 # area: listen
-# ref: RFC 9293 / RFC 4987; spec/tcpip/state-machine.md 5
+# ref: RFC 9293 / RFC 4987; ravenbsd-prjmgmt/architecture/tcpip/state-machine.md 5
 0.000 sysctl("tcp.syn_cookies_enable", 0) = 0
 0.000 sysctl("tcp.half_open_limit", 1) = 0
 0.000 socket() = 3

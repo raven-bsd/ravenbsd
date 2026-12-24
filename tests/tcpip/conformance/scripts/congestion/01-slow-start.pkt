@@ -1,5 +1,5 @@
 # area: congestion
-# ref: RFC 5681 / RFC 8312; spec/tcpip/features.md 5
+# ref: RFC 5681 / RFC 8312; ravenbsd-prjmgmt/architecture/tcpip/features.md 5
 0.000 socket() = 3
 0.000 bind(3, ..., 8080) = 0
 0.000 listen(3, 1) = 0

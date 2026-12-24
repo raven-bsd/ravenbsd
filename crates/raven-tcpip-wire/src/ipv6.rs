@@ -155,7 +155,7 @@ pub struct Ipv6Packet<'a> {
 impl<'a> Ipv6Packet<'a> {
     /// Parse and validate an IPv6 packet, including its extension-header chain.
     ///
-    /// Validation order is pinned by `spec/tcpip/vectors/headers.md`: truncation, version,
+    /// Validation order is pinned by `ravenbsd-prjmgmt/architecture/tcpip/vectors/headers.md`: truncation, version,
     /// jumbogram, payload length, then extension-chain lengths.
     ///
     /// # Errors

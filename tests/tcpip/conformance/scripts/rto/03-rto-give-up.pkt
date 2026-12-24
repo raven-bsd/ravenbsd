@@ -1,5 +1,5 @@
 # area: rto
-# ref: RFC 6298; spec/tcpip/state-machine.md 6
+# ref: RFC 6298; ravenbsd-prjmgmt/architecture/tcpip/state-machine.md 6
 # skip: C20-D06 full RTO exhaustion needs an ignore-retransmissions directive
 0.000 socket() = 3
 0.000 bind(3, ..., 8080) = 0

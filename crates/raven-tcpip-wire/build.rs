@@ -3,7 +3,7 @@
 
 //! Generate one named test per pinned header-vector case.
 //!
-//! The names are part of the contract: if `spec/tcpip/vectors/headers.toml` loses or renames a
+//! The names are part of the contract: if `crates/raven-tcpip/tests/data/vectors/headers.toml` loses or renames a
 //! case, the corresponding test fails (the case cannot be found) and the inventory test fails.
 
 use std::env;
@@ -110,7 +110,7 @@ fn test_name(case: &str) -> String {
 
 fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
-    let spec = Path::new(&manifest).join("../../spec/tcpip/vectors/headers.toml");
+    let spec = Path::new(&manifest).join("../raven-tcpip/tests/data/vectors/headers.toml");
     println!("cargo:rerun-if-changed={}", spec.display());
 
     if let Ok(text) = fs::read_to_string(&spec) {

@@ -163,7 +163,7 @@ pub struct Ipv4Packet<'a> {
 impl<'a> Ipv4Packet<'a> {
     /// Parse and validate an IPv4 packet.
     ///
-    /// Validation order is pinned by `spec/tcpip/vectors/headers.md`: truncation, version, IHL,
+    /// Validation order is pinned by `ravenbsd-prjmgmt/architecture/tcpip/vectors/headers.md`: truncation, version, IHL,
     /// total length, then header checksum.
     ///
     /// # Errors

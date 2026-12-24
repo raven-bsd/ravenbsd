@@ -1,6 +1,6 @@
 # area: establishment
 # fail-note: C20-D01 stack defect: FIN+ACK in FIN-WAIT-1 enters TIME-WAIT without the final ACK
-# ref: RFC 9293; spec/tcpip/state-machine.md 2
+# ref: RFC 9293; ravenbsd-prjmgmt/architecture/tcpip/state-machine.md 2
 0.000 socket() = 3
 0.000 bind(3, ..., 8080) = 0
 0.000 listen(3, 1) = 0

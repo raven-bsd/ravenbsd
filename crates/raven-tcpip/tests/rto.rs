@@ -55,7 +55,7 @@ fn parse_table(text: &str) -> Step {
 }
 
 fn parse_sequences() -> Vec<Sequence> {
-    let text = include_str!("../../../spec/tcpip/vectors/rto.toml");
+    let text = include_str!("data/vectors/rto.toml");
     let mut sequences: Vec<Sequence> = Vec::new();
     let mut current: Option<Sequence> = None;
     let mut array = 0u8;

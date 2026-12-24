@@ -18,7 +18,7 @@ U2 implements:
 * the U2 fixtures under `tests/user/` and man pages under `docs/man1/`.
 
 It does **not** implement the libc NSS-files surface from the draft
-`spec/user-management/U2-utilities.md`: the promoted ticket's Owns list does not include
+`ravenbsd-prjmgmt/architecture/user-management/U2-utilities.md`: the promoted ticket's Owns list does not include
 `libc/ravenlibc/**`, and the frozen `struct passwd`/`group` ABI needs a separate review. The
 library and tools are ready for that adapter.
 

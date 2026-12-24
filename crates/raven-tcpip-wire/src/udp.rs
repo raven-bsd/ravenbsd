@@ -19,7 +19,7 @@ pub struct UdpPacket<'a> {
 impl<'a> UdpPacket<'a> {
     /// Parse and validate a UDP datagram against `context`.
     ///
-    /// Validation order is pinned by `spec/tcpip/vectors/headers.md`: truncation, length, then
+    /// Validation order is pinned by `ravenbsd-prjmgmt/architecture/tcpip/vectors/headers.md`: truncation, length, then
     /// checksum. A zero checksum is accepted for IPv4 and rejected for IPv6.
     ///
     /// # Errors

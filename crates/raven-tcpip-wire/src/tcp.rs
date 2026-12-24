@@ -138,7 +138,7 @@ pub struct TcpPacket<'a> {
 impl<'a> TcpPacket<'a> {
     /// Parse and validate a TCP segment against `context`.
     ///
-    /// Validation order is pinned by `spec/tcpip/vectors/headers.md`: truncation, data offset,
+    /// Validation order is pinned by `ravenbsd-prjmgmt/architecture/tcpip/vectors/headers.md`: truncation, data offset,
     /// every option, then checksum.
     ///
     /// # Errors

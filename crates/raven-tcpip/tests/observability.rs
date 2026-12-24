@@ -13,7 +13,7 @@ use raven_tcpip::{Counters, PropKind, PropertyInfo, SocketId, Stability, Stack, 
 
 use common::{A, B, address, handshake, pair, pump_ms};
 
-const SPEC: &str = include_str!("../../../spec/tcpip/observability.md");
+const SPEC: &str = include_str!("data/observability.md");
 
 fn spec_counters() -> Vec<&'static str> {
     let mut names = Vec::new();

@@ -1,5 +1,5 @@
 # area: rto
-# ref: RFC 6298; spec/tcpip/state-machine.md 6
+# ref: RFC 6298; ravenbsd-prjmgmt/architecture/tcpip/state-machine.md 6
 0.000 socket() = 3
 0.000 bind(3, ..., 8080) = 0
 0.000 listen(3, 1) = 0

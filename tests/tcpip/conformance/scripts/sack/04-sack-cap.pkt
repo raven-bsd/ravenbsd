@@ -1,7 +1,7 @@
 # area: sack
-# ref: RFC 2018; spec/tcpip/features.md 4
+# ref: RFC 2018; ravenbsd-prjmgmt/architecture/tcpip/features.md 4
 # area: sack
-# ref: RFC 2018; spec/tcpip/features.md 4
+# ref: RFC 2018; ravenbsd-prjmgmt/architecture/tcpip/features.md 4
 0.000 sysctl("tcp.sack_ranges_max", 1) = 0
 0.000 socket() = 3
 0.000 bind(3, ..., 8080) = 0

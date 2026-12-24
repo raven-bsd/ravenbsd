@@ -181,7 +181,7 @@ struct Sequence {
     steps: Vec<Value>,
 }
 fn parse_sequences() -> Vec<Sequence> {
-    let text = include_str!("../../../spec/tcpip/vectors/cwnd.toml");
+    let text = include_str!("data/vectors/cwnd.toml");
     let mut sequences = Vec::new();
     let mut current: Option<Sequence> = None;
     let mut in_steps = false;

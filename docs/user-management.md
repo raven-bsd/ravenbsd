@@ -242,7 +242,7 @@ log. Man pages are required before U2 is accepted.
 
 ## 10. Follow-up tickets
 
-The exact drafts are in `spec/user-management/`:
+The exact drafts are in `ravenbsd-prjmgmt/architecture/user-management/`:
 
 * **U2 — user utilities and NSS** (`U2-utilities.md`): the library, libc NSS-files, the seven
   tools, man pages and host tests. Depends U1, REL1b, REL1; depends U3 for setuid `su`/`passwd`.

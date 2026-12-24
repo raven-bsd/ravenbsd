@@ -3,7 +3,7 @@
 
 //! Typed counters, per-socket information and the enumerable tunable property table (C19).
 
-//! The inventory is normative in `spec/tcpip/observability.md`. Every field here has one
+//! The inventory is normative in `ravenbsd-prjmgmt/architecture/tcpip/observability.md`. Every field here has one
 //! spec row; an increment is a wrapping add at the event site and never allocates.
 
 use raven_abi::errno::Errno;

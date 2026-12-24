@@ -12,7 +12,7 @@
 //! (including the option set needed by the stack). Checksums follow RFC 1071, with the TCP/UDP
 //! pseudo-header for IPv4 (RFC 791) and IPv6 (RFC 8200).
 //!
-//! The rejection tags are part of the contract pinned by `spec/tcpip/vectors/headers.toml`; see
+//! The rejection tags are part of the contract pinned by `crates/raven-tcpip/tests/data/vectors/headers.toml`; see
 //! [`ParseError::tag`].
 //!
 //! ```text

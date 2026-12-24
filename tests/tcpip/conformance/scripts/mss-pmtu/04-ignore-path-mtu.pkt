@@ -1,5 +1,5 @@
 # area: mss-pmtu
-# ref: RFC 9293 / RFC 1191 / RFC 8899; spec/tcpip/features.md 3,8
+# ref: RFC 9293 / RFC 1191 / RFC 8899; ravenbsd-prjmgmt/architecture/tcpip/features.md 3,8
 # skip: C20-D17 ICMP PMTU injection is not in the script subset
 0.000 socket() = 3
 0.000 bind(3, ..., 8080) = 0

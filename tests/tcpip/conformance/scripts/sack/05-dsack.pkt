@@ -1,5 +1,5 @@
 # area: sack
-# ref: RFC 2018; spec/tcpip/features.md 4
+# ref: RFC 2018; ravenbsd-prjmgmt/architecture/tcpip/features.md 4
 # skip: C20-D04 DSACK reception and undo are not wired into the live path
 0.000 socket() = 3
 0.000 bind(3, ..., 8080) = 0
