@@ -16,18 +16,16 @@
 
 #![forbid(unsafe_code)]
 
-pub mod envelope;
-pub mod error;
-pub mod features;
-pub mod messages;
-pub mod model;
-pub mod version;
+pub mod catalog;
+pub mod events;
+pub mod operation;
+pub mod session;
+pub mod transaction;
+pub mod wire;
 
-pub use envelope::{Message, Method, RequestEnvelope, ResponseBody, ResponseEnvelope};
-pub use error::{ErrorCode, ProtocolError};
-pub use features::FeatureSet;
-pub use messages::*;
-pub use model::*;
-pub use version::{
-    PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_NAME, ProtocolRange, ProtocolVersion, negotiate,
-};
+pub use catalog::*;
+pub use events::*;
+pub use operation::*;
+pub use session::*;
+pub use transaction::*;
+pub use wire::*;

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
+
+//! Discovery, class descriptors, capability schemas and module lifecycle messages.
+
+mod descriptor;
+mod discovery;
+mod lifecycle;
+mod schema;
+
+pub use descriptor::{
+    CapabilityDescriptor, CapabilityKind, ClassDescriptor, ConfigurationDescriptor,
+    ConfirmedCommitDescriptor, DescribeParams, PageDescriptor,
+};
+pub use discovery::{
+    Catalog, ExtensionSummary, ModuleKind, ModuleState, ModuleSummary, Navigation,
+};
+pub use lifecycle::{HealthParams, HealthResult, LifecycleResult, ModuleHealth, ModuleParams};
+pub use schema::{CapabilityAction, SchemaParams, SchemaResult};

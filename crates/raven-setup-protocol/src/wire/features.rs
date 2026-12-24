@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{ErrorCode, ProtocolError};
+use super::error::{ErrorCode, ProtocolError};
 
 /// A set of protocol feature names serialized as a JSON array of strings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

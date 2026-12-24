@@ -3,9 +3,8 @@
 
 use serde_json::{Value, json};
 
-use super::{Message, Method, RequestEnvelope, ResponseBody, ResponseEnvelope};
-use crate::error::{ErrorCode, ProtocolError};
-use crate::version::{ProtocolRange, ProtocolVersion};
+use super::{Empty, Message, RequestEnvelope, ResponseBody, ResponseEnvelope};
+use crate::wire::{ErrorCode, Method, ProtocolError, ProtocolRange, ProtocolVersion};
 
 const REQUEST_GOLDEN: &str = r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-42","method":"probe","params":{}}"#;
 const SUCCESS_GOLDEN: &str = r#"{"protocol":"raven-setup","version":{"major":1,"minor":0},"id":"req-42","ok":true,"result":{}}"#;
@@ -189,49 +188,15 @@ fn incompatible_protocol_or_version_is_rejected_before_body_fields() {
 }
 
 #[test]
-fn every_method_round_trips_with_its_wire_name() {
-    let methods = [
-        (Method::Hello, "hello"),
-        (Method::Catalog, "catalog"),
-        (Method::Describe, "describe"),
-        (Method::Schema, "schema"),
-        (Method::Activate, "activate"),
-        (Method::Deactivate, "deactivate"),
-        (Method::Health, "health"),
-        (Method::Subscribe, "subscribe"),
-        (Method::OpenSession, "open_session"),
-        (Method::CloseSession, "close_session"),
-        (Method::Probe, "probe"),
-        (Method::View, "view"),
-        (Method::Invoke, "invoke"),
-        (Method::Validate, "validate"),
-        (Method::Plan, "plan"),
-        (Method::Refresh, "refresh"),
-        (Method::Apply, "apply"),
-        (Method::TransactionGet, "transaction_get"),
-        (Method::TransactionList, "transaction_list"),
-        (Method::Confirm, "confirm"),
-        (Method::Rollback, "rollback"),
-        (Method::OperationGet, "operation_get"),
-        (Method::OperationList, "operation_list"),
-        (Method::OperationCancel, "operation_cancel"),
-    ];
-    for (method, wire) in methods {
-        assert_eq!(method.as_str(), wire);
-        assert_eq!(method.to_string(), wire);
-        assert_eq!(
-            serde_json::to_value(method).expect("serialize"),
-            json!(wire)
-        );
-        let parsed: Method = serde_json::from_value(json!(wire)).expect("deserialize");
-        assert_eq!(parsed, method);
-    }
-}
-
-#[test]
-fn response_constructors_expose_typed_body() {
+fn response_constructors_and_empty_payload_round_trip() {
     let ok = ResponseEnvelope::success("r", json!({"x": 1}));
     assert!(matches!(ok.body, ResponseBody::Ok { .. }));
     let error = ResponseEnvelope::failure("r", ProtocolError::new(ErrorCode::Denied, "no"));
     assert!(matches!(error.body, ResponseBody::Error { .. }));
+    let empty = Empty {};
+    assert_eq!(serde_json::to_value(empty).expect("empty"), json!({}));
+    assert_eq!(
+        serde_json::from_value::<Empty>(json!({})).expect("parse empty"),
+        Empty {}
+    );
 }

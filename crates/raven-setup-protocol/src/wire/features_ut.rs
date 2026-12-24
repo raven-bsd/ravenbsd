@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use super::FeatureSet;
-use crate::error::ErrorCode;
+use crate::wire::ErrorCode;
 
 fn features(items: &[&str]) -> FeatureSet {
     items.iter().copied().collect()

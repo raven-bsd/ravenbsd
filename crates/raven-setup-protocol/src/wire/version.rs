@@ -6,7 +6,7 @@
 use core::fmt;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{ErrorCode, ProtocolError};
+use super::error::{ErrorCode, ProtocolError};
 
 /// Protocol family name carried in every request and response envelope.
 pub const PROTOCOL_NAME: &str = "raven-setup";

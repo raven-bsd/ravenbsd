@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use super::{ProtocolRange, ProtocolVersion, negotiate};
-use crate::error::ErrorCode;
+use crate::wire::ErrorCode;
 
 fn version(major: u16, minor: u16) -> ProtocolVersion {
     ProtocolVersion::new(major, minor)
