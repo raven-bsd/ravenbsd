@@ -61,7 +61,7 @@ keys:
               o operations · ? help · r refresh · q quit
   page:       Tab move focus · Enter commit/activate · type to edit ·
               Ctrl+P / p preview plan · Ctrl+A / a apply · Ctrl+F / f capabilities ·
-              Esc cancel/discard page
+              Esc back (dirty page stays remembered)
   overlays:   Enter/a apply plan · Esc cancel · c confirm · r rollback ·
               x cancel operation · Ctrl+S submit schema form
 "

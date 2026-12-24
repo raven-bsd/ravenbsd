@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
+use std::collections::BTreeSet;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -56,6 +58,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
     let body_height = area.height - 2;
     let body = Rect::new(area.x, area.y + 1, area.width, body_height);
     let help_area = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+    let dirty_keys = app.dirty_page_keys();
 
     {
         let App {
@@ -66,7 +69,15 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
         } = app;
         let nav_cursor = *nav_cursor;
         let (nav_area, content_area) = body_layout(body);
-        draw_nav(buf, nav_area, navigation, nav_cursor, theme, ascii);
+        draw_nav(
+            buf,
+            nav_area,
+            navigation,
+            nav_cursor,
+            &dirty_keys,
+            theme,
+            ascii,
+        );
         match screen {
             Screen::Browser => {
                 draw_browser_content(buf, content_area, navigation, nav_cursor, theme);
@@ -158,6 +169,7 @@ fn draw_nav(
     area: Rect,
     navigation: &Navigation,
     cursor: usize,
+    dirty_keys: &BTreeSet<(String, String)>,
     theme: DashboardTheme,
     ascii: bool,
 ) {
@@ -245,6 +257,28 @@ fn draw_nav(
         tree.push(category_node);
     }
     let lines = tree.lines();
+    let dirty_rows: Vec<bool> = navigation
+        .rows()
+        .iter()
+        .map(|row| match &row.kind {
+            NavRowKind::Page {
+                category,
+                class,
+                page,
+            } => navigation
+                .categories
+                .get(*category)
+                .and_then(|category| category.classes.get(*class))
+                .and_then(|class| {
+                    class
+                        .pages
+                        .get(*page)
+                        .map(|page| dirty_keys.contains(&(class.id.clone(), page.id.clone())))
+                })
+                .unwrap_or(false),
+            _ => false,
+        })
+        .collect();
     let visible = body.height as usize;
     let start = if cursor >= visible {
         cursor + 1 - visible
@@ -265,31 +299,33 @@ fn draw_nav(
     } else {
         for (row, line) in lines.iter().enumerate().skip(start).take(visible) {
             let y = body.y + (row - start) as u16;
-            if row == cursor {
+            let selected = row == cursor;
+            let dirty = dirty_rows.get(row).copied().unwrap_or(false);
+            if selected || dirty {
                 let label_index = line
                     .spans
                     .iter()
                     .rposition(|span| !span.content.trim().is_empty())
                     .unwrap_or(0);
-                let selected: Vec<Span<'static>> = line
+                let styled: Vec<Span<'static>> = line
                     .spans
                     .iter()
                     .enumerate()
                     .map(|(index, span)| {
                         if index >= label_index {
-                            Span::styled(
-                                span.content.to_string(),
-                                Style::new()
-                                    .fg(theme.fg)
-                                    .bg(theme.selected)
-                                    .add_modifier(Modifier::BOLD),
-                            )
+                            let foreground = if dirty { theme.error[2] } else { theme.fg };
+                            let mut style =
+                                Style::new().fg(foreground).add_modifier(Modifier::BOLD);
+                            if selected {
+                                style = style.bg(theme.selected);
+                            }
+                            Span::styled(span.content.to_string(), style)
                         } else {
                             Span::styled(span.content.to_string(), span.style)
                         }
                     })
                     .collect();
-                buf.set_line(body.x, y, &Line::from(selected), body.width);
+                buf.set_line(body.x, y, &Line::from(styled), body.width);
             } else {
                 buf.set_line(body.x, y, line, body.width);
             }

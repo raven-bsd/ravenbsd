@@ -50,7 +50,16 @@ fn appearance_page_renders_rtop_title_triangles_and_cached_widgets() {
         assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
     }
     let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
-    assert!(rows[0].contains('\u{e0b2}'), "title start cap: {}", rows[0]);
+    assert!(
+        rows[0].starts_with(" ⚙\u{e0b0}"),
+        "title gear segment and separator: {}",
+        rows[0]
+    );
+    assert!(
+        !rows[0].contains('\u{e0b2}'),
+        "old left triangle cap is replaced by gear section: {}",
+        rows[0]
+    );
     assert!(
         rows[0].contains('\u{e0b0}'),
         "title segment cap: {}",
@@ -66,6 +75,172 @@ fn appearance_page_renders_rtop_title_triangles_and_cached_widgets() {
         rule_cells.iter().any(|(_, color)| *color != first),
         "gradient rule should vary colour"
     );
+}
+
+#[test]
+fn title_gear_turns_red_when_dirty_and_clears_on_apply_action() {
+    let (mut app, _root, _theme) = appearance_app();
+    let width = 100;
+    let height = 28;
+    let theme = *app.theme();
+    let grey_bg = |buf: &Buffer| buf.cell((1, 0)).expect("gear cell").bg;
+
+    let buf = render_buffer(&mut app, width, height);
+    let title = buffer_rows(&buf, Rect::new(0, 0, width, 1))
+        .into_iter()
+        .next()
+        .expect("title row");
+    assert!(
+        title.starts_with(" ⚙\u{e0b0}"),
+        "title starts with gear section: {title}"
+    );
+    assert!(!title.contains('\u{e0b2}'), "no old left cap: {title}");
+    assert_eq!(buf.cell((0, 0)).expect("gear slot").symbol(), " ");
+    assert_eq!(buf.cell((1, 0)).expect("gear").symbol(), "⚙");
+    assert_eq!(buf.cell((1, 0)).expect("gear").fg, theme.fg);
+    let root_x = char_col(&title, "Raven Setup") as u16;
+    let root_bg = buf.cell((root_x, 0)).expect("root crumb").bg;
+    let clean_gear_bg = grey_bg(&buf);
+    assert_ne!(clean_gear_bg, theme.error[2]);
+    assert!(
+        luminance(clean_gear_bg) < luminance(root_bg),
+        "clean gear section is darker than Raven Setup: {clean_gear_bg:?} vs {root_bg:?}"
+    );
+
+    app.open_page("appearance", "themes").expect("open themes");
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.active_page_dirty(), "changed field marks page dirty");
+    let buf = render_buffer(&mut app, width, height);
+    let dirty_gear = buf.cell((1, 0)).expect("dirty gear");
+    assert_eq!(dirty_gear.symbol(), "⚙");
+    assert_eq!(dirty_gear.bg, theme.error[2], "dirty gear is neon red");
+    assert_eq!(dirty_gear.fg, theme.fg, "gear stays white");
+    assert!(dirty_gear.modifier.contains(Modifier::BOLD));
+    assert_eq!(
+        buf.cell((2, 0)).expect("gear separator").symbol(),
+        "\u{e0b0}",
+        "gear section flows into Raven Setup with right triangle"
+    );
+
+    // The focused field is the choice; Tab moves to the Apply theme action.
+    app.handle_key(key(KeyCode::Tab));
+    let last_focus = match app.screen() {
+        crate::app::Screen::Page(page) => page.focusables.get(page.focus).cloned(),
+        _ => None,
+    };
+    assert_eq!(
+        last_focus,
+        Some(crate::app::FocusItem::Action("apply_theme".to_owned()))
+    );
+    app.handle_key(key(KeyCode::Enter));
+    assert!(
+        !app.active_page_dirty(),
+        "Apply action clears active changes"
+    );
+    let buf = render_buffer(&mut app, width, height);
+    let cleared_gear = buf.cell((1, 0)).expect("cleared gear");
+    assert_eq!(
+        cleared_gear.bg, clean_gear_bg,
+        "gear returns to dark section"
+    );
+    assert_eq!(cleared_gear.fg, theme.fg);
+    assert!(!cleared_gear.modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn dirty_page_is_bold_pink_in_tree_and_restores_after_escape() {
+    let (mut app, _root, _theme) = appearance_app();
+    let width = 100;
+    let height = 28;
+    let theme = *app.theme();
+    app.open_page("appearance", "themes").expect("open themes");
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.active_page_dirty());
+
+    app.handle_key(key(KeyCode::Esc));
+    assert!(matches!(app.screen(), crate::app::Screen::Browser));
+    assert!(
+        app.dirty_pages
+            .contains_key(&("appearance".to_owned(), "themes".to_owned())),
+        "dirty page is remembered in the general map"
+    );
+    let buf = render_buffer(&mut app, width, height);
+    let nav_width = (width / 4).clamp(26, 34) as usize;
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let (row_y, row) = rows
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, row)| {
+            let sidebar: String = row.chars().take(nav_width).collect();
+            sidebar.contains("Themes")
+        })
+        .expect("Themes tree row");
+    let label_x = char_col(row, "Themes") as u16;
+    assert!(usize::from(label_x) < nav_width);
+    let label = buf.cell((label_x, row_y as u16)).expect("tree label cell");
+    assert_eq!(label.fg, theme.error[2], "dirty tree label is pink/red");
+    assert!(
+        label.modifier.contains(Modifier::BOLD),
+        "dirty tree label is bold"
+    );
+    let browser_gear_bg = buf.cell((1, 0)).expect("browser gear").bg;
+    let root_x = char_col(&rows[0], "Raven Setup") as u16;
+    let root_bg = buf.cell((root_x, 0)).expect("root crumb").bg;
+    assert_ne!(browser_gear_bg, theme.error[2], "browser gear is not red");
+    assert!(
+        luminance(browser_gear_bg) < luminance(root_bg),
+        "browser gear stays on the dark neutral section"
+    );
+
+    // Reopening restores the parked dirty draft and turns the gear red again.
+    app.open_page("appearance", "themes")
+        .expect("reopen themes");
+    assert!(app.active_page_dirty());
+    match app.screen() {
+        crate::app::Screen::Page(page) => {
+            assert_eq!(
+                page.fields["theme_choice"].control.choice_value(),
+                "mono",
+                "parked draft value is restored"
+            );
+        }
+        _ => panic!("expected restored page"),
+    }
+    let buf = render_buffer(&mut app, width, height);
+    assert_eq!(buf.cell((1, 0)).expect("gear").bg, theme.error[2]);
+
+    // Apply action clears both the gear and the parked draft entry.
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(!app.active_page_dirty());
+    let buf = render_buffer(&mut app, width, height);
+    assert_ne!(buf.cell((1, 0)).expect("gear").bg, theme.error[2]);
+    app.handle_key(key(KeyCode::Esc));
+    assert!(matches!(app.screen(), crate::app::Screen::Browser));
+    assert!(app.dirty_pages.is_empty());
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let (row_y, row) = rows
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, row)| {
+            let sidebar: String = row.chars().take(nav_width).collect();
+            sidebar.contains("Themes")
+        })
+        .expect("Themes tree row");
+    let label_x = char_col(row, "Themes") as u16;
+    let label = buf.cell((label_x, row_y as u16)).expect("tree label cell");
+    assert_ne!(
+        label.fg, theme.error[2],
+        "applied page tree row clears pink"
+    );
+    assert!(!label.modifier.contains(Modifier::BOLD));
 }
 
 #[test]
@@ -185,8 +360,13 @@ fn plain_ascii_layout_keeps_horizontal_sidebar_and_content() {
     let height = 20;
     let buf = render_buffer(&mut app, width, height);
     let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
-    assert!(rows[0].contains('<'), "ascii start cap: {}", rows[0]);
+    assert!(
+        rows[0].starts_with(" *>"),
+        "ascii gear segment: {}",
+        rows[0]
+    );
     assert!(rows[0].contains('>'), "ascii segment cap: {}", rows[0]);
+    assert!(!rows[0].contains('⚙'), "no unicode gear in ascii");
     assert!(!rows[0].contains('\u{e0b2}'), "no unicode cap in ascii");
     let text = buffer_text(&buf, Rect::new(0, 0, width, height));
     assert!(text.contains("RavenBSD"), "{text}");

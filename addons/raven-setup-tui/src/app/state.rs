@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use raven_setup::auth::Caller;
@@ -116,6 +116,7 @@ pub struct App {
     pub(crate) nav_cursor: usize,
     pub(crate) screen: Screen,
     pub(crate) overlay: Option<Overlay>,
+    pub(crate) dirty_pages: BTreeMap<(String, String), Box<PageState>>,
     pub(crate) last_catalog_error: Option<String>,
     pub(crate) last_event_count: usize,
     pub(crate) catalog_snapshot: Value,
@@ -142,6 +143,7 @@ impl App {
             nav_cursor: 0,
             screen: Screen::Browser,
             overlay: None,
+            dirty_pages: BTreeMap::new(),
             last_catalog_error: None,
             last_event_count,
             catalog_snapshot,
@@ -194,6 +196,43 @@ impl App {
         &self.caller
     }
 
+    pub(crate) fn active_page_dirty(&self) -> bool {
+        matches!(&self.screen, Screen::Page(page) if page.dirty)
+    }
+
+    pub(crate) fn dirty_page_keys(&self) -> BTreeSet<(String, String)> {
+        let mut keys: BTreeSet<(String, String)> = self.dirty_pages.keys().cloned().collect();
+        if let Screen::Page(page) = &self.screen
+            && page.dirty
+        {
+            keys.insert((page.class.clone(), page.page.clone()));
+        }
+        keys
+    }
+
+    fn park_or_close_page(&mut self, page: Box<PageState>) {
+        if page.dirty {
+            self.dirty_pages
+                .insert((page.class.clone(), page.page.clone()), page);
+        } else {
+            let caller = self.caller.clone();
+            let _ = self.plane.close_session(&caller, &page.session);
+        }
+    }
+
+    fn clear_active_dirty(&mut self) {
+        let key = match &mut self.screen {
+            Screen::Page(page) => {
+                page.dirty = false;
+                Some((page.class.clone(), page.page.clone()))
+            }
+            Screen::Browser => None,
+        };
+        if let Some(key) = key {
+            self.dirty_pages.remove(&key);
+        }
+    }
+
     fn show_error(&mut self, error: &ProtocolError) -> bool {
         let code = error.code.as_str().to_owned();
         let message = error.message.clone();
@@ -219,6 +258,21 @@ impl App {
             );
             self.show_error(&error);
             return Err(error);
+        }
+        let key = (class.to_owned(), page.to_owned());
+        if matches!(
+            &self.screen,
+            Screen::Page(active) if active.class == class && active.page == page
+        ) {
+            return Ok(());
+        }
+        if let Some(cached) = self.dirty_pages.remove(&key) {
+            let old = std::mem::replace(&mut self.screen, Screen::Browser);
+            if let Screen::Page(old) = old {
+                self.park_or_close_page(old);
+            }
+            self.screen = Screen::Page(cached);
+            return Ok(());
         }
         let caller = self.caller.clone();
         let opened = match self.plane.open_session(&caller, class) {
@@ -297,12 +351,9 @@ impl App {
             schemas,
             dirty: false,
         };
-        let old_session = match std::mem::replace(&mut self.screen, Screen::Browser) {
-            Screen::Page(old) => Some(old.session),
-            Screen::Browser => None,
-        };
-        if let Some(old_session) = old_session {
-            let _ = self.plane.close_session(&caller, &old_session);
+        let old = std::mem::replace(&mut self.screen, Screen::Browser);
+        if let Screen::Page(old) = old {
+            self.park_or_close_page(old);
         }
         self.screen = Screen::Page(Box::new(state));
         Ok(())
@@ -936,7 +987,7 @@ impl App {
         let caller = self.caller.clone();
         match self.plane.invoke(&caller, &session, capability, &arguments) {
             Ok(result) => {
-                self.handle_invoke_result(capability, result);
+                self.handle_invoke_result(capability, result, false);
                 true
             }
             Err(error) => {
@@ -949,8 +1000,7 @@ impl App {
     fn cancel_page(&mut self) {
         let old = std::mem::replace(&mut self.screen, Screen::Browser);
         if let Screen::Page(page) = old {
-            let caller = self.caller.clone();
-            let _ = self.plane.close_session(&caller, &page.session);
+            self.park_or_close_page(page);
         }
     }
 
@@ -1109,9 +1159,14 @@ impl App {
         let Screen::Page(page) = &mut self.screen else {
             return;
         };
+        let mut changed = false;
         if let Some(field) = page.fields.get_mut(&id) {
+            let before = field.control.text();
             field.error = None;
             field.control.handle_key(key);
+            changed = field.control.text() != before;
+        }
+        if changed {
             page.dirty = true;
         }
     }
@@ -1145,7 +1200,7 @@ impl App {
             .plane
             .invoke(&caller, &session, &capability, &arguments)
         {
-            Ok(result) => self.handle_invoke_result(&capability, result),
+            Ok(result) => self.handle_invoke_result(&capability, result, false),
             Err(error) => {
                 self.show_error(&error);
             }
@@ -1179,14 +1234,14 @@ impl App {
             .plane
             .invoke(&caller, &session, &capability, &arguments)
         {
-            Ok(result) => self.handle_invoke_result(&capability, result),
+            Ok(result) => self.handle_invoke_result(&capability, result, true),
             Err(error) => {
                 self.show_error(&error);
             }
         }
     }
 
-    fn handle_invoke_result(&mut self, capability: &str, result: InvokeResult) {
+    fn handle_invoke_result(&mut self, capability: &str, result: InvokeResult, clear_dirty: bool) {
         if let Some(operation_id) = result.operation_id.clone() {
             let caller = self.caller.clone();
             match self.plane.get_operation(&caller, &operation_id) {
@@ -1214,8 +1269,23 @@ impl App {
             });
             return;
         }
-        if let Err(error) = self.reload_page(true) {
-            self.show_error(&error);
+        let before_state = match &self.screen {
+            Screen::Page(page) => Some(page.view_result.state.clone()),
+            Screen::Browser => None,
+        };
+        match self.reload_page(true) {
+            Ok(()) => {
+                if clear_dirty {
+                    self.clear_active_dirty();
+                } else if let Screen::Page(page) = &mut self.screen
+                    && before_state.as_ref() != Some(&page.view_result.state)
+                {
+                    page.dirty = true;
+                }
+            }
+            Err(error) => {
+                self.show_error(&error);
+            }
         }
     }
 
@@ -1286,6 +1356,7 @@ impl App {
             Ok(applied) => {
                 let transaction_id = applied.transaction_id;
                 let summary = self.plane.transaction_get(&caller, &transaction_id).ok();
+                self.clear_active_dirty();
                 let _ = self.reload_page(true);
                 if let Some(summary) = summary {
                     self.overlay = Some(Overlay::TransactionDetail(summary));
@@ -1299,7 +1370,7 @@ impl App {
 
     fn reload_page(&mut self, preserve_focus: bool) -> Result<(), ProtocolError> {
         let caller = self.caller.clone();
-        let (session, page_id, old_focus, old_scroll, old_schemas) = match &self.screen {
+        let (session, page_id, old_focus, old_scroll, old_schemas, old_dirty) = match &self.screen {
             Screen::Page(page) => (
                 page.session.clone(),
                 page.page.clone(),
@@ -1310,6 +1381,7 @@ impl App {
                 },
                 page.scroll,
                 page.schemas.clone(),
+                page.dirty,
             ),
             Screen::Browser => {
                 return Err(ProtocolError::new(ErrorCode::Unavailable, "no active page"));
@@ -1357,7 +1429,7 @@ impl App {
         page.focusables = focusables;
         page.focus = focus;
         page.scroll = old_scroll;
-        page.dirty = false;
+        page.dirty = old_dirty;
         Ok(())
     }
 

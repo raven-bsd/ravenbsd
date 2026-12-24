@@ -297,18 +297,26 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
     press(&mut app, KeyCode::Esc);
     assert!(app.overlay().is_none());
     assert!(!theme_path.exists());
+    assert!(page(&app).dirty, "plan cancel leaves changes pending");
 
-    // Leaving a page cancels the session draft.
+    // Leaving a dirty page parks its session and draft in the dirty map.
     press(&mut app, KeyCode::Esc);
     assert!(matches!(app.screen(), Screen::Browser));
     assert!(!theme_path.exists());
+    assert!(
+        app.dirty_pages
+            .contains_key(&("appearance".to_owned(), "themes".to_owned()))
+    );
 
-    // Reopen, edit and explicitly apply.
+    // Reopening restores the changed draft, then explicit apply clears it.
     app.open_page("appearance", "themes")
         .expect("reopen themes");
-    press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Enter);
+    assert_eq!(page(&app).focus, 1);
+    assert_eq!(
+        page(&app).fields["theme_choice"].control.choice_value(),
+        "mono"
+    );
+    assert!(page(&app).dirty);
     press(&mut app, KeyCode::Char('a'));
     match app.overlay() {
         Some(Overlay::TransactionDetail(summary)) => {
@@ -319,8 +327,53 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
             overlay_name(other)
         ),
     }
+    assert!(!page(&app).dirty, "successful apply clears pending changes");
+    assert!(app.dirty_pages.is_empty());
     let text = std::fs::read_to_string(&theme_path).expect("theme written");
     assert!(text.contains("name = \"mono\""), "{text}");
+}
+
+#[test]
+fn dirty_state_tracks_real_edits_and_clears_after_apply() {
+    let (plane, caller, _root, _theme) = control_plane("app-dirty-state");
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("appearance", "themes").expect("open themes");
+    assert!(!page(&app).dirty);
+    // Cursor movement and focus changes do not dirty the page.
+    for code in [
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::Tab,
+    ] {
+        press(&mut app, code);
+    }
+    assert!(!page(&app).dirty, "non-editing keys keep the page clean");
+    // Changing the choice dirties the page; committing the field keeps it dirty.
+    press(&mut app, KeyCode::Right);
+    assert!(page(&app).dirty);
+    press(&mut app, KeyCode::Enter);
+    assert!(page(&app).dirty, "draft mutation stays pending until apply");
+    assert_eq!(page(&app).view_result.state["name"], json!("mono"));
+
+    // Plan preview cancel preserves dirty state; apply clears it.
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Esc);
+    assert!(page(&app).dirty);
+    press(&mut app, KeyCode::Char('a'));
+    assert!(!page(&app).dirty);
+    assert!(app.dirty_pages.is_empty());
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::TransactionDetail(summary))
+            if summary.state == TransactionState::Committed
+    ));
 }
 
 fn overlay_name(overlay: Option<&Overlay>) -> &'static str {

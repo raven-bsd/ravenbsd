@@ -27,14 +27,56 @@ fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, value: &str, style: Style) 
     end.saturating_sub(x)
 }
 
-/// Render the rtop-style segmented title with triangle caps and gradient rule.
+struct TitleSegment {
+    text: String,
+    background: Color,
+    foreground: Color,
+    modifier: Modifier,
+}
+
+/// Neutral gear segment background: one ramp stop darker than the first crumb.
+fn gear_background(theme: DashboardTheme, dirty: bool) -> Color {
+    if dirty {
+        return if theme.surface == Color::Reset {
+            Color::Reset
+        } else {
+            theme.error[2]
+        };
+    }
+    let light = theme.processing[2];
+    if theme.surface == Color::Reset || light == Color::Reset {
+        Color::Reset
+    } else {
+        lerp_color(theme.surface, light, 0.16)
+    }
+}
+
+fn gear_segment(theme: DashboardTheme, ascii: bool, dirty: bool) -> TitleSegment {
+    let modifier = if dirty {
+        if theme.surface == Color::Reset {
+            Modifier::REVERSED | Modifier::BOLD
+        } else {
+            Modifier::BOLD
+        }
+    } else {
+        Modifier::empty()
+    };
+    TitleSegment {
+        text: format!(" {}", glyph("⚙", "*", ascii)),
+        background: gear_background(theme, dirty),
+        foreground: theme.fg,
+        modifier,
+    }
+}
+
+/// Render the rtop-style segmented title with a gear section and gradient rule.
 pub fn render_title(buf: &mut Buffer, area: Rect, app: &App) {
     if area.width < 3 || area.height == 0 {
         return;
     }
     let theme = app.theme;
     let overlay = overlay_label(app.overlay.as_ref()).map(str::to_owned);
-    let available = usize::from(area.width.saturating_sub(2));
+    let available = usize::from(area.width.saturating_sub(1));
     let crumbs = select_crumbs(
         &breadcrumbs(app),
         available,
@@ -44,31 +86,35 @@ pub fn render_title(buf: &mut Buffer, area: Rect, app: &App) {
     let mut path_labels = vec!["Raven Setup".to_owned()];
     path_labels.extend(crumbs);
     let colors = ramp_colors(theme, path_labels.len());
-    let mut segments: Vec<(String, Color, Color)> = path_labels
-        .into_iter()
-        .zip(colors)
-        .map(|(label, background)| (format!(" {label} "), background, theme.fg))
-        .collect();
+    let rule_anchor = colors.first().copied().unwrap_or(theme.processing[0]);
+    let mut segments = vec![gear_segment(theme, app.ascii, app.active_page_dirty())];
+    segments.extend(
+        path_labels
+            .into_iter()
+            .zip(colors)
+            .map(|(label, background)| TitleSegment {
+                text: format!(" {label} "),
+                background,
+                foreground: theme.fg,
+                modifier: Modifier::empty(),
+            }),
+    );
     if let Some(label) = overlay {
-        segments.push((format!(" {label} "), theme.highlight, theme.fg));
+        segments.push(TitleSegment {
+            text: format!(" {label} "),
+            background: theme.highlight,
+            foreground: theme.fg,
+            modifier: Modifier::empty(),
+        });
     }
-    let first = segments
-        .first()
-        .map(|segment| segment.1)
-        .unwrap_or(theme.processing[0]);
     let y = area.y;
     let end = area.right().saturating_sub(1);
-    let mut x = area.x.saturating_add(1);
-    x += put(
-        buf,
-        x,
-        y,
-        end.saturating_sub(x),
-        glyph("\u{e0b2}", "<", app.ascii),
-        Style::new().fg(first),
-    );
-    let mut previous = first;
-    for (index, (text, background, foreground)) in segments.into_iter().enumerate() {
+    let mut x = area.x;
+    let mut previous = segments
+        .first()
+        .map(|segment| segment.background)
+        .unwrap_or(theme.processing[0]);
+    for (index, segment) in segments.into_iter().enumerate() {
         if index > 0 {
             x += put(
                 buf,
@@ -76,7 +122,7 @@ pub fn render_title(buf: &mut Buffer, area: Rect, app: &App) {
                 y,
                 end.saturating_sub(x),
                 glyph("\u{e0b0}", ">", app.ascii),
-                Style::new().fg(previous).bg(background),
+                Style::new().fg(previous).bg(segment.background),
             );
         }
         x += put(
@@ -84,10 +130,13 @@ pub fn render_title(buf: &mut Buffer, area: Rect, app: &App) {
             x,
             y,
             end.saturating_sub(x),
-            &text,
-            Style::new().fg(foreground).bg(background),
+            &segment.text,
+            Style::new()
+                .fg(segment.foreground)
+                .bg(segment.background)
+                .add_modifier(segment.modifier),
         );
-        previous = background;
+        previous = segment.background;
     }
     x += put(
         buf,
@@ -110,7 +159,7 @@ pub fn render_title(buf: &mut Buffer, area: Rect, app: &App) {
             y,
             1,
             glyph("─", "-", app.ascii),
-            Style::new().fg(crate::theme::title_gradient(previous, first, t)),
+            Style::new().fg(crate::theme::title_gradient(previous, rule_anchor, t)),
         );
     }
 }
@@ -161,8 +210,12 @@ fn title_segment_width(label: &str) -> usize {
     UnicodeWidthStr::width(label) + 2
 }
 
+fn title_gear_width() -> usize {
+    UnicodeWidthStr::width(" ⚙")
+}
+
 fn title_layout_width(root: &str, crumbs: &[String], overlay: Option<&str>) -> usize {
-    let mut width = 1 + title_segment_width(root);
+    let mut width = title_gear_width() + 1 + title_segment_width(root);
     for crumb in crumbs {
         width += 1 + title_segment_width(crumb);
     }
@@ -417,7 +470,7 @@ fn footer_map(app: &App) -> FooterKeyMap {
         bind(&["ctrl+t", "t"], "t", "transactions"),
         bind(&["ctrl+o", "o"], "o", "operations"),
         bind(&["?"], "?", "help"),
-        bind(&["esc"], "Esc", "cancel page"),
+        bind(&["esc"], "Esc", "back"),
     ];
     let text_page = vec![
         bind(&["tab"], "Tab", "next field"),
@@ -427,7 +480,7 @@ fn footer_map(app: &App) -> FooterKeyMap {
         bind(&["ctrl+f"], "Ctrl+F", "capabilities"),
         bind(&["ctrl+t"], "Ctrl+T", "transactions"),
         bind(&["ctrl+o"], "Ctrl+O", "operations"),
-        bind(&["esc"], "Esc", "cancel page"),
+        bind(&["esc"], "Esc", "back"),
     ];
     let dialog = vec![bind(&["esc"], "Esc", "close")];
     let error_dialog = vec![bind(&["enter", "esc"], "Enter/Esc", "close")];
@@ -743,7 +796,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                 if focused_text {
                     form.push(bind(&["type"], "type", "edit focused field"));
                     form.push(bind(&["backspace"], "Backspace", "delete character"));
-                    form.push(bind(&["esc"], "Esc", "cancel page"));
+                    form.push(bind(&["esc"], "Esc", "back from page"));
                     vec![
                         ("Form", form),
                         (
@@ -758,7 +811,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                         ),
                     ]
                 } else {
-                    form.push(bind(&["esc"], "Esc", "cancel page"));
+                    form.push(bind(&["esc"], "Esc", "back from page"));
                     vec![
                         ("Form", form),
                         (

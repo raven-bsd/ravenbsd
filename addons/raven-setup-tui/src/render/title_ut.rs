@@ -42,7 +42,7 @@ fn narrow_title_keeps_last_crumbs_with_ellipsis() {
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let available = 48;
+    let available = 50;
     let selected = select_crumbs(&crumbs, available, "Raven Setup", None);
     assert!(selected.first().is_some_and(|crumb| crumb == "…"));
     assert_eq!(
