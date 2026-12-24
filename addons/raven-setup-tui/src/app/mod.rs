@@ -9,5 +9,5 @@ mod state;
 pub use search::SearchState;
 pub use state::{
     App, CapabilityPickerState, FocusItem, OperationListState, Overlay, PageState, PlanOverlay,
-    SchemaOverlayState, Screen, StatusLevel, StatusMessage, TransactionListState,
+    SchemaOverlayState, Screen, TransactionListState,
 };

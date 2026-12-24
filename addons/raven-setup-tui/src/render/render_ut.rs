@@ -220,7 +220,7 @@ fn sidebar_uses_inset_surface_always_visible_scrollbar_and_label_only_selection(
         " ",
         "no divider border between sidebar and content"
     );
-    let body_bottom = height - 2;
+    let body_bottom = height - 1;
     let scrollbar: Vec<String> = (1..body_bottom)
         .filter_map(|y| {
             buf.cell((nav_width - 1, y))
@@ -383,7 +383,7 @@ fn network_page_is_spaced_aligned_and_has_unique_headings() {
     let content_rows: Vec<String> = rows
         .iter()
         .skip(1)
-        .take(height as usize - 3)
+        .take(height as usize - 2)
         .map(|row| {
             let chars: String = row.chars().skip(content_x).collect();
             chars.trim_end().to_owned()
@@ -699,17 +699,191 @@ fn preview_panel_title_is_muted_dashed_and_matches_hint_colour() {
         slash_colors.iter().all(|color| *color == theme.muted),
         "preview dashes use hint colour: {slash_colors:?}"
     );
-    let hint_row = rows
-        .iter()
-        .position(|row| content_row(row).contains("Enter open"))
-        .expect("preview hint line");
-    let hint_x = char_col(&rows[hint_row], "Enter open") as u16;
-    let hint_cell = buf.cell((hint_x, hint_row as u16)).expect("hint cell");
+    let footer_row = height as usize - 1;
+    let footer = &rows[footer_row];
+    assert!(footer.contains("↑↓ navigate"), "footer hints: {footer}");
+    let hint_x = char_col(footer, "navigate") as u16;
+    let hint_cell = buf
+        .cell((hint_x, footer_row as u16))
+        .expect("footer hint cell");
     assert_eq!(hint_cell.fg, theme.muted);
     assert_eq!(
         slash_colors[0], hint_cell.fg,
-        "dashes match hint line colour"
+        "preview dashes match footer hint colour"
     );
+    assert!(
+        !rows[..footer_row]
+            .iter()
+            .any(|row| row.contains("Enter open")),
+        "no duplicate in-pane navigation hints"
+    );
+}
+
+#[test]
+fn bottom_bar_is_single_row_and_uses_compact_navigation_hints() {
+    let (mut app, _root, _theme) = demo_app();
+    let width = 100;
+    let height = 24;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let hint_rows: Vec<&String> = rows
+        .iter()
+        .filter(|row| row.contains("Enter open"))
+        .collect();
+    assert_eq!(hint_rows.len(), 1, "one hint row, got: {hint_rows:?}");
+    let footer = rows.last().expect("footer row");
+    assert!(footer.contains("↑↓ navigate"), "browser footer: {footer}");
+    assert!(
+        !footer.contains("move up") && !footer.contains("move down"),
+        "{footer}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("page closed") || row.contains("draft discarded")),
+        "no status row content"
+    );
+
+    // Transaction and operation overlays share the compact navigation hint.
+    app.handle_key(key(KeyCode::Char('t')));
+    let buf = render_buffer(&mut app, width, height);
+    let footer = buffer_rows(&buf, Rect::new(0, 0, width, height))
+        .pop()
+        .expect("footer");
+    assert!(
+        footer.contains("↑↓ navigate"),
+        "transactions footer: {footer}"
+    );
+    assert!(!footer.contains("move up") && !footer.contains("move down"));
+    app.handle_key(key(KeyCode::Esc));
+
+    app.handle_key(key(KeyCode::Char('o')));
+    let buf = render_buffer(&mut app, width, height);
+    let footer = buffer_rows(&buf, Rect::new(0, 0, width, height))
+        .pop()
+        .expect("footer");
+    assert!(
+        footer.contains("↑↓ navigate"),
+        "operations footer: {footer}"
+    );
+    assert!(!footer.contains("move up") && !footer.contains("move down"));
+    app.handle_key(key(KeyCode::Esc));
+
+    // Capabilities picker on a page uses the same compact hint.
+    app.open_page("appearance", "themes").expect("open themes");
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Char('f')));
+    let buf = render_buffer(&mut app, width, height);
+    let footer = buffer_rows(&buf, Rect::new(0, 0, width, height))
+        .pop()
+        .expect("footer");
+    assert!(
+        footer.contains("↑↓ navigate"),
+        "capabilities footer: {footer}"
+    );
+    assert!(!footer.contains("move up") && !footer.contains("move down"));
+    app.handle_key(key(KeyCode::Esc));
+
+    // Full help keeps the same compact wording without move up/down.
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Char('?')));
+    let buf = render_buffer(&mut app, width, 32);
+    let text = buffer_text(&buf, Rect::new(0, 0, width, 32));
+    assert!(text.contains("↑↓"), "{text}");
+    assert!(text.contains("navigate"), "{text}");
+    assert!(
+        !text.contains("move up") && !text.contains("move down"),
+        "{text}"
+    );
+}
+
+#[test]
+fn preview_content_uses_the_recovered_bottom_row() {
+    let (mut plane, caller, _root, _theme) = control_plane("render-dense-preview");
+    let pages: Vec<(String, String, i32)> = (1..=30)
+        .map(|index| (format!("p{index}"), format!("Dense Page {index}"), index))
+        .collect();
+    let page_refs: Vec<(&str, &str, i32)> = pages
+        .iter()
+        .map(|(id, title, order)| (id.as_str(), title.as_str(), *order))
+        .collect();
+    let fixture = FixtureModule::new(
+        "dense",
+        "dense",
+        "Dense",
+        "Dense",
+        0,
+        &page_refs,
+        Vec::new(),
+        json!({}),
+        |_draft, _page| View {
+            title: Some("Dense".to_owned()),
+            nodes: Vec::new(),
+        },
+    );
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    let cursor = app
+        .navigation()
+        .rows()
+        .iter()
+        .position(|row| row.label == "Dense")
+        .expect("dense category row");
+    app.nav_cursor = cursor;
+    let width = 100;
+    let height = 20;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    assert!(
+        rows[height as usize - 2].contains("Dense Page 15"),
+        "preview list fills the row above the footer: {rows:#?}"
+    );
+    assert!(
+        !rows[height as usize - 2].contains("Enter open"),
+        "preview pane has no duplicate hint line"
+    );
+    assert!(rows[height as usize - 1].contains("↑↓ navigate"));
+}
+
+#[test]
+fn error_dialog_uses_crush_frame_and_shows_code_and_message() {
+    let (mut app, _root, _theme) = appearance_app();
+    let _ = app.open_page("missing", "page").expect_err("missing page");
+    let width = 100;
+    let height = 26;
+    let buf = render_buffer(&mut app, width, height);
+    let rows = buffer_rows(&buf, Rect::new(0, 0, width, height));
+    let text = rows.join("\n");
+    for needle in [
+        "Error",
+        "EUNAVAILABLE",
+        "missing/page",
+        "not available",
+        "╭",
+        "╮",
+        "╱",
+        "Enter/Esc",
+        "close",
+    ] {
+        assert!(
+            text.contains(needle),
+            "missing `{needle}` in error dialog:\n{text}"
+        );
+    }
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("Error") && row.contains('╱')),
+        "error dialog has Crush slash title rule:\n{text}"
+    );
+    assert!(rows.last().expect("footer").contains("Enter/Esc close"));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.overlay().is_none(), "Esc closes error dialog");
 }
 
 #[test]

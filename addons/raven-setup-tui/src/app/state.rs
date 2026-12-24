@@ -22,21 +22,6 @@ use crate::view::{
     ClientCapabilities, FieldControl, FormField, OPTIONS_EXTENSION, OptionsBinding, SchemaForm,
 };
 
-/// Severity of the status line message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatusLevel {
-    Info,
-    Success,
-    Error,
-}
-
-/// Last status line message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatusMessage {
-    pub text: String,
-    pub level: StatusLevel,
-}
-
 /// Focusable UI element on a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FocusItem {
@@ -117,6 +102,7 @@ pub enum Overlay {
     Schema(SchemaOverlayState),
     Quit { selected_yes: bool },
     Result { title: String, body: String },
+    Error { code: String, message: String },
 }
 
 /// Top-level TUI state.
@@ -130,7 +116,7 @@ pub struct App {
     pub(crate) nav_cursor: usize,
     pub(crate) screen: Screen,
     pub(crate) overlay: Option<Overlay>,
-    pub(crate) status: Option<StatusMessage>,
+    pub(crate) last_catalog_error: Option<String>,
     pub(crate) last_event_count: usize,
     pub(crate) catalog_snapshot: Value,
 }
@@ -156,12 +142,12 @@ impl App {
             nav_cursor: 0,
             screen: Screen::Browser,
             overlay: None,
-            status: None,
+            last_catalog_error: None,
             last_event_count,
             catalog_snapshot,
         };
         if let Some(error) = errors.first() {
-            app.set_error(error);
+            app.show_error(error);
         }
         app
     }
@@ -208,37 +194,20 @@ impl App {
         &self.caller
     }
 
-    pub fn status_text(&self) -> Option<&str> {
-        self.status.as_ref().map(|status| status.text.as_str())
-    }
-
-    pub fn status_level(&self) -> Option<StatusLevel> {
-        self.status.as_ref().map(|status| status.level)
-    }
-
-    fn set_info(&mut self, text: impl Into<String>) {
-        self.status = Some(StatusMessage {
-            text: text.into(),
-            level: StatusLevel::Info,
-        });
-    }
-
-    fn set_success(&mut self, text: impl Into<String>) {
-        self.status = Some(StatusMessage {
-            text: text.into(),
-            level: StatusLevel::Success,
-        });
-    }
-
-    fn set_error_text(&mut self, text: impl Into<String>) {
-        self.status = Some(StatusMessage {
-            text: text.into(),
-            level: StatusLevel::Error,
-        });
-    }
-
-    fn set_error(&mut self, error: &ProtocolError) {
-        self.set_error_text(format!("{}: {}", error.code, error.message));
+    fn show_error(&mut self, error: &ProtocolError) -> bool {
+        let code = error.code.as_str().to_owned();
+        let message = error.message.clone();
+        if matches!(
+            &self.overlay,
+            Some(Overlay::Error {
+                code: existing_code,
+                message: existing_message,
+            }) if *existing_code == code && *existing_message == message
+        ) {
+            return false;
+        }
+        self.overlay = Some(Overlay::Error { code, message });
+        true
     }
 
     /// Open a class page through a revision-bound session.
@@ -248,14 +217,14 @@ impl App {
                 ErrorCode::Unavailable,
                 format!("page `{class}/{page}` is not available"),
             );
-            self.set_error(&error);
+            self.show_error(&error);
             return Err(error);
         }
         let caller = self.caller.clone();
         let opened = match self.plane.open_session(&caller, class) {
             Ok(opened) => opened,
             Err(error) => {
-                self.set_error(&error);
+                self.show_error(&error);
                 return Err(error);
             }
         };
@@ -263,7 +232,7 @@ impl App {
             Ok(result) => result,
             Err(error) => {
                 let _ = self.plane.close_session(&caller, &opened.session);
-                self.set_error(&error);
+                self.show_error(&error);
                 return Err(error);
             }
         };
@@ -271,7 +240,7 @@ impl App {
             Ok(view) => view,
             Err(error) => {
                 let _ = self.plane.close_session(&caller, &opened.session);
-                self.set_error(&error);
+                self.show_error(&error);
                 return Err(error);
             }
         };
@@ -336,7 +305,6 @@ impl App {
             let _ = self.plane.close_session(&caller, &old_session);
         }
         self.screen = Screen::Page(Box::new(state));
-        self.set_info(format!("{class_title} > {title}"));
         Ok(())
     }
 
@@ -344,21 +312,21 @@ impl App {
     pub fn open_schema_form(&mut self, capability: &str) -> Result<(), ProtocolError> {
         if !matches!(self.screen, Screen::Page(_)) {
             let error = ProtocolError::new(ErrorCode::Unavailable, "no active page");
-            self.set_error(&error);
+            self.show_error(&error);
             return Err(error);
         }
         let caller = self.caller.clone();
         let schema = match self.plane.schema(&caller, capability) {
             Ok(schema) => schema,
             Err(error) => {
-                self.set_error(&error);
+                self.show_error(&error);
                 return Err(error);
             }
         };
         let mut form = match SchemaForm::from_schema(capability, &schema.schema) {
             Ok(form) => form,
             Err(error) => {
-                self.set_error(&error);
+                self.show_error(&error);
                 return Err(error);
             }
         };
@@ -373,9 +341,11 @@ impl App {
     pub fn refresh_catalog(&mut self) {
         let caller = self.caller.clone();
         if let Err(error) = self.plane.refresh_modules() {
-            self.set_error(&error);
+            self.last_catalog_error = Some(format!("{}: {}", error.code.as_str(), error.message));
+            self.show_error(&error);
             return;
         }
+        self.last_catalog_error = None;
         let (navigation, errors) = load_navigation(&mut self.plane, &caller);
         self.navigation = navigation;
         self.catalog_snapshot = serde_json::to_value(self.plane.catalog()).unwrap_or(Value::Null);
@@ -387,9 +357,7 @@ impl App {
             self.nav_cursor = row_count - 1;
         }
         if let Some(error) = errors.first() {
-            self.set_error(error);
-        } else {
-            self.set_info("catalog refreshed");
+            self.show_error(error);
         }
     }
 
@@ -397,13 +365,15 @@ impl App {
     pub fn poll_registry(&mut self) -> bool {
         let caller = self.caller.clone();
         if let Err(error) = self.plane.refresh_modules() {
-            let text = format!("{}: {}", error.code, error.message);
-            if self.status_text() != Some(text.as_str()) {
-                self.set_error(&error);
+            let text = format!("{}: {}", error.code.as_str(), error.message);
+            if self.last_catalog_error.as_deref() != Some(text.as_str()) {
+                self.last_catalog_error = Some(text);
+                self.show_error(&error);
                 return true;
             }
             return false;
         }
+        self.last_catalog_error = None;
         let after = serde_json::to_value(self.plane.catalog()).unwrap_or(Value::Null);
         if after == self.catalog_snapshot {
             return false;
@@ -419,9 +389,7 @@ impl App {
             self.nav_cursor = row_count - 1;
         }
         if let Some(error) = errors.first() {
-            self.set_error(error);
-        } else {
-            self.set_info("catalog updated");
+            self.show_error(error);
         }
         if matches!(self.screen, Screen::Page(_)) {
             let _ = self.reload_page(true);
@@ -441,7 +409,7 @@ impl App {
                 Ok(())
             }
             Err(error) => {
-                self.set_error(&error);
+                self.show_error(&error);
                 Err(error)
             }
         }
@@ -451,7 +419,7 @@ impl App {
     pub fn confirm_selected_transaction(&mut self) -> Result<(), ProtocolError> {
         let Some(id) = self.selected_transaction_id() else {
             let error = ProtocolError::new(ErrorCode::Usage, "no transaction selected");
-            self.set_error(&error);
+            self.show_error(&error);
             return Err(error);
         };
         self.confirm_transaction(&id);
@@ -462,7 +430,7 @@ impl App {
     pub fn rollback_selected_transaction(&mut self) -> Result<(), ProtocolError> {
         let Some(id) = self.selected_transaction_id() else {
             let error = ProtocolError::new(ErrorCode::Usage, "no transaction selected");
-            self.set_error(&error);
+            self.show_error(&error);
             return Err(error);
         };
         self.rollback_transaction(&id);
@@ -481,7 +449,7 @@ impl App {
                 Ok(())
             }
             Err(error) => {
-                self.set_error(&error);
+                self.show_error(&error);
                 Err(error)
             }
         }
@@ -491,7 +459,7 @@ impl App {
     pub fn cancel_selected_operation(&mut self) -> Result<(), ProtocolError> {
         let Some(id) = self.selected_operation_id() else {
             let error = ProtocolError::new(ErrorCode::Usage, "no operation selected");
-            self.set_error(&error);
+            self.show_error(&error);
             return Err(error);
         };
         self.cancel_operation(&id);
@@ -526,7 +494,7 @@ impl App {
         let expired = match self.plane.tick() {
             Ok(expired) => expired,
             Err(error) => {
-                self.set_error(&error);
+                changed |= self.show_error(&error);
                 Vec::new()
             }
         };
@@ -543,10 +511,6 @@ impl App {
             if matches!(self.screen, Screen::Page(_)) {
                 let _ = self.reload_page(true);
             }
-            self.set_info(format!(
-                "confirmation deadline expired; rolled back: {}",
-                expired.join(", ")
-            ));
         }
         if let Some(Overlay::OperationDetail(status)) = &self.overlay {
             let id = status.id.clone();
@@ -660,10 +624,11 @@ impl App {
             KeyCode::Char('p') if control => self.preview_plan(),
             KeyCode::Char('a') if control => self.apply_current(),
             KeyCode::Char('f') if control => self.open_capability_picker(),
-            KeyCode::Char('r') if control => match self.reload_page(true) {
-                Ok(()) => self.set_info("view refreshed"),
-                Err(error) => self.set_error(&error),
-            },
+            KeyCode::Char('r') if control => {
+                if let Err(error) = self.reload_page(true) {
+                    self.show_error(&error);
+                }
+            }
             KeyCode::Char('t') if control => {
                 let _ = self.open_transactions();
             }
@@ -681,10 +646,11 @@ impl App {
             KeyCode::Char('o') => {
                 let _ = self.open_operations();
             }
-            KeyCode::Char('r') => match self.reload_page(true) {
-                Ok(()) => self.set_info("view refreshed"),
-                Err(error) => self.set_error(&error),
-            },
+            KeyCode::Char('r') => {
+                if let Err(error) = self.reload_page(true) {
+                    self.show_error(&error);
+                }
+            }
             KeyCode::Tab => self.move_focus(1),
             KeyCode::BackTab => self.move_focus(-1),
             KeyCode::Up => self.move_focus(-1),
@@ -754,7 +720,7 @@ impl App {
                 }
                 _ => {}
             },
-            Overlay::Result { .. } => {
+            Overlay::Result { .. } | Overlay::Error { .. } => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
                     keep = false;
                 }
@@ -762,7 +728,6 @@ impl App {
             Overlay::Plan(plan_overlay) => match key.code {
                 KeyCode::Esc => {
                     keep = false;
-                    self.set_info("plan cancelled");
                 }
                 KeyCode::Enter | KeyCode::Char('a') => {
                     let plan = plan_overlay.plan.clone();
@@ -804,7 +769,9 @@ impl App {
                                 self.overlay = Some(Overlay::TransactionDetail(summary));
                                 keep = false;
                             }
-                            Err(error) => self.set_error(&error),
+                            Err(error) => {
+                                self.show_error(&error);
+                            }
                         }
                     }
                 }
@@ -828,7 +795,7 @@ impl App {
                 KeyCode::Esc => keep = false,
                 KeyCode::Char('x') => {
                     let id = status.id.clone();
-                    self.cancel_operation_from_detail(&id, status);
+                    self.cancel_operation_from_detail(&id);
                     keep = false;
                 }
                 KeyCode::Char('r') => {
@@ -860,11 +827,12 @@ impl App {
                         let caller = self.caller.clone();
                         match self.plane.cancel_operation(&caller, &id) {
                             Ok(_) => {
-                                self.set_success(format!("operation {id} cancelled"));
                                 let _ = self.open_operations();
                                 keep = false;
                             }
-                            Err(error) => self.set_error(&error),
+                            Err(error) => {
+                                self.show_error(&error);
+                            }
                         }
                     }
                 }
@@ -877,7 +845,9 @@ impl App {
                                 self.overlay = Some(Overlay::OperationDetail(status));
                                 keep = false;
                             }
-                            Err(error) => self.set_error(&error),
+                            Err(error) => {
+                                self.show_error(&error);
+                            }
                         }
                     }
                 }
@@ -896,9 +866,7 @@ impl App {
                 KeyCode::Enter => {
                     if let Some(capability) = picker.capabilities.get(picker.selected) {
                         let id = capability.id.clone();
-                        if self.open_schema_form(&id).is_err() {
-                            self.overlay = Some(overlay);
-                        }
+                        let _ = self.open_schema_form(&id);
                         return true;
                     }
                 }
@@ -924,10 +892,7 @@ impl App {
                     if state.focus >= state.form.fields.len() {
                         let (valid, arguments) = match state.form.validate() {
                             Ok(arguments) => (true, Some(arguments)),
-                            Err(error) => {
-                                self.set_error_text(format!("validation: {error}"));
-                                (false, None)
-                            }
+                            Err(_) => (false, None),
                         };
                         if valid
                             && let Some(arguments) = arguments
@@ -940,15 +905,10 @@ impl App {
                     }
                 }
                 KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    match state.form.validate() {
-                        Ok(arguments) => {
-                            if self.submit_schema_form(&state.form.capability, arguments) {
-                                keep = false;
-                            }
-                        }
-                        Err(error) => {
-                            self.set_error_text(format!("validation: {error}"));
-                        }
+                    if let Ok(arguments) = state.form.validate()
+                        && self.submit_schema_form(&state.form.capability, arguments)
+                    {
+                        keep = false;
                     }
                 }
                 _ => {
@@ -958,7 +918,7 @@ impl App {
                 }
             },
         }
-        if keep {
+        if keep && self.overlay.is_none() {
             self.overlay = Some(overlay);
         }
         true
@@ -970,7 +930,7 @@ impl App {
             Screen::Browser => None,
         }) else {
             let error = ProtocolError::new(ErrorCode::Unavailable, "no active page");
-            self.set_error(&error);
+            self.show_error(&error);
             return false;
         };
         let caller = self.caller.clone();
@@ -980,7 +940,7 @@ impl App {
                 true
             }
             Err(error) => {
-                self.set_error(&error);
+                self.show_error(&error);
                 false
             }
         }
@@ -992,7 +952,6 @@ impl App {
             let caller = self.caller.clone();
             let _ = self.plane.close_session(&caller, &page.session);
         }
-        self.set_info("page closed; draft discarded");
     }
 
     fn open_search(&mut self) {
@@ -1028,7 +987,7 @@ impl App {
                     let _ = self.open_schema_form(&capability);
                 }
             }
-            SearchHit::Extension { id } => self.set_info(format!("extension {id}")),
+            SearchHit::Extension { .. } => {}
         }
     }
 
@@ -1050,18 +1009,15 @@ impl App {
                 let _ = self.open_page(&class_id, &page_id);
             }
             NavRowKind::Class { category, class } => {
-                let (class_id, first_page, class_title) = {
+                let (class_id, first_page) = {
                     let class = &self.navigation.categories[category].classes[class];
                     (
                         class.id.clone(),
                         class.pages.first().map(|page| page.id.clone()),
-                        class.title.clone(),
                     )
                 };
                 if let Some(page_id) = first_page {
                     let _ = self.open_page(&class_id, &page_id);
-                } else {
-                    self.set_info(format!("{class_title} has no pages"));
                 }
             }
             NavRowKind::Category { category } => {
@@ -1076,11 +1032,9 @@ impl App {
                 };
                 if let Some((class_id, page_id)) = target {
                     let _ = self.open_page(&class_id, &page_id);
-                } else {
-                    self.set_info("category has no pages");
                 }
             }
-            NavRowKind::Extension { id } => self.set_info(format!("extension {id}")),
+            NavRowKind::Extension { .. } => {}
         }
     }
 
@@ -1170,11 +1124,6 @@ impl App {
     }
 
     fn commit_field(&mut self, id: &str) {
-        enum Outcome {
-            Local,
-            Bound(String, Value),
-            Error(String),
-        }
         let outcome = {
             let Screen::Page(page) = &mut self.screen else {
                 return;
@@ -1182,28 +1131,23 @@ impl App {
             let Some(field) = page.fields.get_mut(id) else {
                 return;
             };
-            match field.commit_arguments() {
-                Ok(Some((capability, arguments))) => Outcome::Bound(capability, arguments),
-                Ok(None) => Outcome::Local,
-                Err(message) => Outcome::Error(message),
-            }
+            field.commit_arguments()
         };
-        match outcome {
-            Outcome::Local => self.set_success("value updated locally"),
-            Outcome::Error(message) => self.set_error_text(format!("validation: {message}")),
-            Outcome::Bound(capability, arguments) => {
-                let session = match &self.screen {
-                    Screen::Page(page) => page.session.clone(),
-                    Screen::Browser => return,
-                };
-                let caller = self.caller.clone();
-                match self
-                    .plane
-                    .invoke(&caller, &session, &capability, &arguments)
-                {
-                    Ok(result) => self.handle_invoke_result(&capability, result),
-                    Err(error) => self.set_error(&error),
-                }
+        let Ok(Some((capability, arguments))) = outcome else {
+            return;
+        };
+        let session = match &self.screen {
+            Screen::Page(page) => page.session.clone(),
+            Screen::Browser => return,
+        };
+        let caller = self.caller.clone();
+        match self
+            .plane
+            .invoke(&caller, &session, &capability, &arguments)
+        {
+            Ok(result) => self.handle_invoke_result(&capability, result),
+            Err(error) => {
+                self.show_error(&error);
             }
         }
     }
@@ -1220,7 +1164,10 @@ impl App {
             }),
             Screen::Browser => None,
         }) else {
-            self.set_error_text(format!("action `{id}` has no binding"));
+            self.show_error(&ProtocolError::new(
+                ErrorCode::Usage,
+                format!("action `{id}` has no binding"),
+            ));
             return;
         };
         let session = match &self.screen {
@@ -1233,7 +1180,9 @@ impl App {
             .invoke(&caller, &session, &capability, &arguments)
         {
             Ok(result) => self.handle_invoke_result(&capability, result),
-            Err(error) => self.set_error(&error),
+            Err(error) => {
+                self.show_error(&error);
+            }
         }
     }
 
@@ -1243,9 +1192,10 @@ impl App {
             match self.plane.get_operation(&caller, &operation_id) {
                 Ok(status) => {
                     self.overlay = Some(Overlay::OperationDetail(status));
-                    self.set_info(format!("operation {operation_id} started"));
                 }
-                Err(error) => self.set_error(&error),
+                Err(error) => {
+                    self.show_error(&error);
+                }
             }
             return;
         }
@@ -1262,72 +1212,54 @@ impl App {
                 title: format!("{capability} result"),
                 body,
             });
-            self.set_success(format!("query {capability} completed"));
             return;
         }
-        let validation_error = result.validation.as_ref().and_then(|validation| {
-            if validation.valid {
-                None
-            } else {
-                Some(
-                    validation
-                        .errors
-                        .first()
-                        .map(|issue| issue.message.clone())
-                        .unwrap_or_else(|| "validation failed".to_owned()),
-                )
-            }
-        });
-        match self.reload_page(true) {
-            Ok(()) => {
-                if let Some(message) = validation_error {
-                    self.set_error_text(format!("validation: {message}"));
-                } else {
-                    self.set_success(format!("draft updated via {capability}"));
-                }
-            }
-            Err(error) => self.set_error(&error),
+        if let Err(error) = self.reload_page(true) {
+            self.show_error(&error);
         }
     }
 
     fn preview_plan(&mut self) {
-        let (session, validation_error) = match &self.screen {
-            Screen::Page(page) => (page.session.clone(), validation_error_text(page)),
+        let session = match &self.screen {
+            Screen::Page(page) if page.validation.valid => page.session.clone(),
+            Screen::Page(_) => return,
             Screen::Browser => {
-                self.set_error_text("no active page");
+                self.show_error(&ProtocolError::new(
+                    ErrorCode::Unavailable,
+                    "no active page",
+                ));
                 return;
             }
         };
-        if let Some(message) = validation_error {
-            self.set_error_text(message);
-            return;
-        }
         let caller = self.caller.clone();
         match self.plane.plan(&caller, &session) {
             Ok(plan) => {
                 self.overlay = Some(Overlay::Plan(PlanOverlay { plan }));
-                self.set_info("plan preview - Enter/a apply, Esc cancel");
             }
-            Err(error) => self.set_error(&error),
+            Err(error) => {
+                self.show_error(&error);
+            }
         }
     }
 
     fn apply_current(&mut self) {
-        let (session, validation_error) = match &self.screen {
-            Screen::Page(page) => (page.session.clone(), validation_error_text(page)),
+        let session = match &self.screen {
+            Screen::Page(page) if page.validation.valid => page.session.clone(),
+            Screen::Page(_) => return,
             Screen::Browser => {
-                self.set_error_text("no active page");
+                self.show_error(&ProtocolError::new(
+                    ErrorCode::Unavailable,
+                    "no active page",
+                ));
                 return;
             }
         };
-        if let Some(message) = validation_error {
-            self.set_error_text(message);
-            return;
-        }
         let caller = self.caller.clone();
         match self.plane.plan(&caller, &session) {
             Ok(plan) => self.apply_plan(plan),
-            Err(error) => self.set_error(&error),
+            Err(error) => {
+                self.show_error(&error);
+            }
         }
     }
 
@@ -1336,7 +1268,10 @@ impl App {
             Screen::Page(page) => Some(page.session.clone()),
             Screen::Browser => None,
         }) else {
-            self.set_error_text("no active page");
+            self.show_error(&ProtocolError::new(
+                ErrorCode::Unavailable,
+                "no active page",
+            ));
             return;
         };
         let caller = self.caller.clone();
@@ -1349,37 +1284,15 @@ impl App {
             None,
         ) {
             Ok(applied) => {
-                let transaction_id = applied.transaction_id.clone();
-                let deadline = applied.deadline.clone();
-                let state = applied.state;
+                let transaction_id = applied.transaction_id;
                 let summary = self.plane.transaction_get(&caller, &transaction_id).ok();
                 let _ = self.reload_page(true);
                 if let Some(summary) = summary {
                     self.overlay = Some(Overlay::TransactionDetail(summary));
                 }
-                match state {
-                    TransactionState::AwaitingConfirmation => self.set_info(format!(
-                        "awaiting confirmation until {}",
-                        deadline.unwrap_or_else(|| "deadline".to_owned())
-                    )),
-                    TransactionState::Committed => {
-                        self.set_success(format!("committed transaction {transaction_id}"));
-                    }
-                    other => self.set_info(format!("transaction {transaction_id}: {other:?}")),
-                }
             }
             Err(error) => {
-                if let Some(id) = error
-                    .details
-                    .as_ref()
-                    .and_then(|details| details.get("transaction_id"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    && let Ok(summary) = self.plane.transaction_get(&caller, &id)
-                {
-                    self.overlay = Some(Overlay::TransactionDetail(summary));
-                }
-                self.set_error(&error);
+                self.show_error(&error);
             }
         }
     }
@@ -1454,7 +1367,6 @@ impl App {
             Screen::Browser => Vec::new(),
         };
         if capabilities.is_empty() {
-            self.set_info("this class exposes no capabilities");
             return;
         }
         self.overlay = Some(Overlay::Capabilities(CapabilityPickerState {
@@ -1491,13 +1403,9 @@ impl App {
             Ok(summary) => {
                 self.overlay = Some(Overlay::TransactionDetail(summary));
                 let _ = self.reload_page(true);
-                self.set_success(format!("committed transaction {id}"));
             }
             Err(error) => {
-                if let Ok(summary) = self.plane.transaction_get(&caller, id) {
-                    self.overlay = Some(Overlay::TransactionDetail(summary));
-                }
-                self.set_error(&error);
+                self.show_error(&error);
             }
         }
     }
@@ -1507,7 +1415,7 @@ impl App {
         let summary = match self.plane.transaction_get(&caller, id) {
             Ok(summary) => summary,
             Err(error) => {
-                self.set_error(&error);
+                self.show_error(&error);
                 return;
             }
         };
@@ -1517,42 +1425,33 @@ impl App {
             .filter(|rollback| rollback.available)
             .and_then(|rollback| rollback.token.clone());
         let Some(token) = token else {
-            self.set_info("rollback is not available for this transaction");
             self.overlay = Some(Overlay::TransactionDetail(summary));
             return;
         };
         match self.plane.rollback(&caller, id, &token) {
-            Ok(result) => {
+            Ok(_) => {
                 if let Ok(updated) = self.plane.transaction_get(&caller, id) {
                     self.overlay = Some(Overlay::TransactionDetail(updated));
                 }
                 let _ = self.reload_page(true);
-                self.set_success(format!("transaction {id} rolled back ({:?})", result.state));
             }
             Err(error) => {
-                if let Ok(updated) = self.plane.transaction_get(&caller, id) {
-                    self.overlay = Some(Overlay::TransactionDetail(updated));
-                }
-                self.set_error(&error);
+                self.show_error(&error);
             }
         }
     }
 
-    fn cancel_operation_from_detail(&mut self, id: &str, status: &OperationStatus) {
+    fn cancel_operation_from_detail(&mut self, id: &str) {
         let caller = self.caller.clone();
         match self.plane.cancel_operation(&caller, id) {
-            Ok(_) => {
-                match self.plane.get_operation(&caller, id) {
-                    Ok(updated) => {
-                        self.overlay = Some(Overlay::OperationDetail(updated));
-                    }
-                    Err(_) => self.overlay = None,
+            Ok(_) => match self.plane.get_operation(&caller, id) {
+                Ok(updated) => {
+                    self.overlay = Some(Overlay::OperationDetail(updated));
                 }
-                self.set_success(format!("operation {id} cancelled"));
-            }
+                Err(_) => self.overlay = None,
+            },
             Err(error) => {
-                self.overlay = Some(Overlay::OperationDetail(status.clone()));
-                self.set_error(&error);
+                self.show_error(&error);
             }
         }
     }
@@ -1560,15 +1459,12 @@ impl App {
     fn cancel_operation(&mut self, id: &str) {
         let caller = self.caller.clone();
         match self.plane.cancel_operation(&caller, id) {
-            Ok(_) => {
-                self.set_success(format!("operation {id} cancelled"));
-                match self.open_operations() {
-                    Ok(()) => {}
-                    Err(_) => self.overlay = None,
-                }
-            }
+            Ok(_) => match self.open_operations() {
+                Ok(()) => {}
+                Err(_) => self.overlay = None,
+            },
             Err(error) => {
-                self.set_error(&error);
+                self.show_error(&error);
             }
         }
     }
@@ -1698,23 +1594,6 @@ fn fetch_options(
             _ => None,
         })
         .collect()
-}
-
-fn validation_error_text(page: &PageState) -> Option<String> {
-    if page.validation.valid {
-        return None;
-    }
-    let messages: Vec<&str> = page
-        .validation
-        .errors
-        .iter()
-        .map(|issue| issue.message.as_str())
-        .collect();
-    Some(if messages.is_empty() {
-        "validation failed".to_owned()
-    } else {
-        format!("validation failed: {}", messages.join("; "))
-    })
 }
 
 fn move_schema_focus(state: &mut SchemaOverlayState, delta: isize) {

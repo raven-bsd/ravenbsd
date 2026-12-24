@@ -31,7 +31,7 @@ use unicode_width::UnicodeWidthStr;
 use super::title::{help_groups, preview_title, render_help_keymap, render_title};
 use crate::app::{
     App, CapabilityPickerState, FocusItem, OperationListState, Overlay, PageState,
-    SchemaOverlayState, Screen, StatusLevel, TransactionListState,
+    SchemaOverlayState, Screen, TransactionListState,
 };
 use crate::nav::{NavRowKind, Navigation, collapsed_single_class};
 use crate::theme::{DashboardTheme, glyph};
@@ -53,9 +53,8 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
         return;
     }
     render_title(buf, Rect::new(area.x, area.y, area.width, 1), app);
-    let body_height = area.height - 3;
+    let body_height = area.height - 2;
     let body = Rect::new(area.x, area.y + 1, area.width, body_height);
-    let status_area = Rect::new(area.x, body.bottom(), area.width, 1);
     let help_area = Rect::new(area.x, area.bottom() - 1, area.width, 1);
 
     {
@@ -78,28 +77,6 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &mut App) {
         }
     }
 
-    if let Some(status) = &app.status {
-        let style = match status.level {
-            StatusLevel::Info => Style::new().fg(theme.muted),
-            StatusLevel::Success => Style::new().fg(theme.success[2]),
-            StatusLevel::Error => Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
-        };
-        let prefix = match status.level {
-            StatusLevel::Info => glyph("·", "-", ascii),
-            StatusLevel::Success => glyph("✓", "+", ascii),
-            StatusLevel::Error => glyph("!", "!", ascii),
-        };
-        let text = format!(" {prefix} {}", status.text);
-        if status_area.width > 1 {
-            buf.set_stringn(
-                status_area.x,
-                status_area.y,
-                &text,
-                usize::from(status_area.width.saturating_sub(1)),
-                style,
-            );
-        }
-    }
     render_help_keymap(buf, help_area, app);
     draw_overlay(buf, body, app);
 }
@@ -386,7 +363,7 @@ fn draw_browser_content(
         preview_color,
     );
     // `dashed_title` lerps its fill to RGB even when both ends are equal; keep
-    // the preview rule on the exact same palette role as the hint shortcuts.
+    // the preview rule on the exact same muted palette role as the footer hints.
     for x in area.x..area.right() {
         if let Some(cell) = buf.cell_mut((x, area.y + 1))
             && cell.symbol() == "/"
@@ -404,13 +381,7 @@ fn draw_browser_content(
         return;
     }
     let mut y = body.y;
-    let hint = "Enter open   / search   ? help";
-    let hint_y = body.bottom().saturating_sub(1);
-    let bottom = if body.height > 1 {
-        hint_y
-    } else {
-        body.bottom()
-    };
+    let bottom = body.bottom();
     let mut list_block = |items: &[String], y: &mut u16| {
         let lines = list_lines(items, body.width.saturating_sub(2), theme);
         if lines.is_empty() || *y >= bottom {
@@ -493,14 +464,6 @@ fn draw_browser_content(
             );
         }
     }
-    put(
-        buf,
-        body.x + 2,
-        hint_y,
-        body.width.saturating_sub(2),
-        hint,
-        Style::new().fg(preview_color),
-    );
 }
 
 fn page_label_width(view: &View, width: u16) -> u16 {
@@ -1590,6 +1553,9 @@ fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
             );
             draw_schema_form(buf, inner, state, theme, ascii);
         }
+        Overlay::Error { code, message } => {
+            draw_error_dialog(buf, area, code, message, theme, ascii);
+        }
         Overlay::Result { title, body } => {
             let inner = overlay_panel(
                 buf,
@@ -1688,7 +1654,7 @@ fn draw_transactions_list(
         area.x,
         area.bottom() - 1,
         area.width,
-        "↑/↓ select   Enter details   c confirm   r rollback   Esc close",
+        "↑↓ navigate   Enter details   c confirm   r rollback   Esc close",
         Style::new().fg(theme.primary),
     );
 }
@@ -1756,7 +1722,7 @@ fn draw_operations_list(
         area.x,
         area.bottom() - 1,
         area.width,
-        "↑/↓ select   Enter details   x cancel   Esc close",
+        "↑↓ navigate   Enter details   x cancel   Esc close",
         Style::new().fg(theme.primary),
     );
 }
@@ -1810,7 +1776,7 @@ fn draw_capabilities_picker(
         area.x,
         area.bottom() - 1,
         area.width,
-        "↑/↓ select   Enter open form   Esc close",
+        "↑↓ navigate   Enter open form   Esc close",
         Style::new().fg(theme.primary),
     );
 }
@@ -1931,6 +1897,54 @@ fn draw_schema_field(
             Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
         );
         *y += 1;
+    }
+}
+
+fn draw_error_dialog(
+    buf: &mut Buffer,
+    area: Rect,
+    code: &str,
+    message: &str,
+    theme: DashboardTheme,
+    ascii: bool,
+) {
+    let width = area.width.saturating_sub(4).clamp(40, 76);
+    let body_width = width.saturating_sub(4).max(16) as usize;
+    let lines = wrap_text(message, body_width);
+    let height = (lines.len() as u16 + 6).clamp(8, area.height);
+    let inner = overlay_panel(buf, area, width, height, "Error", theme, ascii);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let mut y = inner.y;
+    let bottom = inner.bottom();
+    if y < bottom {
+        put(
+            buf,
+            inner.x,
+            y,
+            inner.width,
+            code,
+            Style::new().fg(theme.error[2]).add_modifier(Modifier::BOLD),
+        );
+        y += 1;
+    }
+    if y < bottom {
+        y += 1;
+    }
+    for line in lines {
+        if y >= bottom {
+            break;
+        }
+        put(
+            buf,
+            inner.x,
+            y,
+            inner.width,
+            &line,
+            Style::new().fg(theme.fg),
+        );
+        y += 1;
     }
 }
 

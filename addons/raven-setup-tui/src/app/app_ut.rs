@@ -10,7 +10,7 @@ use raven_setup::transaction::TransactionState;
 use raven_setup::wire::ErrorCode;
 use serde_json::json;
 
-use super::{App, FocusItem, Overlay, Screen, StatusLevel};
+use super::{App, FocusItem, Overlay, Screen};
 use crate::nav::NavRowKind;
 use crate::test_support::{
     FixtureModule, buffer_text, control_plane, ctrl, key, mutation_capability, query_capability,
@@ -297,16 +297,11 @@ fn appearance_edit_plan_cancel_and_apply_flow() {
     press(&mut app, KeyCode::Esc);
     assert!(app.overlay().is_none());
     assert!(!theme_path.exists());
-    assert!(app.status_text().unwrap_or("").contains("cancel"));
 
     // Leaving a page cancels the session draft.
     press(&mut app, KeyCode::Esc);
     assert!(matches!(app.screen(), Screen::Browser));
     assert!(!theme_path.exists());
-    assert!(
-        app.status_text().unwrap_or("").contains("discard")
-            || app.status_text().unwrap_or("").contains("cancel")
-    );
 
     // Reopen, edit and explicitly apply.
     app.open_page("appearance", "themes")
@@ -342,6 +337,7 @@ fn overlay_name(overlay: Option<&Overlay>) -> &'static str {
         Some(Overlay::Schema(_)) => "schema",
         Some(Overlay::Quit { .. }) => "quit",
         Some(Overlay::Result { .. }) => "result",
+        Some(Overlay::Error { .. }) => "error",
     }
 }
 
@@ -399,10 +395,17 @@ fn required_unsupported_feature_refuses_page_and_preserves_state() {
     assert_eq!(page(&app).title, "Main");
     assert_eq!(page(&app).view_result.state, before_state);
     assert_eq!(set_draft_revision(page(&app)), before_revision);
-    assert_eq!(app.status_level(), Some(StatusLevel::Error));
-    assert!(app.status_text().unwrap_or("").contains("EUNSUPPORTEDVIEW"));
+    match app.overlay() {
+        Some(Overlay::Error { code, message }) => {
+            assert_eq!(code, "EUNSUPPORTEDVIEW");
+            assert!(!message.is_empty(), "error dialog should include a message");
+        }
+        other => panic!("expected error dialog, got {}", overlay_name(other)),
+    }
     assert!(fixture.log_entries().is_empty());
     assert_eq!(fixture.persistent(), json!({"value": "keep"}));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.overlay().is_none(), "Enter closes the error dialog");
 }
 
 #[test]
@@ -495,7 +498,7 @@ fn form_validation_blocks_invoke_until_valid() {
         .control
         .set_text("abc");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.status_level(), Some(StatusLevel::Error));
+    assert!(app.overlay().is_none(), "field validation stays inline");
     assert!(page(&app).fields["mtu"].error.is_some());
     assert!(fixture.log_entries().is_empty());
     assert_eq!(set_draft_revision(page(&app)), revision);
@@ -515,7 +518,8 @@ fn form_validation_blocks_invoke_until_valid() {
             .any(|entry| entry == "invoke:fixture.set")
     );
     assert_eq!(page(&app).view_result.state["mtu"], json!(1400));
-    assert_eq!(app.status_level(), Some(StatusLevel::Success));
+    assert!(page(&app).fields["mtu"].error.is_none());
+    assert!(app.overlay().is_none());
 }
 
 fn confirmed_fixture(
@@ -593,8 +597,6 @@ fn edit_and_apply(app: &mut App) {
             overlay_name(other)
         ),
     }
-    assert_eq!(app.status_level(), Some(StatusLevel::Info));
-    assert!(!app.status_text().unwrap_or("").contains("committed"));
 }
 
 #[test]
@@ -654,7 +656,6 @@ fn confirmed_commit_deadline_tick_rolls_back() {
         ),
     }
     assert_eq!(fixture.persistent(), json!({"value": "a"}));
-    assert!(app.status_text().unwrap_or("").contains("expired"));
 }
 
 #[test]
@@ -798,7 +799,18 @@ fn operation_progress_renders_and_cancellation_refuses_non_cancellable_phase() {
         status.state,
         raven_setup::operation::OperationState::Cancelled
     );
-    assert_eq!(app.status_level(), Some(StatusLevel::Success));
+    match app.overlay() {
+        Some(Overlay::OperationDetail(status)) => {
+            assert_eq!(
+                status.state,
+                raven_setup::operation::OperationState::Cancelled
+            );
+        }
+        other => panic!(
+            "expected cancelled operation detail, got {}",
+            overlay_name(other)
+        ),
+    }
 
     // Non-cancellable phase refuses honestly and leaves state running.
     let (mut plane2, caller2, _root2, _theme2) = control_plane("app-operations-refuse");
@@ -817,11 +829,15 @@ fn operation_progress_renders_and_cancellation_refuses_non_cancellable_phase() {
     app2.open_operations().expect("open operations");
     press(&mut app2, KeyCode::Enter);
     press(&mut app2, KeyCode::Char('x'));
-    assert_eq!(app2.status_level(), Some(StatusLevel::Error));
-    assert!(
-        app2.status_text().unwrap_or("").contains("EUNSUPPORTED")
-            || app2.status_text().unwrap_or("").contains("not accepted")
-    );
+    match app2.overlay() {
+        Some(Overlay::Error { code, message }) => {
+            assert!(
+                code.contains("EUNSUPPORTED") || message.contains("not accepted"),
+                "unexpected refusal error: {code}: {message}"
+            );
+        }
+        other => panic!("expected error dialog, got {}", overlay_name(other)),
+    }
     let status = app2
         .plane_mut()
         .get_operation(&caller2, &op2.id)
@@ -888,13 +904,17 @@ fn capability_schema_form_validates_and_invokes() {
         other => panic!("expected schema form, got {}", overlay_name(other.as_ref())),
     }
     press_event(&mut app, ctrl('s'));
-    assert_eq!(app.status_level(), Some(StatusLevel::Error));
     assert!(fixture.log_entries().is_empty());
     match &mut app.overlay {
         Some(Overlay::Schema(state)) => {
+            assert!(state.form.fields[0].error.is_some());
+            assert!(state.form.error.is_some());
             assert!(state.form.set_text("count", "42"));
         }
-        _ => panic!("schema form should stay open after validation error"),
+        other => panic!(
+            "schema form should stay open after validation error, got {}",
+            overlay_name(other.as_ref())
+        ),
     }
     press_event(&mut app, ctrl('s'));
     assert!(

@@ -210,6 +210,7 @@ fn overlay_label(overlay: Option<&Overlay>) -> Option<&'static str> {
         Some(Overlay::Schema(_)) => Some("Form"),
         Some(Overlay::Quit { .. }) => Some("Quit"),
         Some(Overlay::Result { .. }) => Some("Result"),
+        Some(Overlay::Error { .. }) => Some("Error"),
     }
 }
 
@@ -400,8 +401,7 @@ impl help::KeyMap for FooterKeyMap {
 
 fn footer_map(app: &App) -> FooterKeyMap {
     let navigation = vec![
-        bind(&["up", "k"], "↑/k", "move up"),
-        bind(&["down", "j"], "↓/j", "move down"),
+        bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
         bind(&["enter"], "Enter", "open"),
         bind(&["/"], "/", "search"),
         bind(&["?"], "?", "help"),
@@ -430,6 +430,7 @@ fn footer_map(app: &App) -> FooterKeyMap {
         bind(&["esc"], "Esc", "cancel page"),
     ];
     let dialog = vec![bind(&["esc"], "Esc", "close")];
+    let error_dialog = vec![bind(&["enter", "esc"], "Enter/Esc", "close")];
     let full = vec![navigation.clone(), page.clone(), dialog.clone()];
     let (short, full) = match &app.overlay {
         Some(Overlay::Search(_)) => (
@@ -479,14 +480,13 @@ fn footer_map(app: &App) -> FooterKeyMap {
         }
         Some(Overlay::Transactions(_)) => (
             vec![
-                bind(&["up", "down"], "↑/↓", "select"),
+                bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                 bind(&["enter"], "Enter", "details"),
                 bind(&["esc"], "Esc", "close"),
             ],
             vec![
                 vec![
-                    bind(&["up", "k"], "↑/k", "move up"),
-                    bind(&["down", "j"], "↓/j", "move down"),
+                    bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                     bind(&["enter"], "Enter", "details"),
                     bind(&["c"], "c", "confirm"),
                     bind(&["r"], "r", "rollback"),
@@ -504,15 +504,14 @@ fn footer_map(app: &App) -> FooterKeyMap {
         }
         Some(Overlay::Operations(_)) => (
             vec![
-                bind(&["up", "down"], "↑/↓", "select"),
+                bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                 bind(&["enter"], "Enter", "details"),
                 bind(&["x"], "x", "cancel"),
                 bind(&["esc"], "Esc", "close"),
             ],
             vec![
                 vec![
-                    bind(&["up", "k"], "↑/k", "move up"),
-                    bind(&["down", "j"], "↓/j", "move down"),
+                    bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                     bind(&["enter"], "Enter", "details"),
                     bind(&["x"], "x", "cancel"),
                 ],
@@ -521,14 +520,13 @@ fn footer_map(app: &App) -> FooterKeyMap {
         ),
         Some(Overlay::Capabilities(_)) => (
             vec![
-                bind(&["up", "down"], "↑/↓", "select"),
+                bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                 bind(&["enter"], "Enter", "form"),
                 bind(&["esc"], "Esc", "close"),
             ],
             vec![
                 vec![
-                    bind(&["up", "k"], "↑/k", "move up"),
-                    bind(&["down", "j"], "↓/j", "move down"),
+                    bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                     bind(&["enter"], "Enter", "open schema form"),
                 ],
                 dialog.clone(),
@@ -566,6 +564,7 @@ fn footer_map(app: &App) -> FooterKeyMap {
             ],
         ),
         Some(Overlay::Result { .. }) => (dialog.clone(), vec![dialog.clone()]),
+        Some(Overlay::Error { .. }) => (error_dialog.clone(), vec![error_dialog.clone()]),
         None => match &app.screen {
             Screen::Page(page_state) => {
                 let focused_text = matches!(
@@ -657,8 +656,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
         Some(Overlay::Transactions(_)) => vec![(
             "Transactions",
             vec![
-                bind(&["up", "k"], "↑/k", "previous transaction"),
-                bind(&["down", "j"], "↓/j", "next transaction"),
+                bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                 bind(&["enter"], "Enter", "transaction details"),
                 bind(&["c"], "c", "confirm selected"),
                 bind(&["r"], "r", "rollback selected"),
@@ -677,8 +675,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
         Some(Overlay::Operations(_)) => vec![(
             "Operations",
             vec![
-                bind(&["up", "k"], "↑/k", "previous operation"),
-                bind(&["down", "j"], "↓/j", "next operation"),
+                bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                 bind(&["enter"], "Enter", "operation details"),
                 bind(&["x"], "x", "cancel selected"),
                 bind(&["esc"], "Esc", "close"),
@@ -687,8 +684,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
         Some(Overlay::Capabilities(_)) => vec![(
             "Capabilities",
             vec![
-                bind(&["up", "k"], "↑/k", "previous capability"),
-                bind(&["down", "j"], "↓/j", "next capability"),
+                bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                 bind(&["enter"], "Enter", "open schema form"),
                 bind(&["esc"], "Esc", "close"),
             ],
@@ -719,6 +715,9 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
         ],
         Some(Overlay::Result { .. }) => {
             vec![("Result", vec![bind(&["esc"], "Esc", "close")])]
+        }
+        Some(Overlay::Error { .. }) => {
+            vec![("Error", vec![bind(&["enter", "esc"], "Enter/Esc", "close")])]
         }
         Some(Overlay::Help) => Vec::new(),
         None => match &app.screen {
@@ -780,8 +779,7 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                 (
                     "Navigation",
                     vec![
-                        bind(&["up", "k"], "↑/k", "move selection up"),
-                        bind(&["down", "j"], "↓/j", "move selection down"),
+                        bind(&["up", "down", "k", "j"], "↑↓", "navigate"),
                         bind(&["enter"], "Enter", "open page"),
                         bind(&["/"], "/", "search modules and capabilities"),
                         bind(&["r"], "r", "refresh catalog"),

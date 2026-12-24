@@ -57,7 +57,7 @@ options:
   -h, --help              show this help
 
 keys:
-  navigation: ↑/↓ or j/k move · Enter open · / search · t transactions ·
+  navigation: ↑↓ navigate (j/k) · Enter open · / search · t transactions ·
               o operations · ? help · r refresh · q quit
   page:       Tab move focus · Enter commit/activate · type to edit ·
               Ctrl+P / p preview plan · Ctrl+A / a apply · Ctrl+F / f capabilities ·
