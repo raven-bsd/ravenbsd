@@ -349,10 +349,7 @@ impl SetupModule for FixtureModule {
 
 pub(crate) fn scratch_dir(name: &str) -> PathBuf {
     let id = SCRATCH_ID.fetch_add(1, Ordering::SeqCst);
-    let path = std::env::temp_dir().join(format!(
-        "raven-setup-tui-{}-{name}-{id}",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("raven-setup-{}-{name}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).expect("scratch dir");
     path

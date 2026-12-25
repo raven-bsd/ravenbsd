@@ -415,7 +415,7 @@ pub(crate) fn ensure_prerequisites(root: &Path, arch: Arch, profile: &Profile) -
         .initfs
         .files
         .iter()
-        .any(|file| file.src == "build/{arch}/raven-setup-tui")
+        .any(|file| file.src == "build/{arch}/raven-setup")
     {
         crate::addons::build_setup_tui(root, arch, release)?;
     }

@@ -20,7 +20,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("raven-setup-tui: {error}");
+            eprintln!("raven-setup: {error}");
             ExitCode::from(2)
         }
     }

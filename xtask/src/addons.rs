@@ -62,7 +62,7 @@ pub(crate) fn build_setup_tui(root: &Path, arch: Arch, release: bool) -> Result<
     let target = crate::brush::target_for(arch);
     let target_dir = root
         .join("build/cargo")
-        .join(format!("raven-setup-tui-{}", arch.as_str()));
+        .join(format!("raven-setup-{}", arch.as_str()));
     let mut args = vec![
         "+ravenbsd".into(),
         "build".into(),
@@ -83,21 +83,15 @@ pub(crate) fn build_setup_tui(root: &Path, arch: Arch, release: bool) -> Result<
             .env_remove("CARGO_ENCODED_RUSTFLAGS"),
     )?;
     if code != 0 {
-        bail!("raven-setup-tui build failed with exit code {code}");
+        bail!("raven-setup build failed with exit code {code}");
     }
     let profile = if release { "release" } else { "debug" };
-    let staged = root
-        .join("build")
-        .join(arch.as_str())
-        .join("raven-setup-tui");
+    let staged = root.join("build").join(arch.as_str()).join("raven-setup");
     fs::copy(
-        target_dir
-            .join(target)
-            .join(profile)
-            .join("raven-setup-tui"),
+        target_dir.join(target).join(profile).join("raven-setup"),
         &staged,
     )
-    .with_context(|| format!("stage raven-setup-tui at {}", staged.display()))?;
+    .with_context(|| format!("stage raven-setup at {}", staged.display()))?;
     if arch == Arch::Aarch64 {
         crate::build::patch_aarch64_textrel(&staged)?;
     }

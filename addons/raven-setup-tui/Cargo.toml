@@ -13,7 +13,7 @@ name = "raven_setup_tui"
 path = "src/lib.rs"
 
 [[bin]]
-name = "raven-setup-tui"
+name = "raven-setup"
 path = "src/main.rs"
 
 [workspace]

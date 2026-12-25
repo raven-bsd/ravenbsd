@@ -4,13 +4,7 @@
 # Raven Setup canonical binary and built-in userland module payload staging.
 
 [[initfs.files]]
-src = "build/{arch}/raven-setup-tui"
-path = "/usr/bin/raven-setup-tui"
-mode = 0o755
-generated = true
-
-[[initfs.files]]
-src = "build/{arch}/raven-setup-tui"
+src = "build/{arch}/raven-setup"
 path = "/usr/bin/raven-setup"
 mode = 0o755
 generated = true
