@@ -13,3 +13,43 @@ service_identity = "raven-setup-storage"
 privileges = ["storage.inventory", "storage.mount", "storage.format"]
 capabilities = ["storage.inventory", "storage.mount", "storage.unmount", "storage.format"]
 packaging = { package = "raven-module-storage", license = "BSD-3-Clause", provenance = "userland/servers/raven-module-storage" }
+
+[[pages]]
+id = "disks"
+title = "Disks"
+order = 10
+
+[[pages]]
+id = "partitions"
+title = "Partitions"
+order = 20
+
+[[pages]]
+id = "filesystems"
+title = "Filesystems"
+order = 30
+
+[[pages]]
+id = "mounts"
+title = "Mounts"
+order = 40
+
+[[capability_meta]]
+id = "storage.inventory"
+kind = "query"
+summary = "Observe block devices, partitions and mounts"
+
+[[capability_meta]]
+id = "storage.mount"
+kind = "mutation"
+summary = "Mount a scheme at an absolute path"
+
+[[capability_meta]]
+id = "storage.unmount"
+kind = "mutation"
+summary = "Unmount a mount point"
+
+[[capability_meta]]
+id = "storage.format"
+kind = "mutation"
+summary = "Irreversibly format a block device (requires confirm_erase=true)"

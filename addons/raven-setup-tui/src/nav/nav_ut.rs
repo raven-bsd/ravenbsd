@@ -74,6 +74,8 @@ fn catalog() -> Catalog {
             state: ModuleState::Discovered,
             compatible: true,
             extensions: Vec::new(),
+            pages: Vec::new(),
+            capability_meta: Vec::new(),
         }],
         extensions: Vec::new(),
     }
@@ -148,6 +150,8 @@ fn multi_class_module(
         state: ModuleState::Discovered,
         compatible: true,
         extensions: Vec::new(),
+        pages: Vec::new(),
+        capability_meta: Vec::new(),
     }
 }
 
@@ -382,4 +386,71 @@ fn multi_class_categories_flatten_to_architecture_page_leaves() {
     assert!(nav.page("users", "users").is_some());
     assert!(nav.page("packages", "repositories").is_some());
     assert!(nav.page("time", "date_time").is_some());
+}
+
+#[test]
+fn manifest_pages_build_navigation_without_spawning_descriptors() {
+    let manifest = raven_setup::sdk::ModuleManifest {
+        id: "raven-module-static".to_owned(),
+        kind: ModuleKind::Class,
+        title: "Static".to_owned(),
+        version: "1.0.0".to_owned(),
+        class: Some("static".to_owned()),
+        own_class: None,
+        target_class: None,
+        target_category: None,
+        category: "system".to_owned(),
+        category_title: Some("System".to_owned()),
+        navigation_order: 10,
+        mode: Some("static".to_owned()),
+        protocol: ProtocolRange::CURRENT,
+        executable: "static-module".to_owned(),
+        service_identity: "svc-static".to_owned(),
+        service_args: Vec::new(),
+        privileges: Vec::new(),
+        capabilities: vec!["static.info".to_owned()],
+        pages: vec![raven_setup::sdk::ManifestPage {
+            id: "main".to_owned(),
+            title: "Main".to_owned(),
+            order: 10,
+        }],
+        capability_meta: vec![raven_setup::sdk::ManifestCapability {
+            id: "static.info".to_owned(),
+            kind: CapabilityKind::Query,
+            summary: "Static info".to_owned(),
+        }],
+        dependencies: Vec::new(),
+        provides: Vec::new(),
+        resources: Vec::new(),
+        packaging: None,
+    };
+    let catalog = Catalog {
+        modules: vec![ModuleSummary {
+            id: manifest.id.clone(),
+            kind: ModuleKind::Class,
+            class: "static".to_owned(),
+            title: manifest.title.clone(),
+            category: manifest.category.clone(),
+            navigation: CatalogNavigation {
+                category_title: "System".to_owned(),
+                order: 10,
+            },
+            version: manifest.version.clone(),
+            protocol: ProtocolRange::CURRENT,
+            state: ModuleState::Discovered,
+            compatible: true,
+            extensions: Vec::new(),
+            pages: manifest.pages.clone(),
+            capability_meta: manifest.capability_meta.clone(),
+        }],
+        extensions: Vec::new(),
+    };
+    let descriptors = BTreeMap::new();
+    let nav = Navigation::build(&catalog, &descriptors);
+    let rows = nav.rows();
+    assert!(rows.iter().any(|row| row.label == "Main"));
+    let class = &nav.categories[0].classes[0];
+    assert_eq!(class.pages.len(), 1);
+    assert_eq!(class.capabilities.len(), 1);
+    assert_eq!(class.capabilities[0].kind, CapabilityKind::Query);
 }

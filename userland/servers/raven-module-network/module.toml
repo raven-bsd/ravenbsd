@@ -17,3 +17,38 @@ capabilities = ["network.config", "network.configure"]
 package = "raven-module-network"
 license = "BSD-3-Clause"
 provenance = "userland/servers/raven-module-network"
+
+[[pages]]
+id = "interfaces"
+title = "Interfaces"
+order = 10
+
+[[pages]]
+id = "wifi"
+title = "Wi-Fi"
+order = 20
+
+[[pages]]
+id = "dns"
+title = "DNS"
+order = 30
+
+[[pages]]
+id = "routing"
+title = "Routing"
+order = 40
+
+[[pages]]
+id = "mptcp"
+title = "MPTCP"
+order = 50
+
+[[capability_meta]]
+id = "network.config"
+kind = "query"
+summary = "Show the persistent network configuration"
+
+[[capability_meta]]
+id = "network.configure"
+kind = "mutation"
+summary = "Update the shared network configuration draft"

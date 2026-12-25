@@ -17,3 +17,18 @@ capabilities = ["time.status", "time.set"]
 package = "raven-module-time"
 license = "BSD-3-Clause"
 provenance = "userland/servers/raven-module-time"
+
+[[pages]]
+id = "date_time"
+title = "Date & Time"
+order = 10
+
+[[capability_meta]]
+id = "time.status"
+kind = "query"
+summary = "Show current clock and SNTP status"
+
+[[capability_meta]]
+id = "time.set"
+kind = "mutation"
+summary = "Set the system wall clock"

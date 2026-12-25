@@ -13,3 +13,23 @@ service_identity = "raven-setup-appearance"
 privileges = ["theme.read", "theme.write"]
 capabilities = ["themes.list", "themes.current", "themes.set"]
 packaging = { package = "raven-module-appearance", license = "BSD-3-Clause", provenance = "userland/servers/raven-module-appearance" }
+
+[[pages]]
+id = "themes"
+title = "Themes"
+order = 10
+
+[[capability_meta]]
+id = "themes.list"
+kind = "query"
+summary = "List available themes"
+
+[[capability_meta]]
+id = "themes.current"
+kind = "query"
+summary = "Show the current theme"
+
+[[capability_meta]]
+id = "themes.set"
+kind = "mutation"
+summary = "Set the persistent theme"

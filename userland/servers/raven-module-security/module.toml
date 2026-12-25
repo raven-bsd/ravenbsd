@@ -17,3 +17,23 @@ capabilities = ["security.firewall", "security.rules"]
 package = "raven-module-security"
 license = "BSD-3-Clause"
 provenance = "userland/servers/raven-module-security"
+
+[[pages]]
+id = "firewall"
+title = "Firewall"
+order = 10
+
+[[pages]]
+id = "access_control"
+title = "Access Control"
+order = 20
+
+[[capability_meta]]
+id = "security.firewall"
+kind = "query"
+summary = "Show firewall ruleset status"
+
+[[capability_meta]]
+id = "security.rules"
+kind = "mutation"
+summary = "Set the pf.conf firewall ruleset"

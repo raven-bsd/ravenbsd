@@ -13,3 +13,23 @@ service_identity = "raven-setup-packages"
 privileges = ["rpx.inspect", "rpx.plan", "rpx.apply"]
 capabilities = ["packages.inspect", "packages.action"]
 packaging = { package = "raven-module-packages", license = "BSD-3-Clause", provenance = "userland/servers/raven-module-packages" }
+
+[[pages]]
+id = "packages"
+title = "Packages"
+order = 10
+
+[[pages]]
+id = "repositories"
+title = "Repositories"
+order = 20
+
+[[capability_meta]]
+id = "packages.inspect"
+kind = "query"
+summary = "Inspect packages, repositories, generations and module projection"
+
+[[capability_meta]]
+id = "packages.action"
+kind = "mutation"
+summary = "Stage an RPX package/repository/module-intent operation"

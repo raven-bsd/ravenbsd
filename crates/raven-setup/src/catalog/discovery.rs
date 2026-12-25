@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::sdk::manifest::{ManifestCapability, ManifestPage};
 use crate::wire::ProtocolRange;
 
 /// Whether an installed module owns a class or extends another class/category.
@@ -73,6 +74,12 @@ pub struct ModuleSummary {
     pub compatible: bool,
     /// IDs of extensions attached to this module's class.
     pub extensions: Vec<String>,
+    /// Static page metadata from the module manifest (manifest-only navigation).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<ManifestPage>,
+    /// Static capability metadata from the module manifest (manifest-only search).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capability_meta: Vec<ManifestCapability>,
 }
 
 /// Manifest-only extension summary returned by `catalog`.

@@ -383,6 +383,8 @@ impl Registry {
                         state: entry.state,
                         compatible: entry.compatible,
                         extensions: attached,
+                        pages: manifest.pages.clone(),
+                        capability_meta: manifest.capability_meta.clone(),
                     });
                 }
                 ModuleKind::Extension => extensions.push(ExtensionSummary {

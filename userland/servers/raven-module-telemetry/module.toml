@@ -17,3 +17,18 @@ capabilities = ["telemetry.status", "telemetry.services"]
 package = "raven-module-telemetry"
 license = "BSD-3-Clause"
 provenance = "userland/servers/raven-module-telemetry"
+
+[[pages]]
+id = "telemetry"
+title = "Telemetry"
+order = 10
+
+[[capability_meta]]
+id = "telemetry.status"
+kind = "query"
+summary = "Show logging service status"
+
+[[capability_meta]]
+id = "telemetry.services"
+kind = "mutation"
+summary = "Enable or disable logd/syslogd"

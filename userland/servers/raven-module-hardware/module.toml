@@ -17,3 +17,18 @@ capabilities = ["hardware.inventory"]
 package = "raven-module-hardware"
 license = "BSD-3-Clause"
 provenance = "userland/servers/raven-module-hardware"
+
+[[pages]]
+id = "devices"
+title = "Devices"
+order = 10
+
+[[pages]]
+id = "drivers"
+title = "Drivers"
+order = 20
+
+[[capability_meta]]
+id = "hardware.inventory"
+kind = "query"
+summary = "Show devices and configured drivers"

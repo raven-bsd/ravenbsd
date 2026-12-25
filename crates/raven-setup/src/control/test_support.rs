@@ -147,6 +147,8 @@ pub(crate) fn manifest(id: &str, class: &str, dependencies: &[&str]) -> ModuleMa
         provides: Vec::new(),
         resources: Vec::new(),
         packaging: None,
+        pages: Vec::new(),
+        capability_meta: Vec::new(),
     }
 }
 

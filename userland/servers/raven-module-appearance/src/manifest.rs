@@ -40,6 +40,8 @@ pub fn manifest() -> ModuleManifest {
             license: Some("BSD-3-Clause".to_owned()),
             provenance: Some("userland/servers/raven-module-appearance".to_owned()),
         }),
+        pages: Vec::new(),
+        capability_meta: Vec::new(),
     }
 }
 

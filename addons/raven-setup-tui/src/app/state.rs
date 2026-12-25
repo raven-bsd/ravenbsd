@@ -2650,6 +2650,9 @@ fn load_navigation(plane: &mut ControlPlane, caller: &Caller) -> (Navigation, Ve
         if module.kind != ModuleKind::Class || !module.compatible {
             continue;
         }
+        if !module.pages.is_empty() {
+            continue;
+        }
         match plane.describe(caller, &module.class) {
             Ok(descriptor) => {
                 descriptors.insert(module.class.clone(), descriptor);

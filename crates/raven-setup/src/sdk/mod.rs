@@ -16,7 +16,9 @@ pub mod view;
 
 pub use descriptor::{DescriptorBuilder, validate_capability, validate_class_descriptor};
 pub use dispatch::{CapabilityHandler, Dispatcher};
-pub use manifest::{ManifestDependency, ModuleManifest, PackagingMetadata};
+pub use manifest::{
+    ManifestCapability, ManifestDependency, ManifestPage, ModuleManifest, PackagingMetadata,
+};
 pub use server::{ModuleRequest, ModuleResponse, ModuleServer, serve, serve_stream};
 pub use validation::{validate_arguments, validate_schema};
 pub use view::{

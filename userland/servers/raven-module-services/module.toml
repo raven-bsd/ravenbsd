@@ -13,3 +13,43 @@ service_identity = "raven-setup-services"
 privileges = ["services.config", "services.control"]
 capabilities = ["services.list", "services.status", "services.describe", "services.select", "services.filter", "services.toggle", "services.action"]
 packaging = { package = "raven-module-services", license = "BSD-3-Clause", provenance = "userland/servers/raven-module-services" }
+
+[[pages]]
+id = "services"
+title = "Services"
+order = 10
+
+[[capability_meta]]
+id = "services.list"
+kind = "query"
+summary = "List services, enable state and runtime status"
+
+[[capability_meta]]
+id = "services.status"
+kind = "query"
+summary = "Show one service's enable state and runtime status"
+
+[[capability_meta]]
+id = "services.describe"
+kind = "query"
+summary = "Show the Markdown description and dependencies of a service"
+
+[[capability_meta]]
+id = "services.select"
+kind = "mutation"
+summary = "Select the service shown in the management view"
+
+[[capability_meta]]
+id = "services.filter"
+kind = "mutation"
+summary = "Filter the service list by state"
+
+[[capability_meta]]
+id = "services.toggle"
+kind = "mutation"
+summary = "Stage a pending service running or enabled change"
+
+[[capability_meta]]
+id = "services.action"
+kind = "mutation"
+summary = "Start, stop, restart, enable or disable a service"

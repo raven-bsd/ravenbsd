@@ -228,3 +228,33 @@ fn protocol_range_errors_and_incompatible_negotiation_fail_with_proto() {
         ProtocolVersion::new(1, 2)
     );
 }
+
+#[test]
+fn shipped_module_manifests_carry_static_navigation_metadata() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../userland/servers");
+    let mut count = 0usize;
+    for entry in std::fs::read_dir(&base).expect("servers dir") {
+        let path = entry.expect("entry").path().join("module.toml");
+        if !path.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("module.toml");
+        let manifest = ModuleManifest::parse_toml(&text)
+            .unwrap_or_else(|error| panic!("{}: {}", path.display(), error.message));
+        assert!(
+            !manifest.pages.is_empty(),
+            "{} needs static pages metadata",
+            path.display()
+        );
+        assert!(
+            !manifest.capability_meta.is_empty(),
+            "{} needs static capability_meta",
+            path.display()
+        );
+        count += 1;
+    }
+    assert!(
+        count >= 11,
+        "expected built-in module manifests, got {count}"
+    );
+}

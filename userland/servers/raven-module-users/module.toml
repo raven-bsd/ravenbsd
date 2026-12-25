@@ -17,3 +17,18 @@ capabilities = ["users.list", "users.action"]
 package = "raven-module-users"
 license = "BSD-3-Clause"
 provenance = "userland/servers/raven-module-users"
+
+[[pages]]
+id = "users"
+title = "Users & Groups"
+order = 10
+
+[[capability_meta]]
+id = "users.list"
+kind = "query"
+summary = "List users, groups and autologin"
+
+[[capability_meta]]
+id = "users.action"
+kind = "mutation"
+summary = "Stage an add, edit or delete account operation"

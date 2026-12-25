@@ -36,6 +36,8 @@ fn class_manifest() -> ModuleManifest {
         provides: Vec::new(),
         resources: Vec::new(),
         packaging: None,
+        pages: Vec::new(),
+        capability_meta: Vec::new(),
     }
 }
 

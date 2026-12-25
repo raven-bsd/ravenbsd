@@ -83,6 +83,8 @@ impl FixtureModule {
             provides: Vec::new(),
             resources: Vec::new(),
             packaging: None,
+            pages: Vec::new(),
+            capability_meta: Vec::new(),
         };
         let confirmed = capabilities.iter().any(|cap| {
             cap.confirmed_commit

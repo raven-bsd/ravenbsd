@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use raven_setup::catalog::{
     CapabilityDescriptor, CapabilityKind, Catalog, ClassDescriptor, ModuleKind, ModuleState,
 };
+use serde_json::json;
 
 /// One page in a class descriptor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,25 +238,44 @@ impl Navigation {
                 continue;
             }
             let class_id = module.class.clone();
-            let mut pages = descriptors
-                .get(&class_id)
-                .map(|descriptor| {
-                    descriptor
-                        .pages
-                        .iter()
-                        .map(|page| PageNode {
-                            id: page.id.clone(),
-                            title: page.title.clone(),
-                            order: page.order,
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let mut pages = if let Some(descriptor) = descriptors.get(&class_id) {
+                descriptor
+                    .pages
+                    .iter()
+                    .map(|page| PageNode {
+                        id: page.id.clone(),
+                        title: page.title.clone(),
+                        order: page.order,
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                module
+                    .pages
+                    .iter()
+                    .map(|page| PageNode {
+                        id: page.id.clone(),
+                        title: page.title.clone(),
+                        order: page.order,
+                    })
+                    .collect::<Vec<_>>()
+            };
             pages.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-            let capabilities = descriptors
-                .get(&class_id)
-                .map(|descriptor| descriptor.capabilities.clone())
-                .unwrap_or_default();
+            let capabilities = if let Some(descriptor) = descriptors.get(&class_id) {
+                descriptor.capabilities.clone()
+            } else {
+                module
+                    .capability_meta
+                    .iter()
+                    .map(|capability| CapabilityDescriptor {
+                        id: capability.id.clone(),
+                        kind: capability.kind,
+                        summary: capability.summary.clone(),
+                        schema: json!({"type": "object"}),
+                        semantics: None,
+                        confirmed_commit: None,
+                    })
+                    .collect()
+            };
             let category = categories
                 .entry(module.category.clone())
                 .or_insert_with(|| CategoryBuild {

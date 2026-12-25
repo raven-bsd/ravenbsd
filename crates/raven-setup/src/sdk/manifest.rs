@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::ModuleKind;
+use crate::catalog::{CapabilityKind, ModuleKind};
 use crate::wire::{ErrorCode, ProtocolError, ProtocolRange, ProtocolVersion, negotiate};
 
 use super::is_valid_name;
@@ -39,6 +39,31 @@ pub struct PackagingMetadata {
     /// Packaging provenance reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
+}
+
+/// Static page metadata declared directly in `module.toml`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestPage {
+    /// Stable page id.
+    pub id: String,
+    /// Display title.
+    pub title: String,
+    /// Numeric ordering hint.
+    #[serde(default)]
+    pub order: i32,
+}
+
+/// Static capability metadata declared directly in `module.toml` for navigation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestCapability {
+    /// Capability id.
+    pub id: String,
+    /// Query, mutation or operation.
+    pub kind: CapabilityKind,
+    /// Short human-readable summary.
+    pub summary: String,
 }
 
 /// Parsed static fields of a module or extension `module.toml`.
@@ -91,6 +116,12 @@ pub struct ModuleManifest {
     /// Declared capability ids exposed by the module.
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Static page descriptors for manifest-only navigation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<ManifestPage>,
+    /// Static capability descriptors for manifest-only navigation/search.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capability_meta: Vec<ManifestCapability>,
     /// Declared module/extension dependencies.
     #[serde(default)]
     pub dependencies: Vec<ManifestDependency>,
@@ -136,6 +167,8 @@ impl ModuleManifest {
         require_name("service_identity", &self.service_identity)?;
         validate_unique_names("privileges", &self.privileges)?;
         validate_unique_names("capabilities", &self.capabilities)?;
+        validate_pages(&self.pages)?;
+        validate_capability_meta(&self.capability_meta)?;
         validate_dependencies(self)?;
         validate_packaging(self)?;
 
@@ -223,6 +256,36 @@ fn require_name(field: &str, value: &str) -> Result<(), ProtocolError> {
     } else {
         Ok(())
     }
+}
+
+fn validate_pages(pages: &[ManifestPage]) -> Result<(), ProtocolError> {
+    let mut seen = BTreeSet::new();
+    for page in pages {
+        require_name("pages.id", &page.id)?;
+        require_text("pages.title", &page.title)?;
+        if !seen.insert(page.id.as_str()) {
+            return Err(usage(format!(
+                "manifest `pages` contains duplicate id `{}`",
+                page.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_capability_meta(meta: &[ManifestCapability]) -> Result<(), ProtocolError> {
+    let mut seen = BTreeSet::new();
+    for capability in meta {
+        require_name("capability_meta.id", &capability.id)?;
+        require_text("capability_meta.summary", &capability.summary)?;
+        if !seen.insert(capability.id.as_str()) {
+            return Err(usage(format!(
+                "manifest `capability_meta` contains duplicate id `{}`",
+                capability.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_executable(executable: &str) -> Result<(), ProtocolError> {

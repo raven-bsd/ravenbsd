@@ -17,3 +17,18 @@ capabilities = ["system.info", "system.hostname"]
 package = "raven-module-system"
 license = "BSD-3-Clause"
 provenance = "userland/servers/raven-module-system"
+
+[[pages]]
+id = "general"
+title = "General"
+order = 10
+
+[[capability_meta]]
+id = "system.info"
+kind = "query"
+summary = "Show system information"
+
+[[capability_meta]]
+id = "system.hostname"
+kind = "mutation"
+summary = "Set the persistent system hostname"

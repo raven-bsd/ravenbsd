@@ -74,6 +74,8 @@ impl DemoModule {
             provides: Vec::new(),
             resources: Vec::new(),
             packaging: None,
+            pages: Vec::new(),
+            capability_meta: Vec::new(),
         };
         let descriptor = ClassDescriptor {
             id: class.to_owned(),
