@@ -165,6 +165,7 @@ impl DashboardTheme {
             "muted" => self.muted,
             "accent" => self.primary,
             "info" => self.average,
+            "normal" | "fg" | "default" => self.fg,
             _ => self.fg,
         }
     }

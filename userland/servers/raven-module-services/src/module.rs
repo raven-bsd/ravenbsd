@@ -32,6 +32,7 @@ use super::manifest::manifest;
 struct PendingChange {
     state: Option<bool>,
     enabled: Option<bool>,
+    restart: Option<bool>,
 }
 
 /// Supported service actions.
@@ -854,7 +855,7 @@ impl ServicesModule {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
-                    "field": {"type": "string", "enum": ["state", "enabled"]},
+                    "field": {"type": "string", "enum": ["state", "enabled", "restart"]},
                     "value": {"type": "boolean"}
                 },
                 "required": ["name", "field", "value"],
@@ -915,8 +916,16 @@ impl ServicesModule {
             for (name, value) in entries {
                 let state = value.get("state").and_then(Value::as_bool);
                 let enabled = value.get("enabled").and_then(Value::as_bool);
-                if state.is_some() || enabled.is_some() {
-                    pending.insert(name.clone(), PendingChange { state, enabled });
+                let restart = value.get("restart").and_then(Value::as_bool);
+                if state.is_some() || enabled.is_some() || restart.is_some() {
+                    pending.insert(
+                        name.clone(),
+                        PendingChange {
+                            state,
+                            enabled,
+                            restart,
+                        },
+                    );
                 }
             }
         }
@@ -1203,6 +1212,9 @@ impl ServicesModule {
                     actions.push((name.clone(), ServiceAction::Disable));
                 }
             }
+            if change.restart == Some(true) {
+                actions.push((name.clone(), ServiceAction::Restart));
+            }
         }
         if let Some((name, action)) = self.resolve_action(draft)? {
             actions.push((name, action));
@@ -1366,11 +1378,14 @@ impl SetupModule for ServicesModule {
             .insert(SPACING_EXTENSION.to_owned(), json!("compact"));
         children.push(filter_node);
 
-        let mut rows = vec![json!(["Service", "State", "Enabled", "Restarts"])];
+        let mut rows = vec![json!([
+            "Service", "State", "Enabled", "Restart", "Restarts"
+        ])];
         for service in &filtered {
             let change = pending.get(&service.name);
             let running = Self::effective_state(service, change);
             let enabled = Self::effective_enabled(service, change);
+            let restart = change.and_then(|change| change.restart).unwrap_or(false);
             rows.push(json!([
                 table_cell(&service.name, Some("accent")),
                 table_cell_checked(
@@ -1383,6 +1398,7 @@ impl SetupModule for ServicesModule {
                     enabled,
                     Some(if enabled { "success" } else { "error" }),
                 ),
+                table_cell_checked("restart", restart, None),
                 service.restarts.to_string(),
             ]));
         }
@@ -1425,6 +1441,14 @@ impl SetupModule for ServicesModule {
                         "toggle": {
                             "capability": "services.toggle",
                             "arguments": {"name": "@row.key", "field": "enabled", "value": "@toggled"}
+                        }
+                    },
+                    {
+                        "id": "restart", "label": "Restart", "kind": "checkbox", "focusable": true,
+                        "on_tone": "normal", "off_tone": "normal",
+                        "toggle": {
+                            "capability": "services.toggle",
+                            "arguments": {"name": "@row.key", "field": "restart", "value": "@toggled"}
                         }
                     },
                     {"id": "restarts", "label": "Restarts", "kind": "text", "focusable": false}
@@ -1579,7 +1603,7 @@ impl SetupModule for ServicesModule {
                     .ok_or_else(|| {
                         ProtocolError::new(ErrorCode::Validation, "field is required")
                     })?;
-                if !matches!(field, "state" | "enabled") {
+                if !matches!(field, "state" | "enabled" | "restart") {
                     return Err(ProtocolError::new(
                         ErrorCode::Validation,
                         format!("unknown toggle field `{field}`"),
@@ -1605,10 +1629,10 @@ impl SetupModule for ServicesModule {
                     let selected = Self::default_selected(&services);
                     *draft = Self::persistent_state(selected.as_deref(), "all");
                 }
-                let live = if field == "state" {
-                    is_running(&service.state)
-                } else {
-                    service.enabled
+                let live = match field {
+                    "state" => is_running(&service.state),
+                    "enabled" => service.enabled,
+                    _ => false,
                 };
                 let object = draft.as_object_mut().ok_or_else(|| {
                     ProtocolError::new(ErrorCode::Validation, "service draft must be an object")

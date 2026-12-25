@@ -190,7 +190,7 @@ fn maps_status_lists_services_and_rejects_invalid_service() {
     assert_eq!(table.kind, ViewNodeKind::Table);
     assert_eq!(
         table.value.as_ref().expect("rows")[0],
-        json!(["Service", "State", "Enabled", "Restarts"])
+        json!(["Service", "State", "Enabled", "Restart", "Restarts"])
     );
     let state_cell = &table.value.as_ref().expect("rows")[1][1];
     assert_eq!(state_cell["text"], "running");
@@ -289,9 +289,53 @@ fn checkbox_toggles_stage_plan_apply_and_revert_to_clean_state() {
     assert_eq!(status["state"], "running");
     assert_eq!(status["enabled"], true);
 
-    // A fresh probe/draft starts clean; toggling back to live values removes overrides.
+    // A fresh probe/draft starts clean; restart is a one-shot neutral checkbox.
     draft = module.probe().expect("after apply").persistent.clone();
     assert_eq!(draft["pending"], json!({}));
+    let view = module.view(&draft, "services").expect("clean view");
+    let table = find_node(&view.nodes, "services_table").expect("table");
+    assert_eq!(
+        table.value.as_ref().expect("rows")[1][3]["checked"],
+        false,
+        "restart is off by default"
+    );
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "syslogd", "field": "restart", "value": true}),
+        )
+        .expect("stage restart");
+    let view = module.view(&draft, "services").expect("restart view");
+    let table = find_node(&view.nodes, "services_table").expect("table");
+    let restart_row = table
+        .value
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .expect("rows")
+        .iter()
+        .find(|row| row[0]["text"] == "syslogd")
+        .expect("syslogd row");
+    assert_eq!(restart_row[3]["checked"], true);
+    let plan = module
+        .plan(&module.probe().expect("probe"), &draft)
+        .expect("plan");
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].action, "restart");
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "syslogd", "field": "restart", "value": false}),
+        )
+        .expect("clear restart");
+    assert!(
+        module
+            .plan(&module.probe().expect("probe"), &draft)
+            .expect("plan")
+            .steps
+            .is_empty()
+    );
     module
         .invoke(
             &mut draft,
