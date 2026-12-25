@@ -5,6 +5,7 @@
 # and echoes one hostfwd connection. The test-only svcd.conf exits init with this service status.
 
 name = "socket-inet"
+description = "Test service `socket-inet` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/socket-inet"
 needs = ["scheme:net"]
 readiness = "none"

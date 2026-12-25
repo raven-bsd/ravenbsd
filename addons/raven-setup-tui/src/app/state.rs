@@ -19,7 +19,9 @@ use super::search::SearchState;
 use crate::nav::{NavRowKind, Navigation, SearchHit};
 use crate::theme::DashboardTheme;
 use crate::view::{
-    ClientCapabilities, FieldControl, FormField, OPTIONS_EXTENSION, OptionsBinding, SchemaForm,
+    ClientCapabilities, EPHEMERAL_EXTENSION, FieldControl, FormField, IMMEDIATE_ACTION_EXTENSION,
+    OPTIONS_EXTENSION, OptionsBinding, ResultFormat, SchemaForm, SelectionBinding, row_key,
+    table_data,
 };
 
 /// Focusable UI element on a page.
@@ -27,6 +29,7 @@ use crate::view::{
 pub enum FocusItem {
     Field(String),
     Action(String),
+    Selection(String),
     Discard,
 }
 
@@ -304,6 +307,8 @@ pub enum Overlay {
     Result {
         title: String,
         body: String,
+        format: ResultFormat,
+        scroll: usize,
     },
     Error {
         code: String,
@@ -1100,16 +1105,18 @@ impl App {
             }
             KeyCode::Tab => self.move_focus(1),
             KeyCode::BackTab => self.move_focus(-1),
-            KeyCode::Up => self.move_focus(-1),
-            KeyCode::Down => self.move_focus(1),
+            KeyCode::Up => self.handle_up_down(-1),
+            KeyCode::Down => self.handle_up_down(1),
             KeyCode::Enter => match self.current_focus() {
                 Some(FocusItem::Field(id)) => self.commit_field(&id),
                 Some(FocusItem::Action(id)) => self.invoke_action(&id),
+                Some(FocusItem::Selection(id)) => self.open_selection_info(&id),
                 Some(FocusItem::Discard) => self.discard_active_page(),
                 None => {}
             },
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
                 self.forward_focus_key(&key);
+                self.commit_ephemeral_focus();
             }
             KeyCode::PageUp => self.scroll_page(-5),
             KeyCode::PageDown => self.scroll_page(5),
@@ -1251,7 +1258,24 @@ impl App {
                     _ => {}
                 }
             }
-            Overlay::Result { .. } | Overlay::Error { .. } => {
+            Overlay::Result { scroll, .. } => match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => keep = false,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *scroll = scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *scroll = scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    *scroll = scroll.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    *scroll = scroll.saturating_add(8);
+                }
+                KeyCode::Home => *scroll = 0,
+                _ => {}
+            },
+            Overlay::Error { .. } => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
                     keep = false;
                 }
@@ -1673,6 +1697,33 @@ impl App {
         page.scroll = page.scroll.saturating_add_signed(delta);
     }
 
+    fn handle_up_down(&mut self, delta: isize) {
+        if let Some(FocusItem::Selection(id)) = self.current_focus() {
+            self.move_selection(&id, delta);
+        } else {
+            self.move_focus(delta);
+        }
+    }
+
+    fn field_is_ephemeral(&self, id: &str) -> bool {
+        let Screen::Page(page) = &self.screen else {
+            return false;
+        };
+        find_node(&page.view, id)
+            .and_then(|node| node.extensions.get(EPHEMERAL_EXTENSION))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    fn commit_ephemeral_focus(&mut self) {
+        let Some(FocusItem::Field(id)) = self.current_focus() else {
+            return;
+        };
+        if self.field_is_ephemeral(&id) {
+            self.commit_field(&id);
+        }
+    }
+
     fn commit_field(&mut self, id: &str) {
         let outcome = {
             let Screen::Page(page) = &mut self.screen else {
@@ -1686,6 +1737,7 @@ impl App {
         let Ok(Some((capability, arguments))) = outcome else {
             return;
         };
+        let ephemeral = self.field_is_ephemeral(id);
         let session = match &self.screen {
             Screen::Page(page) => page.session.clone(),
             Screen::Browser => return,
@@ -1695,7 +1747,102 @@ impl App {
             .plane
             .invoke(&caller, &session, &capability, &arguments)
         {
-            Ok(result) => self.handle_invoke_result(&capability, result, false),
+            Ok(result) => self.handle_invoke_result(&capability, result, ephemeral),
+            Err(error) => {
+                self.show_error(&error);
+            }
+        }
+    }
+
+    fn selection_context(
+        &self,
+        node_id: &str,
+    ) -> Option<(SelectionBinding, Vec<String>, String, String)> {
+        let Screen::Page(page) = &self.screen else {
+            return None;
+        };
+        let node = find_node(&page.view, node_id)?;
+        let binding = SelectionBinding::from_node(node)?;
+        let keys = selection_keys(node, &binding);
+        let title = node
+            .label
+            .clone()
+            .or_else(|| node.title.clone())
+            .unwrap_or_default();
+        Some((binding, keys, page.session.clone(), title))
+    }
+
+    fn move_selection(&mut self, node_id: &str, delta: isize) {
+        let Some((binding, keys, session, _title)) = self.selection_context(node_id) else {
+            return;
+        };
+        if keys.is_empty() {
+            return;
+        }
+        let current = binding
+            .selected
+            .as_deref()
+            .and_then(|selected| keys.iter().position(|key| key == selected))
+            .unwrap_or(0);
+        let next = (current as isize + delta).clamp(0, keys.len() as isize - 1) as usize;
+        if next == current && binding.selected.as_deref() == Some(keys[next].as_str()) {
+            return;
+        }
+        let Some(capability) = binding.capability.clone() else {
+            return;
+        };
+        let arguments = binding.arguments(&binding.argument, keys[next].clone());
+        let caller = self.caller.clone();
+        match self
+            .plane
+            .invoke(&caller, &session, &capability, &arguments)
+        {
+            Ok(result) => self.handle_invoke_result(&capability, result, binding.ephemeral),
+            Err(error) => {
+                self.show_error(&error);
+            }
+        }
+    }
+
+    fn open_selection_info(&mut self, node_id: &str) {
+        let Some((binding, keys, session, heading)) = self.selection_context(node_id) else {
+            return;
+        };
+        let Some(capability) = binding.info_capability.clone() else {
+            return;
+        };
+        let Some(key) = binding
+            .selected
+            .clone()
+            .filter(|selected| keys.iter().any(|candidate| candidate == selected))
+            .or_else(|| keys.first().cloned())
+        else {
+            self.show_error(&ProtocolError::new(
+                ErrorCode::Usage,
+                "no row is available for details",
+            ));
+            return;
+        };
+        let arguments = binding.arguments(&binding.info_argument, key.clone());
+        let title = if heading.trim().is_empty() {
+            key
+        } else {
+            format!("{} · {key}", heading.trim())
+        };
+        let caller = self.caller.clone();
+        match self
+            .plane
+            .invoke(&caller, &session, &capability, &arguments)
+        {
+            Ok(result) => {
+                self.handle_invoke_result_with_format(
+                    &capability,
+                    result,
+                    false,
+                    binding.info_format,
+                    Some(title),
+                );
+            }
             Err(error) => {
                 self.show_error(&error);
             }
@@ -1703,12 +1850,26 @@ impl App {
     }
 
     fn invoke_action(&mut self, id: &str) {
-        let Some((capability, arguments)) = (match &self.screen {
+        let Some((capability, arguments, immediate, format, label)) = (match &self.screen {
             Screen::Page(page) => find_node(&page.view, id).and_then(|node| {
                 node.action.as_ref().map(|action| {
+                    let immediate = node
+                        .extensions
+                        .get(IMMEDIATE_ACTION_EXTENSION)
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let format = ResultFormat::from_node(node);
+                    let label = node
+                        .title
+                        .clone()
+                        .or_else(|| node.label.clone())
+                        .unwrap_or_else(|| id.to_owned());
                     (
                         action.capability.clone(),
                         action.arguments.clone().unwrap_or_else(|| json!({})),
+                        immediate,
+                        format,
+                        label,
                     )
                 })
             }),
@@ -1720,23 +1881,169 @@ impl App {
             ));
             return;
         };
+        if immediate && let Err(error) = self.flush_active_page_edits() {
+            self.show_error(&error);
+            return;
+        }
         let session = match &self.screen {
             Screen::Page(page) => page.session.clone(),
             Screen::Browser => return,
         };
         let caller = self.caller.clone();
-        match self
+        let result = match self
             .plane
             .invoke(&caller, &session, &capability, &arguments)
         {
-            Ok(result) => self.handle_invoke_result(&capability, result, true),
+            Ok(result) => result,
+            Err(error) => {
+                self.show_error(&error);
+                return;
+            }
+        };
+        if let Some(operation_id) = result.operation_id.clone() {
+            match self.plane.get_operation(&caller, &operation_id) {
+                Ok(status) => {
+                    self.overlay = Some(Overlay::OperationDetail(status));
+                }
+                Err(error) => {
+                    self.show_error(&error);
+                }
+            }
+            return;
+        }
+        let kind = match &self.screen {
+            Screen::Page(page) => capability_kind(&page.capabilities, &capability),
+            Screen::Browser => None,
+        };
+        let is_query = matches!(kind, Some(CapabilityKind::Query))
+            || (kind.is_none() && result.result.is_some() && result.draft_revision.is_none());
+        if is_query {
+            self.show_query_result(&capability, &result, format, Some(label));
+            return;
+        }
+        if !immediate {
+            self.handle_mutation_reload(true);
+            return;
+        }
+        self.apply_immediate_action(&caller, &session);
+    }
+
+    fn flush_active_page_edits(&mut self) -> Result<(), ProtocolError> {
+        let caller = self.caller.clone();
+        let capabilities = self.capabilities.clone();
+        let Screen::Page(page) = &mut self.screen else {
+            return Ok(());
+        };
+        flush_page_edits(&mut self.plane, &caller, &capabilities, page)
+    }
+
+    fn apply_immediate_action(&mut self, caller: &Caller, session: &str) {
+        let plan = match self.plane.plan(caller, session) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.show_error(&error);
+                return;
+            }
+        };
+        if plan.steps.is_empty() {
+            if let Err(error) = self.reload_page(true) {
+                self.show_error(&error);
+            } else {
+                self.reset_active_baseline();
+            }
+            return;
+        }
+        match self.plane.apply(
+            caller,
+            session,
+            &plan.plan_id,
+            &plan.base_revision,
+            &plan.draft_revision,
+            None,
+        ) {
+            Ok(applied) => {
+                let summary = self
+                    .plane
+                    .transaction_get(caller, &applied.transaction_id)
+                    .ok();
+                if let Err(error) = self.reload_page(true) {
+                    self.show_error(&error);
+                    return;
+                }
+                self.reset_active_baseline();
+                if let Some(summary) = summary
+                    && summary.state != TransactionState::Committed
+                {
+                    self.overlay = Some(Overlay::TransactionDetail(summary));
+                }
+            }
+            Err(error) => {
+                let _ = self.reload_page(true);
+                self.reset_active_baseline();
+                self.show_error(&error);
+            }
+        }
+    }
+
+    fn handle_mutation_reload(&mut self, clear_dirty: bool) {
+        match self.reload_page(true) {
+            Ok(()) => {
+                if clear_dirty {
+                    self.reset_active_baseline();
+                }
+            }
             Err(error) => {
                 self.show_error(&error);
             }
         }
     }
 
+    fn show_query_result(
+        &mut self,
+        capability: &str,
+        result: &InvokeResult,
+        format: ResultFormat,
+        title: Option<String>,
+    ) {
+        let value = result.result.as_ref().unwrap_or(&Value::Null);
+        let body = match format {
+            ResultFormat::Markdown => value
+                .get("markdown")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_owned())
+                }),
+            ResultFormat::Plain => {
+                serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_owned())
+            }
+        };
+        self.overlay = Some(Overlay::Result {
+            title: title.unwrap_or_else(|| format!("{capability} result")),
+            body,
+            format,
+            scroll: 0,
+        });
+    }
+
     fn handle_invoke_result(&mut self, capability: &str, result: InvokeResult, clear_dirty: bool) {
+        self.handle_invoke_result_with_format(
+            capability,
+            result,
+            clear_dirty,
+            ResultFormat::Plain,
+            None,
+        );
+    }
+
+    fn handle_invoke_result_with_format(
+        &mut self,
+        capability: &str,
+        result: InvokeResult,
+        clear_dirty: bool,
+        format: ResultFormat,
+        title: Option<String>,
+    ) {
         if let Some(operation_id) = result.operation_id.clone() {
             let caller = self.caller.clone();
             match self.plane.get_operation(&caller, &operation_id) {
@@ -1756,24 +2063,10 @@ impl App {
         let is_query = matches!(kind, Some(CapabilityKind::Query))
             || (kind.is_none() && result.result.is_some() && result.draft_revision.is_none());
         if is_query {
-            let body = serde_json::to_string_pretty(result.result.as_ref().unwrap_or(&Value::Null))
-                .unwrap_or_else(|_| "{}".to_owned());
-            self.overlay = Some(Overlay::Result {
-                title: format!("{capability} result"),
-                body,
-            });
+            self.show_query_result(capability, &result, format, title);
             return;
         }
-        match self.reload_page(true) {
-            Ok(()) => {
-                if clear_dirty {
-                    self.reset_active_baseline();
-                }
-            }
-            Err(error) => {
-                self.show_error(&error);
-            }
-        }
+        self.handle_mutation_reload(clear_dirty);
     }
 
     fn preview_plan(&mut self) {
@@ -2274,6 +2567,10 @@ fn populate_fields(
                 }
             } else if node.kind == ViewNodeKind::Action {
                 focusables.push(FocusItem::Action(node.id.clone()));
+            } else if matches!(node.kind, ViewNodeKind::Table | ViewNodeKind::List)
+                && SelectionBinding::from_node(node).is_some()
+            {
+                focusables.push(FocusItem::Selection(node.id.clone()));
             }
             walk(
                 plane,
@@ -2359,6 +2656,34 @@ fn schema_forward_key(state: &mut SchemaOverlayState, key: &KeyEvent) {
     if let Some(field) = state.form.fields.get_mut(state.focus) {
         field.error = None;
         field.control.handle_key(key);
+    }
+}
+
+fn selection_keys(node: &ViewNode, binding: &SelectionBinding) -> Vec<String> {
+    match node.kind {
+        ViewNodeKind::Table => {
+            let data = table_data(node);
+            (0..data.rows.len())
+                .filter_map(|row| row_key(&data, row, binding.key_column))
+                .collect()
+        }
+        ViewNodeKind::List => match &node.value {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    Value::String(text) => Some(text.clone()),
+                    Value::Object(map) => map
+                        .get("text")
+                        .or_else(|| map.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    _ => None,
+                })
+                .collect(),
+            Some(Value::Object(map)) => map.keys().cloned().collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
     }
 }
 

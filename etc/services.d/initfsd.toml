@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "initfsd"
+description = "Immutable initfs filesystem server. Serves the boot initfs image as initfs:."
 exec = "/sbin/initfsd"
 needs = ["logd"]
 provides = ["scheme:initfs"]

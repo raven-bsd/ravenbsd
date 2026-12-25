@@ -4,6 +4,7 @@
 # S199 probe: it starts with the boot, waits for the sequential virtio-net `nic:` services and
 # quits each one so devd can launch the next function.
 name = "msix-probe"
+description = "Test service `msix-probe` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/msix-probe"
 args = ["msix-probe"]
 needs = ["scheme:nic"]

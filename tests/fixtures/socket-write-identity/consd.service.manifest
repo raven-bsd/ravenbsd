@@ -5,6 +5,7 @@
 # the static test image stages consd to provide the scheme. Test-only.
 
 name = "consd"
+description = "Console server. Owns the console keyboard/display and provides the tty: scheme."
 exec = "/sbin/consd"
 needs = ["logd"]
 provides = ["scheme:tty"]

@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "libc-test"
+description = "Libc regression test service used by test images."
 exec = "/bin/libc-test"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]

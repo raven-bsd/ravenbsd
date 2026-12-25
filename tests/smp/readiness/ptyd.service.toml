@@ -3,6 +3,7 @@
 
 # K495 rev156: the pty: scheme server for the pty-master wake row.
 name = "ptyd"
+description = "Pseudo-terminal server. Provides the pty: scheme for terminal sessions."
 exec = "/sbin/ptyd"
 needs = ["logd"]
 provides = ["scheme:pty"]

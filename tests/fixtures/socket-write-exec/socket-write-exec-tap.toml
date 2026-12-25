@@ -5,6 +5,7 @@
 # the host connects over the K194 tap; the fork+exec child writes on the accepted fd.
 
 name = "socket-write-exec"
+description = "Test service `socket-write-exec` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/socket-write-exec"
 args = ["/bin/socket-write-exec", "--accept"]
 needs = ["scheme:net"]

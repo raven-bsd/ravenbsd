@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "nulld"
+description = "Null device service. Provides the null: scheme for /dev/null."
 exec = "/sbin/nulld"
 needs = ["logd"]
 provides = ["scheme:null"]

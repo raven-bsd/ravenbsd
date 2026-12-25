@@ -5,6 +5,7 @@
 # (one-shot test-exit), a normal shell exit must respawn getty, not end init.
 
 name = "getty"
+description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
 exec = "/bin/getty"
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:net", "scheme:pty"]
 restart = "always"

@@ -8,6 +8,7 @@
 # services.
 
 name = "getty"
+description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
 exec = "/bin/getty"
 args = ["getty"]
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]

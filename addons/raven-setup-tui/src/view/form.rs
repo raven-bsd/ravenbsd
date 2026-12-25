@@ -16,7 +16,10 @@ use raven_setup::session::{ViewNode, ViewNodeKind};
 use raven_setup::wire::{ErrorCode, ProtocolError};
 use serde_json::{Map, Number, Value, json};
 
-pub use raven_setup::sdk::{BINDING_EXTENSION, OPTIONS_EXTENSION};
+pub use raven_setup::sdk::{
+    BINDING_EXTENSION, EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION,
+    RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION, SPACING_EXTENSION, TONE_EXTENSION,
+};
 
 /// Field-to-capability binding (`x-setup-binding`).
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +77,120 @@ impl OptionsBinding {
             capability,
             result_path,
         })
+    }
+}
+
+/// How a query result should be presented by the frontend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResultFormat {
+    /// Indented JSON or preformatted text.
+    #[default]
+    Plain,
+    /// Markdown rendered in a dark scrollable document overlay.
+    Markdown,
+}
+
+impl ResultFormat {
+    /// Parse a `x-setup-result-format` value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "plain" | "text" => Some(Self::Plain),
+            "markdown" | "md" => Some(Self::Markdown),
+            _ => None,
+        }
+    }
+
+    /// Read the format extension from an action node.
+    pub fn from_node(node: &ViewNode) -> Self {
+        node.extensions
+            .get(RESULT_FORMAT_EXTENSION)
+            .and_then(Value::as_str)
+            .and_then(Self::parse)
+            .unwrap_or_default()
+    }
+}
+
+/// Selectable table/list binding (`x-setup-selection`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionBinding {
+    pub capability: Option<String>,
+    pub argument: String,
+    pub base: Map<String, Value>,
+    pub key_column: usize,
+    pub selected: Option<String>,
+    pub info_capability: Option<String>,
+    pub info_argument: String,
+    pub info_format: ResultFormat,
+    pub ephemeral: bool,
+}
+
+impl SelectionBinding {
+    /// Read a selection binding from a table or list node extension.
+    pub fn from_node(node: &ViewNode) -> Option<Self> {
+        let value = node.extensions.get(SELECTION_EXTENSION)?;
+        let object = value.as_object()?;
+        let capability = object
+            .get("capability")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let argument = object
+            .get("argument")
+            .and_then(Value::as_str)
+            .unwrap_or("name")
+            .to_owned();
+        let base = object
+            .get("base")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let key_column = object
+            .get("key_column")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let selected = object.get("selected").map(|value| match value {
+            Value::String(text) => text.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        });
+        let info_capability = object
+            .get("info_capability")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let info_argument = object
+            .get("info_argument")
+            .or_else(|| object.get("argument"))
+            .and_then(Value::as_str)
+            .unwrap_or("name")
+            .to_owned();
+        let info_format = object
+            .get("info_format")
+            .and_then(Value::as_str)
+            .and_then(ResultFormat::parse)
+            .unwrap_or_default();
+        let ephemeral = object
+            .get("ephemeral")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        Some(Self {
+            capability,
+            argument,
+            base,
+            key_column,
+            selected,
+            info_capability,
+            info_argument,
+            info_format,
+            ephemeral,
+        })
+    }
+
+    /// Merge the base arguments with one selected key.
+    pub fn arguments(&self, argument: &str, key: String) -> Value {
+        let mut args = self.base.clone();
+        args.insert(argument.to_owned(), Value::String(key));
+        Value::Object(args)
     }
 }
 

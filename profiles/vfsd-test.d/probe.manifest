@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "vfsd-probe"
+description = "One-shot VFS server probe."
 exec = "/sbin/vfsd-probe"
 needs = ["scheme:file", "scheme:slowfs", "scheme:slowfs-b"]
 readiness = "exit"

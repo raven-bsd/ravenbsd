@@ -4,6 +4,7 @@
 # S959: the one-shot signal-matrix probe. It is the only service whose exit ends the boot.
 
 name = "signal-matrix"
+description = "Test service `signal-matrix` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/signal-matrix"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]

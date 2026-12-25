@@ -4,6 +4,7 @@
 # C19 conformance second half: exec-clears-handler test (test-only service).
 
 name = "c19-exec"
+description = "Test service `c19-exec` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/c19-exec"
 args = ["/bin/c19-exec"]
 needs = []

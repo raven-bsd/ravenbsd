@@ -3,6 +3,7 @@
 
 //! Rendering with ratatui-glamour widgets and rtop-style title furniture.
 
+mod markdown;
 mod paint;
 mod title;
 

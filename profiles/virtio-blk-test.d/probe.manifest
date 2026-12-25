@@ -4,6 +4,7 @@
 # One-shot probe: verify the pattern partition through `block:0`, then flush (which ends the
 # driver's test-serving cycle).
 name = "k15-probe"
+description = "One-shot kernel probe used by K15 test profiles."
 exec = "/sbin/k15-probe"
 needs = ["scheme:block"]
 readiness = "exit"

@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "tooltest"
+description = "Userland toolchain test service."
 exec = "/bin/raven-tooltest"
 needs = ["scheme:file"]
 grants = ["initfs"]

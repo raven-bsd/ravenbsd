@@ -3,6 +3,7 @@
 
 # K445: one-shot K1-K8 release evidence probe; K9/K10 stay in the canonical gate.
 name = "ssh-contract"
+description = "Test service `ssh-contract` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/ssh-contract"
 args = ["/bin/ssh-contract", "k1k8"]
 needs = ["scheme:file", "scheme:net", "scheme:pty"]

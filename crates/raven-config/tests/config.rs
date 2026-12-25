@@ -222,8 +222,14 @@ fn dotted_get_reaches_nested_values() {
 #[test]
 fn service_manifests_load_and_apply_the_enable_file() {
     let root = TempDir::new("services");
-    root.write("etc/services.d/a.toml", "name = \"a\"\nexec = \"/bin/a\"\n");
-    root.write("etc/services.d/b.toml", "name = \"b\"\nexec = \"/bin/b\"\n");
+    root.write(
+        "etc/services.d/a.toml",
+        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/bin/a\"\n",
+    );
+    root.write(
+        "etc/services.d/b.toml",
+        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/bin/b\"\n",
+    );
     let set = load_services(root.path()).unwrap();
     assert_eq!(set.manifests.len(), 2);
     assert_eq!(set.start_order().unwrap().order().len(), 2);
@@ -240,11 +246,11 @@ fn a_manifest_cycle_is_an_error() {
     let root = TempDir::new("cycle");
     root.write(
         "etc/services.d/a.toml",
-        "name = \"a\"\nexec = \"/bin/a\"\nneeds = [\"b\"]\n",
+        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/bin/a\"\nneeds = [\"b\"]\n",
     );
     root.write(
         "etc/services.d/b.toml",
-        "name = \"b\"\nexec = \"/bin/b\"\nneeds = [\"a\"]\n",
+        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/bin/b\"\nneeds = [\"a\"]\n",
     );
     let error = load_services(root.path()).unwrap_err();
     assert!(error.to_string().contains("start order"));
@@ -253,8 +259,14 @@ fn a_manifest_cycle_is_an_error() {
 #[test]
 fn enable_and_disable_are_idempotent_and_sorted() {
     let root = TempDir::new("enable");
-    root.write("etc/services.d/a.toml", "name = \"a\"\nexec = \"/bin/a\"\n");
-    root.write("etc/services.d/b.toml", "name = \"b\"\nexec = \"/bin/b\"\n");
+    root.write(
+        "etc/services.d/a.toml",
+        "name = \"a\"\ndescription = \"test service a\"\nexec = \"/bin/a\"\n",
+    );
+    root.write(
+        "etc/services.d/b.toml",
+        "name = \"b\"\ndescription = \"test service b\"\nexec = \"/bin/b\"\n",
+    );
     assert!(set_enabled(root.path(), "a", false).unwrap());
     assert!(!set_enabled(root.path(), "a", false).unwrap());
     let text = fs::read_to_string(root.path().join("etc/raven/services.enable")).unwrap();

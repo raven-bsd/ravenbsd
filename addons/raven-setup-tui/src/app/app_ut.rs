@@ -1536,3 +1536,497 @@ fn search_overlay_finds_capability_and_opens_schema_form() {
     assert!(matches!(app.overlay(), Some(Overlay::Schema(_))));
     assert!(matches!(app.screen(), Screen::Page(_)));
 }
+
+fn services_like_fixture(name: &str) -> (App, FixtureModule, std::path::PathBuf) {
+    let schema = json!({
+        "type":"object",
+        "properties":{
+            "selected":{"type":"string"},
+            "filter":{"type":"string"},
+            "running":{"type":"boolean"}
+        }
+    });
+    let capabilities = vec![
+        query_capability("fixture.status", json!({"type":"object","properties":{}})),
+        query_capability(
+            "fixture.describe",
+            json!({"type":"object","properties":{"name":{"type":"string"}}}),
+        ),
+        mutation_capability(
+            "fixture.select",
+            json!({"type":"object","properties":{"selected":{"type":"string"}}}),
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        ),
+        mutation_capability(
+            "fixture.filter",
+            json!({"type":"object","properties":{"filter":{"type":"string"}}}),
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        ),
+        mutation_capability(
+            "fixture.action",
+            schema,
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        ),
+    ];
+    let initial = json!({"selected":"logd","filter":"all","running":false});
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Services",
+        10,
+        &[("services", "Services", 10)],
+        capabilities,
+        initial,
+        |draft, _page| {
+            let selected = draft["selected"].as_str().unwrap_or("logd");
+            let filter = draft["filter"].as_str().unwrap_or("all");
+            let running = draft["running"].as_bool().unwrap_or(false);
+            let mut summary = node(
+                "services_summary",
+                ViewNodeKind::Summary,
+                "Services",
+                json!(format!("2 services · filter={filter}")),
+            );
+            summary
+                .extensions
+                .insert(crate::view::SPACING_EXTENSION.to_owned(), json!("compact"));
+
+            let mut filter_node = node("filter", ViewNodeKind::Choice, "Filter", json!(filter));
+            filter_node.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability":"fixture.filter","argument":"filter"}),
+            );
+            filter_node.extensions.insert(
+                crate::view::OPTIONS_EXTENSION.to_owned(),
+                json!(["all", "running", "stopped", "enabled", "disabled"]),
+            );
+            filter_node
+                .extensions
+                .insert(crate::view::EPHEMERAL_EXTENSION.to_owned(), json!(true));
+            filter_node
+                .extensions
+                .insert(crate::view::SPACING_EXTENSION.to_owned(), json!("compact"));
+
+            let state = if running { "running" } else { "stopped" };
+            let state_tone = if running { "success" } else { "accent" };
+            let rows = json!([
+                ["Service", "State", "Enabled"],
+                [
+                    {"text":"logd","tone":"accent"},
+                    {"text":state,"tone":state_tone},
+                    {"text":"enabled","tone":"success"}
+                ],
+                [
+                    {"text":"syslogd","tone":"accent"},
+                    {"text":"failed","tone":"error"},
+                    {"text":"disabled","tone":"error"}
+                ]
+            ]);
+            let mut table = node("table", ViewNodeKind::Table, "Table", rows);
+            table.extensions.insert(
+                crate::view::SELECTION_EXTENSION.to_owned(),
+                json!({
+                    "capability":"fixture.select",
+                    "argument":"selected",
+                    "key_column":0,
+                    "selected":selected,
+                    "info_capability":"fixture.describe",
+                    "info_argument":"name",
+                    "info_format":"markdown",
+                    "ephemeral":true
+                }),
+            );
+            table
+                .extensions
+                .insert(crate::view::SPACING_EXTENSION.to_owned(), json!("compact"));
+
+            let mut detail = node(
+                "selected_detail",
+                ViewNodeKind::ReadOnly,
+                "Selected",
+                json!(selected),
+            );
+            detail
+                .extensions
+                .insert(crate::view::TONE_EXTENSION.to_owned(), json!("accent"));
+            detail
+                .extensions
+                .insert(crate::view::SPACING_EXTENSION.to_owned(), json!("compact"));
+
+            let mut info = node("info", ViewNodeKind::Action, "Info", json!(null));
+            info.action = Some(raven_setup::session::ActionBinding {
+                capability: "fixture.describe".to_owned(),
+                arguments: Some(json!({"name": selected})),
+            });
+            info.extensions.insert(
+                crate::view::RESULT_FORMAT_EXTENSION.to_owned(),
+                json!("markdown"),
+            );
+            let mut start = node("start", ViewNodeKind::Action, "Start", json!(null));
+            start.action = Some(raven_setup::session::ActionBinding {
+                capability: "fixture.action".to_owned(),
+                arguments: Some(json!({"running": true})),
+            });
+            start.extensions.insert(
+                crate::view::IMMEDIATE_ACTION_EXTENSION.to_owned(),
+                json!(true),
+            );
+            let mut stop = node("stop", ViewNodeKind::Action, "Stop", json!(null));
+            stop.action = Some(raven_setup::session::ActionBinding {
+                capability: "fixture.action".to_owned(),
+                arguments: Some(json!({"running": false})),
+            });
+            stop.extensions.insert(
+                crate::view::IMMEDIATE_ACTION_EXTENSION.to_owned(),
+                json!(true),
+            );
+            let mut section = node(
+                "main_section",
+                ViewNodeKind::Section,
+                "Services",
+                json!(null),
+            );
+            section.children = vec![
+                summary,
+                filter_node,
+                table,
+                detail,
+                node("actions", ViewNodeKind::Section, "Actions", json!(null)),
+            ];
+            section.children[4].children = vec![info, start, stop];
+            View {
+                title: Some("Services".to_owned()),
+                nodes: vec![section],
+            }
+        },
+    );
+    let (mut plane, caller, root, _theme) = control_plane(name);
+    fixture.install(&mut plane);
+    let app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    (app, fixture, root)
+}
+
+#[test]
+fn services_like_filter_select_info_and_immediate_action_flow() {
+    let (mut app, fixture, _root) = services_like_fixture("app-services-ui");
+    app.open_page("fixture", "services").expect("services page");
+    assert_eq!(
+        page(&app).focusables[0],
+        FocusItem::Field("filter".to_owned())
+    );
+    assert_eq!(
+        page(&app).focusables[1],
+        FocusItem::Selection("table".to_owned())
+    );
+    assert!(
+        page(&app)
+            .focusables
+            .contains(&FocusItem::Action("start".to_owned()))
+    );
+
+    // Ephemeral filter commits immediately, reloads and stays clean.
+    press(&mut app, KeyCode::Right);
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.filter")
+    );
+    assert_eq!(page(&app).view_result.state["filter"], json!("running"));
+    assert!(!app.active_page_dirty());
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Field("filter".to_owned()))
+    );
+
+    // Table selection moves through the bound capability without dirtying the page.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("table".to_owned()))
+    );
+    press(&mut app, KeyCode::Down);
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.select")
+    );
+    assert_eq!(page(&app).view_result.state["selected"], json!("syslogd"));
+    assert!(!app.active_page_dirty());
+
+    // Enter on a selected table row opens the Markdown info overlay.
+    press(&mut app, KeyCode::Enter);
+    match app.overlay() {
+        Some(Overlay::Result { format, body, .. }) => {
+            assert_eq!(*format, crate::view::ResultFormat::Markdown);
+            assert!(body.contains("# syslogd"), "{body}");
+            assert!(body.contains("Do we need it?"), "{body}");
+        }
+        other => panic!(
+            "expected markdown result overlay, got {}",
+            overlay_name(other)
+        ),
+    }
+    press(&mut app, KeyCode::PageDown);
+    match app.overlay() {
+        Some(Overlay::Result { scroll, .. }) => assert!(*scroll > 0),
+        other => panic!("expected result overlay, got {}", overlay_name(other)),
+    }
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay().is_none());
+
+    // Immediate action plans, applies and reloads without a blocking transaction popup.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Action("info".to_owned()))
+    );
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Action("start".to_owned()))
+    );
+    let before_apply = fixture
+        .log_entries()
+        .iter()
+        .filter(|entry| entry.as_str() == "apply:fixture")
+        .count();
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        app.overlay().is_none(),
+        "immediate action keeps page visible"
+    );
+    assert!(fixture.persistent()["running"].as_bool().unwrap_or(false));
+    let after_apply = fixture
+        .log_entries()
+        .iter()
+        .filter(|entry| entry.as_str() == "apply:fixture")
+        .count();
+    assert_eq!(after_apply, before_apply + 1);
+    assert_eq!(page(&app).view_result.state["running"], json!(true));
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Action("start".to_owned()))
+    );
+    assert!(!app.active_page_dirty());
+}
+
+#[test]
+fn info_action_node_opens_markdown_overlay() {
+    let (mut app, _fixture, _root) = services_like_fixture("app-services-info-action");
+    app.open_page("fixture", "services").expect("services page");
+    while page(&app).focusables.get(page(&app).focus) != Some(&FocusItem::Action("info".to_owned()))
+    {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Enter);
+    match app.overlay() {
+        Some(Overlay::Result { format, body, .. }) => {
+            assert_eq!(*format, crate::view::ResultFormat::Markdown);
+            assert!(body.contains("# logd"), "{body}");
+        }
+        other => panic!(
+            "expected markdown result overlay, got {}",
+            overlay_name(other)
+        ),
+    }
+}
+
+fn cell_col(row: &str, needle: &str) -> u16 {
+    let start = row.find(needle).expect("needle in row");
+    row[..start].chars().count() as u16
+}
+
+#[test]
+fn services_table_rows_are_compact_and_carry_neon_tones() {
+    let (mut app, _fixture, _root) = services_like_fixture("app-services-render");
+    app.open_page("fixture", "services").expect("services page");
+    let width = 100;
+    let height = 32;
+    let theme = *app.theme();
+    let buf = crate::render::render_buffer(&mut app, width, height);
+    let rows =
+        crate::test_support::buffer_rows(&buf, ratatui::layout::Rect::new(0, 0, width, height));
+    let filter_row = rows
+        .iter()
+        .find(|row| row.contains("Filter") && row.contains("running"))
+        .expect("filter row shows all choices");
+    for option in ["all", "running", "stopped", "enabled", "disabled"] {
+        assert!(
+            filter_row.contains(option),
+            "missing filter `{option}` in {filter_row:?}"
+        );
+    }
+    let logd_y = rows
+        .iter()
+        .position(|row| row.contains("logd") && row.contains("stopped"))
+        .expect("logd row");
+    let syslogd_y = rows
+        .iter()
+        .position(|row| row.contains("syslogd") && row.contains("failed"))
+        .expect("syslogd row");
+    assert_eq!(
+        syslogd_y,
+        logd_y + 1,
+        "service rows must be contiguous without blank lines:\n{}",
+        rows.join("\n")
+    );
+    let header_y = rows
+        .iter()
+        .position(|row| row.contains("Service") && row.contains("Restarts"))
+        .or_else(|| {
+            rows.iter()
+                .position(|row| row.contains("Service") && row.contains("Enabled"))
+        })
+        .expect("table header");
+    assert_eq!(logd_y, header_y + 1, "header and first row are contiguous");
+
+    let logd_row = &rows[logd_y];
+    let stopped = buf
+        .cell((cell_col(logd_row, "stopped"), logd_y as u16))
+        .expect("stopped cell");
+    assert_eq!(stopped.fg, theme.semantic_color("accent"));
+    let enabled = buf
+        .cell((cell_col(logd_row, "enabled"), logd_y as u16))
+        .expect("enabled cell");
+    assert_eq!(enabled.fg, theme.semantic_color("success"));
+    assert_eq!(
+        buf.cell((cell_col(logd_row, "stopped"), logd_y as u16))
+            .expect("selected row")
+            .bg,
+        theme.selected,
+        "selected row keeps its highlight"
+    );
+    let syslogd_row = &rows[syslogd_y];
+    let failed = buf
+        .cell((cell_col(syslogd_row, "failed"), syslogd_y as u16))
+        .expect("failed cell");
+    assert_eq!(failed.fg, theme.semantic_color("error"));
+
+    // Selecting the table and opening info renders Markdown on a darker overlay surface.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Enter);
+    let overlay_buf = crate::render::render_buffer(&mut app, width, 30);
+    let dark = theme.overlay_surface();
+    assert_ne!(dark, theme.surface, "overlay is visibly darker");
+    assert_eq!(
+        overlay_buf.cell((0, 1)).expect("dimmed body corner").bg,
+        dark,
+        "markdown overlay dims the page behind it"
+    );
+    let overlay_text =
+        crate::test_support::buffer_text(&overlay_buf, ratatui::layout::Rect::new(0, 0, width, 30));
+    for needle in [
+        "What is this service doing?",
+        "What it does:",
+        "Do we need it?",
+        "Required at boot:",
+    ] {
+        assert!(
+            overlay_text.contains(needle),
+            "missing `{needle}` in:\n{overlay_text}"
+        );
+    }
+    let title_row =
+        crate::test_support::buffer_rows(&overlay_buf, ratatui::layout::Rect::new(0, 0, width, 30))
+            .into_iter()
+            .find(|row| row.contains("What is this service doing?"))
+            .expect("markdown heading row");
+    assert!(
+        title_row.contains("What is this service doing?"),
+        "{title_row}"
+    );
+}
+
+#[test]
+fn selectable_table_auto_scrolls_to_keep_the_selected_row_visible() {
+    let schema = json!({"type":"object","properties":{"selected":{"type":"string"}}});
+    let capabilities = vec![
+        query_capability("fixture.status", json!({"type":"object","properties":{}})),
+        mutation_capability(
+            "fixture.select",
+            schema,
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        ),
+    ];
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Dense",
+        10,
+        &[("rows", "Rows", 10)],
+        capabilities,
+        json!({"selected":"row-00"}),
+        |draft, _page| {
+            let selected = draft["selected"].as_str().unwrap_or("row-00");
+            let mut rows = vec![json!(["Service", "State"])];
+            for index in 0..40 {
+                let name = format!("row-{index:02}");
+                rows.push(json!([
+                    {"text":name,"tone":"accent"},
+                    {"text":if index == 0 {"stopped"} else {"running"},"tone":if index == 0 {"accent"} else {"success"}}
+                ]));
+            }
+            let mut table = node(
+                "table",
+                ViewNodeKind::Table,
+                "Rows",
+                serde_json::Value::Array(rows),
+            );
+            table.extensions.insert(
+                crate::view::SELECTION_EXTENSION.to_owned(),
+                json!({
+                    "capability":"fixture.select",
+                    "argument":"selected",
+                    "key_column":0,
+                    "selected":selected,
+                    "ephemeral":true
+                }),
+            );
+            table
+                .extensions
+                .insert(crate::view::SPACING_EXTENSION.to_owned(), json!("compact"));
+            simple_view("Rows", vec![table])
+        },
+    );
+    let (mut plane, caller, _root, _theme) = control_plane("app-selection-scroll");
+    fixture.install(&mut plane);
+    let mut app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    app.open_page("fixture", "rows").expect("rows page");
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("table".to_owned()))
+    );
+    for _ in 0..25 {
+        press(&mut app, KeyCode::Down);
+    }
+    assert_eq!(page(&app).view_result.state["selected"], json!("row-25"));
+    let width = 100;
+    let height = 24;
+    let buf = crate::render::render_buffer(&mut app, width, height);
+    let rows =
+        crate::test_support::buffer_rows(&buf, ratatui::layout::Rect::new(0, 0, width, height));
+    assert!(
+        rows.iter().any(|row| row.contains("row-25")),
+        "selected row auto-scrolls into view:\n{}",
+        rows.join("\n")
+    );
+    assert!(page(&app).scroll > 0, "page scroll follows the selection");
+}

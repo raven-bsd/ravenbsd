@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 name = "prepare"
+description = "Test service `prepare` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/probe"
 args = ["prepare"]
 needs = ["vfsd"]

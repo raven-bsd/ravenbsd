@@ -5,6 +5,7 @@
 # 32 KiB in and expects 32 echoes back before it sends the final ack.
 
 name = "virtio-tx"
+description = "Virtio transmit-path test service."
 exec = "/bin/virtio-tx"
 needs = ["scheme:net"]
 readiness = "none"

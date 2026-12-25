@@ -4,6 +4,7 @@
 # blockd over the virtio-blk driver. The remote backend reads the 1 MiB GPT prefix and serves the
 # partition list; fsd-ufs mounts partition 1 read-write.
 name = "blockd"
+description = "Block-device server. Scans the GPT of the configured disk (RAM image or disk: scheme) and serves it as the block: scheme."
 exec = "/sbin/blockd"
 needs = ["scheme:disk"]
 provides = ["scheme:block"]

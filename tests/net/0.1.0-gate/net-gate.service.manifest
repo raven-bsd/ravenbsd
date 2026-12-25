@@ -5,6 +5,7 @@
 # static virtio-net eth0 interface, listen on the guest NIC address and echo the
 # host payload back. The probe exits 0 after the exact byte round trip.
 name = "net-gate"
+description = "Test service `net-gate` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/net-gate"
 needs = ["scheme:net"]
 readiness = "none"

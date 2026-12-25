@@ -4,6 +4,7 @@
 # Root file service. `ufs:` must be registered before vfsd snapshots the scheme
 # names, so the root mount and the merged `/root/etc/services.d` plan can use it.
 name = "vfsd"
+description = "Virtual filesystem broker. Mounts the table from /etc/mounts and routes file: operations."
 exec = "/sbin/vfsd"
 needs = ["logd", "initfsd", "ramfsd", "fsd-ufs", "scheme:proc", "scheme:tmpfs", "scheme:null", "scheme:zero", "scheme:rand"]
 provides = ["scheme:file"]

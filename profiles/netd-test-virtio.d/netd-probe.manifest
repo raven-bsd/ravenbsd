@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "netd-virtio-probe"
+description = "One-shot virtio network probe."
 exec = "/sbin/netd-probe"
 args = ["netd-probe", "virtio"]
 needs = ["scheme:net"]

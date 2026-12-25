@@ -5,6 +5,7 @@
 # mutation; the host runner parses the row contract and owns the final exit mapping.
 
 name = "posix-aio-conformance"
+description = "Test service `posix-aio-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["posix-aio-conformance", "--all"]
 needs = ["scheme:file", "ramfsd", "consd"]

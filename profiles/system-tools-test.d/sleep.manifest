@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "sleep"
+description = "One-shot sleep utility service used by test profiles."
 exec = "/bin/sleep"
 args = ["sleep", "--selftest"]
 readiness = "exit"

@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "mount"
+description = "One-shot mount tool self-test service."
 exec = "/sbin/mount"
 args = ["mount", "--selftest"]
 needs = ["scheme:file"]

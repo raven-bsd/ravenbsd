@@ -5,6 +5,7 @@
 # controlled mutation; the host runner parses the row contract and owns the final exit mapping.
 
 name = "named-sem-conformance"
+description = "Test service `named-sem-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["named-sem-conformance", "--all"]
 needs = ["scheme:file"]

@@ -4,6 +4,7 @@
 # One-shot target smoke for the OpenSSL add-on: run the upstream CLI's version command and exit
 # so svcd can settle.
 name = "openssl-version"
+description = "Test service `openssl-version` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/openssl-version"
 args = []
 readiness = "exit"

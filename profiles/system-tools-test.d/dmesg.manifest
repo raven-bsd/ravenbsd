@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "dmesg"
+description = "One-shot kernel-message utility service."
 exec = "/sbin/dmesg"
 args = ["dmesg", "--selftest"]
 needs = ["scheme:log"]

@@ -5,6 +5,7 @@
 # 10.0.2.15:23097 and receives an exact echo. Test tooling only.
 
 name = "ssh-echo"
+description = "Test service `ssh-echo` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/ssh-echo"
 needs = ["scheme:net"]
 readiness = "none"

@@ -5,6 +5,7 @@
 # and does not publish an address before a validated lease. No link/DHCP result
 # is claimed without the board transcript.
 name = "netd"
+description = "Network stack server. Owns the socket table and NIC integration and serves the net: scheme."
 exec = "/sbin/netd"
 args = ["netd", "nic", "dhcp-first"]
 needs = ["logd", "scheme:nic"]

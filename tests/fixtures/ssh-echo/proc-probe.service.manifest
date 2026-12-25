@@ -5,6 +5,7 @@
 # block the probe; prints the K391 state/last syscall of syscall-blocked or ssh processes.
 
 name = "proc-probe"
+description = "Test service `proc-probe` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/proc-probe"
 args = ["/bin/proc-probe", "--scan"]
 needs = ["scheme:net"]

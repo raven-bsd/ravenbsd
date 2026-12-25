@@ -4,6 +4,7 @@
 # The test instance runs the matched driver for two launch/exit cycles and exits when done. The
 # second cycle is the restart/leak check: the first driver's DMA and IRQ handles must be free.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "test"]
 needs = ["scheme:pci"]

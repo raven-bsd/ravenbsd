@@ -6,6 +6,7 @@
 # policy allows for `devd`; it lands at handle 3 so `irq_create(ROOT_DEVICE, IRQ_MSIX, ...)` can
 # create one MSI-X vector per function instead of falling back to a shared legacy INTx line.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd"]
 needs = ["scheme:pci"]

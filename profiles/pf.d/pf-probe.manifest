@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "pf-probe"
+description = "One-shot packet-filter probe used by firewall test profiles."
 exec = "/sbin/netd-probe"
 args = ["netd-probe", "pf"]
 needs = ["scheme:net"]

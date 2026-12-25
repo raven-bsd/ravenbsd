@@ -4,6 +4,7 @@
 # One devd test cycle launches the Linux KPI host, waits for it, and exits.
 
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "test"]
 needs = ["scheme:pci"]

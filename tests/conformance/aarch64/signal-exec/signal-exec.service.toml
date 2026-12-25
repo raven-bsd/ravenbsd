@@ -5,6 +5,7 @@
 # signal death through svcd's exit code; the kernel prints `init exited (-30)`.
 
 name = "signal-exec-aarch64"
+description = "Test service `signal-exec-aarch64` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/signal-init"
 args = ["/bin/signal-init"]
 needs = ["scheme:tty"]

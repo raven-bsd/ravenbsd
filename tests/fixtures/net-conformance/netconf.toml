@@ -6,6 +6,7 @@
 # the wire; the service never exits by itself.
 
 name = "netconf"
+description = "Test service `netconf` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/netconf"
 needs = ["scheme:net"]
 readiness = "none"

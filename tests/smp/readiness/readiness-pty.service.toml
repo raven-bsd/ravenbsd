@@ -3,6 +3,7 @@
 
 # K495 rev156: one one-shot pty-master ppoll/SIGCHLD discriminator.
 name = "readiness-pty"
+description = "Test service `readiness-pty` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/readiness-pty"
 args = []
 needs = ["scheme:pty", "vfsd", "initfsd", "ramfsd"]

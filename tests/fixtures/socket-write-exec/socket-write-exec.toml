@@ -5,6 +5,7 @@
 # drives the READ/ACK2/DONE triggers and verifies every marker.
 
 name = "socket-write-exec"
+description = "Test service `socket-write-exec` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/socket-write-exec"
 needs = ["scheme:net"]
 readiness = "none"

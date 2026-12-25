@@ -4,6 +4,7 @@
 # The test profile runs the driver in persistent `serve` mode. `scheme:nic` is the readiness
 # gate, so netd starts only after the driver has registered `nic:`.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd"]
 needs = ["scheme:pci"]

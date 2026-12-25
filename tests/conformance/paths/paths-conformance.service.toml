@@ -5,6 +5,7 @@
 # mutations; the host runner parses the row contract and owns the final exit mapping.
 
 name = "paths-conformance"
+description = "Test service `paths-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["paths-conformance", "--all"]
 needs = ["scheme:file", "ramfsd"]

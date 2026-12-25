@@ -5,6 +5,7 @@
 # release profile has no other pty consumer, so the service is staged with SSH.
 
 name = "ptyd"
+description = "Pseudo-terminal server. Provides the pty: scheme for terminal sessions."
 exec = "/sbin/ptyd"
 needs = ["logd"]
 provides = ["scheme:pty"]

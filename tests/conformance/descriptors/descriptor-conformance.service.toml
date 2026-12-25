@@ -5,6 +5,7 @@
 # mutations; the host runner parses the row contract and owns the final exit mapping.
 
 name = "descriptor-conformance"
+description = "Test service `descriptor-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["descriptor-conformance", "--all"]
 needs = ["scheme:file", "ramfsd"]

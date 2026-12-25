@@ -6,6 +6,7 @@
 # one static fetch/render/refresh and exits 0. `getty`/`netd` ordering keeps it after login and
 # network readiness, never on the boot/getty path.
 name = "einkd"
+description = "E-ink display service. Drives the panel through platform and SPI interfaces."
 exec = "/sbin/einkd"
 args = ["einkd", "--dry-run", "--once"]
 needs = ["getty", "netd"]

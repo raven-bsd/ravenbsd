@@ -3,6 +3,7 @@
 
 # Phase 1: static override plus the loopback DNS fixture.
 name = "b15-resolv-probe"
+description = "One-shot DNS resolver probe used by network test profiles."
 exec = "/sbin/b15-resolv-probe"
 args = ["b15-resolv-probe", "phase1"]
 needs = ["scheme:resolv", "b15-dnsd"]

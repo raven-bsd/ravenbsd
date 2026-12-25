@@ -4,6 +4,7 @@
 # UFS root from partition 2 of the update-health fixture disk: partition 1 is the ESP that
 # carries boot.toml and the A/B slot payloads.
 name = "fsd-ufs"
+description = "UFS filesystem server. Selects a GPT partition from block: and serves it as the ufs: scheme."
 exec = "/sbin/fsd-ufs"
 needs = ["scheme:block"]
 provides = ["scheme:ufs"]

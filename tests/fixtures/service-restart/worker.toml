@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "rst"
+description = "Test service `rst` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/srrestart"
 args = ["worker"]
 provides = ["scheme:rst"]

@@ -7,6 +7,7 @@
 # row from stopping the boot; the runner reads the rows from the serial log.
 
 name = "terminal-conformance"
+description = "Test service `terminal-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/terminal-conformance"
 args = ["/bin/terminal-conformance", "--signals", "--both"]
 needs = ["vfsd", "ptyd", "consd"]

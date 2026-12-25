@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "getty"
+description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
 exec = "/sbin/getty"
 args = []
 needs = ["consd", "vfsd", "ramfsd", "initfsd"]

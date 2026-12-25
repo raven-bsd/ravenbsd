@@ -5,6 +5,7 @@
 # controlled mutations; the host runner parses the row contract and owns the exit mapping.
 
 name = "posix-mq-conformance"
+description = "Test service `posix-mq-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["posix-mq-conformance", "--all"]
 needs = ["scheme:file", "ramfsd"]

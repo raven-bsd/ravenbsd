@@ -17,6 +17,7 @@
 # ssh-login gate, not a restart loop, is the evidence that login works.
 
 name = "sshd"
+description = "OpenSSH server. Listens for remote login and terminal sessions; optional and not boot-critical."
 exec = "/sbin/sshd"
 args = ["/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/sshd_config", "-o", "LogLevel=DEBUG3"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-hostkeys"]

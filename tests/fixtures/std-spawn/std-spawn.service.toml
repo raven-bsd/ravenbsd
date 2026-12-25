@@ -4,6 +4,7 @@
 # K548 std spawn probe: one one-shot service after vfsd's file scheme is live. It runs the static
 # std program directly; no shell is involved.
 name = "std-spawn"
+description = "Test service `std-spawn` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/std-spawn"
 args = []
 needs = ["scheme:file"]

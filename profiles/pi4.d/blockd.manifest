@@ -4,6 +4,7 @@
 # blockd over the EMMC2 driver's `disk:0`. The GPT scan reads the 1 MiB prefix; the Pi image's
 # ROOT partition is the same GPT partition the generic image path builds.
 name = "blockd"
+description = "Block-device server. Scans the GPT of the configured disk (RAM image or disk: scheme) and serves it as the block: scheme."
 exec = "/sbin/blockd"
 needs = ["scheme:disk"]
 provides = ["scheme:block"]

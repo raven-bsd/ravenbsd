@@ -3,6 +3,7 @@
 
 # K445 diagnostic: run the K1 socketpair and K6 listener readiness rows 50 times each.
 name = "ssh-contract"
+description = "Test service `ssh-contract` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/ssh-contract-diag"
 args = []
 needs = ["scheme:file", "scheme:net"]

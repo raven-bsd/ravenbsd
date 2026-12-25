@@ -7,6 +7,10 @@ use serde_json::json;
 
 use super::{LiveServicesBackend, ServiceAction, ServiceInfo, ServicesBackend, ServicesModule};
 use raven_setup::registry::SetupModule;
+use raven_setup::sdk::view::{
+    EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION,
+};
+use raven_setup::session::{ViewNode, ViewNodeKind};
 use raven_setup::wire::ErrorCode;
 
 #[derive(Clone)]
@@ -22,10 +26,22 @@ impl MemoryBackend {
             state: Arc::new(Mutex::new(vec![
                 ServiceInfo {
                     name: "logd".to_owned(),
+                    description: "Kernel and service log sink. Provides the log: scheme."
+                        .to_owned(),
                     configured: true,
                     enabled: true,
+                    required: true,
                     exec: Some("/sbin/logd".to_owned()),
                     args: Vec::new(),
+                    needs: Vec::new(),
+                    provides: vec!["scheme:log".to_owned()],
+                    restart_policy: "always".to_owned(),
+                    max_restarts: 5,
+                    restart_delay_ms: 200,
+                    readiness: "scheme".to_owned(),
+                    ready_timeout_ms: 5_000,
+                    grants: vec!["initfs".to_owned()],
+                    env_keys: vec!["RUST_LOG".to_owned()],
                     state: "running".to_owned(),
                     handle: Some(7),
                     restarts: 1,
@@ -33,10 +49,21 @@ impl MemoryBackend {
                 },
                 ServiceInfo {
                     name: "syslogd".to_owned(),
+                    description: "System log daemon. Records logs and forwards them.".to_owned(),
                     configured: true,
                     enabled: false,
+                    required: false,
                     exec: Some("/sbin/syslogd".to_owned()),
                     args: vec!["-s".to_owned()],
+                    needs: vec!["scheme:log".to_owned()],
+                    provides: Vec::new(),
+                    restart_policy: "on-failure".to_owned(),
+                    max_restarts: 3,
+                    restart_delay_ms: 250,
+                    readiness: "none".to_owned(),
+                    ready_timeout_ms: 1_000,
+                    grants: Vec::new(),
+                    env_keys: Vec::new(),
                     state: "stopped".to_owned(),
                     handle: None,
                     restarts: 0,
@@ -159,12 +186,126 @@ fn maps_status_lists_services_and_rejects_invalid_service() {
         .expect_err("invalid action");
     assert_eq!(error.code, ErrorCode::Validation);
     let view = module.view(&probe.persistent, "services").expect("view");
-    assert!(
-        view.nodes[0]
-            .children
-            .iter()
-            .any(|node| node.id == "service_0")
+    let table = find_node(&view.nodes, "services_table").expect("services table");
+    assert_eq!(table.kind, ViewNodeKind::Table);
+    assert_eq!(
+        table.value.as_ref().expect("rows")[0],
+        json!(["Service", "State", "Enabled", "Restarts"])
     );
+    assert_eq!(table.value.as_ref().expect("rows")[1][1]["text"], "running");
+    assert_eq!(table.value.as_ref().expect("rows")[1][1]["tone"], "success");
+    let selection = table
+        .extensions
+        .get(SELECTION_EXTENSION)
+        .expect("selection");
+    assert_eq!(selection["selected"], "logd");
+    assert_eq!(selection["info_format"], "markdown");
+    let filter = find_node(&view.nodes, "services_filter").expect("filter");
+    assert_eq!(
+        filter.extensions.get(EPHEMERAL_EXTENSION),
+        Some(&json!(true))
+    );
+    let info = find_node(&view.nodes, "services_info").expect("info action");
+    assert_eq!(
+        info.extensions.get(RESULT_FORMAT_EXTENSION),
+        Some(&json!("markdown"))
+    );
+    for id in [
+        "services_start",
+        "services_stop",
+        "services_restart",
+        "services_enable",
+        "services_disable",
+    ] {
+        let action = find_node(&view.nodes, id).unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(
+            action.extensions.get(IMMEDIATE_ACTION_EXTENSION),
+            Some(&json!(true))
+        );
+    }
+}
+
+fn find_node<'a>(nodes: &'a [ViewNode], id: &str) -> Option<&'a ViewNode> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find_node(&node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[test]
+fn manifest_descriptions_filter_selection_and_markdown_info_work() {
+    let mut module = ServicesModule::new(MemoryBackend::new());
+    let base = module.probe().expect("probe");
+    let mut draft = base.persistent.clone();
+    let described = module
+        .invoke(&mut draft, "services.describe", &json!({"name": "logd"}))
+        .expect("describe");
+    let markdown = described.result.expect("result")["markdown"]
+        .as_str()
+        .expect("markdown")
+        .to_owned();
+    assert!(markdown.contains("# logd"), "{markdown}");
+    assert!(
+        markdown.contains("## What is this service doing?"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("Kernel and service log sink."),
+        "{markdown}"
+    );
+    assert!(markdown.contains("## Do we need it?"), "{markdown}");
+    assert!(markdown.contains("Needed by:** `syslogd`"), "{markdown}");
+    assert!(markdown.contains("scheme:log"), "{markdown}");
+
+    module
+        .invoke(&mut draft, "services.filter", &json!({"filter": "stopped"}))
+        .expect("filter");
+    let filtered_probe = module.probe().expect("probe filtered");
+    assert_eq!(filtered_probe.persistent["filter"], "stopped");
+    assert_eq!(filtered_probe.persistent["selected"], "syslogd");
+    let view = module
+        .view(&filtered_probe.persistent, "services")
+        .expect("view");
+    let table = find_node(&view.nodes, "services_table").expect("table");
+    let rows = table
+        .value
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .expect("rows");
+    assert_eq!(rows.len(), 2, "header plus one stopped service");
+    assert_eq!(rows[1][0]["text"], "syslogd");
+
+    module
+        .invoke(&mut draft, "services.select", &json!({"name": "logd"}))
+        .expect("select");
+    let selected_probe = module.probe().expect("probe selected");
+    assert_eq!(selected_probe.persistent["selected"], "logd");
+    assert_eq!(selected_probe.persistent["filter"], "stopped");
+
+    // Applying an action keeps the selected service and the active filter.
+    module
+        .invoke(&mut draft, "services.action", &json!({"action": "enable"}))
+        .expect("stage enable");
+    let plan = module.plan(&selected_probe, &draft).expect("plan");
+    let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
+    module.apply(&draft, &plan.steps, &prepared).expect("apply");
+    let after = module.probe().expect("after");
+    assert_eq!(after.persistent["selected"], "logd");
+    assert_eq!(after.persistent["filter"], "stopped");
+
+    let error = module
+        .invoke(&mut draft, "services.filter", &json!({"filter": "bogus"}))
+        .expect_err("bad filter");
+    assert_eq!(error.code, ErrorCode::Validation);
+    let error = module
+        .invoke(&mut draft, "services.describe", &json!({"name": "missing"}))
+        .expect_err("unknown describe");
+    assert_eq!(error.code, ErrorCode::Validation);
 }
 
 #[test]
@@ -266,12 +407,12 @@ fn live_backend_reads_manifests_updates_enable_file_and_is_honest_about_host_lif
     std::fs::create_dir_all(&services_dir).expect("services dir");
     std::fs::write(
         services_dir.join("logd.toml"),
-        "name = \"logd\"\nexec = \"/sbin/logd\"\n",
+        "name = \"logd\"\ndescription = \"log sink\"\nexec = \"/sbin/logd\"\n",
     )
     .expect("logd manifest");
     std::fs::write(
         services_dir.join("syslogd.toml"),
-        "name = \"syslogd\"\nexec = \"/sbin/syslogd\"\nenable = false\n",
+        "name = \"syslogd\"\ndescription = \"system log daemon\"\nexec = \"/sbin/syslogd\"\nenable = false\n",
     )
     .expect("syslogd manifest");
     let mut backend = LiveServicesBackend::at(&root);

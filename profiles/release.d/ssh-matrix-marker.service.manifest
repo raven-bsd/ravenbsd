@@ -5,6 +5,7 @@
 # /etc path before the S7 row runs. One-shot, like ssh-hostkeys.
 
 name = "ssh-matrix-marker"
+description = "SSH test matrix marker service."
 exec = "/bin/rsh"
 args = ["/bin/rsh", "-c", "cat /etc/ssh-matrix-marker > /tmp/ssh-marker"]
 needs = ["vfsd"]

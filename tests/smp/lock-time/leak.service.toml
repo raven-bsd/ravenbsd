@@ -5,6 +5,7 @@
 # (resolvd and vfsd) before the exit-90 baseline, so the measured delta is the lock/time churn.
 
 name = "smp-lock-time-leak"
+description = "Test service `smp-lock-time-leak` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/smp-lock-time"
 args = ["/bin/smp-lock-time", "leak"]
 needs = ["scheme:file", "scheme:resolv"]

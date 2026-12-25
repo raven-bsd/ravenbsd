@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "x"
+description = "Service test fixture used by the svcd supervision tests."
 exec = "/sbin/testsvc"
 args = ["x"]
 restart = "on-failure"

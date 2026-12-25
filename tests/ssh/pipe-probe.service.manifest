@@ -4,6 +4,7 @@
 # One-shot probe service for the K195 pipe(2) primitive.
 
 name = "pipe-probe"
+description = "Test service `pipe-probe` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/pipe-probe"
 args = []
 readiness = "exit"

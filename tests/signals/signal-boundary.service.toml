@@ -6,6 +6,7 @@
 # signal-acceptance service and keep their separately owned red state.
 
 name = "signal-boundary"
+description = "Test service `signal-boundary` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/signal-libc"
 args = ["/bin/signal-libc", "boundary"]
 needs = ["scheme:tty"]

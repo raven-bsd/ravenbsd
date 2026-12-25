@@ -5,6 +5,7 @@
 # mutations; the probe exits zero only when every normal row passes and every mutation is caught.
 
 name = "sysctl-conformance"
+description = "Test service `sysctl-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["sysctl-conformance", "--all"]
 needs = ["sysd"]

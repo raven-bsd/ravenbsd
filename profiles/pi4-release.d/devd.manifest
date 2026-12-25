@@ -6,6 +6,7 @@
 # by svcd. The P8b multi-window launcher is still required for platd's four
 # handles; no board result is claimed before it lands.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "dtb", "launch"]
 needs = ["logd", "vfsd", "initfsd"]

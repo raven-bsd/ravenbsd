@@ -3,6 +3,7 @@
 
 # Discovery only: decode the fixture device tree, print the compatible matches and exit.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "dtb"]
 readiness = "exit"

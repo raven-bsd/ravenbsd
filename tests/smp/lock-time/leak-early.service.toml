@@ -5,6 +5,7 @@
 # inside the exit-90/exit-91 window. This is the negative control for the settled case.
 
 name = "smp-lock-time-leak"
+description = "Test service `smp-lock-time-leak` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/smp-lock-time"
 args = ["/bin/smp-lock-time", "leak"]
 needs = ["scheme:file"]

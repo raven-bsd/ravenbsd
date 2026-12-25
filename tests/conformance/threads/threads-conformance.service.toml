@@ -5,6 +5,7 @@
 # mutations in one boot; the host runner parses the row contract and owns the final exit mapping.
 
 name = "threads-conformance"
+description = "Test service `threads-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["threads-conformance", "--all", "--cpus", "4"]
 needs = ["scheme:file", "ramfsd"]

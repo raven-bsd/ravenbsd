@@ -4,6 +4,7 @@
 # Socket server. The loopback milestone owns a socket table over the native core and serves the
 # `net:` scheme; B12b wires the virtio-net frame ring behind the same interface.
 name = "netd"
+description = "Network stack server. Owns the socket table and NIC integration and serves the net: scheme."
 exec = "/sbin/netd"
 needs = ["logd"]
 provides = ["scheme:net"]

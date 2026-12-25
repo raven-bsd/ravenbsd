@@ -4,6 +4,7 @@
 # One-shot root service: runs from the UFS root at /root after the mount, writes or verifies the
 # deterministic payload, and exits so svcd can settle.
 name = "k72-probe"
+description = "Test service `k72-probe` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/k72-probe"
 args = ["k72-probe"]
 needs = ["scheme:file"]

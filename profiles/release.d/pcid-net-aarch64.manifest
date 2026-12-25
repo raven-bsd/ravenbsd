@@ -5,6 +5,7 @@
 # launch instead. Keep the pcid manifest valid but disabled so a restart loop on the missing ACPI
 # blob cannot churn the kernel blob lookup.
 name = "pcid"
+description = "PCI enumerator. Scans ACPI/ECAM PCI windows and serves the pci: scheme to devd."
 exec = "/sbin/pcid"
 provides = ["scheme:pci"]
 readiness = "scheme"

@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "initfsd-probe"
+description = "One-shot initfs-server probe."
 exec = "/sbin/initfsd-probe"
 needs = ["scheme:initfs"]
 readiness = "exit"

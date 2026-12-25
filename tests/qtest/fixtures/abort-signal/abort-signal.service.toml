@@ -4,6 +4,7 @@
 # S1014: the one-shot abort-signal probe. It is the only service whose exit ends the boot.
 
 name = "abort-signal"
+description = "Test service `abort-signal` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/abort-signal"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]

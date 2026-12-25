@@ -4,6 +4,7 @@
 # K491 rlimit privilege fixture: one-shot service after vfsd/initfsd are ready.
 
 name = "proc-rlimit"
+description = "Test service `proc-rlimit` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/proc-rlimit"
 needs = ["scheme:file", "consd", "logd"]
 readiness = "none"

@@ -6,6 +6,7 @@
 # required product service, not an optional demo daemon.
 
 name = "ptyd"
+description = "Pseudo-terminal server. Provides the pty: scheme for terminal sessions."
 exec = "/sbin/ptyd"
 needs = ["logd"]
 provides = ["scheme:pty"]

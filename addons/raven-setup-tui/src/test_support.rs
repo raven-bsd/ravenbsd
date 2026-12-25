@@ -200,6 +200,22 @@ impl SetupModule for FixtureModule {
         if capability == format!("{}.status", self.descriptor.id) {
             return Ok(InvokeResult::query(json!({"state": draft})));
         }
+        if capability.ends_with(".describe") {
+            let name = arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| draft.get("selected").and_then(Value::as_str))
+                .unwrap_or("service");
+            let mut markdown = format!(
+                "# {name}\n\n## What is this service doing?\n\n**What it does:** Example service for the test fixture.\n\n## Do we need it?\n\n- **Required at boot:** yes.\n"
+            );
+            for index in 0..40 {
+                markdown.push_str(&format!("- fixture detail line {index}\n"));
+            }
+            return Ok(InvokeResult::query(
+                json!({"name": name, "markdown": markdown}),
+            ));
+        }
         if let (Some(target), Some(args)) = (draft.as_object_mut(), arguments.as_object()) {
             for (key, value) in args {
                 target.insert(key.clone(), value.clone());

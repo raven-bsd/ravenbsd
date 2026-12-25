@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "coretest"
+description = "Core test service used by low-level integration profiles."
 exec = "/sbin/coretest"
 needs = ["scheme:null", "scheme:zero", "scheme:rand", "scheme:sys", "scheme:log"]
 readiness = "exit"

@@ -3,6 +3,7 @@
 
 # K435: one one-shot SSH kernel-contract conformance probe.
 name = "ssh-contract"
+description = "Test service `ssh-contract` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/ssh-contract"
 args = []
 needs = ["scheme:file", "scheme:net", "scheme:pty"]

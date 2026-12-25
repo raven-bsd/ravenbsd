@@ -3,6 +3,7 @@
 
 # S67: run the matched xHCI driver once and wait for it to finish the QEMU keyboard enumeration.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "test"]
 needs = ["scheme:pci"]

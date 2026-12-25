@@ -3,6 +3,7 @@
 
 # K445 release-profile conformance probe: K1-K6 only.
 name = "ssh-contract"
+description = "Test service `ssh-contract` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/ssh-contract"
 args = ["k1k6"]
 needs = ["scheme:file", "scheme:net", "scheme:pty"]

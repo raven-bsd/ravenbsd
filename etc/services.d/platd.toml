@@ -2,5 +2,6 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "platd"
+description = "Platform hardware service. Provides board/platform information and control services used by Pi services."
 exec = "/sbin/platd"
 restart = "never"

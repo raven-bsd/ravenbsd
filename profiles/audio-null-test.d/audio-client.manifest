@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "audio-client"
+description = "Audio test client service used to exercise the audio device stack."
 exec = "/bin/audio-client"
 needs = ["scheme:audio"]
 grants = ["initfs"]

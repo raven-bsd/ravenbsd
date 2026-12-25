@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Preserve the UFS SSH policy and expose the late station management endpoint.
 name = "sshd"
+description = "OpenSSH server. Listens for remote login and terminal sessions; optional and not boot-critical."
 exec = "/sbin/sshd"
 args = ["/sbin/sshd", "-D", "-E", "/tmp/sshd.log", "-f", "/etc/ssh/sshd_config"]
 needs = ["netd", "vfsd", "consd", "ptyd", "ssh-chmod", "ssh-hostkeys"]

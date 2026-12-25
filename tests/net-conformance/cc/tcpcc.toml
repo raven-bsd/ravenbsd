@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "tcpcc"
+description = "Test service `tcpcc` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/tcpcc"
 needs = ["scheme:net"]
 readiness = "exit"

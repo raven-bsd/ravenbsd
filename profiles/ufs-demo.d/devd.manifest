@@ -6,6 +6,7 @@
 # function; the grant lands at handle 3. blockd consumes disk:; the network services stay
 # disabled in this demo and are started explicitly by the multi-driver qtest.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd"]
 needs = ["scheme:pci"]

@@ -15,7 +15,6 @@ use ratatui_glamour::{
     color::lerp_color,
     list::List as GlamourList,
     rule, surface,
-    table::Table as GlamourTable,
     tree::{Tree as GlamourTree, TreeNode, rounded_enumerator},
     widgets::{
         diff::Model as DiffModel,
@@ -38,7 +37,10 @@ use crate::app::{
 };
 use crate::nav::{NavRowKind, Navigation, category_leaf_label, category_leaves};
 use crate::theme::{DashboardTheme, glyph};
-use crate::view::{FieldControl, SchemaField};
+use crate::view::{
+    FieldControl, ResultFormat, SPACING_EXTENSION, SchemaField, SelectionBinding, TONE_EXTENSION,
+    row_key, table_data,
+};
 
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 20;
@@ -563,6 +565,8 @@ struct PageRenderer<'a> {
     page_title: String,
     y: u16,
     started: bool,
+    previous_kind: Option<ViewNodeKind>,
+    selection_row_y: Option<u16>,
 }
 
 impl<'a> PageRenderer<'a> {
@@ -589,6 +593,8 @@ impl<'a> PageRenderer<'a> {
             page_title,
             y: 0,
             started: false,
+            previous_kind: None,
+            selection_row_y: None,
         }
     }
 
@@ -597,6 +603,21 @@ impl<'a> PageRenderer<'a> {
             self.y = self.y.saturating_add(1);
         }
         self.started = true;
+    }
+
+    fn begin_node(&mut self, node: &ViewNode) {
+        let compact = node
+            .extensions
+            .get(SPACING_EXTENSION)
+            .and_then(Value::as_str)
+            .is_some_and(|spacing| spacing == "compact");
+        let consecutive_compact = matches!(node.kind, ViewNodeKind::ReadOnly)
+            && self.previous_kind == Some(ViewNodeKind::ReadOnly);
+        if compact || consecutive_compact {
+            self.started = true;
+        } else {
+            self.begin_block();
+        }
     }
 
     fn heading_visible(&self, heading: &str, scope: &str) -> bool {
@@ -608,6 +629,7 @@ impl<'a> PageRenderer<'a> {
     fn draw_heading(&mut self, heading: &str) {
         self.y = self.y.saturating_add(1);
         self.started = true;
+        self.previous_kind = None;
         let y = self.y;
         rule::dashed_title(
             Rect::new(0, y, self.width, 1),
@@ -623,6 +645,7 @@ impl<'a> PageRenderer<'a> {
     fn draw_nodes(&mut self, nodes: &[ViewNode], scope: &str) {
         for node in nodes {
             self.draw_node(node, scope);
+            self.previous_kind = Some(node.kind);
         }
     }
 
@@ -690,7 +713,7 @@ impl<'a> PageRenderer<'a> {
                     } else {
                         heading
                     };
-                    self.begin_block();
+                    self.begin_node(node);
                     let y = self.y;
                     put(
                         self.buf,
@@ -703,8 +726,9 @@ impl<'a> PageRenderer<'a> {
                     self.y = y + 1;
                     return;
                 };
-                self.begin_block();
+                self.begin_node(node);
                 let y = self.y;
+                let mut compact_selector = false;
                 let multiline_height = if matches!(
                     self.page.fields.get(&node.id).map(|field| &field.control),
                     Some(FieldControl::Multiline { .. } | FieldControl::Json { .. })
@@ -720,26 +744,51 @@ impl<'a> PageRenderer<'a> {
                 let mut height = 1u16;
                 if let Some(field) = self.page.fields.get_mut(&node.id) {
                     if let FieldControl::Choice { radio } = &mut field.control {
-                        let gap = 4usize;
-                        let needed = radio
-                            .options
-                            .iter()
-                            .enumerate()
-                            .map(|(index, option)| {
-                                let gap_width = if index == 0 { 0 } else { gap };
-                                gap_width
-                                    + radio.symbol_width
-                                    + radio.label_gap
-                                    + UnicodeWidthStr::width(option.as_str())
-                            })
-                            .sum::<usize>() as u16;
-                        if needed <= control_w {
-                            radio.orientation = Orientation::Horizontal;
-                            radio.option_gap = gap;
-                            height = 1;
+                        if radio.options.len() > 3 {
+                            let gap = 1usize;
+                            let needed = radio
+                                .options
+                                .iter()
+                                .enumerate()
+                                .map(|(index, option)| {
+                                    let gap_width = if index == 0 { 0 } else { gap };
+                                    gap_width
+                                        + radio.symbol_width
+                                        + radio.label_gap
+                                        + UnicodeWidthStr::width(option.as_str())
+                                })
+                                .sum::<usize>() as u16;
+                            if needed <= control_w {
+                                radio.orientation = Orientation::Horizontal;
+                                radio.option_gap = gap;
+                                height = 1;
+                            } else {
+                                radio.orientation = Orientation::Horizontal;
+                                compact_selector = true;
+                                height = 1;
+                            }
                         } else {
-                            radio.orientation = Orientation::Vertical;
-                            height = radio.options.len().max(1) as u16;
+                            let gap = 4usize;
+                            let needed = radio
+                                .options
+                                .iter()
+                                .enumerate()
+                                .map(|(index, option)| {
+                                    let gap_width = if index == 0 { 0 } else { gap };
+                                    gap_width
+                                        + radio.symbol_width
+                                        + radio.label_gap
+                                        + UnicodeWidthStr::width(option.as_str())
+                                })
+                                .sum::<usize>() as u16;
+                            if needed <= control_w {
+                                radio.orientation = Orientation::Horizontal;
+                                radio.option_gap = gap;
+                                height = 1;
+                            } else {
+                                radio.orientation = Orientation::Vertical;
+                                height = radio.options.len().max(1) as u16;
+                            }
                         }
                     } else if matches!(
                         field.control,
@@ -773,7 +822,11 @@ impl<'a> PageRenderer<'a> {
                 if let Some(field) = self.page.fields.get_mut(&node.id) {
                     style_control(&mut field.control, theme, focused, changed_bg);
                     let area = Rect::new(control_x, y, control_w, height);
-                    field.control.render(area, self.buf);
+                    if compact_selector && let FieldControl::Choice { radio } = &field.control {
+                        draw_compact_choice(self.buf, area, radio, theme, ascii);
+                    } else {
+                        field.control.render(area, self.buf);
+                    }
                 }
                 let (error, help) = self
                     .page
@@ -820,7 +873,7 @@ impl<'a> PageRenderer<'a> {
                 } else {
                     heading
                 };
-                self.begin_block();
+                self.begin_node(node);
                 let y = self.y;
                 put(
                     self.buf,
@@ -830,13 +883,19 @@ impl<'a> PageRenderer<'a> {
                     &label,
                     Style::new().fg(theme.muted),
                 );
+                let value_style = node
+                    .extensions
+                    .get(TONE_EXTENSION)
+                    .and_then(Value::as_str)
+                    .map(|tone| Style::new().fg(theme.semantic_color(tone)))
+                    .unwrap_or_else(|| Style::new().fg(theme.fg));
                 put(
                     self.buf,
                     control_x,
                     y,
                     control_w,
                     &value_text(&node.value),
-                    Style::new().fg(theme.fg),
+                    value_style,
                 );
                 self.y = y + 1;
             }
@@ -856,7 +915,7 @@ impl<'a> PageRenderer<'a> {
                 if text.trim().is_empty() {
                     return;
                 }
-                self.begin_block();
+                self.begin_node(node);
                 let y = self.y;
                 let lines = wrap_text(&text, width.saturating_sub(4) as usize);
                 for (offset, line) in lines.iter().enumerate() {
@@ -883,7 +942,7 @@ impl<'a> PageRenderer<'a> {
                 if text.trim().is_empty() {
                     return;
                 }
-                self.begin_block();
+                self.begin_node(node);
                 let y = self.y;
                 let lines = wrap_text(&text, width.saturating_sub(4) as usize);
                 for (offset, line) in lines.iter().enumerate() {
@@ -904,7 +963,7 @@ impl<'a> PageRenderer<'a> {
                 } else {
                     heading
                 };
-                self.begin_block();
+                self.begin_node(node);
                 let y = self.y;
                 let lines = wrap_text(&text, width.saturating_sub(4) as usize);
                 for (offset, line) in lines.iter().enumerate() {
@@ -941,7 +1000,7 @@ impl<'a> PageRenderer<'a> {
                     }
                 }
                 if !lines.is_empty() {
-                    self.begin_block();
+                    self.begin_node(node);
                     let y = self.y;
                     for (offset, (line, style)) in lines.iter().enumerate() {
                         put(
@@ -960,7 +1019,7 @@ impl<'a> PageRenderer<'a> {
             ViewNodeKind::List => {
                 let items = list_items(node);
                 let show_label = !heading.is_empty() && self.heading_visible(&heading, scope);
-                self.begin_block();
+                self.begin_node(node);
                 let y = self.y;
                 let mut offset = 0u16;
                 if show_label {
@@ -1001,62 +1060,7 @@ impl<'a> PageRenderer<'a> {
                 self.y = y + offset;
             }
             ViewNodeKind::Table => {
-                let (headers, rows) = table_data(node);
-                if headers.is_empty() && rows.is_empty() {
-                    self.draw_nodes(&node.children, scope);
-                    return;
-                }
-                let show_label = !heading.is_empty() && self.heading_visible(&heading, scope);
-                self.begin_block();
-                let y = self.y;
-                let mut table_y = y;
-                if show_label {
-                    put(
-                        self.buf,
-                        2,
-                        table_y,
-                        width.saturating_sub(4),
-                        &heading,
-                        Style::new()
-                            .fg(theme.highlight)
-                            .add_modifier(Modifier::BOLD),
-                    );
-                    table_y += 1;
-                }
-                let table_width = width.saturating_sub(4).max(10);
-                let table = GlamourTable::new()
-                    .headers(headers)
-                    .rows(rows)
-                    .width(table_width)
-                    .border_top(false)
-                    .border_bottom(false)
-                    .border_left(false)
-                    .border_right(false)
-                    .border_header(false)
-                    .border_column(false)
-                    .border_row(false)
-                    .base_style(Style::new().fg(theme.fg).bg(theme.surface))
-                    .style_fn(move |row, _| {
-                        if row == -1 {
-                            Style::new()
-                                .fg(theme.primary)
-                                .bg(theme.surface)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::new().fg(theme.fg).bg(theme.surface)
-                        }
-                    });
-                let plan = table.plan(Rect::new(0, 0, table_width, 1000));
-                let table_height = (plan.header_height
-                    + plan
-                        .visible_rows
-                        .iter()
-                        .map(|row| plan.row_heights.get(*row).copied().unwrap_or(1))
-                        .sum::<usize>())
-                .max(1) as u16;
-                let table_area = Rect::new(2, table_y, table_width, table_height);
-                (&table).render(table_area, self.buf);
-                self.y = table_y + table_height;
+                self.draw_table(node, scope, &heading);
             }
             ViewNodeKind::HierarchicalNavigation => {
                 let show_label = !heading.is_empty() && self.heading_visible(&heading, scope);
@@ -1073,7 +1077,7 @@ impl<'a> PageRenderer<'a> {
                     .enumerator_style(Style::new().fg(theme.divider))
                     .indenter_style(Style::new().fg(theme.divider));
                 let lines = tree.lines();
-                self.begin_block();
+                self.begin_node(node);
                 let y = self.y;
                 let mut offset = 0u16;
                 if show_label {
@@ -1102,7 +1106,7 @@ impl<'a> PageRenderer<'a> {
                 } else {
                     heading
                 };
-                self.begin_block();
+                self.begin_node(node);
                 let y = self.y;
                 let line_text = if message.is_empty() {
                     label
@@ -1127,6 +1131,199 @@ impl<'a> PageRenderer<'a> {
             }
         }
     }
+    fn draw_table(&mut self, node: &ViewNode, scope: &str, heading: &str) {
+        let data = table_data(node);
+        if data.headers.is_empty() && data.rows.is_empty() {
+            self.draw_nodes(&node.children, scope);
+            return;
+        }
+        let theme = self.theme;
+        let width = self.width;
+        let show_label = !heading.is_empty() && self.heading_visible(heading, scope);
+        self.begin_node(node);
+        let table_y = self.y;
+        let mut y = table_y;
+        if show_label {
+            put(
+                self.buf,
+                2,
+                y,
+                width.saturating_sub(4),
+                heading,
+                Style::new()
+                    .fg(theme.highlight)
+                    .add_modifier(Modifier::BOLD),
+            );
+            y += 1;
+        }
+        let marker_width = 2u16;
+        let total_width = width.saturating_sub(4);
+        let columns_width = total_width.saturating_sub(marker_width);
+        let selection = SelectionBinding::from_node(node);
+        let selected = selection
+            .as_ref()
+            .and_then(|binding| binding.selected.as_deref());
+        let key_column = selection
+            .as_ref()
+            .map(|binding| binding.key_column)
+            .unwrap_or(0);
+        let focused = matches!(&self.focus, Some(FocusItem::Selection(id)) if id == &node.id);
+        let columns = data
+            .headers
+            .len()
+            .max(data.rows.iter().map(Vec::len).max().unwrap_or(0))
+            .max(1);
+        let mut widths = vec![1u16; columns];
+        for (index, header) in data.headers.iter().enumerate() {
+            widths[index] = widths[index].max(UnicodeWidthStr::width(header.text.as_str()) as u16);
+        }
+        for row in &data.rows {
+            for (index, cell) in row.iter().enumerate().take(columns) {
+                widths[index] =
+                    widths[index].max(UnicodeWidthStr::width(cell.text.as_str()) as u16);
+            }
+        }
+        let mut gap = 2u16;
+        let total_of = |widths: &[u16], gap: u16| -> u16 {
+            widths.iter().sum::<u16>() + gap.saturating_mul(columns.saturating_sub(1) as u16)
+        };
+        while total_of(&widths, gap) > columns_width {
+            let Some((index, _)) = widths
+                .iter()
+                .enumerate()
+                .filter(|(_, column)| **column > 1)
+                .max_by_key(|(_, column)| **column)
+            else {
+                break;
+            };
+            widths[index] -= 1;
+        }
+        if total_of(&widths, gap) > columns_width && columns > 1 {
+            gap = 0;
+        }
+        let column_x = |index: usize| -> u16 {
+            let offset: u16 =
+                widths.iter().take(index).sum::<u16>() + gap.saturating_mul(index as u16);
+            2u16.saturating_add(marker_width).saturating_add(offset)
+        };
+        if !data.headers.is_empty() {
+            put(
+                self.buf,
+                2,
+                y,
+                marker_width,
+                "  ",
+                Style::new().fg(theme.muted),
+            );
+            for (index, header) in data.headers.iter().enumerate().take(columns) {
+                put(
+                    self.buf,
+                    column_x(index),
+                    y,
+                    widths[index],
+                    &header.text,
+                    Style::new()
+                        .fg(theme.primary)
+                        .bg(theme.surface)
+                        .add_modifier(Modifier::BOLD),
+                );
+            }
+            y += 1;
+        }
+        if data.rows.is_empty() {
+            put(
+                self.buf,
+                2,
+                y,
+                total_width,
+                "(no matching rows)",
+                Style::new().fg(theme.muted),
+            );
+            y += 1;
+        } else {
+            for (row_index, row) in data.rows.iter().enumerate() {
+                let row_y = y + row_index as u16;
+                let key = row_key(&data, row_index, key_column);
+                let is_selected = selected.is_some_and(|selected| key.as_deref() == Some(selected));
+                if is_selected && focused && self.selection_row_y.is_none() {
+                    self.selection_row_y = Some(row_y);
+                }
+                let row_bg = if is_selected {
+                    theme.selected
+                } else {
+                    theme.surface
+                };
+                clear_rect(
+                    self.buf,
+                    Rect::new(2, row_y, total_width, 1),
+                    Style::new().fg(theme.fg).bg(row_bg),
+                );
+                if is_selected {
+                    put(
+                        self.buf,
+                        2,
+                        row_y,
+                        marker_width,
+                        &format!("{} ", glyph("▸", ">", self.ascii)),
+                        Style::new()
+                            .fg(theme.primary)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    );
+                }
+                for (index, cell) in row.iter().enumerate().take(columns) {
+                    let color = cell
+                        .tone
+                        .as_deref()
+                        .map(|tone| theme.semantic_color(tone))
+                        .unwrap_or(theme.fg);
+                    let mut style = Style::new().fg(color).bg(row_bg);
+                    if is_selected {
+                        style = style.add_modifier(Modifier::BOLD);
+                    }
+                    put(
+                        self.buf,
+                        column_x(index),
+                        row_y,
+                        widths[index],
+                        &cell.text,
+                        style,
+                    );
+                }
+            }
+            y = y.saturating_add(data.rows.len() as u16);
+        }
+        self.y = y;
+    }
+}
+
+fn draw_compact_choice(
+    buf: &mut Buffer,
+    area: Rect,
+    radio: &ratatui_glamour::widgets::radiogroup::Model,
+    theme: DashboardTheme,
+    ascii: bool,
+) {
+    let selected = radio
+        .options
+        .get(radio.selected)
+        .cloned()
+        .unwrap_or_default();
+    let left = glyph("‹", "<", ascii);
+    let right = glyph("›", ">", ascii);
+    let text = format!(
+        "{left} {selected} {right}  {}/{}",
+        radio.selected + 1,
+        radio.options.len()
+    );
+    put(
+        buf,
+        area.x,
+        area.y,
+        area.width,
+        &text,
+        Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
+    );
 }
 
 fn draw_page(
@@ -1200,12 +1397,26 @@ fn draw_page(
         }
         renderer.y = y + offset;
     }
+    let selection_row = renderer.selection_row_y;
     let total = renderer.y.min(offscreen_height);
     drop(renderer);
     let visible = body_height as usize;
     let max_scroll = usize::from(total).saturating_sub(visible);
     if page.scroll > max_scroll {
         page.scroll = max_scroll;
+    }
+    if matches!(
+        page.focusables.get(page.focus),
+        Some(FocusItem::Selection(_))
+    ) && let Some(row_y) = selection_row
+    {
+        let row = usize::from(row_y);
+        if row < page.scroll {
+            page.scroll = row.saturating_sub(1);
+        } else if row >= page.scroll.saturating_add(visible) {
+            page.scroll = row.saturating_add(1).saturating_sub(visible);
+        }
+        page.scroll = page.scroll.min(max_scroll);
     }
     for row in 0..visible {
         let src_y = page.scroll + row;
@@ -1218,6 +1429,20 @@ fn draw_page(
                 *dst = src;
             }
         }
+    }
+    if usize::from(total) > visible {
+        let track_area = Rect::new(area.right().saturating_sub(1), area.y, 1, body_height);
+        let mut state = ScrollbarState::new(usize::from(total))
+            .position(page.scroll)
+            .viewport_content_length(visible.max(1));
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .thumb_symbol(glyph("┃", "#", ascii))
+            .track_symbol(Some(glyph("│", "|", ascii)))
+            .begin_symbol(None)
+            .end_symbol(None)
+            .thumb_style(Style::new().fg(theme.primary).bg(theme.surface))
+            .track_style(Style::new().fg(theme.divider).bg(theme.surface));
+        StatefulWidget::render(scrollbar, track_area, buf, &mut state);
     }
     let bar_y = area.y.saturating_add(body_height);
     buf.set_style(
@@ -1616,40 +1841,96 @@ fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
         Overlay::Error { code, message } => {
             draw_error_dialog(buf, area, code, message, theme, ascii);
         }
-        Overlay::Result { title, body } => {
-            let inner = overlay_panel(
+        Overlay::Result {
+            title,
+            body,
+            format,
+            scroll,
+        } => {
+            let markdown = *format == ResultFormat::Markdown;
+            let surface = if markdown {
+                let dark = theme.overlay_surface();
+                clear_rect(buf, area, Style::new().fg(theme.muted).bg(dark));
+                dark
+            } else {
+                theme.surface
+            };
+            let width = if markdown {
+                area.width.min(90)
+            } else {
+                area.width.min(84)
+            };
+            let height = if markdown {
+                area.height.min(24)
+            } else {
+                area.height.min(22)
+            };
+            let inner =
+                overlay_panel_surface(buf, area, width, height, title, theme, ascii, surface);
+            if inner.width == 0 || inner.height == 0 {
+                return;
+            }
+            let visible = inner.height.saturating_sub(1) as usize;
+            let (lines, footer) = if markdown {
+                let lines = super::markdown::render(body, inner.width as usize, theme);
+                (
+                    lines,
+                    format!(
+                        "{} PgUp/PgDn scroll   ·   Esc close",
+                        glyph("↑↓", "up/down", ascii)
+                    ),
+                )
+            } else {
+                let lines: Vec<Line<'static>> = body
+                    .lines()
+                    .map(|line| {
+                        Line::from(Span::styled(line.to_owned(), Style::new().fg(theme.fg)))
+                    })
+                    .collect();
+                (lines, "Esc close".to_owned())
+            };
+            let max_scroll = lines.len().saturating_sub(visible);
+            *scroll = (*scroll).min(max_scroll);
+            for (offset, line) in lines.iter().skip(*scroll).take(visible).enumerate() {
+                let y = inner.y + offset as u16;
+                clear_rect(
+                    buf,
+                    Rect::new(inner.x, y, inner.width, 1),
+                    Style::new().fg(theme.fg).bg(surface),
+                );
+                let styled = Line::from(
+                    line.spans
+                        .iter()
+                        .map(|span| {
+                            Span::styled(span.content.clone().into_owned(), span.style.bg(surface))
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                buf.set_line(inner.x, y, &styled, inner.width);
+            }
+            if max_scroll > 0 && visible > 0 {
+                let track_area =
+                    Rect::new(inner.right().saturating_sub(1), inner.y, 1, visible as u16);
+                let mut state = ScrollbarState::new(lines.len())
+                    .position(*scroll)
+                    .viewport_content_length(visible.max(1));
+                let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                    .thumb_symbol(glyph("┃", "#", ascii))
+                    .track_symbol(Some(glyph("│", "|", ascii)))
+                    .begin_symbol(None)
+                    .end_symbol(None)
+                    .thumb_style(Style::new().fg(theme.primary).bg(surface))
+                    .track_style(Style::new().fg(theme.divider).bg(surface));
+                StatefulWidget::render(scrollbar, track_area, buf, &mut state);
+            }
+            put(
                 buf,
-                area,
-                area.width.min(84),
-                area.height.min(22),
-                title,
-                theme,
-                ascii,
+                inner.x,
+                inner.bottom() - 1,
+                inner.width,
+                &footer,
+                Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
             );
-            for (offset, line) in body
-                .lines()
-                .take(inner.height.saturating_sub(1) as usize)
-                .enumerate()
-            {
-                put(
-                    buf,
-                    inner.x,
-                    inner.y + offset as u16,
-                    inner.width,
-                    line,
-                    Style::new().fg(theme.fg),
-                );
-            }
-            if inner.height > 0 {
-                put(
-                    buf,
-                    inner.x,
-                    inner.bottom() - 1,
-                    inner.width,
-                    "Esc close",
-                    Style::new().fg(theme.primary).add_modifier(Modifier::BOLD),
-                );
-            }
         }
     }
 }
@@ -2229,13 +2510,23 @@ fn draw_left_button_row(
     if area.width == 0 || area.height == 0 || buttons.is_empty() {
         return;
     }
-    let gap = 3u16;
+    let widths: Vec<u16> = buttons
+        .iter()
+        .map(|(label, _)| button_width(label))
+        .collect();
+    let labels_width = widths.iter().sum::<u16>();
+    let mut gap = 3u16;
+    while gap > 0
+        && labels_width.saturating_add(gap.saturating_mul(buttons.len().saturating_sub(1) as u16))
+            > area.width
+    {
+        gap -= 1;
+    }
     let mut x = area.x;
-    for (label, selected) in buttons {
+    for ((label, selected), width) in buttons.iter().zip(widths) {
         if x >= area.right() {
             break;
         }
-        let width = button_width(label);
         let visible = width.min(area.right().saturating_sub(x));
         draw_button(
             buf,
@@ -2287,6 +2578,20 @@ fn overlay_panel(
     theme: DashboardTheme,
     ascii: bool,
 ) -> Rect {
+    overlay_panel_surface(buf, area, width, height, title, theme, ascii, theme.surface)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn overlay_panel_surface(
+    buf: &mut Buffer,
+    area: Rect,
+    width: u16,
+    height: u16,
+    title: &str,
+    theme: DashboardTheme,
+    ascii: bool,
+    surface_color: Color,
+) -> Rect {
     let width = width.max(12).min(area.width);
     let height = height.max(5).min(area.height);
     let rect = surface::centered_rect(area, width, height);
@@ -2299,10 +2604,10 @@ fn overlay_panel(
         .borders(Borders::ALL)
         .border_set(border.into_border_set())
         .border_style(Style::new().fg(theme.primary))
-        .style(Style::new().fg(theme.fg).bg(theme.surface));
+        .style(Style::new().fg(theme.fg).bg(surface_color));
     let inner = block.inner(rect);
     block.render(rect, buf);
-    clear_rect(buf, inner, Style::new().fg(theme.fg).bg(theme.surface));
+    clear_rect(buf, inner, Style::new().fg(theme.fg).bg(surface_color));
     if inner.height >= 2 && inner.width >= 4 {
         draw_dialog_title(
             buf,
@@ -2677,41 +2982,6 @@ fn list_items(node: &ViewNode) -> Vec<String> {
             })
             .collect(),
     }
-}
-
-fn table_data(node: &ViewNode) -> (Vec<String>, Vec<Vec<String>>) {
-    let Some(Value::Array(items)) = &node.value else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut headers: Vec<String> = Vec::new();
-    for item in items {
-        match item {
-            Value::Array(cells) => rows.push(cells.iter().map(value_text_ref).collect()),
-            Value::Object(map) => {
-                if headers.is_empty() {
-                    headers = map.keys().cloned().collect();
-                }
-                rows.push(
-                    headers
-                        .iter()
-                        .map(|key| map.get(key).map(value_text_ref).unwrap_or_default())
-                        .collect(),
-                );
-            }
-            other => rows.push(vec![value_text_ref(other)]),
-        }
-    }
-    if headers.is_empty()
-        && rows.len() > 1
-        && rows.first().is_some_and(|row| {
-            row.iter()
-                .any(|cell| !cell.chars().all(|c| c.is_ascii_digit()))
-        })
-    {
-        headers = rows.remove(0);
-    }
-    (headers, rows)
 }
 
 fn tree_node_from_view(node: &ViewNode) -> TreeNode {

@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "rsh"
+description = "Root shell/session service used by the console and test profiles."
 exec = "/bin/rsh"
 needs = ["consd", "vfsd", "ramfsd", "initfsd"]
 restart = "never"

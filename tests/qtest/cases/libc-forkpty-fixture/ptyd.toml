@@ -5,6 +5,7 @@
 # libc client is the case's exit condition.
 
 name = "ptyd"
+description = "Pseudo-terminal server. Provides the pty: scheme for terminal sessions."
 exec = "/sbin/ptyd"
 needs = ["logd"]
 provides = ["scheme:pty"]

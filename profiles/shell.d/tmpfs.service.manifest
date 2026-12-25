@@ -5,6 +5,7 @@
 # instance stays at the default 0755 for `/etc` ramfs mounts in the test profiles.
 
 name = "tmpfs"
+description = "Writable tmpfs service providing the /tmp mount with sticky permissions."
 exec = "/sbin/ramfsd"
 args = ["/sbin/ramfsd", "--scheme", "tmpfs", "--root-mode", "1777"]
 needs = ["logd"]

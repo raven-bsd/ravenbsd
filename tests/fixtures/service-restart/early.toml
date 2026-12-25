@@ -3,6 +3,7 @@
 
 # Exits without registering. The process watch must win over the deadline.
 name = "early"
+description = "Test service `early` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/srrestart"
 args = ["early"]
 provides = ["scheme:early"]

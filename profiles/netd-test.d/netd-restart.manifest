@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "netd-restart"
+description = "Network restart test helper."
 exec = "/bin/svcctl"
 args = ["svcctl", "restart", "netd"]
 needs = ["netd-probe"]

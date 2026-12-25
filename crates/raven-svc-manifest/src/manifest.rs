@@ -8,7 +8,8 @@ use alloc::vec::Vec;
 
 use crate::parse::{
     MAX_TEXT_BYTES, array_value, bool_value, error, integer_value, is_env_key, is_key_text,
-    is_scheme_name, is_service_name, scheme_name, split_key_value, string_value, strip_comment,
+    is_scheme_name, is_service_name, scheme_name, split_key_value, string_value,
+    string_value_with_limit, strip_comment,
 };
 
 /// Largest accepted `ready_timeout_ms` value, in milliseconds.
@@ -49,6 +50,8 @@ pub enum Readiness {
 pub struct Manifest {
     /// Service name, `[a-z0-9_-]{1,32}` and unique within a graph.
     pub name: String,
+    /// Required Markdown service description (what it does and why it matters).
+    pub description: String,
     /// Absolute path of the executable.
     pub exec: String,
     /// Fixed arguments passed to the executable.
@@ -95,6 +98,7 @@ impl Default for Manifest {
     fn default() -> Self {
         Self {
             name: String::new(),
+            description: String::new(),
             exec: String::new(),
             args: Vec::new(),
             needs: Vec::new(),
@@ -151,6 +155,76 @@ pub enum ParseErrorKind {
     TooLarge,
 }
 
+/// Maximum decoded description length in bytes.
+const MAX_DESCRIPTION_BYTES: usize = 4096;
+
+/// Decode a TOML multiline basic string body, consuming lines until the closing `"""`.
+///
+/// `first` is the text after the opening delimiter on the starting line. Standard escapes
+/// (backslash, quote, newline, tab) are decoded; a newline immediately after the opening
+/// delimiter is not part of the value.
+fn multiline_description(
+    first: &str,
+    lines: &[&str],
+    start_index: usize,
+    start_line: usize,
+) -> Result<(String, usize), ParseError> {
+    let mut value = String::new();
+    let mut segment = first;
+    let mut index = start_index;
+    let mut first_segment = true;
+    loop {
+        if let Some(end) = segment.find("\"\"\"") {
+            let content = &segment[..end];
+            append_escaped(&mut value, content, start_line)?;
+            let trailing = segment[end + 3..].trim();
+            if !trailing.is_empty() && !trailing.starts_with('#') {
+                return Err(error(start_line, ParseErrorKind::Syntax));
+            }
+            if value.len() > MAX_DESCRIPTION_BYTES {
+                return Err(error(start_line, ParseErrorKind::TooLarge));
+            }
+            return Ok((value, index + 1));
+        }
+        append_escaped(&mut value, segment, start_line)?;
+        if value.len() > MAX_DESCRIPTION_BYTES {
+            return Err(error(start_line, ParseErrorKind::TooLarge));
+        }
+        index += 1;
+        if index >= lines.len() {
+            return Err(error(start_line, ParseErrorKind::Syntax));
+        }
+        // The first newline immediately after the opening delimiter is trimmed by TOML.
+        if !(first_segment && first.is_empty()) {
+            value.push('\n');
+        }
+        first_segment = false;
+        segment = lines[index];
+    }
+}
+
+fn append_escaped(out: &mut String, text: &str, line: usize) -> Result<(), ParseError> {
+    let mut chars = text.chars();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        let escaped = chars
+            .next()
+            .ok_or_else(|| error(line, ParseErrorKind::Syntax))?;
+        match escaped {
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            _ => return Err(error(line, ParseErrorKind::Syntax)),
+        }
+    }
+    Ok(())
+}
+
 impl Manifest {
     /// Parse one manifest using the exact TOML subset from CONTRACTS K10.
     ///
@@ -162,6 +236,7 @@ impl Manifest {
         }
 
         let mut name = None;
+        let mut description = None;
         let mut exec = None;
         let mut args = Vec::new();
         let mut needs = Vec::new();
@@ -187,12 +262,15 @@ impl Manifest {
         let mut env_seen = Vec::new();
         let mut in_env = false;
         let mut last_line = 1;
+        let lines: Vec<&str> = text.lines().collect();
+        let mut line_index = 0usize;
 
-        for (index, raw_line) in text.lines().enumerate() {
-            let line = index + 1;
+        while line_index < lines.len() {
+            let line = line_index + 1;
             last_line = line;
-            let trimmed = strip_comment(raw_line).trim();
+            let trimmed = strip_comment(lines[line_index]).trim();
             if trimmed.is_empty() {
+                line_index += 1;
                 continue;
             }
             if trimmed.starts_with('[') {
@@ -203,6 +281,7 @@ impl Manifest {
                     return Err(error(line, ParseErrorKind::DuplicateKey("env".to_string())));
                 }
                 in_env = true;
+                line_index += 1;
                 continue;
             }
             let Some((key, value)) = split_key_value(trimmed) else {
@@ -222,6 +301,7 @@ impl Manifest {
                 let value = string_value(value, line, "env")?;
                 env_seen.push(key.to_string());
                 env.push((key.to_string(), value));
+                line_index += 1;
                 continue;
             }
 
@@ -229,6 +309,7 @@ impl Manifest {
                 return Err(error(line, ParseErrorKind::DuplicateKey(key.to_string())));
             }
 
+            let mut consumed_multiline = false;
             match key {
                 "name" => {
                     let value = string_value(value, line, "name")?;
@@ -236,6 +317,23 @@ impl Manifest {
                         return Err(error(line, ParseErrorKind::InvalidName));
                     }
                     name = Some(value);
+                }
+                "description" => {
+                    if let Some(rest) = value.strip_prefix("\"\"\"") {
+                        let (parsed, next_index) =
+                            multiline_description(rest, &lines, line_index, line)?;
+                        description = Some(parsed);
+                        line_index = next_index;
+                        consumed_multiline = true;
+                    } else {
+                        let value = string_value_with_limit(
+                            value,
+                            line,
+                            "description",
+                            MAX_DESCRIPTION_BYTES,
+                        )?;
+                        description = Some(value);
+                    }
                 }
                 "exec" => {
                     let value = string_value(value, line, "exec")?;
@@ -364,12 +462,25 @@ impl Manifest {
                 _ => return Err(error(line, ParseErrorKind::UnknownKey(key.to_string()))),
             }
             seen.push(key.to_string());
+            if !consumed_multiline {
+                line_index += 1;
+            }
         }
 
         let error_line = last_line.max(1);
         let Some(name) = name else {
             return Err(error(error_line, ParseErrorKind::MissingKey("name")));
         };
+        let Some(description) = description else {
+            return Err(error(error_line, ParseErrorKind::MissingKey("description")));
+        };
+        let description = description.trim().to_string();
+        if description.is_empty() {
+            return Err(error(
+                error_line,
+                ParseErrorKind::InvalidValue("description"),
+            ));
+        }
         let Some(exec) = exec else {
             return Err(error(error_line, ParseErrorKind::MissingKey("exec")));
         };
@@ -383,6 +494,7 @@ impl Manifest {
         }
         Ok(Self {
             name,
+            description,
             exec,
             args,
             needs,
@@ -411,18 +523,36 @@ impl Manifest {
 mod tests {
     use super::*;
 
+    fn documented(text: &str) -> String {
+        if text
+            .lines()
+            .any(|line| line.trim_start().starts_with("description ="))
+        {
+            return text.to_owned();
+        }
+        if let Some(index) = text.find("\n[env]") {
+            format!(
+                "{}\ndescription = \"test service\"{}",
+                &text[..index],
+                &text[index..]
+            )
+        } else {
+            format!("{text}\ndescription = \"test service\"\n")
+        }
+    }
+
     fn parse(text: &str) -> Manifest {
-        Manifest::parse(text).expect("manifest should parse")
+        Manifest::parse(&documented(text)).expect("manifest should parse")
     }
 
     fn kind(text: &str) -> ParseErrorKind {
-        Manifest::parse(text)
+        Manifest::parse(&documented(text))
             .expect_err("manifest should fail")
             .kind
     }
 
     fn line(text: &str) -> usize {
-        Manifest::parse(text)
+        Manifest::parse(&documented(text))
             .expect_err("manifest should fail")
             .line
     }
@@ -464,6 +594,11 @@ mod tests {
         let manifest = parse(
             r#"
 name = "vfsd"
+description = """
+# vfsd
+
+Virtual filesystem broker.
+"""
 exec = "/sbin/vfsd"
 args = ["--foreground", "x"]
 needs = ["logd", "scheme:block"]
@@ -486,6 +621,7 @@ FOO = "bar"
 "#,
         );
         assert_eq!(manifest.name, "vfsd");
+        assert!(manifest.description.contains("Virtual filesystem broker."));
         assert_eq!(manifest.exec, "/sbin/vfsd");
         assert_eq!(manifest.args, ["--foreground", "x"]);
         assert_eq!(manifest.needs, ["logd", "scheme:block"]);
@@ -715,7 +851,7 @@ FOO = "bar"
 
     #[test]
     fn env_errors_are_line_tagged() {
-        assert_eq!(line("name = \"x\"\nexec = \"/x\"\n[env]\n1BAD = \"v\""), 4);
+        assert_eq!(line("name = \"x\"\nexec = \"/x\"\n[env]\n1BAD = \"v\""), 5);
         assert!(matches!(
             kind("name = \"x\"\nexec = \"/x\"\n[env]\nA = \"1\"\nA = \"2\""),
             ParseErrorKind::DuplicateKey(key) if key == "A"
@@ -838,6 +974,52 @@ FOO = "bar"
             kind("name = \"x\"\nexec = \"/x\"\ngrants = []\ngrants = []"),
             ParseErrorKind::DuplicateKey(key) if key == "grants"
         ));
+    }
+
+    #[test]
+    fn description_is_required_and_must_not_be_empty() {
+        assert!(matches!(
+            Manifest::parse("name = \"x\"\nexec = \"/x\"fails")
+                .unwrap_err()
+                .kind,
+            ParseErrorKind::Syntax
+        ));
+        assert!(matches!(
+            Manifest::parse("name = \"x\"\nexec = \"/x\"")
+                .unwrap_err()
+                .kind,
+            ParseErrorKind::MissingKey("description")
+        ));
+        assert!(matches!(
+            Manifest::parse("name = \"x\"\nexec = \"/x\"\ndescription = \"   \"")
+                .unwrap_err()
+                .kind,
+            ParseErrorKind::InvalidValue("description")
+        ));
+    }
+
+    #[test]
+    fn multiline_markdown_description_is_parsed() {
+        let manifest = parse(
+            "name = \"x\"\nexec = \"/x\"\ndescription = \"\"\"\n**What it does:** Example.\n\n- bullet\n- next\n\"\"\"\nrestart = \"always\"",
+        );
+        assert_eq!(
+            manifest.description,
+            "**What it does:** Example.\n\n- bullet\n- next"
+        );
+        assert_eq!(manifest.restart, Restart::Always);
+    }
+
+    #[test]
+    fn multiline_description_rejects_trailing_junk_and_unterminated() {
+        assert_eq!(
+            kind("name = \"x\"\nexec = \"/x\"\ndescription = \"\"\"a\"\"\" junk"),
+            ParseErrorKind::Syntax
+        );
+        assert_eq!(
+            kind("name = \"x\"\nexec = \"/x\"\ndescription = \"\"\"unterminated"),
+            ParseErrorKind::Syntax
+        );
     }
 
     #[test]

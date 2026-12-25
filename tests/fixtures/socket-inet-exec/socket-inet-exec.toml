@@ -6,6 +6,7 @@
 # init with this service's status.
 
 name = "socket-inet-exec"
+description = "Test service `socket-inet-exec` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/socket-inet-exec"
 needs = ["scheme:net"]
 readiness = "none"

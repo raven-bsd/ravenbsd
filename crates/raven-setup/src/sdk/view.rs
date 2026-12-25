@@ -22,6 +22,18 @@ pub const BINDING_EXTENSION: &str = "x-setup-binding";
 ///
 /// Shape: `{"capability": "<id>", "result_path": "<dotted path>"}`.
 pub const OPTIONS_EXTENSION: &str = "x-setup-options";
+/// Semantic tone for a view node or table cell (`success`, `warning`, `error`, `muted`, `accent`).
+pub const TONE_EXTENSION: &str = "x-setup-tone";
+/// Selectable table/list metadata: capability binding, key column, selected key and info query.
+pub const SELECTION_EXTENSION: &str = "x-setup-selection";
+/// Mark an action node as immediately executable through plan/apply.
+pub const IMMEDIATE_ACTION_EXTENSION: &str = "x-setup-immediate";
+/// Presentation format for an action/query result (`markdown`).
+pub const RESULT_FORMAT_EXTENSION: &str = "x-setup-result-format";
+/// Optional spacing override for a view node (`compact` or `normal`).
+pub const SPACING_EXTENSION: &str = "x-setup-spacing";
+/// Mark a bound field as view/session state: commit immediately, reload and do not mark dirty.
+pub const EPHEMERAL_EXTENSION: &str = "x-setup-ephemeral";
 
 /// Build a view incrementally while rejecting duplicate node ids.
 #[derive(Clone, Debug)]

@@ -5,6 +5,7 @@
 # before the login path. Producing the rows must not depend on the optional-service wave or on
 # the console login. The probe itself needs the same services getty needs.
 name = "getty"
+description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
 exec = "/bin/getty"
 needs = ["posix-aio-conformance", "consd", "vfsd", "ramfsd", "initfsd", "scheme:pty"]
 namespace = ["net"]

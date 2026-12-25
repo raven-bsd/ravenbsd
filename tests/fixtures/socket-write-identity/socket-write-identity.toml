@@ -5,6 +5,7 @@
 # and the blocking round-trip directly. The test-only svcd.conf exits init with this service status.
 
 name = "socket-write-identity"
+description = "Test service `socket-write-identity` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/socket-write-identity"
 needs = []
 readiness = "none"

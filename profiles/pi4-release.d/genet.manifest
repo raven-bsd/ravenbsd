@@ -5,6 +5,7 @@
 # with the BAR/DMA/IRQ handles; the svcd service entry is staged disabled to
 # keep exactly one launcher. netd waits for the `nic:` scheme it registers.
 name = "genet"
+description = "Pi 4 GENET Ethernet driver service. Provides the nic: scheme consumed by netd."
 exec = "/sbin/genet"
 needs = ["logd", "scheme:plat"]
 provides = ["scheme:nic"]

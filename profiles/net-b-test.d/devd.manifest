@@ -5,6 +5,7 @@
 # `scheme:nic` is devd's readiness gate: it names the driver's control scheme, so svcd marks devd
 # ready (and starts the probe's wave) only after the driver has registered `nic:`.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "test"]
 needs = ["scheme:pci"]

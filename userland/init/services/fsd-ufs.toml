@@ -5,6 +5,7 @@
 # `newfs` on this branch formats the whole `block:0` device (it has no partition selector), so
 # fsd-ufs reads partition 0. A later ticket can select GPT partition 1 once newfs grows `-p`.
 name = "fsd-ufs"
+description = "UFS filesystem server. Selects a GPT partition from block: and serves it as the ufs: scheme."
 exec = "/sbin/fsd-ufs"
 needs = ["scheme:block"]
 provides = ["scheme:ufs"]

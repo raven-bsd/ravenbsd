@@ -4,6 +4,7 @@
 # The hw-sound devd: launch the QEMU intel-hda function and wait for the driver's `hda:` scheme.
 # `scheme:hda` is the readiness gate that orders audiod after the driver.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd"]
 needs = ["scheme:pci"]

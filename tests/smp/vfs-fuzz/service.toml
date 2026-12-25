@@ -4,6 +4,7 @@
 # K478 VFS path fuzz: one-shot service after vfsd/initfsd are ready.
 
 name = "vfs-fuzz"
+description = "Test service `vfs-fuzz` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/vfs-fuzz"
 needs = ["scheme:file", "consd", "logd"]
 readiness = "none"

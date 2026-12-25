@@ -5,6 +5,7 @@
 # consumer in this profile. The service is staged with the profile fragment until the driver has
 # its board entry and MMIO/DMA adapter.
 name = "emmc2"
+description = "Pi 4 EMMC2 card driver. Provides the disk: scheme used by blockd for the SD/EMMC card."
 exec = "/sbin/emmc2"
 needs = ["logd"]
 provides = ["scheme:disk"]

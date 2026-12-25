@@ -4,6 +4,7 @@
 # C19 conformance first half: frame/context signal test (test-only service).
 
 name = "c19-signal"
+description = "Test service `c19-signal` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/c19-signal"
 args = ["/bin/c19-signal"]
 needs = []

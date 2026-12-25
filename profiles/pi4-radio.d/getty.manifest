@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Radio profile: login sees late wlan: registration; only netd has a direct grant.
 name = "getty"
+description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
 exec = "/bin/getty"
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "scheme:pty", "syslogd", "usb-boot"]
 namespace = ["net", "resolv", "wlan"]

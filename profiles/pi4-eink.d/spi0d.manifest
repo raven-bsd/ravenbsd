@@ -5,6 +5,7 @@
 # window; this svcd entry stays disabled so there is exactly one launcher and only exists to
 # publish the `spi` prefix to einkd. The panel BUSY wait stays in einkd.
 name = "spi0d"
+description = "Pi SPI0 controller service. Provides the spi: scheme to board peripherals."
 exec = "/sbin/spi0d"
 restart = "never"
 max_restarts = 0

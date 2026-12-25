@@ -3,6 +3,7 @@
 
 # The test instance runs the matched driver for ten launch/exit cycles and exits when done.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "test"]
 needs = ["scheme:pci"]

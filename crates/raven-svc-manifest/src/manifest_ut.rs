@@ -5,8 +5,19 @@
 
 use super::*;
 
+fn documented(text: &str) -> String {
+    if text
+        .lines()
+        .any(|line| line.trim_start().starts_with("description ="))
+    {
+        text.to_owned()
+    } else {
+        format!("{text}\ndescription = \"test service\"\n")
+    }
+}
+
 fn parse(text: &str) -> Manifest {
-    Manifest::parse(text).expect("manifest should parse")
+    Manifest::parse(&documented(text)).expect("manifest should parse")
 }
 
 #[test]
@@ -26,9 +37,11 @@ fn the_maximum_is_five_minutes() {
 #[test]
 fn one_above_the_maximum_is_rejected() {
     assert!(matches!(
-        Manifest::parse("name = \"x\"\nexec = \"/x\"\nready_timeout_ms = 300001")
-            .expect_err("out of range")
-            .kind,
+        Manifest::parse(&documented(
+            "name = \"x\"\nexec = \"/x\"\nready_timeout_ms = 300001"
+        ))
+        .expect_err("out of range")
+        .kind,
         ParseErrorKind::IntegerOutOfRange("ready_timeout_ms")
     ));
 }
@@ -55,7 +68,7 @@ fn file_readiness_parses_the_file_and_match() {
 fn file_readiness_requires_the_file() {
     assert!(matches!(
         Manifest::parse(
-            "name = \"sshd\"\nexec = \"/sbin/sshd\"\nreadiness = \"file\"\nready_match = \"x\""
+            "name = \"sshd\"\nexec = \"/sbin/sshd\"\nreadiness = \"file\"\nready_match = \"x\"\ndescription = \"test\""
         )
         .expect_err("missing ready_file")
         .kind,
@@ -67,7 +80,7 @@ fn file_readiness_requires_the_file() {
 fn file_readiness_requires_the_match() {
     assert!(matches!(
         Manifest::parse(
-            "name = \"sshd\"\nexec = \"/sbin/sshd\"\nreadiness = \"file\"\nready_file = \"/tmp/x\""
+            "name = \"sshd\"\nexec = \"/sbin/sshd\"\nreadiness = \"file\"\nready_file = \"/tmp/x\"\ndescription = \"test\""
         )
         .expect_err("missing ready_match")
         .kind,
@@ -79,10 +92,40 @@ fn file_readiness_requires_the_match() {
 fn ready_file_must_be_absolute() {
     assert!(matches!(
         Manifest::parse(
-            "name = \"sshd\"\nexec = \"/sbin/sshd\"\nreadiness = \"file\"\nready_file = \"tmp/x\"\nready_match = \"x\""
+            "name = \"sshd\"\nexec = \"/sbin/sshd\"\nreadiness = \"file\"\nready_file = \"tmp/x\"\nready_match = \"x\"\ndescription = \"test\""
         )
         .expect_err("relative ready_file")
         .kind,
         ParseErrorKind::InvalidValue("ready_file")
     ));
+}
+
+#[test]
+fn every_shipped_service_manifest_carries_a_description() {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for directory in ["etc/services.d", "userland/init/services"] {
+        let directory = base.join(directory);
+        let mut paths: Vec<_> = std::fs::read_dir(&directory)
+            .expect("service directory")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("toml"))
+            .collect();
+        paths.sort();
+        assert!(
+            !paths.is_empty(),
+            "{} has service manifests",
+            directory.display()
+        );
+        for path in paths {
+            let text = std::fs::read_to_string(&path).expect("manifest text");
+            let manifest = Manifest::parse(&text)
+                .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+            assert!(
+                !manifest.description.trim().is_empty(),
+                "{}: empty description",
+                path.display()
+            );
+        }
+    }
 }

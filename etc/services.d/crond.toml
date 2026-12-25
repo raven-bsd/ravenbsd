@@ -4,6 +4,7 @@
 # Minimal cron daemon. It reads /var/cron/<user> and spawns jobs through the kernel;
 # the image must mount a writable /var/cron (the P4y qtest mounts ramfs there).
 name = "crond"
+description = "Minimal cron daemon. Reads /var/cron/<user> and launches due jobs through the kernel."
 exec = "/sbin/crond"
 needs = ["scheme:file"]
 readiness = "none"

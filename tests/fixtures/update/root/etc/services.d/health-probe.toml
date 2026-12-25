@@ -4,6 +4,7 @@
 # One-shot UFS-root service: readiness is the clean exit, so the health marker waits for a real
 # root service result rather than for "all services up".
 name = "health-probe"
+description = "Test service `health-probe` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/health-probe"
 args = ["health-probe"]
 needs = ["scheme:file"]

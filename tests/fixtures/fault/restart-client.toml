@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "client"
+description = "Test service `client` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/frtsvc"
 args = ["restart"]
 needs = ["scheme:frt"]

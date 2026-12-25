@@ -5,6 +5,7 @@
 # schemes so no panel access happens on the boot/getty path. The panel BUSY wait stays here, not
 # in platd. `spi0d` is launched by devd and publishes `spi:`; `platd` drives DC/RST/BUSY.
 name = "einkd"
+description = "E-ink display service. Drives the panel through platform and SPI interfaces."
 exec = "/sbin/einkd"
 args = ["einkd", "--config=/etc/einkd.conf"]
 needs = ["getty", "scheme:net", "scheme:resolv", "scheme:plat", "scheme:spi"]

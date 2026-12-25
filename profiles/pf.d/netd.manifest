@@ -3,6 +3,7 @@
 
 # Start after the driver has registered `nic:` so the B39 ring can be mapped.
 name = "netd"
+description = "Network stack server. Owns the socket table and NIC integration and serves the net: scheme."
 exec = "/sbin/netd"
 args = ["netd", "nic"]
 needs = ["logd", "scheme:nic", "scheme:initfs"]

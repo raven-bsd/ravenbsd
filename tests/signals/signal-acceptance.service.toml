@@ -5,6 +5,7 @@
 # propagates the status through exit_when_exits so the qtest sees init exited (0) or (1).
 
 name = "signal-acceptance"
+description = "Test service `signal-acceptance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/signal-acceptance"
 args = ["/bin/signal-acceptance"]
 needs = ["scheme:tty"]

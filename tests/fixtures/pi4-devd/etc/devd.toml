@@ -6,6 +6,7 @@
 # with ADMIN only); the pcid-only `root` grant is not used here. It is the only grant, so the
 # root handle lands at handle 3 as devd's launch path expects.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "dtb", "launch"]
 readiness = "exit"

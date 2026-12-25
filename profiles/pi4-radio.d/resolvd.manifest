@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 name = "resolvd"
+description = "DNS resolver service. Uses a static resolv.conf or the DHCP lease and serves the resolv: scheme."
 exec = "/sbin/resolvd"
 needs = ["scheme:net", "scheme:initfs"]
 provides = ["scheme:resolv"]

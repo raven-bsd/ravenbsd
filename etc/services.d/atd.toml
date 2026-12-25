@@ -4,6 +4,7 @@
 # Minimal at daemon. It reads /var/at and spawns due jobs through the kernel; the image must
 # mount a writable /var/at (the P40 qtest mounts ramfs there).
 name = "atd"
+description = "Minimal at daemon. Reads /var/at and launches due jobs through the kernel; the image must mount a writable /var/at."
 exec = "/sbin/atd"
 needs = ["scheme:file"]
 readiness = "none"

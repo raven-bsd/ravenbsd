@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "consd"
+description = "Console server. Owns the console keyboard/display and provides the tty: scheme."
 exec = "/sbin/consd"
 needs = ["logd", "scheme:kbd"]
 provides = ["scheme:tty"]

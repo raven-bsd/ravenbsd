@@ -3,6 +3,7 @@
 
 # Run the virtio-net driver in persistent `serve` mode; `scheme:nic` is the readiness gate.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd"]
 needs = ["scheme:pci"]

@@ -4,6 +4,7 @@
 # S715: the sibling-exit probe owns the image lifetime; init must exit with its status.
 
 name = "libc-test"
+description = "Libc regression test service used by test images."
 exec = "/bin/libc-test"
 # The spawn contract takes the full argv; the first element is argv[0].
 args = ["/bin/libc-test", "--sibling-exit"]

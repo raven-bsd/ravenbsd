@@ -5,6 +5,7 @@
 # netd probe binary; needs scheme:net is the readiness gate for the loopback
 # socket API. exit_when_exits in the test svcd.conf propagates its status.
 name = "netd-probe"
+description = "One-shot network server probe."
 exec = "/sbin/netd-probe"
 needs = ["scheme:net"]
 readiness = "exit"

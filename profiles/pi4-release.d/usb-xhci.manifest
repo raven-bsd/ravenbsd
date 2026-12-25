@@ -6,6 +6,7 @@
 # not register `dev` (the platform devd owns that scheme). usb-boot bounds the keyboard wait;
 # the hardware service continues watching for hotplug after the login handoff.
 name = "usb-xhci"
+description = "USB xHCI host-controller driver service."
 exec = "/sbin/devd"
 args = ["devd", "test", "quiet"]
 needs = ["logd", "scheme:pci", "scheme:kbd"]

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 name = "vfsd"
+description = "Virtual filesystem broker. Mounts the table from /etc/mounts and routes file: operations."
 exec = "/sbin/vfsd"
 needs = ["logd", "initfsd", "ramfsd", "nulld", "zerod", "randd", "scheme:pty"]
 provides = ["scheme:file"]

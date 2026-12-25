@@ -6,6 +6,7 @@
 # and login records are available as soon as the administrator logs in.
 
 name = "syslogd"
+description = "System log daemon. Records system and service logs and supports remote/system log clients."
 exec = "/sbin/syslogd"
 needs = ["logd", "vfsd", "scheme:ufs"]
 readiness = "none"

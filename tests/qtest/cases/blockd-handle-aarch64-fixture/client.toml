@@ -3,6 +3,7 @@
 
 # S798: the one-shot block: client that drives the healthy, restart and stop/start phases.
 name = "s798client"
+description = "Test service `s798client` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/s798-block-handle"
 args = ["client"]
 needs = ["scheme:block"]

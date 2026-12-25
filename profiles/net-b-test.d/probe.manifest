@@ -3,6 +3,7 @@
 
 # One-shot probe: map the ring, exchange one ARP frame per devd cycle, then exit.
 name = "net-b-probe"
+description = "One-shot network test probe."
 exec = "/sbin/net-b-probe"
 args = ["net-b-probe"]
 needs = ["scheme:nic"]

@@ -5,6 +5,7 @@
 # initial filesystem; a service override can set BLOCKD_DISK=disk:0 to use the
 # virtio-blk driver instead (the test profile does exactly that).
 name = "blockd"
+description = "Block-device server. Scans the GPT of the configured disk (RAM image or disk: scheme) and serves it as the block: scheme."
 exec = "/sbin/blockd"
 needs = ["scheme:initfs"]
 provides = ["scheme:block"]

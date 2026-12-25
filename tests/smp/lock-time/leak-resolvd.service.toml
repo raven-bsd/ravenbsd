@@ -6,6 +6,7 @@
 # measures the resolver's real startup beside the lock/time churn.
 
 name = "resolvd"
+description = "DNS resolver service. Uses a static resolv.conf or the DHCP lease and serves the resolv: scheme."
 exec = "/sbin/resolvd"
 needs = ["scheme:initfs"]
 provides = ["scheme:resolv"]

@@ -3,6 +3,7 @@
 
 # K435 K5: the pty: scheme server for the PTY contract row.
 name = "ptyd"
+description = "Pseudo-terminal server. Provides the pty: scheme for terminal sessions."
 exec = "/sbin/ptyd"
 needs = ["logd"]
 provides = ["scheme:pty"]

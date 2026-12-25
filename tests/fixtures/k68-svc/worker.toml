@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "worker"
+description = "Test service `worker` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/k68svc"
 args = ["worker"]
 provides = ["scheme:k68"]

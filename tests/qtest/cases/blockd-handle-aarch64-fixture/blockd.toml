@@ -4,6 +4,7 @@
 # S798: the product blockd over the fixture's counting `disk:` scheme. The read-handle cache
 # under test is `userland/servers/blockd/src/remote.rs`; the fixture does not modify it.
 name = "blockd"
+description = "Block-device server. Scans the GPT of the configured disk (RAM image or disk: scheme) and serves it as the block: scheme."
 exec = "/sbin/blockd"
 needs = ["scheme:disk"]
 provides = ["scheme:block"]

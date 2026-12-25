@@ -4,6 +4,7 @@
 # Restart resolvd after phase 1 removed the static override, so the second
 # instance applies the live DHCP lease.
 name = "b15-resolv-restart"
+description = "Restart test helper for the resolver service."
 exec = "/bin/svcctl"
 args = ["svcctl", "restart", "resolvd"]
 needs = ["b15-resolv-probe"]

@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "randd"
+description = "Random device service. Provides the rand: scheme for /dev/random and /dev/urandom."
 exec = "/sbin/randd"
 needs = ["logd"]
 provides = ["scheme:rand"]

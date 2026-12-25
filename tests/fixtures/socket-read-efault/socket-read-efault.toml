@@ -5,6 +5,7 @@
 # and echoes one hostfwd connection. The test-only svcd.conf exits init with this service status.
 
 name = "socket-read-efault"
+description = "Test service `socket-read-efault` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/socket-read-efault"
 needs = ["scheme:net"]
 readiness = "none"

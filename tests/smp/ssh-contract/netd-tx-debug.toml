@@ -4,6 +4,7 @@
 # Test-only netd service manifest: same NIC configuration as the release service, with the
 # bounded `tx-debug` counter print enabled at the B39 reclaim decision.
 name = "netd"
+description = "Network stack server. Owns the socket table and NIC integration and serves the net: scheme."
 exec = "/sbin/netd"
 args = ["netd", "nic", "tx-debug"]
 needs = ["logd", "scheme:nic"]

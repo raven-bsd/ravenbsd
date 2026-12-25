@@ -6,6 +6,7 @@
 # report it up after the clean exit and the test svcd.conf then exits init
 # with this service's status.
 name = "tls-client"
+description = "Test service `tls-client` used by a RavenBSD integration or conformance test profile."
 exec = "/sbin/tls-client"
 args = []
 needs = ["scheme:net"]

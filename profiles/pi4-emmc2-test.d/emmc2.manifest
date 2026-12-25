@@ -4,6 +4,7 @@
 # The host-backed EMMC2 driver. It serves the memory disk's `disk:` scheme; the probe is the only
 # client in this qtest. The real platform mode is a separate follow-up fragment.
 name = "emmc2"
+description = "Pi 4 EMMC2 card driver. Provides the disk: scheme used by blockd for the SD/EMMC card."
 exec = "/sbin/emmc2"
 args = ["test"]
 provides = ["scheme:disk"]

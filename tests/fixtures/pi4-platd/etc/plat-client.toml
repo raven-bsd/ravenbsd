@@ -4,6 +4,7 @@
 # The client starts after devd reports the plat: readiness gate and exits with
 # its check result.
 name = "plat-client"
+description = "Test service `plat-client` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/plat-client"
 needs = ["scheme:plat"]
 readiness = "exit"

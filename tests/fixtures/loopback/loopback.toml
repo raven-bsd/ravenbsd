@@ -6,6 +6,7 @@
 # init with this service status.
 
 name = "loopback"
+description = "Test service `loopback` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/loopback"
 needs = ["scheme:net"]
 readiness = "none"

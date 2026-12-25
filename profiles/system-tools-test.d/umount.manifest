@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "umount"
+description = "One-shot unmount tool self-test service."
 exec = "/sbin/umount"
 args = ["umount", "--selftest"]
 needs = ["scheme:file"]

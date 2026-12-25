@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "locale-runtime"
+description = "Test service `locale-runtime` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/locale-runtime"
 needs = ["scheme:file", "consd"]
 grants = ["initfs"]

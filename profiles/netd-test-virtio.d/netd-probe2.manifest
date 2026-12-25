@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "netd-virtio-probe2"
+description = "Second one-shot virtio network probe."
 exec = "/sbin/netd-probe"
 args = ["netd-probe", "virtio-second"]
 needs = ["netd-virtio-restart"]

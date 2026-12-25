@@ -6,6 +6,7 @@
 # mapping.
 
 name = "clocks-conformance"
+description = "Test service `clocks-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["clocks-conformance", "--all"]
 needs = ["scheme:tty"]

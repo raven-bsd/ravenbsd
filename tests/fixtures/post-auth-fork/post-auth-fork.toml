@@ -3,6 +3,7 @@
 #
 # K247 post-auth fork service.
 name = "post-auth-fork"
+description = "Test service `post-auth-fork` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/post-auth-fork"
 needs = ["scheme:net"]
 readiness = "exit"

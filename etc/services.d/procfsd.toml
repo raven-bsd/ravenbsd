@@ -5,6 +5,7 @@
 # service only registers the scheme; it needs the log server and nothing in the login closure,
 # so login still works when it is unavailable.
 name = "procfsd"
+description = "Read-only procfs provider. Serves the proc: scheme mounted at /proc."
 exec = "/sbin/procfsd"
 needs = ["logd"]
 # Allow later netd registration without making networking a boot dependency of /proc.

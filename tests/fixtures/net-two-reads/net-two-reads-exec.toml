@@ -3,6 +3,7 @@
 #
 # K238 net-two-reads-exec service: run the exec/fork phase of the two-read fixture.
 name = "net-two-reads-exec"
+description = "Test service `net-two-reads-exec` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/net-two-reads-exec"
 needs = ["scheme:net"]
 readiness = "exit"

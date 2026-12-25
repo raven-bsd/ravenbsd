@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "brush"
+description = "Interactive shell and login session service for console sessions."
 exec = "/bin/brush"
 args = ["brush", "-i", "--input-backend", "minimal", "--rcfile", "/etc/brush/brushrc"]
 needs = ["consd", "vfsd", "ramfsd", "initfsd"]

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Same grants as pi4-rootfs. Probe workers are optional and have no root grant.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "dtb", "launch", "radio-probe", "radio-wifi"]
 needs = ["logd", "initfsd"]

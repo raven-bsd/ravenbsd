@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "b15-dnsd"
+description = "DNS test server used by the network/B15 integration profiles."
 exec = "/sbin/b15-dnsd"
 needs = ["scheme:net"]
 readiness = "none"

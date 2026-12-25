@@ -4,6 +4,7 @@
 # MPTCP2c1 guest API probe: one-shot, after netd publishes the net scheme.
 
 name = "mptcp-api"
+description = "Test service `mptcp-api` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/mptcp-api"
 needs = ["scheme:net", "consd"]
 readiness = "none"

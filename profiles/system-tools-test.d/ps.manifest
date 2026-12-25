@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "ps"
+description = "One-shot process-list utility service used by test profiles."
 exec = "/bin/ps"
 args = ["ps", "--selftest"]
 readiness = "exit"

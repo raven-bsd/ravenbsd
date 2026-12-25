@@ -156,6 +156,34 @@ impl DashboardTheme {
         }
     }
 
+    /// Map a semantic tone name to its bright theme colour.
+    pub fn semantic_color(&self, tone: &str) -> Color {
+        match tone {
+            "success" => self.success[2],
+            "warning" => self.warning[2],
+            "error" => self.error[2],
+            "muted" => self.muted,
+            "accent" => self.primary,
+            "info" => self.average,
+            _ => self.fg,
+        }
+    }
+
+    /// Darker surface used by document-style overlay panels.
+    pub fn overlay_surface(&self) -> Color {
+        if self.surface == Color::Reset || self.fg == Color::Reset {
+            return Color::Reset;
+        }
+        if let Color::Rgb(r, g, b) = self.surface {
+            return Color::Rgb(r / 3, g / 3, b / 3);
+        }
+        let target = match self.surface {
+            Color::Indexed(_) => Color::Indexed(16),
+            other => other,
+        };
+        lerp_color(self.surface, target, 0.72)
+    }
+
     /// Load the palette for the current terminal.
     pub fn load(mode: ColorMode) -> Self {
         let term = std::env::var("TERM").unwrap_or_default();

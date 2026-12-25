@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "date"
+description = "One-shot date utility service used by test profiles."
 exec = "/bin/date"
 args = ["date", "--selftest"]
 readiness = "exit"

@@ -5,6 +5,7 @@
 # per-write print enabled at the NIC transmit decision.  Nothing else changes.
 
 name = "netd"
+description = "Network stack server. Owns the socket table and NIC integration and serves the net: scheme."
 exec = "/sbin/netd"
 args = ["netd", "nic", "tx-debug"]
 needs = ["logd", "scheme:nic"]

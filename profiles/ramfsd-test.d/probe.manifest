@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "ramfsd-probe"
+description = "One-shot ramfs server probe."
 exec = "/sbin/ramfsd-probe"
 needs = ["scheme:ramfs"]
 readiness = "exit"

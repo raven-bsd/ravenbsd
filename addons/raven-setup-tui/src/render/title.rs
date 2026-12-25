@@ -340,7 +340,9 @@ fn first_section(nodes: &[ViewNode]) -> Option<String> {
 
 fn active_section(view: &View, focus: Option<&FocusItem>) -> Option<String> {
     let focus_id = match focus {
-        Some(FocusItem::Field(id) | FocusItem::Action(id)) => Some(id.as_str()),
+        Some(FocusItem::Field(id) | FocusItem::Action(id) | FocusItem::Selection(id)) => {
+            Some(id.as_str())
+        }
         Some(FocusItem::Discard) | None => None,
     };
     if let Some(id) = focus_id
@@ -648,7 +650,27 @@ fn footer_map(app: &App) -> FooterKeyMap {
             group.push(bind(&["enter", " "], "Enter/space", "confirm selected"));
             (short, vec![group, vec![bind(&["esc"], "Esc", "cancel")]])
         }
-        Some(Overlay::Result { .. }) => (dialog.clone(), vec![dialog.clone()]),
+        Some(Overlay::Result { format, .. }) => {
+            if *format == crate::view::ResultFormat::Markdown {
+                (
+                    vec![
+                        bind(
+                            &["up", "down", "pageup", "pagedown"],
+                            "↑↓/PgUp/PgDn",
+                            "scroll",
+                        ),
+                        bind(&["esc"], "Esc", "close"),
+                    ],
+                    vec![vec![
+                        bind(&["up", "down", "k", "j"], "↑↓", "scroll document"),
+                        bind(&["pageup", "pagedown"], "PgUp/PgDn", "scroll page"),
+                        bind(&["esc", "enter"], "Esc/Enter", "close"),
+                    ]],
+                )
+            } else {
+                (dialog.clone(), vec![dialog.clone()])
+            }
+        }
         Some(Overlay::Error { .. }) => (error_dialog.clone(), vec![error_dialog.clone()]),
         None => match &app.screen {
             Screen::Page(page_state) => {
@@ -826,8 +848,14 @@ pub(crate) fn help_groups(app: &App) -> Vec<(&'static str, Vec<Binding>)> {
                 ("Quit actions", vec![bind(&["esc"], "Esc", "cancel")]),
             ]
         }
-        Some(Overlay::Result { .. }) => {
-            vec![("Result", vec![bind(&["esc"], "Esc", "close")])]
+        Some(Overlay::Result { format, .. }) => {
+            let mut bindings = Vec::new();
+            if *format == crate::view::ResultFormat::Markdown {
+                bindings.push(bind(&["up", "down", "k", "j"], "↑↓", "scroll document"));
+                bindings.push(bind(&["pageup", "pagedown"], "PgUp/PgDn", "scroll page"));
+            }
+            bindings.push(bind(&["esc", "enter"], "Esc/Enter", "close"));
+            vec![("Result", bindings)]
         }
         Some(Overlay::Error { .. }) => {
             vec![("Error", vec![bind(&["enter", "esc"], "Enter/Esc", "close")])]

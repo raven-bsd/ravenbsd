@@ -5,6 +5,7 @@
 # mode so it exits before the frame-window measurement starts.
 
 name = "libc-test"
+description = "Libc regression test service used by test images."
 exec = "/bin/smp-lock-time"
 args = ["/bin/smp-lock-time", "noop"]
 needs = []

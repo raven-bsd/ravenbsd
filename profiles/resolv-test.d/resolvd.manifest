@@ -5,6 +5,7 @@
 # lease-derived file are the same observable path. The static setup service
 # writes the phase-1 override; phase 1 clears it before the restart.
 name = "resolvd"
+description = "DNS resolver service. Uses a static resolv.conf or the DHCP lease and serves the resolv: scheme."
 exec = "/sbin/resolvd"
 needs = ["scheme:net", "scheme:initfs", "b15-resolv-setup"]
 provides = ["scheme:resolv"]

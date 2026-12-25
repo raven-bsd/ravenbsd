@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "fsd-ufs-probe"
+description = "One-shot UFS filesystem probe."
 exec = "/sbin/fsd-ufs-probe"
 needs = ["scheme:ufs", "scheme:file"]
 readiness = "exit"

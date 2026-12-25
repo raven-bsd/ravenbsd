@@ -109,8 +109,18 @@ pub(crate) fn string_value(
     line: usize,
     key: &'static str,
 ) -> Result<String, ParseError> {
+    string_value_with_limit(text, line, key, MAX_STRING_BYTES)
+}
+
+/// Parse one basic string with an explicit decoded-length limit.
+pub(crate) fn string_value_with_limit(
+    text: &str,
+    line: usize,
+    key: &'static str,
+    limit: usize,
+) -> Result<String, ParseError> {
     let mut parser = ValueParser::new(text, line);
-    let value = parser.parse_string(key)?;
+    let value = parser.parse_string_with_limit(key, limit)?;
     parser.finish()?;
     Ok(value)
 }
@@ -192,6 +202,14 @@ impl<'a> ValueParser<'a> {
     }
 
     fn parse_string(&mut self, key: &'static str) -> Result<String, ParseError> {
+        self.parse_string_with_limit(key, MAX_STRING_BYTES)
+    }
+
+    fn parse_string_with_limit(
+        &mut self,
+        key: &'static str,
+        limit: usize,
+    ) -> Result<String, ParseError> {
         if self.bump() != Some('"') {
             return Err(self.error(ParseErrorKind::InvalidValue(key)));
         }
@@ -217,7 +235,7 @@ impl<'a> ValueParser<'a> {
                 }
                 _ => value.push(character),
             }
-            if value.len() > MAX_STRING_BYTES {
+            if value.len() > limit {
                 return Err(self.error(ParseErrorKind::TooLarge));
             }
         }

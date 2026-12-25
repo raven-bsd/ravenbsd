@@ -4,6 +4,7 @@
 # K386 test-only getty manifest. It replaces the shell-test rsh service so the same
 # fixture exercises the production getty/login path on both architectures.
 name = "getty"
+description = "Console login prompt manager. Spawns login on the console and handles configured autologin."
 exec = "/sbin/getty"
 args = []
 needs = ["consd", "vfsd", "ramfsd", "initfsd", "hdmi-console"]

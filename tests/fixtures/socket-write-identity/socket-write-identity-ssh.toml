@@ -5,6 +5,7 @@
 # the tap, and prove fd 7/1/2 route to the same socket across fork+exec.
 
 name = "socket-write-identity"
+description = "Test service `socket-write-identity` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/socket-write-identity"
 needs = ["scheme:net"]
 readiness = "none"

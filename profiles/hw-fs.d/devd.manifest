@@ -4,6 +4,7 @@
 # The hw-fs devd: launch the matched driver once (production mode, it serves `disk:` for the whole
 # boot) and wait. `scheme:disk` is the readiness gate that orders blockd after the driver.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd"]
 needs = ["scheme:pci"]

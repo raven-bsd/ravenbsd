@@ -7,6 +7,7 @@
 # xHCI driver it launches pushes decoded keys to the `usb-hid` `kbd:` queue, and a child takes its
 # scheme namespace from devd at spawn time.
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd"]
 needs = ["scheme:pci", "scheme:kbd"]

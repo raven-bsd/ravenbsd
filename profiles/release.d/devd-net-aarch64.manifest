@@ -6,6 +6,7 @@
 # matching `virtio,mmio` driver. The driver registers `nic:`; that scheme is the readiness gate.
 # `platform-root` is the devd-only platform capability (the pcid `root` grant is separate).
 name = "devd"
+description = "Device manager. Matches PCI devices against /etc/drivers.toml, launches drivers and serves the dev: scheme."
 exec = "/sbin/devd"
 args = ["devd", "dtb", "launch"]
 needs = ["logd", "vfsd", "initfsd"]

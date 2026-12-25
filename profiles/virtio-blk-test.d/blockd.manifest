@@ -6,6 +6,7 @@
 # namespace contains it), waits for the driver's pattern pass to finish, scans the GPT and serves
 # `block:`. Readiness `scheme` gates the probe until `block:` is registered.
 name = "blockd"
+description = "Block-device server. Scans the GPT of the configured disk (RAM image or disk: scheme) and serves it as the block: scheme."
 exec = "/sbin/blockd"
 needs = ["scheme:disk"]
 provides = ["scheme:block"]

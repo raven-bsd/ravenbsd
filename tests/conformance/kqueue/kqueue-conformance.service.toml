@@ -5,6 +5,7 @@
 # mutations; the host runner parses the row contract and owns the final exit mapping.
 
 name = "kqueue-conformance"
+description = "Test service `kqueue-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/conformance-probe"
 args = ["kqueue-conformance", "--all"]
 needs = ["scheme:file"]

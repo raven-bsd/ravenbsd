@@ -2,6 +2,7 @@
 # Copyright (c) 2026, Bo Maryniuk and RavenBSD contributors
 
 name = "consd-probe"
+description = "One-shot console-server probe."
 exec = "/sbin/consd-probe"
 needs = ["scheme:tty"]
 readiness = "exit"

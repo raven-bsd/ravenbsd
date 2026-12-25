@@ -3,6 +3,7 @@
 
 # S745: one one-shot interface-discovery probe on the server profile.
 name = "interfaces-conformance"
+description = "Test service `interfaces-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/interfaces-conformance"
 args = []
 needs = ["scheme:net"]

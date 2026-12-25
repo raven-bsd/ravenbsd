@@ -8,6 +8,7 @@
 # must never be run against a key that is already there.
 
 name = "ssh-hostkeys"
+description = "One-shot helper that generates or verifies SSH host keys."
 exec = "/bin/brush"
 # The one-shot is ready only when the key is actually present and non-empty: ssh-keygen's exit
 # status alone is not enough, and a boot where the generator faulted must not report ok. The

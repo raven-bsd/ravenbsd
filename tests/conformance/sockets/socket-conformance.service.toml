@@ -3,6 +3,7 @@
 
 # S174: one one-shot socket conformance probe on the network-config-test profile.
 name = "socket-conformance"
+description = "Test service `socket-conformance` used by a RavenBSD integration or conformance test profile."
 exec = "/bin/socket-conformance"
 args = []
 needs = ["scheme:file", "scheme:net"]

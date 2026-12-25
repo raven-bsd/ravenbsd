@@ -3124,6 +3124,7 @@ dependencies = [
  "raven-proto-svc",
  "raven-scheme",
  "raven-setup",
+ "raven-svc-manifest",
  "serde",
  "serde_json",
 ]

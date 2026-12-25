@@ -6,6 +6,7 @@
 # is exactly one platd launcher. P8b must add the multi-window transfer before
 # the entry is usable on hardware.
 name = "platd"
+description = "Platform hardware service. Provides board/platform information and control services used by Pi services."
 exec = "/sbin/platd"
 restart = "never"
 max_restarts = 0
