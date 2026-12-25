@@ -9,7 +9,7 @@ pub mod tty;
 pub use net::{NetIoctl, net_ioctl};
 pub use tty::{
     Winsize, cfgetispeed, cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, tcflush, tcgetattr,
-    tcgetpgrp, tcgetwinsize, tcsetattr, tcsetpgrp, tcset_session, tcsetwinsize,
+    tcgetpgrp, tcgetwinsize, tcset_session, tcsetattr, tcsetpgrp, tcsetwinsize,
 };
 
 use raven_abi::errno::Errno;

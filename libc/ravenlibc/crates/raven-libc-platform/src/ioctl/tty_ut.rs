@@ -11,8 +11,8 @@ use crate::backend::{FakeSys, Fault};
 use crate::ioctl::tty::{
     B38400, ECHO, ICANON, OP_GET_FG, OP_SET_FG, OP_SET_SESSION, VEOF, VINTR, VMIN, VTIME, Winsize,
     cfgetispeed, cfgetospeed, cfmakeraw, cfsetispeed, cfsetospeed, custom_arg0, custom_body,
-    default_termios, tcdrain, tcflow, tcflush, tcgetattr, tcgetwinsize, tcsendbreak, tcsetattr,
-    tcsetattr_action, tcset_session, tcsetwinsize,
+    default_termios, tcdrain, tcflow, tcflush, tcgetattr, tcgetwinsize, tcsendbreak, tcset_session,
+    tcsetattr, tcsetattr_action, tcsetwinsize,
 };
 use crate::platform::Platform;
 
@@ -129,7 +129,10 @@ fn custom_session_body_round_trips_the_leader_pid() {
         u16::from_le_bytes(body[0..2].try_into().unwrap()),
         raven_proto_tty::VERSION
     );
-    assert_eq!(u16::from_le_bytes(body[2..4].try_into().unwrap()), OP_SET_SESSION);
+    assert_eq!(
+        u16::from_le_bytes(body[2..4].try_into().unwrap()),
+        OP_SET_SESSION
+    );
     assert_eq!(u32::from_le_bytes(body[4..8].try_into().unwrap()), 4242);
     let mut response = [0u8; raven_proto_tty::CALL_LEN];
     response[0..2].copy_from_slice(&raven_proto_tty::VERSION.to_le_bytes());

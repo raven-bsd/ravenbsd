@@ -161,8 +161,7 @@ impl PtyOps for RealPty {
             .handle();
         // SAFETY: PROC_CTTY_SET takes one live scheme-file handle owned by the caller.
         let raw = unsafe { raven_libc_sys::arch::syscall1(PROC_CTTY_SET, handle.0 as usize) };
-        raven_libc_sys::errno::ret(raw)
-            .map_err(|error| raven_libc_abi::errno::Errno(error.0))?;
+        raven_libc_sys::errno::ret(raw).map_err(|error| raven_libc_abi::errno::Errno(error.0))?;
         // The kernel owns the TIOCSCTTY decision; propagate the accepted session leader pid to
         // ptyd so its master-close hangup signals the session leader. Non-pty terminals answer
         // ENOTTY and keep the kernel value authoritative.
