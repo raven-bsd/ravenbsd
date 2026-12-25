@@ -143,6 +143,113 @@ impl ServicesBackend for MemoryBackend {
     }
 }
 
+/// Mimics the live backend: `status()` refreshes the cached service's generation.
+#[derive(Clone)]
+struct CacheRefreshingBackend {
+    inner: MemoryBackend,
+}
+
+impl ServicesBackend for CacheRefreshingBackend {
+    fn list(&self) -> Result<Vec<ServiceInfo>, raven_setup::wire::ProtocolError> {
+        self.inner.list()
+    }
+
+    fn status(&self, name: &str) -> Result<ServiceInfo, raven_setup::wire::ProtocolError> {
+        let mut state = self.inner.state.lock().expect("state");
+        let service = state
+            .iter_mut()
+            .find(|service| service.name == name)
+            .ok_or_else(|| {
+                raven_setup::wire::ProtocolError::new(ErrorCode::Validation, "unknown service")
+            })?;
+        service.generation = Some(service.generation.unwrap_or(0) + 1);
+        Ok(service.clone())
+    }
+
+    fn control(
+        &mut self,
+        name: &str,
+        action: ServiceAction,
+    ) -> Result<(), raven_setup::wire::ProtocolError> {
+        self.inner.control(name, action)
+    }
+
+    fn snapshot(&self) -> Result<serde_json::Value, raven_setup::wire::ProtocolError> {
+        self.inner.snapshot()
+    }
+
+    fn restore(
+        &mut self,
+        snapshot: &serde_json::Value,
+    ) -> Result<(), raven_setup::wire::ProtocolError> {
+        self.inner.restore(snapshot)
+    }
+}
+
+#[test]
+fn revision_ignores_runtime_refresh_and_tracks_persistent_enable_state() {
+    let backend = MemoryBackend::new();
+    let state = backend.state.clone();
+    let mut module = ServicesModule::new(CacheRefreshingBackend {
+        inner: backend.clone(),
+    });
+    let base = module.probe().expect("probe");
+    let mut draft = base.persistent.clone();
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "logd", "field": "restart", "value": true}),
+        )
+        .expect("stage restart");
+    let plan = module.plan(&base, &draft).expect("plan");
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].action, "restart");
+    // Planning called status(), which advanced the live generation. The class revision must
+    // stay bound to persistent state so ControlPlane's pre-apply probe does not return ESTALE.
+    assert_eq!(
+        module.probe().expect("probe after plan").revision,
+        base.revision
+    );
+    let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
+    module
+        .apply(&draft, &plan.steps, &prepared)
+        .expect("apply restart");
+
+    let after_apply = module.probe().expect("probe after apply");
+    let revision = after_apply.revision.clone();
+    {
+        let mut state = state.lock().expect("state");
+        state[0].state = "stopped".to_owned();
+        state[0].handle = Some(4242);
+        state[0].restarts += 5;
+        state[0].generation = Some(99);
+        state[1].state = "running".to_owned();
+        state[1].generation = Some(100);
+    }
+    assert_eq!(
+        module.probe().expect("runtime probe").revision,
+        revision,
+        "runtime observations must not change the class revision"
+    );
+    {
+        let mut state = state.lock().expect("state");
+        state[1].enabled = true;
+    }
+    assert_ne!(
+        module.probe().expect("enable probe").revision,
+        revision,
+        "persistent enable state must change the class revision"
+    );
+    assert!(
+        backend
+            .calls
+            .lock()
+            .expect("calls")
+            .contains(&("logd".to_owned(), ServiceAction::Restart))
+    );
+}
+
 #[test]
 fn maps_status_lists_services_and_rejects_invalid_service() {
     let mut module = ServicesModule::new(MemoryBackend::new());

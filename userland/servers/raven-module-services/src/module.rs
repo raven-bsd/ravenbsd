@@ -1283,7 +1283,7 @@ impl SetupModule for ServicesModule {
         let persistent = Self::persistent_state(selected.as_deref(), filter);
         Ok(ProbeResult {
             class: "services".to_owned(),
-            revision: revision_for(&json!(services)),
+            revision: revision_for(&services),
             state_model: vec![
                 StateCategory::Observed,
                 StateCategory::Running,
@@ -1852,8 +1852,17 @@ impl SetupModule for ServicesModule {
     }
 }
 
-fn revision_for(persistent: &Value) -> String {
-    let text = serde_json::to_string(persistent).unwrap_or_default();
+fn revision_for(services: &[ServiceInfo]) -> String {
+    // Runtime observations (state, handle, restarts, generation) change independently of the
+    // persistent service configuration. Binding a session revision to them makes planning
+    // stale as soon as it refreshes one service's status. Only configured names and enable
+    // flags belong to the class revision.
+    let persistent = services
+        .iter()
+        .filter(|service| service.configured)
+        .map(|service| json!({"name": service.name, "enabled": service.enabled}))
+        .collect::<Vec<_>>();
+    let text = serde_json::to_string(&persistent).unwrap_or_default();
     let mut hash = 0xcbf29ce484222325_u64;
     for byte in text.as_bytes() {
         hash ^= u64::from(*byte);
