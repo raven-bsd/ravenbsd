@@ -11,7 +11,7 @@ protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
 executable = "time-module"
 service_identity = "raven-setup-time"
 privileges = ["clock.read", "clock.write"]
-capabilities = ["time.status", "time.set"]
+capabilities = ["time.status", "time.zones", "time.configure"]
 
 [packaging]
 package = "raven-module-time"
@@ -26,9 +26,14 @@ order = 10
 [[capability_meta]]
 id = "time.status"
 kind = "query"
-summary = "Show current clock and SNTP status"
+summary = "Show current local time, UTC time, timezone, and network time"
 
 [[capability_meta]]
-id = "time.set"
+id = "time.zones"
+kind = "query"
+summary = "List available IANA time zones"
+
+[[capability_meta]]
+id = "time.configure"
 kind = "mutation"
-summary = "Set the system wall clock"
+summary = "Stage date, time, timezone, or network-time changes"

@@ -111,6 +111,7 @@ pub fn validate(file: &Path, node: &Node) -> Result<(), ConfigError> {
             "status" => validate_status(file, value)?,
             "secrets" => validate_secrets(file, value)?,
             "network" => crate::network::validate_node(file, value)?,
+            "time" => validate_time(file, value)?,
             other => {
                 return Err(ConfigError::file(file, "unknown configuration key").with_key(other));
             }
@@ -165,6 +166,31 @@ fn validate_services(file: &Path, node: &Node) -> Result<(), ConfigError> {
             other => {
                 return Err(ConfigError::file(file, "unknown configuration key")
                     .with_key(format!("services.{other}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_time(file: &Path, node: &Node) -> Result<(), ConfigError> {
+    let table = node
+        .as_table()
+        .ok_or_else(|| ConfigError::file(file, "`time` must be a table").with_key("time"))?;
+    for (key, value) in table {
+        match key.as_str() {
+            "timezone" => {
+                require_string(file, "time.timezone", value, |value| {
+                    !value.is_empty()
+                        && value.len() <= 64
+                        && value.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric()
+                                || matches!(byte, b'/' | b'_' | b'-' | b'+' | b'.')
+                        })
+                })?;
+            }
+            other => {
+                return Err(ConfigError::file(file, "unknown configuration key")
+                    .with_key(format!("time.{other}")));
             }
         }
     }

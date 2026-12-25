@@ -112,7 +112,11 @@ struct Header {
     charcnt: usize,
 }
 
-fn parse_tzif(data: &[u8], flags: u8) -> Result<TzState, TzError> {
+/// Parse TZif bytes into a zone state.
+///
+/// `flags` uses the same bits as [`tzload`]: [`TZLOAD_TZSTRING`] merges the
+/// v2+ footer rule when present.
+pub fn parse_tzif(data: &[u8], flags: u8) -> Result<TzState, TzError> {
     if data.len() < TZHEAD_SIZE || data.get(..4) != Some(TZ_MAGIC) {
         return Err(TzError::BadFormat);
     }

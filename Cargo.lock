@@ -3170,9 +3170,11 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "raven-config",
+ "raven-libc-time",
  "raven-setup",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

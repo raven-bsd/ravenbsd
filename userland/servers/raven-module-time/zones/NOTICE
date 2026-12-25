@@ -1,0 +1,2 @@
+Time-zone binary data (TZif) from the public-domain IANA Time Zone Database (tzdata).
+The files are vendored verbatim for Raven Setup's Date & Time module.

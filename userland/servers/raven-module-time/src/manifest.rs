@@ -27,7 +27,11 @@ pub fn manifest() -> ModuleManifest {
         service_identity: "raven-setup-time".to_owned(),
         service_args: Vec::new(),
         privileges: vec!["clock.read".to_owned(), "clock.write".to_owned()],
-        capabilities: vec!["time.status".to_owned(), "time.set".to_owned()],
+        capabilities: vec![
+            "time.status".to_owned(),
+            "time.zones".to_owned(),
+            "time.configure".to_owned(),
+        ],
         dependencies: Vec::new(),
         provides: Vec::new(),
         resources: Vec::new(),
