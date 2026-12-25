@@ -19,8 +19,9 @@ use super::search::SearchState;
 use crate::nav::{NavRowKind, Navigation, SearchHit};
 use crate::theme::DashboardTheme;
 use crate::view::{
-    ClientCapabilities, EPHEMERAL_EXTENSION, FieldControl, FormField, IMMEDIATE_ACTION_EXTENSION,
-    OPTIONS_EXTENSION, OptionsBinding, ResultFormat, SchemaForm, SelectionBinding, row_key,
+    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, Abilities, ClientCapabilities,
+    EPHEMERAL_EXTENSION, FieldControl, FormField, IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION,
+    OptionsBinding, ResultFormat, SELECTION_EXTENSION, SchemaForm, SelectionBinding, row_key,
     table_data,
 };
 
@@ -60,6 +61,7 @@ pub struct PageState {
     pub(crate) baseline_state: Value,
     pub(crate) baseline_fields: BTreeMap<String, String>,
     pub(crate) synced_fields: BTreeMap<String, String>,
+    pub(crate) grid_columns: BTreeMap<String, usize>,
 }
 
 impl PageState {
@@ -754,6 +756,7 @@ impl App {
             baseline_state,
             baseline_fields,
             synced_fields,
+            grid_columns: BTreeMap::new(),
         };
         let old = std::mem::replace(&mut self.screen, Screen::Browser);
         if let Screen::Page(old) = old {
@@ -1115,8 +1118,17 @@ impl App {
                 None => {}
             },
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
-                self.forward_focus_key(&key);
-                self.commit_ephemeral_focus();
+                if let Some(FocusItem::Selection(id)) = self.current_focus() {
+                    match key.code {
+                        KeyCode::Left => self.move_ability_column(&id, -1),
+                        KeyCode::Right => self.move_ability_column(&id, 1),
+                        KeyCode::Char(' ') => self.toggle_ability_cell(&id),
+                        _ => {}
+                    }
+                } else {
+                    self.forward_focus_key(&key);
+                    self.commit_ephemeral_focus();
+                }
             }
             KeyCode::PageUp => self.scroll_page(-5),
             KeyCode::PageDown => self.scroll_page(5),
@@ -1773,7 +1785,7 @@ impl App {
     }
 
     fn move_selection(&mut self, node_id: &str, delta: isize) {
-        let Some((binding, keys, session, _title)) = self.selection_context(node_id) else {
+        let Some((binding, keys, _session, _title)) = self.selection_context(node_id) else {
             return;
         };
         if keys.is_empty() {
@@ -1788,16 +1800,92 @@ impl App {
         if next == current && binding.selected.as_deref() == Some(keys[next].as_str()) {
             return;
         }
-        let Some(capability) = binding.capability.clone() else {
+        self.set_local_selection(node_id, &keys[next]);
+    }
+
+    fn set_local_selection(&mut self, node_id: &str, key: &str) {
+        let Screen::Page(page) = &mut self.screen else {
             return;
         };
-        let arguments = binding.arguments(&binding.argument, keys[next].clone());
+        if let Some(node) = find_node_mut(&mut page.view.nodes, node_id) {
+            set_node_selected(node, key);
+        }
+    }
+
+    fn move_ability_column(&mut self, node_id: &str, delta: isize) {
+        let Screen::Page(page) = &mut self.screen else {
+            return;
+        };
+        let Some(node) = find_node(&page.view, node_id) else {
+            return;
+        };
+        let Some(abilities) = Abilities::from_node(node) else {
+            return;
+        };
+        let columns = abilities.focusable_columns();
+        if columns.is_empty() {
+            return;
+        }
+        let current = page
+            .grid_columns
+            .get(node_id)
+            .copied()
+            .unwrap_or(0)
+            .min(columns.len() - 1);
+        let next = (current as isize + delta).rem_euclid(columns.len() as isize) as usize;
+        page.grid_columns.insert(node_id.to_owned(), next);
+    }
+
+    fn toggle_ability_cell(&mut self, node_id: &str) {
+        let Some((binding, keys, session, _title)) = self.selection_context(node_id) else {
+            return;
+        };
+        let Some(key) = binding
+            .selected
+            .clone()
+            .filter(|selected| keys.iter().any(|candidate| candidate == selected))
+            .or_else(|| keys.first().cloned())
+        else {
+            return;
+        };
+        let Screen::Page(page) = &self.screen else {
+            return;
+        };
+        let Some(node) = find_node(&page.view, node_id) else {
+            return;
+        };
+        let Some(abilities) = Abilities::from_node(node) else {
+            return;
+        };
+        let focus = page.grid_columns.get(node_id).copied().unwrap_or(0);
+        let Some(column_index) = abilities.focused_column(focus) else {
+            return;
+        };
+        let Some(column) = abilities.checkbox_column(column_index) else {
+            return;
+        };
+        let Some(toggle) = column.toggle.clone() else {
+            return;
+        };
+        let data = table_data(node);
+        let Some(row) = data.rows.iter().find(|row| {
+            row.get(binding.key_column)
+                .is_some_and(|cell| cell.text == key)
+        }) else {
+            return;
+        };
+        let checked = row
+            .get(column_index)
+            .and_then(|cell| cell.checked)
+            .unwrap_or(false);
+        let arguments = toggle.resolve(&key, !checked);
+        let capability = toggle.capability;
         let caller = self.caller.clone();
         match self
             .plane
             .invoke(&caller, &session, &capability, &arguments)
         {
-            Ok(result) => self.handle_invoke_result(&capability, result, binding.ephemeral),
+            Ok(result) => self.handle_invoke_result(&capability, result, false),
             Err(error) => {
                 self.show_error(&error);
             }
@@ -1850,6 +1938,26 @@ impl App {
     }
 
     fn invoke_action(&mut self, id: &str) {
+        let is_apply = match &self.screen {
+            Screen::Page(page) => find_node(&page.view, id)
+                .and_then(|node| node.extensions.get(APPLY_ACTION_EXTENSION))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            Screen::Browser => false,
+        };
+        if is_apply {
+            if let Err(error) = self.flush_active_page_edits() {
+                self.show_error(&error);
+                return;
+            }
+            let session = match &self.screen {
+                Screen::Page(page) => page.session.clone(),
+                Screen::Browser => return,
+            };
+            let caller = self.caller.clone();
+            self.apply_immediate_action(&caller, &session);
+            return;
+        }
         let Some((capability, arguments, immediate, format, label)) = (match &self.screen {
             Screen::Page(page) => find_node(&page.view, id).and_then(|node| {
                 node.action.as_ref().map(|action| {
@@ -1998,6 +2106,32 @@ impl App {
         }
     }
 
+    fn handle_ephemeral_mutation_reload(&mut self) {
+        let old_state = match &self.screen {
+            Screen::Page(page) => Some(page.view_result.state.clone()),
+            Screen::Browser => None,
+        };
+        match self.reload_page(true) {
+            Ok(()) => {
+                if let Some(old_state) = old_state
+                    && let Screen::Page(page) = &mut self.screen
+                {
+                    absorb_view_state(
+                        &mut page.baseline_state,
+                        &old_state,
+                        &page.view_result.state,
+                    );
+                    let fields = field_values(&page.fields);
+                    page.baseline_fields = fields.clone();
+                    page.synced_fields = fields;
+                }
+            }
+            Err(error) => {
+                self.show_error(&error);
+            }
+        }
+    }
+
     fn show_query_result(
         &mut self,
         capability: &str,
@@ -2066,7 +2200,11 @@ impl App {
             self.show_query_result(capability, &result, format, title);
             return;
         }
-        self.handle_mutation_reload(clear_dirty);
+        if clear_dirty {
+            self.handle_ephemeral_mutation_reload();
+        } else {
+            self.handle_mutation_reload(false);
+        }
     }
 
     fn preview_plan(&mut self) {
@@ -2272,9 +2410,12 @@ fn refresh_page_state(
         None
     };
     let old_scroll = page.scroll;
+    let mut local_selection = BTreeMap::new();
+    local_selection_overrides(&page.view.nodes, &mut local_selection);
     let mut schemas = page.schemas.clone();
     let result = plane.view(caller, &page.session, &page.page)?;
-    let view = capabilities.negotiate(&result.view)?;
+    let mut view = capabilities.negotiate(&result.view)?;
+    apply_local_selection_overrides(&mut view.nodes, &local_selection);
     let mut fields = BTreeMap::new();
     let mut focusables = Vec::new();
     populate_fields(
@@ -2685,6 +2826,68 @@ fn selection_keys(node: &ViewNode, binding: &SelectionBinding) -> Vec<String> {
         },
         _ => Vec::new(),
     }
+}
+
+fn set_node_selected(node: &mut ViewNode, key: &str) {
+    if let Some(Value::Object(selection)) = node.extensions.get_mut(SELECTION_EXTENSION) {
+        selection.insert("selected".to_owned(), json!(key));
+    }
+    if let Some(Value::Object(abilities)) = node.extensions.get_mut(ABILITIES_EXTENSION) {
+        abilities.insert("selected".to_owned(), json!(key));
+    }
+}
+
+fn local_selection_overrides(nodes: &[ViewNode], out: &mut BTreeMap<String, String>) {
+    for node in nodes {
+        if let Some(binding) = SelectionBinding::from_node(node)
+            && let Some(selected) = binding.selected
+            && !selected.is_empty()
+        {
+            out.insert(node.id.clone(), selected);
+        }
+        local_selection_overrides(&node.children, out);
+    }
+}
+
+fn apply_local_selection_overrides(nodes: &mut [ViewNode], overrides: &BTreeMap<String, String>) {
+    for node in nodes {
+        if let Some(selected) = overrides.get(&node.id).cloned()
+            && let Some(binding) = SelectionBinding::from_node(node)
+            && selection_keys(node, &binding)
+                .iter()
+                .any(|key| key == &selected)
+        {
+            set_node_selected(node, &selected);
+        }
+        apply_local_selection_overrides(&mut node.children, overrides);
+    }
+}
+
+fn absorb_view_state(baseline: &mut Value, old_state: &Value, new_state: &Value) {
+    let (Some(baseline), Some(old), Some(new)) = (
+        baseline.as_object_mut(),
+        old_state.as_object(),
+        new_state.as_object(),
+    ) else {
+        return;
+    };
+    for (key, value) in new {
+        if old.get(key) != Some(value) && baseline.get(key) == old.get(key) {
+            baseline.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn find_node_mut<'a>(nodes: &'a mut [ViewNode], id: &str) -> Option<&'a mut ViewNode> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find_node_mut(&mut node.children, id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 pub(crate) fn find_node<'a>(view: &'a View, id: &str) -> Option<&'a ViewNode> {

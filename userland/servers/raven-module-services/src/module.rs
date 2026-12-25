@@ -4,8 +4,9 @@
 //! Native service listing, status and lifecycle over svcd's `svc:` scheme plus the
 //! persistent service enable set in `/etc/raven/services.enable`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,19 +14,25 @@ use serde_json::{Value, json};
 use raven_setup::catalog::{CapabilityDescriptor, CapabilityKind, ClassDescriptor};
 use raven_setup::registry::{ModuleApplied, ModulePlan, SetupModule};
 use raven_setup::sdk::view::{
-    BINDING_EXTENSION, EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION,
-    RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION, SPACING_EXTENSION, TONE_EXTENSION, action_node,
-    section_node, view_node,
+    ABILITIES_EXTENSION, BINDING_EXTENSION, EPHEMERAL_EXTENSION, OPTIONS_EXTENSION,
+    SELECTION_EXTENSION, SPACING_EXTENSION, apply_node, section_node, view_node,
 };
 use raven_setup::sdk::{DescriptorBuilder, ViewBuilder};
 use raven_setup::session::{
     InvokeResult, PlanDiffEntry, PlanStep, ProbeResult, StateCategory, ValidationIssue,
-    ValidationResult, View, ViewNode, ViewNodeKind,
+    ValidationResult, View, ViewNodeKind,
 };
 use raven_setup::transaction::TransactionSemantics;
 use raven_setup::wire::{ErrorCode, ProtocolError};
 
 use super::manifest::manifest;
+
+/// One staged checkbox override for a service.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PendingChange {
+    state: Option<bool>,
+    enabled: Option<bool>,
+}
 
 /// Supported service actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +171,15 @@ impl ServiceInfo {
     }
 }
 
+/// Service snapshots cached by the live backend.
+#[derive(Clone, Debug, Default)]
+struct BackendCache {
+    /// Manifest-derived service records (including current enable state).
+    configs: Option<Vec<ServiceInfo>>,
+    /// Combined config + runtime snapshot served to display and navigation.
+    services: Option<Vec<ServiceInfo>>,
+}
+
 /// Services backend contract.
 pub trait ServicesBackend: Send {
     /// List manifest-configured and runtime services.
@@ -190,19 +206,21 @@ pub trait ServicesBackend: Send {
 #[derive(Clone, Debug)]
 pub struct LiveServicesBackend {
     root: PathBuf,
+    cache: Arc<Mutex<BackendCache>>,
 }
 
 impl LiveServicesBackend {
     /// Production backend rooted at `/`.
     pub fn new() -> Self {
-        Self {
-            root: PathBuf::from("/"),
-        }
+        Self::at(PathBuf::from("/"))
     }
 
     /// Backend rooted at `root` for images and tests.
     pub fn at(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            cache: Arc::new(Mutex::new(BackendCache::default())),
+        }
     }
 
     /// Root directory.
@@ -212,6 +230,68 @@ impl LiveServicesBackend {
 
     fn enable_file(&self) -> PathBuf {
         self.root.join("etc/raven/services.enable")
+    }
+
+    fn configs(&self) -> Result<Vec<ServiceInfo>, ProtocolError> {
+        if let Ok(cache) = self.cache.lock()
+            && let Some(configs) = &cache.configs
+        {
+            return Ok(configs.clone());
+        }
+        let manifests = raven_config::load_service_state(&self.root).map_err(|error| {
+            ProtocolError::new(
+                ErrorCode::Unavailable,
+                format!("cannot load services: {error}"),
+            )
+        })?;
+        let mut configs: Vec<ServiceInfo> = manifests
+            .manifests
+            .iter()
+            .map(service_from_manifest)
+            .collect();
+        configs.sort_by(|left, right| left.name.cmp(&right.name));
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.configs = Some(configs.clone());
+        }
+        Ok(configs)
+    }
+
+    fn update_enabled_cache(&self, name: &str, enabled: bool) {
+        if let Ok(mut cache) = self.cache.lock() {
+            if let Some(configs) = &mut cache.configs
+                && let Some(service) = configs.iter_mut().find(|service| service.name == name)
+            {
+                service.enabled = enabled;
+            }
+            if let Some(services) = &mut cache.services
+                && let Some(service) = services.iter_mut().find(|service| service.name == name)
+            {
+                service.enabled = enabled;
+            }
+        }
+    }
+
+    fn update_cached_service(&self, service: &ServiceInfo) {
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(services) = &mut cache.services
+        {
+            if let Some(existing) = services
+                .iter_mut()
+                .find(|existing| existing.name == service.name)
+            {
+                *existing = service.clone();
+            } else {
+                services.push(service.clone());
+                services.sort_by(|left, right| left.name.cmp(&right.name));
+            }
+        }
+    }
+
+    fn invalidate_cache(&self) {
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.configs = None;
+            cache.services = None;
+        }
     }
 }
 
@@ -223,71 +303,46 @@ impl Default for LiveServicesBackend {
 
 impl ServicesBackend for LiveServicesBackend {
     fn list(&self) -> Result<Vec<ServiceInfo>, ProtocolError> {
-        let manifests = raven_config::load_service_state(&self.root).map_err(|error| {
-            ProtocolError::new(
-                ErrorCode::Unavailable,
-                format!("cannot load services: {error}"),
-            )
-        })?;
+        if let Ok(cache) = self.cache.lock()
+            && let Some(services) = &cache.services
+        {
+            return Ok(services.clone());
+        }
+        let configs = self.configs()?;
         let runtime = runtime_services()?;
-        let mut services = Vec::new();
-        for manifest_service in &manifests.manifests {
-            let runtime_info = runtime
-                .iter()
-                .find(|service| service.name == manifest_service.name);
-            services.push(ServiceInfo {
-                name: manifest_service.name.clone(),
-                description: manifest_service.description.clone(),
-                configured: true,
-                enabled: manifest_service.enable,
-                required: manifest_service.required,
-                exec: Some(manifest_service.exec.clone()),
-                args: manifest_service.args.clone(),
-                needs: manifest_service.needs.clone(),
-                provides: manifest_service.provides.clone(),
-                restart_policy: restart_name(manifest_service.restart).to_owned(),
-                max_restarts: manifest_service.max_restarts,
-                restart_delay_ms: manifest_service.restart_delay_ms,
-                readiness: readiness_name(manifest_service.readiness).to_owned(),
-                ready_timeout_ms: manifest_service.ready_timeout_ms,
-                grants: manifest_service.grants.clone(),
-                env_keys: manifest_service
-                    .env
-                    .iter()
-                    .map(|(key, _)| key.clone())
-                    .collect(),
-                state: runtime_info
-                    .map(|service| service.state.clone())
-                    .unwrap_or_else(|| runtime_unavailable_state().to_owned()),
-                handle: runtime_info.and_then(|service| service.handle),
-                restarts: runtime_info.map(|service| service.restarts).unwrap_or(0),
-                generation: runtime_info.and_then(|service| service.generation),
-            });
+        let services = merge_services(configs, runtime);
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.services = Some(services.clone());
         }
-        for runtime_info in runtime {
-            if !services
-                .iter()
-                .any(|service| service.name == runtime_info.name)
-            {
-                services.push(runtime_info);
-            }
-        }
-        services.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(services)
+    }
+
+    fn status(&self, name: &str) -> Result<ServiceInfo, ProtocolError> {
+        let configs = self.configs()?;
+        let runtime = runtime_status(name, true);
+        let service = if let Some(config) = configs.iter().find(|service| service.name == name) {
+            let mut service = config.clone();
+            if let Some(runtime) = &runtime {
+                apply_runtime(&mut service, runtime);
+            } else {
+                reset_runtime(&mut service);
+            }
+            service
+        } else if let Some(runtime) = runtime {
+            runtime
+        } else {
+            return Err(ProtocolError::new(
+                ErrorCode::Validation,
+                format!("unknown service `{name}`"),
+            ));
+        };
+        self.update_cached_service(&service);
+        Ok(service)
     }
 
     fn control(&mut self, name: &str, action: ServiceAction) -> Result<(), ProtocolError> {
         // Validate existence before any mutation (and before an empty enable file write).
-        let known = raven_config::load_service_state(&self.root)
-            .map_err(|error| {
-                ProtocolError::new(
-                    ErrorCode::Unavailable,
-                    format!("cannot load services: {error}"),
-                )
-            })?
-            .manifests
-            .iter()
-            .any(|manifest| manifest.name == name);
+        let known = self.configs()?.iter().any(|service| service.name == name);
         if !known {
             return Err(ProtocolError::new(
                 ErrorCode::Validation,
@@ -296,14 +351,17 @@ impl ServicesBackend for LiveServicesBackend {
         }
         match action {
             ServiceAction::Enable | ServiceAction::Disable => {
-                raven_config::set_enabled(&self.root, name, action == ServiceAction::Enable)
+                let enabled = action == ServiceAction::Enable;
+                raven_config::set_enabled(&self.root, name, enabled)
                     .map(|_| ())
                     .map_err(|error| {
                         ProtocolError::new(
                             ErrorCode::Apply,
                             format!("cannot update service `{name}` enable state: {error}"),
                         )
-                    })
+                    })?;
+                self.update_enabled_cache(name, enabled);
+                Ok(())
             }
             ServiceAction::Start | ServiceAction::Stop | ServiceAction::Restart => {
                 control_runtime(name, action)
@@ -357,6 +415,7 @@ impl ServicesBackend for LiveServicesBackend {
                 }
             }
         }
+        self.invalidate_cache();
         if let Some(expected) = snapshot.get("services").and_then(Value::as_array) {
             for entry in expected {
                 let Some(name) = entry.get("name").and_then(Value::as_str) else {
@@ -378,8 +437,72 @@ impl ServicesBackend for LiveServicesBackend {
                 }
             }
         }
+        self.invalidate_cache();
         Ok(())
     }
+}
+
+fn service_from_manifest(manifest: &raven_svc_manifest::Manifest) -> ServiceInfo {
+    ServiceInfo {
+        name: manifest.name.clone(),
+        description: manifest.description.clone(),
+        configured: true,
+        enabled: manifest.enable,
+        required: manifest.required,
+        exec: Some(manifest.exec.clone()),
+        args: manifest.args.clone(),
+        needs: manifest.needs.clone(),
+        provides: manifest.provides.clone(),
+        restart_policy: restart_name(manifest.restart).to_owned(),
+        max_restarts: manifest.max_restarts,
+        restart_delay_ms: manifest.restart_delay_ms,
+        readiness: readiness_name(manifest.readiness).to_owned(),
+        ready_timeout_ms: manifest.ready_timeout_ms,
+        grants: manifest.grants.clone(),
+        env_keys: manifest.env.iter().map(|(key, _)| key.clone()).collect(),
+        state: runtime_unavailable_state().to_owned(),
+        handle: None,
+        restarts: 0,
+        generation: None,
+    }
+}
+
+fn apply_runtime(service: &mut ServiceInfo, runtime: &ServiceInfo) {
+    service.state = runtime.state.clone();
+    service.handle = runtime.handle;
+    service.restarts = runtime.restarts;
+    service.generation = runtime.generation;
+}
+
+fn reset_runtime(service: &mut ServiceInfo) {
+    service.state = runtime_unavailable_state().to_owned();
+    service.handle = None;
+    service.restarts = 0;
+    service.generation = None;
+}
+
+fn merge_services(configs: Vec<ServiceInfo>, runtime: Vec<ServiceInfo>) -> Vec<ServiceInfo> {
+    let mut services = configs;
+    for manifest_service in &mut services {
+        if let Some(runtime_info) = runtime
+            .iter()
+            .find(|service| service.name == manifest_service.name)
+        {
+            apply_runtime(manifest_service, runtime_info);
+        } else {
+            reset_runtime(manifest_service);
+        }
+    }
+    for runtime_info in runtime {
+        if !services
+            .iter()
+            .any(|service| service.name == runtime_info.name)
+        {
+            services.push(runtime_info);
+        }
+    }
+    services.sort_by(|left, right| left.name.cmp(&right.name));
+    services
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), ProtocolError> {
@@ -436,6 +559,11 @@ fn runtime_services() -> Result<Vec<ServiceInfo>, ProtocolError> {
 }
 
 #[cfg(not(target_os = "ravenbsd"))]
+fn runtime_status(_name: &str, _include_generation: bool) -> Option<ServiceInfo> {
+    None
+}
+
+#[cfg(not(target_os = "ravenbsd"))]
 fn control_runtime(name: &str, _action: ServiceAction) -> Result<(), ProtocolError> {
     Err(ProtocolError::new(
         ErrorCode::Unsupported,
@@ -483,7 +611,7 @@ fn runtime_services() -> Result<Vec<ServiceInfo>, ProtocolError> {
         let name = String::from_utf8(entry.name.to_vec()).map_err(|_| {
             ProtocolError::new(ErrorCode::Unavailable, "svc: entry name is not UTF-8")
         })?;
-        if let Ok(info) = read_runtime_status(&client, &name) {
+        if let Ok(info) = read_runtime_status(&client, &name, false) {
             services.push(info);
         }
     }
@@ -491,9 +619,18 @@ fn runtime_services() -> Result<Vec<ServiceInfo>, ProtocolError> {
 }
 
 #[cfg(target_os = "ravenbsd")]
+fn runtime_status(name: &str, include_generation: bool) -> Option<ServiceInfo> {
+    use raven_scheme::Client;
+
+    let client = Client::new();
+    read_runtime_status(&client, name, include_generation).ok()
+}
+
+#[cfg(target_os = "ravenbsd")]
 fn read_runtime_status(
     client: &raven_scheme::Client,
     name: &str,
+    include_generation: bool,
 ) -> Result<ServiceInfo, ProtocolError> {
     use raven_proto_fs::WIRE_OPEN_READ;
     use raven_proto_svc::Status;
@@ -521,7 +658,11 @@ fn read_runtime_status(
             format!("{path}: malformed status line"),
         )
     })?;
-    let generation = read_runtime_generation(client, name);
+    let generation = if include_generation {
+        read_runtime_generation(client, name)
+    } else {
+        None
+    };
     Ok(ServiceInfo::runtime_only(
         status.name.to_owned(),
         status.state.as_str().to_owned(),
@@ -579,7 +720,7 @@ fn control_runtime(name: &str, action: ServiceAction) -> Result<(), ProtocolErro
     })?;
     // Wait for a bounded number of 10 ms intervals for the supervisor to reach a terminal state.
     for _ in 0..200 {
-        let info = read_runtime_status(&client, name)?;
+        let info = read_runtime_status(&client, name, false)?;
         let done = match action {
             ServiceAction::Start | ServiceAction::Restart => info.state == "running",
             ServiceAction::Stop => info.state == "stopped",
@@ -705,6 +846,23 @@ impl ServicesModule {
             semantics: Some(TransactionSemantics::Compensating),
             confirmed_commit: None,
         };
+        let toggle = CapabilityDescriptor {
+            id: "services.toggle".to_owned(),
+            kind: CapabilityKind::Mutation,
+            summary: "Stage a pending service running or enabled change".to_owned(),
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "field": {"type": "string", "enum": ["state", "enabled"]},
+                    "value": {"type": "boolean"}
+                },
+                "required": ["name", "field", "value"],
+                "additionalProperties": false
+            }),
+            semantics: Some(TransactionSemantics::Compensating),
+            confirmed_commit: None,
+        };
         let action = CapabilityDescriptor {
             id: "services.action".to_owned(),
             kind: CapabilityKind::Mutation,
@@ -737,21 +895,48 @@ impl ServicesModule {
             .capability(describe)?
             .capability(select)?
             .capability(filter)?
+            .capability(toggle)?
             .capability(action)
             .map(|builder| builder.build())
     }
 
-    fn persistent_from_services(
-        services: &[ServiceInfo],
-        selected: Option<&str>,
-        filter: &str,
-    ) -> Value {
+    fn persistent_state(selected: Option<&str>, filter: &str) -> Value {
         json!({
-            "services": services.iter().map(ServiceInfo::to_value).collect::<Vec<_>>(),
             "selected": selected,
             "filter": filter,
-            "action": null
+            "action": null,
+            "pending": {}
         })
+    }
+
+    fn pending_changes(draft: &Value) -> BTreeMap<String, PendingChange> {
+        let mut pending = BTreeMap::new();
+        if let Some(entries) = draft.get("pending").and_then(Value::as_object) {
+            for (name, value) in entries {
+                let state = value.get("state").and_then(Value::as_bool);
+                let enabled = value.get("enabled").and_then(Value::as_bool);
+                if state.is_some() || enabled.is_some() {
+                    pending.insert(name.clone(), PendingChange { state, enabled });
+                }
+            }
+        }
+        pending
+    }
+
+    fn effective_state(service: &ServiceInfo, change: Option<&PendingChange>) -> bool {
+        change
+            .and_then(|change| change.state)
+            .unwrap_or_else(|| is_running(&service.state))
+    }
+
+    fn effective_enabled(service: &ServiceInfo, change: Option<&PendingChange>) -> bool {
+        change
+            .and_then(|change| change.enabled)
+            .unwrap_or(service.enabled)
+    }
+
+    fn draft_initialized(draft: &Value) -> bool {
+        draft.is_object() && (draft.get("selected").is_some() || draft.get("filter").is_some())
     }
 
     fn default_selected(services: &[ServiceInfo]) -> Option<String> {
@@ -996,6 +1181,35 @@ impl ServicesModule {
         Ok(out)
     }
 
+    fn pending_actions(
+        &self,
+        draft: &Value,
+    ) -> Result<Vec<(String, ServiceAction)>, ProtocolError> {
+        let mut actions = Vec::new();
+        for (name, change) in Self::pending_changes(draft) {
+            let service = self.backend.status(&name)?;
+            if let Some(running) = change.state {
+                let current = is_running(&service.state);
+                if running && !current {
+                    actions.push((name.clone(), ServiceAction::Start));
+                } else if !running && current {
+                    actions.push((name.clone(), ServiceAction::Stop));
+                }
+            }
+            if let Some(enabled) = change.enabled {
+                if enabled && !service.enabled {
+                    actions.push((name.clone(), ServiceAction::Enable));
+                } else if !enabled && service.enabled {
+                    actions.push((name.clone(), ServiceAction::Disable));
+                }
+            }
+        }
+        if let Some((name, action)) = self.resolve_action(draft)? {
+            actions.push((name, action));
+        }
+        Ok(actions)
+    }
+
     fn resolve_action(
         &self,
         draft: &Value,
@@ -1028,39 +1242,6 @@ fn is_running(state: &str) -> bool {
     matches!(state, "running" | "starting" | "restarting")
 }
 
-fn tone_for_state(state: &str) -> &'static str {
-    match state {
-        "running" => "success",
-        "starting" | "restarting" => "warning",
-        "failed" | "gave_up" => "error",
-        "stopped" => "accent",
-        "unavailable" => "muted",
-        _ => "muted",
-    }
-}
-
-fn tone_for_enabled(enabled: bool) -> &'static str {
-    if enabled { "success" } else { "error" }
-}
-
-fn readonly_node(
-    id: &str,
-    label: &str,
-    value: Value,
-    tone: Option<&str>,
-) -> Result<ViewNode, ProtocolError> {
-    let mut node = view_node(id, ViewNodeKind::ReadOnly)?;
-    node.label = Some(label.to_owned());
-    node.value = Some(value);
-    if let Some(tone) = tone {
-        node.extensions
-            .insert(TONE_EXTENSION.to_owned(), json!(tone));
-    }
-    node.extensions
-        .insert(SPACING_EXTENSION.to_owned(), json!("compact"));
-    Ok(node)
-}
-
 fn table_cell(text: &str, tone: Option<&str>) -> Value {
     match tone {
         Some(tone) => json!({"text": text, "tone": tone}),
@@ -1068,19 +1249,11 @@ fn table_cell(text: &str, tone: Option<&str>) -> Value {
     }
 }
 
-fn action_button(
-    id: &str,
-    label: &str,
-    capability: &str,
-    arguments: Value,
-    immediate: bool,
-) -> Result<ViewNode, ProtocolError> {
-    let mut node = action_node(id, label, capability, Some(arguments))?;
-    if immediate {
-        node.extensions
-            .insert(IMMEDIATE_ACTION_EXTENSION.to_owned(), json!(true));
+fn table_cell_checked(text: &str, checked: bool, tone: Option<&str>) -> Value {
+    match tone {
+        Some(tone) => json!({"text": text, "checked": checked, "tone": tone}),
+        None => json!({"text": text, "checked": checked}),
     }
-    Ok(node)
 }
 
 impl SetupModule for ServicesModule {
@@ -1095,7 +1268,7 @@ impl SetupModule for ServicesModule {
         })?;
         let filter = Self::remembered_filter(&ui);
         let selected = Self::remembered_selected(&ui, &services);
-        let persistent = Self::persistent_from_services(&services, selected.as_deref(), filter);
+        let persistent = Self::persistent_state(selected.as_deref(), filter);
         Ok(ProbeResult {
             class: "services".to_owned(),
             revision: revision_for(&json!(services)),
@@ -1123,16 +1296,35 @@ impl SetupModule for ServicesModule {
         let services = self.backend.list()?;
         let filter = Self::current_filter(draft);
         Self::parse_filter(filter)?;
+        let pending = Self::pending_changes(draft);
         let selected = Self::selected_service(draft, &services)
             .map(|service| service.name.clone())
             .unwrap_or_default();
         let filtered: Vec<&ServiceInfo> = services
             .iter()
-            .filter(|service| Self::matches_filter(service, filter))
+            .filter(|service| {
+                let change = pending.get(&service.name);
+                let running = Self::effective_state(service, change);
+                let enabled = Self::effective_enabled(service, change);
+                match filter {
+                    "all" => true,
+                    "running" => running,
+                    "stopped" => !running,
+                    "enabled" => enabled,
+                    "disabled" => !enabled,
+                    _ => false,
+                }
+            })
             .collect();
 
-        let running = services.iter().filter(|s| is_running(&s.state)).count();
-        let enabled = services.iter().filter(|s| s.enabled).count();
+        let running = services
+            .iter()
+            .filter(|service| Self::effective_state(service, pending.get(&service.name)))
+            .count();
+        let enabled = services
+            .iter()
+            .filter(|service| Self::effective_enabled(service, pending.get(&service.name)))
+            .count();
         let failed = services
             .iter()
             .filter(|s| matches!(s.state.as_str(), "failed" | "gave_up"))
@@ -1176,16 +1368,20 @@ impl SetupModule for ServicesModule {
 
         let mut rows = vec![json!(["Service", "State", "Enabled", "Restarts"])];
         for service in &filtered {
+            let change = pending.get(&service.name);
+            let running = Self::effective_state(service, change);
+            let enabled = Self::effective_enabled(service, change);
             rows.push(json!([
                 table_cell(&service.name, Some("accent")),
-                table_cell(&service.state, Some(tone_for_state(&service.state))),
-                table_cell(
-                    if service.enabled {
-                        "enabled"
-                    } else {
-                        "disabled"
-                    },
-                    Some(tone_for_enabled(service.enabled)),
+                table_cell_checked(
+                    &service.state,
+                    running,
+                    Some(if running { "success" } else { "error" }),
+                ),
+                table_cell_checked(
+                    if enabled { "enabled" } else { "disabled" },
+                    enabled,
+                    Some(if enabled { "success" } else { "error" }),
                 ),
                 service.restarts.to_string(),
             ]));
@@ -1206,152 +1402,52 @@ impl SetupModule for ServicesModule {
                 "ephemeral": true
             }),
         );
+        table.extensions.insert(
+            ABILITIES_EXTENSION.to_owned(),
+            json!({
+                "version": 1,
+                "kind": "checkbox-table",
+                "row_key": {"column": 0, "argument": "name"},
+                "selected": selected,
+                "columns": [
+                    {"id": "service", "label": "Service", "kind": "text", "focusable": false},
+                    {
+                        "id": "state", "label": "State", "kind": "checkbox", "focusable": true,
+                        "on_tone": "success", "off_tone": "error",
+                        "toggle": {
+                            "capability": "services.toggle",
+                            "arguments": {"name": "@row.key", "field": "state", "value": "@toggled"}
+                        }
+                    },
+                    {
+                        "id": "enabled", "label": "Enabled", "kind": "checkbox", "focusable": true,
+                        "on_tone": "success", "off_tone": "error",
+                        "toggle": {
+                            "capability": "services.toggle",
+                            "arguments": {"name": "@row.key", "field": "enabled", "value": "@toggled"}
+                        }
+                    },
+                    {"id": "restarts", "label": "Restarts", "kind": "text", "focusable": false}
+                ],
+                "keys": {
+                    "row_previous": "up", "row_next": "down",
+                    "column_previous": "left", "column_next": "right",
+                    "toggle": "space", "inspect": "enter"
+                },
+                "inspect": {
+                    "capability": "services.describe",
+                    "argument": "name",
+                    "format": "markdown"
+                },
+                "apply": {"label": "Apply"},
+                "discard": {"label": "Discard"}
+            }),
+        );
         table
             .extensions
             .insert(SPACING_EXTENSION.to_owned(), json!("compact"));
         children.push(table);
-
-        let mut detail = Vec::new();
-        if let Some(service) = services.iter().find(|service| service.name == selected) {
-            detail.push(readonly_node(
-                "service_selected",
-                "Service",
-                json!(service.name),
-                Some("accent"),
-            )?);
-            detail.push(readonly_node(
-                "service_state",
-                "State",
-                json!(service.state),
-                Some(tone_for_state(&service.state)),
-            )?);
-            detail.push(readonly_node(
-                "service_enabled",
-                "Enabled",
-                json!(if service.enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                }),
-                Some(tone_for_enabled(service.enabled)),
-            )?);
-            detail.push(readonly_node(
-                "service_required",
-                "Required at boot",
-                json!(if service.required { "yes" } else { "no" }),
-                Some(if service.required { "warning" } else { "muted" }),
-            )?);
-            if let Some(exec) = &service.exec {
-                detail.push(readonly_node(
-                    "service_exec",
-                    "Executable",
-                    json!(exec),
-                    None,
-                )?);
-            }
-            if !service.args.is_empty() {
-                detail.push(readonly_node(
-                    "service_args",
-                    "Arguments",
-                    json!(service.args.join(" ")),
-                    None,
-                )?);
-            }
-            detail.push(readonly_node(
-                "service_restarts",
-                "Restarts",
-                json!(service.restarts),
-                None,
-            )?);
-            if let Some(handle) = service.handle {
-                detail.push(readonly_node(
-                    "service_handle",
-                    "Handle",
-                    json!(handle),
-                    None,
-                )?);
-            }
-            if let Some(generation) = service.generation {
-                detail.push(readonly_node(
-                    "service_generation",
-                    "Generation",
-                    json!(generation),
-                    None,
-                )?);
-            }
-            if let Some(action) = Self::draft_action(draft) {
-                detail.push(readonly_node(
-                    "service_pending",
-                    "Pending action",
-                    action.clone(),
-                    Some("warning"),
-                )?);
-            }
-        } else {
-            detail.push(readonly_node(
-                "service_none",
-                "Selected service",
-                json!("No services match the current filter"),
-                Some("muted"),
-            )?);
-        }
-        children.push(section_node(
-            "service_detail_section",
-            "Selected service",
-            detail,
-        )?);
-
-        let info = {
-            let mut node = action_node(
-                "services_info",
-                "Info",
-                "services.describe",
-                Some(json!({})),
-            )?;
-            node.extensions
-                .insert(RESULT_FORMAT_EXTENSION.to_owned(), json!("markdown"));
-            node
-        };
-        let actions = vec![
-            info,
-            action_button(
-                "services_start",
-                "Start",
-                "services.action",
-                json!({"action": "start"}),
-                true,
-            )?,
-            action_button(
-                "services_stop",
-                "Stop",
-                "services.action",
-                json!({"action": "stop"}),
-                true,
-            )?,
-            action_button(
-                "services_restart",
-                "Restart",
-                "services.action",
-                json!({"action": "restart"}),
-                true,
-            )?,
-            action_button(
-                "services_enable",
-                "Enable",
-                "services.action",
-                json!({"action": "enable"}),
-                true,
-            )?,
-            action_button(
-                "services_disable",
-                "Disable",
-                "services.action",
-                json!({"action": "disable"}),
-                true,
-            )?,
-        ];
-        let action_section = section_node("services_actions", "Actions", actions)?;
-        children.push(action_section);
+        children.push(apply_node("services_apply", "Apply")?);
         let section = section_node("services_section", "Services", children)?;
         Ok(ViewBuilder::new("System > Services").push(section)?.build())
     }
@@ -1417,11 +1513,16 @@ impl SetupModule for ServicesModule {
                     .get("name")
                     .and_then(Value::as_str)
                     .ok_or_else(|| ProtocolError::new(ErrorCode::Validation, "name is required"))?;
-                self.backend.status(name)?;
-                if !draft.is_object() || draft.get("services").is_none() {
-                    let services = self.backend.list()?;
+                let services = self.backend.list()?;
+                if !services.iter().any(|service| service.name == name) {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Validation,
+                        format!("unknown service `{name}`"),
+                    ));
+                }
+                if !Self::draft_initialized(draft) {
                     let selected = Self::default_selected(&services);
-                    *draft = Self::persistent_from_services(&services, selected.as_deref(), "all");
+                    *draft = Self::persistent_state(selected.as_deref(), "all");
                 }
                 if let Some(object) = draft.as_object_mut() {
                     object.insert("selected".to_owned(), json!(name));
@@ -1439,9 +1540,9 @@ impl SetupModule for ServicesModule {
                     })?;
                 let filter = Self::parse_filter(filter)?;
                 let services = self.backend.list()?;
-                if !draft.is_object() || draft.get("services").is_none() {
+                if !Self::draft_initialized(draft) {
                     let selected = Self::default_selected(&services);
-                    *draft = Self::persistent_from_services(&services, selected.as_deref(), filter);
+                    *draft = Self::persistent_state(selected.as_deref(), filter);
                 }
                 let selected = draft
                     .get("selected")
@@ -1467,13 +1568,83 @@ impl SetupModule for ServicesModule {
                 self.update_ui(selected_name, Some(filter));
                 Ok(InvokeResult::mutation("draft"))
             }
+            "services.toggle" => {
+                let name = arguments
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| ProtocolError::new(ErrorCode::Validation, "name is required"))?;
+                let field = arguments
+                    .get("field")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ProtocolError::new(ErrorCode::Validation, "field is required")
+                    })?;
+                if !matches!(field, "state" | "enabled") {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Validation,
+                        format!("unknown toggle field `{field}`"),
+                    ));
+                }
+                let value = arguments
+                    .get("value")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| {
+                        ProtocolError::new(ErrorCode::Validation, "value must be a boolean")
+                    })?;
+                let services = self.backend.list()?;
+                let service = services
+                    .iter()
+                    .find(|service| service.name == name)
+                    .ok_or_else(|| {
+                        ProtocolError::new(
+                            ErrorCode::Validation,
+                            format!("unknown service `{name}`"),
+                        )
+                    })?;
+                if !Self::draft_initialized(draft) {
+                    let selected = Self::default_selected(&services);
+                    *draft = Self::persistent_state(selected.as_deref(), "all");
+                }
+                let live = if field == "state" {
+                    is_running(&service.state)
+                } else {
+                    service.enabled
+                };
+                let object = draft.as_object_mut().ok_or_else(|| {
+                    ProtocolError::new(ErrorCode::Validation, "service draft must be an object")
+                })?;
+                let pending = object.entry("pending").or_insert_with(|| json!({}));
+                if !pending.is_object() {
+                    *pending = json!({});
+                }
+                let map = pending.as_object_mut().expect("pending object");
+                if value == live {
+                    if let Some(Value::Object(entry)) = map.get_mut(name) {
+                        entry.remove(field);
+                        if entry.is_empty() {
+                            map.remove(name);
+                        }
+                    }
+                } else {
+                    let entry = map.entry(name.to_owned()).or_insert_with(|| json!({}));
+                    if !entry.is_object() {
+                        *entry = json!({});
+                    }
+                    entry
+                        .as_object_mut()
+                        .expect("pending entry")
+                        .insert(field.to_owned(), json!(value));
+                }
+                object.insert("action".to_owned(), Value::Null);
+                Ok(InvokeResult::mutation("draft"))
+            }
             "services.action" => {
                 let (name, action) = Self::parse_action(arguments, Some(draft))?;
                 self.backend.status(&name)?;
-                if !draft.is_object() || draft.get("services").is_none() {
+                if !Self::draft_initialized(draft) {
                     let services = self.backend.list()?;
                     let selected = Self::default_selected(&services);
-                    *draft = Self::persistent_from_services(&services, selected.as_deref(), "all");
+                    *draft = Self::persistent_state(selected.as_deref(), "all");
                 }
                 if let Some(object) = draft.as_object_mut() {
                     object.insert("selected".to_owned(), json!(name));
@@ -1529,7 +1700,8 @@ impl SetupModule for ServicesModule {
     }
 
     fn plan(&self, _base: &ProbeResult, draft: &Value) -> Result<ModulePlan, ProtocolError> {
-        let Some((name, action)) = self.resolve_action(draft)? else {
+        let actions = self.pending_actions(draft)?;
+        if actions.is_empty() {
             return Ok(ModulePlan {
                 diff: Vec::new(),
                 steps: Vec::new(),
@@ -1538,27 +1710,30 @@ impl SetupModule for ServicesModule {
                 semantics: TransactionSemantics::Atomic,
                 confirmation: None,
             });
-        };
-        let before = self.backend.status(&name).ok();
-        let before_value = before.as_ref().map(ServiceInfo::to_value);
-        let after = match action {
-            ServiceAction::Enable => json!({"name": name, "enabled": true}),
-            ServiceAction::Disable => json!({"name": name, "enabled": false}),
-            ServiceAction::Start | ServiceAction::Restart => {
-                json!({"name": name, "state": "running"})
-            }
-            ServiceAction::Stop => json!({"name": name, "state": "stopped"}),
-        };
-        Ok(ModulePlan {
-            diff: vec![PlanDiffEntry {
+        }
+        let mut diff = Vec::new();
+        let mut steps = Vec::new();
+        let mut targets = Vec::new();
+        for (name, action) in actions {
+            let before = self.backend.status(&name).ok();
+            let before_value = before.as_ref().map(ServiceInfo::to_value);
+            let after = match action {
+                ServiceAction::Enable => json!({"name": name, "enabled": true}),
+                ServiceAction::Disable => json!({"name": name, "enabled": false}),
+                ServiceAction::Start | ServiceAction::Restart => {
+                    json!({"name": name, "state": "running"})
+                }
+                ServiceAction::Stop => json!({"name": name, "state": "stopped"}),
+            };
+            diff.push(PlanDiffEntry {
                 target: format!("services.{name}"),
                 action: action.as_str().to_owned(),
                 field: Some("service".to_owned()),
                 before: before_value.clone(),
                 after: Some(after.clone()),
                 sensitive: false,
-            }],
-            steps: vec![PlanStep {
+            });
+            steps.push(PlanStep {
                 step_id: format!("services.{name}.{}", action.as_str()),
                 owner: "raven-module-services".to_owned(),
                 target: format!("services.{name}"),
@@ -1570,8 +1745,15 @@ impl SetupModule for ServicesModule {
                 semantics: TransactionSemantics::Compensating,
                 resources: vec![format!("service:{name}")],
                 depends_on: Vec::new(),
-            }],
-            targets: vec![format!("services.{name}")],
+            });
+            if !targets.contains(&format!("services.{name}")) {
+                targets.push(format!("services.{name}"));
+            }
+        }
+        Ok(ModulePlan {
+            diff,
+            steps,
+            targets,
             warnings: vec![
                 "service lifecycle actions wait synchronously for a terminal state; long-running progress is visible through svc: status".to_owned(),
             ],
@@ -1590,47 +1772,54 @@ impl SetupModule for ServicesModule {
         _steps: &[PlanStep],
         _prepared: &Value,
     ) -> Result<ModuleApplied, ProtocolError> {
-        let Some((name, action)) = self.resolve_action(draft)? else {
+        let actions = self.pending_actions(draft)?;
+        if actions.is_empty() {
             return Ok(ModuleApplied {
                 applied: true,
                 message: None,
             });
-        };
-        let before = self.backend.status(&name).ok();
-        let already_done = before.as_ref().is_some_and(|service| match action {
-            ServiceAction::Start => service.state == "running",
-            ServiceAction::Stop => service.state == "stopped",
-            ServiceAction::Restart => false,
-            ServiceAction::Enable => service.enabled,
-            ServiceAction::Disable => !service.enabled,
-        });
-        if !already_done {
-            self.backend.control(&name, action)?;
         }
-        if let Ok(service) = self.backend.status(&name) {
-            let ok = match action {
+        let mut applied = Vec::new();
+        for (name, action) in actions {
+            let before = self.backend.status(&name).ok();
+            let already_done = before.as_ref().is_some_and(|service| match action {
+                ServiceAction::Start => service.state == "running",
+                ServiceAction::Stop => service.state == "stopped",
+                ServiceAction::Restart => false,
                 ServiceAction::Enable => service.enabled,
                 ServiceAction::Disable => !service.enabled,
-                ServiceAction::Start | ServiceAction::Restart => {
-                    service.state == "running" || service.state == "unavailable"
-                }
-                ServiceAction::Stop => service.state == "stopped" || service.state == "unavailable",
-            };
-            if !ok {
-                return Err(ProtocolError::new(
-                    ErrorCode::Apply,
-                    format!(
-                        "service `{name}` verification failed after {}: state={} enabled={}",
-                        action.as_str(),
-                        service.state,
-                        service.enabled
-                    ),
-                ));
+            });
+            if !already_done {
+                self.backend.control(&name, action)?;
             }
+            if let Ok(service) = self.backend.status(&name) {
+                let ok = match action {
+                    ServiceAction::Enable => service.enabled,
+                    ServiceAction::Disable => !service.enabled,
+                    ServiceAction::Start | ServiceAction::Restart => {
+                        service.state == "running" || service.state == "unavailable"
+                    }
+                    ServiceAction::Stop => {
+                        service.state == "stopped" || service.state == "unavailable"
+                    }
+                };
+                if !ok {
+                    return Err(ProtocolError::new(
+                        ErrorCode::Apply,
+                        format!(
+                            "service `{name}` verification failed after {}: state={} enabled={}",
+                            action.as_str(),
+                            service.state,
+                            service.enabled
+                        ),
+                    ));
+                }
+            }
+            applied.push(format!("{} {}", action.as_str(), name));
         }
         Ok(ModuleApplied {
             applied: true,
-            message: Some(format!("{} {}", action.as_str(), name)),
+            message: Some(applied.join(", ")),
         })
     }
 

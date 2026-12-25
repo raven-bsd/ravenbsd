@@ -1756,12 +1756,18 @@ fn services_like_filter_select_info_and_immediate_action_flow() {
     );
     press(&mut app, KeyCode::Down);
     assert!(
-        fixture
+        !fixture
             .log_entries()
             .iter()
-            .any(|entry| entry == "invoke:fixture.select")
+            .any(|entry| entry == "invoke:fixture.select"),
+        "cursor movement must stay local without a module call"
     );
-    assert_eq!(page(&app).view_result.state["selected"], json!("syslogd"));
+    let table = super::find_node(&page(&app).view, "table").expect("table");
+    let selection = table
+        .extensions
+        .get(crate::view::SELECTION_EXTENSION)
+        .expect("selection");
+    assert_eq!(selection["selected"], json!("syslogd"));
     assert!(!app.active_page_dirty());
 
     // Enter on a selected table row opens the Markdown info overlay.
@@ -1913,16 +1919,27 @@ fn services_table_rows_are_compact_and_carry_neon_tones() {
         .expect("failed cell");
     assert_eq!(failed.fg, theme.semantic_color("error"));
 
-    // Selecting the table and opening info renders Markdown on a darker overlay surface.
+    // Selecting the table and opening info renders Markdown on a darker panel without
+    // blacking out the page behind it.
     press(&mut app, KeyCode::Tab);
     press(&mut app, KeyCode::Enter);
     let overlay_buf = crate::render::render_buffer(&mut app, width, 30);
     let dark = theme.overlay_surface();
-    assert_ne!(dark, theme.surface, "overlay is visibly darker");
+    assert_ne!(dark, theme.surface, "overlay panel is visibly darker");
     assert_eq!(
-        overlay_buf.cell((0, 1)).expect("dimmed body corner").bg,
-        dark,
-        "markdown overlay dims the page behind it"
+        overlay_buf.cell((0, 1)).expect("page corner").bg,
+        buf.cell((0, 1)).expect("original page corner").bg,
+        "markdown popup leaves the page visible behind it"
+    );
+    let dark_cells = overlay_buf
+        .content
+        .iter()
+        .filter(|cell| cell.bg == dark)
+        .count();
+    assert!(dark_cells > 0, "markdown panel uses the darker surface");
+    assert!(
+        dark_cells < overlay_buf.content.len(),
+        "markdown panel must not black out the whole screen"
     );
     let overlay_text =
         crate::test_support::buffer_text(&overlay_buf, ratatui::layout::Rect::new(0, 0, width, 30));
@@ -2017,7 +2034,12 @@ fn selectable_table_auto_scrolls_to_keep_the_selected_row_visible() {
     for _ in 0..25 {
         press(&mut app, KeyCode::Down);
     }
-    assert_eq!(page(&app).view_result.state["selected"], json!("row-25"));
+    let table = super::find_node(&page(&app).view, "table").expect("table");
+    let selection = table
+        .extensions
+        .get(crate::view::SELECTION_EXTENSION)
+        .expect("selection");
+    assert_eq!(selection["selected"], json!("row-25"));
     let width = 100;
     let height = 24;
     let buf = crate::render::render_buffer(&mut app, width, height);
@@ -2029,4 +2051,213 @@ fn selectable_table_auto_scrolls_to_keep_the_selected_row_visible() {
         rows.join("\n")
     );
     assert!(page(&app).scroll > 0, "page scroll follows the selection");
+}
+
+fn ability_checkbox_fixture(name: &str) -> (App, FixtureModule, std::path::PathBuf) {
+    let capabilities = vec![
+        query_capability("fixture.status", json!({"type":"object","properties":{}})),
+        query_capability(
+            "fixture.describe",
+            json!({"type":"object","properties":{"name":{"type":"string"}}}),
+        ),
+        mutation_capability(
+            "fixture.toggle",
+            json!({"type":"object","properties":{
+                "name":{"type":"string"},"field":{"type":"string"},"value":{"type":"boolean"}
+            }}),
+            false,
+            raven_setup::transaction::TransactionSemantics::Compensating,
+        ),
+    ];
+    let initial = json!({"selected":"logd","pending":{}});
+    let fixture = FixtureModule::new(
+        "fixture",
+        "system",
+        "System",
+        "Services",
+        10,
+        &[("services", "Services", 10)],
+        capabilities,
+        initial,
+        |draft, _page| {
+            let pending = draft.get("pending");
+            let selected = draft["selected"].as_str().unwrap_or("logd");
+            let checked_for = |service: &str, field: &str, live: bool| -> bool {
+                pending
+                    .and_then(|pending| pending.get(service))
+                    .and_then(|entry| entry.get(field))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(live)
+            };
+            let rows = json!([
+                ["Service", "State", "Enabled", "Restarts"],
+                [
+                    {"text":"logd","tone":"accent"},
+                    {"text":"running","checked":checked_for("logd","state",true),"tone":"success"},
+                    {"text":"enabled","checked":checked_for("logd","enabled",true),"tone":"success"},
+                    "1"
+                ],
+                [
+                    {"text":"syslogd","tone":"accent"},
+                    {"text":"stopped","checked":checked_for("syslogd","state",false),"tone":"error"},
+                    {"text":"disabled","checked":checked_for("syslogd","enabled",false),"tone":"error"},
+                    "0"
+                ]
+            ]);
+            let mut table = node("table", ViewNodeKind::Table, "Table", rows);
+            table.extensions.insert(
+                crate::view::SELECTION_EXTENSION.to_owned(),
+                json!({
+                    "capability":"fixture.select","argument":"selected","key_column":0,
+                    "selected":selected,"info_capability":"fixture.describe",
+                    "info_argument":"name","info_format":"markdown","ephemeral":true
+                }),
+            );
+            table.extensions.insert(
+                crate::view::ABILITIES_EXTENSION.to_owned(),
+                json!({
+                    "version":1,"kind":"checkbox-table",
+                    "row_key":{"column":0,"argument":"name"},"selected":selected,
+                    "columns":[
+                        {"id":"service","label":"Service","kind":"text","focusable":false},
+                        {"id":"state","label":"State","kind":"checkbox","focusable":true,
+                         "on_tone":"success","off_tone":"error",
+                         "toggle":{"capability":"fixture.toggle","arguments":{"name":"@row.key","field":"state","value":"@toggled"}}},
+                        {"id":"enabled","label":"Enabled","kind":"checkbox","focusable":true,
+                         "on_tone":"success","off_tone":"error",
+                         "toggle":{"capability":"fixture.toggle","arguments":{"name":"@row.key","field":"enabled","value":"@toggled"}}},
+                        {"id":"restarts","label":"Restarts","kind":"text","focusable":false}
+                    ],
+                    "keys":{"row_previous":"up","row_next":"down","column_previous":"left","column_next":"right","toggle":"space","inspect":"enter"},
+                    "inspect":{"capability":"fixture.describe","argument":"name","format":"markdown"},
+                    "apply":{"label":"Apply"},"discard":{"label":"Discard"}
+                }),
+            );
+            let mut filter = node("filter", ViewNodeKind::Choice, "Filter", json!("all"));
+            filter.extensions.insert(
+                crate::view::OPTIONS_EXTENSION.to_owned(),
+                json!(["all", "running", "stopped"]),
+            );
+            filter.extensions.insert(
+                BINDING_EXTENSION.to_owned(),
+                json!({"capability":"fixture.set","argument":"filter"}),
+            );
+            let mut apply = node("apply", ViewNodeKind::Action, "Apply", json!(null));
+            apply
+                .extensions
+                .insert(crate::view::APPLY_ACTION_EXTENSION.to_owned(), json!(true));
+            View {
+                title: Some("Services".to_owned()),
+                nodes: vec![filter, table, apply],
+            }
+        },
+    );
+    let (mut plane, caller, root, _theme) = control_plane(name);
+    fixture.install(&mut plane);
+    let app = App::new(
+        plane,
+        caller,
+        ClientCapabilities::tui(),
+        DashboardTheme::default(),
+    );
+    (app, fixture, root)
+}
+
+#[test]
+fn checkbox_table_abilities_render_and_apply_discard_locally() {
+    let (mut app, fixture, _root) = ability_checkbox_fixture("app-abilities");
+    app.open_page("fixture", "services").expect("page");
+    let theme = *app.theme();
+    let width = 100;
+    let height = 26;
+    let buf = crate::render::render_buffer(&mut app, width, height);
+    let rows =
+        crate::test_support::buffer_rows(&buf, ratatui::layout::Rect::new(0, 0, width, height));
+    let logd_y = rows
+        .iter()
+        .position(|row| row.contains("logd"))
+        .expect("logd row");
+    let syslogd_y = rows
+        .iter()
+        .position(|row| row.contains("syslogd"))
+        .expect("syslogd row");
+    let logd_row = &rows[logd_y];
+    let check_x = cell_col(logd_row, "☑") as usize;
+    assert_eq!(
+        buf.cell((check_x as u16, logd_y as u16))
+            .expect("checked")
+            .fg,
+        theme.semantic_color("success")
+    );
+    let syslogd_row = &rows[syslogd_y];
+    let unchecked_x = syslogd_row
+        .chars()
+        .position(|c| c == '☐')
+        .expect("unchecked");
+    assert_eq!(
+        buf.cell((unchecked_x as u16, syslogd_y as u16))
+            .expect("unchecked")
+            .fg,
+        theme.semantic_color("error")
+    );
+
+    // Focus the table, move down locally, move to Enabled, then toggle Space.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        page(&app).focusables.get(page(&app).focus),
+        Some(&FocusItem::Selection("table".to_owned()))
+    );
+    press(&mut app, KeyCode::Down);
+    assert!(
+        !fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.select")
+    );
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "invoke:fixture.toggle")
+    );
+    assert!(
+        app.active_page_dirty(),
+        "pending checkbox change marks page dirty"
+    );
+
+    // Discard restores the baseline; then toggle again and use Apply.
+    while page(&app).focusables.get(page(&app).focus) != Some(&FocusItem::Discard) {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.active_page_dirty());
+    while page(&app).focusables.get(page(&app).focus)
+        != Some(&FocusItem::Selection("table".to_owned()))
+    {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(app.active_page_dirty());
+    while page(&app).focusables.get(page(&app).focus)
+        != Some(&FocusItem::Action("apply".to_owned()))
+    {
+        press(&mut app, KeyCode::Tab);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.active_page_dirty(), "Apply clears pending changes");
+    assert!(
+        fixture
+            .log_entries()
+            .iter()
+            .any(|entry| entry == "apply:fixture")
+    );
+    assert!(
+        page(&app)
+            .focusables
+            .iter()
+            .all(|item| !matches!(item, FocusItem::Action(id) if id == "start" || id == "stop"))
+    );
 }

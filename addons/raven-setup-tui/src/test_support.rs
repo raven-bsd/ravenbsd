@@ -200,6 +200,29 @@ impl SetupModule for FixtureModule {
         if capability == format!("{}.status", self.descriptor.id) {
             return Ok(InvokeResult::query(json!({"state": draft})));
         }
+        if capability.ends_with(".toggle") {
+            if let Value::Object(args) = arguments {
+                let name = args.get("name").and_then(Value::as_str).unwrap_or("");
+                let field = args.get("field").and_then(Value::as_str).unwrap_or("");
+                let value = args.get("value").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(object) = draft.as_object_mut() {
+                    let pending = object.entry("pending").or_insert_with(|| json!({}));
+                    if !pending.is_object() {
+                        *pending = json!({});
+                    }
+                    let map = pending.as_object_mut().expect("pending");
+                    let entry = map.entry(name.to_owned()).or_insert_with(|| json!({}));
+                    if !entry.is_object() {
+                        *entry = json!({});
+                    }
+                    entry
+                        .as_object_mut()
+                        .expect("entry")
+                        .insert(field.to_owned(), json!(value));
+                }
+            }
+            return Ok(InvokeResult::mutation(String::new()));
+        }
         if capability.ends_with(".describe") {
             let name = arguments
                 .get("name")

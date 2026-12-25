@@ -107,3 +107,50 @@ fn invalid_action_required_features_and_fallback_are_rejected() {
     };
     validate_view(&view).expect("accessibility metadata");
 }
+
+#[test]
+fn apply_node_and_checkbox_ability_metadata_validate() {
+    let apply = crate::sdk::view::apply_node("apply", "Apply").expect("apply node");
+    assert_eq!(
+        apply
+            .extensions
+            .get(crate::sdk::view::APPLY_ACTION_EXTENSION),
+        Some(&json!(true))
+    );
+    let mut table = view_node("services_table", ViewNodeKind::Table).expect("table");
+    table.extensions.insert(
+        crate::sdk::view::ABILITIES_EXTENSION.to_owned(),
+        json!({
+            "version": 1,
+            "kind": "checkbox-table",
+            "row_key": {"column": 0, "argument": "name"},
+            "selected": "logd",
+            "columns": [
+                {"id": "name", "label": "Service", "kind": "text"},
+                {"id": "state", "label": "State", "kind": "checkbox", "on_tone": "success", "off_tone": "error",
+                 "toggle": {"capability": "services.toggle", "arguments": {"name": "@row.key", "field": "state", "value": "@toggled"}}}
+            ],
+            "inspect": {"capability": "services.describe", "argument": "name", "format": "markdown"},
+            "apply": {"label": "Apply"},
+            "discard": {"label": "Discard"}
+        }),
+    );
+    let view = View {
+        title: None,
+        nodes: vec![table, apply],
+    };
+    validate_view(&view).expect("abilities view");
+    let mut bad = view_node("bad", ViewNodeKind::Table).expect("bad");
+    bad.extensions.insert(
+        crate::sdk::view::ABILITIES_EXTENSION.to_owned(),
+        json!({"version": 1, "kind": "checkbox-table", "row_key": {"argument": "name"}, "columns": []}),
+    );
+    let view = View {
+        title: None,
+        nodes: vec![bad],
+    };
+    assert_eq!(
+        validate_view(&view).expect_err("empty columns").code,
+        ErrorCode::Usage
+    );
+}

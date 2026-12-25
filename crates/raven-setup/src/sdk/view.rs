@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::session::{ActionBinding, View, ViewNode, ViewNodeKind};
 use crate::wire::{ErrorCode, ProtocolError};
@@ -34,6 +34,16 @@ pub const RESULT_FORMAT_EXTENSION: &str = "x-setup-result-format";
 pub const SPACING_EXTENSION: &str = "x-setup-spacing";
 /// Mark a bound field as view/session state: commit immediately, reload and do not mark dirty.
 pub const EPHEMERAL_EXTENSION: &str = "x-setup-ephemeral";
+/// Versioned interactive-table ability metadata reconstructable by any GUI/TUI.
+///
+/// Shape: `{"version": 1, "kind": "checkbox-table", "row_key": {"column": 0, "argument": "name"},
+/// "selected": "...", "columns": [{"id", "label", "kind": "text"|"checkbox", "focusable",
+/// "on_tone", "off_tone", "toggle": {"capability", "arguments"}}], "keys": {...},
+/// "inspect": {"capability", "argument", "format"}, "apply": {"label"}, "discard": {"label"}}`.
+/// Toggle arguments may use `@row.key` and `@toggled` placeholders.
+pub const ABILITIES_EXTENSION: &str = "x-setup-abilities";
+/// Mark an action node as the generic page Apply button (plan + apply current draft).
+pub const APPLY_ACTION_EXTENSION: &str = "x-setup-apply";
 
 /// Build a view incrementally while rejecting duplicate node ids.
 #[derive(Clone, Debug)]
@@ -149,6 +159,103 @@ pub fn action_node(
     Ok(node)
 }
 
+/// Construct the generic page Apply button (plan and apply the current draft).
+pub fn apply_node(
+    id: impl Into<String>,
+    label: impl Into<String>,
+) -> Result<ViewNode, ProtocolError> {
+    let label = label.into();
+    if label.trim().is_empty() {
+        return Err(usage("apply node label must not be empty"));
+    }
+    let mut node = view_node(id, ViewNodeKind::Action)?;
+    node.label = Some(label);
+    node.extensions
+        .insert(APPLY_ACTION_EXTENSION.to_owned(), json!(true));
+    Ok(node)
+}
+
+/// Validate the versioned `x-setup-abilities` extension.
+pub fn validate_abilities(value: &Value) -> Result<(), ProtocolError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| usage("abilities extension must be an object"))?;
+    if object.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(usage("abilities extension version must be 1"));
+    }
+    let kind = object.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind != "checkbox-table" {
+        return Err(usage(format!("unsupported abilities kind `{kind}`")));
+    }
+    let row_key = object
+        .get("row_key")
+        .and_then(Value::as_object)
+        .ok_or_else(|| usage("abilities row_key must be an object"))?;
+    if row_key
+        .get("argument")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(usage("abilities row_key argument is required"));
+    }
+    let columns = object
+        .get("columns")
+        .and_then(Value::as_array)
+        .ok_or_else(|| usage("abilities columns must be an array"))?;
+    if columns.is_empty() {
+        return Err(usage("abilities columns must not be empty"));
+    }
+    let mut ids = BTreeSet::new();
+    for column in columns {
+        let column = column
+            .as_object()
+            .ok_or_else(|| usage("abilities column must be an object"))?;
+        let id = column.get("id").and_then(Value::as_str).unwrap_or("");
+        if !is_valid_name(id) || !ids.insert(id.to_owned()) {
+            return Err(usage(format!(
+                "invalid or duplicate abilities column `{id}`"
+            )));
+        }
+        let kind = column.get("kind").and_then(Value::as_str).unwrap_or("");
+        if !matches!(kind, "text" | "checkbox") {
+            return Err(usage(format!("unknown abilities column kind `{kind}`")));
+        }
+        if kind == "checkbox" {
+            let toggle = column
+                .get("toggle")
+                .and_then(Value::as_object)
+                .ok_or_else(|| usage(format!("checkbox column `{id}` needs a toggle binding")))?;
+            let capability = toggle
+                .get("capability")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !is_valid_name(capability) {
+                return Err(usage(format!(
+                    "checkbox column `{id}` toggle capability is invalid"
+                )));
+            }
+            if !toggle.get("arguments").is_some_and(Value::is_object) {
+                return Err(usage(format!(
+                    "checkbox column `{id}` toggle arguments must be an object"
+                )));
+            }
+        }
+    }
+    if let Some(inspect) = object.get("inspect") {
+        let inspect = inspect
+            .as_object()
+            .ok_or_else(|| usage("abilities inspect must be an object"))?;
+        let capability = inspect
+            .get("capability")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !is_valid_name(capability) {
+            return Err(usage("abilities inspect capability is invalid"));
+        }
+    }
+    Ok(())
+}
+
 /// Validate stable ids, action bindings, required features and fallback trees.
 pub fn validate_view(view: &View) -> Result<(), ProtocolError> {
     let mut ids = BTreeSet::new();
@@ -178,11 +285,19 @@ fn validate_node(
             node.id
         )));
     }
-    if node.kind == ViewNodeKind::Action && node.action.is_none() {
+    let is_apply = node
+        .extensions
+        .get(APPLY_ACTION_EXTENSION)
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if node.kind == ViewNodeKind::Action && node.action.is_none() && !is_apply {
         return Err(usage(format!(
             "action node `{}` requires an action binding",
             node.id
         )));
+    }
+    if let Some(abilities) = node.extensions.get(ABILITIES_EXTENSION) {
+        validate_abilities(abilities)?;
     }
     if let Some(action) = &node.action
         && !is_valid_name(&action.capability)

@@ -33,6 +33,7 @@ pub fn manifest() -> ModuleManifest {
             "services.describe".to_owned(),
             "services.select".to_owned(),
             "services.filter".to_owned(),
+            "services.toggle".to_owned(),
             "services.action".to_owned(),
         ],
         dependencies: Vec::new(),

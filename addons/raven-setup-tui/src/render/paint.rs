@@ -38,8 +38,8 @@ use crate::app::{
 use crate::nav::{NavRowKind, Navigation, category_leaf_label, category_leaves};
 use crate::theme::{DashboardTheme, glyph};
 use crate::view::{
-    FieldControl, ResultFormat, SPACING_EXTENSION, SchemaField, SelectionBinding, TONE_EXTENSION,
-    row_key, table_data,
+    Abilities, FieldControl, ResultFormat, SPACING_EXTENSION, SchemaField, SelectionBinding,
+    TONE_EXTENSION, row_key, table_data,
 };
 
 const MIN_WIDTH: u16 = 80;
@@ -1168,6 +1168,15 @@ impl<'a> PageRenderer<'a> {
             .map(|binding| binding.key_column)
             .unwrap_or(0);
         let focused = matches!(&self.focus, Some(FocusItem::Selection(id)) if id == &node.id);
+        let abilities = Abilities::from_node(node);
+        let focused_column = if focused {
+            let focus = self.page.grid_columns.get(&node.id).copied().unwrap_or(0);
+            abilities
+                .as_ref()
+                .and_then(|abilities| abilities.focused_column(focus))
+        } else {
+            None
+        };
         let columns = data
             .headers
             .len()
@@ -1216,16 +1225,20 @@ impl<'a> PageRenderer<'a> {
                 Style::new().fg(theme.muted),
             );
             for (index, header) in data.headers.iter().enumerate().take(columns) {
+                let mut header_style = Style::new()
+                    .fg(theme.primary)
+                    .bg(theme.surface)
+                    .add_modifier(Modifier::BOLD);
+                if focused_column == Some(index) {
+                    header_style = header_style.add_modifier(Modifier::UNDERLINED);
+                }
                 put(
                     self.buf,
                     column_x(index),
                     y,
                     widths[index],
                     &header.text,
-                    Style::new()
-                        .fg(theme.primary)
-                        .bg(theme.surface)
-                        .add_modifier(Modifier::BOLD),
+                    header_style,
                 );
             }
             y += 1;
@@ -1272,6 +1285,49 @@ impl<'a> PageRenderer<'a> {
                     );
                 }
                 for (index, cell) in row.iter().enumerate().take(columns) {
+                    let checkbox = abilities.as_ref().and_then(|abilities| {
+                        abilities
+                            .checkbox_column(index)
+                            .map(|column| (column, abilities))
+                    });
+                    if let Some((column, _)) = checkbox {
+                        let checked = cell.checked.unwrap_or(false);
+                        let tone = if checked {
+                            column.on_tone.as_str()
+                        } else {
+                            column.off_tone.as_str()
+                        };
+                        let color = theme.semantic_color(tone);
+                        let symbol = if self.ascii {
+                            if checked { "[x]" } else { "[ ]" }
+                        } else if checked {
+                            "☑"
+                        } else {
+                            "☐"
+                        };
+                        let focused_cell = is_selected && focused_column == Some(index);
+                        let text = if focused_cell {
+                            format!("{} {symbol}", glyph("▸", ">", self.ascii))
+                        } else {
+                            symbol.to_owned()
+                        };
+                        let mut style = Style::new()
+                            .fg(color)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD);
+                        if focused_cell {
+                            style = style.add_modifier(Modifier::UNDERLINED);
+                        }
+                        put(
+                            self.buf,
+                            column_x(index),
+                            row_y,
+                            widths[index],
+                            &text,
+                            style,
+                        );
+                        continue;
+                    }
                     let color = cell
                         .tone
                         .as_deref()
@@ -1849,21 +1905,19 @@ fn draw_overlay(buf: &mut Buffer, area: Rect, app: &mut App) {
         } => {
             let markdown = *format == ResultFormat::Markdown;
             let surface = if markdown {
-                let dark = theme.overlay_surface();
-                clear_rect(buf, area, Style::new().fg(theme.muted).bg(dark));
-                dark
+                theme.overlay_surface()
             } else {
                 theme.surface
             };
             let width = if markdown {
-                area.width.min(90)
+                area.width.saturating_sub(8).clamp(40, 88).min(area.width)
             } else {
-                area.width.min(84)
+                area.width.saturating_sub(8).clamp(36, 84).min(area.width)
             };
             let height = if markdown {
-                area.height.min(24)
+                area.height.saturating_sub(8).clamp(10, 22).min(area.height)
             } else {
-                area.height.min(22)
+                area.height.saturating_sub(6).clamp(10, 22).min(area.height)
             };
             let inner =
                 overlay_panel_surface(buf, area, width, height, title, theme, ascii, surface);

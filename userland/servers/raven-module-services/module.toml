@@ -11,5 +11,5 @@ protocol = { min = { major = 1, minor = 0 }, max = { major = 1, minor = 0 } }
 executable = "services-module"
 service_identity = "raven-setup-services"
 privileges = ["services.config", "services.control"]
-capabilities = ["services.list", "services.status", "services.action"]
+capabilities = ["services.list", "services.status", "services.describe", "services.select", "services.filter", "services.toggle", "services.action"]
 packaging = { package = "raven-module-services", license = "BSD-3-Clause", provenance = "userland/servers/raven-module-services" }

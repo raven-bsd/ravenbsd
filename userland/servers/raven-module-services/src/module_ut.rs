@@ -8,7 +8,7 @@ use serde_json::json;
 use super::{LiveServicesBackend, ServiceAction, ServiceInfo, ServicesBackend, ServicesModule};
 use raven_setup::registry::SetupModule;
 use raven_setup::sdk::view::{
-    EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION,
+    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, EPHEMERAL_EXTENSION, SELECTION_EXTENSION,
 };
 use raven_setup::session::{ViewNode, ViewNodeKind};
 use raven_setup::wire::ErrorCode;
@@ -150,17 +150,17 @@ fn maps_status_lists_services_and_rejects_invalid_service() {
     assert_eq!(descriptor.id, "services");
     assert_eq!(descriptor.pages[0].id, "services");
     let probe = module.probe().expect("probe");
-    assert_eq!(probe.persistent["services"][0]["name"], "logd");
-    assert_eq!(probe.persistent["services"][0]["state"], "running");
-    assert_eq!(probe.persistent["services"][0]["restarts"], 1);
+    assert_eq!(probe.persistent["selected"], "logd");
+    assert_eq!(probe.persistent["filter"], "all");
     let mut draft = probe.persistent.clone();
     let list = module
         .invoke(&mut draft, "services.list", &json!({}))
         .expect("list");
-    assert_eq!(
-        list.result.expect("result")["services"][1]["name"],
-        "syslogd"
-    );
+    let listed = list.result.expect("result");
+    assert_eq!(listed["services"][0]["name"], "logd");
+    assert_eq!(listed["services"][0]["state"], "running");
+    assert_eq!(listed["services"][0]["restarts"], 1);
+    assert_eq!(listed["services"][1]["name"], "syslogd");
     let status = module
         .invoke(&mut draft, "services.status", &json!({"name": "syslogd"}))
         .expect("status");
@@ -192,37 +192,157 @@ fn maps_status_lists_services_and_rejects_invalid_service() {
         table.value.as_ref().expect("rows")[0],
         json!(["Service", "State", "Enabled", "Restarts"])
     );
-    assert_eq!(table.value.as_ref().expect("rows")[1][1]["text"], "running");
-    assert_eq!(table.value.as_ref().expect("rows")[1][1]["tone"], "success");
+    let state_cell = &table.value.as_ref().expect("rows")[1][1];
+    assert_eq!(state_cell["text"], "running");
+    assert_eq!(state_cell["checked"], true);
+    assert_eq!(state_cell["tone"], "success");
+    let enabled_cell = &table.value.as_ref().expect("rows")[1][2];
+    assert_eq!(enabled_cell["checked"], true);
+    assert_eq!(enabled_cell["tone"], "success");
     let selection = table
         .extensions
         .get(SELECTION_EXTENSION)
         .expect("selection");
     assert_eq!(selection["selected"], "logd");
     assert_eq!(selection["info_format"], "markdown");
+    let abilities = table
+        .extensions
+        .get(ABILITIES_EXTENSION)
+        .expect("abilities");
+    assert_eq!(abilities["version"], 1);
+    assert_eq!(abilities["kind"], "checkbox-table");
+    assert_eq!(abilities["columns"][1]["kind"], "checkbox");
+    assert_eq!(
+        abilities["columns"][1]["toggle"]["capability"],
+        "services.toggle"
+    );
+    assert_eq!(abilities["columns"][2]["kind"], "checkbox");
+    assert_eq!(abilities["inspect"]["capability"], "services.describe");
     let filter = find_node(&view.nodes, "services_filter").expect("filter");
     assert_eq!(
         filter.extensions.get(EPHEMERAL_EXTENSION),
         Some(&json!(true))
     );
-    let info = find_node(&view.nodes, "services_info").expect("info action");
+    let apply = find_node(&view.nodes, "services_apply").expect("apply action");
     assert_eq!(
-        info.extensions.get(RESULT_FORMAT_EXTENSION),
-        Some(&json!("markdown"))
+        apply.extensions.get(APPLY_ACTION_EXTENSION),
+        Some(&json!(true))
     );
-    for id in [
+    for removed in [
+        "services_info",
         "services_start",
         "services_stop",
         "services_restart",
         "services_enable",
         "services_disable",
     ] {
-        let action = find_node(&view.nodes, id).unwrap_or_else(|| panic!("{id}"));
-        assert_eq!(
-            action.extensions.get(IMMEDIATE_ACTION_EXTENSION),
-            Some(&json!(true))
+        assert!(
+            find_node(&view.nodes, removed).is_none(),
+            "{removed} removed"
         );
     }
+}
+
+#[test]
+fn checkbox_toggles_stage_plan_apply_and_revert_to_clean_state() {
+    let mut module = ServicesModule::new(MemoryBackend::new());
+    let base = module.probe().expect("probe");
+    let mut draft = base.persistent.clone();
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "syslogd", "field": "state", "value": true}),
+        )
+        .expect("toggle state");
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "syslogd", "field": "enabled", "value": true}),
+        )
+        .expect("toggle enabled");
+    let view = module.view(&draft, "services").expect("view");
+    let table = find_node(&view.nodes, "services_table").expect("table");
+    let rows = table
+        .value
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .expect("rows");
+    let row = rows
+        .iter()
+        .find(|row| row[0]["text"] == "syslogd")
+        .expect("syslogd row");
+    assert_eq!(row[1]["checked"], true);
+    assert_eq!(row[1]["text"], "stopped");
+    assert_eq!(row[2]["checked"], true);
+    let plan = module.plan(&base, &draft).expect("plan");
+    assert_eq!(plan.steps.len(), 2);
+    assert_eq!(plan.steps[0].action, "start");
+    assert_eq!(plan.steps[1].action, "enable");
+    let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
+    module.apply(&draft, &plan.steps, &prepared).expect("apply");
+    let status = module
+        .invoke(&mut draft, "services.status", &json!({"name": "syslogd"}))
+        .expect("status");
+    let status = status.result.expect("status result");
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["enabled"], true);
+
+    // A fresh probe/draft starts clean; toggling back to live values removes overrides.
+    draft = module.probe().expect("after apply").persistent.clone();
+    assert_eq!(draft["pending"], json!({}));
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "syslogd", "field": "state", "value": false}),
+        )
+        .expect("stage stop");
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "syslogd", "field": "enabled", "value": false}),
+        )
+        .expect("stage disable");
+    assert_eq!(
+        module
+            .plan(&module.probe().expect("probe"), &draft)
+            .expect("plan")
+            .steps
+            .len(),
+        2
+    );
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "syslogd", "field": "state", "value": true}),
+        )
+        .expect("revert stop");
+    module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "syslogd", "field": "enabled", "value": true}),
+        )
+        .expect("revert disable");
+    assert!(
+        module
+            .plan(&module.probe().expect("probe"), &draft)
+            .expect("plan")
+            .steps
+            .is_empty()
+    );
+    let error = module
+        .invoke(
+            &mut draft,
+            "services.toggle",
+            &json!({"name": "missing", "field": "state", "value": true}),
+        )
+        .expect_err("unknown service");
+    assert_eq!(error.code, ErrorCode::Validation);
 }
 
 fn find_node<'a>(nodes: &'a [ViewNode], id: &str) -> Option<&'a ViewNode> {
@@ -328,14 +448,17 @@ fn lifecycle_enable_compensation_and_denied_transition_are_reported() {
     assert!(plan.warnings[0].contains("progress"));
     let prepared = module.prepare(&draft, &plan.steps).expect("prepare");
     module.apply(&draft, &plan.steps, &prepared).expect("apply");
-    let after = module.probe().expect("after");
-    assert_eq!(after.persistent["services"][1]["state"], "running");
-    assert_eq!(after.persistent["services"][1]["handle"], 8);
+    let status = module
+        .invoke(&mut draft, "services.status", &json!({"name": "syslogd"}))
+        .expect("status after start");
+    let status = status.result.expect("status result");
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["handle"], 8);
     module.compensate(&prepared).expect("compensate");
-    assert_eq!(
-        module.probe().expect("restored").persistent["services"][1]["state"],
-        "stopped"
-    );
+    let status = module
+        .invoke(&mut draft, "services.status", &json!({"name": "syslogd"}))
+        .expect("status after restore");
+    assert_eq!(status.result.expect("status result")["state"], "stopped");
 
     // Ordered multi-action progress across enable and restart.
     let base = module.probe().expect("probe");
@@ -352,8 +475,11 @@ fn lifecycle_enable_compensation_and_denied_transition_are_reported() {
     module
         .apply(&draft, &plan.steps, &prepared)
         .expect("apply enable");
+    let status = module
+        .invoke(&mut draft, "services.status", &json!({"name": "syslogd"}))
+        .expect("status after enable");
+    assert_eq!(status.result.expect("status result")["enabled"], true);
     let after_enable = module.probe().expect("after enable");
-    assert_eq!(after_enable.persistent["services"][1]["enabled"], true);
     let mut draft = after_enable.persistent.clone();
     module
         .invoke(
@@ -367,10 +493,10 @@ fn lifecycle_enable_compensation_and_denied_transition_are_reported() {
     module
         .apply(&draft, &plan.steps, &prepared)
         .expect("apply restart");
-    assert_eq!(
-        module.probe().expect("after restart").persistent["services"][0]["generation"],
-        3
-    );
+    let status = module
+        .invoke(&mut draft, "services.status", &json!({"name": "logd"}))
+        .expect("status after restart");
+    assert_eq!(status.result.expect("status result")["generation"], 3);
     let calls = backend.calls.lock().expect("calls").clone();
     assert_eq!(
         calls,

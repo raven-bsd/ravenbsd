@@ -20,9 +20,10 @@ pub use manifest::{ManifestDependency, ModuleManifest, PackagingMetadata};
 pub use server::{ModuleRequest, ModuleResponse, ModuleServer, serve, serve_stream};
 pub use validation::{validate_arguments, validate_schema};
 pub use view::{
-    BINDING_EXTENSION, EPHEMERAL_EXTENSION, IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION,
-    RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION, SPACING_EXTENSION, TONE_EXTENSION, ViewBuilder,
-    action_node, section_node, text_node, validate_view,
+    ABILITIES_EXTENSION, APPLY_ACTION_EXTENSION, BINDING_EXTENSION, EPHEMERAL_EXTENSION,
+    IMMEDIATE_ACTION_EXTENSION, OPTIONS_EXTENSION, RESULT_FORMAT_EXTENSION, SELECTION_EXTENSION,
+    SPACING_EXTENSION, TONE_EXTENSION, ViewBuilder, action_node, apply_node, section_node,
+    text_node, validate_abilities, validate_view,
 };
 
 pub(crate) fn is_valid_name(value: &str) -> bool {

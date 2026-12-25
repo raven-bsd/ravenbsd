@@ -12,6 +12,7 @@ use serde_json::Value;
 pub struct TableCell {
     pub text: String,
     pub tone: Option<String>,
+    pub checked: Option<bool>,
 }
 
 impl TableCell {
@@ -19,6 +20,7 @@ impl TableCell {
         Self {
             text: text.into(),
             tone: None,
+            checked: None,
         }
     }
 }
@@ -48,7 +50,12 @@ fn parse_cell(value: &Value) -> TableCell {
                 .map(scalar_text)
                 .unwrap_or_default();
             let tone = map.get("tone").and_then(Value::as_str).map(str::to_owned);
-            TableCell { text, tone }
+            let checked = map.get("checked").and_then(Value::as_bool);
+            TableCell {
+                text,
+                tone,
+                checked,
+            }
         }
         other => TableCell::plain(scalar_text(other)),
     }

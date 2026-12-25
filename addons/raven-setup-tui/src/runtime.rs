@@ -52,7 +52,7 @@ pub fn run(mut app: App) -> io::Result<()> {
             if app.tick() {
                 dirty = true;
             }
-            if last_registry_poll.elapsed() >= Duration::from_secs(2) {
+            if last_registry_poll.elapsed() >= Duration::from_secs(10) {
                 last_registry_poll = Instant::now();
                 if app.poll_registry() {
                     dirty = true;
