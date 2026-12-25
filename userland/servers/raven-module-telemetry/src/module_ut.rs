@@ -160,12 +160,12 @@ fn live_backend_reads_and_updates_enable_file_under_root() {
     std::fs::create_dir_all(&services).expect("dirs");
     std::fs::write(
         services.join("logd.toml"),
-        "name = \"logd\"\nexec = \"/sbin/logd\"\n",
+        "name = \"logd\"\ndescription = \"log sink\"\nexec = \"/sbin/logd\"\n",
     )
     .expect("logd");
     std::fs::write(
         services.join("syslogd.toml"),
-        "name = \"syslogd\"\nexec = \"/sbin/syslogd\"\n",
+        "name = \"syslogd\"\ndescription = \"system log daemon\"\nexec = \"/sbin/syslogd\"\n",
     )
     .expect("syslogd");
     let backend = LiveTelemetryBackend::at(&root);

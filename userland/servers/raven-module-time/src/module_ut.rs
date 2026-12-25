@@ -130,7 +130,7 @@ fn backend_failure_propagates_and_live_backend_reads_sntpd_manifest() {
     std::fs::create_dir_all(&services).expect("dirs");
     std::fs::write(
         services.join("sntpd.toml"),
-        "name = \"sntpd\"\nexec = \"/sbin/sntpd\"\nargs = [\"sntpd\", \"time.google.com\"]\n",
+        "name = \"sntpd\"\ndescription = \"SNTP clock daemon\"\nexec = \"/sbin/sntpd\"\nargs = [\"sntpd\", \"time.google.com\"]\n",
     )
     .expect("manifest");
     let live = LiveTimeBackend::at(&root);
