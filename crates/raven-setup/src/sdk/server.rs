@@ -159,7 +159,7 @@ impl<'a> ModuleServer<'a> {
                 prepared,
             } => encode(self.module.apply(&draft, &steps, &prepared)),
             ModuleRequest::Compensate { prepared } => {
-                self.module.compensate(&prepared).map(|()| Value::Null)
+                self.module.compensate(&prepared).map(|()| json!({}))
             }
             ModuleRequest::Health => Ok(json!({"healthy": self.module.is_healthy()})),
         };

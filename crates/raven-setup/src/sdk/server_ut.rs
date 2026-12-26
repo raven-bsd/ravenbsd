@@ -194,6 +194,26 @@ impl SetupModule for TestModule {
 }
 
 #[test]
+fn compensate_success_roundtrips_over_a_process_response() {
+    let manifest = manifest();
+    let mut module = TestModule {
+        value: "new".to_owned(),
+    };
+    let mut server = ModuleServer::new(&mut module, &manifest);
+    let response = server.handle(ModuleRequest::Compensate {
+        prepared: json!({"value": "old"}),
+    });
+    assert!(response.ok, "{response:?}");
+    let encoded = serde_json::to_string(&response).expect("response json");
+    let decoded: ModuleResponse = serde_json::from_str(&encoded).expect("response decode");
+    assert!(
+        decoded.result.is_some(),
+        "unit responses must carry an object so process clients do not treat them as empty"
+    );
+    assert_eq!(module.value, "old");
+}
+
+#[test]
 fn server_handles_handshake_descriptor_probe_and_draft_invoke() {
     let manifest = manifest();
     let mut module = TestModule {
